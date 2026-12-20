@@ -1,21 +1,34 @@
-import { Effect, Layer, Option } from 'effect';
+import { Duration, Effect, Layer, Option } from 'effect';
 import { expect, it } from 'vitest';
 import { asked, bench, options, prompted } from './resume-fixture.js';
 import { cloneSession, continueSession, SessionNotFoundError } from './resume.js';
 import { openSession } from './run.js';
 import { texts } from './session-fixture.js';
 import { textIn } from './prompt.js';
-import { SessionStore } from './storage.js';
+import { type SessionOptions, SessionStore } from './storage.js';
 import { type Tool, ToolRegistry } from './tool.js';
 
-it('carries the turns of an earlier run into the next one', async () => {
-  const desk = bench();
-  const opened = await desk.run(
-    Effect.flatMap(openSession(options), session =>
-      Effect.as(asked(session, 'the first question'), session.id)
+/** A tool the registry holds. Its definition is what reaches the model. */
+const named = (name: string): Tool => ({
+  definition: { name, description: name, parameters: { type: 'object', properties: {} } },
+  run: () => Effect.succeed('done'),
+});
+
+const registry = Layer.succeed(ToolRegistry, {
+  tools: [named('time'), named('mcp_kilo_search')],
+});
+
+const open = (desk: ReturnType<typeof bench>, chosen: SessionOptions = options, text = 'first') =>
+  desk.run(
+    Effect.provide(
+      Effect.flatMap(openSession(chosen), session => Effect.as(asked(session, text), session.id)),
+      registry
     )
   );
 
+it('carries the turns of an earlier run into the next one', async () => {
+  const desk = bench();
+  const opened = await open(desk, options, 'the first question');
   const carried = await desk.run(
     Effect.flatMap(continueSession(opened.value), session => session.history)
   );
@@ -25,10 +38,7 @@ it('carries the turns of an earlier run into the next one', async () => {
 
 it('reopens with the options it was stored with, not the ones a caller has now', async () => {
   const desk = bench();
-  const opened = await desk.run(
-    Effect.flatMap(openSession(options), session => Effect.as(asked(session, 'first'), session.id))
-  );
-
+  const opened = await open(desk);
   const resumed = await desk.run(
     Effect.flatMap(continueSession(opened.value), session => asked(session, 'second'))
   );
@@ -41,10 +51,7 @@ it('reopens with the options it was stored with, not the ones a caller has now',
 
 it('asks the next question with the whole restored conversation in front of it', async () => {
   const desk = bench();
-  const opened = await desk.run(
-    Effect.flatMap(openSession(options), session => Effect.as(asked(session, 'first'), session.id))
-  );
-
+  const opened = await open(desk);
   const resumed = await desk.run(
     Effect.flatMap(continueSession(opened.value), session => asked(session, 'second'))
   );
@@ -54,7 +61,6 @@ it('asks the next question with the whole restored conversation in front of it',
 
 it('refuses an identifier the store has never held', async () => {
   const desk = bench();
-
   const failed = await desk.run(Effect.flip(continueSession('ses_nothing')));
 
   expect(failed.value).toBeInstanceOf(SessionNotFoundError);
@@ -62,10 +68,7 @@ it('refuses an identifier the store has never held', async () => {
 
 it('gives a clone its own identifier and its own turns', async () => {
   const desk = bench();
-  const opened = await desk.run(
-    Effect.flatMap(openSession(options), session => Effect.as(asked(session, 'first'), session.id))
-  );
-
+  const opened = await open(desk);
   const cloned = await desk.run(
     Effect.flatMap(cloneSession(opened.value), session =>
       Effect.map(session.history, turns => ({ id: session.id, turns }))
@@ -73,8 +76,6 @@ it('gives a clone its own identifier and its own turns', async () => {
   );
 
   expect(cloned.value.id).not.toBe(opened.value);
-  /* A copied turn identifier would collide on the primary key, and every
-     identifier also carries the order the turns are read back in. */
   const ids = cloned.value.turns.map(turn => turn.id);
   expect(new Set(ids).size).toBe(2);
   expect(texts(cloned.value.turns)).toEqual(['user:first', 'assistant:an answer']);
@@ -82,12 +83,7 @@ it('gives a clone its own identifier and its own turns', async () => {
 
 it('sends a clone the same prompt bytes as the session it came from', async () => {
   const desk = bench();
-  const opened = await desk.run(
-    Effect.flatMap(openSession(options), session => Effect.as(asked(session, 'first'), session.id))
-  );
-
-  /* The clone goes first. Continuing the original would append to it, and the
-     two would then be compared at different lengths. */
+  const opened = await open(desk);
   const clone = await desk.run(
     Effect.flatMap(cloneSession(opened.value), session => asked(session, 'next'))
   );
@@ -95,17 +91,12 @@ it('sends a clone the same prompt bytes as the session it came from', async () =
     Effect.flatMap(continueSession(opened.value), session => asked(session, 'next'))
   );
 
-  /* This is what makes a clone cheap: the prefix is identical, so the model
-     reads it from its cache instead of building it again. */
   expect(prompted(clone.calls[0])).toBe(prompted(original.calls[0]));
 });
 
 it('leaves the original alone when the clone is asked something', async () => {
   const desk = bench();
-  const opened = await desk.run(
-    Effect.flatMap(openSession(options), session => Effect.as(asked(session, 'first'), session.id))
-  );
-
+  const opened = await open(desk);
   await desk.run(
     Effect.flatMap(cloneSession(opened.value), session => asked(session, 'only on the branch'))
   );
@@ -116,20 +107,9 @@ it('leaves the original alone when the clone is asked something', async () => {
   expect(texts(original.value)).toEqual(['user:first', 'assistant:an answer']);
 });
 
-/**
- * Moving a conversation to another model.
- *
- * A session freezes its model, so this is the only way there is: the turns are
- * copied onto a session opened on the other one. What cannot come with them is
- * the thinking, because a provider reads back the signature it issued and
- * refuses one it did not.
- */
 it('opens the copy on the model it was moved onto', async () => {
   const desk = bench();
-  const opened = await desk.run(
-    Effect.flatMap(openSession(options), session => Effect.as(asked(session, 'first'), session.id))
-  );
-
+  const opened = await open(desk);
   const moved = await desk.run(
     Effect.flatMap(cloneSession(opened.value, { model: 'z-ai/glm-5.3-flash' }), session =>
       asked(session, 'next')
@@ -137,17 +117,12 @@ it('opens the copy on the model it was moved onto', async () => {
   );
 
   expect(moved.calls[0]?.model).toBe('z-ai/glm-5.3-flash');
-  /* The system prompt still comes from the store: the model moves, and
-     everything the caller never asked to change stays as it was. */
   expect(moved.calls[0]?.prompt.system[0]?.text).toBe(options.system);
 });
 
 it('leaves the thinking behind when the copy moves to another model', async () => {
   const desk = bench({ reply: { deltas: ['an answer'], reasoning: ['because of this'] } });
-  const opened = await desk.run(
-    Effect.flatMap(openSession(options), session => Effect.as(asked(session, 'first'), session.id))
-  );
-
+  const opened = await open(desk);
   const moved = await desk.run(
     Effect.flatMap(
       cloneSession(opened.value, { model: 'z-ai/glm-5.3-flash' }),
@@ -157,17 +132,12 @@ it('leaves the thinking behind when the copy moves to another model', async () =
 
   const kinds = moved.value.flatMap(turn => turn.parts.map(part => part.kind));
   expect(kinds).not.toContain('reasoning');
-  /* Everything else is still there. The conversation moved; only the signed
-     thinking, which no other model can read back, did not. */
   expect(texts(moved.value)).toEqual(['user:first', 'assistant:an answer']);
 });
 
 it('keeps the thinking when the copy stays on the same model', async () => {
   const desk = bench({ reply: { deltas: ['an answer'], reasoning: ['because of this'] } });
-  const opened = await desk.run(
-    Effect.flatMap(openSession(options), session => Effect.as(asked(session, 'first'), session.id))
-  );
-
+  const opened = await open(desk);
   const branched = await desk.run(
     Effect.flatMap(cloneSession(opened.value), session => session.history)
   );
@@ -176,31 +146,9 @@ it('keeps the thinking when the copy stays on the same model', async () => {
   expect(kinds).toContain('reasoning');
 });
 
-/**
- * Moving a conversation onto another tool set.
- *
- * A session freezes the tools it offers, because a tool's definition sits in
- * front of every message, so a chat that gains or loses a remote MCP server is
- * opened as a copy. The copy is a session of its own precisely because its
- * prefix differs: the turns come across unchanged and the tool set does not.
- */
-
-/** A tool the registry holds. Its definition is what reaches the model. */
-const named = (name: string): Tool => ({
-  definition: { name, description: name, parameters: { type: 'object', properties: {} } },
-  run: () => Effect.succeed('done'),
-});
-
-const registry = Layer.succeed(ToolRegistry, {
-  tools: [named('time'), named('mcp_kilo_search')],
-});
-
 it('opens the copy on the tools it was moved onto', async () => {
   const desk = bench();
-  const opened = await desk.run(
-    Effect.flatMap(openSession(options), session => Effect.as(asked(session, 'first'), session.id))
-  );
-
+  const opened = await open(desk);
   const moved = await desk.run(
     Effect.provide(
       Effect.gen(function* () {
@@ -218,26 +166,14 @@ it('opens the copy on the tools it was moved onto', async () => {
   );
 
   expect(moved.calls[0]?.tools?.map(tool => tool.name)).toEqual(['time', 'mcp_kilo_search']);
-  /* The names are written down with the copy, so continuing it later reopens
-     with the set it was moved onto rather than with the source's. */
   expect(Option.getOrThrow(moved.value.stored).tools).toEqual(['time', 'mcp_kilo_search']);
-  /* Only the tool set moved. The turns came across as they were, and the system
-     prompt still comes from the store. */
   expect(texts(moved.value.history)).toEqual(['user:first', 'assistant:an answer']);
   expect(moved.calls[0]?.prompt.system[0]?.text).toBe(options.system);
 });
 
 it('leaves the tools as they were when the copy names none', async () => {
   const desk = bench();
-  const opened = await desk.run(
-    Effect.provide(
-      Effect.flatMap(openSession({ ...options, tools: ['time'] }), session =>
-        Effect.as(asked(session, 'first'), session.id)
-      ),
-      registry
-    )
-  );
-
+  const opened = await open(desk, { ...options, tools: ['time'] });
   const branched = await desk.run(
     Effect.provide(
       Effect.flatMap(cloneSession(opened.value), session => asked(session, 'next')),
@@ -245,34 +181,19 @@ it('leaves the tools as they were when the copy names none', async () => {
     )
   );
 
-  /* An absent field is the stored set, never "unset it". */
   expect(branched.calls[0]?.tools?.map(tool => tool.name)).toEqual(['time']);
 });
 
-/**
- * A resumed session knows how full it is.
- *
- * The compaction trigger is the provider's own count of the last request, and
- * nothing here estimates one. So the count is stored beside the session and
- * read back with it: a session reopened onto a conversation that already fills
- * the window compacts before it asks anything, rather than sending the whole
- * thing once and learning from the answer.
- */
 it('compacts before its first question when the stored count fills the window', async () => {
   const desk = bench({
     window: 1000,
     reply: { deltas: ['an answer'], usage: { inputTokens: 900, cacheReadTokens: 0 } },
   });
-  const opened = await desk.run(
-    Effect.flatMap(openSession(options), session => Effect.as(asked(session, 'first'), session.id))
-  );
-
+  const opened = await open(desk);
   const resumed = await desk.run(
     Effect.flatMap(continueSession(opened.value), session => asked(session, 'second'))
   );
 
-  /* Two calls: the summary, then the question. The first answer reported 900
-     of a 1000 window, and that is what the store handed back. */
   expect(resumed.calls).toHaveLength(2);
   const sent = resumed.calls[1]?.prompt.messages.map(textIn) ?? [];
   expect(sent).toHaveLength(2);
@@ -285,16 +206,90 @@ it('reopens a compacted session without compacting it again', async () => {
     window: 1000,
     reply: { deltas: ['an answer'], usage: { inputTokens: 900, cacheReadTokens: 0 } },
   });
-  const opened = await desk.run(
-    Effect.flatMap(openSession(options), session => Effect.as(asked(session, 'first'), session.id))
-  );
+  const opened = await open(desk);
   await desk.run(Effect.flatMap(continueSession(opened.value), session => session.compact));
-
   const resumed = await desk.run(
     Effect.flatMap(continueSession(opened.value), session => asked(session, 'second'))
   );
 
-  /* One call. A compaction records zero, because the next request starts from
-     the summary; a store that kept the old count would summarise the summary. */
   expect(resumed.calls).toHaveLength(1);
+});
+
+it('reopens with the compaction threshold the session was stored with', async () => {
+  const desk = bench({
+    window: 1000,
+    reply: { deltas: ['an answer'], usage: { inputTokens: 900, cacheReadTokens: 0 } },
+  });
+  const opened = await open(desk, { ...options, compactAt: 2 });
+  const resumed = await desk.run(
+    Effect.flatMap(continueSession(opened.value), session => asked(session, 'second'))
+  );
+
+  /* 900 tokens is below 1000 * 2, so nothing compacts; default 0.8 would summarize first. */
+  expect(resumed.calls).toHaveLength(1);
+});
+
+it('reopens with the summary ceiling the session was stored with', async () => {
+  const desk = bench({ window: 1000 });
+  const opened = await open(desk, { ...options, compactAt: 0, summaryTokens: 123 });
+  const resumed = await desk.run(
+    Effect.flatMap(continueSession(opened.value), session => asked(session, 'second'))
+  );
+
+  expect(resumed.calls[0]?.maxTokens).toBe(123);
+});
+
+it('reopens with the tool deadline the session was stored with', async () => {
+  const desk = bench();
+  const opened = await open(desk, { ...options, tools: ['time'], inlineFor: Duration.zero });
+  const resumed = await desk.run(
+    Effect.provide(
+      Effect.flatMap(continueSession(opened.value), session => asked(session, 'next')),
+      registry
+    )
+  );
+
+  const wait = resumed.calls[0]?.tools?.[0]?.parameters.properties['wait'];
+  expect(wait).toEqual(expect.objectContaining({ default: false }));
+});
+
+it('reopens with the round limit the session was stored with', async () => {
+  const desk = bench();
+  const opened = await open(desk, { ...options, tools: ['time'], maxRounds: 0 });
+  const resumed = await desk.run(
+    Effect.provide(
+      Effect.flatMap(continueSession(opened.value), session => asked(session, 'next')),
+      registry
+    )
+  );
+
+  expect(resumed.calls[0]).not.toHaveProperty('tools');
+});
+
+it('copies every stored option onto a clone', async () => {
+  const desk = bench();
+  const chosen: SessionOptions = {
+    ...options,
+    tools: ['time'],
+    compactAt: 0.7,
+    summaryTokens: 512,
+    inlineFor: Duration.seconds(2),
+    maxRounds: 3,
+  };
+  const opened = await open(desk, chosen);
+  const stored = await desk.run(
+    Effect.provide(
+      Effect.flatMap(cloneSession(opened.value), session =>
+        Effect.flatMap(SessionStore, store => store.read(session.id))
+      ),
+      registry
+    )
+  );
+
+  expect(Option.getOrThrow(stored.value)).toMatchObject({
+    compactAt: 0.7,
+    summaryTokens: 512,
+    inlineFor: 2000,
+    maxRounds: 3,
+  });
 });

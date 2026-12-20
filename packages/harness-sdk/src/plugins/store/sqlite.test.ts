@@ -314,6 +314,31 @@ it('gives back the options a session was opened with, absent ones included', asy
   });
 });
 
+it('round-trips every stored option, including zeroes', async () => {
+  const db = database();
+  const written = {
+    ...session,
+    effort: 'high' as const,
+    maxTokens: 2048,
+    compactAt: 0,
+    summaryTokens: 0,
+    inlineFor: 0,
+    maxRounds: 0,
+    tools: ['time'],
+    prompted: 5,
+  };
+  const read = await use(db, store =>
+    Effect.gen(function* () {
+      yield* store.create(written);
+      return yield* store.read(session.id);
+    })
+  );
+
+  /* A zero is a value the caller named, not an absent field: using a falsy
+     check while reading would turn it into the default on reopen. */
+  expect(Option.getOrThrow(read)).toEqual(written);
+});
+
 it('answers with nothing for a session it has never heard of', async () => {
   const read = await use(database(), store => store.read('ses_missing'));
 

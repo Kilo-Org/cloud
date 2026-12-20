@@ -16,6 +16,7 @@ import {
   assertTurns,
   asStoredSession,
   byTurn,
+  type SessionRow,
   toolsIn,
 } from './rows.js';
 import { parts, sessions, turns } from './schema.js';
@@ -143,7 +144,13 @@ const storeOn = (connection: Connection): SessionStoreService => {
 
     read: sessionId =>
       attempt('read', async () => {
-        const rows = await db.select().from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+        /* Annotated so a column the schema drops or mistypes is a compile error
+           here, while the typia assertion still validates what is on disk. */
+        const rows: readonly SessionRow[] = await db
+          .select()
+          .from(sessions)
+          .where(eq(sessions.id, sessionId))
+          .limit(1);
         return Option.map(Option.fromNullishOr(assertSessions(rows)[0]), asStoredSession);
       }),
 

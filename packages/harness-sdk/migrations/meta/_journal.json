@@ -43,6 +43,13 @@
       "when": 1797689065328,
       "tag": "0005_parts_turn_id",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1797783958468,
+      "tag": "0006_gifted_harrier",
+      "breakpoints": true
     }
   ]
 }

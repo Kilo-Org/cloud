@@ -1,4 +1,4 @@
-import { Context, Data, Effect, Option } from 'effect';
+import { Context, Data, Duration, Effect, Option } from 'effect';
 import type { Effort } from './model.js';
 import type { Turn } from './turn.js';
 
@@ -7,6 +7,73 @@ class StoreError extends Data.TaggedError('harness/StoreError')<{
   readonly operation: 'create' | 'read' | 'append' | 'load' | 'flush';
   readonly cause: unknown;
 }> {}
+
+/**
+ * What a session is opened with. Every value is frozen for the life of the
+ * session, and for the same reason: the system prompt is the front of the
+ * cached prefix, a cache belongs to one model, and effort is part of the key.
+ * Changing any of them mid-session throws the cache away.
+ *
+ * A store records these, so a session that is continued later is reopened with
+ * the same ones rather than with whatever the caller passes the second time.
+ */
+interface SessionOptions {
+  readonly system: string;
+  readonly model: string;
+  /**
+   * The default ceiling on one answer. Without one the catalog's output limit
+   * decides. One question may raise or lower it either way.
+   */
+  readonly maxTokens?: number;
+  /** How hard the model should think. Frozen: a change invalidates the cache. */
+  readonly effort?: Effort;
+  /**
+   * The share of the model's context window a session may fill before it
+   * compacts itself. `0.8` by default. A catalog that names no window for the
+   * model never compacts, whatever this says.
+   *
+   * A share above 1 never compacts, and the session ends when the provider
+   * refuses the request. A share at or below 0 compacts before every question,
+   * which costs a summary call each time. Neither is checked: both are what
+   * the number asks for, and the range is 0 to 1.
+   */
+  readonly compactAt?: number;
+  /** The ceiling on one summary. 2048 by default. */
+  readonly summaryTokens?: number;
+  /**
+   * The tools this session offers, by name, in the order the model sees them.
+   * Frozen for the same reason as the system prompt: they sit in front of every
+   * message, so a change to the set or to the order moves the whole prefix.
+   *
+   * The names are resolved against the `ToolRegistry` when the session opens. A
+   * name the registry does not hold fails there rather than at the first
+   * question, and a session that names none never mentions tools at all.
+   */
+  readonly tools?: readonly string[];
+  /**
+   * How long the model waits for a tool before the call goes to the background.
+   * 30 seconds by default. A tool may name its own, and its own wins.
+   */
+  readonly inlineFor?: Duration.Input;
+  /**
+   * How many times one question may go back to the model before the loop stops
+   * offering tools and asks for an answer in words. 24 by default.
+   */
+  readonly maxRounds?: number;
+}
+
+/**
+ * The part of `SessionOptions` the store holds, in the shape it holds it.
+ *
+ * Every field is derived from `SessionOptions` rather than restated, so a new
+ * option cannot be silently dropped on resume or clone. `inlineFor` is the one
+ * whose stored shape differs: a caller may name a Duration, a string, or
+ * milliseconds, and the store keeps the millisecond count so the deadline
+ * survives a round trip.
+ */
+interface StoredSessionOptions extends Omit<SessionOptions, 'inlineFor'> {
+  readonly inlineFor?: number;
+}
 
 /**
  * Everything the store must give back for a session to be reopened as it stood.
@@ -21,19 +88,41 @@ class StoreError extends Data.TaggedError('harness/StoreError')<{
  * next question compacts first. Absent means no request has been recorded yet,
  * which is a new session, or one written before this package stored the count.
  */
-interface StoredSession {
+interface StoredSession extends StoredSessionOptions {
   readonly id: string;
-  readonly system: string;
-  readonly model: string;
-  readonly effort?: Effort;
-  readonly maxTokens?: number;
   readonly prompted?: number;
-  /**
-   * The tools the session offers, by name, in the order the model sees them.
-   * Absent means none: a session that named none is reopened offering none.
-   */
-  readonly tools?: readonly string[];
 }
+
+/**
+ * Turns what a session was opened with into what the store holds.
+ *
+ * Every option is carried across by name, so adding one to `SessionOptions`
+ * cannot leave it out of a resumed or cloned session. `inlineFor` is
+ * normalized to milliseconds because that is the one value whose input shape
+ * varies. Absent fields stay absent; a zero the caller named is kept.
+ */
+const storedSessionOf = (id: string, options: SessionOptions, prompted?: number): StoredSession => {
+  const { inlineFor, ...rest } = options;
+  return {
+    id,
+    ...rest,
+    ...(inlineFor === undefined
+      ? {}
+      : { inlineFor: Duration.toMillis(Duration.fromInputUnsafe(inlineFor)) }),
+    ...(prompted === undefined ? {} : { prompted }),
+  };
+};
+
+/**
+ * The options a stored session was opened with, as `wiringFor` wants them.
+ *
+ * Derived by omitting what is not an option, so a field added to
+ * `SessionOptions` cannot be left behind on resume or clone.
+ */
+const optionsOf = (stored: StoredSession): SessionOptions => {
+  const { id: _id, prompted: _prompted, ...options } = stored;
+  return options;
+};
 
 /**
  * One completed exchange, as the store takes it.
@@ -96,5 +185,11 @@ const onStore = (
 ): Effect.Effect<void, StoreError> =>
   Option.match(store, { onNone: () => Effect.void, onSome: use });
 
-export type { SessionStoreService, StoredExchange, StoredSession };
-export { onStore, SessionStore, StoreError };
+export type {
+  SessionOptions,
+  SessionStoreService,
+  StoredExchange,
+  StoredSession,
+  StoredSessionOptions,
+};
+export { onStore, optionsOf, SessionStore, StoreError, storedSessionOf };

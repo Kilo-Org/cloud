@@ -1,4 +1,4 @@
-import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { index, integer, real, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
 /**
  * What a store holds. Two tables, no nesting and no join on the read path.
@@ -42,6 +42,10 @@ const sessions = sqliteTable('sessions', {
    * AGENTS.md, "A session names its tools; the registry defines them".
    */
   tools: text('tools'),
+  compactAt: real('compact_at'),
+  summaryTokens: integer('summary_tokens'),
+  inlineFor: integer('inline_for'),
+  maxRounds: integer('max_rounds'),
 });
 
 /**

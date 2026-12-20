@@ -1,5 +1,4 @@
 import { createAssert } from 'typia';
-import type { Effort } from '../../core/model.js';
 import type { StoredSession } from '../../core/storage.js';
 import type { TurnPart, TurnRole } from '../../core/turn.js';
 
@@ -12,17 +11,22 @@ import type { TurnPart, TurnRole } from '../../core/turn.js';
  * believes any of it.
  */
 
-/** The rows this store reads back, stated so they can be validated at the edge. */
-interface SessionRow {
-  readonly id: string;
-  readonly system: string;
-  readonly model: string;
-  readonly effort: Effort | null;
-  readonly maxTokens: number | null;
-  readonly prompted: number | null;
-  /** A JSON array of tool names, as `toolsIn` writes it. */
-  readonly tools: string | null;
-}
+/**
+ * The rows this store reads back, stated so they can be validated at the edge.
+ *
+ * Every field is derived from `StoredSession`, so adding an option to the
+ * contract turns a missing column here, and a missing column in the schema,
+ * into a compile error rather than a silently dropped value on reopen. A
+ * nullable column stands for an absent optional field; `tools` is the one
+ * encoded as a JSON array string.
+ */
+type SessionRow = {
+  readonly [K in keyof StoredSession]-?: K extends 'tools'
+    ? string | null
+    : undefined extends StoredSession[K]
+      ? Exclude<StoredSession[K], undefined> | null
+      : StoredSession[K];
+};
 
 interface TurnRow {
   readonly id: string;
@@ -113,18 +117,34 @@ const byTurn = (rows: readonly PartRow[]): Map<string, TurnPart[]> => {
 };
 
 /** A column with no value is a value the caller never named, which is absent here. */
-const asStoredSession = (row: SessionRow): StoredSession => ({
-  id: row.id,
-  system: row.system,
-  model: row.model,
-  ...(row.effort === null ? {} : { effort: row.effort }),
-  ...(row.maxTokens === null ? {} : { maxTokens: row.maxTokens }),
-  ...(row.prompted === null ? {} : { prompted: row.prompted }),
-  ...(row.tools === null ? {} : { tools: assertNames(JSON.parse(row.tools)) }),
-});
+const asStoredSession = (row: SessionRow): StoredSession => {
+  const {
+    effort,
+    maxTokens,
+    compactAt,
+    summaryTokens,
+    tools,
+    inlineFor,
+    maxRounds,
+    prompted,
+    ...required
+  } = row;
+  return {
+    ...required,
+    ...(effort === null ? {} : { effort }),
+    ...(maxTokens === null ? {} : { maxTokens }),
+    ...(compactAt === null ? {} : { compactAt }),
+    ...(summaryTokens === null ? {} : { summaryTokens }),
+    ...(inlineFor === null ? {} : { inlineFor }),
+    ...(maxRounds === null ? {} : { maxRounds }),
+    ...(prompted === null ? {} : { prompted }),
+    ...(tools === null ? {} : { tools: assertNames(JSON.parse(tools)) }),
+  };
+};
 
 /** The tool names as one column. A session that names none leaves it empty. */
 const toolsIn = (names: readonly string[] | undefined): string | undefined =>
   names === undefined || names.length === 0 ? undefined : JSON.stringify(names);
 
+export type { SessionRow };
 export { assertParts, assertSessions, assertTurns, asStoredSession, byTurn, toolsIn };

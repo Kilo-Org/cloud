@@ -3,10 +3,12 @@ import { EntropySource, type EntropySourceService } from './entropy.js';
 import type { Effort } from './model.js';
 import { makeSession } from './session.js';
 import {
+  optionsOf,
   SessionStore,
   type SessionStoreService,
   type StoredSession,
   type StoreError,
+  storedSessionOf,
 } from './storage.js';
 import { resolveTools, type ToolMissingError } from './tool.js';
 import { draftOf, makeTurn, type PartDraft, type Turn } from './turn.js';
@@ -22,24 +24,6 @@ class SessionNotFoundError extends Data.TaggedError('harness/SessionNotFoundErro
 type ResumeContext = SessionContext | SessionStore;
 
 type ResumeError = StoreError | SessionNotFoundError | ToolMissingError;
-
-/**
- * What the session was opened with, as `wiringFor` wants it.
- *
- * The tool names come back with it for the same reason the system prompt does:
- * a tool's definition sits in front of every message, so a different tool set
- * is a different prefix. That is why moving a chat onto another set of remote
- * MCP tools is a copy of it and not a continued session: a continued session
- * may not change any part of the prefix, so the copy opens as a session of its
- * own with the new names.
- */
-const optionsOf = (stored: StoredSession): SessionOptions => ({
-  system: stored.system,
-  model: stored.model,
-  ...(stored.effort === undefined ? {} : { effort: stored.effort }),
-  ...(stored.maxTokens === undefined ? {} : { maxTokens: stored.maxTokens }),
-  ...(stored.tools === undefined ? {} : { tools: stored.tools }),
-});
 
 /**
  * What a clone may be opened with instead of what the store holds.
@@ -189,7 +173,7 @@ const copyOnto = (
     const entropy = yield* EntropySource;
     const opened = yield* makeSession(entropy);
     const { prompted } = from;
-    yield* store.create({ ...options, id: opened.id, prompted });
+    yield* store.create(storedSessionOf(opened.id, options, prompted));
     const turns = yield* copyTurns(store, entropy, {
       sessionId: opened.id,
       source,

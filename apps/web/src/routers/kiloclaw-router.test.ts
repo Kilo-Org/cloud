@@ -156,6 +156,7 @@ jest.mock('@/lib/kiloclaw/install-dispatch', () => {
 
 let createCaller: (ctx: {
   user: Awaited<ReturnType<typeof insertTestUser>>;
+  authViaToken?: boolean;
   deviceSessionId?: string;
   signedOrganizationId?: string;
   utsPersonalScopeOnly?: true;

@@ -83,6 +83,8 @@ export type SignInMethods = {
   settings: SignInConfig;
   store: ProviderSignInAccess;
   email: EmailSignIn;
+  /** Hands non-fatal work to the request's tracked background runner. */
+  background?: (work: Promise<unknown>) => void;
   resolve?: SignInResolver;
   /**
    * Whether an address's domain can start a domain SSO sign-in now (one live connection). Read

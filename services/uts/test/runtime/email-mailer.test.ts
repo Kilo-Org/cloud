@@ -101,7 +101,8 @@ function methods(
   fetcher: typeof fetch,
   store: ProviderSignInStore,
   vars: FlatSettings = MAIL_ENV,
-  utsConfig: UtsConfig = config
+  utsConfig: UtsConfig = config,
+  background?: (work: Promise<unknown>) => void
 ): SignInMethods {
   const settings = readSignInConfig(signInInput(vars), utsConfig);
   return {
@@ -109,6 +110,7 @@ function methods(
     settings,
     store: work => work(store),
     email: emailSignIn(settings, ISSUER, null, fetcher),
+    ...(background === undefined ? {} : { background }),
   };
 }
 
@@ -289,6 +291,50 @@ describe('email start with Turnstile and Mailgun', () => {
     expect(html.split(`${ISSUER}/${link}`)).toHaveLength(3);
     expect(html).toContain(`>${/sign-in page: (\d{6})/.exec(text)?.[1]}</span>`);
     expect(html).toContain('until 12:10 UTC');
+  });
+
+  it('returns the response before settlement finishes, tracks it, and catches settlement errors', async () => {
+    const { fetcher } = standIns();
+    const { store } = storeRecording();
+    let settleStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      settleStarted = resolve;
+    });
+    let finishSettle!: (error?: Error) => void;
+    const settlement = new Promise<void>((resolve, reject) => {
+      finishSettle = error => (error ? reject(error) : resolve());
+    });
+    vi.spyOn(store, 'settleEmailStart').mockImplementation(async () => {
+      settleStarted();
+      await settlement;
+    });
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const tracked: Promise<unknown>[] = [];
+    const pending = handleEmailRequest(
+      start({ email: 'person@example.com', 'cf-turnstile-response': TOKEN }),
+      '/signin/email/start',
+      methods(fetcher, store, MAIL_ENV, config, work => {
+        tracked.push(work);
+      })
+    );
+    let responded = false;
+    const response = pending.then(value => {
+      responded = true;
+      return value;
+    });
+    try {
+      await started;
+      for (let index = 0; index < 50; index++) await Promise.resolve();
+      expect(responded).toBe(true);
+      expect(tracked).toHaveLength(1);
+    } finally {
+      finishSettle(new Error('settlement failed'));
+    }
+    expect((await response)?.status).toBe(200);
+    await tracked[0];
+    expect(errorSpy.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual({
+      event: 'uts.signin.mail_settle_failed',
+    });
   });
 
   it('sends the link alone while codes are stopped', async () => {

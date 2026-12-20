@@ -782,14 +782,20 @@ export async function handleNativeEmailStart(
     if (stored.outcome !== 'stored') {
       return refusal('rate_limited', 'too many sign-in emails', {}, { 'Retry-After': '600' });
     }
-    const sent = await sendSignInEmail(deps.methods.store, setting.delivery.mailer, stored, {
-      issuer: deps.config.endpoints.issuer,
-      email,
-      emailHash,
-      sendLimitHash,
-      linkToken,
-      code,
-    });
+    const sent = await sendSignInEmail(
+      deps.methods.store,
+      setting.delivery.mailer,
+      stored,
+      {
+        issuer: deps.config.endpoints.issuer,
+        email,
+        emailHash,
+        sendLimitHash,
+        linkToken,
+        code,
+      },
+      deps.methods.background
+    );
     if (sent !== 'sent') {
       console.error(
         JSON.stringify({

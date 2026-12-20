@@ -4,7 +4,10 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { z } from 'zod';
-import type { ArtifactObjectStore } from '../src/sandbox-control/runtime-artifact-keys.js';
+import {
+  runtimeArtifactBaseKey,
+  type ArtifactObjectStore,
+} from '../src/sandbox-control/runtime-artifact-keys.js';
 import { RUNTIME_BASE_ABI } from '../src/sandbox-control/runtime-release.js';
 import { baseBinaryCheckScript } from '../src/shared/runtime-toolchain.js';
 import { sha256 } from './runtime-publication.js';
@@ -212,7 +215,7 @@ export async function ensureRuntimeBase(
     .regex(/^[a-f0-9]{32}$/)
     .parse(accountId);
   const inputId = await runtimeBaseInputId(packageRoot);
-  const key = 'runtime-artifacts/v1/bases/' + inputId + '.json';
+  const key = runtimeArtifactBaseKey(inputId);
   const parseStoredBase = (stored: Uint8Array) => {
     const base = runtimeBaseSchema.parse(JSON.parse(new TextDecoder().decode(stored)));
     if (

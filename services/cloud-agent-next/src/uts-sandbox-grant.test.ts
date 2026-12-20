@@ -10,6 +10,7 @@ import {
   retireSandboxGrants,
   sandboxGrantRetryAt,
   sandboxStateAfterStop,
+  sandboxStateForAttempt,
   sandboxGrantScope,
   UTS_SANDBOX_GRANT_KEY,
 } from './uts-sandbox-grant.js';
@@ -63,13 +64,19 @@ type MintInput = Parameters<typeof mintSandboxGrantToken>[0];
 type Memory = {
   get<T>(key: string): Promise<T | undefined>;
   put(key: string, value: unknown): Promise<void>;
+  writes: string[];
 };
 
 function memory(): Memory {
   const map = new Map<string, unknown>();
+  const writes: string[] = [];
   return {
     get: async <T>(key: string) => map.get(key) as T | undefined,
-    put: async (key: string, value: unknown) => void map.set(key, structuredClone(value)),
+    put: async (key: string, value: unknown) => {
+      writes.push(key);
+      map.set(key, structuredClone(value));
+    },
+    writes,
   };
 }
 
@@ -274,6 +281,28 @@ describe('admitSandboxGrant before an answer', () => {
 });
 
 describe('the current attempt and a stop', () => {
+  it('derives a grant-state update only when the stored attempt changes', async () => {
+    const storage = memory();
+    expect(await sandboxStateForAttempt(storage, null)).toBeNull();
+    const set = await sandboxStateForAttempt(storage, 'attempt-1');
+    expect(set).toMatchObject({
+      key: UTS_SANDBOX_GRANT_KEY,
+      value: { attempt: 'attempt-1' },
+    });
+    await storage.put(set!.key, set!.value);
+    expect(await sandboxStateForAttempt(storage, 'attempt-1')).toBeNull();
+    const clear = await sandboxStateForAttempt(storage, null);
+    expect(clear).toMatchObject({
+      key: UTS_SANDBOX_GRANT_KEY,
+      value: { attempt: null },
+    });
+    await storage.put(clear!.key, clear!.value);
+    storage.writes.length = 0;
+    await recordSandboxAttempt(storage, 'attempt-1');
+    await recordSandboxAttempt(storage, 'attempt-1');
+    expect(storage.writes).toEqual([UTS_SANDBOX_GRANT_KEY]);
+  });
+
   it('admits only the current attempt', async () => {
     const storage = memory();
     await recordSandboxAttempt(storage, 'attempt-2');

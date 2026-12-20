@@ -216,8 +216,8 @@ import {
 import {
   admitSandboxGrant,
   mintSandboxGrantToken,
-  recordSandboxAttempt,
   sandboxStateAfterStop,
+  sandboxStateForAttempt,
   retireSandboxGrants,
   sandboxGrantRetryAt,
   sandboxGrantScope,
@@ -9553,10 +9553,17 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       // runtime: a stale interaction id must not be answerable on the new one.
       await this.clearPendingInteractions();
     }
-    if (view.state !== 'unknown' && (await this.sandboxGrantSelected())) {
-      await recordSandboxAttempt(this.ctx.storage, view.attemptId);
-    }
-    await this.ctx.storage.put(ROUTE_KEY, view);
+    const grant =
+      view.state === 'unknown'
+        ? await sandboxStateForAttempt(this.ctx.storage, null)
+        : (await this.sandboxGrantSelected())
+          ? await sandboxStateForAttempt(this.ctx.storage, view.attemptId)
+          : null;
+    // The route view and the grant attempt it mirrors are one atomic storage write.
+    await this.ctx.storage.put({
+      [ROUTE_KEY]: view,
+      ...(grant === null ? {} : { [grant.key]: grant.value }),
+    });
     this.route = view;
   }
 

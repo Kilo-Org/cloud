@@ -48,6 +48,11 @@ describe('previewLabel', () => {
     expect(previewLabel('workspace_not-a-uuid', 5173)).toBeNull();
     expect(previewLabel('worktree_not-a-uuid', 5173)).toBeNull();
   });
+
+  it('rejects non-canonical uppercase target ids', () => {
+    expect(previewLabel('workspace_AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA', 5173)).toBeNull();
+    expect(previewLabel('worktree_BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB', 5173)).toBeNull();
+  });
 });
 
 describe('previewTargetId', () => {

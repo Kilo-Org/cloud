@@ -59,13 +59,43 @@ const Host = z
   .string()
   .regex(/^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::[0-9]{1,5})?$/)
   .max(253);
-const Ticket = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const Credential = z.string().regex(/^kilo_pvs_[A-Za-z0-9_-]{43}$/);
 
+const UUID_PATTERN = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const WORKSPACE_TARGET_ID_PATTERN = new RegExp(`^workspace_${UUID_PATTERN}$`);
+const WORKTREE_TARGET_ID_PATTERN = new RegExp(`^worktree_${UUID_PATTERN}$`);
+const PREVIEW_TARGET_ID_PATTERN = new RegExp(`^(workspace|worktree)_(${UUID_PATTERN})$`);
+
+/** Canonical lowercase workspace target id (`workspace_<uuid>`). */
+export const PreviewWorkspaceTargetIdSchema = z.string().regex(WORKSPACE_TARGET_ID_PATTERN);
+/** Canonical lowercase worktree target id (`worktree_<uuid>`). */
+export const PreviewWorktreeTargetIdSchema = z.string().regex(WORKTREE_TARGET_ID_PATTERN);
+
+/** Canonical lowercase preview target id for either a workspace or a worktree. */
+export const PreviewTargetIdSchema = z.string().regex(PREVIEW_TARGET_ID_PATTERN);
+
+export type ParsedPreviewTargetId = {
+  kind: 'workspace' | 'worktree';
+  uuid: string;
+};
+
+/**
+ * Parses a canonical lowercase preview target id, returning its kind and bare
+ * UUID. Non-canonical (for example uppercase) ids return null.
+ */
+export function parsePreviewTargetId(value: string): ParsedPreviewTargetId | null {
+  const match = PREVIEW_TARGET_ID_PATTERN.exec(value);
+  if (match === null) return null;
+  const [, kind, uuid] = match;
+  if ((kind !== 'workspace' && kind !== 'worktree') || uuid === undefined) return null;
+  return { kind, uuid };
+}
+
+/** Canonical 43-character base64url opaque preview ticket. */
+export const PreviewTicketSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+
 export const PreviewTicketTargetSchema = z.strictObject({
-  targetId: z
-    .string()
-    .regex(/^(?:workspace|worktree)_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
+  targetId: PreviewTargetIdSchema,
   port: z.number().int().min(1024).max(65535),
 });
 
@@ -90,7 +120,7 @@ export const PreviewSessionBindingSchema = PreviewTicketTargetSchema.extend({
 });
 
 export const PreviewSessionInspectSchema = z.strictObject({
-  ticket: Ticket,
+  ticket: PreviewTicketSchema,
   target: PreviewTicketTargetSchema,
 });
 
@@ -100,7 +130,7 @@ export const PreviewSessionOwnerSchema = z.strictObject({
 });
 
 export const PreviewSessionIssueSchema = z.strictObject({
-  ticket: Ticket,
+  ticket: PreviewTicketSchema,
   binding: PreviewSessionBindingSchema,
 });
 

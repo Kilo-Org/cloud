@@ -1,0 +1,73 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+  OpenRouterClientCatalogModelSchema,
+  OpenRouterClientModelsResponseSchema,
+} from './model-catalog-schemas';
+
+describe('OpenRouterClientCatalogModelSchema', () => {
+  it('parses a minimal { id, name } entry and strips unknown fields', () => {
+    expect(
+      OpenRouterClientCatalogModelSchema.parse({ id: 'a', name: 'A', someUnknown: true })
+    ).toEqual({ id: 'a', name: 'A' });
+  });
+
+  it('keeps client-facing catalog fields', () => {
+    const entry = {
+      id: 'a',
+      name: 'A',
+      preferredIndex: 2,
+      isFree: true,
+      mayTrainOnYourPrompts: false,
+      hasUserByokAvailable: true,
+      context_length: 128000,
+      pricing: { prompt: '0.000001', completion: '0.000002' },
+      supported_parameters: ['tools'],
+      architecture: { input_modalities: ['text', 'image'] },
+      retires_on: '2026-07-01',
+    };
+    expect(OpenRouterClientCatalogModelSchema.parse(entry)).toEqual(entry);
+  });
+
+  it('keeps reasoning_options and ai_sdk_provider, including unknown entries', () => {
+    const opencode = {
+      ai_sdk_provider: 'anthropic',
+      reasoning_options: [{ type: 'effort', values: ['low'] }, { type: 'future' }, 'odd'],
+    };
+    expect(
+      OpenRouterClientCatalogModelSchema.parse({ id: 'a', name: 'A', opencode }).opencode
+    ).toEqual(opencode);
+  });
+
+  it('drops malformed reasoning_options and ai_sdk_provider instead of rejecting', () => {
+    const parsed = OpenRouterClientCatalogModelSchema.parse({
+      id: 'a',
+      name: 'A',
+      opencode: { reasoning_options: 'nope', ai_sdk_provider: 7, variants: { high: {} } },
+    });
+    expect(parsed.opencode).toEqual({ variants: { high: {} } });
+  });
+
+  it('drops a non-string retires_on instead of rejecting the catalog', () => {
+    expect(
+      OpenRouterClientCatalogModelSchema.parse({ id: 'a', name: 'A', retires_on: null }).retires_on
+    ).toBeUndefined();
+    expect(
+      OpenRouterClientCatalogModelSchema.parse({ id: 'a', name: 'A', retires_on: 42 }).retires_on
+    ).toBeUndefined();
+    expect(
+      OpenRouterClientCatalogModelSchema.parse({ id: 'a', name: 'A', retires_on: '2026-07-01' })
+        .retires_on
+    ).toBe('2026-07-01');
+  });
+});
+
+describe('OpenRouterClientModelsResponseSchema', () => {
+  it('requires the data array and each entry id/name', () => {
+    expect(() => OpenRouterClientModelsResponseSchema.parse({})).toThrow();
+    expect(() =>
+      OpenRouterClientModelsResponseSchema.parse({ data: [{ name: 'Noid' }] })
+    ).toThrow();
+    expect(() => OpenRouterClientModelsResponseSchema.parse({ data: [{ id: 'a' }] })).toThrow();
+  });
+});

@@ -158,6 +158,29 @@ function sqlText(value: unknown): string {
   return '';
 }
 
+function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(r => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+/** Races a signal against a deadlock-escape deadline, clearing the timer on settle. */
+async function signalBeforeDeadline(signal: Promise<void>, deadlineMs = 5000): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      signal.then(() => true),
+      new Promise<false>(resolve => {
+        timer = setTimeout(() => resolve(false), deadlineMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 afterEach(async () => {
   if (createdDeliveryIds.length > 0) {
     await db
@@ -554,5 +577,108 @@ describe('drainPendingSpendAlertDeliveries', () => {
     expect(emailed).toHaveLength(1);
     expect(emailed[0]?.to).toEqual([owner.google_user_email]);
     expect((await readDelivery(id))?.status).toBe('sent');
+  });
+
+  it('overlaps independent sends instead of processing claimed rows one at a time', async () => {
+    await insertDelivery({ channel: 'email' });
+    await insertDelivery({ channel: 'email' });
+    const release = deferred();
+    const twoStarted = deferred();
+    let ownStarted = 0;
+    let active = 0;
+    let maxActive = 0;
+    const { deps } = recordingDeps({
+      sendEmail: async input => {
+        if (input.scopeId === OWNER_USER_ID) {
+          active += 1;
+          maxActive = Math.max(maxActive, active);
+          ownStarted += 1;
+          if (ownStarted === 2) twoStarted.resolve();
+          await release.promise;
+          active -= 1;
+        }
+        return { delivered: input.to, retryable: [], undeliverable: [] };
+      },
+    });
+
+    const drain = drainPendingSpendAlertDeliveries(db, deps, { limit: 10 });
+    const overlapped = await signalBeforeDeadline(twoStarted.promise);
+    release.resolve();
+    await drain;
+
+    expect(overlapped).toBe(true);
+    expect(maxActive).toBe(2);
+  });
+
+  it('bounds concurrency to the configured limit and pulls the next row as a worker frees up', async () => {
+    await insertDelivery({ channel: 'email' });
+    await insertDelivery({ channel: 'email' });
+    await insertDelivery({ channel: 'email' });
+    const releaseFirst = deferred();
+    const releaseSecond = deferred();
+    const twoStarted = deferred();
+    const thirdStarted = deferred();
+    let ownStarted = 0;
+    let active = 0;
+    let maxActive = 0;
+    const { deps } = recordingDeps({
+      sendEmail: async input => {
+        if (input.scopeId === OWNER_USER_ID) {
+          active += 1;
+          maxActive = Math.max(maxActive, active);
+          ownStarted += 1;
+          const started = ownStarted;
+          if (started === 1) {
+            await releaseFirst.promise;
+          } else if (started === 2) {
+            twoStarted.resolve();
+            await releaseSecond.promise;
+          } else if (started === 3) {
+            thirdStarted.resolve();
+          }
+          active -= 1;
+        }
+        return { delivered: input.to, retryable: [], undeliverable: [] };
+      },
+    });
+
+    const drain = drainPendingSpendAlertDeliveries(db, deps, { limit: 10, concurrency: 2 });
+    let bothStarted = false;
+    let startedWhileFull = 0;
+    let thirdPulled = false;
+    try {
+      bothStarted = await signalBeforeDeadline(twoStarted.promise);
+      if (bothStarted) {
+        // Both concurrency slots are held open. Give an unbounded or
+        // serialized implementation time to pull the third row through its
+        // lease renewal and reach sendEmail before checking the cap.
+        await new Promise(resolve => setTimeout(resolve, 100));
+        startedWhileFull = ownStarted;
+        // Free one slot while the other stays held: the freed worker must pull
+        // the third row instead of waiting for the whole batch to finish.
+        releaseSecond.resolve();
+        thirdPulled = await signalBeforeDeadline(thirdStarted.promise);
+      }
+    } finally {
+      releaseFirst.resolve();
+      releaseSecond.resolve();
+      await drain;
+    }
+
+    expect(bothStarted).toBe(true);
+    expect(startedWhileFull).toBe(2);
+    expect(thirdPulled).toBe(true);
+    expect(maxActive).toBe(2);
+    expect(ownStarted).toBe(3);
+  });
+
+  it('rejects a non-positive or non-integer concurrency option', async () => {
+    const { deps } = recordingDeps();
+
+    for (const concurrency of [0, -1, 1.5, Number.NaN]) {
+      await expect(
+        drainPendingSpendAlertDeliveries(db, deps, { limit: 10, concurrency })
+      ).rejects.toThrow('Spend alert delivery concurrency must be a positive safe integer.');
+    }
   });
 });

@@ -458,6 +458,19 @@ async function deliverClaimedSpendAlertDelivery(
 const DELIVERY_MARK_ATTEMPTS = 3;
 
 /**
+ * How many claimed rows the drain processes at once. Kept below the primary
+ * Postgres pool ceiling (max 10) so concurrent workers do not starve the rest
+ * of the process of connections while still overlapping independent sends.
+ */
+const DELIVERY_WORKER_CONCURRENCY = 8;
+
+/** The outcome of one claimed row, collected per row so the summary stays ordered. */
+type SpendAlertDeliveryOutcome =
+  | { kind: 'skipped' }
+  | { kind: 'delivered' }
+  | { kind: 'failed'; failure: SpendAlertDeliveryFailure };
+
+/**
  * Records a delivered row whose first `sent` write failed. The alert is already
  * out, so the row must never return to the queue for a second send: retry the
  * bookkeeping write a bounded number of times, then fall back to a terminal
@@ -486,76 +499,131 @@ async function recordDeliveredSpendAlertDelivery(
 }
 
 /**
- * Drains due deliveries: claims a bounded batch, sends each row, and records the
- * outcome. A transient failure is rescheduled (narrowed to the recipients this
- * attempt did not reach), a permanent one is terminal, and a delivered row whose
- * `sent` write failed has the write retried rather than the alert resent. The
- * returned summary is the alert path's own retryable-unhappy signal — a
- * rescheduled row stays in the outbox, so a later run sends it.
+ * Processes one claimed row: re-asserts its lease, sends it, and records the
+ * outcome. Unexpected errors (a failed lease/fence write) propagate so the
+ * worker pool can stop pulling new rows.
+ */
+async function deliverClaimedSpendAlertRow(
+  database: Db,
+  deps: SpendAlertDeliveryDeps,
+  row: ClaimedSpendAlertDelivery
+): Promise<SpendAlertDeliveryOutcome> {
+  // The batch claim's lease was stamped for the whole batch. Re-assert it for
+  // this row before sending, and skip the row when another drain already owns
+  // it, so an overlapping cron cannot produce a second send.
+  const owned = await renewSpendAlertDeliveryClaim(database, row);
+  if (!owned) return { kind: 'skipped' };
+
+  try {
+    await deliverClaimedSpendAlertDelivery(database, deps, row);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (error instanceof SpendAlertDeliveryUndeliverableError) {
+      // A permanent rejection is terminal: retrying it would resend the alert
+      // to everyone forever without ever reaching the failed recipient.
+      await markSpendAlertDeliveryFailed(database, row, message);
+      return {
+        kind: 'failed',
+        failure: {
+          deliveryId: row.id,
+          channel: row.channel,
+          error: safeDeliveryErrorCode(message, row.channel),
+        },
+      };
+    }
+    if (error instanceof SpendAlertDeliveryRetryableError && error.remainingEmails) {
+      // Narrow the row to the addresses this attempt did not reach and
+      // reschedule it in one write, so a bookkeeping failure cannot return the
+      // row to the queue with the recipients who already received the alert.
+      await rescheduleRetryableSpendAlertDelivery(database, row, message, error.remainingEmails);
+    } else {
+      await rescheduleSpendAlertDelivery(database, row, message);
+    }
+    return {
+      kind: 'failed',
+      failure: {
+        deliveryId: row.id,
+        channel: row.channel,
+        error: safeDeliveryErrorCode(message, row.channel),
+      },
+    };
+  }
+
+  // The send succeeded. Recording it is bookkeeping, not delivery: retry the
+  // mark itself and, if it still fails, write a terminal status — never
+  // reschedule the row, which would send the same alert a second time.
+  const wasRecorded = await recordDeliveredSpendAlertDelivery(database, row);
+  if (wasRecorded) return { kind: 'delivered' };
+  return {
+    kind: 'failed',
+    failure: {
+      deliveryId: row.id,
+      channel: row.channel,
+      error: 'spend_alert_delivery_mark_failed',
+    },
+  };
+}
+
+/**
+ * Drains due deliveries: claims a bounded batch, sends rows with a bounded
+ * worker pool, and records each outcome. A transient failure is rescheduled
+ * (narrowed to the recipients this attempt did not reach), a permanent one is
+ * terminal, and a delivered row whose `sent` write failed has the write retried
+ * rather than the alert resent. The returned summary is the alert path's own
+ * retryable-unhappy signal — a rescheduled row stays in the outbox, so a later
+ * run sends it.
  */
 export async function drainPendingSpendAlertDeliveries(
   database: Db,
   deps: SpendAlertDeliveryDeps,
-  options: { limit: number }
+  options: { limit: number; concurrency?: number }
 ): Promise<SpendAlertDeliverySummary> {
-  const { limit } = options;
+  const { limit, concurrency = DELIVERY_WORKER_CONCURRENCY } = options;
   if (!Number.isSafeInteger(limit) || limit <= 0) {
     throw new Error('Spend alert delivery limit must be a positive safe integer.');
+  }
+  if (!Number.isSafeInteger(concurrency) || concurrency <= 0) {
+    throw new Error('Spend alert delivery concurrency must be a positive safe integer.');
   }
 
   const rows = await claimPendingSpendAlertDeliveries(database, limit);
   const summary: SpendAlertDeliverySummary = { claimed: rows.length, delivered: 0, failed: [] };
+  if (rows.length === 0) return summary;
 
-  for (const row of rows) {
-    // The batch claim's lease was stamped for the whole batch. Re-assert it for
-    // this row before sending, and skip the row when another drain already owns
-    // it, so an overlapping cron cannot produce a second send.
-    const owned = await renewSpendAlertDeliveryClaim(database, row);
-    if (!owned) continue;
-
-    try {
-      await deliverClaimedSpendAlertDelivery(database, deps, row);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (error instanceof SpendAlertDeliveryUndeliverableError) {
-        // A permanent rejection is terminal: retrying it would resend the alert
-        // to everyone forever without ever reaching the failed recipient.
-        await markSpendAlertDeliveryFailed(database, row, message);
-        summary.failed.push({
-          deliveryId: row.id,
-          channel: row.channel,
-          error: safeDeliveryErrorCode(message, row.channel),
-        });
-        continue;
+  const outcomes: (SpendAlertDeliveryOutcome | undefined)[] = new Array(rows.length);
+  let nextIndex = 0;
+  let aborted = false;
+  const workerCount = Math.min(concurrency, rows.length);
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (!aborted) {
+      const index = nextIndex;
+      nextIndex += 1;
+      const row = rows[index];
+      if (!row) return;
+      try {
+        outcomes[index] = await deliverClaimedSpendAlertRow(database, deps, row);
+      } catch (error) {
+        // Stop pulling new rows, but let the other in-flight workers settle
+        // before rejecting so no worker is left dangling after the run fails.
+        aborted = true;
+        throw error;
       }
-      if (error instanceof SpendAlertDeliveryRetryableError && error.remainingEmails) {
-        // Narrow the row to the addresses this attempt did not reach and
-        // reschedule it in one write, so a bookkeeping failure cannot return the
-        // row to the queue with the recipients who already received the alert.
-        await rescheduleRetryableSpendAlertDelivery(database, row, message, error.remainingEmails);
-      } else {
-        await rescheduleSpendAlertDelivery(database, row, message);
-      }
-      summary.failed.push({
-        deliveryId: row.id,
-        channel: row.channel,
-        error: safeDeliveryErrorCode(message, row.channel),
-      });
-      continue;
     }
+  });
 
-    // The send succeeded. Recording it is bookkeeping, not delivery: retry the
-    // mark itself and, if it still fails, write a terminal status — never
-    // reschedule the row, which would send the same alert a second time.
-    const wasRecorded = await recordDeliveredSpendAlertDelivery(database, row);
-    if (wasRecorded) {
+  const settled = await Promise.allSettled(workers);
+  for (const result of settled) {
+    if (result.status === 'rejected') throw result.reason;
+  }
+
+  // Outcomes are merged in claimed-row order so the summary is deterministic
+  // regardless of which worker finished first.
+  for (const outcome of outcomes) {
+    if (!outcome || outcome.kind === 'skipped') continue;
+    if (outcome.kind === 'delivered') {
       summary.delivered += 1;
     } else {
-      summary.failed.push({
-        deliveryId: row.id,
-        channel: row.channel,
-        error: 'spend_alert_delivery_mark_failed',
-      });
+      summary.failed.push(outcome.failure);
     }
   }
 

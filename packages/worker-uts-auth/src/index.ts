@@ -16,12 +16,8 @@ import {
 } from '@kilocode/uts-contracts';
 import {
   MAX_AUTHORIZATION_LENGTH,
-  BOT_KEY_PREFIX,
-  PAT_PREFIX,
   createVerifier,
   failureResponse,
-  inspectBearerScope,
-  type BearerInspection,
   type BrowserSessionCheckContext,
   type BrowserSessionRecord,
   type RecordCheckResult,
@@ -323,7 +319,6 @@ export function createUtsUserGate<Route extends string>(
 
   async function verifyUts(
     authorization: string,
-    inspection: BearerInspection | null,
     configured: UtsConfig,
     route: UtsUserRoute,
     waitUntil: WaitUntil,
@@ -343,8 +338,7 @@ export function createUtsUserGate<Route extends string>(
           ...(route.feed === 'refresh' && { feed: route.feed }),
           ...(requestOrg !== undefined && { org: requestOrg }),
         },
-        { waitUntil },
-        inspection ?? undefined
+        { waitUntil }
       )
     );
     if (!result.ok) {
@@ -468,21 +462,9 @@ export function createUtsUserGate<Route extends string>(
       }
       // The legacy path answers a missing bearer as it always has.
       if (token === null) return { kind: 'legacy' };
-      // Classify the long-lived UTS prefixes before inspecting the bearer, so a `kilo_pat_` or
-      // `kilo_bot_` bearer containing whitespace can never fall through to the legacy path when
-      // `inspectBearerScope` returns null for it.
-      const longLivedCredential = token.startsWith(PAT_PREFIX) || token.startsWith(BOT_KEY_PREFIX);
-      // One inspection of the bearer serves both its classification and, for a UTS bearer, the
-      // verifier's own decode: a compact JWS is decoded once, not once per reader. Passing
-      // `inspection?.header ?? undefined` keeps that single decode on the valid-JWT happy path
-      // (a non-null header), while a null inspection or header (a malformed payload) makes
-      // `userBearerFamily` decode the header segment on its own, so an EdDSA/at+jwt bearer routes
-      // to UTS refusal and never to legacy.
-      const authorization = `Bearer ${token}`;
-      const inspection = inspectBearerScope(authorization);
-      const family = longLivedCredential
-        ? 'uts'
-        : userBearerFamily(token, inspection?.header ?? undefined);
+      // Classify from the token's header alone: a legacy JWT never needs its payload decoded or
+      // parsed, and the verifier decodes a UTS bearer in full only after it is selected.
+      const family = userBearerFamily(token);
       if (family === 'legacy') {
         if (config.legacyAccept !== undefined) {
           const environment = utsEnvironmentOf(env.environment);
@@ -495,8 +477,7 @@ export function createUtsUserGate<Route extends string>(
       const configured = utsConfig(env);
       if ('error' in configured) return misconfigured(configured.error);
       return await verifyUts(
-        authorization,
-        inspection,
+        `Bearer ${token}`,
         configured,
         config.routes[routeName],
         waitUntil,

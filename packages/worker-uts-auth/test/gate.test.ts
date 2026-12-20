@@ -125,6 +125,57 @@ describe('bearer family', () => {
   });
 });
 
+describe('legacy bearer classification work', () => {
+  it('parses only the JWS header of a legacy bearer, never its payload', async () => {
+    const { decide } = await setup();
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      expect(await decide(LEGACY_TOKEN)).toEqual({ kind: 'legacy' });
+      expect(parse).toHaveBeenCalledTimes(1);
+      expect(parse.mock.calls[0]?.[0]).toContain('HS256');
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it('returns legacy without coercing the token to build a request header', async () => {
+    const { decide } = await setup();
+    let coercions = 0;
+    const token = {
+      length: LEGACY_TOKEN.length,
+      startsWith: () => false,
+      slice: () => 'not-a-jwt',
+      [Symbol.toPrimitive]: () => {
+        coercions++;
+        return LEGACY_TOKEN;
+      },
+    } as unknown as string;
+    expect(await decide(token)).toEqual({ kind: 'legacy' });
+    expect(coercions).toBe(0);
+  });
+
+  it('refuses a misconfigured UTS credential without coercing the token into a header', async () => {
+    const { decide } = await setup();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let coercions = 0;
+    const token = {
+      length: 8,
+      startsWith: (prefix: string) => prefix === 'kilo_pat_',
+      [Symbol.toPrimitive]: () => {
+        coercions++;
+        return `kilo_pat_${'A'.repeat(49)}`;
+      },
+    } as unknown as string;
+    try {
+      const decision = await decide(token, 'read', { feed: undefined });
+      expect(decision.kind).toBe('refused');
+      expect(coercions).toBe(0);
+    } finally {
+      error.mockRestore();
+    }
+  });
+});
+
 describe('authorization length', () => {
   // Two header-sized segments and a signature: classification would decode the first one.
   const OVERSIZED = `${'a'.repeat(4_096)}.${'b'.repeat(4_096)}.c`;

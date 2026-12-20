@@ -133,6 +133,9 @@ export async function persistVerifiedNativeAdmission(
       response: NextResponse.json({ error: ADMISSION_REQUIRED }, { status: 403 }),
     };
   }
+  if (verification.assertionPersisted && verification.existingKeyUserId === userId) {
+    return { ok: true, verification };
+  }
   try {
     await persistAttestedKey(userId, verification);
   } catch (error) {

@@ -447,6 +447,12 @@ export type VerifyAdmissionOk = {
    * bound to an account (attestation or assertion)
    */
   existingKeyUserId?: string;
+  /**
+   * True when verification already wrote the assertion's `sign_count`,
+   * `last_used_at`, canonical key id, and duplicate cleanup. Persistence only
+   * needs to enforce key ownership and can skip the redundant writes.
+   */
+  assertionPersisted?: boolean;
 };
 
 /**
@@ -801,12 +807,13 @@ async function verifyAppleAdmission(
   // row is rewritten to the canonical spelling in this same update.
   let updatedKey: { key_id: string } | undefined;
   try {
+    const now = new Date().toISOString();
     [updatedKey] = await db
       .update(native_attested_keys)
       .set(
         storedKeyId === canonicalKeyId
-          ? { sign_count: assertionResult.signCount }
-          : { key_id: canonicalKeyId, sign_count: assertionResult.signCount }
+          ? { sign_count: assertionResult.signCount, last_used_at: now }
+          : { key_id: canonicalKeyId, sign_count: assertionResult.signCount, last_used_at: now }
       )
       .where(
         and(
@@ -848,6 +855,7 @@ async function verifyAppleAdmission(
     keyId: canonicalKeyId,
     signCount: assertionResult.signCount,
     existingKeyUserId: existingKey.kilo_user_id,
+    assertionPersisted: true,
   };
 }
 
@@ -997,6 +1005,14 @@ export async function persistAttestedKey(
   // a direct caller with no canonical form keeps its raw spelling.
   const { keyId } = verification;
   if (keyId === undefined) return;
+  if (verification.assertionPersisted) {
+    // Verification already persisted sign_count and last_used_at atomically
+    // and cleaned up duplicate spellings; only ownership remains to enforce.
+    if (verification.existingKeyUserId !== userId) {
+      throw new KeyCollisionError();
+    }
+    return;
+  }
   const canonicalKeyId = canonicalAttestedKeyId(keyId) ?? keyId;
 
   if (verification.publicKey !== undefined) {

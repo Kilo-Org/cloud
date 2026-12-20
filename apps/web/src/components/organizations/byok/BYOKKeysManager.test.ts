@@ -14,6 +14,8 @@ type ReorderInput = ListInput & { keyIds: string[] };
 const listKey = (input: ListInput) => ['byok', 'list', input];
 let mockKeys: BYOKApiKeyResponse[] = [];
 let mockByokPrivateProvidersEnabled = false;
+let mockListError: unknown = undefined;
+let mockListPending = false;
 /** The options the screen registered for the stored-key test, so a test can run its handlers. */
 let mockTestApiKeyOptions:
   | { onSuccess?: (result: unknown, variables: { id: string }) => void }
@@ -38,7 +40,11 @@ jest.mock('@/lib/trpc/utils', () => ({
           queryKey: listKey,
           queryOptions: (input: ListInput) => ({
             queryKey: listKey(input),
-            queryFn: async () => mockKeys,
+            queryFn: async () => {
+              if (mockListPending) return await new Promise<BYOKApiKeyResponse[]>(() => {});
+              if (mockListError) throw mockListError;
+              return mockKeys;
+            },
           }),
         },
         listSupportedModels: {
@@ -185,6 +191,8 @@ describe('BYOK key priorities', () => {
     mockReorder.mockClear();
     jest.mocked(toast.error).mockClear();
     mockByokPrivateProvidersEnabled = false;
+    mockListError = undefined;
+    mockListPending = false;
   });
 
   async function mount(organizationId?: string, providers = ['anthropic', 'openrouter']) {
@@ -465,5 +473,139 @@ describe('BYOK stored-key test toasts', () => {
     expect(toast.success).toHaveBeenCalledWith(
       'API key test success. Provider: Anthropic. Model: claude-sonnet-4.'
     );
+  });
+});
+
+describe('BYOK key list states', () => {
+  let root: Root | undefined;
+  let queryClient: QueryClient | undefined;
+
+  const flush = () =>
+    act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+  afterEach(async () => {
+    await flush();
+    await act(async () => root?.unmount());
+    root = undefined;
+    queryClient?.clear();
+    queryClient = undefined;
+    mockKeys = [];
+    mockListError = undefined;
+    mockListPending = false;
+  });
+
+  function sampleKey(provider_id = 'anthropic'): BYOKApiKeyResponse {
+    return {
+      id: `${provider_id}-key`,
+      provider_id,
+      provider_name: provider_id,
+      management_source: 'user',
+      is_enabled: true,
+      serve_catalog_models: false,
+      supports_catalog_mode: false,
+      can_change_catalog_mode: false,
+      created_at: '2026-01-01T00:00:00.000Z',
+      updated_at: '2026-01-01T00:00:00.000Z',
+      created_by: 'test-user',
+      private_provider: null,
+    };
+  }
+
+  async function mount(useCache = true) {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient = client;
+    if (useCache) {
+      client.setQueryData(listKey({}), mockKeys);
+    }
+    client.setQueryData(['byok', 'private providers-enabled', {}], false);
+    const dom = installDom();
+    root = createRoot(dom.container);
+    await act(async () => {
+      root?.render(
+        createElement(QueryClientProvider, { client }, createElement(BYOKKeysManager, {}))
+      );
+    });
+    return dom.container;
+  }
+
+  function findButton(container: HTMLElement, label: string) {
+    return [...container.querySelectorAll('button')].find(
+      button => button.textContent?.trim() === label
+    );
+  }
+
+  it('shows skeleton placeholders while the key list loads', async () => {
+    mockListPending = true;
+    const container = await mount(false);
+
+    expect(container.querySelectorAll('[data-slot="skeleton"]').length).toBeGreaterThan(0);
+    expect(container.textContent).not.toContain('No BYOK keys configured');
+  });
+
+  it('shows a single Add Key primary action in the empty state', async () => {
+    mockKeys = [];
+    const container = await mount();
+
+    expect(container.textContent).toContain('No BYOK keys configured');
+    expect(container.textContent).not.toContain('Add Your First Key');
+    expect(findButton(container, 'Add Key')).toBeDefined();
+    expect(
+      [...container.querySelectorAll('button')].filter(
+        button => button.textContent?.trim() === 'Add Key'
+      )
+    ).toHaveLength(1);
+  });
+
+  it('retries a retryable load error and renders the keys after refetch succeeds', async () => {
+    mockListError = new Error('Network request failed');
+    const container = await mount(false);
+    await flush();
+
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('We could not load your API keys.');
+    const retry = findButton(container, 'Try again');
+    if (!retry) throw new Error('Retry action missing');
+
+    mockListError = undefined;
+    mockKeys = [sampleKey()];
+    await act(async () => {
+      retry.click();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    await flush();
+    await flush();
+
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.textContent).toContain('Anthropic');
+  });
+
+  it.each([
+    ['UNAUTHORIZED', 'Sign in again to view and manage your API keys.'],
+    ['FORBIDDEN', 'You do not have permission to view and manage these API keys.'],
+  ])('shows a non-retryable %s error without a retry action', async (code, message) => {
+    mockListError = Object.assign(new Error('Request rejected'), { data: { code } });
+    const container = await mount(false);
+    await flush();
+
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain(message);
+    expect(findButton(container, 'Try again')).toBeUndefined();
+  });
+
+  it('gives key row actions a 44px touch target on coarse pointers', async () => {
+    mockKeys = [sampleKey()];
+    const container = await mount();
+
+    for (const label of [
+      'Test Anthropic API key',
+      'Update Anthropic API key',
+      'Delete Anthropic API key',
+    ]) {
+      const button = container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+      expect(button?.className).toContain('pointer-coarse:min-h-11');
+      expect(button?.className).toContain('pointer-coarse:min-w-11');
+    }
   });
 });

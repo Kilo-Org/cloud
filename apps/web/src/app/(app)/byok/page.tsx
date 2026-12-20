@@ -14,12 +14,43 @@ export default function PersonalBYOKPage() {
 
   return (
     <PageLayout title="Bring Your Own Key">
-      <div className="space-y-4">
-        <ByokPropagationNote />
-        <OpenAiChatGptCard codeChallenge={codeChallenge} onCodeChallengeChange={setCodeChallenge} />
-        <ClaudeBillingCard />
+      <div className="mx-auto flex w-full max-w-4xl flex-col gap-8">
+        <header className="space-y-2">
+          <h1 className="type-title">Bring Your Own Key</h1>
+          <p className="type-body text-muted-foreground max-w-prose">
+            Add provider API keys billed directly by each provider, or use your own ChatGPT or
+            Claude subscription for eligible requests.
+          </p>
+          <ByokPropagationNote />
+        </header>
+
         <BYOKKeysManager />
-        <ByokKiloCreditsFallbackCard />
+
+        <section className="@container space-y-3">
+          <header className="space-y-1">
+            <h2 className="type-heading">Direct connections</h2>
+            <p className="type-body text-muted-foreground">
+              Use a ChatGPT or Claude subscription you already pay for instead of an API key.
+            </p>
+          </header>
+          <div className="grid gap-4 *:only:col-span-full @3xl:grid-cols-2">
+            <OpenAiChatGptCard
+              codeChallenge={codeChallenge}
+              onCodeChallengeChange={setCodeChallenge}
+            />
+            <ClaudeBillingCard />
+          </div>
+        </section>
+
+        <section className="space-y-3">
+          <header className="space-y-1">
+            <h2 className="type-heading">Fallback behavior</h2>
+            <p className="type-body text-muted-foreground">
+              Choose what happens when your keys and connections cannot serve a request.
+            </p>
+          </header>
+          <ByokKiloCreditsFallbackCard />
+        </section>
       </div>
     </PageLayout>
   );

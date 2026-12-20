@@ -14,6 +14,10 @@ import type * as FeedRpcAuthModule from '../../src/feed-rpc-auth';
 import type * as RpcAuthModule from '../../src/dos/rpc-auth';
 
 const authCalls = vi.hoisted(() => ({ admit: 0, mint: 0 }));
+const authGate = vi.hoisted(() => ({
+  gate: null as Promise<void> | null,
+  onEnter: null as (() => void) | null,
+}));
 
 vi.mock('../../src/feed-rpc-auth', async importOriginal => {
   const actual = await importOriginal<typeof FeedRpcAuthModule>();
@@ -21,6 +25,8 @@ vi.mock('../../src/feed-rpc-auth', async importOriginal => {
     ...actual,
     admitFeedRpcCaller: (async (...args: Parameters<typeof actual.admitFeedRpcCaller>) => {
       authCalls.admit += 1;
+      authGate.onEnter?.();
+      if (authGate.gate !== null) await authGate.gate;
       return await actual.admitFeedRpcCaller(...args);
     }) as typeof actual.admitFeedRpcCaller,
   };
@@ -32,6 +38,8 @@ vi.mock('../../src/dos/rpc-auth', async importOriginal => {
     ...actual,
     mintDoRpcAuth: (async (...args: Parameters<typeof actual.mintDoRpcAuth>) => {
       authCalls.mint += 1;
+      authGate.onEnter?.();
+      if (authGate.gate !== null) await authGate.gate;
       return await actual.mintDoRpcAuth(...args);
     }) as typeof actual.mintDoRpcAuth,
   };
@@ -40,6 +48,8 @@ vi.mock('../../src/dos/rpc-auth', async importOriginal => {
 const CURRENT = '0123456789abcdef0123456789abcdef';
 const PREVIOUS = 'fedcba9876543210fedcba9876543210';
 const CALLER = 'uts-feed-local';
+const BUCKET_MS = 30_000;
+const BUCKET_START = Math.floor(4_000_000_000_000 / BUCKET_MS) * BUCKET_MS;
 const signerKeys = { entrypoint: 'SignerKeys', method: 'jwks' } as const;
 const head = { entrypoint: 'FeedReads', method: 'head' } as const;
 const list = { entrypoint: 'FeedReads', method: 'list' } as const;
@@ -90,6 +100,8 @@ afterEach(() => {
   invalidateFeedReadsAuthCaches();
   authCalls.admit = 0;
   authCalls.mint = 0;
+  authGate.gate = null;
+  authGate.onEnter = null;
 });
 
 describe('UTS feed RPC caller admission', () => {
@@ -117,8 +129,9 @@ describe('UTS feed RPC caller admission', () => {
     );
 
   it('reuses cached proof admission and DO tokens, and clears both on explicit invalidation', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(BUCKET_START);
     const ctx = createExecutionContext();
-    const presented = await proof(list);
+    const presented = await proof(list, CURRENT, BUCKET_START);
     expect(await listCall(ctx, { feedAuth: presented })).toEqual({ status: 'not_found' });
     expect(authCalls).toEqual({ admit: 1, mint: 1 });
     expect(await listCall(ctx, { feedAuth: presented })).toEqual({ status: 'not_found' });
@@ -130,18 +143,44 @@ describe('UTS feed RPC caller admission', () => {
   });
 
   it('expires cached feed admissions and DO tokens at the 30-second bucket boundary', async () => {
-    const bucketStart = 4_000_000_000_000;
-    const now = vi.spyOn(Date, 'now').mockReturnValue(bucketStart);
+    const now = vi.spyOn(Date, 'now').mockReturnValue(BUCKET_START);
     const ctx = createExecutionContext();
-    const firstProof = await proof(list, CURRENT, bucketStart);
+    const firstProof = await proof(list, CURRENT, BUCKET_START);
     expect(await listCall(ctx, { feedAuth: firstProof })).toEqual({ status: 'not_found' });
     expect(authCalls).toEqual({ admit: 1, mint: 1 });
     expect(await listCall(ctx, { feedAuth: firstProof })).toEqual({ status: 'not_found' });
     expect(authCalls).toEqual({ admit: 1, mint: 1 });
 
-    now.mockReturnValue(bucketStart + 30_000);
-    const nextProof = await proof(list, CURRENT, bucketStart + 30_000);
-    expect(await listCall(ctx, { feedAuth: nextProof })).toEqual({ status: 'not_found' });
+    // The same proof stays inside the ±1 bucket tolerance, so only cache expiry forces rework.
+    now.mockReturnValue(BUCKET_START + BUCKET_MS);
+    expect(await listCall(ctx, { feedAuth: firstProof })).toEqual({ status: 'not_found' });
+    expect(authCalls).toEqual({ admit: 2, mint: 2 });
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('does not repopulate auth caches from work in flight across invalidation', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(BUCKET_START);
+    const ctx = createExecutionContext();
+    const presented = await proof(list, CURRENT, BUCKET_START);
+    const gate = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    authGate.gate = gate.promise;
+    authGate.onEnter = () => {
+      if (authCalls.admit === 1 && authCalls.mint === 1) entered.resolve();
+    };
+    try {
+      const inFlight = listCall(ctx, { feedAuth: presented });
+      await entered.promise;
+      invalidateFeedReadsAuthCaches();
+      gate.resolve();
+      expect(await inFlight).toEqual({ status: 'not_found' });
+    } finally {
+      gate.resolve();
+      authGate.gate = null;
+      authGate.onEnter = null;
+    }
+
+    expect(await listCall(ctx, { feedAuth: presented })).toEqual({ status: 'not_found' });
     expect(authCalls).toEqual({ admit: 2, mint: 2 });
     await waitOnExecutionContext(ctx);
   });

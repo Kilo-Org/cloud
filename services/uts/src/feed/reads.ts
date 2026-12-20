@@ -46,8 +46,14 @@ const bucketEndMs = (nowMs: number): number => (Math.floor(nowMs / BUCKET_MS) + 
 /** A bounded LRU map whose entries carry an absolute expiry and are invalidated explicitly. */
 class BucketCache<T> {
   readonly #entries = new Map<string, { value: T; expiresAt: number }>();
+  #generation = 0;
 
   constructor(readonly maxEntries: number) {}
+
+  /** The current invalidation generation; captures prevent in-flight writes after a clear. */
+  get generation(): number {
+    return this.#generation;
+  }
 
   get(key: string, nowMs: number): T | undefined {
     const entry = this.#entries.get(key);
@@ -61,8 +67,14 @@ class BucketCache<T> {
     return entry.value;
   }
 
-  set(key: string, value: T, expiresAt: number, nowMs: number = Date.now()): void {
-    if (expiresAt <= nowMs) return;
+  set(
+    key: string,
+    value: T,
+    expiresAt: number,
+    generation: number,
+    nowMs: number = Date.now()
+  ): void {
+    if (generation !== this.#generation || expiresAt <= nowMs) return;
     this.#entries.delete(key);
     this.#entries.set(key, { value, expiresAt });
     while (this.#entries.size > this.maxEntries) {
@@ -73,6 +85,7 @@ class BucketCache<T> {
   }
 
   invalidate(): void {
+    this.#generation += 1;
     this.#entries.clear();
   }
 }
@@ -134,11 +147,12 @@ async function mintDoRpcToken(
     target.object,
     doRpcSecretSource(env),
   ]);
+  const generation = doRpcTokens.generation;
   const cached = doRpcTokens.get(key, startedAt);
   if (cached !== undefined) return cached;
   const minted = await mintDoRpcAuth(env, config, ctx, target, { nowMs: startedAt });
   const auth = doRpcAuthParam(minted);
-  if (auth !== 'unavailable') doRpcTokens.set(key, auth, bucketEndMs(startedAt));
+  if (auth !== 'unavailable') doRpcTokens.set(key, auth, bucketEndMs(startedAt), generation);
   return auth;
 }
 
@@ -182,6 +196,7 @@ export async function feedCall<
           feedAuth,
         ])
       : null;
+  const admissionGeneration = feedProofAdmissions.generation;
   const cachedAdmission =
     admissionKey === null ? undefined : feedProofAdmissions.get(admissionKey, startedAt);
   const admissionPromise =
@@ -216,7 +231,7 @@ export async function feedCall<
   if (admission.status !== 'admitted') return admission;
   if (!index.success) return { status: 'misconfigured' };
   if (admissionKey !== null && cachedAdmission !== true) {
-    feedProofAdmissions.set(admissionKey, true, bucketEndMs(startedAt));
+    feedProofAdmissions.set(admissionKey, true, bucketEndMs(startedAt), admissionGeneration);
   }
   try {
     const headTotalDeadlineAt =

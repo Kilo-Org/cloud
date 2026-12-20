@@ -99,23 +99,27 @@ import { config, env } from './test-env';
  */
 
 const feedStub = (feed: number) => getFeedStub(env, config, feed);
+const BUCKET_START = Math.floor(4_000_000_000_000 / 30_000) * 30_000;
 
 afterEach(() => {
   feedBackfill.mode = 'real';
   feedBackfill.delayMs = 0;
   feedBackfill.entered = 0;
   feedAuth.delayMs = 0;
+  feedAuth.verifyCalls = 0;
   vi.restoreAllMocks();
 });
 
 describe('feed objects', () => {
   it('reuses a verified DO token within its acceptance bucket', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(BUCKET_START);
     const stub = feedStub(0);
     const auth = fixtureRpcAuth('feed', 'publicKeys');
+    const before = feedAuth.verifyCalls;
     expect((await stub.publicKeys(auth)).status).toBe('ok');
-    const afterFirst = feedAuth.verifyCalls;
+    expect(feedAuth.verifyCalls).toBe(before + 1);
     expect((await stub.publicKeys(auth)).status).toBe('ok');
-    expect(feedAuth.verifyCalls).toBe(afterFirst);
+    expect(feedAuth.verifyCalls).toBe(before + 1);
   });
 
   it('publish two keys each under their own feed kid, kept across a restart', async () => {

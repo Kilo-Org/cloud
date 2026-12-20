@@ -116,16 +116,23 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/connector', () => ({
 }));
 
 const mockAccountBalanceMicrodollars = jest.fn();
+const mockFindOrganizationMemberBalanceRow = jest.fn();
+const mockOrganizationMemberBalance = jest.fn();
 
 jest.mock('@kilocode/worker-utils/account-access', () => ({
   accountBalanceMicrodollars: (...args: unknown[]) => mockAccountBalanceMicrodollars(...args),
-  findOrganizationMemberBalanceRow: jest.fn(),
-  organizationMemberBalance: jest.fn(),
+  findOrganizationMemberBalanceRow: (...args: unknown[]) =>
+    mockFindOrganizationMemberBalanceRow(...args),
+  organizationMemberBalance: (...args: unknown[]) => mockOrganizationMemberBalance(...args),
 }));
 
+const mockProcessLocalExpirations = jest.fn();
+const mockProcessOrganizationExpirations = jest.fn();
+
 jest.mock('@kilocode/web-shared/lib/creditExpiration', () => ({
-  processLocalExpirations: jest.fn(),
-  processOrganizationExpirations: jest.fn(),
+  processLocalExpirations: (...args: unknown[]) => mockProcessLocalExpirations(...args),
+  processOrganizationExpirations: (...args: unknown[]) =>
+    mockProcessOrganizationExpirations(...args),
 }));
 
 import { resolveCodeReviewDispatchBilling } from './dispatch-billing';
@@ -163,6 +170,21 @@ beforeEach(() => {
   mockGetClaudeBillingConnection.mockResolvedValue(null);
   mockResolveConnectionConnector.mockResolvedValue({ kind: 'unrecorded' });
   mockAccountBalanceMicrodollars.mockReturnValue(0);
+  mockFindOrganizationMemberBalanceRow.mockResolvedValue(null);
+  mockOrganizationMemberBalance.mockReturnValue({
+    balanceMicrodollars: 0,
+    limitedByUserAllowance: false,
+  });
+  mockProcessLocalExpirations.mockResolvedValue({
+    microdollars_used: 0,
+    total_microdollars_acquired: 0,
+    next_credit_expiration_at: null,
+  });
+  mockProcessOrganizationExpirations.mockResolvedValue({
+    microdollars_used: 0,
+    total_microdollars_acquired: 0,
+    next_credit_expiration_at: null,
+  });
 });
 
 describe('resolveCodeReviewDispatchBilling', () => {
@@ -218,8 +240,20 @@ describe('resolveCodeReviewDispatchBilling', () => {
 
   it('falls back to the paying account balance for a billable model', async () => {
     mockGetUserByokProviderIds.mockResolvedValue([]);
-    mockDbRows([{ id: 'user-1' }]);
-    mockDbRows([{ id: 'user-1' }]);
+    mockDbRows([
+      {
+        total_microdollars_acquired: 500_000,
+        microdollars_used: 0,
+        next_credit_expiration_at: null,
+      },
+    ]);
+    mockDbRows([
+      {
+        total_microdollars_acquired: 1_500_000,
+        microdollars_used: 0,
+        next_credit_expiration_at: null,
+      },
+    ]);
     mockAccountBalanceMicrodollars.mockReturnValueOnce(500_000).mockReturnValueOnce(1_500_000);
 
     await expect(
@@ -238,5 +272,107 @@ describe('resolveCodeReviewDispatchBilling', () => {
       canAfford: true,
       balanceMicrodollars: 1_500_000,
     });
+    expect(mockDbSelect).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        total_microdollars_acquired: expect.anything(),
+        microdollars_used: expect.anything(),
+        next_credit_expiration_at: expect.anything(),
+      })
+    );
+    expect(Object.keys(mockDbSelect.mock.calls[0][0])).toEqual([
+      'total_microdollars_acquired',
+      'microdollars_used',
+      'next_credit_expiration_at',
+    ]);
+  });
+
+  it('processes due local credit expirations from the narrow user projection', async () => {
+    mockDbRows([
+      {
+        total_microdollars_acquired: 2_000_000,
+        microdollars_used: 500_000,
+        next_credit_expiration_at: '2020-01-01T00:00:00.000Z',
+      },
+    ]);
+    mockProcessLocalExpirations.mockResolvedValue({
+      total_microdollars_acquired: 1_000_000,
+      microdollars_used: 500_000,
+      next_credit_expiration_at: null,
+    });
+    mockAccountBalanceMicrodollars.mockImplementation(
+      (account: { total_microdollars_acquired: number; microdollars_used: number }) =>
+        account.total_microdollars_acquired - account.microdollars_used
+    );
+
+    await expect(
+      resolveCodeReviewDispatchBilling({ owner: USER_OWNER, models: ['anthropic/claude-sonnet-4'] })
+    ).resolves.toEqual({
+      skipBalanceCheck: false,
+      reconnectRequired: false,
+      canAfford: false,
+      balanceMicrodollars: 500_000,
+    });
+    expect(mockProcessLocalExpirations).toHaveBeenCalledWith('user-1', expect.any(Date));
+  });
+
+  it('reads organization sponsorship and balance from one member balance query', async () => {
+    mockDbSelect.mockImplementation(() => {
+      throw new Error('organization billing must not issue separate owner/settings queries');
+    });
+    mockFindOrganizationMemberBalanceRow.mockResolvedValue({
+      settings: {},
+      next_credit_expiration_at: null,
+      total_microdollars_acquired: 2_000_000,
+      microdollars_used: 500_000,
+    });
+    mockOrganizationMemberBalance.mockReturnValue({
+      balanceMicrodollars: 1_500_000,
+      limitedByUserAllowance: false,
+    });
+
+    await expect(
+      resolveCodeReviewDispatchBilling({ owner: ORG_OWNER, models: ['anthropic/claude-sonnet-4'] })
+    ).resolves.toEqual({
+      skipBalanceCheck: false,
+      reconnectRequired: false,
+      canAfford: true,
+      balanceMicrodollars: 1_500_000,
+    });
+    expect(mockFindOrganizationMemberBalanceRow).toHaveBeenCalledTimes(1);
+    expect(mockFindOrganizationMemberBalanceRow).toHaveBeenCalledWith(
+      expect.anything(),
+      'org-1',
+      'user-1',
+      'daily'
+    );
+    expect(mockDbSelect).not.toHaveBeenCalled();
+  });
+
+  it('short-circuits sponsored organizations from the member balance settings', async () => {
+    mockDbSelect.mockImplementation(() => {
+      throw new Error('sponsored organization must not issue separate queries');
+    });
+    mockFindOrganizationMemberBalanceRow.mockResolvedValue({
+      settings: { oss_sponsorship_tier: 'oss' },
+      next_credit_expiration_at: '2020-01-01T00:00:00.000Z',
+    });
+
+    await expect(
+      resolveCodeReviewDispatchBilling({ owner: ORG_OWNER, models: ['anthropic/claude-sonnet-4'] })
+    ).resolves.toEqual({ skipBalanceCheck: true, reason: 'sponsored_organization' });
+    expect(mockProcessOrganizationExpirations).not.toHaveBeenCalled();
+    expect(mockDbSelect).not.toHaveBeenCalled();
+  });
+
+  it('falls back to settings for sponsorship when the member row is missing', async () => {
+    mockFindOrganizationMemberBalanceRow.mockResolvedValue(null);
+    mockDbRows([{ settings: { oss_sponsorship_tier: 'oss' } }]);
+
+    await expect(
+      resolveCodeReviewDispatchBilling({ owner: ORG_OWNER, models: ['anthropic/claude-sonnet-4'] })
+    ).resolves.toEqual({ skipBalanceCheck: true, reason: 'sponsored_organization' });
+    expect(mockDbSelect).toHaveBeenCalledTimes(1);
+    expect(mockProcessOrganizationExpirations).not.toHaveBeenCalled();
   });
 });

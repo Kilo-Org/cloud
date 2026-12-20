@@ -58,6 +58,7 @@ import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
 import { captureException } from '@sentry/nextjs';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import type { AccountLinkingSession } from '@/lib/account-linking-session';
 import {
   getAccountLinkingSession,
@@ -65,6 +66,7 @@ import {
   peekAccountLinkingSession,
 } from '@/lib/account-linking-session';
 import {
+  accountMailboxProofQuarantine,
   findUserIdByAuthProvider,
   findUserByEmail,
   findUserByEmailCaseInsensitive,
@@ -1729,11 +1731,16 @@ const baseAuthOptions = {
               );
             } else {
               const providers = await getUserAuthProviders(collision.id);
+              const quarantine = await accountMailboxProofQuarantine(collision.id);
               if (
+                !quarantine.quarantined &&
                 !providers.some(p => p.provider === 'github') &&
                 !(providers.length === 1 && providers[0].provider === 'fake-login') &&
                 (providers.length === 0 ||
-                  hasVerifiedPrimaryAddress(collision.google_user_email, providers))
+                  hasVerifiedPrimaryAddress(collision.google_user_email, providers, {
+                    servingProduction: utsBrowserSessionServingEnvironment() === 'production',
+                    handoffReceipts: quarantine.handoffReceipts,
+                  }))
               ) {
                 githubMailboxProof = await githubCallbackProvesEmail(
                   account,

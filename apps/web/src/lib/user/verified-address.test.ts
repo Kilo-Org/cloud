@@ -1,5 +1,6 @@
 import {
   hasUntrustedMailboxProof,
+  hasVerifiedPrimaryAddress,
   mailboxEnrollment,
   type MailboxMethod,
 } from './verified-address';
@@ -61,6 +62,62 @@ describe('mailboxEnrollment', () => {
       kind: 'step_up',
       providers: ['google'],
     });
+  });
+});
+
+describe('hasVerifiedPrimaryAddress', () => {
+  const observedAt = '2026-01-01T00:00:00.000Z';
+  const proof = (overrides: Record<string, unknown> = {}) => ({
+    provider: 'anaconda',
+    providerAccountId: 'anaconda-subject',
+    subject: 'anaconda-subject',
+    issuer: 'https://example.com',
+    clientId: 'client',
+    verifiedEmail: mailbox,
+    observedAt,
+    sourceEnvironment: 'production',
+    ...overrides,
+  });
+  const method = (overrides: Partial<MailboxMethod> = {}): MailboxMethod => ({
+    provider: 'anaconda',
+    email: mailbox,
+    hosted_domain: null,
+    provider_account_id: 'anaconda-subject',
+    uts_import_proof: null,
+    ...overrides,
+  });
+
+  it('keeps accepting a legacy proofless verified method', () => {
+    expect(hasVerifiedPrimaryAddress(mailbox, [method()])).toBe(true);
+  });
+
+  it('fails closed on malformed or mismatched proof observations', () => {
+    for (const invalid of [
+      { observedAt, sourceEnvironment: 'production' },
+      'not-json',
+      proof({ providerAccountId: 'other-subject' }),
+      proof({ verifiedEmail: 'someone-else@example.com' }),
+    ]) {
+      expect(
+        hasVerifiedPrimaryAddress(mailbox, [method({ uts_import_proof: invalid as never })])
+      ).toBe(false);
+    }
+  });
+
+  it('rejects a non-production proof when serving production', () => {
+    const staging = method({
+      uts_import_proof: proof({ sourceEnvironment: 'staging' }) as never,
+    });
+    expect(hasVerifiedPrimaryAddress(mailbox, [staging])).toBe(true);
+    expect(hasVerifiedPrimaryAddress(mailbox, [staging], { servingProduction: true })).toBe(false);
+  });
+
+  it('rejects a method withdrawn by an unresolved handoff receipt', () => {
+    const receiptAt = '2026-01-01T00:05:00.000Z';
+    const receipts = [{ provider: 'anaconda', providerAccountId: 'anaconda-subject', receiptAt }];
+    expect(hasVerifiedPrimaryAddress(mailbox, [method()], { handoffReceipts: receipts })).toBe(
+      false
+    );
   });
 });
 

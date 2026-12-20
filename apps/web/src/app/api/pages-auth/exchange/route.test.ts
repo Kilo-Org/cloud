@@ -27,7 +27,7 @@ import {
   isPagesMemberSearchProofFor,
   verifyPagesMemberSearchProof,
 } from '@/lib/pages-auth/pages-member-search-proof';
-import { getUserAuthProviders } from '@/lib/user';
+import { accountMailboxProofQuarantine, getUserAuthProviders } from '@/lib/user';
 import { POST } from './route';
 
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
@@ -48,6 +48,7 @@ jest.mock('@kilocode/web-shared/lib/user/uts-environment-transport', () => ({
 }));
 
 jest.mock('@/lib/user', () => ({
+  accountMailboxProofQuarantine: jest.fn(),
   getUserAuthProviders: jest.fn(),
 }));
 
@@ -60,6 +61,7 @@ jest.mock('@/lib/internal-api-auth', () => ({
 
 const mockedFindUserById = jest.mocked(findUserById);
 const mockedGetUserAuthProviders = jest.mocked(getUserAuthProviders);
+const mockedAccountMailboxProofQuarantine = jest.mocked(accountMailboxProofQuarantine);
 const mockedIsUserBlacklistedByDomain = jest.mocked(isUserBlacklistedByDomain);
 const mockedGetProfileOrganizations = jest.mocked(getProfileOrganizations);
 
@@ -111,12 +113,14 @@ function acceptSts() {
   );
 }
 
-/** Provider rows as the route reads them; `provider`, `email`, and `hosted_domain` matter. */
+/** Provider rows as the route reads them; proof and subject fields matter to mailbox proof. */
 const providerRows = (...rows: [provider: string, email: string, hostedDomain?: string | null][]) =>
   rows.map(([provider, email, hosted_domain = null]) => ({
     provider,
     email,
     hosted_domain,
+    provider_account_id: `${provider}-subject`,
+    uts_import_proof: null,
   })) as never;
 
 /**
@@ -209,6 +213,10 @@ beforeEach(() => {
   mockedGetUserAuthProviders.mockResolvedValue(
     providerRows(['google', 'ada@kilo.test', 'kilo.test'])
   );
+  mockedAccountMailboxProofQuarantine.mockResolvedValue({
+    quarantined: false,
+    handoffReceipts: [],
+  });
 });
 
 afterEach(() => {
@@ -414,6 +422,48 @@ describe('POST /api/pages-auth/exchange', () => {
         expect(user).toEqual({ id: 'user-1', name: 'Ada Lovelace', image_url: null });
         expect('verified_email' in user).toBe(false);
       });
+    });
+
+    test('leaves the key out when the account mailbox proof is quarantined', async () => {
+      mockedAccountMailboxProofQuarantine.mockResolvedValueOnce({
+        quarantined: true,
+        handoffReceipts: [],
+      });
+
+      const response = await exchange({
+        code: await codeFor(),
+        audience: PAGES_DEV,
+        state: STATE,
+      });
+
+      expect(response.status).toBe(200);
+      const { user } = await response.json();
+      expect(user).toEqual({ id: 'user-1', name: 'Ada Lovelace', image_url: null });
+      expect('verified_email' in user).toBe(false);
+    });
+
+    test('leaves the key out when an unresolved handoff receipt withdraws the proof', async () => {
+      mockedAccountMailboxProofQuarantine.mockResolvedValueOnce({
+        quarantined: false,
+        handoffReceipts: [
+          {
+            provider: 'google',
+            providerAccountId: 'google-subject',
+            receiptAt: '2026-01-01T00:05:00.000Z',
+          },
+        ],
+      });
+
+      const response = await exchange({
+        code: await codeFor(),
+        audience: PAGES_DEV,
+        state: STATE,
+      });
+
+      expect(response.status).toBe(200);
+      const { user } = await response.json();
+      expect(user).toEqual({ id: 'user-1', name: 'Ada Lovelace', image_url: null });
+      expect('verified_email' in user).toBe(false);
     });
   });
 

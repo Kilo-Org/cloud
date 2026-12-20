@@ -1,15 +1,14 @@
 import 'server-only';
-import type { user_auth_provider } from '@kilocode/db/schema';
 import {
   getDeliveredEmailAddress,
   getLowerDomainFromEmail,
 } from '@kilocode/web-shared/lib/email-address';
-import { hasVerifiedPrimaryAddress } from '@/lib/user/verified-address';
-
-type PagesVerifiedEmailProvider = Pick<
-  typeof user_auth_provider.$inferSelect,
-  'provider' | 'email' | 'hosted_domain'
->;
+import {
+  hasValidWorkosDomainMethod,
+  hasVerifiedPrimaryAddress,
+  type MailboxEnrollmentOptions,
+  type MailboxMethod,
+} from '@/lib/user/verified-address';
 
 /**
  * Whether Pages may treat `primaryEmail` as verified for invitation claims.
@@ -22,9 +21,10 @@ type PagesVerifiedEmailProvider = Pick<
  */
 export function hasPagesVerifiedPrimaryAddress(
   primaryEmail: string,
-  providers: readonly PagesVerifiedEmailProvider[]
+  providers: readonly MailboxMethod[],
+  options: MailboxEnrollmentOptions = {}
 ): boolean {
-  if (hasVerifiedPrimaryAddress(primaryEmail, providers)) return true;
+  if (hasVerifiedPrimaryAddress(primaryEmail, providers, options)) return true;
 
   const primary = getDeliveredEmailAddress(primaryEmail);
   const primaryDomain = getLowerDomainFromEmail(primary);
@@ -34,6 +34,7 @@ export function hasPagesVerifiedPrimaryAddress(
     row =>
       row.provider === 'workos' &&
       getDeliveredEmailAddress(row.email) === primary &&
-      row.hosted_domain === primaryDomain
+      row.hosted_domain === primaryDomain &&
+      hasValidWorkosDomainMethod(row, options)
   );
 }

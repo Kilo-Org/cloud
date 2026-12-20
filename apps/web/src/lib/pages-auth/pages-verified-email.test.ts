@@ -1,20 +1,32 @@
 import type { AuthProviderId } from '@kilocode/db/schema-types';
+import type { MailboxMethod } from '@/lib/user/verified-address';
 import { hasPagesVerifiedPrimaryAddress } from './pages-verified-email';
-
-type ProviderRow = {
-  provider: AuthProviderId;
-  email: string;
-  hosted_domain: string | null;
-};
 
 const row = (
   provider: AuthProviderId,
   email: string,
-  hosted_domain: string | null = null
-): ProviderRow => ({
+  hosted_domain: string | null = null,
+  overrides: Partial<MailboxMethod> = {}
+): MailboxMethod => ({
   provider,
   email,
   hosted_domain,
+  provider_account_id: `${provider}-subject`,
+  uts_import_proof: null,
+  ...overrides,
+});
+
+const proof = (overrides: Record<string, unknown> = {}) => ({
+  provider: 'google',
+  providerAccountId: 'google-subject',
+  subject: 'google-subject',
+  issuer: 'https://accounts.google.com',
+  clientId: 'client',
+  googleHostedDomain: 'kilo.test',
+  verifiedEmail: 'ada@kilo.test',
+  observedAt: '2026-01-01T00:00:00.000Z',
+  sourceEnvironment: 'production',
+  ...overrides,
 });
 
 describe('hasPagesVerifiedPrimaryAddress', () => {
@@ -87,6 +99,90 @@ describe('hasPagesVerifiedPrimaryAddress', () => {
   ])('returns false when primaryEmail has %s', (_label, primaryEmail, hostedDomain) => {
     expect(
       hasPagesVerifiedPrimaryAddress(primaryEmail, [row('workos', primaryEmail, hostedDomain)])
+    ).toBe(false);
+  });
+
+  it('fails closed on malformed proofs instead of falling back to provider or domain verification', () => {
+    for (const rowWithProof of [
+      row('google', 'ada@kilo.test', 'kilo.test', {
+        uts_import_proof: 'not-json' as never,
+      }),
+      row('workos', 'ada@kilo.test', 'kilo.test', {
+        uts_import_proof: { observedAt: '2026-01-01T00:00:00.000Z' } as never,
+      }),
+    ]) {
+      expect(hasPagesVerifiedPrimaryAddress('ada@kilo.test', [rowWithProof])).toBe(false);
+    }
+  });
+
+  it('rejects a non-production proof when serving production', () => {
+    const staging = row('google', 'ada@kilo.test', 'kilo.test', {
+      uts_import_proof: proof({ sourceEnvironment: 'staging' }) as never,
+    });
+    expect(hasPagesVerifiedPrimaryAddress('ada@kilo.test', [staging])).toBe(true);
+    expect(
+      hasPagesVerifiedPrimaryAddress('ada@kilo.test', [staging], { servingProduction: true })
+    ).toBe(false);
+  });
+
+  it('accepts a domain-verified WorkOS row carrying a valid WorkOS proof', () => {
+    const workosProof = proof({
+      provider: 'workos',
+      providerAccountId: 'workos-subject',
+      subject: 'workos-subject',
+      issuer: 'https://api.workos.com',
+      verifiedEmail: null,
+      workosConnectionId: 'conn_1',
+      workosOrganizationId: 'org_1',
+      googleHostedDomain: undefined,
+    });
+    const valid = row('workos', 'ada@kilo.test', 'kilo.test', {
+      uts_import_proof: workosProof as never,
+    });
+    expect(hasPagesVerifiedPrimaryAddress('ada@kilo.test', [valid])).toBe(true);
+    expect(
+      hasPagesVerifiedPrimaryAddress('ada@kilo.test', [valid], { servingProduction: true })
+    ).toBe(true);
+
+    const staging = row('workos', 'ada@kilo.test', 'kilo.test', {
+      uts_import_proof: { ...workosProof, sourceEnvironment: 'staging' } as never,
+    });
+    expect(
+      hasPagesVerifiedPrimaryAddress('ada@kilo.test', [staging], { servingProduction: true })
+    ).toBe(false);
+  });
+
+  it('rejects provider and domain-verified rows withdrawn by an unresolved handoff receipt', () => {
+    const receipts = [
+      {
+        provider: 'google',
+        providerAccountId: 'google-subject',
+        receiptAt: '2026-01-01T00:05:00.000Z',
+      },
+    ];
+    expect(
+      hasPagesVerifiedPrimaryAddress(
+        'ada@kilo.test',
+        [row('google', 'ada@kilo.test', 'kilo.test')],
+        {
+          handoffReceipts: receipts,
+        }
+      )
+    ).toBe(false);
+    expect(
+      hasPagesVerifiedPrimaryAddress(
+        'ada@kilo.test',
+        [row('workos', 'ada@kilo.test', 'kilo.test')],
+        {
+          handoffReceipts: [
+            {
+              provider: 'workos',
+              providerAccountId: 'workos-subject',
+              receiptAt: '2026-01-01T00:05:00.000Z',
+            },
+          ],
+        }
+      )
     ).toBe(false);
   });
 });

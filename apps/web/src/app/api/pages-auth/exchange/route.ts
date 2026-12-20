@@ -8,6 +8,7 @@ import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { validHttpsImageUrl } from '@/lib/user/profile-image-url';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
+import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import { PAGES_DEV_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
@@ -21,7 +22,7 @@ import {
   type PagesMemberSearchBrowserSso,
 } from '@/lib/pages-auth/pages-member-search-proof';
 import { hasPagesVerifiedPrimaryAddress } from '@/lib/pages-auth/pages-verified-email';
-import { getUserAuthProviders } from '@/lib/user';
+import { accountMailboxProofQuarantine, getUserAuthProviders } from '@/lib/user';
 
 const CodeExchangeSchema = z.object({
   code: z.string().min(1).max(2048),
@@ -234,11 +235,17 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
     return refuse(403, 'account_unavailable');
   }
 
-  const [organizations, providers] = await Promise.all([
+  const [organizations, providers, quarantine] = await Promise.all([
     getProfileOrganizations(user.id, { excludeAccessBlocked: true }),
     getUserAuthProviders(user.id),
+    accountMailboxProofQuarantine(user.id),
   ]);
-  const verified = hasPagesVerifiedPrimaryAddress(user.google_user_email, providers);
+  const verified =
+    !quarantine.quarantined &&
+    hasPagesVerifiedPrimaryAddress(user.google_user_email, providers, {
+      servingProduction: utsBrowserSessionServingEnvironment() === 'production',
+      handoffReceipts: quarantine.handoffReceipts,
+    });
   const imageUrl = validHttpsImageUrl(user.google_user_image_url);
   const capabilities = pagesDirectoryCapabilities();
   const memberSearchProof = capabilities.includes('member_search')

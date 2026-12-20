@@ -26,13 +26,10 @@ import { verifiedProviderEmail } from '@kilocode/web-shared/lib/user/verified-pr
  */
 export function hasVerifiedPrimaryAddress(
   primaryEmail: string,
-  providers: readonly Pick<
-    typeof user_auth_provider.$inferSelect,
-    'provider' | 'email' | 'hosted_domain'
-  >[]
+  providers: readonly MailboxMethod[],
+  options: MailboxEnrollmentOptions = {}
 ): boolean {
-  const primary = getDeliveredEmailAddress(primaryEmail);
-  return providers.some(provider => verifiedProviderEmail(provider) === primary);
+  return hasProvenPrimaryAddress(primaryEmail, providers, options);
 }
 
 export type MailboxMethod = Pick<
@@ -149,6 +146,31 @@ export function hasUntrustedMailboxProof(
     if (method.uts_import_proof !== null) return provenMethodEmail(method, options) !== primary;
     return withdrawnByHandoff(method, null, receipts);
   });
+}
+
+/**
+ * Whether a domain-verified WorkOS SSO method carries either no proof observation or a complete,
+ * current WorkOS proof for its own subject. A WorkOS proof records no mailbox claim, so pages
+ * verification relies on the verified domain; an invalid or withdrawn observation still fails
+ * closed instead of falling back to that domain.
+ */
+export function hasValidWorkosDomainMethod(
+  method: MailboxMethod,
+  options: MailboxEnrollmentOptions = {}
+): boolean {
+  const receipts = options.handoffReceipts ?? [];
+  if (method.uts_import_proof === null) {
+    return !withdrawnByHandoff(method, null, receipts);
+  }
+  const parsed = utsAuthMethodProofSchema.safeParse(method.uts_import_proof);
+  if (!parsed.success) return false;
+  const proof = parsed.data;
+  if (method.provider !== 'workos' || proof.provider !== 'workos') return false;
+  if (proof.providerAccountId !== method.provider_account_id) return false;
+  if (!subjectMatches(method, proof.subject)) return false;
+  if (withdrawnByHandoff(method, proof, receipts)) return false;
+  if (options.servingProduction && proof.sourceEnvironment !== 'production') return false;
+  return true;
 }
 
 /**

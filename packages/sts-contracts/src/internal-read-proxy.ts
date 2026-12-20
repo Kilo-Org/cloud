@@ -411,15 +411,23 @@ export function serviceResultHttpStatus(
   }
 }
 
+export const INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX = 'internal-read-proxy:';
+export const INTERNAL_READ_PROXY_AUDIT_SOURCE_PREFIX = 'kilo:internal-read-proxy:';
+export const INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX = 'ai.kilo.internal_read_proxy.';
+
+export function internalReadProxyAuditSource(environment: 'production' | 'development'): string {
+  return `${INTERNAL_READ_PROXY_AUDIT_SOURCE_PREFIX}${environment}`;
+}
+
 export const INTERNAL_READ_PROXY_AUDIT_EVENT_TYPES = [
-  'ai.kilo.internal_read_proxy.token.issued',
-  'ai.kilo.internal_read_proxy.token.revoked',
-  'ai.kilo.internal_read_proxy.token.denied',
-  'ai.kilo.internal_read_proxy.subject.revoked',
-  'ai.kilo.internal_read_proxy.query.admitted',
-  'ai.kilo.internal_read_proxy.query.executed',
-  'ai.kilo.internal_read_proxy.query.denied',
-  'ai.kilo.internal_read_proxy.query.failed',
+  `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}token.issued`,
+  `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}token.revoked`,
+  `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}token.denied`,
+  `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}subject.revoked`,
+  `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}query.admitted`,
+  `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}query.executed`,
+  `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}query.denied`,
+  `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}query.failed`,
 ] as const;
 export type InternalReadProxyAuditEventType =
   (typeof INTERNAL_READ_PROXY_AUDIT_EVENT_TYPES)[number];
@@ -430,9 +438,9 @@ const INTERNAL_READ_PROXY_AUDIT_TYPES: Record<string, true> = Object.fromEntries
 
 export const INTERNAL_READ_PROXY_AUDIT_STREAMS = {
   ledger: (environment: 'production' | 'development', service: InternalReadProxyKnownService) =>
-    `internal-read-proxy:${environment}:ledger:${service}`,
+    `${INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX}${environment}:ledger:${service}`,
   query: (environment: 'production' | 'development', shard: 0 | 1 | 2 | 3) =>
-    `internal-read-proxy:${environment}:query:${shard}`,
+    `${INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX}${environment}:query:${shard}`,
 } as const;
 
 const LEDGER_STREAM_RE = new RegExp(`^ledger:(${INTERNAL_READ_PROXY_KNOWN_SERVICES.join('|')})$`);

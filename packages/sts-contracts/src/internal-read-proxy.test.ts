@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest';
 import type { AuditEvent } from './audit';
 import { OCSF_API_ACTIVITY, OCSF_CLASS } from './audit';
 import {
+  INTERNAL_READ_PROXY_AUDIT_EVENT_TYPES,
+  INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX,
+  INTERNAL_READ_PROXY_AUDIT_SOURCE_PREFIX,
   INTERNAL_READ_PROXY_AUDIT_STREAMS,
+  INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX,
   INTERNAL_READ_PROXY_DB_MAX_ROWS,
   INTERNAL_READ_PROXY_DB_MAX_TIMEOUT_MS,
   INTERNAL_READ_PROXY_KNOWN_SERVICES,
@@ -12,6 +16,7 @@ import {
   InternalReadProxyMintRequestSchema,
   InternalReadProxyServiceErrorSchema,
   InternalReadProxyTokenNameSchema,
+  internalReadProxyAuditSource,
   isInternalReadProxyAuditEvent,
   isInternalReadProxyServiceEnabled,
   isValidInternalReadProxyStreamRest,
@@ -400,6 +405,32 @@ describe('internal-read-proxy contracts', () => {
         durationMs: 5,
       }).success
     ).toBe(false);
+  });
+
+  it('derives audit streams, sources, and event types from canonical prefixes', () => {
+    expect(INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX).toBe('internal-read-proxy:');
+    expect(INTERNAL_READ_PROXY_AUDIT_SOURCE_PREFIX).toBe('kilo:internal-read-proxy:');
+    expect(INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX).toBe('ai.kilo.internal_read_proxy.');
+    for (const environment of ['production', 'development'] as const) {
+      expect(internalReadProxyAuditSource(environment)).toBe(
+        `${INTERNAL_READ_PROXY_AUDIT_SOURCE_PREFIX}${environment}`
+      );
+      expect(
+        INTERNAL_READ_PROXY_AUDIT_STREAMS.query(environment, 0).startsWith(
+          INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX
+        )
+      ).toBe(true);
+    }
+    for (const service of INTERNAL_READ_PROXY_KNOWN_SERVICES) {
+      expect(
+        INTERNAL_READ_PROXY_AUDIT_STREAMS.ledger('production', service).startsWith(
+          INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX
+        )
+      ).toBe(true);
+    }
+    for (const type of INTERNAL_READ_PROXY_AUDIT_EVENT_TYPES) {
+      expect(type.startsWith(INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX)).toBe(true);
+    }
   });
 
   it('validates proxy streams and rejects forbidden audit attributes', () => {

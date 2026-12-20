@@ -1,7 +1,10 @@
 import {
+  type INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX,
+  internalReadProxyAuditSource,
   OCSF_API_ACTIVITY,
   OCSF_CLASS,
   type AuditEvent,
+  type InternalReadProxyAuditEventType,
   type InternalReadProxyKnownService,
 } from '@kilocode/sts-contracts';
 import type { ProxyConfig } from './env';
@@ -42,13 +45,14 @@ export function queryAuditShard(tokenId: string): 0 | 1 | 2 | 3 {
   return (acc & 3) as 0 | 1 | 2 | 3;
 }
 
+type QueryAuditEventType = Extract<
+  InternalReadProxyAuditEventType,
+  `${typeof INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}query.${string}`
+>;
+
 export function buildQueryAuditEvent(
   config: ProxyConfig,
-  type:
-    | 'ai.kilo.internal_read_proxy.query.admitted'
-    | 'ai.kilo.internal_read_proxy.query.executed'
-    | 'ai.kilo.internal_read_proxy.query.denied'
-    | 'ai.kilo.internal_read_proxy.query.failed',
+  type: QueryAuditEventType,
   outcome: 'success' | 'failure' | 'denied',
   actor: AuditEvent['data']['actor'],
   attributes: AuditEvent['data']['attributes']
@@ -56,7 +60,7 @@ export function buildQueryAuditEvent(
   return {
     specversion: '1.0',
     id: crypto.randomUUID(),
-    source: `kilo:internal-read-proxy:${config.environment}`,
+    source: internalReadProxyAuditSource(config.environment),
     type,
     time: new Date().toISOString(),
     datacontenttype: 'application/json',

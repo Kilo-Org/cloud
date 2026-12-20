@@ -50,11 +50,29 @@ const mockUpdateWhere = jest.fn(() => ({ returning: mockUpdateReturning }));
 const mockUpdateSet = jest.fn(() => ({ where: mockUpdateWhere }));
 const mockUpdate = jest.fn(() => ({ set: mockUpdateSet }));
 
-const dbMock = {
+type DbMock = {
+  select: (selection?: unknown) => unknown;
+  insert: (table: unknown) => ReturnType<typeof mockInsert>;
+  update: () => ReturnType<typeof mockUpdate>;
+  execute: (query: unknown) => ReturnType<typeof mockExecute>;
+  transaction: <T>(callback: (tx: DbMock) => Promise<T>) => Promise<T>;
+  query: {
+    impact_conversion_reports: {
+      findFirst: () => ReturnType<typeof mockFindFirst>;
+    };
+  };
+};
+
+const mockTransaction = jest.fn(
+  async (callback: (tx: DbMock) => Promise<unknown>): Promise<unknown> => callback(dbMock)
+);
+
+const dbMock: DbMock = {
   select: (selection?: unknown) => mockSelect(selection),
   insert: (table: unknown) => mockInsert(table),
   update: () => mockUpdate(),
   execute: (query: unknown) => mockExecute(query),
+  transaction: <T>(callback: (tx: DbMock) => Promise<T>) => mockTransaction(callback) as Promise<T>,
   query: {
     impact_conversion_reports: {
       findFirst: () => mockFindFirst(),
@@ -119,6 +137,10 @@ beforeEach(() => {
   mockUpdateReturning.mockResolvedValue([]);
   mockExecute.mockReset();
   mockExecute.mockImplementation(async () => ({ rows: [] }));
+  mockTransaction.mockReset();
+  mockTransaction.mockImplementation(
+    async (callback: (tx: DbMock) => Promise<unknown>): Promise<unknown> => callback(dbMock)
+  );
   mockSelect = jest.fn((selection?: unknown) => {
     const isStatusSelection =
       typeof selection === 'object' &&
@@ -272,6 +294,7 @@ describe('queued outbox dispatch locking and batching', () => {
       {
         id: 'redemption-1',
         reward_id: 'reward-1',
+        beneficiary_user_id: 'user-1',
         impact_reward_id: null,
         request_payload: redemptionRequestPayload('first@example.com'),
         attempt_count: 0,
@@ -280,6 +303,7 @@ describe('queued outbox dispatch locking and batching', () => {
       {
         id: 'redemption-2',
         reward_id: 'reward-2',
+        beneficiary_user_id: 'user-2',
         impact_reward_id: 'impact-persisted-2',
         request_payload: redemptionRequestPayload('second@example.com'),
         attempt_count: 1,
@@ -297,7 +321,11 @@ describe('queued outbox dispatch locking and batching', () => {
         events.push('claim');
         return { rows: claimedRows };
       }
-      if (text.includes('set_lookup_response_payload')) {
+      if (text.includes('pg_advisory_xact_lock')) {
+        events.push('lock');
+      } else if (text.includes('SELECT "impact_advocate_reward_redemptions"."id"')) {
+        events.push('load-reserved');
+      } else if (text.includes('set_lookup_response_payload')) {
         events.push('final');
       } else if (text.includes('lookup_response_payload = v.lookup_response_payload')) {
         events.push('pre-redeem');
@@ -373,17 +401,35 @@ describe('queued outbox dispatch locking and batching', () => {
     expect(claimQuery).toBeDefined();
     expect(claimQuery?.text).toContain('impact_advocate_reward_redemptions');
 
+    expect(mockTransaction).toHaveBeenCalledTimes(1);
+    const lockQuery = executedQueries.find(query => query.text.includes('pg_advisory_xact_lock'));
+    expect(lockQuery).toBeDefined();
+    expect(lockQuery?.text).toContain('WITH ordered_locks AS MATERIALIZED');
+    expect(lockQuery?.text).toContain('ORDER BY lock_id');
+    expect(lockQuery?.params).toEqual([
+      `impact-advocate-reward-selection:${ImpactAdvocateProgramKey.KiloPass}:first@example.com`,
+    ]);
+
+    const reservationQuery = executedQueries.find(query =>
+      query.text.includes('SELECT "impact_advocate_reward_redemptions"."id"')
+    );
+    expect(reservationQuery).toBeDefined();
+    expect(reservationQuery?.params).toEqual(['user-1']);
+
     const preRedeemQuery = executedQueries.find(query =>
       query.text.includes('lookup_response_payload = v.lookup_response_payload')
     );
     expect(preRedeemQuery).toBeDefined();
     expect(preRedeemQuery?.text).toContain('updated_at = now()');
+    expect(preRedeemQuery?.text).toContain("btrim(redemption.impact_reward_id) = ''");
     expect(preRedeemQuery?.params).toContain('redemption-1');
     expect(preRedeemQuery?.params).toContain('impact-selected-1');
     expect(preRedeemQuery?.params).not.toContain('redemption-2');
     expect(preRedeemQuery?.params).not.toContain('impact-persisted-2');
 
-    expect(events.indexOf('pre-redeem')).toBeGreaterThan(-1);
+    expect(events.indexOf('lock')).toBeGreaterThan(events.indexOf('claim'));
+    expect(events.indexOf('load-reserved')).toBeGreaterThan(events.indexOf('lock'));
+    expect(events.indexOf('pre-redeem')).toBeGreaterThan(events.indexOf('load-reserved'));
     expect(events.indexOf('pre-redeem')).toBeLessThan(
       events.findIndex(event => event.startsWith('redeem:'))
     );
@@ -401,7 +447,7 @@ describe('queued outbox dispatch locking and batching', () => {
       'COALESCE(v.impact_reward_id, redemption.impact_reward_id)'
     );
     expect(finalUpdate?.params.filter(value => value === 'redeemed')).toHaveLength(2);
-    expect(mockExecute).toHaveBeenCalledTimes(3);
+    expect(mockExecute).toHaveBeenCalledTimes(5);
   });
 
   test('assigns distinct Impact rewards to queued rows for the same advocate', async () => {
@@ -411,6 +457,7 @@ describe('queued outbox dispatch locking and batching', () => {
       {
         id: 'redemption-a',
         reward_id: 'reward-a',
+        beneficiary_user_id: 'user-shared',
         impact_reward_id: null,
         request_payload: redemptionRequestPayload('shared@example.com'),
         attempt_count: 0,
@@ -419,6 +466,7 @@ describe('queued outbox dispatch locking and batching', () => {
       {
         id: 'redemption-b',
         reward_id: 'reward-b',
+        beneficiary_user_id: 'user-shared',
         impact_reward_id: null,
         request_payload: redemptionRequestPayload('shared@example.com'),
         attempt_count: 0,
@@ -489,6 +537,7 @@ describe('queued outbox dispatch locking and batching', () => {
       {
         id: 'redemption-persisted',
         reward_id: 'reward-persisted',
+        beneficiary_user_id: 'user-shared',
         impact_reward_id: 'impact-persisted',
         request_payload: redemptionRequestPayload('shared@example.com'),
         attempt_count: 1,
@@ -497,6 +546,7 @@ describe('queued outbox dispatch locking and batching', () => {
       {
         id: 'redemption-new',
         reward_id: 'reward-new',
+        beneficiary_user_id: 'user-shared',
         impact_reward_id: null,
         request_payload: redemptionRequestPayload('shared@example.com'),
         attempt_count: 0,
@@ -558,6 +608,264 @@ describe('queued outbox dispatch locking and batching', () => {
     expect(preRedeemQuery?.params).not.toContain('redemption-persisted');
   });
 
+  test('excludes a persisted Impact reward from sibling rows waiting in retry backoff', async () => {
+    const dialect = new PgDialect();
+    const executedQueries: Array<{ text: string; params: unknown[] }> = [];
+    const claimedRows = [
+      {
+        id: 'redemption-new',
+        reward_id: 'reward-new',
+        beneficiary_user_id: 'user-shared',
+        impact_reward_id: null,
+        request_payload: redemptionRequestPayload('shared@example.com'),
+        attempt_count: 0,
+        created_at: '2026-01-02T00:00:00.000Z',
+      },
+    ];
+    mockStatusRows = [{ id: 'reward-new', status: ImpactReferralRewardStatus.Pending }];
+    mockExecute.mockImplementation(async (query: unknown) => {
+      const { sql: text, params } = dialect.sqlToQuery(query as SQL);
+      executedQueries.push({ text, params });
+      if (text.includes('FOR UPDATE SKIP LOCKED')) return { rows: claimedRows };
+      if (text.includes('SELECT "impact_advocate_reward_redemptions"."id"')) {
+        return {
+          rows: [
+            {
+              id: 'redemption-backoff',
+              impact_reward_id: 'impact-persisted',
+              request_payload: redemptionRequestPayload('shared@example.com'),
+            },
+          ],
+        };
+      }
+      return { rows: [] };
+    });
+
+    const { sendImpactAdvocateRewardLookupPayload, sendImpactAdvocateRewardRedemptionPayload } =
+      jest.requireMock('@/lib/impact/advocate');
+    sendImpactAdvocateRewardLookupPayload.mockResolvedValue({
+      ok: true,
+      statusCode: 200,
+      responseBody: 'lookup-shared',
+      rewards: [
+        {
+          id: 'impact-persisted',
+          type: 'CREDIT',
+          status: 'AVAILABLE',
+          unit: 'Kilo Pass Bonus Credits',
+          amount: 24.5,
+        },
+        {
+          id: 'impact-fresh',
+          type: 'CREDIT',
+          status: 'AVAILABLE',
+          unit: 'Kilo Pass Bonus Credits',
+          amount: 24.5,
+        },
+      ],
+    });
+    sendImpactAdvocateRewardRedemptionPayload.mockResolvedValue({
+      ok: true,
+      statusCode: 200,
+      responseBody: 'redeemed',
+    });
+
+    const summary = await dispatchQueuedImpactAdvocateRewardRedemptions({ limit: 10 });
+
+    expect(summary).toEqual({ claimed: 1, redeemed: 1, retried: 0, failed: 0 });
+    expect(mockTransaction).toHaveBeenCalledTimes(1);
+    const redeemedRewardIds = sendImpactAdvocateRewardRedemptionPayload.mock.calls.map(
+      ([payload]: [{ rewardId: string }]) => payload.rewardId
+    );
+    expect(redeemedRewardIds).toEqual(['impact-fresh']);
+
+    const reservationQuery = executedQueries.find(query =>
+      query.text.includes('SELECT "impact_advocate_reward_redemptions"."id"')
+    );
+    expect(reservationQuery).toBeDefined();
+    expect(reservationQuery?.params).toEqual(['user-shared']);
+  });
+
+  test('retries instead of double-redeeming when a backoff sibling already reserved the only reward', async () => {
+    const dialect = new PgDialect();
+    const executedQueries: Array<{ text: string; params: unknown[] }> = [];
+    const claimedRows = [
+      {
+        id: 'redemption-new',
+        reward_id: 'reward-new',
+        beneficiary_user_id: 'user-shared',
+        impact_reward_id: null,
+        request_payload: redemptionRequestPayload('shared@example.com'),
+        attempt_count: 0,
+        created_at: '2026-01-02T00:00:00.000Z',
+      },
+    ];
+    mockStatusRows = [{ id: 'reward-new', status: ImpactReferralRewardStatus.Pending }];
+    mockExecute.mockImplementation(async (query: unknown) => {
+      const { sql: text, params } = dialect.sqlToQuery(query as SQL);
+      executedQueries.push({ text, params });
+      if (text.includes('FOR UPDATE SKIP LOCKED')) return { rows: claimedRows };
+      if (text.includes('SELECT "impact_advocate_reward_redemptions"."id"')) {
+        return {
+          rows: [
+            {
+              id: 'redemption-backoff',
+              impact_reward_id: 'impact-only',
+              request_payload: redemptionRequestPayload('shared@example.com'),
+            },
+          ],
+        };
+      }
+      return { rows: [] };
+    });
+
+    const { sendImpactAdvocateRewardLookupPayload, sendImpactAdvocateRewardRedemptionPayload } =
+      jest.requireMock('@/lib/impact/advocate');
+    sendImpactAdvocateRewardLookupPayload.mockResolvedValue({
+      ok: true,
+      statusCode: 200,
+      responseBody: 'lookup-shared',
+      rewards: [
+        {
+          id: 'impact-only',
+          type: 'CREDIT',
+          status: 'AVAILABLE',
+          unit: 'Kilo Pass Bonus Credits',
+          amount: 24.5,
+        },
+      ],
+    });
+
+    const summary = await dispatchQueuedImpactAdvocateRewardRedemptions({ limit: 10 });
+
+    expect(summary).toEqual({ claimed: 1, redeemed: 0, retried: 1, failed: 0 });
+    expect(sendImpactAdvocateRewardRedemptionPayload).not.toHaveBeenCalled();
+    expect(
+      executedQueries.find(query =>
+        query.text.includes('lookup_response_payload = v.lookup_response_payload')
+      )
+    ).toBeUndefined();
+    const finalUpdate = executedQueries.find(query =>
+      query.text.includes('set_lookup_response_payload')
+    );
+    expect(finalUpdate?.params).toContain(ImpactAdvocateRewardRedemptionState.Retrying);
+    expect(
+      finalUpdate?.params.some(value => String(value).includes('impact_reward_not_found'))
+    ).toBe(true);
+  });
+
+  test('reuses an Impact reward ID concurrently persisted for the same row under the lock', async () => {
+    const dialect = new PgDialect();
+    const executedQueries: Array<{ text: string; params: unknown[] }> = [];
+    const claimedRows = [
+      {
+        id: 'redemption-raced',
+        reward_id: 'reward-raced',
+        beneficiary_user_id: 'user-raced',
+        impact_reward_id: null,
+        request_payload: redemptionRequestPayload('raced@example.com'),
+        attempt_count: 1,
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+    ];
+    mockStatusRows = [{ id: 'reward-raced', status: ImpactReferralRewardStatus.Pending }];
+    mockExecute.mockImplementation(async (query: unknown) => {
+      const { sql: text, params } = dialect.sqlToQuery(query as SQL);
+      executedQueries.push({ text, params });
+      if (text.includes('FOR UPDATE SKIP LOCKED')) return { rows: claimedRows };
+      if (text.includes('SELECT "impact_advocate_reward_redemptions"."id"')) {
+        return {
+          rows: [
+            {
+              id: 'redemption-raced',
+              impact_reward_id: 'impact-already-assigned',
+              request_payload: redemptionRequestPayload('raced@example.com'),
+            },
+          ],
+        };
+      }
+      return { rows: [] };
+    });
+
+    const { sendImpactAdvocateRewardLookupPayload, sendImpactAdvocateRewardRedemptionPayload } =
+      jest.requireMock('@/lib/impact/advocate');
+    sendImpactAdvocateRewardLookupPayload.mockResolvedValue({
+      ok: true,
+      statusCode: 200,
+      responseBody: 'lookup-raced',
+      rewards: [
+        {
+          id: 'impact-second-choice',
+          type: 'CREDIT',
+          status: 'AVAILABLE',
+          unit: 'Kilo Pass Bonus Credits',
+          amount: 24.5,
+        },
+      ],
+    });
+    sendImpactAdvocateRewardRedemptionPayload.mockResolvedValue({
+      ok: false,
+      failureKind: 'http_4xx',
+      statusCode: 400,
+      responseBody: 'already redeemed',
+      error: 'already redeemed',
+    });
+
+    const summary = await dispatchQueuedImpactAdvocateRewardRedemptions({ limit: 10 });
+
+    expect(summary).toEqual({ claimed: 1, redeemed: 1, retried: 0, failed: 0 });
+    expect(sendImpactAdvocateRewardRedemptionPayload).toHaveBeenCalledWith(
+      { rewardId: 'impact-already-assigned', amount: 24.5, unit: 'Kilo Pass Bonus Credits' },
+      { programKey: ImpactAdvocateProgramKey.KiloPass }
+    );
+    expect(
+      executedQueries.find(query =>
+        query.text.includes('lookup_response_payload = v.lookup_response_payload')
+      )
+    ).toBeUndefined();
+  });
+
+  test('skips selection locking when every claimed row already has a persisted reward ID', async () => {
+    const dialect = new PgDialect();
+    const claimedRows = [
+      {
+        id: 'redemption-persisted',
+        reward_id: 'reward-persisted',
+        beneficiary_user_id: 'user-persisted',
+        impact_reward_id: 'impact-persisted',
+        request_payload: redemptionRequestPayload('persisted@example.com'),
+        attempt_count: 1,
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+    ];
+    mockStatusRows = [{ id: 'reward-persisted', status: ImpactReferralRewardStatus.Pending }];
+    mockExecute.mockImplementation(async (query: unknown) => {
+      const { sql: text } = dialect.sqlToQuery(query as SQL);
+      if (text.includes('FOR UPDATE SKIP LOCKED')) return { rows: claimedRows };
+      return { rows: [] };
+    });
+
+    const { sendImpactAdvocateRewardLookupPayload, sendImpactAdvocateRewardRedemptionPayload } =
+      jest.requireMock('@/lib/impact/advocate');
+    sendImpactAdvocateRewardLookupPayload.mockResolvedValue({
+      ok: true,
+      statusCode: 200,
+      responseBody: 'lookup-persisted',
+      rewards: [],
+    });
+    sendImpactAdvocateRewardRedemptionPayload.mockResolvedValue({
+      ok: true,
+      statusCode: 200,
+      responseBody: 'redeemed',
+    });
+
+    const summary = await dispatchQueuedImpactAdvocateRewardRedemptions({ limit: 10 });
+
+    expect(summary).toEqual({ claimed: 1, redeemed: 1, retried: 0, failed: 0 });
+    expect(mockTransaction).not.toHaveBeenCalled();
+    expect(mockExecute).toHaveBeenCalledTimes(2);
+  });
+
   test('persists completed rows when another redemption worker rejects unexpectedly', async () => {
     const dialect = new PgDialect();
     const executedQueries: Array<{ text: string; params: unknown[] }> = [];
@@ -565,6 +873,7 @@ describe('queued outbox dispatch locking and batching', () => {
       {
         id: 'redemption-fail',
         reward_id: 'reward-fail',
+        beneficiary_user_id: 'user-fail',
         impact_reward_id: null,
         request_payload: redemptionRequestPayload('fail@example.com'),
         attempt_count: 0,
@@ -573,6 +882,7 @@ describe('queued outbox dispatch locking and batching', () => {
       {
         id: 'redemption-ok',
         reward_id: 'reward-ok',
+        beneficiary_user_id: 'user-ok',
         impact_reward_id: null,
         request_payload: redemptionRequestPayload('ok@example.com'),
         attempt_count: 0,
@@ -637,6 +947,7 @@ describe('queued outbox dispatch locking and batching', () => {
       {
         id: 'red-invalid',
         reward_id: 'reward-invalid',
+        beneficiary_user_id: 'user-invalid',
         impact_reward_id: null,
         request_payload: { programKey: ImpactAdvocateProgramKey.KiloClaw },
         attempt_count: 0,
@@ -645,6 +956,7 @@ describe('queued outbox dispatch locking and batching', () => {
       {
         id: 'red-missing',
         reward_id: 'reward-missing',
+        beneficiary_user_id: 'user-missing',
         impact_reward_id: null,
         request_payload: redemptionRequestPayload('missing@example.com'),
         attempt_count: 0,
@@ -653,6 +965,7 @@ describe('queued outbox dispatch locking and batching', () => {
       {
         id: 'red-no-reward',
         reward_id: 'reward-nr',
+        beneficiary_user_id: 'user-nr',
         impact_reward_id: null,
         request_payload: redemptionRequestPayload('noreward@example.com'),
         attempt_count: 0,
@@ -661,6 +974,7 @@ describe('queued outbox dispatch locking and batching', () => {
       {
         id: 'red-lookup-400',
         reward_id: 'reward-l400',
+        beneficiary_user_id: 'user-l400',
         impact_reward_id: null,
         request_payload: redemptionRequestPayload('lookup400@example.com'),
         attempt_count: 0,
@@ -669,6 +983,7 @@ describe('queued outbox dispatch locking and batching', () => {
       {
         id: 'red-lookup-500',
         reward_id: 'reward-l500',
+        beneficiary_user_id: 'user-l500',
         impact_reward_id: null,
         request_payload: redemptionRequestPayload('lookup500@example.com'),
         attempt_count: 0,
@@ -677,6 +992,7 @@ describe('queued outbox dispatch locking and batching', () => {
       {
         id: 'red-redeem-400',
         reward_id: 'reward-r400',
+        beneficiary_user_id: 'user-r400',
         impact_reward_id: null,
         request_payload: redemptionRequestPayload('redeem400@example.com'),
         attempt_count: 0,
@@ -685,6 +1001,7 @@ describe('queued outbox dispatch locking and batching', () => {
       {
         id: 'red-redeem-500',
         reward_id: 'reward-r500',
+        beneficiary_user_id: 'user-r500',
         impact_reward_id: null,
         request_payload: redemptionRequestPayload('redeem500@example.com'),
         attempt_count: 0,
@@ -693,6 +1010,7 @@ describe('queued outbox dispatch locking and batching', () => {
       {
         id: 'red-already',
         reward_id: 'reward-already',
+        beneficiary_user_id: 'user-already',
         impact_reward_id: 'already-redeemed',
         request_payload: redemptionRequestPayload('already@example.com'),
         attempt_count: 1,

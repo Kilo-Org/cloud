@@ -427,10 +427,22 @@ function settleWithConcurrency<T, R>(
 type ClaimedImpactAdvocateRewardRedemptionRow = {
   id: string;
   reward_id: string;
+  beneficiary_user_id: string;
   impact_reward_id: string | null;
   request_payload: unknown;
   attempt_count: number;
   created_at: string | Date;
+};
+
+type ReadyImpactAdvocateLookup = {
+  candidate: {
+    row: ClaimedImpactAdvocateRewardRedemptionRow;
+    attemptCount: number;
+    payload: ImpactAdvocateRewardRedemptionRequestPayload;
+  };
+  impactRewardId: string;
+  persistedImpactRewardId: string | null;
+  lookupResult: ImpactAdvocateDispatchResult;
 };
 
 type ImpactAdvocateRewardRedemptionCompletion = {
@@ -501,7 +513,110 @@ function buildRewardRedemptionFailureCompletion(params: {
   };
 }
 
+const IMPACT_ADVOCATE_REWARD_SELECTION_LOCK_PREFIX = 'impact-advocate-reward-selection';
+
+type PersistedImpactRewardReservationRow = {
+  id: string;
+  impact_reward_id: string;
+  request_payload: unknown;
+};
+
+function impactAdvocateKey(payload: ImpactAdvocateRewardRedemptionRequestPayload): string {
+  return `${payload.programKey}\u0000${payload.lookup.accountId}`;
+}
+
+function impactAdvocateSelectionLockKey(
+  payload: ImpactAdvocateRewardRedemptionRequestPayload
+): string {
+  return `${IMPACT_ADVOCATE_REWARD_SELECTION_LOCK_PREFIX}:${payload.programKey}:${payload.lookup.accountId}`;
+}
+
+function addReservedImpactRewardId(
+  reservedByAdvocate: Map<string, Set<string>>,
+  advocateKey: string,
+  impactRewardId: string
+): void {
+  let reserved = reservedByAdvocate.get(advocateKey);
+  if (!reserved) {
+    reserved = new Set<string>();
+    reservedByAdvocate.set(advocateKey, reserved);
+  }
+  reserved.add(impactRewardId);
+}
+
+/**
+ * Serialize reward selection per advocate across concurrent dispatcher
+ * invocations. Materializing distinct 64-bit hash lock IDs in ascending order
+ * acquires every batch lock in one round-trip without deadlocking when two
+ * batches overlap on multiple advocates.
+ */
+async function lockImpactAdvocateRewardSelections(
+  database: DatabaseClient,
+  lockKeys: string[]
+): Promise<void> {
+  if (lockKeys.length === 0) return;
+  const lockKeyValues = lockKeys.map(key => sql`(${key}::text)`);
+  await database.execute(sql`
+    WITH ordered_locks AS MATERIALIZED (
+      SELECT DISTINCT hashtextextended(v.lock_key, 0) AS lock_id
+      FROM (
+        VALUES ${sql.join(lockKeyValues, sql`, `)}
+      ) AS v(lock_key)
+      ORDER BY lock_id
+    )
+    SELECT pg_advisory_xact_lock(lock_id)
+    FROM ordered_locks
+  `);
+}
+
+/**
+ * Load every persisted Impact reward ID for the batch's beneficiaries under
+ * the advocate advisory lock so sibling rows waiting in retry backoff, claimed
+ * by another batch, or already redeemed cannot have their Impact reward
+ * selected a second time.
+ */
+async function loadPersistedImpactRewardIds(
+  database: DatabaseClient,
+  beneficiaryUserIds: string[]
+): Promise<{
+  reservedByAdvocate: Map<string, Set<string>>;
+  persistedByRedemptionId: Map<string, string>;
+}> {
+  const reservedByAdvocate = new Map<string, Set<string>>();
+  const persistedByRedemptionId = new Map<string, string>();
+  if (beneficiaryUserIds.length === 0) {
+    return { reservedByAdvocate, persistedByRedemptionId };
+  }
+
+  const beneficiaryIdValues = beneficiaryUserIds.map(id => sql`${id}`);
+  const { rows } = await database.execute<PersistedImpactRewardReservationRow>(sql`
+    SELECT ${impact_advocate_reward_redemptions.id},
+           ${impact_advocate_reward_redemptions.impact_reward_id},
+           ${impact_advocate_reward_redemptions.request_payload}
+    FROM ${impact_advocate_reward_redemptions}
+    WHERE ${impact_advocate_reward_redemptions.beneficiary_user_id} IN (${sql.join(beneficiaryIdValues, sql`, `)})
+      AND ${impact_advocate_reward_redemptions.impact_reward_id} IS NOT NULL
+      AND btrim(${impact_advocate_reward_redemptions.impact_reward_id}) <> ''
+  `);
+
+  for (const row of rows) {
+    const impactRewardId = row.impact_reward_id?.trim();
+    if (!impactRewardId || !isRewardRedemptionRequestPayload(row.request_payload)) {
+      continue;
+    }
+    persistedByRedemptionId.set(row.id, impactRewardId);
+    addReservedImpactRewardId(
+      reservedByAdvocate,
+      impactAdvocateKey(row.request_payload),
+      impactRewardId
+    );
+  }
+
+  return { reservedByAdvocate, persistedByRedemptionId };
+}
+
 async function persistSelectedImpactRewardIds(
+  database: DatabaseClient,
   selections: ImpactRewardIdSelection[]
 ): Promise<void> {
   if (selections.length === 0) return;
@@ -512,7 +627,7 @@ async function persistSelectedImpactRewardIds(
       ${JSON.stringify(selection.lookupResponsePayload)}::jsonb
     )`
   );
-  await db.execute(sql`
+  await database.execute(sql`
     UPDATE ${impact_advocate_reward_redemptions} AS redemption
     SET impact_reward_id = v.impact_reward_id,
         lookup_response_payload = v.lookup_response_payload,
@@ -521,6 +636,10 @@ async function persistSelectedImpactRewardIds(
       VALUES ${sql.join(values, sql`, `)}
     ) AS v(id, impact_reward_id, lookup_response_payload)
     WHERE redemption.id = v.id
+      AND (
+        redemption.impact_reward_id IS NULL
+        OR btrim(redemption.impact_reward_id) = ''
+      )
   `);
 }
 
@@ -674,6 +793,7 @@ export async function dispatchQueuedImpactAdvocateRewardRedemptions(params?: {
     RETURNING
       redemption.id,
       redemption.reward_id,
+      redemption.beneficiary_user_id,
       redemption.impact_reward_id,
       redemption.request_payload,
       redemption.attempt_count,
@@ -816,99 +936,136 @@ export async function dispatchQueuedImpactAdvocateRewardRedemptions(params?: {
     }
   }
 
-  const readyLookups: Array<{
-    candidate: {
-      row: ClaimedImpactAdvocateRewardRedemptionRow;
-      attemptCount: number;
-      payload: ImpactAdvocateRewardRedemptionRequestPayload;
-    };
-    impactRewardId: string;
-    persistedImpactRewardId: string | null;
-    lookupResult: ImpactAdvocateDispatchResult;
-  }> = [];
-  const selectedImpactRewardIds: ImpactRewardIdSelection[] = [];
-  // Rows for the same advocate share one Impact reward pool, so reserve every
-  // persisted reward ID and assign newly selected IDs in claim order to keep
-  // concurrent rows from selecting the same AVAILABLE reward.
-  const reservedImpactRewardIdsByAdvocate = new Map<string, Set<string>>();
-  const getReservedImpactRewardIds = (
-    payload: ImpactAdvocateRewardRedemptionRequestPayload
-  ): Set<string> => {
-    const advocateKey = `${payload.programKey}\u0000${payload.lookup.accountId}`;
-    let reserved = reservedImpactRewardIdsByAdvocate.get(advocateKey);
-    if (!reserved) {
-      reserved = new Set<string>();
-      reservedImpactRewardIdsByAdvocate.set(advocateKey, reserved);
-    }
-    return reserved;
-  };
-  for (const row of claimedRows) {
-    if (!isRewardRedemptionRequestPayload(row.request_payload)) continue;
-    const persistedImpactRewardId = row.impact_reward_id?.trim();
-    if (!persistedImpactRewardId) continue;
-    getReservedImpactRewardIds(row.request_payload).add(persistedImpactRewardId);
-  }
+  const readyLookups: ReadyImpactAdvocateLookup[] = [];
+  const selectionOutcomes: Array<Extract<(typeof lookupOutcomes)[number], { kind: 'lookup' }>> = [];
 
   for (const outcome of lookupOutcomes) {
     if (outcome.kind === 'completion') {
       completions.push(outcome.completion);
       continue;
     }
-    const { candidate, persistedImpactRewardId, lookupResult } = outcome;
-    const reserved = getReservedImpactRewardIds(candidate.payload);
-    const impactRewardId =
-      persistedImpactRewardId ??
-      selectImpactAdvocateRewardId({
-        rewards: lookupResult.rewards ?? [],
-        amount: candidate.payload.redemption.amount,
-        unit: candidate.payload.redemption.unit,
-        excludeRewardIds: reserved,
-      });
-    if (!impactRewardId) {
-      completions.push({
-        id: candidate.row.id,
-        outcome: 'retried',
-        state: ImpactAdvocateRewardRedemptionState.Retrying,
-        attemptCount: candidate.attemptCount,
-        setNextRetryAt: true,
-        nextRetryAt: nextOutboxRetryAt(candidate.attemptCount),
-        setResponseStatusCode: true,
-        responseStatusCode: lookupResult.statusCode ?? null,
-        setLookupResponsePayload: true,
-        lookupResponsePayload: {
-          error: 'impact_reward_not_found',
-          responseBody: lookupResult.responseBody ?? null,
-        },
-        setRedeemResponsePayload: false,
-        redeemResponsePayload: null,
-        impactRewardId: null,
-        redeemedAt: null,
+    if (outcome.persistedImpactRewardId) {
+      readyLookups.push({
+        candidate: outcome.candidate,
+        impactRewardId: outcome.persistedImpactRewardId,
+        persistedImpactRewardId: outcome.persistedImpactRewardId,
+        lookupResult: outcome.lookupResult,
       });
       continue;
     }
-    reserved.add(impactRewardId);
-    readyLookups.push({
-      candidate,
-      impactRewardId,
-      persistedImpactRewardId,
-      lookupResult,
-    });
-    if (!persistedImpactRewardId) {
-      selectedImpactRewardIds.push({
-        redemptionId: candidate.row.id,
-        impactRewardId,
-        lookupResponsePayload: {
-          selectedRewardId: impactRewardId,
-          responseBody: lookupResult.responseBody ?? null,
-        },
-      });
-    }
+    selectionOutcomes.push(outcome);
   }
 
-  // Persist newly selected reward IDs before calling redeem so a crash between
-  // the redeem call and final state persistence can safely retry and recognise
-  // an already-redeemed response.
-  await persistSelectedImpactRewardIds(selectedImpactRewardIds);
+  // Rows for the same advocate share one Impact reward pool. Serialize new
+  // reward selection per advocate with transaction-scoped advisory locks, load
+  // all persisted reward IDs across backoff/concurrent/completed rows, and
+  // persist newly selected IDs before releasing the lock or calling redeem.
+  if (selectionOutcomes.length > 0) {
+    const selectionResult = await db.transaction(async tx => {
+      const lockKeys = [
+        ...new Set(
+          selectionOutcomes.map(outcome =>
+            impactAdvocateSelectionLockKey(outcome.candidate.payload)
+          )
+        ),
+      ];
+      await lockImpactAdvocateRewardSelections(tx, lockKeys);
+
+      const beneficiaryUserIds = [
+        ...new Set(selectionOutcomes.map(outcome => outcome.candidate.row.beneficiary_user_id)),
+      ];
+      const { reservedByAdvocate, persistedByRedemptionId } = await loadPersistedImpactRewardIds(
+        tx,
+        beneficiaryUserIds
+      );
+
+      for (const row of claimedRows) {
+        if (!isRewardRedemptionRequestPayload(row.request_payload)) continue;
+        const persistedImpactRewardId = row.impact_reward_id?.trim();
+        if (!persistedImpactRewardId) continue;
+        addReservedImpactRewardId(
+          reservedByAdvocate,
+          impactAdvocateKey(row.request_payload),
+          persistedImpactRewardId
+        );
+      }
+
+      const selectedReadyLookups: ReadyImpactAdvocateLookup[] = [];
+      const selectionCompletions: ImpactAdvocateRewardRedemptionCompletion[] = [];
+      const selectedImpactRewardIds: ImpactRewardIdSelection[] = [];
+
+      for (const outcome of selectionOutcomes) {
+        const { candidate, lookupResult } = outcome;
+        const advocateKey = impactAdvocateKey(candidate.payload);
+        const existingPersistedImpactRewardId =
+          persistedByRedemptionId.get(candidate.row.id) ?? null;
+        if (existingPersistedImpactRewardId) {
+          selectedReadyLookups.push({
+            candidate,
+            impactRewardId: existingPersistedImpactRewardId,
+            persistedImpactRewardId: existingPersistedImpactRewardId,
+            lookupResult,
+          });
+          continue;
+        }
+
+        const impactRewardId = selectImpactAdvocateRewardId({
+          rewards: lookupResult.rewards ?? [],
+          amount: candidate.payload.redemption.amount,
+          unit: candidate.payload.redemption.unit,
+          excludeRewardIds: reservedByAdvocate.get(advocateKey),
+        });
+        if (!impactRewardId) {
+          selectionCompletions.push({
+            id: candidate.row.id,
+            outcome: 'retried',
+            state: ImpactAdvocateRewardRedemptionState.Retrying,
+            attemptCount: candidate.attemptCount,
+            setNextRetryAt: true,
+            nextRetryAt: nextOutboxRetryAt(candidate.attemptCount),
+            setResponseStatusCode: true,
+            responseStatusCode: lookupResult.statusCode ?? null,
+            setLookupResponsePayload: true,
+            lookupResponsePayload: {
+              error: 'impact_reward_not_found',
+              responseBody: lookupResult.responseBody ?? null,
+            },
+            setRedeemResponsePayload: false,
+            redeemResponsePayload: null,
+            impactRewardId: null,
+            redeemedAt: null,
+          });
+          continue;
+        }
+
+        addReservedImpactRewardId(reservedByAdvocate, advocateKey, impactRewardId);
+        selectedReadyLookups.push({
+          candidate,
+          impactRewardId,
+          persistedImpactRewardId: null,
+          lookupResult,
+        });
+        selectedImpactRewardIds.push({
+          redemptionId: candidate.row.id,
+          impactRewardId,
+          lookupResponsePayload: {
+            selectedRewardId: impactRewardId,
+            responseBody: lookupResult.responseBody ?? null,
+          },
+        });
+      }
+
+      await persistSelectedImpactRewardIds(tx, selectedImpactRewardIds);
+
+      return {
+        selectedReadyLookups,
+        selectionCompletions,
+      };
+    });
+
+    readyLookups.push(...selectionResult.selectedReadyLookups);
+    completions.push(...selectionResult.selectionCompletions);
+  }
 
   const redeemSettled = await settleWithConcurrency(
     readyLookups,

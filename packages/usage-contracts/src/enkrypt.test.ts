@@ -5,10 +5,14 @@ import {
   ENKRYPT_GUARDRAIL_DECISIONS,
   ENKRYPT_GUARDRAIL_DIRECTIONS,
   ENKRYPT_USAGE_WRITE_PATH,
+  EnkryptUsageBatchQueueMessageSchema,
+  EnkryptUsageBatchWriteResponseSchema,
+  EnkryptUsageBatchWriteSchema,
   EnkryptUsageQueueMessageSchema,
   EnkryptUsageWriteResponseSchema,
   EnkryptUsageWriteSchema,
   MAX_ENKRYPT_CREDITS_PER_CALL,
+  MAX_ENKRYPT_USAGE_BATCH_SIZE,
 } from './index';
 
 function validWrite(): Record<string, unknown> {
@@ -338,6 +342,82 @@ describe('EnkryptUsageWriteResponseSchema', () => {
     ],
   ])('rejects %s', (_label, body) => {
     expect(EnkryptUsageWriteResponseSchema.safeParse(body).success).toBe(false);
+  });
+});
+
+describe('EnkryptUsageBatchWriteSchema', () => {
+  test('bounds a batch to between 1 and 32 records', () => {
+    expect(MAX_ENKRYPT_USAGE_BATCH_SIZE).toBe(32);
+    expect(EnkryptUsageBatchWriteSchema.safeParse({ records: [] }).success).toBe(false);
+    expect(
+      EnkryptUsageBatchWriteSchema.safeParse({
+        records: Array.from({ length: 32 }, validWrite),
+      }).success
+    ).toBe(true);
+    expect(
+      EnkryptUsageBatchWriteSchema.safeParse({
+        records: Array.from({ length: 33 }, validWrite),
+      }).success
+    ).toBe(false);
+  });
+
+  test('accepts a valid batch and rejects an extra key or an invalid record', () => {
+    const batch = { records: [validWrite(), writeWith({ decision: 'allowed' })] };
+    expect(EnkryptUsageBatchWriteSchema.parse(batch)).toStrictEqual(batch);
+    expect(EnkryptUsageBatchWriteSchema.safeParse({ ...batch, extra: true }).success).toBe(false);
+    expect(
+      EnkryptUsageBatchWriteSchema.safeParse({ records: [writeWith({ id: 'x' })] }).success
+    ).toBe(false);
+    expect(EnkryptUsageBatchWriteSchema.safeParse(validWrite()).success).toBe(false);
+  });
+
+  test('applies record defaults inside the batch', () => {
+    const parsed = EnkryptUsageBatchWriteSchema.parse({ records: [writeWithout('guardrail')] });
+    expect(parsed.records[0].guardrail).toBe('input');
+  });
+});
+
+describe('EnkryptUsageBatchWriteResponseSchema', () => {
+  test('accepts one result per record and rejects empty or extra-key responses', () => {
+    const response = {
+      results: [
+        { status: 'recorded', usageId: validWrite().id },
+        { status: 'duplicate', usageId: validWrite().id },
+      ],
+    };
+    expect(EnkryptUsageBatchWriteResponseSchema.parse(response)).toStrictEqual(response);
+    expect(EnkryptUsageBatchWriteResponseSchema.safeParse({ results: [] }).success).toBe(false);
+    expect(
+      EnkryptUsageBatchWriteResponseSchema.safeParse({ ...response, extra: true }).success
+    ).toBe(false);
+  });
+});
+
+describe('EnkryptUsageBatchQueueMessageSchema', () => {
+  test('accepts the version 1 envelope around a valid batch', () => {
+    const message = {
+      kind: 'enkrypt_usage_batch',
+      v: 1,
+      record: { records: [validWrite(), validWrite()] },
+    };
+    expect(EnkryptUsageBatchQueueMessageSchema.parse(message)).toStrictEqual(message);
+  });
+
+  test('rejects a single-record envelope and an unbounded batch', () => {
+    expect(
+      EnkryptUsageBatchQueueMessageSchema.safeParse({
+        kind: 'enkrypt_usage',
+        v: 1,
+        record: validWrite(),
+      }).success
+    ).toBe(false);
+    expect(
+      EnkryptUsageBatchQueueMessageSchema.safeParse({
+        kind: 'enkrypt_usage_batch',
+        v: 1,
+        record: { records: Array.from({ length: 33 }, validWrite) },
+      }).success
+    ).toBe(false);
   });
 });
 

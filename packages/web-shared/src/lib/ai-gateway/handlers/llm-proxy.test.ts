@@ -178,7 +178,10 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
 import { ENKRYPT_MAX_SCAN_CHARACTERS } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detect';
 import { ENKRYPT_SLICE_OVERLAP_CHARACTERS } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/scan-chunks';
-import { recordEnkryptUsage } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage';
+import {
+  recordEnkryptUsage,
+  recordEnkryptUsageBatch,
+} from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage';
 import { startEnkryptInputGuardrail } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/input-guardrail';
 import type * as InputGuardrailModule from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/input-guardrail';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
@@ -431,6 +434,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage', () => (
     '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage'
   ),
   recordEnkryptUsage: jest.fn(async () => undefined),
+  recordEnkryptUsageBatch: jest.fn(async () => undefined),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/input-guardrail', () => {
   const actual = jest.requireActual<typeof InputGuardrailModule>(
@@ -11632,6 +11636,7 @@ describe('Enkrypt input guardrail', () => {
 
   describe('log-only detectors', () => {
     const mockedRecordEnkryptUsage = jest.mocked(recordEnkryptUsage);
+    const mockedRecordEnkryptUsageBatch = jest.mocked(recordEnkryptUsageBatch);
     const credits = { 'x-enkrypt-credits-cost': '3' };
 
     function enkryptResponds(respond: (detectors: Record<string, unknown>) => Promise<Response>) {
@@ -11740,16 +11745,22 @@ describe('Enkrypt input guardrail', () => {
       logOnlyScan.resolve();
       await runAfterTasks();
 
-      expect(mockedRecordEnkryptUsage.mock.calls).toEqual([
-        [expect.objectContaining({ decision: 'allowed', addedLatencyMs: expect.any(Number) })],
+      expect(mockedRecordEnkryptUsageBatch.mock.calls).toEqual([
         [
-          expect.objectContaining({
-            decision: 'error',
-            creditsCost: 3,
-            addedLatencyMs: expect.any(Number),
-          }),
+          [
+            expect.objectContaining({
+              decision: 'allowed',
+              addedLatencyMs: expect.any(Number),
+            }),
+            expect.objectContaining({
+              decision: 'error',
+              creditsCost: 3,
+              addedLatencyMs: expect.any(Number),
+            }),
+          ],
         ],
       ]);
+      expect(mockedRecordEnkryptUsage).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -11778,10 +11789,18 @@ describe('Enkrypt input guardrail', () => {
         expect(body).not.toContain('pii');
         expect(body).not.toContain('<GENERIC_API_KEY_0>');
         await runAfterTasks();
-        expect(mockedRecordEnkryptUsage.mock.calls).toEqual([
-          [expect.objectContaining({ decision, addedLatencyMs: expect.any(Number) })],
-          [expect.objectContaining({ decision: 'allowed', addedLatencyMs: expect.any(Number) })],
+        expect(mockedRecordEnkryptUsageBatch.mock.calls).toEqual([
+          [
+            [
+              expect.objectContaining({ decision, addedLatencyMs: expect.any(Number) }),
+              expect.objectContaining({
+                decision: 'allowed',
+                addedLatencyMs: expect.any(Number),
+              }),
+            ],
+          ],
         ]);
+        expect(mockedRecordEnkryptUsage).not.toHaveBeenCalled();
       }
     );
 

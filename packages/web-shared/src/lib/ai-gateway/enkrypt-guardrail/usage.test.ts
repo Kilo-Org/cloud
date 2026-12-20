@@ -25,6 +25,8 @@ import {
   enkryptCreditsToMicrodollars,
   MICRODOLLARS_PER_ENKRYPT_CREDIT,
   recordEnkryptUsage,
+  recordEnkryptUsageBatch,
+  recordEnkryptUsageBatchLocally,
   recordEnkryptUsageLocally,
   type EnkryptUsageRecord,
 } from './usage';
@@ -674,5 +676,62 @@ describe('recordEnkryptUsage', () => {
     expect(
       await db.select().from(usage_model).where(eq(usage_model.usage_model, requestedModel))
     ).toEqual([]);
+  });
+
+  it('records a multi-record request in one local transaction without a publisher', async () => {
+    const first = await enkryptUsageRecordForNewOrganization();
+    const second = { ...first, microdollarUsageId: randomUUID(), creditsCost: 5 };
+    const transaction = jest.spyOn(db, 'transaction');
+    try {
+      await recordEnkryptUsageBatch([first, second]);
+
+      expect(transaction).toHaveBeenCalledTimes(1);
+      expect(await enkryptLedgerRows(first.organizationId)).toHaveLength(2);
+      expect(await organizationMicrodollarsUsed(first.organizationId)).toBe(
+        (7 + 5) * MICRODOLLARS_PER_ENKRYPT_CREDIT
+      );
+    } finally {
+      transaction.mockRestore();
+    }
+  });
+
+  it('writes a batch in one transaction and aggregates the debit per organization user', async () => {
+    const first = await enkryptUsageRecordForNewOrganization();
+    const second = { ...first, microdollarUsageId: randomUUID(), creditsCost: 5 };
+    const transaction = jest.spyOn(db, 'transaction');
+    try {
+      const statuses = await recordEnkryptUsageBatchLocally([writeFor(first), writeFor(second)]);
+
+      expect(statuses).toEqual(['recorded', 'recorded']);
+      expect(transaction).toHaveBeenCalledTimes(1);
+      expect(await enkryptLedgerRows(first.organizationId)).toHaveLength(2);
+      expect(await organizationMicrodollarsUsed(first.organizationId)).toBe(
+        (7 + 5) * MICRODOLLARS_PER_ENKRYPT_CREDIT
+      );
+    } finally {
+      transaction.mockRestore();
+    }
+  });
+
+  it('keeps a partially replayed batch idempotent without double-debiting duplicate rows', async () => {
+    const first = await enkryptUsageRecordForNewOrganization();
+    const second = { ...first, microdollarUsageId: randomUUID(), creditsCost: 5 };
+    const third = { ...first, microdollarUsageId: randomUUID(), creditsCost: 3 };
+    const writes = [writeFor(first), writeFor(second), writeFor(third)];
+
+    expect(await recordEnkryptUsageBatchLocally(writes.slice(0, 2))).toEqual([
+      'recorded',
+      'recorded',
+    ]);
+    expect(await recordEnkryptUsageBatchLocally(writes)).toEqual([
+      'duplicate',
+      'duplicate',
+      'recorded',
+    ]);
+
+    expect(await enkryptLedgerRows(first.organizationId)).toHaveLength(3);
+    expect(await organizationMicrodollarsUsed(first.organizationId)).toBe(
+      (7 + 5 + 3) * MICRODOLLARS_PER_ENKRYPT_CREDIT
+    );
   });
 });

@@ -33,13 +33,17 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/usage-publisher', () => {
 
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { after } from 'next/server';
-import { EnkryptUsageQueueMessageSchema, EnkryptUsageWriteSchema } from '@kilocode/usage-contracts';
+import {
+  EnkryptUsageBatchWriteSchema,
+  EnkryptUsageQueueMessageSchema,
+  EnkryptUsageWriteSchema,
+} from '@kilocode/usage-contracts';
 import { isUSRegion } from '@kilocode/web-shared/lib/drizzle';
 import {
   enkryptLedgerRows,
   enkryptUsageRecordForNewOrganization,
 } from '@kilocode/web-shared/tests/helpers/enkrypt-usage.helper';
-import { recordEnkryptUsage } from './usage';
+import { recordEnkryptUsage, recordEnkryptUsageBatch } from './usage';
 import { readJsonBody, requestUrlOf } from '@kilocode/web-shared/tests/helpers/request-body.helper';
 import { enqueueEnkryptUsage } from '@kilocode/web-shared/lib/ai-gateway/usage-publisher';
 import type * as UsagePublisher from '@kilocode/web-shared/lib/ai-gateway/usage-publisher';
@@ -48,6 +52,7 @@ const INGEST_URL = 'https://ingest.example.test/enkrypt-usage';
 const HANDOFF_URL = 'https://app.example.com/api/internal/enkrypt-usage/record';
 const PUBLISH_SECRET = 'synthetic-usage-ingest-secret';
 const DROPPED = '[enkrypt-guardrail] usage queue publication failed; record dropped';
+const BATCH_DROPPED = '[enkrypt-guardrail] usage batch queue publication failed; records dropped';
 const mockedAfter = jest.mocked(after);
 const mockedIsUSRegion = jest.mocked(isUSRegion);
 const nativeFetch = globalThis.fetch;
@@ -72,6 +77,10 @@ function publishedBodies() {
 
 function droppedLogs() {
   return jest.mocked(console.error).mock.calls.filter(([message]) => message === DROPPED);
+}
+
+function droppedBatchLogs() {
+  return jest.mocked(console.error).mock.calls.filter(([message]) => message === BATCH_DROPPED);
 }
 
 const regions = [
@@ -274,6 +283,71 @@ describe('recordEnkryptUsage through the usage queue', () => {
     expect(callsTo(HANDOFF_URL)).toHaveLength(1);
     expect(callsTo(INGEST_URL)).toEqual([]);
   });
+});
+
+describe('recordEnkryptUsageBatch through the usage queue', () => {
+  it('publishes a multi-record request in one queue publication', async () => {
+    enableQueue();
+    mockFetch.mockImplementation(async () => new Response(null, { status: 202 }));
+    const first = await enkryptUsageRecordForNewOrganization();
+    const second = { ...first, microdollarUsageId: crypto.randomUUID(), creditsCost: 5 };
+    const before = new Date().toISOString();
+
+    await expect(recordEnkryptUsageBatch([first, second])).resolves.toBeUndefined();
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockedAfter).toHaveBeenCalledTimes(1);
+    const [body] = publishedBodies();
+    const parsed = EnkryptUsageBatchWriteSchema.parse(body);
+    expect(parsed.records).toHaveLength(2);
+    expect(new Set(parsed.records.map(record => record.id)).size).toBe(2);
+    expect(parsed.records.every(record => record.occurredAt >= before)).toBe(true);
+    expect(await enkryptLedgerRows(first.organizationId)).toEqual([]);
+    expect(droppedLogs()).toEqual([]);
+  });
+
+  it('falls back to single writes when an older ingress rejects the batch with 400', async () => {
+    enableQueue();
+    mockFetch.mockImplementation(async (_url, init) => {
+      const body = readJsonBody(init?.body);
+      return new Response(null, {
+        status: typeof body === 'object' && body !== null && 'records' in body ? 400 : 202,
+      });
+    });
+    const first = await enkryptUsageRecordForNewOrganization();
+    const second = { ...first, microdollarUsageId: crypto.randomUUID() };
+
+    await recordEnkryptUsageBatch([first, second]);
+
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+    const bodies = publishedBodies();
+    expect(EnkryptUsageBatchWriteSchema.safeParse(bodies[0]).success).toBe(true);
+    expect(EnkryptUsageWriteSchema.safeParse(bodies[1]).success).toBe(true);
+    expect(EnkryptUsageWriteSchema.safeParse(bodies[2]).success).toBe(true);
+    expect(await enkryptLedgerRows(first.organizationId)).toEqual([]);
+  });
+
+  it.each(regions)(
+    'drops a batch without fallback writes after a non-400 queue failure in %s',
+    async (_region, us) => {
+      enableQueue();
+      mockedIsUSRegion.mockReturnValue(us);
+      mockFetch.mockImplementation(async () => new Response(null, { status: 500 }));
+      const first = await enkryptUsageRecordForNewOrganization();
+      const second = { ...first, microdollarUsageId: crypto.randomUUID() };
+      jest.spyOn(Math, 'random').mockReturnValue(0);
+
+      await recordEnkryptUsageBatch([first, second]);
+
+      const bodies = publishedBodies();
+      expect(bodies).toHaveLength(4);
+      expect(bodies.every(body => EnkryptUsageBatchWriteSchema.safeParse(body).success)).toBe(true);
+      expect(callsTo(HANDOFF_URL)).toEqual([]);
+      expect(await enkryptLedgerRows(first.organizationId)).toEqual([]);
+      expect(droppedBatchLogs()).toHaveLength(1);
+      expect(droppedLogs()).toEqual([]);
+    }
+  );
 });
 
 describe('recordEnkryptUsage with an STS publisher', () => {

@@ -7,6 +7,9 @@ function usageIdentity(body: unknown) {
   const parsed = parseQueuedUsage(body);
   if (parsed.kind === 'llm') return { usage_kind: 'llm', usage_id: parsed.usage.core.id };
   if (parsed.kind === 'invalid') return { usage_kind: parsed.usageKind };
+  if (parsed.kind === 'enkrypt_usage_batch') {
+    return { usage_kind: parsed.kind, usage_id: parsed.records[0].id };
+  }
   return { usage_kind: parsed.kind, usage_id: parsed.record.id };
 }
 

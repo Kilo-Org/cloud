@@ -1297,6 +1297,102 @@ describe('tagged Enkrypt usage messages', () => {
     }
   );
 
+  it('posts a batch message to the Enkrypt writer in one request and ACKs it', async () => {
+    const { fetch, logs, processingLogs } = setup();
+    const second = {
+      ...enkryptRecord,
+      id: '1f2e3d4c-5b6a-4978-8a9b-0c1d2e3f4a5b',
+      microdollarUsageId: '2a3b4c5d-6e7f-4081-92a3-b4c5d6e7f809',
+    };
+    const batchMessage = {
+      kind: 'enkrypt_usage_batch',
+      v: 1,
+      record: { records: [enkryptRecord, second] },
+    };
+    fetch.mockResolvedValue(
+      Response.json({
+        results: [
+          { status: 'recorded', usageId: enkryptRecord.id },
+          { status: 'duplicate', usageId: second.id },
+        ],
+      })
+    );
+    const msg = message(batchMessage);
+    await worker.queue(batch([msg]), env);
+    expect(msg.ack).toHaveBeenCalledExactlyOnceWith();
+    expect(msg.retry).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(enkryptWriterUrl, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${WRITER_TEST_TOKEN}`,
+        'x-usage-write-source': 'queue',
+        'x-vercel-protection-bypass': env.USAGE_WRITER_PROTECTION_BYPASS,
+      },
+      body: JSON.stringify({ records: [enkryptRecord, second] }),
+      signal: expect.any(AbortSignal),
+    });
+    expect(outcomes(processingLogs)).toEqual([
+      expect.objectContaining({
+        level: 'info',
+        outcome: 'recorded',
+        queue_action: 'ack',
+        usage_id: enkryptRecord.id,
+        usage_kind: 'enkrypt_usage_batch',
+      }),
+    ]);
+    expectNoRecordValues(logs);
+  });
+
+  it('falls back to single writes when a writer predating batches rejects the batch with 400', async () => {
+    const { fetch } = setup();
+    const second = {
+      ...enkryptRecord,
+      id: '5c6d7e8f-9012-4a3b-8c4d-5e6f7a8b9c0d',
+      microdollarUsageId: '6d7e8f90-1234-4b5c-9d6e-7f8a9b0c1d2e',
+    };
+    fetch.mockImplementation(async (_url, init) => {
+      if (typeof init?.body !== 'string') throw new Error('expected a JSON request body');
+      const body = JSON.parse(init.body) as { records?: unknown; id?: string };
+      if (body.records !== undefined) return new Response(null, { status: 400 });
+      return Response.json({ status: 'recorded', usageId: body.id });
+    });
+    const msg = message({
+      kind: 'enkrypt_usage_batch',
+      v: 1,
+      record: { records: [enkryptRecord, second] },
+    });
+    await worker.queue(batch([msg]), env);
+    expect(msg.ack).toHaveBeenCalledExactlyOnceWith();
+    expect(msg.retry).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(fetch.mock.calls.slice(1).map(([, init]) => init?.body)).toEqual([
+      JSON.stringify(enkryptRecord),
+      JSON.stringify(second),
+    ]);
+  });
+
+  it('conservatively retries a batch whose response does not echo every record id', async () => {
+    const { fetch, processingLogs } = setup();
+    fetch.mockResolvedValue(
+      Response.json({ results: [{ status: 'recorded', usageId: enkryptRecord.id }] })
+    );
+    const msg = message({
+      kind: 'enkrypt_usage_batch',
+      v: 1,
+      record: {
+        records: [enkryptRecord, { ...enkryptRecord, id: '7b2d3f4a-5c6e-4f7a-9b8c-0d1e2f3a4b5c' }],
+      },
+    });
+    await worker.queue(batch([msg]), env);
+    expect(msg.ack).not.toHaveBeenCalled();
+    expect(msg.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
+    expect(outcomes(processingLogs)).toEqual([
+      expect.objectContaining({ reason: 'invalid_response', queue_action: 'retry' }),
+    ]);
+  });
+
   it('retries an admission 429 with the admission delay and reports writer overload', async () => {
     const { fetch, logs, processingLogs } = setup();
     fetch.mockResolvedValue(

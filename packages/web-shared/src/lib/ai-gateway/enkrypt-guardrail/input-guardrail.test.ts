@@ -4,6 +4,7 @@ import { after } from 'next/server';
 import {
   enkryptCreditsToMicrodollars,
   recordEnkryptUsage,
+  recordEnkryptUsageBatch,
   type EnkryptGuardrailCall,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage';
 import {
@@ -55,6 +56,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage', () => (
     '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage'
   ),
   recordEnkryptUsage: jest.fn(),
+  recordEnkryptUsageBatch: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detect', () => ({
   ...jest.requireActual<Record<string, unknown>>(
@@ -88,6 +90,7 @@ const { redisClient, deferredRedisClient } = jest.requireMock<{
 }>('@kilocode/web-shared/lib/redis');
 const mockedAfter = jest.mocked(after);
 const mockedRecordUsage = jest.mocked(recordEnkryptUsage);
+const mockedRecordUsageBatch = jest.mocked(recordEnkryptUsageBatch);
 const mockedScanRequest = jest.mocked(scanRequest);
 const mockedRedisClient = jest.mocked(getRedisClient);
 const mockedRedisMget = jest.mocked(redisClient.mget);
@@ -304,6 +307,7 @@ beforeEach(() => {
   jest.replaceProperty(process, 'env', { ...process.env, ENKRYPT_API_KEY: 'test-enkrypt-key' });
   mockedAfter.mockReset();
   mockedRecordUsage.mockReset().mockResolvedValue(undefined);
+  mockedRecordUsageBatch.mockReset().mockResolvedValue(undefined);
   mockedScanRequest.mockReset();
   jest.spyOn(enkryptCallRateLimiter, 'tryAcquire').mockReturnValue(true);
   mockedRedisClient.mockReset().mockResolvedValue(redisClient);
@@ -809,10 +813,15 @@ describe('startEnkryptInputGuardrail', () => {
     expect(await guardrail.awaitVerdict()).toEqual({ action: 'allow' });
     await runAfterTasks();
 
-    expect(mockedRecordUsage.mock.calls).toEqual([
-      [call({ decision: 'error', creditsCost: null, addedLatencyMs: 80 })],
-      [call({ addedLatencyMs: 140 })],
+    expect(mockedRecordUsageBatch.mock.calls).toEqual([
+      [
+        [
+          call({ decision: 'error', creditsCost: null, addedLatencyMs: 80 }),
+          call({ addedLatencyMs: 140 }),
+        ],
+      ],
     ]);
+    expect(mockedRecordUsage).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -881,17 +890,20 @@ describe('startEnkryptInputGuardrail', () => {
     });
     await runAfterTasks();
 
-    expect(mockedRecordUsage.mock.calls).toEqual([
+    expect(mockedRecordUsageBatch.mock.calls).toEqual([
       [
-        call({
-          microdollarUsageId,
-          decision: 'error',
-          creditsCost: null,
-          addedLatencyMs: 90,
-        }),
+        [
+          call({
+            microdollarUsageId,
+            decision: 'error',
+            creditsCost: null,
+            addedLatencyMs: 90,
+          }),
+          call({ microdollarUsageId, decision: 'error', creditsCost: 1, addedLatencyMs: 60 }),
+        ],
       ],
-      [call({ microdollarUsageId, decision: 'error', creditsCost: 1, addedLatencyMs: 60 })],
     ]);
+    expect(mockedRecordUsage).not.toHaveBeenCalled();
   });
 
   it('ignores the log-only verdict', async () => {
@@ -1448,11 +1460,16 @@ describe('startEnkryptInputGuardrail', () => {
       await guardrail.awaitVerdict();
       await runAfterTasks();
 
-      expect(mockedRecordUsage.mock.calls).toEqual([
-        [call({ scannedCharacters: 1, addedLatencyMs: 10 })],
-        [call({ scannedCharacters: 2, addedLatencyMs: 20 })],
-        [call({ scannedCharacters: 3, addedLatencyMs: 30 })],
+      expect(mockedRecordUsageBatch.mock.calls).toEqual([
+        [
+          [
+            call({ scannedCharacters: 1, addedLatencyMs: 10 }),
+            call({ scannedCharacters: 2, addedLatencyMs: 20 }),
+            call({ scannedCharacters: 3, addedLatencyMs: 30 }),
+          ],
+        ],
       ]);
+      expect(mockedRecordUsage).not.toHaveBeenCalled();
     });
   });
 });
@@ -1560,7 +1577,9 @@ describe('startEnkryptInputGuardrail with many tool definitions', () => {
     expect(await guardrail.awaitVerdict()).toEqual({ action: 'fail_open' });
 
     await runAfterTasks();
-    expect(mockedRecordUsage).toHaveBeenCalledTimes(2 * callsPerScanKind);
+    expect(mockedRecordUsageBatch).toHaveBeenCalledTimes(1);
+    expect(mockedRecordUsageBatch.mock.calls[0][0]).toHaveLength(2 * callsPerScanKind);
+    expect(mockedRecordUsage).not.toHaveBeenCalled();
     const report = await guardrail.report();
     expect(report?.verdict).toBe('fail_open');
     expect(report?.scans.reduce((total, each) => total + each.attempts, 0)).toBe(
@@ -1753,12 +1772,10 @@ describe('startEnkryptInputGuardrail with many tool definitions', () => {
     for (const [, , options] of mockedRedisSet.mock.calls) {
       expect(options).toEqual({ ex: ENKRYPT_FAILED_SCAN_CACHE_TTL_SECONDS, nx: true });
     }
-    expect(mockedRecordUsage.mock.calls.map(([record]) => record.decision)).toEqual([
-      'error',
-      'error',
-      'error',
-      'error',
-    ]);
+    expect(mockedRecordUsageBatch).toHaveBeenCalledTimes(1);
+    const decisions = mockedRecordUsageBatch.mock.calls[0][0].map(record => record.decision);
+    expect(decisions).toEqual(['error', 'error', 'error', 'error']);
+    expect(mockedRecordUsage).not.toHaveBeenCalled();
   });
 
   it('reports one aggregated tools scan per detector set', async () => {
@@ -1832,7 +1849,9 @@ describe('startEnkryptInputGuardrail with many tool definitions', () => {
       ['log_only', 'conversation', 'written'],
     ]);
     expect(report?.scans[0]).toMatchObject({ tools_total: 3, attempts: 3, credits_cost: 9 });
-    expect(mockedRecordUsage).toHaveBeenCalledTimes(2 * (fewTools.length + 2));
+    expect(mockedRecordUsageBatch).toHaveBeenCalledTimes(1);
+    expect(mockedRecordUsageBatch.mock.calls[0][0]).toHaveLength(2 * (fewTools.length + 2));
+    expect(mockedRecordUsage).not.toHaveBeenCalled();
   });
 
   describe('with a conversation longer than one scan', () => {
@@ -1922,7 +1941,10 @@ describe('startEnkryptInputGuardrail with many tool definitions', () => {
         });
       }
       await runAfterTasks();
-      expect(mockedRecordUsage).toHaveBeenCalledTimes(2 * callsPerKind);
+      expect(mockedRecordUsageBatch).toHaveBeenCalledTimes(1);
+      const batched = mockedRecordUsageBatch.mock.calls.flatMap(([records]) => records);
+      expect(batched).toHaveLength(2 * callsPerKind);
+      expect(mockedRecordUsage).not.toHaveBeenCalled();
     });
 
     it('blocks on an injection in the newest chunk, skipping the unstarted wave', async () => {
@@ -1982,12 +2004,9 @@ describe('startEnkryptInputGuardrail with many tool definitions', () => {
         ])
       );
       await runAfterTasks();
-      expect(mockedRecordUsage.mock.calls.map(([record]) => record.decision)).toEqual([
-        'allowed',
-        'allowed',
-        'allowed',
-        'blocked',
-      ]);
+      const decisions = mockedRecordUsageBatch.mock.calls[0][0].map(record => record.decision);
+      expect(decisions).toEqual(['allowed', 'allowed', 'allowed', 'blocked']);
+      expect(mockedRecordUsage).not.toHaveBeenCalled();
     });
 
     it('fails open when one chunk fails although the others allow', async () => {
@@ -2077,14 +2096,24 @@ describe('recordEnkryptUsageRecords', () => {
     error: 'write failed',
   };
 
-  it('logs and drops a record whose write fails', async () => {
+  it('records a multi-record request in one batch call', async () => {
+    await recordEnkryptUsageRecords([usageRecord, usageRecord]);
+
+    expect(mockedRecordUsageBatch).toHaveBeenCalledTimes(1);
+    expect(mockedRecordUsageBatch).toHaveBeenCalledWith([usageRecord, usageRecord]);
+    expect(mockedRecordUsage).not.toHaveBeenCalled();
+  });
+
+  it('logs and drops each record in a failed batch', async () => {
     const errorLog = jest.spyOn(console, 'error').mockImplementation(() => {});
-    mockedRecordUsage.mockRejectedValueOnce(new Error('write failed'));
+    mockedRecordUsageBatch.mockRejectedValueOnce(new Error('write failed'));
 
     await recordEnkryptUsageRecords([usageRecord, usageRecord]);
 
-    expect(mockedRecordUsage).toHaveBeenCalledTimes(2);
+    expect(mockedRecordUsageBatch).toHaveBeenCalledTimes(1);
+    expect(mockedRecordUsage).not.toHaveBeenCalled();
     expect(errorLog.mock.calls).toEqual([
+      ['[enkrypt-guardrail] usage record write failed; record dropped', loggedFields],
       ['[enkrypt-guardrail] usage record write failed; record dropped', loggedFields],
     ]);
   });

@@ -12,6 +12,9 @@ export const MAX_ENKRYPT_CREDITS_PER_CALL = 1_000;
 
 export const ENKRYPT_USAGE_WRITE_PATH = '/api/internal/enkrypt-usage/record';
 
+/** Most usage records one batch write may carry. */
+export const MAX_ENKRYPT_USAGE_BATCH_SIZE = 32;
+
 /** The `usage_model` dictionary's cap, which the gateway applies before publishing. */
 export const ENKRYPT_REQUESTED_MODEL_MAX_LENGTH = 256;
 
@@ -103,6 +106,22 @@ export const EnkryptUsageWriteResponseSchema = z.strictObject({
   usageId: z.uuid().optional(),
 });
 
+/** Wire contract for a batch of Enkrypt usage records written together. */
+export const EnkryptUsageBatchWriteSchema = z.strictObject({
+  records: z.array(EnkryptUsageWriteSchema).min(1).max(MAX_ENKRYPT_USAGE_BATCH_SIZE),
+});
+
+export type EnkryptUsageBatchWrite = z.infer<typeof EnkryptUsageBatchWriteSchema>;
+
+export type EnkryptUsageBatchWriteInput = z.input<typeof EnkryptUsageBatchWriteSchema>;
+
+/** One status per batch record, in the request's record order. */
+export const EnkryptUsageBatchWriteResponseSchema = z.strictObject({
+  results: z.array(EnkryptUsageWriteResponseSchema).min(1).max(MAX_ENKRYPT_USAGE_BATCH_SIZE),
+});
+
+export type EnkryptUsageBatchWriteResponse = z.infer<typeof EnkryptUsageBatchWriteResponseSchema>;
+
 export type EnkryptUsageWriteResponse = z.infer<typeof EnkryptUsageWriteResponseSchema>;
 
 /** Envelope carrying an `EnkryptUsageWriteSchema` record on the shared usage queue. */
@@ -112,3 +131,11 @@ export const EnkryptUsageQueueMessageSchema = taggedQueueMessageSchema(
 );
 
 export type EnkryptUsageQueueMessage = z.infer<typeof EnkryptUsageQueueMessageSchema>;
+
+/** Envelope carrying bounded `EnkryptUsageBatchWriteSchema` records on the usage queue. */
+export const EnkryptUsageBatchQueueMessageSchema = taggedQueueMessageSchema(
+  'enkrypt_usage_batch',
+  EnkryptUsageBatchWriteSchema
+);
+
+export type EnkryptUsageBatchQueueMessage = z.infer<typeof EnkryptUsageBatchQueueMessageSchema>;

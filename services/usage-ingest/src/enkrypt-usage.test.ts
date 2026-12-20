@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_ENKRYPT_USAGE_BYTES } from './publish-enkrypt-usage';
+import { MAX_ENKRYPT_USAGE_BATCH_BYTES } from './publish-enkrypt-usage';
 import { handleFetch } from './publish-usage';
 import { enkryptMessage, enkryptRecord } from './enkrypt-usage.test-fixture';
 import { exaMessage, exaRecord } from './exa-usage.test-fixture';
@@ -13,10 +13,10 @@ const ingress = describeTaggedUsageIngress({
   kind: 'enkrypt_usage',
   record: enkryptRecord,
   message: enkryptMessage,
-  maxBytes: MAX_ENKRYPT_USAGE_BYTES,
+  maxBytes: MAX_ENKRYPT_USAGE_BATCH_BYTES,
   oversizedBody: () => ({
     ...enkryptRecord,
-    sessionId: 'x'.repeat(MAX_ENKRYPT_USAGE_BYTES),
+    sessionId: 'x'.repeat(MAX_ENKRYPT_USAGE_BATCH_BYTES),
   }),
   leakValue: enkryptRecord.kiloUserId,
   rejectedBodies: [
@@ -34,6 +34,40 @@ const ingress = describeTaggedUsageIngress({
 });
 
 describe('/enkrypt-usage ingress specifics', () => {
+  it('enqueues a batch payload as one bounded batch envelope', async () => {
+    const second = {
+      ...enkryptRecord,
+      id: '1f2e3d4c-5b6a-4978-8a9b-0c1d2e3f4a5b',
+      microdollarUsageId: '2a3b4c5d-6e7f-4081-92a3-b4c5d6e7f809',
+    };
+    const response = await handleFetch(
+      ingress.post(
+        '/enkrypt-usage',
+        JSON.stringify({ records: [enkryptRecord, second] }),
+        `Bearer ${taggedUsagePublishSecret}`
+      ),
+      ingress.env()
+    );
+    expect(response.status).toBe(202);
+    expect(ingress.send).toHaveBeenCalledExactlyOnceWith(
+      { kind: 'enkrypt_usage_batch', v: 1, record: { records: [enkryptRecord, second] } },
+      { contentType: 'json' }
+    );
+  });
+
+  it('rejects a batch over the maximum number of records', async () => {
+    const response = await handleFetch(
+      ingress.post(
+        '/enkrypt-usage',
+        JSON.stringify({ records: Array.from({ length: 33 }, () => enkryptRecord) }),
+        `Bearer ${taggedUsagePublishSecret}`
+      ),
+      ingress.env()
+    );
+    expect(response.status).toBe(400);
+    expect(ingress.send).not.toHaveBeenCalled();
+  });
+
   it('accepts a GUID organization id that is not an RFC UUID', async () => {
     const record = { ...enkryptRecord, organizationId: '9b2d7c4e-1f3a-0b5c-0d6e-7f8a9b0c1d2e' };
     const response = await handleFetch(

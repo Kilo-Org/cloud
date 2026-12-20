@@ -58,8 +58,16 @@ import {
   enkryptUsageRecordForNewOrganization,
   organizationMicrodollarsUsed,
 } from '@kilocode/web-shared/tests/helpers/enkrypt-usage.helper';
-import { MICRODOLLARS_PER_ENKRYPT_CREDIT, recordEnkryptUsage } from './usage';
-import { EnkryptUsageWriteSchema, type EnkryptUsageWriteInput } from '@kilocode/usage-contracts';
+import {
+  MICRODOLLARS_PER_ENKRYPT_CREDIT,
+  recordEnkryptUsage,
+  recordEnkryptUsageBatch,
+} from './usage';
+import {
+  EnkryptUsageBatchWriteSchema,
+  EnkryptUsageWriteSchema,
+  type EnkryptUsageWriteInput,
+} from '@kilocode/usage-contracts';
 import { readJsonBody, requestUrlOf } from '@kilocode/web-shared/tests/helpers/request-body.helper';
 
 const mockedIsUSRegion = jest.mocked(isUSRegion);
@@ -289,6 +297,53 @@ describe('recordEnkryptUsage region routing', () => {
       );
     }
   );
+
+  it('hands a multi-record batch off from a US region in one request', async () => {
+    mockedIsUSRegion.mockReturnValue(true);
+    mockFetch.mockImplementation(async (_url, init) => {
+      const batch = EnkryptUsageBatchWriteSchema.parse(readJsonBody(init?.body));
+      return Response.json({
+        results: batch.records.map(record => ({ status: 'recorded', usageId: record.id })),
+      });
+    });
+    const first = await enkryptUsageRecordForNewOrganization({ microdollarUsageId: randomUUID() });
+    const second = { ...first, microdollarUsageId: randomUUID(), creditsCost: 5 };
+
+    await recordEnkryptUsageBatch([first, second]);
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const [url] = mockFetch.mock.calls[0];
+    expect(requestUrlOf(url)).toBe('https://app.example.com/api/internal/enkrypt-usage/record');
+    expect(await enkryptLedgerRows(first.organizationId)).toEqual([]);
+    expect(await organizationMicrodollarsUsed(first.organizationId)).toBe(0);
+  });
+
+  it('falls back to single handoffs when an older writer rejects the batch with 400', async () => {
+    mockedIsUSRegion.mockReturnValue(true);
+    mockFetch.mockImplementation(async (_url, init) => {
+      const body = readJsonBody(init?.body);
+      if (typeof body === 'object' && body !== null && 'records' in body) {
+        return new Response(null, { status: 400 });
+      }
+      return Response.json({
+        status: 'recorded',
+        usageId: EnkryptUsageWriteSchema.parse(body).id,
+      });
+    });
+    const first = await enkryptUsageRecordForNewOrganization({ microdollarUsageId: randomUUID() });
+    const second = { ...first, microdollarUsageId: randomUUID() };
+
+    await recordEnkryptUsageBatch([first, second]);
+
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+    expect(
+      EnkryptUsageBatchWriteSchema.safeParse(readJsonBody(mockFetch.mock.calls[0][1]?.body)).success
+    ).toBe(true);
+    for (const [, init] of mockFetch.mock.calls.slice(1)) {
+      expect(EnkryptUsageWriteSchema.safeParse(readJsonBody(init?.body)).success).toBe(true);
+    }
+    expect(await enkryptLedgerRows(first.organizationId)).toEqual([]);
+  });
 
   it('requires an https or loopback app endpoint', async () => {
     mockedIsUSRegion.mockReturnValue(true);

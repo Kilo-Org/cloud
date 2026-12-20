@@ -1,6 +1,6 @@
 import { enkryptMessage, enkryptRecord } from './enkrypt-usage.test-fixture';
 import { exaRecord } from './exa-usage.test-fixture';
-import { MAX_ENKRYPT_USAGE_BYTES } from './publish-enkrypt-usage';
+import { MAX_ENKRYPT_USAGE_BATCH_BYTES } from './publish-enkrypt-usage';
 import { describeTaggedUsageRuntime } from './tagged-usage-runtime.test-fixture';
 
 describeTaggedUsageRuntime({
@@ -12,7 +12,7 @@ describeTaggedUsageRuntime({
   record: enkryptRecord,
   oversizedBody: () => ({
     ...enkryptRecord,
-    sessionId: 'x'.repeat(MAX_ENKRYPT_USAGE_BYTES),
+    sessionId: 'x'.repeat(MAX_ENKRYPT_USAGE_BATCH_BYTES),
   }),
   rejectedBodies: [enkryptMessage, exaRecord],
   misroutedPaths: ['/usage', '/exa-usage'],

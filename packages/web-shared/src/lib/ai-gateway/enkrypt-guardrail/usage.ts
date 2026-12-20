@@ -25,14 +25,21 @@ import {
   scheduleOrganizationLowBalanceAlert,
   scheduleOrganizationUsageAutoTopUp,
 } from '@kilocode/web-shared/lib/organizations/organization-usage';
-import { recordEnkryptUsageInPrimaryRegion } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage-primary-region';
-import { enqueueEnkryptUsage } from '@kilocode/web-shared/lib/ai-gateway/usage-publisher';
+import {
+  recordEnkryptUsageBatchInPrimaryRegion,
+  recordEnkryptUsageInPrimaryRegion,
+} from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage-primary-region';
+import {
+  enqueueEnkryptUsage,
+  enqueueEnkryptUsageBatch,
+} from '@kilocode/web-shared/lib/ai-gateway/usage-publisher';
 import {
   unexpectedRejection,
   type PublicationOutcome,
 } from '@kilocode/web-shared/lib/ai-gateway/usage-publication-outcome';
 import {
   ENKRYPT_REQUESTED_MODEL_MAX_LENGTH,
+  MAX_ENKRYPT_USAGE_BATCH_SIZE,
   type EnkryptUsageWrite,
   type EnkryptUsageWriteInput,
   type EnkryptUsageWriteResponse,
@@ -79,6 +86,28 @@ export function enkryptCreditsToMicrodollars(creditsCost: number | null): number
   return Math.round(creditsCost * MICRODOLLARS_PER_ENKRYPT_CREDIT);
 }
 
+function buildUsageWrite(usageRecord: EnkryptUsageRecord): {
+  usageWrite: EnkryptUsageWriteInput;
+  guardrail: EnkryptGuardrailDirection;
+} {
+  const { guardrail = 'input', detectorsFired = [], requestedModel, ...call } = usageRecord;
+  const [firstDetector, ...otherDetectors] = detectorsFired;
+  const model = boundedRequestedModel(requestedModel);
+  return {
+    guardrail,
+    usageWrite: {
+      ...call,
+      ...(model ? { requestedModel: model } : {}),
+      // Input calls and calls without a detection omit these fields, so a web app deployed before
+      // them still accepts the write.
+      ...(guardrail === 'output' ? { guardrail } : {}),
+      ...(firstDetector ? { detectorsFired: [firstDetector, ...otherDetectors] } : {}),
+      id: createUsageId(),
+      occurredAt: new Date().toISOString(),
+    },
+  };
+}
+
 /**
  * The write goes only to the usage queue, in every region, like queued LLM accounting: it is
  * written directly only when nothing was sent, and is dropped after a failed send because the
@@ -92,20 +121,11 @@ export function enkryptCreditsToMicrodollars(creditsCost: number | null): number
  * callers must defer it with `after()`.
  */
 export async function recordEnkryptUsage(usageRecord: EnkryptUsageRecord): Promise<void> {
-  const { guardrail = 'input', detectorsFired = [], requestedModel, ...call } = usageRecord;
-  const [firstDetector, ...otherDetectors] = detectorsFired;
-  const model = boundedRequestedModel(requestedModel);
-  const usageWrite: EnkryptUsageWriteInput = {
-    ...call,
-    ...(model ? { requestedModel: model } : {}),
-    // Input calls and calls without a detection omit these fields, so a web app deployed before
-    // them still accepts the write.
-    ...(guardrail === 'output' ? { guardrail } : {}),
-    ...(firstDetector ? { detectorsFired: [firstDetector, ...otherDetectors] } : {}),
-    id: createUsageId(),
-    occurredAt: new Date().toISOString(),
-  };
-  const outcome = await enqueueWithinRequestLifetime(usageWrite);
+  const { usageWrite, guardrail } = buildUsageWrite(usageRecord);
+  const outcome = await enqueueWithinRequestLifetime(
+    () => enqueueEnkryptUsage(usageWrite),
+    usageWrite.id
+  );
   if (outcome.kind === 'accepted') return;
   if (outcome.kind !== 'not_sent' && !NOTHING_SENT_REASONS.has(outcome.reason)) {
     console.error('[enkrypt-guardrail] usage queue publication failed; record dropped', {
@@ -117,6 +137,60 @@ export async function recordEnkryptUsage(usageRecord: EnkryptUsageRecord): Promi
   }
   if (isUSRegion() && (await recordEnkryptUsageInPrimaryRegion(usageWrite))) return;
   await recordEnkryptUsageLocally({ ...usageWrite, guardrail });
+}
+
+/**
+ * Records several Enkrypt calls made by one request. A single record keeps the existing bare wire
+ * path; a multi-record request chunks to the bounded batch size and publishes, hands off, and
+ * writes each chunk together.
+ */
+export async function recordEnkryptUsageBatch(usageRecords: EnkryptUsageRecord[]): Promise<void> {
+  if (usageRecords.length === 0) return;
+  if (usageRecords.length === 1) {
+    await recordEnkryptUsage(usageRecords[0]);
+    return;
+  }
+  for (let start = 0; start < usageRecords.length; start += MAX_ENKRYPT_USAGE_BATCH_SIZE) {
+    await recordEnkryptUsageBatchChunk(
+      usageRecords.slice(start, start + MAX_ENKRYPT_USAGE_BATCH_SIZE)
+    );
+  }
+}
+
+async function recordEnkryptUsageBatchChunk(usageRecords: EnkryptUsageRecord[]): Promise<void> {
+  const built = usageRecords.map(buildUsageWrite);
+  const usageWrites = built.map(each => each.usageWrite);
+  const outcome = await enqueueWithinRequestLifetime(
+    () => enqueueEnkryptUsageBatch(usageWrites),
+    usageWrites[0].id
+  );
+  if (outcome.kind === 'accepted') return;
+  if (outcome.kind === 'unavailable' && outcome.reason === 'http_400') {
+    // An ingress deployed before batches rejected the body without enqueueing anything.
+    await Promise.all(usageRecords.map(record => recordEnkryptUsage(record)));
+    return;
+  }
+  if (outcome.kind !== 'not_sent' && !NOTHING_SENT_REASONS.has(outcome.reason)) {
+    console.error('[enkrypt-guardrail] usage batch queue publication failed; records dropped', {
+      usage_id: usageWrites[0].id,
+      record_count: usageWrites.length,
+      reason: outcome.reason,
+      ...('errorName' in outcome && { error_name: outcome.errorName }),
+    });
+    return;
+  }
+  if (isUSRegion()) {
+    const handoff = await recordEnkryptUsageBatchInPrimaryRegion(usageWrites);
+    if (handoff === 'recorded') return;
+    if (handoff === 'http_400') {
+      // A primary-region writer deployed before batches rejected the body without writing.
+      await Promise.all(usageRecords.map(record => recordEnkryptUsage(record)));
+      return;
+    }
+  }
+  await recordEnkryptUsageBatchLocally(
+    built.map(({ usageWrite, guardrail }) => ({ ...usageWrite, guardrail }))
+  );
 }
 
 /**
@@ -137,17 +211,16 @@ const NOTHING_SENT_REASONS: ReadonlySet<string> = new Set([
 
 /** Without a request lifetime the publication would not be kept alive, so it is never started. */
 async function enqueueWithinRequestLifetime(
-  usageWrite: EnkryptUsageWriteInput
+  enqueue: () => Promise<PublicationOutcome>,
+  usageId: string
 ): Promise<PublicationOutcome> {
   const registered = Promise.withResolvers<void>();
-  const publication = registered.promise
-    .then(() => enqueueEnkryptUsage(usageWrite))
-    .catch(unexpectedRejection);
+  const publication = registered.promise.then(enqueue).catch(unexpectedRejection);
   try {
     after(publication);
   } catch (error) {
     console.warn('[enkrypt-guardrail] usage queue has no request lifetime; writing directly', {
-      usage_id: usageWrite.id,
+      usage_id: usageId,
       error: error instanceof Error ? error.message : String(error),
     });
     return { kind: 'unavailable', reason: 'registration_failed' };
@@ -435,4 +508,259 @@ export async function recordEnkryptUsageLocally(
     scheduleOrganizationUsageAutoTopUp(outcome.organizationUsage);
   }
   return outcome.status;
+}
+
+type LookupRow<K extends string> = { key: K; id: number };
+
+/**
+ * Resolves the ids of a set of dictionary values, inserting the missing values in sorted order.
+ * A concurrent insert waits on the unique index, so reading the missing values again finds them.
+ */
+async function lookupIds<K extends string>(
+  keys: readonly K[],
+  select: (keys: K[]) => Promise<LookupRow<K>[]>,
+  insert: (keys: K[]) => Promise<unknown>
+): Promise<Map<K, number>> {
+  const distinct = [...new Set(keys)].sort();
+  const ids = new Map<K, number>();
+  if (distinct.length === 0) return ids;
+  for (const row of await select(distinct)) ids.set(row.key, row.id);
+  const missing = distinct.filter(key => !ids.has(key));
+  if (missing.length > 0) {
+    await insert(missing);
+    for (const row of await select(missing)) ids.set(row.key, row.id);
+  }
+  for (const key of distinct) {
+    if (!ids.has(key)) throw new Error('Enkrypt usage lookup resolution failed');
+  }
+  return ids;
+}
+
+function resolved<K, V>(map: Map<K, V>, key: K, name: string): V {
+  const value = map.get(key);
+  if (value === undefined) throw new Error(`Enkrypt usage ${name} lookup resolution failed`);
+  return value;
+}
+
+/**
+ * Writes a bounded batch of Enkrypt usage rows in one transaction. Dictionary values are inserted
+ * in the same deadlock-free table order as a single write (decision, guardrail, model, project,
+ * session, detector), sorted within each table. Only rows returned by the idempotent insert are
+ * marked recorded and debited; debits are aggregated per debited (organization, user) pair.
+ */
+export async function recordEnkryptUsageBatchLocally(
+  usageWrites: EnkryptUsageWrite[],
+  fromDb: typeof db = db
+): Promise<EnkryptUsageWriteResponse['status'][]> {
+  if (usageWrites.length === 0) return [];
+  const chargedMicrodollars = usageWrites.map(usageWrite =>
+    usageWrite.benchmarkCase ? 0 : enkryptCreditsToMicrodollars(usageWrite.creditsCost)
+  );
+  const dimensions = usageWrites.map(usageDimensions);
+
+  const outcome = await fromDb.transaction(async tx => {
+    const organizationIds = [...new Set(usageWrites.map(write => write.organizationId))];
+    const userIds = [...new Set(usageWrites.map(write => write.kiloUserId))];
+    const organizationRows = await tx
+      .select({ id: organizations.id, numericId: organizations.organization_numeric_id })
+      .from(organizations)
+      .where(inArray(organizations.id, organizationIds));
+    const userRows = await tx
+      .select({ id: kilocode_users.id, numericId: kilocode_users.user_numeric_id })
+      .from(kilocode_users)
+      .where(inArray(kilocode_users.id, userIds));
+    const organizationIdsByKey = new Map(organizationRows.map(row => [row.id, row.numericId]));
+    const userIdsByKey = new Map(userRows.map(row => [row.id, row.numericId]));
+    if (
+      organizationIds.some(id => !organizationIdsByKey.has(id)) ||
+      userIds.some(id => !userIdsByKey.has(id))
+    ) {
+      throw new Error('Enkrypt usage organization or user not found');
+    }
+
+    const decisions = await lookupIds(
+      usageWrites.map(write => write.decision),
+      async keys =>
+        tx
+          .select({ key: enkrypt_usage_decision.decision, id: enkrypt_usage_decision.decision_id })
+          .from(enkrypt_usage_decision)
+          .where(inArray(enkrypt_usage_decision.decision, keys)),
+      async keys =>
+        tx
+          .insert(enkrypt_usage_decision)
+          .values(keys.map(decision => ({ decision })))
+          .onConflictDoNothing({ target: enkrypt_usage_decision.decision })
+    );
+    const guardrails = await lookupIds(
+      usageWrites.map(write => write.guardrail),
+      async keys =>
+        tx
+          .select({
+            key: enkrypt_usage_guardrail.guardrail,
+            id: enkrypt_usage_guardrail.guardrail_id,
+          })
+          .from(enkrypt_usage_guardrail)
+          .where(inArray(enkrypt_usage_guardrail.guardrail, keys)),
+      async keys =>
+        tx
+          .insert(enkrypt_usage_guardrail)
+          .values(keys.map(guardrail => ({ guardrail })))
+          .onConflictDoNothing({ target: enkrypt_usage_guardrail.guardrail })
+    );
+    const requestedModels = await lookupIds(
+      dimensions.flatMap(each => (each.requestedModel === null ? [] : [each.requestedModel])),
+      async keys =>
+        tx
+          .select({ key: usage_model.usage_model, id: usage_model.usage_model_id })
+          .from(usage_model)
+          .where(inArray(usage_model.usage_model, keys)),
+      async keys =>
+        tx
+          .insert(usage_model)
+          .values(keys.map(requestedModel => ({ usage_model: requestedModel })))
+          .onConflictDoNothing({ target: usage_model.usage_model })
+    );
+    const projects = await lookupIds(
+      dimensions.flatMap(each => (each.projectId === null ? [] : [each.projectId])),
+      async keys =>
+        tx
+          .select({ key: usage_project.usage_project, id: usage_project.usage_project_id })
+          .from(usage_project)
+          .where(inArray(usage_project.usage_project, keys)),
+      async keys =>
+        tx
+          .insert(usage_project)
+          .values(keys.map(projectId => ({ usage_project: projectId })))
+          .onConflictDoNothing({ target: usage_project.usage_project })
+    );
+    const sessions = await lookupIds(
+      dimensions.flatMap(each => (each.sessionId === null ? [] : [each.sessionId])),
+      async keys =>
+        tx
+          .select({
+            key: usage_session.session_id,
+            id: usage_session.session_numeric_id,
+          })
+          .from(usage_session)
+          .where(inArray(usage_session.session_id, keys))
+          .then(rows => rows.map(row => ({ key: row.key, id: Number(row.id) }))),
+      async keys =>
+        tx
+          .insert(usage_session)
+          .values(keys.map(sessionId => ({ session_id: sessionId })))
+          .onConflictDoNothing({ target: usage_session.session_id })
+    );
+    const detectors = await lookupIds(
+      usageWrites.flatMap(write => write.detectorsFired ?? []),
+      async keys =>
+        tx
+          .select({ key: enkrypt_usage_detector.detector, id: enkrypt_usage_detector.detector_id })
+          .from(enkrypt_usage_detector)
+          .where(inArray(enkrypt_usage_detector.detector, keys)),
+      async keys =>
+        tx
+          .insert(enkrypt_usage_detector)
+          .values(keys.map(detector => ({ detector })))
+          .onConflictDoNothing({ target: enkrypt_usage_detector.detector })
+    );
+
+    const rows = usageWrites.map((usageWrite, index) => {
+      const dims = dimensions[index];
+      return {
+        id: usageWrite.id,
+        organization_numeric_id: resolved(
+          organizationIdsByKey,
+          usageWrite.organizationId,
+          'organization'
+        ),
+        user_numeric_id: resolved(userIdsByKey, usageWrite.kiloUserId, 'user'),
+        requested_model_id:
+          dims.requestedModel === null
+            ? null
+            : resolved(requestedModels, dims.requestedModel, 'model'),
+        project_id: dims.projectId === null ? null : resolved(projects, dims.projectId, 'project'),
+        session_numeric_id:
+          dims.sessionId === null ? null : resolved(sessions, dims.sessionId, 'session'),
+        microdollar_usage_id: usageWrite.microdollarUsageId,
+        decision_id: resolved(decisions, usageWrite.decision, 'decision'),
+        enkrypt_credits_cost: usageWrite.creditsCost,
+        charged_microdollars: chargedMicrodollars[index],
+        latency_ms: usageWrite.addedLatencyMs,
+        guardrail_id: resolved(guardrails, usageWrite.guardrail, 'guardrail'),
+        fired_detector_ids: usageWrite.detectorsFired?.length
+          ? usageWrite.detectorsFired.map(detector => resolved(detectors, detector, 'detector'))
+          : null,
+        scanned_characters: usageWrite.scannedCharacters ?? null,
+        created_at: usageWrite.occurredAt,
+      };
+    });
+
+    const inserted = await tx
+      .insert(enkrypt_usage_v2)
+      .values(rows)
+      .onConflictDoNothing({ target: [enkrypt_usage_v2.id, enkrypt_usage_v2.created_at] })
+      .returning({ id: enkrypt_usage_v2.id });
+    const insertedCounts = new Map<string, number>();
+    for (const row of inserted) {
+      insertedCounts.set(row.id, (insertedCounts.get(row.id) ?? 0) + 1);
+    }
+    const statuses = rows.map(row => {
+      const remaining = insertedCounts.get(row.id) ?? 0;
+      if (remaining === 0) return 'duplicate' as const;
+      insertedCounts.set(row.id, remaining - 1);
+      return 'recorded' as const;
+    });
+
+    const debits = new Map<
+      string,
+      {
+        organizationId: string;
+        kiloUserId: string;
+        amountMicrodollars: number;
+        occurredAt: string;
+        sourceId: string;
+      }
+    >();
+    usageWrites.forEach((usageWrite, index) => {
+      if (statuses[index] !== 'recorded' || chargedMicrodollars[index] === 0) return;
+      const key = `${usageWrite.organizationId}\0${usageWrite.kiloUserId}`;
+      const existing = debits.get(key);
+      if (existing) {
+        existing.amountMicrodollars += chargedMicrodollars[index];
+      } else {
+        debits.set(key, {
+          organizationId: usageWrite.organizationId,
+          kiloUserId: usageWrite.kiloUserId,
+          amountMicrodollars: chargedMicrodollars[index],
+          occurredAt: usageWrite.occurredAt,
+          sourceId: usageWrite.id,
+        });
+      }
+    });
+
+    const organizationUsages = new Map<
+      string,
+      NonNullable<Awaited<ReturnType<typeof recordOrganizationConsumption>>['organizationUsage']>
+    >();
+    for (const debit of debits.values()) {
+      const consumption = await recordOrganizationConsumption(tx, {
+        organizationId: debit.organizationId,
+        kiloUserId: debit.kiloUserId,
+        amountMicrodollars: debit.amountMicrodollars,
+        occurredAt: debit.occurredAt,
+        source: 'enkrypt-guardrail',
+        sourceId: debit.sourceId,
+      });
+      if (consumption.organizationUsage) {
+        organizationUsages.set(debit.organizationId, consumption.organizationUsage);
+      }
+    }
+    return { statuses, organizationUsages };
+  });
+
+  for (const [organizationId, organizationUsage] of outcome.organizationUsages) {
+    scheduleOrganizationLowBalanceAlert(organizationId, organizationUsage);
+    scheduleOrganizationUsageAutoTopUp(organizationUsage);
+  }
+  return outcome.statuses;
 }

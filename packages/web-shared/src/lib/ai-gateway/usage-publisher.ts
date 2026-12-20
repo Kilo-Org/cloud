@@ -5,6 +5,7 @@ import { USAGE_INGEST_URL } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import {
   toUsageRecordWireBody,
+  type EnkryptUsageBatchWriteInput,
   type EnkryptUsageWriteInput,
   type ExaUsageRecord,
   type LlmUsageQueueMessage,
@@ -258,6 +259,19 @@ export async function enqueueEnkryptUsage(
   );
 }
 
+/** Publishes a bounded batch of Enkrypt writes in one request to the same ingress path. */
+export async function enqueueEnkryptUsageBatch(
+  usageWrites: EnkryptUsageWriteInput[]
+): Promise<UsageEnqueueOutcome> {
+  const body: EnkryptUsageBatchWriteInput = { records: usageWrites };
+  return publishToUsageIngest(
+    { usageId: usageWrites[0].id, usage_kind: 'enkrypt_usage' },
+    ENKRYPT_USAGE_INGEST_PATH,
+    body,
+    { retryTransientFailures: true }
+  );
+}
+
 /**
  * True when the Exa queue fallback is configured: under `legacy` the ingest URL maps to the
  * sibling `/exa-usage` path and the publish secret is enrolled or set in the environment;
@@ -343,7 +357,11 @@ async function publisherCredential(path: IngestPath): Promise<PublisherCredentia
 async function publishToUsageIngest(
   identity: PublicationIdentity,
   path: IngestPath,
-  payload: LlmUsageQueueMessage | EnkryptUsageWriteInput | ExaUsageRecord,
+  payload:
+    | LlmUsageQueueMessage
+    | EnkryptUsageWriteInput
+    | EnkryptUsageBatchWriteInput
+    | ExaUsageRecord,
   {
     retryTransientFailures,
     timings,

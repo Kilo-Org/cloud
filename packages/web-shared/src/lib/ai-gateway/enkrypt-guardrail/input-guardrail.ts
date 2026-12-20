@@ -4,6 +4,7 @@ import { after } from 'next/server';
 import {
   enkryptCreditsToMicrodollars,
   recordEnkryptUsage,
+  recordEnkryptUsageBatch,
   type EnkryptUsageRecord,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage';
 import type { EnkryptGuardrailVerdict } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detect';
@@ -84,24 +85,36 @@ export async function recordEnkryptUsageRecords(
   usageRecords: EnkryptUsageRecord[],
   logFields: Record<string, unknown> = {}
 ): Promise<void> {
-  await Promise.all(
-    usageRecords.map(usageRecord =>
-      recordEnkryptUsage(usageRecord).catch((error: unknown) => {
-        console.error('[enkrypt-guardrail] usage record write failed; record dropped', {
-          ...logFields,
-          organization_id: usageRecord.organizationId,
-          kilo_user_id: usageRecord.kiloUserId,
-          session_id: usageRecord.sessionId,
-          microdollar_usage_id: usageRecord.microdollarUsageId,
-          decision: usageRecord.decision,
-          credits_cost: usageRecord.creditsCost,
-          charged_microdollars: enkryptCreditsToMicrodollars(usageRecord.creditsCost),
-          added_latency_ms: usageRecord.addedLatencyMs,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      })
-    )
-  );
+  if (usageRecords.length === 0) return;
+  if (usageRecords.length === 1) {
+    const [usageRecord] = usageRecords;
+    await recordEnkryptUsage(usageRecord).catch((error: unknown) => {
+      logDroppedRecord(usageRecord, logFields, error);
+    });
+    return;
+  }
+  await recordEnkryptUsageBatch(usageRecords).catch((error: unknown) => {
+    for (const usageRecord of usageRecords) logDroppedRecord(usageRecord, logFields, error);
+  });
+}
+
+function logDroppedRecord(
+  usageRecord: EnkryptUsageRecord,
+  logFields: Record<string, unknown>,
+  error: unknown
+): void {
+  console.error('[enkrypt-guardrail] usage record write failed; record dropped', {
+    ...logFields,
+    organization_id: usageRecord.organizationId,
+    kilo_user_id: usageRecord.kiloUserId,
+    session_id: usageRecord.sessionId,
+    microdollar_usage_id: usageRecord.microdollarUsageId,
+    decision: usageRecord.decision,
+    credits_cost: usageRecord.creditsCost,
+    charged_microdollars: enkryptCreditsToMicrodollars(usageRecord.creditsCost),
+    added_latency_ms: usageRecord.addedLatencyMs,
+    error: error instanceof Error ? error.message : String(error),
+  });
 }
 
 type Acquisition<T> = { kind: 'ready'; value: T } | { kind: 'aborted' } | { kind: 'failed' };

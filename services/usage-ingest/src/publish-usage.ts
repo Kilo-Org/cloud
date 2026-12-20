@@ -1,6 +1,7 @@
 import {
   UsageRecordRequestSchema,
   toUsageRecordWireBody,
+  type EnkryptUsageBatchQueueMessage,
   type EnkryptUsageQueueMessage,
   type ExaUsageQueueMessage,
   type LlmUsageQueueMessage,
@@ -36,7 +37,9 @@ export type Env = Omit<
     USAGE_INGEST_QUEUE: Queue<UsageQueueMessage>;
     USAGE_INGEST_HEDGE_QUEUE?: Queue<UsageQueueMessage>;
     /** Enkrypt usage and Exa fallback usage; the name predates Exa joining it. */
-    USAGE_INGEST_ENKRYPT_QUEUE: Queue<EnkryptUsageQueueMessage | ExaUsageQueueMessage>;
+    USAGE_INGEST_ENKRYPT_QUEUE: Queue<
+      EnkryptUsageQueueMessage | EnkryptUsageBatchQueueMessage | ExaUsageQueueMessage
+    >;
     USAGE_WRITER_URL?: string;
     USAGE_WRITER_PROTECTION_BYPASS?: string;
   };

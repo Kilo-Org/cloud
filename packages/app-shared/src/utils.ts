@@ -1,3 +1,7 @@
+import { MINIMUM_CREDIT_BALANCE_DOLLARS } from './cloud-agent-error';
+
+export { MINIMUM_CREDIT_BALANCE_DOLLARS };
+
 /**
  * Parse a backend date or timestamp string into a Date.
  *
@@ -86,9 +90,6 @@ export function firstNonEmpty(...values: (string | null | undefined)[]): string 
 }
 
 export const MICRODOLLARS_PER_DOLLAR = 1_000_000;
-
-/** Minimum account balance, in dollars, required for billable Cloud Agent work. */
-export const MINIMUM_CREDIT_BALANCE_DOLLARS = 1;
 
 export function toMicrodollars(amount: number): number {
   return Math.round(amount * MICRODOLLARS_PER_DOLLAR);

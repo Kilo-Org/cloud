@@ -2,8 +2,8 @@ import type { ToolDisplayMode } from './tool-detail-marker';
 import type { AgentBoardState } from './agent-board';
 import type { BackgroundActivityState } from './background-activity';
 import type { CloudAgentAttachments } from '@kilocode/app-shared/cloud-agent';
-import { MINIMUM_CREDIT_BALANCE_DOLLARS } from '@kilocode/app-shared/utils';
 import {
+  MINIMUM_CREDIT_BALANCE_DOLLARS,
   readCloudAgentErrorFields,
   WORKSPACE_STOP_RETRY_MESSAGE,
   workspaceStopRetryMessage,

@@ -1,4 +1,5 @@
-import { MINIMUM_CREDIT_BALANCE_DOLLARS } from './utils';
+/** Minimum account balance, in dollars, required for billable Cloud Agent work. */
+export const MINIMUM_CREDIT_BALANCE_DOLLARS = 1;
 
 /**
  * The parts of a cloud-agent error that every caller (web tRPC client, mobile

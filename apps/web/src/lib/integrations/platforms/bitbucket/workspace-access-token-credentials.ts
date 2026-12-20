@@ -9,6 +9,7 @@ import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { resolveWebKmsEncrypter, type WebKmsEncrypter } from '@/lib/gcp/kms-envelope';
 import { INTEGRATION_STATUS } from '@/lib/integrations/core/constants';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
 import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_SCHEME,
@@ -53,6 +54,7 @@ import {
   retireRecordedBitbucketAutoEnrollOrphan,
   settleBitbucketAutoEnrollMint,
 } from './auto-enroll-orphans';
+import { revokeBitbucketCodeReviewGrants } from './code-review-grant';
 import { invalidateBitbucketRepositoryCache } from './workspace-access-token-repository-cache-parse';
 
 const INITIAL_CREDENTIAL_VERSION = 1;
@@ -304,8 +306,8 @@ async function fenceRetiredBitbucketWorkspaceGrant(input: {
   integrationId: string;
   organizationId: string;
   grantId: string;
-}): Promise<void> {
-  await db
+}): Promise<boolean> {
+  const fenced = await db
     .update(platform_integrations)
     .set({ metadata: bitbucketWorkspaceDisconnectFenceMetadata() })
     .where(
@@ -319,7 +321,23 @@ async function fenceRetiredBitbucketWorkspaceGrant(input: {
         ),
         sql`${platform_integrations.metadata}->>${BITBUCKET_WORKSPACE_GRANT_ID_KEY}::text = ${input.grantId}`
       )
-    );
+    )
+    .returning({ id: platform_integrations.id });
+  return fenced.length > 0;
+}
+
+function logBitbucketDisconnectCompensationFailure(input: {
+  event: string;
+  integrationId: string;
+  error: unknown;
+}): void {
+  logExceptInTest(
+    JSON.stringify({
+      event: input.event,
+      resourceId: input.integrationId,
+      error: input.error instanceof Error ? input.error.message : String(input.error),
+    })
+  );
 }
 
 const MAX_DISCONNECT_GRANT_RETIREMENTS = 5;
@@ -424,11 +442,33 @@ export async function disconnectBitbucketWorkspaceAccessToken(
       } catch (error) {
         // Retirement already succeeded, so do not leave the row looking usable with a revoked
         // grant when the re-verification fails (for example on membership lock contention).
-        await fenceRetiredBitbucketWorkspaceGrant({
-          integrationId: input.integrationId,
-          organizationId,
-          grantId,
-        }).catch(() => undefined);
+        let fenced = false;
+        try {
+          fenced = await fenceRetiredBitbucketWorkspaceGrant({
+            integrationId: input.integrationId,
+            organizationId,
+            grantId,
+          });
+        } catch (fenceError) {
+          logBitbucketDisconnectCompensationFailure({
+            event: 'bitbucket_workspace.disconnect_fence_failed',
+            integrationId: input.integrationId,
+            error: fenceError,
+          });
+        }
+        if (fenced) {
+          // A Code Reviewer enrollment bound while retirement ran keeps minting through its own
+          // grant; revoke it now that the integration is fenced, before beforeDisconnect runs.
+          try {
+            await revokeBitbucketCodeReviewGrants(organizationId, input.integrationId);
+          } catch (revokeError) {
+            logBitbucketDisconnectCompensationFailure({
+              event: 'bitbucket_code_review.disconnect_revoke_failed',
+              integrationId: input.integrationId,
+              error: revokeError,
+            });
+          }
+        }
         throw error;
       }
       if (nextGrantId === undefined) {

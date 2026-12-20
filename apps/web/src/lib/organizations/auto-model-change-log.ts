@@ -1,9 +1,10 @@
 import { captureException } from '@sentry/nextjs';
 import { hasExplicitDenyAll } from '@kilocode/app-shared/organizations/model-access';
 import { and, asc, eq, gt, isNull, or, sql } from 'drizzle-orm';
+import pLimit from 'p-limit';
 import type { Organization } from '@kilocode/db/schema';
 import { organization_seats_purchases, organizations } from '@kilocode/db/schema';
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import {
   normalizeInferenceProviderId,
@@ -11,7 +12,10 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { getEffectiveModelRestrictions } from '@/lib/organizations/model-restrictions';
 import { getEligibleProviderRoutes } from '@kilocode/web-shared/lib/model-allow.server';
-import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import {
+  createAuditLog,
+  createAuditLogs,
+} from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import type { SnapshotDiff } from '@/lib/providers/openrouter/snapshot-diff';
 
 export type RelevantChanges = {
@@ -210,26 +214,19 @@ function auditDetails(changes: RelevantChanges) {
   };
 }
 
-async function logAutoModelChangesForOrg(
-  organizationId: string,
-  diff: SnapshotDiff,
-  observed: RelevantChanges
-) {
-  const record = (changes: RelevantChanges, tx?: DrizzleTransaction) =>
-    createAuditLog({
-      action: 'organization.settings.auto_change',
-      actor_id: null,
-      actor_email: null,
-      actor_name: null,
-      details: auditDetails(changes),
-      message: buildAutoChangeMessage(changes),
-      organization_id: organizationId,
-      tx,
-    });
-  if (!observed.disabledByReasonProvider.size) {
-    await record(observed);
-    return true;
-  }
+function buildAutoChangeAuditEntry(organizationId: string, changes: RelevantChanges) {
+  return {
+    action: 'organization.settings.auto_change' as const,
+    actor_id: null,
+    actor_email: null,
+    actor_name: null,
+    details: auditDetails(changes),
+    message: buildAutoChangeMessage(changes),
+    organization_id: organizationId,
+  };
+}
+
+async function logAutoModelChangesForOrg(organizationId: string, diff: SnapshotDiff) {
   return db.transaction(async tx => {
     // An admin can change the approval, provider policy or default after the page was read.
     const [organization] = await tx
@@ -256,9 +253,35 @@ async function logAutoModelChangesForOrg(
       }
     }
 
-    await record(changes, tx);
+    await createAuditLog({ ...buildAutoChangeAuditEntry(organizationId, changes), tx });
     return true;
   });
+}
+
+type OrganizationChanges = { organizationId: string; changes: RelevantChanges };
+
+const SIMPLE_AUDIT_BATCH_SIZE = 100;
+const GUARDED_TRANSACTION_CONCURRENCY = 8;
+
+async function logSimpleOrganizationChanges(batch: OrganizationChanges[]): Promise<number> {
+  try {
+    await createAuditLogs(
+      batch.map(({ organizationId, changes }) => buildAutoChangeAuditEntry(organizationId, changes))
+    );
+    return batch.length;
+  } catch {
+    // A bad row must not discard the rest of the batch: retry each row independently.
+    let logCount = 0;
+    for (const { organizationId, changes } of batch) {
+      try {
+        await createAuditLog(buildAutoChangeAuditEntry(organizationId, changes));
+        logCount++;
+      } catch (err) {
+        reportOrganizationFailure(organizationId, err, buildAutoChangeMessage(changes));
+      }
+    }
+    return logCount;
+  }
 }
 
 function reportOrganizationFailure(organizationId: string, err: unknown, message: string) {
@@ -308,13 +331,39 @@ export async function logAutoModelChangesForAllOrgs(diff: SnapshotDiff): Promise
     afterId = page[page.length - 1].id;
     orgCount += page.length;
 
+    const simple: OrganizationChanges[] = [];
+    const guarded: OrganizationChanges[] = [];
     for (const organization of page) {
       const changes = computeRelevantChangesForOrg(organization, diff);
       if (relevantChangesIsEmpty(changes)) continue;
-      try {
-        if (await logAutoModelChangesForOrg(organization.id, diff, changes)) logCount++;
-      } catch (err) {
-        reportOrganizationFailure(organization.id, err, buildAutoChangeMessage(changes));
+      const entry = { organizationId: organization.id, changes };
+      if (changes.disabledByReasonProvider.size === 0) {
+        simple.push(entry);
+      } else {
+        guarded.push(entry);
+      }
+    }
+
+    for (let i = 0; i < simple.length; i += SIMPLE_AUDIT_BATCH_SIZE) {
+      logCount += await logSimpleOrganizationChanges(simple.slice(i, i + SIMPLE_AUDIT_BATCH_SIZE));
+    }
+
+    if (guarded.length > 0) {
+      const limit = pLimit(GUARDED_TRANSACTION_CONCURRENCY);
+      const results = await Promise.all(
+        guarded.map(({ organizationId, changes }) =>
+          limit(async () => {
+            try {
+              return await logAutoModelChangesForOrg(organizationId, diff);
+            } catch (err) {
+              reportOrganizationFailure(organizationId, err, buildAutoChangeMessage(changes));
+              return false;
+            }
+          })
+        )
+      );
+      for (const result of results) {
+        if (result) logCount++;
       }
     }
   }

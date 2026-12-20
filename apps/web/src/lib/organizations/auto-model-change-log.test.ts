@@ -1,15 +1,51 @@
-import { describe, expect, test } from '@jest/globals';
-import type { Organization } from '@kilocode/db/schema';
+/* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires -- @swc/jest does not hoist `jest.mock` above imports, so the mocked module and the module under test are required after the mock registers. */
+import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import type { AuditLog, Organization } from '@kilocode/db/schema';
+import type * as AuditLogsModule from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import type * as Subject from '@/lib/organizations/auto-model-change-log';
 import type {
   NormalizedOpenRouterResponse,
   NormalizedProvider,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 import { computeSnapshotDiff } from '@/lib/providers/openrouter/snapshot-diff';
-import {
+
+jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/organizations/organization-audit-logs', () => ({
+  createAuditLog: jest.fn(),
+  createAuditLogs: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
+  db: { select: jest.fn(), transaction: jest.fn() },
+  readDb: { select: jest.fn() },
+}));
+
+const {
+  captureException,
+}: {
+  captureException: jest.Mock<(err: unknown, context?: unknown) => void>;
+} = require('@sentry/nextjs');
+const {
+  db,
+}: {
+  db: {
+    select: jest.Mock<() => unknown>;
+    transaction: jest.Mock<(run: (tx: unknown) => Promise<boolean>) => Promise<boolean>>;
+  };
+} = require('@kilocode/web-shared/lib/drizzle');
+const {
+  createAuditLog,
+  createAuditLogs,
+}: {
+  createAuditLog: jest.MockedFunction<typeof AuditLogsModule.createAuditLog>;
+  createAuditLogs: jest.MockedFunction<typeof AuditLogsModule.createAuditLogs>;
+} = require('@kilocode/web-shared/lib/organizations/organization-audit-logs');
+
+const {
   buildAutoChangeMessage,
   computeRelevantChangesForOrg,
+  logAutoModelChangesForAllOrgs,
   relevantChangesIsEmpty,
-} from '@/lib/organizations/auto-model-change-log';
+} = require('@/lib/organizations/auto-model-change-log') as typeof Subject;
 
 function buildSnapshot(
   providers: Array<{ slug: string; models: string[] }>
@@ -497,6 +533,163 @@ describe('buildAutoChangeMessage', () => {
     });
 
     expect(message).toBe('');
+  });
+});
+
+describe('logAutoModelChangesForAllOrgs batching', () => {
+  const oldSnapshot = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/glm-5'] }]);
+  const newSnapshot = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/glm-5', 'z-ai/glm-5.1'] }]);
+  const diff = computeSnapshotDiff(oldSnapshot, newSnapshot);
+  const selectMock = db.select;
+  const transactionMock = db.transaction;
+  const createAuditLogMock = createAuditLog;
+  const createAuditLogsMock = createAuditLogs;
+  const captureExceptionMock = captureException;
+
+  function mockOrganizationPages(pages: Organization[][]) {
+    let call = 0;
+    selectMock.mockImplementation(() => {
+      const page = pages[call++] ?? [];
+      const chain = {
+        from: () => chain,
+        where: () => chain,
+        orderBy: () => chain,
+        limit: jest.fn(async () => page),
+      };
+      return chain;
+    });
+  }
+
+  function simpleOrg(id: string) {
+    return buildEnterpriseOrg({
+      id,
+      settings: { provider_allow_list: ['z-ai'] },
+    });
+  }
+
+  function guardedOrg(id: string) {
+    return buildEnterpriseOrg({
+      id,
+      settings: { disable_new_models: true },
+    });
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    createAuditLogMock.mockResolvedValue({} as AuditLog);
+    createAuditLogsMock.mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test('batches simple-org audit writes through createAuditLogs', async () => {
+    mockOrganizationPages([[simpleOrg('org-simple-1'), simpleOrg('org-simple-2')]]);
+
+    const result = await logAutoModelChangesForAllOrgs(diff);
+
+    expect(result).toEqual({ orgCount: 2, logCount: 2 });
+    expect(createAuditLogMock).not.toHaveBeenCalled();
+    expect(createAuditLogsMock).toHaveBeenCalledTimes(1);
+    const entries = createAuditLogsMock.mock.calls[0][0];
+    expect(entries).toHaveLength(2);
+    expect(entries.map(entry => entry.organization_id).sort()).toEqual([
+      'org-simple-1',
+      'org-simple-2',
+    ]);
+    expect(entries[0]).toMatchObject({
+      action: 'organization.settings.auto_change',
+      actor_id: null,
+      actor_email: null,
+      actor_name: null,
+      message: 'Added models from provider z-ai: z-ai/glm-5.1',
+      details: {
+        id: 'autoRouting.models',
+        added: [{ provider: 'z-ai', models: ['z-ai/glm-5.1'] }],
+        removed: [],
+      },
+    });
+  });
+
+  test('falls back to per-org inserts when a simple batch fails and reports only failing orgs', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    mockOrganizationPages([[simpleOrg('org-ok'), simpleOrg('org-bad')]]);
+    createAuditLogsMock.mockRejectedValueOnce(new Error('batch insert failed'));
+    createAuditLogMock.mockImplementation(async entry => {
+      if (entry.organization_id === 'org-bad') throw new Error('row insert failed');
+      return {} as AuditLog;
+    });
+
+    const result = await logAutoModelChangesForAllOrgs(diff);
+
+    expect(result).toEqual({ orgCount: 2, logCount: 1 });
+    expect(createAuditLogMock).toHaveBeenCalledTimes(2);
+    expect(captureExceptionMock).toHaveBeenCalledTimes(1);
+    expect(captureExceptionMock.mock.calls[0][1]).toMatchObject({
+      extra: { organization_id: 'org-bad' },
+    });
+  });
+
+  test('runs guarded policy rechecks with bounded concurrency', async () => {
+    const orgs = Array.from({ length: 12 }, (_, index) => guardedOrg(`org-guarded-${index}`));
+    mockOrganizationPages([orgs]);
+    const guardedTemplate = guardedOrg('org-recheck');
+    let active = 0;
+    let maxActive = 0;
+    transactionMock.mockImplementation(async run => {
+      active++;
+      maxActive = Math.max(maxActive, active);
+      try {
+        await new Promise(resolve => setTimeout(resolve, 20));
+        const tx = {
+          select: () => ({
+            from: () => ({
+              where: () => ({
+                for: async () => [guardedTemplate],
+              }),
+            }),
+          }),
+          update: () => ({ set: () => ({ where: async () => {} }) }),
+        };
+        return await run(tx);
+      } finally {
+        active--;
+      }
+    });
+
+    const result = await logAutoModelChangesForAllOrgs(diff);
+
+    expect(result).toEqual({ orgCount: 12, logCount: 12 });
+    expect(createAuditLogsMock).not.toHaveBeenCalled();
+    expect(createAuditLogMock).toHaveBeenCalledTimes(12);
+    expect(maxActive).toBeGreaterThan(1);
+    expect(maxActive).toBeLessThan(orgs.length);
+  });
+
+  test('accounts for mixed simple and guarded organizations on the same page', async () => {
+    mockOrganizationPages([[simpleOrg('org-mixed-simple'), guardedOrg('org-mixed-guarded')]]);
+    const guardedTemplate = guardedOrg('org-recheck');
+    transactionMock.mockImplementation(async run => {
+      const tx = {
+        select: () => ({
+          from: () => ({
+            where: () => ({
+              for: async () => [guardedTemplate],
+            }),
+          }),
+        }),
+        update: () => ({ set: () => ({ where: async () => {} }) }),
+      };
+      return run(tx);
+    });
+
+    const result = await logAutoModelChangesForAllOrgs(diff);
+
+    expect(result).toEqual({ orgCount: 2, logCount: 2 });
+    expect(createAuditLogsMock).toHaveBeenCalledTimes(1);
+    expect(createAuditLogMock).toHaveBeenCalledTimes(1);
+    expect(createAuditLogsMock.mock.calls[0][0]).toHaveLength(1);
   });
 });
 

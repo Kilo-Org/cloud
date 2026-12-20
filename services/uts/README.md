@@ -2666,7 +2666,7 @@ INHERIT FALSE` passes on no privilege until the session switches, and reports su
   `uts.oidc_trust_policies`, not the CI trust-policy table, and do not write a gate pass),
   `grantConsent` (`src/third-party/consent-store.ts`) for third-party consents, and
   `decideDeviceCode` (`src/signin/device/store.ts`) for device approval. The CI trust-policy
-  create path is not implemented; `uts.ci_trust_policies` has only the revoke and flag updates in
+  create path is not implemented; `uts.ci_trust_policies` has only the revoke updates in
   `src/subjects/revoke-store.ts` and `src/subjects/membership-removal.ts`.
 - A PAT bound to an organization, and every org bot key, needs an active membership (owner or
   admin for a bot key), which the account statements read from Web's live authority; the identity

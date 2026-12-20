@@ -99,6 +99,41 @@ interface RecordedProof {
   expiresAt: string;
 }
 
+function queryParts(query: unknown): { text: string; params: unknown[] } {
+  const texts: string[] = [];
+  const params: unknown[] = [];
+  const walk = (node: unknown): void => {
+    if (typeof node === 'string') {
+      params.push(node);
+      return;
+    }
+    if (typeof node === 'number' || typeof node === 'boolean' || node instanceof Uint8Array) {
+      params.push(node);
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item);
+      return;
+    }
+    if (node && typeof node === 'object') {
+      const obj = node as Record<string, unknown>;
+      if ('queryChunks' in obj) {
+        walk(obj.queryChunks);
+        return;
+      }
+      if (Array.isArray(obj.value) && obj.value.every(part => typeof part === 'string')) {
+        texts.push(obj.value.join(''));
+        return;
+      }
+      if ('value' in obj) {
+        params.push(obj.value);
+      }
+    }
+  };
+  walk(query);
+  return { text: texts.join(''), params };
+}
+
 function fakeStore(rows: unknown[], proofs = new Set<string>()) {
   const recorded: RecordedProof[] = [];
   const store = {
@@ -109,22 +144,29 @@ function fakeStore(rows: unknown[], proofs = new Set<string>()) {
             where: async () => rows,
           }),
         }),
-        update: () => ({
-          set: () => ({ where: () => ({ returning: async () => [{ id: 'pol-cc-1' }] }) }),
-        }),
-        insert: () => ({
-          values: (row: RecordedProof) => ({
-            onConflictDoNothing: () => ({
-              returning: async () => {
-                const key = `${base64Url(row.jkt)}:${row.jti}`;
-                if (proofs.has(key)) return [];
-                proofs.add(key);
-                recorded.push(row);
-                return [{ jti: row.jti }];
-              },
-            }),
-          }),
-        }),
+        execute: async (query: unknown) => {
+          const { text, params } = queryParts(query);
+          if (rows.length === 0) {
+            return { rows: [{ active: false, dpop_consumed: false, assertion_consumed: false }] };
+          }
+          let assertionConsumed = true;
+          if (text.includes('from assertion_consumed')) {
+            const jktIndex = params.findIndex(param => param instanceof Uint8Array);
+            const jkt = params[jktIndex] as Uint8Array;
+            const jti = params[jktIndex + 1] as string;
+            const expiresAt = params[jktIndex + 2] as string;
+            const key = `${base64Url(jkt)}:${jti}`;
+            if (proofs.has(key)) {
+              assertionConsumed = false;
+            } else {
+              proofs.add(key);
+              recorded.push({ jkt, jti, expiresAt });
+            }
+          }
+          return {
+            rows: [{ active: true, dpop_consumed: true, assertion_consumed: assertionConsumed }],
+          };
+        },
       }),
   };
   return { store: store as never, proofs, recorded };

@@ -11,7 +11,6 @@ import {
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import type { IdentityStore } from '../db/client';
-import { consumeJtiUse, consumeProof } from '../grants/refresh-queries';
 import type { JtiUse } from '../bff/client-auth';
 import type { DpopProof } from '../oauth/dpop';
 import { audiencesOfResources, resourceTargetMismatch, targetMismatch } from '../oauth/params';
@@ -20,7 +19,7 @@ import { type JwksDocument, fetchIssuerJwks } from './ssrf-jwks';
 import {
   type StoredOidcTrustPolicy,
   listActiveOidcPoliciesForBot,
-  touchOidcPolicyLastUsed,
+  touchOidcPolicyAndConsumeReplay,
 } from './store';
 import {
   type VerifiedOidcJwt,
@@ -242,6 +241,20 @@ export async function exchangeWorkloadOidcToken(params: {
   });
 }
 
+/** Whether `value` is a complete single-use assertion replay marker. */
+function isReplayMarker(value: unknown): value is JtiUse {
+  if (value === null || typeof value !== 'object') return false;
+  const marker = value as Partial<JtiUse>;
+  return (
+    marker.jkt instanceof Uint8Array &&
+    marker.jkt.byteLength > 0 &&
+    typeof marker.jti === 'string' &&
+    marker.jti.length > 0 &&
+    marker.expiresAt instanceof Date &&
+    Number.isFinite(marker.expiresAt.getTime())
+  );
+}
+
 /**
  * Verifies `token` against each active trust policy of one managed service account for the
  * token's issuer, then mints that account's gateway inference token for the first policy whose
@@ -260,7 +273,7 @@ export async function mintForTrustPolicies(params: {
   dpopProof?: DpopProof;
   /**
    * Optional single-use assertion replay marker derived from the verified JWT payload and recorded
-   * via `consumeJtiUse` with an expiry that outlives `exp + clockTolerance`.
+   * in `uts.dpop_proofs` with an expiry that outlives `exp + clockTolerance`.
    */
   assertionReplay?: (verified: VerifiedOidcJwt['payload']) => Promise<JtiUse>;
   /** OAuth error code & HTTP status used when JWT verification or policy matching fails. */
@@ -445,10 +458,26 @@ export async function mintForTrustPolicies(params: {
     };
   }
 
-  const stillActive = await touchOidcPolicyLastUsed(store, matchedPolicy.id, {
+  const { dpopProof, assertionReplay } = params;
+  let jtiUse: JtiUse | undefined;
+  if (assertionReplay) {
+    const resolved: unknown = await assertionReplay(matchedPayload);
+    if (!isReplayMarker(resolved)) {
+      return {
+        ok: false,
+        status: authFailure.status,
+        error: authFailure.error,
+        description: 'the client assertion replay marker is unavailable',
+      };
+    }
+    jtiUse = resolved;
+  }
+  const replay = await touchOidcPolicyAndConsumeReplay(store, matchedPolicy.id, {
     lastUsedAt: matchedPolicy.lastUsedAt,
+    dpopProof,
+    jtiUse,
   });
-  if (!stillActive) {
+  if (!replay.active) {
     return {
       ok: false,
       status: authFailure.status,
@@ -456,9 +485,7 @@ export async function mintForTrustPolicies(params: {
       description: 'OIDC trust policy is no longer active',
     };
   }
-
-  const { dpopProof, assertionReplay } = params;
-  if (dpopProof && !(await store.drizzle(db => consumeProof(db, dpopProof)))) {
+  if (dpopProof && !replay.dpopConsumed) {
     return {
       ok: false,
       status: 400,
@@ -466,16 +493,13 @@ export async function mintForTrustPolicies(params: {
       description: 'the DPoP proof was used before',
     };
   }
-  if (assertionReplay) {
-    const jtiUse = await assertionReplay(matchedPayload);
-    if (!(await store.drizzle(db => consumeJtiUse(db, jtiUse)))) {
-      return {
-        ok: false,
-        status: 401,
-        error: 'invalid_client',
-        description: 'the client assertion jti was used before',
-      };
-    }
+  if (assertionReplay && !replay.assertionConsumed) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'invalid_client',
+      description: 'the client assertion jti was used before',
+    };
   }
 
   const targetAudience = audienceOfScope(targetScope);

@@ -65,6 +65,16 @@ export const organizationAIAdoptionRedisKey = (input: {
     `organization:ai-adoption:v2:${input.organizationId}:${input.startDate}:${input.endDate}`
   );
 
+/** Single-flight lock coordinating computation of one organization's AI-adoption range. */
+export const organizationAIAdoptionLockRedisKey = (input: {
+  organizationId: string;
+  startDate: string;
+  endDate: string;
+}) =>
+  redisKey(
+    `organization:ai-adoption-lock:v1:${input.organizationId}:${input.startDate}:${input.endDate}`
+  );
+
 export const botIdentityRedisKey = (platform: string, teamId: string, userId: string) =>
   redisKey(`identity:${platform}:${teamId}:${userId}`);
 

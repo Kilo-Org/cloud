@@ -2,20 +2,14 @@ import type { BuilderRefusal } from './builder-errors.js';
 import type { EnvironmentReference } from '@kilocode/cloud-agent-profile';
 import type { Env } from '../types.js';
 import { enrolledByocOwner } from '../byoc/owner.js';
-import { sameEnvironmentScope } from './reference.js';
-import { environmentBuildActorAllowed, type EnvironmentActorAccess } from './access.js';
+import type { EnvironmentActorAccess } from './access.js';
 import { awsEc2BuildTargetSchema, type AwsEc2BuilderAllocation } from './aws-ec2-build-target.js';
 import { builderSandboxIdForBuild } from './builder-identity.js';
 import { readAwsBuildState } from './aws-build-state.js';
 import { assertBuildActive } from './build-scm.js';
+import { createBuildAuthority, type BuildAuthoritySubject } from './build-authority.js';
 import { parseBuildInput, type BuildStore } from './store.js';
-import {
-  BuildInactiveError,
-  BuilderRetryableError,
-  BuilderStateInvalidError,
-} from './builder-errors.js';
-
-const AUTHORITY_CHECK_TIMEOUT_MS = 15_000;
+import { BuildInactiveError, BuilderStateInvalidError } from './builder-errors.js';
 
 export type AwsBuildAuthority = { ok: true } | { ok: false; reason: BuilderRefusal };
 
@@ -93,43 +87,24 @@ export function createAwsBuildContexts(deps: AwsBuildContextDeps) {
     await deps.refuse(context.build.id, reason);
     throw new BuildInactiveError();
   }
-  const authorityChecks = new Map<string, Promise<AwsBuildAuthority>>();
-  function authorityKey(initial: Pick<Pinned, 'build' | 'allocation' | 'input'>): string {
-    return JSON.stringify([
-      initial.build.id,
-      initial.allocation.allocationId,
-      initial.build.revision,
-      initial.build.deadline_at,
-    ]);
-  }
-  function authorityWithTimeout(
-    promise: Promise<AwsBuildAuthority>,
-    key: string,
-    entry: Promise<AwsBuildAuthority>
-  ): Promise<AwsBuildAuthority> {
-    return new Promise((resolve, reject) => {
-      let settled = false;
-      const timer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        if (authorityChecks.get(key) === entry) authorityChecks.delete(key);
-        reject(new BuilderRetryableError('Build authority verification timed out'));
-      }, AUTHORITY_CHECK_TIMEOUT_MS);
-      promise.then(
-        value => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          resolve(value);
-        },
-        error => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          reject(error);
-        }
-      );
-    });
+  const buildAuthority = createBuildAuthority({
+    reference: deps.reference,
+    actorAccess: deps.actorAccess,
+  });
+  function authoritySubject(
+    initial: Pick<Pinned, 'build' | 'allocation' | 'input'>
+  ): BuildAuthoritySubject {
+    return {
+      buildId: initial.build.id,
+      allocationId: initial.allocation.allocationId,
+      revision: initial.build.revision,
+      deadlineAt: initial.build.deadline_at,
+      trigger: initial.build.trigger,
+      actorUserId: initial.allocation.actorUserId,
+      environmentId: initial.allocation.environmentId,
+      owner: initial.allocation.owner,
+      reference: initial.input.reference,
+    };
   }
   /**
    * Current PostgreSQL build authority, coalesced across concurrent callers of one build state.
@@ -140,38 +115,7 @@ export function createAwsBuildContexts(deps: AwsBuildContextDeps) {
     initial: Pick<Pinned, 'build' | 'allocation' | 'input'>,
     options: { fresh?: boolean } = {}
   ): Promise<AwsBuildAuthority> {
-    const key = authorityKey(initial);
-    if (!options.fresh) {
-      const existing = authorityChecks.get(key);
-      if (existing) return authorityWithTimeout(existing, key, existing);
-    }
-    const started = Promise.resolve().then(async (): Promise<AwsBuildAuthority> => {
-      try {
-        // Start both queries together, but let a decisive reference refusal answer without
-        // waiting for actor access. Observe its rejection so an early return cannot leak it.
-        const referencePromise = deps.reference(initial.allocation.environmentId);
-        const accessPromise = deps.actorAccess(
-          initial.allocation.owner,
-          initial.allocation.actorUserId
-        );
-        void accessPromise.catch(() => undefined);
-        const reference = await referencePromise;
-        if (!reference) return { ok: false, reason: 'environment_deleted' };
-        if (
-          reference.configurationRevision !== initial.build.revision ||
-          !sameEnvironmentScope(reference, initial.input.reference)
-        )
-          return { ok: false, reason: 'configuration_changed' };
-        const access = await accessPromise;
-        if (!environmentBuildActorAllowed(access, initial.build.trigger))
-          return { ok: false, reason: 'actor_unauthorized' };
-        return { ok: true };
-      } finally {
-        if (authorityChecks.get(key) === started) authorityChecks.delete(key);
-      }
-    });
-    authorityChecks.set(key, started);
-    return authorityWithTimeout(started, key, started);
+    return buildAuthority.authority(authoritySubject(initial), options);
   }
   /**
    * Synchronous local state for an admission. It never performs PostgreSQL or HTTP I/O, so callers

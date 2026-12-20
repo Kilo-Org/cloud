@@ -6,6 +6,8 @@ import {
   type AwsEnvironmentBuildServices,
 } from './aws-build.js';
 import { createNativeBuildScm, type NativeBuildScm } from './native-build-scm.js';
+import { createBuildAuthority, type BuildAuthorityChecker } from './build-authority.js';
+import type { BuilderRefusal } from './builder-errors.js';
 import type { AwsEgressProof } from '../egress/aws-scoped-admission.js';
 import type { StartupFailureCode } from '../sandbox-control/startup-failure.js';
 import { assertContainerAccountAvailable } from '../container-account-admission.js';
@@ -109,6 +111,7 @@ export class EnvironmentBuild extends DurableObject<Env> {
   private coordinator: EnvironmentBuildCoordinator | undefined;
   private aws: AwsEnvironmentBuildServices | undefined;
   private nativeScm: NativeBuildScm | undefined;
+  private buildAuthority: BuildAuthorityChecker | undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -136,6 +139,21 @@ export class EnvironmentBuild extends DurableObject<Env> {
     return this.coordinator;
   }
 
+  private authorityFor(): BuildAuthorityChecker {
+    return (this.buildAuthority ??= createBuildAuthority({
+      reference: id => readEnvironmentReference(getPgDb(this.env), id),
+      actorAccess: (owner, userId) => environmentActorAccess(getPgDb(this.env), owner, userId),
+    }));
+  }
+
+  private async refuseBuild(
+    environmentId: string,
+    buildId: string,
+    reason: BuilderRefusal
+  ): Promise<void> {
+    await (await this.coordinatorFor(environmentId)).refuseBuild(buildId, reason);
+  }
+
   /** Repository aliases of this environment's Cloudflare builders; needs no coordinator. */
   private async nativeScmFor(environmentId: string): Promise<NativeBuildScm> {
     await this.initialized;
@@ -147,6 +165,8 @@ export class EnvironmentBuild extends DurableObject<Env> {
       transaction: write => this.ctx.storage.transactionSync(write),
       environmentId,
       physicalSandboxId,
+      authority: (subject, options) => this.authorityFor().authority(subject, options),
+      refuse: (buildId, reason) => this.refuseBuild(environmentId, buildId, reason),
     });
     return this.nativeScm;
   }
@@ -432,8 +452,16 @@ export class EnvironmentBuild extends DurableObject<Env> {
     // A builder holds no Kilo credential; repository aliases resolve to SCM capabilities.
     if (alias.purpose === 'kilo') return null;
     if (alias.purpose !== 'secret') {
-      const scm = await this.nativeScmFor(environmentId);
-      return scm.resolveCredential(input).catch(() => null);
+      try {
+        return await (await this.nativeScmFor(environmentId)).resolveCredential(input);
+      } catch (error) {
+        if (error instanceof Error && Reflect.get(error, 'retryable') === true) {
+          throw Object.assign(new Error('Repository credential resolution unavailable'), {
+            retryable: true,
+          });
+        }
+        return null;
+      }
     }
     try {
       return await resolveBuilderNetworkSecret({
@@ -442,6 +470,8 @@ export class EnvironmentBuild extends DurableObject<Env> {
         environmentId,
         physicalSandboxId: await builderSandboxId(environmentId),
         request: input,
+        authority: (subject, options) => this.authorityFor().authority(subject, options),
+        refuse: (buildId, reason) => this.refuseBuild(environmentId, buildId, reason),
       });
     } catch (error) {
       throw Object.assign(new Error('Network secret resolution unavailable'), {

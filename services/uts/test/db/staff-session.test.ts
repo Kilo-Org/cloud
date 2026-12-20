@@ -35,20 +35,32 @@ async function session(
     signedInAgo: string;
     status?: 'active' | 'revoked';
     purpose?: 'staff';
+    ssoConnectionId?: string;
+    ssoOrganizationId?: string;
   }
 ): Promise<string> {
   const status = input.status ?? 'active';
   const { rows } = await owner.query<{ id: string }>(
     `INSERT INTO uts.browser_sessions
        (account_id, auth_time, amr, handle_hash, handle_issued_at, handle_auth_time, handle_amr,
-        expires_at, idle_expires_at, status, revoked_at, revoke_reason, handle_step_up_purpose)
+        expires_at, idle_expires_at, status, revoked_at, revoke_reason, handle_step_up_purpose,
+        sso_connection_id, sso_organization_id)
      VALUES ($1, now(), ARRAY[$2]::uts.auth_method[], $3, now(), now() - $4::interval,
              ARRAY[$2]::uts.auth_method[], now() + interval '30 days', now() + interval '14 days',
              $5::uts.session_status,
              CASE WHEN $5 = 'revoked' THEN now() END,
-             CASE WHEN $5 = 'revoked' THEN 'user_revoke'::uts.revoke_reason END, $6)
+             CASE WHEN $5 = 'revoked' THEN 'user_revoke'::uts.revoke_reason END, $6, $7, $8)
      RETURNING id`,
-    [accountId, input.amr, randomHash(), input.signedInAgo, status, input.purpose ?? null]
+    [
+      accountId,
+      input.amr,
+      randomHash(),
+      input.signedInAgo,
+      status,
+      input.purpose ?? null,
+      input.ssoConnectionId ?? null,
+      input.ssoOrganizationId ?? null,
+    ]
   );
   const row = rows[0];
   if (row === undefined) throw new Error('the browser session insert returned no row');
@@ -66,7 +78,7 @@ describe('the staff session read', () => {
     async (amr, signedInAgo, purpose, stepUpSatisfied) => {
       const accountId = await insertAccount(owner);
       const sessionId = await session(accountId, { amr, signedInAgo, ...(purpose && { purpose }) });
-      await expect(readStaffSession(store, sessionId, KID)).resolves.toEqual({
+      await expect(readStaffSession(store, sessionId, KID, null)).resolves.toEqual({
         accountId,
         ssoConnectionId: null,
         ssoOrganizationId: null,
@@ -82,7 +94,21 @@ describe('the staff session read', () => {
       signedInAgo: '2 hours',
       status: 'revoked',
     });
-    await expect(readStaffSession(store, sessionId, KID)).resolves.toBeNull();
+    await expect(readStaffSession(store, sessionId, KID, null)).resolves.toBeNull();
+  });
+
+  it('refuses a session whose original WorkOS connection is no longer live', async () => {
+    const accountId = await insertAccount(owner);
+    const sessionId = await session(accountId, {
+      amr: 'sso',
+      signedInAgo: '2 hours',
+      ssoConnectionId: 'conn_staff',
+      ssoOrganizationId: 'org_staff',
+    });
+    await expect(readStaffSession(store, sessionId, KID, { kind: 'absent' })).resolves.toBeNull();
+    await expect(
+      readStaffSession(store, sessionId, KID, { kind: 'unavailable' })
+    ).rejects.toThrow();
   });
 
   it('refuses a staff session whose signing key has a permanent tombstone after feed expiry', async () => {
@@ -96,6 +122,6 @@ describe('the staff session read', () => {
     await owner.query(`INSERT INTO uts.runtime_delegation_revoked_keys (kid) VALUES ($1)`, [
       revokedKid,
     ]);
-    await expect(readStaffSession(store, sessionId, revokedKid)).resolves.toBeNull();
+    await expect(readStaffSession(store, sessionId, revokedKid, null)).resolves.toBeNull();
   });
 });

@@ -26,7 +26,7 @@ export async function readStaffSession(
   store: IdentityStore,
   sessionId: string,
   kid: string,
-  sessionSso?: OrgAuthority | null
+  sessionSso: OrgAuthority | null
 ): Promise<StaffSession | null> {
   const [row] = await store.drizzle(db =>
     db

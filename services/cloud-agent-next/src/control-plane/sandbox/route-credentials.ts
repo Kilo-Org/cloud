@@ -1705,7 +1705,9 @@ async function sendPreparedRouteFrame(
     return;
   }
   const cloudAgentMcp = await tryIssueCloudAgentMcpGrant(platform, cred, owners, latest);
-  const keys = cloudAgentEnvelopeKeys(platform.env(), 'cloud-agent-env');
+  const keys = cloudAgentEnvelopeKeys(platform.env(), 'cloud-agent-env', {
+    allowLegacyDoSnapshot: true,
+  });
   let frame: MaterializedPrepareFrame;
   try {
     frame = await owners.routes.prepareFrame(latest, socket, keys);

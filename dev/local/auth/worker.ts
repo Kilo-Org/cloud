@@ -359,9 +359,10 @@ async function main() {
     ? [join(dir, '.dev.vars.dev'), join(dir, '.dev.vars')].find(existsSync)
     : undefined;
   const varsPath = devVars ?? privateFile(`${service}.dev.vars`, () => '');
-  if (service === 'git-token-service') {
+  const factory = service === 'git-token-service' ? localFactoryIdentityVars() : undefined;
+  if (factory) {
     const gitDevVars = {
-      ...localFactoryIdentityVars(),
+      ...factory,
       ...localGitEnvelopePrivateVars(),
     };
     writeFileSync(

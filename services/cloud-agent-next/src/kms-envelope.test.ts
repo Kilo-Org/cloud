@@ -85,27 +85,30 @@ describe('openStoredEnvelope', () => {
     ).resolves.toBe('legacy-value');
   });
 
-  it('refuses a legacy byoc-credentials envelope without reading the RSA key when KMS is bound', async () => {
-    const kms = fakeKmsBinding();
-    const readKey = vi.fn(() => rsa.privateKey);
-    const env = {
-      KMS_GCP: kms.binding,
-      get AGENT_ENV_VARS_PRIVATE_KEY() {
-        return readKey();
-      },
-    };
+  it.each(['byoc-credentials', 'cloud-agent-env'] as const)(
+    'refuses a legacy %s envelope from fresh Postgres reads without reading the RSA key when KMS is bound',
+    async key => {
+      const kms = fakeKmsBinding();
+      const readKey = vi.fn(() => rsa.privateKey);
+      const env = {
+        KMS_GCP: kms.binding,
+        get AGENT_ENV_VARS_PRIVATE_KEY() {
+          return readKey();
+        },
+      };
 
-    await expect(
-      openStoredEnvelope(
-        encryptWithPublicKey('legacy-value', rsa.publicKey),
-        cloudAgentEnvelopeKeys(env, 'byoc-credentials')
-      )
-    ).rejects.toBeInstanceOf(EncryptionFormatError);
-    expect(readKey).not.toHaveBeenCalled();
-    expect(kms.calls).toEqual([]);
-  });
+      await expect(
+        openStoredEnvelope(
+          encryptWithPublicKey('legacy-value', rsa.publicKey),
+          cloudAgentEnvelopeKeys(env, key)
+        )
+      ).rejects.toBeInstanceOf(EncryptionFormatError);
+      expect(readKey).not.toHaveBeenCalled();
+      expect(kms.calls).toEqual([]);
+    }
+  );
 
-  it('opens a pre-cutover legacy cloud-agent-env snapshot with a warning when KMS is bound', async () => {
+  it('opens a pre-cutover legacy cloud-agent-env DO snapshot with a warning only when opted in', async () => {
     const kms = fakeKmsBinding();
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
@@ -113,7 +116,8 @@ describe('openStoredEnvelope', () => {
         encryptWithPublicKey('legacy-snapshot-value', rsa.publicKey),
         cloudAgentEnvelopeKeys(
           { KMS_GCP: kms.binding, AGENT_ENV_VARS_PRIVATE_KEY: rsa.privateKey },
-          'cloud-agent-env'
+          'cloud-agent-env',
+          { allowLegacyDoSnapshot: true }
         )
       );
       expect(value).toBe('legacy-snapshot-value');

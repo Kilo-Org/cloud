@@ -94,18 +94,20 @@ export type EnvelopeKeys = {
 
 export function cloudAgentEnvelopeKeys(
   env: Pick<Env, 'KMS_GCP' | 'AGENT_ENV_VARS_PRIVATE_KEY'> & Partial<CloudAgentNextSecretsEnv>,
-  key: CloudAgentKmsKey
+  key: CloudAgentKmsKey,
+  options?: { allowLegacyDoSnapshot?: boolean }
 ): EnvelopeKeys {
   const kms = cloudAgentKmsDecrypt(env, key);
-  if (env.KMS_GCP && key === 'byoc-credentials') return { kms };
+  const allowKmsLegacyFallback =
+    key === 'cloud-agent-env' && options?.allowLegacyDoSnapshot === true;
+  if (env.KMS_GCP && !allowKmsLegacyFallback) return { kms };
   let legacy: Promise<string | undefined> | undefined;
   return {
     kms,
     legacyPrivateKey: () =>
-      (legacy ??= (
-        env.KMS_GCP
-          ? readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY')
-          : readLegacyBinding(env, 'AGENT_ENV_VARS_PRIVATE_KEY')
+      (legacy ??= (env.KMS_GCP
+        ? readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY')
+        : readLegacyBinding(env, 'AGENT_ENV_VARS_PRIVATE_KEY')
       )
         .then(value => {
           if (env.KMS_GCP && value) {

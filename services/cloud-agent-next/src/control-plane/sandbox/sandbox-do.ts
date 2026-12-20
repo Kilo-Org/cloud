@@ -1884,7 +1884,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   private envelopeKeys(): EnvelopeKeys {
-    return cloudAgentEnvelopeKeys(this.env, 'cloud-agent-env');
+    return cloudAgentEnvelopeKeys(this.env, 'cloud-agent-env', { allowLegacyDoSnapshot: true });
   }
 
   private async readScmAdmissionContext() {

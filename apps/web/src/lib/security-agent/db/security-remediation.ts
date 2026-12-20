@@ -255,7 +255,7 @@ function buildAutomaticTerminalPredicate(
   );
   const fingerprintPredicate =
     fingerprintMatches.length === 1
-      ? fingerprintMatches[0]!
+      ? (fingerprintMatches[0] ?? sql`false`)
       : sql`(${sql.join(fingerprintMatches, sql` OR `)})`;
   return sql`${fingerprintPredicate} AND ${attemptStatusInPredicate(AUTOMATIC_DEDUPE_STATUSES)}`;
 }

@@ -156,6 +156,7 @@ describe('awaited watch PR durable observation', () => {
         }),
       })
     );
+    expect(mockReadCi).not.toHaveBeenCalled();
   });
 
   it('filters feedback authored by the configured standard GitHub App bot user', async () => {
@@ -304,6 +305,46 @@ describe('awaited watch PR durable observation', () => {
       ]);
     }
   );
+
+  it('reads CI inbox receipts before locking the watch row when the head advances', async () => {
+    const nextHead = 'b'.repeat(40);
+    const order: string[] = [];
+    mockReadCi.mockImplementation(async () => {
+      order.push('read');
+      return [];
+    });
+    mockTransaction.mockImplementation(async callback => {
+      order.push('transaction');
+      return callback({
+        select: () => ({
+          from: () => ({
+            where: () => ({
+              for: mockLockedWatch,
+              limit: mockReceipt,
+              then: (resolve: (rows: unknown) => unknown) => mockReceipt().then(resolve),
+            }),
+          }),
+        }),
+        insert: () => ({ values: mockInsert }),
+        update: () => ({ set: (values: unknown) => ({ where: () => mockUpdate(values) }) }),
+      });
+    });
+    await observeWatchPrWebhook({
+      ...input,
+      eventType: 'push',
+      payload: {
+        installation: { id: 123 },
+        repository: { id: 456 },
+        ref: 'refs/heads/feature',
+        before: head,
+        after: nextHead,
+        deleted: false,
+      },
+    });
+    expect(order).toEqual(['read', 'transaction']);
+    expect(mockReadCi).toHaveBeenCalledTimes(1);
+    expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ head_sha: nextHead }));
+  });
 
   it('does not replay preexisting deliveries or unrelated commits into a new head', async () => {
     const nextHead = 'b'.repeat(40);

@@ -18,6 +18,7 @@ const receiptSchema = z.object({
   deliveryId: z.string().min(1),
   event: watchPrCiEventSchema,
 });
+export type WatchPrCiReceipt = z.infer<typeof receiptSchema>;
 const retentionSeconds = 24 * 60 * 60;
 const maxReceipts = 100;
 const retainReceipt = `
@@ -78,15 +79,18 @@ export async function replayWatchPrCiEvents(
   tx: DrizzleTransaction,
   watch: { id: string; created_at: string; installation_id: string; repository_id: string },
   next: WatchPrObservationState,
-  appType: GitHubAppType
+  appType: GitHubAppType,
+  prefetchedReceipts?: WatchPrCiReceipt[]
 ) {
-  const receipts = await readWatchPrCiEvents({
-    installationId: watch.installation_id,
-    repositoryId: watch.repository_id,
-    appType,
-    headSha: next.head_sha,
-    createdAt: new Date(watch.created_at).toISOString(),
-  });
+  const receipts =
+    prefetchedReceipts ??
+    (await readWatchPrCiEvents({
+      installationId: watch.installation_id,
+      repositoryId: watch.repository_id,
+      appType,
+      headSha: next.head_sha,
+      createdAt: new Date(watch.created_at).toISOString(),
+    }));
   if (!receipts.length) return next;
   const existing = await tx
     .select({ deliveryId: cloud_agent_pr_watch_activity.delivery_id })

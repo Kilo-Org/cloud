@@ -101,6 +101,41 @@ describe('bounded Watch PR CI inbox', () => {
     expect(await readWatchPrCiEvents(input)).toEqual([receipt]);
   });
 
+  it('replays prefetched receipts without reading Redis or parsing stored JSON', async () => {
+    const values = jest.fn().mockResolvedValue(undefined);
+    const where = jest.fn().mockResolvedValue([]);
+    const tx = {
+      select: () => ({ from: () => ({ where }) }),
+      insert: () => ({ values }),
+    } as unknown as Parameters<typeof replayWatchPrCiEvents>[0];
+    const watch = {
+      id: 'watch',
+      created_at: input.createdAt,
+      installation_id: event.installationId,
+      repository_id: event.repositoryId,
+    };
+    const next = {
+      ...watch,
+      pr_number: 42,
+      head_ref: 'feature',
+      base_ref: 'main',
+      head_sha: event.sha,
+      base_sha: 'b'.repeat(40),
+      status: 'watching' as const,
+      generation: 3,
+      pending_revision: 0,
+      projection: emptyWatchPrProjection(),
+      lifecycle_reason: null,
+    };
+    const projected = await replayWatchPrCiEvents(tx, watch, next, 'standard', [receipt]);
+    expect(redisClient.zrange).not.toHaveBeenCalled();
+    expect(projected).toMatchObject({
+      projection: { pending: [{ key: event.key, reason: 'failed_status' }] },
+    });
+    expect(values).toHaveBeenCalledWith([expect.objectContaining({ delivery_id: 'delivery' })]);
+    expect(where).toHaveBeenCalledTimes(1);
+  });
+
   it('batches replay receipts and projects each delivery only once', async () => {
     jest
       .mocked(redisClient.zrange)

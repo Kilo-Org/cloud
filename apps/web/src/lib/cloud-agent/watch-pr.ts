@@ -35,7 +35,7 @@ import {
   projectWatchPrEvent,
   watchPrProjectionSchema,
 } from './watch-pr-events';
-import { replayWatchPrCiEvents } from './watch-pr-ci-inbox';
+import { readWatchPrCiEvents, replayWatchPrCiEvents } from './watch-pr-ci-inbox';
 import { readWorkspacePullRequest } from '@/lib/session-associated-pr';
 
 type WatchContext = Parameters<typeof ensureOrganizationAccess>[0];
@@ -764,6 +764,29 @@ export async function recheckWatchPr(
     throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Source worktree changed' });
   const verified = await verifySource(ctx, session, watch.integration_id, null, watch, true);
   const { pr } = verified;
+  const projection = watchPrProjectionSchema.parse(watch.projection);
+  const prefetchedHeadSha =
+    pr.state !== 'closed' &&
+    pr.head.sha !== watch.head_sha &&
+    !(projection.prUpdatedAt && Date.parse(pr.updated_at) < Date.parse(projection.prUpdatedAt)) &&
+    !(projection.headPushObserved && pr.head.sha !== watch.head_sha) &&
+    !(
+      projection.basePushObserved &&
+      pr.base.ref === watch.base_ref &&
+      pr.base.sha !== watch.base_sha
+    )
+      ? pr.head.sha
+      : null;
+  const prefetchedReceipts =
+    prefetchedHeadSha === null
+      ? undefined
+      : await readWatchPrCiEvents({
+          installationId: watch.installation_id,
+          repositoryId: watch.repository_id,
+          appType: watch.github_app_type,
+          headSha: prefetchedHeadSha,
+          createdAt: new Date(watch.created_at).toISOString(),
+        });
   return db.transaction(async tx => {
     const [current] = await tx
       .select()
@@ -828,7 +851,13 @@ export async function recheckWatchPr(
       []
     );
     if (next.status !== 'finished' && next.head_sha !== current.head_sha) {
-      next = await replayWatchPrCiEvents(tx, current, next, current.github_app_type);
+      next = await replayWatchPrCiEvents(
+        tx,
+        current,
+        next,
+        current.github_app_type,
+        next.head_sha === prefetchedHeadSha ? prefetchedReceipts : undefined
+      );
     }
     const [updated] = await tx
       .update(cloud_agent_pr_watches)

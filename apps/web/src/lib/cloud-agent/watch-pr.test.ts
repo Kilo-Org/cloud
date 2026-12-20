@@ -22,7 +22,11 @@ import {
   watchPrQuerySchema,
 } from './watch-pr';
 import { emptyWatchPrProjection } from './watch-pr-events';
-import { replayWatchPrCiEvents } from './watch-pr-ci-inbox';
+import {
+  readWatchPrCiEvents,
+  replayWatchPrCiEvents,
+  type WatchPrCiReceipt,
+} from './watch-pr-ci-inbox';
 import { readWorkspacePullRequest } from '@/lib/session-associated-pr';
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
@@ -55,6 +59,7 @@ jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
   generateGitHubInstallationToken: jest.fn(),
 }));
 jest.mock('./watch-pr-ci-inbox', () => ({
+  readWatchPrCiEvents: jest.fn(),
   replayWatchPrCiEvents: jest.fn(async (_tx, _watch, next) => next),
 }));
 
@@ -132,6 +137,7 @@ const prListCommits = jest.fn();
 beforeEach(() => {
   jest.clearAllMocks();
   jest.mocked(readWorkspacePullRequest).mockReset().mockResolvedValue(null);
+  jest.mocked(readWatchPrCiEvents).mockResolvedValue([]);
   jest.mocked(assertGitHubInstallationRuntimeAuthorized).mockResolvedValue(undefined);
   jest.mocked(db.query.platform_integrations.findMany).mockResolvedValue([]);
   jest.mocked(ensureOrganizationAccess).mockResolvedValue('member');
@@ -609,11 +615,63 @@ describe('manual PR recheck and resume', () => {
       expect.objectContaining({ head_sha: pr.head.sha, generation: 2 })
     );
     expect(prGet).toHaveBeenCalledTimes(1);
+    expect(readWatchPrCiEvents).toHaveBeenCalledWith({
+      installationId: watch.installation_id,
+      repositoryId: watch.repository_id,
+      appType: 'standard',
+      headSha: pr.head.sha,
+      createdAt: new Date(watch.created_at).toISOString(),
+    });
     expect(replayWatchPrCiEvents).toHaveBeenCalledWith(
       tx,
       watch,
       expect.objectContaining({ head_sha: pr.head.sha }),
-      'standard'
+      'standard',
+      []
+    );
+  });
+
+  it('reads CI inbox receipts before locking the watch row during recheck', async () => {
+    const pr = (await prGet()).data;
+    pr.head.sha = 'c'.repeat(40);
+    prGet.mockClear().mockResolvedValue({ data: pr });
+    const order: string[] = [];
+    const prefetched: WatchPrCiReceipt[] = [
+      {
+        deliveryId: 'prefetched-ci',
+        event: {
+          kind: 'status',
+          installationId: watch.installation_id,
+          repositoryId: watch.repository_id,
+          key: `status:1:ci:${pr.head.sha}`,
+          objectId: '11',
+          sha: pr.head.sha,
+          updatedAt: '2026-10-14T01:00:00Z',
+          state: 'failure',
+        },
+      },
+    ];
+    jest.mocked(readWatchPrCiEvents).mockImplementation(async () => {
+      order.push('read');
+      return prefetched;
+    });
+    const { tx } = mockWatchTransaction(watch, {
+      ...watch,
+      generation: 2,
+      head_sha: pr.head.sha,
+    });
+    jest.mocked(db.transaction).mockImplementation(async callback => {
+      order.push('transaction');
+      return callback(tx as never);
+    });
+    await recheckWatchPr(ctx, { watchId: watch.id, generation: 1 });
+    expect(order).toEqual(['read', 'transaction']);
+    expect(replayWatchPrCiEvents).toHaveBeenCalledWith(
+      tx,
+      watch,
+      expect.objectContaining({ head_sha: pr.head.sha }),
+      'standard',
+      prefetched
     );
   });
 

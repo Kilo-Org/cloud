@@ -163,5 +163,4 @@ const said = <E, R>(answer: Stream.Stream<ModelEvent, E, R>): Effect.Effect<stri
   );
 
 export type { Effort, ModelClientService, ModelEvent, ModelRequest, ModelUsage, StopReason };
-export { EFFORTS };
-export { ModelClient, ModelError, said, zeroUsage };
+export { EFFORTS, ModelClient, ModelError, said, zeroUsage };

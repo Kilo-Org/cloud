@@ -709,6 +709,14 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
               WHERE o.stream = 'user' AND o.subject = batch.subject
             )
           ))
+    ), seed_lookup AS (
+      -- Index seed once by subject so conflict updates are lookups instead of rescanning the
+      -- materialized seed CTE for every conflicting row.
+      SELECT jsonb_object_agg(
+        subject,
+        jsonb_build_object('span', span, 'mailbox_unconfirmed', mailbox_unconfirmed)
+      ) AS entries
+      FROM seed
     ), versions AS (
       INSERT INTO ${uts_web_authority_versions} AS v
         (stream, subject, source_version, deleted, last_invalidating_version, mailbox_unconfirmed)
@@ -718,11 +726,11 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
       FROM seed
       ORDER BY seed.subject
       ON CONFLICT (stream, subject) DO UPDATE SET
-        source_version = greatest(v.source_version + (SELECT span FROM seed WHERE seed.subject = excluded.subject), excluded.source_version),
+        source_version = greatest(v.source_version + (SELECT (entries -> excluded.subject ->> 'span')::bigint FROM seed_lookup), excluded.source_version),
         deleted = excluded.deleted,
-        mailbox_unconfirmed = coalesce((SELECT s.mailbox_unconfirmed FROM seed s WHERE s.subject = excluded.subject), v.mailbox_unconfirmed),
+        mailbox_unconfirmed = coalesce((SELECT (entries -> excluded.subject ->> 'mailbox_unconfirmed')::boolean FROM seed_lookup), v.mailbox_unconfirmed),
         last_invalidating_version = CASE WHEN excluded.last_invalidating_version IS NOT NULL
-          THEN greatest(v.source_version + (SELECT span FROM seed WHERE seed.subject = excluded.subject), excluded.source_version)
+          THEN greatest(v.source_version + (SELECT (entries -> excluded.subject ->> 'span')::bigint FROM seed_lookup), excluded.source_version)
           ELSE v.last_invalidating_version END
       WHERE NOT v.deleted AND NOT v.hold_required
       RETURNING subject, source_version, deleted

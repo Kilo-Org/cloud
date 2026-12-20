@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 
 import { organization_sso_domains, organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -455,12 +455,50 @@ describe('organization SSO policy', () => {
     const standard = await createOrganization({ name: 'Query Count Standard Organization' });
     const selectSpy = jest.spyOn(db, 'select');
 
+    await resolveEffectiveOrganizationSsoPolicy(direct.id);
+    expect(selectSpy).toHaveBeenCalledTimes(1);
+
+    selectSpy.mockClear();
     await resolveEffectiveOrganizationSsoPolicies([direct.id]);
-    expect(selectSpy).toHaveBeenCalledTimes(2);
+    expect(selectSpy).toHaveBeenCalledTimes(1);
 
     selectSpy.mockClear();
     await resolveEffectiveOrganizationSsoPolicies([direct.id, child.id, standard.id]);
-    expect(selectSpy).toHaveBeenCalledTimes(2);
+    expect(selectSpy).toHaveBeenCalledTimes(1);
+
+    selectSpy.mockRestore();
+  });
+
+  test('batch resolution deduplicates a shared parent authority across sibling children', async () => {
+    const parent = await createOrganization({ name: 'Shared Parent Organization' }, [
+      'shared-parent.example.com',
+    ]);
+    const firstChild = await createOrganization({
+      name: 'Shared Parent First Child',
+      parent_organization_id: parent.id,
+    });
+    const secondChild = await createOrganization({
+      name: 'Shared Parent Second Child',
+      parent_organization_id: parent.id,
+    });
+    const selectSpy = jest.spyOn(db, 'select');
+
+    const policies = await resolveEffectiveOrganizationSsoPolicies([firstChild.id, secondChild.id]);
+    expect(selectSpy).toHaveBeenCalledTimes(1);
+    expect(policies.get(firstChild.id)).toEqual({
+      status: 'required',
+      organizationId: firstChild.id,
+      source: 'direct_parent',
+      sourceOrganizationId: parent.id,
+      domains: ['shared-parent.example.com'],
+    });
+    expect(policies.get(secondChild.id)).toEqual({
+      status: 'required',
+      organizationId: secondChild.id,
+      source: 'direct_parent',
+      sourceOrganizationId: parent.id,
+      domains: ['shared-parent.example.com'],
+    });
 
     selectSpy.mockRestore();
   });
@@ -543,6 +581,119 @@ describe('organization SSO policy', () => {
       domain: 'example.οσ',
       sourceOrganizationId: organization.id,
       workosOrganizationId: null,
+    });
+  });
+
+  test('resolves a fallback authority when normalization changes the stored domain', async () => {
+    const organizationId = '00000000-0000-0000-0000-000000000001';
+    // PostgreSQL lower() maps the final sigma of 'example.οΣ' to σ, while JavaScript
+    // lowercases it to the final ς. The inline read cannot answer for the
+    // JavaScript-normalized domain, so the fallback looks up 'example.ος' directly.
+    const authorityRow = {
+      id: organizationId,
+      domain: 'example.ος',
+      matchedDomain: 'example.ος',
+      parentOrganizationId: null,
+      workosOrganizationId: 'org_sso_policy_mixed_case',
+    };
+    const selectionResults: unknown[][] = [
+      [
+        {
+          id: organizationId,
+          deletedAt: null,
+          domains: ['example.οΣ'],
+          parentOrganizationId: null,
+          parentId: null,
+          parentDeletedAt: null,
+          parentDomains: [],
+          parentParentOrganizationId: null,
+          workosOrganizationId: 'org_sso_policy_mixed_case',
+          parentWorkosOrganizationId: null,
+          authorityRows: [],
+        },
+      ],
+      [authorityRow],
+    ];
+    type FakeQuery = {
+      from: () => FakeQuery;
+      leftJoin: () => FakeQuery;
+      innerJoin: () => FakeQuery;
+      where: () => Promise<unknown[]>;
+    };
+    const select = jest.fn(() => {
+      const rows = selectionResults.shift() ?? [];
+      const query: FakeQuery = {
+        from: () => query,
+        leftJoin: () => query,
+        innerJoin: () => query,
+        where: () => Promise.resolve(rows),
+      };
+      return query;
+    });
+    const client = { select } as unknown as typeof db;
+    const primarySelect = jest.spyOn(db, 'select');
+    try {
+      await expect(resolveEffectiveOrganizationSsoPolicy(organizationId, client)).resolves.toEqual({
+        status: 'required',
+        organizationId,
+        source: 'self',
+        sourceOrganizationId: organizationId,
+        domains: ['example.ος'],
+        workosOrganizationId: 'org_sso_policy_mixed_case',
+      });
+      expect(select).toHaveBeenCalledTimes(2);
+      expect(primarySelect).not.toHaveBeenCalled();
+    } finally {
+      primarySelect.mockRestore();
+    }
+  });
+
+  test('matches live claims by stored domain so the unique index stays usable', async () => {
+    const firstOrganizationId = '00000000-0000-0000-0000-000000000011';
+    const secondOrganizationId = '00000000-0000-0000-0000-000000000012';
+
+    // Temporary tables on the transaction's connection let the fixture insert a case-variant
+    // claim that the production table's normalized-domain check constraint rejects. Matching the
+    // stored domain directly ignores it, proving the query does not apply lower() to the indexed
+    // column.
+    const policy = await db.transaction(async tx => {
+      await tx.execute(sql`
+        CREATE TEMP TABLE organizations (
+          id uuid PRIMARY KEY,
+          deleted_at timestamptz,
+          parent_organization_id uuid,
+          external_org_id text
+        ) ON COMMIT DROP
+      `);
+      await tx.execute(sql`
+        CREATE TEMP TABLE organization_sso_domains (
+          id uuid PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
+          organization_id uuid NOT NULL,
+          domain text NOT NULL
+        ) ON COMMIT DROP
+      `);
+      await tx.execute(sql`
+        INSERT INTO organizations (id, deleted_at, parent_organization_id, external_org_id)
+        VALUES
+          (${firstOrganizationId}, NULL, NULL, NULL),
+          (${secondOrganizationId}, NULL, NULL, NULL)
+      `);
+      await tx.execute(sql`
+        INSERT INTO organization_sso_domains (organization_id, domain)
+        VALUES
+          (${firstOrganizationId}, 'example.com'),
+          (${secondOrganizationId}, 'Example.COM')
+      `);
+
+      return resolveEffectiveOrganizationSsoPolicy(firstOrganizationId, tx);
+    });
+
+    expect(policy).toEqual({
+      status: 'required',
+      organizationId: firstOrganizationId,
+      source: 'self',
+      sourceOrganizationId: firstOrganizationId,
+      domains: ['example.com'],
     });
   });
 

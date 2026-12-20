@@ -1658,6 +1658,20 @@ describe('the RFC 8707 resource set of a third-party authorization (CIMD section
     const accepted = await authorizeWith(scope, resources.slice(1), registry);
     expect(accepted.handoff.mock.calls[0]?.[1].resources).toHaveLength(16);
   });
+
+  it('refuses more than 16 unique resources before parsing them as targets', async () => {
+    const resources = Array.from(
+      { length: 17 },
+      (_, index) => `${UTS_RESOURCE_PREFIX}unregistered-${index}`
+    );
+    const refused = await authorizeWith(KILO_GATEWAY_INFERENCE_SCOPE, resources);
+    expect(refused.response.status).toBe(400);
+    expect(await refused.response.json()).toMatchObject({
+      error: 'invalid_target',
+      error_description: 'the authorization names too many resources',
+    });
+    expect(refused.handoff).not.toHaveBeenCalled();
+  });
 });
 
 describe('RFC 9396 authorization details at /authorize', () => {

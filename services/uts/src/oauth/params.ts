@@ -139,12 +139,16 @@ export function audiencesOfResources(
   environment: UtsEnvironment
 ): string[] | null {
   const audiences = new Set<string>();
+  const seen = new Set<string>();
   for (const resource of resources) {
+    if (seen.has(resource)) continue;
+    seen.add(resource);
     const audience = audienceOfResource(resource, environment);
     if (audience === null) return null;
     audiences.add(audience);
+    if (audiences.size > UTS_MAX_TOKENS_PER_CALL) return null;
   }
-  return audiences.size > UTS_MAX_TOKENS_PER_CALL ? null : [...audiences];
+  return [...audiences];
 }
 
 /**
@@ -156,12 +160,18 @@ export function targetMismatch(
   audiences: readonly string[]
 ): boolean {
   // An OIDC scope names the issuer's identity claims, never an RFC 8707 resource.
-  const scopes = requested.filter(scope => !isOidcScope(scope));
-  const scopeAudiences = new Set(scopes.map(audienceOfScope));
-  return (
-    scopes.some(scope => !audiences.includes(audienceOfScope(scope))) ||
-    audiences.some(audience => !scopeAudiences.has(audience))
-  );
+  const scopeAudiences = new Set<string>();
+  for (const scope of new Set(requested)) {
+    if (!isOidcScope(scope)) scopeAudiences.add(audienceOfScope(scope));
+  }
+  const namedAudiences = new Set(audiences);
+  for (const audience of scopeAudiences) {
+    if (!namedAudiences.has(audience)) return true;
+  }
+  for (const audience of namedAudiences) {
+    if (!scopeAudiences.has(audience)) return true;
+  }
+  return false;
 }
 
 /**
@@ -174,14 +184,38 @@ export function resourceTargetMismatch(
   resources: readonly string[],
   environment: UtsEnvironment
 ): boolean {
-  const scopes = requested.filter(scope => !isOidcScope(scope));
-  const allowsScope = (resource: string, scope: string): boolean => {
+  const scopes = new Set<string>();
+  const scopesByAudience = new Map<string, string[]>();
+  for (const scope of requested) {
+    if (isOidcScope(scope) || scopes.has(scope)) continue;
+    scopes.add(scope);
+    const audience = audienceOfScope(scope);
+    const matching = scopesByAudience.get(audience);
+    if (matching === undefined) scopesByAudience.set(audience, [scope]);
+    else matching.push(scope);
+  }
+
+  const covered = new Set<string>();
+  const seenResources = new Set<string>();
+  for (const resource of resources) {
+    if (seenResources.has(resource)) continue;
+    seenResources.add(resource);
     const endpointScopes = endpointScopesOfResource(resource, environment);
-    if (endpointScopes !== null) return endpointScopes.includes(scope);
-    return audienceOfResource(resource, environment) === audienceOfScope(scope);
-  };
-  return (
-    scopes.some(scope => !resources.some(resource => allowsScope(resource, scope))) ||
-    resources.some(resource => !scopes.some(scope => allowsScope(resource, scope)))
-  );
+    if (endpointScopes !== null) {
+      let admits = false;
+      for (const scope of endpointScopes) {
+        if (scopes.has(scope)) {
+          covered.add(scope);
+          admits = true;
+        }
+      }
+      if (!admits) return true;
+      continue;
+    }
+    const audience = audienceOfResource(resource, environment);
+    const matching = audience === null ? undefined : scopesByAudience.get(audience);
+    if (matching === undefined) return true;
+    for (const scope of matching) covered.add(scope);
+  }
+  return covered.size !== scopes.size;
 }

@@ -23,6 +23,7 @@ import {
 } from '../sso-authority/ports';
 import { endIssuerBrowserSession } from '../bff/session-end';
 import {
+  noPersonalGrantSso,
   resolvePersonalGrantSso,
   type PersonalDomainSsoMode,
   type PersonalGrantSso,
@@ -947,12 +948,13 @@ export function identityStoreSignIn(
       } catch (error) {
         if (!(error instanceof DeviceAuthorityPrefetchMissing)) throw error;
         if (error.orgId !== null) {
-          const authority = await authorityFor(
-            error.accountId,
-            error.orgId,
-            error.requireSsoAuthority
+          const [authority, sessionSso] = await Promise.all([
+            authorityFor(error.accountId, error.orgId, error.requireSsoAuthority),
+            sessionSsoOf(error.ssoConnectionId),
+          ]);
+          return await store.transaction(tx =>
+            exchangeDeviceCode(tx, input, authority, noPersonalGrantSso, sessionSso)
           );
-          return await store.transaction(tx => exchangeDeviceCode(tx, input, authority));
         }
         const retryBinding = await store.drizzle(db =>
           deviceFamilyBinding(db, input.deviceCodeHash, input.clientId)

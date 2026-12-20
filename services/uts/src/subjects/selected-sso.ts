@@ -437,6 +437,29 @@ export function originalConnectionLive(
 }
 
 /**
+ * The live SSO authority a device session can rely on: its connection's authority when that
+ * resolved, or the organization-resolved authority when the connection lookup could not name a
+ * live one (without failing) and the organization is a member with its own live authority.
+ */
+export function effectiveDeviceSessionSso(
+  sessionSso: OrgAuthority | null | undefined,
+  authority: OrgAuthorityAnswer | null
+): OrgAuthority | null | undefined {
+  if (sessionSso === undefined || sessionSso === null || sessionSso.kind === 'ok')
+    return sessionSso;
+  // An organization-resolved authority proves a live connection even when the org holds no
+  // verified domain (for non-CLI scopes where IdP-initiated domain routing is not required).
+  if (
+    sessionSso.kind !== 'unavailable' &&
+    authority?.kind === 'member' &&
+    authority.sso.kind === 'ok'
+  ) {
+    return authority.sso;
+  }
+  return sessionSso;
+}
+
+/**
  * Whether a live browser session admits the account to the selected organization. A membership
  * that no longer holds admits nobody; an organization that does not require SSO admits the member
  * on the caller's membership check alone; a required one admits only a session whose SSO proof

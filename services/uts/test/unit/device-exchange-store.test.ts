@@ -4,6 +4,8 @@ import { describe, expect, it } from 'vitest';
 import { IdentityStore, type UtsDb } from '../../src/db/client';
 import type { DeviceExchangeInput } from '../../src/signin/store';
 import { exchangeDeviceCode } from '../../src/signin/device/exchange-store';
+import { decideDeviceCode } from '../../src/signin/device/store';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../../src/sso-authority/ports';
 
 const CODE_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 const CLIENT_ID = 'kilo-cli';
@@ -869,6 +871,119 @@ describe('device code exchange store', () => {
     const pollAt = queries.findIndex(isDevicePoll);
     const proofAt = queries.findIndex(isProofInsert);
     expect(pollAt).toBeLessThan(proofAt);
+  });
+
+  it('refuses an organization-bound approved exchange when the stored WorkOS connection is no longer live', async () => {
+    const { db, queries } = database(query => {
+      if (isDevicePoll(query))
+        return pollRows({
+          status: 'approved',
+          accountId: 'acct-1',
+          jkt: Buffer.from(JKT),
+        });
+      if (isAdvisoryShared(query)) return [];
+      if (isDeviceLockedSelect(query))
+        return lockedRows({
+          status: 'approved',
+          accountId: 'acct-1',
+          jkt: Buffer.from(JKT),
+          scopes: ['gateway:models.read', 'kilo-chat:messages.read'],
+          orgId: 'org-1',
+          selectedSsoConnection: 'conn-1',
+          selectedSsoOrganization: 'workos_org_1',
+        });
+      if (isProofInsert(query)) return [['proof-1']];
+      if (isSubjectUnrevokedSelect(query)) return [['acct-1']];
+      if (isAccountStatusSelect(query)) return [['active']];
+      return undefined;
+    });
+    const authority = {
+      kind: 'member',
+      organization: { id: 'org-1', name: 'Org', role: 'member', ssoEnforcement: 'optional' },
+      sso: { kind: 'not_checked' },
+    } as unknown as OrgAuthorityAnswer;
+    await expect(
+      exchangeDeviceCode(db, { ...input, firstParty }, authority, undefined, { kind: 'absent' })
+    ).resolves.toEqual({ outcome: 'invalid_grant', feedEntries: [] });
+    expect(queries.some(isGrantUpdate)).toBe(false);
+    expect(queries.some(isDeviceUpdate)).toBe(false);
+  });
+
+  it('keeps optional-SSO first-party device approval WorkOS provenance for a same-organization session', async () => {
+    const org = 'org-1';
+    const deviceCodeId = 'code-1';
+    const { db, queries } = database(query => {
+      if (query.text.includes('"revoke_reason"')) return [[null]];
+      if (query.text.includes('from "uts"."browser_sessions"')) {
+        return [
+          [
+            'session-1',
+            'acct-1',
+            '2026-01-01T00:00:00.000Z',
+            ['sso'],
+            'user@example.com',
+            null,
+            'conn-1',
+            'workos_org_1',
+            'act-1',
+            true,
+            false,
+            false,
+          ],
+        ];
+      }
+      if (query.text.includes('from "uts"."accounts"') && query.text.includes('for no key update'))
+        return [['acct-1']];
+      if (query.text.includes('from "uts"."accounts"') && query.text.includes('"status"'))
+        return [['active', false]];
+      if (query.text.includes('count(*) <')) return [{ allowed: true }];
+      if (query.text.startsWith('update "uts"."device_codes"')) return [];
+      if (query.text.includes('from "uts"."device_codes"') && query.text.includes('for update'))
+        return [[deviceCodeId, CLIENT_ID, ['kilo-api:permission-policy.read'], org, null, null]];
+      if (query.text.includes('from "uts"."device_codes"')) return [[deviceCodeId]];
+      if (query.text.includes('from "uts"."step_ups"')) return [];
+      if (query.text.includes('account_charged')) return [{ reserved: true }];
+      if (query.text.includes('insert into "uts"."gate_passes"')) return [{ id: 'pass-1' }];
+      return [];
+    });
+    const authority = {
+      kind: 'member',
+      organization: { id: org, name: 'Org', role: 'member', ssoEnforcement: 'optional' },
+      sso: { kind: 'not_checked' },
+    } as unknown as OrgAuthorityAnswer;
+    const sessionSso: OrgAuthority = {
+      kind: 'ok',
+      appOrganizationId: org,
+      orgName: 'Org',
+      workosOrganizationId: 'workos_org_1',
+      workosConnectionIds: ['conn-1'],
+      workosConnectionId: 'conn-1',
+      verifiedDomains: [],
+      enforcement: 'optional',
+    };
+    await expect(
+      decideDeviceCode(
+        db,
+        {
+          environment: 'development',
+          sessionTokenHash: HASH,
+          userCodeHash: new Uint8Array(32).fill(9),
+          source: 'typed',
+          approve: true,
+          clientIp: null,
+          deviceCodeId,
+        },
+        authority,
+        sessionSso
+      )
+    ).resolves.toBe('approved');
+    const approval = queries.find(query => query.text.startsWith('update "uts"."device_codes"'));
+    expect(approval?.text).toContain('"selected_sso_connection"');
+    expect(approval?.text).toContain('"selected_sso_organization"');
+    expect(approval?.text).toContain('"selected_sso_activation"');
+    expect(approval?.params).toContain('conn-1');
+    expect(approval?.params).toContain('workos_org_1');
+    expect(approval?.params).toContain('act-1');
   });
 
   it('rolls back the overlapping poll that loses the proof insert and retries as slow_down with one interval increase', async () => {

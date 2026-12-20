@@ -111,6 +111,48 @@ describe('SignInStore query and transaction elimination', () => {
     expect(counts.drizzle).toBe(0);
   });
 
+  it('resolves organization and connection SSO authority in parallel on retry without deviceFamilyBinding', async () => {
+    let attempts = 0;
+    const { store, counts } = fakeStore({
+      transaction: () => {
+        attempts++;
+        if (attempts === 1)
+          throw new DeviceAuthorityPrefetchMissing(ACCOUNT, ORG, false, CONNECTION);
+        return { outcome: 'issued' };
+      },
+    });
+    const orgsDeferred = deferred<unknown>();
+    let orgCalls = 0;
+    const orgs: OrgsDirectory = async () => {
+      orgCalls++;
+      return (await orgsDeferred.promise) as Awaited<ReturnType<OrgsDirectory>>;
+    };
+    const connectionDeferred = deferred<unknown>();
+    let connectionCalls = 0;
+    const sso: SsoAuthority = async input => {
+      if (input.kind === 'connection') {
+        connectionCalls++;
+        return (await connectionDeferred.promise) as Awaited<ReturnType<SsoAuthority>>;
+      }
+      return { outcome: 'not_found' };
+    };
+    const signIn = identityStoreSignIn(store, sso, { freshOrgs: orgs });
+
+    const pending = signIn.exchangeDeviceCode({} as never);
+    await flush();
+    expect(orgCalls).toBe(1);
+    expect(connectionCalls).toBe(1);
+    expect(counts.drizzle).toBe(0);
+    orgsDeferred.resolve({
+      outcome: 'ok',
+      organizations: [{ id: ORG, name: 'Org', role: 'member', ssoEnforcement: 'optional' }],
+    });
+    connectionDeferred.resolve(okResponse(CONNECTION));
+    await expect(pending).resolves.toEqual({ outcome: 'issued' });
+    expect(attempts).toBe(2);
+    expect(counts.transactions).toBe(2);
+  });
+
   it('resolves organization authority on retry without deviceFamilyBinding', async () => {
     let attempts = 0;
     const { store, counts } = fakeStore({

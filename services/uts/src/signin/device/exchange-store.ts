@@ -34,7 +34,7 @@ import {
   grantAuthority,
   selectTokenScopes,
 } from '../../grants/refresh-queries';
-import type { OrgAuthorityAnswer } from '../../sso-authority/ports';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../../sso-authority/ports';
 import { createThirdPartyRefresh } from '../../grants/third-party-family';
 import { recordDeviceSignIn } from '../../notices/sign-in';
 import { feedEntriesOfTransaction } from '../../revocation/store';
@@ -43,7 +43,9 @@ import { lockSubjectShared, tryLockSubjectShared } from '../../subjects/authorit
 import {
   browserSessionSatisfiesOrgSsoById,
   cliOrgAuthorityIsCurrent,
+  effectiveDeviceSessionSso,
   isCliOrgPermissionPolicy,
+  originalConnectionLive,
   selectedOrgAuthorityIsCurrent,
   selectedOrgSsoFromBrowser,
   selectedOrgSsoRequirement,
@@ -140,6 +142,40 @@ async function gatePassBrowserSessionIsLive(
   return liveSession !== undefined;
 }
 
+type SsoProofConnection = { connection: string | null; organization: string | null };
+
+const EMPTY_SSO_PROOF_CONNECTION: SsoProofConnection = { connection: null, organization: null };
+
+/** The WorkOS connection the approving browser session carried, read inside the transaction. */
+async function gatePassSsoProof(tx: UtsDb, gatePassId: string | null): Promise<SsoProofConnection> {
+  if (gatePassId === null) return EMPTY_SSO_PROOF_CONNECTION;
+  const [row] = await tx
+    .select({
+      connection: browserSessions.ssoConnectionId,
+      organization: browserSessions.ssoOrganizationId,
+    })
+    .from(gatePasses)
+    .innerJoin(browserSessions, eq(browserSessions.id, gatePasses.browserSessionId))
+    .where(eq(gatePasses.id, gatePassId));
+  return row ?? EMPTY_SSO_PROOF_CONNECTION;
+}
+
+/** The WorkOS connection a third-party approval's browser session carried. */
+async function browserSessionSsoProof(
+  tx: UtsDb,
+  browserSessionId: string | null
+): Promise<SsoProofConnection> {
+  if (browserSessionId === null) return EMPTY_SSO_PROOF_CONNECTION;
+  const [row] = await tx
+    .select({
+      connection: browserSessions.ssoConnectionId,
+      organization: browserSessions.ssoOrganizationId,
+    })
+    .from(browserSessions)
+    .where(eq(browserSessions.id, browserSessionId));
+  return row ?? EMPTY_SSO_PROOF_CONNECTION;
+}
+
 /**
  * A device statement needs authority the pre-read could not resolve before approval committed.
  * The caller rolls back, resolves authority outside the transaction and retries once.
@@ -148,7 +184,8 @@ export class DeviceAuthorityPrefetchMissing extends Error {
   constructor(
     readonly accountId: string,
     readonly orgId: string | null,
-    readonly requireSsoAuthority: boolean
+    readonly requireSsoAuthority: boolean,
+    readonly ssoConnectionId: string | null = null
   ) {
     super('the device grant authority was not prefetched');
   }
@@ -158,7 +195,8 @@ export async function exchangeDeviceCode(
   tx: UtsDb,
   input: DeviceExchangeInput,
   authority: OrgAuthorityAnswer | null,
-  personal: PersonalGrantSso = noPersonalGrantSso
+  personal: PersonalGrantSso = noPersonalGrantSso,
+  sessionSso?: OrgAuthority | null
 ): Promise<DeviceExchangeResult> {
   const { environment, deviceCodeHash, clientId, firstParty, refreshTokenHash } = input;
   requireInputs(environment, deviceCodeHash, clientId, refreshTokenHash);
@@ -390,7 +428,8 @@ export async function exchangeDeviceCode(
       stored.accountId,
       retry,
       authority,
-      personal
+      personal,
+      sessionSso
     );
   }
   const { clientClass, device, grantId, proof } = firstParty;
@@ -450,7 +489,11 @@ export async function exchangeDeviceCode(
   if (orgId !== null) {
     // The approval committed after the authority pre-read: roll back and resolve it again, so an
     // organization-bound code is never redeemed as a personal grant.
-    if (authority === null) throw new DeviceAuthorityPrefetchMissing(accountId, orgId, false);
+    if (authority === null) {
+      const connection =
+        stored.selectedSsoConnection ?? (await gatePassSsoProof(tx, stored.gatePassId)).connection;
+      throw new DeviceAuthorityPrefetchMissing(accountId, orgId, false, connection);
+    }
     const granted = await grantAuthority(tx, accountId, authority);
     if (!granted.active) return { outcome: 'invalid_grant', feedEntries: [] };
     orgRole = granted.role;
@@ -470,6 +513,14 @@ export async function exchangeDeviceCode(
       ? cliOrgAuthorityIsCurrent(authority, orgProof)
       : selectedOrgAuthorityIsCurrent(authority, orgProof);
     if (!current) return { outcome: 'invalid_grant', feedEntries: [] };
+    // A stored proof, or the approving browser session's connection when an older code stored
+    // none, must still name a live WorkOS connection.
+    const connectionProof =
+      stored.selectedSsoConnection !== null
+        ? orgProof
+        : await gatePassSsoProof(tx, stored.gatePassId);
+    if (!originalConnectionLive(effectiveDeviceSessionSso(sessionSso, authority), connectionProof))
+      return { outcome: 'invalid_grant', feedEntries: [] };
   }
   if (
     orgId === null &&
@@ -595,7 +646,8 @@ async function exchangeThirdPartyDeviceCode(
   accountId: string | null,
   reused: boolean,
   authority: OrgAuthorityAnswer | null,
-  personal: PersonalGrantSso = noPersonalGrantSso
+  personal: PersonalGrantSso = noPersonalGrantSso,
+  sessionSso?: OrgAuthority | null
 ): Promise<DeviceExchangeResult> {
   const { environment, clientId, refreshTokenHash } = input;
   if (reused) {
@@ -629,15 +681,26 @@ async function exchangeThirdPartyDeviceCode(
     // outside a transaction that is waiting on the quota lock, without changing the
     // issuance-lock-before-family-lock order the locked select below keeps.
     const [pending] = await tx
-      .select({ orgId: thirdPartyGrantFamilies.orgId, scopes: thirdPartyGrantFamilies.scopes })
+      .select({
+        orgId: thirdPartyGrantFamilies.orgId,
+        scopes: thirdPartyGrantFamilies.scopes,
+        connection: thirdPartyGrantFamilies.selectedSsoConnection,
+        browserSessionId: thirdPartyGrantFamilies.selectedSsoBrowserSessionId,
+      })
       .from(thirdPartyGrantFamilies)
       .where(and(eq(thirdPartyGrantFamilies.id, id), eq(thirdPartyGrantFamilies.status, 'active')));
     if (pending !== undefined) {
       const orgId = pending.orgId;
+      const connection =
+        orgId === null
+          ? null
+          : (pending.connection ??
+            (await browserSessionSsoProof(tx, pending.browserSessionId)).connection);
       throw new DeviceAuthorityPrefetchMissing(
         accountId,
         orgId,
-        orgId !== null && pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)
+        orgId !== null && pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE),
+        connection
       );
     }
   }
@@ -686,10 +749,13 @@ async function exchangeThirdPartyDeviceCode(
   // caller must roll back and resolve it: treating that as a personal grant would skip the
   // organization's live authority entirely.
   if (orgId !== null && authority === null) {
+    const connection =
+      family.connection ?? (await browserSessionSsoProof(tx, family.browserSessionId)).connection;
     throw new DeviceAuthorityPrefetchMissing(
       accountId,
       orgId,
-      family.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)
+      family.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE),
+      connection
     );
   }
   if (family.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)) {
@@ -731,6 +797,12 @@ async function exchangeThirdPartyDeviceCode(
     ) {
       return { outcome: 'invalid_grant', feedEntries: [] };
     }
+    const connectionProof =
+      family.connection !== null
+        ? { connection: family.connection, organization: family.organization }
+        : await browserSessionSsoProof(tx, family.browserSessionId);
+    if (!originalConnectionLive(effectiveDeviceSessionSso(sessionSso, authority), connectionProof))
+      return { outcome: 'invalid_grant', feedEntries: [] };
   }
   if (
     orgId === null &&

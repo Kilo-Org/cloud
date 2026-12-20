@@ -24,6 +24,7 @@ import {
   resolveOrgAuthorityOrNull,
   ssoAuthorityForConnection,
   type AuthorityPorts,
+  type OrgAuthority,
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
 import { exchangeDelegated } from '../token/delegated-store';
@@ -346,6 +347,10 @@ export function identityStoreGrants(
 
   const personalSsoOf = (binding: OrgBinding | null): Promise<PersonalGrantSso> =>
     resolvePersonalGrantSso(ports, binding, mode);
+  const orgSessionSsoOf = (binding: OrgBinding | null): Promise<OrgAuthority | null | undefined> =>
+    binding === null || binding.orgId === null || binding.ssoConnectionId == null
+      ? Promise.resolve(undefined)
+      : ssoAuthorityForConnection(ports.sso, binding.ssoConnectionId);
 
   return {
     async issueCode(input) {
@@ -381,16 +386,17 @@ export function identityStoreGrants(
       const binding = await store.drizzle(db => grantBindingByToken(db, input.tokenHash));
       // For a silent org mint from a primary (personal) grant, read the requested organization's
       // live membership and SSO policy before opening the transaction.
-      const [authority, personal] = await Promise.all([
+      const [authority, personal, sessionSso] = await Promise.all([
         binding !== null && binding.orgId === null && requestedOrgId !== null
           ? resolveOrgAuthorityOrNull(ports, binding.accountId, requestedOrgId, {
               requireSsoAuthority: false,
             })
           : authorityOf(binding),
         personalSsoOf(binding),
+        orgSessionSsoOf(binding),
       ]);
       return store.transaction(
-        tx => refreshFirstParty(tx, { ...input, requestedOrgId }, authority, personal),
+        tx => refreshFirstParty(tx, { ...input, requestedOrgId }, authority, personal, sessionSso),
         { lockTimeoutMillis: REFRESH_GRANT_LOCK_TIMEOUT_MS }
       );
     },
@@ -406,13 +412,17 @@ export function identityStoreGrants(
 
     async introspect(input) {
       const binding = await store.drizzle(db => grantBindingByToken(db, input.tokenHash));
-      const [authority, personal] = await Promise.all([
+      const [authority, personal, sessionSso] = await Promise.all([
         authorityOf(binding),
         personalSsoOf(binding),
+        orgSessionSsoOf(binding),
       ]);
-      return store.transaction(tx => introspectRefresh(tx, input, authority, personal), {
-        lockTimeoutMillis: REFRESH_GRANT_LOCK_TIMEOUT_MS,
-      });
+      return store.transaction(
+        tx => introspectRefresh(tx, input, authority, personal, sessionSso),
+        {
+          lockTimeoutMillis: REFRESH_GRANT_LOCK_TIMEOUT_MS,
+        }
+      );
     },
 
     async exchangeDelegated(input) {

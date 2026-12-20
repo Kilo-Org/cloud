@@ -11,14 +11,16 @@ import { eq, sql } from 'drizzle-orm';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import { refreshGrants } from '../db/schema';
-import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import { tryLockSubjectShared } from '../subjects/authority-locks';
 import {
   authorityForBoundRow,
   cliOrgAuthorityIsCurrent,
+  effectiveDeviceSessionSso,
   isCliOrgPermissionPolicy,
   orgAuthorityRole,
   orgAuthorityUnavailable,
+  originalConnectionLive,
   selectedCliOrgAuthority,
   selectedOrgAuthorityIsCurrent,
   storedOrgAuthority,
@@ -180,7 +182,8 @@ export async function refreshFirstParty(
   tx: UtsDb,
   input: FirstPartyRefreshInput,
   authority: OrgAuthorityAnswer | null,
-  personal: PersonalGrantSso = noPersonalGrantSso
+  personal: PersonalGrantSso = noPersonalGrantSso,
+  sessionSso?: OrgAuthority | null
 ): Promise<FirstPartyRefreshResult> {
   // Every grant, personal ones included, is read under a bounded 500 ms shared row lock:
   // concurrent first-party refreshes and introspections only read the grant and proceed in
@@ -235,6 +238,17 @@ export async function refreshFirstParty(
     }
     return { outcome: 'dpop_mismatch' };
   }
+  const proof = {
+    connection: grant.selectedSsoConnection,
+    organization: grant.selectedSsoOrganization,
+  };
+  // An organization-bound grant carrying a stored WorkOS proof stays bound to a live original
+  // connection: disabling or rotating it immediately revokes refresh.
+  if (
+    grant.orgId !== null &&
+    !originalConnectionLive(effectiveDeviceSessionSso(sessionSso, authority), proof)
+  )
+    return { outcome: 'invalid_grant' };
   // `accountHeld` came from the read's snapshot, so an abort that commits right after cannot turn
   // this answer into a false terminal refusal. The subject's user-stream fence covers a hold whose
   // transaction is still open: it takes only the shared subject lock and reads this database, so
@@ -274,10 +288,6 @@ export async function refreshFirstParty(
   // the terminal `invalid_grant` that would make the client discard its personal grant. Same
   // rule as the home-widget exchange (which maps it to `org_denied`).
   if (grant.orgId === null) {
-    const proof = {
-      connection: grant.selectedSsoConnection,
-      organization: grant.selectedSsoOrganization,
-    };
     const decision = personalGrantSsoDecision(personal, proof, {
       flow: 'first_party_refresh',
       clientKind: 'first_party',
@@ -428,7 +438,8 @@ export async function introspectRefresh(
   tx: UtsDb,
   input: IntrospectInput,
   authority: OrgAuthorityAnswer | null,
-  personal: PersonalGrantSso = noPersonalGrantSso
+  personal: PersonalGrantSso = noPersonalGrantSso,
+  sessionSso?: OrgAuthority | null
 ): Promise<IntrospectResult> {
   // Shared bounded read: a concurrent revocation commits in milliseconds and is read as
   // `inactive`; a stalled transaction aborts at the bound with retryable `55P03`.
@@ -447,6 +458,15 @@ export async function introspectRefresh(
       return { outcome: 'inactive' };
   }
   if (!grant.grantLive) return { outcome: 'inactive' };
+  const proof = {
+    connection: grant.selectedSsoConnection,
+    organization: grant.selectedSsoOrganization,
+  };
+  if (
+    grant.orgId !== null &&
+    !originalConnectionLive(effectiveDeviceSessionSso(sessionSso, authority), proof)
+  )
+    return { outcome: 'inactive' };
   // The same prepared-hold fence refreshFirstParty reads, from the same single snapshot, so
   // introspection and refresh agree during a credential removal hold: a hold that masks an
   // otherwise active account clears on its own, so the caller retries instead of discarding the
@@ -455,10 +475,6 @@ export async function introspectRefresh(
   const hold = await subjectHoldState(tx, grant.accountId);
   if (hold === 'temporary') return { outcome: 'temporarily_unavailable' };
   if (hold === 'held' || !grant.accountActive) return { outcome: 'inactive' };
-  const proof = {
-    connection: grant.selectedSsoConnection,
-    organization: grant.selectedSsoOrganization,
-  };
   const state = (authorityState ??= grantAuthorityState(grant, authority));
   if (!state.storedAllowed || (state.cliPolicy && !state.cliCurrent))
     return { outcome: 'inactive' };

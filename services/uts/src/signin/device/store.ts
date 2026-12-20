@@ -22,6 +22,7 @@ import { type GrantConsentResult, declaresDeviceGrant } from '../../third-party/
 import type { OrgAuthority, OrgAuthorityAnswer } from '../../sso-authority/ports';
 import {
   browserSessionSatisfiesOrgSso,
+  effectiveDeviceSessionSso,
   isCliOrgPermissionPolicy,
   orgAuthorityIsMember,
   orgAuthorityRole,
@@ -151,24 +152,6 @@ export async function readDeviceEntrySession(
     sso: live.ssoConnectionId !== null,
     approval,
   };
-}
-
-function effectiveDeviceSessionSso(
-  sessionSso: OrgAuthority | null | undefined,
-  authority: OrgAuthorityAnswer | null
-): OrgAuthority | null | undefined {
-  if (sessionSso === undefined || sessionSso === null || sessionSso.kind === 'ok')
-    return sessionSso;
-  // An organization-resolved authority proves a live connection even when the org holds no
-  // verified domain (for non-CLI scopes where IdP-initiated domain routing is not required).
-  if (
-    sessionSso.kind !== 'unavailable' &&
-    authority?.kind === 'member' &&
-    authority.sso.kind === 'ok'
-  ) {
-    return authority.sso;
-  }
-  return sessionSso;
 }
 
 export async function readDeviceCode(
@@ -535,6 +518,14 @@ export async function decideDeviceCode(
       ) {
         return 'org_denied';
       }
+    } else if (
+      effectiveSso?.kind === 'ok' &&
+      effectiveSso.appOrganizationId.toLowerCase() === code.orgId.toLowerCase()
+    ) {
+      // Preserve a verified WorkOS proof for an optional or off organization when the approving
+      // session signed in through that same organization; a session from another organization
+      // must keep the proof columns NULL.
+      selectedSso = personalSsoFromBrowser(live, effectiveSso);
     }
   }
   if (!thirdParty && !(await grantIssuanceAllowed(tx, accountId, code.clientId)))

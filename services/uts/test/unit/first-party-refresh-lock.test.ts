@@ -4,10 +4,10 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
 import type { IdentityStore, UtsDb } from '../../src/db/client';
 import { deviceSessions, dpopProofs, refreshGrants } from '../../src/db/schema';
-import { refreshFirstParty } from '../../src/grants/first-party-refresh';
+import { introspectRefresh, refreshFirstParty } from '../../src/grants/first-party-refresh';
 import { REFRESH_GRANT_LOCK_TIMEOUT_MS } from '../../src/grants/refresh-queries';
 import { identityStoreGrants, type FirstPartyRefreshInput } from '../../src/grants/store';
-import type { OrgAuthorityAnswer } from '../../src/sso-authority/ports';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../../src/sso-authority/ports';
 
 /**
  * The emitted row locks and opportunistic-write guards of `refreshFirstParty`: a bounded shared
@@ -46,6 +46,9 @@ function fakeDb(
     accountActive?: boolean;
     hold?: 'active' | 'other' | null;
     versionFenced?: boolean;
+    orgId?: string | null;
+    selectedSsoConnection?: string | null;
+    selectedSsoOrganization?: string | null;
   } = {}
 ) {
   const statements: Statement[] = [];
@@ -59,9 +62,9 @@ function fakeDb(
     idleExpiresAt: '2026-02-01T00:00:00.000Z',
     jkt: JKT,
     scopes: [KILO_API_PROFILE_READ_SCOPE],
-    orgId: null,
-    selectedSsoConnection: null,
-    selectedSsoOrganization: null,
+    orgId: options.orgId ?? null,
+    selectedSsoConnection: options.selectedSsoConnection ?? null,
+    selectedSsoOrganization: options.selectedSsoOrganization ?? null,
     selectedSsoActivation: null,
     createdAt: '2026-01-01T00:00:00.000Z',
     expiresAt: '2026-02-01T00:00:00.000Z',
@@ -401,6 +404,37 @@ describe('first-party refresh row locks', () => {
       { lockTimeoutMillis: REFRESH_GRANT_LOCK_TIMEOUT_MS },
       { lockTimeoutMillis: REFRESH_GRANT_LOCK_TIMEOUT_MS },
     ]);
+  });
+
+  it('revokes an organization-bound refresh and introspection when its stored WorkOS connection is disabled', async () => {
+    const connection = { kind: 'absent' } as OrgAuthority;
+    const refreshDb = fakeDb({
+      orgId: 'org-1',
+      selectedSsoConnection: 'conn-1',
+      selectedSsoOrganization: 'workos_org_1',
+    });
+    await expect(
+      refreshFirstParty(refreshDb.tx, input(), orgAuthority(7), undefined, connection)
+    ).resolves.toEqual({ outcome: 'invalid_grant' });
+
+    const introspectDb = fakeDb({
+      orgId: 'org-1',
+      selectedSsoConnection: 'conn-1',
+      selectedSsoOrganization: 'workos_org_1',
+    });
+    await expect(
+      introspectRefresh(
+        introspectDb.tx,
+        {
+          tokenHash: Buffer.alloc(32, 3),
+          clientId: KILO_CLI_CLIENT_ID,
+          proof: input().proof,
+        },
+        orgAuthority(7),
+        undefined,
+        connection
+      )
+    ).resolves.toEqual({ outcome: 'inactive' });
   });
 
   it('writes the denied audit on a contended DPoP mismatch while skipping the throttle claim', async () => {

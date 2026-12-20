@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module';
 import { availableParallelism } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { defineConfig } from 'vitest/config';
 import { NODE_RUNTIME_TEST_FILES, WORKERS_UNIT_TEST_FILES } from './test/vitest-suites';
@@ -36,6 +37,31 @@ function fixPgCjsDependencies() {
 }
 
 export default defineConfig({
+  resolve: {
+    // The bot-token runtime test imports `packages/web-shared` by path, and that package resolves
+    // its workspace dependencies through its own `node_modules`. Point them at their sources so
+    // the Workers suite also resolves them under a filtered install that omits that package.
+    alias: [
+      {
+        find: /^@kilocode\/verify$/,
+        replacement: fileURLToPath(
+          new URL('../../packages/verify/src/index.ts', import.meta.url).href
+        ),
+      },
+      {
+        find: /^@kilocode\/uts-contracts$/,
+        replacement: fileURLToPath(
+          new URL('../../packages/uts-contracts/src/index.ts', import.meta.url).href
+        ),
+      },
+      {
+        find: /^@kilocode\/auto-routing-contracts$/,
+        replacement: fileURLToPath(
+          new URL('../../packages/auto-routing-contracts/src/index.ts', import.meta.url).href
+        ),
+      },
+    ],
+  },
   plugins: [
     fixPgCjsDependencies(),
     cloudflareTest({ wrangler: { configPath: './wrangler.test.jsonc' } }),

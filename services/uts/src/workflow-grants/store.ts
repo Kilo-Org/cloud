@@ -17,7 +17,7 @@ import {
 import { and, eq, sql, type Column, type SQL } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import type { JtiUse } from '../bff/client-auth';
-import { acceptClientAssertion, lockWebSessionForWrite } from '../bff/session-queries';
+import { lockWebSessionForWriteWithAssertion } from '../bff/session-queries';
 import {
   IdentityStoreError,
   type IdentityStore,
@@ -259,11 +259,13 @@ export async function admitWorkflowAuthorizer(
   )
     invalidInput();
 
-  const state = await lockWebSessionForWrite(tx, input.handleHash);
+  const { state, proofAccepted } = await lockWebSessionForWriteWithAssertion(
+    tx,
+    input.handleHash,
+    input.assertion
+  );
   if (state?.sessionLive && state.accountHeld) return { outcome: 'account_held' };
-  const { jkt, jti, expiresAt } = input.assertion;
-  if (!(await acceptClientAssertion(tx, jkt, jti, expiresAt)))
-    return { outcome: 'assertion_replay' };
+  if (!proofAccepted) return { outcome: 'assertion_replay' };
   if (!state?.sessionLive || !state.accountActive) return { outcome: 'invalid_session' };
   const live = state.session;
   if (input.purpose === 'factory-workflow') {

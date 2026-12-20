@@ -289,24 +289,17 @@ describe('resolveBuilderNetworkSecret', () => {
     }
   });
 
-  it('rechecks live state after awaiting the private key on a cache miss', async () => {
+  it('rechecks live state after reading the private key on a cache miss', async () => {
     const grants = makeGrants();
     const { store, state } = makeStore(makeBuild(JSON.stringify(grants)));
     const alias = grantFor(grants, 'SERVICE_TOKEN').alias;
-    let releaseKey: ((value: string) => void) | undefined;
-    readSecret.mockImplementationOnce(
-      () =>
-        new Promise<string>(resolve => {
-          releaseKey = resolve;
-        })
-    );
+    readSecret.mockImplementationOnce(() => {
+      state.build = { ...state.build, state: 'stopping' } as BuildRow;
+      return privateKeyPem;
+    });
 
-    const pending = run({ store, credential: alias });
+    await expect(run({ store, credential: alias })).resolves.toBeNull();
     expect(store.activeBuild).toHaveBeenCalled();
-    state.build = { ...state.build, state: 'stopping' } as BuildRow;
-    if (releaseKey !== undefined) releaseKey(privateKeyPem);
-
-    await expect(pending).resolves.toBeNull();
     expect(readSecret).toHaveBeenCalledTimes(1);
     expect(decryptSpy).not.toHaveBeenCalled();
   });

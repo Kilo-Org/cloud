@@ -43,7 +43,9 @@ const storedMessageInfoFields = {
 export const storedAssistantMessageInfoSchema = z
   .object({
     id: storedMessageInfoFields.id,
-    sessionID: storedMessageInfoFields.sessionID.optional(),
+    // Legacy rows may carry a stale or non-string `sessionID`; answer readers
+    // never consume it, so leave it unvalidated.
+    sessionID: z.unknown().optional(),
     role: z.literal('assistant'),
   })
   .passthrough();

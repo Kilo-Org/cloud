@@ -57,6 +57,12 @@ describe('stored session event payload schemas', () => {
       }).success
     ).toBe(true);
     expect(
+      storedMessageUpdatedPayloadSchema.safeParse({
+        event: 'message.updated',
+        properties: { info: { id: 'msg_1', role: 'assistant', sessionID: null } },
+      }).success
+    ).toBe(true);
+    expect(
       storedPartUpdatedPayloadSchema.safeParse({
         event: 'message.part.updated',
         properties: { part: { id: 'part_1', messageID: 'msg_1' } },

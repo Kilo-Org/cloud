@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires -- @swc/jest does not hoist `jest.mock` above imports, so the mocked module and the module under test are required after the mock registers. */
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
@@ -12,6 +13,7 @@ jest.mock('./adapter', () => ({
 }));
 
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import type * as ProjectCredentialLifecycle from './project-credential-lifecycle';
 
 const { db } = require('@kilocode/web-shared/lib/drizzle') as {
   db: {
@@ -21,7 +23,7 @@ const { db } = require('@kilocode/web-shared/lib/drizzle') as {
   };
 };
 const { deleteStoredProjectCredential, ProjectCredentialReplacedError } =
-  require('./project-credential-lifecycle') as typeof import('./project-credential-lifecycle');
+  require('./project-credential-lifecycle') as typeof ProjectCredentialLifecycle;
 
 type HarnessOptions = {
   metadata: Record<string, unknown>;

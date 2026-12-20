@@ -17,7 +17,7 @@ let cached:
  * An unconfigured secret throws instead of answering `false`: the adapter logs a thrown
  * verifier error, while a plain `false` would be an unlogged 401.
  */
-async function verifyStandardAppDelivery(request: Request, body: string): Promise<boolean> {
+export async function verifyStandardAppDelivery(request: Request, body: string): Promise<boolean> {
   const signature = request.headers.get('x-hub-signature-256');
   if (!signature) return false;
   const status = await verifyGitHubWebhookSignature(body, signature, 'standard');

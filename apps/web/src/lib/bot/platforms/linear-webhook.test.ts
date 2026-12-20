@@ -511,6 +511,14 @@ describe('createLinearWebhookHandler failure diagnostics', () => {
       status: 503,
     });
     expect(JSON.stringify(error.mock.calls)).not.toContain('fixture-initialize-sentinel');
+    expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
+      tags: {
+        component: 'kilo-bot',
+        op: 'linear-webhook',
+        stage: 'initialize',
+        eventType: 'Comment',
+      },
+    });
   });
 
   test('keeps the actionable AgentSessionEvent retry 500 and logs bounded diagnostics', async () => {
@@ -587,6 +595,14 @@ describe('createLinearWebhookHandler failure diagnostics', () => {
       status: 500,
     });
     expect(JSON.stringify(error.mock.calls)).not.toContain('fixture-adapter-throw-sentinel');
+    expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
+      tags: {
+        component: 'kilo-bot',
+        op: 'linear-webhook',
+        stage: 'adapter_throw',
+        eventType: 'Comment',
+      },
+    });
   });
 
   test('diagnostic logging failure does not alter the adapter response', async () => {

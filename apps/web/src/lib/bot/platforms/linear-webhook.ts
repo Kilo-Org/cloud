@@ -170,8 +170,11 @@ export function createLinearWebhookHandler(chat: Chat, linearAdapter: LinearAdap
       const eventType = linearWebhookEventType(payload);
       try {
         await chat.initialize();
-      } catch {
+      } catch (error) {
         logLinearWebhookFailure('initialize', eventType, 503);
+        captureException(error, {
+          tags: { component: 'kilo-bot', op: 'linear-webhook', stage: 'initialize', eventType },
+        });
         return new Response('Service unavailable', { status: 503 });
       }
 
@@ -193,8 +196,16 @@ export function createLinearWebhookHandler(chat: Chat, linearAdapter: LinearAdap
         let response: Response;
         try {
           response = await linearAdapter.handleWebhook(request, options);
-        } catch {
+        } catch (error) {
           logLinearWebhookFailure('adapter_throw', eventType, 500);
+          captureException(error, {
+            tags: {
+              component: 'kilo-bot',
+              op: 'linear-webhook',
+              stage: 'adapter_throw',
+              eventType,
+            },
+          });
           return new Response('Internal server error', { status: 500 });
         }
         if (response.status >= 500) {

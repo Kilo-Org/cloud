@@ -233,6 +233,7 @@ jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
 }));
 
+import { captureException } from '@sentry/nextjs';
 import { resolveKiloUserId, unlinkKiloUser } from '@/lib/bot-identity';
 import { createGitHubAdapter } from '@chat-adapter/github';
 import { createLinearAdapter } from '@chat-adapter/linear';
@@ -731,31 +732,59 @@ describe('bot initialization recovery', () => {
     expect(bot.shutdown).not.toHaveBeenCalled();
   });
 
-  it('recovers the cached GitHub webhook after failed initialization and preserves request options', async () => {
+  it('rejects unsigned GitHub webhooks before initializing and recovers after a signed init failure', async () => {
+    const githubWebhookSecret = 'fixture-github-webhook-secret';
     process.env.GITHUB_APP_PRIVATE_KEY = 'fixture-github-private-key-recovery';
     process.env.GITHUB_APP_ID = 'fixture-github-app-id-recovery';
+    process.env.GITHUB_APP_WEBHOOK_SECRET = githubWebhookSecret;
     const oldBot = await getBot('github');
     const oldInitialize = mockChatInitializers[mockChatInitializers.length - 1]!;
+    const oldAdapter = oldBot.getAdapter('github') as unknown as MockGithubAdapter;
+    oldAdapter.handleWebhook.mockClear();
+
+    const unsigned = await oldBot.webhooks.github!(
+      new Request('https://example.test/api/chat/webhooks/github', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+      })
+    );
+    expect(unsigned.status).toBe(401);
+    expect(oldInitialize).not.toHaveBeenCalled();
+    expect(oldAdapter.handleWebhook).not.toHaveBeenCalled();
+    await expect(getBot('github')).resolves.toBe(oldBot);
+
     oldInitialize.mockRejectedValueOnce(new Error('fixture github init failure'));
-    const request = new Request('https://example.test/api/chat/webhooks/github', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: '{}',
-    });
+    const body = '{"action":"created"}';
+    const signature = `sha256=${crypto.createHmac('sha256', githubWebhookSecret).update(body).digest('hex')}`;
+    const makeSignedGitHubRequest = () =>
+      new Request('https://example.test/api/chat/webhooks/github', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-hub-signature-256': signature,
+        },
+        body,
+      });
     const options = { waitUntil: jest.fn() };
 
-    await expect(oldBot.webhooks.github!(request, options)).rejects.toThrow(
+    await expect(oldBot.webhooks.github!(makeSignedGitHubRequest(), options)).rejects.toThrow(
       'fixture github init failure'
     );
+    expect(oldAdapter.handleWebhook).not.toHaveBeenCalled();
     expect(oldBot.shutdown).not.toHaveBeenCalled();
 
     const newBot = await getBot('github');
     expect(newBot).not.toBe(oldBot);
     expect(newBot.getState()).toBe(oldBot.getState());
-    const response = await newBot.webhooks.github!(request, options);
+    const response = await newBot.webhooks.github!(makeSignedGitHubRequest(), options);
     expect(response.status).toBe(200);
     const adapter = newBot.getAdapter('github') as unknown as MockGithubAdapter;
-    expect(adapter.handleWebhook).toHaveBeenCalledWith(request, options);
+    expect(adapter.handleWebhook).toHaveBeenCalledTimes(1);
+    expect(adapter.handleWebhook).toHaveBeenCalledWith(expect.any(Request), options);
+    const forwardedRequest = adapter.handleWebhook.mock.calls[0]?.[0] as Request;
+    expect(forwardedRequest.headers.get('x-hub-signature-256')).toBe(signature);
+    await expect(forwardedRequest.text()).resolves.toBe(body);
   });
 
   it('keeps Slack webhooks working after a Linear initialization failure', async () => {
@@ -818,8 +847,25 @@ describe('bot initialization recovery', () => {
         status: 503,
       });
       expect(JSON.stringify(errorSpy.mock.calls)).not.toContain('fixture-secret-sentinel');
+      expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
+        tags: { component: 'kilo-bot', op: 'linear-webhook', stage: 'load' },
+      });
     } finally {
       globalThis.__kilocodeServerSecretRead = originalReader;
     }
+  });
+
+  it('rethrows non-credential construction failures when loading the Linear bot', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    process.env.LINEAR_CLIENT_SECRET = 'fixture-linear-client-secret-construction-error';
+    const { Chat } = jest.requireMock('chat') as { Chat: jest.Mock };
+    Chat.mockImplementationOnce(() => {
+      throw new Error('fixture-linear-bot-construction-boom');
+    });
+
+    await expect(
+      handleWebhook('linear', makeSignedLinearRequest('fixture-linear-webhook-secret'))
+    ).rejects.toThrow('fixture-linear-bot-construction-boom');
+    expect(errorSpy).not.toHaveBeenCalled();
   });
 });

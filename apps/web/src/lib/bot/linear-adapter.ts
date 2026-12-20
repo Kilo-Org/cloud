@@ -45,12 +45,19 @@ let cached:
  * collide with the production app when the same Linear workspace is
  * connected to both.
  */
+export class LinearAdapterCredentialsUnavailableError extends Error {
+  constructor() {
+    super('Linear adapter credentials unavailable');
+    this.name = 'LinearAdapterCredentialsUnavailableError';
+  }
+}
+
 export async function getLinearAdapter() {
   const [clientSecret, webhookSecret] = await Promise.all([
     readServerSecret('LINEAR_CLIENT_SECRET'),
     readServerSecret('LINEAR_WEBHOOK_SECRET'),
   ]).catch(() => {
-    throw new Error('Linear adapter credentials unavailable');
+    throw new LinearAdapterCredentialsUnavailableError();
   });
   if (cached && cached.clientSecret === clientSecret && cached.webhookSecret === webhookSecret) {
     return cached.adapter;

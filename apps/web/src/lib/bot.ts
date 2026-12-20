@@ -15,7 +15,9 @@ import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { processLinkedMessage } from '@/lib/bot/run';
 import { getBotState } from '@/lib/bot/state';
 import { botPlatformLoaders, requireBotPlatformName, type BotPlatform } from '@/lib/bot/platforms';
+import { verifyStandardAppDelivery } from '@/lib/bot/github-adapter';
 import { createLinearWebhookHandler } from '@/lib/bot/platforms/linear-webhook';
+import { createSignedWebhookHandler } from '@/lib/bot/platforms/signed-webhook';
 import { createSlackWebhookHandler } from '@/lib/bot/platforms/slack-webhook';
 
 function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatform: BotPlatform) {
@@ -176,10 +178,13 @@ const bots = {
   github: cacheBot(botPlatformLoaders.github, (adapter, platform) => {
     const bot = createKiloBot({ github: adapter }, platform);
     const webhook = bot.webhooks.github;
-    bot.webhooks.github = async (request, options) => {
-      await bot.initialize();
-      return webhook(request, options);
-    };
+    bot.webhooks.github = createSignedWebhookHandler(
+      (body, request) => verifyStandardAppDelivery(request, body),
+      async (_body, request, options) => {
+        await bot.initialize();
+        return webhook(request, options);
+      }
+    );
     return bot;
   }),
   linear: cacheBot(botPlatformLoaders.linear, (adapter, platform) => {

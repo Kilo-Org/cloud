@@ -4,9 +4,11 @@ import {
   INTERNAL_READ_PROXY_MAX_TOKEN_HISTORY,
   INTERNAL_READ_PROXY_RATE_LIMIT_PER_MINUTE,
   INTERNAL_READ_PROXY_TOKEN_PREFIX,
+  internalReadProxyAuditSource,
   OCSF_API_ACTIVITY,
   OCSF_CLASS,
   type AuditEvent,
+  type InternalReadProxyAuditEventType,
   InternalReadProxyKnownServiceSchema,
   InternalReadProxyR2AllowedBucketsSchema,
   InternalReadProxyR2AllowedGrantsSchema,
@@ -1649,7 +1651,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
     }
   }
   #buildEvent(
-    type: AuditEvent['type'],
+    type: InternalReadProxyAuditEventType,
     classUid: number,
     activityId: number,
     outcome: AuditEvent['data']['outcome'],
@@ -1660,7 +1662,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
     return {
       specversion: '1.0',
       id: crypto.randomUUID(),
-      source: `kilo:internal-read-proxy:${this.#config.environment}`,
+      source: internalReadProxyAuditSource(this.#config.environment),
       type,
       time: new Date(nowMs).toISOString(),
       datacontenttype: 'application/json',

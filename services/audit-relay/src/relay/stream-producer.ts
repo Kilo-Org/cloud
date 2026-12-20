@@ -1,4 +1,8 @@
 import {
+  INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX,
+  INTERNAL_READ_PROXY_AUDIT_SOURCE_PREFIX,
+  INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX,
+  internalReadProxyAuditSource,
   isInternalReadProxyAuditEvent,
   isValidInternalReadProxyStreamRest,
   type AuditBatch,
@@ -81,9 +85,6 @@ export function isCredentialIssuanceDelivery(queue: string, batch: unknown): boo
 }
 
 const INTERNAL_READ_PROXY_QUEUE_PREFIX = 'kilo-audit-internal-read-proxy';
-const INTERNAL_READ_PROXY_STREAM_PREFIX = 'internal-read-proxy:';
-const INTERNAL_READ_PROXY_SOURCE_PREFIX = 'kilo:internal-read-proxy:';
-const INTERNAL_READ_PROXY_TYPE_PREFIX = 'ai.kilo.internal_read_proxy.';
 
 function hasProxyMarker(event: unknown): boolean {
   return (
@@ -91,10 +92,10 @@ function hasProxyMarker(event: unknown): boolean {
     event !== null &&
     (('type' in event &&
       typeof event.type === 'string' &&
-      event.type.startsWith(INTERNAL_READ_PROXY_TYPE_PREFIX)) ||
+      event.type.startsWith(INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX)) ||
       ('source' in event &&
         typeof event.source === 'string' &&
-        event.source.startsWith(INTERNAL_READ_PROXY_SOURCE_PREFIX)))
+        event.source.startsWith(INTERNAL_READ_PROXY_AUDIT_SOURCE_PREFIX)))
   );
 }
 
@@ -113,7 +114,7 @@ export function isInternalReadProxyDelivery(queue: string, batch: unknown): bool
   return (
     ('stream' in batch &&
       typeof batch.stream === 'string' &&
-      batch.stream.startsWith(INTERNAL_READ_PROXY_STREAM_PREFIX)) ||
+      batch.stream.startsWith(INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX)) ||
     hasProxyMarker(batch) ||
     ('events' in batch && Array.isArray(batch.events) && batch.events.some(hasProxyMarker))
   );
@@ -176,7 +177,10 @@ export function streamRefusal(
   if (producer.kind === 'internal-read-proxy' && deployment !== producer.deployment) {
     return 'environment_mismatch';
   }
-  const prefix = `${producer.kind}:${producer.environment}:`;
+  const prefix =
+    producer.kind === 'internal-read-proxy'
+      ? `${INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX}${producer.environment}:`
+      : `${producer.kind}:${producer.environment}:`;
   if (!batch.stream.startsWith(prefix)) return 'stream_not_allowed';
   const rest = batch.stream.slice(prefix.length);
   if (
@@ -188,7 +192,10 @@ export function streamRefusal(
   ) {
     return 'stream_not_allowed';
   }
-  const source = `kilo:${producer.kind}:${producer.environment}`;
+  const source =
+    producer.kind === 'internal-read-proxy'
+      ? internalReadProxyAuditSource(producer.environment)
+      : `kilo:${producer.kind}:${producer.environment}`;
   // STS and UTS emit only their own `ai.kilo.<kind>.` types, so neither can publish another
   // producer's event (an STS denial, an Infisical audit row) under its own source.
   const ownType = `ai.kilo.${producer.kind}.`;

@@ -939,6 +939,9 @@ export async function settleWorkosMethod(
   args: CreateOrUpdateUserArgs,
   { proof, workosConnectionId }: WorkosSettlementOptions
 ): Promise<WorkosSettlement> {
+  // Read the mailbox proof state before deleting the methods it references: the handoff
+  // receipts and pending corrections cascade away with their provider rows.
+  const quarantine = await readMailboxProofQuarantine(tx, user.id);
   // oxlint-disable-next-line drizzle/credential-delete-owner -- workos-relink
   const removed = await tx
     .delete(user_auth_provider)
@@ -953,7 +956,6 @@ export async function settleWorkosMethod(
   const alreadyLinked = removed.some(
     row => row.provider === args.provider && row.provider_account_id === args.provider_account_id
   );
-  const quarantine = await readMailboxProofQuarantine(tx, user.id);
   const mailboxOptions = {
     servingProduction: utsBrowserSessionServingEnvironment() === 'production',
     handoffReceipts: quarantine.handoffReceipts,

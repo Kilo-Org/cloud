@@ -11661,6 +11661,46 @@ describe('User', () => {
       expect(grant).toMatchObject({ provider_account_id: null, revoked_at: expect.any(String) });
     });
 
+    test('a WorkOS settlement reads a pending mailbox proof correction before replacing its method', async () => {
+      const user = await insertTestUser();
+      const providerAccountId = `email-settle-${user.id}`;
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: user.id,
+        provider: 'email',
+        provider_account_id: providerAccountId,
+        email: user.google_user_email,
+        avatar_url: '',
+        hosted_domain: null,
+      });
+      await db.insert(uts_mailbox_proof_corrections).values({
+        user_id: user.id,
+        provider: 'email',
+        provider_account_id: providerAccountId,
+        expected_verified_email: user.google_user_email,
+        observed_at: new Date().toISOString(),
+      });
+
+      const settled = await db.transaction(tx =>
+        settleWorkosMethod(
+          tx,
+          user,
+          {
+            google_user_email: user.google_user_email,
+            google_user_name: 'SSO User',
+            google_user_image_url: '',
+            hosted_domain: 'example.com',
+            provider: 'workos',
+            provider_account_id: `workos-settle-${user.id}`,
+            organization_id: 'org_1',
+            connection_id: 'conn_1',
+          },
+          { workosConnectionId: 'conn_1' }
+        )
+      );
+
+      expect(settled.user.api_token_pepper).not.toBe(user.api_token_pepper);
+    });
+
     test('a WorkOS settlement replacing only a Discord method with a proven claim revokes bot grants and clears membership', async () => {
       const user = await insertTestUser({
         discord_server_membership_verified_at: '2026-01-01T00:00:00.000Z',

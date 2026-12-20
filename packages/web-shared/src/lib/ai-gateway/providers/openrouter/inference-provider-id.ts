@@ -363,9 +363,26 @@ export function isVercelUserByokProviderAllowed(
     getVercelProviderIdForUserByok(providerId)
   ).data;
   if (!vercelProviderId || !providerPolicyVercelProviderIds.has(vercelProviderId)) return true;
-  return [...allowedProviders].some(
-    provider => openRouterToVercelInferenceProviderId(provider) === vercelProviderId
-  );
+  for (const provider of allowedProviders) {
+    if (openRouterToVercelInferenceProviderId(provider) === vercelProviderId) return true;
+  }
+  return false;
+}
+
+/**
+ * `isVercelUserByokProviderAllowed` against an allow-list already normalized by
+ * `normalizeAllowedVercelProviders`, so a catalog pass pays for the slug normalization once.
+ */
+export function isVercelUserByokProviderAllowedInNormalizedSet(
+  providerId: string,
+  normalizedAllowedProviders: ReadonlySet<string> | undefined
+): boolean {
+  if (!normalizedAllowedProviders) return true;
+  const vercelProviderId = VercelUserByokInferenceProviderIdSchema.safeParse(
+    getVercelProviderIdForUserByok(providerId)
+  ).data;
+  if (!vercelProviderId || !providerPolicyVercelProviderIds.has(vercelProviderId)) return true;
+  return normalizedAllowedProviders.has(vercelProviderId);
 }
 
 export function getVercelUserByokProviderIdForEndpoint(

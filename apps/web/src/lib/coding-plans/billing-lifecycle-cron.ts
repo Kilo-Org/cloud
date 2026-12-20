@@ -217,7 +217,9 @@ async function sweepCancelAtPeriodEnd(
       for (const id of candidateIds) {
         try {
           const canceled = await database.transaction(tx =>
-            processCodingPlanCancellationAtPeriodEndInTransaction(tx, id, nowIso)
+            processCodingPlanCancellationAtPeriodEndInTransaction(tx, id, nowIso, {
+              skipLocked: true,
+            })
           );
           if (canceled) summary.canceled_at_period_end++;
         } catch (rowError) {
@@ -242,7 +244,8 @@ async function sweepCancelAtPeriodEnd(
 async function processCodingPlanCancellationAtPeriodEndInTransaction(
   tx: DrizzleTransaction,
   subscriptionId: string,
-  nowIso: string
+  nowIso: string,
+  options: { skipLocked?: boolean } = {}
 ): Promise<boolean> {
   const { rows: lockedRows } = await tx.execute<{
     installed_byok_key_id: string | null;
@@ -254,7 +257,7 @@ async function processCodingPlanCancellationAtPeriodEndInTransaction(
       AND status = 'active'
       AND cancel_at_period_end = true
       AND current_period_end <= ${nowIso}
-    FOR UPDATE
+    ${options.skipLocked ? sql`FOR UPDATE SKIP LOCKED` : sql`FOR UPDATE`}
   `);
   const locked = lockedRows[0];
   if (!locked) return false;

@@ -241,6 +241,54 @@ describe('Coding Plan billing lifecycle cron', () => {
     expect(lockedSubscription.status).toBe('active');
   });
 
+  it('skips row-locked cancellations in the per-subscription fallback instead of blocking', async () => {
+    const locked = await createSubscription(COST_MICRODOLLARS);
+    const free = await createSubscription(COST_MICRODOLLARS);
+    await db
+      .update(coding_plan_subscriptions)
+      .set({ cancel_at_period_end: true })
+      .where(inArray(coding_plan_subscriptions.id, [locked.subscriptionId, free.subscriptionId]));
+
+    let transactionCount = 0;
+    const summary = await db.transaction(async lockTx => {
+      await lockTx.execute(
+        sql`SELECT id FROM coding_plan_subscriptions WHERE id = ${locked.subscriptionId} FOR UPDATE`
+      );
+      const originalTransaction = db.transaction.bind(db);
+      const wrappedDatabase = new Proxy(db, {
+        get(target, property, receiver) {
+          if (property === 'transaction') {
+            return async (callback: Parameters<typeof originalTransaction>[0]) => {
+              transactionCount++;
+              if (transactionCount === 1) {
+                throw new Error('cancellation chunk failed');
+              }
+              return originalTransaction(async tx => {
+                await tx.execute(sql`SET LOCAL lock_timeout = '1000ms'`);
+                return callback(tx);
+              });
+            };
+          }
+          const value = Reflect.get(target, property, receiver);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      return runCodingPlanBillingLifecycleCron(wrappedDatabase);
+    });
+
+    expect(summary).toMatchObject({ errors: 0, canceled_at_period_end: 1 });
+    const [freeSubscription] = await db
+      .select({ status: coding_plan_subscriptions.status })
+      .from(coding_plan_subscriptions)
+      .where(eq(coding_plan_subscriptions.id, free.subscriptionId));
+    const [lockedSubscription] = await db
+      .select({ status: coding_plan_subscriptions.status })
+      .from(coding_plan_subscriptions)
+      .where(eq(coding_plan_subscriptions.id, locked.subscriptionId));
+    expect(freeSubscription.status).toBe('canceled');
+    expect(lockedSubscription.status).toBe('active');
+  });
+
   it('advances a keyset cursor past waiting past_due subscriptions across chunks', async () => {
     const waitingDueAt = new Date(Date.now() - 120_000)
       .toISOString()
@@ -458,7 +506,8 @@ describe('Coding Plan billing lifecycle cron', () => {
   });
 
   it('retries payer loading individually after a batch failure', async () => {
-    await createSubscription(COST_MICRODOLLARS, true);
+    const first = await createSubscription(COST_MICRODOLLARS, true);
+    const second = await createSubscription(COST_MICRODOLLARS, true);
     let payerSelectAttempts = 0;
     const wrappedDatabase = new Proxy(db, {
       get(target, property, receiver) {
@@ -478,9 +527,50 @@ describe('Coding Plan billing lifecycle cron', () => {
 
     const summary = await runCodingPlanBillingLifecycleCron(wrappedDatabase);
 
-    expect(summary).toMatchObject({ past_due_started: 1, auto_top_up_triggered: 1 });
-    expect(payerSelectAttempts).toBe(2);
+    expect(summary).toMatchObject({ past_due_started: 2, auto_top_up_triggered: 2 });
+    expect(payerSelectAttempts).toBe(3);
+    expect(maybePerformAutoTopUp).toHaveBeenCalledTimes(2);
+    expect(maybePerformAutoTopUp).toHaveBeenCalledWith(
+      expect.objectContaining({ id: first.user.id })
+    );
+    expect(maybePerformAutoTopUp).toHaveBeenCalledWith(
+      expect.objectContaining({ id: second.user.id })
+    );
+  });
+
+  it('continues per-payer auto top-up when one individual payer load fails', async () => {
+    const first = await createSubscription(COST_MICRODOLLARS, true);
+    const second = await createSubscription(COST_MICRODOLLARS, true);
+    let payerSelectAttempts = 0;
+    const wrappedDatabase = new Proxy(db, {
+      get(target, property, receiver) {
+        if (property === 'select') {
+          return (...args: Parameters<typeof db.select>) => {
+            payerSelectAttempts++;
+            if (payerSelectAttempts === 1) {
+              throw new Error('payer batch load failed');
+            }
+            if (payerSelectAttempts === 2) {
+              throw new Error('individual payer load failed');
+            }
+            return db.select(...args);
+          };
+        }
+        const value = Reflect.get(target, property, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+
+    const summary = await runCodingPlanBillingLifecycleCron(wrappedDatabase);
+
+    expect(summary).toMatchObject({ past_due_started: 2, auto_top_up_triggered: 1 });
+    expect(payerSelectAttempts).toBe(3);
     expect(maybePerformAutoTopUp).toHaveBeenCalledTimes(1);
+    const attemptedIds = jest
+      .mocked(maybePerformAutoTopUp)
+      .mock.calls.map(([payer]) => (payer as { id: string }).id);
+    expect(attemptedIds).toHaveLength(1);
+    expect([first.user.id, second.user.id]).toContain(attemptedIds[0]);
   });
 
   it('does not count an auto top-up when the payer cannot be loaded', async () => {

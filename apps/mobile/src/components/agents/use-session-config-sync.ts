@@ -99,6 +99,16 @@ export function resolveSessionConfigSelection({
     : { model: '', variant: '' };
 }
 
+function resolveInitialMode(
+  sessionMode: string | null | undefined,
+  spawnedMode: string | undefined
+): AgentMode {
+  if (sessionMode) {
+    return normalizeAgentMode(sessionMode);
+  }
+  return normalizeAgentMode(spawnedMode);
+}
+
 export function useSessionConfigSync({
   activeSessionType,
   fetchedData,
@@ -122,7 +132,7 @@ export function useSessionConfigSync({
   const sessionMode = sessionConfig != null ? sessionConfig.mode : fetchedData?.mode;
   const [modeChoice, setModeChoice] = useState<ModeChoice>(() => ({
     kind: 'session',
-    mode: normalizeAgentMode(sessionMode ?? spawnedMode),
+    mode: resolveInitialMode(sessionMode, spawnedMode),
   }));
   const [currentModel, setCurrentModel] = useState(initialSelection.model);
   const [currentVariant, setCurrentVariant] = useState(initialSelection.variant);

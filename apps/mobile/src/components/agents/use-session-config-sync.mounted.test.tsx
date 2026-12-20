@@ -155,6 +155,17 @@ describe('useSessionConfigSync mode seeding', () => {
     expect(seen.current).toBe('code');
   });
 
+  it('seeds the spawn-chosen mode when a live sessionConfig mode is empty', async () => {
+    const { seen } = await mountProbe(
+      spawnedRemoteInputs({
+        spawnedMode: 'reviewer',
+        sessionConfig: { mode: '', model: null, variant: null },
+      })
+    );
+
+    expect(seen.current).toBe('reviewer');
+  });
+
   it('does not carry a pick made in one session into another', async () => {
     const { renderer, seen } = await mountProbe(
       spawnedRemoteInputs({ fetchedData: null, sessionConfig: null })

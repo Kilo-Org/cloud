@@ -100,6 +100,15 @@ export function createBuilderPreparation(deps: PreparationDeps): BuilderPreparat
       if (buildInputMembers(input).length === 0)
         return { refused: 'input_unavailable', detail: 'build has no repository' };
       if (build.allocation_id === null) return { refused: 'gone' };
+      const scm = scmOf(build);
+      if (!scm) return { refused: 'unavailable' };
+      // Verify live repository authority before decrypting any secret for the runner.
+      let sources: EnvironmentBuildGit[];
+      try {
+        sources = await scm.input(build.id);
+      } catch (error) {
+        return refusalOf(error);
+      }
       let secrets: Record<string, string>;
       let networkEnv: Record<string, string>;
       try {
@@ -114,14 +123,6 @@ export function createBuilderPreparation(deps: PreparationDeps): BuilderPreparat
         // A transient Cloud KMS failure can succeed later within the deadline; anything else is final.
         if (error instanceof GcpKmsTransientError) return { refused: 'unavailable' };
         return { refused: 'input_unavailable', detail: 'secrets could not be decrypted' };
-      }
-      const scm = scmOf(build);
-      if (!scm) return { refused: 'unavailable' };
-      let sources: EnvironmentBuildGit[];
-      try {
-        sources = await scm.input(build.id);
-      } catch (error) {
-        return refusalOf(error);
       }
       return environmentBuildRunnerInput({
         common: {

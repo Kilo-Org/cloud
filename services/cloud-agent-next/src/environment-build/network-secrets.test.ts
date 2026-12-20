@@ -1,6 +1,7 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { encryptWithPublicKey } from '@kilocode/encryption';
+import type { EnvironmentReference } from '@kilocode/cloud-agent-profile';
 import type * as EncryptionModule from '@kilocode/encryption';
 import { NETWORK_SECRET_LIMITS } from '@kilocode/worker-utils/network-secrets';
 import { builderCredentialScope } from '../network-secrets/builder-scope.js';
@@ -13,6 +14,9 @@ import {
   invalidateBuilderNetworkSecretCache,
   resolveBuilderNetworkSecret,
 } from './network-secrets.js';
+import type { EnvironmentActorAccess } from './access.js';
+import { createBuildAuthorityChecker, type BuildAuthorityCheck } from './build-authority.js';
+import { BuilderRetryableError, type BuilderRefusal } from './builder-errors.js';
 import type { BuildRow, BuildStore } from './store.js';
 
 const readSecret = vi.hoisted(() => vi.fn());
@@ -102,6 +106,8 @@ function makeEnv(overrides: Record<string, unknown> = {}): Env {
 function makeBuild(grantsJson: string, overrides: Record<string, unknown> = {}): BuildRow {
   return {
     id: 'build-1',
+    revision: 1,
+    trigger: 'session',
     input: INPUT_JSON,
     network_secret_grants: grantsJson,
     state: 'preparing',
@@ -126,6 +132,13 @@ function makeStore(
   return { store, state };
 }
 
+function passingAuthority(): BuildAuthorityCheck {
+  return createBuildAuthorityChecker({
+    reference: async () => INPUT.reference as unknown as EnvironmentReference,
+    actorAccess: async () => 'manage',
+  });
+}
+
 function run(input: {
   store: ReturnType<typeof makeStore>['store'];
   credential: string;
@@ -133,12 +146,16 @@ function run(input: {
   outboundContainerId?: string;
   url?: string;
   now?: () => number;
+  authority?: BuildAuthorityCheck;
+  refuse?: (buildId: string, reason: BuilderRefusal) => Promise<void>;
 }) {
   return resolveBuilderNetworkSecret({
     env: input.env ?? makeEnv(),
     store: input.store,
     environmentId: ENVIRONMENT_ID,
     physicalSandboxId: 'sbx-builder',
+    authority: input.authority ?? passingAuthority(),
+    refuse: input.refuse ?? vi.fn(async () => {}),
     request: {
       credential: input.credential,
       outboundContainerId: input.outboundContainerId ?? CONTAINER_ID,
@@ -245,9 +262,9 @@ describe('resolveBuilderNetworkSecret', () => {
       expect(parseSpy).toHaveBeenCalledTimes(2);
       expect(readSecret).toHaveBeenCalledTimes(1);
       expect(decryptSpy).toHaveBeenCalledTimes(1);
-      // A miss reads live state to match, before the open and after it.
-      expect(store.environment).toHaveBeenCalledTimes(3);
-      expect(store.activeBuild).toHaveBeenCalledTimes(3);
+      // A miss reads live state to match, rechecks after authority, before the open and after it.
+      expect(store.environment).toHaveBeenCalledTimes(4);
+      expect(store.activeBuild).toHaveBeenCalledTimes(4);
 
       parseSpy.mockClear();
       const second = await run({ store, credential: alias });
@@ -259,8 +276,8 @@ describe('resolveBuilderNetworkSecret', () => {
       expect(parseSpy).not.toHaveBeenCalled();
       expect(readSecret).toHaveBeenCalledTimes(1);
       expect(decryptSpy).toHaveBeenCalledTimes(1);
-      expect(store.environment).toHaveBeenCalledTimes(4);
-      expect(store.activeBuild).toHaveBeenCalledTimes(4);
+      expect(store.environment).toHaveBeenCalledTimes(6);
+      expect(store.activeBuild).toHaveBeenCalledTimes(6);
 
       if (first?.type === 'network') first.allowedHosts.push('mutated.example.com');
       const third = await run({ store, credential: alias });
@@ -305,9 +322,10 @@ describe('resolveBuilderNetworkSecret', () => {
     );
 
     const pending = run({ store, credential: alias });
+    await vi.waitFor(() => expect(readSecret).toHaveBeenCalledTimes(1));
     expect(store.activeBuild).toHaveBeenCalled();
     state.build = { ...state.build, state: 'stopping' } as BuildRow;
-    if (releaseKey !== undefined) releaseKey(privateKeyPem);
+    releaseKey?.(privateKeyPem);
 
     await expect(pending).resolves.toBeNull();
     expect(readSecret).toHaveBeenCalledTimes(1);
@@ -425,5 +443,199 @@ describe('resolveBuilderNetworkSecret', () => {
     });
     expect(readSecret).toHaveBeenCalledTimes(2);
     expect(decryptSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['deleted', async (): Promise<EnvironmentReference | null> => null, 'environment_deleted'],
+    [
+      'revoked',
+      async (): Promise<EnvironmentReference> => INPUT.reference as unknown as EnvironmentReference,
+      'actor_unauthorized',
+    ],
+    [
+      'revised',
+      async (): Promise<EnvironmentReference> =>
+        ({
+          ...INPUT.reference,
+          configurationRevision: 2,
+        }) as unknown as EnvironmentReference,
+      'configuration_changed',
+    ],
+  ] as const)(
+    'denies cached and fresh secrets when the build environment is %s',
+    async (caseName, reference, reason) => {
+      const grants = makeGrants();
+      const { store } = makeStore(makeBuild(JSON.stringify(grants)));
+      const alias = grantFor(grants, 'SERVICE_TOKEN').alias;
+      const refuse = vi.fn(async () => {});
+      const authority = createBuildAuthorityChecker({
+        reference,
+        actorAccess: async () => (caseName === 'revoked' ? 'none' : 'manage'),
+      });
+
+      await expect(run({ store, credential: alias, authority, refuse })).resolves.toBeNull();
+      expect(refuse).toHaveBeenCalledExactlyOnceWith('build-1', reason);
+      expect(readSecret).not.toHaveBeenCalled();
+      expect(decryptSpy).not.toHaveBeenCalled();
+    }
+  );
+
+  it('refuses to serve a cached secret after the actor loses access', async () => {
+    const grants = makeGrants();
+    const { store } = makeStore(makeBuild(JSON.stringify(grants)));
+    const alias = grantFor(grants, 'SERVICE_TOKEN').alias;
+    let access: 'manage' | 'none' = 'manage';
+    const authority = createBuildAuthorityChecker({
+      reference: async () => INPUT.reference as unknown as EnvironmentReference,
+      actorAccess: async () => access,
+    });
+    const refuse = vi.fn(async () => {});
+
+    await expect(run({ store, credential: alias, authority, refuse })).resolves.toMatchObject({
+      type: 'network',
+      value: 'synthetic-value',
+    });
+    expect(decryptSpy).toHaveBeenCalledTimes(1);
+
+    access = 'none';
+    await expect(run({ store, credential: alias, authority, refuse })).resolves.toBeNull();
+    expect(refuse).toHaveBeenCalledExactlyOnceWith('build-1', 'actor_unauthorized');
+    expect(decryptSpy).toHaveBeenCalledTimes(1);
+
+    // The denial evicted the cached secret; restored access decrypts again.
+    access = 'manage';
+    await expect(run({ store, credential: alias, authority, refuse })).resolves.toMatchObject({
+      type: 'network',
+      value: 'synthetic-value',
+    });
+    expect(readSecret).toHaveBeenCalledTimes(2);
+    expect(decryptSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('revalidates fresh authority after decryption without caching or returning the secret', async () => {
+    const grants = makeGrants();
+    const { store } = makeStore(makeBuild(JSON.stringify(grants)));
+    const alias = grantFor(grants, 'SERVICE_TOKEN').alias;
+    const refuse = vi.fn(async () => {});
+    let releaseKey: ((value: string) => void) | undefined;
+    readSecret.mockImplementationOnce(
+      () =>
+        new Promise<string>(resolve => {
+          releaseKey = resolve;
+        })
+    );
+    let releaseStale: (() => void) | undefined;
+    let staleStarted = false;
+    let calls = 0;
+    const staleGate = new Promise<void>(resolve => {
+      releaseStale = resolve;
+    });
+    const actorAccess = vi.fn(async (): Promise<EnvironmentActorAccess> => {
+      calls += 1;
+      if (calls === 1) return 'manage';
+      if (calls === 2) {
+        staleStarted = true;
+        await staleGate;
+        return 'manage';
+      }
+      return 'none';
+    });
+    const authority = createBuildAuthorityChecker({
+      reference: async () => INPUT.reference as unknown as EnvironmentReference,
+      actorAccess,
+    });
+
+    const pending = run({ store, credential: alias, authority, refuse });
+    await vi.waitFor(() => expect(readSecret).toHaveBeenCalledTimes(1));
+    // An older authority check of the same build is still in flight across decryption.
+    const stale = authority.check({
+      buildId: 'build-1',
+      allocationId: 'allocation-1',
+      environmentId: ENVIRONMENT_ID,
+      owner: INPUT.reference.owner as unknown as EnvironmentReference['owner'],
+      actorUserId: 'user-1',
+      trigger: 'session',
+      revision: 1,
+      deadlineAt: DEADLINE,
+      reference: INPUT.reference as unknown as EnvironmentReference,
+    });
+    await vi.waitFor(() => expect(staleStarted).toBe(true));
+    releaseKey?.(privateKeyPem);
+
+    // Revalidation must observe denial independently of the stale check.
+    await vi.waitFor(() => expect(calls).toBe(3));
+    await expect(pending).resolves.toBeNull();
+    expect(refuse).toHaveBeenCalledExactlyOnceWith('build-1', 'actor_unauthorized');
+    expect(readSecret).toHaveBeenCalledTimes(1);
+    expect(decryptSpy).toHaveBeenCalledTimes(1);
+    releaseStale?.();
+    await expect(stale).resolves.toEqual({ ok: true });
+
+    // The denied value was never cached: restored authority decrypts it again.
+    await expect(run({ store, credential: alias })).resolves.toMatchObject({
+      type: 'network',
+      value: 'synthetic-value',
+    });
+    expect(readSecret).toHaveBeenCalledTimes(2);
+    expect(decryptSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['expired', 'stopped'] as const)(
+    'rechecks local liveness after awaiting live authority before serving cached state (%s)',
+    async change => {
+      const grants = makeGrants();
+      const { store, state } = makeStore(makeBuild(JSON.stringify(grants)));
+      const alias = grantFor(grants, 'SERVICE_TOKEN').alias;
+      let now = NOW;
+      let holdNext = false;
+      let held: (() => void) | undefined;
+      const authority = createBuildAuthorityChecker({
+        reference: async () => INPUT.reference as unknown as EnvironmentReference,
+        actorAccess: async () => {
+          if (holdNext) {
+            holdNext = false;
+            await new Promise<void>(resolve => (held = resolve));
+          }
+          return 'manage';
+        },
+      });
+
+      await expect(
+        run({ store, credential: alias, authority, now: () => now })
+      ).resolves.toMatchObject({ type: 'network', value: 'synthetic-value' });
+      expect(readSecret).toHaveBeenCalledTimes(1);
+      expect(decryptSpy).toHaveBeenCalledTimes(1);
+
+      holdNext = true;
+      const pending = run({ store, credential: alias, authority, now: () => now });
+      await vi.waitFor(() => expect(held).toBeDefined());
+      if (change === 'expired') now = DEADLINE;
+      else state.build = { ...state.build, state: 'stopping' } as BuildRow;
+      held?.();
+
+      await expect(pending).resolves.toBeNull();
+      expect(readSecret).toHaveBeenCalledTimes(1);
+      expect(decryptSpy).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('fails closed with a retryable error on transient authority failure without refusing', async () => {
+    const grants = makeGrants();
+    const { store } = makeStore(makeBuild(JSON.stringify(grants)));
+    const alias = grantFor(grants, 'SERVICE_TOKEN').alias;
+    const refuse = vi.fn(async () => {});
+    const authority = createBuildAuthorityChecker({
+      reference: async () => {
+        throw new Error('postgres unavailable');
+      },
+      actorAccess: async () => 'manage',
+    });
+
+    const result = run({ store, credential: alias, authority, refuse });
+    await expect(result).rejects.toBeInstanceOf(BuilderRetryableError);
+    await expect(result).rejects.toMatchObject({ retryable: true });
+    expect(refuse).not.toHaveBeenCalled();
+    expect(readSecret).not.toHaveBeenCalled();
+    expect(decryptSpy).not.toHaveBeenCalled();
   });
 });

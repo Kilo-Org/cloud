@@ -26,7 +26,11 @@ import type {
 import { parseBuildBillingAdmission, type BuildStore } from '../../src/environment-build/store.js';
 import type { NativeBuildScm } from '../../src/environment-build/native-build-scm.js';
 import type { SnapshotCaptureResult } from '../../src/sandbox-control/snapshots.js';
-import { BuilderRetryableError } from '../../src/environment-build/builder-errors.js';
+import {
+  BuilderRetryableError,
+  type BuilderRefusal,
+} from '../../src/environment-build/builder-errors.js';
+import { createBuildAuthorityChecker } from '../../src/environment-build/build-authority.js';
 import { MAX_BUILD_LOG_BYTES } from '../../src/environment-build/policy.js';
 import type { BuildTargetResolution } from '../../src/environment-build/target.js';
 import { networkSecretsSchema, type NetworkSecrets } from '@kilocode/worker-utils/network-secrets';
@@ -189,9 +193,19 @@ async function setup(): Promise<Harness> {
       coordinator?: EnvironmentBuildCoordinator;
       env: { GIT_TOKEN_SERVICE?: unknown };
       nativeScmFor(environmentId: string): Promise<NativeBuildScm>;
+      buildAuthority(): unknown;
+      refuseBuild(environmentId: string, buildId: string, reason: BuilderRefusal): Promise<void>;
     };
     await host.initialized;
     host.env.GIT_TOKEN_SERVICE = harness.broker;
+    const buildAuthority = createBuildAuthorityChecker({
+      reference: async () => (harness.environment.deleted ? null : reference(harness)),
+      actorAccess: async () => {
+        if (harness.accountError) throw harness.accountError;
+        return harness.environment.access;
+      },
+    });
+    host.buildAuthority = () => buildAuthority;
     const nativeScm = await host.nativeScmFor(environmentId);
     const deps: CoordinatorDeps = {
       networkSecretExcludedUrls: () => [],
@@ -456,6 +470,54 @@ describe('network secrets for environment builds', () => {
     );
     expect(retained).toBeNull();
   });
+
+  it('denies a cached network secret and stops the build when live actor access is revoked', async () => {
+    const fixture = await networkSecretFixture();
+    const h = await setup();
+    h.networkSecrets = networkSecretsSchema.parse(fixture.snapshot);
+    const { buildId, auth } = await readyBuild(h);
+    const input = await h.stub.runnerInput(auth);
+    if ('refused' in input) throw new Error('Builder input refused');
+    const alias = input.env.SERVICE_TOKEN;
+    await runInDurableObject(h.stub, async instance => {
+      const host = instance as unknown as {
+        env: {
+          AGENT_ENV_VARS_PRIVATE_KEY?: string;
+          WORKER_URL?: string;
+          KILOCODE_BACKEND_BASE_URL?: string;
+          KILO_OPENROUTER_BASE?: string;
+          KILO_SESSION_INGEST_URL?: string;
+        };
+      };
+      Object.assign(host.env, {
+        AGENT_ENV_VARS_PRIVATE_KEY: fixture.privateKeyPem,
+        WORKER_URL: 'https://worker.example.com',
+        KILOCODE_BACKEND_BASE_URL: 'https://backend.example.com',
+        KILO_OPENROUTER_BASE: 'https://provider.example.com',
+        KILO_SESSION_INGEST_URL: 'https://ingest.example.com',
+      });
+    });
+    const request = {
+      credential: alias,
+      outboundContainerId: env.SANDBOX_CONTAINERS.idFromName(
+        await builderSandboxId(h.environmentId)
+      ).toString(),
+      url: 'https://api.example.com/',
+      method: 'GET',
+    };
+    expect(await resolveOutboundCredential(env, request)).toMatchObject({
+      type: 'network',
+      key: 'SERVICE_TOKEN',
+      value: fixture.value,
+    });
+    h.environment.access = 'none';
+    expect(await resolveOutboundCredential(env, request)).toBeNull();
+    expect(
+      await runInDurableObject(h.stub, instance =>
+        (instance as unknown as { store: BuildStore }).store.build(buildId)
+      )
+    ).toMatchObject({ state: 'stopping', failure_reason: 'actor_unauthorized' });
+  });
 });
 
 describe('repository aliases for Cloudflare builders', () => {
@@ -501,6 +563,70 @@ describe('repository aliases for Cloudflare builders', () => {
       method: 'GET',
     };
   }
+
+  it('refuses alias resolution and stops the build when live actor access is revoked', async () => {
+    const h = await setup();
+    const { buildId, auth } = await readyBuild(h);
+    const alias = await deliveredAlias(h, auth);
+
+    expect(await resolveOutboundCredential(env, await aliasRequest(h, alias))).toEqual({
+      credential: expect.stringMatching(/^kgh2\./),
+    });
+    h.environment.access = 'none';
+    expect(await resolveOutboundCredential(env, await aliasRequest(h, alias))).toBeNull();
+    expect(
+      await runInDurableObject(h.stub, instance =>
+        (instance as unknown as { store: BuildStore }).store.build(buildId)
+      )
+    ).toMatchObject({ state: 'stopping', failure_reason: 'actor_unauthorized' });
+  });
+
+  it('ignores a refusal whose SCM admission turn expires while coordinator lookup is pending', async () => {
+    const h = await setup();
+    const { buildId } = await readyBuild(h);
+
+    await runInDurableObject(h.stub, async instance => {
+      const host = instance as unknown as {
+        store: BuildStore;
+        nativeScm?: NativeBuildScm;
+        coordinator?: EnvironmentBuildCoordinator;
+        coordinatorFor(environmentId: string): Promise<EnvironmentBuildCoordinator>;
+        refuseBuild(environmentId: string, buildId: string, reason: BuilderRefusal): Promise<void>;
+      };
+      const coordinator = host.coordinator;
+      const nativeScm = host.nativeScm;
+      if (!coordinator || !nativeScm) throw new Error('Expected initialized build host');
+      let expired = false;
+      const originalAdmissionExpired = nativeScm.admissionExpired;
+      const originalCoordinatorFor = host.coordinatorFor.bind(host);
+      nativeScm.admissionExpired = () => expired;
+      host.coordinatorFor = async environmentId => {
+        const resolved = await originalCoordinatorFor(environmentId);
+        // Simulate the serialized SCM turn expiring while the hibernated coordinator initializes.
+        expired = true;
+        return resolved;
+      };
+      try {
+        await host.refuseBuild(h.environmentId, buildId, 'actor_unauthorized');
+        expect(host.store.build(buildId)).toMatchObject({
+          state: 'preparing',
+          failure_reason: null,
+        });
+
+        // A non-expired refusal still stops the build through the resolved coordinator.
+        expired = false;
+        host.coordinatorFor = originalCoordinatorFor;
+        await host.refuseBuild(h.environmentId, buildId, 'actor_unauthorized');
+        expect(host.store.build(buildId)).toMatchObject({
+          state: 'stopping',
+          failure_reason: 'actor_unauthorized',
+        });
+      } finally {
+        nativeScm.admissionExpired = originalAdmissionExpired;
+        host.coordinatorFor = originalCoordinatorFor;
+      }
+    });
+  });
 
   async function deliveredAlias(harness: Harness, auth: RunnerAuth): Promise<string> {
     const input = await harness.stub.runnerInput(auth);

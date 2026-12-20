@@ -17,8 +17,10 @@ import {
   type NetworkSecretResolution,
 } from '../network-secrets/contract.js';
 import { parseControlPlaneCredential } from '../shared/control-plane-credential.js';
+import { resolveBuildAuthorityChecker, type BuildAuthoritySource } from './build-authority.js';
+import type { BuilderRefusal } from './builder-errors.js';
 import type { EnvironmentBuildTarget } from './target.js';
-import { parseBuildInput, type BuildRow, type BuildStore } from './store.js';
+import { parseBuildInput, type BuildInputRecord, type BuildRow, type BuildStore } from './store.js';
 
 export function networkSecretBuildRejection(
   secrets: NetworkSecrets | undefined,
@@ -72,6 +74,7 @@ const NETWORK_SECRET_CACHE_MAX_SECRETS = NETWORK_SECRET_LIMITS.MAX_SECRETS;
 type CachedBuildNetworkSecrets = {
   signature: string;
   grants: ReturnType<typeof readBuildNetworkSecretGrants>;
+  reference: BuildInputRecord['reference'];
   expiresAt: number;
 };
 
@@ -145,6 +148,7 @@ function readLiveBuilderBuild(input: {
   const live: CachedBuildNetworkSecrets = {
     signature,
     grants,
+    reference: record.reference,
     expiresAt: Math.min(build.deadline_at, input.now + NETWORK_SECRET_CACHE_TTL_MS),
   };
   cache.build = live;
@@ -204,16 +208,22 @@ function resolvedNetworkSecret(secret: EnvelopeSecret, value: string): NetworkSe
   });
 }
 
-export async function resolveBuilderNetworkSecret(input: {
-  env: Env;
-  /** The invocation's context, for a secret read's bundle revalidation. */
-  ctx?: SecretsExecutionContext;
-  store: Pick<BuildStore, 'environment' | 'activeBuild'>;
-  environmentId: string;
-  physicalSandboxId: string;
-  request: { credential: string; outboundContainerId: string; url: string; method: string };
-  now?: () => number;
-}): Promise<NetworkSecretResolution | null> {
+type BuilderNetworkSecretAuthorityDeps = BuildAuthoritySource & {
+  refuse(buildId: string, reason: BuilderRefusal): Promise<void>;
+};
+
+export async function resolveBuilderNetworkSecret(
+  input: {
+    env: Env;
+    /** The invocation's context, for a secret read's bundle revalidation. */
+    ctx?: SecretsExecutionContext;
+    store: Pick<BuildStore, 'environment' | 'activeBuild'>;
+    environmentId: string;
+    physicalSandboxId: string;
+    request: { credential: string; outboundContainerId: string; url: string; method: string };
+    now?: () => number;
+  } & BuilderNetworkSecretAuthorityDeps
+): Promise<NetworkSecretResolution | null> {
   const alias = parseControlPlaneCredential(input.request.credential);
   if (alias?.purpose !== 'secret') return null;
   const scope = builderCredentialScope(input.environmentId);
@@ -248,16 +258,24 @@ export async function resolveBuilderNetworkSecret(input: {
   const { secret } = match;
   if (!('envelope' in secret)) return null;
 
-  const cache = cacheFor(input.store);
-  const cacheKey = envelopeCacheKey(secret);
-  const cached = readCachedSecret(cache, cacheKey, now);
-  if (cached !== undefined) return resolvedNetworkSecret(secret, cached);
+  const checkAuthority = resolveBuildAuthorityChecker(input);
+  const subject = {
+    buildId: live.build.id,
+    allocationId: live.build.allocation_id ?? '',
+    environmentId: input.environmentId,
+    owner: live.reference.owner,
+    actorUserId: live.build.actor_user_id,
+    trigger: live.build.trigger,
+    revision: live.build.revision,
+    deadlineAt: live.build.deadline_at,
+    reference: live.reference,
+  };
+  const denyAuthority = async (reason: BuilderRefusal): Promise<null> => {
+    invalidateBuilderNetworkSecretCache(input.store);
+    await input.refuse(live.build.id, reason);
+    return null;
+  };
 
-  const keys = cloudAgentEnvelopeKeys(input.env, 'cloud-agent-env', () =>
-    readCloudAgentNextSecret(input.env, 'AGENT_ENV_VARS_PRIVATE_KEY', input.ctx).catch(
-      () => undefined
-    )
-  );
   const stillLive = (at: number) => {
     const current = readLiveBuilderBuild({
       store: input.store,
@@ -266,12 +284,33 @@ export async function resolveBuilderNetworkSecret(input: {
     });
     return current && current.signature === live.signature ? current : null;
   };
+  // Live PostgreSQL authority is checked before returning a cached secret or consulting KMS.
+  const verdict = await checkAuthority(subject);
+  if (!verdict.ok) return denyAuthority(verdict.reason);
+  // Authority I/O can outlast the local build; recheck liveness and the clock before serving or
+  // decrypting anything.
+  const afterAuthorityNow = (input.now ?? Date.now)();
+  if (!stillLive(afterAuthorityNow)) return null;
+
+  const cache = cacheFor(input.store);
+  const cacheKey = envelopeCacheKey(secret);
+  const cached = readCachedSecret(cache, cacheKey, afterAuthorityNow);
+  if (cached !== undefined) return resolvedNetworkSecret(secret, cached);
+
+  const keys = cloudAgentEnvelopeKeys(input.env, 'cloud-agent-env', () =>
+    readCloudAgentNextSecret(input.env, 'AGENT_ENV_VARS_PRIVATE_KEY', input.ctx).catch(
+      () => undefined
+    )
+  );
   // A missing legacy key stays optional until a matched legacy envelope needs it. The key read is
   // awaited first, so the check below also covers the build changing during that read.
   if (!('scheme' in secret.envelope)) await keys.legacyPrivateKey();
   // A cancelled, stopped or replaced build makes no Cloud KMS call.
   if (!stillLive((input.now ?? Date.now)())) return null;
   const value = await openStoredEnvelope(secret.envelope, keys);
+  // Revalidate fresh authority and local liveness after decryption before caching or returning.
+  const fresh = await checkAuthority(subject, { fresh: true });
+  if (!fresh.ok) return denyAuthority(fresh.reason);
   const afterNow = (input.now ?? Date.now)();
   const current = stillLive(afterNow);
   if (!current) return null;

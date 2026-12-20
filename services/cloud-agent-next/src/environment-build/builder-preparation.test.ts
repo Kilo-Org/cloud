@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { EC2_TEST_CONFIG } from '../../test/fixtures/aws-ec2.js';
 import { ByocAwsProviderError } from '../byoc/aws-errors.js';
 import { ScmCapabilityIssueError } from '../scm-broker/failure.js';
@@ -176,6 +176,26 @@ describe('builder repository authority on every provider', () => {
       git: { url: 'https://github.com/acme/widgets.git', token: 'kcp1.alias', platform: 'github' },
       retireScm: true,
     });
+  });
+
+  it('verifies live repository authority before decrypting runner secrets', async () => {
+    const decryptSecrets = vi.fn(() => ({ TOKEN: 'secret-value' }));
+    const preparation = createBuilderPreparation({
+      decryptSecrets,
+      scm: {
+        'cloudflare-containers': services({
+          input: async () => {
+            throw new BuildInactiveError();
+          },
+        }),
+      },
+    });
+    const withSecrets = {
+      ...cloudflareBuild,
+      encrypted_secrets: JSON.stringify({ TOKEN: { ciphertext: 'x' } }),
+    } as BuildRow;
+    await expect(preparation.prepareInput(withSecrets)).resolves.toEqual({ refused: 'gone' });
+    expect(decryptSecrets).not.toHaveBeenCalled();
   });
 
   it('keeps a provider without repository authority from preparing, retiring or capturing', async () => {

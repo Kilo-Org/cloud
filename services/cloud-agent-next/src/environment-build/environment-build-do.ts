@@ -6,6 +6,8 @@ import {
   type AwsEnvironmentBuildServices,
 } from './aws-build.js';
 import { createNativeBuildScm, type NativeBuildScm } from './native-build-scm.js';
+import { createBuildAuthorityChecker, type BuildAuthorityChecker } from './build-authority.js';
+import type { BuilderRefusal } from './builder-errors.js';
 import type { AwsEgressProof } from '../egress/aws-scoped-admission.js';
 import type { StartupFailureCode } from '../sandbox-control/startup-failure.js';
 import { assertContainerAccountAvailable } from '../container-account-admission.js';
@@ -62,7 +64,10 @@ import { ENVIRONMENT_SECRET_READ_TTL_MS } from '../environment-secret-reads.js';
 import { networkSecretInfrastructureUrls } from '../network-secrets/grants.js';
 import { builderCredentialEnvironmentId } from '../network-secrets/builder-scope.js';
 import { parseControlPlaneCredential } from '../shared/control-plane-credential.js';
-import { resolveBuilderNetworkSecret } from './network-secrets.js';
+import {
+  invalidateBuilderNetworkSecretCache,
+  resolveBuilderNetworkSecret,
+} from './network-secrets.js';
 import type { NetworkSecretResolution } from '../network-secrets/contract.js';
 
 /**
@@ -109,6 +114,7 @@ export class EnvironmentBuild extends DurableObject<Env> {
   private coordinator: EnvironmentBuildCoordinator | undefined;
   private aws: AwsEnvironmentBuildServices | undefined;
   private nativeScm: NativeBuildScm | undefined;
+  private authorityChecker: BuildAuthorityChecker | undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -136,6 +142,28 @@ export class EnvironmentBuild extends DurableObject<Env> {
     return this.coordinator;
   }
 
+  /** Live PostgreSQL build authority for Cloudflare builder credential admission. */
+  private buildAuthority(): BuildAuthorityChecker {
+    this.authorityChecker ??= createBuildAuthorityChecker({
+      reference: id => readEnvironmentReference(getPgDb(this.env), id),
+      actorAccess: (owner, userId) => environmentActorAccess(getPgDb(this.env), owner, userId),
+    });
+    return this.authorityChecker;
+  }
+
+  /** Refusal initializes the coordinator on demand, even from a hibernated build object. */
+  private async refuseBuild(
+    environmentId: string,
+    buildId: string,
+    reason: BuilderRefusal
+  ): Promise<void> {
+    if (this.nativeScm?.admissionExpired() === true) return;
+    invalidateBuilderNetworkSecretCache(this.store);
+    const coordinator = await this.coordinatorFor(environmentId);
+    if (this.nativeScm?.admissionExpired() === true) return;
+    await coordinator.refuseBuild(buildId, reason);
+  }
+
   /** Repository aliases of this environment's Cloudflare builders; needs no coordinator. */
   private async nativeScmFor(environmentId: string): Promise<NativeBuildScm> {
     await this.initialized;
@@ -147,6 +175,8 @@ export class EnvironmentBuild extends DurableObject<Env> {
       transaction: write => this.ctx.storage.transactionSync(write),
       environmentId,
       physicalSandboxId,
+      authority: this.buildAuthority(),
+      refuse: (buildId, reason) => this.refuseBuild(environmentId, buildId, reason),
     });
     return this.nativeScm;
   }
@@ -449,6 +479,8 @@ export class EnvironmentBuild extends DurableObject<Env> {
         store: this.store,
         environmentId,
         physicalSandboxId: await builderSandboxId(environmentId),
+        authority: this.buildAuthority(),
+        refuse: (buildId, reason) => this.refuseBuild(environmentId, buildId, reason),
         request: input,
       });
     } catch (error) {

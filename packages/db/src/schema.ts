@@ -13894,6 +13894,16 @@ export const operation_ledgers = pgTable(
       .on(table.operation_key)
       .concurrently()
       .where(sql`${table.domain} = 'code_review'`),
+    // Partial: cloud session allocation lookups match a user's create_cloud
+    // session ledger rows by the cloud agent session id stored in
+    // canonical_result, so index that expression without scanning every
+    // session-domain row for the user.
+    index('IDX_operation_ledgers_session_create_cloud_session_id')
+      .on(table.kilo_user_id, sql`("canonical_result"->>'cloudAgentSessionId')`)
+      .concurrently()
+      .where(
+        sql`${table.domain} = 'session' AND ${table.intent} = 'create_cloud' AND ${table.canonical_result}->>'cloudAgentSessionId' IS NOT NULL`
+      ),
   ]
 );
 

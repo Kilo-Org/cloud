@@ -19,6 +19,8 @@ import {
   isValidSessionIngestRuntimeClaims,
   SessionIngestRootSessionIdSchema,
 } from './session-ingest-runtime';
+import { UTS_KEYS_REVOKE_KID_SCOPE } from './key-revocation';
+import { UtsTokenKidSchema } from './jwks';
 
 /** Design 5.3: a UTS access token lives 10 minutes. */
 export const UTS_ACCESS_TOKEN_LIFETIME_SECONDS = 600;
@@ -122,7 +124,8 @@ export function isValidRuntimeDelegationClaim(claims: RuntimeDelegationClaims): 
  * every token minted from a grant, and `acr` (`acr.ts`) beside them while UTS emits it;
  * `grant_exp` and `grant_rev` name a widget grant's deadline and immutable revision, and
  * `cloud_session` names a personal runtime control's Cloud Agent session; `decision_binding`
- * carries an STS secret-CRUD approval decision or a credential-recovery clear; `bot_user` is
+ * carries an STS secret-CRUD approval decision, a credential-recovery clear, or a signing-key
+ * removal bound to its exact kid; `bot_user` is
  * `true` on bot-token policy tokens and on org-bot webhook work-grant/automation runtime tokens
  * and absent otherwise; `sandbox_grant` marks a sandbox-grant destination token;
  * `root_session_id` appears exactly on a runtime Session Ingest token
@@ -162,8 +165,9 @@ const UtsAccessTokenClaimShape = {
   cloud_session: z.string().min(1).max(255).optional(),
   /**
    * The signed approval-decision binding: an STS secret-CRUD decision, only on an
-   * approve-scope token, or one credential-recovery clear, only on a `uts:recovery.clear`
-   * token and bound to that clear's exact subject and operation id.
+   * approve-scope token; one credential-recovery clear, only on a `uts:recovery.clear` token
+   * and bound to that clear's exact subject and operation id; or one signing-key removal, only
+   * on a `uts:keys.revoke-kid` token and bound to that removal's exact kid.
    */
   decision_binding: z
     .discriminatedUnion('action', [
@@ -179,6 +183,10 @@ const UtsAccessTokenClaimShape = {
         action: z.literal('recovery_clear'),
         subject: z.string().min(1),
         operation_id: z.string().min(1),
+      }),
+      z.strictObject({
+        action: z.literal('revoke_kid'),
+        kid: UtsTokenKidSchema,
       }),
     ])
     .optional(),
@@ -241,16 +249,23 @@ function withUtsAccessTokenRefinements<T extends z.ZodObject<typeof UtsAccessTok
     .refine(isValidBotRuntimeBinding, 'bot runtime claims must identify one bound inference lease')
     .refine(claims => claims.exp > claims.iat, 'exp must be after iat')
     .refine(isValidSessionIngestRuntimeClaims, 'malformed runtime Session Ingest token')
-    .refine(
-      claims =>
-        claims.scope === STS_SECRET_CRUD_APPROVE.scope
-          ? claims.decision_binding !== undefined &&
-            claims.decision_binding.action !== 'recovery_clear'
-          : claims.decision_binding === undefined ||
-            (claims.decision_binding.action === 'recovery_clear' &&
-              claims.scope === STS_UTS_RECOVERY_CLEAR.scope),
-      'a decision binding belongs exactly to its own decision scope'
-    )
+    .refine(claims => {
+      const binding = claims.decision_binding;
+      if (claims.scope === STS_SECRET_CRUD_APPROVE.scope) {
+        return (
+          binding !== undefined &&
+          binding.action !== 'recovery_clear' &&
+          binding.action !== 'revoke_kid'
+        );
+      }
+      if (claims.scope === STS_UTS_RECOVERY_CLEAR.scope) {
+        return binding === undefined || binding.action === 'recovery_clear';
+      }
+      if (claims.scope === UTS_KEYS_REVOKE_KID_SCOPE) {
+        return binding === undefined || binding.action === 'revoke_kid';
+      }
+      return binding === undefined;
+    }, 'a decision binding belongs exactly to its own decision scope')
     .refine(
       isValidRuntimeDelegationClaim,
       'a delegation id belongs to a personal runtime lease token'

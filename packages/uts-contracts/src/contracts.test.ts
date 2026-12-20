@@ -2820,6 +2820,45 @@ describe('client vs server UTS access-token claim schemas', () => {
     ).toBe(false);
   });
 
+  it('accepts a revoke_kid decision binding only on the revoke-kid scope with its exact target kid', () => {
+    const revoke = {
+      ...baseClaims,
+      aud: 'uts',
+      client_id: 'kilo-web',
+      scope: UTS_KEYS_REVOKE_KID_SCOPE,
+    };
+    const kid = `uts-token-07-${'A'.repeat(43)}`;
+    const binding = { action: 'revoke_kid', kid };
+    expect(UtsAccessTokenClaimsSchema.safeParse(revoke).success).toBe(true);
+    for (const schema of [UtsAccessTokenClaimsSchema, UtsClientAccessTokenClaimsSchema]) {
+      expect(schema.safeParse({ ...revoke, decision_binding: binding }).success).toBe(true);
+      for (const decision_binding of [
+        { action: 'revoke_kid', kid: '' },
+        { action: 'revoke_kid', kid: 'not-a-kid' },
+        { action: 'revoke_kid' },
+        { ...binding, subject: 'user-1' },
+        { action: 'recovery_clear', subject: 'user-1', operation_id: 'op-1' },
+        {
+          action: 'secret_crud_approve',
+          request_id: '00000000-0000-4000-8000-000000000009',
+          nonce: 'n'.repeat(32),
+        },
+      ]) {
+        expect(schema.safeParse({ ...revoke, decision_binding }).success).toBe(false);
+      }
+      expect(schema.safeParse({ ...baseClaims, decision_binding: binding }).success).toBe(false);
+    }
+    expect(
+      UtsAccessTokenClaimsSchema.safeParse({
+        ...baseClaims,
+        aud: 'uts',
+        client_id: 'kilo-web',
+        scope: 'uts:recovery.clear',
+        decision_binding: binding,
+      }).success
+    ).toBe(false);
+  });
+
   it('accepts sso_org in both schemas, accepts unknown future claims only on the client schema, and keeps all cross-field refinements', () => {
     expect(UtsAccessTokenClaimsSchema.safeParse(baseClaims).success).toBe(true);
     expect(UtsClientAccessTokenClaimsSchema.safeParse(baseClaims).success).toBe(true);

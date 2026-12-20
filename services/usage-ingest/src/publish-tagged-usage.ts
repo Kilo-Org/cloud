@@ -1,13 +1,20 @@
-import type { EnkryptUsageQueueMessage, ExaUsageQueueMessage } from '@kilocode/usage-contracts';
+import type {
+  EnkryptUsageBatchQueueMessage,
+  EnkryptUsageQueueMessage,
+  ExaUsageQueueMessage,
+} from '@kilocode/usage-contracts';
 import { logSafely, queueMetrics } from './diagnostics';
 import { authorizePublish, type PublishAuthFields } from './publish-auth';
 import { errorName, errorResponse, readBoundedJsonBody } from './publish-body';
 import type { Env } from './publish-usage';
 
-type TaggedUsageQueueMessage = EnkryptUsageQueueMessage | ExaUsageQueueMessage;
+type TaggedUsageQueueMessage =
+  | EnkryptUsageQueueMessage
+  | EnkryptUsageBatchQueueMessage
+  | ExaUsageQueueMessage;
 
 export type TaggedUsageIngress<Message extends TaggedUsageQueueMessage> = {
-  kind: Message['kind'];
+  kind: 'enkrypt_usage' | 'exa_usage';
   path: '/enkrypt-usage' | '/exa-usage';
   maxBytes: number;
   /** Wraps a valid bare record in its envelope, or returns the bounded rejection log fields. */
@@ -25,7 +32,8 @@ async function enqueueTaggedUsage(
   entryAtMs: number,
   auth: PublishAuthFields
 ): Promise<Response> {
-  const usageId = message.record.id;
+  const usageId =
+    message.kind === 'enkrypt_usage_batch' ? message.record.records[0].id : message.record.id;
   const kindFields = { usage_kind: message.kind };
   const beforeSendAtMs = Date.now();
   logSafely('info', () => ({

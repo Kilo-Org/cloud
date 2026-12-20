@@ -1,15 +1,20 @@
 import {
   ENKRYPT_USAGE_WRITE_PATH,
   EXA_USAGE_WRITE_PATH,
+  type EnkryptUsageWrite,
+  type EnkryptUsageWriteResponse,
   type LlmUsageQueueMessage,
 } from '@kilocode/usage-contracts';
 import {
   recordLlmUsage,
   recordEnkryptUsage,
+  recordEnkryptUsageBatch,
   recordExaUsage,
+  type EnkryptUsageBatchWriteOutcome,
   type EnkryptUsageWriteOutcome,
   type ExaUsageWriteOutcome,
   type LlmUsageWriteOutcome,
+  type UsageWriterConfig,
 } from '@kilocode/worker-utils/usage-writer-client';
 import type { Env } from './publish-usage';
 import { logSafely, queueMetrics } from './diagnostics';
@@ -164,7 +169,12 @@ function recordQueuedUsage(
   env: Env,
   writer: WriterEndpoints,
   credential: Exclude<WriterCredential, { unavailable: unknown }>
-): Promise<LlmUsageWriteOutcome | EnkryptUsageWriteOutcome | ExaUsageWriteOutcome> {
+): Promise<
+  | LlmUsageWriteOutcome
+  | EnkryptUsageWriteOutcome
+  | EnkryptUsageBatchWriteOutcome
+  | ExaUsageWriteOutcome
+> {
   const config = {
     ...credential,
     protectionBypass: env.USAGE_WRITER_PROTECTION_BYPASS,
@@ -176,12 +186,64 @@ function recordQueuedUsage(
   if (usage.kind === 'exa_usage') {
     return recordExaUsage(usage.record, { url: writer.exa, ...config });
   }
+  if (usage.kind === 'enkrypt_usage_batch') {
+    return recordEnkryptUsageBatchWithFallback(usage.records, { url: writer.enkrypt, ...config });
+  }
   return recordEnkryptUsage(usage.record, { url: writer.enkrypt, ...config });
+}
+
+type UnavailableUsageWrite = Extract<EnkryptUsageWriteOutcome, { kind: 'unavailable' }>;
+
+/**
+ * Ranks a single-write failure so a later stronger overload or admission signal is not hidden by
+ * an earlier generic error.
+ */
+function unavailableUsagePriority(outcome: UnavailableUsageWrite): number {
+  const status = outcome.reason === 'http_error' ? outcome.status : undefined;
+  if (status === 503 || (status === 429 && !outcome.classOnly)) return 2;
+  if (outcome.admissionReason !== undefined) return 1;
+  return 0;
+}
+
+/**
+ * A writer deployed before batches rejects a batch body with 400 before writing anything, so the
+ * queue consumer can replay those records as single writes without duplicating any ledger row.
+ * The replay writes one record at a time so it never exceeds the two-slot writer admission, and
+ * aggregates every result so the strongest unavailability signal determines the message's retry.
+ */
+async function recordEnkryptUsageBatchWithFallback(
+  records: EnkryptUsageWrite[],
+  config: UsageWriterConfig
+): Promise<EnkryptUsageBatchWriteOutcome> {
+  const outcome = await recordEnkryptUsageBatch(records, config);
+  if (outcome.kind !== 'unavailable' || outcome.reason !== 'http_error' || outcome.status !== 400) {
+    return outcome;
+  }
+  const responses: EnkryptUsageWriteResponse[] = [];
+  let failure: UnavailableUsageWrite | undefined;
+  for (const record of records) {
+    const result = await recordEnkryptUsage(record, config);
+    if (result.kind === 'unavailable') {
+      if (!failure || unavailableUsagePriority(result) > unavailableUsagePriority(failure)) {
+        failure = result;
+      }
+      continue;
+    }
+    responses.push(result.result);
+  }
+  if (failure) return failure;
+  return {
+    kind: responses.every(response => response.status === 'duplicate') ? 'duplicate' : 'recorded',
+    result: { results: responses },
+  };
 }
 
 /** LLM logs keep their existing fields; only tagged messages add `usage_kind`. */
 function usageIdentity(parsed: QueuedUsage, llmFields: (usage: LlmUsageQueueMessage) => object) {
   if (parsed.kind === 'llm') return llmFields(parsed.usage);
+  if (parsed.kind === 'enkrypt_usage_batch') {
+    return { usage_id: parsed.records[0].id, usage_kind: parsed.kind };
+  }
   if (parsed.kind === 'enkrypt_usage' || parsed.kind === 'exa_usage') {
     return { usage_id: parsed.record.id, usage_kind: parsed.kind };
   }
@@ -224,6 +286,7 @@ async function processMessage(
   let outcome:
     | LlmUsageWriteOutcome
     | EnkryptUsageWriteOutcome
+    | EnkryptUsageBatchWriteOutcome
     | ExaUsageWriteOutcome
     | {
         kind: 'unavailable';

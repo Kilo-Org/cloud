@@ -569,6 +569,12 @@ export function rewriteSseStream({
         const cancellation = reachedEof ? undefined : reader.cancel();
         // Close the client stream before awaiting cancellation of a potentially teed body.
         controller.close();
+        // The client stream is done, so stop its timers before the upstream cancellation settles.
+        keepAlive?.stop();
+        if (progressInterval !== undefined) {
+          clearInterval(progressInterval);
+          progressInterval = undefined;
+        }
         if (capturedChunks) {
           capturedChunks.push(decoder.decode());
           capture?.setBody(capturedChunks.join(''));

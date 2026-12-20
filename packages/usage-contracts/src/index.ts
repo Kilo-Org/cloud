@@ -6,7 +6,7 @@ import {
   KiloOrganizationIdSchema,
 } from './schema-types';
 import { z } from 'zod';
-import type { EnkryptUsageQueueMessage } from './enkrypt';
+import type { EnkryptUsageBatchQueueMessage, EnkryptUsageQueueMessage } from './enkrypt';
 import type { ExaUsageQueueMessage } from './exa';
 
 export const USAGE_CLASS_LIMIT_HEADER = 'x-usage-class-limit';
@@ -41,15 +41,23 @@ export {
   ENKRYPT_GUARDRAIL_DIRECTIONS,
   ENKRYPT_REQUESTED_MODEL_MAX_LENGTH,
   ENKRYPT_USAGE_WRITE_PATH,
+  EnkryptUsageBatchQueueMessageSchema,
+  EnkryptUsageBatchWriteResponseSchema,
+  EnkryptUsageBatchWriteSchema,
   EnkryptUsageQueueMessageSchema,
   EnkryptUsageWriteResponseSchema,
   EnkryptUsageWriteSchema,
   MAX_ENKRYPT_CREDITS_PER_CALL,
+  MAX_ENKRYPT_USAGE_BATCH_SIZE,
 } from './enkrypt';
 export type {
   EnkryptDetectorId,
   EnkryptGuardrailDecision,
   EnkryptGuardrailDirection,
+  EnkryptUsageBatchQueueMessage,
+  EnkryptUsageBatchWrite,
+  EnkryptUsageBatchWriteInput,
+  EnkryptUsageBatchWriteResponse,
   EnkryptUsageQueueMessage,
   EnkryptUsageWrite,
   EnkryptUsageWriteInput,
@@ -235,6 +243,7 @@ export type LlmUsageQueueMessage = UsageRecordRequest;
 export type UsageQueueMessage =
   | LlmUsageQueueMessage
   | EnkryptUsageQueueMessage
+  | EnkryptUsageBatchQueueMessage
   | ExaUsageQueueMessage;
 
 /**

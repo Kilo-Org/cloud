@@ -1,4 +1,12 @@
-import { describe, expect, it, jest } from '@jest/globals';
+jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
+  ...jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/organizations/organization-usage'
+  ),
+  scheduleOrganizationLowBalanceAlert: jest.fn(),
+  scheduleOrganizationUsageAutoTopUp: jest.fn(),
+}));
+
+import { describe, expect, it } from '@jest/globals';
 import { randomUUID } from 'crypto';
 import { eq } from 'drizzle-orm';
 import {
@@ -7,6 +15,7 @@ import {
   enkrypt_usage_guardrail,
   enkrypt_usage_v2,
   kilocode_users,
+  organization_memberships,
   organization_user_usage,
   organizations,
   usage_model,
@@ -16,15 +25,20 @@ import {
 import type { EnkryptDetectorId } from '@kilocode/db/schema-types';
 import type { EnkryptUsageWrite } from '@kilocode/usage-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import * as organizationUsageScheduling from '@kilocode/web-shared/lib/organizations/organization-usage';
 import {
   enkryptLedgerRows,
   enkryptUsageRecordForNewOrganization,
   organizationMicrodollarsUsed,
 } from '@kilocode/web-shared/tests/helpers/enkrypt-usage.helper';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   enkryptCreditsToMicrodollars,
   MICRODOLLARS_PER_ENKRYPT_CREDIT,
   recordEnkryptUsage,
+  recordEnkryptUsageBatch,
+  recordEnkryptUsageBatchLocally,
   recordEnkryptUsageLocally,
   type EnkryptUsageRecord,
 } from './usage';
@@ -674,5 +688,150 @@ describe('recordEnkryptUsage', () => {
     expect(
       await db.select().from(usage_model).where(eq(usage_model.usage_model, requestedModel))
     ).toEqual([]);
+  });
+
+  it('records a multi-record request in one local transaction without a publisher', async () => {
+    const first = await enkryptUsageRecordForNewOrganization();
+    const second = { ...first, microdollarUsageId: randomUUID(), creditsCost: 5 };
+    const transaction = jest.spyOn(db, 'transaction');
+    try {
+      await recordEnkryptUsageBatch([first, second]);
+
+      expect(transaction).toHaveBeenCalledTimes(1);
+      expect(await enkryptLedgerRows(first.organizationId)).toHaveLength(2);
+      expect(await organizationMicrodollarsUsed(first.organizationId)).toBe(
+        (7 + 5) * MICRODOLLARS_PER_ENKRYPT_CREDIT
+      );
+    } finally {
+      transaction.mockRestore();
+    }
+  });
+
+  it('writes a batch in one transaction and aggregates the debit per organization user', async () => {
+    const first = await enkryptUsageRecordForNewOrganization();
+    const second = { ...first, microdollarUsageId: randomUUID(), creditsCost: 5 };
+    const transaction = jest.spyOn(db, 'transaction');
+    try {
+      const statuses = await recordEnkryptUsageBatchLocally([writeFor(first), writeFor(second)]);
+
+      expect(statuses).toEqual(['recorded', 'recorded']);
+      expect(transaction).toHaveBeenCalledTimes(1);
+      expect(await enkryptLedgerRows(first.organizationId)).toHaveLength(2);
+      expect(await organizationMicrodollarsUsed(first.organizationId)).toBe(
+        (7 + 5) * MICRODOLLARS_PER_ENKRYPT_CREDIT
+      );
+    } finally {
+      transaction.mockRestore();
+    }
+  });
+
+  it('keeps a partially replayed batch idempotent without double-debiting duplicate rows', async () => {
+    const first = await enkryptUsageRecordForNewOrganization();
+    const second = { ...first, microdollarUsageId: randomUUID(), creditsCost: 5 };
+    const third = { ...first, microdollarUsageId: randomUUID(), creditsCost: 3 };
+    const writes = [writeFor(first), writeFor(second), writeFor(third)];
+
+    expect(await recordEnkryptUsageBatchLocally(writes.slice(0, 2))).toEqual([
+      'recorded',
+      'recorded',
+    ]);
+    expect(await recordEnkryptUsageBatchLocally(writes)).toEqual([
+      'duplicate',
+      'duplicate',
+      'recorded',
+    ]);
+
+    expect(await enkryptLedgerRows(first.organizationId)).toHaveLength(3);
+    expect(await organizationMicrodollarsUsed(first.organizationId)).toBe(
+      (7 + 5 + 3) * MICRODOLLARS_PER_ENKRYPT_CREDIT
+    );
+  });
+
+  it('matches an uppercase usage id from RETURNING and still debits the inserted row', async () => {
+    const usageRecord = await enkryptUsageRecordForNewOrganization();
+    const write = writeFor(usageRecord);
+    write.id = write.id.toUpperCase();
+
+    expect(await recordEnkryptUsageBatchLocally([write])).toEqual(['recorded']);
+
+    expect(await organizationMicrodollarsUsed(usageRecord.organizationId)).toBe(
+      7 * MICRODOLLARS_PER_ENKRYPT_CREDIT
+    );
+  });
+
+  it('matches the full id and timestamp conflict key within one batch', async () => {
+    const usageRecord = await enkryptUsageRecordForNewOrganization();
+    const now = Date.now();
+    const existing = writeFor(usageRecord);
+    existing.occurredAt = new Date(now).toISOString();
+    const later = {
+      ...writeFor({ ...usageRecord, microdollarUsageId: randomUUID(), creditsCost: 5 }),
+      id: existing.id,
+      occurredAt: new Date(now + 1_000).toISOString(),
+    };
+    expect(await recordEnkryptUsageBatchLocally([existing])).toEqual(['recorded']);
+
+    expect(await recordEnkryptUsageBatchLocally([existing, later])).toEqual([
+      'duplicate',
+      'recorded',
+    ]);
+    expect(await enkryptLedgerRows(usageRecord.organizationId)).toHaveLength(2);
+    expect(await organizationMicrodollarsUsed(usageRecord.organizationId)).toBe(
+      (7 + 5) * MICRODOLLARS_PER_ENKRYPT_CREDIT
+    );
+  });
+
+  it('keeps a low-balance alert when another user in the same organization debits next', async () => {
+    const owner = await insertTestUser();
+    const member = await insertTestUser();
+    const organization = await createTestOrganization(
+      `enkrypt-alert-${randomUUID()}`,
+      owner.id,
+      10_000,
+      {
+        minimum_balance: 0.008,
+        minimum_balance_alert_email: ['billing@example.com'],
+      }
+    );
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: member.id,
+      role: 'member',
+    });
+    const scheduleAlert = jest.mocked(
+      organizationUsageScheduling.scheduleOrganizationLowBalanceAlert
+    );
+    scheduleAlert.mockClear();
+    const base = {
+      organizationId: organization.id,
+      sessionId: null,
+      microdollarUsageId: randomUUID(),
+      requestedModel: 'anthropic/claude-sonnet-4.5',
+      projectId: null,
+      decision: 'blocked' as const,
+      scannedCharacters: 100,
+      addedLatencyMs: 1,
+    };
+
+    const statuses = await recordEnkryptUsageBatchLocally([
+      writeFor({ ...base, kiloUserId: owner.id, creditsCost: 30 }),
+      writeFor({
+        ...base,
+        kiloUserId: member.id,
+        microdollarUsageId: randomUUID(),
+        creditsCost: 10,
+      }),
+    ]);
+
+    expect(statuses).toEqual(['recorded', 'recorded']);
+    expect(scheduleAlert).toHaveBeenCalledTimes(1);
+    expect(scheduleAlert).toHaveBeenCalledWith(
+      organization.id,
+      expect.objectContaining({
+        crossedMinimumBalance: true,
+        recipients: ['billing@example.com'],
+        minimumBalanceMicrodollars: 8_000,
+      })
+    );
   });
 });

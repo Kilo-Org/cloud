@@ -36,12 +36,15 @@ Unrelated paths return 404; other methods on `/usage` return 405.
 
 Authenticated `POST /enkrypt-usage` accepts one bare Enkrypt usage record that
 parses under `EnkryptUsageWriteSchema` and sends exactly one
-`{kind: 'enkrypt_usage', v: 1, record}` message to the dedicated `USAGE_INGEST_ENKRYPT_QUEUE` (see
+`{kind: 'enkrypt_usage', v: 1, record}` message, or a batch `{ records: [...] }` of 1–32
+records that parses under `EnkryptUsageBatchWriteSchema` and sends exactly one
+`{kind: 'enkrypt_usage_batch', v: 1, record: { records }}` message, to the dedicated
+`USAGE_INGEST_ENKRYPT_QUEUE` (see
 [Dedicated tagged queue](#dedicated-tagged-queue-enkrypt-and-exa-fallback)).
 The path names the kind, so this ingress is the only place that builds the
-envelope; an envelope-shaped body, an LLM usage body, or any other unknown key
-returns 400, and an Enkrypt record on `/usage` returns 400. Production requires a scoped
-STS service token from the Gateway before reading the body. Bodies over 8,192
+envelopes; an envelope-shaped body, an LLM usage body, an over-limit batch, or any
+other unknown key returns 400, and an Enkrypt record on `/usage` returns 400. Production requires a scoped
+STS service token from the Gateway before reading the body. Bodies over 65,536
 bytes return 413; other statuses and the `usage_ingest_rejected`,
 `usage_ingest_enqueue_start` and `usage_ingest_enqueue` events match `/usage`,
 with an added `usage_kind: "enkrypt_usage"`. Body read and send failures also
@@ -54,8 +57,8 @@ parses under `ExaUsageRecordSchema` and sends exactly one `{kind: 'exa_usage', v
 message to the same dedicated `USAGE_INGEST_ENKRYPT_QUEUE` `/enkrypt-usage` uses. An envelope-shaped body, an LLM usage body, an Enkrypt record or
 any other unknown key returns 400, and an Exa record on `/usage` or `/enkrypt-usage` returns 400.
 The organization id stays a strict UUID, as the Exa contract defines. Production requires
-a scoped STS service token from the Web app before reading the body. The 8,192-byte cap,
-statuses and logs match `/enkrypt-usage`, with `usage_kind: "exa_usage"`. Schema rejections name top-level
+a scoped STS service token from the Web app before reading the body. The 8,192-byte cap applies;
+statuses and logs otherwise match `/enkrypt-usage`, with `usage_kind: "exa_usage"`. Schema rejections name top-level
 fields, but Exa log values never include the user, organization, path, cost, feature, type or
 `occurredAt`. See [Exa usage rollout](#exa-usage-rollout).
 
@@ -186,7 +189,9 @@ code processes the shared and dedicated queues, so the shared queue keeps draini
 messages it already accepted, while new tagged traffic has its own consumer, cap and launch
 budget. Such a
 message is a tagged envelope: `{"kind":"enkrypt_usage","v":1,"record":<EnkryptUsageWrite>}`
-(`EnkryptUsageQueueMessageSchema` in `@kilocode/usage-contracts`) or
+(`EnkryptUsageQueueMessageSchema` in `@kilocode/usage-contracts`),
+`{"kind":"enkrypt_usage_batch","v":1,"record":{"records":[<EnkryptUsageWrite>, ...]}}`
+(`EnkryptUsageBatchQueueMessageSchema`), or
 `{"kind":"exa_usage","v":1,"record":<ExaUsageRecord>}` (`ExaUsageQueueMessageSchema`).
 LLM usage stays untagged and unchanged; its ingress schema strips unknown keys, so a body
 with its own `kind` key is always a tagged message. The gateway produces Enkrypt messages
@@ -201,12 +206,13 @@ The consumer reads the tag before anything else:
 |---|---|---|---|
 | Untagged | Existing LLM writer at `USAGE_WRITER_URL` | Unchanged | Unchanged |
 | `enkrypt_usage`, `v: 1`, valid record | `/api/internal/enkrypt-usage/record` with `x-usage-write-source: queue` | `recorded` or `duplicate` whose `usageId` equals `record.id` | Any other response, including a wrong or missing id echo, HTTP 429 and 503 |
+| `enkrypt_usage_batch`, `v: 1`, 1–32 valid records | The same path with `{ records }`; HTTP 400 from a writer predating batches replays the records singly with unchanged ids | Every result echoes its input record id with `recorded` or `duplicate` | Any other response, including a 429, 503 or a fallback single's unavailable result |
 | `exa_usage`, `v: 1`, valid record | `/api/internal/exa-usage/record` with `x-usage-write-source: queue` | `recorded` or `duplicate` whose `usageId` equals `record.id`, or `rejected` for the same id, which means the writer resolved no payer, recorded nothing, and the message is not redelivered | Any other response, including a wrong or missing id echo, HTTP 429 and 503 |
-| `enkrypt_usage` or `exa_usage`, `v: 1`, invalid record or extra key | None | Never | Conservative retry (`invalid_event`) |
+| `enkrypt_usage`, `enkrypt_usage_batch` or `exa_usage`, invalid record or extra key | None | Never | Conservative retry (`invalid_event`) |
 | Any other `kind`, or another `v` | None | Never | Conservative retry (`unsupported_kind`) |
 
 A message that never ACKs exhausts the shared 20-retry budget and goes to the DLQ,
-so the DLQ can hold all three kinds. A recognized admission 429 takes the admission
+so the DLQ can hold all kinds. A recognized admission 429 takes the admission
 retry schedule. Only the explicitly marked class-only rejection is exempt from invocation failure.
 The invocation launch budget is shared. Consumer settings are unchanged. On the
 writer, these queue writes take the independent tagged admission described under
@@ -1086,8 +1092,9 @@ The Worker has no direct database connection; the authenticated writer owns pers
 ## Enkrypt usage queue
 
 The gateway sends Enkrypt guardrail usage through this queue in every region; there is no
-rollout selector. It posts the bare Enkrypt usage record to `/enkrypt-usage` on the same
-Worker as `/usage`, and the ingress wraps it in the tagged queue envelope. See `ENVIRONMENT.md`.
+rollout selector. It posts the bare Enkrypt usage record, or a bounded `{ records }` batch for a
+multi-call request, to `/enkrypt-usage` on the same Worker as `/usage`, and the ingress wraps it
+in the matching tagged queue envelope. See `ENVIRONMENT.md`.
 
 The producer depends on the gateway accepting an optional `usageId` in Enkrypt handoff
 replies, the web app's Enkrypt usage route echoing `usageId` under queue writer admission,

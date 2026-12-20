@@ -1,9 +1,11 @@
 import {
+  EnkryptUsageBatchWriteResponseSchema,
   EnkryptUsageWriteResponseSchema,
   ExaUsageWriteResponseSchema,
   UsageRecordResponseSchema,
   USAGE_CLASS_LIMIT_HEADER,
   toUsageRecordWireBody,
+  type EnkryptUsageBatchWriteResponse,
   type EnkryptUsageWrite,
   type EnkryptUsageWriteResponse,
   type ExaUsageRecord,
@@ -51,6 +53,10 @@ export type LlmUsageWriteOutcome =
 
 export type EnkryptUsageWriteOutcome =
   | AcknowledgedWrite<EnkryptUsageWriteResponse>
+  | UnavailableWrite;
+
+export type EnkryptUsageBatchWriteOutcome =
+  | AcknowledgedWrite<EnkryptUsageBatchWriteResponse>
   | UnavailableWrite;
 
 /**
@@ -244,6 +250,34 @@ export function recordEnkryptUsage(
         const parsed = EnkryptUsageWriteResponseSchema.safeParse(value);
         if (!parsed.success || parsed.data.usageId !== record.id) return 'invalid';
         return { kind: parsed.data.status, result: parsed.data };
+      },
+    },
+    config,
+    fetchWriter
+  );
+}
+
+/** Posts a bounded Enkrypt usage batch and requires one matching echo per record. */
+export function recordEnkryptUsageBatch(
+  records: EnkryptUsageWrite[],
+  config: UsageWriterConfig,
+  fetchWriter: typeof fetch = fetch
+): Promise<EnkryptUsageBatchWriteOutcome> {
+  return sendUsageWrite(
+    {
+      usageId: records[0].id,
+      usageKind: 'enkrypt_usage',
+      body: { records },
+      acknowledge(value) {
+        const parsed = EnkryptUsageBatchWriteResponseSchema.safeParse(value);
+        if (!parsed.success || parsed.data.results.length !== records.length) return 'invalid';
+        for (let index = 0; index < records.length; index++) {
+          if (parsed.data.results[index].usageId !== records[index].id) return 'invalid';
+        }
+        const kind = parsed.data.results.every(result => result.status === 'duplicate')
+          ? 'duplicate'
+          : 'recorded';
+        return { kind, result: parsed.data };
       },
     },
     config,

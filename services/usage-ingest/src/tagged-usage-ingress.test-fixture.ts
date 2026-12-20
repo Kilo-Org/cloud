@@ -231,13 +231,13 @@ export function describeTaggedUsageIngress(
       }
     );
 
-    it('rejects a body over 8 KiB with 413 before parsing it', async () => {
+    it('rejects an oversized body with 413 before parsing it', async () => {
       const oversized = JSON.stringify(spec.oversizedBody());
       const response = await handleFetch(
         post(path, oversized, `Bearer ${taggedUsagePublishSecret}`),
         env()
       );
-      expect(maxBytes).toBe(8_192);
+      expect(maxBytes).toBe(spec.maxBytes);
       expect(response.status).toBe(413);
       await expect(response.json()).resolves.toEqual({ error: 'Usage payload too large' });
       expect(harness.send).not.toHaveBeenCalled();

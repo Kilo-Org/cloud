@@ -11,7 +11,8 @@ import type { ToolCall, ToolDefinition, ToolResult } from './tool.js';
  * model spends its thinking out of `maxTokens`, so a low wall and a high effort
  * together produce no answer at all.
  */
-type Effort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+type Effort = (typeof EFFORTS)[number];
 
 /**
  * What the model was asked. `model` and `effort` are part of the cache key.
@@ -162,4 +163,5 @@ const said = <E, R>(answer: Stream.Stream<ModelEvent, E, R>): Effect.Effect<stri
   );
 
 export type { Effort, ModelClientService, ModelEvent, ModelRequest, ModelUsage, StopReason };
+export { EFFORTS };
 export { ModelClient, ModelError, said, zeroUsage };

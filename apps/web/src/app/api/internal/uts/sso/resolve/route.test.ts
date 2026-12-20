@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { and, eq, inArray } from 'drizzle-orm';
+import { inArray } from 'drizzle-orm';
 import {
   organization_sso_domains,
   organizations,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { Client, db } from '@kilocode/web-shared/lib/drizzle';
 import { UTS_AUTHORITY_VERSION_HEADER, UtsSsoResolveResponseSchema } from '@kilocode/uts-contracts';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import { POST } from './route';
@@ -75,6 +75,32 @@ const callJson = async (body: object, includeAuthorityVersion = true) => {
 };
 const deployment = jest.mocked(verifyInternalServiceCall);
 
+function queryText(call: unknown[]): string {
+  const config: unknown = call[0];
+  if (typeof config === 'string') return config;
+  if (config !== null && typeof config === 'object' && 'text' in config) {
+    const { text } = config;
+    return typeof text === 'string' ? text : '';
+  }
+  return '';
+}
+
+async function recordQueries<T>(
+  run: () => Promise<T>
+): Promise<{ result: T; statements: string[] }> {
+  const query = jest.spyOn(Client.prototype, 'query');
+  const before = query.mock.calls.length;
+  try {
+    const result = await run();
+    return {
+      result,
+      statements: query.mock.calls.slice(before).map(call => queryText(call)),
+    };
+  } finally {
+    query.mockRestore();
+  }
+}
+
 function workosNotFound(): Error {
   return Object.assign(new Error('Not Found'), { status: 404 });
 }
@@ -131,12 +157,7 @@ afterEach(async () => {
   if (organizationIds.length > 0) {
     await db
       .delete(uts_web_authority_versions)
-      .where(
-        and(
-          eq(uts_web_authority_versions.stream, 'organization'),
-          inArray(uts_web_authority_versions.subject, organizationIds)
-        )
-      );
+      .where(inArray(uts_web_authority_versions.subject, organizationIds));
     // A child's `parent_organization_id` is a RESTRICT reference, so break the links first.
     await db
       .update(organizations)
@@ -326,6 +347,58 @@ describe('the domain branch', () => {
 
     expect({ status, body }).toEqual({ status: 400, body: { error: 'invalid_request' } });
   });
+
+  it('resolves an unclaimed domain in one statement', async () => {
+    const { result, statements } = await recordQueries(() =>
+      callJson({ kind: 'domain', domain: uniqueDomain() })
+    );
+
+    expect(result).toEqual({
+      status: 200,
+      cache: 'no-store',
+      body: { outcome: 'not_found' },
+    });
+    expect(mockWorkos).not.toHaveBeenCalled();
+    expect(statements.filter(text => /^\s*select\b/i.test(text))).toHaveLength(1);
+    expect(statements.filter(text => /^\s*(?:begin|commit|rollback)\b/i.test(text))).toHaveLength(
+      0
+    );
+    expect(statements).toHaveLength(1);
+  });
+
+  it('resolves a claimed domain and its version in one statement', async () => {
+    const domain = uniqueDomain();
+    const organizationId = await seedOrganization({ name: 'Versioned Domain', domains: [domain] });
+    const { workosOrganizationId } = seedWorkosOrganization({
+      appOrganizationId: organizationId,
+      domains: [domain],
+      connections: [{ id: 'conn_versioned2' }],
+    });
+    await db.insert(uts_web_authority_versions).values([
+      { stream: 'organization', subject: organizationId, source_version: 424_242 },
+      // Same subject on the user stream must never be read as the organization version.
+      { stream: 'user', subject: organizationId, source_version: 999_999 },
+    ]);
+
+    const { result, statements } = await recordQueries(() => callJson({ kind: 'domain', domain }));
+
+    expect(UtsSsoResolveResponseSchema.parse(result.body)).toEqual({
+      outcome: 'ok',
+      appOrganizationId: organizationId,
+      orgName: 'Versioned Domain',
+      workosOrganizationId,
+      workosConnectionIds: ['conn_versioned2'],
+      workosConnectionId: 'conn_versioned2',
+      verifiedDomains: [domain],
+      enforcement: 'required',
+      organization_authority_version: 424_242,
+    });
+    expect(statements.filter(text => /^\s*select\b/i.test(text))).toHaveLength(1);
+    expect(statements.filter(text => /^\s*(?:begin|commit|rollback)\b/i.test(text))).toHaveLength(
+      0
+    );
+    expect(statements).toHaveLength(1);
+  });
 });
 
 describe('the organization branch', () => {
@@ -412,6 +485,37 @@ describe('the organization branch', () => {
     expect(mockGetOrganizationByExternalId).toHaveBeenCalledWith(parentId);
   });
 
+  it('reads inherited source facts in two selects', async () => {
+    const domain = uniqueDomain();
+    const parentId = await seedOrganization({ name: 'Inherited Parent', domains: [domain] });
+    const childId = await seedOrganization({ name: 'Inheriting Child', parentId });
+    seedWorkosOrganization({
+      appOrganizationId: parentId,
+      domains: [domain],
+      connections: [{ id: 'conn_parent1' }],
+    });
+    await db.insert(uts_web_authority_versions).values([
+      { stream: 'organization', subject: parentId, source_version: 666_000 },
+      { stream: 'organization', subject: childId, source_version: 111_111 },
+    ]);
+
+    const { result, statements } = await recordQueries(() =>
+      callJson({ kind: 'organization', appOrganizationId: childId })
+    );
+
+    expect(UtsSsoResolveResponseSchema.parse(result.body)).toMatchObject({
+      outcome: 'ok',
+      appOrganizationId: parentId,
+      orgName: 'Inherited Parent',
+      enforcement: 'required',
+      organization_authority_version: 666_000,
+    });
+    expect(statements.filter(text => /^\s*select\b/i.test(text))).toHaveLength(2);
+    expect(statements).toHaveLength(4);
+    expect(statements[0]).toMatch(/^\s*begin isolation level repeatable read read only\s*$/i);
+    expect(statements[3]).toMatch(/^\s*commit\s*$/i);
+  });
+
   it('refuses a child organization whose required policy names a deleted parent', async () => {
     const parentId = await seedOrganization({ name: 'Parent', domains: [uniqueDomain()] });
     const childId = await seedOrganization({ name: 'Child', parentId });
@@ -424,6 +528,42 @@ describe('the organization branch', () => {
 
     expect(body).toEqual({ outcome: 'misconfigured', reason: 'deleted_parent' });
     expect(mockWorkos).not.toHaveBeenCalled();
+  });
+
+  it('reports zero for an optional organization without a version row and omits it on a legacy request', async () => {
+    const organizationId = await seedOrganization({ name: 'Unversioned Optional' });
+    const { workosOrganizationId } = seedWorkosOrganization({
+      appOrganizationId: organizationId,
+      domains: ['unversioned.example.test'],
+      connections: [{ id: 'conn_unvers1' }],
+    });
+
+    const optedIn = await callJson({
+      kind: 'organization',
+      appOrganizationId: organizationId,
+    });
+    expect(UtsSsoResolveResponseSchema.parse(optedIn.body)).toEqual({
+      outcome: 'ok',
+      appOrganizationId: organizationId,
+      orgName: 'Unversioned Optional',
+      workosOrganizationId,
+      workosConnectionIds: ['conn_unvers1'],
+      workosConnectionId: 'conn_unvers1',
+      verifiedDomains: ['unversioned.example.test'],
+      enforcement: 'optional',
+      organization_authority_version: 0,
+    });
+
+    const legacy = await callJson(
+      { kind: 'organization', appOrganizationId: organizationId },
+      false
+    );
+    expect(UtsSsoResolveResponseSchema.parse(legacy.body)).toMatchObject({
+      outcome: 'ok',
+      appOrganizationId: organizationId,
+      orgName: 'Unversioned Optional',
+    });
+    expect(legacy.body).not.toHaveProperty('organization_authority_version');
   });
 
   it('answers an organization whose SSO is optional with the provider domains', async () => {
@@ -769,7 +909,10 @@ describe('the connection branch', () => {
   it('logs a structured error without request identifiers when a provider lookup fails', async () => {
     const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
     mockGetConnection.mockRejectedValue(
-      Object.assign(new Error('provider unavailable'), { status: 503, code: 'E_PROVIDER' })
+      Object.assign(new Error('provider unavailable for conn_abc123'), {
+        status: 503,
+        code: 'E_PROVIDER',
+      })
     );
 
     const { status, cache, body } = await callJson({
@@ -787,7 +930,7 @@ describe('the connection branch', () => {
     expect(logged).toEqual({
       event: 'uts.sso_resolve.error',
       kind: 'connection',
-      error: { name: 'Error', message: 'provider unavailable', status: 503, code: 'E_PROVIDER' },
+      error: { name: 'Error', status: 503, code: 'E_PROVIDER' },
     });
     expect(JSON.stringify(logged)).not.toContain('conn_abc123');
   });
@@ -818,9 +961,10 @@ describe('the route itself', () => {
   it('logs a structured error without request identifiers when a database lookup fails', async () => {
     const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
     const domain = uniqueDomain();
-    const transactionSpy = jest
-      .spyOn(db, 'transaction')
-      .mockRejectedValueOnce(new Error('database unavailable'));
+    const querySpy = jest.spyOn(Client.prototype, 'query');
+    querySpy.mockImplementationOnce(() => {
+      throw Object.assign(new Error(`database unavailable for ${domain}`), { code: '57P01' });
+    });
 
     const { status, cache, body } = await callJson({ kind: 'domain', domain });
 
@@ -829,13 +973,14 @@ describe('the route itself', () => {
       cache: 'no-store',
       body: { outcome: 'retry' },
     });
-    expect(transactionSpy).toHaveBeenCalledTimes(1);
+    expect(querySpy).toHaveBeenCalledTimes(1);
+    expect(queryText(querySpy.mock.calls[0])).toMatch(/organization_sso_domains/i);
     expect(errorSpy).toHaveBeenCalledTimes(1);
     const logged = JSON.parse(String(errorSpy.mock.calls[0][0]));
     expect(logged).toEqual({
       event: 'uts.sso_resolve.error',
       kind: 'domain',
-      error: { name: 'Error', message: 'database unavailable' },
+      error: { name: 'Error', code: '57P01' },
     });
     expect(JSON.stringify(logged)).not.toContain(domain);
   });

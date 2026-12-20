@@ -17,14 +17,13 @@ import {
   setAdminAuditActor,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import {
+  formatExportPayload,
   formatTimestamp,
-  isJson,
   jsonError,
   logExportAuditDetails,
   logExportFilename,
   parseLogExportFilters,
   streamBatchedZipExport,
-  tryFormatJson,
   zipDownloadResponse,
   type LogExportFilters,
 } from '@/lib/admin/log-export';
@@ -225,7 +224,8 @@ export const GET = auditedAdminRoute(
           const object = objects[index];
           const prefix = `${formatTimestamp(row.created_at)}_${row.id}`;
           if (object.status === 'found') {
-            append(tryFormatJson(object.body), `${prefix}.${isJson(object.body) ? 'json' : 'txt'}`);
+            const { content, isJson } = formatExportPayload(object.body);
+            append(content, `${prefix}.${isJson ? 'json' : 'txt'}`);
           } else if (object.status === 'load-error') {
             append(
               `Failed to load ${row.id}.json from R2: ${String(object.error)}`,

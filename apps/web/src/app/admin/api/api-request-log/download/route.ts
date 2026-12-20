@@ -18,14 +18,13 @@ import {
   setAdminAuditActor,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import {
+  formatExportPayload,
   formatTimestamp,
-  isJson,
   jsonError,
   logExportAuditDetails,
   logExportFilename,
   parseLogExportFilters,
   streamBatchedZipExport,
-  tryFormatJson,
   zipDownloadResponse,
   type LogExportFilters,
 } from '@/lib/admin/log-export';
@@ -208,9 +207,9 @@ export const GET = auditedAdminRoute(
             continue;
           }
           for (const { kind, value } of blob.files) {
-            const content = tryFormatJson(value);
+            const { content, isJson } = formatExportPayload(value);
             if (content) {
-              append(content, `${prefix}_${kind}.${isJson(value) ? 'json' : 'txt'}`);
+              append(content, `${prefix}_${kind}.${isJson ? 'json' : 'txt'}`);
             }
           }
         }

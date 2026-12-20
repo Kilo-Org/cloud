@@ -1,6 +1,7 @@
 import 'server-only';
 
-import { isOrganizationAccessBlocked } from '@kilocode/web-shared/lib/organizations/trial-middleware';
+import { isLocalCodeReviewDevelopmentEnabled } from '@kilocode/web-shared/lib/config.server';
+import { readCachedOrganizationEntitlementClassification } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { CodeReviewPlatform, Owner } from './schemas';
 
@@ -29,6 +30,15 @@ export const CODE_REVIEW_ADMISSION_CHECK_FAILED_REASON = 'organization_access_lo
 export type AutomatedReviewAdmission = 'admitted' | 'access_blocked' | 'check_failed';
 
 /**
+ * Admission and council eligibility resolved from the same cached entitlement
+ * snapshot, so a webhook does not query the organization twice.
+ */
+export type AutomatedReviewEntitlement = {
+  admission: AutomatedReviewAdmission;
+  councilEntitled: boolean;
+};
+
+/**
  * Whether an automated review may start for this owner. A personal owner has no
  * organization gate. An organization whose trial hard-expired without a
  * replacing entitlement is access-blocked: the runtime profile does not list
@@ -42,17 +52,34 @@ export type AutomatedReviewAdmission = 'admitted' | 'access_blocked' | 'check_fa
  * The error is not logged or returned: a database error can carry its bound
  * parameters, including the organization id.
  */
+export async function readAutomatedReviewEntitlement(
+  owner: Owner,
+  platform: CodeReviewPlatform
+): Promise<AutomatedReviewEntitlement> {
+  const localDevelopment = isLocalCodeReviewDevelopmentEnabled();
+  if (owner.type !== 'org') {
+    return { admission: 'admitted', councilEntitled: localDevelopment };
+  }
+  try {
+    const entitlement = await readCachedOrganizationEntitlementClassification(owner.id);
+    const billingOrganization = entitlement?.billingOrganization;
+    return {
+      admission: entitlement?.isTrialExpiredForEnforcement ? 'access_blocked' : 'admitted',
+      councilEntitled:
+        localDevelopment ||
+        (billingOrganization?.plan === 'enterprise' && entitlement?.hasEntitlement === true),
+    };
+  } catch {
+    logAutomatedReviewAdmissionCheckFailed(platform);
+    return { admission: 'check_failed', councilEntitled: false };
+  }
+}
+
 export async function readAutomatedReviewAdmission(
   owner: Owner,
   platform: CodeReviewPlatform
 ): Promise<AutomatedReviewAdmission> {
-  if (owner.type !== 'org') return 'admitted';
-  try {
-    return (await isOrganizationAccessBlocked(owner.id)) ? 'access_blocked' : 'admitted';
-  } catch {
-    logAutomatedReviewAdmissionCheckFailed(platform);
-    return 'check_failed';
-  }
+  return (await readAutomatedReviewEntitlement(owner, platform)).admission;
 }
 
 export function logAutomatedReviewAdmissionSkipped(platform: CodeReviewPlatform): void {

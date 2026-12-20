@@ -1,17 +1,9 @@
 import 'server-only';
 
 import { TRPCError } from '@trpc/server';
-import { and, eq, isNull } from 'drizzle-orm';
-import { organizations } from '@kilocode/db/schema';
 import type { CodeReviewType } from '@kilocode/db/schema-types';
-import {
-  billingOrganization,
-  billingOrganizationEntitlementFields,
-  billingOrganizationJoin,
-  latestBillingOrganizationSeatPurchaseStatus,
-} from '@kilocode/db/organization-entitlement';
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
-import { classifyOrganizationEntitlement } from '@kilocode/web-shared/lib/organizations/trial-utils';
+import { readCachedOrganizationEntitlementClassification } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { isLocalCodeReviewDevelopmentEnabled } from '@kilocode/web-shared/lib/config.server';
 import type { Owner } from './schemas';
 
@@ -42,29 +34,15 @@ export async function isCouncilEntitledForOrganization(
 ): Promise<boolean> {
   if (!organizationId) return false;
 
-  const [row] = await fromDb
-    .select({
-      organization: billingOrganizationEntitlementFields(),
-      latestSeatPurchaseStatus: latestBillingOrganizationSeatPurchaseStatus(),
-    })
-    .from(organizations)
-    .innerJoin(billingOrganization, billingOrganizationJoin())
-    .where(
-      and(
-        eq(organizations.id, organizationId),
-        isNull(organizations.deleted_at),
-        eq(billingOrganization.plan, 'enterprise')
-      )
-    )
-    .limit(1);
+  const entitlement = await readCachedOrganizationEntitlementClassification(
+    organizationId,
+    fromDb === db ? undefined : fromDb
+  );
+  if (!entitlement) return false;
+  const billing = entitlement.billingOrganization;
+  if (!billing) return false;
 
-  if (!row) return false;
-
-  return classifyOrganizationEntitlement({
-    organization: row.organization,
-    latestSeatPurchaseStatus: row.latestSeatPurchaseStatus,
-    now: new Date(),
-  }).hasEntitlement;
+  return billing.plan === 'enterprise' && entitlement.hasEntitlement;
 }
 
 export async function isCouncilEntitledForOwner(owner: Owner): Promise<boolean> {

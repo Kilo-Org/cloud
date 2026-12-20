@@ -41,6 +41,7 @@ import {
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { normalizeInferenceProviderIds } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import {
   MAX_ORGANIZATION_BROWSER_ALLOWED_ORIGINS,
   OrganizationBrowserAllowedOriginSchema,
@@ -519,6 +520,15 @@ function createGatewaySettingsDiffMessage(
     : 'Updated advanced policies: no changes';
 }
 
+async function withOrganizationSettingsWrite<T>(
+  organizationId: string,
+  run: (tx: DrizzleTransaction) => Promise<T>
+): Promise<T> {
+  const result = await db.transaction(run);
+  invalidateOrganizationEntitlementCache(organizationId);
+  return result;
+}
+
 export const organizationsSettingsRouter = createTRPCRouter({
   listAvailableModels: listAvailableModelsProcedure,
 
@@ -564,7 +574,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
     .output(SettingsResponseSchema)
     .mutation(async ({ input, ctx }) => {
       const { organizationId, disable_openrouter, data_region } = input;
-      const updatedSettings = await db.transaction(async tx => {
+      const updatedSettings = await withOrganizationSettingsWrite(organizationId, async tx => {
         let previousSettings: OrganizationSettings = {};
         const settings = await mutateOrganizationSettings(
           organizationId,
@@ -618,7 +628,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
     .output(SettingsResponseSchema)
     .mutation(async ({ input, ctx }) => {
       const { organizationId, disable_new_models } = input;
-      const updatedSettings = await db.transaction(async tx => {
+      const updatedSettings = await withOrganizationSettingsWrite(organizationId, async tx => {
         const catalog = await readModelCatalogForEdit(tx);
         await bumpOrganizationGroupPolicyRevision(tx, organizationId, ctx.user.id);
         let previousSettings: OrganizationSettings = {};
@@ -704,7 +714,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
       }
 
       let previousSettings: OrganizationSettings | undefined;
-      const updatedSettings = await db.transaction(async tx => {
+      const updatedSettings = await withOrganizationSettingsWrite(organizationId, async tx => {
         const catalog = modelRequest ? await readModelCatalogForEdit(tx) : null;
         await bumpOrganizationGroupPolicyRevision(tx, organizationId, ctx.user.id);
         const settings = await mutateOrganizationSettings(
@@ -805,7 +815,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
 
       let validatedDefaultModel: string | undefined;
       let previousSettings: OrganizationSettings | undefined;
-      const updatedSettings = await db.transaction(async tx => {
+      const updatedSettings = await withOrganizationSettingsWrite(organizationId, async tx => {
         const settings = await mutateOrganizationSettings(
           organizationId,
           async organization => {
@@ -871,7 +881,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
 
       let validatedModelId: string | undefined;
       let previousRoute: string | undefined;
-      const updatedSettings = await db.transaction(async tx => {
+      const updatedSettings = await withOrganizationSettingsWrite(organizationId, async tx => {
         const settings = await mutateOrganizationSettings(
           organizationId,
           async organization => {
@@ -944,7 +954,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
       assertOrganizationAutoEligible(existingOrg);
 
       let removedRoute: string | undefined;
-      const updatedSettings = await db.transaction(async tx => {
+      const updatedSettings = await withOrganizationSettingsWrite(organizationId, async tx => {
         const settings = await mutateOrganizationSettings(
           organizationId,
           organization => {
@@ -1002,7 +1012,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
 
       let previousDefaultModel: string | undefined;
       let didChange = false;
-      const updatedSettings = await db.transaction(async tx => {
+      const updatedSettings = await withOrganizationSettingsWrite(organizationId, async tx => {
         const settings = await mutateOrganizationSettings(
           organizationId,
           async organization => {
@@ -1124,7 +1134,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
         });
       }
 
-      const updatedSettings = await db.transaction(async tx => {
+      const updatedSettings = await withOrganizationSettingsWrite(organizationId, async tx => {
         let previousDataCollection: OrganizationSettings['data_collection'];
         const settings = await mutateOrganizationSettings(
           organizationId,
@@ -1184,7 +1194,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
         });
       }
 
-      const updatedSettings = await db.transaction(async tx => {
+      const updatedSettings = await withOrganizationSettingsWrite(organizationId, async tx => {
         let previousValue: boolean | undefined;
         const settings = await mutateOrganizationSettings(
           organizationId,
@@ -1231,7 +1241,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
         });
       }
 
-      const updatedSettings = await db.transaction(async tx => {
+      const updatedSettings = await withOrganizationSettingsWrite(organizationId, async tx => {
         let previousSettings: OrganizationSettings = {};
         const settings = await mutateOrganizationSettings(
           organizationId,
@@ -1353,7 +1363,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
       }
 
       const { organizationId, localSessionSync } = input;
-      await db.transaction(async tx => {
+      await withOrganizationSettingsWrite(organizationId, async tx => {
         await mutateOrganizationSettings(
           organizationId,
           async organization => {
@@ -1403,7 +1413,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
         browserAllowedOrigins: normalizeBrowserOrigins(browserAllowedOrigins),
       };
 
-      const updatedSettings = await db.transaction(async tx => {
+      const updatedSettings = await withOrganizationSettingsWrite(organizationId, async tx => {
         let previousPolicy = resolveOrganizationBrowserPolicy(existingOrg);
         const settings = await mutateOrganizationSettings(
           organizationId,

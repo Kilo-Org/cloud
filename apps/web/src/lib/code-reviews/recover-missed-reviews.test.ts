@@ -41,10 +41,9 @@ const mockRetryFailedCodeReview = jest.fn<Promise<RetryOutcome>, unknown[]>();
 const mockGetSessionUsageFromBilling = jest.fn<Promise<unknown>, unknown[]>();
 const mockGetBotUserId = jest.fn<Promise<string | null>, unknown[]>();
 const mockGetAgentConfig = jest.fn<Promise<unknown>, unknown[]>();
-const mockCouncilEntitled = jest.fn<Promise<boolean>, unknown[]>();
 const mockAssertAuthorized = jest.fn<Promise<void>, unknown[]>();
 const mockResolveRouting = jest.fn<Promise<unknown>, unknown[]>();
-const mockReadAutomatedReviewAdmission = jest.fn();
+const mockReadAutomatedReviewEntitlement = jest.fn();
 const mockLogAutomatedReviewAdmissionSkipped = jest.fn();
 const mockLogExceptInTest = jest.fn();
 const mockWarnExceptInTest = jest.fn();
@@ -112,14 +111,9 @@ jest.mock('./retry-review', () => {
   };
 });
 
-// The council entitlement is a prerequisite lookup the restart gate repeats;
-// stubbed so an added call stays a stub rather than a live lookup.
-jest.mock('@/lib/code-reviews/core/council-entitlement', () => ({
-  isCouncilEntitledForOwner: (...args: unknown[]) => mockCouncilEntitled(...args),
-}));
-
 jest.mock('@/lib/code-reviews/core/organization-admission', () => ({
-  readAutomatedReviewAdmission: (...args: unknown[]) => mockReadAutomatedReviewAdmission(...args),
+  readAutomatedReviewEntitlement: (...args: unknown[]) =>
+    mockReadAutomatedReviewEntitlement(...args),
   logAutomatedReviewAdmissionSkipped: (...args: unknown[]) =>
     mockLogAutomatedReviewAdmissionSkipped(...args),
 }));
@@ -339,10 +333,12 @@ beforeEach(() => {
   mockRetryFailedCodeReview.mockResolvedValue({ outcome: 'retried' });
   mockGetBotUserId.mockResolvedValue('bot-user-1');
   mockGetAgentConfig.mockResolvedValue({ config: {}, is_enabled: true });
-  mockCouncilEntitled.mockResolvedValue(false);
   mockAssertAuthorized.mockResolvedValue();
   mockResolveRouting.mockResolvedValue({ status: 'workflow' });
-  mockReadAutomatedReviewAdmission.mockResolvedValue('admitted');
+  mockReadAutomatedReviewEntitlement.mockResolvedValue({
+    admission: 'admitted',
+    councilEntitled: false,
+  });
   handlerVerdict = 'started';
   mockHandlePullRequestCodeReview.mockClear();
 });
@@ -737,7 +733,10 @@ describe('recoverMissedReviews', () => {
       terminal_reason: 'assistant_timeout',
       trigger_source: 'webhook',
     });
-    mockReadAutomatedReviewAdmission.mockResolvedValue('access_blocked');
+    mockReadAutomatedReviewEntitlement.mockResolvedValue({
+      admission: 'access_blocked',
+      councilEntitled: false,
+    });
 
     const summary = await recoverMissedReviews({ now: FROZEN_NOW });
 
@@ -759,7 +758,10 @@ describe('recoverMissedReviews', () => {
       terminal_reason: 'assistant_timeout',
       trigger_source: 'webhook',
     });
-    mockReadAutomatedReviewAdmission.mockResolvedValue('check_failed');
+    mockReadAutomatedReviewEntitlement.mockResolvedValue({
+      admission: 'check_failed',
+      councilEntitled: false,
+    });
 
     const summary = await recoverMissedReviews({ now: FROZEN_NOW });
 
@@ -773,6 +775,86 @@ describe('recoverMissedReviews', () => {
     expect(mockLogAutomatedReviewAdmissionSkipped).not.toHaveBeenCalled();
   });
 
+  it('re-reads entitlement after a transient lookup failure within one run', async () => {
+    mockFetchOpenPullRequests.mockResolvedValue([
+      makePull({ number: 8, headSha: 'retry-sha-1' }),
+      makePull({ number: 9, headSha: 'retry-sha-2' }),
+    ]);
+    mockFindExistingReview.mockImplementation(async (_scope: unknown, headSha: unknown) => ({
+      id: headSha === 'retry-sha-1' ? 'review-1' : 'review-2',
+      status: 'failed',
+      terminal_reason: 'assistant_timeout',
+      trigger_source: 'webhook',
+      review_type: 'standard',
+      manual_config: null,
+    }));
+    mockReadAutomatedReviewEntitlement
+      .mockResolvedValueOnce({ admission: 'check_failed', councilEntitled: false })
+      .mockResolvedValueOnce({ admission: 'admitted', councilEntitled: false });
+
+    const summary = await recoverMissedReviews({ now: FROZEN_NOW });
+
+    expect(mockReadAutomatedReviewEntitlement).toHaveBeenCalledTimes(2);
+    expect(summary).toMatchObject({ reviewsRetried: 1, skippedRetryRefused: 1 });
+    expect(mockRetryFailedCodeReview).toHaveBeenCalledTimes(1);
+    expect(mockRetryFailedCodeReview.mock.calls[0]?.[0]).toMatchObject({
+      review: { id: 'review-2' },
+    });
+  });
+
+  it('reports a council restart entitlement failure as a check failure, not a deselection', async () => {
+    mockGetAgentConfig.mockResolvedValue({
+      is_enabled: true,
+      config: councilConfiguration(),
+    });
+    mockFindExistingReview.mockResolvedValue({
+      id: 'review-1',
+      status: 'failed',
+      terminal_reason: 'assistant_timeout',
+      trigger_source: 'webhook',
+      review_type: 'council',
+      manual_config: null,
+    });
+    mockReadAutomatedReviewEntitlement.mockResolvedValue({
+      admission: 'check_failed',
+      councilEntitled: false,
+    });
+
+    const summary = await recoverMissedReviews({ now: FROZEN_NOW });
+
+    expect(summary).toMatchObject({ reviewsRetried: 0, skippedRetryRefused: 1 });
+    expect(mockRetryFailedCodeReview).not.toHaveBeenCalled();
+    const refusalCall = mockLogExceptInTest.mock.calls.find(([message]) =>
+      String(message).includes('Restart refused by the current configuration')
+    );
+    expect(refusalCall?.[1]).toMatchObject({ reason: 'admission_check_failed' });
+  });
+
+  it('reuses one entitlement snapshot across restarts of the same organization in a run', async () => {
+    mockFetchOpenPullRequests.mockResolvedValue([
+      makePull({ number: 8, headSha: 'reuse-sha-1' }),
+      makePull({ number: 9, headSha: 'reuse-sha-2' }),
+    ]);
+    mockFindExistingReview.mockImplementation(async (_scope: unknown, headSha: unknown) => ({
+      id: headSha === 'reuse-sha-1' ? 'review-1' : 'review-2',
+      status: 'failed',
+      terminal_reason: 'assistant_timeout',
+      trigger_source: 'webhook',
+      review_type: 'standard',
+      manual_config: null,
+    }));
+    mockReadAutomatedReviewEntitlement.mockResolvedValue({
+      admission: 'admitted',
+      councilEntitled: true,
+    });
+
+    const summary = await recoverMissedReviews({ now: FROZEN_NOW });
+
+    expect(summary).toMatchObject({ reviewsRetried: 2, skippedRetryRefused: 0 });
+    expect(mockReadAutomatedReviewEntitlement).toHaveBeenCalledTimes(1);
+    expect(mockRetryFailedCodeReview).toHaveBeenCalledTimes(2);
+  });
+
   it('restarts a review that failed because the organization was unavailable once it can run', async () => {
     mockGetAgentConfig.mockResolvedValue({ config: { model_slug: 'kilo/test' }, is_enabled: true });
     mockFindExistingReview.mockResolvedValue({
@@ -781,9 +863,9 @@ describe('recoverMissedReviews', () => {
       terminal_reason: 'organization_unavailable',
       trigger_source: 'webhook',
     });
-    mockReadAutomatedReviewAdmission
-      .mockResolvedValueOnce('access_blocked')
-      .mockResolvedValueOnce('admitted');
+    mockReadAutomatedReviewEntitlement
+      .mockResolvedValueOnce({ admission: 'access_blocked', councilEntitled: false })
+      .mockResolvedValueOnce({ admission: 'admitted', councilEntitled: false });
 
     const blocked = await recoverMissedReviews({ now: FROZEN_NOW });
 
@@ -1074,7 +1156,10 @@ describe('recoverMissedReviews', () => {
         outputMode: 'kilo',
       },
     });
-    mockReadAutomatedReviewAdmission.mockResolvedValue('access_blocked');
+    mockReadAutomatedReviewEntitlement.mockResolvedValue({
+      admission: 'access_blocked',
+      councilEntitled: false,
+    });
 
     const summary = await recoverMissedReviews({ now: FROZEN_NOW });
 
@@ -1119,7 +1204,7 @@ describe('recoverMissedReviews', () => {
     expect(summary).toMatchObject({ reviewsRetried: 0, skippedRetryRefused: 1 });
     expect(mockRetryFailedCodeReview).not.toHaveBeenCalled();
     // The cheap configuration checks answer first; the entitlement read is never made.
-    expect(mockCouncilEntitled).not.toHaveBeenCalled();
+    expect(mockReadAutomatedReviewEntitlement).not.toHaveBeenCalled();
   });
 
   it('does not restart a council review the current labels no longer select', async () => {
@@ -1130,7 +1215,10 @@ describe('recoverMissedReviews', () => {
       review_type: 'council',
       manual_config: null,
     });
-    mockCouncilEntitled.mockResolvedValue(true);
+    mockReadAutomatedReviewEntitlement.mockResolvedValue({
+      admission: 'admitted',
+      councilEntitled: true,
+    });
     mockGetAgentConfig.mockResolvedValue({
       is_enabled: true,
       config: councilConfiguration({
@@ -1152,7 +1240,10 @@ describe('recoverMissedReviews', () => {
       review_type: 'council',
       manual_config: null,
     });
-    mockCouncilEntitled.mockResolvedValue(true);
+    mockReadAutomatedReviewEntitlement.mockResolvedValue({
+      admission: 'admitted',
+      councilEntitled: true,
+    });
     mockGetAgentConfig.mockResolvedValue({
       is_enabled: true,
       config: councilConfiguration(),
@@ -1164,7 +1255,7 @@ describe('recoverMissedReviews', () => {
     expect(mockRetryFailedCodeReview).toHaveBeenCalledTimes(1);
   });
 
-  it('restarts a standard review on a council-configured repository without asking for entitlement', async () => {
+  it('restarts a standard review on a council-configured repository without a second entitlement lookup', async () => {
     mockFindExistingReview.mockResolvedValue({
       id: 'review-1',
       status: 'failed',
@@ -1180,7 +1271,7 @@ describe('recoverMissedReviews', () => {
     const summary = await recoverMissedReviews({ now: FROZEN_NOW });
 
     expect(summary).toMatchObject({ reviewsRetried: 1, skippedRetryRefused: 0 });
-    expect(mockCouncilEntitled).not.toHaveBeenCalled();
+    expect(mockReadAutomatedReviewEntitlement).toHaveBeenCalledTimes(1);
   });
 
   it('reads no attempt rows for a head whose review already finished', async () => {

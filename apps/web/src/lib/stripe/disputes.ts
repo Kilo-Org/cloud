@@ -44,6 +44,7 @@ import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocati
 import { blockUser } from '@/lib/user/block';
 import { retireCreditBalance } from '@kilocode/web-shared/lib/creditAdjustments';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
+import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 
 type StripeReference = string | { id: string } | null | undefined;
 
@@ -1046,6 +1047,8 @@ async function cancelOrganizationSeatsForAcceptedDispute(params: {
 
     return purchase;
   });
+
+  invalidateOrganizationEntitlementCache(organizationId);
 
   return {
     status: StripeDisputeActionStatus.Completed,

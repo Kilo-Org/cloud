@@ -41,6 +41,7 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import {
   canonicalSettingsFrom,
@@ -408,6 +409,15 @@ function modeUpdateFields(
   return fields;
 }
 
+async function withOrganizationEntitlementInvalidation<T>(
+  organizationId: string,
+  run: (tx: DrizzleTransaction) => Promise<T>
+): Promise<T> {
+  const result = await db.transaction(run);
+  invalidateOrganizationEntitlementCache(organizationId);
+  return result;
+}
+
 export const organizationModesRouter = createTRPCRouter({
   create: organizationMemberMutationProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
@@ -466,7 +476,7 @@ export const organizationModesRouter = createTRPCRouter({
             }
           }
 
-          await db.transaction(async tx => {
+          await withOrganizationEntitlementInvalidation(organizationId, async tx => {
             if (route_model === undefined) {
               createdMode = await createOrganizationMode(
                 organizationId,
@@ -748,7 +758,7 @@ export const organizationModesRouter = createTRPCRouter({
             }
           }
 
-          await db.transaction(async tx => {
+          await withOrganizationEntitlementInvalidation(organizationId, async tx => {
             if (!useOrganizationLock) {
               const lockedMode = await getOrganizationModeById(organizationId, modeId, tx, true);
               if (!lockedMode) {
@@ -1076,7 +1086,7 @@ export const organizationModesRouter = createTRPCRouter({
             }
           }
 
-          await db.transaction(async tx => {
+          await withOrganizationEntitlementInvalidation(organizationId, async tx => {
             if (!useOrganizationLock) {
               const [lockedOrganization] = await tx
                 .select()

@@ -1,25 +1,36 @@
 import { TRPCError } from '@trpc/server';
 import type { Organization } from '@kilocode/db/schema';
+import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { getMostRecentSeatPurchase } from './organization-seat-purchases';
 import { getOrganizationById } from './organizations';
 import {
-  classifyOrganizationEntitlement,
-  type OrganizationEntitlementClassification,
-} from './trial-utils';
+  loadOrganizationEntitlement,
+  readCachedOrganizationEntitlement,
+  type EffectiveOrganizationEntitlement,
+} from './organization-entitlement-cache';
+import { classifyOrganizationEntitlement } from './trial-utils';
 
-type EffectiveOrganizationEntitlement =
-  | (OrganizationEntitlementClassification & { billingOrganization: Organization })
-  | {
-      billingOrganization: null;
-      hasEntitlement: false;
-      isTrialExpiredForEnforcement: true;
-    };
+/**
+ * The current classification, or null when the organization itself is missing.
+ * Interactive procedures read live state through this uncached single-join query.
+ */
+export async function readOrganizationEntitlementClassification(
+  organizationId: string,
+  fromDb: DrizzleConnection = db
+): Promise<EffectiveOrganizationEntitlement | null> {
+  return (await loadOrganizationEntitlement(organizationId, fromDb)).entitlement;
+}
 
-/** The current classification, or null when the organization itself is missing. */
-export async function readOrganizationEntitlementClassification(organizationId: string) {
-  const organization = await getOrganizationById(organizationId);
-  return organization ? classifyOrganizationWithBillingParent(organization) : null;
+/**
+ * Cached variant read by automated review admission and council checks. Callers
+ * passing a custom connection bypass the process-global cache.
+ */
+export async function readCachedOrganizationEntitlementClassification(
+  organizationId: string,
+  fromDb?: DrizzleConnection
+): Promise<EffectiveOrganizationEntitlement | null> {
+  return readCachedOrganizationEntitlement(organizationId, fromDb);
 }
 
 export async function getBillingOrganization(organization: Organization) {

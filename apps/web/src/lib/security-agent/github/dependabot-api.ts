@@ -160,6 +160,12 @@ const dependabotAvailabilityCache = new Map<
 >();
 const dependabotAvailabilityInFlight = new Map<string, Promise<DependabotAlertsAvailability>>();
 
+const DEPENDABOT_DISMISS_TOKEN_CACHE_TTL_MS = 5 * 60_000;
+const DEPENDABOT_DISMISS_TOKEN_CACHE_MAX_ENTRIES = 1_000;
+const DEPENDABOT_DISMISS_TOKEN_EXPIRY_SAFETY_BUFFER_MS = 60_000;
+const dependabotDismissClientCache = new Map<string, { octokit: Octokit; expiresAtMs: number }>();
+const dependabotDismissClientInFlight = new Map<string, Promise<Octokit>>();
+
 function normalizeErrorMessage(message?: string): string {
   return (message ?? '').toLowerCase();
 }
@@ -220,14 +226,13 @@ export async function checkDependabotAlertsAvailability(
   if (repositories.length === 0) return [];
 
   const now = Date.now();
-  sweepDependabotAvailabilityCache(now);
   const cachedResults = new Map<number, DependabotAlertsAvailability>();
   const repositoriesToCheck = repositories.filter(repository => {
     const cacheKey = dependabotAvailabilityCacheKey(installationId, appType, repository.fullName);
     if (!cacheKey) return true;
-    const cached = dependabotAvailabilityCache.get(cacheKey);
-    if (!cached) return true;
-    cachedResults.set(repository.id, cached.status);
+    const cachedStatus = getCachedDependabotAvailability(cacheKey, now);
+    if (cachedStatus === undefined) return true;
+    cachedResults.set(repository.id, cachedStatus);
     return false;
   });
 
@@ -315,11 +320,7 @@ async function checkRepositoryDependabotAlertsAvailability(input: {
 
   try {
     const status = await promise;
-    dependabotAvailabilityCache.set(cacheKey, {
-      status,
-      expiresAtMs: Date.now() + dependabotAvailabilityTtlMs(status),
-    });
-    sweepDependabotAvailabilityCache(Date.now());
+    setCachedDependabotAvailability(cacheKey, status, Date.now());
     return status;
   } finally {
     dependabotAvailabilityInFlight.delete(cacheKey);
@@ -371,15 +372,148 @@ function dependabotAvailabilityCacheKey(
   ]);
 }
 
-function sweepDependabotAvailabilityCache(now: number): void {
-  for (const [key, cached] of dependabotAvailabilityCache) {
-    if (cached.expiresAtMs <= now) dependabotAvailabilityCache.delete(key);
+function getCachedDependabotAvailability(
+  key: string,
+  now: number
+): DependabotAlertsAvailability | undefined {
+  const cached = dependabotAvailabilityCache.get(key);
+  if (!cached) return undefined;
+  if (cached.expiresAtMs <= now) {
+    dependabotAvailabilityCache.delete(key);
+    return undefined;
   }
+  return cached.status;
+}
+
+function setCachedDependabotAvailability(
+  key: string,
+  status: DependabotAlertsAvailability,
+  now: number
+): void {
+  dependabotAvailabilityCache.delete(key);
+  dependabotAvailabilityCache.set(key, {
+    status,
+    expiresAtMs: now + dependabotAvailabilityTtlMs(status),
+  });
 
   while (dependabotAvailabilityCache.size > DEPENDABOT_AVAILABILITY_CACHE_MAX_ENTRIES) {
     const oldestKey = dependabotAvailabilityCache.keys().next().value;
     if (typeof oldestKey !== 'string') break;
     dependabotAvailabilityCache.delete(oldestKey);
+  }
+}
+
+type DependabotDismissClient = { octokit: Octokit; fromCache: boolean };
+
+function dependabotDismissClientCacheKey(installationId: string, repositoryId?: number): string {
+  const normalizedInstallationId = installationId.trim().toLowerCase();
+  return repositoryId === undefined
+    ? `installation:${normalizedInstallationId}`
+    : `installation:${normalizedInstallationId}:repository:${repositoryId}`;
+}
+
+function dependabotDismissTokenExpiresAtMs(expiresAt: string | null | undefined): number {
+  const ttlExpiresAtMs = Date.now() + DEPENDABOT_DISMISS_TOKEN_CACHE_TTL_MS;
+  if (!expiresAt) return ttlExpiresAtMs;
+  const tokenExpiresAtMs = Date.parse(expiresAt);
+  if (!Number.isFinite(tokenExpiresAtMs)) return ttlExpiresAtMs;
+  return Math.min(
+    ttlExpiresAtMs,
+    tokenExpiresAtMs - DEPENDABOT_DISMISS_TOKEN_EXPIRY_SAFETY_BUFFER_MS
+  );
+}
+
+function setCachedDependabotDismissClient(
+  key: string,
+  client: { octokit: Octokit; expiresAtMs: number }
+): void {
+  dependabotDismissClientCache.delete(key);
+  dependabotDismissClientCache.set(key, client);
+
+  while (dependabotDismissClientCache.size > DEPENDABOT_DISMISS_TOKEN_CACHE_MAX_ENTRIES) {
+    const oldestKey = dependabotDismissClientCache.keys().next().value;
+    if (typeof oldestKey !== 'string') break;
+    dependabotDismissClientCache.delete(oldestKey);
+  }
+}
+
+async function getOrMintDependabotDismissClient(
+  installationId: string,
+  repositoryId?: number
+): Promise<DependabotDismissClient> {
+  const key = dependabotDismissClientCacheKey(installationId, repositoryId);
+  const now = Date.now();
+  const cached = dependabotDismissClientCache.get(key);
+  if (cached) {
+    if (cached.expiresAtMs > now) {
+      dependabotDismissClientCache.delete(key);
+      dependabotDismissClientCache.set(key, cached);
+      return { octokit: cached.octokit, fromCache: true };
+    }
+    dependabotDismissClientCache.delete(key);
+  }
+
+  const inFlight = dependabotDismissClientInFlight.get(key);
+  if (inFlight) {
+    return { octokit: await inFlight, fromCache: false };
+  }
+
+  const minted = (async (): Promise<Octokit> => {
+    const tokenData =
+      repositoryId === undefined
+        ? await generateGitHubInstallationToken(installationId)
+        : await generateGitHubRepositoryInstallationToken(installationId, repositoryId);
+    const octokit = new Octokit({ auth: tokenData.token });
+    const expiresAtMs = dependabotDismissTokenExpiresAtMs(tokenData.expires_at);
+    if (expiresAtMs > Date.now()) {
+      setCachedDependabotDismissClient(key, { octokit, expiresAtMs });
+    }
+    return octokit;
+  })();
+  dependabotDismissClientInFlight.set(key, minted);
+  const clearInFlight = () => {
+    if (dependabotDismissClientInFlight.get(key) === minted) {
+      dependabotDismissClientInFlight.delete(key);
+    }
+  };
+  minted.then(clearInFlight, clearInFlight);
+  return { octokit: await minted, fromCache: false };
+}
+
+/**
+ * Clear cached Dependabot dismissal clients so the next dismissal mints a fresh token.
+ * Pass an installation ID to clear only that installation (and repository, when given).
+ */
+export function invalidateDependabotDismissTokenCache(
+  installationId?: string,
+  repositoryId?: number
+): void {
+  if (installationId === undefined) {
+    dependabotDismissClientCache.clear();
+    dependabotDismissClientInFlight.clear();
+    return;
+  }
+  const key = dependabotDismissClientCacheKey(installationId, repositoryId);
+  dependabotDismissClientCache.delete(key);
+  dependabotDismissClientInFlight.delete(key);
+}
+
+async function withDependabotDismissClient(
+  installationId: string,
+  repositoryId: number | undefined,
+  action: (octokit: Octokit) => Promise<unknown>
+): Promise<void> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const client = await getOrMintDependabotDismissClient(installationId, repositoryId);
+    try {
+      await action(client.octokit);
+      return;
+    } catch (error) {
+      const isRetryable =
+        attempt === 0 && client.fromCache && (error as { status?: number }).status === 401;
+      if (!isRetryable) throw error;
+      invalidateDependabotDismissTokenCache(installationId, repositoryId);
+    }
   }
 }
 
@@ -572,9 +706,6 @@ export async function dismissDependabotAlert(
   dismissedReason: DismissReason,
   dismissedComment?: string
 ): Promise<void> {
-  const tokenData = await generateGitHubInstallationToken(installationId);
-  const octokit = new Octokit({ auth: tokenData.token });
-
   // GitHub API limits dismissed_comment to 280 characters
   const MAX_COMMENT_LENGTH = 280;
   const truncatedComment =
@@ -582,14 +713,16 @@ export async function dismissDependabotAlert(
       ? dismissedComment.slice(0, MAX_COMMENT_LENGTH - 1) + '\u2026'
       : dismissedComment;
 
-  await octokit.rest.dependabot.updateAlert({
-    owner,
-    repo,
-    alert_number: alertNumber,
-    state: 'dismissed',
-    dismissed_reason: dismissedReason,
-    dismissed_comment: truncatedComment,
-  });
+  await withDependabotDismissClient(installationId, undefined, octokit =>
+    octokit.rest.dependabot.updateAlert({
+      owner,
+      repo,
+      alert_number: alertNumber,
+      state: 'dismissed',
+      dismissed_reason: dismissedReason,
+      dismissed_comment: truncatedComment,
+    })
+  );
 }
 
 /**
@@ -603,21 +736,21 @@ export async function dismissDependabotAlertByRepositoryId(
   dismissedReason: DismissReason,
   dismissedComment?: string
 ): Promise<void> {
-  const tokenData = await generateGitHubRepositoryInstallationToken(installationId, repositoryId);
-  const octokit = new Octokit({ auth: tokenData.token });
   const MAX_COMMENT_LENGTH = 280;
   const truncatedComment =
     dismissedComment && dismissedComment.length > MAX_COMMENT_LENGTH
       ? dismissedComment.slice(0, MAX_COMMENT_LENGTH - 1) + '\u2026'
       : dismissedComment;
 
-  await octokit.request('PATCH /repositories/{repository_id}/dependabot/alerts/{alert_number}', {
-    repository_id: repositoryId,
-    alert_number: alertNumber,
-    state: 'dismissed',
-    dismissed_reason: dismissedReason,
-    dismissed_comment: truncatedComment,
-  });
+  await withDependabotDismissClient(installationId, repositoryId, octokit =>
+    octokit.request('PATCH /repositories/{repository_id}/dependabot/alerts/{alert_number}', {
+      repository_id: repositoryId,
+      alert_number: alertNumber,
+      state: 'dismissed',
+      dismissed_reason: dismissedReason,
+      dismissed_comment: truncatedComment,
+    })
+  );
 }
 
 /**

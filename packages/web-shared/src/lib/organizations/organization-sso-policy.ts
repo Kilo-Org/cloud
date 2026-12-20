@@ -213,22 +213,22 @@ async function loadOrganizationSsoInput(
 
 export async function resolveEffectiveOrganizationSsoPolicy(
   organizationId: string,
-  tx?: DrizzleTransaction
+  fromDb: DrizzleConnection = db
 ): Promise<EffectiveOrganizationSsoPolicy> {
-  const input = await loadOrganizationSsoInput([organizationId], tx ?? db);
+  const input = await loadOrganizationSsoInput([organizationId], fromDb);
   return decideOrganizationSsoPolicy(input, organizationId);
 }
 
 export async function resolveEffectiveOrganizationSsoPolicies(
   organizationIds: readonly string[],
-  tx?: DrizzleTransaction
+  fromDb: DrizzleConnection = db
 ): Promise<Map<string, EffectiveOrganizationSsoPolicy>> {
   const uniqueOrganizationIds = [...new Set(organizationIds)];
   if (uniqueOrganizationIds.length === 0) {
     return new Map();
   }
 
-  const input = await loadOrganizationSsoInput(uniqueOrganizationIds, tx ?? db);
+  const input = await loadOrganizationSsoInput(uniqueOrganizationIds, fromDb);
   return new Map(
     uniqueOrganizationIds.map(organizationId => [
       organizationId,
@@ -282,7 +282,8 @@ export function personalUtsBearerSsoContext<T extends InteractiveOrganizationSso
  */
 export async function assertOrganizationSso(
   ctx: InteractiveOrganizationSsoContext,
-  organizationId: string
+  organizationId: string,
+  fromDb: DrizzleConnection = db
 ): Promise<void> {
   const sso = ctx.utsInteractiveSso;
   if (ctx.userBearerFamily !== 'uts' || sso === undefined) {
@@ -292,7 +293,7 @@ export async function assertOrganizationSso(
     if (ctx.browserSso === undefined) return;
     let policy: EffectiveOrganizationSsoPolicy;
     try {
-      policy = await resolveEffectiveOrganizationSsoPolicy(organizationId);
+      policy = await resolveEffectiveOrganizationSsoPolicy(organizationId, fromDb);
     } catch {
       throw new TRPCError({
         code: 'SERVICE_UNAVAILABLE',
@@ -317,7 +318,7 @@ export async function assertOrganizationSso(
   }
   let admitted: boolean;
   try {
-    admitted = await admitsInteractiveOrganizationCredential(db, {
+    admitted = await admitsInteractiveOrganizationCredential(fromDb, {
       organizationId,
       amr: sso.amr,
       ...(ctx.signedOrganizationId !== undefined && {
@@ -384,8 +385,7 @@ export async function assertHumanEmailEligibleForOrganizationSso(
 ): Promise<void> {
   if (input.isBot) return;
   const policy =
-    input.policy ??
-    (await resolveEffectiveOrganizationSsoPolicy(input.organizationId, tx as DrizzleTransaction));
+    input.policy ?? (await resolveEffectiveOrganizationSsoPolicy(input.organizationId, tx));
   if (policy.status === 'misconfigured') {
     throw new OrganizationSsoMisconfiguredError();
   }

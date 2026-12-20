@@ -591,20 +591,24 @@ export type RaceRpcResult<T> =
 
 /**
  * One RPC call raced against `timeoutMs` on an `AbortController` the caller cannot touch, so a
- * fake-timer test drives it with `setTimeout` alone. The answer is validated and disposed exactly
- * once on every outcome; a result that lands after the timeout is only disposed. A schema refusal
- * answers `invalid` (with the schema's failure beside it), a rejection answers `failed`, and the
- * timer answering first answers `timed_out`.
+ * fake-timer test drives it with `setTimeout` alone. The callback receives the race's
+ * `AbortSignal`, so work inside it aborts at the timeout too. The answer is validated and disposed
+ * exactly once on every outcome; a result that lands after the timeout is only disposed. A schema
+ * refusal answers `invalid` (with the schema's failure beside it), a rejection answers `failed`,
+ * and the timer answering first answers `timed_out`.
  */
 export async function raceRpcCall<T>(
-  call: () => Promise<unknown>,
+  call: (signal: AbortSignal) => Promise<unknown>,
   schema: SafeParseSchema<T>,
   timeoutMs: number
 ): Promise<RaceRpcResult<T>> {
   const controller = new AbortController();
   const handle = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return { status: 'ok', data: await rpcCallWithSchema(call, schema, controller.signal) };
+    return {
+      status: 'ok',
+      data: await rpcCallWithSchema(() => call(controller.signal), schema, controller.signal),
+    };
   } catch (error) {
     if (controller.signal.aborted) return { status: 'timed_out' };
     if (error instanceof RpcInvalidAnswerError) return { status: 'invalid', error: error.cause };

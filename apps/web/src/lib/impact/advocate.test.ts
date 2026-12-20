@@ -397,7 +397,7 @@ describe('impact advocate', () => {
     process.env.IMPACT_ADVOCATE_DEBUG_LOGGING = 'true';
     const events: string[] = [];
     const logSpy = jest.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
-      events.push(`log:${String(args[1])}`);
+      events.push(`log:${typeof args[1] === 'string' ? args[1] : ''}`);
     });
     const fetchMock = jest
       .fn<typeof fetch>()
@@ -470,6 +470,29 @@ describe('impact advocate', () => {
 
     await expect(
       sendImpactAdvocateRewardLookupPayload({ accountId: 'user@example.com' })
+    ).resolves.toEqual({
+      ok: false,
+      failureKind: 'http_4xx',
+      error: 'Impact Advocate is unconfigured',
+    });
+    await expect(
+      sendImpactAdvocateRegisterParticipantPayload({
+        id: 'referee@example.com',
+        accountId: 'referee@example.com',
+        email: 'referee@example.com',
+        cookies: 'opaque-cookie-value',
+      })
+    ).resolves.toEqual({
+      ok: false,
+      failureKind: 'http_4xx',
+      error: 'Impact Advocate is unconfigured',
+    });
+    await expect(
+      sendImpactAdvocateRewardRedemptionPayload({
+        rewardId: 'reward-123',
+        amount: 1,
+        unit: 'MONTH',
+      })
     ).resolves.toEqual({
       ok: false,
       failureKind: 'http_4xx',

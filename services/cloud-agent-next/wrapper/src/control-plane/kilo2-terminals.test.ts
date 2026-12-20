@@ -46,6 +46,8 @@ function startKilo(state: {
   listedPtys?: string[];
   listedPtysFor?: (sessionId: string) => string[];
   beforePtyRead?: () => Promise<void>;
+  beforePtyResize?: () => Promise<void>;
+  beforePtySnapshot?: () => Promise<void>;
   beforeSessionList?: (sessionId: string) => Promise<void>;
   beforePtyDelete?: (id: string) => Promise<void>;
   failDelete?: (id: string) => number | undefined;
@@ -113,7 +115,8 @@ function startKilo(state: {
         const id = decodeURIComponent(persistent[1] ?? '');
         const status = state.ptys.get(id);
         if (!status) return new Response('missing', { status: 404 });
-        if (persistent[2])
+        if (persistent[2]) {
+          await state.beforePtySnapshot?.();
           return Response.json({
             data: {
               info: info(id, status, ownerOf(id), cwdOf(id)),
@@ -122,6 +125,7 @@ function startKilo(state: {
               cursor: { x: 0, y: 0 },
             },
           });
+        }
         if (request.method === 'DELETE') {
           await state.beforePtyDelete?.(id);
           const failure = state.failDelete?.(id);
@@ -130,6 +134,7 @@ function startKilo(state: {
           return new Response(null, { status: 204 });
         }
         if (request.method === 'GET') await state.beforePtyRead?.();
+        if (request.method === 'PUT') await state.beforePtyResize?.();
         return Response.json({ data: info(id, status, ownerOf(id), cwdOf(id)) });
       }
       return new Response('unexpected route', { status: 500 });
@@ -409,6 +414,117 @@ describe('Kilo v2 persistent terminals', () => {
     expect(kilo.requests.slice(beforeProbe).map(({ path }) => path)).toEqual([
       `/api/experimental/persistent-pty/${gone.id}`,
     ]);
+  });
+
+  it('keeps persistent PTY liveness synchronized across reads and observations', async () => {
+    const state = { ptys: new Map<string, 'running' | 'exited'>() };
+    const kilo = startKilo(state);
+    const { terminals } = terminalsFor(kilo.url);
+    const signal = AbortSignal.timeout(5000);
+
+    const first = await terminals.createPty({
+      sessionId,
+      cwd: directory,
+      title: 'first',
+      env: {},
+    });
+    expect(await terminals.getPtyStatus(first.id, directory)).toBe('running');
+    terminals.markPtyExited(first.id, directory);
+    expect(await terminals.getPtyStatus(first.id, directory)).toBe('exited');
+    expect(await terminals.isIdle(directory, signal)).toBe(true);
+
+    const second = await terminals.createPty({
+      sessionId,
+      cwd: directory,
+      title: 'second',
+      env: {},
+    });
+    state.ptys.set(second.id, 'exited');
+    const resized = await terminals.resizePty(second.id, { cols: 80, rows: 24 });
+    expect(resized.status).toBe('exited');
+    expect(await terminals.getPtyStatus(second.id, directory)).toBe('exited');
+    expect(await terminals.isIdle(directory, signal)).toBe(true);
+
+    const third = await terminals.createPty({
+      sessionId,
+      cwd: directory,
+      title: 'third',
+      env: {},
+    });
+    state.ptys.delete(third.id);
+    expect(await terminals.getPtyStatus(third.id, directory)).toBeUndefined();
+    expect(await terminals.isIdle(directory, signal)).toBe(true);
+  });
+
+  it('keeps an observed exit monotonic when a delayed running response arrives', async () => {
+    const state: {
+      ptys: Map<string, 'running' | 'exited'>;
+      beforePtyRead?: () => Promise<void>;
+      beforePtyResize?: () => Promise<void>;
+      beforePtySnapshot?: () => Promise<void>;
+    } = { ptys: new Map() };
+    const kilo = startKilo(state);
+    const { terminals } = terminalsFor(kilo.url);
+    const signal = AbortSignal.timeout(5000);
+
+    const first = await terminals.createPty({ sessionId, cwd: directory, title: 'first', env: {} });
+    const readStarted = Promise.withResolvers<void>();
+    const readGate = Promise.withResolvers<void>();
+    state.beforePtyRead = async () => {
+      readStarted.resolve();
+      await readGate.promise;
+    };
+    const pendingStatus = terminals.getPtyStatus(first.id, directory);
+    await readStarted.promise;
+    terminals.markPtyExited(first.id, directory);
+    readGate.resolve();
+    expect(await pendingStatus).toBe('exited');
+    expect(terminals.peekPtyStatus(first.id, directory)).toBe('exited');
+    expect(await terminals.isIdle(directory, signal)).toBe(true);
+
+    const second = await terminals.createPty({
+      sessionId,
+      cwd: directory,
+      title: 'second',
+      env: {},
+    });
+    const resizeStarted = Promise.withResolvers<void>();
+    const resizeGate = Promise.withResolvers<void>();
+    state.beforePtyResize = async () => {
+      resizeStarted.resolve();
+      await resizeGate.promise;
+    };
+    const pendingResize = terminals.resizePty(second.id, { cols: 80, rows: 24 });
+    await resizeStarted.promise;
+    terminals.markPtyExited(second.id, directory);
+    resizeGate.resolve();
+    expect((await pendingResize).status).toBe('exited');
+    expect(terminals.peekPtyStatus(second.id, directory)).toBe('exited');
+
+    const third = await terminals.createPty({
+      sessionId,
+      cwd: directory,
+      title: 'third',
+      env: {},
+    });
+    const snapshotStarted = Promise.withResolvers<void>();
+    const snapshotGate = Promise.withResolvers<void>();
+    state.beforePtySnapshot = async () => {
+      snapshotStarted.resolve();
+      await snapshotGate.promise;
+    };
+    const pendingConnect = terminals.connectPty(third.id, directory, 'delayed-exit');
+    await snapshotStarted.promise;
+    terminals.markPtyExited(third.id, directory);
+    snapshotGate.resolve();
+    const connection = await pendingConnect;
+    expect(connection.status).toBe('exited');
+    expect(terminals.peekPtyStatus(third.id, directory)).toBe('exited');
+    await new Promise((resolve, reject) => {
+      connection.socket.onopen = resolve;
+      connection.socket.onerror = reject;
+    });
+    connection.socket.close(1000);
   });
 
   it('checks live terminal statuses concurrently', async () => {

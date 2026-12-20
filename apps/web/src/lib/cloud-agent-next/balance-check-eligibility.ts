@@ -204,9 +204,10 @@ function createOwnerBillingContext(params: {
   const loadClaudeOwnerEligibility = () =>
     (claudeOwnerEligibility ??= (async (): Promise<ClaudeBillingModelEligibility> => {
       const granted = await getGrantedClaudeBillingConnection(claudeOwner, fromDb);
-      const row = granted ? claudeBillingEffectiveConnection(granted) : null;
-      if (row?.status === ClaudeBillingConnectionStatus.BillingUnavailable) return 'none';
-      if (row?.status !== ClaudeBillingConnectionStatus.Connected) return 'none';
+      if (!granted) return 'none';
+      const row = claudeBillingEffectiveConnection(granted);
+      if (row.status === ClaudeBillingConnectionStatus.BillingUnavailable) return 'none';
+      if (row.status !== ClaudeBillingConnectionStatus.Connected) return 'none';
       if (claudeOwner.kind === 'organization') {
         const connector =
           granted.connector ?? (await resolveConnectionConnector(row.created_by, fromDb));

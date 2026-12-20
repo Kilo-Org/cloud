@@ -1,11 +1,11 @@
 import { existsSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { unstable_readConfig } from 'wrangler';
 import { DEAD_LETTER_QUEUE_NAMES } from './dead-letter-queue';
 
-const servicesDir = fileURLToPath(new URL('../../../', import.meta.url));
+const servicesDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 
 describe('production dead-letter queue inventory', () => {
   it('watches every production dead_letter_queue declared in services/*/wrangler.jsonc', () => {

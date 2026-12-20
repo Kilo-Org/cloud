@@ -445,9 +445,10 @@ describe('runSecurityNotificationSweep', () => {
     expect(sql).toMatch(/security_finding_notifications\.next_attempt_at <= now\(\)/);
     expect(sql).toMatch(/"security_findings"\."owned_by_user_id"\s*=\s*ANY\(/i);
     expect(sql).not.toMatch(/IS NOT NULL/);
+    const flatParams = params.flat();
     expect(params).toContainEqual(['user-1']);
-    expect(params).not.toContain('org-malformed');
-    expect(params).not.toContain('org-disabled');
+    expect(flatParams).not.toContain('org-malformed');
+    expect(flatParams).not.toContain('org-disabled');
     expect(params).not.toContain('user-disabled');
     expect(warn).toHaveBeenCalledWith(
       '[security-notifications] malformed owner policy',

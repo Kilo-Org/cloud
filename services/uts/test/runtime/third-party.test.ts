@@ -2987,8 +2987,8 @@ describe('the apps page', () => {
     const entries = [entry()];
     const publishGate = Promise.withResolvers<'published'>();
     const listingGate = Promise.withResolvers<ReturnType<typeof accountConsents>>();
-    let publishStarted = false;
-    let listingStarted = false;
+    const publishStarted = Promise.withResolvers<void>();
+    const listingStarted = Promise.withResolvers<void>();
     const store = fakeStore({
       withdrawConsent: async () => ({
         outcome: 'withdrawn',
@@ -2997,18 +2997,16 @@ describe('the apps page', () => {
         feedEntries: entries,
       }),
       listConsents: async () => {
-        listingStarted = true;
+        listingStarted.resolve();
         return await listingGate.promise;
       },
     });
     const publish = async () => {
-      publishStarted = true;
+      publishStarted.resolve();
       return await publishGate.promise;
     };
     const pending = handleAppsPage(withdrawPost(CONSENT_ID), { ...deps(store.access), publish });
-    await new Promise(resolve => setTimeout(resolve, 0));
-    expect(publishStarted).toBe(true);
-    expect(listingStarted).toBe(true);
+    await Promise.all([publishStarted.promise, listingStarted.promise]);
     publishGate.resolve('published');
     listingGate.resolve(accountConsents([]));
     const page = await pending;

@@ -113,6 +113,7 @@ describe('modelsRouter.list', () => {
 
     const result = await caller().list();
 
+    // Existing full-list contract stays identical when called with no input.
     expect(result).toEqual([
       {
         id: 'provider/model',
@@ -155,6 +156,44 @@ describe('modelsRouter.list', () => {
     mockGetEnhancedOpenRouterModels.mockResolvedValue({});
 
     await expect(caller().list()).resolves.toEqual([]);
+  });
+
+  it('filters by query and preferredOnly and paginates with offset and limit', async () => {
+    mockGetEnhancedOpenRouterModels.mockResolvedValue({
+      data: [
+        {
+          id: 'anthropic/claude-opus',
+          name: 'Anthropic: Claude Opus',
+          architecture: { input_modalities: ['text', 'image'] },
+        },
+        {
+          id: 'minimax/minimax-m3.1-flash',
+          name: 'MiniMax: MiniMax M3.1 Flash',
+          architecture: { input_modalities: ['text'] },
+        },
+        {
+          id: 'minimax/minimax-m4',
+          name: 'MiniMax: MiniMax M4',
+          architecture: { input_modalities: ['text', 'image'] },
+        },
+      ],
+    });
+    mockGetPreferredModels.mockResolvedValue(['anthropic/claude-opus']);
+
+    const preferred = await caller().list({ preferredOnly: true });
+    expect(preferred.map(m => m.id)).toEqual(['anthropic/claude-opus']);
+
+    const filtered = await caller().list({ query: '  MINIMAX  ' });
+    expect(filtered.map(m => m.id)).toEqual([
+      'minimax/minimax-m3.1-flash',
+      'minimax/minimax-m4',
+    ]);
+
+    const paged = await caller().list({ offset: 1, limit: 1 });
+    expect(paged.map(m => m.id)).toEqual(['minimax/minimax-m3.1-flash']);
+
+    const empty = await caller().list({ query: 'nonexistent-model' });
+    expect(empty).toEqual([]);
   });
 });
 

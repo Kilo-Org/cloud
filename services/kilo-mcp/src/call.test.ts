@@ -1535,4 +1535,58 @@ describe('serializeWithCap', () => {
     expect(text).not.toContain('\uFFFD');
     expect(text.endsWith(TRUNCATION_MARKER)).toBe(true);
   });
+
+  it('truncates oversized top-level arrays to valid JSON with whole items and counts', () => {
+    const items = Array.from({ length: 400 }, (_, i) => ({
+      id: `provider/model-${i}`,
+      name: `Provider Model ${i}`,
+      supportsVision: i % 2 === 0,
+      isPreferred: i < 5,
+      variants: ['low', 'medium', 'high'],
+      inference_provider_ids: ['provider-a', 'provider-b'],
+    }));
+    const { text, truncated } = serializeWithCap(items);
+    expect(truncated).toBe(true);
+    expect(new TextEncoder().encode(text).byteLength).toBeLessThanOrEqual(MAX_RESULT_BYTES);
+    const parsed = JSON.parse(text) as {
+      items: Array<{ id: string }>;
+      truncated: boolean;
+      totalCount: number;
+      returnedCount: number;
+      message: string;
+    };
+    expect(parsed.truncated).toBe(true);
+    expect(parsed.totalCount).toBe(400);
+    expect(parsed.returnedCount).toBe(parsed.items.length);
+    expect(parsed.returnedCount).toBeGreaterThan(0);
+    expect(parsed.returnedCount).toBeLessThan(400);
+    expect(parsed.items[0]?.id).toBe('provider/model-0');
+    expect(parsed.items.at(-1)?.id).toBe(`provider/model-${parsed.returnedCount - 1}`);
+  });
+
+  it('truncates oversized object-wrapped arrays to valid JSON while preserving sibling keys', () => {
+    const payload = {
+      data: Array.from({ length: 300 }, (_, i) => ({
+        id: `provider/model-${i}`,
+        description: 'x'.repeat(80),
+      })),
+      cloudAgentModelAvailable: true,
+    };
+    const { text, truncated } = serializeWithCap(payload);
+    expect(truncated).toBe(true);
+    expect(new TextEncoder().encode(text).byteLength).toBeLessThanOrEqual(MAX_RESULT_BYTES);
+    const parsed = JSON.parse(text) as {
+      data: Array<{ id: string }>;
+      cloudAgentModelAvailable: boolean;
+      truncated: boolean;
+      totalCount: number;
+      returnedCount: number;
+    };
+    expect(parsed.cloudAgentModelAvailable).toBe(true);
+    expect(parsed.truncated).toBe(true);
+    expect(parsed.totalCount).toBe(300);
+    expect(parsed.returnedCount).toBe(parsed.data.length);
+    expect(parsed.returnedCount).toBeGreaterThan(0);
+    expect(parsed.returnedCount).toBeLessThan(300);
+  });
 });

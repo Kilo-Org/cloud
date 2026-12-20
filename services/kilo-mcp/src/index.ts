@@ -1534,6 +1534,7 @@ async function handleRpcMessage(
             success: true,
             errorClass: 'none',
             latencyMs: durationMs,
+            ...(result._meta?.['ai.kilo/truncated'] === true ? { truncated: true } : {}),
             ...(sessionHash !== undefined ? { sessionHash } : {}),
           });
           return jsonRpcResult(id ?? 0, wrapResultForVersion(result, isModern, SERVER_INFO));

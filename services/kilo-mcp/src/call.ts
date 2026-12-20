@@ -77,6 +77,7 @@ function assertScopedCall(
 /** Cap for a serialized tool result; over the cap the text is cut and marked. */
 export const MAX_RESULT_BYTES = 16 * 1024;
 export const TRUNCATION_MARKER = '[truncated]';
+const UTF8_ENCODER = new TextEncoder();
 
 /**
  * Validators, cached per schema object (the schema is the cache key).
@@ -226,10 +227,35 @@ export function decodeStringifiedInput(
   return parsed;
 }
 
+function fitArrayPrefix(
+  totalCount: number,
+  maxBytes: number,
+  build: (kept: number) => string
+): string | null {
+  let lo = 0;
+  let hi = totalCount - 1;
+  let best: string | null = null;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const candidate = build(mid);
+    if (UTF8_ENCODER.encode(candidate).byteLength <= maxBytes) {
+      best = candidate;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return best;
+}
+
 /**
- * Serialize `data` for the tool result, capped at `maxBytes`. Over the cap the
- * JSON is cut at a byte boundary (partial trailing code points dropped) and the
- * `[truncated]` marker is appended so the total stays within the cap.
+ * Serialize `data` for the tool result, capped at `maxBytes`.
+ *
+ * When an oversized payload is a top-level array or an object whose largest
+ * field is an array, trailing whole items are dropped so the result stays valid,
+ * parseable JSON with `truncated`, `totalCount`, and `returnedCount`. Other
+ * oversized payloads (or caps too small for the envelope) fall back to a
+ * code-point-safe byte cut with the `[truncated]` marker.
  */
 export function serializeWithCap(
   data: unknown,
@@ -239,12 +265,53 @@ export function serializeWithCap(
   truncated: boolean;
 } {
   const full = JSON.stringify(data) ?? 'null';
-  const encoded = new TextEncoder().encode(full);
+  const encoded = UTF8_ENCODER.encode(full);
   if (encoded.byteLength <= maxBytes) {
     return { text: full, truncated: false };
   }
+  if (Array.isArray(data) && data.length > 0) {
+    const fitted = fitArrayPrefix(data.length, maxBytes, kept =>
+      JSON.stringify({
+        items: data.slice(0, kept),
+        truncated: true,
+        totalCount: data.length,
+        returnedCount: kept,
+        message: `Truncated ${data.length} items to ${kept} to stay within the ${maxBytes}-byte tool-result cap. Pass filter or pagination parameters if the endpoint supports them.`,
+      })
+    );
+    if (fitted !== null) {
+      return { text: fitted, truncated: true };
+    }
+  } else if (typeof data === 'object' && data !== null) {
+    const record = data as Record<string, unknown>;
+    let bestKey: string | null = null;
+    let bestArray: unknown[] | null = null;
+    for (const [key, value] of Object.entries(record)) {
+      if (Array.isArray(value) && value.length > (bestArray?.length ?? 0)) {
+        bestKey = key;
+        bestArray = value;
+      }
+    }
+    if (bestKey !== null && bestArray !== null && bestArray.length > 0) {
+      const targetKey = bestKey;
+      const targetArray = bestArray;
+      const fitted = fitArrayPrefix(targetArray.length, maxBytes, kept =>
+        JSON.stringify({
+          ...record,
+          [targetKey]: targetArray.slice(0, kept),
+          truncated: true,
+          totalCount: targetArray.length,
+          returnedCount: kept,
+          message: `Truncated "${targetKey}" from ${targetArray.length} items to ${kept} to stay within the ${maxBytes}-byte tool-result cap. Pass filter or pagination parameters if the endpoint supports them.`,
+        })
+      );
+      if (fitted !== null) {
+        return { text: fitted, truncated: true };
+      }
+    }
+  }
   const marker = `\n${TRUNCATION_MARKER}`;
-  const budget = Math.max(0, maxBytes - new TextEncoder().encode(marker).byteLength);
+  const budget = Math.max(0, maxBytes - UTF8_ENCODER.encode(marker).byteLength);
   // Cut at a code-point boundary: TextDecoder defaults to non-fatal UTF-8,
   // then drop a trailing replacement character left by a split multi-byte
   // sequence.

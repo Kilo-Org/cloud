@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({
   writeSessionAudit: vi.fn(),
   feedEntriesOfTransaction: vi.fn(),
   liveFeedEntries: vi.fn(),
-  lockWebSessionForWrite: vi.fn(),
+  lockWebSessionForWriteWithAssertion: vi.fn(),
   acceptClientAssertion: vi.fn(),
   revokeWorkflowGrant: vi.fn(),
 }));
@@ -39,7 +39,7 @@ vi.mock('../../src/revocation/store', async importOriginal => ({
 
 vi.mock('../../src/bff/session-queries', async importOriginal => ({
   ...(await importOriginal<typeof SessionQueries>()),
-  lockWebSessionForWrite: mocks.lockWebSessionForWrite,
+  lockWebSessionForWriteWithAssertion: mocks.lockWebSessionForWriteWithAssertion,
   acceptClientAssertion: mocks.acceptClientAssertion,
 }));
 
@@ -70,10 +70,13 @@ beforeEach(() => {
   mocks.writeSessionAudit.mockResolvedValue(undefined);
   mocks.feedEntriesOfTransaction.mockResolvedValue([]);
   mocks.liveFeedEntries.mockResolvedValue([]);
-  mocks.lockWebSessionForWrite.mockResolvedValue({
-    sessionLive: true,
-    accountActive: true,
-    session: { id: 'browser-session-1', accountId: SUBJECT },
+  mocks.lockWebSessionForWriteWithAssertion.mockResolvedValue({
+    state: {
+      sessionLive: true,
+      accountActive: true,
+      session: { id: 'browser-session-1', accountId: SUBJECT },
+    },
+    proofAccepted: true,
   });
   mocks.acceptClientAssertion.mockResolvedValue(true);
   mocks.revokeWorkflowGrant.mockResolvedValue(null);

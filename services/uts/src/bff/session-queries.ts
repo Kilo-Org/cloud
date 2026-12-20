@@ -21,16 +21,14 @@ import {
 import { Buffer } from 'node:buffer';
 import type { UtsDb } from '../db/client';
 import { accounts, browserSessions, dpopProofs, revocations } from '../db/schema';
-import { handleAccountId } from '../sso-authority/prefetch';
 import type { OrgAuthority } from '../sso-authority/ports';
-import { lockSubject } from '../subjects/authority-locks';
 import { originalConnectionLive } from '../subjects/selected-sso';
 
 export const byteaParameter = (bytes: Uint8Array): Buffer =>
   Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
 /** How stale a browser session must be before a read renews it, in seconds. */
-const BROWSER_SESSION_TOUCH_SECONDS = 300;
+export const BROWSER_SESSION_TOUCH_SECONDS = 300;
 /** The idle renewal a live browser session receives (design 5.3), in SQL. */
 export const browserSessionIdleInterval = sql`make_interval(days => ${UTS_BROWSER_SESSION_IDLE_SECONDS / 86_400})`;
 /** The absolute browser-session lifetime (design 5.3), in SQL. */
@@ -166,6 +164,24 @@ const sessionRow = alias(browserSessions, 'session_row');
 
 const sessionProjection = browserSessionColumns(sessionRow);
 
+/** The `webSessionState`-shaped snapshot columns over the `bs`/`a` aliases. */
+const sessionStateColumnsSql = sql`
+  bs.id, bs.account_id,
+  bs.idle_expires_at::text AS idle_expires_at, bs.expires_at::text AS expires_at,
+  bs.revoked_at::text AS revoked_at, bs.revoke_reason,
+  bs.handle_issued_at::text AS handle_issued_at,
+  bs.handle_auth_time::text AS handle_auth_time, bs.handle_amr::text[] AS handle_amr,
+  bs.sso_connection_id, bs.sso_organization_id,
+  bs.handle_step_up_purpose,
+  ${browserSessionLiveSql} AS session_live,
+  ${browserAccountActiveSql} AS account_active,
+  ${browserAccountHeldSql} AS account_held,
+  now()::text AS at,
+  ((bs.last_seen_at < now() - ${browserSessionTouchInterval}) IS TRUE) AS needs_touch,
+  (((bs.handle_amr @> array['passkey']::uts.auth_method[]) IS TRUE
+    AND (bs.handle_auth_time > now() - ${staffStepUpInterval}) IS TRUE)) AS fresh_passkey
+`;
+
 /**
  * One statement's view of a browser session and its account. Every value comes from one SQL
  * snapshot, so a caller never reads a live session and then a blocked account from a hold that
@@ -298,21 +314,7 @@ async function sessionStateWithAssertion(
     : sql``;
   const { rows } = await db.execute<SessionStateRow>(sql`
     WITH state AS (
-      SELECT
-        bs.id, bs.account_id,
-        bs.idle_expires_at::text AS idle_expires_at, bs.expires_at::text AS expires_at,
-        bs.revoked_at::text AS revoked_at, bs.revoke_reason,
-        bs.handle_issued_at::text AS handle_issued_at,
-        bs.handle_auth_time::text AS handle_auth_time, bs.handle_amr::text[] AS handle_amr,
-        bs.sso_connection_id, bs.sso_organization_id,
-        bs.handle_step_up_purpose,
-        ${browserSessionLiveSql} AS session_live,
-        ${browserAccountActiveSql} AS account_active,
-        ${browserAccountHeldSql} AS account_held,
-        now()::text AS at,
-        ((bs.last_seen_at < now() - ${browserSessionTouchInterval}) IS TRUE) AS needs_touch,
-        (((bs.handle_amr @> array['passkey']::uts.auth_method[]) IS TRUE
-          AND (bs.handle_auth_time > now() - ${staffStepUpInterval}) IS TRUE)) AS fresh_passkey
+      SELECT ${sessionStateColumnsSql}
       FROM uts.browser_sessions AS bs
       INNER JOIN uts.accounts AS a ON a.id = bs.account_id
       WHERE bs.handle_hash = ${byteaParameter(handleHash)}
@@ -328,7 +330,39 @@ async function sessionStateWithAssertion(
     FROM (SELECT 1) AS anchor
     LEFT JOIN state AS s ON true
   `);
-  const row = rows[0];
+  const { state, proofAccepted } = mapSessionStateRow(rows[0]);
+  if (state === undefined) {
+    return {
+      state: undefined,
+      proofAccepted,
+      connectionLive: true,
+      subjectLocked: true,
+    };
+  }
+  // The snapshot statement itself takes the shared subject lock when requested, strictly before
+  // any caller row-lock statement, so that statement's projected authority fence takes a fresh
+  // READ COMMITTED snapshot after the lock is held.
+  const subjectLocked = rows[0]?.subject_locked ?? true;
+  // A dead original connection reads as ended here exactly as the issuer read answers. The
+  // unresolved case throws (see `originalConnectionLive`) so this transaction rolls back and
+  // the caller's assertion survives for the retry; under the prepared-hold mask the held
+  // answer already wins, so the check is skipped there.
+  const heldMask = state.sessionLive && !state.accountActive && state.accountHeld;
+  const connectionLive =
+    heldMask || !state.sessionLive
+      ? true
+      : originalConnectionLive(sessionSso, {
+          connection: state.session.ssoConnectionId,
+          organization: state.session.ssoOrganizationId,
+        });
+  return { state, proofAccepted, connectionLive, subjectLocked };
+}
+
+/** Maps one raw snapshot row to its typed state, or `undefined` when no session matched. */
+function mapSessionStateRow(row: SessionStateRow | undefined): {
+  state: BrowserSessionState | undefined;
+  proofAccepted: boolean;
+} {
   // A present session's NOT NULL columns cannot be null: the guard both proves that here and
   // narrows every required field, so the typed literal below needs no cast and a schema column
   // addition fails compilation until this mapping names it.
@@ -339,12 +373,7 @@ async function sessionStateWithAssertion(
     row.idle_expires_at === null ||
     row.expires_at === null
   ) {
-    return {
-      state: undefined,
-      proofAccepted: row?.proof_accepted ?? false,
-      connectionLive: true,
-      subjectLocked: true,
-    };
+    return { state: undefined, proofAccepted: row?.proof_accepted ?? false };
   }
   const session: BrowserSessionProjection = {
     id: row.id,
@@ -360,33 +389,18 @@ async function sessionStateWithAssertion(
     ssoOrganizationId: row.sso_organization_id,
     handleStepUpPurpose: row.handle_step_up_purpose,
   };
-  const state = {
-    session,
-    sessionLive: row.session_live ?? false,
-    accountActive: row.account_active ?? false,
-    accountHeld: row.account_held ?? false,
-    at: row.at ?? '',
-    needsTouch: row.needs_touch ?? false,
-    freshPasskey: row.fresh_passkey ?? false,
+  return {
+    state: {
+      session,
+      sessionLive: row.session_live ?? false,
+      accountActive: row.account_active ?? false,
+      accountHeld: row.account_held ?? false,
+      at: row.at ?? '',
+      needsTouch: row.needs_touch ?? false,
+      freshPasskey: row.fresh_passkey ?? false,
+    },
+    proofAccepted: row.proof_accepted,
   };
-  const proofAccepted = row.proof_accepted;
-  // The snapshot statement itself takes the shared subject lock when requested, strictly before
-  // any caller row-lock statement, so that statement's projected authority fence takes a fresh
-  // READ COMMITTED snapshot after the lock is held.
-  const subjectLocked = row.subject_locked ?? true;
-  // A dead original connection reads as ended here exactly as the issuer read answers. The
-  // unresolved case throws (see `originalConnectionLive`) so this transaction rolls back and
-  // the caller's assertion survives for the retry; under the prepared-hold mask the held
-  // answer already wins, so the check is skipped there.
-  const heldMask = state.sessionLive && !state.accountActive && state.accountHeld;
-  const connectionLive =
-    heldMask || !state.sessionLive
-      ? true
-      : originalConnectionLive(sessionSso, {
-          connection: session.ssoConnectionId,
-          organization: session.ssoOrganizationId,
-        });
-  return { state, proofAccepted, connectionLive, subjectLocked };
 }
 
 /**
@@ -430,10 +444,65 @@ export async function webSessionStateWithAssertion(
   );
 }
 
+/** Acquires the exclusive subject lock and returns the handle's account id in one statement. */
+async function lockWebSessionSubject(tx: UtsDb, handleHash: Uint8Array): Promise<string | null> {
+  const { rows } = await tx.execute<{ account_id: string }>(sql`
+    SELECT bs.account_id, pg_advisory_xact_lock(
+      hashtextextended('uts.subject:' || bs.account_id::text, 0)
+    ) AS locked
+    FROM uts.browser_sessions AS bs
+    WHERE bs.handle_hash = ${byteaParameter(handleHash)}
+  `);
+  return rows[0]?.account_id ?? null;
+}
+
 export async function lockWebSessionForWrite(tx: UtsDb, handleHash: Uint8Array) {
-  const accountId = await handleAccountId(tx, handleHash);
+  const accountId = await lockWebSessionSubject(tx, handleHash);
   if (accountId === null) return undefined;
-  await lockSubject(tx, accountId);
   const state = await webSessionState(tx, handleHash, 'update');
   return state?.session.accountId === accountId ? state : undefined;
+}
+
+/**
+ * The write-path lock and assertion spend: the exclusive subject lock follows the handle lookup
+ * in statement 1, then statement 2 takes the `FOR UPDATE OF bs` snapshot and spends the client
+ * assertion in one CTE. A live session masked by a prepared hold leaves the assertion unspent so
+ * the retry succeeds once the hold clears; unknown and ended handles still check the assertion.
+ */
+export async function lockWebSessionForWriteWithAssertion(
+  tx: UtsDb,
+  handleHash: Uint8Array,
+  assertion: AssertionUse
+): Promise<{ state: BrowserSessionState | undefined; proofAccepted: boolean }> {
+  const accountId = await lockWebSessionSubject(tx, handleHash);
+  if (accountId === null) {
+    const proofAccepted = await acceptClientAssertion(
+      tx,
+      assertion.jkt,
+      assertion.jti,
+      assertion.expiresAt
+    );
+    return { state: undefined, proofAccepted };
+  }
+  const { rows } = await tx.execute<SessionStateRow>(sql`
+    WITH state AS (
+      SELECT ${sessionStateColumnsSql}
+      FROM uts.browser_sessions AS bs
+      INNER JOIN uts.accounts AS a ON a.id = bs.account_id
+      WHERE bs.handle_hash = ${byteaParameter(handleHash)}
+        AND bs.account_id = ${accountId}
+      FOR UPDATE OF bs
+    ),
+    proof AS (
+      INSERT INTO uts.dpop_proofs (jkt, jti, expires_at)
+      SELECT ${byteaParameter(assertion.jkt)}, ${assertion.jti}, ${assertion.expiresAt.toISOString()}
+      WHERE NOT EXISTS (SELECT 1 FROM state WHERE session_live AND account_held)
+      ON CONFLICT (jkt, jti) DO NOTHING
+      RETURNING jti
+    )
+    SELECT s.*, EXISTS (SELECT 1 FROM proof) AS proof_accepted
+    FROM (SELECT 1) AS anchor
+    LEFT JOIN state AS s ON true
+  `);
+  return mapSessionStateRow(rows[0]);
 }

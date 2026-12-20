@@ -16,7 +16,11 @@ import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
 
 import { revokeWorkflowGrant } from '../workflow-grants/store';
 import { writeSessionAudit } from './session-audit';
-import { acceptClientAssertion, byteaParameter, lockWebSessionForWrite } from './session-queries';
+import {
+  acceptClientAssertion,
+  byteaParameter,
+  lockWebSessionForWriteWithAssertion,
+} from './session-queries';
 import type { DeviceRevokeResult, EndAllResult, EndResult, HandleInput } from './store';
 
 const endedAt = {
@@ -85,11 +89,13 @@ export async function endWebSession(tx: UtsDb, input: HandleInput): Promise<EndR
 
 export async function endAllWebSessions(tx: UtsDb, input: HandleInput): Promise<EndAllResult> {
   const { handleHash, assertion } = input;
-  const state = await lockWebSessionForWrite(tx, handleHash);
+  const { state, proofAccepted } = await lockWebSessionForWriteWithAssertion(
+    tx,
+    handleHash,
+    assertion
+  );
   if (state?.sessionLive && state.accountHeld) return { outcome: 'temporarily_unavailable' };
-  const { jkt, jti, expiresAt } = assertion;
-  if (!(await acceptClientAssertion(tx, jkt, jti, expiresAt)))
-    return { outcome: 'assertion_replay' };
+  if (!proofAccepted) return { outcome: 'assertion_replay' };
   if (!state) return { outcome: 'invalid_session' };
   const { session: named, sessionLive, accountActive } = state;
   if (sessionLive && accountActive) {
@@ -185,10 +191,13 @@ export async function revokeWebDevice(
   input: HandleInput & { sid: string }
 ): Promise<DeviceRevokeResult> {
   const { environment, sid, assertion } = input;
-  const state = await lockWebSessionForWrite(tx, input.handleHash);
+  const { state, proofAccepted } = await lockWebSessionForWriteWithAssertion(
+    tx,
+    input.handleHash,
+    assertion
+  );
   if (state?.sessionLive && state.accountHeld) return { outcome: 'temporarily_unavailable' };
-  if (!(await acceptClientAssertion(tx, assertion.jkt, assertion.jti, assertion.expiresAt)))
-    return { outcome: 'assertion_replay' };
+  if (!proofAccepted) return { outcome: 'assertion_replay' };
   if (!state?.sessionLive || !state.accountActive) return { outcome: 'invalid_session' };
   const caller = state.session;
   const grantsMatch = and(

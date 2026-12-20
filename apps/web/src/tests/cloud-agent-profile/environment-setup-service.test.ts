@@ -2121,12 +2121,32 @@ describe('cleanupSetupRuns', () => {
           const originalWhere = joined.where.bind(joined);
           jest.spyOn(joined, 'where').mockImplementationOnce(condition => {
             const result = originalWhere(condition);
-            const rows = result.then(async rows => {
-              discovered.resolve();
-              await released.promise;
-              return rows;
-            });
-            return rows as unknown as ReturnType<typeof joined.where>;
+            const delayed = (query: unknown): unknown => {
+              const chain = query as {
+                orderBy: (...args: unknown[]) => unknown;
+                limit: (...args: unknown[]) => unknown;
+                then: (
+                  onfulfilled?: ((value: unknown) => unknown) | null,
+                  onrejected?: ((reason: unknown) => unknown) | null
+                ) => Promise<unknown>;
+              };
+              return {
+                orderBy: (...args: unknown[]) => delayed(chain.orderBy(...args)),
+                limit: (...args: unknown[]) => delayed(chain.limit(...args)),
+                then: (
+                  onfulfilled?: ((value: unknown) => unknown) | null,
+                  onrejected?: ((reason: unknown) => unknown) | null
+                ) =>
+                  chain
+                    .then(async rows => {
+                      discovered.resolve();
+                      await released.promise;
+                      return rows;
+                    })
+                    .then(onfulfilled, onrejected),
+              };
+            };
+            return delayed(result) as unknown as ReturnType<typeof joined.where>;
           });
           return joined;
         });

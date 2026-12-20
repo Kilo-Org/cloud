@@ -14,6 +14,7 @@ import { inMemoryKmsSealer } from './kms-test-double';
 import { ENVIRONMENT_LIMITS, type EnvironmentOwner } from './environment-contracts';
 import type { EnvironmentTransaction } from './environment-service';
 import {
+  CLEANUP_STALE_DRAFT_LIMIT,
   cleanupSetupRuns,
   completeSetupRun,
   createSetupRunWithDraft,
@@ -947,6 +948,15 @@ describe('cleanupSetupRuns partial index predicate alignment', () => {
       innerJoin() {
         return this;
       }
+      leftJoin() {
+        return this;
+      }
+      orderBy() {
+        return this;
+      }
+      limit() {
+        return this;
+      }
       returning() {
         return this;
       }
@@ -1023,5 +1033,365 @@ describe('cleanupSetupRuns partial index predicate alignment', () => {
       }
     }
     expect(staleDraftPredicate?.params).toContain(true);
+  });
+});
+
+type CleanupStatement = {
+  kind: 'select' | 'update' | 'delete';
+  table: unknown;
+  forStrength?: string;
+  limit?: number;
+  returning?: boolean;
+  values?: Record<string, unknown>;
+  where?: { sql: string; params: unknown[] };
+  leftJoinTables?: unknown[];
+  inTransaction: boolean;
+};
+
+type CleanupFakeConfig = {
+  discoveryRows?: Array<{
+    runId: string;
+    userId: string | null;
+    organizationId: string | null;
+  }>;
+  lockedRuns?: CloudAgentEnvironmentSetupRun[];
+  lockedEnvironments?: CloudAgentEnvironment[];
+  lockedOrganizations?: Array<{ id: string; deletedAt: string | null }>;
+  abandonedCount?: number;
+  previousConfigurationsCleared?: number;
+  deleteResult?: unknown[];
+};
+
+function createCleanupFakeDatabase(config: CleanupFakeConfig = {}) {
+  const statements: CleanupStatement[] = [];
+  const dialect = new PgDialect();
+  let transactionCount = 0;
+  const queryWhere = (condition: unknown) =>
+    condition ? dialect.sqlToQuery(condition as SQL) : undefined;
+
+  const makeDb = (inTransaction: boolean) => {
+    class SelectQuery {
+      private table: unknown = undefined;
+      private forStrength: string | undefined = undefined;
+      private limitValue: number | undefined = undefined;
+      private condition: unknown = undefined;
+      private leftJoinTables: unknown[] = [];
+      constructor(private selection: unknown) {}
+      from(table: unknown) {
+        this.table = table;
+        return this;
+      }
+      innerJoin() {
+        return this;
+      }
+      leftJoin(table?: unknown) {
+        this.leftJoinTables.push(table);
+        return this;
+      }
+      where(condition?: unknown) {
+        this.condition = condition;
+        return this;
+      }
+      orderBy() {
+        return this;
+      }
+      limit(value: number) {
+        this.limitValue = value;
+        return this;
+      }
+      groupBy() {
+        return this;
+      }
+      for(strength: string) {
+        this.forStrength = strength;
+        return this;
+      }
+      private async run(): Promise<unknown[]> {
+        statements.push({
+          kind: 'select',
+          table: this.table,
+          forStrength: this.forStrength,
+          limit: this.limitValue,
+          where: queryWhere(this.condition),
+          leftJoinTables: this.leftJoinTables,
+          inTransaction,
+        });
+        if (this.table === cloud_agent_environment_setup_runs) {
+          if (this.forStrength === 'update') return config.lockedRuns ?? [];
+          if (!this.forStrength) return config.discoveryRows ?? [];
+        }
+        if (this.table === cloud_agent_environments && this.forStrength === 'update') {
+          return config.lockedEnvironments ?? [];
+        }
+        if (this.table === organizations && this.forStrength === 'share') {
+          return config.lockedOrganizations ?? [];
+        }
+        return [];
+      }
+      then<TResult1 = unknown[], TResult2 = never>(
+        onfulfilled?: ((value: unknown[]) => TResult1 | PromiseLike<TResult1>) | null,
+        onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
+      ): Promise<TResult1 | TResult2> {
+        return this.run().then(onfulfilled, onrejected);
+      }
+    }
+
+    class UpdateQuery {
+      private values: Record<string, unknown> = {};
+      private condition: unknown = undefined;
+      private returningFlag = false;
+      constructor(private table: unknown) {}
+      set(values: Record<string, unknown>) {
+        this.values = values;
+        return this;
+      }
+      where(condition?: unknown) {
+        this.condition = condition;
+        return this;
+      }
+      returning() {
+        this.returningFlag = true;
+        return this;
+      }
+      private async run(): Promise<unknown[]> {
+        statements.push({
+          kind: 'update',
+          table: this.table,
+          values: this.values,
+          returning: this.returningFlag,
+          where: queryWhere(this.condition),
+          inTransaction,
+        });
+        if (this.table !== cloud_agent_environment_setup_runs || inTransaction) return [];
+        if (this.returningFlag) {
+          if ('status' in this.values) {
+            return Array.from({ length: config.abandonedCount ?? 0 }, (_, index) => ({
+              id: `abandoned-${index}`,
+            }));
+          }
+          return Array.from({ length: config.previousConfigurationsCleared ?? 0 }, (_, index) => ({
+            id: `previous-${index}`,
+          }));
+        }
+        return [];
+      }
+      then<TResult1 = unknown[], TResult2 = never>(
+        onfulfilled?: ((value: unknown[]) => TResult1 | PromiseLike<TResult1>) | null,
+        onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
+      ): Promise<TResult1 | TResult2> {
+        return this.run().then(onfulfilled, onrejected);
+      }
+    }
+
+    class DeleteQuery {
+      private condition: unknown = undefined;
+      constructor(private table: unknown) {}
+      where(condition?: unknown) {
+        this.condition = condition;
+        return this;
+      }
+      returning() {
+        return this;
+      }
+      private async run(): Promise<unknown[]> {
+        statements.push({
+          kind: 'delete',
+          table: this.table,
+          where: queryWhere(this.condition),
+          inTransaction,
+        });
+        return config.deleteResult ?? [];
+      }
+      then<TResult1 = unknown[], TResult2 = never>(
+        onfulfilled?: ((value: unknown[]) => TResult1 | PromiseLike<TResult1>) | null,
+        onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
+      ): Promise<TResult1 | TResult2> {
+        return this.run().then(onfulfilled, onrejected);
+      }
+    }
+
+    return {
+      select: (selection?: unknown) => new SelectQuery(selection),
+      update: (table: unknown) => new UpdateQuery(table),
+      delete: (table: unknown) => new DeleteQuery(table),
+    };
+  };
+
+  const db = {
+    ...makeDb(false),
+    transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => {
+      transactionCount += 1;
+      return fn(makeDb(true));
+    },
+  };
+
+  return {
+    db: db as unknown as Parameters<typeof cleanupSetupRuns>[0],
+    statements,
+    transactionCount: () => transactionCount,
+    discoveryStatement: () =>
+      statements.find(
+        statement =>
+          statement.kind === 'select' &&
+          statement.table === cloud_agent_environment_setup_runs &&
+          !statement.forStrength
+      ),
+  };
+}
+
+const CLEANUP_NOW = new Date('2026-02-01T00:00:00.000Z');
+const CLEANUP_OLD = '2026-01-01T00:00:00.000Z';
+
+function cleanupRun(
+  index: number,
+  overrides: Partial<CloudAgentEnvironmentSetupRun> = {}
+): CloudAgentEnvironmentSetupRun {
+  return setupRunRow({
+    id: `run-${index}`,
+    owned_by_organization_id: ORG_ID,
+    owned_by_user_id: null,
+    draft_environment_id: `draft-${index}`,
+    status: 'failed',
+    updated_at: CLEANUP_OLD,
+    ...overrides,
+  });
+}
+
+function cleanupDraft(
+  index: number,
+  overrides: Partial<CloudAgentEnvironment> = {}
+): CloudAgentEnvironment {
+  return draftRow({
+    id: `draft-${index}`,
+    owned_by_organization_id: ORG_ID,
+    owned_by_user_id: null,
+    ...overrides,
+  });
+}
+
+describe('cleanupSetupRuns stale draft bounds and batching', () => {
+  test('bounds stale draft discovery and deletes candidates in bounded batches', async () => {
+    const fake = createCleanupFakeDatabase({
+      discoveryRows: [0, 1, 2].map(index => ({
+        runId: `run-${index}`,
+        userId: null,
+        organizationId: ORG_ID,
+      })),
+      lockedOrganizations: [activeOrganization()],
+      lockedRuns: [0, 1, 2].map(index => cleanupRun(index)),
+      lockedEnvironments: [0, 1, 2].map(index => cleanupDraft(index)),
+      deleteResult: [{ id: 'deleted' }],
+    });
+
+    const result = await cleanupSetupRuns(fake.db, CLEANUP_NOW, {
+      staleDraftLimit: 3,
+      staleDraftBatchSize: 2,
+    });
+
+    expect(result.draftsDeleted).toBe(2);
+    const discovery = fake.discoveryStatement();
+    expect(discovery?.limit).toBe(3);
+    expect(discovery?.leftJoinTables).toContain(organizations);
+    expect(fake.transactionCount()).toBe(2);
+
+    const txStatements = fake.statements.filter(statement => statement.inTransaction);
+    expect(
+      txStatements
+        .filter(statement => statement.kind === 'select')
+        .map(statement => statement.table)
+    ).toEqual([
+      organizations,
+      cloud_agent_environment_setup_runs,
+      cloud_agent_environments,
+      organizations,
+      cloud_agent_environment_setup_runs,
+      cloud_agent_environments,
+    ]);
+    expect(txStatements.filter(statement => statement.kind === 'update')).toHaveLength(2);
+    expect(txStatements.filter(statement => statement.kind === 'delete')).toHaveLength(2);
+  });
+
+  test('bounds discovery by default and filters soft-deleted organizations', async () => {
+    const fake = createCleanupFakeDatabase();
+
+    await cleanupSetupRuns(fake.db, CLEANUP_NOW);
+
+    const discovery = fake.discoveryStatement();
+    expect(discovery?.limit).toBe(CLEANUP_STALE_DRAFT_LIMIT);
+    expect(discovery?.limit).toBe(500);
+    expect(discovery?.leftJoinTables).toContain(organizations);
+    expect(discovery?.where?.sql).toContain('"organizations"."deleted_at" is null');
+    expect(fake.transactionCount()).toBe(0);
+  });
+
+  test('skips candidates whose organization was soft-deleted before the batch lock', async () => {
+    const fake = createCleanupFakeDatabase({
+      discoveryRows: [{ runId: 'run-0', userId: null, organizationId: ORG_ID }],
+      lockedOrganizations: [{ id: ORG_ID, deletedAt: CLEANUP_OLD }],
+      lockedRuns: [cleanupRun(0)],
+      lockedEnvironments: [cleanupDraft(0)],
+      deleteResult: [{ id: 'deleted' }],
+    });
+
+    const result = await cleanupSetupRuns(fake.db, CLEANUP_NOW, { staleDraftBatchSize: 10 });
+
+    expect(result.draftsDeleted).toBe(0);
+    expect(fake.transactionCount()).toBe(1);
+    expect(
+      fake.statements
+        .filter(statement => statement.inTransaction && statement.kind === 'select')
+        .map(statement => statement.table)
+    ).toEqual([organizations]);
+    expect(
+      fake.statements.filter(
+        statement =>
+          statement.inTransaction && (statement.kind === 'update' || statement.kind === 'delete')
+      )
+    ).toEqual([]);
+  });
+
+  test('re-verifies locked runs and drafts before deleting within a batch', async () => {
+    const fake = createCleanupFakeDatabase({
+      discoveryRows: [0, 1, 2, 3].map(index => ({
+        runId: `run-${index}`,
+        userId: null,
+        organizationId: ORG_ID,
+      })),
+      lockedOrganizations: [activeOrganization()],
+      lockedRuns: [
+        cleanupRun(0),
+        cleanupRun(1, { status: 'running' }),
+        cleanupRun(2),
+        cleanupRun(3, { owned_by_organization_id: null, owned_by_user_id: 'other-user' }),
+      ],
+      lockedEnvironments: [cleanupDraft(0), cleanupDraft(2, { is_draft: false })],
+      deleteResult: [{ id: 'deleted' }],
+    });
+
+    const result = await cleanupSetupRuns(fake.db, CLEANUP_NOW);
+
+    expect(result.draftsDeleted).toBe(1);
+    expect(fake.transactionCount()).toBe(1);
+    const txStatements = fake.statements.filter(statement => statement.inTransaction);
+    const draftLock = txStatements.find(
+      statement =>
+        statement.kind === 'select' &&
+        statement.table === cloud_agent_environments &&
+        statement.forStrength === 'update'
+    );
+    expect(draftLock?.where?.params).toEqual(expect.arrayContaining(['draft-0', 'draft-2']));
+    expect(draftLock?.where?.params).not.toContain('draft-1');
+    expect(draftLock?.where?.params).not.toContain('draft-3');
+
+    const bulkUpdate = txStatements.find(statement => statement.kind === 'update');
+    expect(bulkUpdate?.values).toMatchObject({ status: 'cancelled' });
+    expect(bulkUpdate?.where?.params).toEqual(expect.arrayContaining(['run-0']));
+    expect(bulkUpdate?.where?.params).not.toContain('run-1');
+    expect(bulkUpdate?.where?.params).not.toContain('run-2');
+    expect(bulkUpdate?.where?.params).not.toContain('run-3');
+
+    const bulkDelete = txStatements.find(statement => statement.kind === 'delete');
+    expect(bulkDelete?.where?.params).toEqual(expect.arrayContaining(['draft-0']));
+    expect(bulkDelete?.where?.params).not.toContain('draft-2');
   });
 });

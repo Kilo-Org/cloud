@@ -1434,7 +1434,7 @@ jurisdiction was a latency experiment, not a residency requirement, so hedged co
 stored outside the EU jurisdiction are accepted. Cloudflare requires a DLQ to share
 its source queue's [jurisdiction](https://developers.cloudflare.com/queues/configuration/data-location/#dead-letter-queues),
 so the hedge consumer dead-letters into the global DLQ, which queue preparation keeps
-at maximum [retention](#retention). The dead-letter alert does not watch
+at maximum [retention](#retention). The dead-letter alert watches
 `usage-ingest-processing-dlq`; see [Dead-letter alert](#dead-letter-alert).
 
 The hedge consumer stays attached, with batch 1, timeout 0, 20 retries, retry delay 60 and

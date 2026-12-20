@@ -197,6 +197,25 @@ describe('usage writer telemetry caller context', () => {
     expect(persist).toHaveBeenCalledTimes(1);
   });
 
+  it('emits unavailable timing on dependency failure diagnostics', async () => {
+    jest.mocked(Math.random).mockReturnValue(0);
+    persist.mockRejectedValue(
+      Object.assign(new Error('synthetic connection failure'), { code: '08006' })
+    );
+    const response = await POST(request('queue'));
+    expect(response.status).toBe(503);
+    const timings = [console.log, console.info, console.warn, console.error]
+      .flatMap(log => jest.mocked(log).mock.calls)
+      .map(([line]) => (typeof line === 'string' ? JSON.parse(line) : null))
+      .filter(line => line?.type === 'usage_record_timing');
+    expect(timings).toHaveLength(1);
+    expect(timings[0]).toMatchObject({
+      type: 'usage_record_timing',
+      usage_id: id,
+      outcome: 'unavailable',
+    });
+  });
+
   it('samples pool waiting during a slow write, not only at its endpoints', async () => {
     jest.useFakeTimers();
     try {

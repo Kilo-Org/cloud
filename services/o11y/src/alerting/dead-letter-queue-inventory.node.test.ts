@@ -8,8 +8,9 @@ import { DEAD_LETTER_QUEUE_NAMES } from './dead-letter-queue';
 const servicesDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 
 describe('production dead-letter queue inventory', () => {
-  it('watches every production dead_letter_queue declared in services/*/wrangler.jsonc', () => {
+  it('watches every unconsumed production dead_letter_queue declared in services/*/wrangler.jsonc', () => {
     const declared = new Set<string>();
+    const consumed = new Set<string>();
     for (const entry of readdirSync(servicesDir, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
       const configPath = join(servicesDir, entry.name, 'wrangler.jsonc');
@@ -19,11 +20,13 @@ describe('production dead-letter queue inventory', () => {
         { hideWarnings: true }
       );
       for (const consumer of config.queues?.consumers ?? []) {
+        if (consumer.queue) consumed.add(consumer.queue);
         if (consumer.dead_letter_queue) declared.add(consumer.dead_letter_queue);
       }
     }
 
+    const unconsumed = [...declared].filter(name => !consumed.has(name));
     expect(new Set(DEAD_LETTER_QUEUE_NAMES).size).toBe(DEAD_LETTER_QUEUE_NAMES.length);
-    expect([...declared].sort()).toEqual([...DEAD_LETTER_QUEUE_NAMES].sort());
+    expect(unconsumed.sort()).toEqual([...DEAD_LETTER_QUEUE_NAMES].sort());
   });
 });

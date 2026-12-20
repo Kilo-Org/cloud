@@ -261,7 +261,7 @@ function eventLoopLagMs() {
 
 export type UsageRecordTiming = {
   usageId: string;
-  outcome: 'recorded' | 'duplicate' | 'not_recorded';
+  outcome: 'recorded' | 'duplicate' | 'not_recorded' | 'unavailable';
   totalMs: number;
   phases: UsageRecordPhase[];
   poolBefore: PoolGauges;
@@ -381,7 +381,12 @@ export function isDependencyUnavailableError(error: unknown): boolean {
     ) {
       return true;
     }
-    if (DATABASE_UNAVAILABLE_MESSAGE.test(candidate.message)) return true;
+    // Drizzle wraps driver failures in `Failed query: <SQL>\nparams: <values>`, whose
+    // message includes user-controlled prompt and parameter text. Only the cause or
+    // another non-wrapper error may match on message.
+    const isDrizzleWrapper =
+      candidate.name === 'DrizzleQueryError' || candidate.message.startsWith('Failed query:');
+    if (!isDrizzleWrapper && DATABASE_UNAVAILABLE_MESSAGE.test(candidate.message)) return true;
     current = candidate.cause;
   }
   return false;

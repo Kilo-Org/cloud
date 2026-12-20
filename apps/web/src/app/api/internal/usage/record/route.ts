@@ -11,6 +11,7 @@ import {
   isDependencyUnavailableError,
   readPoolGauges,
   shouldEmitUsageRecordTiming,
+  type UsageRecordTiming,
 } from '@kilocode/web-shared/lib/ai-gateway/usage-record-diagnostics';
 
 /**
@@ -54,7 +55,7 @@ export async function POST(request: NextRequest): Promise<Response> {
     poolWaitingPeak = Math.max(poolWaitingPeak, gauges.waiting);
     return gauges;
   };
-  const reportTiming = (usageId: string, outcome: UsageRecordResponse['status']) => {
+  const reportTiming = (usageId: string, outcome: UsageRecordTiming['outcome']) => {
     const totalMs = timer.totalMs();
     if (!shouldEmitUsageRecordTiming(totalMs)) return;
     try {
@@ -137,6 +138,8 @@ export async function POST(request: NextRequest): Promise<Response> {
     );
   } catch (error) {
     if (isDependencyUnavailableError(error)) {
+      timer.mark('write');
+      reportTiming(core.id, 'unavailable');
       console.error('usage record write failed: dependency unavailable', {
         usageId: core.id,
         error_name: error instanceof Error ? error.name : typeof error,

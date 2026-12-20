@@ -1,4 +1,4 @@
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import { Buffer } from 'node:buffer';
 import type { UtsDb } from '../db/client';
 import { auditEvents } from '../db/schema';
@@ -24,7 +24,11 @@ export async function auditClientId(clientId: string): Promise<string> {
   return `sha256:${base64url(await sha256(clientId))}`;
 }
 
-function auditInsertRow(eventId: string, input: AuditWrite) {
+export function auditEventJson(
+  eventId: string,
+  input: AuditWrite,
+  attributes: SQL = sql`${JSON.stringify(input.attributes)}::jsonb`
+) {
   const envelope = {
     specversion: '1.0',
     id: eventId,
@@ -39,11 +43,14 @@ function auditInsertRow(eventId: string, input: AuditWrite) {
       ...(input.outcomeDetail != null ? { outcomeDetail: input.outcomeDetail } : {}),
     },
   };
-  return sql`(${eventId}, ${input.type}, ${input.accountId},
-      jsonb_set(${JSON.stringify(envelope)}::jsonb, '{data,attributes}',
-        jsonb_strip_nulls(${JSON.stringify(input.attributes)}::jsonb)) || jsonb_build_object(
-          'time', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
-        ))`;
+  return sql`jsonb_set(${JSON.stringify(envelope)}::jsonb, '{data,attributes}',
+      jsonb_strip_nulls(${attributes})) || jsonb_build_object(
+        'time', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+      )`;
+}
+
+function auditInsertRow(eventId: string, input: AuditWrite) {
+  return sql`(${eventId}, ${input.type}, ${input.accountId}, ${auditEventJson(eventId, input)})`;
 }
 
 /** Inserts into the caller's transaction; the database supplies time, xid, identity and shard. */

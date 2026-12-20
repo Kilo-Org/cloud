@@ -31,7 +31,7 @@ async function recordSignIn(tx: UtsDb, input: SignIn): Promise<void> {
     city: input.city ?? undefined,
     methods: input.amr,
   });
-  await tx.execute(sql`
+  const { rows } = await tx.execute<{ needs_prune: boolean }>(sql`
     WITH baseline AS (
       SELECT (
         EXISTS (SELECT 1 FROM ${knownNetworks} WHERE account_id = ${accountId})
@@ -96,8 +96,12 @@ async function recordSignIn(tx: UtsDb, input: SignIn): Promise<void> {
       FROM device_new, network_new
       RETURNING 1
     )
-    SELECT 1 FROM inserted_sign_in
+    SELECT EXISTS (
+      SELECT 1 FROM ${signIns} WHERE account_id = ${accountId} OFFSET 49 LIMIT 1
+    ) AS needs_prune
+    FROM inserted_sign_in
   `);
+  if (rows[0]?.needs_prune !== true) return;
   await tx.execute(sql`
     DELETE FROM ${signIns} WHERE id IN (
       SELECT id FROM ${signIns} WHERE account_id = ${accountId}

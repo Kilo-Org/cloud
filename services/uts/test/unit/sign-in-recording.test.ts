@@ -11,13 +11,16 @@ import { recordBrowserSignIn, recordDeviceSignIn } from '../../src/notices/sign-
 
 const dialect = new PgDialect();
 
-function fakeTx() {
+function fakeTx(needsPrune = false) {
   const queries: { sql: string; params: unknown[] }[] = [];
   const selects: unknown[][] = [];
   const tx = {
     execute: async (query: SQL) => {
       queries.push(dialect.sqlToQuery(query));
-      return { rows: [], fields: [], rowCount: 0, command: 'WITH' };
+      const rows = /needs_prune/i.test(queries[queries.length - 1].sql)
+        ? [{ needs_prune: needsPrune }]
+        : [];
+      return { rows, fields: [], rowCount: rows.length, command: 'WITH' };
     },
     select: (...args: unknown[]) => {
       selects.push(args);
@@ -61,15 +64,14 @@ describe('sign-in recording', () => {
     await recordDeviceSignIn(tx, deviceRow);
 
     expect(selects).toEqual([]);
-    expect(queries).toHaveLength(2);
-    const [compiled, prune] = queries;
+    expect(queries).toHaveLength(1);
+    const [compiled] = queries;
     expect(compiled.sql).toContain('WITH baseline AS');
     expect(compiled.sql).toContain('ON CONFLICT (account_id, device_key)');
     expect(compiled.sql).toContain('ON CONFLICT (account_id, network_key)');
     expect(compiled.sql).toMatch(/FROM inserted_sign_in\s*$/);
+    expect(compiled.sql).toContain('needs_prune');
     expect(compiled.sql).not.toContain('DELETE FROM');
-    expect(prune.sql).toContain('DELETE FROM');
-    expect(prune.sql).toContain('OFFSET 50');
     expect(compiled.params).toContain('Kilo CLI 1.2.3');
     expect(compiled.params).toContain('linux');
     expect(compiled.params).toContain('198.51.100.7');
@@ -95,10 +97,10 @@ describe('sign-in recording', () => {
     await recordBrowserSignIn(tx, browserRow);
 
     expect(selects).toEqual([]);
-    expect(queries).toHaveLength(2);
-    const [compiled, prune] = queries;
+    expect(queries).toHaveLength(1);
+    const [compiled] = queries;
     expect(compiled.sql).toContain('WITH baseline AS');
-    expect(prune.sql).toContain('DELETE FROM');
+    expect(compiled.sql).not.toContain('DELETE FROM');
     const details = compiled.params.find(
       value => typeof value === 'string' && value.startsWith('{"sessionKind"')
     );
@@ -112,6 +114,18 @@ describe('sign-in recording', () => {
       methods: ['oauth'],
     });
     expect(JSON.stringify(parsed)).not.toContain('Mozilla');
+  });
+
+  it('prunes sign-ins only when the consolidated CTE reports fifty existing rows', async () => {
+    const { tx, queries } = fakeTx(true);
+    await recordBrowserSignIn(tx, browserRow);
+
+    expect(queries).toHaveLength(2);
+    const [compiled, prune] = queries;
+    expect(compiled.sql).toContain('needs_prune');
+    expect(compiled.sql).not.toContain('DELETE FROM');
+    expect(prune.sql).toContain('DELETE FROM');
+    expect(prune.sql).toContain('OFFSET 50');
   });
 
   it('skips both guarded cases with zero queries', async () => {

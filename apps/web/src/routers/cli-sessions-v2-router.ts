@@ -149,7 +149,6 @@ import {
 import { workspaceTabProcedures } from '@/lib/cloud-agent/workspace-tab-state';
 import { after } from 'next/server';
 import {
-  sessionAssociatedPr,
   associatedPrSchema,
   formatAssociatedPr,
   parseGitHubPrUrl,
@@ -157,6 +156,11 @@ import {
   type AssociatedPrRow,
   type SessionPrFields,
 } from '@/lib/session-associated-pr';
+import {
+  sessionAssociatedPr,
+  selectSessionAssociatedPrColumns,
+  selectSessionAssociatedPrRefreshColumns,
+} from '@kilocode/db';
 
 import {
   changeWatchPr,
@@ -471,20 +475,7 @@ const commonSessionFields = {
  */
 const commonSessionFieldsWithPr = {
   ...commonSessionFields,
-  pr_url: sessionAssociatedPr.pr_url,
-  pr_number: sessionAssociatedPr.pr_number,
-  pr_state: sessionAssociatedPr.pr_state,
-  pr_title: sessionAssociatedPr.pr_title,
-  pr_head_sha: sessionAssociatedPr.pr_head_sha,
-  pr_observations: sessionAssociatedPr.pr_observations,
-  pr_last_synced_at: sessionAssociatedPr.pr_last_synced_at,
-  pr_review_decision: sessionAssociatedPr.pr_review_decision,
-  review_decision_pending: sessionAssociatedPr.review_decision_pending,
-  pr_base_ref: sessionAssociatedPr.pr_base_ref,
-  stack_number: sessionAssociatedPr.stack_number,
-  stack_position: sessionAssociatedPr.stack_position,
-  stack_size: sessionAssociatedPr.stack_size,
-  pr_from_workspace: sessionAssociatedPr.pr_from_workspace,
+  ...selectSessionAssociatedPrColumns(sessionAssociatedPr),
   // Session's own stored PR link (distinct names so they never collide with
   // the cache aliases above).
   session_pr_platform: cli_sessions_v2.platform,
@@ -2524,16 +2515,7 @@ export const cliSessionsV2Router = createTRPCRouter({
         .select({
           session: cli_sessions_v2,
           ...latestRunFields,
-          pr_url: sessionAssociatedPr.pr_url,
-          pr_number: sessionAssociatedPr.pr_number,
-          pr_state: sessionAssociatedPr.pr_state,
-          pr_title: sessionAssociatedPr.pr_title,
-          pr_head_sha: sessionAssociatedPr.pr_head_sha,
-          pr_observations: sessionAssociatedPr.pr_observations,
-          pr_last_synced_at: sessionAssociatedPr.pr_last_synced_at,
-          pr_review_decision: sessionAssociatedPr.pr_review_decision,
-          review_decision_pending: sessionAssociatedPr.review_decision_pending,
-          pr_from_workspace: sessionAssociatedPr.pr_from_workspace,
+          ...selectSessionAssociatedPrColumns(sessionAssociatedPr),
         })
         .from(cli_sessions_v2)
         .leftJoinLateral(sessionAssociatedPr, sql`true`)
@@ -2645,18 +2627,7 @@ export const cliSessionsV2Router = createTRPCRouter({
             git_url: session.git_url,
             pr_link_verified_at: session.pr_link_verified_at,
           },
-          {
-            pr_url: row.pr_url,
-            pr_number: row.pr_number,
-            pr_state: row.pr_state,
-            pr_title: row.pr_title,
-            pr_head_sha: row.pr_head_sha,
-            pr_observations: row.pr_observations,
-            pr_last_synced_at: row.pr_last_synced_at,
-            pr_review_decision: row.pr_review_decision,
-            review_decision_pending: row.review_decision_pending,
-            pr_from_workspace: row.pr_from_workspace,
-          }
+          row
         ),
       };
     }),
@@ -2693,23 +2664,8 @@ export const cliSessionsV2Router = createTRPCRouter({
       const [row] = await db
         .select({
           session: cli_sessions_v2,
-          pr_url: sessionAssociatedPr.pr_url,
-          pr_number: sessionAssociatedPr.pr_number,
-          pr_state: sessionAssociatedPr.pr_state,
-          pr_title: sessionAssociatedPr.pr_title,
-          pr_head_sha: sessionAssociatedPr.pr_head_sha,
-          pr_observations: sessionAssociatedPr.pr_observations,
-          pr_last_synced_at: sessionAssociatedPr.pr_last_synced_at,
-          pr_review_decision: sessionAssociatedPr.pr_review_decision,
-          review_decision_pending: sessionAssociatedPr.review_decision_pending,
-          pr_from_workspace: sessionAssociatedPr.pr_from_workspace,
-          cache_updated_at: sessionAssociatedPr.updated_at,
-          cache_git_url: sessionAssociatedPr.git_url,
-          cache_git_branch: sessionAssociatedPr.git_branch,
-          pr_base_ref: sessionAssociatedPr.pr_base_ref,
-          stack_number: sessionAssociatedPr.stack_number,
-          stack_position: sessionAssociatedPr.stack_position,
-          stack_size: sessionAssociatedPr.stack_size,
+          ...selectSessionAssociatedPrColumns(sessionAssociatedPr),
+          ...selectSessionAssociatedPrRefreshColumns(sessionAssociatedPr),
         })
         .from(cli_sessions_v2)
         .leftJoinLateral(sessionAssociatedPr, sql`true`)

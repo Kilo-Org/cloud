@@ -35,6 +35,7 @@ import { createSessionManagementHandlers } from './session-management.js';
 import { parseSessionMetadata } from '../../persistence/session-metadata.js';
 import { getSessionAuxiliaryMetadata } from '../../session/session-auxiliary-metadata.js';
 import { logger } from '../../logger.js';
+import { cloudSessionMetadataSchema } from '@kilocode/cloud-agent-sdk/schemas';
 
 const sessionId = 'workspace_12345678-1234-1234-1234-123456789abc';
 const kiloSessionId = 'ses_native';
@@ -60,9 +61,14 @@ function catalogRow() {
     pr_state: 'open' as string | null,
     pr_title: 'Verified pull request',
     pr_head_sha: 'abc123',
+    pr_observations: null as unknown,
     pr_last_synced_at: timestamp as string | null,
     pr_review_decision: 'approved' as string | null,
     review_decision_pending: false,
+    pr_base_ref: null as string | null,
+    stack_number: null as number | null,
+    stack_position: null as number | null,
+    stack_size: null as number | null,
     pr_from_workspace: false as boolean | null,
   };
 }
@@ -861,6 +867,47 @@ describe('getSession safe auxiliary metadata', () => {
     expect(result).toMatchObject({ profileId: 'profile-123' });
   });
 
+  it('round-trips an enriched getSession response through the SDK decoder and accepts legacy payloads', async () => {
+    const harness = setup();
+    const result = await harness.caller.getSession({ cloudAgentSessionId: sessionId });
+    expect(result.associatedPr).toMatchObject({
+      url: 'https://github.com/acme/repo/pull/7',
+      number: 7,
+      state: 'open',
+      reviewDecision: 'approved',
+      lastSyncedAt: '2026-04-29T01:16:12.945Z',
+      platform: 'github',
+      baseRef: null,
+      stackNumber: null,
+      stackPosition: null,
+      stackSize: null,
+    });
+
+    const decoded = cloudSessionMetadataSchema.parse({
+      sessionId: result.sessionId,
+      associatedPr: result.associatedPr,
+    });
+    expect(decoded.associatedPr).toEqual(result.associatedPr);
+
+    const legacy = cloudSessionMetadataSchema.parse({
+      sessionId: result.sessionId,
+      associatedPr: {
+        url: 'https://github.com/acme/repo/pull/7',
+        number: 7,
+        state: 'open',
+        title: 'Legacy payload',
+        headSha: null,
+        lastSyncedAt: '2026-04-29T01:16:12.945Z',
+        reviewDecision: null,
+        reviewDecisionPending: true,
+      },
+    });
+    expect(legacy.associatedPr).toMatchObject({
+      title: 'Legacy payload',
+      reviewDecisionPending: true,
+    });
+  });
+
   it('preserves safe auxiliary metadata alongside DO title and cost', async () => {
     const harness = setup();
     const result = await harness.caller.getSession({ cloudAgentSessionId: sessionId });
@@ -1164,6 +1211,164 @@ describe('getSessionAuxiliaryMetadata', () => {
       expect(result?.associatedPr?.reviewDecision).toBe(
         decision === 'unexpected' ? null : decision
       );
+    }
+  );
+
+  it('returns enriched live cache fields with PostgreSQL timestamps normalized to UTC ISO', async () => {
+    const head = 'b'.repeat(40);
+    const row = catalogRow();
+    row.session.pr_url = 'https://github.com/acme/repo/pull/7/files?view=1#diff';
+    row.pr_head_sha = head;
+    row.pr_observations = {
+      version: 1,
+      headSha: head,
+      checks: [
+        {
+          key: 'check:1:test',
+          id: '1',
+          attempt: 1,
+          at: null,
+          phase: 2,
+          failed: false,
+          outcome: 'passed',
+        },
+      ],
+      threads: [],
+      threadsObserved: false,
+      threadsUnknown: false,
+      checksTruncated: false,
+      threadsTruncated: false,
+      checksObserved: true,
+      checksComplete: true,
+    };
+    row.pr_base_ref = 'main';
+    row.stack_number = 4;
+    row.stack_position = 2;
+    row.stack_size = 5;
+    const result = await getSessionAuxiliaryMetadata(database([row]).db, input);
+    expect(result?.associatedPr).toEqual({
+      url: row.pr_url,
+      number: 7,
+      state: 'open',
+      title: 'Verified pull request',
+      headSha: head,
+      observations: {
+        checks: {
+          total: 1,
+          failed: 0,
+          passed: 1,
+          pending: 0,
+          skipped: 0,
+          unknown: 0,
+          complete: true,
+        },
+        unresolvedThreads: null,
+        truncated: false,
+      },
+      lastSyncedAt: '2026-04-29T01:16:12.945Z',
+      reviewDecision: 'approved',
+      reviewDecisionPending: false,
+      platform: 'github',
+      baseRef: 'main',
+      stackNumber: 4,
+      stackPosition: 2,
+      stackSize: 5,
+    });
+  });
+
+  it('returns an enriched pending partial with no borrowed cache fields', async () => {
+    const row = catalogRow();
+    row.session.pr_url = 'https://github.com/acme/repo/pull/7/files';
+    row.pr_url = 'https://github.com/acme/repo/pull/8';
+    row.pr_observations = {
+      version: 1,
+      headSha: 'abc123',
+      checks: [],
+      threads: [],
+      threadsObserved: true,
+      threadsUnknown: false,
+      checksTruncated: false,
+      threadsTruncated: false,
+      unavailable: ['reviews'],
+    };
+    row.pr_base_ref = 'main';
+    row.stack_number = 4;
+    row.stack_position = 2;
+    row.stack_size = 5;
+    const result = await getSessionAuxiliaryMetadata(database([row]).db, input);
+    expect(result?.associatedPr).toEqual({
+      url: row.session.pr_url,
+      number: 7,
+      state: 'unknown',
+      title: null,
+      headSha: null,
+      observations: null,
+      lastSyncedAt: '2026-04-29T01:16:12.945Z',
+      reviewDecision: null,
+      reviewDecisionPending: true,
+      platform: 'github',
+      baseRef: null,
+      stackNumber: null,
+      stackPosition: null,
+      stackSize: null,
+    });
+  });
+
+  it.each([
+    ['https://github.com/acme.corp/repo/pull/7/files', 'https://github.com/acme.corp/repo/pull/7'],
+    ['https://github.com/acme/repo[1]/pull/7/files', 'https://github.com/acme/repo[1]/pull/7'],
+  ])(
+    'never matches malformed GitHub coordinates %s against cache URL %s',
+    async (sessionUrl, cacheUrl) => {
+      const row = catalogRow();
+      row.session.pr_url = sessionUrl;
+      row.pr_url = cacheUrl;
+      row.pr_title = 'Unrelated cache title';
+      row.pr_state = 'open';
+      row.pr_review_decision = 'approved';
+      row.pr_observations = {
+        version: 1,
+        headSha: 'abc123',
+        checks: [
+          {
+            key: 'check:1:test',
+            id: '1',
+            attempt: 1,
+            at: null,
+            phase: 2,
+            failed: false,
+            outcome: 'passed',
+          },
+        ],
+        threads: [],
+        threadsObserved: false,
+        threadsUnknown: false,
+        checksTruncated: false,
+        threadsTruncated: false,
+        checksObserved: true,
+        checksComplete: true,
+      };
+      row.pr_base_ref = 'main';
+      row.stack_number = 4;
+      row.stack_position = 2;
+      row.stack_size = 5;
+      const result = await getSessionAuxiliaryMetadata(database([row]).db, input);
+      expect(result?.associatedPr).toEqual({
+        url: sessionUrl,
+        number: 7,
+        state: 'unknown',
+        title: null,
+        headSha: null,
+        observations: null,
+        lastSyncedAt: '2026-04-29T01:16:12.945Z',
+        reviewDecision: null,
+        reviewDecisionPending: true,
+        platform: 'github',
+        baseRef: null,
+        stackNumber: null,
+        stackPosition: null,
+        stackSize: null,
+      });
     }
   );
 });

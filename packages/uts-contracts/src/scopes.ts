@@ -234,7 +234,10 @@ export const KILO_EXTENSION_ORG_AGENT_SCOPES = [
 
 /** The audience of Kilo MCP (`services/kilo-mcp`), the resource server of MCP clients. */
 export const KILO_MCP_AUDIENCE = 'kilo-mcp';
-/** Read the Kilo tool catalog through Kilo MCP; the one scope an MCP client asks for. */
+/**
+ * Read the Kilo tool catalog through Kilo MCP. One of the scopes Kilo MCP advertises, alongside
+ * catalog invoke and optional org pending interactions; it delegates to `kilo-api:mcp.read`.
+ */
 export const KILO_MCP_CATALOG_READ_SCOPE = 'kilo-mcp:catalog.read';
 /**
  * The Kilo API reads that Kilo MCP makes for its subject (design 5.9): the tool catalog and the

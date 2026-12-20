@@ -456,6 +456,47 @@ describe('createModelsByProviderIndexLoader', () => {
     await expect(getProviderSlugsForModel(FREE_MODEL)).resolves.toEqual(new Set(['nvidia']));
   });
 
+  it('fetches model-id overrides once per batch and applies them to alias targets', async () => {
+    const alias = '~anthropic/latest';
+    const snapshot = makeSnapshot();
+    snapshot.providers = ['anthropic', 'google-vertex', 'novita'].map(slug => ({
+      name: slug,
+      displayName: slug,
+      slug,
+      dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+      models: [snapshotModel(alias, 'standard'), snapshotModel(OVERRIDDEN_MODEL, 'standard')],
+    }));
+    let overrideReads = 0;
+    const { getProviderSlugsForModels } = createModelsByProviderIndexLoader({
+      fetchSnapshot: async () => snapshot,
+      fetchOpenRouterModels: async () => ({
+        ...storedModels,
+        [alias]: { ...storedModel(alias, []), alias_target: { slug: OVERRIDDEN_MODEL } },
+        [OVERRIDDEN_MODEL]: storedModel(OVERRIDDEN_MODEL, ['anthropic']),
+      }),
+      fetchVercelModels: async () => ({
+        [OVERRIDDEN_VERCEL_MODEL]: {
+          ...storedModel(OVERRIDDEN_VERCEL_MODEL, []),
+          endpoints: [{ provider_name: 'vertexAnthropic' }],
+        },
+      }),
+      fetchVercelModelIdOverrides: async () => {
+        overrideReads += 1;
+        return new Map([[OVERRIDDEN_MODEL, OVERRIDDEN_VERCEL_MODEL]]);
+      },
+      ttlMs: 60_000,
+      nowMs: () => 0,
+    });
+
+    await expect(getProviderSlugsForModels([alias, alias, OVERRIDDEN_MODEL])).resolves.toEqual(
+      new Map([
+        [alias, new Set(['anthropic', 'google-vertex'])],
+        [OVERRIDDEN_MODEL, new Set(['anthropic', 'google-vertex'])],
+      ])
+    );
+    expect(overrideReads).toBe(1);
+  });
+
   it('maps model and provider IDs when retaining Vercel endpoints', async () => {
     const modelId = OVERRIDDEN_MODEL;
     const vercelModelId = OVERRIDDEN_VERCEL_MODEL;

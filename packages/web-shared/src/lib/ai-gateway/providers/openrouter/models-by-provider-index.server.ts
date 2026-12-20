@@ -1,7 +1,8 @@
 import { modelsByProvider } from '@kilocode/db/schema';
-import type {
-  GatewayModelMap,
-  GatewayModelWithEndpoints,
+import {
+  getOpenRouterAliasTarget,
+  type GatewayModelMap,
+  type GatewayModelWithEndpoints,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -17,7 +18,11 @@ import {
   normalizeVercelInferenceProviderIdForRouting,
   openRouterToVercelInferenceProviderId,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
-import { mapModelIdToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
+import {
+  getVercelModelIdOverrides,
+  mapResolvedModelIdToVercel,
+  type VercelModelIdOverrides,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { modelTrains } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/model-data-policy';
 import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 import { desc } from 'drizzle-orm';
@@ -43,6 +48,7 @@ export type ProviderIndexLoaderOptions = {
   fetchSnapshot: FetchModelsByProviderSnapshot;
   fetchOpenRouterModels: () => Promise<GatewayModelMap>;
   fetchVercelModels: () => Promise<GatewayModelMap>;
+  fetchVercelModelIdOverrides?: () => Promise<VercelModelIdOverrides>;
   ttlMs: number;
   nowMs: () => number;
 };
@@ -226,33 +232,31 @@ export function createModelsByProviderIndexLoader(options: ProviderIndexLoaderOp
   async function getProviderSlugsForModels(
     modelIds: readonly string[]
   ): Promise<ReadonlyMap<string, ReadonlySet<string>>> {
-    const modelIdsToResolve = [...new Set(modelIds)];
-    const [index, storedModels, vercelModels, vercelIdEntries] = await Promise.all([
+    const fetchVercelModelIdOverrides =
+      options.fetchVercelModelIdOverrides ?? getVercelModelIdOverrides;
+    const [index, storedModels, vercelModels, vercelModelIdOverrides] = await Promise.all([
       loadIndex(),
       options.fetchOpenRouterModels(),
       options.fetchVercelModels(),
-      Promise.all(
-        modelIdsToResolve.map(async (modelId): Promise<readonly [string, string]> => {
-          return [modelId, await mapModelIdToVercel(modelId)];
-        })
-      ),
+      fetchVercelModelIdOverrides(),
     ]);
-    // Every id resolves in the batch above, so the loop body below is synchronous.
-    const vercelIdByModel: ReadonlyMap<string, string> = new Map(vercelIdEntries);
     const providersByModel = new Map<string, ReadonlySet<string>>();
-    for (const [modelId, vercelModelId] of vercelIdByModel) {
+    for (const modelId of modelIds) {
+      if (providersByModel.has(modelId)) continue;
       const snapshotProviderSlugs = index.get(normalizeModelId(modelId));
       if (!snapshotProviderSlugs) {
         providersByModel.set(modelId, new Set());
         continue;
       }
       // Alias rows may have no endpoint tags. Narrow the family using the exact pinned variant.
-      const targetId = modelId.startsWith('~')
-        ? storedModels[modelId]?.alias_target?.slug
-        : undefined;
+      const aliasTargetId = getOpenRouterAliasTarget(storedModels, modelId);
+      const vercelModelId = mapResolvedModelIdToVercel(
+        aliasTargetId ?? modelId,
+        vercelModelIdOverrides
+      );
       const openRouterProviderSlugs = narrowProviderSlugsToVariant(
         snapshotProviderSlugs,
-        storedModels[targetId ?? modelId]
+        storedModels[aliasTargetId ?? modelId]
       );
       const vercelModel = vercelModels[vercelModelId];
       const vercelProviders = new Set(

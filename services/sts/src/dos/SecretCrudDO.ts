@@ -2,6 +2,8 @@ import { DurableObject } from 'cloudflare:workers';
 import {
   APPROVAL_CHALLENGE_TTL_MS,
   MAX_ACTIVE_REQUESTS_PER_REQUESTER,
+  SECRET_CHANGE_REQUEST_ACTIVE_STATUSES,
+  SecretChangeRequestStatusSchema,
   type SecretChangeOperation,
   type SecretChangeReasonCode,
   type SecretChangeRequestView,
@@ -120,7 +122,11 @@ function fromStored(row: StoredRow): StoredChangeRow {
   const change = Object.fromEntries(
     SECRET_CHANGE_FIELD_NAMES.map(field => [
       field,
-      row[SECRET_CHANGE_FIELD_COLUMNS[field][0] as keyof StoredRow],
+      field === 'status'
+        ? SecretChangeRequestStatusSchema.parse(
+            row[SECRET_CHANGE_FIELD_COLUMNS[field][0] as keyof StoredRow]
+          )
+        : row[SECRET_CHANGE_FIELD_COLUMNS[field][0] as keyof StoredRow],
     ])
   ) as unknown as SecretChangeRow;
   return {
@@ -131,7 +137,9 @@ function fromStored(row: StoredRow): StoredChangeRow {
   };
 }
 
-const ACTIVE_STATUSES = `('pending_approvals', 'approved_awaiting_write', 'executing')`;
+const ACTIVE_STATUSES = `(${SECRET_CHANGE_REQUEST_ACTIVE_STATUSES.map(status => `'${status}'`).join(
+  ', '
+)})`;
 const LEGACY_EXECUTED_READBACK_WINDOW_MS = 60_000;
 
 const WORKER_AUDIT_ACTIONS: Partial<Record<SecretCrudAuditAction, true>> = {

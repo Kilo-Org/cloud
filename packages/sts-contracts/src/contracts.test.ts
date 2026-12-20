@@ -41,7 +41,11 @@ import {
   type BotKeyRecord,
 } from './index';
 import { InternalReadProxyManageResultSchema } from './internal-read-proxy';
-import { SecretCrudResultSchema } from './secret-crud';
+import {
+  SECRET_CHANGE_REQUEST_ACTIVE_STATUSES,
+  SECRET_CHANGE_REQUEST_STATUSES,
+  SecretCrudResultSchema,
+} from './secret-crud';
 import { MintResultSchema } from './token';
 import {
   FEED_HEAD_TYPE,
@@ -401,5 +405,20 @@ describe('UTS verification contract', () => {
         )
       ).toThrow('malformed incomplete-signers header');
     }
+  });
+});
+
+describe('secret CRUD lifecycle contract', () => {
+  it('derives the active status subset from the canonical lifecycle enum', () => {
+    expect(SECRET_CHANGE_REQUEST_ACTIVE_STATUSES).toEqual([
+      'pending_approvals',
+      'approved_awaiting_write',
+      'executing',
+    ]);
+    expect(
+      SECRET_CHANGE_REQUEST_ACTIVE_STATUSES.every(status =>
+        SECRET_CHANGE_REQUEST_STATUSES.includes(status)
+      )
+    ).toBe(true);
   });
 });

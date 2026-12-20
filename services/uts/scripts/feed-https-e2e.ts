@@ -44,12 +44,12 @@ import { compactVerify, decodeProtectedHeader, importJWK } from 'jose';
 import pg from 'pg';
 import { z } from 'zod';
 import { isLoopbackHost } from './connection';
+import { localDatabaseUrl } from './e2e-store';
 import { startFakeSts } from './fake-sts';
 
 const loopbackHttpUrl = z.url({ protocol: /^http$/ }).refine(url => isLoopbackHost(new URL(url)));
 const feedUrl = loopbackHttpUrl.parse(process.env.UTS_E2E_FEED_URL);
-const adminUrl = z.url().parse(process.env.UTS_E2E_ADMIN_URL);
-if (!isLoopbackHost(new URL(adminUrl))) throw new Error('the end-to-end run uses a local database');
+const adminUrl = localDatabaseUrl('UTS_E2E_ADMIN_URL').toString();
 const sts = await startFakeSts(z.coerce.number().int().parse(process.env.UTS_E2E_STS_PORT));
 
 /** The steady window the library runs in, and the pause between its record checks. */

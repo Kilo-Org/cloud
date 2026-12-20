@@ -11,6 +11,7 @@ import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jos
 import pg from 'pg';
 import { z } from 'zod';
 import { isLoopbackHost } from './connection';
+import { localDatabaseUrl } from './e2e-store';
 
 // Run from services/uts with a migrated local identity store, the local Hyperdrive URLs,
 // UTS_E2E_ADMIN_URL, UTS_E2E_BASE_URL and a free UTS_E2E_INSPECTOR_PORT. Own the database and ports.
@@ -21,21 +22,13 @@ const inspector = z.coerce
   .min(1024)
   .max(65535)
   .parse(process.env.UTS_E2E_INSPECTOR_PORT);
-const adminUrl = z.url().parse(process.env.UTS_E2E_ADMIN_URL);
-const adminEndpoint = new URL(adminUrl);
-assert.ok(isLoopbackHost(adminEndpoint) && adminEndpoint.search === '');
+const adminEndpoint = localDatabaseUrl('UTS_E2E_ADMIN_URL');
+const adminUrl = adminEndpoint.toString();
 for (const suffix of ['', '_PAT', '_REPLICA', '_IMPORT']) {
-  const url = new URL(
-    z
-      .url()
-      .parse(process.env[`CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE${suffix}`])
+  const url = localDatabaseUrl(
+    `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE${suffix}`
   );
-  assert.ok(
-    isLoopbackHost(url) &&
-      url.search === '' &&
-      url.host === adminEndpoint.host &&
-      url.pathname === adminEndpoint.pathname
-  );
+  assert.ok(url.host === adminEndpoint.host && url.pathname === adminEndpoint.pathname);
 }
 assert.ok(isLoopbackHost(base) && base.protocol === 'http:' && base.port !== '');
 

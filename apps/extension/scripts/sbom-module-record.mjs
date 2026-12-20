@@ -13,12 +13,30 @@
  */
 export const SBOM_MODULES_DIR_ENV = 'KILO_EXTENSION_SBOM_MODULES_DIR';
 
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
 const isRecord = value => typeof value === 'object' && value !== null && !Array.isArray(value);
-const isByteCount = value => Number.isInteger(value) && value >= 0;
+
+/**
+ * @param {unknown} value
+ * @returns {value is number}
+ */
+const isByteCount = value => typeof value === 'number' && Number.isInteger(value) && value >= 0;
+
+/**
+ * @param {unknown} value
+ * @returns {value is unknown[]}
+ */
+const isArray = value => Array.isArray(value);
 
 /**
  * Ascending order of two text values, without the locale collation that
  * `localeCompare` applies: a record file must not depend on the machine's locale.
+ *
+ * @param {string} left
+ * @param {string} right
  */
 function compareText(left, right) {
   if (left === right) {
@@ -27,23 +45,28 @@ function compareText(left, right) {
   return left < right ? -1 : 1;
 }
 
+/**
+ * @param {unknown} record
+ * @param {string} label
+ * @returns {{ assets: { bytes: number, file: string }[], modules: { bytes: number, id: string }[] }}
+ */
 function validateModuleRecord(record, label) {
-  if (!isRecord(record) || !Array.isArray(record.modules) || !Array.isArray(record.assets)) {
+  if (!isRecord(record) || !isArray(record.modules) || !isArray(record.assets)) {
     throw new Error(`${label}: not a module record with a modules and an assets array`);
   }
   const modules = record.modules.map(entry => {
     if (!isRecord(entry) || typeof entry.id !== 'string' || !isByteCount(entry.bytes)) {
       throw new Error(`${label}: a module entry must be { id: string, bytes: integer }`);
     }
-    return { id: entry.id, bytes: entry.bytes };
+    return { bytes: entry.bytes, id: entry.id };
   });
   const assets = record.assets.map(entry => {
     if (!isRecord(entry) || typeof entry.file !== 'string' || !isByteCount(entry.bytes)) {
       throw new Error(`${label}: an asset entry must be { file: string, bytes: integer }`);
     }
-    return { file: entry.file, bytes: entry.bytes };
+    return { bytes: entry.bytes, file: entry.file };
   });
-  return { modules, assets };
+  return { assets, modules };
 }
 
 /**
@@ -67,12 +90,9 @@ export function decodeModuleRecord(file, parsed) {
  */
 export function serializeModuleRecord(record) {
   const { modules, assets } = validateModuleRecord(record, 'module record');
-  return `${JSON.stringify(
-    {
-      assets: assets.toSorted((left, right) => compareText(left.file, right.file)),
-      modules: modules.toSorted((left, right) => compareText(left.id, right.id)),
-    },
-    null,
-    2
-  )}\n`;
+  const sortedAssets = [...assets];
+  sortedAssets.sort((left, right) => compareText(left.file, right.file));
+  const sortedModules = [...modules];
+  sortedModules.sort((left, right) => compareText(left.id, right.id));
+  return `${JSON.stringify({ assets: sortedAssets, modules: sortedModules }, null, 2)}\n`;
 }

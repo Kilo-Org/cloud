@@ -21,12 +21,8 @@ import { join, resolve } from 'node:path';
 
 import type { Plugin } from 'vite';
 
-import {
-  SBOM_MODULES_DIR_ENV,
-  serializeModuleRecord,
-  type AssetRecord,
-  type ModuleRecord,
-} from './sbom-module-record.mjs';
+import { SBOM_MODULES_DIR_ENV, serializeModuleRecord } from './sbom-module-record.mjs';
+import type { AssetRecord, ModuleRecord } from './sbom-module-record.mjs';
 
 /** Length of the sha256 prefix that names a build's record file. */
 const RECORD_NAME_LENGTH = 16;

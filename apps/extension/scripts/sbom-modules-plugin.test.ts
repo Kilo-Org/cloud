@@ -1,3 +1,9 @@
+/* eslint-disable import/no-nodejs-modules -- Inspects the module-record files written to disk. */
+/* eslint-disable vitest/no-hooks, vitest/require-top-level-describe -- Restores the SBOM env var after each case. */
+/* eslint-disable typescript-eslint/consistent-type-definitions -- AGENTS.md prefers type over interface. */
+/* eslint-disable sort-keys -- Fixtures mirror the bundler's field order and record shape. */
+/* eslint-disable typescript-eslint/no-unsafe-type-assertion -- Fixtures are minimal fakes; a real Vite bundle needs a build. */
+/* eslint-disable vitest/no-conditional-in-test -- Guards the destructured file name before reading it. */
 import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -27,7 +33,7 @@ type BundleHook = {
   ) => void;
 };
 
-describe('sbomModulesPlugin', () => {
+describe('sbom-module build plugin', () => {
   it('is disabled when KILO_EXTENSION_SBOM_MODULES_DIR is unset or empty', () => {
     delete process.env[SBOM_MODULES_DIR_ENV];
     expect(sbomModulesPlugin()).toBe(false);
@@ -75,7 +81,7 @@ describe('sbomModulesPlugin', () => {
     expect(raw.endsWith('\n')).toBe(true);
 
     const decoded = decodeModuleRecord(file, JSON.parse(raw));
-    expect(decoded).toEqual({
+    expect(decoded).toStrictEqual({
       modules: [
         { id: '/repo/a.ts', bytes: 10 },
         { id: '/repo/z.ts', bytes: 5 },

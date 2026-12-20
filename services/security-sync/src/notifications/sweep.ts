@@ -225,6 +225,7 @@ async function countPendingNotifications(db: Pick<WorkerDb, 'execute'>): Promise
     SELECT count(*)::int AS count
     FROM security_finding_notifications
     WHERE status = 'pending'
+      AND next_attempt_at <= now()
   `);
   return Number(result.rows[0]?.count ?? 0);
 }

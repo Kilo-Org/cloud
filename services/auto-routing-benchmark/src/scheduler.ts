@@ -983,33 +983,7 @@ export async function deferChunk(
   onlyQueued = false,
   failureClass?: BenchmarkLaneFailureClass
 ): Promise<'deferred' | 'failed'> {
-  const update = db
-    .prepare(`UPDATE scheduler_chunks SET status = CASE WHEN attempts >= ${chunkAttemptCapSql('scheduler_chunks')} THEN 'failed' ELSE 'pending' END,
-    available_at = ?, slot = NULL, token = NULL, lease_until = 0
-    WHERE id = ? AND token = ? AND status IN ('queued', 'active') AND (? = 0 OR status = 'queued')
-    RETURNING status`)
-    .bind(availableAt, id, token, onlyQueued ? 1 : 0);
-  if (failureClass === undefined) {
-    const row = await update.first<{ status: string }>();
-    return row?.status === 'failed' ? 'failed' : 'deferred';
-  }
-  // The cause commits in the same batch as the terminal transition. A later writer cannot
-  // then observe the failed row first and record `unknown` against it.
-  const [, row] = await db.batch<{ status: string }>([
-    db
-      .prepare(`
-        INSERT INTO run_lane_failures (run_id, model, variant, rep, chunk, shard, failed_at, failure_class)
-        SELECT run_id, model, variant, rep, chunk, 0, ?, ?
-        FROM scheduler_chunks
-        WHERE id = ? AND token = ? AND status IN ('queued', 'active')
-          AND (? = 0 OR status = 'queued')
-          AND attempts >= ${chunkAttemptCapSql('scheduler_chunks')}
-        ON CONFLICT DO NOTHING
-      `)
-      .bind(new Date().toISOString(), failureClass, id, token, onlyQueued ? 1 : 0),
-    update,
-  ]);
-  return row?.results?.[0]?.status === 'failed' ? 'failed' : 'deferred';
+  return deferChunkWithCap(db, id, token, availableAt, onlyQueued, failureClass, 'attempt');
 }
 
 /**
@@ -1035,22 +1009,40 @@ export async function deferNoModelCallChunk(
   // re-attempts are allowed and the next one fails the block. Without the bound, a generation
   // attached to a lost executor or a permanently unreachable gateway would re-queue the block
   // forever at the constant backoff.
+  return deferChunkWithCap(db, id, token, availableAt, onlyQueued, failureClass, 'no_model_call');
+}
+
+async function deferChunkWithCap(
+  db: D1Database,
+  id: string,
+  token: string,
+  availableAt: number,
+  onlyQueued: boolean,
+  failureClass: BenchmarkLaneFailureClass | undefined,
+  mode: 'attempt' | 'no_model_call'
+): Promise<'deferred' | 'failed'> {
+  const capSql =
+    mode === 'no_model_call'
+      ? `lease_reclaims + 1 > ${SCHEDULER_MAX_NO_MODEL_REATTEMPTS}`
+      : `attempts >= ${chunkAttemptCapSql('scheduler_chunks')}`;
+  const extraSetSql =
+    mode === 'no_model_call'
+      ? 'attempts = MAX(attempts - 1, 0), lease_reclaims = lease_reclaims + 1,'
+      : '';
+  const onlyQueuedFlag = onlyQueued ? 1 : 0;
   const update = db
     .prepare(`UPDATE scheduler_chunks SET
-    status = CASE WHEN lease_reclaims + 1 > ${SCHEDULER_MAX_NO_MODEL_REATTEMPTS}
-      THEN 'failed' ELSE 'pending' END,
-    attempts = MAX(attempts - 1, 0),
-    lease_reclaims = lease_reclaims + 1,
+    status = CASE WHEN ${capSql} THEN 'failed' ELSE 'pending' END, ${extraSetSql}
     available_at = ?, slot = NULL, token = NULL, lease_until = 0
     WHERE id = ? AND token = ? AND status IN ('queued', 'active') AND (? = 0 OR status = 'queued')
     RETURNING status`)
-    .bind(availableAt, id, token, onlyQueued ? 1 : 0);
+    .bind(availableAt, id, token, onlyQueuedFlag);
   if (failureClass === undefined) {
     const row = await update.first<{ status: string }>();
     return row?.status === 'failed' ? 'failed' : 'deferred';
   }
-  // The cause commits in the same batch as the terminal transition, so no later writer can
-  // observe the failed row first and attribute it to `unknown`.
+  // The cause commits in the same batch as the terminal transition. A later writer cannot
+  // then observe the failed row first and record `unknown` against it.
   const [, row] = await db.batch<{ status: string }>([
     db
       .prepare(`
@@ -1059,10 +1051,10 @@ export async function deferNoModelCallChunk(
         FROM scheduler_chunks
         WHERE id = ? AND token = ? AND status IN ('queued', 'active')
           AND (? = 0 OR status = 'queued')
-          AND lease_reclaims + 1 > ${SCHEDULER_MAX_NO_MODEL_REATTEMPTS}
+          AND (${capSql})
         ON CONFLICT DO NOTHING
       `)
-      .bind(new Date().toISOString(), failureClass, id, token, onlyQueued ? 1 : 0),
+      .bind(new Date().toISOString(), failureClass, id, token, onlyQueuedFlag),
     update,
   ]);
   return row?.results?.[0]?.status === 'failed' ? 'failed' : 'deferred';

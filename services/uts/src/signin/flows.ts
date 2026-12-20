@@ -1377,15 +1377,24 @@ export async function finishFlow(
   // sign in again. Only that session's cookie may be offered: another tab's session must not be
   // signed out by a page this renewal did not start.
   const binding = renewal?.kind === 'bound' ? renewal.binding : null;
-  const bound =
-    binding !== null && currentSession !== null
-      ? await renewalRecovery(methods, binding, currentSession)
-      : { recovery: null, suppressBack: false };
-  const deviceRecovery = bound.recovery;
-  const pageBack = (path: string | null) =>
-    webLinkBack ?? (bound.suppressBack || path === null ? null : plainReturnPath(path));
+  // The recovery lookup reads the session store, so a successful renewal never needs it: defer
+  // it until a failure page asks for the form or the suppressed back link, and share one result
+  // across every page decision in this callback.
+  let bound: Promise<RenewalRecovery> | undefined;
+  const boundState = () =>
+    (bound ??=
+      binding !== null && currentSession !== null
+        ? renewalRecovery(methods, binding, currentSession)
+        : Promise.resolve({ recovery: null, suppressBack: false }));
+  const deviceRecovery = async () => (await boundState()).recovery;
+  const pageBack = async (path: string | null) => {
+    const recovery = await boundState();
+    return webLinkBack ?? (recovery.suppressBack || path === null ? null : plainReturnPath(path));
+  };
   if (renewal?.kind === 'invalid')
-    return withCleared(refusalPage('invalid_state', pageBack(storedReturnTo), deviceRecovery));
+    return withCleared(
+      refusalPage('invalid_state', await pageBack(storedReturnTo), await deviceRecovery())
+    );
   if (renewal?.kind === 'bound' && currentSession === null)
     return withCleared(refusalPage('invalid_state', plainReturnPath(storedReturnTo)));
   const currentSessionTokenHash =
@@ -1407,8 +1416,8 @@ export async function finishFlow(
       provider === 'workos'
         ? 'The single sign-on was not completed.'
         : 'The sign-in was not completed.',
-      pageBack(storedReturnTo),
-      deviceRecovery
+      await pageBack(storedReturnTo),
+      await deviceRecovery()
     );
   const secrets = await flowSecrets(binder);
   const connection = flow.connection;
@@ -1421,10 +1430,10 @@ export async function finishFlow(
       callbackAuthority = (await methods.ssoAuthorityOf?.(connection)) ?? null;
     } catch (error) {
       classifyFailure(error, 'signin_authority');
-      return unavailablePage(true, pageBack(storedReturnTo), deviceRecovery);
+      return unavailablePage(true, await pageBack(storedReturnTo), await deviceRecovery());
     }
     if (callbackAuthority === null || callbackAuthority.kind === 'unavailable') {
-      return unavailablePage(true, pageBack(storedReturnTo), deviceRecovery);
+      return unavailablePage(true, await pageBack(storedReturnTo), await deviceRecovery());
     }
   }
   // Each flow may ask the provider for an identity at most twice. The count commits on its own,
@@ -1438,7 +1447,9 @@ export async function finishFlow(
     return storeFailurePage(error, 'signin_flow_exchange');
   }
   if (!counted)
-    return withCleared(refusalPage('invalid_state', pageBack(storedReturnTo), deviceRecovery));
+    return withCleared(
+      refusalPage('invalid_state', await pageBack(storedReturnTo), await deviceRecovery())
+    );
   const identity = await identityOf(secrets);
   if (identity.status === 'failed') {
     const { kind, reason } = identity.failure;
@@ -1453,13 +1464,14 @@ export async function finishFlow(
         [cleared]
       );
     }
-    const back = pageBack(storedReturnTo);
+    const back = await pageBack(storedReturnTo);
+    const recovery = await deviceRecovery();
     return withCleared(
       kind === 'retryable'
-        ? upstreamFailurePage(true, back, identity.failure.retryAfterSeconds, deviceRecovery)
+        ? upstreamFailurePage(true, back, identity.failure.retryAfterSeconds, recovery)
         : kind === 'denied'
-          ? refusalPage('provider_refused', back, deviceRecovery)
-          : upstreamFailurePage(false, back, 2, deviceRecovery)
+          ? refusalPage('provider_refused', back, recovery)
+          : upstreamFailurePage(false, back, 2, recovery)
     );
   }
   // A bound renewal is settled server-side against its initiating session and account, so it
@@ -1500,7 +1512,7 @@ export async function finishFlow(
             flow.organization !== proved.workosOrganizationId
           ) {
             return withCleared(
-              refusalPage('sso_refused', pageBack(storedReturnTo), deviceRecovery)
+              refusalPage('sso_refused', await pageBack(storedReturnTo), await deviceRecovery())
             );
           }
           result = await resolve({
@@ -1564,7 +1576,9 @@ export async function finishFlow(
                 (settled.outcome === 'ready' && settled.mailboxRecovery !== true)
               ) {
                 logStepUp('mailbox_proof_retry', provider);
-                return withCleared(unavailablePage(true, pageBack(storedReturnTo), deviceRecovery));
+                return withCleared(
+                  unavailablePage(true, await pageBack(storedReturnTo), await deviceRecovery())
+                );
               }
               if (settled.outcome === 'sso_required')
                 return refusedWith(
@@ -1582,8 +1596,8 @@ export async function finishFlow(
                 return refusedWith(
                   refusalPage(
                     (settled.outcome === 'refused' ? settled.reason : undefined) ?? 'link_required',
-                    pageBack(storedReturnTo),
-                    deviceRecovery
+                    await pageBack(storedReturnTo),
+                    await deviceRecovery()
                   )
                 );
               const sessionToken = randomCredential();
@@ -1609,13 +1623,13 @@ export async function finishFlow(
                   : null
               );
               if (signedIn === null)
-                return refusedWith(refusalPage('invalid_state', null, deviceRecovery));
+                return refusedWith(refusalPage('invalid_state', null, await deviceRecovery()));
               if (signedIn.outcome !== 'signed_in')
                 return refusedWith(
                   refusalPage(
                     signedIn.outcome === 'account_missing' ? 'link_required' : signedIn.outcome,
-                    pageBack(storedReturnTo),
-                    deviceRecovery
+                    await pageBack(storedReturnTo),
+                    await deviceRecovery()
                   )
                 );
               logStepUp('mailbox_proof_settled', provider);
@@ -1636,7 +1650,7 @@ export async function finishFlow(
               returnTo: storedReturnTo,
             });
             if (recovery === null)
-              return withCleared(unavailablePage(true, pageBack(storedReturnTo)));
+              return withCleared(unavailablePage(true, await pageBack(storedReturnTo)));
             const response = emailRecoveryPage(
               'Enter the email address on your Kilo account. Then open the link or enter the code in this browser to finish signing in.',
               ssoReturnPath(storedReturnTo),
@@ -1651,7 +1665,7 @@ export async function finishFlow(
             if (offered.length === 0) {
               logStepUp('email_in_use_step_up_unavailable', provider);
               return withCleared(
-                refusalPage('link_required', pageBack(storedReturnTo), deviceRecovery)
+                refusalPage('link_required', await pageBack(storedReturnTo), await deviceRecovery())
               );
             }
             const dest = continuedReturnPath(storedReturnTo);
@@ -1725,8 +1739,8 @@ export async function finishFlow(
       return withCleared(
         unavailablePage(
           classifyFailure(error, 'signin_resolve') === 'retryable',
-          pageBack(storedReturnTo),
-          deviceRecovery
+          await pageBack(storedReturnTo),
+          await deviceRecovery()
         )
       );
     }
@@ -1782,7 +1796,11 @@ export async function finishFlow(
       );
     }
     return withCleared(
-      unavailablePage(failure === 'retryable', pageBack(storedReturnTo), deviceRecovery)
+      unavailablePage(
+        failure === 'retryable',
+        await pageBack(storedReturnTo),
+        await deviceRecovery()
+      )
     );
   }
   if (sessionBeforeSso !== null && result.outcome !== 'signed_in') {
@@ -1831,17 +1849,23 @@ export async function finishFlow(
       return redirectWithCookies(completedReturnPath(back.returnTo), [cleared, ...back.cookies]);
     }
     case 'account_missing':
-      return withCleared(refusalPage('link_required', pageBack(result.returnTo), deviceRecovery));
+      return withCleared(
+        refusalPage('link_required', await pageBack(result.returnTo), await deviceRecovery())
+      );
     case 'invalid_state':
       await logSignInOutcome(request, 'flow', provider, result.outcome, methods.clientGeoHashKey);
-      return withCleared(refusalPage('invalid_state', null, deviceRecovery));
+      return withCleared(refusalPage('invalid_state', null, await deviceRecovery()));
     case 'authority_unavailable':
       // The provider's code is already spent, so this callback cannot finish. End the binder so
       // the retry starts a fresh sign-in instead of replaying a dead callback.
       await logSignInOutcome(request, 'flow', provider, result.outcome, methods.clientGeoHashKey);
-      return withCleared(unavailablePage(true, pageBack(storedReturnTo), deviceRecovery));
+      return withCleared(
+        unavailablePage(true, await pageBack(storedReturnTo), await deviceRecovery())
+      );
     default:
       await logSignInOutcome(request, 'flow', provider, result.outcome, methods.clientGeoHashKey);
-      return withCleared(refusalPage(result.outcome, pageBack(result.returnTo), deviceRecovery));
+      return withCleared(
+        refusalPage(result.outcome, await pageBack(result.returnTo), await deviceRecovery())
+      );
   }
 }

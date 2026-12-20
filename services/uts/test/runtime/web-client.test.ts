@@ -580,6 +580,17 @@ describe('kilo-web client authentication', () => {
     expect(response.status).toBe(400);
     expect(await errorOf(response)).toBe('invalid_client');
   });
+
+  it('skips the kilo-web key set for a public client that sends no assertion', async () => {
+    const keys = vi.fn(() => webClientKeys({ KILO_WEB_CLIENT_JWKS: undefined }));
+    const response = await call(
+      formRequest('/token', { ...exchangeFields, client_id: 'kilo-web' }),
+      webDeps(fakeSessions(), { keys })
+    );
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe('invalid_client');
+    expect(keys).not.toHaveBeenCalled();
+  });
 });
 
 describe('kilo-web code exchange', () => {

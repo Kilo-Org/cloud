@@ -5,7 +5,11 @@ import {
   GITHUB_RELAY_UPSTREAM_HEADER,
   GITHUB_RELAY_UPSTREAM_VALUE,
 } from '@kilocode/sts-contracts';
-import { fetchWithTimeout, readBoundedBody } from '@kilocode/worker-utils';
+import {
+  classifyGitHubRateLimitPhrase,
+  fetchWithTimeout,
+  readBoundedBody,
+} from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { GITHUB_FETCH_TIMEOUT_MS } from '../constants';
 
@@ -83,13 +87,14 @@ export function classifyGithubFailure(
 ): GithubAppTokenFailureCause {
   if (status !== 403 && status !== 429) return 'other';
   const text = message?.toLowerCase() ?? '';
-  if (text.includes('secondary rate limit') || text.includes('abuse detection')) {
+  const signal = classifyGitHubRateLimitPhrase(text);
+  if (signal === 'secondary_limit' || signal === 'abuse_detection') {
     return 'secondary_rate_limit';
   }
   if (status === 429) return 'rate_limit';
   if (text.includes('installation has been suspended')) return 'installation_suspended';
   if (text.includes('ip allow list')) return 'ip_allow_list';
-  if (text.includes('rate limit exceeded')) return 'rate_limit';
+  if (signal === 'primary_limit') return 'rate_limit';
   return 'forbidden';
 }
 

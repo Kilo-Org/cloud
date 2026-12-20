@@ -358,6 +358,41 @@ it('discovers the next eligible workspace after ten backed-off organizations', a
 });
 
 it.each(['bitbucketWorkspace', 'bitbucketCodeReview'] as const)(
+  'skips %s candidates blocked by denied or error backoff and still enrolls the next one',
+  async surface => {
+    const fixture = surface === 'bitbucketWorkspace' ? workspaceFixture : codeReviewFixture;
+    const manager = await insertTestUser();
+    const denied = await fixture({ ownerUserId: manager.id });
+    const errored = await fixture({ ownerUserId: manager.id });
+    const eligible = await fixture({ ownerUserId: manager.id });
+    const fingerprint = createHash('sha256').update(webSessionId).digest('hex');
+    redisStrings.set(
+      `git-forge-auto-enroll:denied:${fingerprint}:${surface}:${denied.integrationId}`,
+      'denied'
+    );
+    redisStrings.set(
+      `git-forge-auto-enroll:err:${manager.id}:${surface}:${errored.integrationId}`,
+      'unavailable'
+    );
+    const scope =
+      surface === 'bitbucketWorkspace' ? BITBUCKET_WORKSPACE_SCOPE : BITBUCKET_CODE_REVIEW_SCOPE;
+
+    const summary = await enrollUnenrolledGitForgeGrants({
+      userId: manager.id,
+      headers: headers(),
+      webSessionId,
+    });
+
+    expect(summary[surface]).toEqual({ ...EMPTY, enrolled: 1 });
+    const surfaceCalls = mockCreateGrant.mock.calls.filter(([, , request]) =>
+      request.scopes.includes(scope)
+    );
+    expect(surfaceCalls).toHaveLength(1);
+    expect(surfaceCalls[0][2].org).toBe(eligible.organizationId);
+  }
+);
+
+it.each(['bitbucketWorkspace', 'bitbucketCodeReview'] as const)(
   'resumes %s discovery after the last examined integration and wraps',
   async surface => {
     const fixture = surface === 'bitbucketWorkspace' ? workspaceFixture : codeReviewFixture;

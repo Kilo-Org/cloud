@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SignJWT } from 'jose';
+import { sessionGrant } from './jwt-grant.mjs';
 
 // This proof deliberately uses only the local, synthetic wrangler.test.jsonc.
 // It never exchanges a real credential, connects to PostgreSQL, or contacts production.
@@ -13,7 +13,6 @@ const port = 18817;
 const origin = `http://127.0.0.1:${port}`;
 const secret = 'session-sync-test-secret-0123456789abcdef';
 const userID = `relay-e2e-${crypto.randomUUID()}`;
-const tenant = { type: 'user', id: userID };
 const sessionID = `ses_${crypto.randomUUID().replaceAll('-', '')}`;
 const sourceID = crypto.randomUUID();
 const storage = await mkdtemp(join(tmpdir(), 'session-relay-e2e-'));
@@ -24,16 +23,8 @@ const check = (actual, expected) => {
   assertions++;
 };
 
-async function grant(expiresIn = 300) {
-  const now = Math.floor(Date.now() / 1000);
-  return new SignJWT({ version: 1, tenant, env: 'development' })
-    .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
-    .setIssuer('session-sync')
-    .setAudience('session-sync')
-    .setSubject(userID)
-    .setIssuedAt(now)
-    .setExpirationTime(now + expiresIn)
-    .sign(new TextEncoder().encode(secret));
+function grant(expiresIn = 300) {
+  return sessionGrant(userID, secret, 'development', undefined, expiresIn);
 }
 async function request(path, method = 'GET', value, expectedStatus) {
   const response = await fetch(`${origin}/v1${path}`, {

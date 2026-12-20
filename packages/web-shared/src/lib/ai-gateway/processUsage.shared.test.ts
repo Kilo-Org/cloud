@@ -1,8 +1,10 @@
 import { captureException, captureMessage } from '@sentry/nextjs';
 import type { Span } from '@sentry/nextjs';
 import {
+  appendResponseContent,
   computeUsageQuote,
   drainSseStream,
+  MAX_RESPONSE_CONTENT_LENGTH,
   parseUsageWithRecovery,
   processSseUsageStream,
   readResponseText,
@@ -37,6 +39,19 @@ beforeEach(() => {
 
 afterEach(() => {
   jest.restoreAllMocks();
+});
+
+describe('appendResponseContent', () => {
+  test('appends deltas while under the cap and truncates the delta that crosses it', () => {
+    const prefix = 'a'.repeat(MAX_RESPONSE_CONTENT_LENGTH - 5);
+    expect(appendResponseContent(prefix, '12345')).toBe(`${prefix}12345`);
+    expect(appendResponseContent(prefix, '123456789')).toBe(`${prefix}12345`);
+  });
+
+  test('returns the existing string once the cap is reached without appending', () => {
+    const full = 'x'.repeat(MAX_RESPONSE_CONTENT_LENGTH);
+    expect(appendResponseContent(full, 'more')).toBe(full);
+  });
 });
 
 describe('drainSseStream', () => {

@@ -710,6 +710,24 @@ export async function drainSseStream(
   };
 }
 
+/**
+ * The maximum number of response characters retained for abuse investigation.
+ * Streaming parsers still drain every event, but stop appending text past this
+ * cap so an upstream provider cannot grow per-request heap without bound.
+ */
+export const MAX_RESPONSE_CONTENT_LENGTH = 16384;
+
+/**
+ * Appends a streaming text delta to the retained response content without
+ * exceeding `MAX_RESPONSE_CONTENT_LENGTH`. Once the cap is reached this returns
+ * the existing string without allocating.
+ */
+export function appendResponseContent(current: string, delta: string): string {
+  if (!delta || current.length >= MAX_RESPONSE_CONTENT_LENGTH) return current;
+  const remaining = MAX_RESPONSE_CONTENT_LENGTH - current.length;
+  return delta.length <= remaining ? current + delta : current + delta.slice(0, remaining);
+}
+
 /** Mutable parser state read once the stream has been drained. */
 export type SseUsageStreamState = {
   messageId: string | null;

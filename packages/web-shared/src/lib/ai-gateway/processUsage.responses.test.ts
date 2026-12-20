@@ -489,6 +489,41 @@ describe('parseResponsesMicrodollarUsageFromStream validation', () => {
     });
   });
 
+  test('caps responseContent while preserving usage from later stream events', async () => {
+    const events = [
+      JSON.stringify({ type: 'response.output_text.delta', delta: 'a'.repeat(20000) }),
+      JSON.stringify({ type: 'response.output_text.delta', delta: 'more' }),
+      JSON.stringify({
+        type: 'response.completed',
+        response: {
+          id: 'resp_capped',
+          model: 'test-model',
+          status: 'completed',
+          usage: { input_tokens: 6, output_tokens: 11 },
+        },
+      }),
+    ];
+
+    const result = await parseResponsesMicrodollarUsageFromStream(
+      streamFromText(events.map(event => `data: ${event}\n\n`).join('')),
+      'fake-user-id',
+      undefined,
+      'openrouter',
+      200,
+      false
+    );
+
+    expect(result.responseContent).toBe('a'.repeat(16384));
+    expect(result).toMatchObject({
+      messageId: 'resp_capped',
+      model: 'test-model',
+      finish_reason: 'completed',
+      inputTokens: 6,
+      outputTokens: 11,
+      hasError: false,
+    });
+  });
+
   test('validates stream deltas without allocating a per-delta string schema', async () => {
     const events = Array.from({ length: 20 }, (_, index) =>
       JSON.stringify({ type: 'response.output_text.delta', delta: `token-${index} ` })

@@ -364,6 +364,47 @@ describe('parseMessagesMicrodollarUsageFromStream', () => {
     jest.mocked(captureException).mockClear();
   });
 
+  test('caps responseContent while preserving usage from later stream events', async () => {
+    const oversized = 'a'.repeat(20000);
+    const events = [
+      JSON.stringify({
+        type: 'message_start',
+        message: { id: 'msg_capped', model: 'test-model', usage: { input_tokens: 5 } },
+      }),
+      JSON.stringify({
+        type: 'content_block_delta',
+        delta: { type: 'text_delta', text: oversized },
+      }),
+      JSON.stringify({
+        type: 'content_block_delta',
+        delta: { type: 'text_delta', text: 'more' },
+      }),
+      JSON.stringify({
+        type: 'message_delta',
+        delta: { stop_reason: 'end_turn' },
+        usage: { output_tokens: 9, cost: 0.001, is_byok: false },
+      }),
+    ];
+
+    const result = await parseMessagesMicrodollarUsageFromStream(
+      streamFromText(events.map(event => `data: ${event}\n\n`).join('')),
+      'fake-user-id',
+      undefined,
+      'openrouter',
+      200,
+      false
+    );
+
+    expect(result.responseContent).toBe('a'.repeat(16384));
+    expect(result).toMatchObject({
+      model: 'test-model',
+      finish_reason: 'end_turn',
+      inputTokens: 5,
+      outputTokens: 9,
+      hasError: false,
+    });
+  });
+
   test('treats error:null as no error', async () => {
     const result = await parseMessagesMicrodollarUsageFromStream(
       streamFromText(

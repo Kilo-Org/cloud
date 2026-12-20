@@ -150,6 +150,30 @@ describe('parseGenerateContentMicrodollarUsageFromStream', () => {
     expect(captureMessage).not.toHaveBeenCalled();
   });
 
+  test('caps responseContent while preserving usage from later stream events', async () => {
+    const result = await parseStream(
+      sse(
+        {
+          responseId: 'resp-capped',
+          candidates: [{ content: { parts: [{ text: 'a'.repeat(20000) }] } }],
+        },
+        {
+          candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'more' }] } }],
+          usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 8 },
+        }
+      )
+    );
+
+    expect(result.responseContent).toBe('a'.repeat(16384));
+    expect(result).toMatchObject({
+      messageId: 'resp-capped',
+      finish_reason: 'stop',
+      inputTokens: 20,
+      outputTokens: 8,
+      hasError: false,
+    });
+  });
+
   test('records function calls without text', async () => {
     const result = await parseStream(
       sse({

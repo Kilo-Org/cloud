@@ -41,13 +41,13 @@ export function getChatApiPath(request: GatewayRequest): string {
 }
 
 /**
- * The query an upstream request adds to its URL: the client's, except for `generateContent`, which
- * sends none of it. Google's query parameters change the response format (`alt`, `fields`), which the
- * gateway must read, or carry a credential (`key`), which must not leave the gateway. A streamed
- * request asks for server-sent events, the only stream format the gateway reads.
+ * The query an upstream request adds to its URL: none of the client's. Client query parameters can
+ * override upstream behavior or carry credentials (`key`), which must not leave the gateway. A
+ * streamed `generateContent` request asks for server-sent events, the only stream format the
+ * gateway reads.
  */
-export function getChatApiSearch(request: GatewayRequest, search: string): string {
-  if (request.kind !== 'generate_content') return search;
+export function getChatApiSearch(request: GatewayRequest, _search: string): string {
+  if (request.kind !== 'generate_content') return '';
   return request.body.stream === true ? '?alt=sse' : '';
 }
 

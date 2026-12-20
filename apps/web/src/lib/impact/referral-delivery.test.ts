@@ -1,11 +1,15 @@
 import {
   ImpactAdvocateProgramKey,
   ImpactAdvocateRewardRedemptionState,
+  ImpactConversionReportState,
   ImpactReferralProduct,
   ImpactReferralRewardKind,
   ImpactReferralRewardStatus,
 } from '@kilocode/db/schema-types';
-import type { dispatchQueuedImpactAdvocateRewardRedemptions as DispatchQueuedRedemptionsFn } from '@/lib/impact/referral-delivery';
+import type {
+  dispatchImpactConversionReportById as DispatchConversionReportFn,
+  dispatchQueuedImpactAdvocateRewardRedemptions as DispatchQueuedRedemptionsFn,
+} from '@/lib/impact/referral-delivery';
 
 type RewardCandidateRow = {
   id: string;
@@ -18,6 +22,8 @@ type RewardCandidateRow = {
 };
 
 let mockSelectRows: RewardCandidateRow[] = [];
+let mockReportRow: Record<string, unknown> | null = null;
+const mockFindFirst = jest.fn(async () => mockReportRow);
 const mockLimit = jest.fn();
 const mockOrderBy = jest.fn();
 const mockWhere = jest.fn();
@@ -40,6 +46,11 @@ const dbMock = {
   select: (selection?: unknown) => mockSelect(selection),
   insert: (table: unknown) => mockInsert(table),
   update: () => mockUpdate(),
+  query: {
+    impact_conversion_reports: {
+      findFirst: () => mockFindFirst(),
+    },
+  },
 };
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: dbMock }));
@@ -65,6 +76,8 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
 
 type DispatchQueuedRedemptions = typeof DispatchQueuedRedemptionsFn;
 let dispatchQueuedImpactAdvocateRewardRedemptions: DispatchQueuedRedemptions;
+type DispatchConversionReport = typeof DispatchConversionReportFn;
+let dispatchImpactConversionReportById: DispatchConversionReport;
 
 function candidateRow(overrides: Partial<RewardCandidateRow> = {}): RewardCandidateRow {
   return {
@@ -80,12 +93,13 @@ function candidateRow(overrides: Partial<RewardCandidateRow> = {}): RewardCandid
 }
 
 beforeAll(async () => {
-  ({ dispatchQueuedImpactAdvocateRewardRedemptions } =
+  ({ dispatchQueuedImpactAdvocateRewardRedemptions, dispatchImpactConversionReportById } =
     await import('@/lib/impact/referral-delivery'));
 });
 
 beforeEach(() => {
   mockSelectRows = [];
+  mockReportRow = null;
   mockSelect = jest.fn((_selection?: unknown) => {
     const chain = {
       from: mockFrom,
@@ -203,5 +217,39 @@ describe('dispatchQueuedImpactAdvocateRewardRedemptions missing-redemption backf
 
     expect(mockSelect).not.toHaveBeenCalled();
     expect(mockInsert).not.toHaveBeenCalled();
+  });
+});
+
+describe('dispatchImpactConversionReportById result persistence', () => {
+  test('reuses the loaded report without reloading it to persist a delivered result', async () => {
+    const { sendImpactConversionPayload } = jest.requireMock('@/lib/impact');
+    mockReportRow = {
+      id: 'report-1',
+      conversion_id: 'conversion-1',
+      attempt_count: 2,
+      request_payload: {
+        CampaignId: 'campaign-1',
+        ActionTrackerId: 42,
+        EventDate: '2026-01-01T00:00:00.000Z',
+        OrderId: 'order-1',
+      },
+    };
+    sendImpactConversionPayload.mockResolvedValue({
+      ok: true,
+      delivery: 'accepted',
+      responseBody: 'accepted',
+    });
+
+    await expect(dispatchImpactConversionReportById('report-1')).resolves.toBe('delivered');
+
+    expect(mockFindFirst).toHaveBeenCalledTimes(1);
+    expect(mockUpdateSet).toHaveBeenCalledWith(
+      expect.objectContaining({
+        state: ImpactConversionReportState.Delivered,
+        attempt_count: 3,
+        next_retry_at: null,
+        response_status_code: null,
+      })
+    );
   });
 });

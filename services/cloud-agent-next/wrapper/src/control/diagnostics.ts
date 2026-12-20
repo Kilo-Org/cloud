@@ -4,6 +4,7 @@ import {
   CONTROL_LOG_MAX_BUFFER_RECORDS,
   controlUploadFailureStartsEpisode,
   createControlDiagnosticRecord,
+  isTerminalControlDiagnostic,
   type ControlDiagnosticReporter,
   type ControlDiagnosticProjector,
   type ControlDiagnosticRecord,
@@ -39,47 +40,13 @@ type Options = {
 
 type PendingBatch = { id: string; body: string; sequence: number; attempts: number };
 
-const TERMINAL_SOCKET_PHASES = new Set([
-  'hello_rejected',
-  'reconnect_exhausted',
-  'explicitly_closed',
-]);
-
-function isTerminalRecord(record: ControlDiagnosticRecord): boolean {
-  const { event, fields } = record;
-  if (event === 'wrapper.lifecycle')
-    return (
-      fields.phase === 'stopping' || fields.phase === 'start_failed' || fields.phase === 'failed'
-    );
-  if (event === 'session.task') {
-    return (
-      fields.phase === 'finished' ||
-      fields.phase === 'failed' ||
-      fields.phase === 'deadline_expired'
-    );
-  }
-  if (event === 'session.execution' && fields.phase === 'deadline_expired') return true;
-  if (event === 'control.socket')
-    return fields.phase !== undefined && TERMINAL_SOCKET_PHASES.has(fields.phase);
-  return (
-    event === 'session.execution' &&
-    (fields.status !== undefined ||
-      fields.phase === 'execution_failed' ||
-      fields.phase === 'outcome_sending' ||
-      fields.phase === 'outcome_sent' ||
-      fields.phase === 'outcome_failed' ||
-      fields.phase === 'abort_completed' ||
-      fields.phase === 'abort_failed')
-  );
-}
-
 function retentionPriority(record: ControlDiagnosticRecord): number {
   if (
     record.event === 'control.heartbeat' ||
     (record.event === 'wrapper.lifecycle' && record.fields.phase === 'starting')
   )
     return 2;
-  return isTerminalRecord(record) || record.event === 'control.upload' ? 1 : 0;
+  return isTerminalControlDiagnostic(record) || record.event === 'control.upload' ? 1 : 0;
 }
 
 export function createControlDiagnostics(options: Options): ControlDiagnostics {
@@ -114,7 +81,7 @@ export function createControlDiagnostics(options: Options): ControlDiagnostics {
 
   function accountDrop(record?: ControlDiagnosticRecord): void {
     droppedRecords = Math.min(Number.MAX_SAFE_INTEGER, droppedRecords + 1);
-    if (record && isTerminalRecord(record)) {
+    if (record && isTerminalControlDiagnostic(record)) {
       droppedTerminalRecords = Math.min(Number.MAX_SAFE_INTEGER, droppedTerminalRecords + 1);
     }
   }

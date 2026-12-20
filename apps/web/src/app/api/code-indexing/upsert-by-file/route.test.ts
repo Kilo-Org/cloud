@@ -220,9 +220,9 @@ describe('PUT /api/code-indexing/upsert-by-file', () => {
       },
     } as never);
     mockedGetIndexStorage.mockReturnValue(storage);
-    jest.mocked(createFlexibleAIAttributionTracker).mockResolvedValue({
+    jest.mocked(createFlexibleAIAttributionTracker).mockReturnValue({
       processChunk: jest.fn(),
-      getStats: () => ({ totalLines: null, totalAiLines: null, retentionScore: null }),
+      getStats: async () => ({ totalLines: null, totalAiLines: null, retentionScore: null }),
     });
 
     const consoleLog = jest.spyOn(console, 'log').mockImplementation(() => {});

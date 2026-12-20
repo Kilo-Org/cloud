@@ -156,10 +156,11 @@ export async function PUT(
         isBaseBranch,
       };
 
-      // Create tracker for AI attribution stats (fetches attributions before streaming)
+      // Create tracker for AI attribution stats. It starts fetching attributions immediately so
+      // that fetch overlaps with chunk streaming, and is awaited in getStats() after streaming.
       // On base branch: don't filter by branch so we match AI lines from any branch (merged code)
       // On feature branch: filter by this specific branch only
-      const aiAttributionTracker = await createFlexibleAIAttributionTracker({
+      const aiAttributionTracker = createFlexibleAIAttributionTracker({
         organization_id: organizationId,
         project_id: projectId,
         file_path: filePath,
@@ -208,7 +209,7 @@ export async function PUT(
         // No explicit cleanup needed as the generator's finally block handles reader.releaseLock()
       }
 
-      const { totalLines, totalAiLines } = aiAttributionTracker.getStats();
+      const { totalLines, totalAiLines } = await aiAttributionTracker.getStats();
 
       // we upsert because there could be a race between multiple uploads of the same file
       await db

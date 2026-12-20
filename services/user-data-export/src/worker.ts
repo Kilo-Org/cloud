@@ -10,6 +10,7 @@ import {
   type ExportCompletionResult,
   type ExportJob,
   type HyperdriveBinding,
+  type PendingOutboxClaim,
   type ReplicaDatabase,
   type StateDb,
 } from './databases';
@@ -1103,7 +1104,37 @@ export async function processScheduledExportWork(
     exportId: item.export_id,
     generation: item.generation,
   }));
-  const claims = claimed.map(item => ({ id: item.id, version: item.version }));
+
+  const releaseClaims = async (items: PendingOutboxClaim[]): Promise<void> => {
+    try {
+      await state.releaseOutboxClaims(items.map(item => ({ id: item.id, version: item.version })));
+    } catch (error) {
+      for (const item of items) {
+        logExportEvent('warn', 'export_outbox_dispatch_failed', {
+          exportId: item.export_id,
+          generation: item.generation,
+          stage: 'release',
+          ...safeError(error),
+        });
+      }
+    }
+  };
+  const completeClaims = async (items: PendingOutboxClaim[]): Promise<boolean> => {
+    try {
+      await state.completeOutboxClaims(items.map(item => ({ id: item.id, version: item.version })));
+      return true;
+    } catch (error) {
+      for (const item of items) {
+        logExportEvent('warn', 'export_outbox_dispatch_failed', {
+          exportId: item.export_id,
+          generation: item.generation,
+          stage: 'complete',
+          ...safeError(error),
+        });
+      }
+      return false;
+    }
+  };
 
   if (env.EXPORT_QUEUE.sendBatch) {
     try {
@@ -1113,7 +1144,7 @@ export async function processScheduledExportWork(
         );
       }
     } catch (error) {
-      await state.releaseOutboxClaims(claims);
+      await releaseClaims(claimed);
       for (const item of claimed) {
         logExportEvent('warn', 'export_outbox_dispatch_failed', {
           exportId: item.export_id,
@@ -1123,7 +1154,7 @@ export async function processScheduledExportWork(
       }
       return;
     }
-    await state.completeOutboxClaims(claims);
+    if (!(await completeClaims(claimed))) return;
     for (const item of claimed) {
       logExportEvent('info', 'export_outbox_dispatched', {
         exportId: item.export_id,
@@ -1133,13 +1164,13 @@ export async function processScheduledExportWork(
     return;
   }
 
-  for (let index = 0; index < claimed.length; index++) {
-    const item = claimed[index]!;
-    const message = messages[index]!;
+  for (const [index, item] of claimed.entries()) {
+    const message = messages[index];
+    if (message === undefined) continue;
     try {
       await env.EXPORT_QUEUE.send(message);
     } catch (error) {
-      await state.releaseOutboxClaims([{ id: item.id, version: item.version }]);
+      await releaseClaims([item]);
       logExportEvent('warn', 'export_outbox_dispatch_failed', {
         exportId: item.export_id,
         generation: item.generation,
@@ -1147,7 +1178,7 @@ export async function processScheduledExportWork(
       });
       continue;
     }
-    await state.completeOutboxClaims([{ id: item.id, version: item.version }]);
+    if (!(await completeClaims([item]))) continue;
     logExportEvent('info', 'export_outbox_dispatched', {
       exportId: item.export_id,
       generation: item.generation,
@@ -1168,16 +1199,20 @@ export async function deletePendingObjects(
   if (items.length === 0) return;
 
   const failedAbortKeys = new Set<string>();
-  const abortable = items.filter(item => item.multipart_upload_id !== null);
+  const abortable = items.filter(
+    (item): item is (typeof items)[number] & { multipart_upload_id: string } =>
+      item.multipart_upload_id !== null
+  );
   let nextIndex = 0;
   const workers = Array.from(
     { length: Math.min(MULTIPART_ABORT_CONCURRENCY, abortable.length) },
     async () => {
       while (nextIndex < abortable.length) {
-        const item = abortable[nextIndex++]!;
+        const item = abortable[nextIndex++];
+        if (item === undefined) break;
         try {
           await abortMultipartUpload(
-            bucket.resumeMultipartUpload(item.object_key, item.multipart_upload_id!)
+            bucket.resumeMultipartUpload(item.object_key, item.multipart_upload_id)
           );
         } catch (error) {
           failedAbortKeys.add(item.object_key);

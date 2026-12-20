@@ -911,6 +911,147 @@ describe('scheduled export maintenance isolation', () => {
     ]);
     warn.mockRestore();
   });
+
+  it('does not let a failed claim release mask the batch queue failure', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const state = {
+      expiredObjects: vi.fn().mockResolvedValue([]),
+      markExpired: vi.fn(),
+      failedMultipartUploads: vi.fn().mockResolvedValue([]),
+      clearMultipartUpload: vi.fn(),
+      claimPendingOutbox: vi.fn().mockResolvedValue([
+        { id: 'outbox-1', export_id: 'export-1', generation: 1, version: 'v1' },
+        { id: 'outbox-2', export_id: 'export-2', generation: 2, version: 'v2' },
+      ]),
+      completeOutboxClaims: vi.fn(),
+      releaseOutboxClaims: vi.fn().mockRejectedValue(new Error('State unavailable')),
+    };
+    const env = {
+      EXPORT_BUCKET: { delete: vi.fn(), resumeMultipartUpload: vi.fn() },
+      EXPORT_QUEUE: {
+        send: vi.fn(),
+        sendBatch: vi.fn().mockRejectedValue(new Error('Queue unavailable')),
+      },
+    };
+
+    await expect(processScheduledExportWork(env, state)).resolves.toBeUndefined();
+
+    const events = warn.mock.calls.map(
+      call => JSON.parse(String(call[0])) as Record<string, unknown>
+    );
+    expect(events).toEqual([
+      expect.objectContaining({
+        event: 'export_outbox_dispatch_failed',
+        exportId: 'export-1',
+        stage: 'release',
+        errorName: 'Error',
+      }),
+      expect.objectContaining({
+        event: 'export_outbox_dispatch_failed',
+        exportId: 'export-2',
+        stage: 'release',
+        errorName: 'Error',
+      }),
+      expect.objectContaining({
+        event: 'export_outbox_dispatch_failed',
+        exportId: 'export-1',
+        errorName: 'Error',
+      }),
+      expect.objectContaining({
+        event: 'export_outbox_dispatch_failed',
+        exportId: 'export-2',
+        errorName: 'Error',
+      }),
+    ]);
+    expect(state.completeOutboxClaims).not.toHaveBeenCalled();
+  });
+
+  it('continues dispatching later rows when a claim state update fails', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const send = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Queue unavailable'))
+      .mockResolvedValueOnce(undefined);
+    const state = {
+      expiredObjects: vi.fn().mockResolvedValue([]),
+      markExpired: vi.fn(),
+      failedMultipartUploads: vi.fn().mockResolvedValue([]),
+      clearMultipartUpload: vi.fn(),
+      claimPendingOutbox: vi.fn().mockResolvedValue([
+        { id: 'outbox-1', export_id: 'export-1', generation: 1, version: 'v1' },
+        { id: 'outbox-2', export_id: 'export-2', generation: 2, version: 'v2' },
+      ]),
+      completeOutboxClaims: vi.fn().mockRejectedValueOnce(new Error('State unavailable')),
+      releaseOutboxClaims: vi.fn().mockRejectedValueOnce(new Error('State unavailable')),
+    };
+    const env = {
+      EXPORT_BUCKET: { delete: vi.fn(), resumeMultipartUpload: vi.fn() },
+      EXPORT_QUEUE: { send },
+    };
+
+    await expect(processScheduledExportWork(env, state)).resolves.toBeUndefined();
+
+    expect(state.releaseOutboxClaims).toHaveBeenCalledExactlyOnceWith([
+      { id: 'outbox-1', version: 'v1' },
+    ]);
+    expect(state.completeOutboxClaims).toHaveBeenCalledExactlyOnceWith([
+      { id: 'outbox-2', version: 'v2' },
+    ]);
+    expect(send).toHaveBeenLastCalledWith({
+      version: 1,
+      operation: 'generate',
+      exportId: 'export-2',
+      generation: 2,
+    });
+    const events = warn.mock.calls.map(
+      call => JSON.parse(String(call[0])) as Record<string, unknown>
+    );
+    expect(events.map(event => [event.event, event.stage])).toEqual([
+      ['export_outbox_dispatch_failed', 'release'],
+      ['export_outbox_dispatch_failed', undefined],
+      ['export_outbox_dispatch_failed', 'complete'],
+    ]);
+  });
+
+  it('does not log dispatched rows when the batch claim completion fails', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const state = {
+      expiredObjects: vi.fn().mockResolvedValue([]),
+      markExpired: vi.fn(),
+      failedMultipartUploads: vi.fn().mockResolvedValue([]),
+      clearMultipartUpload: vi.fn(),
+      claimPendingOutbox: vi.fn().mockResolvedValue([
+        { id: 'outbox-1', export_id: 'export-1', generation: 1, version: 'v1' },
+        { id: 'outbox-2', export_id: 'export-2', generation: 2, version: 'v2' },
+      ]),
+      completeOutboxClaims: vi.fn().mockRejectedValue(new Error('State unavailable')),
+      releaseOutboxClaims: vi.fn(),
+    };
+    const env = {
+      EXPORT_BUCKET: { delete: vi.fn(), resumeMultipartUpload: vi.fn() },
+      EXPORT_QUEUE: { send: vi.fn(), sendBatch: vi.fn() },
+    };
+
+    await expect(processScheduledExportWork(env, state)).resolves.toBeUndefined();
+
+    expect(log).not.toHaveBeenCalled();
+    const events = warn.mock.calls.map(
+      call => JSON.parse(String(call[0])) as Record<string, unknown>
+    );
+    expect(events).toEqual([
+      expect.objectContaining({
+        event: 'export_outbox_dispatch_failed',
+        exportId: 'export-1',
+        stage: 'complete',
+      }),
+      expect.objectContaining({
+        event: 'export_outbox_dispatch_failed',
+        exportId: 'export-2',
+        stage: 'complete',
+      }),
+    ]);
+  });
 });
 
 // A read failure takes one source out of an export; it does not take the export down.

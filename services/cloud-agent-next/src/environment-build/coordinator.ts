@@ -12,6 +12,7 @@ import type {
   EnvironmentReferenceRepository,
 } from '@kilocode/cloud-agent-profile';
 import { normalizeRepoFullName } from '@kilocode/cloud-agent-profile';
+import { CLOUDFLARE_CONTAINERS_INSTANCES } from '@kilocode/worker-utils/sandbox-allocation';
 import type { SandboxBillingInput } from '../container-usage-context.js';
 import type { SandboxId } from '../types.js';
 import type { FreshBillingAdmission, LiveBuildAdmission } from '../v1/admission.js';
@@ -51,8 +52,7 @@ import {
   type BuilderLifecycleState,
   type BuilderProvider,
 } from './builder-provider.js';
-import type { EnvironmentBuildTarget } from './target.js';
-import type { BuildTargetResolution } from './target.js';
+import { type BuildTargetResolution, type EnvironmentBuildTarget } from './target.js';
 import {
   BUILDER_FIRST_REPORT_MS,
   BUILDER_REPORT_LOSS_MS,
@@ -1572,9 +1572,8 @@ export class EnvironmentBuildCoordinator {
   private targetOf(build: BuildRow, input: BuildInputRecord): EnvironmentBuildTarget {
     if (input.target !== undefined) return input.target;
     const instance =
-      build.instance === 'standard-3' || build.instance === 'standard-4'
-        ? build.instance
-        : builderInstance(input.commands);
+      CLOUDFLARE_CONTAINERS_INSTANCES.find(size => size === build.instance) ??
+      builderInstance(input.commands);
     return { provider: 'cloudflare-containers', instance };
   }
 

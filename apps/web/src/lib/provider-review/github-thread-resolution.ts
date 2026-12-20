@@ -168,18 +168,6 @@ export type GitHubThreadResolutionClient = ReturnType<typeof createGitHubOctokit
 type GitHubOctokit = GitHubThreadResolutionClient;
 
 /**
- * The client for one installation. Every call it makes takes the organization's GitHub egress
- * route, so an IP allow list admits it; an installation with no egress route stays direct.
- */
-async function createInstallationOctokit(
-  installationId: string,
-  token: string
-): Promise<GitHubThreadResolutionClient> {
-  const egress = await gitHubEgressFetchForInstallation(installationId);
-  return createGitHubOctokit({ auth: token, egress });
-}
-
-/**
  * Mint one repository-scoped installation token and build its egress-aware client.
  * Callers resolving several candidates for the same repository share the result.
  */
@@ -188,12 +176,15 @@ export async function createGitHubThreadResolutionClient(params: {
   appType: GitHubAppType;
   repositoryId: number;
 }): Promise<GitHubThreadResolutionClient> {
-  const token = await generateGitHubRepositoryInstallationToken(
-    params.installationId,
-    params.repositoryId,
-    params.appType
-  );
-  return createInstallationOctokit(params.installationId, token.token);
+  const [token, egress] = await Promise.all([
+    generateGitHubRepositoryInstallationToken(
+      params.installationId,
+      params.repositoryId,
+      params.appType
+    ),
+    gitHubEgressFetchForInstallation(params.installationId),
+  ]);
+  return createGitHubOctokit({ auth: token.token, egress });
 }
 
 async function readThreads(
@@ -336,15 +327,10 @@ export async function readGitHubThreadResolutionState(params: {
   prNumber: number;
 }): Promise<GitHubThreadResolutionState> {
   const botUserId = getGitHubAppBotUserId(params.appType);
-  const [token, installation] = await Promise.all([
-    generateGitHubRepositoryInstallationToken(
-      params.installationId,
-      params.repositoryId,
-      params.appType
-    ),
+  const [octokit, installation] = await Promise.all([
+    createGitHubThreadResolutionClient(params),
     fetchGitHubInstallationDetails(params.installationId, params.appType),
   ]);
-  const octokit = await createInstallationOctokit(params.installationId, token.token);
 
   const [pr, threadRead, commentRead, reviewRead] = await Promise.all([
     readPullRequest(octokit, params.owner, params.repo, params.prNumber),

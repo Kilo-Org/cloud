@@ -210,6 +210,37 @@ describe('GitHub egress routing', () => {
       log: expect.any(Object),
     });
   });
+
+  it('resolves the egress route while the installation token is minting', async () => {
+    const egress = async () => Response.json({});
+    mockEgressForInstallation.mockResolvedValue(egress);
+    let resolveToken!: (value: unknown) => void;
+    (generateGitHubRepositoryInstallationToken as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveToken = resolve;
+        })
+    );
+
+    const pending = createGitHubThreadResolutionClient({
+      installationId: 'inst-1',
+      appType: 'standard',
+      repositoryId: 123,
+    });
+    await Promise.resolve();
+
+    expect(mockEgressForInstallation).toHaveBeenCalledWith('inst-1');
+    expect(mockConstructed).not.toHaveBeenCalled();
+
+    resolveToken({ token: 'installation-token', expires_at: '2099-01-01T00:00:00Z' });
+    await pending;
+
+    expect(mockConstructed).toHaveBeenCalledWith({
+      auth: 'installation-token',
+      request: { fetch: egress },
+      log: expect.any(Object),
+    });
+  });
 });
 
 describe('readGitHubThreadResolutionState', () => {

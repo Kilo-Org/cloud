@@ -43,6 +43,14 @@ import {
   SCHEDULER_UNSETTLED_CHUNK_PREDICATE,
 } from './scheduler';
 import {
+  deciderRunScopeSql,
+  minimumPromptRevisionFloorSql,
+  pendingOutputUngradedSql,
+  profileInvalidationFenceSql,
+  reusablePendingOutputPayloadSql,
+  usableGradedResultSql,
+} from './case-reuse-predicates';
+import {
   livePendingRecoveryCondition,
   recoverablePendingOutputPayloadSql,
   settledPendingRecoveryCutoffIso,
@@ -838,25 +846,29 @@ export function enqueuePaidCaseBatchStatements(
       SELECT 1 FROM case_results AS stored
       CROSS JOIN benchmark_runs AS source
       WHERE source.id = stored.run_id
-        AND source.engine_identity = run.engine_identity
-        AND source.kind = 'decider' AND source.status IN ('completed', 'failed')
         AND stored.model = run.model AND stored.variant = run.variant
         AND stored.case_id = run.case_id AND stored.rep = run.rep
-        AND stored.error IS NULL AND stored.timed_out = 0 AND stored.exit_code = 0
+        AND ${usableGradedResultSql('stored')}
         -- Same revision floor the reuse query applied.
-        AND NOT EXISTS (
-          SELECT 1 FROM json_each(?) AS minimum
-          WHERE minimum.key = stored.case_id AND stored.prompt_revision < minimum.value
-        )
+        AND ${minimumPromptRevisionFloorSql({
+          sourceCaseIdSql: 'stored.case_id',
+          sourcePromptRevisionSql: 'stored.prompt_revision',
+          minimumRevisionsSql: '?',
+        })}
+        AND ${deciderRunScopeSql({
+          runAlias: 'source',
+          routerSql: '?',
+          engineIdentitySql: 'run.engine_identity',
+        })}
         -- Same invalidation fence: a draw taken before the pair was invalidated at this
-        -- engine identity is not reusable, however valid the row looks.
-        AND NOT EXISTS (
-          SELECT 1 FROM benchmark_profiles AS profile
-          WHERE profile.router = ? AND profile.engine_identity = source.engine_identity
-            AND profile.model = stored.model AND profile.variant = stored.variant
-            AND profile.invalidated_at IS NOT NULL
-            AND source.started_at < profile.invalidated_at
-        )
+        -- engine identity and repetition count is not reusable, however valid the row looks.
+        AND ${profileInvalidationFenceSql({
+          runAlias: 'source',
+          routerSql: 'source.router',
+          engineIdentitySql: 'source.engine_identity',
+          sourceModelSql: 'stored.model',
+          sourceVariantSql: 'stored.variant',
+        })}
     ))`;
   return [
     db
@@ -1102,27 +1114,22 @@ export function markPaidCasesReusedBatchStatements(
               WHERE source.model = selected.model AND source.variant = selected.variant
                 AND source.rep = selected.rep AND source.case_id = selected.case_id
                 AND source.rep < (SELECT repetitions FROM evidence_scope)
-                AND source.error IS NULL AND source.timed_out = 0 AND source.exit_code = 0
-                AND run.kind = 'decider' AND run.status IN ('completed', 'failed')
-                AND run.router = (SELECT router FROM evidence_scope)
-                AND run.engine_identity = (SELECT engine_identity FROM evidence_scope)
-                AND NOT EXISTS (
-                  SELECT 1 FROM benchmark_profiles AS profile
-                  WHERE profile.router = run.router
-                    AND profile.engine_identity = run.engine_identity
-                    AND profile.repetitions = run.repetitions
-                    AND profile.model = source.model
-                    AND profile.variant = source.variant
-                    AND profile.invalidated_at IS NOT NULL
-                    AND run.started_at < profile.invalidated_at
-                )
-                AND NOT EXISTS (
-                  SELECT 1 FROM json_each(
-                    (SELECT minimum_revisions FROM evidence_scope)
-                  ) AS minimum
-                  WHERE minimum.key = source.case_id
-                    AND source.prompt_revision < minimum.value
-                )
+                AND ${usableGradedResultSql('source')}
+                AND ${deciderRunScopeSql({
+                  routerSql: '(SELECT router FROM evidence_scope)',
+                  engineIdentitySql: '(SELECT engine_identity FROM evidence_scope)',
+                })}
+                AND ${profileInvalidationFenceSql({
+                  routerSql: 'run.router',
+                  engineIdentitySql: 'run.engine_identity',
+                  sourceModelSql: 'source.model',
+                  sourceVariantSql: 'source.variant',
+                })}
+                AND ${minimumPromptRevisionFloorSql({
+                  sourceCaseIdSql: 'source.case_id',
+                  sourcePromptRevisionSql: 'source.prompt_revision',
+                  minimumRevisionsSql: '(SELECT minimum_revisions FROM evidence_scope)',
+                })}
             )
             OR EXISTS (
               SELECT 1 FROM pending_decider_outputs AS source
@@ -1130,38 +1137,23 @@ export function markPaidCasesReusedBatchStatements(
               WHERE source.model = selected.model AND source.variant = selected.variant
                 AND source.rep = selected.rep AND source.case_id = selected.case_id
                 AND source.rep < (SELECT repetitions FROM evidence_scope)
-                AND run.kind = 'decider' AND run.status IN ('completed', 'failed')
-                AND run.router = (SELECT router FROM evidence_scope)
-                AND run.engine_identity = (SELECT engine_identity FROM evidence_scope)
-                AND NOT EXISTS (
-                  SELECT 1 FROM benchmark_profiles AS profile
-                  WHERE profile.router = run.router
-                    AND profile.engine_identity = run.engine_identity
-                    AND profile.repetitions = run.repetitions
-                    AND profile.model = source.model
-                    AND profile.variant = source.variant
-                    AND profile.invalidated_at IS NOT NULL
-                    AND run.started_at < profile.invalidated_at
-                )
-                AND NOT EXISTS (
-                  SELECT 1 FROM json_each(
-                    (SELECT minimum_revisions FROM evidence_scope)
-                  ) AS minimum
-                  WHERE minimum.key = source.case_id
-                    AND source.prompt_revision < minimum.value
-                )
-                AND CASE WHEN json_valid(source.payload) THEN
-                  json_type(source.payload, '$.result.exitCode') = 'integer'
-                  AND json_extract(source.payload, '$.result.exitCode') = 0
-                  AND json_type(source.payload, '$.result.timedOut') = 'false'
-                  AND json_extract(source.payload, '$.result.unavailableModelId') IS NULL
-                ELSE 0 END
-                AND NOT EXISTS (
-                  SELECT 1 FROM case_results AS graded
-                  WHERE graded.run_id = source.run_id AND graded.model = source.model
-                    AND graded.variant = source.variant AND graded.case_id = source.case_id
-                    AND graded.rep = source.rep
-                )
+                AND ${deciderRunScopeSql({
+                  routerSql: '(SELECT router FROM evidence_scope)',
+                  engineIdentitySql: '(SELECT engine_identity FROM evidence_scope)',
+                })}
+                AND ${profileInvalidationFenceSql({
+                  routerSql: 'run.router',
+                  engineIdentitySql: 'run.engine_identity',
+                  sourceModelSql: 'source.model',
+                  sourceVariantSql: 'source.variant',
+                })}
+                AND ${minimumPromptRevisionFloorSql({
+                  sourceCaseIdSql: 'source.case_id',
+                  sourcePromptRevisionSql: 'source.prompt_revision',
+                  minimumRevisionsSql: '(SELECT minimum_revisions FROM evidence_scope)',
+                })}
+                AND ${reusablePendingOutputPayloadSql('source')}
+                AND ${pendingOutputUngradedSql('source')}
             )
           )
         ON CONFLICT DO NOTHING`

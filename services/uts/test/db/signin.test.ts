@@ -15,7 +15,7 @@ import { IdentityStore } from '../../src/db/client';
 import type { UtsConfig } from '../../src/env';
 import { type DeviceContext, type GrantStore, identityStoreGrants } from '../../src/grants/store';
 import { openBrowserTierAGatePass } from '../../src/signin/gates-store';
-import { clientNetwork } from '../../src/signin/rate-store';
+import { checkUserCode, clientNetwork } from '../../src/signin/rate-store';
 import {
   type DeviceExchangeInput,
   type DeviceExchangeResult,
@@ -1791,6 +1791,160 @@ describe('device grant', () => {
         [counter.id]
       );
       expect(rows).toEqual([{ failures: counter.max }]);
+    }
+  );
+
+  it('reserves absent user-code counter rows before comparing the code', async () => {
+    const account = await insertAccount(owner);
+    const host = ownNetwork();
+    const clientIp = host(1);
+    const network = `${host(0)}/24`;
+    const blocker = await db.connectAsOwner();
+    const {
+      rows: [{ pid }],
+    } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    await blocker.query('BEGIN');
+    await blocker.query(
+      `INSERT INTO uts.account_user_code_failures (account_id, failures, window_started_at)
+       VALUES ($1, 1, now())`,
+      [account]
+    );
+    const connection = await db.connect('uts_app_a');
+    let lookups = 0;
+    const guess = new IdentityStore(connection).transaction(tx =>
+      checkUserCode(tx, account, clientIp, async () => {
+        lookups++;
+        return [];
+      })
+    );
+    try {
+      await waitForLockWaiters(owner, pid, 1);
+      expect(lookups).toBe(0);
+    } finally {
+      await blocker.query('COMMIT');
+    }
+    await expect(guess).resolves.toEqual({ outcome: 'unknown_code' });
+    expect(lookups).toBe(1);
+    const { rows } = await owner.query<{ failures: number }>(
+      `SELECT failures FROM uts.account_user_code_failures WHERE account_id = $1`,
+      [account]
+    );
+    expect(rows).toEqual([{ failures: 2 }]);
+    const { rows: networkRows } = await owner.query<{ failures: number }>(
+      `SELECT failures FROM uts.network_user_code_failures WHERE client_network = $1::inet`,
+      [network]
+    );
+    expect(networkRows).toEqual([{ failures: 1 }]);
+  });
+
+  it('undoes the account reservation when the network counter refuses the attempt', async () => {
+    const account = await insertAccount(owner);
+    const host = ownNetwork();
+    const network = `${host(0)}/24`;
+    const blocker = await db.connectAsOwner();
+    const {
+      rows: [{ pid }],
+    } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    await blocker.query('BEGIN');
+    await blocker.query(
+      `INSERT INTO uts.network_user_code_failures (client_network, failures, window_started_at)
+       VALUES ($1::inet, 30, now())`,
+      [network]
+    );
+    const connection = await db.connect('uts_app_a');
+    let lookups = 0;
+    const guess = new IdentityStore(connection).transaction(tx =>
+      checkUserCode(tx, account, host(1), async () => {
+        lookups++;
+        return [];
+      })
+    );
+    try {
+      await waitForLockWaiters(owner, pid, 1);
+      expect(lookups).toBe(0);
+    } finally {
+      await blocker.query('COMMIT');
+    }
+    await expect(guess).resolves.toEqual({ outcome: 'too_many_attempts' });
+    expect(lookups).toBe(0);
+    const { rows: accountRows } = await owner.query<{ failures: number }>(
+      `SELECT failures FROM uts.account_user_code_failures WHERE account_id = $1`,
+      [account]
+    );
+    expect(accountRows).toEqual([]);
+    const { rows: networkRows } = await owner.query<{ failures: number }>(
+      `SELECT failures FROM uts.network_user_code_failures WHERE client_network = $1::inet`,
+      [network]
+    );
+    expect(networkRows).toEqual([{ failures: 30 }]);
+  });
+
+  it.each([
+    { label: 'hit', failures: 1, row: { id: 'row-1' }, outcome: 'found' as const },
+    { label: 'refusal', failures: 10, row: undefined, outcome: 'too_many_attempts' as const },
+  ])(
+    'releases user-code counter locks after a $label while the transaction stays open',
+    async ({ failures, row, outcome }) => {
+      const account = await insertAccount(owner);
+      const host = ownNetwork();
+      const network = `${host(0)}/24`;
+      await owner.query(
+        `INSERT INTO uts.account_user_code_failures (account_id, failures, window_started_at)
+         VALUES ($1, $2, now())`,
+        [account, failures]
+      );
+      await owner.query(
+        `INSERT INTO uts.network_user_code_failures (client_network, failures, window_started_at)
+         VALUES ($1::inet, $2, now())`,
+        [network, failures]
+      );
+      const first = await db.connect('uts_app_a');
+      const other = await db.connect('uts_app_a');
+      const checked = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      let checkedOutcome: string | undefined;
+      const running = new IdentityStore(first).transaction(async tx => {
+        const result = await checkUserCode(tx, account, host(1), async () =>
+          row === undefined ? [] : [row]
+        );
+        checkedOutcome = result.outcome;
+        checked.resolve();
+        await release.promise;
+        return result;
+      });
+      try {
+        await checked.promise;
+        expect(checkedOutcome).toBe(outcome);
+        await expect(
+          new IdentityStore(other).transaction(async tx => {
+            await tx.execute(sql`
+              SELECT failures FROM uts.account_user_code_failures
+              WHERE account_id = ${account}
+              FOR UPDATE NOWAIT
+            `);
+            await tx.execute(sql`
+              SELECT failures FROM uts.network_user_code_failures
+              WHERE client_network = ${network}::inet
+              FOR UPDATE NOWAIT
+            `);
+          })
+        ).resolves.toBeUndefined();
+      } finally {
+        release.resolve();
+      }
+      await expect(running).resolves.toEqual(
+        outcome === 'found' ? { outcome: 'found', row } : { outcome: 'too_many_attempts' }
+      );
+      const { rows: accountRows } = await owner.query<{ failures: number }>(
+        `SELECT failures FROM uts.account_user_code_failures WHERE account_id = $1`,
+        [account]
+      );
+      const { rows: networkRows } = await owner.query<{ failures: number }>(
+        `SELECT failures FROM uts.network_user_code_failures WHERE client_network = $1::inet`,
+        [network]
+      );
+      expect(accountRows).toEqual([{ failures }]);
+      expect(networkRows).toEqual([{ failures }]);
     }
   );
 

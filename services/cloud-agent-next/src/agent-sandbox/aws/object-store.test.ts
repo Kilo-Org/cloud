@@ -10,6 +10,14 @@ const launchKey =
   'kilo/launch/arn:aws:ec2:us-east-1:123456789012:instance/i-0123456789abcdef0/11111111-1111-4111-8111-111111111111.json';
 
 describe('EC2 object store', () => {
+  it('rejects invalid artifact bucket names', () => {
+    for (const bucket of ['Bad_Bucket', 'ab', '-bucket', 'bucket-', 'a'.repeat(64)]) {
+      expect(() => createAwsObjectStore({ credentials, region: 'us-east-1', bucket })).toThrow(
+        'Invalid AWS artifact bucket'
+      );
+    }
+  });
+
   it('writes only an instance-scoped launch key and prevents replacement', async () => {
     const store = createAwsObjectStore({
       credentials,

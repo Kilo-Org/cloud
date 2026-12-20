@@ -3,11 +3,10 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-
-// The Worker's awsEc2ImageIdSchema (packages/worker-utils/src/aws-ec2.ts) accepts only these lengths.
-const IMAGE_ID = /^ami-(?:[0-9a-f]{8}|[0-9a-f]{17})$/;
-// The bucket rule of the release manifest (awsBucketSchema); test/unit checks the whole manifest.
-const BUCKET = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
+import {
+  awsEc2ImageIdRegex as IMAGE_ID,
+  awsS3BucketNameRegex as BUCKET,
+} from '../../../../packages/worker-utils/src/aws-patterns.ts';
 
 /**
  * The customer CloudFormation template for one release image, and the `AWS_EC2_BYOC_RELEASE`

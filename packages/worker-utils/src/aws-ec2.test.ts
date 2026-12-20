@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   awsEc2HostObjectKey,
+  awsEc2ImageIdSchema,
   parseAwsEc2HostObjectKey,
   type AwsEc2HostObjectIdentity,
 } from './aws-ec2';
@@ -21,6 +22,22 @@ describe('AWS EC2 host object keys', () => {
     expect(awsEc2HostObjectKey({ ...identity, kind: 'stopped' })).toBe(
       'kilo/stopped/arn:aws:ec2:us-east-1:123456789012:instance/i-0123456789abcdef0/11111111-1111-4111-8111-111111111111.json'
     );
+  });
+
+  it('accepts only 8 or 17 hex character image IDs', () => {
+    expect(awsEc2ImageIdSchema.safeParse('ami-0123abcd').success).toBe(true);
+    expect(awsEc2ImageIdSchema.safeParse('ami-0123456789abcdef0').success).toBe(true);
+    for (const bad of [
+      'ami-0123456',
+      'ami-012345678',
+      'ami-0123456789abcde',
+      'ami-0123456789abcdef',
+      'ami-0123456789abcdef01',
+      'AMI-01234567',
+      'i-01234567',
+    ]) {
+      expect(awsEc2ImageIdSchema.safeParse(bad).success, bad).toBe(false);
+    }
   });
 
   it('round-trips its own keys and rejects malformed keys', () => {

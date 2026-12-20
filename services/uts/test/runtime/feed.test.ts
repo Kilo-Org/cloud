@@ -99,7 +99,8 @@ import { config, env } from './test-env';
  */
 
 const feedStub = (feed: number) => getFeedStub(env, config, feed);
-const BUCKET_START = Math.floor(4_000_000_000_000 / 30_000) * 30_000;
+// Freeze near real time so the shared feed object's stored key state and alarm stay near now.
+const BUCKET_START = Math.floor(Date.now() / 30_000) * 30_000;
 
 afterEach(() => {
   feedBackfill.mode = 'real';

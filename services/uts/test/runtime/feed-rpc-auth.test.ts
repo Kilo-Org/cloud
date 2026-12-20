@@ -49,7 +49,8 @@ const CURRENT = '0123456789abcdef0123456789abcdef';
 const PREVIOUS = 'fedcba9876543210fedcba9876543210';
 const CALLER = 'uts-feed-local';
 const BUCKET_MS = 30_000;
-const BUCKET_START = Math.floor(4_000_000_000_000 / BUCKET_MS) * BUCKET_MS;
+// Freeze near real time so module-level auth and bundle caches are not left with far-future times.
+const BUCKET_START = Math.floor(Date.now() / BUCKET_MS) * BUCKET_MS;
 const signerKeys = { entrypoint: 'SignerKeys', method: 'jwks' } as const;
 const head = { entrypoint: 'FeedReads', method: 'head' } as const;
 const list = { entrypoint: 'FeedReads', method: 'list' } as const;

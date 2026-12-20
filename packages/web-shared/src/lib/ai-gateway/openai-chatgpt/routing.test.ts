@@ -59,9 +59,19 @@ import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { applyProviderSpecificLogic } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
 import { resolveOpenAiChatGptAccessToken } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/refresh';
 import {
+  openAiChatGptOwnerKey,
   readOpenAiChatGptConnectionState,
   readOpenAiChatGptStoredConnection,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
+import {
+  invalidateOpenAiChatGptByokEligibility,
+  OPENAI_CHATGPT_BYOK_ELIGIBILITY_CACHE_MAX_ENTRIES,
+  OPENAI_CHATGPT_BYOK_ELIGIBILITY_CACHE_TTL_MS,
+  openAiChatGptByokEligibilityCacheGeneration,
+  readOpenAiChatGptByokEligibilityCache,
+  resetOpenAiChatGptByokEligibilityCacheForTest,
+  writeOpenAiChatGptByokEligibilityCache,
+} from './byok-eligibility-cache';
 import { openAiChatGptConnectorGone } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector';
 import {
   isOpenAiModelServed,
@@ -209,6 +219,7 @@ async function transformResponsesRequest(
 
 beforeEach(() => {
   jest.mocked(logExceptInTest).mockClear();
+  resetOpenAiChatGptByokEligibilityCacheForTest();
   resetReportWindowsForTest();
   process.env.OPENAI_CHATGPT_API_KEY = PARTNER_KEY;
   jest.mocked(readOpenAiChatGptConnectionState).mockReset().mockResolvedValue('enabled');
@@ -287,6 +298,124 @@ describe('getOpenAiChatGptByokModelIds', () => {
       new Set()
     );
     expect(isOpenAiModelServed).not.toHaveBeenCalled();
+  });
+
+  it('reuses cached eligibility for repeated catalog requests by the same owner', async () => {
+    await expect(getOpenAiChatGptByokModelIds(USER_OWNER, ['openai/gpt-5-nano'])).resolves.toEqual(
+      new Set(['openai/gpt-5-nano'])
+    );
+    await expect(getOpenAiChatGptByokModelIds(USER_OWNER, ['openai/gpt-5-nano'])).resolves.toEqual(
+      new Set(['openai/gpt-5-nano'])
+    );
+
+    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(1);
+  });
+
+  it('caches inactive eligibility for repeated catalog requests', async () => {
+    jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue(null);
+
+    await expect(
+      getOpenAiChatGptByokModelIds(USER_OWNER, ['openai/gpt-5-nano'])
+    ).resolves.toBeNull();
+    await expect(
+      getOpenAiChatGptByokModelIds(USER_OWNER, ['openai/gpt-5-nano'])
+    ).resolves.toBeNull();
+    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads the connection again after explicit invalidation', async () => {
+    await getOpenAiChatGptByokModelIds(USER_OWNER, ['openai/gpt-5-nano']);
+    invalidateOpenAiChatGptByokEligibility(openAiChatGptOwnerKey(USER_OWNER));
+    await getOpenAiChatGptByokModelIds(USER_OWNER, ['openai/gpt-5-nano']);
+
+    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache a transient unreadable KMS result', async () => {
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue({
+        kind: 'unreadable',
+        causeName: 'KmsError',
+        createdBy: CONNECTOR_ID,
+      });
+
+      await expect(prepareOpenAiChatGptByokEligibility(USER_OWNER)).resolves.toEqual({
+        kind: 'inactive',
+      });
+      await expect(prepareOpenAiChatGptByokEligibility(USER_OWNER)).resolves.toEqual({
+        kind: 'inactive',
+      });
+      expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(2);
+
+      jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue(storedConnection());
+      await expect(prepareOpenAiChatGptByokEligibility(USER_OWNER)).resolves.toMatchObject({
+        kind: 'active',
+      });
+      expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(3);
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it('does not write a stale result when a mutation invalidates an in-flight read', async () => {
+    let markReadStarted!: () => void;
+    const readStarted = new Promise<void>(resolve => {
+      markReadStarted = resolve;
+    });
+    let resolveRead!: (value: OpenAiChatGptStoredConnection) => void;
+    const pendingRead = new Promise<OpenAiChatGptStoredConnection>(resolve => {
+      resolveRead = resolve;
+    });
+    jest.mocked(readOpenAiChatGptStoredConnection).mockImplementationOnce(async () => {
+      markReadStarted();
+      return await pendingRead;
+    });
+
+    const inFlight = prepareOpenAiChatGptByokEligibility(USER_OWNER);
+    await readStarted;
+    invalidateOpenAiChatGptByokEligibility(openAiChatGptOwnerKey(USER_OWNER));
+    resolveRead(storedConnection());
+    await expect(inFlight).resolves.toMatchObject({ kind: 'active' });
+    expect(readOpenAiChatGptByokEligibilityCache(openAiChatGptOwnerKey(USER_OWNER))).toBeNull();
+
+    await prepareOpenAiChatGptByokEligibility(USER_OWNER);
+    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('openAiChatGptByokEligibilityCache', () => {
+  it('expires an entry after the TTL', () => {
+    const key = 'user:personal';
+    writeOpenAiChatGptByokEligibilityCache(
+      key,
+      true,
+      openAiChatGptByokEligibilityCacheGeneration(),
+      1_000
+    );
+
+    const expiresAt = 1_000 + OPENAI_CHATGPT_BYOK_ELIGIBILITY_CACHE_TTL_MS;
+    expect(readOpenAiChatGptByokEligibilityCache(key, expiresAt - 1)).toBe(true);
+    expect(readOpenAiChatGptByokEligibilityCache(key, expiresAt)).toBeNull();
+  });
+
+  it('bounds the cache and evicts the least recently used entry', () => {
+    const generation = openAiChatGptByokEligibilityCacheGeneration();
+    const keys = Array.from(
+      { length: OPENAI_CHATGPT_BYOK_ELIGIBILITY_CACHE_MAX_ENTRIES },
+      (_value, index) => `owner-${index}`
+    );
+    for (const key of keys) {
+      writeOpenAiChatGptByokEligibilityCache(key, true, generation, 1_000);
+    }
+
+    // Refreshing the oldest entry moves it behind the others.
+    expect(readOpenAiChatGptByokEligibilityCache(keys[0], 1_000)).toBe(true);
+    writeOpenAiChatGptByokEligibilityCache('owner-extra', true, generation, 1_000);
+
+    expect(readOpenAiChatGptByokEligibilityCache(keys[0], 1_000)).toBe(true);
+    expect(readOpenAiChatGptByokEligibilityCache(keys[1], 1_000)).toBeNull();
+    expect(readOpenAiChatGptByokEligibilityCache('owner-extra', 1_000)).toBe(true);
   });
 });
 

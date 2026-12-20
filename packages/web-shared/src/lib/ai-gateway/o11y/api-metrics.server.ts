@@ -6,34 +6,13 @@ import type { MicrodollarUsageStats } from '@kilocode/web-shared/lib/ai-gateway/
 import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-service-url';
 import { resolveApiMetricsSender } from './api-metrics-sender';
 import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
+import { API_METRICS_INGEST_PATH } from '@kilocode/worker-utils';
+import type { ApiMetricsParamsInput, ApiMetricsTokens } from '@kilocode/worker-utils';
 import type { ApiMetricsTokenRead } from './api-metrics-sts';
 
-export type ApiMetricsTokens = {
-  inputTokens?: number;
-  outputTokens?: number;
-  cacheWriteTokens?: number;
-  cacheHitTokens?: number;
-  totalTokens?: number;
-};
+export type { ApiMetricsTokens };
 
-export type ApiMetricsParams = {
-  kiloUserId: string;
-  organizationId?: string;
-  isAnonymous: boolean;
-  isStreaming: boolean;
-  userByok: boolean;
-  mode?: string;
-  provider: string;
-  inferenceProvider?: string;
-  requestedModel: string;
-  resolvedModel: string;
-  toolsAvailable: string[];
-  toolsUsed: string[];
-  ttfbMs: number;
-  completeRequestMs: number;
-  statusCode: number;
-  tokens?: ApiMetricsTokens;
-};
+export type ApiMetricsParams = ApiMetricsParamsInput;
 
 function trimString(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
@@ -178,7 +157,7 @@ export function getToolsUsed(request: GatewayRequest): string[] {
 const apiMetricsSender = (() => {
   const baseUrl = parseInternalServiceUrl(O11Y_SERVICE_URL);
   return resolveApiMetricsSender({
-    url: baseUrl ? new URL('/ingest/api-metrics', baseUrl) : null,
+    url: baseUrl ? new URL(API_METRICS_INGEST_PATH, baseUrl) : null,
     runtime: process.env,
   });
 })();

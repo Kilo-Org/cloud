@@ -149,6 +149,15 @@ function parseBody(path: LlmProxyPath, bodyText: string): GatewayRequest {
   return { kind: 'responses', body: JSON.parse(bodyText) as GatewayResponsesRequest };
 }
 
+function parseGatewayBody(path: LlmProxyPath, bodyText: string): GatewayRequest {
+  const request = parseBody(path, bodyText);
+  // Usage accounting parses the response as SSE only when `stream` is exactly true.
+  if (request.body.stream) {
+    request.body.stream = true;
+  }
+  return request;
+}
+
 /** Parses and validates the request body without I/O, so invalid requests fail before any work. */
 export function parseLlmProxyRequest(
   path: LlmProxyPath,
@@ -158,11 +167,7 @@ export function parseLlmProxyRequest(
   const reject = (response: NextResponseType<unknown>) => ({ ok: false, response }) as const;
   let request: GatewayRequest;
   try {
-    request = parseBody(path, bodyText);
-    // Usage accounting parses the response as SSE only when `stream` is exactly true.
-    if (request.body.stream) {
-      request.body.stream = true;
-    }
+    request = parseGatewayBody(path, bodyText);
   } catch (e) {
     return reject(malformedJsonResponse(e));
   }
@@ -215,4 +220,49 @@ export function parseLlmProxyRequest(
   // Canonicalize once so routing, policy, and the upstream request all see the same id.
   request.body.model = request.body.model.trim();
   return { ok: true, request, requestPrivacy: requestPrivacy.data, ipAddress };
+}
+
+const FAILOVER_OVERRIDE_KEYS = [
+  'model',
+  'provider',
+  'thinking',
+  'generationConfig',
+  'reasoning',
+  'reasoning_effort',
+  'output_config',
+  'text',
+  'verbosity',
+] as const;
+
+function cloneOverrideValue(value: unknown): unknown {
+  return typeof value === 'object' && value !== null ? structuredClone(value) : value;
+}
+
+/**
+ * Builds a lazy factory for fresh copies of a validated request as it stands after pre-failover
+ * normalization, model resolution, and provider policy, which only rewrite these top-level fields.
+ * Re-parsing the raw body happens only when a failover attempt actually needs a copy.
+ */
+export function createFailoverRequestCloner(
+  path: LlmProxyPath,
+  bodyText: string,
+  request: ValidatedGatewayRequest
+): () => GatewayRequest {
+  const source = request.body as unknown as Record<string, unknown>;
+  const overrides: Record<string, unknown> = {};
+  for (const key of FAILOVER_OVERRIDE_KEYS) {
+    if (Object.hasOwn(source, key)) overrides[key] = cloneOverrideValue(source[key]);
+  }
+  return () => {
+    const clone = parseGatewayBody(path, bodyText);
+    const body = clone.body as unknown as Record<string, unknown>;
+    for (const key of FAILOVER_OVERRIDE_KEYS) {
+      if (Object.hasOwn(overrides, key)) {
+        body[key] = cloneOverrideValue(overrides[key]);
+      } else {
+        delete body[key];
+      }
+    }
+    return clone;
+  };
 }

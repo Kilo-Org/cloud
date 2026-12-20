@@ -1647,3 +1647,84 @@ describe('sendUpstreamWithFailover attempts', () => {
     ]);
   });
 });
+
+describe('sendUpstreamWithFailover lazy request clones', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('does not deep-clone or rebuild the request on the happy path', async () => {
+    mockedSendUpstreamAttempt.mockResolvedValueOnce(servedAttempt());
+    const cloneRequest = jest.fn(() => ({
+      kind: 'chat_completions' as const,
+      body: { model: 'openai/gpt-4o', messages: [] },
+    }));
+    const cloneSpy = jest.spyOn(globalThis, 'structuredClone');
+
+    const result = await sendUpstreamWithFailover(
+      { ...input(route('primary-key')), cloneRequest },
+      failoverTo(route('failover-key'))
+    );
+
+    expect(result.attempt.type).toBe('success');
+    expect(cloneRequest).not.toHaveBeenCalled();
+    expect(cloneSpy).not.toHaveBeenCalled();
+  });
+
+  it('uses a fresh cloneRequest copy for each failover attempt', async () => {
+    const cloneRequest = jest.fn(() => ({
+      kind: 'chat_completions' as const,
+      body: { model: 'openai/gpt-4o', messages: [] },
+    }));
+    mockedSendUpstreamAttempt.mockImplementationOnce(async ({ request }) => {
+      (request.body as unknown as { model: string }).model = 'mutated-by-provider';
+      return failedAttempt(503);
+    });
+    mockedSendUpstreamAttempt.mockResolvedValueOnce(servedAttempt());
+
+    const result = await sendUpstreamWithFailover(
+      { ...input(route('primary-key')), cloneRequest },
+      failoverTo(route('failover-key'))
+    );
+
+    expect(result.attempt.type).toBe('success');
+    expect(cloneRequest).toHaveBeenCalledTimes(1);
+    expect(mockedSendUpstreamAttempt.mock.calls[1]?.[0].request.body.model).toBe('openai/gpt-4o');
+  });
+
+  it('strips encrypted reasoning from lazily cloned failover attempts', async () => {
+    const cloneRequest = jest.fn(
+      () =>
+        ({
+          kind: 'responses' as const,
+          body: {
+            model: 'openai/gpt-4o',
+            input: [
+              { type: 'reasoning', id: 'rs_1', encrypted_content: 'opaque', summary: [] },
+              { role: 'user', content: 'Hello' },
+            ],
+          },
+        }) satisfies GatewayRequest
+    );
+    mockedSendUpstreamAttempt.mockImplementationOnce(async ({ onEncryptedReasoningStripped }) => {
+      onEncryptedReasoningStripped?.();
+      return failedAttempt(503);
+    });
+    mockedSendUpstreamAttempt.mockResolvedValueOnce(servedAttempt());
+
+    await sendUpstreamWithFailover(
+      { ...input(route('primary-key')), cloneRequest },
+      failoverTo(route('failover-key'))
+    );
+
+    expect(cloneRequest).toHaveBeenCalledTimes(1);
+    expect(mockedSendUpstreamAttempt.mock.calls[1]?.[0].request.body).toMatchObject({
+      input: [{ role: 'user', content: 'Hello' }],
+    });
+  });
+});

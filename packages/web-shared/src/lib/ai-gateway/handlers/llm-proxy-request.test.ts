@@ -1,5 +1,10 @@
 import { describe, expect, test } from '@jest/globals';
-import { parseLlmProxyPath, parseLlmProxyRequest, type LlmProxyPath } from './llm-proxy-request';
+import {
+  createFailoverRequestCloner,
+  parseLlmProxyPath,
+  parseLlmProxyRequest,
+  type LlmProxyPath,
+} from './llm-proxy-request';
 
 function parse(pathAndQuery: string) {
   return parseLlmProxyPath(new URL(`http://localhost:3000${pathAndQuery}`));
@@ -204,5 +209,129 @@ describe('parseLlmProxyRequest for generate_content', () => {
       '127.0.0.1'
     );
     expect(result.ok).toBe(true);
+  });
+});
+
+describe('createFailoverRequestCloner', () => {
+  function accepted(path: LlmProxyPath, bodyText: string) {
+    const result = parseLlmProxyRequest(path, bodyText, '127.0.0.1');
+    if (!result.ok) throw new Error('expected the request to be accepted');
+    return result.request;
+  }
+
+  function mutableBody(request: ReturnType<typeof accepted>) {
+    return request.body as unknown as Record<string, unknown>;
+  }
+
+  test('reproduces chat_completions overrides and parse normalizations without sharing state', () => {
+    const path: LlmProxyPath = { kind: 'chat_completions' };
+    const bodyText = JSON.stringify({
+      model: '  kilo-auto/balanced  ',
+      stream: 'yes',
+      provider: { only: ['openai'] },
+      reasoning_effort: 'high',
+      messages: [{ role: 'user', content: 'hi' }],
+    });
+    const request = accepted(path, bodyText);
+    const body = mutableBody(request);
+    body.model = 'openai/gpt-4o';
+    body.provider = { only: ['openai'], zdr: true };
+    body.reasoning = { enabled: true, effort: 'high' };
+    delete body.reasoning_effort;
+    body.verbosity = 'high';
+
+    const cloneRequest = createFailoverRequestCloner(path, bodyText, request);
+    // Provider transforms mutate the request they send in place.
+    body.messages = [{ role: 'user', content: 'mutated' }];
+
+    const expected = {
+      model: 'openai/gpt-4o',
+      stream: true,
+      stream_options: { include_usage: true },
+      provider: { only: ['openai'], zdr: true },
+      reasoning: { enabled: true, effort: 'high' },
+      verbosity: 'high',
+      messages: [{ role: 'user', content: 'hi' }],
+    };
+    const cloned = cloneRequest();
+    expect(cloned.body).toEqual(expected);
+    expect(cloned.body).not.toHaveProperty('reasoning_effort');
+
+    const clonedBody = cloned.body as unknown as {
+      reasoning: { enabled: boolean };
+      messages: unknown[];
+    };
+    clonedBody.reasoning.enabled = false;
+    clonedBody.messages.push({ role: 'assistant', content: 'later' });
+    expect(cloneRequest().body).toEqual(expected);
+  });
+
+  test('reproduces responses overrides', () => {
+    const path: LlmProxyPath = { kind: 'responses' };
+    const bodyText = JSON.stringify({ model: 'kilo-auto/free', input: 'hi' });
+    const request = accepted(path, bodyText);
+    const body = mutableBody(request);
+    body.model = 'openai/gpt-5';
+    body.reasoning = { enabled: true, effort: 'medium' };
+    body.text = { verbosity: 'high' };
+
+    const cloned = createFailoverRequestCloner(path, bodyText, request)();
+    expect(cloned.body).toEqual({
+      model: 'openai/gpt-5',
+      input: 'hi',
+      reasoning: { enabled: true, effort: 'medium' },
+      text: { verbosity: 'high' },
+    });
+  });
+
+  test('reproduces messages overrides', () => {
+    const path: LlmProxyPath = { kind: 'messages' };
+    const bodyText = JSON.stringify({
+      model: 'user/kilo-auto/balanced',
+      max_tokens: 64,
+      messages: [{ role: 'user', content: 'hi' }],
+    });
+    const request = accepted(path, bodyText);
+    const body = mutableBody(request);
+    body.model = 'anthropic/claude-sonnet-4';
+    body.thinking = { type: 'adaptive' };
+    body.output_config = { effort: 'high' };
+
+    const cloned = createFailoverRequestCloner(path, bodyText, request)();
+    expect(cloned.body).toEqual({
+      model: 'anthropic/claude-sonnet-4',
+      max_tokens: 64,
+      messages: [{ role: 'user', content: 'hi' }],
+      thinking: { type: 'adaptive' },
+      output_config: { effort: 'high' },
+    });
+  });
+
+  test('reproduces generate_content overrides and snake_case normalization', () => {
+    const path: LlmProxyPath = {
+      kind: 'generate_content',
+      model: 'gemini-4-argon',
+      stream: true,
+    };
+    const contents = [{ role: 'user', parts: [{ text: 'hi' }] }];
+    const bodyText = JSON.stringify({
+      contents,
+      generation_config: { temperature: 0.2 },
+    });
+    const request = accepted(path, bodyText);
+    const body = mutableBody(request);
+    body.model = 'resolved/gemini-4-argon';
+    body.generationConfig = {
+      ...(body.generationConfig as Record<string, unknown>),
+      thinkingConfig: { thinkingBudget: 0 },
+    };
+
+    const cloned = createFailoverRequestCloner(path, bodyText, request)();
+    expect(cloned.body).toEqual({
+      model: 'resolved/gemini-4-argon',
+      stream: true,
+      contents,
+      generationConfig: { temperature: 0.2, thinkingConfig: { thinkingBudget: 0 } },
+    });
   });
 });

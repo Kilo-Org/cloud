@@ -85,6 +85,7 @@ import { enkryptGuardrailRejectionResponse } from '@kilocode/web-shared/lib/ai-g
 import { admitEnkryptGuardrail } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/admission';
 import { extractRequestParts } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/request-text';
 import {
+  createFailoverRequestCloner,
   parseLlmProxyPath,
   parseLlmProxyRequest,
   readLlmProxyHeaders,
@@ -673,6 +674,7 @@ export async function handleLlmProxyRequest(
     benchmark.state.admitted = true;
   }
 
+  const effectiveFailoverRoutes = benchmark ? [] : failoverRoutes;
   const {
     attempt,
     providerContext,
@@ -682,6 +684,9 @@ export async function handleLlmProxyRequest(
     {
       providerContext: route,
       request: requestBodyParsed,
+      ...(effectiveFailoverRoutes.length > 0 && {
+        cloneRequest: createFailoverRequestCloner(path, requestBodyText, requestBodyParsed),
+      }),
       requestedModel: effectiveModelIdLowerCased,
       fraudHeaders,
       // Upstream safety attribution names the request's principal, never the funding member.
@@ -706,7 +711,7 @@ export async function handleLlmProxyRequest(
     },
     // A benchmark case never fails over to another credential: the measurement transport is
     // fixed at admission, and a key failover would change it and bill a different account.
-    benchmark ? [] : failoverRoutes
+    effectiveFailoverRoutes
   );
   if (failoverAttempts) providerMetadataCapture?.captureRouteFailoverAttempts(failoverAttempts);
   const terminalStatus = benchmarkTerminalNoChargeStatus(benchmark, attempt);

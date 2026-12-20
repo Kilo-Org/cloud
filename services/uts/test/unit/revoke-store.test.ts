@@ -1,3 +1,4 @@
+import { AuditEventSchema } from '@kilocode/sts-contracts';
 import { getTableName, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -112,13 +113,16 @@ describe('writeAuditEvents', () => {
     expect(ids).toHaveLength(3);
     expect(new Set(ids).size).toBe(3);
     expect(insert.text).toMatch(/^INSERT INTO "uts"\."audit_events"/);
-    expect(insert.text.match(/jsonb_set\(/g)).toHaveLength(3);
-    expect(insert.text).toContain('jsonb_strip_nulls');
-    expect(insert.text).toContain("to_char(now() AT TIME ZONE 'UTC'");
+    expect(insert.text).not.toMatch(
+      /jsonb_set|jsonb_strip_nulls|jsonb_build_object|to_char\(|\|\|/
+    );
+    expect(insert.params).toHaveLength(12);
 
-    const objects = jsonParams(insert);
-    const envelopes = objects.filter(object => object.specversion === '1.0');
+    const envelopes = jsonParams(insert).filter(object => object.specversion === '1.0');
     expect(envelopes).toHaveLength(3);
+    const times = envelopes.map(envelope => envelope.time);
+    expect(new Set(times).size).toBe(1);
+    expect(times[0]).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
     for (let index = 0; index < ids.length; index += 1) {
       const eventId = ids[index];
       expect(insert.params).toContain(eventId);
@@ -126,12 +130,53 @@ describe('writeAuditEvents', () => {
         id: eventId,
         source: 'kilo:uts:development',
         type: 'ai.kilo.uts.test.event',
-        data: { classUid: 6003, activityId: 7, outcome: 'success' },
+        time: times[0],
+        data: {
+          classUid: 6003,
+          activityId: 7,
+          outcome: 'success',
+          attributes: { patId: `pat-${index + 1}` },
+        },
       });
     }
-    const attributes = objects.filter(object => 'patId' in object);
-    expect(attributes).toEqual([{ patId: 'pat-1' }, { patId: 'pat-2' }, { patId: 'pat-3' }]);
     expect(insert.params).toContain(null);
+  });
+
+  it('strips nullish object fields recursively without mutating caller inputs', async () => {
+    const attributes = {
+      keep: 0,
+      empty: '',
+      flag: false,
+      drop: null,
+      nested: { keep: true, remove: null, absent: undefined },
+      list: [null, 'kept'],
+    };
+    const original = structuredClone(attributes);
+    await writeAuditEvents(tx, [input({ attributes }), input({ attributes: { other: 'x' } })]);
+
+    const [insert] = state.queries;
+    expect(insert.params).toHaveLength(8);
+    const envelopes = jsonParams(insert).filter(object => object.specversion === '1.0');
+    expect(envelopes).toHaveLength(2);
+    expect((envelopes[0]!.data as Row).attributes).toEqual({
+      keep: 0,
+      empty: '',
+      flag: false,
+      nested: { keep: true },
+      list: [null, 'kept'],
+    });
+    expect(envelopes[1]?.data).toMatchObject({ attributes: { other: 'x' } });
+    expect(attributes).toEqual(original);
+  });
+
+  it('constructs envelopes accepted by AuditEventSchema', async () => {
+    await writeAuditEvents(tx, [
+      input({ attributes: { patId: 'pat-1', count: 2, ok: true, tags: ['a'] } }),
+    ]);
+
+    const [insert] = state.queries;
+    const [envelope] = jsonParams(insert).filter(object => object.specversion === '1.0');
+    expect(AuditEventSchema.safeParse(envelope).success).toBe(true);
   });
 
   it('chunks large batches below the parameter limit', async () => {
@@ -142,8 +187,10 @@ describe('writeAuditEvents', () => {
     expect(state.queries).toHaveLength(2);
     expect(state.queries[0].params.length).toBeLessThan(65_535);
     expect(state.queries[1].params.length).toBeLessThan(65_535);
-    expect(state.queries[0].text.match(/jsonb_set\(/g)).toHaveLength(1000);
-    expect(state.queries[1].text.match(/jsonb_set\(/g)).toHaveLength(1);
+    expect(state.queries[0].params).toHaveLength(4000);
+    expect(state.queries[1].params).toHaveLength(4);
+    expect(state.queries[0].text).not.toContain('jsonb_set');
+    expect(state.queries[1].text).not.toContain('jsonb_set');
   });
 });
 
@@ -157,19 +204,22 @@ describe('writeAuditEvent', () => {
     expect(state.queries).toHaveLength(1);
     const [insert] = state.queries;
     expect(insert.text).toMatch(/^INSERT INTO "uts"\."audit_events"/);
-    expect(insert.text.match(/jsonb_set\(/g)).toHaveLength(1);
+    expect(insert.text).not.toMatch(
+      /jsonb_set|jsonb_strip_nulls|jsonb_build_object|to_char\(|\|\|/
+    );
     expect(insert.params).toEqual([
       eventId,
       'ai.kilo.uts.test.event',
       'account-1',
       expect.any(String),
-      JSON.stringify({ patId: 'pat-1' }),
     ]);
     const envelope = jsonParams(insert).find(object => object.specversion === '1.0');
     expect(envelope).toMatchObject({
       id: eventId,
-      data: { outcomeDetail: 'detail' },
+      time: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),
+      data: { outcomeDetail: 'detail', attributes: { patId: 'pat-1' } },
     });
+    expect(JSON.parse(String(insert.params[3]))).toEqual(envelope);
   });
 });
 
@@ -192,14 +242,14 @@ describe('revokePats', () => {
     expect(state.queries[1].text).toMatch(/^INSERT INTO "uts"\."revocations"/);
     const audits = auditInserts();
     expect(audits).toHaveLength(1);
-    expect(audits[0].text.match(/jsonb_set\(/g)).toHaveLength(2);
-    const attributes = jsonParams(audits[0]).filter(object => 'patId' in object);
-    expect(attributes).toEqual([
+    expect(audits[0].text).not.toContain('jsonb_set');
+    expect(audits[0].params).toHaveLength(8);
+    const envelopes = jsonParams(audits[0]).filter(object => object.specversion === '1.0');
+    expect(envelopes).toHaveLength(2);
+    expect(envelopes.map(envelope => (envelope.data as Row).attributes)).toEqual([
       { patId: 'pat-1', patRef: expect.any(String), reason: 'member_removed', org: 'org-1' },
       { patId: 'pat-2', patRef: expect.any(String), reason: 'member_removed', org: 'org-1' },
     ]);
-    const envelopes = jsonParams(audits[0]).filter(object => object.specversion === '1.0');
-    expect(envelopes).toHaveLength(2);
     for (const envelope of envelopes)
       expect(envelope).toMatchObject({
         type: 'ai.kilo.uts.pat.revoked',
@@ -258,9 +308,11 @@ describe('flagBotKeys', () => {
 
     const audits = auditInserts();
     expect(audits).toHaveLength(1);
-    expect(audits[0].text.match(/jsonb_set\(/g)).toHaveLength(2);
-    const attributes = jsonParams(audits[0]).filter(object => 'botKeyId' in object);
-    expect(attributes).toEqual([
+    expect(audits[0].text).not.toContain('jsonb_set');
+    expect(audits[0].params).toHaveLength(8);
+    const envelopes = jsonParams(audits[0]).filter(object => object.specversion === '1.0');
+    expect(envelopes).toHaveLength(2);
+    expect(envelopes.map(envelope => (envelope.data as Row).attributes)).toEqual([
       {
         botKeyId: 'key-1',
         botKeyRef: expect.any(String),
@@ -276,8 +328,6 @@ describe('flagBotKeys', () => {
         stopsAt: '2026-12-24T00:00:00Z',
       },
     ]);
-    const envelopes = jsonParams(audits[0]).filter(object => object.specversion === '1.0');
-    expect(envelopes).toHaveLength(2);
     for (const envelope of envelopes)
       expect(envelope).toMatchObject({
         type: 'ai.kilo.uts.bot_key.flagged',

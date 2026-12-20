@@ -1621,6 +1621,34 @@
         "majority": "Többségi",
         "majorityDescription": "Csak akkor blokkolja az összevonást, ha a szakértők többsége kritikus problémát jelez."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Javított ellenőrzési szálak feloldása",
+      "subtitle": "Amikor egy későbbi ellenőrzés megerősíti, hogy egy korábbi Kilo-találat javítva lett, oldd fel az adott ellenőrzési szálat. A válaszokat tartalmazó vagy más szerzőktől származó szálak nyitva maradnak."
+    },
+    "skipBranches": {
+      "title": "Ágak kihagyása",
+      "description": "Ne futtass automatikus ellenőrzéseket, ha egy pull request ezekre a báziságakra irányul.",
+      "listLabel": "Kihagyott ágak",
+      "addLabel": "Ág neve",
+      "placeholder": "pl. develop",
+      "add": "Ág hozzáadása",
+      "emptyTitle": "Nincsenek kihagyott ágak",
+      "emptyDescription": "Adj hozzá egy báziságat, hogy kihagyd az automatikus ellenőrzéseket az arra irányuló pull requesteknél.",
+      "removeLabel": "{{branch}} eltávolítása",
+      "invalidEmpty": "Adj meg egy ágnevet.",
+      "invalidWhitespace": "Használj szóköz nélküli ágnevet.",
+      "invalidControl": "Használj vezérlőkarakterek nélküli ágnevet.",
+      "invalidTooLong": "Az ágnevek legfeljebb {{max}} karakter hosszúak lehetnek.",
+      "limitReached": "Listánként legfeljebb {{max}} ágat hagyhatsz ki."
+    },
+    "repoSkipBranches": {
+      "title": "Ágak kihagyása adattáranként",
+      "description": "Automatikus ellenőrzések kihagyása meghatározott báziságak esetén az egyes adattárakban.",
+      "empty": "Ehhez az adattárhoz nincsenek kihagyott ágak.",
+      "sheetTitle": "{{repository}} ágainak kihagyása",
+      "editLabel": "{{repository}} kihagyott ágainak szerkesztése",
+      "resetLabel": "{{repository}} kihagyott ágainak visszaállítása"
     }
   },
   "securityAgent": {

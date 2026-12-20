@@ -1621,6 +1621,34 @@
         "majority": "Gehiengoa",
         "majorityDescription": "Bateratzea blokeatzen du espezialista gehienek arazo kritiko bat jakinarazten dutenean soilik."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Ebatzi konpondutako berrikuspen-hariak",
+      "subtitle": "Beranduago egindako berrikuspen batek Kiloren lehenago egindako aurkikuntza bat konponduta dagoela berresten duenean, ebatzi berrikuspen-hari hori. Erantzunak dituzten edo beste egile batzuenak diren hariak irekita jarraitzen dute."
+    },
+    "skipBranches": {
+      "title": "Saltatu adarrak",
+      "description": "Ez exekutatu berrikuspen automatikoak pull request batek oinarrizko adar hauek helburu dituenean.",
+      "listLabel": "Saltatutako adarrak",
+      "addLabel": "Adar-izena",
+      "placeholder": "adib.: develop",
+      "add": "Gehitu adarra",
+      "emptyTitle": "Ez dago saltatutako adarrik",
+      "emptyDescription": "Gehitu oinarrizko adar bat, hura helburu duten pull requestetan berrikuspen automatikoak saltatzeko.",
+      "removeLabel": "Kendu {{branch}}",
+      "invalidEmpty": "Sartu adar-izen bat.",
+      "invalidWhitespace": "Erabili zuriunerik gabeko adar-izena.",
+      "invalidControl": "Erabili kontroleko karaktererik gabeko adar-izena.",
+      "invalidTooLong": "Adar-izenek gehienez {{max}} karaktere izan ditzakete.",
+      "limitReached": "Zerrenda bakoitzean gehienez {{max}} adar saltatu ditzakezu."
+    },
+    "repoSkipBranches": {
+      "title": "Biltegi bakoitzeko saltatutako adarrak",
+      "description": "Saltatu berrikuspen automatikoak biltegi bakoitzeko oinarrizko adar zehatzetan.",
+      "empty": "Ez dago saltatutako adarrik biltegi honetan.",
+      "sheetTitle": "Saltatu adarrak {{repository}} biltegiarentzat",
+      "editLabel": "Editatu saltatutako adarrak {{repository}} biltegiarentzat",
+      "resetLabel": "Berrezarri saltatutako adarrak {{repository}} biltegiarentzat"
     }
   },
   "securityAgent": {

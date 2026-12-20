@@ -1597,6 +1597,34 @@
         "majority": "Ọ̀pọ̀ jù",
         "majorityDescription": "Ń dènà àkópọ̀ kìkì nígbà tí ọ̀pọ̀ àwọn akọ́ṣẹ́mọṣọ́ bá sọ àbùkù tó le jù."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Yanjú àwọn ìtànná àtúnyẹ̀wò tí a ti ṣàtúnṣe",
+      "subtitle": "Nígbà tí àtúnyẹ̀wò tó tẹ̀lé bá jẹ́rìí sí i pé a ti ṣàtúnṣe àwárí Kilo àtẹ̀yìnwá, yanjú ìtànná àtúnyẹ̀wò yẹn. Àwọn ìtànná tí wọ́n ní àwọn ìdáhùn tàbí tí wọ́n wá láti ọ̀dọ̀ àwọn olùkọ̀wé mìíràn yóò wà ní ìṣí."
+    },
+    "skipBranches": {
+      "title": "Fo àwọn ẹ̀ka",
+      "description": "Má ṣe ṣe àwọn àtúnyẹ̀wò aládàáṣiṣẹ́ nígbà tí PR kan bá ń tọ́ka sí àwọn ẹ̀ka ìpìlẹ̀ wọ̀nyí.",
+      "listLabel": "Àwọn ẹ̀ka tí a fo",
+      "addLabel": "Orúkọ ẹ̀ka",
+      "placeholder": "àpẹẹrẹ: develop",
+      "add": "Fi ẹ̀ka kún",
+      "emptyTitle": "Kò sí ẹ̀ka tí a fo",
+      "emptyDescription": "Fi ẹ̀ka ìpìlẹ̀ kún láti fo àwọn àtúnyẹ̀wò aládàáṣiṣẹ́ fún àwọn PR tí ó ń tọ́ka sí i.",
+      "removeLabel": "Yọ {{branch}} kúrò",
+      "invalidEmpty": "Tẹ orúkọ ẹ̀ka kan.",
+      "invalidWhitespace": "Lo orúkọ ẹ̀ka tí kò ní àlàfo.",
+      "invalidControl": "Lo orúkọ ẹ̀ka tí kò ní àwọn àmì ìṣàkóso.",
+      "invalidTooLong": "Orúkọ ẹ̀ka lè pẹ́ tó {{max}} àmì.",
+      "limitReached": "O lè fo tó {{max}} ẹ̀ka fún àkójọ kọ̀ọ̀kan."
+    },
+    "repoSkipBranches": {
+      "title": "Àwọn ẹ̀ka tí a fo fún ibi ìpamọ́ kọ̀ọ̀kan",
+      "description": "Fo àwọn àtúnyẹ̀wò aládàáṣiṣẹ́ fún àwọn ẹ̀ka ìpìlẹ̀ pàtàkì nínú àwọn ibi ìpamọ́ kọ̀ọ̀kan.",
+      "empty": "Kò sí ẹ̀ka tí a fo fún ibi ìpamọ́ yìí.",
+      "sheetTitle": "Fo àwọn ẹ̀ka fún {{repository}}",
+      "editLabel": "Ṣàtúnṣe àwọn ẹ̀ka tí a fo fún {{repository}}",
+      "resetLabel": "Tún àwọn ẹ̀ka tí a fo padà fún {{repository}}"
     }
   },
   "securityAgent": {

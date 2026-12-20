@@ -1651,6 +1651,34 @@
         "majority": "Majoritate",
         "majorityDescription": "Blochează îmbinarea doar când majoritatea experților raportează o problemă critică."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Rezolvă firele de revizuire remediate",
+      "subtitle": "Când o revizuire ulterioară confirmă că o constatare anterioară Kilo este remediată, rezolvă firul de revizuire respectiv. Firele cu răspunsuri sau de la alți autori rămân deschise."
+    },
+    "skipBranches": {
+      "title": "Omite ramuri",
+      "description": "Nu rula revizuiri automate când un PR vizează aceste ramuri de bază.",
+      "listLabel": "Ramuri omise",
+      "addLabel": "Numele ramurii",
+      "placeholder": "de ex. develop",
+      "add": "Adaugă ramură",
+      "emptyTitle": "Nicio ramură omisă",
+      "emptyDescription": "Adaugă o ramură de bază pentru a omite revizuirile automate pentru PR-urile care o vizează.",
+      "removeLabel": "Elimină {{branch}}",
+      "invalidEmpty": "Introdu un nume de ramură.",
+      "invalidWhitespace": "Folosește un nume de ramură fără spații.",
+      "invalidControl": "Folosește un nume de ramură fără caractere de control.",
+      "invalidTooLong": "Numele ramurilor pot avea până la {{max}} caractere.",
+      "limitReached": "Poți omite până la {{max}} ramuri pe listă."
+    },
+    "repoSkipBranches": {
+      "title": "Ramuri omise pe depozit",
+      "description": "Omite revizuirile automate pentru anumite ramuri de bază în depozite individuale.",
+      "empty": "Nicio ramură omisă pentru acest depozit.",
+      "sheetTitle": "Omite ramuri pentru {{repository}}",
+      "editLabel": "Editează ramurile omise pentru {{repository}}",
+      "resetLabel": "Resetează ramurile omise pentru {{repository}}"
     }
   },
   "securityAgent": {

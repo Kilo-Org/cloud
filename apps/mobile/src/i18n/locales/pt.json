@@ -1681,6 +1681,34 @@
         "majority": "Maioria",
         "majorityDescription": "Bloqueia a fusão apenas quando a maioria dos especialistas comunica um problema crítico."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Resolver tópicos de revisão corrigidos",
+      "subtitle": "Quando uma revisão posterior confirma que uma ocorrência anterior do Kilo foi corrigida, resolve esse tópico de revisão. Os tópicos com respostas ou de outros autores permanecem abertos."
+    },
+    "skipBranches": {
+      "title": "Ignorar ramos",
+      "description": "Não executar revisões automáticas quando um pull request tem como destino estes ramos base.",
+      "listLabel": "Ramos ignorados",
+      "addLabel": "Nome do ramo",
+      "placeholder": "p. ex. develop",
+      "add": "Adicionar ramo",
+      "emptyTitle": "Sem ramos ignorados",
+      "emptyDescription": "Adiciona um ramo base para ignorar as revisões automáticas dos pull requests que tenham esse ramo como destino.",
+      "removeLabel": "Remover {{branch}}",
+      "invalidEmpty": "Introduz um nome de ramo.",
+      "invalidWhitespace": "Utiliza um nome de ramo sem espaços em branco.",
+      "invalidControl": "Utiliza um nome de ramo sem carateres de controlo.",
+      "invalidTooLong": "Os nomes de ramo podem ter até {{max}} carateres.",
+      "limitReached": "Podes ignorar até {{max}} ramos por lista."
+    },
+    "repoSkipBranches": {
+      "title": "Ramos ignorados por repositório",
+      "description": "Ignorar revisões automáticas para ramos base específicos em repositórios individuais.",
+      "empty": "Sem ramos ignorados para este repositório.",
+      "sheetTitle": "Ignorar ramos para {{repository}}",
+      "editLabel": "Editar ramos ignorados para {{repository}}",
+      "resetLabel": "Repor ramos ignorados para {{repository}}"
     }
   },
   "securityAgent": {

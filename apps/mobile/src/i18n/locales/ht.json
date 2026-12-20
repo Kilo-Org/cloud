@@ -1621,6 +1621,34 @@
         "majority": "Majorite",
         "majorityDescription": "Bloke fizyon an sèlman lè pifò espesyalis rapòte yon pwoblèm kritik."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Rezoud fil revizyon ki korije yo",
+      "subtitle": "Lè yon revizyon pita konfime ke yon konsta Kilo ki pi bonè korije, rezoud fil revizyon sa a. Fil ki gen repons oswa ki soti nan lòt otè yo rete ouvè."
+    },
+    "skipBranches": {
+      "title": "Sote branch yo",
+      "description": "Pa kouri revizyon otomatik lè yon PR vize branch baz sa yo.",
+      "listLabel": "Branch yo ki sote",
+      "addLabel": "Non branch",
+      "placeholder": "pa egzanp: develop",
+      "add": "Ajoute branch",
+      "emptyTitle": "Pa gen branch ki sote",
+      "emptyDescription": "Ajoute yon branch baz pou sote revizyon otomatik pou PR ki vize li.",
+      "removeLabel": "Retire {{branch}}",
+      "invalidEmpty": "Antre yon non branch.",
+      "invalidWhitespace": "Sèvi ak yon non branch san espas.",
+      "invalidControl": "Sèvi ak yon non branch san karaktè kontwòl.",
+      "invalidTooLong": "Non branch yo ka gen jiska {{max}} karaktè.",
+      "limitReached": "Ou ka sote jiska {{max}} branch pou chak lis."
+    },
+    "repoSkipBranches": {
+      "title": "Branch ki sote pou chak depo",
+      "description": "Sote revizyon otomatik pou branch baz espesifik nan depo endividyèl yo.",
+      "empty": "Pa gen branch ki sote pou depo sa a.",
+      "sheetTitle": "Sote branch pou {{repository}}",
+      "editLabel": "Modifye branch ki sote pou {{repository}}",
+      "resetLabel": "Reyinisyalize branch ki sote pou {{repository}}"
     }
   },
   "securityAgent": {

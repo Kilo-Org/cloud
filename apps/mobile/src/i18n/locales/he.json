@@ -1063,6 +1063,34 @@
         "majority": "רוב",
         "majorityDescription": "חוסם את המיזוג רק כשרוב המומחים מדווחים על בעיה קריטית."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "סגירת שרשורי סקירה שתוקנו",
+      "subtitle": "כאשר סקירה מאוחרת יותר מאשרת שממצא קודם של Kilo תוקן, סגור את שרשור הסקירה הזה. שרשורים עם תגובות או של מחברים אחרים יישארו פתוחים."
+    },
+    "skipBranches": {
+      "title": "דילוג על ענפים",
+      "description": "אל תריץ סקירות אוטומטיות כשבקשת PR מיועדת לענפי הבסיס האלה.",
+      "listLabel": "ענפים שדולגו",
+      "addLabel": "שם ענף",
+      "placeholder": "לדוגמה: develop",
+      "add": "הוספת ענף",
+      "emptyTitle": "אין ענפים שדולגו",
+      "emptyDescription": "הוסף ענף בסיס כדי לדלג על סקירות אוטומטיות בבקשות PR שמיועדות אליו.",
+      "removeLabel": "הסרת {{branch}}",
+      "invalidEmpty": "יש להזין שם ענף.",
+      "invalidWhitespace": "יש להשתמש בשם ענף ללא רווחים.",
+      "invalidControl": "יש להשתמש בשם ענף ללא תווי בקרה.",
+      "invalidTooLong": "שמות ענפים יכולים להכיל עד {{max}} תווים.",
+      "limitReached": "אפשר לדלג על עד {{max}} ענפים בכל רשימה."
+    },
+    "repoSkipBranches": {
+      "title": "דילוג על ענפים לפי מאגר",
+      "description": "דלג על סקירות אוטומטיות עבור ענפי בסיס מסוימים במאגרים בודדים.",
+      "empty": "אין ענפים שדולגו במאגר הזה.",
+      "sheetTitle": "דילוג על ענפים עבור {{repository}}",
+      "editLabel": "עריכת הענפים לדילוג עבור {{repository}}",
+      "resetLabel": "איפוס הענפים לדילוג עבור {{repository}}"
     }
   },
   "securityAgent": {

@@ -1621,6 +1621,34 @@
         "majority": "በአብላጫ ድምፅ",
         "majorityDescription": "አብዛኞቹ ባለሙያዎች ወሳኝ ችግር ሪፖርት ሲያደርጉ ብቻ ውህደቱን ያግዳል።"
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "የተስተካከሉ የግምገማ ክሮችን መፍታት",
+      "subtitle": "አንድ በኋላ የመጣ ግምገማ ቀደም ሲል የተገኘ የKilo ግኝት እንደተስተካከለ ሲያረጋግጥ፣ ያንን የግምገማ ክር ይፍቱ። መልስ ያላቸው ወይም ከሌሎች ደራሲዎች የመጡ ክሮች ክፍት ሆነው ይቆያሉ።"
+    },
+    "skipBranches": {
+      "title": "ቅርንጫፎችን መዝለል",
+      "description": "የመጎተቻ ጥያቄ እነዚህን የመሠረት ቅርንጫፎች ዒላማ ሲያደርግ ራስ-ሰር ግምገማዎችን አያሂዱ።",
+      "listLabel": "የተዘለሉ ቅርንጫፎች",
+      "addLabel": "የቅርንጫፍ ስም",
+      "placeholder": "ለምሳሌ፦ develop",
+      "add": "ቅርንጫፍ አክል",
+      "emptyTitle": "የተዘለሉ ቅርንጫፎች የሉም",
+      "emptyDescription": "ዒላማ የሚያደርጋቸው የመጎተቻ ጥያቄዎች ራስ-ሰር ግምገማዎች እንዲዘለሉ የመሠረት ቅርንጫፍ ያክሉ።",
+      "removeLabel": "{{branch}}ን አስወግድ",
+      "invalidEmpty": "የቅርንጫፍ ስም ያስገቡ።",
+      "invalidWhitespace": "ክፍተት የሌለው የቅርንጫፍ ስም ይጠቀሙ።",
+      "invalidControl": "የቁጥጥር ቁምፊ የሌለው የቅርንጫፍ ስም ይጠቀሙ።",
+      "invalidTooLong": "የቅርንጫፍ ስሞች እስከ {{max}} ቁምፊዎች ሊሆኑ ይችላሉ።",
+      "limitReached": "በእያንዳንዱ ዝርዝር እስከ {{max}} ቅርንጫፎችን መዝለል ይችላሉ።"
+    },
+    "repoSkipBranches": {
+      "title": "በየማከማቻው ቅርንጫፎችን መዝለል",
+      "description": "በየማከማቻው ለተወሰኑ የመሠረት ቅርንጫፎች ራስ-ሰር ግምገማዎችን ይዝለሉ።",
+      "empty": "ለዚህ ማከማቻ የተዘለሉ ቅርንጫፎች የሉም።",
+      "sheetTitle": "ለ{{repository}} ቅርንጫፎችን መዝለል",
+      "editLabel": "ለ{{repository}} የተዘለሉ ቅርንጫፎችን አርትዕ",
+      "resetLabel": "ለ{{repository}} የተዘለሉ ቅርንጫፎችን ዳግም አስጀምር"
     }
   },
   "securityAgent": {

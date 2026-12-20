@@ -39,6 +39,13 @@ type PersonalPatch = {
     thinkingEffort?: string | null;
   }[];
   disableReviewMd?: boolean;
+  excludedBaseBranches?: string[];
+  repositoryExcludedBaseBranches?: {
+    repositoryId: number | string;
+    repoFullName: string;
+    branches: string[];
+  }[];
+  autoResolveFixedThreads?: boolean;
   autoConfigureWebhooks?: boolean;
 };
 
@@ -351,6 +358,47 @@ describe('useSaveReviewConfig mutationFn payload shape', () => {
     ]);
   });
 
+  it('narrows personal repositoryExcludedBaseBranches to numeric ids without dropping sibling fields', async () => {
+    const opts = getSaveOptions(PERSONAL_SCOPE, 'github');
+
+    const patch: ConfigPatch = {
+      autoResolveFixedThreads: true,
+      excludedBaseBranches: ['develop'],
+      repositoryExcludedBaseBranches: [
+        { repositoryId: 101, repoFullName: 'a/a', branches: ['main'] },
+        { repositoryId: 'bitbucket-uuid', repoFullName: 'b/b', branches: ['release'] },
+      ],
+    };
+    await opts.mutationFn?.(patch);
+
+    const sent = personalPatchMutateMock.mock.calls[0]?.[0] as PersonalPatch;
+    expect(sent).toEqual({
+      platform: 'github',
+      autoResolveFixedThreads: true,
+      excludedBaseBranches: ['develop'],
+      repositoryExcludedBaseBranches: [
+        { repositoryId: 101, repoFullName: 'a/a', branches: ['main'] },
+      ],
+    });
+  });
+
+  it('preserves string repositoryExcludedBaseBranches ids on the org Bitbucket path', async () => {
+    const opts = getSaveOptions('org_42', 'bitbucket');
+
+    await opts.mutationFn?.({
+      autoResolveFixedThreads: false,
+      repositoryExcludedBaseBranches: [
+        { repositoryId: 'bitbucket-uuid-1', repoFullName: 'a/a', branches: ['main'] },
+      ],
+    });
+
+    const sent = orgPatchMutateMock.mock.calls[0]?.[0] as OrgPatch;
+    expect(sent.repositoryExcludedBaseBranches).toEqual([
+      { repositoryId: 'bitbucket-uuid-1', repoFullName: 'a/a', branches: ['main'] },
+    ]);
+    expect(sent.autoResolveFixedThreads).toBe(false);
+  });
+
   it('does not inject selectedRepositoryIds / repositoryModelOverrides when the patch omits them', async () => {
     const opts = getSaveOptions(PERSONAL_SCOPE, 'github');
 
@@ -362,6 +410,7 @@ describe('useSaveReviewConfig mutationFn payload shape', () => {
     // values — the hook must not silently synthesize one.
     expect(sent).not.toHaveProperty('selectedRepositoryIds');
     expect(sent).not.toHaveProperty('repositoryModelOverrides');
+    expect(sent).not.toHaveProperty('repositoryExcludedBaseBranches');
   });
 
   it('includes autoConfigureWebhooks on a GitLab personal patch only when selectedRepositoryIds is present', async () => {

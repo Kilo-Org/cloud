@@ -1596,6 +1596,34 @@
         "majority": "Ọtụtụ",
         "majorityDescription": "Na-egbochi njikọta naanị mgbe ọtụtụ ndị ọkachamara kọrọ nsogbu dị oké njọ."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Dozie eriri nyocha ndị edoziri",
+      "subtitle": "Mgbe nyocha ọzọ gosiri na ihe Kilo chọpụtara na mbụ edozila, dozie eriri nyocha ahụ. Eriri ndị nwere azịza ma ọ bụ ndị sitere n'aka ndị edemede ndị ọzọ ga-anọgide na-emeghe."
+    },
+    "skipBranches": {
+      "title": "Wepụ alaka",
+      "description": "Emegharịla nyocha akpaaka mgbe PR lekwasịrị anya n'alaka ntọala ndị a.",
+      "listLabel": "Alaka ndị e wepụrụ",
+      "addLabel": "Aha alaka",
+      "placeholder": "dịka: develop",
+      "add": "Tinye alaka",
+      "emptyTitle": "Enweghị alaka e wepụrụ",
+      "emptyDescription": "Tinye alaka ntọala iji wepụ nyocha akpaaka maka PR ndị na-ezo aka na ya.",
+      "removeLabel": "Wepụ {{branch}}",
+      "invalidEmpty": "Tinye aha alaka.",
+      "invalidWhitespace": "Jiri aha alaka na-enweghị oghere.",
+      "invalidControl": "Jiri aha alaka na-enweghị mkpụrụ akara njikwa.",
+      "invalidTooLong": "Aha alaka nwere ike ịnwe ruo mkpụrụ akara {{max}}.",
+      "limitReached": "Ị nwere ike ịwepụ ruo {{max}} alaka n'otu ndepụta."
+    },
+    "repoSkipBranches": {
+      "title": "Wepụ alaka n'otu ebe nchekwa",
+      "description": "Wepụ nyocha akpaaka maka alaka ntọala ụfọdụ n'ebe nchekwa n'otu n'otu.",
+      "empty": "Enweghị alaka e wepụrụ maka ebe nchekwa a.",
+      "sheetTitle": "Wepụ alaka maka {{repository}}",
+      "editLabel": "Dezie alaka ndị a na-ewepụ maka {{repository}}",
+      "resetLabel": "Tọgharịa alaka ndị a na-ewepụ maka {{repository}}"
     }
   },
   "securityAgent": {

@@ -1621,6 +1621,34 @@
         "majority": "Maro an'isa",
         "majorityDescription": "Manakana ny fampiraisana ihany raha ny ankamaroan'ny manam-pahaizana no mitatitra olana mafy."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Ataovy voavaha ny lohahevitry ny fanamarinana voamboatra",
+      "subtitle": "Rehefa manaporofo ny fanamarinana manaraka fa voamboatra ny fahitan'ny Kilo teo aloha, dia ataovy voavaha io lohahevitry ny fanamarinana io. Mijanona misokatra ny lohahevitra misy valiny na avy amin'ny mpanoratra hafa."
+    },
+    "skipBranches": {
+      "title": "Sampana tsy dinihina",
+      "description": "Aza manao fanamarinana ho azy rehefa mikendry ireto sampana fototra ireto ny fangatahana fidirana.",
+      "listLabel": "Sampana tsy dinihina",
+      "addLabel": "Anaran'ny sampana",
+      "placeholder": "ohatra: develop",
+      "add": "Ampio sampana",
+      "emptyTitle": "Tsy misy sampana tsy dinihina",
+      "emptyDescription": "Ampio sampana fototra mba tsy hanaovana fanamarinana ho azy ny fangatahana fidirana mikendry azy.",
+      "removeLabel": "Esory {{branch}}",
+      "invalidEmpty": "Ampidiro anaran'ny sampana.",
+      "invalidWhitespace": "Ampiasao anaran'ny sampana tsy misy toerana banga.",
+      "invalidControl": "Ampiasao anaran'ny sampana tsy misy tarehintsoratra fanaraha-maso.",
+      "invalidTooLong": "Mety ho hatramin'ny {{max}} tarehintsoratra ny anaran'ny sampana.",
+      "limitReached": "Azonao atao ny manisy sampana tsy dinihina hatramin'ny {{max}} isaky ny lisitra."
+    },
+    "repoSkipBranches": {
+      "title": "Sampana tsy dinihina isaky ny tahirin-kaody",
+      "description": "Aza atao fanamarinana ho azy ny sampana fototra voafaritra ao amin'ny tahirin-kaody tsirairay.",
+      "empty": "Tsy misy sampana tsy dinihina ho an'ity tahirin-kaody ity.",
+      "sheetTitle": "Sampana tsy dinihina ho an'ny {{repository}}",
+      "editLabel": "Ovay ny sampana tsy dinihina ho an'ny {{repository}}",
+      "resetLabel": "Avereno ny sampana tsy dinihina ho an'ny {{repository}}"
     }
   },
   "securityAgent": {

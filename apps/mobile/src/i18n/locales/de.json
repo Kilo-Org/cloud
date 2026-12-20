@@ -1059,6 +1059,34 @@
         "majority": "Mehrheit",
         "majorityDescription": "Blockiert den Merge nur, wenn die meisten Spezialisten ein kritisches Problem melden."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Behobene Review-Threads auflösen",
+      "subtitle": "Wenn eine spätere Prüfung bestätigt, dass ein früherer Kilo-Befund behoben wurde, löse diesen Review-Thread auf. Threads mit Antworten oder von anderen Autoren bleiben offen."
+    },
+    "skipBranches": {
+      "title": "Branches überspringen",
+      "description": "Automatische Reviews nicht ausführen, wenn ein Pull Request auf diese Basis-Branches abzielt.",
+      "listLabel": "Übersprungene Branches",
+      "addLabel": "Branch-Name",
+      "placeholder": "z. B. develop",
+      "add": "Branch hinzufügen",
+      "emptyTitle": "Keine übersprungenen Branches",
+      "emptyDescription": "Füge einen Basis-Branch hinzu, um automatische Reviews für Pull Requests zu überspringen, die auf ihn abzielen.",
+      "removeLabel": "{{branch}} entfernen",
+      "invalidEmpty": "Gib einen Branch-Namen ein.",
+      "invalidWhitespace": "Verwende einen Branch-Namen ohne Leerzeichen.",
+      "invalidControl": "Verwende einen Branch-Namen ohne Steuerzeichen.",
+      "invalidTooLong": "Branch-Namen können bis zu {{max}} Zeichen lang sein.",
+      "limitReached": "Du kannst bis zu {{max}} Branches pro Liste überspringen."
+    },
+    "repoSkipBranches": {
+      "title": "Branches pro Repository überspringen",
+      "description": "Automatische Reviews für bestimmte Basis-Branches in einzelnen Repositorys überspringen.",
+      "empty": "Keine übersprungenen Branches für dieses Repository.",
+      "sheetTitle": "Branches für {{repository}} überspringen",
+      "editLabel": "Übersprungene Branches für {{repository}} bearbeiten",
+      "resetLabel": "Übersprungene Branches für {{repository}} zurücksetzen"
     }
   },
   "securityAgent": {

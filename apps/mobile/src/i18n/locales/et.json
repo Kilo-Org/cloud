@@ -1621,6 +1621,34 @@
         "majority": "Enamus",
         "majorityDescription": "Blokeerib ühendamise ainult siis, kui enamik spetsialiste teatab kriitilisest probleemist."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Märgi parandatud ülevaatuslõimed lahendatuks",
+      "subtitle": "Kui hilisem ülevaatus kinnitab, et varasem Kilo leid on parandatud, märgi see ülevaatuslõim lahendatuks. Vastustega või teiste autorite lõimed jäävad avatuks."
+    },
+    "skipBranches": {
+      "title": "Jäta harud vahele",
+      "description": "Ära käivita automaatseid ülevaatusi, kui tõmbetaotlus on suunatud nendele baasharudele.",
+      "listLabel": "Vahele jäetud harud",
+      "addLabel": "Haru nimi",
+      "placeholder": "nt develop",
+      "add": "Lisa haru",
+      "emptyTitle": "Ühtegi haru pole vahele jäetud",
+      "emptyDescription": "Lisa baasharu, et jätta vahele automaatsed ülevaatused seda sihtivatele tõmbetaotlustele.",
+      "removeLabel": "Eemalda {{branch}}",
+      "invalidEmpty": "Sisesta haru nimi.",
+      "invalidWhitespace": "Kasuta haru nime, mis ei sisalda tühikuid.",
+      "invalidControl": "Kasuta haru nime, mis ei sisalda juhtimismärke.",
+      "invalidTooLong": "Haru nimi võib olla kuni {{max}} märki pikk.",
+      "limitReached": "Saad loendi kohta vahele jätta kuni {{max}} haru."
+    },
+    "repoSkipBranches": {
+      "title": "Harude vahelejätmine hoidla kohta",
+      "description": "Jäta automaatsed ülevaatused vahele kindlate baasharude puhul üksikutes hoidlates.",
+      "empty": "Selles hoidlas pole ühtegi haru vahele jäetud.",
+      "sheetTitle": "Jäta vahele harud hoidlas {{repository}}",
+      "editLabel": "Muuda vahelejätetavaid haru hoidlas {{repository}}",
+      "resetLabel": "Lähtesta vahelejätetavad harud hoidlas {{repository}}"
     }
   },
   "securityAgent": {

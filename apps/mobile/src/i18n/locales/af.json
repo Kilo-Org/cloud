@@ -1621,6 +1621,34 @@
         "majority": "Meerderheid",
         "majorityDescription": "Blokkeer die samesmelting net wanneer die meeste spesialiste 'n kritieke kwessie rapporteer."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Los reggemaakte hersieningsdrade op",
+      "subtitle": "Wanneer 'n latere hersiening bevestig dat 'n vroeëre Kilo-bevinding reggemaak is, los daardie hersieningsdraad op. Drade met antwoorde of van ander outeurs bly oop."
+    },
+    "skipBranches": {
+      "title": "Slaan takke oor",
+      "description": "Moenie outomatiese hersienings uitvoer wanneer 'n PR hierdie basistakke teiken nie.",
+      "listLabel": "Oorgeslaande takke",
+      "addLabel": "Taknaam",
+      "placeholder": "bv. develop",
+      "add": "Voeg tak by",
+      "emptyTitle": "Geen oorgeslaande takke nie",
+      "emptyDescription": "Voeg 'n basistak by om outomatiese hersienings oor te slaan vir PR's wat dit teiken.",
+      "removeLabel": "Verwyder {{branch}}",
+      "invalidEmpty": "Voer 'n taknaam in.",
+      "invalidWhitespace": "Gebruik 'n taknaam sonder spasies.",
+      "invalidControl": "Gebruik 'n taknaam sonder beheertekens.",
+      "invalidTooLong": "Takname kan tot {{max}} karakters lank wees.",
+      "limitReached": "Jy kan tot {{max}} takke per lys oorslaan."
+    },
+    "repoSkipBranches": {
+      "title": "Oorslaan van takke per bewaarplek",
+      "description": "Slaan outomatiese hersienings oor vir spesifieke basistakke in individuele bewaarplekke.",
+      "empty": "Geen oorgeslaande takke vir hierdie bewaarplek nie.",
+      "sheetTitle": "Slaan takke oor vir {{repository}}",
+      "editLabel": "Wysig oorgeslaande takke vir {{repository}}",
+      "resetLabel": "Stel oorgeslaande takke vir {{repository}} terug"
     }
   },
   "securityAgent": {

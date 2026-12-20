@@ -1029,6 +1029,34 @@
         "majority": "Majorité",
         "majorityDescription": "Bloque la fusion uniquement si la plupart des spécialistes signalent un problème critique."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Résoudre les fils de revue corrigés",
+      "subtitle": "Lorsqu'une revue ultérieure confirme qu'un signalement antérieur de Kilo est corrigé, résolvez ce fil de revue. Les fils avec des réponses ou provenant d'autres auteurs restent ouverts."
+    },
+    "skipBranches": {
+      "title": "Ignorer des branches",
+      "description": "Ne pas lancer de revues automatiques lorsqu'une pull request cible ces branches de base.",
+      "listLabel": "Branches ignorées",
+      "addLabel": "Nom de la branche",
+      "placeholder": "ex. : develop",
+      "add": "Ajouter une branche",
+      "emptyTitle": "Aucune branche ignorée",
+      "emptyDescription": "Ajoutez une branche de base pour ignorer les revues automatiques des pull requests qui la ciblent.",
+      "removeLabel": "Supprimer {{branch}}",
+      "invalidEmpty": "Saisissez un nom de branche.",
+      "invalidWhitespace": "Utilisez un nom de branche sans espace.",
+      "invalidControl": "Utilisez un nom de branche sans caractères de contrôle.",
+      "invalidTooLong": "Les noms de branche peuvent contenir jusqu'à {{max}} caractères.",
+      "limitReached": "Vous pouvez ignorer jusqu'à {{max}} branches par liste."
+    },
+    "repoSkipBranches": {
+      "title": "Branches ignorées par dépôt",
+      "description": "Ignorer les revues automatiques pour des branches de base spécifiques dans des dépôts individuels.",
+      "empty": "Aucune branche ignorée pour ce dépôt.",
+      "sheetTitle": "Ignorer les branches pour {{repository}}",
+      "editLabel": "Modifier les branches ignorées pour {{repository}}",
+      "resetLabel": "Réinitialiser les branches ignorées pour {{repository}}"
     }
   },
   "securityAgent": {

@@ -65,6 +65,16 @@ const councilEntry = vi.hoisted(() => ({ available: false }));
 const configureRows = vi.hoisted(
   () => [] as { title?: string; subtitle?: string; onPress?: () => void }[]
 );
+const preferenceRows = vi.hoisted(
+  () =>
+    [] as {
+      title?: string;
+      subtitle?: string;
+      value?: boolean;
+      disabled?: boolean;
+      onValueChange?: (value: boolean) => void;
+    }[]
+);
 
 // The header's scope subtitle reads the membership list; this suite tests the
 // overview body, so the subtitle is a fixed name for each kind of scope.
@@ -155,7 +165,16 @@ vi.mock('@/components/platform-error-screen', () => ({
 }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: () => null }));
 vi.mock('@/components/ui/preference-row', () => ({
-  PreferenceRow: () => null,
+  PreferenceRow: (props: {
+    title?: string;
+    subtitle?: string;
+    value?: boolean;
+    disabled?: boolean;
+    onValueChange?: (value: boolean) => void;
+  }) => {
+    preferenceRows.push(props);
+    return null;
+  },
 }));
 vi.mock('@/components/ui/icons', () => ({
   Bot: 'Bot',
@@ -165,6 +184,7 @@ vi.mock('@/components/ui/icons', () => ({
   Gauge: 'Gauge',
   GitBranch: 'GitBranch',
   GitMerge: 'GitMerge',
+  GitPullRequest: 'GitPullRequest',
   MessageSquareText: 'MessageSquareText',
   ScrollText: 'ScrollText',
   ShieldCheck: 'ShieldCheck',
@@ -255,6 +275,8 @@ function makeConfig(over: Record<string, unknown> = {}) {
     repositorySelectionMode: 'all',
     selectedRepositoryIds: [],
     repositoryModelOverrides: [],
+    excludedBaseBranches: [],
+    autoResolveFixedThreads: false,
     disableReviewMd: false,
     actionRequired: null,
     ...over,
@@ -302,7 +324,7 @@ function refusedDescription(platform: 'github' | 'gitlab'): string {
 
 async function render(
   scope = 'personal',
-  platform: 'github' | 'gitlab' = 'github'
+  platform: 'github' | 'gitlab' | 'bitbucket' = 'github'
 ): Promise<TestRenderer.ReactTestRenderer> {
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   await act(async () => {
@@ -376,6 +398,7 @@ beforeEach(() => {
   openPicker.mockClear();
   councilEntry.available = false;
   configureRows.length = 0;
+  preferenceRows.length = 0;
 });
 
 describe('PlatformOverviewScreen disconnected setup', () => {
@@ -886,6 +909,68 @@ describe('PlatformOverviewScreen rows entrance', () => {
     const renderer = await render();
 
     expect(rowsContainer(renderer)?.props.entering).toBeDefined();
+  });
+});
+
+describe('PlatformOverviewScreen resolve fixed threads toggle', () => {
+  function autoResolveRow() {
+    return preferenceRows.find(
+      row => row.title === i18n.t('codeReviewer.autoResolveFixedThreads.title')
+    );
+  }
+
+  it.each(['github', 'gitlab'] as const)('offers and saves the toggle on %s', async platform => {
+    config.data = makeConfig({ autoResolveFixedThreads: true });
+
+    const renderer = await render('personal', platform);
+    const row = autoResolveRow();
+
+    expect(row).toBeDefined();
+    expect(row?.value).toBe(true);
+    expect(row?.disabled).toBe(false);
+    act(() => {
+      row?.onValueChange?.(false);
+    });
+    expect(saveMutation.mutate).toHaveBeenCalledWith({ autoResolveFixedThreads: false });
+    renderer.unmount();
+  });
+
+  it('disables the toggle for a read-only viewer', async () => {
+    permission.canEdit = false;
+    config.data = makeConfig();
+
+    const renderer = await render('personal', 'github');
+
+    expect(autoResolveRow()?.disabled).toBe(true);
+    renderer.unmount();
+  });
+
+  it('omits the toggle on Bitbucket', async () => {
+    config.data = makeConfig();
+
+    const renderer = await render('org-1', 'bitbucket');
+
+    expect(autoResolveRow()).toBeUndefined();
+    renderer.unmount();
+  });
+});
+
+describe('PlatformOverviewScreen skip branches row', () => {
+  it('opens the skip-branches screen from its overview row', async () => {
+    config.data = makeConfig({ excludedBaseBranches: ['develop'] });
+
+    const renderer = await render('personal', 'github');
+    const row = configureRows.find(
+      candidate => candidate.title === i18n.t('codeReviewer.skipBranches.title')
+    );
+
+    expect(row?.subtitle).toBe('Set');
+    expect(row?.onPress).toBeDefined();
+    act(() => {
+      row?.onPress?.();
+    });
+    expect(routerPush).toHaveBeenCalledWith('/(app)/code-reviewer/personal/github/skip-branches');
+    renderer.unmount();
   });
 });
 

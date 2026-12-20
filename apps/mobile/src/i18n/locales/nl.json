@@ -1059,6 +1059,34 @@
         "majority": "Meerderheid",
         "majorityDescription": "Blokkeert de samenvoeging alleen wanneer de meeste deskundigen een kritiek probleem melden."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Reviewthreads van opgeloste bevindingen sluiten",
+      "subtitle": "Wanneer een latere review bevestigt dat een eerdere bevinding van Kilo is opgelost, wordt die reviewthread als opgelost gemarkeerd. Threads met reacties of van andere auteurs blijven open."
+    },
+    "skipBranches": {
+      "title": "Branches overslaan",
+      "description": "Voer geen automatische reviews uit wanneer een pull request op deze basisbranches is gericht.",
+      "listLabel": "Overgeslagen branches",
+      "addLabel": "Branchnaam",
+      "placeholder": "bijv. develop",
+      "add": "Branch toevoegen",
+      "emptyTitle": "Geen overgeslagen branches",
+      "emptyDescription": "Voeg een basisbranch toe om automatische reviews over te slaan voor pull requests die daarop zijn gericht.",
+      "removeLabel": "{{branch}} verwijderen",
+      "invalidEmpty": "Voer een branchnaam in.",
+      "invalidWhitespace": "Gebruik een branchnaam zonder witruimte.",
+      "invalidControl": "Gebruik een branchnaam zonder stuurtekens.",
+      "invalidTooLong": "Branchnamen kunnen maximaal {{max}} tekens bevatten.",
+      "limitReached": "Je kunt maximaal {{max}} branches per lijst overslaan."
+    },
+    "repoSkipBranches": {
+      "title": "Branches per repository overslaan",
+      "description": "Sla automatische reviews over voor specifieke basisbranches in afzonderlijke repositories.",
+      "empty": "Geen overgeslagen branches voor deze repository.",
+      "sheetTitle": "Branches overslaan voor {{repository}}",
+      "editLabel": "Overgeslagen branches bewerken voor {{repository}}",
+      "resetLabel": "Overgeslagen branches resetten voor {{repository}}"
     }
   },
   "securityAgent": {

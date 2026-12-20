@@ -1059,6 +1059,34 @@
         "majority": "Đa số",
         "majorityDescription": "Chỉ chặn việc hợp nhất khi đa số chuyên gia báo cáo vấn đề nghiêm trọng."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Giải quyết các luồng rà soát đã khắc phục",
+      "subtitle": "Khi một lần rà soát sau xác nhận một phát hiện trước đó của Kilo đã được khắc phục, hãy giải quyết luồng rà soát đó. Các luồng có trả lời hoặc từ tác giả khác sẽ vẫn mở."
+    },
+    "skipBranches": {
+      "title": "Bỏ qua nhánh",
+      "description": "Không chạy rà soát tự động khi một yêu cầu kéo nhắm đến các nhánh cơ sở này.",
+      "listLabel": "Các nhánh bị bỏ qua",
+      "addLabel": "Tên nhánh",
+      "placeholder": "ví dụ: develop",
+      "add": "Thêm nhánh",
+      "emptyTitle": "Không có nhánh nào bị bỏ qua",
+      "emptyDescription": "Thêm một nhánh cơ sở để bỏ qua rà soát tự động đối với các yêu cầu kéo nhắm đến nhánh đó.",
+      "removeLabel": "Xóa {{branch}}",
+      "invalidEmpty": "Nhập tên nhánh.",
+      "invalidWhitespace": "Dùng tên nhánh không có khoảng trắng.",
+      "invalidControl": "Dùng tên nhánh không có ký tự điều khiển.",
+      "invalidTooLong": "Tên nhánh có thể dài tối đa {{max}} ký tự.",
+      "limitReached": "Bạn có thể bỏ qua tối đa {{max}} nhánh cho mỗi danh sách."
+    },
+    "repoSkipBranches": {
+      "title": "Bỏ qua nhánh theo từng kho lưu trữ",
+      "description": "Bỏ qua rà soát tự động cho các nhánh cơ sở cụ thể trong từng kho lưu trữ.",
+      "empty": "Không có nhánh bị bỏ qua cho kho lưu trữ này.",
+      "sheetTitle": "Bỏ qua nhánh cho {{repository}}",
+      "editLabel": "Chỉnh sửa nhánh bỏ qua cho {{repository}}",
+      "resetLabel": "Đặt lại nhánh bỏ qua cho {{repository}}"
     }
   },
   "securityAgent": {

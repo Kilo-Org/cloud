@@ -1621,6 +1621,34 @@
         "majority": "Baay'ina",
         "majorityDescription": "Yoo ogeessota baay'een rakkoo cimaa gabaasan qofa walitti makuu uggura."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Foonni sakatta'aa sirreeffaman furuu",
+      "subtitle": "Sakatta'aan booda jiru argamni Kilo duraanii sirreeffame jedhamee yoo mirkanaa'e, foonni sakatta'aa sanaa ni furama. Foonni deebii qaban ykn barreessitoota biroo irraa dhufan banaa ta'anii hafu."
+    },
+    "skipBranches": {
+      "title": "Dameewwan darbuu",
+      "description": "PR dameewwan bu'uuraa kana yoo xiyyeeffate, sakatta'awwan ofumaan hin raawwatamu.",
+      "listLabel": "Dameewwan darbaman",
+      "addLabel": "Maqaa damee",
+      "placeholder": "fkn. develop",
+      "add": "Damee dabali",
+      "emptyTitle": "Dameewwan darbaman hin jiran",
+      "emptyDescription": "Damee bu'uuraa dabali, PR-wwan isa xiyyeeffatan sakatta'awwan ofumaan darbuuf.",
+      "removeLabel": "{{branch}} haqi",
+      "invalidEmpty": "Maqaa damee galchi.",
+      "invalidWhitespace": "Maqaa damee bakka duwwaa hin qabne fayyadami.",
+      "invalidControl": "Maqaa damee mallattoolee to'annoo hin qabne fayyadami.",
+      "invalidTooLong": "Maqaan damee hanga arfiitoota {{max}}tti dheeraachuu danda'a.",
+      "limitReached": "Tarree tokkoof hanga dameewwan {{max}} darbuu dandeessa."
+    },
+    "repoSkipBranches": {
+      "title": "Dameewwan darbuu kuusaa koodii tokkoon tokkoon",
+      "description": "Kuusaawwan koodii tokkoon tokkoon isaanii keessatti dameewwan bu'uuraa murtaa'anirratti sakatta'awwan ofumaan darbi.",
+      "empty": "Kuusaa koodii kanaaf dameewwan darbaman hin jiran.",
+      "sheetTitle": "{{repository}}f dameewwan darbuu",
+      "editLabel": "{{repository}}f dameewwan darbuu gulaali",
+      "resetLabel": "{{repository}}f dameewwan darbuu deebisi"
     }
   },
   "securityAgent": {

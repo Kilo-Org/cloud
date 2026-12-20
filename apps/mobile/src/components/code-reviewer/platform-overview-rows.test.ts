@@ -19,6 +19,7 @@ vi.mock('@/components/ui/icons', () => ({
   FileSliders: 'FileSliders',
   FolderGit2: 'FolderGit2',
   Gauge: 'Gauge',
+  GitBranch: 'GitBranch',
   MessageSquareText: 'MessageSquareText',
   ScrollText: 'ScrollText',
   ShieldCheck: 'ShieldCheck',
@@ -37,6 +38,7 @@ function makeConfig(over: Partial<ReviewConfigData> = {}): ReviewConfigData {
     gateThreshold: 'off',
     repositorySelectionMode: 'all',
     selectedRepositoryIds: [],
+    excludedBaseBranches: [],
     ...over,
   } satisfies Partial<ReviewConfigData>;
   return base as ReviewConfigData;
@@ -127,6 +129,31 @@ describe('buildOverviewRows focus-area labels', () => {
 // The row is the only way into the instructions editor, so it stays on the
 // overview for a config with nothing stored: an emptied field must not take
 // the entry point down with it.
+describe('buildOverviewRows skip branches row', () => {
+  function skipBranchesRow(config: ReviewConfigData) {
+    const row = buildOverviewRows({
+      data: config,
+      capabilities,
+      models: [],
+      modelsLoading: false,
+      onOpenModelPicker: () => undefined,
+    }).find(candidate => candidate.field === 'skip-branches');
+    if (!row) {
+      throw new Error('skip-branches row not found');
+    }
+    return row;
+  }
+
+  it('offers the editor with a not-set value when no branches are skipped', () => {
+    expect(skipBranchesRow(makeConfig({ excludedBaseBranches: [] })).subtitle).toBe('Not set');
+    expect(skipBranchesRow(makeConfig({ excludedBaseBranches: [] })).title).toBe('Skip branches');
+  });
+
+  it('marks stored skipped branches as set', () => {
+    expect(skipBranchesRow(makeConfig({ excludedBaseBranches: ['develop'] })).subtitle).toBe('Set');
+  });
+});
+
 describe('buildOverviewRows instructions row', () => {
   function instructionsRow(config: ReviewConfigData) {
     const row = buildOverviewRows({

@@ -1711,6 +1711,34 @@
         "majority": "Maġġoranza",
         "majorityDescription": "Jibblokka l-għaqda biss meta l-maġġoranza tal-ispeċjalisti tirrapporta problema kritika."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Issolvi threads tar-reviżjoni li ġew irranġati",
+      "subtitle": "Meta reviżjoni aktar tard tikkonferma li sejba preċedenti ta' Kilo ġiet irranġata, issolvi dak it-thread tar-reviżjoni. Threads b'wiġbiet jew minn awturi oħra jibqgħu miftuħin."
+    },
+    "skipBranches": {
+      "title": "Aqbeż il-friegħi",
+      "description": "Tħaddimx reviżjonijiet awtomatiċi meta pull request ikun immirat lejn dawn il-friegħi bażi.",
+      "listLabel": "Friegħi maqbużin",
+      "addLabel": "Isem il-fergħa",
+      "placeholder": "eż. develop",
+      "add": "Żid fergħa",
+      "emptyTitle": "M'hemm l-ebda friegħi maqbużin",
+      "emptyDescription": "Żid fergħa bażi biex taqbeż ir-reviżjonijiet awtomatiċi għal pull requests li jimmirraw lejha.",
+      "removeLabel": "Neħħi {{branch}}",
+      "invalidEmpty": "Daħħal isem ta' fergħa.",
+      "invalidWhitespace": "Uża isem ta' fergħa mingħajr spazji.",
+      "invalidControl": "Uża isem ta' fergħa mingħajr karattri ta' kontroll.",
+      "invalidTooLong": "L-ismijiet tal-friegħi jistgħu jkunu sa {{max}} karattri.",
+      "limitReached": "Tista' taqbeż sa {{max}} friegħi għal kull lista."
+    },
+    "repoSkipBranches": {
+      "title": "Friegħi maqbużin għal kull repożitorju",
+      "description": "Aqbeż ir-reviżjonijiet awtomatiċi għal friegħi bażi speċifiċi f'repożitorji individwali.",
+      "empty": "M'hemm l-ebda friegħi maqbużin għal dan ir-repożitorju.",
+      "sheetTitle": "Aqbeż il-friegħi għal {{repository}}",
+      "editLabel": "Editja l-friegħi maqbużin għal {{repository}}",
+      "resetLabel": "Irrisettja l-friegħi maqbużin għal {{repository}}"
     }
   },
   "securityAgent": {

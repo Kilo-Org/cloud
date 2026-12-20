@@ -1055,6 +1055,34 @@
         "majority": "Mayoritas",
         "majorityDescription": "Memblokir penggabungan hanya jika sebagian besar spesialis melaporkan masalah kritis."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Selesaikan thread tinjauan yang sudah diperbaiki",
+      "subtitle": "Jika tinjauan selanjutnya mengonfirmasi bahwa temuan Kilo sebelumnya telah diperbaiki, selesaikan thread tinjauan tersebut. Thread yang memiliki balasan atau berasal dari penulis lain tetap terbuka."
+    },
+    "skipBranches": {
+      "title": "Lewati branch",
+      "description": "Jangan jalankan tinjauan otomatis saat pull request menargetkan branch dasar ini.",
+      "listLabel": "Branch yang dilewati",
+      "addLabel": "Nama branch",
+      "placeholder": "contoh: develop",
+      "add": "Tambahkan branch",
+      "emptyTitle": "Tidak ada branch yang dilewati",
+      "emptyDescription": "Tambahkan branch dasar untuk melewati tinjauan otomatis bagi pull request yang menargetkannya.",
+      "removeLabel": "Hapus {{branch}}",
+      "invalidEmpty": "Masukkan nama branch.",
+      "invalidWhitespace": "Gunakan nama branch tanpa spasi.",
+      "invalidControl": "Gunakan nama branch tanpa karakter kontrol.",
+      "invalidTooLong": "Nama branch dapat terdiri dari hingga {{max}} karakter.",
+      "limitReached": "Kamu dapat melewati hingga {{max}} branch per daftar."
+    },
+    "repoSkipBranches": {
+      "title": "Branch yang dilewati per repositori",
+      "description": "Lewati tinjauan otomatis untuk branch dasar tertentu di masing-masing repositori.",
+      "empty": "Tidak ada branch yang dilewati untuk repositori ini.",
+      "sheetTitle": "Branch yang dilewati untuk {{repository}}",
+      "editLabel": "Ubah branch yang dilewati untuk {{repository}}",
+      "resetLabel": "Atur ulang branch yang dilewati untuk {{repository}}"
     }
   },
   "securityAgent": {

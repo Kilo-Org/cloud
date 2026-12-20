@@ -345,6 +345,9 @@ vi.mock('@/lib/hooks/use-available-models', () => ({
 vi.mock('@/components/code-reviewer/repository-model-overrides', () => ({
   RepositoryModelOverrides: 'RepositoryModelOverrides',
 }));
+vi.mock('@/components/code-reviewer/repository-skip-branches', () => ({
+  RepositorySkipBranches: 'RepositorySkipBranches',
+}));
 vi.mock('@/components/code-reviewer/review-memory-analyze-section', () => ({
   ReviewMemoryAnalyzeSection: 'ReviewMemoryAnalyzeSection',
 }));

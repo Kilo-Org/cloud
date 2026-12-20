@@ -1059,6 +1059,34 @@
         "majority": "Çoğunluk",
         "majorityDescription": "Birleştirmeyi yalnızca uzmanların çoğu kritik bir sorun bildirirse engeller."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Düzeltilen inceleme iş parçacıklarını çöz",
+      "subtitle": "Daha sonraki bir inceleme, önceki bir Kilo bulgusunun düzeltildiğini onayladığında o inceleme iş parçacığını çöz. Yanıt içeren veya başka yazarlardan gelen iş parçacıkları açık kalır."
+    },
+    "skipBranches": {
+      "title": "Dalları atla",
+      "description": "Bir çekme isteği bu temel dalları hedeflediğinde otomatik incelemeleri çalıştırma.",
+      "listLabel": "Atlanan dallar",
+      "addLabel": "Dal adı",
+      "placeholder": "örn. develop",
+      "add": "Dal ekle",
+      "emptyTitle": "Atlanan dal yok",
+      "emptyDescription": "Bu dalı hedefleyen çekme istekleri için otomatik incelemeleri atlamak üzere bir temel dal ekle.",
+      "removeLabel": "{{branch}} dalını kaldır",
+      "invalidEmpty": "Bir dal adı gir.",
+      "invalidWhitespace": "Boşluk içermeyen bir dal adı kullan.",
+      "invalidControl": "Kontrol karakteri içermeyen bir dal adı kullan.",
+      "invalidTooLong": "Dal adları en fazla {{max}} karakter olabilir.",
+      "limitReached": "Liste başına en fazla {{max}} dal atlayabilirsin."
+    },
+    "repoSkipBranches": {
+      "title": "Depo başına atlanan dallar",
+      "description": "Tek tek depolarda belirli temel dallar için otomatik incelemeleri atla.",
+      "empty": "Bu depo için atlanan dal yok.",
+      "sheetTitle": "{{repository}} için dalları atla",
+      "editLabel": "{{repository}} için atlanan dalları düzenle",
+      "resetLabel": "{{repository}} için atlanan dalları sıfırla"
     }
   },
   "securityAgent": {

@@ -1621,6 +1621,34 @@
         "majority": "Shumicë",
         "majorityDescription": "Bllokon bashkimin vetëm kur shumica e ekspertëve raporton një problem kritik."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Zgjidh fijet e shqyrtimit të rregulluara",
+      "subtitle": "Kur një shqyrtim i mëvonshëm konfirmon se një gjetje e mëparshme e Kilo është rregulluar, zgjidh atë fije shqyrtimi. Fijet me përgjigje ose nga autorë të tjerë mbeten të hapura."
+    },
+    "skipBranches": {
+      "title": "Anashkalo degët",
+      "description": "Mos ekzekuto shqyrtime automatike kur një kërkesë për tërheqje synon këto degë bazë.",
+      "listLabel": "Degët e anashkaluara",
+      "addLabel": "Emri i degës",
+      "placeholder": "p.sh. develop",
+      "add": "Shto degë",
+      "emptyTitle": "Asnjë degë e anashkaluar",
+      "emptyDescription": "Shto një degë bazë për të anashkaluar shqyrtimet automatike për kërkesat për tërheqje që synojnë atë.",
+      "removeLabel": "Hiq {{branch}}",
+      "invalidEmpty": "Shkruaj një emër dege.",
+      "invalidWhitespace": "Përdor një emër dege pa hapësira.",
+      "invalidControl": "Përdor një emër dege pa karaktere kontrolli.",
+      "invalidTooLong": "Emrat e degëve mund të kenë deri në {{max}} karaktere.",
+      "limitReached": "Mund të anashkalosh deri në {{max}} degë për listë."
+    },
+    "repoSkipBranches": {
+      "title": "Anashkalo degët për çdo depo",
+      "description": "Anashkalo shqyrtimet automatike për degë bazë të caktuara në depo individuale.",
+      "empty": "Asnjë degë e anashkaluar për këtë depo.",
+      "sheetTitle": "Anashkalo degët për {{repository}}",
+      "editLabel": "Redakto degët e anashkaluara për {{repository}}",
+      "resetLabel": "Rivendos degët e anashkaluara për {{repository}}"
     }
   },
   "securityAgent": {

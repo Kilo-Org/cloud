@@ -16,6 +16,7 @@ import {
   type ReviewerPlatform,
   toPersonalPlatform,
 } from '@/lib/code-reviewer-config';
+import { repositoryExcludedBaseBranchesPatch } from '@/lib/code-reviewer-skip-branches';
 import { reviewerSaveFailure } from '@/lib/code-reviewer-save-error';
 import {
   isLatestMutationGeneration,
@@ -329,6 +330,7 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
         const {
           selectedRepositoryIds: rawSelectedRepositoryIds,
           repositoryModelOverrides: rawRepositoryModelOverrides,
+          repositoryExcludedBaseBranches: rawRepositoryExcludedBaseBranches,
           // Council is org-only (the personal PATCH schema does not accept it),
           // so these two keys are pulled out here and forwarded on the org
           // branch only.
@@ -375,6 +377,7 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
               ...(narrowedRepositoryModelOverrides !== undefined
                 ? { repositoryModelOverrides: narrowedRepositoryModelOverrides }
                 : {}),
+              ...repositoryExcludedBaseBranchesPatch(rawRepositoryExcludedBaseBranches, true),
               ...gitlabAutoConfigure,
             })
           : await trpcClient.organizations.reviewAgent.patchReviewConfig.mutate({
@@ -387,6 +390,7 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
               ...(rawRepositoryModelOverrides !== undefined
                 ? { repositoryModelOverrides: rawRepositoryModelOverrides }
                 : {}),
+              ...repositoryExcludedBaseBranchesPatch(rawRepositoryExcludedBaseBranches, false),
               ...(rawCouncil !== undefined ? { council: rawCouncil } : {}),
               ...(rawCouncilEnabledRepositoryIds !== undefined
                 ? { councilEnabledRepositoryIds: rawCouncilEnabledRepositoryIds }

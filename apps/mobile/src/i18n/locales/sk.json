@@ -1681,6 +1681,34 @@
         "majority": "Väčšina",
         "majorityDescription": "Zablokuje zlúčenie len vtedy, keď väčšina špecialistov nahlási kritický problém."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Vyriešiť opravené vlákna kontroly",
+      "subtitle": "Keď neskoršia kontrola potvrdí, že skorší nález Kilo bol opravený, vyriešte to vlákno kontroly. Vlákna s odpoveďami alebo od iných autorov zostanú otvorené."
+    },
+    "skipBranches": {
+      "title": "Preskočiť vetvy",
+      "description": "Nespúšťajte automatické kontroly, keď pull request mieri na tieto základné vetvy.",
+      "listLabel": "Preskočené vetvy",
+      "addLabel": "Názov vetvy",
+      "placeholder": "napr. develop",
+      "add": "Pridať vetvu",
+      "emptyTitle": "Žiadne preskočené vetvy",
+      "emptyDescription": "Pridajte základnú vetvu, aby sa preskočili automatické kontroly pre pull requesty, ktoré na ňu mieria.",
+      "removeLabel": "Odstrániť {{branch}}",
+      "invalidEmpty": "Zadajte názov vetvy.",
+      "invalidWhitespace": "Použite názov vetvy bez prázdnych znakov.",
+      "invalidControl": "Použite názov vetvy bez riadiacich znakov.",
+      "invalidTooLong": "Názvy vetiev môžu mať až {{max}} znakov.",
+      "limitReached": "Môžete preskočiť až {{max}} vetiev na jeden zoznam."
+    },
+    "repoSkipBranches": {
+      "title": "Preskočiť vetvy pre jednotlivé repozitáre",
+      "description": "Preskočte automatické kontroly pre konkrétne základné vetvy v jednotlivých repozitároch.",
+      "empty": "Pre tento repozitár nie sú žiadne preskočené vetvy.",
+      "sheetTitle": "Preskočiť vetvy pre {{repository}}",
+      "editLabel": "Upraviť preskočené vetvy pre {{repository}}",
+      "resetLabel": "Resetovať preskočené vetvy pre {{repository}}"
     }
   },
   "securityAgent": {

@@ -1621,6 +1621,34 @@
         "majority": "Majoritet",
         "majorityDescription": "Blockerar sammanfogningen endast när de flesta experter rapporterar ett kritiskt problem."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Lös åtgärdade granskningstrådar",
+      "subtitle": "När en senare granskning bekräftar att ett tidigare Kilo-fynd har åtgärdats löses den granskningstråden. Trådar med svar eller från andra författare förblir öppna."
+    },
+    "skipBranches": {
+      "title": "Hoppa över grenar",
+      "description": "Kör inte automatiska granskningar när en pull-begäran riktas mot dessa basgrenar.",
+      "listLabel": "Överhoppade grenar",
+      "addLabel": "Grennamn",
+      "placeholder": "t.ex. develop",
+      "add": "Lägg till gren",
+      "emptyTitle": "Inga överhoppade grenar",
+      "emptyDescription": "Lägg till en basgren för att hoppa över automatiska granskningar för pull-begäranden som riktas mot den.",
+      "removeLabel": "Ta bort {{branch}}",
+      "invalidEmpty": "Ange ett grennamn.",
+      "invalidWhitespace": "Använd ett grennamn utan blanksteg.",
+      "invalidControl": "Använd ett grennamn utan kontrolltecken.",
+      "invalidTooLong": "Grennamn kan vara upp till {{max}} tecken.",
+      "limitReached": "Du kan hoppa över upp till {{max}} grenar per lista."
+    },
+    "repoSkipBranches": {
+      "title": "Överhoppade grenar per kodarkiv",
+      "description": "Hoppa över automatiska granskningar för specifika basgrenar i enskilda kodarkiv.",
+      "empty": "Inga överhoppade grenar för det här kodarkivet.",
+      "sheetTitle": "Hoppa över grenar för {{repository}}",
+      "editLabel": "Redigera överhoppade grenar för {{repository}}",
+      "resetLabel": "Återställ överhoppade grenar för {{repository}}"
     }
   },
   "securityAgent": {

@@ -1595,6 +1595,34 @@
         "majority": "Majoriti",
         "majorityDescription": "Menyekat penggabungan hanya apabila majoriti pakar melaporkan isu kritikal."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Selesaikan utas semakan yang dibaiki",
+      "subtitle": "Apabila semakan kemudian mengesahkan penemuan Kilo terdahulu telah dibaiki, selesaikan utas semakan itu. Utas dengan balasan atau daripada pengarang lain kekal terbuka."
+    },
+    "skipBranches": {
+      "title": "Langkau cawangan",
+      "description": "Jangan jalankan semakan automatik apabila PR menyasarkan cawangan asas ini.",
+      "listLabel": "Cawangan yang dilangkau",
+      "addLabel": "Nama cawangan",
+      "placeholder": "cth. develop",
+      "add": "Tambah cawangan",
+      "emptyTitle": "Tiada cawangan dilangkau",
+      "emptyDescription": "Tambah cawangan asas untuk melangkau semakan automatik bagi PR yang menyasarkannya.",
+      "removeLabel": "Buang {{branch}}",
+      "invalidEmpty": "Masukkan nama cawangan.",
+      "invalidWhitespace": "Gunakan nama cawangan tanpa ruang kosong.",
+      "invalidControl": "Gunakan nama cawangan tanpa aksara kawalan.",
+      "invalidTooLong": "Nama cawangan boleh mengandungi sehingga {{max}} aksara.",
+      "limitReached": "Anda boleh melangkau sehingga {{max}} cawangan setiap senarai."
+    },
+    "repoSkipBranches": {
+      "title": "Langkau cawangan setiap repositori",
+      "description": "Langkau semakan automatik untuk cawangan asas tertentu dalam repositori individu.",
+      "empty": "Tiada cawangan dilangkau untuk repositori ini.",
+      "sheetTitle": "Langkau cawangan untuk {{repository}}",
+      "editLabel": "Edit cawangan dilangkau untuk {{repository}}",
+      "resetLabel": "Tetapkan semula cawangan dilangkau untuk {{repository}}"
     }
   },
   "securityAgent": {

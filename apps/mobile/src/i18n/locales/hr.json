@@ -1651,6 +1651,34 @@
         "majority": "Većina",
         "majorityDescription": "Blokira spajanje samo kada većina stručnjaka prijavi kritičan problem."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Riješi ispravljene niti pregleda",
+      "subtitle": "Kada kasniji pregled potvrdi da je raniji Kilo nalaz ispravljen, riješi tu nit pregleda. Niti s odgovorima ili od drugih autora ostaju otvorene."
+    },
+    "skipBranches": {
+      "title": "Preskakanje grana",
+      "description": "Ne pokreći automatske preglede kada je PR usmjeren na ove osnovne grane.",
+      "listLabel": "Preskočene grane",
+      "addLabel": "Naziv grane",
+      "placeholder": "npr. develop",
+      "add": "Dodaj granu",
+      "emptyTitle": "Nema preskočenih grana",
+      "emptyDescription": "Dodaj osnovnu granu da preskočiš automatske preglede za PR-ove usmjerene na nju.",
+      "removeLabel": "Ukloni {{branch}}",
+      "invalidEmpty": "Unesi naziv grane.",
+      "invalidWhitespace": "Koristi naziv grane bez razmaka.",
+      "invalidControl": "Koristi naziv grane bez kontrolnih znakova.",
+      "invalidTooLong": "Nazivi grana mogu imati najviše {{max}} znakova.",
+      "limitReached": "Možeš preskočiti najviše {{max}} grana po popisu."
+    },
+    "repoSkipBranches": {
+      "title": "Preskakanje grana po repozitoriju",
+      "description": "Preskoči automatske preglede za određene osnovne grane u pojedinim repozitorijima.",
+      "empty": "Nema preskočenih grana za ovaj repozitorij.",
+      "sheetTitle": "Preskoči grane za {{repository}}",
+      "editLabel": "Uredi preskočene grane za {{repository}}",
+      "resetLabel": "Poništi preskočene grane za {{repository}}"
     }
   },
   "securityAgent": {

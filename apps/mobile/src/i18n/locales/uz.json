@@ -1621,6 +1621,34 @@
         "majority": "Koʻpchilik",
         "majorityDescription": "Birlashtirishni faqat mutaxassislarning koʻpchiligi jiddiy muammoni xabar qilganda toʻsadi."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Tuzatilgan ko'rib chiqish mavzularini hal qilish",
+      "subtitle": "Keyingi ko'rib chiqish oldinroq Kilo aniqlagan muammo tuzatilganini tasdiqlasa, o'sha ko'rib chiqish mavzusini hal qiling. Javoblari bor yoki boshqa mualliflardan bo'lgan mavzular ochiq qoladi."
+    },
+    "skipBranches": {
+      "title": "Tarmoqlarni o'tkazib yuborish",
+      "description": "PR ushbu asosiy tarmoqlarni nishonga olganda avtomatik ko'rib chiqishlarni ishga tushirmang.",
+      "listLabel": "O'tkazib yuborilgan tarmoqlar",
+      "addLabel": "Tarmoq nomi",
+      "placeholder": "masalan, develop",
+      "add": "Tarmoq qo'shish",
+      "emptyTitle": "O'tkazib yuborilgan tarmoqlar yo'q",
+      "emptyDescription": "Unga yo'naltirilgan PRlar uchun avtomatik ko'rib chiqishni o'tkazib yuborish maqsadida asosiy tarmoq qo'shing.",
+      "removeLabel": "{{branch}}ni olib tashlash",
+      "invalidEmpty": "Tarmoq nomini kiriting.",
+      "invalidWhitespace": "Tarmoq nomida bo'sh joy bo'lmasin.",
+      "invalidControl": "Tarmoq nomida boshqaruv belgilari bo'lmasin.",
+      "invalidTooLong": "Tarmoq nomlari {{max}} tagacha belgidan iborat bo'lishi mumkin.",
+      "limitReached": "Har bir ro'yxatda {{max}} tagacha tarmoqni o'tkazib yuborishingiz mumkin."
+    },
+    "repoSkipBranches": {
+      "title": "Repozitoriya bo'yicha o'tkazib yuboriladigan tarmoqlar",
+      "description": "Alohida repozitoriyalarda muayyan asosiy tarmoqlar uchun avtomatik ko'rib chiqishlarni o'tkazib yuboring.",
+      "empty": "Bu repozitoriya uchun o'tkazib yuborilgan tarmoqlar yo'q.",
+      "sheetTitle": "{{repository}} uchun tarmoqlarni o'tkazib yuborish",
+      "editLabel": "{{repository}} uchun o'tkazib yuboriladigan tarmoqlarni tahrirlash",
+      "resetLabel": "{{repository}} uchun o'tkazib yuboriladigan tarmoqlarni tiklash"
     }
   },
   "securityAgent": {

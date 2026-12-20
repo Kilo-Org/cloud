@@ -1621,6 +1621,34 @@
         "majority": "Nakararami",
         "majorityDescription": "Hinaharangan lang ang merge kapag karamihan ng espesyalista ay nag-ulat ng kritikal na isyu."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "I-resolve ang mga thread ng pagsusuri na naayos na",
+      "subtitle": "Kapag kinumpirma ng susunod na pagsusuri na naayos na ang isang naunang natukoy ng Kilo, i-resolve ang thread ng pagsusuring iyon. Mananatiling bukas ang mga thread na may mga tugon o mula sa ibang mga may-akda."
+    },
+    "skipBranches": {
+      "title": "Laktawan ang mga branch",
+      "description": "Huwag patakbuhin ang mga awtomatikong pagsusuri kapag naka-target ang isang pull request sa mga base branch na ito.",
+      "listLabel": "Mga branch na laktawan",
+      "addLabel": "Pangalan ng branch",
+      "placeholder": "hal. develop",
+      "add": "Magdagdag ng branch",
+      "emptyTitle": "Walang branch na laktawan",
+      "emptyDescription": "Magdagdag ng base branch upang laktawan ang mga awtomatikong pagsusuri para sa mga pull request na naka-target dito.",
+      "removeLabel": "Alisin ang {{branch}}",
+      "invalidEmpty": "Maglagay ng pangalan ng branch.",
+      "invalidWhitespace": "Gumamit ng pangalan ng branch na walang whitespace.",
+      "invalidControl": "Gumamit ng pangalan ng branch na walang control character.",
+      "invalidTooLong": "Maaaring hanggang {{max}} character ang mga pangalan ng branch.",
+      "limitReached": "Maaari kang maglaktaw ng hanggang {{max}} branch bawat listahan."
+    },
+    "repoSkipBranches": {
+      "title": "Mga branch na laktawan sa bawat repository",
+      "description": "Laktawan ang mga awtomatikong pagsusuri para sa mga partikular na base branch sa bawat repository.",
+      "empty": "Walang nilaktawang branch para sa repository na ito.",
+      "sheetTitle": "Mga branch na laktawan para sa {{repository}}",
+      "editLabel": "I-edit ang mga branch na laktawan para sa {{repository}}",
+      "resetLabel": "I-reset ang mga branch na laktawan para sa {{repository}}"
     }
   },
   "securityAgent": {

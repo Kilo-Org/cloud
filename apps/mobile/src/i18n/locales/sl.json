@@ -1681,6 +1681,34 @@
         "majority": "Večina",
         "majorityDescription": "Blokira združitev le, ko večina strokovnjakov prijavi kritično težavo."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Razreši popravljene niti pregleda",
+      "subtitle": "Ko poznejši pregled potrdi, da je prejšnja ugotovitev Kilo popravljena, razreši to nit pregleda. Niti z odgovori ali niti drugih avtorjev ostanejo odprte."
+    },
+    "skipBranches": {
+      "title": "Preskoči veje",
+      "description": "Ne izvajaj samodejnih pregledov, kadar je ciljna veja zahteve za združitev ena od teh osnovnih vej.",
+      "listLabel": "Preskočene veje",
+      "addLabel": "Ime veje",
+      "placeholder": "npr. develop",
+      "add": "Dodaj vejo",
+      "emptyTitle": "Ni preskočenih vej",
+      "emptyDescription": "Dodaj osnovno vejo, da preskočiš samodejne preglede za zahteve za združitev, ki ciljajo nanjo.",
+      "removeLabel": "Odstrani {{branch}}",
+      "invalidEmpty": "Vnesi ime veje.",
+      "invalidWhitespace": "Uporabi ime veje brez presledkov.",
+      "invalidControl": "Uporabi ime veje brez kontrolnih znakov.",
+      "invalidTooLong": "Imena vej imajo lahko največ {{max}} znakov.",
+      "limitReached": "Na vsakem seznamu lahko preskočiš največ {{max}} vej."
+    },
+    "repoSkipBranches": {
+      "title": "Preskočene veje po skladiščih",
+      "description": "Preskoči samodejne preglede za določene osnovne veje v posameznih skladiščih.",
+      "empty": "Za to skladišče ni preskočenih vej.",
+      "sheetTitle": "Preskoči veje za {{repository}}",
+      "editLabel": "Uredi preskočene veje za {{repository}}",
+      "resetLabel": "Ponastavi preskočene veje za {{repository}}"
     }
   },
   "securityAgent": {

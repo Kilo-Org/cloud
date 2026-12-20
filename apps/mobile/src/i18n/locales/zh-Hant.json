@@ -1055,6 +1055,34 @@
         "majority": "多數決",
         "majorityDescription": "只有在多數專家回報嚴重問題時才阻止合併。"
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "解決已修正的審查討論串",
+      "subtitle": "當後續審查確認先前的 Kilo 發現問題已修正時，將該審查討論串標記為已解決。含有回覆或由其他作者建立的討論串會保持開啟。"
+    },
+    "skipBranches": {
+      "title": "略過分支",
+      "description": "當 PR 以這些基底分支為目標時，不執行自動審查。",
+      "listLabel": "略過的分支",
+      "addLabel": "分支名稱",
+      "placeholder": "例如：develop",
+      "add": "新增分支",
+      "emptyTitle": "沒有略過的分支",
+      "emptyDescription": "新增基底分支，即可讓以該分支為目標的 PR 略過自動審查。",
+      "removeLabel": "移除 {{branch}}",
+      "invalidEmpty": "請輸入分支名稱。",
+      "invalidWhitespace": "請使用不含空白的分支名稱。",
+      "invalidControl": "請使用不含控制字元的分支名稱。",
+      "invalidTooLong": "分支名稱最多可有 {{max}} 個字元。",
+      "limitReached": "每個清單最多可略過 {{max}} 個分支。"
+    },
+    "repoSkipBranches": {
+      "title": "個別存放庫略過分支",
+      "description": "在個別存放庫中略過特定基底分支的自動審查。",
+      "empty": "此存放庫沒有略過的分支。",
+      "sheetTitle": "{{repository}} 的略過分支",
+      "editLabel": "編輯 {{repository}} 的略過分支",
+      "resetLabel": "重設 {{repository}} 的略過分支"
     }
   },
   "securityAgent": {

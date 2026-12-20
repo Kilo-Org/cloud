@@ -1055,6 +1055,34 @@
         "majority": "多数決",
         "majorityDescription": "過半数のスペシャリストが重大な問題を報告した場合にのみマージをブロックします。"
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "修正済みのレビュースレッドを解決",
+      "subtitle": "後続のレビューで以前のKiloの指摘が修正済みであることが確認された場合、そのレビュースレッドを解決します。返信があるスレッドや他の作成者によるスレッドは開いたままになります。"
+    },
+    "skipBranches": {
+      "title": "スキップするブランチ",
+      "description": "プルリクエストのターゲットがこれらのベースブランチの場合、自動レビューを実行しません。",
+      "listLabel": "スキップするブランチ",
+      "addLabel": "ブランチ名",
+      "placeholder": "例：develop",
+      "add": "ブランチを追加",
+      "emptyTitle": "スキップするブランチはありません",
+      "emptyDescription": "対象とするプルリクエストの自動レビューをスキップするベースブランチを追加してください。",
+      "removeLabel": "{{branch}}を削除",
+      "invalidEmpty": "ブランチ名を入力してください。",
+      "invalidWhitespace": "空白を含まないブランチ名を使用してください。",
+      "invalidControl": "制御文字を含まないブランチ名を使用してください。",
+      "invalidTooLong": "ブランチ名は最大{{max}}文字までです。",
+      "limitReached": "各リストで最大{{max}}件のブランチをスキップできます。"
+    },
+    "repoSkipBranches": {
+      "title": "リポジトリごとのスキップブランチ",
+      "description": "個別のリポジトリで特定のベースブランチの自動レビューをスキップします。",
+      "empty": "このリポジトリにスキップするブランチはありません。",
+      "sheetTitle": "{{repository}}でスキップするブランチ",
+      "editLabel": "{{repository}}でスキップするブランチを編集",
+      "resetLabel": "{{repository}}でスキップするブランチをリセット"
     }
   },
   "securityAgent": {

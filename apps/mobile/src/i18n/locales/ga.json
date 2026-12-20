@@ -1711,6 +1711,34 @@
         "majority": "Tromlach",
         "majorityDescription": "Ní bhacann sé an cumasc ach nuair a thuairiscíonn formhór na speisialtóirí fadhb chriticiúil."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Réitigh snáitheanna athbhreithnithe atá deisithe",
+      "subtitle": "Nuair a dhearbhaíonn athbhreithniú níos déanaí go bhfuil toradh Kilo níos luaithe deisithe, réitigh an snáithe athbhreithnithe sin. Fanann snáitheanna a bhfuil freagraí orthu nó ó údair eile oscailte."
+    },
+    "skipBranches": {
+      "title": "Scipeáil brainsí",
+      "description": "Ná rith athbhreithnithe uathoibríocha nuair a dhíríonn PR ar na brainsí bonn seo.",
+      "listLabel": "Brainsí scipta",
+      "addLabel": "Ainm brainse",
+      "placeholder": "m.sh. develop",
+      "add": "Cuir brainse leis",
+      "emptyTitle": "Níl aon brainsí scipta",
+      "emptyDescription": "Cuir brainse bonn leis chun athbhreithnithe uathoibríocha a scipeáil d'iarratais tarraingthe a dhíríonn air.",
+      "removeLabel": "Bain {{branch}}",
+      "invalidEmpty": "Iontráil ainm brainse.",
+      "invalidWhitespace": "Úsáid ainm brainse gan spás bán.",
+      "invalidControl": "Úsáid ainm brainse gan aon charachtair rialaithe.",
+      "invalidTooLong": "Is féidir le hainmneacha brainse a bheith suas le {{max}} carachtar.",
+      "limitReached": "Is féidir leat suas le {{max}} brainsí a scipeáil in aghaidh an liosta."
+    },
+    "repoSkipBranches": {
+      "title": "Brainsí le scipeáil de réir stóir",
+      "description": "Scipeáil athbhreithnithe uathoibríocha do bhrainse bonn ar leith i stóir aonair.",
+      "empty": "Níl aon brainsí scipta don stór seo.",
+      "sheetTitle": "Scipeáil brainsí do {{repository}}",
+      "editLabel": "Cuir in eagar brainsí scipeáilte do {{repository}}",
+      "resetLabel": "Athshocraigh brainsí scipeáilte do {{repository}}"
     }
   },
   "securityAgent": {

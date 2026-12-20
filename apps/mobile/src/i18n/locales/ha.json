@@ -1621,6 +1621,34 @@
         "majority": "Rinjaye",
         "majorityDescription": "Yana hana haɗawa ne kawai idan yawancin ƙwararru suka ba da rahoton babbar matsala."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Warware zaren bita da aka gyara",
+      "subtitle": "Lokacin da wani bita na gaba ya tabbatar cewa an gyara wani abin da Kilo ya gano a baya, ka warware wannan zaren bitar. Zarukan da ke da amsoshi ko daga wasu marubuta za su kasance a buɗe."
+    },
+    "skipBranches": {
+      "title": "Tsallake rassa",
+      "description": "Kada a gudanar da bita ta atomatik lokacin da PR ta dosa waɗannan rassan tushe.",
+      "listLabel": "Rassan da aka tsallake",
+      "addLabel": "Sunan reshe",
+      "placeholder": "misali, develop",
+      "add": "Ƙara reshe",
+      "emptyTitle": "Babu rassan da aka tsallake",
+      "emptyDescription": "Ƙara reshen tushe don tsallake bita ta atomatik ga PR ɗin da ke dosa shi.",
+      "removeLabel": "Cire {{branch}}",
+      "invalidEmpty": "Shigar da sunan reshe.",
+      "invalidWhitespace": "Yi amfani da sunan reshe marar sarari.",
+      "invalidControl": "Yi amfani da sunan reshe marar alamomin sarrafawa.",
+      "invalidTooLong": "Sunayen rassa na iya zuwa har zuwa haruffa {{max}}.",
+      "limitReached": "Za ka iya tsallake har zuwa rassa {{max}} a kowane jeri."
+    },
+    "repoSkipBranches": {
+      "title": "Tsallake rassa ga kowace ma'ajiya",
+      "description": "Tsallake bita ta atomatik ga takamaiman rassan tushe a cikin kowane ma'ajiya.",
+      "empty": "Babu rassan da aka tsallake ga wannan ma'ajiya.",
+      "sheetTitle": "Tsallake rassa ga {{repository}}",
+      "editLabel": "Gyara rassan da ake tsallake ga {{repository}}",
+      "resetLabel": "Sake saita rassan da aka tsallake ga {{repository}}"
     }
   },
   "securityAgent": {

@@ -1658,6 +1658,34 @@
       "title": "Skip pull requests from bots",
       "subtitle": "Do not run automated reviews on pull requests opened by bots such as Dependabot or Renovate. Turn this off to review bot pull requests too."
     },
+    "autoResolveFixedThreads": {
+      "title": "Resolve fixed review threads",
+      "subtitle": "When a later review confirms an earlier Kilo finding is fixed, resolve that review thread. Threads with replies or from other authors stay open."
+    },
+    "skipBranches": {
+      "title": "Skip branches",
+      "description": "Do not run automatic reviews when a pull request targets these base branches.",
+      "listLabel": "Skipped branches",
+      "addLabel": "Branch name",
+      "placeholder": "e.g. develop",
+      "add": "Add branch",
+      "emptyTitle": "No skipped branches",
+      "emptyDescription": "Add a base branch to skip automatic reviews for pull requests targeting it.",
+      "removeLabel": "Remove {{branch}}",
+      "invalidEmpty": "Enter a branch name.",
+      "invalidWhitespace": "Use a branch name with no whitespace.",
+      "invalidControl": "Use a branch name with no control characters.",
+      "invalidTooLong": "Branch names can be up to {{max}} characters.",
+      "limitReached": "You can skip up to {{max}} branches per list."
+    },
+    "repoSkipBranches": {
+      "title": "Per-repository skip branches",
+      "description": "Skip automatic reviews for specific base branches in individual repositories.",
+      "empty": "No skipped branches for this repository.",
+      "sheetTitle": "Skip branches for {{repository}}",
+      "editLabel": "Edit skip branches for {{repository}}",
+      "resetLabel": "Reset skip branches for {{repository}}"
+    },
     "repoModels": {
       "title": "Per-repository model",
       "description": "Run some repositories' reviews on a different model, thinking effort, or both.",

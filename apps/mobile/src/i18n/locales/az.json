@@ -1621,6 +1621,34 @@
         "majority": "Əksəriyyət",
         "majorityDescription": "Birləşdirməni yalnız mütəxəssislərin əksəriyyəti kritik problem bildirdikdə bloklayır."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Düzəldilmiş yoxlama müzakirələrini həll et",
+      "subtitle": "Sonrakı yoxlama əvvəlki Kilo tapıntısının düzəldildiyini təsdiqlədikdə, həmin yoxlama müzakirəsini həll et. Cavabı olan və ya başqa müəlliflərə aid müzakirələr açıq qalır."
+    },
+    "skipBranches": {
+      "title": "Budaqları atla",
+      "description": "PR bu əsas budaqları hədəflədikdə avtomatik yoxlamaları işə salma.",
+      "listLabel": "Atlanan budaqlar",
+      "addLabel": "Budaq adı",
+      "placeholder": "məs. develop",
+      "add": "Budaq əlavə et",
+      "emptyTitle": "Atlanan budaq yoxdur",
+      "emptyDescription": "Ona yönələn PR-lər üçün avtomatik yoxlamaları atlamaq üçün əsas budaq əlavə et.",
+      "removeLabel": "{{branch}} budağını sil",
+      "invalidEmpty": "Budaq adı daxil et.",
+      "invalidWhitespace": "Boşluq olmayan budaq adı istifadə et.",
+      "invalidControl": "İdarəetmə simvolları olmayan budaq adı istifadə et.",
+      "invalidTooLong": "Budaq adları ən çox {{max}} simvol ola bilər.",
+      "limitReached": "Hər siyahıda ən çox {{max}} budaq ata bilərsən."
+    },
+    "repoSkipBranches": {
+      "title": "Hər repozitoriya üçün atlanan budaqlar",
+      "description": "Ayrı-ayrı repozitoriyalarda xüsusi əsas budaqlar üçün avtomatik yoxlamaları atla.",
+      "empty": "Bu repozitoriya üçün atlanan budaq yoxdur.",
+      "sheetTitle": "{{repository}} üçün budaqları atla",
+      "editLabel": "{{repository}} üçün atlanan budaqları redaktə et",
+      "resetLabel": "{{repository}} üçün atlanan budaqları sıfırla"
     }
   },
   "securityAgent": {

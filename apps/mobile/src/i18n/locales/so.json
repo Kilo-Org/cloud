@@ -1621,6 +1621,34 @@
         "majority": "Aqlabiyad",
         "majorityDescription": "Waxay xannibtaa isku-darka oo kaliya marka aqlabiyadda takhasusleyaashu ay soo sheegto arrin halis daran ah."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Xalli dunaha dib-u-eegista ee la hagaajiyay",
+      "subtitle": "Marka dib-u-eegis dambe ay xaqiijiso in natiijadii hore ee Kilo la hagaajiyay, xalli dunta dib-u-eegistaas. Dunaha jawaabo leh ama qorayaal kale laga soo qoray way furan yihiin."
+    },
+    "skipBranches": {
+      "title": "Ka bood laamaha",
+      "description": "Ha socodsiin dib-u-eegisyo otomaatig ah marka codsiga isku-daridda uu bartilmaameedsado laamahan aasaaska.",
+      "listLabel": "Laamaha la booday",
+      "addLabel": "Magaca laanta",
+      "placeholder": "tusaale: develop",
+      "add": "Ku dar laan",
+      "emptyTitle": "Ma jiraan laamo la booday",
+      "emptyDescription": "Ku dar laan aasaas si aad u booddo dib-u-eegisyada otomaatig ah ee codsiyada isku-daridda ee u jeeda iyada.",
+      "removeLabel": "Ka saar {{branch}}",
+      "invalidEmpty": "Geli magaca laanta.",
+      "invalidWhitespace": "Isticmaal magac laan oo aan boos madhan lahayn.",
+      "invalidControl": "Isticmaal magac laan oo aan xuruuraha kontoroolka lahayn.",
+      "invalidTooLong": "Magacyada laamaha waxay noqon karaan ilaa {{max}} xuruur.",
+      "limitReached": "Waxaad boodi kartaa ilaa {{max}} laamood liis kasta."
+    },
+    "repoSkipBranches": {
+      "title": "Laamaha la boodo ee kayd kasta",
+      "description": "Ka bood dib-u-eegisyada otomaatig ah ee laamaha aasaaska gaarka ah ee kaydadka gaarka ah.",
+      "empty": "Kaydkan ma laha laamo la booday.",
+      "sheetTitle": "Ka bood laamaha {{repository}}",
+      "editLabel": "Tafatir laamaha la boodo ee {{repository}}",
+      "resetLabel": "Dib u dejiso laamaha la boodo ee {{repository}}"
     }
   },
   "securityAgent": {

@@ -1033,6 +1033,34 @@
         "majority": "Maioria",
         "majorityDescription": "Bloqueia a mesclagem apenas quando a maioria dos especialistas relata um problema crítico."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Resolver threads de revisão corrigidas",
+      "subtitle": "Quando uma revisão posterior confirma que uma ocorrência anterior do Kilo foi corrigida, resolva essa thread de revisão. Threads com respostas ou de outros autores permanecem abertas."
+    },
+    "skipBranches": {
+      "title": "Ignorar branches",
+      "description": "Não execute revisões automáticas quando um pull request tiver como destino estas branches base.",
+      "listLabel": "Branches ignoradas",
+      "addLabel": "Nome da branch",
+      "placeholder": "ex.: develop",
+      "add": "Adicionar branch",
+      "emptyTitle": "Nenhuma branch ignorada",
+      "emptyDescription": "Adicione uma branch base para ignorar revisões automáticas de pull requests que tenham essa branch como destino.",
+      "removeLabel": "Remover {{branch}}",
+      "invalidEmpty": "Informe um nome de branch.",
+      "invalidWhitespace": "Use um nome de branch sem espaços em branco.",
+      "invalidControl": "Use um nome de branch sem caracteres de controle.",
+      "invalidTooLong": "Nomes de branch podem ter até {{max}} caracteres.",
+      "limitReached": "Você pode ignorar até {{max}} branches por lista."
+    },
+    "repoSkipBranches": {
+      "title": "Branches ignoradas por repositório",
+      "description": "Ignore revisões automáticas para branches base específicas em repositórios individuais.",
+      "empty": "Nenhuma branch ignorada neste repositório.",
+      "sheetTitle": "Ignorar branches para {{repository}}",
+      "editLabel": "Editar branches ignoradas de {{repository}}",
+      "resetLabel": "Redefinir branches ignoradas de {{repository}}"
     }
   },
   "securityAgent": {

@@ -1063,6 +1063,34 @@
         "majority": "Mayoría",
         "majorityDescription": "Bloquea la fusión solo si la mayoría de los especialistas informa de un problema crítico."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Resolver hilos de revisión corregidos",
+      "subtitle": "Cuando una revisión posterior confirma que un hallazgo anterior de Kilo está corregido, resuelve ese hilo de revisión. Los hilos con respuestas o de otros autores permanecen abiertos."
+    },
+    "skipBranches": {
+      "title": "Omitir ramas",
+      "description": "No ejecutes revisiones automáticas cuando un pull request apunte a estas ramas base.",
+      "listLabel": "Ramas omitidas",
+      "addLabel": "Nombre de la rama",
+      "placeholder": "p. ej., develop",
+      "add": "Añadir rama",
+      "emptyTitle": "No hay ramas omitidas",
+      "emptyDescription": "Añade una rama base para omitir las revisiones automáticas de los pull requests que apunten a ella.",
+      "removeLabel": "Eliminar {{branch}}",
+      "invalidEmpty": "Introduce un nombre de rama.",
+      "invalidWhitespace": "Usa un nombre de rama sin espacios.",
+      "invalidControl": "Usa un nombre de rama sin caracteres de control.",
+      "invalidTooLong": "Los nombres de rama pueden tener hasta {{max}} caracteres.",
+      "limitReached": "Puedes omitir hasta {{max}} ramas por lista."
+    },
+    "repoSkipBranches": {
+      "title": "Omitir ramas por repositorio",
+      "description": "Omite las revisiones automáticas de ramas base concretas en repositorios individuales.",
+      "empty": "No hay ramas omitidas para este repositorio.",
+      "sheetTitle": "Omitir ramas para {{repository}}",
+      "editLabel": "Editar las ramas omitidas para {{repository}}",
+      "resetLabel": "Restablecer las ramas omitidas para {{repository}}"
     }
   },
   "securityAgent": {

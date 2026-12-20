@@ -1055,6 +1055,34 @@
         "majority": "多数决定",
         "majorityDescription": "只有在多数专家报告严重问题时才阻止合并。"
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "解决已修复的审查线程",
+      "subtitle": "当后续审查确认 Kilo 之前发现的问题已修复时，解决该审查线程。已有回复或其他作者发起的线程将保持未解决。"
+    },
+    "skipBranches": {
+      "title": "跳过的分支",
+      "description": "当拉取请求的目标分支为这些基础分支时，不运行自动审查。",
+      "listLabel": "已跳过的分支",
+      "addLabel": "分支名称",
+      "placeholder": "例如：develop",
+      "add": "添加分支",
+      "emptyTitle": "没有已跳过的分支",
+      "emptyDescription": "添加一个基础分支，以跳过目标为该分支的拉取请求的自动审查。",
+      "removeLabel": "移除 {{branch}}",
+      "invalidEmpty": "请输入分支名称。",
+      "invalidWhitespace": "请使用不含空白字符的分支名称。",
+      "invalidControl": "请使用不含控制字符的分支名称。",
+      "invalidTooLong": "分支名称最多可包含 {{max}} 个字符。",
+      "limitReached": "每个列表最多可跳过 {{max}} 个分支。"
+    },
+    "repoSkipBranches": {
+      "title": "按仓库设置跳过分支",
+      "description": "在单个仓库中针对特定的基础分支跳过自动审查。",
+      "empty": "此仓库没有已跳过的分支。",
+      "sheetTitle": "为 {{repository}} 设置跳过的分支",
+      "editLabel": "编辑 {{repository}} 的跳过分支",
+      "resetLabel": "重置 {{repository}} 的跳过分支"
     }
   },
   "securityAgent": {

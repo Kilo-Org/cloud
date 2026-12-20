@@ -1651,6 +1651,34 @@
         "majority": "Vairākums",
         "majorityDescription": "Bloķē apvienošanu tikai tad, ja vairākums speciālistu ziņo kritisku problēmu."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Atrisināt labotos pārskatīšanas pavedienus",
+      "subtitle": "Kad vēlāka pārskatīšana apstiprina, ka iepriekšējais Kilo konstatējums ir izlabots, atrisināt šo pārskatīšanas pavedienu. Pavedieni ar atbildēm vai no citiem autoriem paliek atvērti."
+    },
+    "skipBranches": {
+      "title": "Izlaist zarus",
+      "description": "Nedarbināt automātiskās pārskatīšanas, kad PR mērķē uz šiem bāzes zariem.",
+      "listLabel": "Izlaistie zari",
+      "addLabel": "Zara nosaukums",
+      "placeholder": "piemēram, develop",
+      "add": "Pievienot zaru",
+      "emptyTitle": "Nav izlaisto zaru",
+      "emptyDescription": "Pievieno bāzes zaru, lai izlaistu automātiskās pārskatīšanas PR, kas vērsti uz to.",
+      "removeLabel": "Noņemt {{branch}}",
+      "invalidEmpty": "Ievadi zara nosaukumu.",
+      "invalidWhitespace": "Izmanto zara nosaukumu bez atstarpēm.",
+      "invalidControl": "Izmanto zara nosaukumu bez vadības rakstzīmēm.",
+      "invalidTooLong": "Zaru nosaukumi var būt līdz {{max}} rakstzīmēm gari.",
+      "limitReached": "Vienā sarakstā var izlaist līdz {{max}} zariem."
+    },
+    "repoSkipBranches": {
+      "title": "Izlaistie zari katrā repozitorijā",
+      "description": "Izlaist automātiskās pārskatīšanas konkrētiem bāzes zariem atsevišķos repozitorijos.",
+      "empty": "Šim repozitorijam nav izlaisto zaru.",
+      "sheetTitle": "Izlaist zarus repozitorijam {{repository}}",
+      "editLabel": "Rediģēt izlaistos zarus repozitorijam {{repository}}",
+      "resetLabel": "Atiestatīt izlaistos zarus repozitorijam {{repository}}"
     }
   },
   "securityAgent": {

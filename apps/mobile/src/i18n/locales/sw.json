@@ -1621,6 +1621,34 @@
         "majority": "Wengi",
         "majorityDescription": "Huzuia muunganisho tu wakati wataalamu wengi wanaripoti suala la hatari sana."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Tatua mijadala ya ukaguzi iliyorekebishwa",
+      "subtitle": "Ukaguzi wa baadaye unapothibitisha kuwa tatizo la awali la Kilo limerekebishwa, tatua mjadala huo wa ukaguzi. Mijadala iliyo na majibu au kutoka kwa waandishi wengine hubaki wazi."
+    },
+    "skipBranches": {
+      "title": "Ruka matawi",
+      "description": "Usiendeshe ukaguzi wa kiotomatiki wakati PR inalenga matawi haya ya msingi.",
+      "listLabel": "Matawi yaliyorukwa",
+      "addLabel": "Jina la tawi",
+      "placeholder": "mfano: develop",
+      "add": "Ongeza tawi",
+      "emptyTitle": "Hakuna matawi yaliyorukwa",
+      "emptyDescription": "Ongeza tawi la msingi ili kuruka ukaguzi wa kiotomatiki kwa PR zinazolenga tawi hilo.",
+      "removeLabel": "Ondoa {{branch}}",
+      "invalidEmpty": "Ingiza jina la tawi.",
+      "invalidWhitespace": "Tumia jina la tawi lisilo na nafasi tupu.",
+      "invalidControl": "Tumia jina la tawi lisilo na alama za udhibiti.",
+      "invalidTooLong": "Majina ya matawi yanaweza kuwa na hadi {{max}} herufi.",
+      "limitReached": "Unaweza kuruka hadi matawi {{max}} kwa kila orodha."
+    },
+    "repoSkipBranches": {
+      "title": "Matawi ya kuruka kwa kila hazina",
+      "description": "Ruka ukaguzi wa kiotomatiki kwa matawi maalum ya msingi katika hazina mahususi.",
+      "empty": "Hakuna matawi yaliyorukwa kwa hazina hii.",
+      "sheetTitle": "Ruka matawi kwa {{repository}}",
+      "editLabel": "Hariri matawi ya kuruka kwa {{repository}}",
+      "resetLabel": "Weka upya matawi ya kuruka kwa {{repository}}"
     }
   },
   "securityAgent": {

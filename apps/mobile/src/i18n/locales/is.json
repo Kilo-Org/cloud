@@ -1621,6 +1621,34 @@
         "majority": "Meirihluti",
         "majorityDescription": "Hindrar sameininguna aðeins þegar meirihluti sérfræðinga tilkynnir alvarlegt vandamál."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Leysa yfirferðarþræði fyrir lagaðar athugasemdir",
+      "subtitle": "Þegar síðari yfirferð staðfestir að fyrra Kilo-frávik hafi verið lagað skal leysa þann yfirferðarþráð. Þræðir með svörum eða frá öðrum höfundum haldast opnir."
+    },
+    "skipBranches": {
+      "title": "Sleppa greinum",
+      "description": "Ekki keyra sjálfvirkar yfirferðir þegar pull-beiðni beinist að þessum grunngreinum.",
+      "listLabel": "Slepptar greinar",
+      "addLabel": "Heiti greinar",
+      "placeholder": "t.d. develop",
+      "add": "Bæta við grein",
+      "emptyTitle": "Engar slepptar greinar",
+      "emptyDescription": "Bættu við grunngrein til að sleppa sjálfvirkum yfirferðum fyrir pull-beiðnir sem beinast að henni.",
+      "removeLabel": "Fjarlægja {{branch}}",
+      "invalidEmpty": "Sláðu inn heiti greinar.",
+      "invalidWhitespace": "Notaðu heiti greinar án bilstafa.",
+      "invalidControl": "Notaðu heiti greinar án stýristaf.",
+      "invalidTooLong": "Heiti greinar má vera að hámarki {{max}} stafir.",
+      "limitReached": "Þú getur sleppt allt að {{max}} greinum á hverjum lista."
+    },
+    "repoSkipBranches": {
+      "title": "Sleppa greinum fyrir hverja geymslu",
+      "description": "Sleppa sjálfvirkum yfirferðum fyrir tilteknar grunngreinar í einstökum geymslum.",
+      "empty": "Engar slepptar greinar fyrir þessa geymslu.",
+      "sheetTitle": "Sleppa greinum fyrir {{repository}}",
+      "editLabel": "Breyta slepptum greinum fyrir {{repository}}",
+      "resetLabel": "Endurstilla slepptar greinar fyrir {{repository}}"
     }
   },
   "securityAgent": {

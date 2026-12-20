@@ -1681,6 +1681,34 @@
         "majority": "Dauguma",
         "majorityDescription": "Blokuoja sujungimą tik tada, kai dauguma specialistų praneša kritinę problemą."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Išspręsti ištaisytas peržiūros gijas",
+      "subtitle": "Kai vėlesnė peržiūra patvirtina, kad ankstesnis Kilo radinys ištaisytas, išspręsk tą peržiūros giją. Gijos su atsakymais arba kitų autorių gijos lieka atviros."
+    },
+    "skipBranches": {
+      "title": "Praleisti šakas",
+      "description": "Nevykdyti automatinių peržiūrų, kai PR nukreiptas į šias bazines šakas.",
+      "listLabel": "Praleistos šakos",
+      "addLabel": "Šakos pavadinimas",
+      "placeholder": "pvz., develop",
+      "add": "Pridėti šaką",
+      "emptyTitle": "Nėra praleistų šakų",
+      "emptyDescription": "Pridėk bazinę šaką, kad būtų praleistos automatinės peržiūros PR, nukreiptiems į ją.",
+      "removeLabel": "Pašalinti {{branch}}",
+      "invalidEmpty": "Įvesk šakos pavadinimą.",
+      "invalidWhitespace": "Naudok šakos pavadinimą be tarpų.",
+      "invalidControl": "Naudok šakos pavadinimą be valdymo simbolių.",
+      "invalidTooLong": "Šakos pavadinimas gali būti iki {{max}} simbolių.",
+      "limitReached": "Viename sąraše galima praleisti iki {{max}} šakų."
+    },
+    "repoSkipBranches": {
+      "title": "Praleistos šakos pagal saugyklą",
+      "description": "Praleisti automatines peržiūras tam tikroms bazinėms šakoms atskirose saugyklose.",
+      "empty": "Šiai saugyklai nėra praleistų šakų.",
+      "sheetTitle": "Praleisti šakas saugykloje {{repository}}",
+      "editLabel": "Redaguoti praleidžiamas šakas saugykloje {{repository}}",
+      "resetLabel": "Atkurti praleidžiamas šakas saugykloje {{repository}}"
     }
   },
   "securityAgent": {

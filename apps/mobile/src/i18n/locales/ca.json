@@ -1651,6 +1651,34 @@
         "majority": "Per majoria",
         "majorityDescription": "Bloqueja la fusió només si la majoria d'especialistes informen d'una incidència crítica."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Resol els fils de revisió corregits",
+      "subtitle": "Quan una revisió posterior confirma que una incidència anterior de Kilo s'ha corregit, resol aquell fil de revisió. Els fils amb respostes o d'altres autors es mantenen oberts."
+    },
+    "skipBranches": {
+      "title": "Omet branques",
+      "description": "No executis revisions automàtiques quan una pull request apunti a aquestes branques base.",
+      "listLabel": "Branques omeses",
+      "addLabel": "Nom de la branca",
+      "placeholder": "p. ex., develop",
+      "add": "Afegeix una branca",
+      "emptyTitle": "No hi ha branques omeses",
+      "emptyDescription": "Afegeix una branca base per ometre les revisions automàtiques de les pull requests que hi apuntin.",
+      "removeLabel": "Elimina {{branch}}",
+      "invalidEmpty": "Introdueix un nom de branca.",
+      "invalidWhitespace": "Utilitza un nom de branca sense espais en blanc.",
+      "invalidControl": "Utilitza un nom de branca sense caràcters de control.",
+      "invalidTooLong": "Els noms de branca poden tenir fins a {{max}} caràcters.",
+      "limitReached": "Pots ometre fins a {{max}} branques per llista."
+    },
+    "repoSkipBranches": {
+      "title": "Branques omeses per repositori",
+      "description": "Omet les revisions automàtiques per a branques base concretes en repositoris individuals.",
+      "empty": "No hi ha branques omeses per a aquest repositori.",
+      "sheetTitle": "Omet branques per a {{repository}}",
+      "editLabel": "Edita les branques omeses per a {{repository}}",
+      "resetLabel": "Restableix les branques omeses per a {{repository}}"
     }
   },
   "securityAgent": {

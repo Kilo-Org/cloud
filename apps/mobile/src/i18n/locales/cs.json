@@ -1681,6 +1681,34 @@
         "majority": "Většinové",
         "majorityDescription": "Zablokuje sloučení, jen když většina specialistů nahlásí kritický problém."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Vyřešit opravená vlákna kontroly",
+      "subtitle": "Když pozdější kontrola potvrdí, že dřívější nález Kilo je opraven, vyřešte toto vlákno kontroly. Vlákna s odpověďmi nebo od jiných autorů zůstanou otevřená."
+    },
+    "skipBranches": {
+      "title": "Přeskočit větve",
+      "description": "Nespouštět automatické kontroly, když pull request cílí na tyto základní větve.",
+      "listLabel": "Přeskočené větve",
+      "addLabel": "Název větve",
+      "placeholder": "např. develop",
+      "add": "Přidat větev",
+      "emptyTitle": "Žádné přeskočené větve",
+      "emptyDescription": "Přidejte základní větev, aby se u pull requestů cílících na ni přeskočily automatické kontroly.",
+      "removeLabel": "Odebrat {{branch}}",
+      "invalidEmpty": "Zadejte název větve.",
+      "invalidWhitespace": "Použijte název větve bez bílých znaků.",
+      "invalidControl": "Použijte název větve bez řídicích znaků.",
+      "invalidTooLong": "Názvy větví mohou mít až {{max}} znaků.",
+      "limitReached": "V každém seznamu můžete přeskočit až {{max}} větví."
+    },
+    "repoSkipBranches": {
+      "title": "Přeskočené větve podle repozitáře",
+      "description": "Přeskočit automatické kontroly pro konkrétní základní větve v jednotlivých repozitářích.",
+      "empty": "Pro tento repozitář nejsou žádné přeskočené větve.",
+      "sheetTitle": "Přeskočit větve pro {{repository}}",
+      "editLabel": "Upravit přeskočené větve pro {{repository}}",
+      "resetLabel": "Obnovit přeskočené větve pro {{repository}}"
     }
   },
   "securityAgent": {

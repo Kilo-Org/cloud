@@ -1621,6 +1621,34 @@
         "majority": "Flertal",
         "majorityDescription": "Blokerer kun sammenfletningen, når de fleste specialister rapporterer et kritisk problem."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Markér løste gennemgangstråde som løst",
+      "subtitle": "Når en senere gennemgang bekræfter, at et tidligere Kilo-fund er rettet, markeres den gennemgangstråd som løst. Tråde med svar eller fra andre forfattere forbliver åbne."
+    },
+    "skipBranches": {
+      "title": "Spring grene over",
+      "description": "Kør ikke automatiske gennemgange, når en pull request har disse basegrene som mål.",
+      "listLabel": "Oversprungne grene",
+      "addLabel": "Grennavn",
+      "placeholder": "f.eks. develop",
+      "add": "Tilføj gren",
+      "emptyTitle": "Ingen oversprungne grene",
+      "emptyDescription": "Tilføj en basegren for at springe automatiske gennemgange over for pull requests, der har den som mål.",
+      "removeLabel": "Fjern {{branch}}",
+      "invalidEmpty": "Angiv et grennavn.",
+      "invalidWhitespace": "Brug et grennavn uden mellemrum.",
+      "invalidControl": "Brug et grennavn uden kontroltegn.",
+      "invalidTooLong": "Grennavne kan være op til {{max}} tegn.",
+      "limitReached": "Du kan springe op til {{max}} grene over pr. liste."
+    },
+    "repoSkipBranches": {
+      "title": "Oversprungne grene pr. kodelager",
+      "description": "Spring automatiske gennemgange over for bestemte basegrene i enkelte kodelagre.",
+      "empty": "Ingen oversprungne grene for dette kodelager.",
+      "sheetTitle": "Spring grene over for {{repository}}",
+      "editLabel": "Redigér oversprungne grene for {{repository}}",
+      "resetLabel": "Nulstil oversprungne grene for {{repository}}"
     }
   },
   "securityAgent": {

@@ -254,6 +254,12 @@ export function redirectSystemPath({
     if (/(?:^|\/)dev\/settings-confirm-fixture\/?(?:[?#].*)?$/.test(path)) {
       return '/(auth)/settings-confirm-fixture';
     }
+    // Dev-only Code Reviewer settings states (`dev/code-reviewer-settings-fixture/<state>`).
+    const codeReviewerSettingsFixture =
+      /(?:^|\/)dev\/code-reviewer-settings-fixture\/([a-z][a-z-]*)\/?(?:[?#].*)?$/.exec(path);
+    if (codeReviewerSettingsFixture) {
+      return `/(auth)/code-reviewer-settings-fixture?state=${codeReviewerSettingsFixture[1]}`;
+    }
     const reauthorizeFixtureMatch =
       /(?:^|\/)dev\/security-agent-reauthorize-fixture\/?(\?.*)?$/.exec(path);
     if (reauthorizeFixtureMatch) {

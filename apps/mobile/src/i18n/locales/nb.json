@@ -1621,6 +1621,34 @@
         "majority": "Flertall",
         "majorityDescription": "Blokkerer flettingen bare når de fleste spesialistene rapporterer et kritisk problem."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Løs opp rettede gjennomgangstråder",
+      "subtitle": "Når en senere gjennomgang bekrefter at et tidligere Kilo-funn er rettet, løses den gjennomgangstråden opp. Tråder med svar eller fra andre forfattere forblir åpne."
+    },
+    "skipBranches": {
+      "title": "Hopp over grener",
+      "description": "Ikke kjør automatiske gjennomganger når en pull-forespørsel er rettet mot disse basgrenene.",
+      "listLabel": "Grener som hoppes over",
+      "addLabel": "Grenenavn",
+      "placeholder": "f.eks. develop",
+      "add": "Legg til gren",
+      "emptyTitle": "Ingen grener som hoppes over",
+      "emptyDescription": "Legg til en basgren for å hoppe over automatiske gjennomganger for pull-forespørsler som er rettet mot den.",
+      "removeLabel": "Fjern {{branch}}",
+      "invalidEmpty": "Skriv inn et grenenavn.",
+      "invalidWhitespace": "Bruk et grenenavn uten mellomrom.",
+      "invalidControl": "Bruk et grenenavn uten kontrolltegn.",
+      "invalidTooLong": "Grenenavn kan ha opptil {{max}} tegn.",
+      "limitReached": "Du kan hoppe over opptil {{max}} grener per liste."
+    },
+    "repoSkipBranches": {
+      "title": "Grener som hoppes over per kodelager",
+      "description": "Hopp over automatiske gjennomganger for bestemte basgrener i enkelte kodelagre.",
+      "empty": "Ingen grener hoppes over for dette kodelageret.",
+      "sheetTitle": "Hopp over grener for {{repository}}",
+      "editLabel": "Rediger grener som hoppes over for {{repository}}",
+      "resetLabel": "Tilbakestill grener som hoppes over for {{repository}}"
     }
   },
   "securityAgent": {

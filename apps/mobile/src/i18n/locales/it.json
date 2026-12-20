@@ -1029,6 +1029,34 @@
         "majority": "Maggioranza",
         "majorityDescription": "Blocca l'unione solo se la maggior parte degli specialisti segnala un problema critico."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Risolvi i thread di revisione risolti",
+      "subtitle": "Quando una revisione successiva conferma che una precedente segnalazione di Kilo è stata corretta, risolvi quel thread di revisione. I thread con risposte o di altri autori restano aperti."
+    },
+    "skipBranches": {
+      "title": "Salta i branch",
+      "description": "Non eseguire revisioni automatiche quando una pull request ha come destinazione questi branch di base.",
+      "listLabel": "Branch saltati",
+      "addLabel": "Nome del branch",
+      "placeholder": "ad esempio: develop",
+      "add": "Aggiungi branch",
+      "emptyTitle": "Nessun branch saltato",
+      "emptyDescription": "Aggiungi un branch di base per saltare le revisioni automatiche delle pull request che lo hanno come destinazione.",
+      "removeLabel": "Rimuovi {{branch}}",
+      "invalidEmpty": "Inserisci un nome di branch.",
+      "invalidWhitespace": "Usa un nome di branch senza spazi.",
+      "invalidControl": "Usa un nome di branch senza caratteri di controllo.",
+      "invalidTooLong": "I nomi dei branch possono avere fino a {{max}} caratteri.",
+      "limitReached": "Puoi saltare fino a {{max}} branch per elenco."
+    },
+    "repoSkipBranches": {
+      "title": "Branch da saltare per repository",
+      "description": "Salta le revisioni automatiche per specifici branch di base in singoli repository.",
+      "empty": "Nessun branch saltato per questo repository.",
+      "sheetTitle": "Salta branch per {{repository}}",
+      "editLabel": "Modifica i branch da saltare per {{repository}}",
+      "resetLabel": "Reimposta i branch da saltare per {{repository}}"
     }
   },
   "securityAgent": {

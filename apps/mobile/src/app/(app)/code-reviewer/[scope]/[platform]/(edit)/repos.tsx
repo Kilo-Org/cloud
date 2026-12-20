@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { repositoryEmptyCopy } from '@/components/code-reviewer/repository-empty-copy';
 import { RepositoryModelOverrides } from '@/components/code-reviewer/repository-model-overrides';
 import { RepositoryRowsList } from '@/components/code-reviewer/repository-rows-list';
+import { RepositorySkipBranches } from '@/components/code-reviewer/repository-skip-branches';
 import { RepositorySyncFooter } from '@/components/code-reviewer/repository-sync-footer';
 import { EmptyState, StateAction } from '@/components/empty-state';
 import { InvalidRouteState } from '@/components/invalid-route-state';
@@ -23,6 +24,7 @@ import { PLATFORM_CAPABILITIES, type ReviewerPlatform } from '@/lib/code-reviewe
 import { BitbucketRepositoriesState } from '@/components/code-reviewer/bitbucket-repositories-state';
 import { classifyBitbucketConnection } from '@/lib/code-reviewer-bitbucket';
 import { repositoryModelOverrideHandlers } from '@/lib/code-reviewer-repo-models';
+import { repositoryExcludedBranchesHandler } from '@/lib/code-reviewer-skip-branches';
 import {
   isPersonal,
   useBitbucketIntegrationStatus,
@@ -294,6 +296,11 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
     : [];
   const { set: handleSetRepositoryOverride, remove: handleRemoveRepositoryOverride } =
     repositoryModelOverrideHandlers(repositoryModelOverrides, save.mutate);
+  const repositoryExcludedBaseBranches = data?.repositoryExcludedBaseBranches ?? [];
+  const handleSetRepositoryExcludedBranches = repositoryExcludedBranchesHandler(
+    repositoryExcludedBaseBranches,
+    save.mutate
+  );
 
   const listFooter = (
     <>
@@ -319,6 +326,14 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
           disabled={save.isPending}
           onSet={handleSetRepositoryOverride}
           onRemove={handleRemoveRepositoryOverride}
+        />
+      )}
+      {overridableRepositories.length > 0 && (
+        <RepositorySkipBranches
+          repositories={overridableRepositories}
+          entries={repositoryExcludedBaseBranches}
+          disabled={save.isPending}
+          onSet={handleSetRepositoryExcludedBranches}
         />
       )}
       <View style={{ height: TAB_SCREEN_TRAILING_GAP }} pointerEvents="none" />

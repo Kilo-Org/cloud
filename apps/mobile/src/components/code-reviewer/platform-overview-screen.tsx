@@ -5,6 +5,8 @@ import { View } from 'react-native';
 import { ActivityIndicator } from '@/components/ui/activity-indicator';
 import Animated, { FadeIn, LinearTransition } from 'react-native-reanimated';
 
+import { supportsAutoResolveFixedThreads } from '@kilocode/app-shared/code-review';
+
 import { openModelPicker } from '@/components/agents/model-selector';
 import { ActionRequiredBanner } from '@/components/code-reviewer/action-required-banner';
 import { BitbucketOverview } from '@/components/code-reviewer/bitbucket-overview';
@@ -24,7 +26,7 @@ import { PreferenceRow } from '@/components/ui/preference-row';
 import { RowGroup } from '@/components/ui/row-group';
 import { renderRowTrailing } from '@/components/ui/row-trailing';
 import { Text } from '@/components/ui/text';
-import { Bot, ScrollText } from '@/components/ui/icons';
+import { Bot, GitPullRequest, ScrollText } from '@/components/ui/icons';
 import { TabScreenScrollView } from '@/components/tab-screen';
 import { PLATFORM_CAPABILITIES, type ReviewerPlatform } from '@/lib/code-reviewer-config';
 import { canConnectProvider } from '@/lib/code-reviewer-status';
@@ -354,6 +356,18 @@ export function PlatformOverviewScreen({
                       disabled={!canEdit || save.isPending}
                       onValueChange={value => {
                         save.mutate({ skipBotPullRequests: value });
+                      }}
+                    />
+                  )}
+                  {supportsAutoResolveFixedThreads(platform) && (
+                    <PreferenceRow
+                      icon={GitPullRequest}
+                      title={t('codeReviewer.autoResolveFixedThreads.title')}
+                      subtitle={t('codeReviewer.autoResolveFixedThreads.subtitle')}
+                      value={data.autoResolveFixedThreads}
+                      disabled={!canEdit || save.isPending}
+                      onValueChange={value => {
+                        save.mutate({ autoResolveFixedThreads: value });
                       }}
                     />
                   )}

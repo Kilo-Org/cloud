@@ -3,6 +3,7 @@ import {
   FileSliders,
   FolderGit2,
   Gauge,
+  GitBranch,
   type LucideIcon,
   MessageSquareText,
   ScrollText,
@@ -126,6 +127,15 @@ export function buildOverviewRows({
       title: i18n.t('common.model'),
       subtitle: modelLabelFromCatalogue(models, data.modelSlug),
       onPress: modelsLoading || models.length === 0 ? undefined : onOpenModelPicker,
+    },
+    {
+      field: 'skip-branches',
+      icon: GitBranch,
+      title: i18n.t('codeReviewer.skipBranches.title'),
+      subtitle:
+        data.excludedBaseBranches.length > 0
+          ? i18n.t('codeReviewer.overview.set')
+          : i18n.t('codeReviewer.overview.notSet'),
     },
     ...(capabilities.gateRow
       ? [

@@ -1621,6 +1621,34 @@
         "majority": "Iningi",
         "majorityDescription": "Ivimba ukuhlanganisa kuphela uma iningi lochwepheshe libika inkinga ebucayi."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Xazulula izichungechunge zokuhlolwa ezilungisiwe",
+      "subtitle": "Lapho ukuhlolwa kwakamuva kuqinisekisa ukuthi okutholakele kwe-Kilo kwangaphambili kulungisiwe, xazulula lolo chungechunge lokuhlolwa. Izichungechunge ezinezimpendulo noma ezivela kwabanye ababhali zihlala zivuliwe."
+    },
+    "skipBranches": {
+      "title": "Yeqa amagatsha",
+      "description": "Ungaqali ukuhlolwa okuzenzakalelayo lapho isicelo se-PR sibhekiswe kula magatsha esisekelo.",
+      "listLabel": "Amagatsha eqiwe",
+      "addLabel": "Igama legatsha",
+      "placeholder": "isb. develop",
+      "add": "Engeza igatsha",
+      "emptyTitle": "Awekho amagatsha eqiwe",
+      "emptyDescription": "Engeza igatsha lesisekelo ukuze weqe ukuhlolwa okuzenzakalelayo kwezicelo ze-PR ezibhekiswe kulo.",
+      "removeLabel": "Susa {{branch}}",
+      "invalidEmpty": "Faka igama legatsha.",
+      "invalidWhitespace": "Sebenzisa igama legatsha elingenazo izikhala.",
+      "invalidControl": "Sebenzisa igama legatsha elingenazo izinhlamvu zokulawula.",
+      "invalidTooLong": "Amagama amagatsha angaba nezinhlamvu ezifika ku-{{max}}.",
+      "limitReached": "Ungaqa amagatsha afika ku-{{max}} ohlwini ngalunye."
+    },
+    "repoSkipBranches": {
+      "title": "Amagatsha okweqa enqolobaneni yekhodi ngayinye",
+      "description": "Yeqa ukuhlolwa okuzenzakalelayo kumagatsha esisekelo athile ezinqolobaneni zekhodi ngazinye.",
+      "empty": "Awekho amagatsha eqiwe kule nqolobane yekhodi.",
+      "sheetTitle": "Yeqa amagatsha ku-{{repository}}",
+      "editLabel": "Hlela amagatsha okweqa ku-{{repository}}",
+      "resetLabel": "Setha kabusha amagatsha okweqa ku-{{repository}}"
     }
   },
   "securityAgent": {

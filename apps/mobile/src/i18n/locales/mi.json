@@ -1621,6 +1621,34 @@
         "majority": "Nuinga",
         "majorityDescription": "Ka ārai i te whakakotahitanga ina pūrongohia e te nuinga o ngā mātanga he take tino kino anake."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Whakatau i ngā kāwai arotake kua whakatikahia",
+      "subtitle": "Ina whakapūmau tētahi arotake o muri ake kua whakatikahia tētahi kitenga a Kilo o mua, whakatauhia taua kāwai arotake. Ka noho tuwhera tonu ngā kāwai whai whakautu, nō ētahi atu kaituhi rānei."
+    },
+    "skipBranches": {
+      "title": "Ngā peka ka pekehia",
+      "description": "Kaua e whakahaere arotake aunoa ina aro atu he tono tōmuri ki ēnei peka take.",
+      "listLabel": "Ngā peka kua pekehia",
+      "addLabel": "Ingoa peka",
+      "placeholder": "hei tauira, develop",
+      "add": "Tāpiri peka",
+      "emptyTitle": "Kāore he peka kua pekehia",
+      "emptyDescription": "Tāpirihia he peka take hei peke i ngā arotake aunoa mō ngā tono tōmuri e aro atu ana ki a ia.",
+      "removeLabel": "Tangohia {{branch}}",
+      "invalidEmpty": "Whakaurua he ingoa peka.",
+      "invalidWhitespace": "Whakamahia he ingoa peka kāore he mokowā.",
+      "invalidControl": "Whakamahia he ingoa peka kāore he pūāhua whakahaere.",
+      "invalidTooLong": "Kia {{max}} pūāhua te roa o ngā ingoa peka.",
+      "limitReached": "Ka taea e koe te peke i ngā peka kia {{max}} mō ia rārangi."
+    },
+    "repoSkipBranches": {
+      "title": "Ngā peka ka pekehia mō ia pūranga",
+      "description": "Pekehia ngā arotake aunoa mō ētahi peka take motuhake i ia pūranga.",
+      "empty": "Kāore he peka kua pekehia mō tēnei pūranga.",
+      "sheetTitle": "Ngā peka ka pekehia mō {{repository}}",
+      "editLabel": "Whakatikahia ngā peka ka pekehia mō {{repository}}",
+      "resetLabel": "Tautuhia anō ngā peka ka pekehia mō {{repository}}"
     }
   },
   "securityAgent": {

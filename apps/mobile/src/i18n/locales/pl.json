@@ -1067,6 +1067,34 @@
         "majority": "Większość",
         "majorityDescription": "Blokuje scalanie tylko wtedy, gdy większość specjalistów zgłosi krytyczny problem."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Oznaczaj poprawione wątki przeglądu jako rozwiązane",
+      "subtitle": "Gdy późniejszy przegląd potwierdzi, że wcześniejsze znalezisko Kilo zostało poprawione, oznacz ten wątek przeglądu jako rozwiązany. Wątki z odpowiedziami lub autorstwa innych osób pozostają otwarte."
+    },
+    "skipBranches": {
+      "title": "Pomijane gałęzie",
+      "description": "Nie uruchamiaj automatycznych przeglądów, gdy PR jest kierowany do tych gałęzi bazowych.",
+      "listLabel": "Pomijane gałęzie",
+      "addLabel": "Nazwa gałęzi",
+      "placeholder": "np. develop",
+      "add": "Dodaj gałąź",
+      "emptyTitle": "Brak pomijanych gałęzi",
+      "emptyDescription": "Dodaj gałąź bazową, aby pomijać automatyczne przeglądy dla PR kierowanych do niej.",
+      "removeLabel": "Usuń {{branch}}",
+      "invalidEmpty": "Wpisz nazwę gałęzi.",
+      "invalidWhitespace": "Użyj nazwy gałęzi bez białych znaków.",
+      "invalidControl": "Użyj nazwy gałęzi bez znaków sterujących.",
+      "invalidTooLong": "Nazwy gałęzi mogą mieć maksymalnie {{max}} znaków.",
+      "limitReached": "Na każdej liście możesz pominąć maksymalnie {{max}} gałęzi."
+    },
+    "repoSkipBranches": {
+      "title": "Pomijane gałęzie dla repozytoriów",
+      "description": "Pomijaj automatyczne przeglądy dla określonych gałęzi bazowych w poszczególnych repozytoriach.",
+      "empty": "Brak pomijanych gałęzi dla tego repozytorium.",
+      "sheetTitle": "Pomijane gałęzie dla {{repository}}",
+      "editLabel": "Edytuj pomijane gałęzie dla {{repository}}",
+      "resetLabel": "Zresetuj pomijane gałęzie dla {{repository}}"
     }
   },
   "securityAgent": {

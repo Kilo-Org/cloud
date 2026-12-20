@@ -292,6 +292,9 @@ vi.mock('@/lib/hooks/use-reviewer-models', () => ({
 vi.mock('@/components/code-reviewer/repository-model-overrides', () => ({
   RepositoryModelOverrides: 'RepositoryModelOverrides',
 }));
+vi.mock('@/components/code-reviewer/repository-skip-branches', () => ({
+  RepositorySkipBranches: 'RepositorySkipBranches',
+}));
 // The screen's busy states draw the shared ActivityIndicator, whose
 // reduced-motion read loads `expo-battery` and the Expo runtime with it; Node
 // has no `__DEV__` for that module.

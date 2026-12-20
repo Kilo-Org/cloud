@@ -1741,6 +1741,34 @@
         "majority": "Mwyafrif",
         "majorityDescription": "Yn rhwystro'r cyfuno dim ond pan fydd y rhan fwyaf o'r arbenigwyr yn adrodd problem gritigol."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Datrys edefynnau adolygu wedi'u trwsio",
+      "subtitle": "Pan fydd adolygiad diweddarach yn cadarnhau bod canfyddiad Kilo cynharach wedi'i drwsio, datryswch yr edefyn adolygu hwnnw. Mae edefynnau gydag atebion neu gan awduron eraill yn aros ar agor."
+    },
+    "skipBranches": {
+      "title": "Hepgor canghennau",
+      "description": "Peidiwch â rhedeg adolygiadau awtomatig pan fydd cais tynnu yn targedu'r canghennau sylfaen hyn.",
+      "listLabel": "Canghennau wedi'u hepgor",
+      "addLabel": "Enw cangen",
+      "placeholder": "e.e. develop",
+      "add": "Ychwanegu cangen",
+      "emptyTitle": "Dim canghennau wedi'u hepgor",
+      "emptyDescription": "Ychwanegwch gangen sylfaen i hepgor adolygiadau awtomatig ar gyfer ceisiadau tynnu sy'n targedu'r gangen honno.",
+      "removeLabel": "Tynnu {{branch}}",
+      "invalidEmpty": "Rhowch enw cangen.",
+      "invalidWhitespace": "Defnyddiwch enw cangen heb unrhyw fwlch gwyn.",
+      "invalidControl": "Defnyddiwch enw cangen heb unrhyw nodau rheoli.",
+      "invalidTooLong": "Gall enwau canghennau fod hyd at {{max}} o nodau.",
+      "limitReached": "Gallwch hepgor hyd at {{max}} o ganghennau fesul rhestr."
+    },
+    "repoSkipBranches": {
+      "title": "Hepgor canghennau fesul ystorfa",
+      "description": "Hepgor adolygiadau awtomatig ar gyfer canghennau sylfaen penodol mewn ystorfeydd unigol.",
+      "empty": "Dim canghennau wedi'u hepgor ar gyfer yr ystorfa hon.",
+      "sheetTitle": "Hepgor canghennau ar gyfer {{repository}}",
+      "editLabel": "Golygu canghennau i'w hepgor ar gyfer {{repository}}",
+      "resetLabel": "Ailosod canghennau i'w hepgor ar gyfer {{repository}}"
     }
   },
   "securityAgent": {

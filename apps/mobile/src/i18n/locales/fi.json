@@ -1621,6 +1621,34 @@
         "majority": "Enemmistö",
         "majorityDescription": "Estää yhdistämisen vain, jos useimmat asiantuntijat raportoivat kriittisen ongelman."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Ratkaise korjatut katselmointisäikeet",
+      "subtitle": "Kun myöhempi katselmointi vahvistaa, että aiempi Kilon havainto on korjattu, ratkaise kyseinen katselmointisäie. Säikeet, joissa on vastauksia tai jotka ovat muiden kirjoittajien, pysyvät avoimina."
+    },
+    "skipBranches": {
+      "title": "Ohitettavat haarat",
+      "description": "Älä suorita automaattisia katselmointeja, kun PR kohdistuu näihin kohdehaaroihin.",
+      "listLabel": "Ohitettavat haarat",
+      "addLabel": "Haaran nimi",
+      "placeholder": "esim. develop",
+      "add": "Lisää haara",
+      "emptyTitle": "Ei ohitettavia haaroja",
+      "emptyDescription": "Lisää kohdehaara, jotta siihen kohdistuvat automaattiset katselmoinnit ohitetaan.",
+      "removeLabel": "Poista {{branch}}",
+      "invalidEmpty": "Anna haaran nimi.",
+      "invalidWhitespace": "Käytä haaran nimeä, jossa ei ole välilyöntejä.",
+      "invalidControl": "Käytä haaran nimeä, jossa ei ole ohjausmerkkejä.",
+      "invalidTooLong": "Haaran nimi voi olla enintään {{max}} merkkiä.",
+      "limitReached": "Voit ohittaa enintään {{max}} haaraa luetteloa kohden."
+    },
+    "repoSkipBranches": {
+      "title": "Koodivarastokohtaiset ohitettavat haarat",
+      "description": "Ohita automaattiset katselmoinnit tietyille kohdehaaroille yksittäisissä koodivarastoissa.",
+      "empty": "Tälle koodivarastolle ei ole ohitettavia haaroja.",
+      "sheetTitle": "Ohitettavat haarat koodivarastolle {{repository}}",
+      "editLabel": "Muokkaa ohitettavia haaroja koodivarastolle {{repository}}",
+      "resetLabel": "Palauta ohitettavat haarat koodivarastolle {{repository}}"
     }
   },
   "securityAgent": {

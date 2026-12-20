@@ -1,4 +1,5 @@
 import { device_refresh_tokens, device_sessions, type User } from '@kilocode/db/schema';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import jwt from 'jsonwebtoken';
 import { getResourceDelegationAuthority } from './resource-delegation';
 import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
@@ -62,12 +63,14 @@ const principalRow: WidgetPrincipalRow = {
 };
 let principalRows: WidgetPrincipalRow[] = [];
 let joinedTables: unknown[] = [];
+let joinedSql: string[] = [];
 
 function createSelectChain() {
   const chain: Record<string, jest.Mock> = {};
   chain.from = jest.fn(() => chain);
-  chain.innerJoin = jest.fn((table: unknown) => {
+  chain.innerJoin = jest.fn((table: unknown, condition: unknown) => {
     joinedTables.push(table);
+    joinedSql.push(new PgDialect().sqlToQuery(condition as never).sql);
     return chain;
   });
   chain.where = jest.fn(() => chain);
@@ -84,6 +87,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   principalRows = [{ ...principalRow }];
   joinedTables = [];
+  joinedSql = [];
   selectPrincipal.mockImplementation(() => createSelectChain() as never);
   effectiveMembership.mockResolvedValue([{ role: 'owner', organizationId }]);
   mockSsoPolicy.mockResolvedValue({ status: 'not_required', organizationId });
@@ -169,30 +173,25 @@ describe('dedicated Home widget credential', () => {
     });
   });
 
-  it.each([
-    'user missing',
-    'blocked',
-    'pepper rotated',
-    'session revoked',
-    'session expired',
-    'organization access removed',
-  ])('rejects %s on every read', async failure => {
-    const issued = await issueHomeWidgetCredential(user, organizationId);
-    if (failure === 'user missing') principalRows = [];
-    if (failure === 'blocked') principalRows = [{ ...principalRow, blocked_reason: 'blocked' }];
-    if (failure === 'pepper rotated')
-      principalRows = [{ ...principalRow, api_token_pepper: 'rotated' }];
-    if (failure === 'session revoked') principalRows = [];
-    if (failure === 'session expired') principalRows = [];
-    if (failure === 'organization access removed') effectiveMembership.mockResolvedValue([]);
-    await expect(authenticateHomeWidget(headers(issued.token))).rejects.toMatchObject({
-      code: 'UNAUTHORIZED',
-    });
-  });
+  it.each(['user missing', 'blocked', 'pepper rotated', 'organization access removed'])(
+    'rejects %s on every read',
+    async failure => {
+      const issued = await issueHomeWidgetCredential(user, organizationId);
+      if (failure === 'user missing') principalRows = [];
+      if (failure === 'blocked') principalRows = [{ ...principalRow, blocked_reason: 'blocked' }];
+      if (failure === 'pepper rotated')
+        principalRows = [{ ...principalRow, api_token_pepper: 'rotated' }];
+      if (failure === 'organization access removed') effectiveMembership.mockResolvedValue([]);
+      await expect(authenticateHomeWidget(headers(issued.token))).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      });
+    }
+  );
 
   it('reads the user, device session, and live refresh token in one joined query', async () => {
     const issued = await issueHomeWidgetCredential(user, organizationId);
     joinedTables = [];
+    joinedSql = [];
     selectPrincipal.mockClear();
     await expect(authenticateHomeWidget(headers(issued.token))).resolves.toMatchObject({
       userId: user.id,
@@ -200,10 +199,19 @@ describe('dedicated Home widget credential', () => {
     });
     expect(selectPrincipal).toHaveBeenCalledTimes(1);
     expect(joinedTables).toEqual([device_sessions, device_refresh_tokens]);
+    expect(joinedSql).toHaveLength(2);
+    expect(joinedSql[0]).toMatch(/revoked_at.+is null/);
+    expect(joinedSql[0]).toMatch(/device_sessions.+kilo_user_id.+kilocode_users/);
+    expect(joinedSql[1]).toMatch(/consumed_at.+is null/);
+    expect(joinedSql[1]).toMatch(/expires_at.+>/);
+    expect(joinedSql[1]).toMatch(/device_refresh_tokens.+device_session_id.+device_sessions/);
   });
 
   it('overlaps the joined principal read with the organization policy reads', async () => {
     const issued = await issueHomeWidgetCredential(user, organizationId);
+    effectiveMembership.mockClear();
+    mockSsoPolicy.mockClear();
+    selectPrincipal.mockClear();
     let resolvePrincipal!: (rows: WidgetPrincipalRow[]) => void;
     const principalDeferred = new Promise<WidgetPrincipalRow[]>(resolve => {
       resolvePrincipal = resolve;
@@ -227,7 +235,10 @@ describe('dedicated Home widget credential', () => {
     );
     const receipt = authenticateHomeWidget(headers(issued.token));
     await new Promise(resolve => setTimeout(resolve, 0));
+    expect(selectPrincipal).toHaveBeenCalledTimes(1);
+    expect(effectiveMembership).toHaveBeenCalledTimes(1);
     expect(effectiveMembership).toHaveBeenCalledWith(user.id, organizationId);
+    expect(mockSsoPolicy).toHaveBeenCalledTimes(1);
     expect(mockSsoPolicy).toHaveBeenCalledWith(organizationId);
     resolvePrincipal([{ ...principalRow }]);
     resolveMembership([{ role: 'owner', organizationId }]);

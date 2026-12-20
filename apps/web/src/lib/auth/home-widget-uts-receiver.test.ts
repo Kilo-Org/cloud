@@ -2,6 +2,7 @@ const mockVerify = jest.fn();
 const mockMembershipRows = jest.fn();
 const mockSsoPolicy = jest.fn();
 const mockUser = jest.fn();
+const mockSelect = jest.fn();
 const mockEligibility = jest.fn();
 const mockDomainAuthority = jest.fn();
 
@@ -23,9 +24,23 @@ jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => (
 }));
 
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  ...(jest.requireActual(
+    '@kilocode/web-shared/lib/organizations/organization-sso-policy'
+  ) as object),
   resolveEffectiveOrganizationSsoPolicy: (...args: unknown[]) => mockSsoPolicy(...args),
   resolveSsoAuthorityForDomain: (...args: unknown[]) => mockDomainAuthority(...args),
 }));
+jest.mock('@kilocode/web-shared/lib/uts-bff/user-sso-authority', () => {
+  const actual = jest.requireActual<{
+    ssoAuthorityForUser: (...args: unknown[]) => unknown;
+  }>('@kilocode/web-shared/lib/uts-bff/user-sso-authority');
+  return {
+    ...actual,
+    ssoClaimsLateral: () => ({ claims: 'sso_claims' }),
+    ssoClaimsJoinCondition: 'sso_claims_join_condition',
+    userEmailDomain: 'user_email_domain',
+  };
+});
 jest.mock('./email-signin-eligibility', () => ({
   checkDomainSignInEligibility: (...args: unknown[]) => mockEligibility(...args),
 }));
@@ -35,6 +50,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
     query: {
       kilocode_users: { findFirst: (...args: unknown[]) => mockUser(...args) },
     },
+    select: (...args: unknown[]) => mockSelect(...args),
   },
 }));
 
@@ -44,6 +60,65 @@ import { authenticateUtsHomeWidget } from './home-widget-uts-receiver';
 const userId = 'oauth/widget-user';
 const organizationId = '11111111-1111-4111-8111-111111111111';
 const grantId = '33333333-3333-4333-8333-333333333333';
+const token = 'uts-token';
+const authorization = ['Bearer', token].join(' ');
+
+type PersonalUserRow = {
+  blocked_at: string | null;
+  blocked_reason: string | null;
+  google_user_email: string;
+  ssoClaims: Array<{
+    id: string;
+    domain: string;
+    matchedDomain: string;
+    parentOrganizationId: string | null;
+    workosOrganizationId: string | null;
+  }> | null;
+  ssoDomain: string | null;
+};
+
+let personalRows: PersonalUserRow[] = [];
+let leftJoinLateralCalls: Array<{ lateral: unknown; condition: unknown }> = [];
+
+function personalUserRow(overrides: Partial<PersonalUserRow> = {}): PersonalUserRow {
+  return {
+    blocked_at: null,
+    blocked_reason: null,
+    google_user_email: 'widget@example.com',
+    ssoClaims: [],
+    ssoDomain: 'example.com',
+    ...overrides,
+  };
+}
+
+function setDomainAuthority(workosOrganizationId: string | null) {
+  personalRows = [
+    personalUserRow({
+      ssoClaims: [
+        {
+          id: organizationId,
+          domain: 'example.com',
+          matchedDomain: 'example.com',
+          parentOrganizationId: null,
+          workosOrganizationId,
+        },
+      ],
+      ssoDomain: 'example.com',
+    }),
+  ];
+}
+
+function createPersonalSelectChain() {
+  const chain: Record<string, jest.Mock> = {};
+  chain.from = jest.fn(() => chain);
+  chain.leftJoinLateral = jest.fn((lateral: unknown, condition: unknown) => {
+    leftJoinLateralCalls.push({ lateral, condition });
+    return chain;
+  });
+  chain.where = jest.fn(() => chain);
+  chain.limit = jest.fn(async () => personalRows);
+  return chain;
+}
 const now = Math.floor(Date.now() / 1000);
 const claims = {
   iss: 'https://uts.kiloapps.io',
@@ -82,6 +157,9 @@ function verifyAs(claimOverrides: Record<string, unknown>, org: string | null) {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  personalRows = [personalUserRow()];
+  leftJoinLateralCalls = [];
+  mockSelect.mockImplementation(() => createPersonalSelectChain());
   mockUser.mockResolvedValue({
     blocked_at: null,
     blocked_reason: null,
@@ -96,7 +174,7 @@ beforeEach(() => {
 
 describe('UTS Home widget receipt', () => {
   it('accepts a role inherited from a live parent organization', async () => {
-    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).resolves.toEqual({
+    await expect(authenticateUtsHomeWidget(authorization, token)).resolves.toEqual({
       userId,
       organizationId,
       grantId,
@@ -108,7 +186,7 @@ describe('UTS Home widget receipt', () => {
 
   it('denies the receipt when the effective membership is gone', async () => {
     mockMembershipRows.mockResolvedValue([]);
-    const receipt = authenticateUtsHomeWidget('Bearer uts-token', 'uts-token');
+    const receipt = authenticateUtsHomeWidget(authorization, token);
     await expect(receipt).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
   });
 
@@ -131,7 +209,7 @@ describe('UTS Home widget receipt', () => {
         resolveSso = resolve;
       })
     );
-    const receipt = authenticateUtsHomeWidget('Bearer uts-token', 'uts-token');
+    const receipt = authenticateUtsHomeWidget(authorization, token);
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(mockUser).toHaveBeenCalled();
     expect(mockMembershipRows).toHaveBeenCalledWith(userId, organizationId);
@@ -157,20 +235,16 @@ describe('UTS Home widget receipt', () => {
     });
 
     verifyAs({ amr: ['sso'] }, organizationId);
-    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).resolves.toMatchObject(
-      {
-        userId,
-        organizationId,
-      }
-    );
+    await expect(authenticateUtsHomeWidget(authorization, token)).resolves.toMatchObject({
+      userId,
+      organizationId,
+    });
 
     verifyAs({ amr: ['sso'], sso_org: 'org-bound' }, organizationId);
-    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).resolves.toMatchObject(
-      {
-        userId,
-        organizationId,
-      }
-    );
+    await expect(authenticateUtsHomeWidget(authorization, token)).resolves.toMatchObject({
+      userId,
+      organizationId,
+    });
   });
 
   it('denies an SSO-required organization when the token signed in through a foreign WorkOS org', async () => {
@@ -184,7 +258,7 @@ describe('UTS Home widget receipt', () => {
     });
     verifyAs({ amr: ['sso'], sso_org: 'org-foreign' }, organizationId);
 
-    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).rejects.toMatchObject({
+    await expect(authenticateUtsHomeWidget(authorization, token)).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
     });
   });
@@ -196,28 +270,19 @@ describe('UTS Home widget receipt', () => {
       errorCode: 'SSO_ERROR',
       ssoOrganizationId: 'org-bound',
     });
-    mockDomainAuthority.mockResolvedValue({
-      status: 'required',
-      domain: 'example.com',
-      sourceOrganizationId: organizationId,
-      workosOrganizationId: 'org-bound',
-    });
+    setDomainAuthority('org-bound');
 
     verifyAs({ org: undefined, amr: ['sso'] }, null);
-    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).resolves.toMatchObject(
-      {
-        userId,
-        organizationId: null,
-      }
-    );
+    await expect(authenticateUtsHomeWidget(authorization, token)).resolves.toMatchObject({
+      userId,
+      organizationId: null,
+    });
 
     verifyAs({ org: undefined, amr: ['sso'], sso_org: 'org-bound' }, null);
-    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).resolves.toMatchObject(
-      {
-        userId,
-        organizationId: null,
-      }
-    );
+    await expect(authenticateUtsHomeWidget(authorization, token)).resolves.toMatchObject({
+      userId,
+      organizationId: null,
+    });
   });
 
   it('denies a personal widget for an SSO-required domain with a foreign WorkOS org', async () => {
@@ -228,14 +293,9 @@ describe('UTS Home widget receipt', () => {
       errorCode: 'SSO_ERROR',
       ssoOrganizationId: 'org-bound',
     });
-    mockDomainAuthority.mockResolvedValue({
-      status: 'required',
-      domain: 'example.com',
-      sourceOrganizationId: organizationId,
-      workosOrganizationId: 'org-bound',
-    });
+    setDomainAuthority('org-bound');
 
-    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).rejects.toMatchObject({
+    await expect(authenticateUtsHomeWidget(authorization, token)).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
     });
   });
@@ -247,14 +307,9 @@ describe('UTS Home widget receipt', () => {
       status: 503,
       errorCode: 'SSO_ERROR',
     });
-    mockDomainAuthority.mockResolvedValue({
-      status: 'required',
-      domain: 'example.com',
-      sourceOrganizationId: organizationId,
-      workosOrganizationId: 'org-bound',
-    });
+    setDomainAuthority('org-bound');
 
-    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).rejects.toMatchObject({
+    await expect(authenticateUtsHomeWidget(authorization, token)).rejects.toMatchObject({
       code: 'SERVICE_UNAVAILABLE',
     });
   });
@@ -267,25 +322,15 @@ describe('UTS Home widget receipt', () => {
       errorCode: 'SSO_ERROR',
       ssoOrganizationId: 'org-bound',
     });
-    mockDomainAuthority.mockResolvedValue({
-      status: 'required',
-      domain: 'example.com',
-      sourceOrganizationId: organizationId,
-      workosOrganizationId: null,
-    });
+    setDomainAuthority(null);
 
-    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).rejects.toMatchObject({
+    await expect(authenticateUtsHomeWidget(authorization, token)).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
     });
 
-    mockDomainAuthority.mockResolvedValue({
-      status: 'required',
-      domain: 'example.com',
-      sourceOrganizationId: organizationId,
-      workosOrganizationId: 'org-different',
-    });
+    setDomainAuthority('org-different');
 
-    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).rejects.toMatchObject({
+    await expect(authenticateUtsHomeWidget(authorization, token)).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
     });
   });
@@ -298,6 +343,40 @@ describe('UTS Home widget receipt', () => {
       errorCode: 'SSO_ERROR',
       ssoOrganizationId: 'org-bound',
     });
+    setDomainAuthority('org-bound');
+
+    await expect(authenticateUtsHomeWidget(authorization, token)).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+  });
+
+  it('does not resolve the domain authority when sign-in eligibility returns BLOCKED', async () => {
+    verifyAs({ org: undefined }, null);
+    mockEligibility.mockResolvedValue({
+      ok: false,
+      status: 403,
+      errorCode: 'BLOCKED',
+    });
+    personalRows = [personalUserRow({ ssoClaims: null, ssoDomain: 'other.example' })];
+    mockDomainAuthority.mockRejectedValue(new Error('resolver unavailable'));
+
+    await expect(authenticateUtsHomeWidget(authorization, token)).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+    expect(mockDomainAuthority).not.toHaveBeenCalled();
+  });
+
+  it('resolves the domain authority live only when the folded read cannot decide it', async () => {
+    verifyAs({ org: undefined, amr: ['sso'] }, null);
+    mockEligibility.mockResolvedValue({
+      ok: false,
+      status: 403,
+      errorCode: 'SSO_ERROR',
+      ssoOrganizationId: 'org-bound',
+    });
+    // The folded read's SQL domain does not match the JS-normalized domain, so it
+    // returns no authority and the refusal branch resolves it live.
+    personalRows = [personalUserRow({ ssoClaims: null, ssoDomain: 'other.example' })];
     mockDomainAuthority.mockResolvedValue({
       status: 'required',
       domain: 'example.com',
@@ -305,19 +384,22 @@ describe('UTS Home widget receipt', () => {
       workosOrganizationId: 'org-bound',
     });
 
-    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).rejects.toMatchObject({
-      code: 'UNAUTHORIZED',
+    await expect(authenticateUtsHomeWidget(authorization, token)).resolves.toMatchObject({
+      userId,
+      organizationId: null,
     });
+    expect(mockDomainAuthority).toHaveBeenCalledTimes(1);
+    expect(mockDomainAuthority).toHaveBeenCalledWith('example.com');
   });
 
   it('reads no membership for a personal widget', async () => {
     verifyAs({ org: undefined }, null);
-    const receipt = authenticateUtsHomeWidget('Bearer uts-token', 'uts-token');
+    const receipt = authenticateUtsHomeWidget(authorization, token);
     await expect(receipt).resolves.toMatchObject({ userId, organizationId: null });
     expect(mockMembershipRows).not.toHaveBeenCalled();
   });
 
-  it('resolves a non-Gmail domain authority once and passes it to sign-in eligibility', async () => {
+  it('folds the personal user and domain authority into one query and passes it to sign-in eligibility', async () => {
     verifyAs({ org: undefined, amr: ['sso'] }, null);
     mockEligibility.mockResolvedValue({
       ok: false,
@@ -331,13 +413,18 @@ describe('UTS Home widget receipt', () => {
       sourceOrganizationId: organizationId,
       workosOrganizationId: 'org-bound',
     };
-    mockDomainAuthority.mockResolvedValue(authority);
+    setDomainAuthority('org-bound');
 
-    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).resolves.toMatchObject(
-      { userId, organizationId: null }
-    );
-    expect(mockDomainAuthority).toHaveBeenCalledTimes(1);
-    expect(mockDomainAuthority).toHaveBeenCalledWith('example.com');
+    await expect(authenticateUtsHomeWidget(authorization, token)).resolves.toMatchObject({
+      userId,
+      organizationId: null,
+    });
+    expect(mockUser).not.toHaveBeenCalled();
+    expect(mockSelect).toHaveBeenCalledTimes(1);
+    expect(leftJoinLateralCalls).toEqual([
+      { lateral: { claims: 'sso_claims' }, condition: 'sso_claims_join_condition' },
+    ]);
+    expect(mockDomainAuthority).not.toHaveBeenCalled();
     expect(mockEligibility).toHaveBeenCalledWith('widget@example.com', {
       knownExistingUser: { google_user_email: 'widget@example.com' },
       preloadedSsoAuthority: authority,
@@ -346,11 +433,13 @@ describe('UTS Home widget receipt', () => {
 
   it('skips domain SSO authority resolution for Gmail personal accounts', async () => {
     verifyAs({ org: undefined, amr: ['sso'] }, null);
-    mockUser.mockResolvedValue({
-      blocked_at: null,
-      blocked_reason: null,
-      google_user_email: 'widget@gmail.com',
-    });
+    personalRows = [
+      personalUserRow({
+        google_user_email: 'widget@gmail.com',
+        ssoClaims: null,
+        ssoDomain: null,
+      }),
+    ];
     mockEligibility.mockResolvedValue({
       ok: false,
       status: 403,
@@ -364,7 +453,7 @@ describe('UTS Home widget receipt', () => {
       workosOrganizationId: 'org-bound',
     });
 
-    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).rejects.toMatchObject({
+    await expect(authenticateUtsHomeWidget(authorization, token)).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
     });
     expect(mockDomainAuthority).not.toHaveBeenCalled();

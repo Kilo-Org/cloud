@@ -1095,7 +1095,7 @@ async function ensureRouteCredentialsCurrent(
 }
 
 /** Whether this route's runtime-proxy handle is past its usable lifetime. */
-async function routeRuntimeProxyExpired(
+export async function routeRuntimeProxyExpired(
   platform: Platform,
   grant: SessionCredentialGrant,
   sessionId: string,
@@ -1107,10 +1107,13 @@ async function routeRuntimeProxyExpired(
     return deadline === null || deadline <= Date.now();
   }
   if (handle === null) return false;
+  const issuer = resolveRuntimeHandleIssuer(platform.env().RUNTIME_HANDLE_ISSUER);
+  // A handle the issuer policy refuses cannot be served, so it counts as expired.
+  if (runtimeHandleVerificationMethod(issuer, handle) === null) return true;
   const expiresAt = await verifyRuntimeCredentialProxyHandleExpiresAtForIssuer(
     platform.env(),
     handle,
-    resolveRuntimeHandleIssuer(platform.env().RUNTIME_HANDLE_ISSUER),
+    issuer,
     secretsContext(platform)
   );
   return expiresAt !== null && expiresAt <= Date.now();

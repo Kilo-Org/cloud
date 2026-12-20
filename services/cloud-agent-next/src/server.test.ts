@@ -1004,16 +1004,21 @@ describe('server runtime credential proxy', () => {
     const env = Object.assign(createEnv(), { RUNTIME_HANDLE_ISSUER: 'invalid' });
     const upstream = vi.fn();
     vi.stubGlobal('fetch', upstream);
+    const utsHandle = `${Buffer.from(
+      JSON.stringify({ typ: 'uts-runtime-handle', alg: 'UTS-opaque' })
+    ).toString('base64url')}.e30.fixture`;
     try {
-      const response = await fetchWorker(
-        new Request('https://worker.test/api/runtime-credential-proxy/provider/models', {
-          headers: { Authorization: `Bearer ${await handle('kilo_proxy', 'agent_proxy')}` },
-        }),
-        env
-      );
-      expect(response.status).toBe(401);
-      expect(env.SANDBOX_SESSION.get).not.toHaveBeenCalled();
-      expect(upstream).not.toHaveBeenCalled();
+      for (const candidate of [await handle(), utsHandle]) {
+        const response = await fetchWorker(
+          new Request('https://worker.test/api/runtime-credential-proxy/provider/models', {
+            headers: { Authorization: `Bearer ${candidate}` },
+          }),
+          env
+        );
+        expect(response.status).toBe(401);
+        expect(env.SANDBOX_SESSION.get).not.toHaveBeenCalled();
+        expect(upstream).not.toHaveBeenCalled();
+      }
     } finally {
       vi.unstubAllGlobals();
     }

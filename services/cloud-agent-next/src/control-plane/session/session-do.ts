@@ -2705,6 +2705,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     issuance?: RuntimeProxyIssuance
   ): Promise<RuntimeProxyGrantIssuance> {
     await this.initialized;
+    // An invalid RUNTIME_HANDLE_ISSUER denies issuance for every runtime kind.
+    if (resolveRuntimeHandleIssuer(this.env.RUNTIME_HANDLE_ISSUER) === null) return null;
     const delegation = await this.readUtsRuntimeDelegation();
     if (delegation !== undefined) {
       if (this.hasFactoryGrant()) return null;
@@ -2740,8 +2742,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     // C5: the allocation admits its sandbox grant before the handle exists; a failed write fails it.
     // It runs in the serial queue, so a stop or delete either ends what it reserved or runs first.
     let sandboxSessionKey: string | undefined;
-    // An invalid RUNTIME_HANDLE_ISSUER denies issuance for every runtime kind.
-    if (resolveRuntimeHandleIssuer(this.env.RUNTIME_HANDLE_ISSUER) === null) return null;
     const grantSelected = !botRuntime && (await this.sandboxGrantSelected());
     // A UTS handle names its sandbox grant, so the grant gate selects the issuer too: until the
     // grant routes are deployed, user runtimes keep the Worker-signed handle.

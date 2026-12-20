@@ -13,6 +13,7 @@ import {
   isUnconfirmedInitialAdmission,
   isUnconfirmedMessageSend,
 } from '@kilocode/app-shared/cloud-agent-error';
+import { PublicErrorCodeSchema } from '@kilocode/worker-utils/client-error';
 import * as z from 'zod';
 
 type JsonSchema = Record<string, unknown>;
@@ -160,6 +161,7 @@ export const TrpcErrorDataSchema = z
     billingFailure: customerBillingFailureSchema.optional(),
     bearerRefusal: z.object({ error: z.string(), scope: z.string().optional() }).optional(),
     supportAccessReason: z.string().optional(),
+    error: PublicErrorCodeSchema.optional(),
     retryable: z.boolean().optional(),
     clientError: z
       .object({ code: z.string(), message: z.string(), retryable: z.boolean() })
@@ -219,6 +221,7 @@ export const trpcErrorFormatter: TRPCErrorFormatter<unknown, KiloTrpcErrorShape>
   // it through the SDK contract before exposing it at the browser boundary.
   const billingFailure = parseCustomerBillingFailure({ data: error.cause });
   const supportAccessReason = readSupportAccessReason(error.cause);
+  const explicitError = parseExplicitErrorCause(error.cause);
 
   return {
     ...shape,
@@ -249,6 +252,17 @@ export const trpcErrorFormatter: TRPCErrorFormatter<unknown, KiloTrpcErrorShape>
           : undefined,
       ...(billingFailure ? { billingFailure } : {}),
       ...(supportAccessReason ? { supportAccessReason } : {}),
+      ...(explicitError
+        ? {
+            error: explicitError.error,
+            retryable: explicitError.retryable,
+            clientError: {
+              code: explicitError.error,
+              message: error.message,
+              retryable: explicitError.retryable,
+            },
+          }
+        : {}),
       ...(isUnconfirmedInitialAdmission(error.code, error.message)
         ? {
             retryable: false,
@@ -271,4 +285,22 @@ function readSupportAccessReason(cause: unknown): string | undefined {
   if (cause === null || typeof cause !== 'object') return undefined;
   const value = (cause as { supportAccessReason?: unknown }).supportAccessReason;
   return typeof value === 'string' ? value : undefined;
+}
+
+/**
+ * Validate the explicit structured cause a worker or router attaches. Only the
+ * public error code and retryability are exposed; arbitrary cause data stays
+ * server-side.
+ */
+function parseExplicitErrorCause(
+  cause: unknown
+): { error: string; retryable: boolean } | undefined {
+  if (cause === null || typeof cause !== 'object') return undefined;
+  if (!('error' in cause) || !('retryable' in cause)) return undefined;
+  const parsedError = PublicErrorCodeSchema.safeParse(cause.error);
+  if (!parsedError.success || typeof cause.retryable !== 'boolean') return undefined;
+  if ('message' in cause && cause.message !== undefined && typeof cause.message !== 'string') {
+    return undefined;
+  }
+  return { error: parsedError.data, retryable: cause.retryable };
 }

@@ -125,6 +125,20 @@ describe('bearer family', () => {
   });
 });
 
+describe('legacy bearer classification work', () => {
+  it('parses only the JWS header of a legacy bearer, never its payload', async () => {
+    const { decide } = await setup();
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      expect(await decide(LEGACY_TOKEN)).toEqual({ kind: 'legacy' });
+      expect(parse).toHaveBeenCalledTimes(1);
+      expect(parse.mock.calls[0]?.[0]).toContain('HS256');
+    } finally {
+      parse.mockRestore();
+    }
+  });
+});
+
 describe('authorization length', () => {
   // Two header-sized segments and a signature: classification would decode the first one.
   const OVERSIZED = `${'a'.repeat(4_096)}.${'b'.repeat(4_096)}.c`;

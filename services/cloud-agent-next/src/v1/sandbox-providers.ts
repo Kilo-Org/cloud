@@ -110,8 +110,9 @@ export function activeProviderForWorktreeProvider(provider: string): V1Provider 
   );
 }
 
-export function persistenceOf(provider: StoredV1Provider): V1SandboxPersistence {
-  return STORED_V1_PROVIDER_TABLE[provider].persistence;
+/** A legacy workspace record without a stored provider reads back as durable. */
+export function persistenceOf(provider: StoredV1Provider | null | undefined): V1SandboxPersistence {
+  return provider == null ? 'durable' : STORED_V1_PROVIDER_TABLE[provider].persistence;
 }
 
 /** The public sizes one provider supports, in canonical size order. */

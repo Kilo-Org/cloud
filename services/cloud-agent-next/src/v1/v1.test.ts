@@ -136,6 +136,8 @@ describe('the /v1 provider vocabulary', () => {
     expect(persistenceOf('aws-ec2')).toBe('durable');
     expect(persistenceOf('kilo-managed')).toBe('durable');
     expect(persistenceOf('vercel')).toBe('ephemeral');
+    expect(persistenceOf(undefined)).toBe('durable');
+    expect(persistenceOf(null)).toBe('durable');
     expect(providerSizes('aws-ec2')).toEqual(['small', 'medium', 'large']);
     expect(providerSizes('kilo-managed')).toEqual(['small', 'large']);
   });
@@ -183,6 +185,33 @@ describe('the /v1 provider vocabulary', () => {
       { workspace: { spec: legacy } } as unknown as Parameters<typeof sandboxInfo>[1]
     );
     expect(info).toMatchObject({ provider: 'vercel', persistence: 'ephemeral', size: null });
+  });
+
+  it('reads a legacy workspace record without a stored provider as durable', () => {
+    const info = sandboxInfo(
+      {
+        worktreeId: 'worktree_00000000-0000-4000-8000-000000000001',
+        deletionStartedAt: null,
+        deletionCompletedAt: null,
+        gitUrl: null,
+        createdAt: '2025-01-01T00:00:00.000Z',
+        updatedAt: '2025-01-01T00:00:00.000Z',
+      } as unknown as Parameters<typeof sandboxInfo>[0],
+      {
+        workspace: {
+          workspaceId: 'worktree_00000000-0000-4000-8000-000000000001',
+          contract: 'sandbox_v1',
+          desiredState: 'ready',
+          spec: {
+            owner: { userId: 'user-1', orgId: null },
+            providerBinding: null,
+            allocation: 'cloudflare-containers-standard-3',
+            repositories: [],
+          },
+        },
+      } as unknown as Parameters<typeof sandboxInfo>[1]
+    );
+    expect(info).toMatchObject({ provider: null, persistence: 'durable', size: 'small' });
   });
 });
 

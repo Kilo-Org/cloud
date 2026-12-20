@@ -6,6 +6,7 @@ import {
   byok_api_keys,
   claude_billing_connection_grants,
   claude_billing_connections,
+  kilocode_users,
   organization_memberships,
   organizations,
   type ClaudeBillingConnectionRow,
@@ -22,6 +23,7 @@ import {
   type ClaudeBillingOwnerColumns,
 } from './owner';
 import { specificRefusalCodesFor } from './refusal';
+import { classifyConnectionConnector, type ConnectionConnector } from '../connector';
 
 export type { ClaudeBillingOwner } from './owner';
 
@@ -199,6 +201,12 @@ export async function activateClaudeBillingGrant(
 export type ClaudeBillingGrantedConnection = {
   connection: ClaudeBillingConnectionRow;
   grant: ClaudeBillingOwnerColumns & { created_by: string };
+  /**
+   * The connector status projected in the same query for an organization owner.
+   * Personal owners omit it; a connection read without projection also leaves it
+   * undefined so routing can fall back to resolving the connector.
+   */
+  connector?: ConnectionConnector;
 };
 
 /**
@@ -226,6 +234,27 @@ export async function getGrantedClaudeBillingConnection(
   owner: ClaudeBillingOwner,
   fromDb: DrizzleConnection = db
 ): Promise<ClaudeBillingGrantedConnection | null> {
+  const organizationOwner = owner.kind === 'organization';
+  const connectorColumns = organizationOwner
+    ? sql`,
+        connector_user.id AS connector_id,
+        connector_user.google_user_email AS connector_google_user_email,
+        connector_user.blocked_reason AS connector_blocked_reason`
+    : sql``;
+  const activeGrantConnectorJoin = organizationOwner
+    ? sql`LEFT JOIN kilocode_users AS connector_user
+        ON connector_user.id = claude_billing_connection_grants.created_by`
+    : sql``;
+  const initialConnectionConnectorJoin = organizationOwner
+    ? sql`LEFT JOIN kilocode_users AS connector_user
+        ON connector_user.id = claude_billing_connections.created_by`
+    : sql``;
+  const initialConnectorColumns = organizationOwner
+    ? sql`,
+        initial_connection.connector_id,
+        initial_connection.connector_google_user_email,
+        initial_connection.connector_blocked_reason`
+    : sql``;
   const result = await fromDb.execute(sql`
     WITH active_grant AS MATERIALIZED (
       SELECT
@@ -243,10 +272,11 @@ export async function getGrantedClaudeBillingConnection(
         claude_billing_connections.created_by,
         claude_billing_connection_grants.kilo_user_id AS grant_kilo_user_id,
         claude_billing_connection_grants.organization_id AS grant_organization_id,
-        claude_billing_connection_grants.created_by AS grant_created_by
+        claude_billing_connection_grants.created_by AS grant_created_by${connectorColumns}
       FROM claude_billing_connection_grants
       INNER JOIN claude_billing_connections
         ON claude_billing_connection_grants.payer_connection_id = claude_billing_connections.id
+      ${activeGrantConnectorJoin}
       WHERE ${and(
         claudeBillingGrantOwnerWhere(owner),
         isNull(claude_billing_connection_grants.removed_at)
@@ -266,8 +296,9 @@ export async function getGrantedClaudeBillingConnection(
         claude_billing_connections.connected_at::text AS connected_at,
         claude_billing_connections.created_at::text AS created_at,
         claude_billing_connections.updated_at::text AS updated_at,
-        claude_billing_connections.created_by
+        claude_billing_connections.created_by${connectorColumns}
       FROM claude_billing_connections
+      ${initialConnectionConnectorJoin}
       WHERE ${claudeBillingOwnerWhere(owner)}
       ORDER BY
         CASE WHEN claude_billing_connections.status = ${ClaudeBillingConnectionStatus.Removed} THEN 1 ELSE 0 END,
@@ -292,7 +323,7 @@ export async function getGrantedClaudeBillingConnection(
       initial_connection.created_by,
       initial_connection.kilo_user_id AS grant_kilo_user_id,
       initial_connection.organization_id AS grant_organization_id,
-      initial_connection.created_by AS grant_created_by
+      initial_connection.created_by AS grant_created_by${initialConnectorColumns}
     FROM initial_connection
     WHERE NOT EXISTS (SELECT 1 FROM active_grant)
       AND NOT EXISTS (
@@ -304,6 +335,18 @@ export async function getGrantedClaudeBillingConnection(
   `);
   const [row] = result.rows;
   if (!row) return null;
+  const connector = organizationOwner
+    ? classifyConnectionConnector(
+        row.grant_created_by as string | null,
+        row.connector_id == null
+          ? null
+          : {
+              id: row.connector_id as string,
+              google_user_email: (row.connector_google_user_email as string | null) ?? null,
+              blocked_reason: (row.connector_blocked_reason as string | null) ?? null,
+            }
+      )
+    : undefined;
   return {
     connection: {
       id: row.id as string,
@@ -324,6 +367,7 @@ export async function getGrantedClaudeBillingConnection(
       organization_id: (row.grant_organization_id as string | null) ?? null,
       created_by: row.grant_created_by as string,
     },
+    ...(connector ? { connector } : {}),
   };
 }
 

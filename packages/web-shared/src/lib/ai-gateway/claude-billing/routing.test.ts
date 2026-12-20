@@ -18,6 +18,7 @@ import { beforeEach, describe, expect, it } from '@jest/globals';
 import type { ClaudeBillingConnectionRow } from '@kilocode/db/schema';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { getGrantedClaudeBillingConnection, type ClaudeBillingGrantedConnection } from './store';
+import type { ConnectionConnector } from '../connector';
 import { getClaudeOperatorToken, isClaudeOperatorConfigured } from './operator';
 import {
   buildClaudeBillingProvider,
@@ -57,7 +58,8 @@ const ORGANIZATION_ROW: ClaudeBillingConnectionRow = {
 
 /** A stored row whose grant gives it to the same scope, so both views agree. */
 function granted(
-  connectionRow: ClaudeBillingConnectionRow | null
+  connectionRow: ClaudeBillingConnectionRow | null,
+  connector?: ConnectionConnector
 ): ClaudeBillingGrantedConnection | null {
   return connectionRow
     ? {
@@ -67,6 +69,7 @@ function granted(
           organization_id: connectionRow.organization_id,
           created_by: connectionRow.created_by,
         },
+        ...(connector ? { connector } : {}),
       }
     : null;
 }
@@ -106,11 +109,11 @@ function organizationOwner() {
   return { kind: 'organization', organizationId: ORGANIZATION_ID } as const;
 }
 
-function organizationOnly() {
+function organizationOnly(connector?: ConnectionConnector) {
   jest
     .mocked(getGrantedClaudeBillingConnection)
     .mockImplementation(async owner =>
-      owner.kind === 'organization' ? granted(ORGANIZATION_ROW) : null
+      owner.kind === 'organization' ? granted(ORGANIZATION_ROW, connector) : null
     );
 }
 
@@ -266,6 +269,29 @@ describe('Claude customer-billed routing', () => {
     expect(findUserById).toHaveBeenCalledWith('connector', expect.anything());
   });
 
+  it('serves an organization connection whose connector status was projected', async () => {
+    organizationOnly({ kind: 'present' });
+    const result = await checkClaudeBilling({
+      ...input(),
+      organizationId: ORGANIZATION_ID,
+    });
+    expect(result?.kind).toBe('provider');
+    expect(findUserById).not.toHaveBeenCalled();
+  });
+
+  it('requires a reconnect for a projected gone connector without a user lookup', async () => {
+    organizationOnly({ kind: 'gone' });
+    const result = await checkClaudeBilling({
+      ...input(),
+      organizationId: ORGANIZATION_ID,
+    });
+    expect(result).toEqual({
+      kind: 'reconnect',
+      message: expect.stringContaining('is no longer available'),
+    });
+    expect(findUserById).not.toHaveBeenCalled();
+  });
+
   it.each([
     [
       'a soft-deleted account',
@@ -310,7 +336,7 @@ describe('Claude customer-billed routing', () => {
       .mocked(getGrantedClaudeBillingConnection)
       .mockImplementation(async owner =>
         owner.kind === 'organization'
-          ? granted({ ...ORGANIZATION_ROW, created_by: null as never })
+          ? granted({ ...ORGANIZATION_ROW, created_by: null as never }, { kind: 'unrecorded' })
           : null
       );
 

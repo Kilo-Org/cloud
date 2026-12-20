@@ -19,6 +19,29 @@ export type ConnectionConnector =
    */
   | { kind: 'gone' };
 
+/** The connector columns a connection query projects from `kilocode_users`. */
+export type ConnectionConnectorUser = {
+  id: string;
+  google_user_email: string | null;
+  blocked_reason: string | null;
+};
+
+/**
+ * Classifies a connector from the account row it names, or from the columns a
+ * connection query projected. `createdBy` being absent means an older release
+ * did not record a connector; a missing row, gone/deleting account, or blank
+ * email means the connector is gone; any other account with an email is present.
+ */
+export function classifyConnectionConnector(
+  createdBy: string | null | undefined,
+  user: ConnectionConnectorUser | null | undefined
+): ConnectionConnector {
+  if (!createdBy) return { kind: 'unrecorded' };
+  if (!user || isGoneOrDeletingBlockedReason(user.blocked_reason)) return { kind: 'gone' };
+  const email = user.google_user_email?.trim();
+  return email ? { kind: 'present' } : { kind: 'gone' };
+}
+
 /**
  * Resolves the connector recorded on a connection. It is gone when the lookup
  * yields no account row, when the account is soft-deleted or being deleted, and
@@ -33,7 +56,5 @@ export async function resolveConnectionConnector(
 ): Promise<ConnectionConnector> {
   if (!createdBy) return { kind: 'unrecorded' };
   const user = await findUserById(createdBy, fromDb);
-  if (!user || isGoneOrDeletingBlockedReason(user.blocked_reason)) return { kind: 'gone' };
-  const email = user.google_user_email?.trim();
-  return email ? { kind: 'present' } : { kind: 'gone' };
+  return classifyConnectionConnector(createdBy, user);
 }

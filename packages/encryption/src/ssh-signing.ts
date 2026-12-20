@@ -350,9 +350,13 @@ export async function parseOpenSshP384PublicKey(publicKey: string) {
   );
   if (raw[0] !== 0x04) throw failPublicKey();
   try {
-    const key = await crypto.subtle.importKey('raw', copyForCrypto(raw), P384_KEY_ALGORITHM, false, [
-      'verify',
-    ]);
+    const key = await crypto.subtle.importKey(
+      'raw',
+      copyForCrypto(raw),
+      P384_KEY_ALGORITHM,
+      false,
+      ['verify']
+    );
     return { publicKey, publicKeyBlob: blob, point: raw, key };
   } catch {
     throw failPublicKey();
@@ -362,9 +366,13 @@ export async function parseOpenSshP384PublicKey(publicKey: string) {
 export async function sshP384PublicKeyFromSpkiDer(der: Uint8Array): Promise<string> {
   if (!(der instanceof Uint8Array) || der.length === 0 || der.length > 128) throw failPublicKey();
   try {
-    const key = await crypto.subtle.importKey('spki', copyForCrypto(der), P384_KEY_ALGORITHM, true, [
-      'verify',
-    ]);
+    const key = await crypto.subtle.importKey(
+      'spki',
+      copyForCrypto(der),
+      P384_KEY_ALGORITHM,
+      true,
+      ['verify']
+    );
     const raw = await crypto.subtle.exportKey('raw', key);
     if (!('byteLength' in raw)) throw failPublicKey();
     const point = new Uint8Array(raw);

@@ -3250,9 +3250,15 @@ describe('bundle delivered key index (B2-M01)', () => {
       await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
       expect((await read(stub)).status).toBe('ok');
       await runInDurableObject(stub, async (instance, state) => {
-        await state.storage.deleteAlarm();
         const fence = Date.now() + 45_000;
+        await state.storage.setAlarm(fence);
         state.storage.kv.put('audit-relay-next-at', fence);
+        const pending: Promise<unknown>[] = [];
+        const origWaitUntil = state.waitUntil.bind(state);
+        const waitUntilSpy = vi.spyOn(state, 'waitUntil').mockImplementation(promise => {
+          pending.push(promise);
+          origWaitUntil(promise);
+        });
         const setAlarmSpy = vi.spyOn(state.storage, 'setAlarm');
         try {
           expect(
@@ -3262,12 +3268,12 @@ describe('bundle delivered key index (B2-M01)', () => {
             reason: 'audit_write_failed',
             retryAfterSeconds: expect.any(Number),
           });
-          await vi.waitFor(() => {
-            expect(setAlarmSpy).toHaveBeenCalledTimes(1);
-          });
-          expect(Number(setAlarmSpy.mock.calls[0]?.[0])).toBe(fence);
+          await Promise.all(pending);
+          expect(setAlarmSpy).not.toHaveBeenCalled();
+          expect(await state.storage.getAlarm()).toBe(fence);
         } finally {
           setAlarmSpy.mockRestore();
+          waitUntilSpy.mockRestore();
         }
       });
     } finally {

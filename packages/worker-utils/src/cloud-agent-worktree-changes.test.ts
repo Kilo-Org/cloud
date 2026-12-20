@@ -9,6 +9,7 @@ import {
   MAX_WORKTREE_SNAPSHOT_BYTES,
   WORKTREE_FILE_SCHEMA_VERSION,
   WORKTREE_CHANGES_SCHEMA_VERSION,
+  finalizeWorktreeChangesSnapshot,
   getWorktreeChangesOutputSchema,
   getWorktreeFileOutputSchema,
   refreshWorktreeChangesOutputSchema,
@@ -18,7 +19,11 @@ import {
   worktreeChangesSnapshotSchema,
   worktreeFileQuerySchema,
   worktreeFileRecordSchema,
+  worktreeRecoverySchema,
   worktreeSnapshotCaptureSchema,
+  jsonStringUtf8ByteLength,
+  jsonUtf8ByteLength,
+  utf8ByteLength,
   type WorktreeChangesFile,
   type WorktreeChangesSnapshot,
   type WorktreeFileRecord,
@@ -674,5 +679,138 @@ describe('saved worktree file contracts', () => {
     ]) {
       expect(getWorktreeFileOutputSchema.safeParse(invalid).success).toBe(false);
     }
+  });
+});
+
+describe('non-allocating UTF-8 byte length helpers', () => {
+  it('matches TextEncoder and JSON.stringify for UTF-8 strings and JSON escaping', () => {
+    const strings = [
+      '',
+      'plain ascii',
+      '"quoted" \\backslash\\',
+      '\b\t\n\f\r',
+      '\u0000\u0001\u001f\u007f',
+      'é ñ ü ß',
+      '漢字かなカナ',
+      '😀🚀',
+      '\ud800',
+      '\udc00',
+      'before\ud800after',
+      'pair😀lone\udfffend',
+      'mix "\\\n\u0002é漢😀\ud800 \u007f',
+    ];
+    const encoder = new TextEncoder();
+    for (const text of strings) {
+      expect(utf8ByteLength(text)).toBe(encoder.encode(text).byteLength);
+      expect(jsonStringUtf8ByteLength(text)).toBe(encoder.encode(JSON.stringify(text)).byteLength);
+    }
+  });
+
+  it('matches JSON.stringify for primitives, arrays, and plain objects', () => {
+    const encoder = new TextEncoder();
+    const values: unknown[] = [
+      null,
+      true,
+      false,
+      0,
+      -0,
+      42,
+      -1.5,
+      1e21,
+      'text "\\\n漢😀',
+      [],
+      [1, 'two', null, false],
+      [undefined, () => 1, Symbol('x'), ['nested', '漢']],
+      {},
+      { a: 1, b: 'two', c: false, d: null },
+      { 'key"\\\n漢': 'value😀', nested: { deep: [1, 'é'] } },
+      { omitted: undefined },
+    ];
+    for (const value of values) {
+      expect(jsonUtf8ByteLength(value)).toBe(encoder.encode(JSON.stringify(value)).byteLength);
+    }
+  });
+});
+
+describe('worktree schema validations do not allocate JSON strings or UTF-8 buffers', () => {
+  it('makes zero JSON.stringify and TextEncoder.encode calls across valid and oversized inputs', () => {
+    const oversizedContent = 'x'.repeat(MAX_WORKTREE_CONTENT_BYTES);
+    const oversizedRecord = {
+      ...savedFile,
+      diff: { status: 'available' as const, patch: 'x'.repeat(MAX_WORKTREE_FILE_BYTES) },
+    };
+    const oversizedSummaryFiles = Array.from({ length: 24 }, (_, index) => ({
+      ...file,
+      path: `${index}/${'漢'.repeat(3800)}`,
+    }));
+    const oversizedRecovery = {
+      files: Array.from({ length: 100 }, (_, index) => ({
+        path: `${index}/${'x'.repeat(4000)}`,
+        status: 'modified' as const,
+      })),
+    };
+    const legacySnapshot = { ...snapshot, schemaVersion: 1, files: [file] };
+    const oversizedLegacy = { ...legacySnapshot, files: oversizedSummaryFiles };
+    const captureInput = capture();
+    const oversizedCapture = capture(oversizedSummaryFiles);
+    const snapshotInput = { summary: capture([file]), files: [savedFile] };
+    const oversizedSnapshot = {
+      summary: capture([{ ...file, path: oversizedRecord.path }]),
+      files: [oversizedRecord],
+    };
+    const contentRecord = {
+      ...savedFile,
+      content: { status: 'available' as const, source: 'current' as const, text: 'x' },
+    };
+    const overflowContentRecord = {
+      ...savedFile,
+      content: { status: 'available' as const, source: 'current' as const, text: oversizedContent },
+    };
+    const recoveryInput = { files: [{ path: 'src/example.ts', status: 'modified' as const }] };
+    const finalizeInput = { ...snapshot, files: [{ ...file, revision: snapshot.revision }] };
+    const runValidations = () => {
+      expect(worktreeChangesCaptureSchema.safeParse(captureInput).success).toBe(true);
+      expect(worktreeChangesCaptureSchema.safeParse(oversizedCapture).success).toBe(false);
+      expect(worktreeChangesSnapshotSchema.safeParse(snapshot).success).toBe(true);
+      expect(worktreeChangesSnapshotSchema.safeParse(oversizedLegacy).success).toBe(false);
+      expect(finalizeWorktreeChangesSnapshot(finalizeInput)).not.toBeNull();
+      expect(finalizeWorktreeChangesSnapshot(oversizedLegacy)).toBeNull();
+      expect(worktreeFileRecordSchema.safeParse(savedFile).success).toBe(true);
+      expect(worktreeFileRecordSchema.safeParse(contentRecord).success).toBe(true);
+      expect(worktreeFileRecordSchema.safeParse(overflowContentRecord).success).toBe(false);
+      expect(worktreeFileRecordSchema.safeParse(oversizedRecord).success).toBe(false);
+      expect(worktreeRecoverySchema.safeParse(recoveryInput).success).toBe(true);
+      expect(worktreeRecoverySchema.safeParse(oversizedRecovery).success).toBe(false);
+      expect(worktreeSnapshotCaptureSchema.safeParse(snapshotInput).success).toBe(true);
+      expect(worktreeSnapshotCaptureSchema.safeParse(oversizedSnapshot).success).toBe(false);
+    };
+
+    // Zod's JIT compiles object shape parsers on first use, which calls JSON.stringify for keys.
+    // Warm every schema once so the spy below measures only validation work.
+    runValidations();
+
+    const encode = TextEncoder.prototype.encode;
+    const stringify = JSON.stringify;
+    let encoded = 0;
+    let stringified = 0;
+    const encodeSpy = vi.spyOn(TextEncoder.prototype, 'encode').mockImplementation(function (
+      this: TextEncoder,
+      into?: string
+    ) {
+      encoded += 1;
+      return encode.call(this, into);
+    });
+    const stringifySpy = vi.spyOn(JSON, 'stringify').mockImplementation((value, ...rest) => {
+      stringified += 1;
+      return stringify(value, ...rest);
+    });
+    try {
+      runValidations();
+    } finally {
+      encodeSpy.mockRestore();
+      stringifySpy.mockRestore();
+    }
+    expect(stringified).toBe(0);
+    expect(encoded).toBe(0);
   });
 });

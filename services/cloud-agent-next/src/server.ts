@@ -10,6 +10,7 @@ import { appRouter } from './router.js';
 import type { Env, TRPCContext } from './types.js';
 import type { HonoContext } from './hono-context.js';
 import { logger, withLogTags } from './logger.js';
+import { localCredentialIssuer } from './uts-local-credentials.js';
 import { validateStreamTicket, STREAM_TICKET_AUDIENCE } from './auth.js';
 import { validateKiloToken } from './validate-kilo-token.js';
 import { readCloudAgentNextSecret, readOptionalCloudAgentNextSecret } from './secrets.js';
@@ -747,7 +748,7 @@ async function verifyRuntimeProxyIngress(
   facadeBase: string | null
 ) {
   if (
-    c.env.RUNTIME_HANDLE_ISSUER === 'uts' &&
+    localCredentialIssuer(c.env.RUNTIME_HANDLE_ISSUER) === 'uts' &&
     isUtsRuntimeHandle(handle) &&
     (!facadeBase || new URL(c.req.url).origin !== new URL(facadeBase).origin)
   ) {

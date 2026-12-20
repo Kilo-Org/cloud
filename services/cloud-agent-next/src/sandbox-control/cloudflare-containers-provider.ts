@@ -38,6 +38,8 @@ import { selectStartup } from './startup-selection.js';
 import { loadFreshAllocationRelease } from './downloaded-startup.js';
 import { supportsIsolatedRepositoryInference } from '../kilo/isolated-repository-gateway.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
+import { localCredentialIssuer } from '../uts-local-credentials.js';
+import { sandboxGrantSelected } from '../uts-sandbox-grant.js';
 
 export async function supportsIsolatedReadOnlyRepository(
   env: Env,
@@ -49,8 +51,8 @@ export async function supportsIsolatedReadOnlyRepository(
     !env.RUNTIME_RELEASE_BUCKET ||
     !env.SESSION_SYNC ||
     typeof env.STS?.mintTokens !== 'function' ||
-    env.RUNTIME_HANDLE_ISSUER !== 'uts' ||
-    env.SANDBOX_GRANT_ISSUER !== 'uts'
+    localCredentialIssuer(env.RUNTIME_HANDLE_ISSUER) !== 'uts' ||
+    !sandboxGrantSelected(env)
   )
     return false;
   try {

@@ -359,31 +359,37 @@ export function identityStoreGrants(
   return {
     async issueCode(input) {
       const { accountId, orgId, browserSessionId, scopes } = input;
-      if (orgId === null && browserSessionId !== null) {
-        const session = await store.drizzle(db =>
-          browserSessionConnectionById(db, browserSessionId)
-        );
-        const sessionSso =
-          session?.connection == null || session.organization === null
-            ? null
-            : await ssoAuthorityForConnection(ports.sso, session.connection);
-        return store.transaction(tx => issueCode(tx, input, null, sessionSso));
-      }
       // A scope that carries the selected organization's proof asks Web for that authority even
-      // where the policy is optional, so the code stores a proof the exchange re-checks.
-      const authority = await resolveOrgAuthorityOrNull(ports, accountId, orgId, {
-        requireSsoAuthority: requiresSelectedOrgProof(scopes),
-      });
-      return store.transaction(tx => issueCode(tx, input, authority, null));
+      // where the policy is optional, so the code stores a proof the exchange re-checks. The
+      // approving browser session's WorkOS connection is resolved alongside it for every
+      // organization-bound code, so an optional-SSO org still records the original connection.
+      const [authority, sessionSso] = await Promise.all([
+        resolveOrgAuthorityOrNull(ports, accountId, orgId, {
+          requireSsoAuthority: requiresSelectedOrgProof(scopes),
+        }),
+        browserSessionId === null
+          ? Promise.resolve<OrgAuthority | null>(null)
+          : store
+              .drizzle(db => browserSessionConnectionById(db, browserSessionId))
+              .then(session =>
+                session?.connection == null || session.organization === null
+                  ? null
+                  : ssoAuthorityForConnection(ports.sso, session.connection)
+              ),
+      ]);
+      return store.transaction(tx => issueCode(tx, input, authority, sessionSso));
     },
     async exchangeCode(input) {
       const binding = await store.drizzle(db => codeBinding(db, input.codeHash));
       if (binding === null) return { outcome: 'invalid_grant', feedEntries: [] };
-      const [authority, personal] = await Promise.all([
+      const [authority, personal, sessionSso] = await Promise.all([
         authorityOf(binding),
         personalSsoOf(binding),
+        sessionSsoOf(binding),
       ]);
-      return store.transaction(tx => exchangeCode(tx, input, authority, personal, binding));
+      return store.transaction(tx =>
+        exchangeCode(tx, input, authority, personal, binding, sessionSso)
+      );
     },
     async refreshFirstParty(input) {
       const requestedOrgId = input.requestedOrgId?.toLowerCase() ?? null;

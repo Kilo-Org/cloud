@@ -7,16 +7,24 @@ import {
 } from '@kilocode/uts-contracts';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { IdentityStore, UtsDb } from '../../src/db/client';
 import {
   identityStoreGrants,
+  type ExchangeCodeInput,
   type FirstPartyRefreshInput,
   type HomeWidgetExchangeInput,
   type IntrospectInput,
+  type IssueCodeInput,
   type ThirdPartyRefreshInput,
 } from '../../src/grants/store';
 import type { AuthorityPorts } from '../../src/sso-authority/ports';
+
+vi.mock('../../src/grants/limits', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../src/grants/limits')>()),
+  codeIssuanceAllowed: vi.fn(async () => true),
+  grantIssuanceAllowed: vi.fn(async () => true),
+}));
 
 /**
  * Organization-bound grants keep the original WorkOS connection check even where the bound
@@ -40,7 +48,7 @@ type Scenario = 'disabled' | 'live' | 'unavailable' | 'non-sso';
 
 type FakeDbOptions = {
   selectRows: (keys: string[], lockMode?: string) => unknown[];
-  executeRows: (text: string) => unknown[];
+  executeRows: (text: string, params: unknown[]) => unknown[];
   insertRows: (returningKeys: string[] | null) => unknown[];
 };
 
@@ -129,8 +137,8 @@ function fakeDb(options: FakeDbOptions) {
     update,
     insert,
     async execute(query: SQL) {
-      const { sql } = dialect.sqlToQuery(query);
-      return { rows: options.executeRows(sql) };
+      const { sql, params } = dialect.sqlToQuery(query);
+      return { rows: options.executeRows(sql, params) };
     },
   };
 }
@@ -371,6 +379,178 @@ function harness(operationName: string, scenario: Scenario) {
   if (!operation) throw new Error(`unknown operation ${operationName}`);
   return { operation, ssoCalls };
 }
+
+function issueCodeInput(): IssueCodeInput {
+  return {
+    environment: 'development',
+    codeHash: new Uint8Array(32).fill(1),
+    client: {
+      kind: 'first_party',
+      clientId: KILO_CLI_CLIENT_ID,
+      dpopJkt: new Uint8Array(32).fill(2),
+    },
+    accountId: ACCOUNT_ID,
+    browserSessionId: '33333333-3333-4333-8333-333333333333',
+    redirectUri: 'http://127.0.0.1:4100/callback',
+    audiences: ['kilo-api'],
+    scopes: [KILO_API_PROFILE_READ_SCOPE],
+    orgId: ORG_ID,
+    codeChallenge: 'challenge',
+    authTime: new Date('2026-12-17T00:00:00.000Z'),
+    amr: ['sso'],
+  };
+}
+
+function exchangeCodeInput(): ExchangeCodeInput {
+  return {
+    environment: 'development',
+    codeHash: new Uint8Array(32).fill(3),
+    clientId: KILO_CLI_CLIENT_ID,
+    redirectUri: 'http://127.0.0.1:4100/callback',
+    codeChallenge: 'challenge',
+    binding: {
+      kind: 'first_party',
+      proof: { jkt: JKT, jti: 'proof-jti-0000000001', iat: 1_800_000_000 },
+      clientClass: 'desktop',
+      device: {
+        label: 'CLI',
+        platform: 'linux',
+        clientIp: null,
+        asn: null,
+        country: null,
+        city: null,
+      },
+    },
+    grantId: GRANT_ID,
+    refreshTokenHash: new Uint8Array(32).fill(4),
+    scopes: null,
+    resources: null,
+  };
+}
+
+function codeHarness(scenario: Scenario) {
+  const ssoCalls: unknown[] = [];
+  let authCodeParams: unknown[] | null = null;
+  const browser = ssoFields(scenario);
+  const binding = bindingFor(scenario, [KILO_API_PROFILE_READ_SCOPE]);
+  const bindingDb = fakeDb({
+    selectRows: keys => {
+      if (keys.includes('connection') && keys.includes('organization')) {
+        return [{ connection: browser.connection, organization: browser.organization }];
+      }
+      if (keys.includes('ssoConnectionId')) return [binding];
+      return [];
+    },
+    executeRows: () => [],
+    insertRows: () => [],
+  });
+  const code = {
+    accountId: ACCOUNT_ID,
+    authTime: new Date('2026-12-17T00:00:00.000Z'),
+    orgId: ORG_ID,
+    status: 'issued',
+    redirectUri: 'http://127.0.0.1:4100/callback',
+    clientId: KILO_CLI_CLIENT_ID,
+    codeChallenge: 'challenge',
+    clientKind: 'first_party',
+    dpopJkt: JKT,
+    grantId: null,
+    scopes: [KILO_API_PROFILE_READ_SCOPE],
+    browserSessionId: null,
+    selectedSsoConnection: browser.connection,
+    selectedSsoOrganization: browser.organization,
+    selectedSsoActivation: scenario === 'non-sso' ? null : 'activation-1',
+    consentId: null,
+    serviceAccountId: null,
+    nonce: null,
+    authorizationDetails: null,
+    amr: ['sso'],
+  };
+  const tx = fakeDb({
+    selectRows: keys => {
+      if (keys.includes('authTimeMatches')) {
+        return [
+          {
+            id: '33333333-3333-4333-8333-333333333333',
+            authTimeMatches: true,
+            amr: ['sso'],
+            ssoConnectionId: browser.connection,
+            ssoOrganizationId: browser.organization,
+            selectedSsoActivation: scenario === 'non-sso' ? null : 'activation-1',
+          },
+        ];
+      }
+      if (keys.includes('code') && keys.includes('fresh')) return [{ code, fresh: true }];
+      if (keys.includes('id')) return [{ id: ACCOUNT_ID }];
+      if (keys.includes('status') && keys.includes('fenced'))
+        return [{ status: 'active', fenced: false }];
+      return [];
+    },
+    executeRows: (sql, params) => {
+      if (sql.includes('authorization_codes') && sql.toLowerCase().includes('insert')) {
+        authCodeParams = params;
+      }
+      return [];
+    },
+    insertRows: keys => {
+      if (keys === null) return [];
+      if (keys.includes('jti')) return [{ jti: 'proof-jti-0000000001' }];
+      if (keys.includes('revision')) return [{ revision: '1' }];
+      return [];
+    },
+  });
+  const store = {
+    drizzle: async (work: (db: UtsDb) => Promise<unknown>) => work(bindingDb as unknown as UtsDb),
+    transaction: async (work: (tx: UtsDb) => Promise<unknown>) => work(tx as unknown as UtsDb),
+  } as unknown as IdentityStore;
+  return {
+    grants: identityStoreGrants(store, portsFor(scenario, ssoCalls)),
+    ssoCalls,
+    authCodeParams: () => authCodeParams,
+  };
+}
+
+describe('organization-bound code original SSO connection', () => {
+  it('issueCode persists the approving session connection for an optional-SSO organization', async () => {
+    const { grants, ssoCalls, authCodeParams } = codeHarness('live');
+
+    const result = await grants.issueCode(issueCodeInput());
+
+    expect(result).toEqual({ outcome: 'issued', orgRole: 'member' });
+    expect(ssoCalls).toContainEqual({ kind: 'connection', workosConnectionId: CONNECTION });
+    expect(authCodeParams()).toEqual(
+      expect.arrayContaining([CONNECTION, WORKOS_ORG, 'activation-1'])
+    );
+  });
+
+  it('issueCode makes no connection lookup for a non-SSO browser session', async () => {
+    const { grants, ssoCalls } = codeHarness('non-sso');
+
+    const result = await grants.issueCode(issueCodeInput());
+
+    expect(result).toEqual({ outcome: 'issued', orgRole: 'member' });
+    expect(ssoCalls.some(call => (call as { kind?: string }).kind === 'connection')).toBe(false);
+  });
+
+  it('exchangeCode resolves and refuses a disabled original connection', async () => {
+    const { grants, ssoCalls } = codeHarness('disabled');
+
+    const result = await grants.exchangeCode(exchangeCodeInput());
+
+    expect(result).toEqual({ outcome: 'invalid_grant', feedEntries: [] });
+    expect(ssoCalls).toContainEqual({ kind: 'connection', workosConnectionId: CONNECTION });
+  });
+
+  it('exchangeCode fails retryably when the original connection authority read fails', async () => {
+    const { grants, ssoCalls } = codeHarness('unavailable');
+
+    await expect(grants.exchangeCode(exchangeCodeInput())).rejects.toMatchObject({
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+    expect(ssoCalls).toContainEqual({ kind: 'connection', workosConnectionId: CONNECTION });
+  });
+});
 
 for (const operationName of [
   'refreshFirstParty',

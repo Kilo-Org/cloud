@@ -66,6 +66,14 @@ describe('recordSyncCompleted', () => {
     expect(new Date(after.last_completed_at ?? '').toISOString()).toBe(providersCompletedAt);
   });
 
+  it('records direct_byok completion without creating a providers timestamp', async () => {
+    const completedAt = await recordSyncCompleted('direct_byok');
+
+    const state = await readSyncState();
+    expect(new Date(state.direct_byok_last_completed_at ?? '').toISOString()).toBe(completedAt);
+    expect(state.last_completed_at).toBeNull();
+  });
+
   it('keeps a later stored completion', async () => {
     const later = new Date(Date.now() + 60_000).toISOString();
     await db.insert(ai_gateway_sync_providers_state).values({ id: 1, last_completed_at: later });

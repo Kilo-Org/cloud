@@ -40,6 +40,65 @@ describe('account lifecycle markers', () => {
   });
 });
 
+describe('marker writes', () => {
+  it('rejects an invalid grant without modifying storage', async () => {
+    const storage = memoryStorage({
+      'local:kiloAccountOwner': '{"grantId":"existing","subject":"s"}',
+    });
+    await expect(
+      claimGrant(storage, { grantId: 'not-a-uuid', subject: 'subject-1' })
+    ).rejects.toThrow(/grant/u);
+    await expect(storage.getItem('local:kiloAccountOwner')).resolves.toBe(
+      '{"grantId":"existing","subject":"s"}'
+    );
+  });
+
+  it('rejects an invalid cleanup intent without modifying storage', async () => {
+    const storage = memoryStorage({
+      'local:kiloAccountCleanup': '{"grant":null,"reason":"absent"}',
+    });
+    await expect(
+      markCleanup(storage, { grant: 'grant-1', reason: 'unknown' as never })
+    ).rejects.toThrow(/intent/u);
+    await expect(storage.getItem('local:kiloAccountCleanup')).resolves.toBe(
+      '{"grant":null,"reason":"absent"}'
+    );
+  });
+
+  it('strips extra properties when writing markers', async () => {
+    const grantId = crypto.randomUUID();
+    const grant = { grantId, subject: 'subject-1', extra: true } as const;
+    const ownerStorage = memoryStorage();
+    await claimGrant(ownerStorage, grant);
+    await expect(ownerStorage.getItem('local:kiloAccountOwner')).resolves.toBe(
+      JSON.stringify({ grantId, subject: 'subject-1' })
+    );
+
+    const intent = { grant: 'grant-1', reason: 'absent', extra: true } as const;
+    const cleanupStorage = memoryStorage();
+    await markCleanup(cleanupStorage, intent);
+    await expect(cleanupStorage.getItem('local:kiloAccountCleanup')).resolves.toBe(
+      JSON.stringify({ grant: 'grant-1', reason: 'absent' })
+    );
+  });
+});
+
+describe('cleanup intent round-trips', () => {
+  it('round-trips every reason and optional subject shape', async () => {
+    for (const reason of ['absent', 'expired', 'signout', 'switch'] as const) {
+      for (const intent of [
+        { grant: null, reason },
+        { grant: 'grant-1', reason, subject: null },
+        { grant: 'grant-1', reason, subject: 'subject-1' },
+      ]) {
+        const storage = memoryStorage();
+        await markCleanup(storage, intent);
+        await expect(readPendingCleanup(storage)).resolves.toStrictEqual(intent);
+      }
+    }
+  });
+});
+
 describe('unreadable markers', () => {
   it('reports an owner marker it cannot parse instead of treating the account as absent', async () => {
     const storage = memoryStorage({ 'local:kiloAccountOwner': 'not-json' });

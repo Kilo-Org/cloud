@@ -1,7 +1,6 @@
 import { z } from 'zod';
-import { awsEc2ImageIdSchema } from '@kilocode/worker-utils/aws-ec2';
 import type { EnvironmentReference } from '@kilocode/cloud-agent-profile';
-import { awsEc2FilesystemBase } from '../byoc/aws-ec2-provider.js';
+import { awsEc2FilesystemBase, parseAwsEc2FilesystemBase } from '../byoc/aws-ec2-provider.js';
 import {
   decryptAwsEc2ByocConfiguration,
   fetchAwsByocConnection,
@@ -21,17 +20,9 @@ export const awsEc2BuildTargetSchema = z
     baseImage: z.string().max(256),
   })
   .strict()
-  .refine(target => {
-    // Matches awsEc2FilesystemBase: the connection, its installation, and its host image.
-    const prefix = `aws-ec2-image:v1:${target.credentialId}/`;
-    if (!target.baseImage.startsWith(prefix)) return false;
-    const [installation, imageId, ...rest] = target.baseImage.slice(prefix.length).split('/');
-    return (
-      rest.length === 0 &&
-      z.uuid().safeParse(installation).success &&
-      awsEc2ImageIdSchema.safeParse(imageId).success
-    );
-  });
+  .refine(
+    target => parseAwsEc2FilesystemBase(target.baseImage)?.connectionId === target.credentialId
+  );
 
 export type AwsEc2BuilderAllocation = {
   sandboxId: `ses-${string}`;

@@ -49,5 +49,12 @@ export default defineConfig({
     // gets an answer. Vitest waits for every pending call, with no timeout, before it ends a test
     // file, so the run would hang there while the object's alarm keeps running.
     disableConsoleIntercept: true,
+    // Vitest 5 enables `fsModuleCache` by default and warms new workers with `fetchWarmModules()`.
+    // `@cloudflare/vitest-plugin` inlines every cached module in that reply into a single WebSocket
+    // frame to `workerd`; for the UTS runtime graph (>1,150 modules), that single frame exceeds
+    // workerd's 32 MiB WebSocket message limit (close code 1009, "Message is too large") and
+    // crashes the pool worker. Disabling the filesystem module cache keeps modules fetched on
+    // demand in individual messages.
+    fsModuleCache: false,
   },
 });

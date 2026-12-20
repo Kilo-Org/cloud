@@ -77,8 +77,8 @@ export function* trackedSources(root = fileURLToPath(new URL('../', import.meta.
     'git',
     [
       'grep',
-      '-IlzE',
-      'createHash|createHmac|\\bmd5\\s*\\(|subtle|KeyGenParameterSpec|ELBSecurityPolicy|ec_paramgen_curve',
+      '-IilzE',
+      'createHash|createHmac|\\bmd5\\b|subtle|KeyGenParameterSpec|ELBSecurityPolicy|ec_paramgen_curve',
       '--',
       '.',
       ':!dev',

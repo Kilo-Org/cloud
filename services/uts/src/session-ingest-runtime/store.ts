@@ -7,13 +7,7 @@ import {
   type WaitUntil,
   withIdentityStore,
 } from '../db/client';
-import {
-  accounts,
-  authorityHolds,
-  revocations,
-  sessionIngestRuntimeParents,
-  subjectOperations,
-} from '../db/schema';
+import { accounts, revocations, sessionIngestRuntimeParents } from '../db/schema';
 import { runtimeParentBinding } from '../sso-authority/prefetch';
 import {
   orgMembershipOf,
@@ -23,6 +17,7 @@ import {
 } from '../sso-authority/ports';
 import { lockSubjectShared } from '../subjects/authority-locks';
 import {
+  authorityFenceSql,
   authorityForBoundRow,
   orgAuthorityIsMember,
   selectedOrgSsoRequirement,
@@ -150,14 +145,6 @@ export function identityStoreRuntimeTokens(
         accountId = found.account_id;
       }
 
-      const versionFenced =
-        authorityVersion === undefined
-          ? sql`false`
-          : sql`exists (
-              select 1 from ${subjectOperations} as o
-              where o.target = locked.account_id
-                and o.source_version > ${String(authorityVersion)}::bigint
-            )`;
       // One statement runs under the shared subject lock: it takes the row locks first (the
       // materialized join), then evaluates `clock_timestamp()` once, checks the authority fence
       // and standing against that single timestamp, and computes the token's capped expiry.
@@ -170,8 +157,7 @@ export function identityStoreRuntimeTokens(
         ended_at: string | null;
         parent_expired: boolean;
         revoked: boolean;
-        held: boolean;
-        version_fenced: boolean;
+        fenced: boolean;
         issued_at: number;
         expires_at: number;
         deadline_passed: boolean;
@@ -212,11 +198,7 @@ export function identityStoreRuntimeTokens(
               and locked.account_revoked_before >= least(locked.parent_created_at, t.issued_ts)
             )
           ) as revoked,
-          exists (
-            select 1 from ${authorityHolds} as h
-            where h.subject = locked.account_id and h.state = 'prepared'
-          ) as held,
-          ${versionFenced} as version_fenced,
+          ${authorityFenceSql(accountId, authorityVersion)} as fenced,
           extract(epoch from t.issued_ts)::double precision as issued_at,
           extract(epoch from t.deadline)::double precision as expires_at,
           t.deadline <= t.ts as deadline_passed
@@ -234,7 +216,7 @@ export function identityStoreRuntimeTokens(
       `);
       const row = rows[0];
       if (row === undefined) return { outcome: 'unknown_parent' };
-      if (row.held || row.version_fenced)
+      if (row.fenced)
         throw new IdentityStoreError('retryable', {
           sqlState: '40001',
           constraint: undefined,

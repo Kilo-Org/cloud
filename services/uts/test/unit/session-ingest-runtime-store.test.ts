@@ -39,8 +39,7 @@ function row(overrides: Record<string, unknown> = {}): Record<string, unknown> {
     ended_at: null,
     parent_expired: false,
     revoked: false,
-    held: false,
-    version_fenced: false,
+    fenced: false,
     issued_at: 1_700_000_000,
     expires_at: 1_700_000_300,
     deadline_passed: false,
@@ -303,10 +302,10 @@ describe('identityStoreRuntimeTokens', () => {
     state: Record<string, unknown>;
     authorityVersion?: number;
   }[] = [
-    { name: 'prepared hold', state: row({ held: true }) },
+    { name: 'prepared hold', state: row({ fenced: true }) },
     {
       name: 'version fence',
-      state: row({ version_fenced: true }),
+      state: row({ fenced: true }),
       authorityVersion: 7,
     },
   ];

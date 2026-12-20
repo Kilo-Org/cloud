@@ -11,8 +11,6 @@ import type { ExaUsageQueueMessage } from './exa';
 
 export const USAGE_CLASS_LIMIT_HEADER = 'x-usage-class-limit';
 
-export const USAGE_INGEST_PRODUCTION_ORIGIN = 'https://usage-ingest.engineering-e11.workers.dev';
-
 export {
   ABUSE_CLASSIFICATION,
   GatewayApiKindSchema,

@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { USAGE_INGEST_PRODUCTION_ORIGIN } from '@kilocode/usage-contracts';
+import { USAGE_INGEST_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
 import type { VercelRuntime } from '@kilocode/web-shared/lib/service-sender-auth';
 
 export type PublishEnvironment = 'production';

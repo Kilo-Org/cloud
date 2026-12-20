@@ -47,12 +47,15 @@ jest.mock('@kilocode/service-token-client', () => {
 });
 
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
-import { STS_ISSUERS, STS_USAGE_PUBLISH } from '@kilocode/sts-contracts';
+import {
+  STS_ISSUERS,
+  STS_USAGE_PUBLISH,
+  USAGE_INGEST_PRODUCTION_ORIGIN,
+} from '@kilocode/sts-contracts';
 import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import type * as ServiceTokenClient from '@kilocode/service-token-client';
 import {
   toUsageRecordWireBody,
-  USAGE_INGEST_PRODUCTION_ORIGIN,
   type EnkryptUsageWriteInput,
   type ExaUsageRecord,
   type LlmUsageQueueMessage,

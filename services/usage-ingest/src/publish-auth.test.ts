@@ -1,5 +1,8 @@
-import { LOCAL_STS_ISSUER, STS_USAGE_PUBLISH } from '@kilocode/sts-contracts';
-import { USAGE_INGEST_PRODUCTION_ORIGIN } from '@kilocode/usage-contracts';
+import {
+  LOCAL_STS_ISSUER,
+  STS_USAGE_PUBLISH,
+  USAGE_INGEST_PRODUCTION_ORIGIN,
+} from '@kilocode/sts-contracts';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import worker from './index';
 import { enkryptRecord } from './enkrypt-usage.test-fixture';

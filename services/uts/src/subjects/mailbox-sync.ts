@@ -40,7 +40,12 @@ import {
   restoreHeldAccount,
   settleAuthorityEffect,
 } from './held-effects';
-import { recordOperation, repeatedOperation } from './operation-receipts';
+import {
+  activeFeedEntries,
+  recordOperation,
+  repeatedOperation,
+  replayOperation,
+} from './operation-receipts';
 import {
   consumeSignInEmailCodesForAddresses,
   emailProvenPass,
@@ -51,7 +56,6 @@ import type { EmailSyncInput, SyncRow } from './store';
 
 const operation = 'email_sync';
 const emailTaken = { outcome: 'retry_later', error: 'email_taken' } as const;
-const recoveryError = 'credential_recovery_required';
 const a = accounts;
 const m = signInMethods;
 const p = pendingMailboxMoves;
@@ -311,7 +315,7 @@ function settledMailbox(
   return outcome === 'refused'
     ? {
         outcome,
-        error: recoveryError,
+        error: 'credential_recovery_required',
         feedEntries,
         ...move,
         ...(action === 'assisted_recovery' ? { mailboxAction: action } : {}),
@@ -361,12 +365,7 @@ export async function syncPrimaryEmail(
     if (receipt) {
       if (receipt.subject !== subject || !receipt.exact) rejectAuthorityEffect('22023');
       let entries = (await repeatedOperation(tx, operationId, operation, subject, version)) ?? [];
-      if (entries.some(entry => entry.kind === 'blocked_account')) {
-        const [current] = await tx.select({ status: a.status }).from(a).where(eq(a.id, subject));
-        if (current?.status === 'active') {
-          entries = entries.filter(entry => entry.kind !== 'blocked_account');
-        }
-      }
+      entries = await activeFeedEntries(tx, subject, entries);
       switch (receipt.outcome) {
         case 'applied':
         case 'already_applied':
@@ -388,65 +387,48 @@ export async function syncPrimaryEmail(
   });
   if (effect.kind === 'replay')
     return settledMailbox(effect.outcome, effect.feedEntries, unconfirmed, effect.mailboxAction);
-  const repeated = await repeatedOperation(tx, operationId, operation, subject, version);
-  if (repeated !== null && unconfirmed) rejectAuthorityEffect('22023');
-  let result: Settled;
-  if (repeated !== null) {
-    const [receipt] = await tx
-      .select({ recovery: ops.credentialRecoveryRequired })
-      .from(ops)
-      .where(eq(ops.operationId, operationId));
-    let feedEntries = repeated;
-    if (repeated.some(entry => entry.kind === 'blocked_account')) {
-      const [current] = await tx.select({ status: a.status }).from(a).where(eq(a.id, subject));
-      if (current?.status === 'active') {
-        feedEntries = repeated.filter(entry => entry.kind !== 'blocked_account');
-      }
-    }
-    result = settledMailbox(
-      receipt.recovery ? 'refused' : 'already_applied',
-      feedEntries,
-      false,
-      null
-    );
-  } else {
-    const [initial] = await tx.select({ email: a.primaryEmail }).from(a).where(eq(a.id, subject));
-    // Unknown-method sign-in takes the address before it can touch the account row. Confirmed
-    // moves take the same shared domain lock — after the subject lock above, before the
-    // mailbox locks — so the required policy read before the transaction cannot race an
-    // enforcement flip that takes the exclusive domain lock.
-    await lockSsoDomain(tx, mailboxDomain(email), 'shared');
-    await lockMailboxes(tx, initial?.email, email);
-    const [reserved] = await tx
-      .select({ subject: p.subject })
-      .from(p)
-      .where(and(eq(p.primaryEmail, email), ne(p.subject, subject)))
-      .limit(1);
-    if (reserved) return emailTaken;
-    if (effect.kind === 'held') await restoreHeldAccount(tx, subject, effect.intentId);
-    const applied = await syncMailboxRows(tx, input, unconfirmed, required, unmirrored, feedMode);
-    if (applied.outcome === 'retry_later') {
-      if (effect.kind === 'held')
-        await settleAuthorityEffect(tx, {
-          subject,
-          operationId,
-          effectKind: 'email',
-          hold: effect,
-          result: { outcome: applied.outcome, feedEntries: [] },
-        });
-      return applied;
-    }
-    result = applied;
-  }
-  if (effect.kind === 'held')
+  const replayed = await replayOperation(tx, {
+    operationId,
+    operation,
+    subject,
+    sourceVersion: version,
+    effectKind: 'email',
+    effect,
+    rejectReplayed: unconfirmed,
+  });
+  if (replayed !== null) return replayed;
+  const [initial] = await tx.select({ email: a.primaryEmail }).from(a).where(eq(a.id, subject));
+  // Unknown-method sign-in takes the address before it can touch the account row. Confirmed
+  // moves take the same shared domain lock — after the subject lock above, before the
+  // mailbox locks — so the required policy read before the transaction cannot race an
+  // enforcement flip that takes the exclusive domain lock.
+  await lockSsoDomain(tx, mailboxDomain(email), 'shared');
+  await lockMailboxes(tx, initial?.email, email);
+  const [reserved] = await tx
+    .select({ subject: p.subject })
+    .from(p)
+    .where(and(eq(p.primaryEmail, email), ne(p.subject, subject)))
+    .limit(1);
+  if (reserved) return emailTaken;
+  if (effect.kind === 'held') await restoreHeldAccount(tx, subject, effect.intentId);
+  const applied = await syncMailboxRows(tx, input, unconfirmed, required, unmirrored, feedMode);
+  if (applied.outcome === 'retry_later') {
     await settleAuthorityEffect(tx, {
       subject,
       operationId,
       effectKind: 'email',
-      hold: effect,
-      result,
+      effect,
+      result: { outcome: applied.outcome, feedEntries: [] },
     });
-  return result;
+    return applied;
+  }
+  return settleAuthorityEffect(tx, {
+    subject,
+    operationId,
+    effectKind: 'email',
+    effect,
+    result: applied,
+  });
 }
 
 async function syncMailboxRows(

@@ -1,22 +1,14 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
-import {
-  accounts,
-  notices,
-  passkeyCredentials,
-  signInMethods,
-  subjectOperations,
-  subjectTombstones,
-} from '../db/schema';
+import { notices, passkeyCredentials, signInMethods, subjectTombstones } from '../db/schema';
 import { feedEntriesOfTransaction } from '../revocation/store';
-import { lockSsoDomain, lockSubject } from './authority-locks';
+import { lockSubject } from './authority-locks';
 import {
   containCredentialRecovery,
   identityRef,
-  lockMailboxes,
+  lockAccountMailboxes,
   mailboxConflicts,
-  mailboxDomain,
   remainingAuthorityUnavailable,
   type SsoRequirement,
 } from './credential-authority';
@@ -26,14 +18,12 @@ import {
   restoreHeldAccount,
   settleAuthorityEffect,
 } from './held-effects';
-import { recordOperation, repeatedOperation } from './operation-receipts';
+import { authoritySyncResult, recordOperation, replayOperation } from './operation-receipts';
 import { revokeEverything } from './revoke-store';
 import type { CredentialResetInput, SyncRow } from './store';
 
 const operation = 'credential_reset_sync';
 const effectKind = 'credential-reset';
-const recoveryError = 'credential_recovery_required';
-const a = accounts;
 const m = signInMethods;
 const k = passkeyCredentials;
 
@@ -69,47 +59,19 @@ export async function syncCredentialReset(
     },
   });
   if (effect.kind === 'replay')
-    return effect.outcome === 'refused'
-      ? { outcome: 'refused', error: recoveryError, feedEntries: effect.feedEntries }
-      : { outcome: effect.outcome, feedEntries: effect.feedEntries };
-  const repeated = await repeatedOperation(tx, operationId, operation, subject, version);
-  if (repeated !== null) {
-    const ops = subjectOperations;
-    const [receipt] = await tx
-      .select({ ref: ops.credentialTargetRef, recovery: ops.credentialRecoveryRequired })
-      .from(ops)
-      .where(eq(ops.operationId, operationId));
-    if (!receipt.ref?.equals(ref)) rejectAuthorityEffect('22023');
-    const [current] = await tx.select({ status: a.status }).from(a).where(eq(a.id, subject));
-    const feedEntries =
-      current?.status === 'active'
-        ? repeated.filter(entry => entry.kind !== 'blocked_account')
-        : repeated;
-    const result = receipt.recovery
-      ? ({ outcome: 'refused', error: recoveryError, feedEntries } as const)
-      : ({ outcome: 'already_applied', feedEntries } as const);
-    if (effect.kind === 'held')
-      await settleAuthorityEffect(tx, { subject, operationId, effectKind, hold: effect, result });
-    return result;
-  }
+    return authoritySyncResult(effect.outcome, false, effect.feedEntries);
+  const replayed = await replayOperation(tx, {
+    operationId,
+    operation,
+    subject,
+    sourceVersion: version,
+    effectKind,
+    effect,
+    credential: { ref },
+  });
+  if (replayed !== null) return replayed;
 
-  const [seen] = await tx.select({ email: a.primaryEmail }).from(a).where(eq(a.id, subject));
-  const addresses = seen === undefined ? [mailbox] : [mailbox, seen.email];
-  for (const domain of [...new Set(addresses.map(mailboxDomain))].sort())
-    await lockSsoDomain(tx, domain, 'shared');
-  await lockMailboxes(tx, ...addresses);
-  const [account] = await tx
-    .select({
-      primaryEmail: a.primaryEmail,
-      importVersion: a.credentialImportVersion,
-      importedAt: a.importedAt,
-      recovery: a.credentialRecoveryRequired,
-    })
-    .from(a)
-    .where(eq(a.id, subject))
-    .for('update');
-  // The mailbox locks cover the address read before them; a mailbox that moved since retries.
-  if (account?.primaryEmail !== seen?.email) rejectAuthorityEffect('40001');
+  const account = await lockAccountMailboxes(tx, subject, mailbox);
 
   if (!account) {
     const t = subjectTombstones;
@@ -135,10 +97,8 @@ export async function syncCredentialReset(
       ref,
       recoveryRequired: false,
     });
-    const result = { outcome: 'no_subject' as const, feedEntries: [] };
-    if (effect.kind === 'held')
-      await settleAuthorityEffect(tx, { subject, operationId, effectKind, hold: effect, result });
-    return result;
+    const result = authoritySyncResult('no_subject', false, []);
+    return settleAuthorityEffect(tx, { subject, operationId, effectKind, effect, result });
   }
 
   // Only a newer copy of the account's methods supersedes the reset. A block, unblock or mailbox
@@ -220,12 +180,12 @@ export async function syncCredentialReset(
     ref,
     recoveryRequired,
   });
-  const result = recoveryRequired
-    ? ({ outcome: 'refused', error: recoveryError, feedEntries } as const)
-    : ({ outcome: stale ? 'already_applied' : 'applied', feedEntries } as const);
-  if (effect.kind === 'held')
-    await settleAuthorityEffect(tx, { subject, operationId, effectKind, hold: effect, result });
-  return result;
+  const result = authoritySyncResult(
+    stale ? 'already_applied' : 'applied',
+    recoveryRequired,
+    feedEntries
+  );
+  return settleAuthorityEffect(tx, { subject, operationId, effectKind, effect, result });
 }
 
 function auditReset(

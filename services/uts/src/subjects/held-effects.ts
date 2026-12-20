@@ -21,12 +21,16 @@ const SettledEffect = z.object({
   mailbox_action: z.string().nullable().optional(),
 });
 
-type EffectResult = {
+export type EffectResult = {
   outcome: string;
   error?: string | null;
   feedEntries: FeedEntry[];
   mailboxAction?: string | null;
 };
+
+export type AuthorityEffect =
+  | { kind: 'held'; intentId: string; position: number }
+  | { kind: 'unheld' | 'replay' };
 
 // Match the canonical PostgreSQL JSONB encoding of pre-cutover holds.
 export function authorityEffectDigest(kind: string, body: Record<string, unknown>) {
@@ -132,18 +136,19 @@ export async function maskHeldAccount(tx: UtsDb, subject: string, intentId: stri
     .where(eq(a.id, subject));
 }
 
-export async function settleAuthorityEffect(
+export async function settleAuthorityEffect<T extends EffectResult>(
   tx: UtsDb,
   input: {
     subject: string;
     operationId: string;
     effectKind: string;
-    hold: { intentId: string; position: number };
-    result: EffectResult;
+    effect: AuthorityEffect;
+    result: T;
   }
-) {
-  const { subject, operationId, effectKind, hold, result } = input;
-  await maskHeldAccount(tx, subject, hold.intentId);
+): Promise<T> {
+  const { subject, operationId, effectKind, effect, result } = input;
+  if (effect.kind !== 'held') return result;
+  await maskHeldAccount(tx, subject, effect.intentId);
   const { outcome, error = null, mailboxAction = null, feedEntries } = result;
   if (
     outcome !== 'applied' &&
@@ -154,7 +159,7 @@ export async function settleAuthorityEffect(
       (error === 'credential_recovery_required' || error === 'account_deleted')
     )
   )
-    return;
+    return result;
   await tx
     .update(authorityHoldEffects)
     .set({
@@ -174,6 +179,7 @@ export async function settleAuthorityEffect(
     .where(eq(authorityHoldEffects.operationId, operationId));
   await tx
     .update(authorityHolds)
-    .set({ appliedCount: hold.position })
-    .where(eq(authorityHolds.intentId, hold.intentId));
+    .set({ appliedCount: effect.position })
+    .where(eq(authorityHolds.intentId, effect.intentId));
+  return result;
 }

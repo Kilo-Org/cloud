@@ -88,8 +88,7 @@ export async function syncMembershipRemoval(
     outcome: 'applied' | 'already_applied' | 'no_subject';
     feedEntries: FeedEntry[];
   }) => {
-    if (effect.kind === 'held')
-      await settleAuthorityEffect(tx, { subject, operationId, effectKind, hold: effect, result });
+    await settleAuthorityEffect(tx, { subject, operationId, effectKind, effect, result });
     return result;
   };
   const repeated = await repeatedOperation(tx, operationId, operation, subject, version);

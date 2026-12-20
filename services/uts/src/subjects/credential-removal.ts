@@ -8,7 +8,6 @@ import {
   notices,
   passkeyCredentials,
   signInMethods,
-  subjectOperations,
   subjectTombstones,
 } from '../db/schema';
 import type { FeedMode } from '../grants/end';
@@ -32,13 +31,12 @@ import {
   restoreHeldAccount,
   settleAuthorityEffect,
 } from './held-effects';
-import { recordOperation, repeatedOperation } from './operation-receipts';
+import { authoritySyncResult, recordOperation, replayOperation } from './operation-receipts';
 import { revokeEverything } from './revoke-store';
 import type { CredentialRemovalInput, SyncRow } from './store';
 
 const operation = 'credential_removal_sync';
 const effectKind = 'credential-removal';
-const recoveryError = 'credential_recovery_required';
 
 /**
  * `required` is the live policy of the account's mailbox domain the caller resolved before its
@@ -86,9 +84,7 @@ export async function syncCredentialRemoval(
     },
   });
   if (effect.kind === 'replay')
-    return effect.outcome === 'refused'
-      ? { outcome: 'refused', error: recoveryError, feedEntries: effect.feedEntries }
-      : { outcome: effect.outcome, feedEntries: effect.feedEntries };
+    return authoritySyncResult(effect.outcome, false, effect.feedEntries);
   const a = accounts;
   const [account] = await tx
     .select({
@@ -100,28 +96,16 @@ export async function syncCredentialRemoval(
     })
     .from(a)
     .where(eq(a.id, subject));
-  const ops = subjectOperations;
-  const repeated = await repeatedOperation(tx, operationId, operation, subject, version);
-  if (repeated !== null) {
-    const [receipt] = await tx
-      .select({
-        ref: ops.credentialTargetRef,
-        recovery: ops.credentialRecoveryRequired,
-      })
-      .from(ops)
-      .where(eq(ops.operationId, operationId));
-    if (!receipt.ref?.equals(ref)) rejectAuthorityEffect('22023');
-    const feedEntries =
-      account?.status === 'active'
-        ? repeated.filter(entry => entry.kind !== 'blocked_account')
-        : repeated;
-    const result = receipt.recovery
-      ? ({ outcome: 'refused', error: recoveryError, feedEntries } as const)
-      : ({ outcome: 'already_applied', feedEntries } as const);
-    if (effect.kind === 'held')
-      await settleAuthorityEffect(tx, { subject, operationId, effectKind, hold: effect, result });
-    return result;
-  }
+  const replayed = await replayOperation(tx, {
+    operationId,
+    operation,
+    subject,
+    sourceVersion: version,
+    effectKind,
+    effect,
+    credential: { ref },
+  });
+  if (replayed !== null) return replayed;
   if (account) {
     await lockCredentialMailbox(tx, account.email);
     // The pre-lock read may predate a concurrent settle, so the quarantine decision reads the
@@ -262,13 +246,10 @@ export async function syncCredentialRemoval(
     ref,
     recoveryRequired,
   });
-  const result = recoveryRequired
-    ? ({ outcome: 'refused', error: recoveryError, feedEntries } as const)
-    : ({
-        outcome: account ? (removed ? 'applied' : 'already_applied') : 'no_subject',
-        feedEntries,
-      } as const);
-  if (effect.kind === 'held')
-    await settleAuthorityEffect(tx, { subject, operationId, effectKind, hold: effect, result });
-  return result;
+  const result = authoritySyncResult(
+    account ? (removed ? 'applied' : 'already_applied') : 'no_subject',
+    recoveryRequired,
+    feedEntries
+  );
+  return settleAuthorityEffect(tx, { subject, operationId, effectKind, effect, result });
 }

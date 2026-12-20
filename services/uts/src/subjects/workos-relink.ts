@@ -2,20 +2,13 @@ import { createHash } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
-import {
-  accounts,
-  notices,
-  passkeyCredentials,
-  signInMethods,
-  subjectOperations,
-  subjectTombstones,
-} from '../db/schema';
+import { notices, passkeyCredentials, signInMethods, subjectTombstones } from '../db/schema';
 import { feedEntriesOfTransaction } from '../revocation/store';
-import { lockSsoDomain, lockSubject } from './authority-locks';
+import { lockSubject } from './authority-locks';
 import {
   containCredentialRecovery,
   identityRef,
-  lockMailboxes,
+  lockAccountMailboxes,
   mailboxConflicts,
   mailboxDomain,
   remainingAuthorityUnavailable,
@@ -27,14 +20,12 @@ import {
   restoreHeldAccount,
   settleAuthorityEffect,
 } from './held-effects';
-import { recordOperation, repeatedOperation } from './operation-receipts';
+import { authoritySyncResult, recordOperation, replayOperation } from './operation-receipts';
 import { revokeEverything } from './revoke-store';
 import type { SyncRow, WorkosRelinkInput } from './store';
 
 const operation = 'workos_relink_sync';
 const effectKind = 'workos-relink';
-const recoveryError = 'credential_recovery_required';
-const a = accounts;
 const m = signInMethods;
 const k = passkeyCredentials;
 
@@ -98,52 +89,19 @@ export async function syncWorkosRelink(
     },
   });
   if (effect.kind === 'replay')
-    return effect.outcome === 'refused'
-      ? { outcome: 'refused', error: recoveryError, feedEntries: effect.feedEntries }
-      : { outcome: effect.outcome, feedEntries: effect.feedEntries };
-  const repeated = await repeatedOperation(tx, operationId, operation, subject, version);
-  if (repeated !== null) {
-    const ops = subjectOperations;
-    const [receipt] = await tx
-      .select({
-        ref: ops.credentialTargetRef,
-        digest: ops.requestDigest,
-        recovery: ops.credentialRecoveryRequired,
-      })
-      .from(ops)
-      .where(eq(ops.operationId, operationId));
-    if (!receipt.ref?.equals(ref) || !receipt.digest?.equals(requestDigest))
-      rejectAuthorityEffect('22023');
-    const [current] = await tx.select({ status: a.status }).from(a).where(eq(a.id, subject));
-    const feedEntries =
-      current?.status === 'active'
-        ? repeated.filter(entry => entry.kind !== 'blocked_account')
-        : repeated;
-    const result = receipt.recovery
-      ? ({ outcome: 'refused', error: recoveryError, feedEntries } as const)
-      : ({ outcome: 'already_applied', feedEntries } as const);
-    if (effect.kind === 'held')
-      await settleAuthorityEffect(tx, { subject, operationId, effectKind, hold: effect, result });
-    return result;
-  }
+    return authoritySyncResult(effect.outcome, false, effect.feedEntries);
+  const replayed = await replayOperation(tx, {
+    operationId,
+    operation,
+    subject,
+    sourceVersion: version,
+    effectKind,
+    effect,
+    credential: { ref, requestDigest },
+  });
+  if (replayed !== null) return replayed;
 
-  const [seen] = await tx.select({ email: a.primaryEmail }).from(a).where(eq(a.id, subject));
-  const addresses = seen === undefined ? [email] : [email, seen.email];
-  for (const domain of [...new Set(addresses.map(mailboxDomain))].sort())
-    await lockSsoDomain(tx, domain, 'shared');
-  await lockMailboxes(tx, ...addresses);
-  const [account] = await tx
-    .select({
-      primaryEmail: a.primaryEmail,
-      importVersion: a.credentialImportVersion,
-      importedAt: a.importedAt,
-      recovery: a.credentialRecoveryRequired,
-    })
-    .from(a)
-    .where(eq(a.id, subject))
-    .for('update');
-  // The mailbox locks cover the address read before them; a mailbox that moved since retries.
-  if (account?.primaryEmail !== seen?.email) rejectAuthorityEffect('40001');
+  const account = await lockAccountMailboxes(tx, subject, email);
 
   const attributes: RelinkAttributes = {
     removedMethods: 0,
@@ -175,10 +133,8 @@ export async function syncWorkosRelink(
       recoveryRequired: false,
       requestDigest,
     });
-    const result = { outcome: 'no_subject' as const, feedEntries: [] };
-    if (effect.kind === 'held')
-      await settleAuthorityEffect(tx, { subject, operationId, effectKind, hold: effect, result });
-    return result;
+    const result = authoritySyncResult('no_subject', false, []);
+    return settleAuthorityEffect(tx, { subject, operationId, effectKind, effect, result });
   }
 
   // Only a newer copy of the account's methods supersedes the relink. A block, unblock or mailbox
@@ -254,12 +210,12 @@ export async function syncWorkosRelink(
     recoveryRequired: attributes.recoveryRequired,
     requestDigest,
   });
-  const result = attributes.recoveryRequired
-    ? ({ outcome: 'refused', error: recoveryError, feedEntries } as const)
-    : ({ outcome: stale ? 'already_applied' : 'applied', feedEntries } as const);
-  if (effect.kind === 'held')
-    await settleAuthorityEffect(tx, { subject, operationId, effectKind, hold: effect, result });
-  return result;
+  const result = authoritySyncResult(
+    stale ? 'already_applied' : 'applied',
+    attributes.recoveryRequired,
+    feedEntries
+  );
+  return settleAuthorityEffect(tx, { subject, operationId, effectKind, effect, result });
 }
 
 function auditRelink(

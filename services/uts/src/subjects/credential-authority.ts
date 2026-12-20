@@ -148,6 +148,32 @@ export async function lockCredentialMailbox(tx: UtsDb, email: string) {
   await lockMailboxes(tx, email);
 }
 
+/**
+ * Locks the requested and current mailbox domains/addresses, then reads the account `FOR UPDATE`.
+ * A primary email that moved between the initial read and the locked read retries with `40001`.
+ */
+export async function lockAccountMailboxes(tx: UtsDb, subject: string, email: string) {
+  const a = accounts;
+  const [seen] = await tx.select({ email: a.primaryEmail }).from(a).where(eq(a.id, subject));
+  const addresses = seen === undefined ? [email] : [email, seen.email];
+  for (const domain of [...new Set(addresses.map(mailboxDomain))].sort())
+    await lockSsoDomain(tx, domain, 'shared');
+  await lockMailboxes(tx, ...addresses);
+  const [account] = await tx
+    .select({
+      primaryEmail: a.primaryEmail,
+      importVersion: a.credentialImportVersion,
+      importedAt: a.importedAt,
+      recovery: a.credentialRecoveryRequired,
+    })
+    .from(a)
+    .where(eq(a.id, subject))
+    .for('update');
+  // The mailbox locks cover the address read before them; a mailbox that moved since retries.
+  if (account?.primaryEmail !== seen?.email) rejectAuthorityEffect('40001');
+  return account;
+}
+
 const MailboxConflictsRow = z.object({
   otherPending: z.boolean(),
   anyPending: z.boolean(),

@@ -1,8 +1,10 @@
 import { eq, sql } from 'drizzle-orm';
 import { IdentityStoreError, type UtsDb } from '../db/client';
-import { subjectOperations } from '../db/schema';
+import { accounts, subjectOperations } from '../db/schema';
 import { StatementFeedEntriesSchema, type FeedEntry } from '../revocation/entries';
 import { verifiedFeedEntries } from '../revocation/store';
+import { type AuthorityEffect, rejectAuthorityEffect, settleAuthorityEffect } from './held-effects';
+import type { SyncRow } from './store';
 
 type Operation = (typeof subjectOperations.$inferSelect)['operation'];
 
@@ -63,4 +65,76 @@ export async function recordOperation(
     VALUES (${operationId}, ${operation}, ${target}, ${sourceVersion}, ${JSON.stringify(storedEntries)}::jsonb,
       now() + interval '7 days', ${credential?.ref ?? null}, ${credential?.recoveryRequired ?? false}${digest ? sql`, ${digest}` : sql``})
   `);
+}
+
+/** Maps an operation's terminal outcome to its sync response. */
+export function authoritySyncResult(
+  outcome: 'applied' | 'already_applied' | 'no_subject' | 'refused',
+  recoveryRequired: boolean,
+  feedEntries: FeedEntry[]
+): Exclude<SyncRow, { outcome: 'retry_later' }> {
+  if (recoveryRequired || outcome === 'refused')
+    return { outcome: 'refused', error: 'credential_recovery_required', feedEntries };
+  return { outcome, feedEntries };
+}
+
+/**
+ * Validates and republishes an already-recorded operation, then settles its held effect.
+ * A stale blocked-account feed entry is dropped when the account is active again.
+ */
+export async function replayOperation(
+  tx: UtsDb,
+  input: {
+    operationId: string;
+    operation: Operation;
+    subject: string;
+    sourceVersion: number;
+    effectKind: string;
+    effect: AuthorityEffect;
+    credential?: { ref?: Buffer; requestDigest?: Buffer };
+    /** Reject a repeated receipt instead of replaying it (unconfirmed mailbox moves). */
+    rejectReplayed?: boolean;
+  }
+): Promise<Exclude<SyncRow, { outcome: 'retry_later' }> | null> {
+  const repeated = await repeatedOperation(
+    tx,
+    input.operationId,
+    input.operation,
+    input.subject,
+    input.sourceVersion
+  );
+  if (repeated === null) return null;
+  if (input.rejectReplayed) rejectAuthorityEffect('22023');
+  const ops = subjectOperations;
+  const [receipt] = await tx
+    .select({
+      ref: ops.credentialTargetRef,
+      digest: ops.requestDigest,
+      recovery: ops.credentialRecoveryRequired,
+    })
+    .from(ops)
+    .where(eq(ops.operationId, input.operationId));
+  const { ref, requestDigest } = input.credential ?? {};
+  if (ref !== undefined && !receipt.ref?.equals(ref)) rejectAuthorityEffect('22023');
+  if (requestDigest !== undefined && !receipt.digest?.equals(requestDigest))
+    rejectAuthorityEffect('22023');
+  const feedEntries = await activeFeedEntries(tx, input.subject, repeated);
+  return settleAuthorityEffect(tx, {
+    subject: input.subject,
+    operationId: input.operationId,
+    effectKind: input.effectKind,
+    effect: input.effect,
+    result: authoritySyncResult('already_applied', receipt.recovery, feedEntries),
+  });
+}
+
+export async function activeFeedEntries(tx: UtsDb, subject: string, entries: FeedEntry[]) {
+  if (!entries.some(entry => entry.kind === 'blocked_account')) return entries;
+  const [current] = await tx
+    .select({ status: accounts.status })
+    .from(accounts)
+    .where(eq(accounts.id, subject));
+  return current?.status === 'active'
+    ? entries.filter(entry => entry.kind !== 'blocked_account')
+    : entries;
 }

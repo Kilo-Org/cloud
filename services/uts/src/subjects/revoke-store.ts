@@ -770,19 +770,17 @@ export async function applySubjectOperation(
       : { outcome: effect.outcome, feedEntries: effect.feedEntries };
   if (effect.kind === 'held') await restoreHeldAccount(tx, subject, effect.intentId);
   const result = await applyUnheld(tx, { ...input, operationId }, operationId, feedMode);
-  if (effect.kind === 'held') {
-    const feedEntries: FeedEntry[] = 'feedEntries' in result ? result.feedEntries : [];
-    await settleAuthorityEffect(tx, {
-      subject,
-      operationId,
-      effectKind: operation,
-      hold: effect,
-      result: {
-        outcome: result.outcome,
-        error: 'error' in result ? result.error : null,
-        feedEntries,
-      },
-    });
-  }
+  const feedEntries: FeedEntry[] = 'feedEntries' in result ? result.feedEntries : [];
+  await settleAuthorityEffect(tx, {
+    subject,
+    operationId,
+    effectKind: operation,
+    effect,
+    result: {
+      outcome: result.outcome,
+      error: 'error' in result ? result.error : null,
+      feedEntries,
+    },
+  });
   return result;
 }

@@ -3323,6 +3323,14 @@ describe('round-3 review fixes', () => {
     });
     if (first.outcome !== 'refused') throw new Error(`expected refused, got ${first.outcome}`);
     expect(first.feedEntries.some(entry => entry.kind === 'blocked_account')).toBe(true);
+    const stillBlocked = await subjects.syncCredentialRemoval({
+      environment,
+      workload,
+      request: removalRequest,
+    });
+    if (stillBlocked.outcome !== 'refused')
+      throw new Error(`expected refused, got ${stillBlocked.outcome}`);
+    expect(stillBlocked.feedEntries.some(entry => entry.kind === 'blocked_account')).toBe(true);
     await owner.query(
       `UPDATE uts.accounts SET status = 'active', blocked_at = NULL, credential_recovery_required = false WHERE id = $1`,
       [subject]

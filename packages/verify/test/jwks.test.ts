@@ -79,6 +79,34 @@ async function verifyWith(issuer: Issuer): Promise<VerifyResult> {
 
 const verify = () => verifyWith(h.sts);
 
+it('verifies EdDSA from a mixed set when the runtime cannot import ML-DSA-87', async () => {
+  const modern = await createIssuer(STS_ISSUER, '', 'ML-DSA-87');
+  h.stsJwks.keys.unshift(modern.jwk);
+  const imports = vi.spyOn(crypto.subtle, 'importKey');
+  try {
+    imports.mockRejectedValueOnce(new DOMException('unsupported algorithm', 'NotSupportedError'));
+    expect(await verify()).toMatchObject({ ok: true });
+    expect(imports.mock.calls[0]?.[2]).toBe('ML-DSA-87');
+  } finally {
+    imports.mockRestore();
+  }
+});
+
+it('propagates malformed AKP and unsupported Ed25519 import errors', async () => {
+  const modern = await createIssuer(STS_ISSUER, '', 'ML-DSA-87');
+  const imports = vi.spyOn(crypto.subtle, 'importKey');
+  try {
+    const malformed = new DOMException('invalid key', 'DataError');
+    imports.mockRejectedValueOnce(malformed);
+    await expect(importKeySet({ keys: [modern.jwk] }, 'sts')).rejects.toBe(malformed);
+    const unsupported = new DOMException('unsupported algorithm', 'NotSupportedError');
+    imports.mockRejectedValueOnce(unsupported);
+    await expect(importKeySet({ keys: [h.sts.jwk] }, 'sts')).rejects.toBe(unsupported);
+  } finally {
+    imports.mockRestore();
+  }
+});
+
 it('skips mismatched algorithm metadata and private AKP material', async () => {
   const modern = await generateKeyPair('ML-DSA-87', { extractable: true });
   const classical = await generateKeyPair('EdDSA', { extractable: true });

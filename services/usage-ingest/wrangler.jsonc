@@ -5,7 +5,7 @@
   "main": "src/index.ts",
   // Matches the workerd runtime pinned by the repository's Wrangler version.
   "compatibility_date": "2026-09-18",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
   // The deploy attaches the custom domain beside the script's `workers.dev` name. Every publisher
   // and this Worker's STS challenge origin still name the `workers.dev` address (src/sts.ts), so
   // `workers_dev` stays on until every caller moves to this domain (IMP-20).

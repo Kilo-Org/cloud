@@ -358,7 +358,7 @@ const FEED_NAMESPACE = 'feed';
  * `reuse` holds the keys of the set this fetch replaces, keyed as `ImportedKeys.reuse` is: a key
  * whose `(namespace, kid, public material)` matches verbatim keeps its `CryptoKey`, so a refresh that changes a
  * few keys imports only those. Every entry is validated and classified before any import, and the
- * new maps are installed only once every import succeeded.
+ * new maps are installed only once every supported key was imported.
  */
 export async function importKeySet(
   body: unknown,
@@ -399,14 +399,28 @@ export async function importKeySet(
           ? { kty: jwk.kty, crv: jwk.crv, x: jwk.x }
           : { kty: jwk.kty, alg: jwk.alg, pub: jwk.pub };
       const algorithm = jwk.kty === 'OKP' ? jwk.crv : jwk.alg;
-      const key = await crypto.subtle.importKey('jwk', publicKey, algorithm, false, ['verify']);
-      return { namespace, kid, material, key };
+      try {
+        const key = await crypto.subtle.importKey('jwk', publicKey, algorithm, false, ['verify']);
+        return { namespace, kid, material, key };
+      } catch (error) {
+        // Older runtimes must still verify EdDSA during a mixed-key rollout.
+        if (
+          jwk.kty === 'AKP' &&
+          error instanceof DOMException &&
+          error.name === 'NotSupportedError'
+        ) {
+          return null;
+        }
+        throw error;
+      }
     })
   );
   const tokenKeys = new Map<string, CryptoKey>();
   const feedKeys = new Map<string, CryptoKey>();
   const keys = new Map<string, ImportedKey>();
-  for (const { namespace, kid, material, key } of imported) {
+  for (const entry of imported) {
+    if (entry === null) continue;
+    const { namespace, kid, material, key } = entry;
     (namespace === FEED_NAMESPACE ? feedKeys : tokenKeys).set(kid, key);
     keys.set(`${namespace}:${kid}`, { material, key });
   }

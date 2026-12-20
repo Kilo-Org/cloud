@@ -127,8 +127,31 @@ function canonicalizeUuid(value: string): string | null {
 async function loadIntegration(
   organizationId: string,
   connection: DrizzleConnection,
-  memberUserId?: string
+  memberUserId?: string,
+  options: {
+    expectedIntegrationId?: string;
+    expectedWorkspaceSlug?: string;
+    includeRepositoryCount?: boolean;
+  } = {}
 ) {
+  // Mirror the parseIntegration cache gates: cache reads only require a matched
+  // credential and matching expected identity, even for reconnect_required rows
+  // that retain the last successful cache.
+  const repositoryCountGates = [sql`${platform_access_token_credentials.id} is not null`];
+  if (options.expectedWorkspaceSlug !== undefined) {
+    repositoryCountGates.push(
+      sql`lower(${platform_integrations.platform_account_login}) = ${options.expectedWorkspaceSlug}`
+    );
+  }
+  if (options.expectedIntegrationId !== undefined) {
+    repositoryCountGates.push(sql`${platform_integrations.id} = ${options.expectedIntegrationId}`);
+  }
+  const repositoryCount =
+    options.includeRepositoryCount === false
+      ? sql<number | null>`null`
+      : sql<
+          number | null
+        >`case when ${sql.join(repositoryCountGates, sql` and `)} then (case when jsonb_typeof(${platform_integrations.repositories}) = 'array' then jsonb_array_length(${platform_integrations.repositories}) else null end) else null end`;
   const member = memberUserId
     ? exists(
         connection
@@ -150,7 +173,7 @@ async function loadIntegration(
       workspaceUuid: platform_integrations.platform_account_id,
       workspaceSlug: platform_integrations.platform_account_login,
       metadata: platform_integrations.metadata,
-      repositories: platform_integrations.repositories,
+      repositoryCount,
       repositoriesSyncedAt: platform_integrations.repositories_synced_at,
       authInvalidAt: platform_integrations.auth_invalid_at,
       authInvalidReason: platform_integrations.auth_invalid_reason,
@@ -193,33 +216,76 @@ function repositoriesHaveUniqueIdentity(
   return true;
 }
 
-function loadCachedParsedRepositories(
+async function loadCachedParsedRepositories(
   row: LoadedIntegration,
-  workspace: WorkspaceIdentity
-): ParsedCachedBitbucketRepositories | null {
-  if (row.repositories === null || row.repositoriesSyncedAt === null) return null;
+  workspace: WorkspaceIdentity,
+  organizationId: string,
+  connection: DrizzleConnection
+): Promise<ParsedCachedBitbucketRepositories | null> {
+  if (row.repositoriesSyncedAt === null) return null;
+  if (row.repositoryCount !== null) {
+    if (row.repositoryCount > BITBUCKET_MAX_REPOSITORY_ITEMS) return null;
+    const syncedAt = new Date(row.repositoriesSyncedAt);
+    if (Number.isFinite(syncedAt.getTime())) {
+      const cacheKey: BitbucketRepositoryCacheKey = {
+        integrationId: row.integrationId,
+        workspaceUuid: workspace.uuid,
+        workspaceSlug: workspace.slug,
+        repositoriesSyncedAt: syncedAt.toISOString(),
+        repositoryCount: row.repositoryCount,
+      };
+      const cached = getCachedBitbucketRepositories(cacheKey);
+      if (cached) return cached;
+    }
+  }
+  const [followUp] = await connection
+    .select({
+      repositories: platform_integrations.repositories,
+      repositoriesSyncedAt: platform_integrations.repositories_synced_at,
+    })
+    .from(platform_integrations)
+    .where(
+      and(
+        eq(platform_integrations.id, row.integrationId),
+        eq(platform_integrations.owned_by_organization_id, organizationId),
+        isNull(platform_integrations.owned_by_user_id),
+        eq(platform_integrations.platform, BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM),
+        eq(
+          platform_integrations.integration_type,
+          BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
+        ),
+        eq(platform_integrations.platform_account_id, workspace.uuid),
+        eq(platform_integrations.platform_account_login, workspace.slug)
+      )
+    )
+    .limit(1);
+  if (followUp === undefined || followUp.repositoriesSyncedAt === null) return null;
   if (
-    !Array.isArray(row.repositories) ||
-    row.repositories.length > BITBUCKET_MAX_REPOSITORY_ITEMS
+    !Array.isArray(followUp.repositories) ||
+    followUp.repositories.length > BITBUCKET_MAX_REPOSITORY_ITEMS
   ) {
     return null;
   }
-  const syncedAt = new Date(row.repositoriesSyncedAt);
-  if (!Number.isFinite(syncedAt.getTime())) {
-    return parseCachedBitbucketRepositories(row.repositories, row.repositoriesSyncedAt, workspace);
+  const followUpSyncedAt = new Date(followUp.repositoriesSyncedAt);
+  if (!Number.isFinite(followUpSyncedAt.getTime())) {
+    return parseCachedBitbucketRepositories(
+      followUp.repositories,
+      followUp.repositoriesSyncedAt,
+      workspace
+    );
   }
   const cacheKey: BitbucketRepositoryCacheKey = {
     integrationId: row.integrationId,
     workspaceUuid: workspace.uuid,
     workspaceSlug: workspace.slug,
-    repositoriesSyncedAt: syncedAt.toISOString(),
-    repositoryCount: row.repositories.length,
+    repositoriesSyncedAt: followUpSyncedAt.toISOString(),
+    repositoryCount: followUp.repositories.length,
   };
   const cached = getCachedBitbucketRepositories(cacheKey);
   if (cached) return cached;
   const parsed = parseCachedBitbucketRepositories(
-    row.repositories,
-    row.repositoriesSyncedAt,
+    followUp.repositories,
+    followUp.repositoriesSyncedAt,
     workspace
   );
   if (parsed) setCachedBitbucketRepositories(cacheKey, parsed);
@@ -232,9 +298,15 @@ function toIsoTimestamp(value: string | null): string | null {
   return Number.isFinite(parsed.getTime()) ? parsed.toISOString() : null;
 }
 
-function parseIntegration(
+async function parseIntegration(
   row: LoadedIntegration,
-  options: { includeRepositoryCache?: boolean } = {}
+  organizationId: string,
+  connection: DrizzleConnection,
+  options: {
+    includeRepositoryCache?: boolean;
+    expectedIntegrationId?: string;
+    expectedWorkspaceSlug?: string;
+  } = {}
 ) {
   const disconnecting = hasBitbucketWorkspaceDisconnectingMetadata(row.metadata);
   const metadata = BitbucketWorkspaceAccessTokenMetadataSchema.safeParse(row.metadata);
@@ -247,10 +319,6 @@ function parseIntegration(
   const workspace =
     metadata.success && workspaceIdentity
       ? { ...workspaceIdentity, displayName: metadata.data.displayName }
-      : null;
-  const cache =
-    workspace && options.includeRepositoryCache !== false
-      ? loadCachedParsedRepositories(row, workspace)
       : null;
   const parsedCredential = BitbucketWorkspaceAccessTokenCredentialRowSchema.safeParse(
     row.credential
@@ -273,6 +341,21 @@ function parseIntegration(
     hasValidCredentialEvidence &&
     row.integrationStatus === INTEGRATION_STATUS.ACTIVE &&
     row.authInvalidAt === null;
+  const expectedWorkspaceMatches =
+    options.expectedWorkspaceSlug === undefined ||
+    (typeof row.workspaceSlug === 'string' &&
+      row.workspaceSlug.toLowerCase() === options.expectedWorkspaceSlug);
+  const expectedIntegrationMatches =
+    options.expectedIntegrationId === undefined ||
+    row.integrationId === options.expectedIntegrationId;
+  const cache =
+    workspace &&
+    options.includeRepositoryCache !== false &&
+    expectedWorkspaceMatches &&
+    expectedIntegrationMatches &&
+    credentialProfile !== null
+      ? await loadCachedParsedRepositories(row, workspace, organizationId, connection)
+      : null;
   const rotatable =
     !disconnecting &&
     row.integrationStatus === INTEGRATION_STATUS.ACTIVE &&
@@ -301,10 +384,18 @@ function parseIntegration(
 async function loadParsedIntegration(
   organizationId: string,
   connection: DrizzleConnection = db,
-  options?: { includeRepositoryCache?: boolean }
+  options?: {
+    includeRepositoryCache?: boolean;
+    expectedIntegrationId?: string;
+    expectedWorkspaceSlug?: string;
+  }
 ) {
-  const row = await loadIntegration(organizationId, connection);
-  return row ? parseIntegration(row, options) : null;
+  const row = await loadIntegration(organizationId, connection, undefined, {
+    expectedIntegrationId: options?.expectedIntegrationId,
+    expectedWorkspaceSlug: options?.expectedWorkspaceSlug,
+    includeRepositoryCount: options?.includeRepositoryCache !== false,
+  });
+  return row ? parseIntegration(row, organizationId, connection, options) : null;
 }
 
 function isRefreshableIntegration(
@@ -377,13 +468,15 @@ export async function readCachedBitbucketWorkspaceAccessTokenRepositories({
 }: ReadCachedRepositoriesInput): Promise<BitbucketWorkspaceAccessTokenRepositoryListResult> {
   const canonicalOrganizationId = canonicalizeUuid(organizationId);
   const canonicalExpectedIntegrationId = expectedIntegrationId
-    ? canonicalizeUuid(expectedIntegrationId)
+    ? (canonicalizeUuid(expectedIntegrationId) ?? undefined)
     : undefined;
   if (!canonicalOrganizationId || (expectedIntegrationId && !canonicalExpectedIntegrationId)) {
     return { status: 'invalid_request' };
   }
 
-  const integration = await loadParsedIntegration(canonicalOrganizationId);
+  const integration = await loadParsedIntegration(canonicalOrganizationId, db, {
+    expectedIntegrationId: canonicalExpectedIntegrationId,
+  });
   if (!integration) return { status: 'not_connected' };
   if (
     canonicalExpectedIntegrationId &&
@@ -449,14 +542,19 @@ export async function loadBitbucketWorkspaceAuthorizationSnapshot(input: {
   const canonicalOrganizationId = canonicalizeUuid(input.organizationId);
   if (!canonicalOrganizationId) return notConnectedSnapshot();
 
-  const row = await loadIntegration(canonicalOrganizationId, db, input.userId);
+  const expectedSlug = input.expectedWorkspaceSlug?.toLowerCase();
+  const row = await loadIntegration(canonicalOrganizationId, db, input.userId, {
+    expectedWorkspaceSlug: expectedSlug,
+  });
   if (!row) return notConnectedSnapshot();
 
-  const expectedSlug = input.expectedWorkspaceSlug?.toLowerCase();
   const includeRepositoryCache =
     expectedSlug === undefined ||
     (typeof row.workspaceSlug === 'string' && row.workspaceSlug.toLowerCase() === expectedSlug);
-  const integration = parseIntegration(row, { includeRepositoryCache });
+  const integration = await parseIntegration(row, canonicalOrganizationId, db, {
+    includeRepositoryCache,
+    expectedWorkspaceSlug: expectedSlug,
+  });
   const workspace = integration.workspace
     ? { uuid: integration.workspace.uuid, slug: integration.workspace.slug }
     : integration.workspaceIdentity;
@@ -743,6 +841,30 @@ async function refreshLoadedBitbucketWorkspaceAccessTokenRepositories({
             eq(platform_access_token_credentials.credential_version, credential.version)
           )
         );
+      const updatePredicate = and(
+        eq(platform_integrations.id, integration.row.integrationId),
+        eq(platform_integrations.owned_by_organization_id, organizationId),
+        isNull(platform_integrations.owned_by_user_id),
+        eq(platform_integrations.platform, BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM),
+        eq(
+          platform_integrations.integration_type,
+          BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
+        ),
+        eq(platform_integrations.integration_status, INTEGRATION_STATUS.ACTIVE),
+        isNull(platform_integrations.auth_invalid_at),
+        sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_DISCONNECTING_KEY})`,
+        isNull(platform_integrations.platform_installation_id),
+        eq(platform_integrations.platform_account_id, workspaceIdentity.uuid),
+        eq(platform_integrations.platform_account_login, workspaceIdentity.slug),
+        previousCacheCondition,
+        exists(currentCredential)
+      );
+      const [previous] = await tx
+        .select({ repositories: platform_integrations.repositories })
+        .from(platform_integrations)
+        .where(updatePredicate)
+        .limit(1);
+      if (!previous) return false;
       const [updatedRow] = await tx
         .update(platform_integrations)
         .set({
@@ -750,32 +872,13 @@ async function refreshLoadedBitbucketWorkspaceAccessTokenRepositories({
           repositories_synced_at: syncedAt,
           updated_at: syncedAt,
         })
-        .where(
-          and(
-            eq(platform_integrations.id, integration.row.integrationId),
-            eq(platform_integrations.owned_by_organization_id, organizationId),
-            isNull(platform_integrations.owned_by_user_id),
-            eq(platform_integrations.platform, BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM),
-            eq(
-              platform_integrations.integration_type,
-              BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
-            ),
-            eq(platform_integrations.integration_status, INTEGRATION_STATUS.ACTIVE),
-            isNull(platform_integrations.auth_invalid_at),
-            sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_DISCONNECTING_KEY})`,
-            isNull(platform_integrations.platform_installation_id),
-            eq(platform_integrations.platform_account_id, workspaceIdentity.uuid),
-            eq(platform_integrations.platform_account_login, workspaceIdentity.slug),
-            previousCacheCondition,
-            exists(currentCredential)
-          )
-        )
+        .where(updatePredicate)
         .returning({ id: platform_integrations.id });
       if (updatedRow) {
         await fenceInstallationWorkGrants(
           tx,
           [updatedRow.id],
-          removedWorkGrantRepositories(integration.row.repositories, repositories)
+          removedWorkGrantRepositories(previous.repositories, repositories)
         );
       }
       return Boolean(updatedRow);

@@ -189,7 +189,7 @@ describe('resolveCodeReviewDispatchBilling', () => {
     expect(mockGetModelUserByokProviders).toHaveBeenCalledTimes(2);
     pending.forEach(resolve => resolve());
     await expect(billing).resolves.toEqual({ skipBalanceCheck: true, reason: 'byok' });
-    expect(mockGetOrganizationByokProviderIds).toHaveBeenCalledTimes(1);
+    expect(mockGetOrganizationByokProviderIds).not.toHaveBeenCalled();
     expect(mockGetEnabledByokProviders).toHaveBeenCalledTimes(1);
   });
 

@@ -159,7 +159,9 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
 
   it('returns hasUserByokAvailable: true for a paid model with a matching enabled user BYOK provider', async () => {
     mockGetModelUserByokProviders.mockResolvedValueOnce(['openrouter']);
-    mockGetUserByokProviderIds.mockResolvedValueOnce(['openrouter']);
+    mockGetEnabledByokProviders.mockResolvedValueOnce([
+      { providerId: 'openrouter', serveCatalogModels: false },
+    ]);
 
     const result = await computeCloudAgentNextBalanceCheckEligibility({
       fromDb: fakeDb,
@@ -172,7 +174,9 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
 
   it('returns hasUserByokAvailable: false for a paid model with no matching BYOK provider', async () => {
     mockGetModelUserByokProviders.mockResolvedValueOnce(['openrouter']);
-    mockGetUserByokProviderIds.mockResolvedValueOnce(['anthropic']);
+    mockGetEnabledByokProviders.mockResolvedValueOnce([
+      { providerId: 'anthropic', serveCatalogModels: false },
+    ]);
 
     const result = await computeCloudAgentNextBalanceCheckEligibility({
       fromDb: fakeDb,
@@ -184,7 +188,9 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
   });
 
   it('returns hasUserByokAvailable: false for a paid model with no resolvable providers', async () => {
-    mockGetUserByokProviderIds.mockResolvedValueOnce(['anthropic']);
+    mockGetEnabledByokProviders.mockResolvedValueOnce([
+      { providerId: 'anthropic', serveCatalogModels: false },
+    ]);
     mockGetModelUserByokProviders.mockResolvedValueOnce([]);
 
     const result = await computeCloudAgentNextBalanceCheckEligibility({
@@ -205,13 +211,19 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
     });
 
     expect(result).toEqual({ isFree: false, hasUserByokAvailable: false });
-    expect(mockGetUserByokProviderIds).toHaveBeenCalledWith(fakeDb, fakeUser.id);
+    expect(mockGetEnabledByokProviders).toHaveBeenCalledWith(fakeDb, {
+      type: 'user',
+      id: fakeUser.id,
+    });
+    expect(mockGetUserByokProviderIds).not.toHaveBeenCalled();
     expect(mockGetModelUserByokProviders).not.toHaveBeenCalled();
   });
 
   it('uses organization BYOK providers for a paid model when organizationId is provided', async () => {
     mockGetModelUserByokProviders.mockResolvedValueOnce(['openrouter']);
-    mockGetOrganizationByokProviderIds.mockResolvedValueOnce(['openrouter']);
+    mockGetEnabledByokProviders.mockResolvedValueOnce([
+      { providerId: 'openrouter', serveCatalogModels: false },
+    ]);
 
     const result = await computeCloudAgentNextBalanceCheckEligibility({
       fromDb: fakeDb,
@@ -221,7 +233,11 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
     });
 
     expect(result).toEqual({ isFree: false, hasUserByokAvailable: true });
-    expect(mockGetOrganizationByokProviderIds).toHaveBeenCalledWith(fakeDb, 'org-1');
+    expect(mockGetEnabledByokProviders).toHaveBeenCalledWith(fakeDb, {
+      type: 'organization',
+      id: 'org-1',
+    });
+    expect(mockGetOrganizationByokProviderIds).not.toHaveBeenCalled();
     expect(mockGetUserByokProviderIds).not.toHaveBeenCalled();
   });
 
@@ -436,7 +452,9 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
     }
 
     beforeEach(() => {
-      mockGetUserByokProviderIds.mockResolvedValue(['opencode-go']);
+      mockGetEnabledByokProviders.mockResolvedValue([
+        { providerId: 'opencode-go', serveCatalogModels: false },
+      ]);
       mockSupportsCatalogMode.mockImplementation(
         provider => (provider as { id: string }).id === 'opencode-go'
       );
@@ -468,7 +486,9 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
     });
 
     it('does not count a bespoke model without an enabled key', async () => {
-      mockGetUserByokProviderIds.mockResolvedValue(['openrouter']);
+      mockGetEnabledByokProviders.mockResolvedValue([
+        { providerId: 'openrouter', serveCatalogModels: false },
+      ]);
       mockGetDirectByokModel.mockResolvedValue({ provider, model });
 
       expect(await eligibility(DIRECT_MODEL)).toEqual({
@@ -479,7 +499,6 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
 
     it("counts a private provider model of the organization's enabled private provider", async () => {
       const privateModel = 'private-a1b2c3d4e5/acme/coder';
-      mockGetOrganizationByokProviderIds.mockResolvedValue(['private-a1b2c3d4e5']);
       mockGetEnabledByokProviders.mockResolvedValue([
         { providerId: 'private-a1b2c3d4e5', serveCatalogModels: false, privateProvider: {} },
       ]);
@@ -543,7 +562,6 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
 
     it('applies the organization provider allow-list to catalog models', async () => {
       const policy = { policyRevision: 7 };
-      mockGetOrganizationByokProviderIds.mockResolvedValue(['opencode-go']);
       mockResolveOrganizationMemberModelPolicy.mockResolvedValue(policy);
       mockGetAllowedDirectByokCatalogModelIds.mockResolvedValue(new Set([CATALOG_MODEL]));
 
@@ -560,7 +578,9 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
   describe('organization Vercel AI Gateway key', () => {
     beforeEach(() => {
       mockGetModelUserByokProviders.mockResolvedValue(['vercel-ai-gateway']);
-      mockGetOrganizationByokProviderIds.mockResolvedValue(['vercel-ai-gateway']);
+      mockGetEnabledByokProviders.mockResolvedValue([
+        { providerId: 'vercel-ai-gateway', serveCatalogModels: false },
+      ]);
       mockGetEffectiveModelDecision.mockResolvedValue({
         allowed: true,
         eligibleProviderRoutes: new Set(['groq', 'virtual']),
@@ -607,7 +627,9 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
 
     it('does not count the key when it does not serve the model', async () => {
       mockGetModelUserByokProviders.mockResolvedValue(['openrouter']);
-      mockGetOrganizationByokProviderIds.mockResolvedValue(['vercel-ai-gateway']);
+      mockGetEnabledByokProviders.mockResolvedValue([
+        { providerId: 'vercel-ai-gateway', serveCatalogModels: false },
+      ]);
 
       expect(await eligibility()).toEqual({ isFree: false, hasUserByokAvailable: false });
     });
@@ -616,7 +638,9 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
   describe('organization provider key sent through Vercel', () => {
     beforeEach(() => {
       mockGetModelUserByokProviders.mockResolvedValue(['bedrock']);
-      mockGetOrganizationByokProviderIds.mockResolvedValue(['bedrock']);
+      mockGetEnabledByokProviders.mockResolvedValue([
+        { providerId: 'bedrock', serveCatalogModels: false },
+      ]);
     });
 
     async function eligibility() {
@@ -655,6 +679,93 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
       expect(await eligibility()).toEqual({ isFree: false, hasUserByokAvailable: false });
     });
   });
+
+  it('reads enabled BYOK providers once per eligibility evaluation', async () => {
+    mockGetModelUserByokProviders.mockResolvedValue(['openrouter']);
+    mockGetEnabledByokProviders.mockResolvedValue([
+      { providerId: 'openrouter', serveCatalogModels: false },
+    ]);
+
+    expect(
+      await computeCloudAgentNextBalanceCheckEligibility({
+        fromDb: fakeDb,
+        user: fakeUser,
+        modelId: PAID_MODEL,
+      })
+    ).toEqual({ isFree: false, hasUserByokAvailable: true });
+    expect(mockGetEnabledByokProviders).toHaveBeenCalledTimes(1);
+    expect(mockGetUserByokProviderIds).not.toHaveBeenCalled();
+    expect(mockGetOrganizationByokProviderIds).not.toHaveBeenCalled();
+  });
+
+  it('skips the direct BYOK lookup when an enabled user BYOK key serves the model', async () => {
+    mockGetModelUserByokProviders.mockResolvedValue(['anthropic']);
+    mockGetEnabledByokProviders.mockResolvedValue([
+      { providerId: 'anthropic', serveCatalogModels: false },
+    ]);
+    mockGetDirectByokModel.mockRejectedValue(new Error('direct BYOK lookup failed'));
+
+    expect(
+      await computeCloudAgentNextBalanceCheckEligibility({
+        fromDb: fakeDb,
+        user: fakeUser,
+        modelId: PAID_MODEL,
+      })
+    ).toEqual({ isFree: false, hasUserByokAvailable: true });
+    expect(mockGetDirectByokModel).not.toHaveBeenCalled();
+  });
+
+  it('runs independent owner lookups concurrently when the owner has enabled BYOK keys', async () => {
+    const pending: Array<() => void> = [];
+    mockGetEnabledByokProviders.mockResolvedValue([
+      { providerId: 'anthropic', serveCatalogModels: false },
+    ]);
+    mockGetModelUserByokProviders.mockImplementation(
+      () => new Promise(resolve => pending.push(() => resolve([])))
+    );
+    mockResolveOrganizationMemberModelPolicy.mockImplementation(
+      () => new Promise(resolve => pending.push(() => resolve(ORG_POLICY)))
+    );
+    mockGetOpenAiChatGptStoredConnection.mockImplementation(
+      () => new Promise(resolve => pending.push(() => resolve(null)))
+    );
+    mockResolveClaudeBillingModel.mockImplementation(
+      () => new Promise(resolve => pending.push(() => resolve(null)))
+    );
+
+    const batch = computeCloudAgentNextBalanceCheckEligibility({
+      fromDb: fakeDb,
+      user: fakeUser,
+      modelId: 'openai/gpt-5',
+      organizationId: 'org-1',
+    });
+    await new Promise(resolve => setImmediate(resolve));
+
+    expect(pending).toHaveLength(4);
+    pending.forEach(resolve => resolve());
+    await expect(batch).resolves.toEqual({ isFree: false, hasUserByokAvailable: false });
+  });
+
+  it('runs ChatGPT and Claude lookups concurrently when the owner has no enabled keys', async () => {
+    const pending: Array<() => void> = [];
+    mockGetOpenAiChatGptStoredConnection.mockImplementation(
+      () => new Promise(resolve => pending.push(() => resolve(null)))
+    );
+    mockResolveClaudeBillingModel.mockImplementation(
+      () => new Promise(resolve => pending.push(() => resolve(null)))
+    );
+
+    const batch = computeCloudAgentNextBalanceCheckEligibility({
+      fromDb: fakeDb,
+      user: fakeUser,
+      modelId: 'openai/gpt-5',
+    });
+    await new Promise(resolve => setImmediate(resolve));
+
+    expect(pending).toHaveLength(2);
+    pending.forEach(resolve => resolve());
+    await expect(batch).resolves.toEqual({ isFree: false, hasUserByokAvailable: false });
+  });
 });
 
 describe('computeCloudAgentNextBalanceCheckEligibilities', () => {
@@ -673,13 +784,13 @@ describe('computeCloudAgentNextBalanceCheckEligibilities', () => {
       { isFree: true, hasUserByokAvailable: false },
     ]);
     expect(mockIsFreeModel).toHaveBeenCalledTimes(2);
+    expect(mockGetEnabledByokProviders).not.toHaveBeenCalled();
     expect(mockGetUserByokProviderIds).not.toHaveBeenCalled();
     expect(mockGetOpenAiChatGptStoredConnection).not.toHaveBeenCalled();
     expect(mockGetClaudeBillingConnection).not.toHaveBeenCalled();
   });
 
   it('deduplicates models and shares owner-level lookups across paid models', async () => {
-    mockGetUserByokProviderIds.mockResolvedValue(['opencode-go']);
     mockGetModelUserByokProviders.mockResolvedValue([]);
     mockGetDirectByokModel.mockResolvedValue({
       provider: { id: 'opencode-go' },
@@ -701,14 +812,16 @@ describe('computeCloudAgentNextBalanceCheckEligibilities', () => {
       { isFree: false, hasUserByokAvailable: true },
       { isFree: false, hasUserByokAvailable: true },
     ]);
-    expect(mockGetUserByokProviderIds).toHaveBeenCalledTimes(1);
+    expect(mockGetUserByokProviderIds).not.toHaveBeenCalled();
     expect(mockGetEnabledByokProviders).toHaveBeenCalledTimes(1);
     expect(mockGetModelUserByokProviders).toHaveBeenCalledTimes(2);
   });
 
   it('evaluates distinct paid models concurrently', async () => {
     const pending: Array<() => void> = [];
-    mockGetUserByokProviderIds.mockResolvedValue(['anthropic']);
+    mockGetEnabledByokProviders.mockResolvedValue([
+      { providerId: 'anthropic', serveCatalogModels: false },
+    ]);
     mockGetModelUserByokProviders.mockImplementation(
       () =>
         new Promise(resolve => {
@@ -732,7 +845,6 @@ describe('computeCloudAgentNextBalanceCheckEligibilities', () => {
   });
 
   it('loads the organization Claude connection once across distinct models', async () => {
-    mockGetOrganizationByokProviderIds.mockResolvedValue([]);
     mockResolveClaudeBillingModel.mockResolvedValue('claude');
     mockGetClaudeBillingConnection.mockResolvedValue(
       granted({ status: 'connected', created_by: 'connector' })

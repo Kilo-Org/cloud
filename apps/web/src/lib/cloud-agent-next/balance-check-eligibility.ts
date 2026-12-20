@@ -4,13 +4,10 @@ import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import {
   getEnabledByokProviders,
   getModelUserByokProviders,
-  getOrganizationByokProviderIds,
-  getUserByokProviderIds,
   type ByokOwner,
   type EnabledByokProvider,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { hasEnabledUserByokForModel } from '@kilocode/web-shared/lib/ai-gateway/byok/availability';
-import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { CredentialKmsError } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-credential';
 import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { getAllowedDirectByokCatalogModelIds } from '@kilocode/web-shared/lib/ai-gateway/byok/organization-inference-provider-user-byok';
@@ -100,7 +97,6 @@ export async function computeCloudAgentNextBalanceCheckEligibility(params: {
 type OwnerBillingContext = {
   owner: ByokOwner;
   organizationId?: string;
-  loadProviderIds: () => Promise<UserByokProviderId[]>;
   loadEnabledKeys: () => Promise<EnabledByokProvider[]>;
   loadMemberPolicy: (organizationId: string) => Promise<EffectiveOrganizationModelPolicy>;
   loadDirectByokCatalogModelIds: () => Promise<ReadonlySet<string>>;
@@ -123,12 +119,6 @@ function createOwnerBillingContext(params: {
   const owner: ByokOwner = organizationId
     ? { type: 'organization', id: organizationId }
     : { type: 'user', id: user.id };
-
-  let providerIds: Promise<UserByokProviderId[]> | undefined;
-  const loadProviderIds = () =>
-    (providerIds ??= organizationId
-      ? getOrganizationByokProviderIds(fromDb, organizationId)
-      : getUserByokProviderIds(fromDb, user.id));
 
   let enabledKeys: Promise<EnabledByokProvider[]> | undefined;
   const loadEnabledKeys = () => (enabledKeys ??= getEnabledByokProviders(fromDb, owner));
@@ -233,7 +223,6 @@ function createOwnerBillingContext(params: {
   return {
     owner,
     organizationId,
-    loadProviderIds,
     loadEnabledKeys,
     loadMemberPolicy,
     loadDirectByokCatalogModelIds,
@@ -282,10 +271,12 @@ async function computePaidEligibility(
   context: OwnerBillingContext,
   modelId: string
 ): Promise<BalanceCheckModelEligibility> {
-  const enabledProviderIds = await context.loadProviderIds();
-  if (enabledProviderIds.length === 0) {
-    const hasChatGptAvailable = await context.hasChatGptAvailableForModel(modelId);
-    const claudeBilling = await context.resolveClaudeBillingForModel(modelId);
+  const enabledKeys = await context.loadEnabledKeys();
+  if (enabledKeys.length === 0) {
+    const [hasChatGptAvailable, claudeBilling] = await Promise.all([
+      context.hasChatGptAvailableForModel(modelId),
+      context.resolveClaudeBillingForModel(modelId),
+    ]);
     return withClaudeBilling(
       {
         isFree: false,
@@ -295,11 +286,15 @@ async function computePaidEligibility(
     );
   }
 
-  const enabled = new Set(enabledProviderIds);
-  const modelProviders = await getModelUserByokProviders(modelId, enabled);
-  const policy = context.organizationId
-    ? await context.loadMemberPolicy(context.organizationId)
-    : undefined;
+  const enabled = new Set(enabledKeys.map(key => key.providerId));
+  const [modelProviders, policy, hasChatGptAvailable, claudeBilling] = await Promise.all([
+    getModelUserByokProviders(modelId, enabled),
+    context.organizationId
+      ? context.loadMemberPolicy(context.organizationId)
+      : Promise.resolve(undefined),
+    context.hasChatGptAvailableForModel(modelId),
+    context.resolveClaudeBillingForModel(modelId),
+  ]);
   const decision = policy ? await getEffectiveModelDecision(policy, modelId) : undefined;
   // Like routing, a denial leaves no allowed provider for the model.
   const allowedProviders = decision
@@ -313,15 +308,17 @@ async function computePaidEligibility(
     enabledProviderIds: enabled,
     allowedProviders,
   });
-  const hasByokAvailable =
-    hasUserByokAvailable ||
+  // Keep the short-circuit: a model served by an enabled user key does not need
+  // the direct BYOK lookup, so it neither pays for the extra read nor inherits
+  // that lookup's failure surface.
+  const hasDirectByok =
+    !hasUserByokAvailable &&
     (await hasDirectByokForModel({
       context,
       enabledProviderIds: enabled,
       modelId,
     }));
-  const hasChatGptAvailable = await context.hasChatGptAvailableForModel(modelId);
-  const claudeBilling = await context.resolveClaudeBillingForModel(modelId);
+  const hasByokAvailable = hasUserByokAvailable || hasDirectByok;
   return withClaudeBilling(
     {
       isFree: false,

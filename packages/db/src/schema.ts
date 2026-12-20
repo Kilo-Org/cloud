@@ -1028,6 +1028,17 @@ export const user_data_exports = pgTable(
     index('IDX_user_data_exports_email_lease_expiry')
       .on(table.email_lease_expires_at, table.id)
       .where(sql`${table.email_status} = 'sending'`),
+    // The pending-notification sweep selects ready exports whose notification is
+    // still pending or has a stale sending lease, ordered by completed_at, id. The
+    // predicate is implied by the sweep's WHERE clause, so PostgreSQL can satisfy
+    // the ordered LIMIT with a narrow index scan instead of scanning every ready
+    // export that has already been notified.
+    index('IDX_user_data_exports_pending_notifications')
+      .on(table.completed_at, table.id)
+      .where(
+        sql`${table.status} = 'ready' AND ${table.email_status} IN ('pending', 'sending') AND ${table.email_attempt_count} < 4`
+      )
+      .concurrently(),
     check(
       'user_data_exports_status_check',
       sql`${table.status} IN ('queued', 'processing', 'finalizing', 'ready', 'failed', 'expired')`

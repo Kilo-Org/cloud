@@ -3802,6 +3802,13 @@
       "when": 1797732919505,
       "tag": "0542_cloud_agent_worktrees_session_manifest_gin_index",
       "breakpoints": true
+    },
+    {
+      "idx": 543,
+      "version": "7",
+      "when": 1797732919506,
+      "tag": "0543_user_data_exports_pending_notifications_index",
+      "breakpoints": true
     }
   ]
 }

@@ -78,13 +78,13 @@ export function invalidateNonTrialEnterpriseCache(organizationId?: Organization[
     memoryCache.clear();
     inFlight.clear();
     for (const id of organizationIds) {
-      deleteCachedResult(id, pendingRedisDeletes.get(id));
+      void deleteCachedResult(id, pendingRedisDeletes.get(id));
     }
     return;
   }
   memoryCache.delete(organizationId);
   inFlight.delete(organizationId);
-  deleteCachedResult(organizationId, pendingRedisDeletes.get(organizationId));
+  void deleteCachedResult(organizationId, pendingRedisDeletes.get(organizationId));
 }
 
 async function readCachedResult(organizationId: string): Promise<boolean | null> {

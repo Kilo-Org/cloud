@@ -842,4 +842,43 @@ describe('readWidgetGrantRevocations', () => {
       vi.useRealTimers();
     }
   });
+
+  it('passes the race abort signal to feed auth and the token to the feed', async () => {
+    const widgetRevocations = vi.fn(async () => ({ status: 'ok', revoked: [SID] }));
+    const auth = vi.fn(async (signal: AbortSignal) => {
+      expect(signal).toBeInstanceOf(AbortSignal);
+      expect(signal.aborted).toBe(false);
+      return 'feed-token';
+    });
+    expect(
+      await readWidgetGrantRevocations(feedWith(widgetRevocations), [SID], { held: true }, auth)
+    ).toEqual({ status: 'ok', revoked: [SID] });
+    expect(widgetRevocations).toHaveBeenCalledWith([SID], { held: true }, 'feed-token');
+  });
+
+  it('aborts feed auth at the timeout and never calls the feed', async () => {
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      let received: AbortSignal | undefined;
+      const auth = vi.fn(
+        async (signal: AbortSignal) =>
+          await new Promise<string | undefined>(() => {
+            received = signal;
+          })
+      );
+      const widgetRevocations = vi.fn(async () => ({ status: 'ok', revoked: [] }));
+      const pending = readWidgetGrantRevocations(
+        feedWith(widgetRevocations),
+        [SID],
+        undefined,
+        auth
+      );
+      await vi.advanceTimersByTimeAsync(WIDGET_GRANT_REVOCATIONS_TIMEOUT_MS);
+      expect(await pending).toEqual(UNAVAILABLE);
+      expect(received?.aborted).toBe(true);
+      expect(widgetRevocations).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

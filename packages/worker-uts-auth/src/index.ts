@@ -7,7 +7,7 @@ import {
   type WidgetGrantRevocations,
   feedReaderSources,
   resourceOriginOf,
-  rpcCall,
+  raceRpcCall,
   utsScopeEntry,
   utsVerifierScopeRegistry,
   workflowScopeEligible,
@@ -555,26 +555,20 @@ export async function readWidgetGrantRevocations(
   if (feed?.widgetRevocations === undefined || sids.length === 0) {
     return WIDGET_REVOCATIONS_UNAVAILABLE;
   }
-  const controller = new AbortController();
-  const handle = setTimeout(() => controller.abort(), WIDGET_GRANT_REVOCATIONS_TIMEOUT_MS);
-  try {
-    return await rpcCall(
-      auth === undefined
-        ? () => feed.widgetRevocations?.(sids, options) ?? Promise.resolve(undefined)
-        : async () => {
-            const token = await auth(controller.signal);
-            controller.signal.throwIfAborted();
-            if (token === undefined) throw new Error('STS widget feed token is missing');
-            return feed.widgetRevocations?.(sids, options, token);
-          },
-      WidgetGrantRevocationsSchema,
-      controller.signal
-    );
-  } catch {
-    return WIDGET_REVOCATIONS_UNAVAILABLE;
-  } finally {
-    clearTimeout(handle);
-  }
+  const raced = await raceRpcCall(
+    async signal => {
+      if (auth === undefined) {
+        return feed.widgetRevocations?.(sids, options) ?? Promise.resolve(undefined);
+      }
+      const token = await auth(signal);
+      signal.throwIfAborted();
+      if (token === undefined) throw new Error('STS widget feed token is missing');
+      return feed.widgetRevocations?.(sids, options, token);
+    },
+    WidgetGrantRevocationsSchema,
+    WIDGET_GRANT_REVOCATIONS_TIMEOUT_MS
+  );
+  return raced.status === 'ok' ? raced.data : WIDGET_REVOCATIONS_UNAVAILABLE;
 }
 
 export {

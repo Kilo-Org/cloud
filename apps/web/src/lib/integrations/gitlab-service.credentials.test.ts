@@ -2654,7 +2654,7 @@ describe('GitLab encrypted credential persistence', () => {
         },
       })
     ).resolves.toEqual({ outcome: 'removed' });
-    expect(selectSpy.mock.calls.filter(call => call.length === 0)).toHaveLength(0);
+    expect(selectSpy.mock.calls.filter(call => (call as unknown[]).length === 0)).toHaveLength(0);
     selectSpy.mockRestore();
 
     expect(mockRevokeProjectAccessToken).toHaveBeenCalledWith(
@@ -2704,7 +2704,7 @@ describe('GitLab encrypted credential persistence', () => {
         storedCredential: null,
       })
     ).resolves.toEqual({ outcome: 'removed' });
-    expect(selectSpy.mock.calls.filter(call => call.length === 0)).toHaveLength(0);
+    expect(selectSpy.mock.calls.filter(call => (call as unknown[]).length === 0)).toHaveLength(0);
     selectSpy.mockRestore();
 
     expect(mockRevokeProjectAccessToken).toHaveBeenCalledWith(
@@ -2738,7 +2738,7 @@ describe('GitLab encrypted credential persistence', () => {
         currentAccountId: '456',
       })
     ).resolves.toEqual({ retired: 1, retained: 0 });
-    expect(selectSpy.mock.calls.filter(call => call.length === 0)).toHaveLength(1);
+    expect(selectSpy.mock.calls.filter(call => (call as unknown[]).length === 0)).toHaveLength(1);
     selectSpy.mockRestore();
 
     expect(mockRevokeProjectAccessToken).toHaveBeenCalledWith(
@@ -2784,7 +2784,7 @@ describe('GitLab encrypted credential persistence', () => {
         currentAccountId: '123',
       })
     ).resolves.toEqual({ retired: 1, retained: 0 });
-    expect(selectSpy.mock.calls.filter(call => call.length === 0)).toHaveLength(1);
+    expect(selectSpy.mock.calls.filter(call => (call as unknown[]).length === 0)).toHaveLength(1);
     selectSpy.mockRestore();
 
     expect(mockRevokeProjectAccessToken).toHaveBeenCalledWith(

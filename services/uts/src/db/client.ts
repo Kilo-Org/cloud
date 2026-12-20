@@ -163,19 +163,19 @@ export type IdentityStoreTransactionOptions = {
   accessMode?: 'read only' | 'read write';
   /** Positive integer milliseconds for `SET LOCAL statement_timeout`, batched into `BEGIN`. */
   statementTimeoutMillis?: number;
+  /** Positive integer milliseconds for `SET LOCAL lock_timeout`, batched into `BEGIN`. */
+  lockTimeoutMillis?: number;
 };
 
-const MAX_STATEMENT_TIMEOUT_MILLIS = 2_147_483_647;
+const MAX_TIMEOUT_MILLIS = 2_147_483_647;
 
-function validateStatementTimeout(statementTimeoutMillis: number | undefined): void {
+function validateTimeoutMillis(name: string, value: number | undefined): void {
   if (
-    statementTimeoutMillis !== undefined &&
-    (!Number.isInteger(statementTimeoutMillis) ||
-      statementTimeoutMillis <= 0 ||
-      statementTimeoutMillis > MAX_STATEMENT_TIMEOUT_MILLIS)
+    value !== undefined &&
+    (!Number.isInteger(value) || value <= 0 || value > MAX_TIMEOUT_MILLIS)
   ) {
     throw new RangeError(
-      `statementTimeoutMillis must be a positive integer no greater than ${MAX_STATEMENT_TIMEOUT_MILLIS}`
+      `${name} must be a positive integer no greater than ${MAX_TIMEOUT_MILLIS}`
     );
   }
 }
@@ -184,7 +184,8 @@ function beginBounded(options: IdentityStoreTransactionOptions): string {
   if (
     options.isolationLevel === undefined &&
     options.accessMode === undefined &&
-    options.statementTimeoutMillis === undefined
+    options.statementTimeoutMillis === undefined &&
+    options.lockTimeoutMillis === undefined
   ) {
     return BEGIN_BOUNDED;
   }
@@ -203,9 +204,13 @@ function beginBounded(options: IdentityStoreTransactionOptions): string {
     options.statementTimeoutMillis === undefined
       ? DEFAULT_STATEMENT_TIMEOUT
       : `${options.statementTimeoutMillis}ms`;
+  const lockTimeout =
+    options.lockTimeoutMillis === undefined
+      ? TRANSACTION_LOCK_TIMEOUT
+      : `${options.lockTimeoutMillis}ms`;
   return `${begin};
   SET LOCAL statement_timeout = '${statementTimeout}';
-  SET LOCAL lock_timeout = '${TRANSACTION_LOCK_TIMEOUT}';
+  SET LOCAL lock_timeout = '${lockTimeout}';
   SET LOCAL idle_in_transaction_session_timeout = '10s';
   SET LOCAL transaction_timeout = '10s'`;
 }
@@ -246,7 +251,8 @@ export class IdentityStore {
     work: (tx: UtsDb) => PromiseLike<Result>,
     options: IdentityStoreTransactionOptions = {}
   ): Promise<Result> {
-    validateStatementTimeout(options.statementTimeoutMillis);
+    validateTimeoutMillis('statementTimeoutMillis', options.statementTimeoutMillis);
+    validateTimeoutMillis('lockTimeoutMillis', options.lockTimeoutMillis);
     this.#assertAvailable();
     if (this.#activeQueries > 0) {
       throw new Error('Await outstanding identity-store queries before starting a transaction');

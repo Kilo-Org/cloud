@@ -34,7 +34,7 @@ import {
   type PersonalDomainSsoMode,
   type PersonalGrantSso,
 } from './personal-sso';
-import { consumeJtiUse } from './refresh-queries';
+import { consumeJtiUse, REFRESH_GRANT_LOCK_TIMEOUT_MS } from './refresh-queries';
 import { refreshThirdParty, revokeRefresh } from './third-party-refresh';
 import { exchangeWidget } from './widget';
 
@@ -388,8 +388,9 @@ export function identityStoreGrants(
           : authorityOf(binding),
         personalSsoOf(binding),
       ]);
-      return store.transaction(tx =>
-        refreshFirstParty(tx, { ...input, requestedOrgId }, authority, personal)
+      return store.transaction(
+        tx => refreshFirstParty(tx, { ...input, requestedOrgId }, authority, personal),
+        { lockTimeoutMillis: REFRESH_GRANT_LOCK_TIMEOUT_MS }
       );
     },
     async refreshThirdParty(input) {
@@ -408,7 +409,9 @@ export function identityStoreGrants(
         authorityOf(binding),
         personalSsoOf(binding),
       ]);
-      return store.transaction(tx => introspectRefresh(tx, input, authority, personal));
+      return store.transaction(tx => introspectRefresh(tx, input, authority, personal), {
+        lockTimeoutMillis: REFRESH_GRANT_LOCK_TIMEOUT_MS,
+      });
     },
 
     async exchangeDelegated(input) {

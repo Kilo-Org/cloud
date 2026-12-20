@@ -1,6 +1,6 @@
 import { eq, inArray, or } from 'drizzle-orm';
 import { cliSessions, sharedCliSessions } from '@kilocode/db/schema';
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { sharedSessionCurrentCopyIds } from '@/lib/cli-sessions/session-copies';
 import { deleteBlobs, type FileName } from '@/lib/r2/cli-sessions';
 import { USER_DELETION_RESOURCE_BATCH_SIZE } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
@@ -167,16 +167,24 @@ async function loadCliV1Rows(userId: string): Promise<BlobRow[]> {
   return rows;
 }
 
-async function cleanupRow(
-  row: BlobRow,
-  connection: typeof db | DrizzleTransaction,
+const SHARED_ROW_CLEANUP_ATTEMPTS = 3;
+
+function blobKey(targetId: string, blob: BlobCopyTarget['blobs'][number]): string {
+  return `${targetId}:${blob.folderName}/${blob.filename}`;
+}
+
+async function deleteBlobTargets(
+  targets: BlobCopyTarget[],
   context: DeletionHandlerContext,
-  progress: UserDeletionTaskProgress
+  deletedBlobs?: Set<string>
 ): Promise<DeletionHandlerOutcome | undefined> {
-  for (const target of copyTargetsForRow(row)) {
-    if (target.blobs.length === 0) continue;
+  for (const target of targets) {
+    const blobs = deletedBlobs
+      ? target.blobs.filter(blob => !deletedBlobs.has(blobKey(target.id, blob)))
+      : target.blobs;
+    if (blobs.length === 0) continue;
     try {
-      await deleteBlobs(target.id, target.blobs, { signal: providerAbortSignal(context) });
+      await deleteBlobs(target.id, blobs, { signal: providerAbortSignal(context) });
     } catch (error) {
       if (!isMissingObjectError(error)) {
         return {
@@ -186,17 +194,82 @@ async function cleanupRow(
         };
       }
     }
+    if (deletedBlobs) {
+      for (const blob of blobs) deletedBlobs.add(blobKey(target.id, blob));
+    }
   }
+  return undefined;
+}
+
+async function cleanupSessionRow(
+  row: SessionRow,
+  context: DeletionHandlerContext,
+  progress: UserDeletionTaskProgress
+): Promise<DeletionHandlerOutcome | undefined> {
+  const blobOutcome = await deleteBlobTargets(copyTargetsForRow(row), context);
+  if (blobOutcome) return blobOutcome;
 
   const afterBlobs = continueIfLowTime(context, progress);
   if (afterBlobs) return afterBlobs;
 
-  if (row.kind === 'shared') {
-    await connection.delete(sharedCliSessions).where(eq(sharedCliSessions.share_id, row.id));
-  } else {
-    await connection.delete(cliSessions).where(eq(cliSessions.session_id, row.id));
-  }
+  await db.delete(cliSessions).where(eq(cliSessions.session_id, row.id));
   return undefined;
+}
+
+async function cleanupSharedRow(
+  rowId: string,
+  context: DeletionHandlerContext,
+  progress: UserDeletionTaskProgress
+): Promise<DeletionHandlerOutcome | undefined> {
+  const deletedBlobs = new Set<string>();
+
+  for (let attempt = 0; attempt < SHARED_ROW_CLEANUP_ATTEMPTS; attempt += 1) {
+    const locked = await db.transaction(async tx => {
+      const [lockedShare] = await tx
+        .select({
+          share_id: sharedCliSessions.share_id,
+          api_conversation_history_blob_url: sharedCliSessions.api_conversation_history_blob_url,
+          task_metadata_blob_url: sharedCliSessions.task_metadata_blob_url,
+          ui_messages_blob_url: sharedCliSessions.ui_messages_blob_url,
+          git_state_blob_url: sharedCliSessions.git_state_blob_url,
+          pending_copy_ids: sharedCliSessions.pending_copy_ids,
+        })
+        .from(sharedCliSessions)
+        .where(eq(sharedCliSessions.share_id, rowId))
+        .for('update');
+
+      if (!lockedShare) return { kind: 'done' as const };
+
+      const targets = copyTargetsForRow({
+        kind: 'shared',
+        id: lockedShare.share_id,
+        api_conversation_history_blob_url: lockedShare.api_conversation_history_blob_url,
+        task_metadata_blob_url: lockedShare.task_metadata_blob_url,
+        ui_messages_blob_url: lockedShare.ui_messages_blob_url,
+        git_state_blob_url: lockedShare.git_state_blob_url,
+        pending_copy_ids: lockedShare.pending_copy_ids,
+      }).filter(target => target.blobs.some(blob => !deletedBlobs.has(blobKey(target.id, blob))));
+
+      if (targets.length > 0) return { kind: 'delete' as const, targets };
+
+      const stop = continueIfLowTime(context, progress);
+      if (stop) return { kind: 'outcome' as const, outcome: stop };
+
+      await tx.delete(sharedCliSessions).where(eq(sharedCliSessions.share_id, rowId));
+      return { kind: 'done' as const };
+    });
+
+    if (locked.kind === 'done') return undefined;
+    if (locked.kind === 'outcome') return locked.outcome;
+
+    const deleteOutcome = await deleteBlobTargets(locked.targets, context, deletedBlobs);
+    if (deleteOutcome) return deleteOutcome;
+
+    const afterBlobs = continueIfLowTime(context, progress);
+    if (afterBlobs) return afterBlobs;
+  }
+
+  return { kind: 'continue', progress };
 }
 
 export const handleCliV1Blobs: DeletionHandler = async ({ request, step, context }) => {
@@ -223,22 +296,8 @@ export const handleCliV1Blobs: DeletionHandler = async ({ request, step, context
 
     const outcome =
       row.kind === 'shared'
-        ? await db.transaction(async tx => {
-            const [lockedShare] = await tx
-              .select()
-              .from(sharedCliSessions)
-              .where(eq(sharedCliSessions.share_id, row.id))
-              .for('update');
-
-            if (!lockedShare) return undefined;
-            return cleanupRow(
-              { ...lockedShare, kind: 'shared', id: lockedShare.share_id },
-              tx,
-              context,
-              progress
-            );
-          })
-        : await cleanupRow(row, db, context, progress);
+        ? await cleanupSharedRow(row.id, context, progress)
+        : await cleanupSessionRow(row, context, progress);
     if (outcome) return outcome;
     progress = incrementProcessed(progress);
   }

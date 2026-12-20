@@ -75,6 +75,14 @@ describe('worktree file capture', () => {
     await expectCaptureError(inspectWorktreeFile(`${root}/`, path), 'unsupported');
   });
 
+  it('validates the raw leaf component before normalizing the file path', async () => {
+    const { root } = await nestedFile(1);
+    await mkdir(join(root, 'a'));
+    for (const path of ['', '.', 'a/', 'a/..', 'a/.']) {
+      await expectCaptureError(inspectWorktreeFile(root, path), 'unsupported');
+    }
+  });
+
   it('rejects symlinked ancestor directories', async () => {
     const { root } = await nestedFile(2);
     const target = join(root, 'target');
@@ -99,6 +107,13 @@ describe('worktree file capture', () => {
     const state = await inspectWorktreeFile(root, path);
     await rename(join(root, 'd0'), join(root, 'd0-moved'));
     await expectCaptureError(verifyWorktreeFile(state), 'inconsistent');
+  });
+
+  it('keeps capture_failed for leaf stat errors that are not absent or a link', async () => {
+    const { root, path } = await nestedFile(1);
+    const state = await inspectWorktreeFile(root, path);
+    state.path = join(root, 'x'.repeat(300));
+    await expectCaptureError(verifyWorktreeFile(state), 'capture_failed');
   });
 
   it('skips the pre-open walk when preVerified is set but still verifies after reading', async () => {

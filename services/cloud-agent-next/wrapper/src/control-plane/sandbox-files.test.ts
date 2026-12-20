@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -9,6 +10,7 @@ import {
   copyTrustedDirectoryAt,
   ensureTrustedChildDirectory,
   loadLibc,
+  lstatPinnedChildAt,
   openTrustedChildDirectory,
   pinTrustedHome,
   pinWorkspaceDirectory,
@@ -465,6 +467,124 @@ describe('files', () => {
     const read = await files.operate(op({ op: 'read', path: 'pipe' }));
     if (!('data' in read)) throw new Error('expected a read reply');
     expect(read.result.ok).toBe(false);
+  });
+
+  it('stats unreadable files, links, FIFOs and sockets relative to a pinned parent', async () => {
+    if (process.platform === 'win32') return;
+    const secret = path.join(workspace, 'secret.txt');
+    await fs.writeFile(secret, 'hidden');
+    await fs.chmod(secret, 0o000);
+    await fs.symlink('secret.txt', path.join(workspace, 'link'));
+    Bun.spawnSync(['mkfifo', path.join(workspace, 'pipe')]);
+    if (!fsSync.existsSync(path.join(workspace, 'pipe'))) return;
+    const server = net.createServer();
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(path.join(workspace, 'sock'), resolve);
+    });
+    const parentFd = fsSync.openSync(
+      workspace,
+      fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+    );
+    try {
+      const secretStat = lstatPinnedChildAt(parentFd, 'secret.txt');
+      expect(secretStat.ok).toBe(true);
+      if (secretStat.ok) expect(secretStat.stat.isFile()).toBe(true);
+      const linkStat = lstatPinnedChildAt(parentFd, 'link');
+      expect(linkStat.ok).toBe(true);
+      if (linkStat.ok) expect(linkStat.stat.isSymbolicLink()).toBe(true);
+      const pipeStat = lstatPinnedChildAt(parentFd, 'pipe');
+      expect(pipeStat.ok).toBe(true);
+      if (pipeStat.ok) expect(pipeStat.stat.isFIFO()).toBe(true);
+      const socketStat = lstatPinnedChildAt(parentFd, 'sock');
+      expect(socketStat.ok).toBe(true);
+      if (socketStat.ok) expect(socketStat.stat.isSocket()).toBe(true);
+    } finally {
+      closePinnedDescriptor(parentFd);
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      await fs.chmod(secret, 0o600).catch(() => undefined);
+    }
+  });
+
+  it('reads real Darwin metadata from fstatat without opening the entry', () => {
+    if (process.platform === 'win32') return;
+    const libc = loadLibc();
+    if (libc === null) return;
+    const parentFd = fsSync.openSync(
+      workspace,
+      fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+    );
+    const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+    const fstatatDescriptor = Object.getOwnPropertyDescriptor(libc, 'fstatat');
+    let fstatStatus = 0;
+    Object.defineProperty(libc, 'fstatat', {
+      configurable: true,
+      writable: true,
+      value: (_fd: number, _name: Buffer, buffer: Buffer, flags: number): number => {
+        expect(flags).toBe(0x20);
+        if (fstatStatus < 0) return fstatStatus;
+        const view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+        view.setInt32(0, 66306, true);
+        view.setUint16(4, 0o140755, true);
+        view.setUint16(6, 3, true);
+        view.setBigUint64(8, 987_654_321n, true);
+        view.setUint32(16, 501, true);
+        view.setUint32(20, 20, true);
+        view.setInt32(24, 42, true);
+        view.setBigInt64(32, 1000n, true);
+        view.setBigInt64(40, 500_000_000n, true);
+        view.setBigInt64(48, 2000n, true);
+        view.setBigInt64(56, 250_000_000n, true);
+        view.setBigInt64(64, 3000n, true);
+        view.setBigInt64(72, 0n, true);
+        view.setBigInt64(80, 4000n, true);
+        view.setBigInt64(88, 0n, true);
+        view.setBigInt64(96, 4321n, true);
+        view.setBigInt64(104, 9n, true);
+        view.setInt32(112, 4096, true);
+        return 0;
+      },
+    });
+    try {
+      Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+      const result = lstatPinnedChildAt(parentFd, 'sock');
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        const stat = result.stat;
+        expect(stat.dev).toBe(66306);
+        expect(stat.mode).toBe(0o140755);
+        expect(stat.nlink).toBe(3);
+        expect(stat.ino).toBe(987_654_321);
+        expect(stat.uid).toBe(501);
+        expect(stat.gid).toBe(20);
+        expect(stat.rdev).toBe(42);
+        expect(stat.size).toBe(4321);
+        expect(stat.blocks).toBe(9);
+        expect(stat.blksize).toBe(4096);
+        expect(stat.atimeMs).toBe(1_000_500);
+        expect(stat.mtimeMs).toBe(2_000_250);
+        expect(stat.ctimeMs).toBe(3_000_000);
+        expect(stat.birthtimeMs).toBe(4_000_000);
+        expect(stat.isSocket()).toBe(true);
+      }
+      fstatStatus = -1;
+      const errnoSpy = spyOn(libc, 'errno').mockReturnValue(2);
+      try {
+        expect(lstatPinnedChildAt(parentFd, 'missing')).toEqual({ ok: false, code: 'ENOENT' });
+      } finally {
+        errnoSpy.mockRestore();
+      }
+    } finally {
+      if (platformDescriptor !== undefined) {
+        Object.defineProperty(process, 'platform', platformDescriptor);
+      }
+      if (fstatatDescriptor === undefined) {
+        delete libc.fstatat;
+      } else {
+        Object.defineProperty(libc, 'fstatat', fstatatDescriptor);
+      }
+      closePinnedDescriptor(parentFd);
+    }
   });
 
   it('refuses files above the decoded cap', async () => {

@@ -58,6 +58,15 @@ async function commit(text: string) {
   git('commit', '-qm', 'change');
 }
 
+async function expectWorktreeCaptureFailure(promise: Promise<unknown>): Promise<void> {
+  const error = await promise.then(
+    () => new Error('Expected worktree capture to fail'),
+    (caught: unknown) => caught
+  );
+  expect(error).toBeInstanceOf(Error);
+  expect((error as Error).message).toContain('Worktree capture failed');
+}
+
 beforeEach(async () => {
   directory = await originalRealpath(await mkdtemp(join(tmpdir(), 'scoped-worktree-')));
   git('init', '-q', '-b', 'main');
@@ -262,8 +271,8 @@ describe('scoped worktree capture', () => {
         callback(error, bytesRead);
       })) as typeof fs.read);
     try {
-      await expect(collectWorktreeChanges(repoDir, { revision: 1 }, injectedGit)).rejects.toThrow(
-        'Worktree capture failed'
+      await expectWorktreeCaptureFailure(
+        collectWorktreeChanges(repoDir, { revision: 1 }, injectedGit)
       );
       expect(swapped).toBe(true);
       const content = Buffer.concat(observed).toString('utf8');
@@ -339,8 +348,8 @@ describe('scoped worktree capture', () => {
         callback(error, bytesRead);
       })) as typeof fs.read);
     try {
-      await expect(collectWorktreeChanges(repoDir, { revision: 1 }, injectedGit)).rejects.toThrow(
-        'Worktree capture failed'
+      await expectWorktreeCaptureFailure(
+        collectWorktreeChanges(repoDir, { revision: 1 }, injectedGit)
       );
       expect(swapped).toBe(true);
       const content = Buffer.concat(observed).toString('utf8');
@@ -354,8 +363,8 @@ describe('scoped worktree capture', () => {
       armed = false;
       swapped = false;
       swapTarget = movedParent;
-      await expect(collectWorktreeChanges(repoDir, { revision: 1 }, injectedGit)).rejects.toThrow(
-        'Worktree capture failed'
+      await expectWorktreeCaptureFailure(
+        collectWorktreeChanges(repoDir, { revision: 1 }, injectedGit)
       );
       expect(swapped).toBe(true);
     } finally {

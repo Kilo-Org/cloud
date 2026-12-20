@@ -1,6 +1,6 @@
 import fs, { type Stats } from 'node:fs';
 import { realpath } from 'fs/promises';
-import { basename, join } from 'path';
+import { join } from 'path';
 import type { WorktreeFileRecord } from '../../../src/shared/worktree-changes-wire.js';
 import {
   closePinnedDescriptor,
@@ -56,6 +56,11 @@ function childComponent(previous: string, next: string): string | null {
   if (!next.startsWith(prefix)) return null;
   const component = next.slice(prefix.length);
   return isSafeComponent(component) ? component : null;
+}
+
+function leafComponent(filePath: string): string | null {
+  const leaf = filePath.slice(filePath.lastIndexOf('/') + 1);
+  return isSafeComponent(leaf) ? leaf : null;
 }
 
 function openPinnedRoot(reason: FileOmissionReason): number {
@@ -126,7 +131,8 @@ export function openVerifiedParents(parents: WorktreeFileState['parents']): numb
   try {
     for (const [index, parent] of parents.entries()) {
       if (index > 0) {
-        const previous = parents[index - 1]!;
+        const previous = parents[index - 1];
+        if (previous === undefined) throw new WorktreeFileCaptureError('inconsistent');
         const component = childComponent(previous.path, parent.path);
         if (component === null) throw new WorktreeFileCaptureError('inconsistent');
         const opened = openPinnedDirectoryAtResult(currentFd, component);
@@ -173,6 +179,8 @@ export async function inspectWorktreeFile(
   if (!root.startsWith('/')) throw new WorktreeFileCaptureError('unsupported');
   const rootParts = root === '/' ? [] : root.slice(1).split('/');
   const relativeParts = deleted ? [] : path.split('/').slice(0, -1);
+  const leaf = deleted ? null : leafComponent(path);
+  if (!deleted && leaf === null) throw new WorktreeFileCaptureError('unsupported');
   const parts = [...rootParts, ...relativeParts];
   for (const part of parts) {
     if (!isSafeComponent(part)) throw new WorktreeFileCaptureError('unsupported');
@@ -218,9 +226,8 @@ export async function inspectWorktreeFile(
     const fullPath = join(root, path);
     let stat: Stats | undefined;
     if (!deleted) {
-      const name = basename(fullPath);
-      if (!isSafeComponent(name)) throw new WorktreeFileCaptureError('unsupported');
-      const result = lstatPinnedChildAt(currentFd, name);
+      if (leaf === null) throw new WorktreeFileCaptureError('unsupported');
+      const result = lstatPinnedChildAt(currentFd, leaf);
       if (!result.ok) {
         if (result.code === null) throw new WorktreeFileCaptureError('capture_failed');
         if (result.code === 'ENOENT' || result.code === 'ENOTDIR') {
@@ -248,7 +255,8 @@ export async function verifyWorktreeFile(state: WorktreeFileState): Promise<void
   try {
     for (const [index, parent] of state.parents.entries()) {
       if (index > 0) {
-        const previous = state.parents[index - 1]!;
+        const previous = state.parents[index - 1];
+        if (previous === undefined) throw new WorktreeFileCaptureError('inconsistent');
         const component = childComponent(previous.path, parent.path);
         if (component === null) throw new WorktreeFileCaptureError('inconsistent');
         const opened = openPinnedDirectoryAtResult(currentFd, component);
@@ -282,13 +290,13 @@ export async function verifyWorktreeFile(state: WorktreeFileState): Promise<void
       return;
     }
     if (!state.deleted) {
-      const name = basename(state.path);
-      if (!isSafeComponent(name)) throw new WorktreeFileCaptureError('inconsistent');
+      const name = leafComponent(state.path);
+      if (name === null) throw new WorktreeFileCaptureError('inconsistent');
       const result = lstatPinnedChildAt(currentFd, name);
       if (!result.ok) {
         if (result.code === null) throw new WorktreeFileCaptureError('capture_failed');
-        if (result.code !== 'ENOENT' && result.code !== 'ELOOP') {
-          throw new WorktreeFileCaptureError('inconsistent');
+        if (result.code !== 'ENOENT' && result.code !== 'ENOTDIR' && result.code !== 'ELOOP') {
+          throw new WorktreeFileCaptureError('capture_failed');
         }
         if (!sameFile(state.stat, undefined)) {
           throw new WorktreeFileCaptureError('inconsistent');
@@ -352,8 +360,8 @@ export async function withStableWorktreeFile<T>(
   const parentFd = openVerifiedParents(state.parents);
   let fileFd = -1;
   try {
-    const name = basename(state.path);
-    if (!isSafeComponent(name)) throw new WorktreeFileCaptureError('inconsistent');
+    const name = leafComponent(state.path);
+    if (name === null) throw new WorktreeFileCaptureError('inconsistent');
     const opened = openPinnedFileAtResult(parentFd, name);
     if (!opened.ok) {
       if (opened.code === null) throw new WorktreeFileCaptureError('capture_failed');

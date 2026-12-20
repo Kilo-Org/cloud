@@ -2,7 +2,11 @@ import { createHash } from 'node:crypto';
 import type pg from 'pg';
 import { describe, expect, it } from 'vitest';
 import { createUtsDb } from '../../src/db/client';
-import { openBrowserSession, signInWithMethod } from '../../src/signin/identity-settlement';
+import {
+  openBrowserSession,
+  signInWithMethod,
+  ssoRequiredForSignIn,
+} from '../../src/signin/identity-settlement';
 
 const ACCOUNT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const METHOD = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -12,6 +16,7 @@ const TOKEN_HASH = new Uint8Array(createHash('sha256').update('session-token').d
 
 const NETWORK = { userAgent: 'test', clientIp: null, asn: null, country: null, city: null };
 const ENVIRONMENT: 'development' | 'production' = 'development';
+const NOT_FOUND_SSO = async () => ({ outcome: 'not_found' as const });
 
 type Query = { text: string; values: unknown[] };
 
@@ -57,7 +62,11 @@ function rowAsArray(row: Row): unknown[] {
 }
 
 function fakeDb(
-  options: { settled?: Row | null; session?: { id: string; auth_time: Date } | null } = {}
+  options: {
+    settled?: Row | null;
+    session?: { id: string; auth_time: Date } | null;
+    emailAccounts?: { id: string; email: string | null }[];
+  } = {}
 ) {
   const queries: Query[] = [];
   const client = {
@@ -81,6 +90,8 @@ function fakeDb(
         rows = session === null ? [] : [session];
       } else if (/AS network_key/i.test(text)) {
         rows = [{ known: true, network_key: null }];
+      } else if (/from\s+(?:"uts"\.)?"email_codes"/i.test(text)) {
+        rows = (options.emailAccounts ?? []).map(account => [account.id, account.email]);
       }
       return { rows, fields: [], rowCount: rows.length, command: 'SELECT' };
     },
@@ -127,6 +138,48 @@ const sessionInput: {
   network: NETWORK,
   sessionTokenHash: TOKEN_HASH,
 };
+
+describe('ssoRequiredForSignIn', () => {
+  it.each(['email_code', 'email_link'] as const)(
+    'resolves %s in one joined query over the latest matching email code',
+    async kind => {
+      const { db, queries } = fakeDb({
+        emailAccounts: [{ id: ACCOUNT, email: 'user@example.com' }],
+      });
+      const hash = new Uint8Array(createHash('sha256').update(kind).digest());
+
+      await expect(
+        ssoRequiredForSignIn(
+          db,
+          NOT_FOUND_SSO,
+          kind === 'email_code' ? { kind, emailHash: hash } : { kind, linkHash: hash }
+        )
+      ).resolves.toEqual({
+        checkedAccountId: ACCOUNT,
+        checkedDomain: 'example.com',
+        required: false,
+        domainAuthority: { kind: 'absent' },
+      });
+      expect(queries).toHaveLength(1);
+      const text = queries[0].text;
+      expect(text).toMatch(/from\s*\(\s*select[\s\S]*from\s+(?:"uts"\.)?"email_codes"/i);
+      expect(text).toMatch(/order by[\s\S]*created_at[\s\S]*desc\s+limit/i);
+      expect(text).toMatch(
+        /inner join\s+(?:"uts"\.)?"sign_in_methods"[\s\S]*inner join\s+(?:"uts"\.)?"accounts"/i
+      );
+    }
+  );
+
+  it('returns null when the latest matching email code has no email or matching method', async () => {
+    const { db, queries } = fakeDb({ emailAccounts: [] });
+    const hash = new Uint8Array(createHash('sha256').update('missing').digest());
+
+    await expect(
+      ssoRequiredForSignIn(db, null, { kind: 'email_code', emailHash: hash })
+    ).resolves.toEqual({ checkedAccountId: null, checkedDomain: '', required: false });
+    expect(queries).toHaveLength(1);
+  });
+});
 
 describe('openBrowserSession', () => {
   it('creates the session, history, and audit, then prunes in a separate statement', async () => {

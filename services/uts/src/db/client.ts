@@ -472,11 +472,6 @@ export function createIdentityStoreSession(
     operationDeadlineMillis?: number;
   } = {}
 ): IdentityStoreSession {
-  const {
-    connectDeadlineMillis = CONNECT_DEADLINE_MS,
-    operationDeadlineMillis = OPERATION_DEADLINE_MS,
-    ...clientOptions
-  } = options;
   let held: { client: pg.Client; store: IdentityStore } | null = null;
   let activeScopes = 0;
   let trackedWork = 0;

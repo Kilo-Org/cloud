@@ -282,6 +282,42 @@ describe('signupJa4Access socket deadlines', () => {
     expect(ends).toBe(2);
   });
 
+  it('uses a session deadline for an access with no per-call override', async () => {
+    vi.useFakeTimers();
+    const { context, promises } = collector();
+    const entered = Promise.withResolvers<void>();
+    onQuery = query => {
+      if (query.text.startsWith('BEGIN')) {
+        entered.resolve();
+        return new Promise(() => undefined);
+      }
+      return undefined;
+    };
+    const session = createIdentityStoreSession(CONNECTION_STRING, context, {
+      operationDeadlineMillis: 30,
+    });
+    const pending = session.scope(() =>
+      session.access(store => store.transaction(async () => 'never'))
+    );
+    const outcome = pending.then(
+      () => null,
+      (error: unknown) => error
+    );
+    let settled = false;
+    void outcome.then(() => {
+      settled = true;
+    });
+
+    await entered.promise;
+    await vi.advanceTimersByTimeAsync(29);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await outcome).toMatchObject({ failure: 'retryable', systemCode: 'ETIMEDOUT' });
+    await Promise.all(promises);
+    expect(connects).toBe(1);
+    expect(ends).toBe(1);
+  });
+
   it('reuses one pg.Client connection between session read and JA4 bind on GET /authorize', async () => {
     const { context, promises } = collector();
     const config = readConfig({

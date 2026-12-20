@@ -23,7 +23,10 @@ import type {
   ParsedCachedBitbucketRepositories,
 } from './workspace-access-token-repository-cache-parse';
 import type {
+  getBitbucketCodeReviewerReadiness as GetReadiness,
   getBitbucketWorkspaceAccessTokenStatus as GetStatus,
+  loadBitbucketWorkspaceAuthorizationSnapshot as LoadSnapshot,
+  readCachedBitbucketWorkspaceAccessTokenRepositories as ReadCachedRepositories,
   refreshBitbucketWorkspaceAccessTokenRepositories as RefreshRepositories,
   refreshBitbucketWorkspaceAccessTokenRepositoriesForMember as RefreshRepositoriesForMember,
 } from './workspace-access-token-repository-cache';
@@ -88,8 +91,23 @@ let parseCachedMock: jest.MockedFunction<
 >;
 
 let getBitbucketWorkspaceAccessTokenStatus: typeof GetStatus;
+let getBitbucketCodeReviewerReadiness: typeof GetReadiness;
+let loadBitbucketWorkspaceAuthorizationSnapshot: typeof LoadSnapshot;
+let readCachedBitbucketWorkspaceAccessTokenRepositories: typeof ReadCachedRepositories;
 let refreshBitbucketWorkspaceAccessTokenRepositories: typeof RefreshRepositories;
 let refreshBitbucketWorkspaceAccessTokenRepositoriesForMember: typeof RefreshRepositoriesForMember;
+
+function assertNoRepositoryProjection(calls: ReadonlyArray<ReadonlyArray<unknown>>) {
+  expect(calls.length).toBeGreaterThan(0);
+  for (const call of calls) {
+    const selection = call[0];
+    const keys =
+      selection && typeof selection === 'object'
+        ? Object.keys(selection as Record<string, unknown>)
+        : [];
+    expect(keys).not.toContain('repositories');
+  }
+}
 
 function cacheKey(
   overrides: Partial<BitbucketRepositoryCacheKey> = {}
@@ -171,6 +189,9 @@ describe('Bitbucket parsed repository cache unit behavior', () => {
     parseCachedMock = jest.mocked(repositoryCacheParse.parseCachedBitbucketRepositories);
     ({
       getBitbucketWorkspaceAccessTokenStatus,
+      getBitbucketCodeReviewerReadiness,
+      loadBitbucketWorkspaceAuthorizationSnapshot,
+      readCachedBitbucketWorkspaceAccessTokenRepositories,
       refreshBitbucketWorkspaceAccessTokenRepositories,
       refreshBitbucketWorkspaceAccessTokenRepositoriesForMember,
     } = await import('./workspace-access-token-repository-cache'));
@@ -386,4 +407,124 @@ describe('Bitbucket parsed repository cache unit behavior', () => {
       expect(unchanged?.repositories).toEqual([CACHED_REPOSITORY]);
     }
   );
+
+  it('never projects repositories on bounded parsed-cache hits', async () => {
+    const integration = await insertIntegration(organization.id, user.id);
+    setCachedBitbucketRepositories(cacheKey({ integrationId: integration.id }), parsedValue());
+    const selectSpy = jest.spyOn(db, 'select');
+    try {
+      await expect(getBitbucketWorkspaceAccessTokenStatus(organization.id)).resolves.toMatchObject({
+        repositoryCache: { status: 'available' },
+      });
+      await expect(
+        readCachedBitbucketWorkspaceAccessTokenRepositories({
+          organizationId: organization.id,
+          expectedIntegrationId: integration.id,
+        })
+      ).resolves.toMatchObject({ status: 'available' });
+      await expect(
+        loadBitbucketWorkspaceAuthorizationSnapshot({
+          organizationId: organization.id,
+          userId: user.id,
+          expectedWorkspaceSlug: 'acme',
+        })
+      ).resolves.toMatchObject({
+        status: 'connected',
+        repositories: { status: 'available' },
+      });
+      await expect(getBitbucketCodeReviewerReadiness(organization.id)).resolves.toMatchObject({
+        ready: true,
+      });
+
+      assertNoRepositoryProjection(selectSpy.mock.calls);
+    } finally {
+      selectSpy.mockRestore();
+    }
+  });
+
+  it('never projects repositories on slug-mismatch snapshots or mismatched integration reads', async () => {
+    await insertIntegration(organization.id, user.id);
+    const selectSpy = jest.spyOn(db, 'select');
+    try {
+      await expect(
+        loadBitbucketWorkspaceAuthorizationSnapshot({
+          organizationId: organization.id,
+          userId: user.id,
+          expectedWorkspaceSlug: 'other',
+        })
+      ).resolves.toMatchObject({ status: 'connected', repositories: null });
+      await expect(
+        readCachedBitbucketWorkspaceAccessTokenRepositories({
+          organizationId: organization.id,
+          expectedIntegrationId: REFRESHED_REPOSITORY_UUID,
+        })
+      ).resolves.toEqual({ status: 'invalid_request' });
+
+      assertNoRepositoryProjection(selectSpy.mock.calls);
+    } finally {
+      selectSpy.mockRestore();
+    }
+  });
+
+  it('never projects repositories for unusable integrations', async () => {
+    await insertIntegration(organization.id, user.id);
+    await db.delete(platform_access_token_credentials);
+    const selectSpy = jest.spyOn(db, 'select');
+    try {
+      await expect(getBitbucketWorkspaceAccessTokenStatus(organization.id)).resolves.toMatchObject({
+        status: 'reconnect_required',
+      });
+      await expect(getBitbucketCodeReviewerReadiness(organization.id)).resolves.toMatchObject({
+        connected: false,
+        ready: false,
+      });
+      assertNoRepositoryProjection(selectSpy.mock.calls);
+    } finally {
+      selectSpy.mockRestore();
+    }
+  });
+
+  it('preserves the last successful cache when credentials are invalidated', async () => {
+    const integration = await insertIntegration(organization.id, user.id);
+    await db
+      .update(platform_integrations)
+      .set({
+        auth_invalid_at: '2026-06-24T09:00:00.000Z',
+        auth_invalid_reason: 'provider_rejected',
+      })
+      .where(eq(platform_integrations.id, integration.id));
+
+    await expect(getBitbucketWorkspaceAccessTokenStatus(organization.id)).resolves.toMatchObject({
+      status: 'reconnect_required',
+      recoveryAction: 'replace_token',
+      invalidatedAt: '2026-06-24T09:00:00.000Z',
+      repositoryCache: {
+        status: 'available',
+        repositories: [expect.objectContaining({ id: REPOSITORY_UUID })],
+        syncedAt: CACHED_AT,
+      },
+    });
+  });
+
+  it('never projects repositories for oversized stored lists', async () => {
+    const integration = await insertIntegration(organization.id, user.id);
+    const tooLong = Array.from({ length: 5001 }, (_, index) => ({
+      ...CACHED_REPOSITORY,
+      id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      full_name: `acme/repository-${index}`,
+    }));
+    await db
+      .update(platform_integrations)
+      .set({ repositories: tooLong })
+      .where(eq(platform_integrations.id, integration.id));
+    const selectSpy = jest.spyOn(db, 'select');
+    try {
+      await expect(getBitbucketWorkspaceAccessTokenStatus(organization.id)).resolves.toMatchObject({
+        repositoryCache: { status: 'uninitialized' },
+      });
+      assertNoRepositoryProjection(selectSpy.mock.calls);
+    } finally {
+      selectSpy.mockRestore();
+    }
+  });
 });

@@ -1177,7 +1177,9 @@ describe('model identifier discovery', () => {
       cloudAgentAuthority: { ...authority, organizationId },
     };
     await run('search_models', { query: model.id }, connection);
-    expect(fetchImpl.mock.calls[0]?.[0]).toBe('https://fixture.invalid/api/trpc/models.list');
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe(
+      'https://fixture.invalid/api/trpc/models.list?input=%7B%7D'
+    );
     expect(fetchImpl.mock.calls[0]?.[1]?.headers).toMatchObject({
       'x-kilocode-organizationid': organizationId,
     });
@@ -1195,7 +1197,7 @@ describe('model identifier discovery', () => {
     const result = await run('search_models', { query: 'OPUS4.6 claude' });
     expect(JSON.parse(result.text)).toEqual({ models: [opus], hasMore: false });
     expect(fetchImpl.mock.calls[0]).toEqual([
-      'https://fixture.invalid/api/trpc/models.list',
+      'https://fixture.invalid/api/trpc/models.list?input=%7B%7D',
       { method: 'GET', headers: { Accept: 'application/json', Authorization: auth.authorization } },
     ]);
   });

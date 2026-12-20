@@ -80,6 +80,7 @@ export type ToolCalledInput = {
   success: boolean;
   errorClass: string;
   latencyMs: number;
+  truncated?: boolean;
   schemaLocations?: string[];
   sessionHash?: string;
 };
@@ -226,6 +227,7 @@ export function toolCalledEvent(input: ToolCalledInput): McpAnalyticsEvent {
     latencyMs: input.latencyMs,
   };
   if (input.path !== undefined) properties['path'] = input.path;
+  if (input.truncated !== undefined) properties['truncated'] = input.truncated;
   const safeLocations = sanitizeSchemaLocations(input.schemaLocations);
   if (safeLocations !== undefined) properties['schemaLocations'] = safeLocations;
   if (input.sessionHash !== undefined) properties['sessionHash'] = input.sessionHash;

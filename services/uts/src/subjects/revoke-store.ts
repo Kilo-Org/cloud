@@ -1,5 +1,5 @@
 import { reasonAllowed, UTS_BOT_KEY_FLAGGED_GRACE_HOURS } from '@kilocode/uts-contracts';
-import { and, eq, gt, inArray, isNull, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, ne, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { writeAuditEvent, writeAuditEvents } from '../audit/write';
 import {
   endBrowserSessionGrants,
@@ -19,6 +19,7 @@ import {
   emailCodes,
   EMAIL_SIGN_IN_PURPOSES,
   gatePasses,
+  oidcTrustPolicies,
   orgBotKeys,
   personalAccessTokens,
   revocations,
@@ -195,6 +196,65 @@ export async function revokePats(
     ON CONFLICT (kind, subject_id) DO NOTHING`
     );
   return ended.length;
+}
+
+export async function revokeServiceAccountOidcPolicies(
+  tx: UtsDb,
+  subject: string,
+  orgId?: string
+): Promise<string[]> {
+  const policies = oidcTrustPolicies;
+  const revoked = await tx
+    .update(policies)
+    .set({ status: 'revoked', revokedAt: now, revokedBy: 'uts' })
+    .where(
+      and(
+        eq(policies.botUserId, subject),
+        eq(policies.status, 'active'),
+        orgId === undefined ? undefined : eq(policies.orgId, orgId)
+      )
+    )
+    .returning({ id: policies.id });
+  return revoked.map(row => row.id);
+}
+
+export async function revokeServiceAccountBotKeys(
+  tx: UtsDb,
+  subject: string,
+  options: { environment: string; reason: string; orgId?: string }
+): Promise<string[]> {
+  const keys = orgBotKeys;
+  const revoked = await tx
+    .update(keys)
+    .set({ status: 'revoked', revokedAt: now })
+    .where(
+      and(
+        eq(keys.botUserId, subject),
+        ne(keys.status, 'revoked'),
+        options.orgId === undefined ? undefined : eq(keys.orgId, options.orgId)
+      )
+    )
+    .returning({ id: keys.id, org: keys.orgId, tokenHash: keys.tokenHash });
+  if (revoked.length !== 0)
+    await writeAuditEvents(
+      tx,
+      revoked.map(({ id, org, tokenHash }) => ({
+        environment: options.environment,
+        accountId: subject,
+        type: 'ai.kilo.uts.bot_key.revoked',
+        classUid: 6003,
+        activityId: 4,
+        outcome: 'success',
+        actor: { kind: 'system' as const, id: 'uts' },
+        attributes: {
+          botKeyId: id,
+          botKeyRef: base64url(tokenHash).slice(0, 8),
+          org,
+          reason: options.reason,
+        },
+      }))
+    );
+  return revoked.map(row => row.id);
 }
 
 export async function flagBotKeys(
@@ -393,6 +453,7 @@ export async function revokeEverything(
   const grantFeedIds: string[] = [];
   const thirdPartyFeedIds: string[] = [];
   const patIds: string[] = [];
+  const serviceAccount = subject.startsWith('bot-sa-');
 
   const browserSessionGrants = await endBrowserSessionGrants(
     tx,
@@ -405,7 +466,12 @@ export async function revokeEverything(
   const thirdPartyFamilies = (
     await revokeThirdPartyFamilies(
       tx,
-      eq(thirdPartyGrantFamilies.accountId, subject),
+      serviceAccount
+        ? or(
+            eq(thirdPartyGrantFamilies.accountId, subject),
+            eq(thirdPartyGrantFamilies.serviceAccountId, subject)
+          )!
+        : eq(thirdPartyGrantFamilies.accountId, subject),
       reason,
       feedMode,
       thirdPartyFeedIds
@@ -417,12 +483,31 @@ export async function revokeEverything(
   const pats = patIds.length;
   const flaggedBotKeys = await flagBotKeys(tx, subject, environment, botKeyReason);
   const policies = await revokeCiTrustPolicies(tx, subject);
+  const oidcPolicyIds = serviceAccount ? await revokeServiceAccountOidcPolicies(tx, subject) : [];
+  grantFeedIds.push(...oidcPolicyIds);
+  const serviceAccountBotKeyIds = serviceAccount
+    ? await revokeServiceAccountBotKeys(tx, subject, { environment, reason: botKeyReason })
+    : [];
   const c = authorizationCodes;
-  const removed = await tx.delete(c).where(and(eq(c.accountId, subject), eq(c.status, 'issued')));
+  const removed = await tx
+    .delete(c)
+    .where(
+      and(
+        serviceAccount
+          ? or(eq(c.accountId, subject), eq(c.serviceAccountId, subject))
+          : eq(c.accountId, subject),
+        eq(c.status, 'issued')
+      )
+    );
   const signInCodes =
     context.consumeEmailCodes === false ? 0 : await consumeSignInEmailCodes(tx, subject);
   const consent = thirdPartyConsents;
-  const activeConsents = and(eq(consent.accountId, subject), eq(consent.status, 'active'));
+  const activeConsents = and(
+    serviceAccount
+      ? or(eq(consent.accountId, subject), eq(consent.serviceAccountId, subject))
+      : eq(consent.accountId, subject),
+    eq(consent.status, 'active')
+  );
   // Erasure cascades to consents. Updating them first queues a deferred check whose family
   // lookup needs columns the restricted mirror role cannot read.
   const consents =
@@ -447,6 +532,10 @@ export async function revokeEverything(
     feedParts.push(sql`
       SELECT 'pat'::uts.revocation_kind, id, now() + interval '15 minutes'
       FROM unnest(${sql.param(patIds)}::text[]) AS ids(id)`);
+  if (serviceAccountBotKeyIds.length !== 0)
+    feedParts.push(sql`
+      SELECT 'bot_key'::uts.revocation_kind, id, now() + interval '15 minutes'
+      FROM unnest(${sql.param(serviceAccountBotKeyIds)}::text[]) AS ids(id)`);
   if (feedParts.length !== 0)
     await tx.execute(sql`
       INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
@@ -489,6 +578,9 @@ export async function revokeEverything(
     authorizationCodes: removed.rowCount,
     signInCodes,
     consents,
+    ...(serviceAccount
+      ? { oidcTrustPolicies: oidcPolicyIds.length, revokedBotKeys: serviceAccountBotKeyIds.length }
+      : {}),
   };
 }
 
@@ -580,6 +672,49 @@ async function applyUnheld(
     VALUES (${subject}, ${dbOperation}, ${reason}, ${version}, ${operationId})
   `;
   if (!account) {
+    if (subject.startsWith('bot-sa-')) {
+      if (operation === 'revoke') {
+        const deleting = reason === 'account_deleted';
+        const block = reason === 'access_block';
+        const revokeReason = block
+          ? 'account_blocked'
+          : reason === 'account_reset'
+            ? 'account_reset'
+            : deleting
+              ? 'account_deleted'
+              : 'account_recovery';
+        const keep = deleting ? 1440 : 70;
+        const counts = await revokeEverything(
+          tx,
+          subject,
+          revokeReason,
+          keep,
+          { environment: input.environment, botKeyReason: reason },
+          feedMode
+        );
+        if (block || deleting) await blockInFeed(tx, subject, keep);
+        const feedEntries = await feedEntriesOfTransaction(tx);
+        await audit(tx, input, 'subject.revoked', 3001, 99, counts);
+        await recordOperation(tx, operationId, dbOperation, subject, sourceVersion, feedEntries);
+        return { outcome: 'applied', feedEntries };
+      }
+      if (operation === 'revoke-api-credentials') {
+        const keys = await revokeServiceAccountBotKeys(tx, subject, {
+          environment: input.environment,
+          reason,
+        });
+        if (keys.length !== 0)
+          await tx.execute(sql`INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
+            SELECT 'bot_key', id, now() + interval '15 minutes'
+            FROM unnest(${sql.param(keys)}::text[]) AS ids(id)
+            ON CONFLICT (kind, subject_id) DO NOTHING`);
+        const feedEntries = await feedEntriesOfTransaction(tx);
+        if (keys.length !== 0)
+          await audit(tx, input, 'api_credentials.revoked', 6003, 4, { botKeys: keys.length });
+        await recordOperation(tx, operationId, dbOperation, subject, sourceVersion, feedEntries);
+        return { outcome: keys.length !== 0 ? 'applied' : 'already_applied', feedEntries };
+      }
+    }
     const [deleted] = await tx
       .select({ subject: tombstones.subject })
       .from(tombstones)
@@ -702,8 +837,16 @@ async function applyUnheld(
       classUid = 6003;
       activityId = 4;
       const count = await revokePats(tx, subject, 'staff_api_reset');
-      counts = { pats: count };
-      changed = count > 0;
+      const keys = subject.startsWith('bot-sa-')
+        ? await revokeServiceAccountBotKeys(tx, subject, { environment: input.environment, reason })
+        : [];
+      if (keys.length !== 0)
+        await tx.execute(sql`INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
+          SELECT 'bot_key', id, now() + interval '15 minutes'
+          FROM unnest(${sql.param(keys)}::text[]) AS ids(id)
+          ON CONFLICT (kind, subject_id) DO NOTHING`);
+      counts = { pats: count, ...(keys.length === 0 ? {} : { botKeys: keys.length }) };
+      changed = count > 0 || keys.length > 0;
       break;
     }
   }

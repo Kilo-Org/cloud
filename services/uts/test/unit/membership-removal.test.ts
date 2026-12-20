@@ -13,6 +13,7 @@ type Query = {
   text: string;
   params: unknown[];
   whereSql?: string;
+  setValues?: Row;
   orderSql?: string;
   lockSql?: string;
 };
@@ -24,13 +25,14 @@ const hoisted = vi.hoisted(() => ({
   deleteQueues: new Map<string, Row[][]>(),
   insertQueues: new Map<string, Row[][]>(),
   worktreeRows: [] as Row[],
+  lockAccountRows: [] as Row[],
   feedEntries: [] as unknown[],
   recordedOperations: [] as unknown[][],
 }));
 
 vi.mock('../../src/subjects/authority-locks', () => ({
   lockSubject: async () => undefined,
-  lockAccount: async () => [{ id: 'acct-1', status: 'active' }],
+  lockAccount: async () => hoisted.lockAccountRows,
 }));
 
 vi.mock('../../src/subjects/held-effects', () => ({
@@ -101,8 +103,10 @@ function compileWhere(condition: unknown): { sql: string; params: unknown[] } {
 function updateBuilder(table: unknown) {
   const name = tableName(table);
   let where: unknown;
+  let setValues: Row | undefined;
   const builder = {
-    set(_values: unknown) {
+    set(values: unknown) {
+      setValues = values as Row;
       return builder;
     },
     where(condition: unknown) {
@@ -120,6 +124,7 @@ function updateBuilder(table: unknown) {
         text: `update "uts"."${name}"${compiled.sql ? ` where ${compiled.sql}` : ''}`,
         params: compiled.params,
         whereSql: compiled.sql,
+        setValues,
       });
       const queue = hoisted.updateQueues.get(name) ?? [];
       const rows = queue.length === 0 ? [] : (queue.shift() ?? []);
@@ -261,6 +266,7 @@ function reset(): void {
   hoisted.deleteQueues.clear();
   hoisted.insertQueues.clear();
   hoisted.worktreeRows = [];
+  hoisted.lockAccountRows = [{ id: 'acct-1', status: 'active' }];
   hoisted.recordedOperations.length = 0;
   hoisted.feedEntries = [
     { kind: 'grant', id: 'feed-1', revokedBefore: null, revokedAt: 1, expiresAt: 2 },
@@ -354,6 +360,54 @@ function setupRemoved(n: number) {
   hoisted.worktreeRows = range(n).map(i => ({ id: `wt-${i}` }));
 }
 
+const SERVICE_ACCOUNT = 'bot-sa-00000000-0000-4000-8000-000000000001';
+
+function setupServiceAccountRemoved(n: number) {
+  reset();
+  hoisted.lockAccountRows = [];
+  const saFamilyRows = range(n).map(i => ({
+    id: `safam-${i}`,
+    accountId: `acct-${i}`,
+    clientId: `tp-client-${i}`,
+  }));
+  const saConsentRows = range(n).map(i => ({ id: `saconsent-${i}` }));
+  const saConsentFamilyRows = range(n).map(i => ({ id: `sacfam-${i}` }));
+  const codeRows = range(n).map(i => ({ codeHash: `code-${i}` }));
+  const oidcRows = range(n).map(i => ({ id: `oidc-${i}` }));
+  const keyRows = range(n).map(i => ({
+    id: `sa-key-${i}`,
+    org: ORG,
+    tokenHash: new Uint8Array(32).fill(i + 1),
+  }));
+  hoisted.updateQueues.set('personal_access_tokens', [[]]);
+  hoisted.updateQueues.set('third_party_consents', [[], saConsentRows]);
+  hoisted.updateQueues.set('third_party_grant_families', [saFamilyRows, saConsentFamilyRows]);
+  hoisted.updateQueues.set('oidc_trust_policies', [oidcRows]);
+  hoisted.updateQueues.set('org_bot_keys', [keyRows]);
+  hoisted.updateQueues.set('ci_trust_policies', [[]]);
+  hoisted.updateQueues.set('workflow_grants', [[]]);
+  hoisted.updateQueues.set('session_ingest_runtime_parents', [[]]);
+  hoisted.updateQueues.set('workspace_sidebar_grants', [[]]);
+  hoisted.updateQueues.set('sandbox_grants', [[]]);
+  hoisted.deleteQueues.set('runtime_delegations', [[]]);
+  hoisted.deleteQueues.set('authorization_codes', [codeRows]);
+  hoisted.selectResponses.set('third_party_grant_families', (query: Query) => {
+    if (query.text.includes('consent_id')) return saConsentFamilyRows;
+    if (query.text.includes('service_account_id')) return saFamilyRows;
+    return [];
+  });
+  hoisted.selectResponses.set('third_party_consents', (query: Query) =>
+    query.text.includes('service_account_id') ? saConsentRows : []
+  );
+  hoisted.worktreeRows = [];
+  return { saFamilyRows, saConsentRows, saConsentFamilyRows, codeRows, oidcRows, keyRows };
+}
+
+function serviceAccountRemoval() {
+  const removal = input('removed');
+  return { ...removal, request: { ...removal.request, subject: SERVICE_ACCOUNT } };
+}
+
 function setupDemoted(n: number, elevated: number) {
   reset();
   const workflowRows = range(n).map(i => ({
@@ -412,6 +466,112 @@ function isFeedWrite(query: Query): boolean {
 beforeEach(reset);
 
 describe('syncMembershipRemoval', () => {
+  it('keeps no_subject for an unknown human subject', async () => {
+    reset();
+    hoisted.lockAccountRows = [];
+    const result = await syncMembershipRemoval(tx, input('removed'));
+    expect(result).toEqual({ outcome: 'no_subject', feedEntries: [] });
+  });
+
+  it('revokes managed service account delegated grants, OIDC policies, and bot keys', async () => {
+    const { oidcRows, keyRows } = setupServiceAccountRemoved(2);
+
+    const result = await syncMembershipRemoval(tx, serviceAccountRemoval());
+
+    expect(result).toEqual({ outcome: 'applied', feedEntries: hoisted.feedEntries });
+
+    const codeDelete = hoisted.queries.find(
+      query => query.kind === 'delete' && query.table === 'authorization_codes'
+    );
+    expect(codeDelete?.whereSql).toMatch(/service_account_id/i);
+    expect(codeDelete?.whereSql).toMatch(/org_id/i);
+    expect(codeDelete?.whereSql).toMatch(/status/i);
+    expect(codeDelete?.params).toEqual(expect.arrayContaining([SERVICE_ACCOUNT, ORG]));
+
+    const familySelects = hoisted.queries.filter(
+      query => query.kind === 'select' && query.table === 'third_party_grant_families'
+    );
+    expect(
+      familySelects.some(
+        query =>
+          query.whereSql?.includes('service_account_id') &&
+          query.whereSql?.includes('org_id') &&
+          query.params.includes(SERVICE_ACCOUNT) &&
+          query.params.includes(ORG)
+      )
+    ).toBe(true);
+
+    const consentUpdate = hoisted.queries.find(
+      query =>
+        query.kind === 'update' &&
+        query.table === 'third_party_consents' &&
+        query.whereSql?.includes('service_account_id')
+    );
+    expect(consentUpdate?.whereSql).toMatch(/org_id/i);
+    expect(consentUpdate?.whereSql).toMatch(/status/i);
+    expect(consentUpdate?.params).toEqual(expect.arrayContaining([SERVICE_ACCOUNT, ORG]));
+
+    const oidcUpdate = hoisted.queries.find(
+      query => query.kind === 'update' && query.table === 'oidc_trust_policies'
+    );
+    expect(oidcUpdate?.whereSql).toMatch(/bot_user_id/i);
+    expect(oidcUpdate?.whereSql).toMatch(/org_id/i);
+    expect(oidcUpdate?.whereSql).toMatch(/status/i);
+    expect(oidcUpdate?.params).toEqual(expect.arrayContaining([SERVICE_ACCOUNT, ORG]));
+    expect(oidcUpdate?.setValues).toMatchObject({ status: 'revoked', revokedBy: 'uts' });
+    expect(oidcUpdate?.setValues?.revokedAt).toBeDefined();
+
+    const keyUpdate = hoisted.queries.find(
+      query =>
+        query.kind === 'update' &&
+        query.table === 'org_bot_keys' &&
+        query.whereSql?.includes('bot_user_id')
+    );
+    expect(keyUpdate?.whereSql).toMatch(/org_id/i);
+    expect(keyUpdate?.whereSql).toMatch(/status/i);
+    expect(keyUpdate?.params).toEqual(expect.arrayContaining([SERVICE_ACCOUNT, ORG]));
+    expect(keyUpdate?.setValues).toMatchObject({ status: 'revoked' });
+    expect(keyUpdate?.setValues?.revokedAt).toBeDefined();
+
+    const keyAudits = auditEvents().filter(event => event.type === 'ai.kilo.uts.bot_key.revoked');
+    expect(keyAudits.map(event => event.attributes.botKeyId)).toEqual(keyRows.map(row => row.id));
+
+    const combinedFeed = hoisted.queries.find(
+      query =>
+        query.kind === 'execute' &&
+        /insert\s+into\s+"uts"\."revocations"/i.test(query.text) &&
+        /'grant'/i.test(query.text)
+    );
+    expect(combinedFeed?.text).toMatch(
+      /select 'bot_key'::uts\.revocation_kind, id, now\(\) \+ interval '15 minutes'/i
+    );
+    expect(combinedFeed?.text).toMatch(
+      /select 'grant'::uts\.revocation_kind, id, now\(\) \+ interval '20 minutes'/i
+    );
+    const combinedParams = JSON.stringify(combinedFeed?.params);
+    for (const row of oidcRows) expect(combinedParams).toContain(row.id);
+    for (const row of keyRows) expect(combinedParams).toContain(row.id);
+
+    const thirdPartyFeed = hoisted.queries.find(
+      query =>
+        query.kind === 'execute' &&
+        /insert\s+into\s+"uts"\."revocations"/i.test(query.text) &&
+        /'third_party_family'/i.test(query.text)
+    );
+    const thirdPartyParams = JSON.stringify(thirdPartyFeed?.params);
+    expect(thirdPartyParams).toContain('safam-0');
+    expect(thirdPartyParams).toContain('sacfam-0');
+
+    const orgEvent = auditEvents().find(event => event.type === 'ai.kilo.uts.org_member.removed');
+    expect(orgEvent?.attributes).toMatchObject({
+      revokedServiceAccountCodes: 2,
+      revokedServiceAccountFamilies: 2,
+      revokedServiceAccountConsents: 2,
+      revokedOidcTrustPolicies: 2,
+      revokedBotKeys: 2,
+    });
+  });
+
   it('keeps the SQL statement count independent of the number of revoked rows', async () => {
     setupRemoved(1);
     await syncMembershipRemoval(tx, input('removed'));

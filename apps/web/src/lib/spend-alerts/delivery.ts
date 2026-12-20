@@ -7,6 +7,7 @@ import { sendSpendAlertEmail } from '@kilocode/web-shared/lib/email';
 import { dispatchSpendAlertPush } from '@kilocode/web-shared/lib/notifications-worker-client';
 import {
   authorizedBillingContactsForOrganizations,
+  canonicalOrganizationId,
   parseSpendAlertScopeKey,
   type SpendAlertRecipients,
   type SpendAlertRuleKind,
@@ -154,7 +155,10 @@ function safeDeliveryErrorCode(error: string, channel: SpendAlertChannel | null)
 
 const ORGANIZATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** Per-batch organization names and authorized billing contacts, keyed by organization id. */
+/**
+ * Per-batch organization names and authorized billing contacts, keyed by
+ * canonical organization id.
+ */
 type ResolvedOrganizationScopes = {
   names: Map<string, string>;
   contacts: Map<string, SpendAlertRecipients>;
@@ -167,7 +171,9 @@ type ResolvedOrganizationScopes = {
  * regardless of how many rows or channels name the same organization. Invalid
  * uuid scope keys are skipped here so one malformed row cannot reject the
  * query for the rest of the batch; that row resolves to no contacts and a
- * fallback name when delivered.
+ * fallback name when delivered. If either query fails the caller falls back to
+ * per-row resolution so the failure is isolated to the organization rows that
+ * need it instead of aborting the whole batch.
  */
 async function resolveOrganizationScopes(
   database: Db,
@@ -177,7 +183,7 @@ async function resolveOrganizationScopes(
   for (const row of rows) {
     const scope = parseSpendAlertScopeKey(row.scope_key);
     if (scope?.type === 'organization' && ORGANIZATION_ID_PATTERN.test(scope.organizationId)) {
-      organizationIds.add(scope.organizationId);
+      organizationIds.add(canonicalOrganizationId(scope.organizationId));
     }
   }
 
@@ -193,7 +199,7 @@ async function resolveOrganizationScopes(
     authorizedBillingContactsForOrganizations(database, ids),
   ]);
   for (const organization of organizationRows) {
-    names.set(organization.id, organization.name);
+    names.set(canonicalOrganizationId(organization.id), organization.name);
   }
   return { names, contacts };
 }
@@ -204,7 +210,9 @@ function resolveSpendAlertScopeName(
   organizationNames: Map<string, string>
 ): string {
   if (scope.type === 'personal') return 'Your account';
-  return organizationNames.get(scope.organizationId) ?? 'Your organization';
+  return (
+    organizationNames.get(canonicalOrganizationId(scope.organizationId)) ?? 'Your organization'
+  );
 }
 
 /**
@@ -391,11 +399,16 @@ async function rescheduleRetryableSpendAlertDelivery(
 /**
  * The recipients a claimed row may still reach. The sweep resolved them when it
  * enqueued the alert, and the drain can send the row up to an hour later (the
- * retry backoff), so an organization delivery re-resolves the scope's current
- * contacts and keeps the intersection: a member removed in between must not
- * receive the organization's spend. The snapshot is only narrowed, never
- * widened — someone added after the alert was decided was not part of that
- * decision. A personal scope has no access to lose, so its snapshot stands.
+ * retry backoff), so an organization delivery narrows the snapshot to the
+ * scope's current contacts and keeps the intersection: a member removed before
+ * the batch's contacts are resolved must not receive the organization's spend.
+ * The snapshot is only narrowed, never widened — someone added after the alert
+ * was decided was not part of that decision. Contacts are resolved once per
+ * claimed batch so rows sharing an organization share one lookup; a member
+ * removed after that resolution but before a later row in the same batch sends
+ * can still receive that batch's alert, bounded by the batch size, and the next
+ * drain re-resolves. A personal scope has no access to lose, so its snapshot
+ * stands.
  */
 function currentRecipients(
   scope: SpendAlertScope,
@@ -405,7 +418,10 @@ function currentRecipients(
   if (scope.type !== 'organization') {
     return stored;
   }
-  const current = organizationContacts.get(scope.organizationId) ?? { userIds: [], emails: [] };
+  const current = organizationContacts.get(canonicalOrganizationId(scope.organizationId)) ?? {
+    userIds: [],
+    emails: [],
+  };
   const userIds = new Set(current.userIds);
   const emails = new Set(current.emails);
   return {
@@ -554,7 +570,7 @@ async function deliverClaimedSpendAlertRow(
   database: Db,
   deps: SpendAlertDeliveryDeps,
   row: ClaimedSpendAlertDelivery,
-  resolvedOrganizationScopes: ResolvedOrganizationScopes
+  resolvedOrganizationScopes: ResolvedOrganizationScopes | null
 ): Promise<SpendAlertDeliveryOutcome> {
   // The batch claim's lease was stamped for the whole batch. Re-assert it for
   // this row before sending, and skip the row when another drain already owns
@@ -563,7 +579,8 @@ async function deliverClaimedSpendAlertRow(
   if (!owned) return { kind: 'skipped' };
 
   try {
-    await deliverClaimedSpendAlertDelivery(deps, row, resolvedOrganizationScopes);
+    const scopes = resolvedOrganizationScopes ?? (await resolveOrganizationScopes(database, [row]));
+    await deliverClaimedSpendAlertDelivery(deps, row, scopes);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (error instanceof SpendAlertDeliveryUndeliverableError) {
@@ -638,7 +655,14 @@ export async function drainPendingSpendAlertDeliveries(
   const summary: SpendAlertDeliverySummary = { claimed: rows.length, delivered: 0, failed: [] };
   if (rows.length === 0) return summary;
 
-  const resolvedOrganizationScopes = await resolveOrganizationScopes(database, rows);
+  let resolvedOrganizationScopes: ResolvedOrganizationScopes | null = null;
+  try {
+    resolvedOrganizationScopes = await resolveOrganizationScopes(database, rows);
+  } catch {
+    // Fall back to per-row resolution in the workers below so a lookup failure
+    // only reschedules the organization rows that need it and personal rows in
+    // the same batch still deliver.
+  }
 
   const outcomes: (SpendAlertDeliveryOutcome | undefined)[] = new Array(rows.length);
   let nextIndex = 0;

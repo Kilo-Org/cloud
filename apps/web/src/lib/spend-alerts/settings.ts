@@ -361,30 +361,43 @@ export async function authorizedBillingContacts(
     };
   }
 
-  const contacts = await authorizedBillingContactsForOrganizations(database, [
-    scope.organizationId,
-  ]);
-  return contacts.get(scope.organizationId) ?? { userIds: [], emails: [] };
+  const organizationId = canonicalOrganizationId(scope.organizationId);
+  const contacts = await authorizedBillingContactsForOrganizations(database, [organizationId]);
+  return contacts.get(organizationId) ?? { userIds: [], emails: [] };
 }
 
 const ORGANIZATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
+ * Postgres returns `uuid` columns in canonical lowercase. Normalize valid UUID
+ * inputs to the same casing for map keys and lookups, so an uppercase scope id
+ * does not miss rows the database returned in lowercase.
+ */
+export function canonicalOrganizationId(organizationId: string): string {
+  return ORGANIZATION_ID_PATTERN.test(organizationId)
+    ? organizationId.toLowerCase()
+    : organizationId;
+}
+
+/**
  * Resolves {@link authorizedBillingContacts} for a batch of organization ids in
- * one query. The result is keyed by organization id, and every requested id maps
- * to an entry (empty when the organization has no authorized contacts), so the
- * caller can look contacts up without checking for a missing key. Ids that are
- * not UUIDs are left empty rather than sent to Postgres, where one malformed
- * uuid in an `IN` list would reject the whole batch.
+ * one query. The result is keyed by canonical organization id (valid UUIDs
+ * lowercased), and every requested id maps to an entry (empty when the
+ * organization has no authorized contacts), so the caller can look contacts up
+ * without checking for a missing key. Ids that are not UUIDs are left empty
+ * rather than sent to Postgres, where one malformed uuid in an `IN` list would
+ * reject the whole batch.
  */
 export async function authorizedBillingContactsForOrganizations(
   database: DbOrTx,
   organizationIds: string[]
 ): Promise<Map<string, SpendAlertRecipients>> {
   const contactsByOrganizationId = new Map<string, SpendAlertRecipients>();
-  const organizationIdSet = new Set(organizationIds);
-  for (const organizationId of organizationIdSet) {
-    contactsByOrganizationId.set(organizationId, { userIds: [], emails: [] });
+  const organizationIdSet = new Set<string>();
+  for (const organizationId of organizationIds) {
+    const canonicalId = canonicalOrganizationId(organizationId);
+    organizationIdSet.add(canonicalId);
+    contactsByOrganizationId.set(canonicalId, { userIds: [], emails: [] });
   }
 
   const validOrganizationIds = [...organizationIdSet].filter(organizationId =>

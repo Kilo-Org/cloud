@@ -629,6 +629,67 @@ describe('drainPendingSpendAlertDeliveries', () => {
     expect(pushedB[0]?.scopeName).toBe('Spend alert batch B');
   });
 
+  it('resolves an uppercase organization scope id to its contact and name', async () => {
+    const owner = await insertTestUser({
+      google_user_email: `sa-drain-uppercase-${Date.now()}@example.com`,
+    });
+    const organization = await createOrganization('Spend alert uppercase drain', owner.id);
+    createdOrganizationIds.push(organization.id);
+    const id = await insertDelivery({
+      scope_key: organizationScopeKey(organization.id.toUpperCase()),
+      recipients: { userIds: [owner.id], emails: [owner.google_user_email] },
+    });
+    const { deps, emails } = recordingDeps();
+
+    await drainPendingSpendAlertDeliveries(db, deps, { limit: 10 });
+
+    const emailed = emails.filter(input => input.scopeId === organization.id.toUpperCase());
+    expect(emailed).toHaveLength(1);
+    expect(emailed[0]?.scopeName).toBe('Spend alert uppercase drain');
+    expect(emailed[0]?.to).toEqual([owner.google_user_email]);
+    expect((await readDelivery(id))?.status).toBe('sent');
+  });
+
+  it('isolates batch organization lookup failures to the rows that need them', async () => {
+    const owner = await insertTestUser({
+      google_user_email: `sa-drain-lookup-failure-${Date.now()}@example.com`,
+    });
+    const organization = await createOrganization('Spend alert lookup failure', owner.id);
+    createdOrganizationIds.push(organization.id);
+    const orgDeliveryId = await insertDelivery({
+      scope_key: organizationScopeKey(organization.id),
+      recipients: { userIds: [owner.id], emails: [owner.google_user_email] },
+    });
+    const personalDeliveryId = await insertDelivery({ channel: 'email' });
+    const { deps, emails } = recordingDeps();
+
+    const originalQuery = db.$client.query.bind(db.$client) as (...args: unknown[]) => unknown;
+    const querySpy = jest.spyOn(db.$client, 'query').mockImplementation(((...args: unknown[]) => {
+      if (sqlText(args[0]).includes('organizations')) {
+        return Promise.reject(new Error('organizations lookup unavailable'));
+      }
+      return originalQuery(...args);
+    }) as never);
+    try {
+      const summary = await drainPendingSpendAlertDeliveries(db, deps, { limit: 20 });
+      expect(summary.failed).toContainEqual({
+        deliveryId: orgDeliveryId,
+        channel: 'email',
+        error: 'spend_alert_email_delivery_failed',
+      });
+    } finally {
+      querySpy.mockRestore();
+    }
+
+    expect(emails.some(input => input.scopeId === OWNER_USER_ID)).toBe(true);
+    expect(emails.some(input => input.scopeId === organization.id)).toBe(false);
+    expect((await readDelivery(personalDeliveryId))?.status).toBe('sent');
+    const failedOrgRow = await readDelivery(orgDeliveryId);
+    expect(failedOrgRow?.status).toBe('pending');
+    expect(failedOrgRow?.attempt_count).toBe(1);
+    expect(failedOrgRow?.last_error_redacted).toBe('spend_alert_email_delivery_failed');
+  });
+
   it('does not let a malformed organization scope poison valid rows in the batch', async () => {
     const owner = await insertTestUser({
       google_user_email: `sa-drain-invalid-scope-${Date.now()}@example.com`,

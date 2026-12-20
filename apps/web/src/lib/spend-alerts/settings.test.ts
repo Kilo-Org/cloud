@@ -527,6 +527,27 @@ describe('authorizedBillingContacts', () => {
     expect(contacts).toEqual({ userIds: [owner.id], emails: [owner.google_user_email] });
   });
 
+  it('resolves contacts for an uppercase organization id', async () => {
+    const owner = await insertTestUser({
+      google_user_email: `sa-uppercase-${Date.now()}@example.com`,
+    });
+    const organization = await createOrganization('Spend alert uppercase', owner.id);
+    createdOrganizationIds.push(organization.id);
+    const uppercaseId = organization.id.toUpperCase();
+
+    const single = await authorizedBillingContacts(db, {
+      type: 'organization',
+      organizationId: uppercaseId,
+    });
+    expect(single).toEqual({ userIds: [owner.id], emails: [owner.google_user_email] });
+
+    const batch = await authorizedBillingContactsForOrganizations(db, [uppercaseId]);
+    expect(batch.get(organization.id)).toEqual({
+      userIds: [owner.id],
+      emails: [owner.google_user_email],
+    });
+  });
+
   it('resolves authorized contacts for a batch of organizations without cross-organization leakage', async () => {
     const ownerA = await insertTestUser({
       google_user_email: `sa-batch-owner-a-${Date.now()}@example.com`,

@@ -123,7 +123,8 @@ describe('service fee tax input', () => {
     ]);
   });
 
-  test('expires cached tax_behavior after its TTL', async () => {
+  test('expires cached tax_behavior after its 5 minute TTL', async () => {
+    const ttlMs = 5 * 60 * 1000;
     let now = 1_000_000;
     jest.spyOn(Date, 'now').mockImplementation(() => now);
     const retrieve = jest.fn<StripePriceTaxReader['prices']['retrieve']>(async id => ({
@@ -142,7 +143,14 @@ describe('service fee tax input', () => {
     });
     expect(retrieve).toHaveBeenCalledTimes(1);
 
-    now += 24 * 60 * 60 * 1000;
+    now += ttlMs - 1;
+    await resolveServiceFeeTaxInput({
+      principal: { kind: 'price', priceId: 'price_ttl' },
+      stripe,
+    });
+    expect(retrieve).toHaveBeenCalledTimes(1);
+
+    now += 2;
     await resolveServiceFeeTaxInput({
       principal: { kind: 'price', priceId: 'price_ttl' },
       stripe,

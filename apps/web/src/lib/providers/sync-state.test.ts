@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from '@jest/globals';
+import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { ai_gateway_sync_providers_state } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { eq } from 'drizzle-orm';
@@ -74,5 +74,18 @@ describe('recordSyncCompleted', () => {
 
     const state = await readSyncState();
     expect(new Date(state.last_completed_at ?? '').toISOString()).toBe(later);
+  });
+
+  it('records completion with a single atomic upsert instead of a transaction', async () => {
+    const transactionSpy = jest.spyOn(db, 'transaction');
+    try {
+      const completedAt = await recordSyncCompleted('providers');
+
+      expect(transactionSpy).not.toHaveBeenCalled();
+      const state = await readSyncState();
+      expect(new Date(state.last_completed_at ?? '').toISOString()).toBe(completedAt);
+    } finally {
+      transactionSpy.mockRestore();
+    }
   });
 });

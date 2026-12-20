@@ -192,8 +192,14 @@ async function readAttachmentUrl(
     return undefined;
   }
 
-  const contentType = response.headers.get('content-type') ?? '';
-  if (contentType.includes('text/html')) {
+  const mediaType =
+    (response.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+  if (
+    mediaType === 'text/html' ||
+    mediaType === 'application/json' ||
+    mediaType === 'text/json' ||
+    mediaType.endsWith('+json')
+  ) {
     await response.body?.cancel().catch(() => undefined);
     return undefined;
   }

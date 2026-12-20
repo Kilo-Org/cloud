@@ -2,6 +2,7 @@
 import {
   type AuditDetail,
   type AuditModeField,
+  type AuditRoleTag,
   parseAuditDetail,
 } from '@kilocode/app-shared/organizations';
 import { type TFunction } from 'i18next';
@@ -80,7 +81,6 @@ type AuditTemplates = {
   ) => Render | undefined;
 };
 
-type AuditRole = 'owner' | 'admin' | 'billing_manager' | 'member';
 type AuditPlatform = 'github' | 'gitlab' | 'bitbucket';
 type AuditRegion = 'us' | 'eu' | 'au' | 'jp';
 type AuditDataCollection = 'allowed' | 'denied' | 'followSetting';
@@ -96,7 +96,7 @@ const ROLE_KEYS = {
   admin: 'organization.auditLog.detail.role.admin',
   billing_manager: 'organization.auditLog.detail.role.billing_manager',
   member: 'organization.auditLog.detail.role.member',
-} as const satisfies Record<AuditRole, string>;
+} as const satisfies Record<AuditRoleTag, string>;
 
 const FIELD_KEYS = {
   name: 'organization.auditLog.detail.field.name',

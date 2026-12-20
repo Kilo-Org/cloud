@@ -3,7 +3,10 @@ import {
   CUSTOM_ROUTER_MODEL_PREFIX,
   ORG_CUSTOM_ROUTER_MODEL_PREFIX,
 } from '@kilocode/app-shared/organizations/model-access';
-import { ENKRYPT_PII_GROUPS as APP_SHARED_ENKRYPT_PII_GROUPS } from '@kilocode/app-shared/organizations';
+import {
+  ENKRYPT_PII_GROUPS as APP_SHARED_ENKRYPT_PII_GROUPS,
+  ORGANIZATION_ROLES as APP_SHARED_ORGANIZATION_ROLES,
+} from '@kilocode/app-shared/organizations';
 import {
   ENKRYPT_DETECTOR_IDS as USAGE_CONTRACT_ENKRYPT_DETECTOR_IDS,
   ENKRYPT_GUARDRAIL_DECISIONS as USAGE_CONTRACT_ENKRYPT_GUARDRAIL_DECISIONS,
@@ -37,6 +40,7 @@ import {
   ReasoningEffortSchema,
   OrganizationAutoModelSettingsSchema,
   OrganizationBrowserAllowedOriginSchema,
+  ORGANIZATION_ROLES,
   OrganizationSettingsSchema,
   normalizeOrganizationBrowserOrigin,
 } from './schema-types';
@@ -1615,5 +1619,11 @@ describe('Enkrypt guardrail contracts', () => {
   it('re-exports the canonical PII groups by reference', () => {
     expect(ENKRYPT_PII_GROUPS).toBe(APP_SHARED_ENKRYPT_PII_GROUPS);
     expect(EnkryptPiiGroupSchema.options).toEqual([...APP_SHARED_ENKRYPT_PII_GROUPS]);
+  });
+});
+
+describe('organization role contract', () => {
+  it('re-exports the canonical role list by reference', () => {
+    expect(ORGANIZATION_ROLES).toBe(APP_SHARED_ORGANIZATION_ROLES);
   });
 });

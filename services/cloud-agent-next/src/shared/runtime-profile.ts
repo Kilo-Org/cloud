@@ -1,5 +1,5 @@
 import * as z from 'zod';
-import { CLOUD_AGENT_RULES_INSTRUCTION_NAME } from './cloud-agent-rules.js';
+import { CLOUD_AGENT_RULES_INSTRUCTION_NAME } from './cloud-agent-rules';
 
 /**
  * Agent ids the Kilo CLI owns, plus the cloud mode aliases that resolve to them.

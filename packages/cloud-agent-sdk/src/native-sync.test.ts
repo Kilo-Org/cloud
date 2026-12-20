@@ -1669,6 +1669,31 @@ test('hello resets the connect backoff', async () => {
   }
 });
 
+test('hello reconnectAfterMs clamps to the shared reconnect bounds', async () => {
+  const random = jest.spyOn(Math, 'random').mockReturnValue(0);
+  const { client, calls } = fixture();
+  const connection = client.connectSession('ses_a', () => {});
+  const attempts = () => calls.filter(call => call.path.endsWith('live-ticket')).length;
+  try {
+    await flush();
+    expect(attempts()).toBe(1);
+    const socket = connectedSocket();
+    socket.frame('hello', { ...hello(), reconnectAfterMs: 10_000_000 }, 1);
+    await flush();
+    socket.close();
+    await flush();
+    await jest.advanceTimersByTimeAsync(59_999);
+    await flush();
+    expect(attempts()).toBe(1);
+    await jest.advanceTimersByTimeAsync(1);
+    await flush();
+    expect(attempts()).toBe(2);
+  } finally {
+    random.mockRestore();
+    connection.close();
+  }
+});
+
 test('binds the browser default fetch receiver', async () => {
   const { fetcher } = fixture();
   const original = globalThis.fetch;

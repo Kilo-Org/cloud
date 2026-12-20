@@ -2261,8 +2261,7 @@ export async function syncOwner(params: {
       deadlineAt === undefined ? null : Math.max(0, deadlineAt - Date.now());
     const repoStartedAt = Date.now();
     const repoRef = redactedRepoRef(selectedRepoFullName);
-    let outcome: 'synced' | 'skipped' | 'auth_invalid' | 'stale' | 'error' | 'budget' =
-      'synced';
+    let outcome: 'synced' | 'skipped' | 'auth_invalid' | 'stale' | 'error' | 'budget' = 'synced';
     const resumedPartialRepo =
       partialRepo?.repoFullName === selectedRepoFullName ? partialRepo : null;
     console.info('Security sync repo started', {
@@ -2384,8 +2383,7 @@ export async function syncOwner(params: {
         remainingRepoCount,
         durationMs: Date.now() - startTime,
         budgetMs: params.budgetMs ?? null,
-        remainingBudgetMs:
-          deadlineAt === undefined ? null : Math.max(0, deadlineAt - Date.now()),
+        remainingBudgetMs: deadlineAt === undefined ? null : Math.max(0, deadlineAt - Date.now()),
         lastCompletedRepoRef:
           lastCompletedRepo === null ? null : redactedRepoRef(lastCompletedRepo),
         nextRepoRef: nextRepo === null ? null : redactedRepoRef(nextRepo),

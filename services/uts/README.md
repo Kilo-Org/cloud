@@ -61,8 +61,9 @@ Each object:
 
 - generates its own Ed25519 keys and keeps them in its KV storage, one record, never in SQL rows
   (a trace would record bound SQL values);
-- exposes only `publicKeys`, `sign`, `signMany`, `signCommittedBatch`, `removeKid` and the platform's
-  `alarm`. Workers RPC serves every public method of the class, so every other member is
+- exposes only `publicKeys`, `sign`, `signMany`, `signIdToken`, `signLogoutToken`,
+  `signCommittedBatch`, `removeKid` and the platform's `alarm`. Workers RPC serves every public
+  method of the class, so every other member is
   `#`-private, and no RPC method returns or accepts a signing key (`test/runtime/signer.test.ts`
   calls the other members through a stub and expects each call to fail);
 - refuses to create keys under any other name or in any other jurisdiction than its environment's,
@@ -85,8 +86,9 @@ Each object:
   published at least 7 days before it signs (a new object publishes its first two keys at once, the
   second 30 days ahead). A retired key stays published for 1 hour and 10 minutes, until the last
   token it signed has been expired for 10 minutes. That is two alarms per 30-day cycle. A change
-  whose alarm never ran (its retries ran out) is applied by the next `publicKeys`, `sign` or
-  `signMany` call, and `publicKeys` also sets a lost alarm again;
+  whose alarm never ran (its retries ran out) is applied by the next `publicKeys`, `sign`,
+  `signMany`, `signCommittedBatch`, `signIdToken` or `signLogoutToken` call, and `publicKeys` also
+  sets a lost alarm again;
 - removes a key at once with `removeKid(kid)`, a direct call, not an alarm. A removed current key
   is replaced by the published next key, which verifiers already hold, and a new next key is
   created to sign 30 days later; a removed next key is replaced by a new one published at least 7
@@ -405,9 +407,13 @@ statement records a `jti` only once the grant and the key match, so a caller wit
 key adds no row. A first-party refresh grant names its grant id (`kilo_rt_<grant id><32-byte
 secret>`), so the endpoint knows the grant and its signer before the statement. One call mints one
 access token per scope, up to 8, each with one audience; one `signMany` call to the signer the
-grant id picks signs all of them, and `issued_tokens` lists them. The claims are exactly
-`iss exp aud sub client_id iat jti scope org act req sid auth_time amr env`, plus `bot_user` on a
-bot token only (`UtsAccessTokenClaimsSchema`). A dependency that does not answer gives 503 with
+grant id picks signs all of them, and `issued_tokens` lists them. `UtsAccessTokenClaimsSchema` is
+the source of truth for the claims: the required claims `iss exp aud sub client_id iat jti scope
+env`, and the optional claims `org sso_org act req sid grant_exp grant_rev cloud_session
+decision_binding auth_time amr acr bot_user sandbox_grant root_session_id workflow_grant
+workflow_root workflow_source automation_runtime target dlg authorization_details bot_purpose
+bot_provider`. `acr` carries the sign-in's authentication level (`acrOfAmr`), and `bot_user` is
+`true` on bot tokens only. A dependency that does not answer gives 503 with
 `Retry-After`; a failure no retry fixes gives 500.
 
 A refused grant logs `uts.token.refused` with the OAuth error, the outcome, the grant type and
@@ -1110,7 +1116,10 @@ organization a request names against the subject itself.
   5 minutes; a scope needs the `org` claim exactly when its subjects are organization members, in
   any role or in listed roles; no delegated token carries a privileged, step-up, staff or
   credential-changing scope; a scope limited to listed roles is neither third-party-safe nor
-  PAT-eligible). Only `kilo-gateway:inference` is PAT-eligible. The account API scopes
+  PAT-eligible). Only `kilo-gateway:inference` and the three sandbox v1 scopes
+  (`cloud-agent-next:sandboxes.v1.read`, `cloud-agent-next:sandboxes.v1.use`,
+  `cloud-agent-next:sandboxes.v1.config`) are PAT-eligible, matching the `patEligible: true`
+  entries of `UTS_SCOPE_REGISTRY`. The account API scopes
   (`uts:pats.manage`, `uts:bot-keys.manage`) require a CLI or web BFF session. Other scopes include
   `uts:security.read` (the web app's security view,
   session-bound), `uts:browser-session.read` (the web app's bootstrap at its code exchange,
@@ -1137,7 +1146,7 @@ organization a request names against the subject itself.
   while the var is unset or invalid, every `kilo-web` request answers 503 with `Retry-After: 60`.
   Its code names the browser session it was approved in and has no DPoP key; the code exchange
   returns that session and an opaque handle (migration 0013), and the BFF then calls
-  `POST /account/browser-sessions/{read,token,end,end-all}` (where `end-all` intentionally leaves
+  `POST /account/browser-sessions/{read,token,tickets,method-add,end,end-all}` (where `end-all` intentionally leaves
   browser-consented git-forge `workflow_grants` active so "Sign out everywhere" does not silently
   break background repo/PR automations; users revoke integrations explicitly) and
   `/account/devices/{list,revoke}` (`@kilocode/uts-contracts` `browser-sessions.ts`). `list`
@@ -2651,10 +2660,14 @@ INHERIT FALSE` passes on no privilege until the session switches, and reports su
   wrote the pass already consumed and the credential that names it in one statement. That
   plpgsql surface is dropped; the TypeScript credential writes (`createPat` and `createBotKey`
   in `src/account/credential-writes.ts`, with `tierBChecks` in `src/signin/gates-store.ts`) now
-  decide the gate and write the audit row and the notice in the same transaction. Only PATs and
-  org bot keys have a write step here: the write paths for CI trust policies, third-party
-  consents and device approval arrive in later pull requests, and until then none of these flows
-  has a write path.
+  decide the gate and write the audit row and the notice in the same transaction. The other
+  gated credential writes exist in TypeScript: `createOidcTrustPolicy` and `createOidcPolicy`
+  (`src/oidc-exchange/store.ts` and `src/account/store.ts`) for OIDC trust policies (they write
+  `uts.oidc_trust_policies`, not the CI trust-policy table, and do not write a gate pass),
+  `grantConsent` (`src/third-party/consent-store.ts`) for third-party consents, and
+  `decideDeviceCode` (`src/signin/device/store.ts`) for device approval. The CI trust-policy
+  create path is not implemented; `uts.ci_trust_policies` has only the revoke updates in
+  `src/subjects/revoke-store.ts` and `src/subjects/membership-removal.ts`.
 - A PAT bound to an organization, and every org bot key, needs an active membership (owner or
   admin for a bot key), which the account statements read from Web's live authority; the identity
   store keeps no membership row. An account holds at most 100 live PATs and an organization at

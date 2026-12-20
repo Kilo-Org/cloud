@@ -34,7 +34,7 @@ import {
   isCodingPlanId,
   type CodingPlanId,
 } from '@/lib/coding-plans/pricing';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { maybeIssueKiloPassBonusFromUsageThreshold } from '@kilocode/web-shared/lib/kilo-pass/usage-triggered-bonus';
 import { reconcileCreditExpirationsInTransaction } from '@kilocode/db/credit-expiration';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
@@ -202,6 +202,61 @@ function excludeUnreadableInventory(unreadableIds: string[]) {
         sql`, `
       )})`
     : sql``;
+}
+
+/**
+ * Claims one available inventory row for `userId`, preferring the pre-decrypted candidate when
+ * there is one. The candidate is claimed with a primary-key lookup so PostgreSQL does not scan
+ * and sort all available rows; when it is absent or no longer claimable (concurrently claimed,
+ * locked, cleared, or moved to another plan/provider), an unsorted LIMIT 1 lookup backs off to
+ * the next available row without blocking on the candidate.
+ */
+async function claimAvailableInventoryCredential(
+  tx: DrizzleTransaction,
+  input: { planId: string; providerId: string; userId: string },
+  prepared: PreparedInventoryClaim
+): Promise<ClaimedInventoryCredential | null> {
+  const candidateId = prepared.candidate?.row.id;
+  if (candidateId !== undefined) {
+    const { rows } = await tx.execute<ClaimedInventoryCredential>(sql`
+      UPDATE coding_plan_key_inventory
+      SET status = 'assigned',
+          assigned_to_user_id = ${input.userId},
+          assigned_at = now(),
+          updated_at = now()
+      WHERE id = (
+        SELECT id FROM coding_plan_key_inventory
+        WHERE id = ${candidateId}::uuid
+          AND plan_id = ${input.planId}
+          AND provider_id = ${input.providerId}
+          AND status = 'available'
+          AND encrypted_api_key_envelope IS NOT NULL
+        FOR UPDATE SKIP LOCKED
+      )
+      RETURNING id, encrypted_api_key_envelope
+    `);
+    if (rows[0]) return rows[0];
+  }
+
+  const { rows } = await tx.execute<ClaimedInventoryCredential>(sql`
+    UPDATE coding_plan_key_inventory
+    SET status = 'assigned',
+        assigned_to_user_id = ${input.userId},
+        assigned_at = now(),
+        updated_at = now()
+    WHERE id = (
+      SELECT id FROM coding_plan_key_inventory
+      WHERE plan_id = ${input.planId}
+        AND provider_id = ${input.providerId}
+        AND status = 'available'
+        AND encrypted_api_key_envelope IS NOT NULL
+        ${excludeUnreadableInventory(prepared.unreadableIds)}
+      LIMIT 1
+      FOR UPDATE SKIP LOCKED
+    )
+    RETURNING id, encrypted_api_key_envelope
+  `);
+  return rows[0] ?? null;
 }
 
 /**
@@ -443,25 +498,11 @@ export async function subscribeToCodingPlan(
       original_baseline_microdollars_used: Number(lockedUser.microdollars_used),
       created_at: periodStartIso,
     });
-    const { rows: inventoryRows } = await tx.execute<ClaimedInventoryCredential>(sql`
-      UPDATE coding_plan_key_inventory
-      SET status = 'assigned',
-          assigned_to_user_id = ${userId},
-          assigned_at = now(),
-          updated_at = now()
-      WHERE id = (
-        SELECT id FROM coding_plan_key_inventory
-        WHERE plan_id = ${plan.planId}
-          AND status = 'available'
-          AND encrypted_api_key_envelope IS NOT NULL
-          ${excludeUnreadableInventory(prepared.unreadableIds)}
-        ORDER BY (id = ${prepared.candidate?.row.id ?? null}::uuid) IS TRUE DESC
-        LIMIT 1
-        FOR UPDATE SKIP LOCKED
-      )
-      RETURNING id, encrypted_api_key_envelope
-    `);
-    const inventoryKey = inventoryRows[0];
+    const inventoryKey = await claimAvailableInventoryCredential(
+      tx,
+      { planId: plan.planId, providerId: plan.providerId, userId },
+      prepared
+    );
     // A KMS failure rolls the purchase back before anything is charged.
     const plaintext = inventoryKey
       ? await openClaimedInventoryCredential(inventoryKey, prepared)
@@ -725,26 +766,15 @@ export async function reassignSubscriptionCredential(
         throw credentialReassignmentError('Credential is not eligible for reassignment.');
       }
 
-      const { rows: claimedRows } = await tx.execute<ClaimedInventoryCredential>(sql`
-        UPDATE coding_plan_key_inventory
-        SET status = 'assigned',
-            assigned_to_user_id = ${subscription.userId},
-            assigned_at = now(),
-            updated_at = now()
-        WHERE id = (
-          SELECT id FROM coding_plan_key_inventory
-          WHERE plan_id = ${subscription.planId}
-            AND provider_id = ${subscription.providerId}
-            AND status = 'available'
-            AND encrypted_api_key_envelope IS NOT NULL
-            ${excludeUnreadableInventory(prepared.unreadableIds)}
-          ORDER BY (id = ${prepared.candidate?.row.id ?? null}::uuid) IS TRUE DESC
-          LIMIT 1
-          FOR UPDATE SKIP LOCKED
-        )
-        RETURNING id, encrypted_api_key_envelope
-      `);
-      const claimed = claimedRows[0];
+      const claimed = await claimAvailableInventoryCredential(
+        tx,
+        {
+          planId: subscription.planId,
+          providerId: subscription.providerId,
+          userId: subscription.userId,
+        },
+        prepared
+      );
       const plaintext = claimed ? await openClaimedInventoryCredential(claimed, prepared) : null;
       if (!claimed || plaintext === null) {
         throw credentialReassignmentError(

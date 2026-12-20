@@ -17,6 +17,7 @@ import type {
   TabDebuggerRequest,
 } from '@/src/shared/tab-debugger';
 import { startDownloadHold } from '@/src/shared/browser-download-hold-host';
+import { ADD_TO_MEMORY_MENU_ID } from '@/src/shared/side-panel';
 
 /*
  * The WXT `defineBackground` global only exists inside the bundler. Stubbing
@@ -29,13 +30,40 @@ const harness = vi.hoisted(() => {
     sender: unknown,
     sendResponse: (response: unknown) => void
   ) => boolean | void;
+  type MenuClickListener = (
+    info: { menuItemId: string | number; selectionText?: string; pageUrl?: string },
+    tab?: { windowId?: number }
+  ) => void;
 
   const onMessageListeners: OnMessageListener[] = [];
+  const chromeOnMessageListeners: OnMessageListener[] = [];
+  const sidePanelBehaviorTargets: string[] = [];
+  const sidePanelOpens: { target: string; windowId: number }[] = [];
+  const menuClickListeners: MenuClickListener[] = [];
+
+  const createContextMenusApi = () => ({
+    create: (): void => undefined,
+    onClicked: {
+      addListener: (listener: MenuClickListener): void => {
+        menuClickListeners.push(listener);
+      },
+    },
+  });
+  const createSidePanelApi = (target: string) => ({
+    open: (options: { windowId: number }): void => {
+      sidePanelOpens.push({ target, windowId: options.windowId });
+    },
+    setPanelBehavior: (): void => {
+      sidePanelBehaviorTargets.push(target);
+    },
+  });
 
   (globalThis as Record<string, unknown>)['defineBackground'] = (factory: () => void): void => {
     factory();
   };
-  (globalThis as Record<string, unknown>)['chrome'] = {
+  // Both globals are present, as in Firefox: the background must prefer `browser` for every namespace.
+  (globalThis as Record<string, unknown>)['browser'] = {
+    contextMenus: createContextMenusApi(),
     runtime: {
       id: 'kilo-test-extension-id',
       onMessage: {
@@ -44,9 +72,28 @@ const harness = vi.hoisted(() => {
         },
       },
     },
+    sidePanel: createSidePanelApi('browser'),
+  };
+  (globalThis as Record<string, unknown>)['chrome'] = {
+    contextMenus: createContextMenusApi(),
+    runtime: {
+      id: 'kilo-test-extension-id',
+      onMessage: {
+        addListener: (listener: OnMessageListener): void => {
+          chromeOnMessageListeners.push(listener);
+        },
+      },
+    },
+    sidePanel: createSidePanelApi('chrome'),
   };
 
-  return { onMessageListeners };
+  return {
+    chromeOnMessageListeners,
+    menuClickListeners,
+    onMessageListeners,
+    sidePanelBehaviorTargets,
+    sidePanelOpens,
+  };
 });
 
 // eslint-disable-next-line import/first
@@ -528,6 +575,31 @@ describe('the hold a browser is given', () => {
         sessionStorage: () => undefined,
       })
     ).toBeDefined();
+  });
+});
+
+describe('background extension global resolution', () => {
+  it('binds message listeners and the side panel to the browser global before chrome', () => {
+    expect(harness.onMessageListeners.length).toBeGreaterThan(0);
+    expect(harness.chromeOnMessageListeners).toHaveLength(0);
+    expect(harness.sidePanelBehaviorTargets).toStrictEqual(['browser']);
+  });
+
+  it('opens the side panel through the browser global on add-to-memory', () => {
+    const listener = harness.menuClickListeners.at(-1);
+
+    expect(listener).toBeDefined();
+    listener?.(
+      {
+        menuItemId: ADD_TO_MEMORY_MENU_ID,
+        pageUrl: 'https://example.com/',
+        selectionText: 'selected text',
+      },
+      { windowId: 7 }
+    );
+
+    expect(harness.sidePanelOpens).toContainEqual({ target: 'browser', windowId: 7 });
+    expect(harness.sidePanelOpens).not.toContainEqual({ target: 'chrome', windowId: 7 });
   });
 });
 

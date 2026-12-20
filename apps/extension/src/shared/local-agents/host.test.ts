@@ -19,7 +19,7 @@ import type {
 } from './storage';
 import { LOCAL_AGENT_STATUS_STORAGE_KEY, loadLocalAgentStatus } from './status';
 import { LocalAgentRpcError, LOCAL_AGENT_ERROR_CODES } from './jsonrpc';
-import { startLocalAgentsHost } from './host';
+import { readLocalAgentsHostApis, startLocalAgentsHost } from './host';
 import { LOCAL_AGENTS_COMMAND_MESSAGE } from './commands';
 
 const HUB_ID = '6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f';
@@ -2169,6 +2169,27 @@ describe('broken pairing links', () => {
     });
     expect(harness.removeTab.mock.calls).toStrictEqual([[93]]);
     host.stop();
+  });
+});
+
+describe('extension global resolution', () => {
+  it('resolves each host API namespace from browser first, then chrome', () => {
+    const browserTabs = { query: () => [] };
+    const chromeTabs = { query: () => [] };
+    const chromeRuntime = { getManifest: () => ({ version: '1.0.7' }) };
+
+    vi.stubGlobal('browser', { tabs: browserTabs });
+    vi.stubGlobal('chrome', { debugger: {}, runtime: chromeRuntime, tabs: chromeTabs });
+
+    try {
+      const apis = readLocalAgentsHostApis();
+
+      expect(apis.tabs).toBe(browserTabs);
+      expect(apis.runtime).toBe(chromeRuntime);
+      expect(apis.availability.hasDebugger).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

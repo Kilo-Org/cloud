@@ -1,6 +1,7 @@
 import { createMiddleware } from 'hono/factory';
 import type { MiddlewareHandler } from 'hono';
-import { getWorkerDb } from '@kilocode/db/client';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { AI_ATTRIBUTION_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-policy';
@@ -42,7 +43,22 @@ const checkIdentityInDatabase: AttributionIdentityCheck = async (env, claims) =>
     connectionTimeoutMillis: ACCOUNT_CHECK_TIMEOUT_MS,
     statement_timeout: ACCOUNT_CHECK_TIMEOUT_MS,
   });
-  return findAttributionIdentityVerdict(db, claims);
+  // A follow-up domain-authority read reuses this connection instead of letting the pool's
+  // `maxUses: 1` teardown close it and acquire a fresh one for the second statement.
+  const client = await db.$client.connect();
+  let failed = false;
+  let failure: unknown;
+  try {
+    const scopedDb = drizzle(client) as unknown as Pick<WorkerDb, 'select'>;
+    return await findAttributionIdentityVerdict(scopedDb, claims);
+  } catch (error) {
+    failed = true;
+    failure = error;
+    throw error;
+  } finally {
+    if (!failed) client.release();
+    else client.release(failure instanceof Error ? failure : true);
+  }
 };
 
 /**

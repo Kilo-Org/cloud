@@ -218,6 +218,14 @@ const DELIVERED_KEY_BACKFILL_ROWS = 500;
 const DELIVERED_KEY_BACKFILL_KEYS_PER_ALARM = 5_000;
 const DELIVERED_KEY_BACKFILL_RETRY_MS = 1_000;
 const DELIVERED_KEY_BACKFILL_ERROR_RETRY_MS = RELAY_RETRY_MS;
+/**
+ * Bounds cold-backlog relay work per alarm for wide bundle payloads (up to 4 × 500 = 2,000 rows)
+ * so draining a large backlog stays well below Cloudflare's 30 s DO CPU limit while still
+ * clearing the ceiling on the first alarm.
+ */
+const BUNDLE_RELAY_MAX_BATCHES_PER_ALARM = 4;
+/** Pacing between consecutive backlog drain alarms when unrelayed rows remain after a capped run. */
+const BUNDLE_RELAY_DRAIN_DELAY_MS = 5_000;
 const RELAY_NEXT_AT_KEY = 'audit-relay-next-at';
 const BACKFILL_PENDING_KEY = 'delivered-key-backfill-pending';
 
@@ -334,16 +342,26 @@ export class BundleDO extends DurableObject<Env> {
         if (existingCheckpoint === undefined) {
           kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, 0);
         }
+        const unrelayed = this.#audit.unrelayedCount();
         if (pendingKey || rawCheckpoint < this.#producerHighSeq()) {
           this.#backfillPending = true;
           kv.put(BACKFILL_PENDING_KEY, true);
           const now = Date.now();
-          if (this.#audit.unrelayedCount() > 0 && kv.get<number>(RELAY_NEXT_AT_KEY) === undefined) {
+          if (unrelayed >= BundleDO.maxUnrelayedRows) {
+            kv.delete(RELAY_NEXT_AT_KEY);
+          } else if (unrelayed > 0 && kv.get<number>(RELAY_NEXT_AT_KEY) === undefined) {
             kv.put(RELAY_NEXT_AT_KEY, now + RELAY_DELAY_MS);
           }
           await this.#alarm.scheduleAt(now + DELIVERED_KEY_BACKFILL_RETRY_MS);
         } else {
           this.#backfillPending = false;
+          if (unrelayed > 0) {
+            const delay =
+              unrelayed >= BundleDO.maxUnrelayedRows
+                ? DELIVERED_KEY_BACKFILL_RETRY_MS
+                : RELAY_DELAY_MS;
+            await this.#alarm.scheduleAt(Date.now() + delay);
+          }
         }
       } catch (error) {
         this.#backfillPending = true;
@@ -579,6 +597,7 @@ export class BundleDO extends DurableObject<Env> {
       console.error('sts: delivery refused; the audit backlog is at its ceiling', {
         workload: target.workload,
       });
+      this.ctx.waitUntil(this.#scheduleRelay(true));
       return {
         status: 'unavailable',
         reason: 'audit_write_failed',
@@ -750,7 +769,14 @@ export class BundleDO extends DurableObject<Env> {
     this.#alarm.clear();
     const row = this.#readBundle();
     const startNow = Date.now();
-    const nextRelayAt = this.ctx.storage.kv.get<number>(RELAY_NEXT_AT_KEY);
+    const rawNextRelayAt = this.ctx.storage.kv.get<number>(RELAY_NEXT_AT_KEY);
+    const nextRelayAt =
+      rawNextRelayAt !== undefined && rawNextRelayAt <= startNow + RELAY_RETRY_MS
+        ? rawNextRelayAt
+        : undefined;
+    if (rawNextRelayAt !== undefined && nextRelayAt === undefined) {
+      this.ctx.storage.kv.delete(RELAY_NEXT_AT_KEY);
+    }
     let relayFailed = false;
     let relaySkippedUntil: number | null = null;
     if (row !== null) {
@@ -758,7 +784,9 @@ export class BundleDO extends DurableObject<Env> {
         relaySkippedUntil = nextRelayAt;
       } else {
         try {
-          await this.#audit.relay(this.#stream(row.workload));
+          await this.#audit.relay(this.#stream(row.workload), {
+            maxBatches: BUNDLE_RELAY_MAX_BATCHES_PER_ALARM,
+          });
           if (nextRelayAt !== undefined) this.ctx.storage.kv.delete(RELAY_NEXT_AT_KEY);
         } catch (error) {
           relayFailed = true;
@@ -1344,16 +1372,19 @@ export class BundleDO extends DurableObject<Env> {
     return await pending;
   }
 
-  async #scheduleRelay(): Promise<void> {
+  async #scheduleRelay(urgent = false): Promise<void> {
     try {
       const now = Date.now();
       if (
+        !urgent &&
         this.#backfillPending &&
         this.ctx.storage.kv.get<number>(RELAY_NEXT_AT_KEY) === undefined
       ) {
         this.ctx.storage.kv.put(RELAY_NEXT_AT_KEY, now + RELAY_DELAY_MS);
       }
-      await this.#alarm.scheduleAt(now + RELAY_DELAY_MS);
+      await this.#alarm.scheduleAt(
+        now + (urgent ? DELIVERED_KEY_BACKFILL_RETRY_MS : RELAY_DELAY_MS)
+      );
     } catch (error) {
       // The row is committed; the next delivery or alarm relays it.
       console.warn('sts: relay alarm could not be set', { reason: errorName(error) });
@@ -1384,7 +1415,9 @@ export class BundleDO extends DurableObject<Env> {
     // delay/backoff fence should defer future relay attempts.
     const relayAt =
       relaySkippedUntil ??
-      (hasUnrelayed ? now + (relayFailed ? RELAY_RETRY_MS : RELAY_DELAY_MS) : null);
+      (hasUnrelayed
+        ? now + (relayFailed ? RELAY_RETRY_MS : BUNDLE_RELAY_DRAIN_DELAY_MS)
+        : null);
     const auditPruneAt = !hasUnrelayed ? this.#audit.nextAlarmAt(now, relayFailed) : null;
     const counterPruneAt = counters ? Math.max(now + 1_000, this.#audit.nextPruneAt()) : null;
     // A bounded prune with work left ticks again in a second; that maintenance tick must never

@@ -185,6 +185,11 @@ export class TokenSignerDO extends DurableObject<Env> {
       await ensureSchemaVersion(ctx.storage, migrations.journal.entries.length, () =>
         migrate(drizzle(ctx.storage, { schema }), migrations)
       );
+      const unrelayed = this.#audit.unrelayedCount();
+      if (unrelayed > 0) {
+        const delay = unrelayed >= TokenSignerDO.maxUnrelayedRows ? 1_000 : RELAY_DELAY_MS;
+        await this.#alarm.scheduleAt(Date.now() + delay);
+      }
     });
   }
   /** Test-only policy index override; replaces `policies` when set. */
@@ -250,6 +255,7 @@ export class TokenSignerDO extends DurableObject<Env> {
       if (!granted) return { status: 'unavailable' };
     }
     if (this.#audit.unrelayedCount() >= TokenSignerDO.maxUnrelayedRows) {
+      this.ctx.waitUntil(this.#scheduleRelay());
       return { status: 'unavailable' };
     }
     await this.#advanceIfDue();

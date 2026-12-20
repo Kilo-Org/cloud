@@ -347,6 +347,28 @@ describe('feed objects', () => {
     });
   });
 
+  it('overwrites a stale past alarm when publish schedules an expedited backfill', async () => {
+    await runInDurableObject(feedStub(1), async (instance, state) => {
+      const wanted = Date.now() + 10_000;
+      const stalePast = Date.now() - 10 * 60 * 1000;
+      const backfill = vi.spyOn(FeedLedger.prototype, 'backfillWantedAt').mockReturnValue(wanted);
+      const getAlarmSpy = vi.spyOn(state.storage, 'getAlarm').mockResolvedValueOnce(stalePast);
+      const setAlarmSpy = vi.spyOn(state.storage, 'setAlarm').mockResolvedValue(undefined);
+      try {
+        expect(await instance.publish([grantEntry()], fixtureRpcAuth('feed', 'publish', 1))).toEqual({
+          status: 'stored',
+          vouching: false,
+        });
+        expect(setAlarmSpy).toHaveBeenCalledWith(wanted);
+      } finally {
+        setAlarmSpy.mockRestore();
+        getAlarmSpy.mockRestore();
+        backfill.mockRestore();
+        await state.storage.setAlarm(Date.now() + FEED_ALARM_INTERVAL_MS);
+      }
+    });
+  });
+
   it('refuse to load under another name and answer every call misconfigured', async () => {
     const namespace = env.UTS_FEED_DO;
     const stray = namespace.getByName('development:feed:7');

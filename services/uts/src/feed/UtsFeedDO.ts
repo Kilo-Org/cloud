@@ -19,6 +19,7 @@ import {
   verifyDoRpcAuth,
   type DoRpcAuthResult,
 } from '../dos/rpc-auth';
+import { shouldReplaceAlarm } from '../dos/alarm';
 import { feedOfObjectId, storedFeedCheck } from '../dos/stubs';
 import { readConfig, type Env, type UtsConfig } from '../env';
 import { type IdentityStoreBinding, identityStoreBinding } from '../grants/binding';
@@ -368,7 +369,7 @@ export class UtsFeedDO extends DurableObject<Env> {
     const wanted = this.#ledger.backfillWantedAt(now);
     if (wanted !== null) {
       const scheduled = await this.ctx.storage.getAlarm();
-      if (scheduled === null || scheduled > wanted) await this.ctx.storage.setAlarm(wanted);
+      if (shouldReplaceAlarm(scheduled, wanted, now)) await this.ctx.storage.setAlarm(wanted);
     }
     return { status: 'stored', vouching: this.#ledger.vouches(now) };
   }
@@ -528,7 +529,7 @@ export class UtsFeedDO extends DurableObject<Env> {
     // binds the store does not wait for it.
     const interval = feedAlarmIntervalMs(identityStoreBinding(this.env));
     const alarm = await this.ctx.storage.getAlarm();
-    if (alarm === null || alarm > now + interval) {
+    if (shouldReplaceAlarm(alarm, now + interval, now)) {
       await this.ctx.storage.setAlarm(now + interval);
     }
     this.#initialBackfill = this.#backfill(Date.now()).catch(error => {

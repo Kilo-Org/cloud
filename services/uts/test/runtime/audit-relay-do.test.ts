@@ -1,6 +1,7 @@
 import { runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import { RELAY_INTERVAL_MS, RELAY_MAX_BACKOFF_MS } from '../../src/audit/relay-schedule';
+import { STALE_ALARM_GRACE_MS } from '../../src/dos/alarm';
 import { getAuditRelayStub } from '../../src/dos/stubs';
 import type { UtsAuditRelayDO } from '../../src/dos/UtsAuditRelayDO';
 import type { Env } from '../../src/env';
@@ -202,5 +203,29 @@ describe('audit relay objects', () => {
     } finally {
       errors.mockRestore();
     }
+  });
+
+  it('overwrites a stale past alarm on ensureStarted while keeping a recently due alarm', async () => {
+    const stub = getAuditRelayStub(env, config, 4);
+    await runInDurableObject(stub, async (instance, state) => {
+      await state.storage.deleteAlarm();
+      const recentPast = Date.now() - 1_000;
+      const getAlarmSpy = vi.spyOn(state.storage, 'getAlarm').mockResolvedValueOnce(recentPast);
+      const setAlarmSpy = vi.spyOn(state.storage, 'setAlarm').mockResolvedValue(undefined);
+      try {
+        expect(await instance.ensureStarted()).toBe(true);
+        expect(setAlarmSpy).not.toHaveBeenCalled();
+
+        const stalePast = Date.now() - STALE_ALARM_GRACE_MS - 1_000;
+        getAlarmSpy.mockResolvedValueOnce(stalePast);
+        const before = Date.now();
+        expect(await instance.ensureStarted()).toBe(true);
+        expect(setAlarmSpy).toHaveBeenCalledTimes(1);
+        expect(Number(setAlarmSpy.mock.calls[0]?.[0])).toBeGreaterThanOrEqual(before);
+      } finally {
+        getAlarmSpy.mockRestore();
+        setAlarmSpy.mockRestore();
+      }
+    });
   });
 });

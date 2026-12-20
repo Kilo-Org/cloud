@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AuditEventSchema, type AuditEvent } from './audit';
+import { AUDIT_QUEUE_PREFIX, AuditEventSchema, type AuditEvent } from './audit';
 
 /**
  * The C4 completion receipt (`docs/token-issuance-policy.md`, "C4 completed issuance evidence"):
@@ -11,6 +11,20 @@ import { AuditEventSchema, type AuditEvent } from './audit';
 export const CREDENTIAL_ISSUANCE_TYPE = 'ai.kilo.user_credential.issued';
 export const CREDENTIAL_ISSUANCE_SOURCE = 'kilo:credential-issuance:';
 export const CREDENTIAL_ISSUANCE_STREAM = 'credential-issuance:';
+
+/** The credential-issuance audit queue prefix; each producer and environment has its own queue. */
+export const CREDENTIAL_ISSUANCE_QUEUE_PREFIX = `${AUDIT_QUEUE_PREFIX}-credential-issuance-`;
+
+export const CREDENTIAL_ISSUANCE_QUEUES = {
+  production: {
+    web: `${CREDENTIAL_ISSUANCE_QUEUE_PREFIX}web`,
+    uts: `${CREDENTIAL_ISSUANCE_QUEUE_PREFIX}uts`,
+  },
+  development: {
+    web: `${CREDENTIAL_ISSUANCE_QUEUE_PREFIX}web-local`,
+    uts: `${CREDENTIAL_ISSUANCE_QUEUE_PREFIX}uts-local`,
+  },
+} as const;
 
 export const CREDENTIAL_ISSUANCE_ENVIRONMENTS = ['production', 'development'] as const;
 export type CredentialIssuanceEnvironment = (typeof CREDENTIAL_ISSUANCE_ENVIRONMENTS)[number];

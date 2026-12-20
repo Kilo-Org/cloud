@@ -60,6 +60,58 @@ export const AUDIT_BATCH_MAX_COMPRESSED_BYTES = 60_000;
 /** A consumer stops inflating a message past this size, so a gzip bomb cannot exhaust its memory. */
 export const AUDIT_BATCH_MAX_DECOMPRESSED_BYTES = 1024 * 1024;
 
+/** The common prefix of every audit queue name. */
+export const AUDIT_QUEUE_PREFIX = 'kilo-audit';
+
+/** The suffix appended to an audit queue name to name its dead-letter queue. */
+export const AUDIT_QUEUE_DLQ_SUFFIX = '-dlq';
+
+/** The internal-read-proxy audit queue prefix. */
+export const INTERNAL_READ_PROXY_AUDIT_QUEUE_PREFIX = `${AUDIT_QUEUE_PREFIX}-internal-read-proxy`;
+
+/**
+ * The audit queue of each producer per environment. A queue message carries no producer identity,
+ * so the audit relay takes the producer from the queue a batch arrives on; these names must match
+ * the deployed Worker queue bindings.
+ */
+export const AUDIT_QUEUES = {
+  sts: {
+    production: AUDIT_QUEUE_PREFIX,
+    development: `${AUDIT_QUEUE_PREFIX}-local`,
+  },
+  uts: {
+    production: `${AUDIT_QUEUE_PREFIX}-uts`,
+    development: `${AUDIT_QUEUE_PREFIX}-uts-local`,
+  },
+  'internal-read-proxy': {
+    production: INTERNAL_READ_PROXY_AUDIT_QUEUE_PREFIX,
+    development: `${INTERNAL_READ_PROXY_AUDIT_QUEUE_PREFIX}-local`,
+  },
+} as const;
+
+export function auditDeadLetterQueue(queue: string): string {
+  return `${queue}${AUDIT_QUEUE_DLQ_SUFFIX}`;
+}
+
+export function isAuditDeadLetterQueue(queue: string): boolean {
+  return queue.endsWith(AUDIT_QUEUE_DLQ_SUFFIX);
+}
+
+export function stripAuditDeadLetterSuffix(queue: string): string {
+  return isAuditDeadLetterQueue(queue) ? queue.slice(0, -AUDIT_QUEUE_DLQ_SUFFIX.length) : queue;
+}
+
+export function isAuditQueueName(queue: string): boolean {
+  return queue === AUDIT_QUEUE_PREFIX || queue.startsWith(`${AUDIT_QUEUE_PREFIX}-`);
+}
+
+export function isInternalReadProxyAuditQueueName(queue: string): boolean {
+  return (
+    queue === INTERNAL_READ_PROXY_AUDIT_QUEUE_PREFIX ||
+    queue.startsWith(`${INTERNAL_READ_PROXY_AUDIT_QUEUE_PREFIX}-`)
+  );
+}
+
 /** The stream name a batch carries; validated for prevalidated batches built from stored rows. */
 export const AuditStreamSchema = z.string().regex(/^[a-z0-9][a-z0-9:._-]{0,190}$/);
 

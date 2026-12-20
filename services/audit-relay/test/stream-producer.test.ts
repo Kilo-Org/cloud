@@ -1,16 +1,23 @@
 import {
+  AUDIT_QUEUES,
+  CREDENTIAL_ISSUANCE_QUEUES,
   INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX,
   INTERNAL_READ_PROXY_AUDIT_SOURCE_PREFIX,
   INTERNAL_READ_PROXY_AUDIT_STREAMS,
   INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX,
+  auditDeadLetterQueue,
   internalReadProxyAuditSource,
   type AuditBatch,
   type AuditEvent,
 } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
-import { isInternalReadProxyDelivery, streamRefusal } from '../src/relay/stream-producer';
+import {
+  CREDENTIAL_ISSUANCE_QUEUES as RELAY_CREDENTIAL_ISSUANCE_QUEUES,
+  isInternalReadProxyDelivery,
+  streamRefusal,
+} from '../src/relay/stream-producer';
 
-const LOCAL_QUEUE = 'kilo-audit-internal-read-proxy-local';
+const LOCAL_QUEUE = AUDIT_QUEUES['internal-read-proxy'].development;
 
 function queryBatch(stream: string, source: string, type: string): AuditBatch {
   const event: AuditEvent = {
@@ -96,8 +103,40 @@ describe('internal-read-proxy stream producer contracts', () => {
         'development'
       )
     ).toBe('source_mismatch');
-    expect(streamRefusal(valid, 'kilo-audit-internal-read-proxy', 'development')).toBe(
-      'environment_mismatch'
+    expect(
+      streamRefusal(valid, AUDIT_QUEUES['internal-read-proxy'].production, 'development')
+    ).toBe('environment_mismatch');
+  });
+
+  it('routes audit batches through canonical queue names and dead-letter queues', () => {
+    expect(AUDIT_QUEUES['internal-read-proxy'].development).toBe(
+      'kilo-audit-internal-read-proxy-local'
     );
+    expect(auditDeadLetterQueue(LOCAL_QUEUE)).toBe('kilo-audit-internal-read-proxy-local-dlq');
+    expect(RELAY_CREDENTIAL_ISSUANCE_QUEUES).toBe(CREDENTIAL_ISSUANCE_QUEUES);
+
+    const production = queryBatch(
+      INTERNAL_READ_PROXY_AUDIT_STREAMS.query('production', 0),
+      internalReadProxyAuditSource('production'),
+      `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}query.executed`
+    );
+    expect(
+      streamRefusal(production, AUDIT_QUEUES['internal-read-proxy'].production, 'production')
+    ).toBeNull();
+    expect(
+      streamRefusal(
+        production,
+        auditDeadLetterQueue(AUDIT_QUEUES['internal-read-proxy'].production),
+        'production'
+      )
+    ).toBeNull();
+
+    const development = queryBatch(
+      INTERNAL_READ_PROXY_AUDIT_STREAMS.query('development', 0),
+      internalReadProxyAuditSource('development'),
+      `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}query.executed`
+    );
+    expect(streamRefusal(development, auditDeadLetterQueue(LOCAL_QUEUE), 'development')).toBeNull();
+    expect(isInternalReadProxyDelivery(auditDeadLetterQueue(LOCAL_QUEUE), {})).toBe(true);
   });
 });

@@ -2,14 +2,23 @@ import { describe, expect, it } from 'vitest';
 import {
   AUDIT_BATCH_MAX_COMPRESSED_BYTES,
   AUDIT_BATCH_MAX_DECOMPRESSED_BYTES,
+  AUDIT_QUEUE_DLQ_SUFFIX,
+  AUDIT_QUEUE_PREFIX,
+  AUDIT_QUEUES,
   AuditBatchDecompressionLimitError,
   AuditBatchSchema,
   AuditBatchTooLargeError,
   type AuditEvent,
   AuditStreamSchema,
+  INTERNAL_READ_PROXY_AUDIT_QUEUE_PREFIX,
+  auditDeadLetterQueue,
   decodeAuditBatch,
   encodeAuditBatch,
   encodePrevalidatedAuditBatchJson,
+  isAuditDeadLetterQueue,
+  isAuditQueueName,
+  isInternalReadProxyAuditQueueName,
+  stripAuditDeadLetterSuffix,
 } from './audit';
 import {
   BUNDLE_DENIED_REASONS,
@@ -21,6 +30,10 @@ import {
   bundleResultHttpStatus,
 } from './bundle';
 import { CI_CALLER_DENIED_REASONS, RetryAfterSchema as CiRouteRetryAfterSchema } from './ci-route';
+import {
+  CREDENTIAL_ISSUANCE_QUEUE_PREFIX,
+  CREDENTIAL_ISSUANCE_QUEUES,
+} from './credential-issuance';
 import { classifyHttpFailure } from './http-transport';
 import {
   BotKeyRecordSchema,
@@ -176,6 +189,51 @@ describe('audit batches', () => {
         events: [event],
       })
     ).toThrow();
+  });
+});
+
+describe('audit queue contract', () => {
+  it('fixes canonical audit queue names and dead-letter helpers', () => {
+    expect(AUDIT_QUEUE_PREFIX).toBe('kilo-audit');
+    expect(AUDIT_QUEUE_DLQ_SUFFIX).toBe('-dlq');
+    expect(INTERNAL_READ_PROXY_AUDIT_QUEUE_PREFIX).toBe('kilo-audit-internal-read-proxy');
+    expect(AUDIT_QUEUES).toEqual({
+      sts: { production: 'kilo-audit', development: 'kilo-audit-local' },
+      uts: { production: 'kilo-audit-uts', development: 'kilo-audit-uts-local' },
+      'internal-read-proxy': {
+        production: 'kilo-audit-internal-read-proxy',
+        development: 'kilo-audit-internal-read-proxy-local',
+      },
+    });
+
+    expect(auditDeadLetterQueue(AUDIT_QUEUES.sts.production)).toBe('kilo-audit-dlq');
+    expect(isAuditDeadLetterQueue('kilo-audit-dlq')).toBe(true);
+    expect(isAuditDeadLetterQueue('kilo-audit-local')).toBe(false);
+    expect(stripAuditDeadLetterSuffix('kilo-audit-local-dlq')).toBe('kilo-audit-local');
+    expect(stripAuditDeadLetterSuffix('kilo-audit-local')).toBe('kilo-audit-local');
+    expect(isAuditQueueName('kilo-audit')).toBe(true);
+    expect(isAuditQueueName('kilo-audit-uts-local-dlq')).toBe(true);
+    expect(isAuditQueueName('kilo-other')).toBe(false);
+    expect(isInternalReadProxyAuditQueueName('kilo-audit-internal-read-proxy-local')).toBe(true);
+    expect(isInternalReadProxyAuditQueueName('kilo-audit-internal-read-proxy-local-dlq')).toBe(
+      true
+    );
+    expect(isInternalReadProxyAuditQueueName('kilo-audit-local')).toBe(false);
+  });
+
+  it('derives credential issuance queues from the audit queue prefix', () => {
+    expect(CREDENTIAL_ISSUANCE_QUEUE_PREFIX).toBe('kilo-audit-credential-issuance-');
+    expect(CREDENTIAL_ISSUANCE_QUEUES).toEqual({
+      production: {
+        web: 'kilo-audit-credential-issuance-web',
+        uts: 'kilo-audit-credential-issuance-uts',
+      },
+      development: {
+        web: 'kilo-audit-credential-issuance-web-local',
+        uts: 'kilo-audit-credential-issuance-uts-local',
+      },
+    });
+    expect(isAuditQueueName(CREDENTIAL_ISSUANCE_QUEUES.development.web)).toBe(true);
   });
 });
 

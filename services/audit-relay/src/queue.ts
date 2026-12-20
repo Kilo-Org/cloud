@@ -2,6 +2,7 @@ import {
   AUDIT_BATCH_MAX_EVENTS,
   AuditBatchSchema,
   decodeAuditBatchJson,
+  isAuditDeadLetterQueue,
   type AuditBatch,
 } from '@kilocode/sts-contracts';
 import type { Env } from './env';
@@ -17,7 +18,6 @@ import {
   streamRefusal,
 } from './relay/stream-producer';
 
-const DLQ_SUFFIX = '-dlq';
 /**
  * Messages one delivery decodes and writes at a time. Matching the main queues' `max_batch_size`
  * lets a full primary delivery finish in one processing wave, while dead-letter deliveries
@@ -177,7 +177,7 @@ async function settlePendingAcks(pending: readonly PendingAck[], env: Env): Prom
 }
 
 function settleAxiomFailure(item: PendingAck, error: AxiomDeliveryError): void {
-  if (item.queue.endsWith(DLQ_SUFFIX) && item.message.attempts >= FINAL_DLQ_ATTEMPT) {
+  if (isAuditDeadLetterQueue(item.queue) && item.message.attempts >= FINAL_DLQ_ATTEMPT) {
     // R2 already confirmed retention. Axiom does not justify dropping the archive receipt.
     console.error(
       JSON.stringify({
@@ -204,7 +204,7 @@ async function settleAckConflict(
   error: AckConflictError
 ): Promise<void> {
   const finalDlqAttempt =
-    item.queue.endsWith(DLQ_SUFFIX) && item.message.attempts >= FINAL_DLQ_ATTEMPT;
+    isAuditDeadLetterQueue(item.queue) && item.message.attempts >= FINAL_DLQ_ATTEMPT;
   const proven = await quarantine(
     item.message,
     item.queue,
@@ -311,7 +311,7 @@ async function handleMessage(
   } catch (error) {
     if (
       error instanceof AxiomDeliveryError &&
-      queue.endsWith(DLQ_SUFFIX) &&
+      isAuditDeadLetterQueue(queue) &&
       message.attempts >= FINAL_DLQ_ATTEMPT
     ) {
       // R2 already confirmed retention. Axiom does not justify dropping the archive receipt.
@@ -330,7 +330,7 @@ async function handleMessage(
     }
     if (
       !(error instanceof AxiomDeliveryError) &&
-      queue.endsWith(DLQ_SUFFIX) &&
+      isAuditDeadLetterQueue(queue) &&
       message.attempts >= FINAL_DLQ_ATTEMPT
     ) {
       // Terminal: the DLQ will never offer this batch again, so preserve the exact bytes
@@ -433,7 +433,7 @@ function retryDelivery(
   auditBatch: BatchIdentity,
   failure: { stage: 'put' | 'axiom'; error: string }
 ): void {
-  const delaySeconds = queue.endsWith(DLQ_SUFFIX)
+  const delaySeconds = isAuditDeadLetterQueue(queue)
     ? DEAD_LETTER_RETRY_SECONDS
     : archiveRetryDelaySeconds(message.attempts);
   console.error(

@@ -23,77 +23,63 @@ import { selectNextTaskForRequest } from '@/lib/user/deletion-queue/deletion-tas
 import { SUCCESSFUL_TASK_STATUSES } from '@/lib/user/deletion-queue/deletion-types';
 
 export async function advanceDeletionGates(requestId: string): Promise<void> {
-  await tryAdvancePreReplyGate(requestId);
-  await tryCompleteRequest(requestId);
-}
-
-export async function tryAdvancePreReplyGate(requestId: string): Promise<boolean> {
-  return db.transaction(async tx => {
+  await db.transaction(async tx => {
     const [request] = await tx
       .select()
       .from(user_deletion_requests)
       .where(eq(user_deletion_requests.id, requestId))
       .for('update');
-    if (!request || request.status !== UserDeletionRequestStatus.InProgress) {
-      return false;
-    }
-    const steps = await tx
-      .select()
-      .from(user_deletion_steps)
-      .where(eq(user_deletion_steps.request_id, requestId))
-      .for('update');
-
     if (
-      !catalogTasksReady(request.catalog_version, steps, preReplyStepKeys(request.catalog_version))
+      !request ||
+      (request.status !== UserDeletionRequestStatus.InProgress &&
+        request.status !== UserDeletionRequestStatus.Finalizing)
     ) {
-      return false;
-    }
-
-    await writeDeletionAudit(tx, {
-      requestId: request.id,
-      eventType: UserDeletionAuditEventType.ReadyForCustomerReply,
-      targetEmailHmac: await deletionRequestAuditHmac({
-        targetEmailHmac: request.target_email_hmac,
-        pylonTicketRef: request.pylon_ticket_ref,
-      }),
-      subjectKey: 'request',
-    });
-    await writeDeletionActivity(tx, {
-      requestId: request.id,
-      eventType: 'finalizing',
-    });
-    await tx
-      .update(user_deletion_requests)
-      .set({
-        status: UserDeletionRequestStatus.Finalizing,
-        last_progress_at: sql`now()`,
-      })
-      .where(eq(user_deletion_requests.id, requestId));
-    return true;
-  });
-}
-
-export async function tryCompleteRequest(requestId: string): Promise<boolean> {
-  return db.transaction(async tx => {
-    const [request] = await tx
-      .select()
-      .from(user_deletion_requests)
-      .where(eq(user_deletion_requests.id, requestId))
-      .for('update');
-    if (!request || request.status !== UserDeletionRequestStatus.Finalizing) {
-      return false;
+      return;
     }
     const steps = await tx
       .select()
       .from(user_deletion_steps)
       .where(eq(user_deletion_steps.request_id, requestId))
       .for('update');
+
+    if (request.status === UserDeletionRequestStatus.InProgress) {
+      if (
+        !catalogTasksReady(
+          request.catalog_version,
+          steps,
+          preReplyStepKeys(request.catalog_version)
+        )
+      ) {
+        return;
+      }
+
+      await writeDeletionAudit(tx, {
+        requestId: request.id,
+        eventType: UserDeletionAuditEventType.ReadyForCustomerReply,
+        targetEmailHmac: await deletionRequestAuditHmac({
+          targetEmailHmac: request.target_email_hmac,
+          pylonTicketRef: request.pylon_ticket_ref,
+        }),
+        subjectKey: 'request',
+      });
+      await writeDeletionActivity(tx, {
+        requestId: request.id,
+        eventType: 'finalizing',
+      });
+      await tx
+        .update(user_deletion_requests)
+        .set({
+          status: UserDeletionRequestStatus.Finalizing,
+          last_progress_at: sql`now()`,
+        })
+        .where(eq(user_deletion_requests.id, requestId));
+    }
 
     const required = steps
       .map(step => step.step_key)
       .filter(stepKey => stepKey !== UserDeletionStepKey.CsaSupportDb);
     if (!catalogTasksReady(request.catalog_version, steps, required)) {
-      return false;
+      return;
     }
 
     await writeDeletionAudit(tx, {
@@ -110,7 +96,6 @@ export async function tryCompleteRequest(requestId: string): Promise<boolean> {
       eventType: 'completed',
     });
     await scrubControlPlanePii(tx, request.id, UserDeletionRequestStatus.Completed);
-    return true;
   });
 }
 

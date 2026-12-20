@@ -215,6 +215,28 @@ describe('deletion completion gates', () => {
     expect(request?.target_email).toBeTruthy();
   });
 
+  it('advances and completes both gates in a single transaction', async () => {
+    const requestId = await enqueueEmailOnly();
+    await setRequestStatus(requestId, UserDeletionRequestStatus.InProgress);
+    await setStepsStatus(
+      requestId,
+      catalogForVersion(2).map(entry => entry.stepKey),
+      { status: UserDeletionStepStatus.Succeeded }
+    );
+
+    const transactionSpy = jest.spyOn(db, 'transaction');
+    try {
+      await advanceDeletionGates(requestId);
+      expect(transactionSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      transactionSpy.mockRestore();
+    }
+
+    const request = await loadRequest(requestId);
+    expect(request?.status).toBe(UserDeletionRequestStatus.Completed);
+    expect(request?.target_email).toBeNull();
+  });
+
   it('recovers a stuck finalizing request via the unclaimable sweep', async () => {
     const requestId = await enqueueEmailOnly();
     await setRequestStatus(requestId, UserDeletionRequestStatus.Finalizing);

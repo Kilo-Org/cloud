@@ -18,6 +18,8 @@ import {
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_AUTHORITY_HOLD_PATH_PREFIX,
+  UTS_AUTHORITY_READINESS_CHECK_PATH,
+  UTS_AUTHORITY_READINESS_HEARTBEAT_PATH,
   UTS_AUTHORITY_PATH_PREFIX,
   UTS_AUTHORITY_SCOPE,
   UTS_INTERNAL_WORKLOADS,
@@ -29,6 +31,8 @@ import {
   UTS_SUBJECT_OPERATIONS_PATH_PREFIX,
   UTS_UNCONFIRMED_MAILBOX_PATH,
   WebAuthorityHeartbeatRequestSchema,
+  type WebAuthorityReadinessCheckAnswer,
+  WebAuthorityReadinessCheckRequestSchema,
   WebMirrorImportRequestSchema,
 } from '@kilocode/uts-contracts';
 import {
@@ -39,12 +43,7 @@ import {
 } from '../account/canary';
 import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
-import {
-  BULK_HEARTBEAT_PATH,
-  BULK_READINESS_PATH,
-  BulkReadinessRequestSchema,
-  type BulkImportDeps,
-} from './bulk-readiness';
+import { type BulkImportDeps } from './bulk-readiness';
 import {
   type AuthorityResult,
   type AuthoritySyncKind,
@@ -111,8 +110,11 @@ const AUTHORITY_SYNC_PAUSED_RETRY_SECONDS = 60;
 const MAX_INTERNAL_BODY_BYTES = 256 * 1024;
 
 function routeOf(pathname: string): Route | null {
-  if (pathname === BULK_HEARTBEAT_PATH || pathname === BULK_READINESS_PATH) {
-    return { kind: 'readiness', heartbeat: pathname === BULK_HEARTBEAT_PATH };
+  if (
+    pathname === UTS_AUTHORITY_READINESS_HEARTBEAT_PATH ||
+    pathname === UTS_AUTHORITY_READINESS_CHECK_PATH
+  ) {
+    return { kind: 'readiness', heartbeat: pathname === UTS_AUTHORITY_READINESS_HEARTBEAT_PATH };
   }
   if (pathname === UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH) {
     return { kind: 'selected_org_mcp_current' };
@@ -380,9 +382,10 @@ export async function handleInternalRequest(
         ? jsonResponse({ ready: true, ...parsed.data }, 200, headers)
         : jsonResponse({ ready: false }, 409, headers);
     }
-    if (!BulkReadinessRequestSchema.safeParse(body).success) return invalidRequest();
+    if (!WebAuthorityReadinessCheckRequestSchema.safeParse(body).success) return invalidRequest();
+    const ready: WebAuthorityReadinessCheckAnswer = { outcome: 'ready' };
     return (await deps.bulk?.ready())
-      ? jsonResponse({ outcome: 'ready' }, 200, { 'Cache-Control': 'no-store' })
+      ? jsonResponse(ready, 200, { 'Cache-Control': 'no-store' })
       : bulkNotReady();
   }
   if (route.kind === 'import') {

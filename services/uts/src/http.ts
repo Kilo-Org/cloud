@@ -7,6 +7,8 @@ import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   SESSION_INGEST_RUNTIME_TOKEN_PATH,
   UTS_ACCOUNT_IMPORT_PATH,
+  UTS_AUTHORITY_READINESS_CHECK_PATH,
+  UTS_AUTHORITY_READINESS_HEARTBEAT_PATH,
   UTS_AUTHORIZATION_SERVER_METADATA_PATH,
   UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH,
   UTS_BOT_RUNTIME_ISSUE_PATH,
@@ -149,11 +151,7 @@ import {
 } from './signin/providers/backchannel-logout';
 import { openAiBackchannelLogoutDeps } from './signin/providers/backchannel-logout-store';
 import { mailSettingsFor, readOpenAiBackchannelConfig } from './signin/providers/config';
-import {
-  BULK_HEARTBEAT_PATH,
-  BULK_READINESS_PATH,
-  bulkReadinessDeps,
-} from './subjects/bulk-readiness';
+import { bulkReadinessDeps } from './subjects/bulk-readiness';
 import { accountImportDeps, subjectDeps } from './subjects/deps';
 import { importContinuityFor } from './subjects/import-continuity';
 import { handleInternalRequest, isInternalSubjectPath } from './subjects/routes';
@@ -1161,8 +1159,8 @@ async function handleMintRequest(
           : undefined,
       bulk:
         pathname === UTS_ACCOUNT_IMPORT_PATH ||
-        pathname === BULK_READINESS_PATH ||
-        pathname === BULK_HEARTBEAT_PATH
+        pathname === UTS_AUTHORITY_READINESS_CHECK_PATH ||
+        pathname === UTS_AUTHORITY_READINESS_HEARTBEAT_PATH
           ? bulkReadinessDeps(env, config, ctx, importContinuity, mintOf().ssoAuthority)
           : null,
       importSsoPolicyEnabled: config.accountImportSsoPolicy === true,

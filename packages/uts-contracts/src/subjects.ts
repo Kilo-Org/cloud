@@ -156,7 +156,8 @@ export const SubjectOperationAnswerSchema = z.discriminatedUnion('outcome', [
 ]);
 export type SubjectOperationAnswer = z.infer<typeof SubjectOperationAnswerSchema>;
 
-const ProviderSchema = z.enum([...UTS_OAUTH_PROVIDERS, 'workos', 'email']);
+const IMPORTABLE_PROVIDERS = [...UTS_OAUTH_PROVIDERS, 'workos', 'email'] as const;
+const ProviderSchema = z.enum(IMPORTABLE_PROVIDERS);
 
 /**
  * The providers the bulk import admits without an additional-provider setting: the Web fallback
@@ -176,6 +177,24 @@ export type UtsBaseImportProvider = (typeof UTS_BASE_IMPORT_PROVIDERS)[number];
 export function isUtsBaseImportProvider(provider: string): provider is UtsBaseImportProvider {
   return UTS_BASE_IMPORT_PROVIDERS.some(base => base === provider);
 }
+
+/** Every importable provider beyond the base list; derived so new OAuth providers never drift. */
+export type UtsAdditionalImportProvider = Exclude<
+  (typeof IMPORTABLE_PROVIDERS)[number],
+  UtsBaseImportProvider
+>;
+const additionalImportProviders = IMPORTABLE_PROVIDERS.filter(
+  (provider): provider is UtsAdditionalImportProvider => !isUtsBaseImportProvider(provider)
+);
+const [firstAdditionalImportProvider, ...restAdditionalImportProviders] = additionalImportProviders;
+if (firstAdditionalImportProvider === undefined) {
+  throw new Error('there must be at least one additional import provider');
+}
+export const UTS_ADDITIONAL_IMPORT_PROVIDERS: readonly [
+  UtsAdditionalImportProvider,
+  ...UtsAdditionalImportProvider[],
+] = [firstAdditionalImportProvider, ...restAdditionalImportProviders];
+export const UtsAdditionalImportProviderSchema = z.enum(UTS_ADDITIONAL_IMPORT_PROVIDERS);
 const ProviderSubjectSchema = z.string().min(1).max(512);
 const PastTimeSchema = z.iso.datetime({ offset: true });
 const Base64UrlSchema = z.string().regex(/^[A-Za-z0-9_-]+$/);

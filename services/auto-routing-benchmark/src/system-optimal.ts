@@ -24,6 +24,7 @@ import {
   savePolicyComputed,
 } from './db';
 import { catalogCandidatePrices, fetchBenchmarkModelCatalog } from './platform-models';
+import { hasMeasuringRun } from './profile-readiness';
 import { variantFromStorage } from './reasoning-effort';
 import { computeEngineIdentity } from './run';
 import {
@@ -422,7 +423,7 @@ async function optimizeRegistryThresholds(
   );
   const readyRows = await listReadyCurrentProfilesForEntries(env.BENCH_DB, current, desired);
   const readyEntries = readyRows
-    .filter((row): row is typeof row & { run_id: string } => Boolean(row.run_id))
+    .filter((row): row is typeof row & { run_id: string } => hasMeasuringRun(row.run_id))
     .map(row => ({
       entry: { model: row.model, variant: variantFromStorage(row.variant) },
       runId: row.run_id,

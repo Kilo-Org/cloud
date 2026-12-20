@@ -25,7 +25,7 @@ import {
   type GatewayCustomRouterEntry,
 } from '@kilocode/auto-routing-contracts';
 import type * as z from 'zod';
-import { and, asc, eq, inArray, isNotNull } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
 import { benchmarkProfiles } from './db-schema';
 import {
@@ -68,6 +68,7 @@ import {
   type ProfileStateRow,
 } from './profile-failure';
 import { loadSubscriptionSnapshot } from './subscriptions';
+import { hasMeasuringRun, measuringRunSql, READY_PROFILE_STATUS } from './profile-readiness';
 import { variantFromStorage } from './reasoning-effort';
 import {
   ACTIVE_MEASUREMENT_REVISION,
@@ -163,7 +164,9 @@ async function loadReadyProfileRowsForPairs(
         and(
           eq(benchmarkProfiles.router, router),
           inArray(benchmarkProfiles.model, chunk),
-          eq(benchmarkProfiles.status, 'ready')
+          sql`${benchmarkProfiles.status} = ${READY_PROFILE_STATUS} AND ${sql.raw(
+            measuringRunSql('benchmark_profiles')
+          )}`
         )
       );
     rows.push(...chunkRows);
@@ -189,8 +192,9 @@ async function loadReadyLinkedPairs(
         and(
           eq(benchmarkProfiles.router, router),
           inArray(benchmarkProfiles.model, chunk),
-          eq(benchmarkProfiles.status, 'ready'),
-          isNotNull(benchmarkProfiles.run_id)
+          sql`${benchmarkProfiles.status} = ${READY_PROFILE_STATUS} AND ${sql.raw(
+            measuringRunSql('benchmark_profiles')
+          )}`
         )
       );
     for (const row of rows) {
@@ -405,11 +409,13 @@ async function resolveReadyPlatformRows(
         row => isCurrentBenchmarkProfile(row, current, pair),
         platformMeasuredAt
       );
-      if (!served?.row.run_id) continue;
+      if (!served) continue;
+      const runId = served.row.run_id;
+      if (!hasMeasuringRun(runId)) continue;
       sources.push({
         entry: item.entry,
         pair,
-        runId: served.row.run_id,
+        runId,
         stale: served.stale,
         pinned,
       });

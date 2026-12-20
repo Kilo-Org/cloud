@@ -6,6 +6,7 @@ import {
   type AutoRouter,
 } from '@kilocode/auto-routing-contracts';
 import { ALIAS_READINESS_DB_NOW_MS_SQL, ALIAS_READINESS_LEASE_ID } from './alias-readiness-lease';
+import { readyProfileSql } from './profile-readiness';
 
 export { ALIAS_READINESS_LEASE_ID };
 
@@ -66,8 +67,7 @@ export const ALIAS_PROMOTION_READY_PAIRS_SQL = `
   FROM json_each(?2) AS current
   CROSS JOIN json_each(?1) AS wanted
   CROSS JOIN benchmark_profiles AS profile
-  WHERE profile.status = 'ready'
-    AND profile.run_id IS NOT NULL AND profile.run_id <> ''
+  WHERE ${readyProfileSql('profile')}
     AND profile.router = json_extract(current.value, '$.router')
     AND profile.engine_identity = json_extract(current.value, '$.engine_identity')
     AND profile.repetitions = json_extract(current.value, '$.repetitions')

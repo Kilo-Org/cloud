@@ -35,6 +35,7 @@ import * as z from 'zod';
 import { getBenchmarkConfig } from './config';
 import caseComplexity from './datasets/case-complexity.json';
 import { exactPairKey, listReadyCurrentProfilesForEntries } from './db';
+import { hasMeasuringRun } from './profile-readiness';
 import { activePlatformRequestedProfileSql } from './db-schema';
 import type { PaidCaseKey, PaidCreditOwner } from './paid-case-store';
 import {
@@ -969,7 +970,7 @@ export async function buildPaidBenchmarkPlan(
   ]);
   const readyPairs = new Set(
     readyRows
-      .filter(row => row.run_id != null && row.run_id !== '')
+      .filter(row => hasMeasuringRun(row.run_id))
       .map(row => exactPairKey(row.model, variantFromStorage(row.variant)))
   );
 
@@ -1266,7 +1267,7 @@ export async function readServingPairsStillReady(
       // A ready row with no `run_id` (null or empty) names no measuring run, so it cannot be
       // ranked or bound to a summary — the same readiness table assembly and alias promotion
       // require, and the reason it is not serving evidence here.
-      .filter(row => row.run_id != null && row.run_id !== '')
+      .filter(row => hasMeasuringRun(row.run_id))
       .map(row => row.model)
   );
   return [...pinned].every(model => proven.has(model));

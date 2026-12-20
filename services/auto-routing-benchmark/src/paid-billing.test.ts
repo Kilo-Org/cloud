@@ -19,6 +19,7 @@ import {
   readPaidBenchmarkRequest,
 } from './paid-case-store';
 import type { PaidBenchmarkPlan } from './paid-benchmark-plan';
+import { hasMeasuringRun } from './profile-readiness';
 
 const REQUEST_ID = '22222222-2222-4222-8222-222222222222';
 const QUOTE_ID = '33333333-3333-4333-8333-333333333333';
@@ -1000,6 +1001,13 @@ describe('paid pool pins', () => {
     expect((await readPaidBenchmarkRequest(db, REQUEST_ID))?.status).toBe('completed');
   });
 
+  it('treats only a non-empty run_id as measuring provenance', () => {
+    expect(hasMeasuringRun('run-ready')).toBe(true);
+    expect(hasMeasuringRun('')).toBe(false);
+    expect(hasMeasuringRun(null)).toBe(false);
+    expect(hasMeasuringRun(undefined)).toBe(false);
+  });
+
   it('publishes a pin-only move only while its serving evidence is still ready', async () => {
     const first = PLAN.pairs[0];
     if (!first) throw new Error('fixture plan lost its pair');
@@ -1043,6 +1051,22 @@ describe('paid pool pins', () => {
         VALUES ('efficient', 'vendor/alpha', '', 'engine-test', 3, 'ready', NULL, ?, ?)`
       )
       .run(AT, AT);
+    expect(await publishPaidPoolPins(env(), completed)).toEqual({
+      outcome: 'abandoned',
+      reason: 'serving_evidence_gone',
+      applied: 0,
+      pinOnly: true,
+    });
+    expect(pins).toHaveLength(0);
+
+    // An empty `run_id` names no measuring run either, so it is equally terminal rather than
+    // waiting on a finalization that will never arrive.
+    sqlite
+      .prepare(
+        `UPDATE benchmark_profiles SET run_id = ''
+        WHERE model = 'vendor/alpha' AND engine_identity = 'engine-test'`
+      )
+      .run();
     expect(await publishPaidPoolPins(env(), completed)).toEqual({
       outcome: 'abandoned',
       reason: 'serving_evidence_gone',

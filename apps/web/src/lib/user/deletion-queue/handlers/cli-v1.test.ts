@@ -25,7 +25,8 @@ const deleteBlobsMock = jest.mocked(deleteBlobs);
 describe('handleCliV1Blobs', () => {
   beforeEach(async () => {
     await cleanupDbForTest();
-    deleteBlobsMock.mockClear();
+    deleteBlobsMock.mockReset();
+    deleteBlobsMock.mockResolvedValue(undefined);
   });
 
   it('returns not_applicable when the user has no sessions or shared sessions', async () => {
@@ -100,16 +101,15 @@ describe('handleCliV1Blobs', () => {
       pending_copy_ids: ['prior-copy'],
     });
 
-    deleteBlobsMock.mockImplementationOnce(async () => {
-      await expect(
-        db.transaction(async tx => {
-          await tx
-            .select({ share_id: sharedCliSessions.share_id })
-            .from(sharedCliSessions)
-            .where(eq(sharedCliSessions.kilo_user_id, user.id))
-            .for('share', { noWait: true });
-        })
-      ).rejects.toMatchObject({ cause: { code: '55P03' } });
+    deleteBlobsMock.mockImplementation(async () => {
+      const rows = await db.transaction(async tx =>
+        tx
+          .select({ share_id: sharedCliSessions.share_id })
+          .from(sharedCliSessions)
+          .where(eq(sharedCliSessions.kilo_user_id, user.id))
+          .for('share', { noWait: true })
+      );
+      expect(rows).toHaveLength(1);
     });
 
     const outcome = await handleCliV1Blobs({
@@ -211,6 +211,67 @@ describe('handleCliV1Blobs', () => {
       .from(cliSessions)
       .where(eq(cliSessions.kilo_user_id, user.id));
     expect(remainingSessions).toHaveLength(0);
+  });
+
+  it('deletes shared session copy targets added concurrently before deleting the row', async () => {
+    const user = await insertTestUser();
+
+    const [share] = await db
+      .insert(sharedCliSessions)
+      .values({
+        kilo_user_id: user.id,
+        shared_state: 'public',
+        ui_messages_blob_url: 'shared-sessions/test1/ui_messages.json',
+      })
+      .returning();
+
+    let updated = false;
+    deleteBlobsMock.mockImplementation(async copyId => {
+      if (!updated && copyId === 'test1') {
+        updated = true;
+        await db
+          .update(sharedCliSessions)
+          .set({ pending_copy_ids: ['concurrent-copy'] })
+          .where(eq(sharedCliSessions.share_id, share.share_id));
+      }
+    });
+
+    const outcome = await handleCliV1Blobs({
+      request: { user_id: user.id } as UserDeletionRequest,
+      step: {
+        step_key: UserDeletionStepKey.CliV1Blobs,
+        status: UserDeletionStepStatus.Running,
+        progress_json: {},
+      } as UserDeletionStep,
+      context: handlerContext(),
+    });
+
+    expect(outcome).toEqual({
+      kind: 'succeeded',
+      progress: { processed_count: 1 },
+    });
+
+    expect(deleteBlobsMock).toHaveBeenCalledWith(
+      'test1',
+      [{ folderName: 'shared-sessions', filename: 'ui_messages' }],
+      { signal: expect.any(AbortSignal) }
+    );
+    expect(deleteBlobsMock).toHaveBeenCalledWith(
+      'concurrent-copy',
+      [
+        { folderName: 'shared-sessions', filename: 'api_conversation_history' },
+        { folderName: 'shared-sessions', filename: 'task_metadata' },
+        { folderName: 'shared-sessions', filename: 'ui_messages' },
+        { folderName: 'shared-sessions', filename: 'git_state' },
+      ],
+      { signal: expect.any(AbortSignal) }
+    );
+
+    const remainingShared = await db
+      .select()
+      .from(sharedCliSessions)
+      .where(eq(sharedCliSessions.share_id, share.share_id));
+    expect(remainingShared).toHaveLength(0);
   });
 
   it('deletes database rows even when session has no blob URLs', async () => {

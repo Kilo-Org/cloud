@@ -248,12 +248,18 @@ async function downloadBounded(
     throw new Error('Attachment download failed: empty body');
   }
 
-  const fd = openTrustedFileAt(parentPin.fd, filename, {
-    mode: 'write',
-    createMode: 0o600,
-    lexicalParent: parentPin.path,
-  });
   const reader = body.getReader();
+  let fd: number;
+  try {
+    fd = openTrustedFileAt(parentPin.fd, filename, {
+      mode: 'write',
+      createMode: 0o600,
+      lexicalParent: parentPin.path,
+    });
+  } catch (error) {
+    reader.releaseLock();
+    throw error;
+  }
   const onAbort = (): void => {
     void reader.cancel().catch(() => {});
   };

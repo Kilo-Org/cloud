@@ -11,7 +11,8 @@ import {
 } from '@kilocode/db/schema';
 import { decryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
 import { CredentialKmsError } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-credential';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { Client, db, pool } from '@kilocode/web-shared/lib/drizzle';
+import { codingPlanCredentialFingerprint } from '@/lib/coding-plans/credential-fingerprint';
 import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
 import {
   TEST_BYOK_DATA_KEY,
@@ -99,6 +100,91 @@ async function installedByokPlaintext(userId: string) {
     .from(byok_api_keys)
     .where(eq(byok_api_keys.kilo_user_id, userId));
   return decryptApiKey(byok.encrypted_api_key_envelope!.encrypted_data, TEST_BYOK_DATA_KEY);
+}
+
+type CapturedQuery = { text: string; values: unknown[] };
+
+type PlanNode = {
+  'Node Type': string;
+  'Relation Name'?: string;
+  'Index Name'?: string;
+  Plans?: PlanNode[];
+};
+
+/** Records every SQL statement sent to a PostgreSQL client, including transaction queries. */
+function captureQueries() {
+  const queries: CapturedQuery[] = [];
+  const original = Client.prototype.query as unknown as (
+    this: InstanceType<typeof Client>,
+    ...args: unknown[]
+  ) => unknown;
+  const recordingQuery = function (this: InstanceType<typeof Client>, ...args: unknown[]): unknown {
+    const [config, values] = args;
+    if (typeof config === 'string') {
+      queries.push({ text: config, values: Array.isArray(values) ? values : [] });
+    } else if (config && typeof config === 'object') {
+      const queryConfig = config as { text?: string; values?: unknown[] };
+      if (typeof queryConfig.text === 'string') {
+        queries.push({
+          text: queryConfig.text,
+          values: Array.isArray(values) ? values : (queryConfig.values ?? []),
+        });
+      }
+    }
+    return original.apply(this, args);
+  };
+  const spy = jest
+    .spyOn(Client.prototype, 'query')
+    .mockImplementation(recordingQuery as unknown as typeof Client.prototype.query);
+  return { queries, restore: () => spy.mockRestore() };
+}
+
+function inventoryClaimUpdates(queries: CapturedQuery[]) {
+  return queries.filter(
+    query =>
+      /\bupdate\s+coding_plan_key_inventory\b/i.test(query.text) &&
+      /\breturning\b/i.test(query.text)
+  );
+}
+
+async function explainQueryNodes(query: CapturedQuery) {
+  const result = await pool.query({
+    text: `EXPLAIN (FORMAT JSON) ${query.text}`,
+    values: query.values,
+  });
+  const raw = (result.rows[0] as Record<string, unknown> | undefined)?.['QUERY PLAN'];
+  const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  const root = (parsed as [{ Plan: PlanNode }])[0].Plan;
+  const nodes: PlanNode[] = [];
+  const visit = (node: PlanNode) => {
+    nodes.push(node);
+    node.Plans?.forEach(visit);
+  };
+  visit(root);
+  return nodes;
+}
+
+async function insertSealedInventoryRows(
+  count: number,
+  prefix: string,
+  plan: { planId: string; providerId: string } = {
+    planId: BYTEPLUS_PLAN_ID,
+    providerId: BYTEPLUS_PROVIDER_ID,
+  }
+) {
+  const rows = Array.from({ length: count }, (_, index) => ({
+    plan_id: plan.planId,
+    provider_id: plan.providerId,
+    upstream_plan_id: `upstream-${prefix}-${index}`,
+    upstream_usage_id: `seat-${prefix}-${index}-${crypto.randomUUID()}`,
+    credential_fingerprint: codingPlanCredentialFingerprint(
+      process.env.BYOK_ENCRYPTION_KEY ?? '',
+      crypto.randomUUID()
+    ),
+    status: 'available' as const,
+    ...sealedInventoryColumns(`${prefix}-secret-${index}`),
+  }));
+  return await db.insert(coding_plan_key_inventory).values(rows).returning();
 }
 
 describe('uploadKeysToInventory', () => {
@@ -267,6 +353,98 @@ describe('claiming an inventory credential', () => {
       kms.requests.filter(request => request.path === '/decrypt').map(request => request.body)
     ).toEqual([expect.objectContaining(inventoryContext(inventory.id))]);
     expect((await selectInventory(inventory.id)).status).toBe('assigned');
+  });
+
+  it('claims the prepared candidate with a primary-key lookup and no sort', async () => {
+    const user = await insertSubscribableUser();
+    await insertSealedInventoryRows(100, 'fast-path');
+    await pool.query('ANALYZE coding_plan_key_inventory');
+
+    const capture = captureQueries();
+    try {
+      await subscribeToCodingPlan(user.id, BYTEPLUS_PLAN_ID, 'fast-path-plan');
+    } finally {
+      capture.restore();
+    }
+
+    const updates = inventoryClaimUpdates(capture.queries);
+    expect(updates).toHaveLength(1);
+    const nodes = await explainQueryNodes(updates[0]!);
+    expect(nodes.some(node => node['Node Type'] === 'Sort')).toBe(false);
+    expect(
+      nodes.some(
+        node =>
+          node['Node Type'] === 'Index Scan' &&
+          node['Relation Name'] === 'coding_plan_key_inventory' &&
+          node['Index Name'] === 'coding_plan_key_inventory_pkey'
+      )
+    ).toBe(true);
+    expect(
+      nodes.some(
+        node =>
+          node['Node Type'] === 'Seq Scan' && node['Relation Name'] === 'coding_plan_key_inventory'
+      )
+    ).toBe(false);
+  });
+
+  it('falls back to an unsorted available-inventory claim when the candidate was claimed', async () => {
+    const user = await insertSubscribableUser();
+    // Keep other plans' stock large relative to this plan's stock so the planner sees the
+    // partial plan index as the cheaper way to reach the next claimable row.
+    await insertSealedInventoryRows(500, 'fallback-other', {
+      planId: MINIMAX_PLAN_ID,
+      providerId: 'minimax',
+    });
+    await insertSealedInventoryRows(2, 'fallback-path');
+    await pool.query('ANALYZE coding_plan_key_inventory');
+    const fakeFetch = global.fetch;
+    let candidateId: string | undefined;
+    global.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (candidateId === undefined && String(input).endsWith('/decrypt')) {
+        candidateId = String((JSON.parse(String(init?.body)) as { key_id: string }).key_id);
+        await db
+          .update(coding_plan_key_inventory)
+          .set({ status: 'assigned' })
+          .where(eq(coding_plan_key_inventory.id, candidateId));
+      }
+      return fakeFetch(input, init);
+    };
+
+    const capture = captureQueries();
+    try {
+      await subscribeToCodingPlan(user.id, BYTEPLUS_PLAN_ID, 'fallback-path-plan');
+    } finally {
+      capture.restore();
+      global.fetch = fakeFetch;
+    }
+
+    const updates = inventoryClaimUpdates(capture.queries);
+    expect(updates).toHaveLength(2);
+    const nodes = await explainQueryNodes(updates[1]!);
+    expect(nodes.some(node => node['Node Type'] === 'Sort')).toBe(false);
+    expect(nodes.some(node => node['Node Type'] === 'Limit')).toBe(true);
+    expect(
+      nodes.some(
+        node =>
+          node['Node Type'] === 'Index Scan' &&
+          node['Relation Name'] === 'coding_plan_key_inventory' &&
+          node['Index Name']?.startsWith('IDX_coding_plan_key_inv_')
+      )
+    ).toBe(true);
+    expect(
+      nodes.some(
+        node =>
+          node['Node Type'] === 'Seq Scan' && node['Relation Name'] === 'coding_plan_key_inventory'
+      )
+    ).toBe(false);
+    const assignedRows = await db
+      .select()
+      .from(coding_plan_key_inventory)
+      .where(eq(coding_plan_key_inventory.assigned_to_user_id, user.id));
+    expect(assignedRows).toHaveLength(1);
+    const claimed = assignedRows[0]!;
+    expect(claimed.id).not.toBe(candidateId);
+    expect(claimed.status).toBe('assigned');
   });
 
   it('subscribe does not claim a row whose envelope is null', async () => {

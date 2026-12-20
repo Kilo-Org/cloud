@@ -2566,6 +2566,7 @@ async function recordDeciderOutput(
     throw new DeciderGraderRetryError('This case is already being graded.');
   }
   let failed = false;
+  let pendingDeleted = false;
   let resolvedJudge: DeciderJudge | null = null;
   let judgeResolved = false;
   const resolveJudge = async (): Promise<DeciderJudge | null> => {
@@ -2669,6 +2670,8 @@ async function recordDeciderOutput(
       },
       settlement
     );
+    // The same batch deleted this pending output row, so there is no lease left to release.
+    pendingDeleted = true;
     if (generation && (results[2]?.meta.changes ?? 0) === 0) {
       // The generation stopped being `running` before this result landed (a pause or an
       // admin cancel fenced it, or another consumer settled it). `completePaidCaseStatements`
@@ -2687,15 +2690,18 @@ async function recordDeciderOutput(
     failed = true;
     throw error;
   } finally {
-    // A failed recovery grade backs off before the sweep retries the slot; the backoff is
-    // not an active lease, so it never extends the recovery deadline. Live chunk retries
-    // release with no delay, exactly as before.
-    await releaseDeciderGrading(
-      env.BENCH_DB,
-      pendingKey,
-      gradingToken,
-      failed && options.retryBackoffMs ? Date.now() + options.retryBackoffMs : 0
-    );
+    // The committed batch already deleted the pending row; only a failed or aborted grade
+    // still holds the lease. A failed recovery grade backs off before the sweep retries
+    // the slot; the backoff is not an active lease, so it never extends the recovery
+    // deadline. Live chunk retries release with no delay, exactly as before.
+    if (!pendingDeleted) {
+      await releaseDeciderGrading(
+        env.BENCH_DB,
+        pendingKey,
+        gradingToken,
+        failed && options.retryBackoffMs ? Date.now() + options.retryBackoffMs : 0
+      );
+    }
   }
 }
 

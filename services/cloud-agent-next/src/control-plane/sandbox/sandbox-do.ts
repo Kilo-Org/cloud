@@ -227,6 +227,7 @@ import { createWorkspaceLeaseState, previewWorkspaceComputeAdmission } from './w
 import {
   createWorkspaceStopState,
   beginFactoryWorkspaceStop,
+  beginWorkspaceLeaseStop,
   factoryStopTargetSettled,
   FACTORY_EXPLICIT_STOP_PREFIX,
   requestFactoryAllocationStop,
@@ -306,6 +307,7 @@ import {
   adoptWorkspaceSpec,
   isSandboxV1Workspace,
   readWorkspaceSpec,
+  requiresExactWorkspaceStop,
   workspaceIdleTimeoutMs,
   requiresSandboxV1,
   workspaceMutable,
@@ -760,16 +762,28 @@ export class SandboxControlV2 extends DurableObject<Env> {
     grantId: string;
     keyHash: string;
   }): Promise<FactoryStopResult> {
-    await this.initialized;
     const { grantId, keyHash } = z
       .strictObject({ grantId: z.uuid(), keyHash: z.hash('sha256') })
       .parse(input);
+    return this.stopExactWorkspace(grantId, keyHash);
+  }
+
+  async stopIsolatedRepositoryWorkspace(keyHash: string): Promise<FactoryStopResult> {
+    return this.stopExactWorkspace(undefined, z.hash('sha256').parse(keyHash));
+  }
+
+  private async stopExactWorkspace(
+    grantId: string | undefined,
+    keyHash: string
+  ): Promise<FactoryStopResult> {
+    await this.initialized;
     return this.enqueue(async () => {
       const workspace = readWorkspaceSpec(this.db);
       if (
         !isSandboxV1Workspace(workspace) ||
         workspace?.desiredState === 'deleted' ||
-        workspace?.spec.factoryGrantId !== grantId
+        workspace?.spec.factoryGrantId !== grantId ||
+        (grantId === undefined && workspace?.spec.repositoryPolicy !== 'isolated-read-only')
       )
         return 'not_owned';
       const state = await this.owners.allocation.read();
@@ -789,7 +803,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
         return 'pending';
       if (!receipt) storage.put(key, { allocationId });
       if (allocationId !== null && state.allocationId === allocationId) {
-        await beginFactoryWorkspaceStop(this.platform, this.db, this.owners, allocationId);
+        if (grantId !== undefined) {
+          await beginFactoryWorkspaceStop(this.platform, this.db, this.owners, allocationId);
+        } else if (state.kind !== 'stopping') {
+          await beginWorkspaceLeaseStop(this.platform, this.db, this.owners, allocationId);
+        }
         return 'pending';
       }
       return factoryStopTargetSettled(storage, state, allocationId, receipt?.allocationId)
@@ -803,8 +821,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const cursor = z.uuid().optional().parse(after);
     return this.enqueue(async () => {
       const workspace = readWorkspaceSpec(this.db);
-      if (!isSandboxV1Workspace(workspace) || workspace?.spec.factoryGrantId === undefined)
-        return null;
+      if (!requiresExactWorkspaceStop(workspace)) return null;
       return {
         workspaceId: workspace.workspaceId,
         trackedFromAdoption: this.ctx.storage.kv.get(FACTORY_EVIDENCE_ENABLED) === true,
@@ -901,6 +918,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
     route: RouteRecord,
     socket: WebSocket
   ): ControlPlaneRouteSpec['cloudWakeup'] {
+    if (readWorkspaceSpec(this.db)?.spec.repositoryPolicy === 'isolated-read-only')
+      return undefined;
     return wakeupEligibility({
       env: this.env,
       sandboxId: this.sandboxId,
@@ -1330,6 +1349,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
     input: SharedWorktreeChangesInput
   ): Promise<WorktreeRecovery | undefined> {
     await this.initialized;
+    if (readWorkspaceSpec(this.db)?.spec.repositoryPolicy === 'isolated-read-only')
+      return undefined;
     this.subscribeToWorktreeChanges(input.context);
     return this.worktreeChanges.recovery(input);
   }
@@ -1429,6 +1450,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await this.initialized;
     if ((await this.owners.sessions.owner()) !== scope.ownerId) return { status: 'not_running' };
     const workspace = readWorkspaceSpec(this.db);
+    if (workspace?.spec.repositoryPolicy === 'isolated-read-only') return { status: 'not_running' };
     const workspaceOwned = workspace !== null && isSandboxV1Workspace(workspace);
     const allocation = await this.owners.allocation.read();
     if (workspaceOwned) {
@@ -1473,6 +1495,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
    */
   async requestPreviewTunnel(allocationId: string): Promise<PreviewTunnelDemandResult> {
     await this.initialized;
+    if (readWorkspaceSpec(this.db)?.spec.repositoryPolicy === 'isolated-read-only')
+      return 'not_ready';
     const state = await this.owners.allocation.read();
     if (state.allocationId !== allocationId) return 'not_ready';
     const socket = this.owners.wrapper.bound(state);
@@ -1484,6 +1508,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   /** Worker tunnel route -> Sandbox DO. A read of the allocation, like the demand. */
   async admitPreviewTunnel(allocationId: string, credential: string): Promise<boolean> {
     await this.initialized;
+    if (readWorkspaceSpec(this.db)?.spec.repositoryPolicy === 'isolated-read-only') return false;
     const event = 'preview_tunnel_admission';
     return validateAllocationCredential(
       this.platform,
@@ -2643,7 +2668,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
       }
       try {
         const trackFromAdoption =
-          parsed.factoryGrantId !== undefined && readWorkspaceSpec(this.db) === null;
+          input.contract === 'sandbox_v1' &&
+          (parsed.factoryGrantId !== undefined ||
+            parsed.repositoryPolicy === 'isolated-read-only') &&
+          readWorkspaceSpec(this.db) === null;
         const record = adoptWorkspaceSpec(this.db, {
           workspaceId: input.workspaceId,
           contract: input.contract,

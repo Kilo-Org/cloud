@@ -33,6 +33,7 @@ export type StoredProviderPin = {
   sandboxKind?: SandboxKind;
   egressAllowlist?: string[];
   egressAudit?: boolean;
+  isolatedReadOnlyRepository?: string;
   /** EC2 only: the hosts whose TLS the stack proxy terminates to replace network secrets. */
   networkSecretHosts?: string[];
 };
@@ -59,6 +60,8 @@ export function createProviderAdapter(
   deps: ProviderAdapterDeps
 ): ProviderAdapter {
   const allocationName = pin.allocationName ?? deps.sandboxId;
+  if (pin.isolatedReadOnlyRepository !== undefined && pin.provider !== 'cloudflare-containers')
+    throw new ProviderCreationError('invalid_configuration');
   switch (pin.provider) {
     case 'aws-ec2': {
       if (!pin.byoc) throw new ProviderCreationError('invalid_configuration');
@@ -91,6 +94,9 @@ export function createProviderAdapter(
         ...(instance === undefined ? {} : { instance }),
         ...(pin.egressAllowlist === undefined ? {} : { egressAllowlist: pin.egressAllowlist }),
         ...(pin.egressAudit === true ? { egressAudit: true } : {}),
+        ...(pin.isolatedReadOnlyRepository === undefined
+          ? {}
+          : { isolatedReadOnlyRepository: pin.isolatedReadOnlyRepository }),
         getContainer: deps.getSandboxContainer,
       });
     }

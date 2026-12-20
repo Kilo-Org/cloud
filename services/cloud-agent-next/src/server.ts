@@ -91,6 +91,12 @@ import {
   RUNTIME_PROXY_ORIGIN_HEADER,
 } from './runtime-credential-proxy-origin.js';
 import {
+  ISOLATED_REPOSITORY_INFERENCE_PREFIX,
+  isolatedRepositoryGatewayUrl,
+  isolatedRepositoryInferenceOperation,
+} from './kilo/isolated-repository-gateway.js';
+import { isolatedInferenceBody } from './sandbox-containers/isolated-repository-inference.js';
+import {
   logRuntimeProxyRequestFailed,
   readUpstreamFailureEvidence,
   runtimeProxyRequestShape,
@@ -310,6 +316,25 @@ app.use('*', async (c: Context<HonoContext>, next: Next) => {
   if (path === GIT_SIGN_PATH) {
     if (c.req.method !== 'POST') return c.text('Method not allowed', 405);
     return handleGitCommitSigning(c, handle, claims);
+  }
+  if (path.startsWith(`${ISOLATED_REPOSITORY_INFERENCE_PREFIX}/`)) {
+    const operation = path.slice(ISOLATED_REPOSITORY_INFERENCE_PREFIX.length + 1);
+    if (
+      c.req.method !== 'POST' ||
+      !isUtsRuntimeHandle(handle) ||
+      !parseRuntimeProxyOriginProof(c.req.header(RUNTIME_PROXY_ORIGIN_HEADER)) ||
+      !isolatedRepositoryInferenceOperation(`/api/v1/${operation}`) ||
+      new URL(c.req.url).search !== ''
+    )
+      return c.text('Not found', 404);
+    return forwardRuntimeCredentialProxy(
+      c,
+      handle,
+      claims,
+      'provider',
+      `/api/gateway/v1/${operation}`,
+      operation
+    );
   }
   const route = inferRuntimeCredentialProxyRoute(path);
   if (!route) return c.text('Not found', 404);
@@ -761,7 +786,8 @@ async function forwardRuntimeCredentialProxy(
   handle: string,
   claims: RuntimeProxyHandleClaims,
   route: RuntimeCredentialProxyRoute,
-  pathname: string
+  pathname: string,
+  isolatedInference?: string
 ): Promise<Response> {
   if (!claims || !isControlSession(claims.sessionId)) return c.text('Unauthorized', 401);
   const correlation = { sessionId: claims.sessionId, kiloSessionId: claims.kiloSessionId };
@@ -795,6 +821,10 @@ async function forwardRuntimeCredentialProxy(
     path === `/api/session/${claims.kiloSessionId}/export` &&
     new URL(c.req.url).search === '';
   let bodyText: string | undefined;
+  if (isolatedInference !== undefined) {
+    bodyText = (await isolatedInferenceBody(c.req.raw)) ?? undefined;
+    if (bodyText === undefined) return rejectRoute(undefined);
+  }
   // Session creation reads its body only on the literal path, as before. An
   // encoded alias gets no body, so every create allowlist refuses it.
   if (route === 'ingest' && pathname === '/api/session' && c.req.method === 'POST') {
@@ -827,13 +857,18 @@ async function forwardRuntimeCredentialProxy(
       { 'Cache-Control': 'no-store' }
     );
   }
+  const isolatedUpstream =
+    isolatedInference === undefined
+      ? undefined
+      : isolatedRepositoryGatewayUrl(c.env.ENVIRONMENT, isolatedInference);
+  if (isolatedUpstream === null) return c.text('Credential unavailable', 503);
   if (credential.utsInference) {
     if (!inferencePath || destination !== 'kilo-gateway')
       return rejectRoute(credential.organizationId);
     const environment = UtsEnvironmentSchema.safeParse(c.env.ENVIRONMENT);
     const origin = environment.success && resourceOriginOf(environment.data, destination);
     if (!origin) return c.text('Credential unavailable', 503);
-    const upstream = new URL(inferencePath, origin);
+    const upstream = isolatedUpstream ?? new URL(inferencePath, origin);
     upstream.search = new URL(c.req.url).search;
     const headers = runtimeProxyHeaders(c.req.raw, credential.token, credential.organizationId);
     headers.delete(RUNTIME_PROXY_ATTESTATION_HEADER);
@@ -934,6 +969,7 @@ async function forwardRuntimeCredentialProxy(
       );
   }
   if (!upstream) return rejectRoute(credential.organizationId);
+  upstream = isolatedUpstream ?? upstream;
   try {
     // The route allowlist is resolved above before a proof is issued.
     const nextAuthSecret = await readCloudAgentNextSecret(

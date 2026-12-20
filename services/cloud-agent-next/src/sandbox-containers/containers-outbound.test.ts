@@ -14,6 +14,27 @@ vi.mock('../sandbox-outbound.js', () => ({
 
 import { handleManagedScmOutbound } from '../sandbox-outbound.js';
 import { createControlPlaneCredential } from '../sandbox-control/managed-credential.js';
+import { encodeCloudflareProviderRef } from '../sandbox-control/provider-ref.js';
+import { CLOUD_WAKEUP_CAPABILITY, CLOUD_WAKEUP_HEADER } from '../shared/cloud-wakeup.js';
+import {
+  FRESH_ALLOCATION_HEADER,
+  FRESH_ALLOCATION_VERSION,
+  KILO_CLI_VERSION_HEADER,
+  REVIEW_EXPECTED_HEAD_HEADER,
+  REVIEW_EXPECTED_HEAD_VERSION,
+  REVIEW_PUBLICATION_HEADER,
+  REVIEW_PUBLICATION_VERSION,
+  RUNTIME_HARNESS_HEADER,
+  RUNTIME_INSTRUCTIONS_HEADER,
+  RUNTIME_INSTRUCTIONS_VERSION,
+  RUNTIME_WEB_SEARCH_HEADER,
+  RUNTIME_WEB_SEARCH_VERSION,
+  WORKSPACE_CONFIGURATION_HEADER,
+  WORKSPACE_CONFIGURATION_VERSION,
+  WORKTREE_RUNTIME_HEADER,
+  WORKTREE_RUNTIME_VERSION,
+  WRAPPER_VERSION_HEADER,
+} from '../shared/control-plane-runtime-contract.js';
 import { builderCredentialScope } from '../network-secrets/builder-scope.js';
 import { builderSandboxId } from '../environment-build/builder-identity.js';
 import { logger } from '../logger.js';
@@ -44,6 +65,234 @@ afterEach(() => {
   vi.clearAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+describe('isolated repository egress boundary', () => {
+  const sandboxId = `sbx-${'2'.repeat(48)}`;
+  const workerUrl = 'https://worker.test';
+  const props: ContainersOutboundProps = {
+    containerId: 'isolated-test',
+    credentialTarget: 'sandbox',
+    allocationRef: encodeCloudflareProviderRef({
+      sandboxId,
+      instanceId: 'test-allocation',
+      containment: true,
+    }),
+    egressAllowlist: [],
+    isolatedReadOnlyRepository: 'Owner/Repo',
+  };
+  const gitCredential = `Basic ${btoa(`x-access-token:${createControlPlaneCredential(sandboxId, 'github')}`)}`;
+  const runtimeHandle =
+    Buffer.from(JSON.stringify({ typ: 'uts-runtime-handle', alg: 'UTS-opaque' })).toString(
+      'base64url'
+    ) + '.fixture.signature';
+
+  it('challenges the exact repository locally without any anonymous upstream', async () => {
+    const upstream = vi.fn();
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const response = await worker.fetch(
+      new Request('https://github.com/owner/repo.git/info/refs?service=git-upload-pack')
+    );
+    expect(response.status).toBe(401);
+    expect(response.headers.get('WWW-Authenticate')).toContain('Basic');
+    expect(handleManagedScmOutbound).not.toHaveBeenCalled();
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['GET', 'https://github.com/owner/repo.git/info/refs?service=git-upload-pack'],
+    ['POST', 'https://github.com/Owner/Repo.git/git-upload-pack'],
+  ])('requires managed read-only redemption for %s Git upload-pack', async (method, url) => {
+    const response = await outbound(props).fetch(
+      new Request(url, {
+        method,
+        headers: {
+          Authorization: gitCredential,
+          'Content-Type': 'application/x-git-upload-pack-request',
+          'X-HTTP-Method-Override': 'DELETE',
+        },
+        ...(method === 'POST' ? { body: 'synthetic git request' } : {}),
+      })
+    );
+    expect(response.ok).toBe(true);
+    expect(handleManagedScmOutbound).toHaveBeenCalledWith(expect.any(Request), expect.anything(), {
+      containerId: props.containerId,
+      credentialTarget: 'sandbox',
+      requireReadOnlyGitHub: true,
+      executionCtx: expect.anything(),
+    });
+    const forwarded = vi.mocked(handleManagedScmOutbound).mock.calls[0]?.[0];
+    expect(forwarded?.headers.has('X-HTTP-Method-Override')).toBe(false);
+    expect(forwarded?.redirect).toBe('manual');
+  });
+
+  it.each([
+    ['GET', 'https://github.com/owner/other.git/info/refs?service=git-upload-pack'],
+    ['GET', 'https://github.com/owner/repo.git/info/refs?service=git-receive-pack'],
+    ['GET', 'https://github.com/owner/repo.git/info/refs?service=git-upload-pack&x=1'],
+    ['GET', 'https://github.com/owner/repo/info/refs?service=git-upload-pack'],
+    ['POST', 'https://github.com/owner/repo.git/git-receive-pack'],
+    ['GET', 'https://raw.githubusercontent.com/owner/repo/main/README.md'],
+    ['GET', 'https://api.github.com/repos/owner/repo'],
+    ['POST', 'https://api.github.com/graphql'],
+    ['GET', 'https://githuB.example/owner/repo.git/info/refs?service=git-upload-pack'],
+    ['GET', 'http://github.com/owner/repo.git/info/refs?service=git-upload-pack'],
+    ['GET', 'https://github.com:444/owner/repo.git/info/refs?service=git-upload-pack'],
+    ['GET', 'https://gitlab.com/owner/repo.git/info/refs?service=git-upload-pack'],
+    ['GET', 'https://worker.test/api/runtime-credential-proxy/provider/api/openrouter/models'],
+    ['POST', 'https://worker.test/api/exa/search'],
+    ['POST', 'https://worker.test/api/git-sign'],
+    ['POST', 'https://worker.test/api/instance-management'],
+    ['GET', 'https://worker.test/api/session/history/export'],
+    ['GET', 'https://worker.test/sandbox-control/some-other-sandbox'],
+    ['GET', 'https://worker.test/sandbox-transfer/any/allocation/id/artifacts/objects'],
+    ['GET', 'https://o123.ingest.sentry.io/api/456/envelope/'],
+  ])('denies %s %s without invoking any forwarding path', async (method, url) => {
+    const upstream = vi.fn();
+    vi.stubGlobal('fetch', upstream);
+    const response = await outbound(props, { WORKER_URL: workerUrl, ...sentry }).fetch(
+      new Request(url, { method })
+    );
+    expect(response.status).toBe(403);
+    expect(upstream).not.toHaveBeenCalled();
+    expect(handleManagedScmOutbound).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { tools: [{ type: 'web_search' }] },
+    { tools: [{ type: 'mcp', server_url: 'https://unapproved.test' }] },
+    { plugins: [{ id: 'web' }] },
+    { model: 'example/model:online' },
+    {
+      messages: [
+        {
+          role: 'user',
+          content: [{ type: 'image_url', image_url: { url: 'https://unapproved.test' } }],
+        },
+      ],
+    },
+  ])('rejects inference payloads that could delegate network access: %j', async extra => {
+    const upstream = vi.fn();
+    vi.stubGlobal('fetch', upstream);
+    const response = await outbound(props, { WORKER_URL: workerUrl }).fetch(
+      new Request(`${workerUrl}/api/openrouter/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${runtimeHandle}` },
+        body: JSON.stringify({
+          model: 'anthropic/claude-sonnet-4.6',
+          messages: [{ role: 'user', content: 'hello' }],
+          ...extra,
+        }),
+      })
+    );
+    expect(response.status).toBe(403);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it('forwards exact runtime artifact, wrapper control and model requests but stops redirects', async () => {
+    const upstream = vi.fn(
+      async (_request: Request) =>
+        new Response(null, { status: 302, headers: { Location: 'https://unapproved.test/' } })
+    );
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const requests = [
+      new Request(`${workerUrl}/sandbox-artifacts/v1/objects/${'0'.repeat(64)}`, {
+        headers: { Authorization: 'Bearer artifact-grant' },
+      }),
+      new Request(`${workerUrl}/sandbox-control/${sandboxId}`, {
+        headers: { Authorization: 'Bearer wrapper-grant', Upgrade: 'websocket' },
+      }),
+      new Request(`${workerUrl}/api/openrouter/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${runtimeHandle}`,
+          'X-Forwarded-Host': 'unapproved.test',
+        },
+        body: JSON.stringify({
+          model: 'anthropic/claude-sonnet-4.6',
+          messages: [{ role: 'user', content: 'explain https://example.test' }],
+          tools: [{ type: 'function', function: { name: 'read', parameters: { type: 'object' } } }],
+        }),
+      }),
+    ];
+    for (const request of requests) {
+      const response = await worker.fetch(request);
+      expect(response.status).toBe(403);
+      expect(response.headers.has('Location')).toBe(false);
+    }
+    expect(upstream.mock.calls.map(([request]) => request.url)).toEqual([
+      requests[0]?.url,
+      requests[1]?.url,
+      `${workerUrl}/api/isolated-repository-inference/chat/completions`,
+    ]);
+    expect(
+      upstream.mock.calls.every(
+        ([request]) => request.redirect === 'manual' && !request.headers.has('X-Forwarded-Host')
+      )
+    ).toBe(true);
+    vi.mocked(handleManagedScmOutbound).mockResolvedValueOnce(
+      new Response(null, {
+        status: 307,
+        headers: { Location: 'https://github.com/owner/other.git/info/refs' },
+      })
+    );
+    const git = await worker.fetch(
+      new Request('https://github.com/owner/repo.git/info/refs?service=git-upload-pack', {
+        headers: { Authorization: gitCredential },
+      })
+    );
+    expect(git.status).toBe(403);
+    expect(git.headers.has('Location')).toBe(false);
+    expect(upstream).toHaveBeenCalledTimes(requests.length);
+  });
+
+  it('fails closed with corrupt isolated props', async () => {
+    const worker = outbound({ ...props, egressAllowlist: ['app.test'] });
+    const response = await worker.fetch(new Request('https://app.test/'));
+    expect(response.status).toBe(502);
+    expect(handleManagedScmOutbound).not.toHaveBeenCalled();
+  });
+
+  it('preserves the wrapper capability negotiation only on the pinned control upgrade', async () => {
+    const upstream = vi.fn(async (_request: Request) => new Response('accepted'));
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const wrapperHeaders = {
+      Authorization: 'Bearer fixture-launch-credential',
+      Upgrade: 'websocket',
+      'Sec-WebSocket-Version': '13',
+      [WORKTREE_RUNTIME_HEADER]: WORKTREE_RUNTIME_VERSION,
+      [WORKSPACE_CONFIGURATION_HEADER]: WORKSPACE_CONFIGURATION_VERSION,
+      [FRESH_ALLOCATION_HEADER]: FRESH_ALLOCATION_VERSION,
+      [RUNTIME_INSTRUCTIONS_HEADER]: RUNTIME_INSTRUCTIONS_VERSION,
+      [RUNTIME_WEB_SEARCH_HEADER]: RUNTIME_WEB_SEARCH_VERSION,
+      [REVIEW_PUBLICATION_HEADER]: REVIEW_PUBLICATION_VERSION,
+      [REVIEW_EXPECTED_HEAD_HEADER]: REVIEW_EXPECTED_HEAD_VERSION,
+      [CLOUD_WAKEUP_HEADER]: CLOUD_WAKEUP_CAPABILITY,
+      [RUNTIME_HARNESS_HEADER]: 'kilo2',
+      [KILO_CLI_VERSION_HEADER]: '1.0.0',
+      [WRAPPER_VERSION_HEADER]: '2.0.0',
+    };
+    const headers = { ...wrapperHeaders, 'X-Untrusted-Route': 'elsewhere' };
+    const response = await worker.fetch(
+      new Request(`${workerUrl}/sandbox-control/${sandboxId}`, { headers })
+    );
+    expect(response.ok).toBe(true);
+    expect(upstream).toHaveBeenCalledOnce();
+    const forwarded = upstream.mock.calls[0]?.[0];
+    for (const [name, value] of Object.entries(wrapperHeaders)) {
+      expect(forwarded?.headers.get(name)).toBe(value);
+    }
+    expect(forwarded?.headers.has('X-Untrusted-Route')).toBe(false);
+    const wrongAllocation = await worker.fetch(
+      new Request(`${workerUrl}/sandbox-control/other-allocation`, { headers })
+    );
+    expect(wrongAllocation.status).toBe(403);
+    expect(upstream).toHaveBeenCalledOnce();
+  });
 });
 
 function auditFixture() {

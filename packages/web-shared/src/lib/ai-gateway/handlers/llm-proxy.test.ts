@@ -171,6 +171,7 @@ import {
 import { getCustomLlmDataConsentDate } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/data-consent';
 import { after, NextRequest, NextResponse } from 'next/server';
 import { handleLlmProxyRequest } from './llm-proxy';
+import { ISOLATED_INFERENCE_MODEL } from './isolated-inference';
 import {
   createEmptyEnkryptOutputDetectors,
   createDefaultEnkryptInputDetectors,
@@ -1205,62 +1206,242 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
       });
     });
 
-    it('bills an org-bound delegation only to its matching organization and only for members', async () => {
-      const organizationId = randomUUID();
-      const otherOrganizationId = randomUUID();
-      await db.insert(organizations).values([
-        { id: organizationId, name: 'Delegated payer fixture' },
-        { id: otherOrganizationId, name: 'Other payer fixture' },
-      ]);
-      const membership = jest.requireActual<typeof OrganizationMembershipModule>(
-        '@kilocode/worker-utils/organization-membership'
-      );
-      await jest.mocked(hasEffectiveOrganizationAccess).withImplementation(
-        // This suite stubs the replica; use its local fixture database for the real lookup.
-        (_, query) => membership.hasEffectiveOrganizationAccess(db, query),
-        () =>
-          runWithDualMode(async () => {
-            mockedGetProvider.mockResolvedValue(
-              providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
-            );
-            const token = await fixture.token({
-              ...target,
-              sub: user.id,
-              act: { sub: 'cloud-agent-next' },
-              org: organizationId,
-            });
-            const infer = (org?: string) =>
-              handleLlmProxyRequest(
-                makeRequest(makeBody(), {
-                  authorization: `Bearer ${token}`,
-                  ...(org ? { 'x-kilocode-organizationid': org } : {}),
+    it.each([false, true])(
+      'bills an org-bound delegation only to its matching organization and only for members (isolated: %s)',
+      async isolated => {
+        const organizationId = randomUUID();
+        const otherOrganizationId = randomUUID();
+        await db.insert(organizations).values([
+          { id: organizationId, name: 'Delegated payer fixture' },
+          { id: otherOrganizationId, name: 'Other payer fixture' },
+        ]);
+        const membership = jest.requireActual<typeof OrganizationMembershipModule>(
+          '@kilocode/worker-utils/organization-membership'
+        );
+        await jest.mocked(hasEffectiveOrganizationAccess).withImplementation(
+          // This suite stubs the replica; use its local fixture database for the real lookup.
+          (_, query) => membership.hasEffectiveOrganizationAccess(db, query),
+          () =>
+            runWithDualMode(async () => {
+              mockedGetProvider.mockResolvedValue(
+                providerResult({
+                  provider,
+                  userByok: null,
+                  isFree: false,
+                  bypassAccessCheck: false,
                 })
               );
+              const token = await fixture.token({
+                ...target,
+                sub: user.id,
+                act: { sub: 'cloud-agent-next' },
+                org: organizationId,
+              });
+              const infer = (org?: string) =>
+                handleLlmProxyRequest(
+                  makeRequest(
+                    makeBody(isolated ? ISOLATED_INFERENCE_MODEL : undefined),
+                    {
+                      authorization: `Bearer ${token}`,
+                      ...(org ? { 'x-kilocode-organizationid': org } : {}),
+                    },
+                    '/chat/completions',
+                    isolated ? '/api/v1/isolated' : '/api/v1'
+                  ),
+                  isolated ? { isolated: true } : undefined
+                );
 
-            expect((await infer(organizationId)).status).toBe(403);
-            await db.insert(organization_memberships).values(
-              [organizationId, otherOrganizationId].map(organization_id => ({
-                organization_id,
-                kilo_user_id: user.id,
-                role: 'member' as const,
-              }))
-            );
-            expect((await infer()).status).toBe(403);
-            expect((await infer(otherOrganizationId)).status).toBe(403);
-            expect(mockedGetBalanceAndOrgSettings).not.toHaveBeenCalled();
-            expect(mockedAccountForMicrodollarUsage).not.toHaveBeenCalled();
+              expect((await infer(organizationId)).status).toBe(403);
+              await db.insert(organization_memberships).values(
+                [organizationId, otherOrganizationId].map(organization_id => ({
+                  organization_id,
+                  kilo_user_id: user.id,
+                  role: 'member' as const,
+                }))
+              );
+              expect((await infer()).status).toBe(403);
+              expect((await infer(otherOrganizationId)).status).toBe(403);
+              expect(mockedGetBalanceAndOrgSettings).not.toHaveBeenCalled();
+              expect(mockedAccountForMicrodollarUsage).not.toHaveBeenCalled();
 
-            expect((await infer(organizationId.toUpperCase())).status).toBe(200);
-            const balanceCall = mockedGetBalanceAndOrgSettings.mock.calls[0];
-            expect(balanceCall?.[0]).toBe(organizationId);
-            expect(balanceCall?.[1].id).toBe(user.id);
-            expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
-              kiloUserId: user.id,
-              organizationId,
-              is_free: false,
-            });
-          })
-      );
+              expect((await infer(organizationId.toUpperCase())).status).toBe(200);
+              const balanceCall = mockedGetBalanceAndOrgSettings.mock.calls[0];
+              expect(balanceCall?.[0]).toBe(organizationId);
+              expect(balanceCall?.[1].id).toBe(user.id);
+              expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+                kiloUserId: user.id,
+                organizationId,
+                is_free: false,
+              });
+              if (isolated) expect(mockedGetProvider).not.toHaveBeenCalled();
+            })
+        );
+      }
+    );
+
+    it.each([
+      ['/chat/completions', 'chat_completions', makeBody(ISOLATED_INFERENCE_MODEL)],
+      ['/messages', 'messages', { ...makeBody(ISOLATED_INFERENCE_MODEL), max_tokens: 128 }],
+      ['/responses', 'responses', { model: ISOLATED_INFERENCE_MODEL, input: 'hello' }],
+    ])(
+      'pins isolated %s before model, custom, and credential routing',
+      async (path, kind, body) => {
+        await runWithDualMode(async () => {
+          const token = await fixture.token({
+            ...target,
+            sub: user.id,
+            act: { sub: 'cloud-agent-next' },
+          });
+          const response = await handleLlmProxyRequest(
+            makeRequest(
+              body,
+              {
+                authorization: `Bearer ${token}`,
+              },
+              path,
+              '/api/v1/isolated'
+            ),
+            { isolated: true }
+          );
+
+          expect(response.status).toBe(200);
+          expect(mockedFindCustomRouter).not.toHaveBeenCalled();
+          expect(mockedApplyResolvedAutoModel).not.toHaveBeenCalled();
+          expect(mockedFindCustomLlm).not.toHaveBeenCalled();
+          expect(mockedGetStoredByokKeys).not.toHaveBeenCalled();
+          expect(mockedGetProvider).not.toHaveBeenCalled();
+          expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
+          expect(mockedUpstreamRequest.mock.calls[0]?.[0]).toMatchObject({
+            search: '',
+            provider: {
+              type: 'openrouter',
+              apiUrl: 'https://openrouter.ai/api/v1',
+              apiKey: { serverSecret: 'OPENROUTER_API_KEY' },
+              refuseRedirects: true,
+            },
+            request: {
+              kind,
+              body: {
+                model: ISOLATED_INFERENCE_MODEL,
+                provider: {
+                  only: ['amazon-bedrock'],
+                  order: ['amazon-bedrock'],
+                  allow_fallbacks: false,
+                },
+                ...(kind === 'responses' && { store: false }),
+              },
+            },
+          });
+          expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+            kiloUserId: user.id,
+            provider: 'openrouter',
+            requested_model: ISOLATED_INFERENCE_MODEL,
+            is_free: false,
+            user_byok: false,
+            auto_model: null,
+          });
+        });
+      }
+    );
+
+    it('refuses other models and disallowed request fields before any routing', async () => {
+      await runWithDualMode(async () => {
+        const token = await fixture.token({
+          ...target,
+          sub: user.id,
+          act: { sub: 'cloud-agent-next' },
+        });
+        const headers = { authorization: `Bearer ${token}` };
+        const send = (body: unknown) =>
+          handleLlmProxyRequest(
+            makeRequest(body, headers, '/chat/completions', '/api/v1/isolated'),
+            { isolated: true }
+          );
+
+        for (const body of [
+          makeBody('kilo-auto/default'),
+          makeBody('fixture/custom-model'),
+          { ...makeBody(ISOLATED_INFERENCE_MODEL), provider: { only: ['anthropic'] } },
+          { ...makeBody(ISOLATED_INFERENCE_MODEL), tools: [{ type: 'web_search' }] },
+          {
+            ...makeBody(ISOLATED_INFERENCE_MODEL),
+            messages: [
+              {
+                role: 'user',
+                content: [
+                  { type: 'image_url', image_url: { url: 'https://images.example/photo.png' } },
+                ],
+              },
+            ],
+          },
+        ]) {
+          expect((await send(body)).status).toBe(400);
+        }
+        expect(mockedGetBalanceAndOrgSettings).not.toHaveBeenCalled();
+        expect(mockedFindCustomLlm).not.toHaveBeenCalled();
+        expect(mockedGetProvider).not.toHaveBeenCalled();
+        expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+
+        expect((await handleLlmProxyRequest(makeRequest(makeBody(model), headers))).status).toBe(
+          200
+        );
+        expect(mockedGetProvider).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it('refuses third-party OAuth on isolated routes and still admits it on ordinary inference', async () => {
+      await runWithDualMode(async () => {
+        const token = await fixture.token({
+          ...target,
+          sub: user.id,
+          client_id: 'https://client.example.com/oauth/client.json',
+        });
+        const headers = { authorization: `Bearer ${token}` };
+        expect(
+          (
+            await handleLlmProxyRequest(
+              makeRequest(
+                makeBody(ISOLATED_INFERENCE_MODEL),
+                headers,
+                '/chat/completions',
+                '/api/v1/isolated'
+              ),
+              { isolated: true }
+            )
+          ).status
+        ).toBe(401);
+        expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+        expect((await handleLlmProxyRequest(makeRequest(makeBody(model), headers))).status).toBe(
+          200
+        );
+      });
+    });
+
+    it('refuses isolated paid inference when the signed-in payer has no balance', async () => {
+      await runWithDualMode(async () => {
+        mockedGetBalanceAndOrgSettings.mockResolvedValueOnce({
+          balance: 0,
+          settings: undefined,
+          plan: undefined,
+        });
+        const token = await fixture.token({
+          ...target,
+          sub: user.id,
+          act: { sub: 'cloud-agent-next' },
+        });
+        const response = await handleLlmProxyRequest(
+          makeRequest(
+            makeBody(ISOLATED_INFERENCE_MODEL),
+            { authorization: `Bearer ${token}` },
+            '/chat/completions',
+            '/api/v1/isolated'
+          ),
+          { isolated: true }
+        );
+        expect(response.status).toBe(402);
+        expect(mockedGetProvider).not.toHaveBeenCalled();
+        expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+      });
     });
 
     it.each([
@@ -1940,6 +2121,44 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
       expect(response.status).toBe(200);
       expect(mockedRewriteModelResponse).toHaveBeenCalledWith(
         expect.objectContaining({ keepAliveUntilFirstByte: false })
+      );
+    });
+
+    it('requires a verified proxy attestation before serving isolated legacy inference', async () => {
+      const sendIsolated = (token: string, proof?: string) =>
+        handleLlmProxyRequest(
+          makeRequest(
+            makeBody(ISOLATED_INFERENCE_MODEL),
+            {
+              authorization: `Bearer ${token}`,
+              ...(proof && { [RUNTIME_PROXY_ATTESTATION_HEADER]: proof }),
+            },
+            '/chat/completions',
+            '/api/v1/isolated'
+          ),
+          { isolated: true }
+        );
+      setUserAuth();
+      expect((await sendIsolated(signedToken(KILO_GATEWAY_AUDIENCE))).status).toBe(401);
+      expect((await sendIsolated(signedToken(KILO_GATEWAY_AUDIENCE), 'unverified')).status).toBe(
+        401
+      );
+      setRuntimeTokenAuth(false);
+      expect((await sendIsolated(runtimeToken, 'unverified')).status).toBe(401);
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+      const proof = await issueRuntimeProxyAttestation({
+        secret: getEnvVariable('NEXTAUTH_SECRET'),
+        audience: KILO_GATEWAY_AUDIENCE,
+        userId: user.id,
+        authorizationId: '11111111-1111-4111-8111-111111111111',
+        resourceId: 'workspace_123',
+        bearer: runtimeToken,
+      });
+      setRuntimeTokenAuth(true);
+      expect((await sendIsolated(runtimeToken, proof)).status).toBe(200);
+      expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
+      expect(mockedRewriteModelResponse).toHaveBeenCalledWith(
+        expect.objectContaining({ keepAliveUntilFirstByte: true })
       );
     });
   });

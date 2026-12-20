@@ -117,6 +117,7 @@ describe('scanRequest', () => {
 
     const [[url, init]] = fetchCalls(dependencies);
     expect(url).toBe(ENKRYPT_DETECT_URL);
+    expect(init.redirect).toBe('error');
     expect(init.headers).toEqual({
       'content-type': 'application/json',
       apikey: 'test-enkrypt-key',

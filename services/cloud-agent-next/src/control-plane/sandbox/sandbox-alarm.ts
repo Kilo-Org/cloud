@@ -539,7 +539,10 @@ async function alarmCandidates(
   const snapshotSocket = owners.wrapper.bound(state);
   let snapshotAt: number | null = null;
   let snapshotReason: string;
-  if (!owners.provider.adapter().workspaceSnapshots?.capture) snapshotReason = 'no_live_capture';
+  if (workspaceSpec?.spec.repositoryPolicy === 'isolated-read-only')
+    snapshotReason = 'fresh_allocation_only';
+  else if (!owners.provider.adapter().workspaceSnapshots?.capture)
+    snapshotReason = 'no_live_capture';
   else if (owners.snapshots.capturing()) snapshotReason = 'capture_pending';
   else if (owners.pending.requests() !== 0) snapshotReason = 'control_pending';
   else if (state.kind !== 'connected') snapshotReason = 'not_connected';

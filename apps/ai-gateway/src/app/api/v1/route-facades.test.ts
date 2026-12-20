@@ -1,6 +1,7 @@
 import { describe, expect, test } from '@jest/globals';
 import * as llmProxy from './[...path]/route';
 import * as llmProxyV1beta from '../v1beta/[...path]/route';
+import * as isolatedInference from './isolated/[...path]/route';
 import * as audioTranscriptions from './audio/transcriptions/route';
 import * as embeddingModels from './embedding-models/route';
 import * as embeddings from './embeddings/route';
@@ -63,6 +64,7 @@ describe('ai-gateway route facades', () => {
   test.each<[string, unknown, unknown]>([
     ['[...path]', llmProxy.POST, handleLlmProxyRequest],
     ['v1beta/[...path]', llmProxyV1beta.POST, handleLlmProxyRequest],
+    ['isolated/[...path]', isolatedInference.POST, handleLlmProxyRequest],
     ['audio/transcriptions', audioTranscriptions.POST, handleAudioTranscriptionsRequest],
     ['models', models.GET, handleModelsRequest],
     ['models HEAD', models.HEAD, handleModelsRequest],
@@ -84,6 +86,7 @@ describe('ai-gateway route facades', () => {
   test.each([
     ['[...path]', llmProxy.maxDuration, 1800],
     ['v1beta/[...path]', llmProxyV1beta.maxDuration, 1800],
+    ['isolated/[...path]', isolatedInference.maxDuration, 1800],
     ['audio/transcriptions', audioTranscriptions.maxDuration, 1800],
     ['embeddings', embeddings.maxDuration, 1800],
     ['fim/completions', fimCompletions.maxDuration, 1800],
@@ -95,6 +98,7 @@ describe('ai-gateway route facades', () => {
   test.each([
     ['[...path]', llmProxy.maxDuration, UPSTREAM_DURATION_BUDGET_MS],
     ['v1beta/[...path]', llmProxyV1beta.maxDuration, UPSTREAM_DURATION_BUDGET_MS],
+    ['isolated/[...path]', isolatedInference.maxDuration, UPSTREAM_DURATION_BUDGET_MS],
     ['audio/transcriptions', audioTranscriptions.maxDuration, UPSTREAM_DURATION_BUDGET_MS],
     ['embeddings', embeddings.maxDuration, UPSTREAM_DURATION_BUDGET_MS],
     ['fim/completions', fimCompletions.maxDuration, UPSTREAM_DURATION_BUDGET_MS],
@@ -107,4 +111,14 @@ describe('ai-gateway route facades', () => {
       );
     }
   );
+
+  test("ordinary and isolated inference facades refuse each other's paths", async () => {
+    const plain = '/api/v1/chat/completions';
+    const isolated = '/api/v1/isolated/chat/completions';
+    const request = (path: string) =>
+      new Request(`https://ai-gateway.kilo.ai${path}`, { method: 'POST' });
+    expect((await llmProxy.POST(request(isolated))).status).toBe(400);
+    expect((await isolatedInference.POST(request(plain))).status).toBe(400);
+    expect((await isolatedInference.POST(request(`${isolated}?stream=true`))).status).toBe(400);
+  });
 });

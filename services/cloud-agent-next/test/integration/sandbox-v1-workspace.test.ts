@@ -486,6 +486,7 @@ afterEach(async () => {
       5_000
     );
   } finally {
+    vi.unstubAllGlobals();
     // A failed quiesce stays visible, but it must not skip the storage reset:
     // every test reuses the same sandbox ID.
     await reset();
@@ -3289,6 +3290,264 @@ async function step<T>(name: string, promise: Promise<T>, timeoutMs = 5_000): Pr
 }
 
 describe('sandbox v1 lifecycle and eviction', () => {
+  it('always launches an isolated repository from the image with a new allocation credential', async () => {
+    const fetchOriginal = globalThis.fetch;
+    vi.stubGlobal('fetch', (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      if (input instanceof URL && input.pathname === '/api/v1/isolated/ready') {
+        return Promise.resolve(Response.json({ isolatedRepositoryInferenceVersion: 1 }));
+      }
+      return fetchOriginal(input, init);
+    });
+    const sandboxId = `sbx-${'a'.repeat(48)}`;
+    const stub = sandboxNamespace.getByName(sandboxId);
+    const provider = fakeProvider();
+    const organizationId = '22222222-2222-4222-8222-222222222222';
+    const owner = { userId: USER_ID, orgId: organizationId };
+    const directory = workspaceDirectory(WORKSPACE_ID, owner, null);
+    const repository = 'acme/widgets';
+    const repositoryAuthority = {
+      integrationId: '33333333-3333-4333-8333-333333333333',
+      repositoryId: 1729,
+    };
+    const broker = createFakeCredentialBroker();
+    const issue = vi.fn(async (input: { githubRepo?: string; readOnly?: true }) => ({
+      ...(await broker.issueGitHubSessionCapability(input)),
+      ...(input.readOnly
+        ? { ...repositoryAuthority, readOnly: true as const, ownedByOrganizationId: organizationId }
+        : {}),
+    }));
+    const capture = vi.fn(() => {
+      throw new Error('the isolated workspace attempted snapshot capture');
+    });
+    const stoppedRefs = new Set<string>();
+    const fenceAndStop = vi.fn<NonNullable<ProviderAdapter['fenceAndStop']>>(
+      async (ref, intent) => {
+        stoppedRefs.add(ref ?? `mem_${intent.intentId}`);
+        return 'terminal';
+      }
+    );
+    const stop = vi.fn<ProviderAdapter['stop']>(async () => 'retryable');
+    const create = vi.fn(provider.adapter.create);
+    const launch = provider.adapter.launch;
+    let delayNextLaunch = false;
+    let lateLaunchRef: string | undefined;
+    let lateLaunchStopped = false;
+    let releaseLateLaunch!: () => void;
+    const heldLaunch = new Promise<void>(resolve => {
+      releaseLateLaunch = resolve;
+    });
+    Object.assign(provider.adapter, {
+      create,
+      stop,
+      fenceAndStop,
+      launch: async (...input: Parameters<ProviderAdapter['launch']>) => {
+        if (delayNextLaunch) {
+          delayNextLaunch = false;
+          lateLaunchRef = input[0];
+          await heldLaunch;
+          lateLaunchStopped = stoppedRefs.has(input[0]);
+          if (lateLaunchStopped) throw new ProviderCreationError('stopping');
+        }
+        return launch(...input);
+      },
+      workspaceSnapshots: { provider: 'cloudflare-containers', capture },
+    });
+    const release = new TextEncoder().encode(
+      JSON.stringify({
+        ...JSON.parse(kilo2ReleaseDescriptor()),
+        freshAllocation: '1',
+      })
+    );
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', release));
+    const descriptor = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+    await installTestDoubles(stub, provider, {
+      ENVIRONMENT: 'development',
+      SANDBOX_V1_ENABLED_IDS: organizationId,
+      CLOUD_AGENT_CONTAINER_CONCURRENCY_DISABLED: 'true',
+      RUNTIME_HANDLE_ISSUER: 'uts',
+      SANDBOX_GRANT_ISSUER: 'uts',
+      STS: { mintTokens: async () => ({}) },
+      RUNTIME_RELEASE_DESCRIPTOR_KILO2: descriptor,
+      RUNTIME_RELEASE_BUCKET: {
+        ...FAKE_DOWNLOADED_RUNTIME_ENV.RUNTIME_RELEASE_BUCKET,
+        get: async () => ({ size: release.byteLength, body: new Response(release).body }),
+      },
+      GIT_TOKEN_SERVICE: {
+        supportsReadOnlyGitHubSessionCapability: async () => true,
+        issueGitHubSessionCapability: issue,
+      },
+      SANDBOX_CONTAINERS: {
+        idFromName: (name: string) => ({ toString: () => fakeOutboundContainerId(name) }),
+        getByName: () => ({ supportsIsolatedReadOnlyRepository: async () => true }),
+      },
+      SESSION_SYNC: {},
+    });
+    await stub.adoptWorkspace({
+      workspaceId: WORKSPACE_ID,
+      contract: 'sandbox_v1',
+      origin: 'sandbox-v1',
+      spec: spec({
+        mode: 'repository',
+        directory,
+        owner,
+        payer: { type: 'org', id: organizationId },
+        placement: { sandboxKind: 'isolated' },
+        repositories: [{ fullName: repository }],
+        repositoryPolicy: 'isolated-read-only',
+        repositoryAuthority,
+      }),
+    });
+    const sessionId = 'workspace_22222222-3333-4444-8555-666666666666';
+    const kiloSessionId = `ses_${'c'.repeat(26)}`;
+    await expect(
+      stub.prepare({
+        spec: { sessionId, kiloSessionId, directory, attemptId: 'forbidden-child' },
+        credentials: {
+          userId: USER_ID,
+          orgId: organizationId,
+          kiloSessionId,
+          scopeId: WORKSPACE_ID,
+          workspaceId: WORKSPACE_ID,
+          createdOnPlatform: 'sandbox-v1',
+          billingOrigin: 'sandbox-v1',
+          runtimeCredentialKind: 'uts-inference',
+          repository: { type: 'github', repo: repository },
+          allowSubagentSessions: true,
+        },
+      })
+    ).resolves.toMatchObject({ state: 'failed', reason: 'invalid_configuration' });
+    expect(create).not.toHaveBeenCalled();
+    const diskOwner = {
+      sandboxId,
+      workspaceId: WORKSPACE_ID,
+      directory,
+      userId: USER_ID,
+      orgId: organizationId,
+    };
+    await runInDurableObject(stub, (_instance, state) => {
+      writeWorkspaceSnapshot(sandboxDb(state), {
+        ...diskOwner,
+        provider: 'cloudflare-containers',
+        sourceAllocationId: 'stale-source-allocation',
+        snapshotId: 'stale-snapshot',
+        baseImage: 'image-test',
+        runtimeIdentity: JSON.stringify({ mode: 'downloaded', image: 'runtime-free' }),
+        capturedAt: Date.now(),
+      });
+    });
+    const prepare = {
+      ...prepareSpec,
+      directory,
+      mode: 'repository' as const,
+      git: { url: `https://github.com/${repository}.git`, platform: 'github' as const },
+    };
+    await expect(stub.prepareWorkspaceSandbox({ spec: prepare })).resolves.toMatchObject({
+      state: 'preparing',
+    });
+    const ready = async (index: number) => {
+      await waitFor(async () => {
+        expect((await stub.getWorkspaceSandboxStatus()).workspace?.lastError).toBeNull();
+        expect(provider.launchEnvs).toHaveLength(index + 1);
+      });
+      const { SANDBOX_CONTROL_CREDENTIAL: credential, CONTROL_PLANE_ALLOCATION_ID: allocationId } =
+        provider.launchEnvs[index];
+      const wrapper = trackWrapper(
+        await FakeWrapper.connect({ sandboxId, credential, freshAllocation: true })
+      );
+      const welcome = await wrapper.hello({
+        wrapperId: `wr_fresh_${index}`,
+        allocationId,
+        sandboxV1: true,
+        workspaceSnapshots: true,
+      });
+      expect(welcome).toMatchObject({ type: 'welcome' });
+      expect(welcome).not.toHaveProperty('workspaceSnapshots');
+      const frame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+      if (frame?.type !== 'sandbox.prepare') throw new Error('expected sandbox.prepare');
+      expect(frame.spec).not.toHaveProperty('workspaceSnapshot');
+      expect(frame.spec).not.toHaveProperty('retainedAllocationId');
+      expect(frame.spec).not.toHaveProperty('env');
+      expect(create.mock.calls[index]?.[0]).not.toHaveProperty('snapshot');
+      expect(provider.launchOptions[index]).not.toHaveProperty('snapshot');
+      wrapper.send({
+        type: 'sandbox.result',
+        requestId: frame.requestId,
+        ok: true,
+        result: { outcome: 'cloned', setupExecuted: false },
+      });
+      await waitFor(async () =>
+        expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('ready')
+      );
+      return { wrapper, allocationId, credential, gitToken: frame.credentials?.git?.token };
+    };
+    const first = await ready(0);
+    expect(first.gitToken).toBeDefined();
+    await runInDurableObject(stub, async (instance, state) => {
+      const current = await instance.getAllocationState();
+      writeWorkspaceSnapshotAllocation(sandboxDb(state), {
+        allocationId: first.allocationId,
+        owner: diskOwner,
+        prepared: true,
+        runtimeIdentity: 'fixture',
+        invalidationGeneration: 0,
+        lastMutationAt: 0,
+        ...(current.connectionId === null ? {} : { idleConnectionId: current.connectionId }),
+      });
+    });
+    await expect(stub.stopWorkspaceSandbox()).resolves.toMatchObject({ stopRequested: true });
+    await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));
+    expect(fenceAndStop).toHaveBeenCalledExactlyOnceWith(
+      `mem_${first.allocationId}`,
+      expect.objectContaining({ intentId: first.allocationId })
+    );
+    expect(capture).not.toHaveBeenCalled();
+    first.wrapper.close();
+    await expect(stub.wakeWorkspaceSandbox({})).resolves.toMatchObject({ preparing: true });
+    const next = await ready(1);
+    expect(next.allocationId).not.toBe(first.allocationId);
+    expect(next.credential).not.toBe(first.credential);
+    expect(next.gitToken).toBeDefined();
+    expect(next.gitToken).not.toBe(first.gitToken);
+    const oldPeer = trackWrapper(
+      await FakeWrapper.connect({ sandboxId, credential: first.credential })
+    );
+    await expect(oldPeer.waitForClose()).resolves.toBe(1008);
+    expect((await stub.getAllocationState()).allocationId).toBe(next.allocationId);
+    await expect(stub.stopWorkspaceSandbox()).resolves.toMatchObject({ stopRequested: true });
+    await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));
+    next.wrapper.close();
+    delayNextLaunch = true;
+    try {
+      await expect(stub.wakeWorkspaceSandbox({})).resolves.toMatchObject({ preparing: true });
+      await waitFor(() => expect(lateLaunchRef).toBeDefined());
+      const late = await stub.getAllocationState();
+      expect(late).toMatchObject({ kind: 'creating', providerRef: lateLaunchRef });
+      const stopKey = 'a'.repeat(64);
+      await expect(stub.stopIsolatedRepositoryWorkspace(stopKey)).resolves.toBe('pending');
+      await waitFor(async () =>
+        expect(await stub.stopIsolatedRepositoryWorkspace(stopKey)).toBe('confirmed')
+      );
+      expect(fenceAndStop).toHaveBeenLastCalledWith(
+        lateLaunchRef,
+        expect.objectContaining({ intentId: late.allocationId })
+      );
+      expect(stop).not.toHaveBeenCalled();
+      releaseLateLaunch();
+      await waitFor(() => expect(lateLaunchStopped).toBe(true));
+      await expect(stub.wakeWorkspaceSandbox({})).resolves.toMatchObject({ preparing: true });
+      const replacement = await ready(2);
+      expect(replacement.allocationId).not.toBe(late.allocationId);
+      expect(replacement.credential).not.toBe(next.credential);
+      await expect(stub.stopIsolatedRepositoryWorkspace(stopKey)).resolves.toBe('confirmed');
+      expect((await stub.getAllocationState()).allocationId).toBe(replacement.allocationId);
+      await expect(stub.stopWorkspaceSandbox()).resolves.toMatchObject({ stopRequested: true });
+      await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));
+      replacement.wrapper.close();
+    } finally {
+      releaseLateLaunch();
+    }
+  }, 30_000);
+
   it('keeps file data and process output on the preserved socket after eviction', async () => {
     const { stub, provider } = await adoptedStub();
     const { wrapper } = await step('prepare-ready', prepareToReady(stub, provider));

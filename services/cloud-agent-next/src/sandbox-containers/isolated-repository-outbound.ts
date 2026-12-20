@@ -1,0 +1,198 @@
+import { CLOUD_AGENT_SESSION_SYNC_ORIGIN } from '@kilocode/worker-utils/cloud-agent-session-sync';
+import { runtimeProxyGatewayInferencePath } from '../kilo/runtime-credential-proxy-routes.js';
+import { withRuntimeProxyOrigin } from '../runtime-credential-proxy-origin.js';
+import { isUtsRuntimeHandle } from '../runtime-credential-proxy.js';
+import { isolatedRepositoryWorkerOrigin } from '../sandbox-control/egress-policy.js';
+import { runtimeArtifactHttpPathPattern } from '../sandbox-control/runtime-release.js';
+import { handleManagedScmOutbound } from '../sandbox-outbound.js';
+import { CLOUD_WAKEUP_HEADER } from '../shared/cloud-wakeup.js';
+import {
+  FRESH_ALLOCATION_HEADER,
+  KILO_CLI_VERSION_HEADER,
+  REVIEW_EXPECTED_HEAD_HEADER,
+  REVIEW_PUBLICATION_HEADER,
+  RUNTIME_HARNESS_HEADER,
+  RUNTIME_INSTRUCTIONS_HEADER,
+  RUNTIME_WEB_SEARCH_HEADER,
+  WORKSPACE_CONFIGURATION_HEADER,
+  WORKTREE_RUNTIME_HEADER,
+  WRAPPER_VERSION_HEADER,
+} from '../shared/control-plane-runtime-contract.js';
+import { isWebSocketUpgrade } from './containers-outbound-diagnostics.js';
+import type { ContainersOutboundEnv } from './containers-outbound.js';
+import { isolatedInferenceBody } from './isolated-repository-inference.js';
+import {
+  ISOLATED_REPOSITORY_INFERENCE_PREFIX,
+  isolatedRepositoryInferenceOperation,
+} from '../kilo/isolated-repository-gateway.js';
+
+const runtimeArtifactPath = runtimeArtifactHttpPathPattern();
+const modelCatalogPath =
+  /^\/api\/(?:openrouter|gateway)\/(?:models|(?:api\/)?organizations\/[a-zA-Z0-9._-]+\/models)$/;
+const runtimeBackendRead =
+  /^\/api\/(?:user|profile(?:\/balance)?|defaults|users\/notifications|organizations\/[a-zA-Z0-9._-]+\/(?:models|defaults|modes|browser-policy))$/;
+const sessionIngestWrite = /^\/api\/session(?:\/[a-zA-Z0-9_-]+\/(?:ingest|title))?$/;
+const sessionSyncPut = /^\/v1\/sessions\/[a-zA-Z0-9_-]+(?:\/status|\/blobs\/[a-f0-9]{64})?$/;
+const sessionSyncPost = /^\/v1\/sessions\/[a-zA-Z0-9_-]+\/batches$/;
+
+function requiredHeaders(source: Headers, names: readonly string[]): Headers {
+  const headers = new Headers();
+  for (const name of names) {
+    const value = source.get(name);
+    if (value !== null) headers.set(name, value);
+  }
+  return headers;
+}
+
+function destinationDenied(): Response {
+  return new Response('Egress destination disallowed', { status: 403 });
+}
+
+export async function isolatedRepositoryOutbound(input: {
+  request: Request;
+  env: ContainersOutboundEnv;
+  ctx: ExecutionContext;
+  containerId: string;
+  sandboxId: string;
+  repository: string;
+}): Promise<Response> {
+  const { request, env, ctx, containerId, sandboxId, repository } = input;
+  const url = URL.parse(request.url);
+  const host = request.headers.get('Host');
+  const { method } = request;
+  if (
+    !url ||
+    url.protocol !== 'https:' ||
+    url.port ||
+    url.href !== `${url.origin}${url.pathname}${url.search}` ||
+    (host !== null && host !== url.host)
+  )
+    return destinationDenied();
+
+  const path = url.pathname;
+  const authorization = request.headers.get('Authorization');
+  const upgrade = request.headers.has('Upgrade');
+  let response: Response;
+  if (url.origin === 'https://github.com') {
+    const segments = /^\/([A-Za-z0-9-]+\/[A-Za-z0-9_.-]+)\.git\/(info\/refs|git-upload-pack)$/.exec(
+      path
+    );
+    if (
+      segments?.[1].toLowerCase() !== repository.toLowerCase() ||
+      upgrade ||
+      request.headers.has('PRIVATE-TOKEN') ||
+      !(
+        (segments[2] === 'info/refs' &&
+          method === 'GET' &&
+          url.search === '?service=git-upload-pack') ||
+        (segments[2] === 'git-upload-pack' &&
+          method === 'POST' &&
+          url.search === '' &&
+          request.headers.get('Content-Type') === 'application/x-git-upload-pack-request')
+      )
+    ) {
+      return destinationDenied();
+    }
+    // Smart HTTP asks the credential helper only after a challenge; never probe GitHub anonymously.
+    if (authorization === null)
+      return new Response('Managed GitHub credentials required', {
+        status: 401,
+        headers: { 'WWW-Authenticate': 'Basic realm="GitHub"', 'Cache-Control': 'no-store' },
+      });
+    const headers = requiredHeaders(request.headers, [
+      'Authorization',
+      'Content-Type',
+      'Accept',
+      'Git-Protocol',
+      'User-Agent',
+    ]);
+    response = await handleManagedScmOutbound(
+      new Request(request, { headers, redirect: 'manual' }),
+      env,
+      {
+        containerId,
+        credentialTarget: 'sandbox',
+        executionCtx: ctx,
+        requireReadOnlyGitHub: true,
+      }
+    );
+  } else {
+    const workerOrigin = isolatedRepositoryWorkerOrigin(env.WORKER_URL);
+    const controlPath = `/sandbox-control/${encodeURIComponent(sandboxId)}`;
+    const control =
+      url.origin === workerOrigin &&
+      path === controlPath &&
+      method === 'GET' &&
+      isWebSocketUpgrade(request);
+    if (url.search !== '' || authorization === null || (upgrade && !control))
+      return destinationDenied();
+
+    const sessionSync =
+      url.origin === CLOUD_AGENT_SESSION_SYNC_ORIGIN &&
+      ((method === 'PUT' && sessionSyncPut.test(path)) ||
+        (method === 'POST' && sessionSyncPost.test(path)));
+    const startup =
+      url.origin === workerOrigin &&
+      ((method === 'GET' && runtimeArtifactPath.test(path)) ||
+        (method === 'POST' && path === `${controlPath}/startup-failure`));
+    const inferencePath =
+      url.origin === workerOrigin && runtimeProxyGatewayInferencePath('provider', method, path);
+    const inference = inferencePath ? isolatedRepositoryInferenceOperation(inferencePath) : null;
+    const runtime =
+      url.origin === workerOrigin &&
+      (inference ||
+        (method === 'GET' && (modelCatalogPath.test(path) || runtimeBackendRead.test(path))) ||
+        (method === 'POST' && sessionIngestWrite.test(path)));
+    if (!control && !startup && !runtime && !sessionSync) return destinationDenied();
+    const handle = /^Bearer ([A-Za-z0-9._-]+)$/.exec(authorization)?.[1];
+    if ((runtime || sessionSync) && (!handle || !isUtsRuntimeHandle(handle)))
+      return destinationDenied();
+
+    const headers = requiredHeaders(request.headers, [
+      'Authorization',
+      'Content-Type',
+      'Accept',
+      ...(control
+        ? [
+            'Upgrade',
+            'Connection',
+            'Sec-WebSocket-Key',
+            'Sec-WebSocket-Version',
+            'Sec-WebSocket-Protocol',
+            'Sec-WebSocket-Extensions',
+            WORKTREE_RUNTIME_HEADER,
+            WORKSPACE_CONFIGURATION_HEADER,
+            FRESH_ALLOCATION_HEADER,
+            RUNTIME_INSTRUCTIONS_HEADER,
+            RUNTIME_WEB_SEARCH_HEADER,
+            REVIEW_PUBLICATION_HEADER,
+            REVIEW_EXPECTED_HEAD_HEADER,
+            CLOUD_WAKEUP_HEADER,
+            RUNTIME_HARNESS_HEADER,
+            KILO_CLI_VERSION_HEADER,
+            WRAPPER_VERSION_HEADER,
+          ]
+        : []),
+      ...(sessionSync ? ['Content-Length'] : []),
+    ]);
+    let forwarded: Request;
+    if (inference) {
+      const body = await isolatedInferenceBody(request);
+      if (body === null) return destinationDenied();
+      const target = new URL(`${ISOLATED_REPOSITORY_INFERENCE_PREFIX}/${inference}`, url.origin);
+      forwarded = new Request(target, { method, headers, body, redirect: 'manual' });
+    } else {
+      forwarded = new Request(request, { headers, redirect: 'manual' });
+    }
+    if (runtime || sessionSync)
+      forwarded = await withRuntimeProxyOrigin(forwarded, env, containerId, ctx);
+    if (sessionSync && !env.SESSION_SYNC)
+      return new Response('Session Sync unavailable', { status: 503 });
+    response = sessionSync ? await env.SESSION_SYNC.fetch(forwarded) : await fetch(forwarded);
+  }
+  if (response.status >= 300 && response.status < 400) {
+    void response.body?.cancel().catch(() => {});
+    return new Response('Egress redirect disallowed', { status: 403 });
+  }
+  return response;
+}

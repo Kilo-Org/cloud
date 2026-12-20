@@ -15,6 +15,7 @@ import {
 } from '../../sandbox-control/credential-containment.js';
 import {
   buildNativeEgressAllowlist,
+  isolatedRepositoryWorkerOrigin,
   nativeEgressAllowlistSchema,
 } from '../../sandbox-control/egress-policy.js';
 import {
@@ -23,6 +24,7 @@ import {
 } from '../../sandbox-control/provider.js';
 import { ProviderLifecycleError } from '../../sandbox-control/provider-failure.js';
 import { sandboxKindMatchesKey, type SandboxKind } from '../../sandbox-placement.js';
+import { isolatedReadOnlyRepositorySchema } from '../../shared/isolated-repository.js';
 import { PROVIDER_DESCRIPTORS } from '../../shared/sandbox-provider.js';
 import { agentSandboxProviderSchema, type AgentSandboxProvider, type Env } from '../../types.js';
 import { readProviderPinJson } from './allocation-store.js';
@@ -47,6 +49,7 @@ export type EnsureAllocationInput = {
   egressMode?: EgressMode;
   egressAllowlist?: string[];
   egressAudit?: boolean;
+  isolatedReadOnlyRepository?: string;
 };
 
 export type LegacyCutover = {
@@ -80,6 +83,26 @@ export function pinFromInput(
     throw new ProviderCreationError('invalid_configuration');
   }
   const { requiresCustomerCredential } = PROVIDER_DESCRIPTORS[provider];
+  const isolatedRepository = isolatedReadOnlyRepositorySchema
+    .optional()
+    .safeParse(input.isolatedReadOnlyRepository);
+  if (
+    !isolatedRepository.success ||
+    (isolatedRepository.data !== undefined &&
+      (provider !== 'cloudflare-containers' ||
+        input.sandboxKind !== 'isolated' ||
+        (input.allocationName !== undefined && input.allocationName !== sandboxId) ||
+        (input.configuration !== undefined && input.configuration.provider !== provider) ||
+        input.byoc !== undefined ||
+        repositoryUrl !== undefined ||
+        networkSecrets.length !== 0 ||
+        cloudAgentMcp === true ||
+        policy.data.egressMode !== undefined ||
+        policy.data.egressAudit === true ||
+        !isolatedRepositoryWorkerOrigin(env.WORKER_URL)))
+  ) {
+    throw new ProviderCreationError('invalid_configuration');
+  }
   if (input.byoc && !requiresCustomerCredential)
     throw new Error('This provider does not accept customer credentials');
   if (requiresCustomerCredential && !input.byoc)
@@ -104,6 +127,9 @@ export function pinFromInput(
         }),
     ...(input.byoc ? { byoc: input.byoc } : {}),
     ...(policy.data.egressAudit === true ? { egressAudit: true } : {}),
+    ...(isolatedRepository.data === undefined
+      ? {}
+      : { isolatedReadOnlyRepository: isolatedRepository.data }),
     // Only an EC2 stack proxy needs the list: it terminates TLS for these hosts in open mode too.
     ...(provider === 'aws-ec2' && networkSecrets.length > 0
       ? {
@@ -135,6 +161,21 @@ export async function readProviderPin(
   pin.networkSecretHosts = awsStackProxyGrantSchema.shape.networkSecretHosts.parse(
     pin.networkSecretHosts
   );
+  if (
+    pin.isolatedReadOnlyRepository !== undefined &&
+    (!isolatedReadOnlyRepositorySchema.safeParse(pin.isolatedReadOnlyRepository).success ||
+      pin.provider !== 'cloudflare-containers' ||
+      pin.configuration?.provider !== 'cloudflare-containers' ||
+      pin.sandboxKind !== 'isolated' ||
+      !sandboxKindMatchesKey(sandboxId, pin.sandboxKind) ||
+      pin.allocationName !== sandboxId ||
+      pin.byoc !== undefined ||
+      pin.egressAllowlist !== undefined ||
+      pin.egressAudit === true ||
+      (pin.networkSecretHosts?.length ?? 0) !== 0)
+  ) {
+    throw new ProviderCreationError('invalid_configuration');
+  }
   const request: EgressRequest = {
     egressMode: pin.egressAllowlist === undefined ? undefined : 'allowlist',
     egressAudit: pin.egressAudit,

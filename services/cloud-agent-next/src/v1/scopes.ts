@@ -23,6 +23,7 @@ export const V1_ROUTES = [
   { id: 'GET /v1/openapi.json', method: 'GET', path: '/v1/openapi.json' },
   { id: 'GET /v1/me', method: 'GET', path: '/v1/me' },
   { id: 'GET /v1/sandboxes/options', method: 'GET', path: '/v1/sandboxes/options' },
+  { id: 'POST /v1/sandboxes/preflight', method: 'POST', path: '/v1/sandboxes/preflight' },
   { id: 'POST /v1/sandboxes', method: 'POST', path: '/v1/sandboxes' },
   { id: 'GET /v1/sandboxes', method: 'GET', path: '/v1/sandboxes' },
   { id: 'GET /v1/sandboxes/:id', method: 'GET', path: '/v1/sandboxes/:id' },
@@ -148,6 +149,7 @@ export type V1RouteId = (typeof V1_ROUTES)[number]['id'];
 
 export const FACTORY_WORKFLOW_ROUTES: ReadonlySet<V1RouteId> = new Set<V1RouteId>([
   'POST /v1/sandboxes',
+  'POST /v1/sandboxes/preflight',
   'GET /v1/sandboxes/:id',
   'DELETE /v1/sandboxes/:id',
   'POST /v1/sandboxes/:id/stop',
@@ -189,6 +191,7 @@ export const SANDBOX_V1_ROUTE_SCOPES: Readonly<Record<V1RouteId, readonly Sandbo
   'GET /v1/openapi.json': [],
   'GET /v1/me': [use, read, config],
   'GET /v1/sandboxes/options': [use, read],
+  'POST /v1/sandboxes/preflight': [use],
   'POST /v1/sandboxes': [use],
   'GET /v1/sandboxes': [use, read],
   'GET /v1/sandboxes/:id': [use, read],

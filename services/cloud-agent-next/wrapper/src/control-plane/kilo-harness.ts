@@ -98,6 +98,10 @@ export function createKiloHarness(options: KiloHarnessOptions): Harness {
       ) {
         return true;
       }
+      if (input.freshAllocation) {
+        await client.ensureSession(input.sessionId, input.directory, signal);
+        return true;
+      }
       input.onRestore();
       const telemetry = input.snapshotRestore;
       if (telemetry) telemetry.startedAt = performance.now();

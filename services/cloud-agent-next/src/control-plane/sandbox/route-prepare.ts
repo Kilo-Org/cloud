@@ -138,6 +138,7 @@ type PrepareFrameMaterializationStage =
   | 'wrapper_redaction_unsupported'
   | 'wrapper_skills_sh_unsupported'
   | 'wrapper_auto_git_unsupported'
+  | 'wrapper_fresh_allocation_unsupported'
   | 'secret_decryption_unavailable'
   | 'frame_materialization_failed';
 
@@ -512,6 +513,31 @@ export async function runPrepare(
     return { state: 'unknown', stopEpoch: stop.epoch, stopAt: stop.at };
   }
   const workspace = readWorkspaceSpec(db);
+  const freshOnly = workspace?.spec.repositoryPolicy === 'isolated-read-only';
+  if (
+    freshOnly &&
+    (source.billingOrigin !== 'sandbox-v1' ||
+      source.createdOnPlatform !== 'sandbox-v1' ||
+      platform.env().RUNTIME_HANDLE_ISSUER !== 'uts' ||
+      platform.env().SANDBOX_GRANT_ISSUER !== 'uts' ||
+      source.allowSubagentSessions === true ||
+      source.additionalHostedGitHubRepositories !== undefined ||
+      Object.keys(source.mcpServers ?? {}).length > 0 ||
+      Object.keys(source.encryptedSecrets ?? {}).length > 0 ||
+      Object.keys(source.networkSecrets ?? {}).length > 0 ||
+      source.repository?.type !== 'github' ||
+      source.repository.allowUserAuthorization === true ||
+      source.repository.token !== undefined ||
+      source.repository.repo.toLowerCase() !==
+        workspace.spec.repositories[0]?.fullName.toLowerCase() ||
+      Object.keys(spec.env ?? {}).length > 0 ||
+      Object.keys(spec.mcp ?? {}).length > 0 ||
+      spec.runtimeSkills !== undefined ||
+      spec.githubReviewTarget !== undefined ||
+      spec.reviewPublicationTarget !== undefined)
+  ) {
+    return { state: 'failed', attemptId: spec.attemptId, reason: 'invalid_configuration' };
+  }
   const factoryGrantId = workspace?.spec.factoryGrantId;
   if (factoryGrantId !== undefined) {
     const denied = {
@@ -664,6 +690,8 @@ export async function runPrepare(
     if (
       selection !== undefined &&
       (state.kind === 'stopped' ||
+        selection.isolatedReadOnlyRepository !== undefined ||
+        owners.provider.pin()?.isolatedReadOnlyRepository !== undefined ||
         selection.egressMode === 'allowlist' ||
         selection.egressAudit === true ||
         owners.provider.pin()?.egressAllowlist !== undefined ||
@@ -696,7 +724,7 @@ export async function runPrepare(
         selected: selectedPin,
         request: selection,
         env: platform.env(),
-        kiloToken: source.kiloToken,
+        kiloToken: freshOnly ? undefined : source.kiloToken,
         networkSecretHosts,
         cloudAgentMcp: source.allowSubagentSessions,
         repositoryUrl:
@@ -1274,7 +1302,10 @@ async function materializePrepareFrame(
     throw new PrepareFrameMaterializationError('wrapper_skills_sh_unsupported');
   }
   const attachment = owners.wrapper.attachment(socket);
-  const snapshotFrame = workspaceSnapshotFrame(db, route, attachment);
+  const freshOnly = readWorkspaceSpec(db)?.spec.repositoryPolicy === 'isolated-read-only';
+  if (freshOnly && attachment?.freshAllocation !== true)
+    throw new PrepareFrameMaterializationError('wrapper_fresh_allocation_unsupported');
+  const snapshotFrame = freshOnly ? {} : workspaceSnapshotFrame(db, route, attachment);
   const wireSpec: ControlPlaneRouteSpec = {
     ...runtimeSpecForContract(
       route.spec,
@@ -1282,7 +1313,15 @@ async function materializePrepareFrame(
     ),
     ...snapshotFrame,
   };
-  const wakeup = owners.wakeup.eligibility(route, socket);
+  if (freshOnly) {
+    wireSpec.freshAllocation = true;
+    wireSpec.webSearchDisabled = true;
+    delete wireSpec.workspaceSnapshot;
+    delete wireSpec.worktreeRecovery;
+    delete wireSpec.capture;
+    delete wireSpec.webSearchProvider;
+  }
+  const wakeup = freshOnly ? undefined : owners.wakeup.eligibility(route, socket);
   if (wakeup) wireSpec.cloudWakeup = wakeup;
   else {
     delete wireSpec.cloudWakeup;

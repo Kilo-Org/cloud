@@ -80,3 +80,13 @@ revision, and scope to `sandbox.changeFile(path, revision, { scope })`.
 Environment build log cursors are numbers. Use
 `client.environments.getBuild(environmentId, buildId)` to read an immutable
 build record.
+## Isolated repository preflight
+
+For an explicitly admitted development organization, call `client.sandboxes.preflight()` with
+`repositoryPolicy: 'isolated-read-only'` and exactly one GitHub repository with an explicit branch. Use the same body and
+organization for `client.sandboxes.create()` only after verifying that preflight echoed the expected
+policy, managed provider, organization and repository. Use the returned `model` for chat requests.
+Preflight does not allocate or reserve compute. When stopping a sandbox with this policy, pass
+the same `idempotencyKey` to `sandbox.stop()` until it confirms the targeted allocation stopped.
+See the [Sandbox v1 qualification contract](../../docs/factory-workflow-rollout.md#isolated-repository-sandboxes)
+for supported Git operations, runtime prerequisites and fail-closed behavior.

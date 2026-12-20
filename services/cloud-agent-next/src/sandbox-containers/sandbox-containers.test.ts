@@ -27,6 +27,7 @@ import {
   SandboxContainers,
   type ContainerInstanceSize,
   type ContainersObservation,
+  type ContainersLaunchInput,
 } from './SandboxContainers.js';
 import {
   PREVIEW_MARKER_ALLOCATION_HEADER,
@@ -56,7 +57,12 @@ type StoredRecord = {
   billingConfigured?: true;
   wrapperAttempt?: string;
   repositoryStartFailures?: { snapshotId: string; attempts: number };
-  egressPolicy?: { allocationRef: string; allowlist?: string[]; egressAudit?: boolean };
+  egressPolicy?: {
+    allocationRef: string;
+    allowlist?: string[];
+    egressAudit?: boolean;
+    isolatedReadOnlyRepository?: string;
+  };
   credentialTarget?: 'sandbox' | 'environment-build';
 };
 
@@ -267,6 +273,7 @@ function setup(
     record?: StoredRecord;
     attachContainer?: boolean;
     running?: boolean;
+    sandboxName?: string;
     env?: Partial<Env> & { CONTROL_PLANE_TIMER_DIVISOR?: string };
   } = {}
 ) {
@@ -338,7 +345,7 @@ function setup(
   const blockConcurrencyWhile = vi.fn(async (fn: () => Promise<unknown>) => fn());
   const ctx = {
     storage,
-    id: { toString: () => 'do-id' },
+    id: { toString: () => 'do-id', name: options.sandboxName },
     container: options.attachContainer === false ? undefined : container,
     blockConcurrencyWhile,
     waitUntil: (promise: Promise<unknown>) => {
@@ -487,6 +494,117 @@ function attachOutbound(instance: SandboxContainers) {
   ).ctx.exports = { ContainersOutbound: outbound };
   return outbound;
 }
+
+describe('isolated repository startup', () => {
+  const sandboxName = `sbx-${'1'.repeat(48)}`;
+  const allocationRef = encodeCloudflareProviderRef({
+    sandboxId: sandboxName,
+    instanceId: 'isolated-allocation',
+    containment: true,
+  });
+  const env = { WORKER_URL: 'https://worker.test' };
+  const input: ContainersLaunchInput = {
+    allocationRef,
+    command: supervisorStartup(),
+    instance: 'standard-3',
+    env: { EGRESS_ALLOWLIST: '*', HTTPS_PROXY: 'https://other.example' },
+    containment: true,
+    isolatedReadOnlyRepository: 'Owner/Repo',
+  };
+
+  it('installs the pinned proxy before an image boot, refuses capture and verifies same-ref replay', async () => {
+    const state = setup({ sandboxName, env });
+    const outbound = attachOutbound(state.instance);
+    expect(await state.instance.supportsIsolatedReadOnlyRepository()).toBe(true);
+    expect(state.container.startCalls).toHaveLength(0);
+    await expect(state.instance.launchWrapper(input)).resolves.toEqual({
+      started: true,
+      startSource: 'image',
+    });
+    expect(state.container.calls).toEqual([
+      'https-intercept',
+      'http-intercept',
+      'start',
+      'exec:cat',
+    ]);
+    expect(state.container.startCalls[0]).toMatchObject({
+      image: 'registry.example/kilo/runtime-free:test',
+      enableInternet: false,
+    });
+    expect(outbound).toHaveBeenCalledWith({
+      props: {
+        containerId: 'do-id',
+        credentialTarget: 'sandbox',
+        egressAllowlist: [],
+        isolatedReadOnlyRepository: 'Owner/Repo',
+        allocationRef,
+      },
+    });
+    await expect(state.instance.captureSnapshot(allocationRef, 'ignored')).resolves.toEqual({
+      status: 'failed',
+      reason: 'abandoned',
+    });
+
+    const restored = setup({ sandboxName, env, record: state.readRecord(), running: true });
+    attachOutbound(restored.instance);
+    await expect(restored.instance.launchWrapper(input)).resolves.toMatchObject({ started: false });
+    expect(restored.container.calls).toEqual(['https-intercept', 'http-intercept', 'exec:cat']);
+    await expect(
+      restored.instance.launchWrapper({ ...input, isolatedReadOnlyRepository: 'owner/other' })
+    ).rejects.toThrow('cannot change');
+    await expect(
+      restored.instance.launchWrapper({ ...input, isolatedReadOnlyRepository: undefined })
+    ).rejects.toThrow('cannot change');
+    expect(restored.container.startCalls).toHaveLength(0);
+  });
+
+  it('refuses an image start if interception is missing or refuses registration', async () => {
+    const { instance, container } = setup({ sandboxName, env });
+    await expect(instance.supportsIsolatedReadOnlyRepository()).resolves.toBe(false);
+    await expect(instance.launchWrapper(input)).rejects.toThrow('invalid or unsupported');
+    attachOutbound(instance);
+    vi.spyOn(container, 'interceptOutboundHttps').mockRejectedValue(
+      new Error('interceptor unavailable')
+    );
+    await expect(instance.launchWrapper(input)).rejects.toThrow('interceptor unavailable');
+    expect(container.startCalls).toHaveLength(0);
+  });
+
+  it('rejects snapshots and does not adopt an unowned physical container', async () => {
+    const state = setup({ sandboxName, env, running: true });
+    const outbound = attachOutbound(state.instance);
+    await expect(
+      state.instance.launchWrapper({
+        ...input,
+        snapshot: { snapshotId: 'previous', baseImage: 'an-image' },
+      })
+    ).rejects.toThrow('invalid or unsupported');
+    await expect(state.instance.launchWrapper(input)).rejects.toThrow('unowned running container');
+    expect(outbound).not.toHaveBeenCalled();
+    expect(state.container.startCalls).toHaveLength(0);
+  });
+
+  it('keeps a delayed fenced launch from disturbing its replacement after reconstruction', async () => {
+    const state = setup({ sandboxName, env });
+    const outbound = attachOutbound(state.instance);
+    await expect(state.instance.stop(allocationRef, true)).resolves.toBe('terminal');
+    const replacement = encodeCloudflareProviderRef({
+      sandboxId: sandboxName,
+      instanceId: 'isolated-replacement',
+      containment: true,
+    });
+    await expect(
+      state.instance.launchWrapper({ ...input, allocationRef: replacement })
+    ).resolves.toMatchObject({ started: true });
+    await expect(state.reconstruct().launchWrapper(input)).rejects.toThrow(
+      'Container allocation conflict'
+    );
+    expect(state.readRecord().allocationRef).toBe(replacement);
+    expect(state.container.destroyCalls).toBe(0);
+    expect(state.container.startCalls).toHaveLength(1);
+    expect(outbound).toHaveBeenCalledOnce();
+  });
+});
 
 const NATIVE_GATE_ENV = { CONTROL_PLANE_NATIVE_LOGS: '1' };
 const NATIVE_ENTRYPOINT = ['/bin/sh', CONTROL_SUPERVISOR_PATH] as const;

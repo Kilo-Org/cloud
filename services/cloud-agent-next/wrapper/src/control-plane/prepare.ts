@@ -1660,7 +1660,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     // Recovery requested but not applied: defer the current-allocation stamp until
     // after the deferred import, so a crash in between cannot leave a stamp that
     // makes the next preparation look like a surviving workspace.
-    if (spec.worktreeRecovery !== undefined && !recoveryApplied) {
+    if (!spec.freshAllocation && spec.worktreeRecovery !== undefined && !recoveryApplied) {
       log(
         `control-plane workspace stamp deferred session=${spec.sessionId} elapsedMs=${Date.now() - workspaceStartedAt}`
       );
@@ -1731,7 +1731,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     restoreRoots: RestoreRoots | undefined,
     snapshotRestore: NonNullable<Parameters<Harness['open']>[0]['snapshotRestore']>
   ): Promise<void> {
-    const readHistoryPage = deps.readHistoryPage;
+    const readHistoryPage = spec.freshAllocation ? undefined : deps.readHistoryPage;
     await workspaceHistory.open(client, {
       sessionId: spec.kiloSessionId,
       ...(readHistoryPage
@@ -1749,6 +1749,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       env,
       signal,
       restoreFiles,
+      ...(spec.freshAllocation ? { freshAllocation: true } : {}),
       snapshotRestore,
       ...(restoreRoots === undefined ? {} : { roots: restoreRoots }),
       onRestore: () => emitProgress(spec.sessionId, 'kilo_session', 'Loading session history'),
@@ -1946,6 +1947,10 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       emitFailure(sessionId, 'kilo_runtime', undefined);
       return;
     }
+    if (spec.freshAllocation && spec.workspaceSnapshot) {
+      emitFailure(sessionId, 'restore', 'invalid_configuration');
+      return;
+    }
     const key = runtimeKey(spec);
     // The route directory is the Kilo cwd. The git roots are where repositories
     // are cloned; they are the directory itself only for a route with one root.
@@ -1970,7 +1975,9 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       // `session.failed`, not reject the prepare promise (which the caller
       // swallows while the route waits out its timeout).
       const previousMcpGrant = workspaceMcpGrants.get(key);
-      const cloudAgentMcp = workspaceMcpGrant(key, credentials?.cloudAgentMcp);
+      const cloudAgentMcp = spec.freshAllocation
+        ? undefined
+        : workspaceMcpGrant(key, credentials?.cloudAgentMcp);
       const builtEnv = withRuntimeProfileEnvironment(
         buildWorktreeKiloEnvironment(
           directory,
@@ -2013,7 +2020,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       let localRecoveryApplied = false;
       let deferredRuntimeStarted = false;
       let runtimeWasReused = false;
-      const recovery = spec.worktreeRecovery;
+      const recovery = spec.freshAllocation ? undefined : spec.worktreeRecovery;
       // The roots whose saved changes are back. A root whose changes were not
       // restored keeps ingest restoration; one that was must not get older diffs.
       const recoveredRoots = new Set<string>();
@@ -2027,6 +2034,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       // of truth. `spec.continuation` is the server-only marker for that case;
       // transcript import still runs for the message history.
       const restoreFilesFor = (): boolean =>
+        spec.freshAllocation !== true &&
         spec.workspaceSnapshot === undefined &&
         spec.continuation !== true &&
         !(replacementWorkspace && localRecoveryApplied) &&

@@ -18,6 +18,7 @@ import {
   interactionsResponse,
   meSchema,
   optionsSchema,
+  sandboxPreflightSchema,
   patchSandboxSchema,
   previewSchema,
   processCreateSchema,
@@ -152,6 +153,20 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
       'The providers and sizes this caller may create. Each provider lists only the sizes that select a distinct allocation',
     success: { status: 200, schema: optionsSchema },
   },
+  'POST /v1/sandboxes/preflight': {
+    summary:
+      'Check isolated read-only repository controls and placement without allocating compute',
+    input: createSandboxSchema.extend({
+      provider: z.literal('kilo-managed').optional(),
+      repositoryPolicy: z.literal('isolated-read-only'),
+      repositories: z.tuple([
+        repositorySchema.required({ branch: true }).extend({ platform: z.literal('github') }),
+      ]),
+      environmentId: z.never().optional(),
+      profileId: z.never().optional(),
+    }),
+    success: { status: 200, schema: sandboxPreflightSchema },
+  },
   'POST /v1/sandboxes': {
     summary:
       'Create a blank, repository-backed, environment-backed or profile-backed sandbox. environmentId launches the saved environment (its repositories, branches, variables, secrets and network policy); profileId adds the saved profile on top; without either, repositories names one repository or the sandbox is blank. A size the provider does not list in options is refused with 400 unsupported_size',
@@ -179,7 +194,7 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
   'POST /v1/sandboxes/:id/start': { summary: 'Start a stopped sandbox', success: ACCEPTED },
   'POST /v1/sandboxes/:id/stop': {
     summary:
-      'Stop a running sandbox. For Factory clients, a stop key targets only its original allocation (or confirmed absence). A stopped operation does not mean a replacement allocation is stopped. Read the sandbox for current state and use a new key to stop a replacement',
+      'Stop a running sandbox. For a workflow grant or isolated repository policy, an Idempotency-Key is required and targets only its original allocation (or confirmed absence). Read the sandbox for current state and use a new key to stop a replacement',
     success: {
       status: 200,
       schema: z.strictObject({ operationId: z.uuid(), status: z.literal('stopped') }),

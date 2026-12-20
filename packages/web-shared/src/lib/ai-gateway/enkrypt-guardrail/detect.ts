@@ -338,6 +338,7 @@ async function detectOnce(
   try {
     response = await deps.fetch(ENKRYPT_DETECT_URL, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'content-type': 'application/json',
         apikey: providerApiKeyHeaderValue(deps.apiKey, 'raw'),

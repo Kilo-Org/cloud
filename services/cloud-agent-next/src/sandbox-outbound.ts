@@ -28,6 +28,7 @@ const resolvedControlCredentialSchema = z.object({ credential: z.string().min(1)
 type ManagedScmOutboundContext = {
   containerId: string;
   credentialTarget?: OutboundCredentialTarget;
+  requireReadOnlyGitHub?: true;
   /** Keeps an STS token renewal for the redemption RPC alive after the request ends. */
   executionCtx?: ServiceTokensExecutionContext;
 };
@@ -82,12 +83,13 @@ async function handleControlPlaneOutbound(
       return new Response('SCM authorization unavailable', { status: 502 });
     }
 
+    const options = await containerOutboundForwarding(env, ctx.executionCtx);
     return await forwardResolvedScmCapability(
       request,
       env.GIT_TOKEN_SERVICE,
       { provider: capability.provider, capability: credential },
       ctx.containerId,
-      await containerOutboundForwarding(env, ctx.executionCtx)
+      ctx.requireReadOnlyGitHub ? { ...options, requireReadOnlyGitHub: true } : options
     );
   } catch {
     return new Response('SCM authorization unavailable', { status: 502 });
@@ -103,6 +105,16 @@ export function handleManagedScmOutbound(
     authorization: request.headers.get('Authorization'),
     privateToken: request.headers.get('PRIVATE-TOKEN'),
   });
+  if (ctx.requireReadOnlyGitHub) {
+    if (
+      authorization.type !== 'managed' ||
+      authorization.value.provider !== 'github' ||
+      !isControlPlaneCredential(authorization.value.capability)
+    ) {
+      return Promise.resolve(new Response('SCM authorization denied', { status: 403 }));
+    }
+    return handleControlPlaneOutbound(request, env, authorization.value, ctx);
+  }
   const safeRequestLogFields = getSafeRequestLogFields(request);
   if (safeRequestLogFields.client === 'github-cli') {
     logDiagnostic(

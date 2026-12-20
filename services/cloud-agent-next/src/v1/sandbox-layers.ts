@@ -77,6 +77,7 @@ export type SandboxLayerDeps = {
    * branch). The token never leaves the Worker: the Sandbox DO issues the clone's placeholder.
    */
   resolveGitCredential(repository: SandboxRepositoryRequest): Promise<SandboxGitCredential>;
+  repositoryAlreadyAuthorized?: true;
   resolveDefaultBranch(
     repository: SandboxRepositoryRequest,
     credential: SandboxGitCredential
@@ -303,8 +304,12 @@ async function resolveRepositories(
       cloneUrl: source.cloneUrl,
       ...(source.branch === undefined ? {} : { branch: source.branch }),
     };
-    const resolvedCredential = await deps.resolveGitCredential(request);
-    const branch = source.branch ?? (await deps.resolveDefaultBranch(request, resolvedCredential));
+    const branch =
+      deps.repositoryAlreadyAuthorized && source.branch !== undefined
+        ? source.branch
+        : await deps
+            .resolveGitCredential(request)
+            .then(credential => source.branch ?? deps.resolveDefaultBranch(request, credential));
     resolved.push({
       platform,
       fullName: source.fullName,

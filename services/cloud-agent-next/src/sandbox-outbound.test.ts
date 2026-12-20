@@ -1331,6 +1331,71 @@ describe('handleManagedScmOutbound control-plane aliases', () => {
   });
 
   it.each([
+    [
+      {
+        success: true,
+        authorization: REDEEMED_GIT_AUTHORIZATION,
+        readOnly: true,
+        source: 'installation',
+      },
+      200,
+    ],
+    [{ success: true, authorization: REDEEMED_GIT_AUTHORIZATION, source: 'installation' }, 502],
+    [
+      { success: true, authorization: REDEEMED_GIT_AUTHORIZATION, readOnly: true, source: 'user' },
+      502,
+    ],
+    [{ success: true, authorization: null, readOnly: true, source: 'installation' }, 502],
+  ] as const)(
+    'requires attested installation-only GitHub auth in isolated mode: case %#',
+    async (redemption, status) => {
+      const { env, resolveCredential, redemptions, forward } = fixture();
+      resolveCredential.mockResolvedValue({ credential: CAPABILITY });
+      redemptions.github.mockResolvedValue(redemption);
+      const request = new Request(
+        'https://github.com/owner/repo.git/info/refs?service=git-upload-pack',
+        {
+          headers: {
+            Authorization: basicCredential(createControlPlaneCredential('sbx_1', 'github')),
+          },
+        }
+      );
+      const response = await handleManagedScmOutbound(request, env, {
+        ...OUTBOUND_CONTEXT,
+        credentialTarget: 'sandbox',
+        requireReadOnlyGitHub: true,
+      });
+      expect(response.status).toBe(status);
+      expect(forward).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+      if (status === 200)
+        expect(forward.mock.calls[0]?.[0].headers.get('Authorization')).toBe(
+          REDEEMED_GIT_AUTHORIZATION
+        );
+    }
+  );
+
+  it.each([CAPABILITY, 'caller-owned-token'])(
+    'rejects unbound credentials in isolated mode',
+    async credential => {
+      const { env, redemptions, forward } = fixture();
+      const request = new Request(
+        'https://github.com/owner/repo.git/info/refs?service=git-upload-pack',
+        {
+          headers: { Authorization: basicCredential(credential) },
+        }
+      );
+      const response = await handleManagedScmOutbound(request, env, {
+        ...OUTBOUND_CONTEXT,
+        credentialTarget: 'sandbox',
+        requireReadOnlyGitHub: true,
+      });
+      expect(response.status).toBe(403);
+      expect(redemptions.github).not.toHaveBeenCalled();
+      expect(forward).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
     { purpose: 'github', scheme: 'bEaReR', username: undefined },
     { purpose: 'github', scheme: 'ToKeN', username: undefined },
     { purpose: 'github', scheme: 'bAsIc', username: 'x-access-token' },

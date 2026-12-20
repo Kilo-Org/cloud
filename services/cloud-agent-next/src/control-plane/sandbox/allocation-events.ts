@@ -48,6 +48,7 @@ import {
   markWorkspacePrepareFailed,
   markWorkspaceStopped,
   readWorkspaceSpec,
+  requiresExactWorkspaceStop,
   requiresSandboxV1,
   workspaceMutable,
   workspacePrepareDeadlineAt,
@@ -156,10 +157,13 @@ export async function applyAllocationEvent(
 ): Promise<AllocationState> {
   const previous = await owners.allocation.read();
   const workspaceSpec = readWorkspaceSpec(db);
-  const requireStopConfirmation =
-    isSandboxV1Workspace(workspaceSpec) && workspaceSpec?.spec.factoryGrantId !== undefined;
+  const requireStopConfirmation = requiresExactWorkspaceStop(workspaceSpec);
   const timers = { ...platform.timers(), requireStopConfirmation };
-  const factoryStop = requireStopConfirmation ? owners.stop.factory() : undefined;
+  const factoryStop =
+    workspaceSpec?.spec.factoryGrantId === undefined ? undefined : owners.stop.factory();
+  const explicitFreshStop =
+    workspaceSpec?.spec.repositoryPolicy === 'isolated-read-only' &&
+    workspaceSpec.desiredState === 'stopped';
   const factoryPrepareDeadline =
     requireStopConfirmation && owners.prepare.dispatching(workspaceSpec.prepareAttempt)
       ? workspacePrepareDeadlineAt(workspaceSpec)
@@ -329,13 +333,15 @@ export async function applyAllocationEvent(
     cancelFactoryRetry =
       (retry?.allocationId === event.allocationId ||
         retry?.nextAllocationId === event.allocationId) &&
-      factoryStop?.allocationId === event.allocationId &&
-      factoryStop.forceAt !== null &&
-      workspaceMutable(db);
+      (explicitFreshStop ||
+        (factoryStop?.allocationId === event.allocationId &&
+          factoryStop.forceAt !== null &&
+          workspaceMutable(db)));
     if (
       retry?.allocationId === event.allocationId &&
       factoryStop?.forceAt == null &&
       !factoryStop?.grantDenied &&
+      !explicitFreshStop &&
       workspaceMutable(db)
     ) {
       const demandUntil = Math.max(

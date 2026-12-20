@@ -1,6 +1,9 @@
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import { isValidSandboxId } from '../../sandbox-id.js';
+import { ScmCapabilityIssueError } from '../../scm-broker/failure.js';
+import { issueCloudAgentGitHubSessionCapability } from '../../services/git-token-service-client.js';
 import type { SandboxPrepareSpec } from '../../shared/control-plane-protocol.js';
+import { isolatedReadOnlyRepositorySchema } from '../../shared/isolated-repository.js';
 import type { AgentSandboxProvider, Env } from '../../types.js';
 import type { AllocationState } from './allocation.js';
 import {
@@ -17,6 +20,7 @@ import {
 } from './workspace-spec.js';
 import {
   issueWorkspaceScmGrant,
+  readOnlyRepositoryAuthority,
   readWorkspaceScmGrant,
   revokeWorkspaceScmGrant,
   WORKSPACE_SCM_PROVIDERS,
@@ -27,6 +31,7 @@ import {
   beforeDeadline,
   WorkspaceScmRefusal,
   writeWorkspaceScmGrant,
+  type ReadOnlyWorkspaceRepository,
   type WorkspaceScmDatabase,
   type WorkspaceScmGrant,
   type WorkspaceScmIssueFailure,
@@ -98,6 +103,64 @@ export function revokeStaleWorkspaceScmGrant(
 }
 
 type ScmEnv = Partial<Pick<Env, 'GIT_TOKEN_SERVICE'>>;
+
+export async function preflightIsolatedReadOnlyWorkspaceScm(
+  env: ScmEnv,
+  input: {
+    organizationId: string;
+    userId: string;
+    repository: string;
+    expectedIntegrationId?: string;
+    repositoryId?: number;
+  }
+): Promise<Omit<ReadOnlyWorkspaceRepository, 'repo'>> {
+  if (
+    !input.organizationId ||
+    !isolatedReadOnlyRepositorySchema.safeParse(input.repository).success
+  )
+    throw new WorkspaceScmRefusal('invalid_read_only_repository_scope');
+  const result = await beforeDeadline(
+    issueCloudAgentGitHubSessionCapability(env, {
+      orgId: input.organizationId,
+      userId: input.userId,
+      githubRepo: input.repository,
+      outboundContainerId: `preflight-${crypto.randomUUID()}`,
+      readOnly: true,
+      accessPurpose: 'workflow',
+      allowUserAuthorization: false,
+      ...(input.expectedIntegrationId === undefined
+        ? {}
+        : { expectedIntegrationId: input.expectedIntegrationId }),
+      ...(input.repositoryId === undefined ? {} : { repositoryId: input.repositoryId }),
+    }),
+    Date.now() + 15_000
+  );
+  if (!result.success || result.value.readOnly !== true)
+    throw new ScmCapabilityIssueError(
+      'github',
+      result.success ? 'capability_configuration_error' : result.error.reason,
+      !result.success && 'rejectionProvenance' in result.error
+        ? result.error.rejectionProvenance
+        : undefined
+    );
+  return { integrationId: result.value.integrationId, repositoryId: result.value.repositoryId };
+}
+
+function workspaceReadOnlyRepository(
+  workspace: WorkspaceSpecRecord
+): ReadOnlyWorkspaceRepository | undefined {
+  if (workspace.spec.repositoryPolicy !== 'isolated-read-only') return undefined;
+  const [repository] = workspace.spec.repositories;
+  const authority = workspace.spec.repositoryAuthority;
+  if (
+    !workspace.spec.owner.orgId ||
+    repository === undefined ||
+    workspace.spec.repositories.length !== 1 ||
+    authority === undefined
+  )
+    throw new WorkspaceScmRefusal('invalid_read_only_repository_scope');
+  return { repo: repository.fullName, ...authority };
+}
 
 /** Issuance attempts for one preparation; a refusal is never retried. */
 const ISSUE_ATTEMPTS = 3;
@@ -200,6 +263,18 @@ export function createWorkspaceScm(
       (grant.orgId ?? null) !== workspace.spec.owner.orgId
     )
       return null;
+    try {
+      const expected = workspaceReadOnlyRepository(workspace);
+      const granted = readOnlyRepositoryAuthority(grant.repository);
+      if (
+        expected?.repo !== granted?.repo ||
+        expected?.integrationId !== granted?.integrationId ||
+        expected?.repositoryId !== granted?.repositoryId
+      )
+        return null;
+    } catch {
+      return null;
+    }
     return grant;
   }
 
@@ -212,7 +287,12 @@ export function createWorkspaceScm(
       workspace.prepareSpecJson === null
         ? null
         : parsePersistedPrepareSpec(workspace.prepareSpecJson);
-    if (prepared !== null && workspaceScmTargets(prepared).length === 0) return { kind: 'none' };
+    if (
+      workspace.spec.repositoryPolicy !== 'isolated-read-only' &&
+      prepared !== null &&
+      workspaceScmTargets(prepared).length === 0
+    )
+      return { kind: 'none' };
     const grant = authority(state);
     if (prepared === null || grant === null) return { kind: 'unavailable' };
     return {
@@ -241,11 +321,11 @@ export function createWorkspaceScm(
     let failure: WorkspaceScmIssueFailure | undefined;
     for (let attempt = 0; attempt < ISSUE_ATTEMPTS; attempt++) {
       try {
-        const targets = workspaceScmTargets(input.spec);
-        if (targets.length === 0) return { grant: null };
         const workspace = readWorkspaceSpec(db);
         if (workspace === null || workspace.workspaceId !== input.workspaceId)
           throw new Error('The workspace changed during preparation');
+        const targets = workspaceScmTargets(input.spec, workspaceReadOnlyRepository(workspace));
+        if (targets.length === 0) return { grant: null };
         // Each attempt has the broker bound, so a call that never answers leaves time to retry.
         const deadlineAt = Math.min(input.deadlineAt, Date.now() + deps.issueMs());
         return {
@@ -348,7 +428,7 @@ export function createWorkspaceScm(
       renewed = await issue(
         workspace,
         grant.allocationId,
-        workspaceScmTargets(persisted),
+        workspaceScmTargets(persisted, workspaceReadOnlyRepository(workspace)),
         withoutCachedCapabilities(grant),
         deadlineAt
       );
@@ -398,6 +478,7 @@ function sameGrant(current: WorkspaceScmGrant | null, read: WorkspaceScmGrant): 
     current.workspaceId === read.workspaceId &&
     current.allocationId === read.allocationId &&
     current.preparedAt === read.preparedAt &&
+    JSON.stringify(current.repository) === JSON.stringify(read.repository) &&
     JSON.stringify(grantAliases(current)) === JSON.stringify(grantAliases(read))
   );
 }

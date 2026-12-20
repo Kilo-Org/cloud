@@ -16,6 +16,18 @@ export const nativeEgressAllowlistSchema = z
   .array(egressDomainSchema)
   .transform(domains => [...new Set(domains)].sort());
 
+export function isolatedRepositoryWorkerOrigin(workerUrl?: string): string | null {
+  const url = workerUrl && URL.parse(workerUrl);
+  return url &&
+    url.protocol === 'https:' &&
+    url.pathname === '/' &&
+    url.href === `${url.origin}/` &&
+    egressDomainSchema.safeParse(url.hostname).data === url.hostname &&
+    !url.port
+    ? url.origin
+    : null;
+}
+
 export { isAllowedEgressUrl } from '@kilocode/worker-utils/egress-allowlist';
 
 const GIT_DOMAINS = [
@@ -111,7 +123,11 @@ export function buildNativeEgressAllowlist(
   );
 }
 
-type EgressPin = { egressAllowlist?: readonly string[]; egressAudit?: boolean };
+type EgressPin = {
+  egressAllowlist?: readonly string[];
+  egressAudit?: boolean;
+  isolatedReadOnlyRepository?: string;
+};
 type EgressRequest = { egressMode?: EgressMode; egressAllowlist?: string[]; egressAudit?: boolean };
 
 /**
@@ -128,6 +144,8 @@ export function matchesActiveEgressPolicy(
     kiloToken?: string;
   }
 ): boolean {
+  if (input.stored?.isolatedReadOnlyRepository !== input.selected?.isolatedReadOnlyRepository)
+    return false;
   if ((input.stored?.egressAudit === true) !== (input.selected?.egressAudit === true)) return false;
   const stored = input.stored?.egressAllowlist;
   if (JSON.stringify(stored) === JSON.stringify(input.selected?.egressAllowlist)) return true;

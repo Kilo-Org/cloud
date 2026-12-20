@@ -147,7 +147,9 @@ function cachedCapabilitySchema(hasExpectedPrefix: (credential: string) => boole
     .refine(value => value.expiresAt > value.issuedAt)
     .refine(value => value.expiresAt - value.issuedAt <= CAPABILITY_CACHE_MS);
 }
-const capabilitySchema = cachedCapabilitySchema(hasCurrentCapabilityPrefix);
+const capabilitySchema = cachedCapabilitySchema(hasCurrentCapabilityPrefix).safeExtend({
+  readOnly: z.literal(true).optional(),
+});
 const legacyKiloCapabilitySchema = cachedCapabilitySchema(credential =>
   credential.startsWith(LEGACY_CAPABILITY_PREFIX.kilo)
 );
@@ -178,6 +180,7 @@ export const repositorySchema = z.discriminatedUnion('type', [
       githubRepositoryId: z.number().int().positive().safe().optional(),
       accessPurpose: z.enum(['workflow', 'agent']).optional(),
       allowUserAuthorization: z.boolean(),
+      readOnly: z.literal(true).optional(),
     })
     .strict(),
   z
@@ -1027,6 +1030,19 @@ export async function refreshScmCapability(
   if (repository.type === 'git') {
     throw new Error('A git repository carries no contained capability');
   }
+  const readOnly = repository.type === 'github' ? repository.readOnly : undefined;
+  if (
+    repository.type === 'github' &&
+    readOnly === true &&
+    (!grant.orgId ||
+      grant.provider !== 'cloudflare-containers' ||
+      repository.authentication !== 'managed' ||
+      repository.accessPurpose !== 'workflow' ||
+      repository.allowUserAuthorization ||
+      !repository.expectedIntegrationId ||
+      repository.githubRepositoryId === undefined)
+  )
+    invalidCredentials();
   // Hosted credentials are checked by stable ID before grant preparation or redemption.
   if (
     repository.type === 'github' &&
@@ -1056,6 +1072,7 @@ export async function refreshScmCapability(
   if (
     reviewScopeMatches &&
     isCapabilityCurrent(existingScm?.capability, outboundContainerId, now) &&
+    existingScm.capability.readOnly === readOnly &&
     (repository.type !== 'github' || existingScm?.githubAppType !== undefined)
   )
     return existingScm;
@@ -1073,6 +1090,7 @@ export async function refreshScmCapability(
       githubRepo: repository.repo,
       accessPurpose: repository.accessPurpose ?? 'workflow',
       allowUserAuthorization: repository.allowUserAuthorization,
+      ...(readOnly === true ? { readOnly } : {}),
       ...(repository.expectedIntegrationId
         ? { expectedIntegrationId: repository.expectedIntegrationId }
         : {}),
@@ -1085,6 +1103,7 @@ export async function refreshScmCapability(
     if (
       !issued.success ||
       !('capability' in issued.value) ||
+      issued.value.readOnly !== readOnly ||
       (repository.hostedRepositoryId !== undefined && issued.value.source !== 'installation')
     ) {
       const rejectionProvenance =
@@ -1122,13 +1141,16 @@ export async function refreshScmCapability(
       gitUrl: `https://github.com/${repository.repo}.git`,
       author: issued.value.gitAuthor,
       githubAppType: issued.value.appType,
-      capability: cachedCapability(
-        issued.value.capability,
-        CURRENT_CAPABILITY_PREFIX.github,
-        outboundContainerId,
-        now,
-        diagnostic
-      ),
+      capability: {
+        ...cachedCapability(
+          issued.value.capability,
+          CURRENT_CAPABILITY_PREFIX.github,
+          outboundContainerId,
+          now,
+          diagnostic
+        ),
+        ...(readOnly === true ? { readOnly } : {}),
+      },
       ...(signing === undefined ? {} : { signing }),
     };
   } else if (repository.type === 'gitlab') {

@@ -24,6 +24,7 @@ import {
   entitledProviders,
   loadWorkspaceForOwner,
   PROVIDER_SIZES,
+  resolvePlacement,
   sandboxV1Enabled,
   uncachedRead,
 } from './admission.js';
@@ -38,6 +39,7 @@ import {
 import {
   V1Failure,
   conflict,
+  forbidden,
   invalid,
   notFound,
   parseBody,
@@ -62,6 +64,7 @@ import {
   optionsSchema,
   sandboxListQuerySchema,
   sandboxListResponseSchema,
+  sandboxPreflightSchema,
   workspaceChatListResponseSchema,
   patchSandboxSchema,
   previewSchema,
@@ -82,6 +85,7 @@ import {
   publicSandboxId,
   requireRunning,
   requireSandbox,
+  type SandboxHandle,
   sandboxInfo,
   startSandbox,
   stopSandbox,
@@ -108,6 +112,11 @@ import { controlError, requireReady } from './sandbox-ready.js';
 import { environmentHandlers } from './environments.js';
 import { environmentBuildHandlers } from './environment-builds.js';
 import { profileHandlers } from './profiles.js';
+import { ISOLATED_REPOSITORY_MODEL } from '../kilo/isolated-repository-gateway.js';
+import {
+  assertIsolatedRepositoryControls,
+  isolatedRepositoryRequest,
+} from './isolated-repository.js';
 
 const SANDBOX_BODY_BYTES = 64 * 1024;
 const EXEC_BODY_BYTES = 128 * 1024;
@@ -143,6 +152,18 @@ function mutationKey(request: Request, auth: V1Auth): string | null {
     throw invalid('invalid_idempotency_key', 'Workflow requests require an Idempotency-Key');
   }
   return key;
+}
+
+function assertWorkspaceModel(handle: SandboxHandle | undefined, model: string): void {
+  if (
+    handle?.runtime?.workspace?.spec.repositoryPolicy === 'isolated-read-only' &&
+    model !== ISOLATED_REPOSITORY_MODEL
+  ) {
+    throw invalid(
+      'unsupported_model',
+      `Isolated repository sandboxes require ${ISOLATED_REPOSITORY_MODEL}`
+    );
+  }
 }
 
 async function validateFactoryEmptyBody(request: Request): Promise<void> {
@@ -199,12 +220,41 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       );
     },
 
+    'POST /v1/sandboxes/preflight': async (c, auth) => {
+      const body = parseBody(
+        createSandboxSchema,
+        await readJsonBody(c.req.raw, SANDBOX_BODY_BYTES)
+      );
+      if (auth.factory) assertFactoryRepository(auth.factory, body);
+      const target = isolatedRepositoryRequest(body, auth.principal.orgId);
+      await assertIsolatedRepositoryControls(c.env, { ...target, userId: auth.principal.userId });
+      await resolvePlacement(c.env, auth.principal, {
+        provider: 'kilo-managed',
+        ...(body.size === undefined ? {} : { size: body.size }),
+      });
+      return json(
+        sandboxPreflightSchema.parse({
+          ...target,
+          provider: 'kilo-managed',
+          repositoryPolicy: 'isolated-read-only',
+          model: ISOLATED_REPOSITORY_MODEL,
+        })
+      );
+    },
+
     'POST /v1/sandboxes': async (c, auth) => {
       const body = parseBody(
         createSandboxSchema,
         await readJsonBody(c.req.raw, SANDBOX_BODY_BYTES)
       );
       if (auth.factory) assertFactoryRepository(auth.factory, body);
+      const repositoryAuthority =
+        body.repositoryPolicy === undefined
+          ? undefined
+          : await assertIsolatedRepositoryControls(c.env, {
+              ...isolatedRepositoryRequest(body, auth.principal.orgId),
+              userId: auth.principal.userId,
+            });
       await assertWorkspaceInputOwnership(c.env, auth.principal, body);
       const repositories = body.repositories ?? [];
       if (body.environmentId === undefined && repositories.length > 1) {
@@ -248,6 +298,9 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       if (claim !== null && claim.kind === 'replay') return replayResponse(claim);
       try {
         const info = await createSandbox(c.env, auth, {
+          ...(repositoryAuthority === undefined
+            ? {}
+            : { repositoryPolicy: body.repositoryPolicy, repositoryAuthority }),
           ...(body.provider === undefined ? {} : { provider: body.provider }),
           ...(body.size === undefined ? {} : { size: body.size }),
           sandboxId: claim?.resourceId,
@@ -339,22 +392,30 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
     'POST /v1/sandboxes/:id/stop': async (c, auth) => {
       const id = c.req.param('id') ?? '';
       const handle = await requireSandbox(c.env, auth, id, 'cleanup');
-      if (auth.credential === 'workflow') {
+      const isolated = handle.runtime?.workspace?.spec.repositoryPolicy === 'isolated-read-only';
+      if (auth.credential === 'workflow' || isolated) {
         const key = mutationKey(c.req.raw, auth);
+        if (!key)
+          throw invalid(
+            'idempotency_key_required',
+            'An Idempotency-Key is required to stop an isolated repository allocation'
+          );
         await validateFactoryEmptyBody(c.req.raw);
         await assertFactoryRequestLive(auth);
         const keyHash = await requestHash([
-          auth.factory.grantId,
+          auth.factory?.grantId ?? auth.principal.userId,
           handle.row.worktreeId,
           'stop',
           key,
         ]);
         const operationId = factoryOperationId(keyHash);
-        const result = await handle.control
-          .stopFactoryWorkspace({ grantId: auth.factory.grantId, keyHash })
-          .catch(() => {
-            throw unavailable('stop_unconfirmed', 'Retry the sandbox stop with the same key', 1);
-          });
+        const result = await (
+          auth.factory
+            ? handle.control.stopFactoryWorkspace({ grantId: auth.factory.grantId, keyHash })
+            : handle.control.stopIsolatedRepositoryWorkspace(keyHash)
+        ).catch(() => {
+          throw unavailable('stop_unconfirmed', 'Retry the sandbox stop with the same key', 1);
+        });
         if (result === 'not_owned') throw notFound('No such sandbox');
         if (result === 'confirmed') return json({ operationId, status: 'stopped' });
         return accepted(
@@ -416,6 +477,12 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       const id = c.req.param('id') ?? '';
       const body = parseBody(previewSchema, await readJsonBody(c.req.raw, SANDBOX_BODY_BYTES));
       const handle = await requireSandbox(c.env, auth, id);
+      if (handle.runtime?.workspace?.spec.repositoryPolicy === 'isolated-read-only') {
+        throw forbidden(
+          'preview_not_supported',
+          'Isolated repository sandboxes do not support previews'
+        );
+      }
       return json(await createPreview(c.env, auth, handle, body), 201);
     },
 
@@ -669,6 +736,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       const body = parseBody(createChatSchema, await readJsonBody(c.req.raw, SANDBOX_BODY_BYTES));
       if (body.model === undefined) throw invalid('model_required', 'A model is required');
       const handle = await requireSandbox(c.env, auth, id);
+      assertWorkspaceModel(handle, body.model);
       const key = mutationKey(c.req.raw, auth);
       const claim =
         key === null
@@ -789,6 +857,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       if (body.model === undefined) throw invalid('model_required', 'A model is required');
       const chat = await requireChat(c.env, auth, id);
       if (auth.credential === 'workflow') {
+        assertWorkspaceModel(chat.factorySandbox, body.model);
         return sendFactoryMessage(
           c.env,
           auth,
@@ -802,6 +871,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
         );
       }
       const row = await requireSandbox(c.env, auth, chat.worktreeId);
+      assertWorkspaceModel(row, body.model);
       const key = readIdempotencyKey(c.req.raw);
       const claim =
         key === null

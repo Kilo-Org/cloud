@@ -417,14 +417,21 @@ function computeProviderSummaries(catalog: ModelsDevCatalog): ModelsDevProviderS
 export const MODELS_DEV_PROVIDER_SUMMARIES_CACHE_MAX_ENTRIES = 16;
 export const MODELS_DEV_PROVIDER_SUMMARIES_CACHE_TTL_MS = 5 * 60_000;
 
-type ProviderSummaryCacheEntry = {
+type ProviderSummariesCacheEntry = {
   summaries: ModelsDevProviderSummary[];
   expiresAt: number;
 };
 
-const providerSummaryCache = new Map<ModelsDevCatalog, ProviderSummaryCacheEntry>();
+type ProviderSummaryCacheEntry = ProviderSummariesCacheEntry & {
+  catalogRef: WeakRef<ModelsDevCatalog>;
+};
+
+// Keyed weakly by catalog so catalogs are collected once their caller drops them, and ordered
+// oldest to newest so the cache stays bounded to MODELS_DEV_PROVIDER_SUMMARIES_CACHE_MAX_ENTRIES.
+let providerSummaryCache = new WeakMap<ModelsDevCatalog, ProviderSummaryCacheEntry>();
+const providerSummaryCacheOrder = new Set<ProviderSummaryCacheEntry>();
 let providerSummariesGeneration = 0;
-let loadedProviderSummaryCache: ProviderSummaryCacheEntry | null = null;
+let loadedProviderSummaryCache: ProviderSummariesCacheEntry | null = null;
 let loadedProviderSummaryInFlight: {
   generation: number;
   promise: Promise<ModelsDevProviderSummary[]>;
@@ -436,10 +443,25 @@ function cloneSummaries(
   return summaries.map(summary => ({ ...summary }));
 }
 
+function touchProviderSummaryCacheEntry(entry: ProviderSummaryCacheEntry) {
+  providerSummaryCacheOrder.delete(entry);
+  providerSummaryCacheOrder.add(entry);
+}
+
+function pruneExpiredProviderSummaryCacheEntries(now: number) {
+  for (const entry of providerSummaryCacheOrder) {
+    if (entry.expiresAt > now) continue;
+    providerSummaryCacheOrder.delete(entry);
+    const catalog = entry.catalogRef.deref();
+    if (catalog) providerSummaryCache.delete(catalog);
+  }
+}
+
 /** Drops every cached models.dev provider summary, including any in-flight load's result. */
 export function invalidateModelsDevProviderSummariesCache() {
   providerSummariesGeneration += 1;
-  providerSummaryCache.clear();
+  providerSummaryCache = new WeakMap();
+  providerSummaryCacheOrder.clear();
   loadedProviderSummaryCache = null;
   loadedProviderSummaryInFlight = null;
 }
@@ -453,21 +475,29 @@ export function listModelsDevProvidersForPrivateProvider(
   if (cached) {
     if (cached.expiresAt > now) {
       // Refresh recency for LRU eviction.
-      providerSummaryCache.delete(catalog);
-      providerSummaryCache.set(catalog, cached);
+      touchProviderSummaryCacheEntry(cached);
       return cloneSummaries(cached.summaries);
     }
     providerSummaryCache.delete(catalog);
+    providerSummaryCacheOrder.delete(cached);
   }
   const summaries = computeProviderSummaries(catalog);
-  if (providerSummaryCache.size >= MODELS_DEV_PROVIDER_SUMMARIES_CACHE_MAX_ENTRIES) {
-    const oldest = providerSummaryCache.keys().next().value;
-    if (oldest !== undefined) providerSummaryCache.delete(oldest);
+  pruneExpiredProviderSummaryCacheEntries(now);
+  if (providerSummaryCacheOrder.size >= MODELS_DEV_PROVIDER_SUMMARIES_CACHE_MAX_ENTRIES) {
+    const oldest = providerSummaryCacheOrder.values().next().value;
+    if (oldest) {
+      providerSummaryCacheOrder.delete(oldest);
+      const oldestCatalog = oldest.catalogRef.deref();
+      if (oldestCatalog) providerSummaryCache.delete(oldestCatalog);
+    }
   }
-  providerSummaryCache.set(catalog, {
+  const entry: ProviderSummaryCacheEntry = {
     summaries,
     expiresAt: now + MODELS_DEV_PROVIDER_SUMMARIES_CACHE_TTL_MS,
-  });
+    catalogRef: new WeakRef(catalog),
+  };
+  providerSummaryCache.set(catalog, entry);
+  providerSummaryCacheOrder.add(entry);
   return cloneSummaries(summaries);
 }
 

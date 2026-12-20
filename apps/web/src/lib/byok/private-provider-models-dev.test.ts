@@ -358,6 +358,43 @@ describe('listModelsDevProvidersForPrivateProvider', () => {
     }
   });
 
+  test('prunes expired entries when another catalog is cached', () => {
+    const makeCatalog = (id: string) => ({
+      [id]: { name: id.toUpperCase(), models: { m: { id: 'm' } } },
+    });
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      const stale = Array.from(
+        { length: MODELS_DEV_PROVIDER_SUMMARIES_CACHE_MAX_ENTRIES - 1 },
+        (_, index) => makeCatalog(`stale${index}`)
+      );
+      for (const catalog of stale) listModelsDevProvidersForPrivateProvider(catalog);
+
+      now.mockReturnValue(1_000_000 + MODELS_DEV_PROVIDER_SUMMARIES_CACHE_TTL_MS - 2);
+      const valid = makeCatalog('valid');
+      expect(listModelsDevProvidersForPrivateProvider(valid)).toEqual([
+        { id: 'valid', name: 'VALID', model_count: 1 },
+      ]);
+
+      // Touch the stale entries so they are newer than the still-valid entry.
+      now.mockReturnValue(1_000_000 + MODELS_DEV_PROVIDER_SUMMARIES_CACHE_TTL_MS - 1);
+      for (const catalog of stale) listModelsDevProvidersForPrivateProvider(catalog);
+
+      now.mockReturnValue(1_000_000 + MODELS_DEV_PROVIDER_SUMMARIES_CACHE_TTL_MS + 1);
+      listModelsDevProvidersForPrivateProvider(makeCatalog('new'));
+
+      const validCatalog = valid.valid as unknown as {
+        models: Record<string, unknown>;
+      };
+      validCatalog.models = {};
+      expect(listModelsDevProvidersForPrivateProvider(valid)).toEqual([
+        { id: 'valid', name: 'VALID', model_count: 1 },
+      ]);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   test('evicts the least recently used summaries at the max entry count', () => {
     const makeCatalog = (id: string) => ({
       [id]: { name: id.toUpperCase(), models: { m: { id: 'm' } } },

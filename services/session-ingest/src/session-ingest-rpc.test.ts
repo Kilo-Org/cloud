@@ -143,6 +143,7 @@ import { applyMetadataChanges } from './ingest/metadata';
 import { commitPersonalSessionErase } from './services/personal-session-tree';
 import { getUserConnectionDO } from './dos/UserConnectionDO';
 import { queryAccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
+import { captureLogs, expectNoLeak } from './test-fixtures/console-capture';
 
 describe('publishCloudAgentSessionStatus', () => {
   const input = {
@@ -3559,40 +3560,6 @@ describe('session delete transaction failures', () => {
       new Error(`ledger write failed for ${userId} ${sessionId}`)
     );
 
-  /** Captures every console call so a leak check covers error, log and warn alike. */
-  function captureLogs() {
-    const calls: unknown[][] = [];
-    const capture = (...args: unknown[]) => {
-      calls.push(args);
-    };
-    const error = vi.spyOn(console, 'error').mockImplementation(capture);
-    const log = vi.spyOn(console, 'log').mockImplementation(capture);
-    const warn = vi.spyOn(console, 'warn').mockImplementation(capture);
-    return {
-      error,
-      calls,
-      restore: () => {
-        error.mockRestore();
-        log.mockRestore();
-        warn.mockRestore();
-      },
-    };
-  }
-
-  function expectNoLeak(calls: unknown[][]): void {
-    const logged = calls
-      .flat()
-      .map(value => {
-        if (value instanceof Error) return `${value.name}: ${value.message}\n${value.stack ?? ''}`;
-        if (typeof value === 'string') return value;
-        return JSON.stringify(value);
-      })
-      .join('\n');
-    expect(logged).not.toContain(userId);
-    expect(logged).not.toContain(sessionId);
-    expect(logged).not.toContain('ledger write failed');
-  }
-
   beforeEach(() => {
     hostedRpcMocks.rows.mockReset();
     personalTreeMocks.commit.mockReset();
@@ -3621,7 +3588,7 @@ describe('session delete transaction failures', () => {
           { route: 'rpc_delete_hosted_workspace', reason: 'database_error' },
         ],
       ]);
-      expectNoLeak(logs.calls);
+      expectNoLeak(logs.calls, [userId, sessionId, 'ledger write failed']);
     } finally {
       logs.restore();
     }
@@ -3647,7 +3614,7 @@ describe('session delete transaction failures', () => {
           { route: 'rpc_prepare_managed_personal_delete', reason: 'database_error' },
         ],
       ]);
-      expectNoLeak(logs.calls);
+      expectNoLeak(logs.calls, [userId, sessionId, 'ledger write failed']);
 
       personalTreeMocks.prepare.mockRejectedValueOnce(new Error(WORKSPACE_IDENTITY_CONFLICT));
       await expect(
@@ -3684,7 +3651,7 @@ describe('session delete transaction failures', () => {
           { route: 'rpc_confirm_managed_personal_teardown', reason: 'database_error' },
         ],
       ]);
-      expectNoLeak(logs.calls);
+      expectNoLeak(logs.calls, [userId, sessionId, 'ledger write failed']);
     } finally {
       logs.restore();
     }
@@ -3705,7 +3672,7 @@ describe('session delete transaction failures', () => {
           { route: 'rpc_erase_managed_personal_session', reason: 'database_error' },
         ],
       ]);
-      expectNoLeak(logs.calls);
+      expectNoLeak(logs.calls, [userId, sessionId, 'ledger write failed']);
 
       personalTreeMocks.commit.mockResolvedValueOnce({
         kind: 'deleted',
@@ -3718,7 +3685,7 @@ describe('session delete transaction failures', () => {
         SESSION_DELETE_RETRY
       );
       expect(logs.error).toHaveBeenCalledTimes(2);
-      expectNoLeak(logs.calls);
+      expectNoLeak(logs.calls, [userId, sessionId, 'ledger write failed']);
     } finally {
       logs.restore();
     }

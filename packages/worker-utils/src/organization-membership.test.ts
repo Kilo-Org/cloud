@@ -1,8 +1,12 @@
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
+import { organization_memberships, organizations } from '@kilocode/db/schema';
 
 import {
+  directOrganizationMembershipCondition,
   findEffectiveOrganizationMemberRole,
   hasOrganizationAccess,
+  inheritedParentMembershipJoinCondition,
 } from './organization-membership.js';
 
 type MembershipFixture = { kind: 'member' } | { kind: 'non-member' } | { kind: 'soft-deleted' };
@@ -43,6 +47,38 @@ describe('findEffectiveOrganizationMemberRole', () => {
     expect(db.select).toHaveBeenCalledOnce();
     expect(db.leftJoin).toHaveBeenCalledTimes(3);
     expect(db.limit).toHaveBeenCalledWith(1);
+  });
+});
+
+describe('service account membership exclusions', () => {
+  it('excludes suspended and soft-deleted service accounts from direct memberships', () => {
+    const query = new PgDialect().sqlToQuery(
+      directOrganizationMembershipCondition({
+        organizationId: 'org_1',
+        kiloUserId: 'usr_1',
+      })
+    );
+
+    expect(query.sql).toContain('not exists');
+    expect(query.sql).toContain(
+      '"organization_service_accounts" as "active_service_account_membership"'
+    );
+    expect(query.sql).toContain(
+      '"active_service_account_membership"."kilo_user_id" = "organization_memberships"."kilo_user_id"'
+    );
+    expect(query.sql).toContain('"active_service_account_membership"."status" <> ');
+    expect(query.sql).toContain('"active_service_account_membership"."deleted_at" is not null');
+    expect(query.params).toContain('active');
+  });
+
+  it('excludes suspended service accounts from inherited parent memberships', () => {
+    const query = new PgDialect().sqlToQuery(
+      inheritedParentMembershipJoinCondition(organization_memberships, organizations, 'usr_1')
+    );
+
+    expect(query.sql).toContain('not exists');
+    expect(query.sql).toContain('"active_service_account_membership"');
+    expect(query.params).toContain('active');
   });
 });
 

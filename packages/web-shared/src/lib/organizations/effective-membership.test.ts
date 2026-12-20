@@ -10,6 +10,7 @@ type CapturedSelection = Record<string, unknown>;
 
 function fakeMembershipReader(rows: Record<string, unknown>[]) {
   const selections: CapturedSelection[] = [];
+  const wheres: unknown[] = [];
   const orderByCalls: unknown[][] = [];
   const reader = {
     select: jest.fn((selection: CapturedSelection) => {
@@ -17,7 +18,10 @@ function fakeMembershipReader(rows: Record<string, unknown>[]) {
       const branch = {
         from: jest.fn(() => branch),
         innerJoin: jest.fn(() => branch),
-        where: jest.fn(() => branch),
+        where: jest.fn((condition: unknown) => {
+          wheres.push(condition);
+          return branch;
+        }),
         unionAll: jest.fn(() => ({
           orderBy: jest.fn(async (...args: unknown[]) => {
             orderByCalls.push(args);
@@ -28,7 +32,7 @@ function fakeMembershipReader(rows: Record<string, unknown>[]) {
       return branch;
     }),
   };
-  return { reader, selections, orderByCalls };
+  return { reader, selections, wheres, orderByCalls };
 }
 
 function sourceOrderOf(selection: CapturedSelection): string {
@@ -62,6 +66,17 @@ describe('loadEffectiveMembershipRowsForUser', () => {
     for (const row of rows) {
       expect(row).not.toHaveProperty('sourceOrder');
     }
+  });
+
+  it('excludes suspended service accounts from the direct membership branch', async () => {
+    const { reader, wheres } = fakeMembershipReader([]);
+
+    await loadEffectiveMembershipRowsForUser('user-1', reader as never);
+
+    const directWhere = new PgDialect().sqlToQuery(wheres[0] as SQL);
+    expect(directWhere.sql).toContain('not exists');
+    expect(directWhere.sql).toContain('"active_service_account_membership"');
+    expect(directWhere.params).toContain('active');
   });
 });
 

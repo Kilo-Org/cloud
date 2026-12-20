@@ -20,6 +20,7 @@ import { cleanupExpiredInstallStates } from '@/lib/integrations/github/install-s
 import { cleanupExpiredAppShellHandoffTokens } from '@/lib/app-shell/handoff-token';
 import { cleanupExpiredBrowserAuthorityRows } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { retireGitHubForgeGrants } from '@/lib/integrations/platforms/github/forge-grant';
+import { pruneProviderOAuthAttempts } from '@/lib/integrations/provider-oauth-attempts';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
 /**
@@ -61,6 +62,7 @@ export async function GET(request: Request) {
 
     await cleanupExpiredBrowserAuthorityRows(new Date());
     await retireGitHubForgeGrants();
+    await pruneProviderOAuthAttempts();
     const passkeyRowsDeleted = await cleanupExpiredPasskeyRows();
     sentryLogger(
       'cron',

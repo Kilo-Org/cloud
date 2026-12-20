@@ -37,6 +37,9 @@ jest.mock('@kilocode/web-shared/lib/web-session-revocation', () => ({
 jest.mock('@/lib/app-shell/handoff-token', () => ({
   cleanupExpiredAppShellHandoffTokens: jest.fn(),
 }));
+jest.mock('@/lib/integrations/provider-oauth-attempts', () => ({
+  pruneProviderOAuthAttempts: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   sentryLogger: jest.fn(() => jest.fn()),
 }));
@@ -53,6 +56,7 @@ import { cleanupExpiredInstallStates } from '@/lib/integrations/github/install-s
 import { cleanupExpiredSessionStepUpRows } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { cleanupExpiredWebSessionRevocations } from '@kilocode/web-shared/lib/web-session-revocation';
 import { cleanupExpiredAppShellHandoffTokens } from '@/lib/app-shell/handoff-token';
+import { pruneProviderOAuthAttempts } from '@/lib/integrations/provider-oauth-attempts';
 import { emitScheduledJobEvent } from '@kilocode/worker-utils/scheduled-job-observability';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { GET } from './route';
@@ -117,6 +121,7 @@ describe('GET /api/cron/cleanup-device-auth', () => {
     expect(cleanupExpiredDesktopProvenance).toHaveBeenCalledTimes(1);
     expect(cleanupExpiredBrowserAuthorityRows).toHaveBeenCalledTimes(1);
     expect(cleanupExpiredWebSessionRevocations).toHaveBeenCalledTimes(1);
+    expect(pruneProviderOAuthAttempts).toHaveBeenCalledTimes(1);
     expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith({
       outcome: 'succeeded',
       deleted_device_auth_request_count: 2,

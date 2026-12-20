@@ -4,6 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import type { WorkspaceFailureSubtype } from '../../src/shared/wrapper-bootstrap.js';
 import { selectedRuntimeCli } from '../../src/shared/runtime-distribution.js';
+import {
+  MAX_RECORDED_SKIPPED_DIFFS,
+  type RestoreDiffSkip,
+  type RestoreSkipReason,
+} from './restore-outcome.js';
 import { isWithinWorkspaceRoot, routeRestoreDiffs, type RestoreRoots } from './restore-roots.js';
 import {
   createSafeProcessDiagnostic,
@@ -12,15 +17,7 @@ import {
   runProcess,
 } from './utils.js';
 
-export type RestoreSkipReason =
-  | 'patch_apply_failed'
-  | 'outside_workspace'
-  | 'missing_content'
-  | 'unlink_failed'
-  | 'write_failed'
-  | 'index_reset_failed';
-
-export type RestoreDiffSkip = { file: string; reason: RestoreSkipReason };
+export type { RestoreDiffSkip, RestoreSkipReason };
 
 export type RestoreResult =
   | {
@@ -68,10 +65,6 @@ const KILO_IMPORT_TIMEOUT_MS = 120_000;
 const KILO_DOWNLOAD_TIMEOUT_MS = 120_000;
 const KILO_DOWNLOAD_IDLE_TIMEOUT_MS = 30_000;
 const MAX_SESSION_EXPORT_BYTES = 1024 * 1024 * 1024;
-// Bound the recorded skip list: a pathological snapshot with thousands of
-// skipped diffs must not blow the session-ready ingest frame budget. `skipped`
-// stays the true count; only the named record is capped.
-const MAX_RECORDED_SKIPPED_DIFFS = 100;
 const MAX_EMPTY_SNAPSHOT_BYTES = 1_024;
 const SNAPSHOT_VALIDATION_CHUNK_BYTES = 64 * 1024;
 // Targeted sanitization: clamp negative token counts on the only fields that

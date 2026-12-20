@@ -1,15 +1,57 @@
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
-import { mintFeedRpcProof, type FeedRpcOperation } from '@kilocode/uts-contracts';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  FeedReadsListSchema,
+  mintFeedRpcProof,
+  type FeedRpcOperation,
+} from '@kilocode/uts-contracts';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { invalidateDoRpcAuthCache } from '../../src/dos/rpc-auth';
 import type { Env } from '../../src/env';
-import { FeedReads } from '../../src/feed/reads';
+import { FeedReads, feedCall, invalidateFeedReadsAuthCaches } from '../../src/feed/reads';
 import { SignerKeys } from '../../src/signer-keys';
 import { WidgetGrantReads } from '../../src/widget-grants';
 import { config, env } from './test-env';
+import type * as FeedRpcAuthModule from '../../src/feed-rpc-auth';
+import type * as RpcAuthModule from '../../src/dos/rpc-auth';
+
+const authCalls = vi.hoisted(() => ({ admit: 0, mint: 0 }));
+const authGate = vi.hoisted(() => ({
+  gate: null as Promise<void> | null,
+  onEnter: null as (() => void) | null,
+}));
+
+vi.mock('../../src/feed-rpc-auth', async importOriginal => {
+  const actual = await importOriginal<typeof FeedRpcAuthModule>();
+  return {
+    ...actual,
+    admitFeedRpcCaller: (async (...args: Parameters<typeof actual.admitFeedRpcCaller>) => {
+      authCalls.admit += 1;
+      authGate.onEnter?.();
+      if (authGate.gate !== null) await authGate.gate;
+      return await actual.admitFeedRpcCaller(...args);
+    }) as typeof actual.admitFeedRpcCaller,
+  };
+});
+
+vi.mock('../../src/dos/rpc-auth', async importOriginal => {
+  const actual = await importOriginal<typeof RpcAuthModule>();
+  return {
+    ...actual,
+    mintDoRpcAuth: (async (...args: Parameters<typeof actual.mintDoRpcAuth>) => {
+      authCalls.mint += 1;
+      authGate.onEnter?.();
+      if (authGate.gate !== null) await authGate.gate;
+      return await actual.mintDoRpcAuth(...args);
+    }) as typeof actual.mintDoRpcAuth,
+  };
+});
 
 const CURRENT = '0123456789abcdef0123456789abcdef';
 const PREVIOUS = 'fedcba9876543210fedcba9876543210';
 const CALLER = 'uts-feed-local';
+const BUCKET_MS = 30_000;
+// Freeze near real time so the Durable Object keys and alarms stay near wall time.
+const NOW = Date.now();
 const signerKeys = { entrypoint: 'SignerKeys', method: 'jwks' } as const;
 const head = { entrypoint: 'FeedReads', method: 'head' } as const;
 const list = { entrypoint: 'FeedReads', method: 'list' } as const;
@@ -43,19 +85,133 @@ const rpcCases = [
   call: (ctx: ExecutionContext, bindings: Env, auth?: unknown) => Promise<unknown>;
 }>;
 
-function proof(operation: FeedRpcOperation, key = CURRENT) {
-  return mintFeedRpcProof(key, { ...operation, environment: config.environment, caller: CALLER });
+function proof(operation: FeedRpcOperation, key = CURRENT, nowMs?: number) {
+  return mintFeedRpcProof(
+    key,
+    { ...operation, environment: config.environment, caller: CALLER },
+    nowMs
+  );
 }
 
 const callerContext = (caller = CALLER) =>
   Object.assign(createExecutionContext(), { props: { caller } });
 const configuredEnv = { ...env, UTS_FEED_RPC_HMAC_KEY: CURRENT };
 
+const resetAuthState = () => {
+  invalidateFeedReadsAuthCaches();
+  invalidateDoRpcAuthCache();
+  authCalls.admit = 0;
+  authCalls.mint = 0;
+  authGate.gate = null;
+  authGate.onEnter = null;
+};
+
+beforeEach(resetAuthState);
+
 afterEach(() => {
   vi.restoreAllMocks();
+  resetAuthState();
 });
 
 describe('UTS feed RPC caller admission', () => {
+  const listCall = (
+    ctx: ExecutionContext,
+    options: {
+      bindings?: Env;
+      feed?: unknown;
+      feedAuth?: unknown;
+      caller?: string;
+      call?: () => Promise<unknown>;
+    } = {}
+  ) =>
+    feedCall(
+      options.bindings ?? configuredEnv,
+      config,
+      ctx,
+      { caller: options.caller ?? CALLER },
+      options.feed ?? 0,
+      FeedReadsListSchema,
+      'uts.feed_reads.list',
+      'list',
+      options.call ?? ((async () => ({ status: 'not_found' as const })) as never),
+      options.feedAuth
+    );
+
+  it('reuses cached proof admission and DO tokens, and clears both on explicit invalidation', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(NOW);
+    const ctx = createExecutionContext();
+    const presented = await proof(list, CURRENT, NOW);
+    expect(await listCall(ctx, { feedAuth: presented })).toEqual({ status: 'not_found' });
+    expect(authCalls).toEqual({ admit: 1, mint: 1 });
+    expect(await listCall(ctx, { feedAuth: presented })).toEqual({ status: 'not_found' });
+    expect(authCalls).toEqual({ admit: 1, mint: 1 });
+    invalidateFeedReadsAuthCaches();
+    expect(await listCall(ctx, { feedAuth: presented })).toEqual({ status: 'not_found' });
+    expect(authCalls).toEqual({ admit: 2, mint: 2 });
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('expires cached feed admissions and DO tokens at the 30-second bucket boundary', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+    const ctx = createExecutionContext();
+    const firstProof = await proof(list, CURRENT, NOW);
+    expect(await listCall(ctx, { feedAuth: firstProof })).toEqual({ status: 'not_found' });
+    expect(authCalls).toEqual({ admit: 1, mint: 1 });
+    expect(await listCall(ctx, { feedAuth: firstProof })).toEqual({ status: 'not_found' });
+    expect(authCalls).toEqual({ admit: 1, mint: 1 });
+
+    // The same proof stays inside the ±1 bucket tolerance, so only cache expiry forces rework.
+    now.mockReturnValue(NOW + BUCKET_MS);
+    expect(await listCall(ctx, { feedAuth: firstProof })).toEqual({ status: 'not_found' });
+    expect(authCalls).toEqual({ admit: 2, mint: 2 });
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('does not repopulate auth caches from work in flight across invalidation', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(NOW);
+    const ctx = createExecutionContext();
+    const presented = await proof(list, CURRENT, NOW);
+    const gate = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    authGate.gate = gate.promise;
+    authGate.onEnter = () => {
+      if (authCalls.admit === 1 && authCalls.mint === 1) entered.resolve();
+    };
+    try {
+      const inFlight = listCall(ctx, { feedAuth: presented });
+      await entered.promise;
+      invalidateFeedReadsAuthCaches();
+      gate.resolve();
+      expect(await inFlight).toEqual({ status: 'not_found' });
+    } finally {
+      gate.resolve();
+      authGate.gate = null;
+      authGate.onEnter = null;
+    }
+
+    expect(await listCall(ctx, { feedAuth: presented })).toEqual({ status: 'not_found' });
+    expect(authCalls).toEqual({ admit: 2, mint: 2 });
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('does not speculatively mint DO tokens for wrong, missing, or malformed feed requests', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const ctx = createExecutionContext();
+    const validProof = await proof(list);
+    expect(await listCall(ctx, { feedAuth: validProof, caller: 'another-worker' })).toEqual({
+      status: 'refused',
+    });
+    expect(await listCall(ctx, { feedAuth: validProof, feed: 5 })).toEqual({
+      status: 'misconfigured',
+    });
+    expect(await listCall(ctx, { feedAuth: undefined })).toEqual({ status: 'refused' });
+    expect(await listCall(ctx, { feedAuth: '' })).toEqual({ status: 'refused' });
+    expect(
+      await listCall(ctx, { feedAuth: validProof, feed: 5, caller: 'another-worker' })
+    ).toEqual({ status: 'refused' });
+    expect(authCalls.mint).toBe(0);
+  });
+
   it.each(rpcCases)(
     'verifies presented proof for $operation.entrypoint.$operation.method without legacy fallback',
     async ({ operation, admittedStatus, call }) => {

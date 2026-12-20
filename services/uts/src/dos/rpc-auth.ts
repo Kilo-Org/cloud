@@ -188,31 +188,89 @@ async function readRpcKeysSafe(
   }));
 }
 
+/** Shared encoder for the auth hot path; avoids allocating a TextEncoder on every call. */
+const encoder = new TextEncoder();
+
+/** The memoization bounds for imported HMAC keys. */
+export const DO_RPC_AUTH_KEY_CACHE_MAX_ENTRIES = 8;
+export const DO_RPC_AUTH_KEY_CACHE_TTL_MS = 5 * 60 * 1000;
+
+type Cached<T> = { value: T; expiresAt: number };
+
+/** A bounded, TTL-scoped LRU map: entries expire and the least recently used entry is evicted. */
+class BoundedTtlCache<T> {
+  readonly #entries = new Map<string, Cached<T>>();
+
+  constructor(
+    readonly maxEntries: number,
+    readonly ttlMs: number
+  ) {}
+
+  get(key: string, nowMs: number = Date.now()): T | undefined {
+    const entry = this.#entries.get(key);
+    if (entry === undefined) return undefined;
+    if (entry.expiresAt <= nowMs) {
+      this.#entries.delete(key);
+      return undefined;
+    }
+    this.#entries.delete(key);
+    this.#entries.set(key, entry);
+    return entry.value;
+  }
+
+  set(key: string, value: T, nowMs: number = Date.now()): void {
+    this.#entries.delete(key);
+    this.#entries.set(key, { value, expiresAt: nowMs + this.ttlMs });
+    while (this.#entries.size > this.maxEntries) {
+      const oldest = this.#entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.#entries.delete(oldest);
+    }
+  }
+
+  deleteIf(key: string, value: T): void {
+    if (this.#entries.get(key)?.value === value) this.#entries.delete(key);
+  }
+
+  invalidate(): void {
+    this.#entries.clear();
+  }
+}
+
 /**
  * Imported keys by SHA-256 digest of the secret, never by the plaintext secret: a rotated-out
- * value does not linger as a map key in the isolate heap.
+ * value does not linger as a map key in the isolate heap. The map is bounded and TTL-scoped so
+ * even digests expire, and invalidation clears it explicitly.
  */
-const importedKeys = new Map<string, Promise<CryptoKey>>();
+const importedKeys = new BoundedTtlCache<Promise<CryptoKey>>(
+  DO_RPC_AUTH_KEY_CACHE_MAX_ENTRIES,
+  DO_RPC_AUTH_KEY_CACHE_TTL_MS
+);
+
+/** Explicit invalidation for the per-isolate auth memoization cache. */
+export function invalidateDoRpcAuthCache(): void {
+  importedKeys.invalidate();
+}
 
 async function hmacKey(secret: string): Promise<CryptoKey> {
-  const bytes = new TextEncoder().encode(secret);
+  const bytes = encoder.encode(secret);
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   const cacheKey = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
-  let held = importedKeys.get(cacheKey);
-  if (held === undefined) {
-    if (importedKeys.size >= 4) importedKeys.clear();
-    held = crypto.subtle.importKey('raw', bytes, { name: 'HMAC', hash: 'SHA-256' }, false, [
-      'sign',
-    ]);
-    importedKeys.set(cacheKey, held);
-  }
+  const cached = importedKeys.get(cacheKey);
+  if (cached !== undefined) return await cached;
+  const raw = crypto.subtle.importKey('raw', bytes, { name: 'HMAC', hash: 'SHA-256' }, false, [
+    'sign',
+  ]);
+  const held: Promise<CryptoKey> = raw.catch((error: unknown) => {
+    importedKeys.deleteIf(cacheKey, held);
+    throw error;
+  });
+  importedKeys.set(cacheKey, held);
   return await held;
 }
 
 function message(target: DoRpcTarget, bucket: number): Uint8Array {
-  return new TextEncoder().encode(
-    `v1\n${target.class}\n${target.method}\n${target.object}\n${bucket}`
-  );
+  return encoder.encode(`v1\n${target.class}\n${target.method}\n${target.object}\n${bucket}`);
 }
 
 async function sign(secret: string, target: DoRpcTarget, bucket: number): Promise<Uint8Array> {

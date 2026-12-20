@@ -25,13 +25,14 @@ const feedBackfill = vi.hoisted(() => ({
   entered: 0,
 }));
 
-const feedAuth = vi.hoisted(() => ({ delayMs: 0 }));
+const feedAuth = vi.hoisted(() => ({ delayMs: 0, verifyCalls: 0 }));
 
 vi.mock('../../src/dos/rpc-auth', async importOriginal => {
   const actual = await importOriginal<typeof rpcAuth>();
   return {
     ...actual,
     verifyDoRpcAuth: (async (...args: Parameters<typeof actual.verifyDoRpcAuth>) => {
+      feedAuth.verifyCalls += 1;
       if (feedAuth.delayMs > 0) {
         await new Promise(resolve => setTimeout(resolve, feedAuth.delayMs));
       }
@@ -69,11 +70,13 @@ vi.mock('../../src/revocation/store', async importOriginal => {
     }) as typeof actual.readFeedEntries,
   };
 });
+import { invalidateDoRpcAuthCache } from '../../src/dos/rpc-auth';
 import { FeedLedger } from '../../src/feed/ledger';
 import {
   FEED_HEAD_OBJECT_CALL_DEADLINE_MS,
   FEED_HEAD_TOTAL_CALL_DEADLINE_MS,
   feedCall,
+  invalidateFeedReadsAuthCaches,
 } from '../../src/feed/reads';
 import {
   FEED_ALARM_INTERVAL_MS,
@@ -104,10 +107,45 @@ afterEach(() => {
   feedBackfill.delayMs = 0;
   feedBackfill.entered = 0;
   feedAuth.delayMs = 0;
+  feedAuth.verifyCalls = 0;
   vi.restoreAllMocks();
+  invalidateFeedReadsAuthCaches();
+  invalidateDoRpcAuthCache();
 });
 
 describe('feed objects', () => {
+  it('reuses a verified DO token within its acceptance bucket', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    const previous = feedStub(0);
+    const auth = fixtureRpcAuth('feed', 'publicKeys');
+    // Warm this instance's verified-token cache before restarting it so a call still reaching
+    // the old instance hits its cache, while the reloaded instance's empty cache verifies.
+    expect((await previous.publicKeys(auth)).status).toBe('ok');
+    await runInDurableObject(previous, (_instance, state) => state.abort('test cache reset')).catch(
+      () => undefined
+    );
+    const stub = feedStub(0);
+    // The restart lands asynchronously: poll sequentially until a call reaches the reloaded
+    // instance and verifies its token once. A call racing the abort can reject, so retry it.
+    const baseline = feedAuth.verifyCalls;
+    let verifiedAfterRestart = false;
+    for (let attempt = 0; attempt < 100 && !verifiedAfterRestart; attempt += 1) {
+      try {
+        const result = await stub.publicKeys(auth);
+        verifiedAfterRestart = result.status === 'ok' && feedAuth.verifyCalls > baseline;
+      } catch {
+        // A call racing the restart can fail; retry on the next poll.
+      }
+      if (!verifiedAfterRestart) await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    expect(verifiedAfterRestart).toBe(true);
+    const before = feedAuth.verifyCalls;
+    expect((await stub.publicKeys(auth)).status).toBe('ok');
+    expect(feedAuth.verifyCalls).toBe(before);
+    expect((await stub.publicKeys(auth)).status).toBe('ok');
+    expect(feedAuth.verifyCalls).toBe(before);
+  });
+
   it('publish two keys each under their own feed kid, kept across a restart', async () => {
     for (const feed of [0, 1]) {
       const first = await feedStub(feed).publicKeys(fixtureRpcAuth('feed', 'publicKeys', feed));

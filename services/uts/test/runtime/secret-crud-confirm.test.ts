@@ -329,10 +329,8 @@ describe('secret-crud confirmation', () => {
   it('start binds the confirmation to the canonical action and target', async () => {
     const { deps, calls } = fakeSignIn({
       readSession: async () => session(),
-      createSecretCrudConfirmation: async () => ({ outcome: 'created' }),
-      createChallenge: async () => ({
+      createSecretCrudConfirmation: async () => ({
         outcome: 'created',
-        registration: null,
         passkeys: [
           {
             credentialId: new Uint8Array([1, 2, 3]),
@@ -364,7 +362,9 @@ describe('secret-crud confirmation', () => {
       requestId: REQUEST_ID,
       nonce: NONCE,
       target: '/workloads/web/APP_SECRET',
+      rpId: deps.config.relyingParty.rpId,
     });
+    expect(calls.map(call => call.method)).not.toContain('createChallenge');
   });
 
   it.each([
@@ -376,8 +376,7 @@ describe('secret-crud confirmation', () => {
       const accountId = `oauth/${crypto.randomUUID()}`;
       const { deps, calls } = fakeSignIn({
         readSession: async () => ({ ...session(), accountId }),
-        createSecretCrudConfirmation: async () => ({ outcome: 'created' }),
-        createChallenge: async () => ({ outcome: 'hardware_passkey_required' }),
+        createSecretCrudConfirmation: async () => ({ outcome: 'hardware_passkey_required' }),
       });
       deps.secretCrudChallenge = async () => ({ ...CANONICAL, approverSub: accountId });
       if (rule) deps.config = { ...deps.config, stepUpRequireHardwarePasskey: true };
@@ -395,13 +394,16 @@ describe('secret-crud confirmation', () => {
       );
       expect(response.status).toBe(400);
       expect(await response.json()).toEqual({ error: 'hardware_passkey_required' });
-      expect(calls.find(call => call.method === 'createChallenge')?.input).toEqual([
+      expect(calls.map(call => call.method)).not.toContain('createChallenge');
+      expect(calls.find(call => call.method === 'createSecretCrudConfirmation')?.input).toEqual([
         {
-          ceremony: 'step_up',
+          sessionTokenHash: expect.any(Uint8Array),
+          action: 'secret_crud_approve',
+          requestId: REQUEST_ID,
+          nonce: NONCE,
+          target: '/workloads/web/APP_SECRET',
           challengeHash: expect.any(Uint8Array),
           rpId: deps.config.relyingParty.rpId,
-          sessionTokenHash: expect.any(Uint8Array),
-          newUserHandle: null,
           ...filter,
         },
       ]);

@@ -1,10 +1,14 @@
-import { and, eq, gt, isNotNull, sql } from 'drizzle-orm';
+import { and, eq, gt, sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
-import { browserSessions, secretCrudConfirmations } from '../db/schema';
+import { secretCrudConfirmations } from '../db/schema';
 import { bytes, col } from './identity-settlement';
-import { liveBrowserSession, spendStepUpAssertion } from './passkey/store';
+import {
+  createStepUpChallengeForSession,
+  liveBrowserSession,
+  spendStepUpAssertion,
+} from './passkey/store';
 import type { OrgAuthority } from '../sso-authority/ports';
-import type { PasskeyUse } from './store';
+import type { PasskeyDescriptor, PasskeyUse } from './store';
 
 /**
  * The secret-CRUD approval confirmations (STS Step 14): one row per operator decision.
@@ -21,22 +25,13 @@ export type SecretCrudConfirmationInput = {
   nonce: string;
   target: string;
   challengeHash: Uint8Array;
+  rpId: string;
+  deviceBoundOnly?: true;
 };
 
-export type CreateConfirmationResult = { outcome: 'created' } | { outcome: 'no_session' };
-
-/**
- * Only a BFF-backed browser session can redeem a confirmation code (the mint reads the
- * session by its handle). A UTS-only session without a handle is therefore refused as
- * `no_session` at both ends of the ceremony, before the challenge is spent.
- */
-async function sessionHasHandle(tx: UtsDb, sessionId: string): Promise<boolean> {
-  const [row] = await tx
-    .select({ handleHash: browserSessions.handleHash })
-    .from(browserSessions)
-    .where(and(eq(browserSessions.id, sessionId), isNotNull(browserSessions.handleHash)));
-  return row !== undefined;
-}
+export type CreateConfirmationResult =
+  | { outcome: 'created'; passkeys: PasskeyDescriptor[] }
+  | { outcome: 'no_session' | 'no_passkey' | 'hardware_passkey_required' };
 
 export async function createSecretCrudConfirmation(
   tx: UtsDb,
@@ -44,8 +39,16 @@ export async function createSecretCrudConfirmation(
   sessionSso?: OrgAuthority | null
 ): Promise<CreateConfirmationResult> {
   const live = await liveBrowserSession(tx, input.sessionTokenHash, sessionSso);
-  if (!live) return { outcome: 'no_session' };
-  if (!(await sessionHasHandle(tx, live.id))) return { outcome: 'no_session' };
+  // Only a BFF-backed browser session can redeem a confirmation code (the mint reads the
+  // session by its handle). A UTS-only session without a handle is refused as `no_session`,
+  // before the challenge is written, superseding the session's pending ones, or touching it.
+  if (!live || !live.hasHandle) return { outcome: 'no_session' };
+  const challenge = await createStepUpChallengeForSession(tx, live, {
+    challengeHash: input.challengeHash,
+    rpId: input.rpId,
+    ...(input.deviceBoundOnly === true ? { deviceBoundOnly: true as const } : {}),
+  });
+  if (challenge.outcome !== 'created') return { outcome: challenge.outcome };
   // Only the app-owned columns: `id`, `status` and `created_at` keep their defaults, and
   // no statement may name them or `consumed_at` — the app role holds INSERT on exactly
   // these eight columns (0050), and a builder insert naming the defaulted rest fails 42501.
@@ -58,7 +61,7 @@ export async function createSecretCrudConfirmation(
       ${input.nonce}, ${input.target}, ${bytes(input.challengeHash)},
       now() + interval '5 minutes')
   `);
-  return { outcome: 'created' };
+  return { outcome: 'created', passkeys: challenge.passkeys };
 }
 
 export type CompleteConfirmationResult =
@@ -77,8 +80,7 @@ export async function completeSecretCrudConfirmation(
   sessionSso?: OrgAuthority | null
 ): Promise<CompleteConfirmationResult> {
   const live = await liveBrowserSession(tx, input.sessionTokenHash, sessionSso);
-  if (!live) return { outcome: 'no_session' };
-  if (!(await sessionHasHandle(tx, live.id))) return { outcome: 'no_session' };
+  if (!live || !live.hasHandle) return { outcome: 'no_session' };
   const pending = and(
     eq(secretCrudConfirmations.challengeHash, bytes(input.challengeHash)),
     eq(secretCrudConfirmations.browserSessionId, live.id),
@@ -117,7 +119,7 @@ export async function readSecretCrudConfirmation(
   sessionSso?: OrgAuthority | null
 ): Promise<ReadSecretCrudConfirmationResult> {
   const live = await liveBrowserSession(tx, input.sessionTokenHash, sessionSso);
-  if (!live || !(await sessionHasHandle(tx, live.id))) return { outcome: 'no_session' };
+  if (!live || !live.hasHandle) return { outcome: 'no_session' };
   const [row] = await tx
     .select({
       id: secretCrudConfirmations.id,

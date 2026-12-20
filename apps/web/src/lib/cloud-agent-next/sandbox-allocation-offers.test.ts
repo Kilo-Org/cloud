@@ -208,6 +208,43 @@ it.each([
   expect(mockSetup).not.toHaveBeenCalled();
 });
 
+it('mints one control token across multiple capability views in one request', async () => {
+  const context = { user, headersList: new Headers() };
+  mockLegacyOptions.mockResolvedValue(capabilities);
+
+  await loadSandboxCapabilities(context, organizationId);
+  await loadSandboxCapabilities(context, organizationId, 'github');
+  await loadSandboxCapabilities(context, organizationId, 'gitlab');
+
+  expect(mockLegacyMint).toHaveBeenCalledTimes(1);
+  expect(mockLegacyMint).toHaveBeenCalledWith(user, 'cloud-agent-next', {
+    headers: context.headersList,
+    organizationId,
+    tokenSource: 'cloud-agent',
+  });
+  expect(mockLegacyOptions).toHaveBeenCalledTimes(3);
+});
+
+it('isolates control tokens across requests and organizations and retries failures', async () => {
+  const firstContext = { user, headersList: new Headers() };
+  const secondContext = { user, headersList: new Headers() };
+  mockLegacyOptions.mockResolvedValue(capabilities);
+
+  await loadSandboxCapabilities(firstContext, organizationId);
+  await loadSandboxCapabilities(firstContext, organizationId.toUpperCase(), 'github');
+  await loadSandboxCapabilities(firstContext, '11111111-2222-4333-8444-555555555555');
+  await loadSandboxCapabilities(secondContext, organizationId);
+  expect(mockLegacyMint).toHaveBeenCalledTimes(3);
+
+  mockLegacyMint.mockRejectedValueOnce(new Error('temporarily unavailable'));
+  const retryContext = { user, headersList: new Headers() };
+  await expect(loadSandboxCapabilities(retryContext, organizationId)).rejects.toThrow(
+    'temporarily unavailable'
+  );
+  await loadSandboxCapabilities(retryContext, organizationId);
+  expect(mockLegacyMint).toHaveBeenCalledTimes(5);
+});
+
 it.each([
   ['an unavailable mint', { kind: 'refused', reason: 'unavailable' }],
   ['a retryable mint', { kind: 'retryable', retryAfterSeconds: 3 }],

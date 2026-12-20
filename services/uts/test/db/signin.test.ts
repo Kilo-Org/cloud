@@ -14,6 +14,7 @@ import { maintainRows } from '../../src/audit/outbox';
 import { IdentityStore } from '../../src/db/client';
 import type { UtsConfig } from '../../src/env';
 import { type DeviceContext, type GrantStore, identityStoreGrants } from '../../src/grants/store';
+import { organizationEligibility } from '../../src/signin/device/store';
 import { openBrowserTierAGatePass } from '../../src/signin/gates-store';
 import { checkUserCode, clientNetwork } from '../../src/signin/rate-store';
 import {
@@ -25,6 +26,7 @@ import {
   identityStoreSignIn,
 } from '../../src/signin/store';
 import { memoizeSsoAuthority, resetSsoAuthorityCache } from '../../src/sso-authority/cache';
+import type { OrgAuthorityAnswer } from '../../src/sso-authority/ports';
 import { type TicketStore, identityStoreTickets } from '../../src/tickets/store';
 import { identityStoreThirdParty } from '../../src/third-party/store';
 import { mintBrowserToken } from '../../src/token/browser-store';
@@ -3059,6 +3061,131 @@ describe('device grant with an organization', () => {
     expect(
       await signIn.exchangeDeviceCode(exchangeInput(code, { proof: proofOf(randomBytes(32)) }))
     ).toMatchObject({ outcome: 'issued', orgId, orgRole: 'member' });
+  });
+
+  it('refuses a CLI permission-policy organization whose required SSO authority has no verified domain', async () => {
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    const connection = authorityFixture.connection(orgId, {
+      workosConnectionId: `conn_${randomUUID()}`,
+      workosOrganizationId: `org_${randomUUID()}`,
+    });
+    authorityFixture.member(accountId, orgId, 'member');
+    authorityFixture.policy(orgId, 'required');
+    const session = await browserSession(accountId);
+    await owner.query(
+      `UPDATE uts.browser_sessions
+       SET amr = '{sso}', sso_connection_id = $2, sso_organization_id = $3,
+         selected_sso_activation = $4
+       WHERE token_hash = $1`,
+      [
+        session.hash,
+        connection.workosConnectionId,
+        connection.workosOrganizationId,
+        connection.selectedSsoActivation,
+      ]
+    );
+    const { userCodeHash, deviceCodeId } = await deviceCode(
+      ['kilo-api:permission-policy.read'],
+      orgId
+    );
+    expect(
+      await signIn.readDeviceCode({
+        userCodeHash,
+        sessionTokenHash: session.hash,
+        clientIp: null,
+        rpId: RP_ID,
+      })
+    ).toMatchObject({
+      outcome: 'pending',
+      organization: {
+        member: true,
+        roleDenied: false,
+        ssoRequired: true,
+        eligible: false,
+        canStartSso: false,
+      },
+    });
+    expect(
+      await signIn.decideDeviceCode({
+        environment,
+        userCodeHash,
+        deviceCodeId,
+        sessionTokenHash: session.hash,
+        clientIp: network.clientIp,
+        source: 'typed',
+        approve: true,
+      })
+    ).toBe('org_denied');
+  });
+});
+
+describe('device organization eligibility', () => {
+  const ORG_ID = '3d594650-3436-4d3f-9c1d-0f7b6f9a1f2e';
+  const requiredAuthority = (
+    role: 'admin' | 'member',
+    verifiedDomains: readonly string[] = ['corp.example']
+  ): OrgAuthorityAnswer => ({
+    kind: 'member',
+    organization: { id: ORG_ID, name: 'Acme', role, ssoEnforcement: 'required' },
+    sso: {
+      kind: 'ok',
+      appOrganizationId: 'app_org',
+      orgName: 'Acme',
+      workosOrganizationId: 'workos_org',
+      workosConnectionIds: ['conn_1'],
+      workosConnectionId: 'conn_1',
+      verifiedDomains,
+      enforcement: 'required',
+    },
+  });
+  const matchingSession = { ssoConnectionId: 'conn_1', ssoOrganizationId: 'workos_org' };
+  const noSessionProof = { ssoConnectionId: null, ssoOrganizationId: null };
+  const eligibility = (
+    role: 'admin' | 'member',
+    scopes: readonly string[],
+    session: { ssoConnectionId: string | null; ssoOrganizationId: string | null },
+    verifiedDomains?: readonly string[]
+  ) =>
+    organizationEligibility(
+      { clientId: 'kilo-cli', orgId: ORG_ID, scopes },
+      requiredAuthority(role, verifiedDomains),
+      session
+    );
+
+  it('requires an admitted role and a satisfied required SSO for eligibility', () => {
+    const roleDenied = eligibility('admin', ['ai-attribution:attributions.write'], matchingSession);
+    expect(roleDenied).toMatchObject({
+      member: true,
+      roleAllowed: false,
+      ssoSatisfied: true,
+      eligible: false,
+      canStartSso: false,
+    });
+    const ssoRequired = eligibility('member', ['kilo-api:permission-policy.read'], noSessionProof);
+    expect(ssoRequired).toMatchObject({
+      roleAllowed: true,
+      ssoSatisfied: false,
+      eligible: false,
+      canStartSso: true,
+    });
+    const satisfied = eligibility('member', ['kilo-api:permission-policy.read'], matchingSession);
+    expect(satisfied).toMatchObject({ ssoSatisfied: true, eligible: true, canStartSso: false });
+  });
+
+  it('refuses a CLI permission-policy authority without one verified domain', () => {
+    const noVerifiedDomain = eligibility(
+      'member',
+      ['kilo-api:permission-policy.read'],
+      matchingSession,
+      []
+    );
+    expect(noVerifiedDomain).toMatchObject({
+      roleAllowed: true,
+      ssoSatisfied: true,
+      eligible: false,
+      canStartSso: false,
+    });
   });
 });
 

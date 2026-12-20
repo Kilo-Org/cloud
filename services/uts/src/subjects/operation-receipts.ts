@@ -71,8 +71,10 @@ export async function recordOperation(
 
 /**
  * Records mirror credential-removal receipts in one fixed-bind statement regardless of how many
- * credentials were removed. The shared feed entries are passed once instead of per receipt, and
- * the request digest column is omitted for import-role compatibility.
+ * credentials were removed. The shared feed entries and batch-final recovery outcome are passed
+ * once instead of per receipt: mirror reconciliation mints fresh operation ids that are never
+ * replayed, so the receipt ledger only records that the batch ran and what it left behind. The
+ * request digest column is omitted for import-role compatibility.
  */
 export async function recordCredentialRemovalOperations(
   tx: UtsDb,

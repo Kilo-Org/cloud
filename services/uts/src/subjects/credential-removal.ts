@@ -24,7 +24,9 @@ import {
   mailboxDomain,
   passkeyRef,
   remainingAuthorityUnavailable,
+  remainingMethodOutcome,
   remainingMethods,
+  workosMethodEffect,
   type SsoRequirement,
   type UnmirroredWorkos,
 } from './credential-authority';
@@ -308,6 +310,12 @@ export type MirrorCredentialRemovalResult = {
   receipts: readonly MirrorCredentialRemovalReceipt[] | undefined;
 };
 
+type MirrorRemainingState = {
+  passkey: number;
+  method: number;
+  workos: { id: string; connectionId: string | null; verifiedEmail: string | null }[];
+};
+
 /**
  * Mirror reconciliation already holds the subject lock, SSO domain lock, mailbox lock, prepared
  * authority-hold fence and locked account row. This batches every credential removal into the same
@@ -328,7 +336,35 @@ export async function syncMirrorCredentialRemovals(
 
   const m = signInMethods;
   const k = passkeyCredentials;
+  const accountRecovery = input.account?.recovery === true;
+  // One snapshot of the remaining methods before the batch delete, stepped forward removal by
+  // removal below so every audit keeps the sequential attribution rules without per-row queries.
+  let remainingState: MirrorRemainingState | undefined;
+  if (input.account?.imported && !accountRecovery) {
+    if (input.requirement === null) throw remainingAuthorityUnavailable();
+    const {
+      rows: [row],
+    } = await tx.execute<MirrorRemainingState>(sql`
+      SELECT
+        (SELECT count(*)::int FROM ${k} WHERE ${k.accountId} = ${subject}) AS passkey,
+        (SELECT count(*)::int FROM ${m}
+          WHERE ${m.accountId} = ${subject} AND ${m.provider} <> 'workos') AS method,
+        COALESCE((
+          SELECT jsonb_agg(jsonb_build_object(
+            'id', ${m.id},
+            'connectionId', ${m.workosConnectionId},
+            'verifiedEmail', ${m.verifiedEmail}
+          ))
+          FROM ${m}
+          WHERE ${m.accountId} = ${subject}
+            AND ${m.provider} = 'workos'
+            AND ${m.workosConnectionId} IS NOT NULL
+        ), '[]'::jsonb) AS workos
+    `);
+    remainingState = row;
+  }
   let deletedMethods: {
+    id: typeof m.$inferSelect.id;
     provider: typeof m.$inferSelect.provider;
     providerSubject: string;
     legacyCredentialRef: Buffer | null;
@@ -350,6 +386,7 @@ export async function syncMirrorCredentialRemovals(
         .delete(m)
         .where(and(eq(m.accountId, subject), or(...matches)))
         .returning({
+          id: m.id,
           provider: m.provider,
           providerSubject: m.providerSubject,
           legacyCredentialRef: m.legacyCredentialRef,
@@ -472,22 +509,68 @@ export async function syncMirrorCredentialRemovals(
     `);
   }
 
-  const accountRecovery = input.account?.recovery === true;
-  let quarantine = false;
-  let remaining: Awaited<ReturnType<typeof remainingMethods>> | null = null;
-  if (input.account?.imported && !accountRecovery) {
-    if (input.requirement === null) throw remainingAuthorityUnavailable();
-    remaining = await remainingMethods(
-      tx,
-      subject,
-      input.account.email,
-      input.requirement,
-      input.unmirrored
-    );
-    quarantine = !remaining.usable;
+  let passkeyRemaining = remainingState?.passkey ?? 0;
+  let methodRemaining = remainingState?.method ?? 0;
+  let ssoRemaining = 0;
+  let retryRemaining = 0;
+  const workosEffects = new Map<string, 'sso' | 'retry' | 'none'>();
+  if (remainingState !== undefined && input.account && input.requirement !== null) {
+    for (const row of remainingState.workos) {
+      const effect = workosMethodEffect(
+        row,
+        input.account.email,
+        input.requirement,
+        input.unmirrored
+      );
+      workosEffects.set(row.id, effect);
+      if (effect === 'sso') ssoRemaining += 1;
+      else if (effect === 'retry') retryRemaining += 1;
+    }
+  }
+  let recoveryReached = accountRecovery;
+  let anyQuarantine = false;
+  const auditEntries: {
+    removal: (typeof removals)[number];
+    quarantine: boolean;
+    strongestClassLost: 'sso' | null;
+  }[] = [];
+  for (const [index, removal] of removals.entries()) {
+    if (remainingState !== undefined) {
+      if (index < input.methods.length) {
+        for (const identity of methodDeletes[index] ?? []) {
+          if (identity.provider === 'workos') {
+            const effect = workosEffects.get(identity.id);
+            if (effect === 'sso') ssoRemaining -= 1;
+            else if (effect === 'retry') retryRemaining -= 1;
+          } else {
+            methodRemaining -= 1;
+          }
+        }
+      } else if (passkeyDeletes[index - input.methods.length]) {
+        passkeyRemaining -= 1;
+      }
+    }
+    let localQuarantine = false;
+    let strongestClassLost: 'sso' | null = null;
+    if (remainingState !== undefined && !recoveryReached && input.requirement !== null) {
+      const outcome = remainingMethodOutcome(
+        { passkey: passkeyRemaining > 0, method: methodRemaining > 0 },
+        { sso: ssoRemaining > 0, sawRetry: retryRemaining > 0 },
+        input.requirement
+      );
+      localQuarantine = !outcome.usable;
+      if (removal.method === 'workos' && outcome.ssoRequired && !outcome.sso)
+        strongestClassLost = 'sso';
+      if (localQuarantine) {
+        anyQuarantine = true;
+        recoveryReached = true;
+      }
+    }
+    if (!removal.removed && !localQuarantine && input.account) continue;
+    auditEntries.push({ removal, quarantine: localQuarantine, strongestClassLost });
   }
   const anyRemoved = removals.some(removal => removal.removed);
-  if (quarantine)
+  if (anyQuarantine)
     await containCredentialRecovery(
       tx,
       subject,
@@ -505,12 +588,8 @@ export async function syncMirrorCredentialRemovals(
       input.feedMode
     );
 
-  const auditTargets: (typeof removals)[number][] = [];
-  const audits: Parameters<typeof writeAuditEvents>[1][number][] = [];
-  for (const removal of removals) {
-    if (!removal.removed && !quarantine && input.account) continue;
-    auditTargets.push(removal);
-    audits.push({
+  const audits: Parameters<typeof writeAuditEvents>[1][number][] = auditEntries.map(
+    ({ removal, quarantine, strongestClassLost }) => ({
       environment: input.environment,
       accountId: subject,
       type: 'ai.kilo.uts.credential_removal.synced',
@@ -525,17 +604,14 @@ export async function syncMirrorCredentialRemovals(
         method: removal.method,
         removed: removal.removed,
         recoveryRequired: quarantine,
-        strongestClassLost:
-          removal.method === 'workos' && remaining?.ssoRequired === true && !remaining.sso
-            ? 'sso'
-            : null,
+        strongestClassLost,
         downgradeAssurance: 'not_attested',
       },
-    });
-  }
+    })
+  );
   if (audits.length !== 0) {
     const eventIds = await writeAuditEvents(tx, audits);
-    const noticesToWrite = auditTargets.flatMap((removal, index) => {
+    const noticesToWrite = auditEntries.flatMap(({ removal }, index) => {
       const eventId = eventIds[index];
       return removal.removed && eventId !== undefined ? [{ removal, eventId }] : [];
     });
@@ -552,7 +628,7 @@ export async function syncMirrorCredentialRemovals(
       `);
   }
 
-  const recoveryRequired = accountRecovery || quarantine;
+  const recoveryRequired = accountRecovery || anyQuarantine;
   if (input.deferReceipts) {
     return {
       recovery: recoveryRequired,

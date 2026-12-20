@@ -123,6 +123,25 @@ function fixture(options: {
         rowCount: 1,
       };
     }
+    if (sql.includes('jsonb_agg')) {
+      const methods = options.methods ?? [];
+      return {
+        rows: [
+          {
+            passkey: (options.keys ?? []).length,
+            method: methods.filter(row => row.provider !== 'workos').length,
+            workos: methods
+              .filter(row => row.provider === 'workos' && row.workosConnectionId != null)
+              .map(row => ({
+                id: row.id,
+                connectionId: row.workosConnectionId,
+                verifiedEmail: row.verifiedEmail ?? null,
+              })),
+          },
+        ],
+        rowCount: 1,
+      };
+    }
     return { rows: [], rowCount: 0 };
   };
 
@@ -453,6 +472,7 @@ describe('web account mirror batching', () => {
         methods: [email, ...removedMethods],
         keys: removedKeys,
         deletedMethods: removedMethods.map(row => ({
+          id: row.id,
           provider: row.provider,
           providerSubject: row.providerSubject,
           legacyCredentialRef: row.legacyCredentialRef,
@@ -485,7 +505,7 @@ describe('web account mirror batching', () => {
       statement => statement.kind === 'execute' && statement.sql.includes('subject_operations')
     );
     expect(receiptInsert?.sql).not.toContain('request_digest');
-    expect(mocks.remainingMethods).toHaveBeenCalledTimes(1);
+    expect(mocks.remainingMethods).not.toHaveBeenCalled();
     expect(mocks.revokeEverything).toHaveBeenCalledTimes(1);
     expect(mocks.containCredentialRecovery).not.toHaveBeenCalled();
     expect(mocks.feedEntriesOfTransaction).toHaveBeenCalledTimes(1);
@@ -497,15 +517,22 @@ describe('web account mirror batching', () => {
     const openaiQualified = `${openaiIssuer}#${openaiSubject}`;
     const openaiRef = identityRef('openai', openaiSubject);
     const openaiAliasRef = identityRef('openai', openaiQualified);
+    const workosRef = identityRef('workos', 'workos-subject');
+    const orgId = '11111111-1111-4111-8111-111111111111';
     const openai = methodRow({
       provider: 'openai',
       providerSubject: openaiSubject,
       legacyCredentialRef: openaiRef,
     });
+    const openaiAlias = methodRow({
+      provider: 'openai',
+      providerSubject: openaiQualified,
+      legacyCredentialRef: null,
+    });
     const workos = methodRow({
       provider: 'workos',
       providerSubject: 'workos-subject',
-      legacyCredentialRef: identityRef('workos', 'workos-subject'),
+      legacyCredentialRef: workosRef,
       workosConnectionId: 'conn_1',
     });
     const email = methodRow({
@@ -515,45 +542,70 @@ describe('web account mirror batching', () => {
       verifiedEmail: EMAIL,
     });
     const { tx, statements } = fixture({
-      methods: [email, openai, workos],
+      methods: [email, openai, openaiAlias, workos],
       deletedMethods: [
+        {
+          id: openai.id,
+          provider: 'openai',
+          providerSubject: openaiSubject,
+          legacyCredentialRef: openaiRef,
+        },
+        {
+          id: openaiAlias.id,
+          provider: 'openai',
+          providerSubject: openaiQualified,
+          legacyCredentialRef: null,
+        },
+        {
+          id: workos.id,
+          provider: 'workos',
+          providerSubject: 'workos-subject',
+          legacyCredentialRef: workosRef,
+        },
+      ],
+    });
+
+    const result = await syncMirrorCredentialRemovals(tx, {
+      environment: 'development',
+      actor: 'system:web',
+      subject: SUBJECT,
+      sourceVersion: 200,
+      account: { email: EMAIL, imported: true, recovery: false },
+      requirement: { kind: 'required', orgId, workosOrganizationId: 'org_ext' },
+      unmirrored: new Map([
+        [
+          'conn_1',
+          {
+            kind: 'ok' as const,
+            appOrganizationId: orgId,
+            workosOrganizationId: 'org_ext',
+            verifiedDomains: new Set(['example.test']),
+          },
+        ],
+      ]),
+      feedMode: 'conservative',
+      methods: [
         {
           provider: 'openai',
           providerSubject: openaiSubject,
           legacyCredentialRef: openaiRef,
         },
         {
-          provider: 'openai',
-          providerSubject: openaiQualified,
-          legacyCredentialRef: null,
+          provider: 'github',
+          providerSubject: 'missing-subject',
+          legacyCredentialRef: identityRef('github', 'missing-subject'),
         },
         {
           provider: 'workos',
           providerSubject: 'workos-subject',
-          legacyCredentialRef: identityRef('workos', 'workos-subject'),
+          legacyCredentialRef: workosRef,
         },
       ],
-    });
-    mocks.remainingMethods.mockResolvedValue({
-      passkey: false,
-      method: false,
-      ssoRequired: true,
-      sso: false,
-      usable: false,
+      passkeys: [],
     });
 
-    const result = await reconcileWebAccount(tx, request([emailIdentity()]), 'development', RPID, {
-      required: { kind: 'not_required' },
-      connection: null,
-      unmirrored: new Map(),
-    });
-
-    expect(result).toEqual({
-      outcome: 'refused',
-      error: 'credential_recovery_required',
-      feedEntries: [],
-    });
-    expect(mocks.remainingMethods).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({ recovery: true, feedEntries: [], receipts: undefined });
+    expect(mocks.remainingMethods).not.toHaveBeenCalled();
     expect(mocks.containCredentialRecovery).toHaveBeenCalledTimes(1);
     expect(mocks.revokeEverything).not.toHaveBeenCalled();
     expect(mocks.feedEntriesOfTransaction).toHaveBeenCalledTimes(1);
@@ -570,9 +622,7 @@ describe('web account mirror batching', () => {
         : value instanceof Uint8Array && Buffer.from(value).equals(expected);
     expect(fenceParams.some(value => matchesBuffer(value, openaiAliasRef))).toBe(true);
     expect(fenceParams.some(value => matchesBuffer(value, openaiRef))).toBe(true);
-    expect(
-      fenceParams.some(value => matchesBuffer(value, identityRef('workos', 'workos-subject')))
-    ).toBe(true);
+    expect(fenceParams.some(value => matchesBuffer(value, workosRef))).toBe(true);
 
     const removalAudit = statements.find(
       statement =>
@@ -584,12 +634,27 @@ describe('web account mirror batching', () => {
     const auditAttributePayloads = removalAudit!.params.filter(
       (value): value is string => typeof value === 'string' && value.includes('strongestClassLost')
     );
-    expect(
-      auditAttributePayloads.some(payload => payload.includes('"strongestClassLost":"sso"'))
-    ).toBe(true);
-    expect(
-      auditAttributePayloads.some(payload => payload.includes('"recoveryRequired":true'))
-    ).toBe(true);
+    const auditAttributes = auditAttributePayloads.map(
+      payload => JSON.parse(payload) as Record<string, unknown>
+    );
+    expect(auditAttributes).toHaveLength(2);
+    expect(auditAttributes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          method: 'openai',
+          removed: true,
+          recoveryRequired: false,
+          strongestClassLost: null,
+        }),
+        expect.objectContaining({
+          method: 'workos',
+          removed: true,
+          recoveryRequired: true,
+          strongestClassLost: 'sso',
+        }),
+      ])
+    );
+    expect(auditAttributes.some(attributes => attributes.method === 'github')).toBe(false);
 
     const notices = statements.find(
       statement => statement.kind === 'execute' && statement.sql.includes('notices')
@@ -607,7 +672,7 @@ describe('web account mirror batching', () => {
     expect(receipts!.params.filter(value => value === true)).toHaveLength(1);
   });
 
-  it('attributes overlapping aliases to the first matching removal and fences target/effective pairs', async () => {
+  it('attributes overlapping aliases and fences each removal target/effective pair', async () => {
     const providerSubject = 'overlap-subject';
     const qualifiedSubject = `https://auth.openai.com#${providerSubject}`;
     const bareRef = identityRef('openai', providerSubject);
@@ -631,9 +696,9 @@ describe('web account mirror batching', () => {
     const { tx, statements } = fixture({
       methods: [email, bareRow, qualifiedRow],
       deletedMethods: [
-        { provider: 'openai', providerSubject: qualifiedSubject, legacyCredentialRef: null },
-        { provider: 'openai', providerSubject, legacyCredentialRef: bareRef },
+        { id: bareRow.id, provider: 'openai', providerSubject, legacyCredentialRef: bareRef },
         {
+          id: qualifiedRow.id,
           provider: 'openai',
           providerSubject: qualifiedSubject,
           legacyCredentialRef: qualifiedRef,
@@ -675,7 +740,7 @@ describe('web account mirror batching', () => {
     );
     expect(fenceRows[0]![0]).toBe(SUBJECT);
     expect(matchesBuffer(fenceRows[0]![1], bareRef)).toBe(true);
-    expect(matchesBuffer(fenceRows[0]![2], qualifiedRef)).toBe(true);
+    expect(matchesBuffer(fenceRows[0]![2], bareRef)).toBe(true);
     expect(fenceRows[0]![3]).toBe(200);
     expect(fenceRows[0]![4]).toBeNull();
     expect(fenceRows[1]![0]).toBe(SUBJECT);
@@ -759,6 +824,7 @@ describe('web account mirror batching', () => {
       methods: [email, removed],
       deletedMethods: [
         {
+          id: removed.id,
           provider: removed.provider,
           providerSubject: removed.providerSubject,
           legacyCredentialRef: removed.legacyCredentialRef,

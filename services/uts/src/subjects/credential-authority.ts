@@ -224,6 +224,54 @@ export async function requiredSsoOrganization(
   };
 }
 
+export type WorkosMethodCandidate = {
+  connectionId: string | null;
+  verifiedEmail: string | null;
+};
+
+/**
+ * The WorkOS methods decide the SSO strength, from the live answers the caller resolved before
+ * its transaction. The domain is the one the method's own address names, so a method linked for
+ * its organization's domain keeps its authority after the primary mailbox moves elsewhere. No
+ * network read happens here. A missing answer (the method appeared after the read) or a failed
+ * one retries, never a guess.
+ */
+export function workosMethodEffect(
+  candidate: WorkosMethodCandidate,
+  email: string,
+  required: SsoRequirement,
+  unmirrored: UnmirroredWorkos
+): 'sso' | 'retry' | 'none' {
+  if (candidate.connectionId === null) return 'none';
+  const domain = mailboxDomain(candidate.verifiedEmail ?? email);
+  const authority = unmirrored.get(candidate.connectionId);
+  if (authority === undefined || authority.kind === 'retry') return 'retry';
+  if (
+    authority.kind === 'ok' &&
+    domain !== '' &&
+    authority.verifiedDomains.has(domain) &&
+    (required.kind !== 'required' || authority.appOrganizationId === required.orgId)
+  )
+    return 'sso';
+  return 'none';
+}
+
+export function remainingMethodOutcome(
+  found: { passkey: boolean; method: boolean },
+  sso: { sso: boolean; sawRetry: boolean },
+  required: SsoRequirement
+) {
+  const ssoRequired = required.kind === 'required';
+  if (sso.sso) return { ...found, ssoRequired, sso: true, usable: true };
+  // A local method that already makes the account usable decides on its own, so a failed live read
+  // of a WorkOS connection never blocks an operation it cannot affect. It never stands in for the
+  // SSO strength a live answer proves.
+  if (!ssoRequired && (found.passkey || found.method))
+    return { ...found, ssoRequired, sso: false, usable: true };
+  if (sso.sawRetry) throw remainingAuthorityUnavailable();
+  return { ...found, ssoRequired, sso: false, usable: false };
+}
+
 /**
  * Whether the account keeps a usable way back in, from the account's own rows and the live
  * answers the caller resolved before its transaction. Under a required policy only a WorkOS
@@ -237,7 +285,6 @@ export async function remainingMethods(
   required: SsoRequirement,
   unmirrored: UnmirroredWorkos = new Map()
 ) {
-  const ssoRequired = required.kind === 'required';
   const passkey = tx
     .select({ id: passkeyCredentials.id })
     .from(passkeyCredentials)
@@ -264,34 +311,14 @@ export async function remainingMethods(
   } = await tx.execute<{ passkey: boolean; method: boolean }>(sql`
     SELECT ${exists(passkey)} AS passkey, ${exists(method)} AS method
   `);
-  // The WorkOS methods decide the SSO strength, from the live answers the caller resolved before
-  // its transaction. The domain is the one the method's own address names, so a method linked for
-  // its organization's domain keeps its authority after the primary mailbox moves elsewhere. No
-  // network read happens here. A missing answer (the method appeared after the read) or a failed
-  // one retries, never a guess.
   let sso = false;
   let sawRetry = false;
   for (const candidate of workos) {
-    if (candidate.connectionId === null) continue;
-    const domain = mailboxDomain(candidate.verifiedEmail ?? email);
-    const authority = unmirrored.get(candidate.connectionId);
-    if (authority === undefined || authority.kind === 'retry') sawRetry = true;
-    else if (
-      authority.kind === 'ok' &&
-      domain !== '' &&
-      authority.verifiedDomains.has(domain) &&
-      (required.kind !== 'required' || authority.appOrganizationId === required.orgId)
-    )
-      sso = true;
+    const effect = workosMethodEffect(candidate, email, required, unmirrored);
+    if (effect === 'sso') sso = true;
+    else if (effect === 'retry') sawRetry = true;
   }
-  if (sso) return { ...found, ssoRequired, sso: true, usable: true };
-  // A local method that already makes the account usable decides on its own, so a failed live read
-  // of a WorkOS connection never blocks an operation it cannot affect. It never stands in for the
-  // SSO strength a live answer proves.
-  if (!ssoRequired && (found.passkey || found.method))
-    return { ...found, ssoRequired, sso: false, usable: true };
-  if (sawRetry) throw remainingAuthorityUnavailable();
-  return { ...found, ssoRequired, sso: false, usable: false };
+  return remainingMethodOutcome(found, { sso, sawRetry }, required);
 }
 
 export async function containCredentialRecovery(

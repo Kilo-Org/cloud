@@ -183,16 +183,18 @@ describe('endpoint storage', () => {
   it('validates persisted endpoints with the canonical schema and strips unknown fields', () => {
     expect(
       storedEndpointSchema.parse({
+        extra: 'dropped',
         hubId: HUB_A,
         key: KEY,
         ws: WS_A,
-        extra: 'dropped',
       })
     ).toStrictEqual({ hubId: HUB_A, key: KEY, ws: WS_A });
     expect(
       storedEndpointSchema.parse({ hubId: HUB_A, key: KEY, lastConnectedAt: 10, ws: WS_A })
     ).toStrictEqual({ hubId: HUB_A, key: KEY, lastConnectedAt: 10, ws: WS_A });
+  });
 
+  it('rejects persisted endpoints that fail the canonical schema', () => {
     expect(storedEndpointSchema.safeParse({ hubId: 'nope', key: KEY, ws: WS_A }).success).toBe(
       false
     );
@@ -207,7 +209,7 @@ describe('endpoint storage', () => {
   it('strips unknown keys on load and rejects a payload with malformed entries', async () => {
     const valid = createStorage();
     valid.items.set(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY, {
-      endpoints: [{ hubId: HUB_A, key: KEY, ws: WS_A, extra: 'dropped' }],
+      endpoints: [{ extra: 'dropped', hubId: HUB_A, key: KEY, ws: WS_A }],
     });
 
     await expect(loadLocalAgentEndpoints(valid)).resolves.toStrictEqual([
@@ -222,6 +224,7 @@ describe('endpoint storage', () => {
       const storage = createStorage();
       storage.items.set(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY, { endpoints: [malformed] });
 
+      // eslint-disable-next-line no-await-in-loop -- each payload is checked on its own storage
       await expect(loadLocalAgentEndpoints(storage)).resolves.toStrictEqual([]);
     }
   });

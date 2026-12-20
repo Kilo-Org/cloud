@@ -130,7 +130,7 @@ describe('loopback-only socket validation', () => {
 
   it('validates stored endpoints with the canonical schema', () => {
     expect(
-      localAgentStoredEndpointSchema.parse({ hubId: HUB_ID, key: KEY, ws: WS, extra: 'dropped' })
+      localAgentStoredEndpointSchema.parse({ extra: 'dropped', hubId: HUB_ID, key: KEY, ws: WS })
     ).toStrictEqual({ hubId: HUB_ID, key: KEY, ws: WS });
     expect(
       localAgentStoredEndpointSchema.safeParse({ hubId: 'nope', key: KEY, ws: WS }).success
@@ -144,7 +144,7 @@ describe('loopback-only socket validation', () => {
   });
 
   it('accepts persisted endpoints carrying the optional connection stamp', () => {
-    const stamped = { hubId: HUB_ID, key: KEY, ws: WS, lastConnectedAt: 10 };
+    const stamped = { hubId: HUB_ID, key: KEY, lastConnectedAt: 10, ws: WS };
 
     expect(isUsableStoredEndpoint(stamped)).toBe(true);
   });

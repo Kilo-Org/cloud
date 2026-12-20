@@ -112,6 +112,18 @@ const revocationEntry = (id: string): FeedEntry => ({
 });
 
 describe('handleRuntimeDelegation shared connection and revoke ownership', () => {
+  it('refuses a caller verified for another workload with a 401 challenge', async () => {
+    const h = harness();
+    const response = await handleRuntimeDelegation(h.request('revoke', randomUUID()), 'revoke', {
+      ...h.deps(runtimeStore({}), async () => 'published'),
+      callers: async () => ({ status: 'verified', workload: 'other-workload' }),
+    });
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get('WWW-Authenticate')).toBe('Bearer realm="uts"');
+    expect(await response.json()).toEqual({ error: 'invalid_client' });
+  });
+
   it('opens one connection and skips bot revocation for a personal delegation', async () => {
     const h = harness();
     const id = randomUUID();

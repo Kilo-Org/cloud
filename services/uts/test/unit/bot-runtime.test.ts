@@ -15,6 +15,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as DbClientModule from '../../src/db/client';
 import type * as AutomationAuthorityModule from '../../src/exchange/automation-runtime-authority';
 import type * as BotAuthorityModule from '../../src/exchange/bot-runtime-authority';
+import type * as EndpointModule from '../../src/exchange/endpoint';
 import type * as PortsModule from '../../src/sso-authority/ports';
 import type { UtsConfig } from '../../src/env';
 import type { SignerAccess } from '../../src/token/mint';
@@ -195,9 +196,13 @@ vi.mock('../../src/audit/write', () => ({
   },
 }));
 
-vi.mock('../../src/exchange/endpoint', () => ({
-  verifySubject: async () => state.verified,
-}));
+vi.mock('../../src/exchange/endpoint', async importOriginal => {
+  const actual = await importOriginal<typeof EndpointModule>();
+  return {
+    ...actual,
+    verifySubject: async () => state.verified,
+  };
+});
 
 const context = { waitUntil: () => undefined };
 const environment = 'development';

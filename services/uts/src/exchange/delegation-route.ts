@@ -18,7 +18,7 @@ import { readBoundedJsonResult } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 import type { SignerAccess } from '../token/mint';
-import type { ExchangeService } from './endpoint';
+import { type ExchangeService, verifyExchangeCaller } from './endpoint';
 import { windowRetryAfter } from '../windows';
 import type { ExchangeWindows } from './limits';
 import {
@@ -82,16 +82,11 @@ export async function handleRuntimeDelegation(
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
   try {
-    const caller = await deps.callers(
-      request.headers.get('Authorization'),
-      UTS_RUNTIME_DELEGATION_STS_SCOPE
-    );
-    if (caller.status === 'unavailable') return temporarilyUnavailable();
-    if (caller.status !== 'verified' || caller.workload !== UTS_RUNTIME_DELEGATION_ACTOR) {
-      return oauthError('invalid_client', 401, undefined, {
-        'WWW-Authenticate': 'Bearer realm="uts"',
-      });
-    }
+    const caller = await verifyExchangeCaller(deps, request, {
+      scope: UTS_RUNTIME_DELEGATION_STS_SCOPE,
+      workload: UTS_RUNTIME_DELEGATION_ACTOR,
+    });
+    if (caller instanceof Response) return caller;
     const nowMs = deps.now();
     const callerWait = windowRetryAfter(
       deps.windows.caller,

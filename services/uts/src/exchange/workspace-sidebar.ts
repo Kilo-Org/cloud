@@ -13,7 +13,7 @@ import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/er
 import { browserSessionConnectionById, sidebarSessionConnection } from '../sso-authority/prefetch';
 import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
-import { verifySubject } from './endpoint';
+import { verifyExchangeCaller, verifySubject } from './endpoint';
 import { sidebarGrant } from './workspace-grant-store';
 import {
   chargeWorkspaceBudget,
@@ -28,16 +28,11 @@ export async function handleWorkspaceSidebarGrant(
 ): Promise<Response> {
   if (request.method !== 'POST')
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
-  const caller = await deps.callers(
-    request.headers.get('authorization'),
-    UTS_RUNTIME_DELEGATION_STS_SCOPE
-  );
-  if (caller.status === 'unavailable') return temporarilyUnavailable();
-  if (caller.status !== 'verified' || caller.workload !== UTS_RUNTIME_DELEGATION_ACTOR) {
-    return oauthError('invalid_client', 401, undefined, {
-      'WWW-Authenticate': 'Bearer realm="uts"',
-    });
-  }
+  const caller = await verifyExchangeCaller(deps, request, {
+    scope: UTS_RUNTIME_DELEGATION_STS_SCOPE,
+    workload: UTS_RUNTIME_DELEGATION_ACTOR,
+  });
+  if (caller instanceof Response) return caller;
   try {
     const parsed = SidebarGrantRequestSchema.safeParse(await readBoundedJson(request, 12 * 1024));
     if (!parsed.success) return oauthError('invalid_request', 400);

@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
+import { type JWK, SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import { describe, expect, it, vi } from 'vitest';
 import { jktOfParameter, verifyDpopProof } from '../../src/oauth/dpop';
 import { firstPartyProof } from '../../src/oauth/proof';
@@ -8,7 +8,8 @@ const TOKEN_URL = 'https://uts.kiloapps.io/token';
 const NOW = 1_800_000_000;
 
 type ProofOptions = {
-  alg?: 'EdDSA' | 'ES256';
+  alg?: 'EdDSA' | 'ES256' | 'ES384' | 'ES512';
+  jwk?: Partial<JWK>;
   typ?: string;
   htm?: string;
   htu?: string;
@@ -27,7 +28,7 @@ async function proof(options: ProofOptions = {}) {
     htu: options.htu ?? TOKEN_URL,
     iat: options.iat ?? NOW,
   })
-    .setProtectedHeader({ alg, typ: options.typ ?? 'dpop+jwt', jwk })
+    .setProtectedHeader({ alg, typ: options.typ ?? 'dpop+jwt', jwk: { ...jwk, ...options.jwk } })
     .sign(privateKey);
   return { token, thumbprint: await calculateJwkThumbprint(await exportJWK(publicKey), 'sha256') };
 }
@@ -41,7 +42,7 @@ const request = (...values: string[]) => {
 const verify = (input: Request, url = TOKEN_URL) => verifyDpopProof(input, 'POST', url, NOW);
 
 describe('DPoP proof verification', () => {
-  it.each(['EdDSA', 'ES256'] as const)(
+  it.each(['EdDSA', 'ES256', 'ES384'] as const)(
     'accepts a %s proof and returns its key thumbprint, jti and issued time',
     async alg => {
       const jti = crypto.randomUUID();
@@ -53,6 +54,15 @@ describe('DPoP proof verification', () => {
       expect(check.proof).toMatchObject({ jti, iat });
     }
   );
+
+  it.each([
+    ['ES256', 'ES384'],
+    ['ES384', 'ES256'],
+  ] as const)('refuses %s with the public key of %s', async (alg, keyAlg) => {
+    const { publicKey } = await generateKeyPair(keyAlg);
+    const { token } = await proof({ alg, jwk: await exportJWK(publicKey) });
+    expect(await verify(request(token))).toEqual({ status: 'invalid', reason: 'proof header' });
+  });
 
   it('answers missing without a header', async () => {
     expect(await verify(new Request(TOKEN_URL, { method: 'POST' }))).toEqual({ status: 'missing' });
@@ -105,6 +115,11 @@ describe('DPoP proof verification', () => {
     ['a short jti', { jti: 'short' }, 'proof claims'],
     ['another typ', { typ: 'JWT' }, 'proof header'],
     ['a private key in the header', { privateMembers: true }, 'proof header'],
+    ['a private P-384 key', { alg: 'ES384', privateMembers: true }, 'proof header'],
+    ['an ES512 proof with P-521', { alg: 'ES512' }, 'proof header'],
+    ['an unknown curve', { alg: 'ES384', jwk: { crv: 'unknown' } }, 'proof header'],
+    ['a short P-384 x', { alg: 'ES384', jwk: { x: 'A'.repeat(63) } }, 'proof header'],
+    ['a long P-384 y', { alg: 'ES384', jwk: { y: 'A'.repeat(65) } }, 'proof header'],
   ] satisfies [string, ProofOptions, string][])('refuses %s', async (_name, options, reason) => {
     expect(await verify(request((await proof(options)).token))).toEqual({
       status: 'invalid',

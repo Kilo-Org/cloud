@@ -326,7 +326,7 @@ describe('token endpoint: authorization_code', () => {
     const missing = await call(formRequest('/token', fields), oauthDeps(grants.access));
     expect(missing.status).toBe(400);
     expect(missing.headers.get('WWW-Authenticate')).toBe(
-      'DPoP error="invalid_dpop_proof", algs="EdDSA ES256"'
+      'DPoP error="invalid_dpop_proof", algs="EdDSA ES256 ES384"'
     );
     expect(await errorOf(missing)).toBe('invalid_dpop_proof');
 
@@ -435,6 +435,26 @@ describe('token endpoint: refresh_token', () => {
     });
     expect(Buffer.from(input.proof.jkt)).toEqual(grant.key.thumbprint);
     expect((await verifiedClaims(body.access_token, 'gateway')).claims.sid).toBe(grant.grantId);
+  });
+
+  it('refuses ES384 with a wrong key or curve before reading the grant', async () => {
+    const grant = await firstParty(dpopKey('ES384'));
+    const other = await dpopKey('ES384');
+    const legacy = await dpopKey('ES256');
+    const grants = fakeGrants();
+    for (const jwk of [other.jwk, legacy.jwk, { ...grant.key.jwk, crv: 'P-521' }]) {
+      const response = await call(
+        formRequest(
+          '/token',
+          { grant_type: 'refresh_token', refresh_token: grant.token, client_id: 'kilo-cli' },
+          { DPoP: await dpopProof({ ...grant.key, jwk }) }
+        ),
+        oauthDeps(grants.access)
+      );
+      expect(response.status).toBe(400);
+      expect(await errorOf(response)).toBe('invalid_dpop_proof');
+    }
+    expect(grants.calls).toEqual([]);
   });
 
   it('answers a retryable 503 while a prepared hold masks the account', async () => {

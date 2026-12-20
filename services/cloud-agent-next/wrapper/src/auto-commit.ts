@@ -212,6 +212,13 @@ export type AutoCommitOptions = {
   remoteUrl?: string;
   commitCoAuthor?: WrapperCommitCoAuthor;
   signal?: AbortSignal;
+  /**
+   * Final authorization before staging, committing, and pushing. Runs after the
+   * read-only preparation (branch/status reads and commit-message generation), so
+   * preparation can overlap other finalization I/O and is discarded if the turn
+   * has been superseded.
+   */
+  beforeCommit?: (signal: AbortSignal | undefined) => Promise<boolean>;
   env?: NodeJS.ProcessEnv;
   /** Env key names whose values must be redacted even when the name is not secret-like. */
   secretEnvKeys?: readonly string[];
@@ -651,6 +658,20 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     }
     signal?.throwIfAborted();
     commitMessage = appendCommitCoAuthor(commitMessage, opts.commitCoAuthor);
+
+    if (opts.beforeCommit !== undefined) {
+      const proceed = await opts.beforeCommit(signal);
+      if (!proceed) {
+        logToFile('auto-commit: skipped - commit authorization was withdrawn');
+        emitCompleted(
+          onEvent,
+          { success: true, message: 'Auto-commit skipped', skipped: true },
+          messageId
+        );
+        return { success: true, skipped: true };
+      }
+      signal?.throwIfAborted();
+    }
 
     emitStarted(onEvent, 'Committing changes...', messageId);
 

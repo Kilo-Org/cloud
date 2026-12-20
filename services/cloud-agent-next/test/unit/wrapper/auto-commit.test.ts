@@ -1876,6 +1876,108 @@ describe('runAutoCommit', () => {
     }
   });
 
+  it('skips without staging when commit authorization is withdrawn', async () => {
+    mockGetCurrentBranch.mockResolvedValue('feature/cool-stuff');
+    setupHappyPathGit();
+    let authorizations = 0;
+    const { opts, events } = createOpts({
+      beforeCommit: async () => {
+        authorizations += 1;
+        return false;
+      },
+    });
+
+    expect(await runAutoCommit(opts)).toEqual({ success: true, skipped: true });
+    expect(authorizations).toBe(1);
+    expect(
+      mockGit.mock.calls.some(([args]) => ['add', 'commit', 'push'].includes(String(args[0])))
+    ).toBe(false);
+    expect(events.map(event => event.streamEventType)).toEqual([
+      'autocommit_started',
+      'autocommit_completed',
+    ]);
+    expect(events[1]).toMatchObject({
+      streamEventType: 'autocommit_completed',
+      data: { success: true, skipped: true, message: 'Auto-commit skipped' },
+    });
+  });
+
+  it('reports a failure event when preparation is aborted before commit authorization', async () => {
+    mockGetCurrentBranch.mockResolvedValue('feature/cool-stuff');
+    mockGit.mockImplementation(async args => {
+      if (args[0] === 'rev-parse' && args.at(-1) === '@{u}')
+        return ok('origin/feature/cool-stuff\n');
+      if (args[0] === 'status') return ok(statusV2({ upstream: 'origin/feature/cool-stuff' }));
+      return ok();
+    });
+    const controller = new AbortController();
+    const reason = new Error('finalization timed out');
+    const { kiloClient, received } = blockCommitMessageRequest();
+    let authorizations = 0;
+    const { opts, events } = createOpts({
+      kiloClient,
+      signal: controller.signal,
+      beforeCommit: async () => {
+        authorizations += 1;
+        return true;
+      },
+    });
+
+    const pending = runAutoCommit(opts);
+    const request = await received;
+    controller.abort(reason);
+    expect(await pending).toEqual({ success: false, error: 'finalization timed out' });
+    expect(request.signal.reason).toBe(reason);
+    expect(authorizations).toBe(0);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        streamEventType: 'autocommit_completed',
+        data: expect.objectContaining({
+          success: false,
+          message: 'Auto-commit failed: finalization timed out',
+        }),
+      })
+    );
+    expect(
+      mockGit.mock.calls.some(([args]) => ['add', 'commit', 'push'].includes(String(args[0])))
+    ).toBe(false);
+  });
+
+  it('keeps reporting failures after commit authorization while aborting staging', async () => {
+    mockGetCurrentBranch.mockResolvedValue('feature/cool-stuff');
+    const controller = new AbortController();
+    const reason = new Error('Task cancelled');
+    mockGit.mockImplementation(async args => {
+      if (args[0] === 'status') return ok(statusV2({ upstream: 'origin/feature/cool-stuff' }));
+      if (args[0] === 'add') {
+        controller.abort(reason);
+        throw reason;
+      }
+      return ok();
+    });
+    let authorizations = 0;
+    const { opts, events } = createOpts({
+      signal: controller.signal,
+      beforeCommit: async () => {
+        authorizations += 1;
+        return true;
+      },
+    });
+
+    const result = await runAutoCommit(opts);
+    expect(authorizations).toBe(1);
+    expect(result).toEqual({ success: false, error: 'Task cancelled' });
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        streamEventType: 'autocommit_completed',
+        data: expect.objectContaining({
+          success: false,
+          message: 'Auto-commit failed: Task cancelled',
+        }),
+      })
+    );
+  });
+
   it('publishes a Kilo-Org auto-commit as a signed commit through the GitHub API', async () => {
     mockGetCurrentBranch.mockResolvedValue('feature/cool-stuff');
     const { requests } = setupSignedCommitGit({ owner: 'kilo-org', existingBranch: true });

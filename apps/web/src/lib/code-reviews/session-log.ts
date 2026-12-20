@@ -133,16 +133,10 @@ export function v2SnapshotToLogEntries(
 
 // V1 (cloud-agent / R2 blob) conversion
 
-export function v1BlobToLogEntries(
-  rawMessages: unknown,
+export function v1CloudMessagesToLogEntries(
+  cloudMessages: CloudMessage[],
   options: SessionLogConversionOptions = {}
 ): SessionLogEntry[] {
-  if (!Array.isArray(rawMessages)) return [];
-
-  const validMessages = rawMessages.filter(
-    (m): m is Record<string, unknown> => m !== null && typeof m === 'object'
-  );
-  const cloudMessages = convertToCloudMessages(validMessages);
   const entries: SessionLogEntry[] = [];
 
   for (const msg of cloudMessages) {
@@ -164,6 +158,18 @@ export function v1BlobToLogEntries(
   }
 
   return entries;
+}
+
+export function v1BlobToLogEntries(
+  rawMessages: unknown,
+  options: SessionLogConversionOptions = {}
+): SessionLogEntry[] {
+  if (!Array.isArray(rawMessages)) return [];
+
+  const validMessages = rawMessages.filter(
+    (m): m is Record<string, unknown> => m !== null && typeof m === 'object'
+  );
+  return v1CloudMessagesToLogEntries(convertToCloudMessages(validMessages), options);
 }
 
 function cloudMessageToLogEntry(

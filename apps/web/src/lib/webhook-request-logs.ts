@@ -9,7 +9,7 @@ import { describeTranscriptFailure } from '@/lib/transcript-read-failure';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { getBlobContent } from '@/lib/r2/cli-sessions';
 import {
-  v1BlobToLogEntries,
+  v1CloudMessagesToLogEntries,
   v2SnapshotToLogEntries,
   type SessionLogEntry,
 } from '@/lib/code-reviews/session-log';
@@ -332,7 +332,7 @@ export async function getWebhookRequestLogs(
   const cloudAgentSessionId = result.data.cloudAgentSessionId;
   if (!cloudAgentSessionId) return empty;
 
-  const [v1, duplicateV1] = await db
+  const v1Lookup = db
     .select({ blobUrl: cliSessions.ui_messages_blob_url })
     .from(cliSessions)
     .where(
@@ -350,30 +350,7 @@ export async function getWebhookRequestLogs(
     )
     .limit(2);
 
-  if (duplicateV1) return empty;
-  if (v1) {
-    if (!v1.blobUrl) return empty;
-    let content: unknown;
-    try {
-      content = await getBlobContent(v1.blobUrl);
-    } catch (error) {
-      if (error instanceof Error && error.name === 'NoSuchKey') return empty;
-      throw error;
-    }
-    if (content === null) return empty;
-    const transcriptMessages = convertToCloudMessages(parseV1Messages(content));
-    return {
-      ...empty,
-      logs: v1BlobToLogEntries(content),
-      transcript: {
-        version: 'v1',
-        messages: organizationId ? sanitizeV1Transcript(transcriptMessages) : transcriptMessages,
-      },
-      logsReady: true,
-    };
-  }
-
-  const [v2, duplicateV2] = await db
+  const v2Lookup = db
     .select({
       sessionId: cli_sessions_v2.session_id,
       userId: cli_sessions_v2.kilo_user_id,
@@ -399,6 +376,31 @@ export async function getWebhookRequestLogs(
       )
     )
     .limit(2);
+
+  const [[v1, duplicateV1], [v2, duplicateV2]] = await Promise.all([v1Lookup, v2Lookup]);
+
+  if (duplicateV1) return empty;
+  if (v1) {
+    if (!v1.blobUrl) return empty;
+    let content: unknown;
+    try {
+      content = await getBlobContent(v1.blobUrl);
+    } catch (error) {
+      if (error instanceof Error && error.name === 'NoSuchKey') return empty;
+      throw error;
+    }
+    if (content === null) return empty;
+    const transcriptMessages = convertToCloudMessages(parseV1Messages(content));
+    return {
+      ...empty,
+      logs: v1CloudMessagesToLogEntries(transcriptMessages),
+      transcript: {
+        version: 'v1',
+        messages: organizationId ? sanitizeV1Transcript(transcriptMessages) : transcriptMessages,
+      },
+      logsReady: true,
+    };
+  }
 
   if (!v2 || duplicateV2) return empty;
   const read = await readSessionTranscriptForDisplay(v2);

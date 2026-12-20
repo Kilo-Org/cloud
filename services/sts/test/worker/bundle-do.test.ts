@@ -2,7 +2,7 @@ import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { base64url } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bundleDeliveredEvent } from '../../src/audit/events';
-import { AuditLog } from '../../src/audit/log';
+import { AuditLog, STALE_ALARM_GRACE_MS, scheduleAlarmAt } from '../../src/audit/log';
 import { computeBundleEtag } from '../../src/bundle/etag';
 import {
   ServedEntrySchema,
@@ -19,6 +19,7 @@ import {
 import { createEncryptionKey, sealJson } from '../../src/crypto/aes';
 import { sha256Base64Url } from '../../src/crypto/hash';
 import {
+  AuditEventSchema,
   BUNDLE_MAX_MISSING,
   BUNDLE_MAX_SECRETS,
   BUNDLE_MAX_SECRET_VALUE_BYTES,
@@ -3069,5 +3070,215 @@ describe('bundle delivered key index (B2-M01)', () => {
         backfill.mockRestore();
       }
     });
+  });
+
+  it('overwrites a stale past alarm in scheduleAlarmAt while preserving a recently due alarm', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await runInDurableObject(stub, async (_instance, state) => {
+      const target = Date.now() + 30_000;
+      const recentPast = Date.now() - 1_000;
+      const getAlarmSpy = vi.spyOn(state.storage, 'getAlarm').mockResolvedValueOnce(recentPast);
+      const setAlarmSpy = vi.spyOn(state.storage, 'setAlarm').mockResolvedValue(undefined);
+      try {
+        expect(await scheduleAlarmAt(state.storage, target)).toBe(recentPast);
+        expect(setAlarmSpy).not.toHaveBeenCalled();
+
+        const stalePast = Date.now() - STALE_ALARM_GRACE_MS - 1_000;
+        getAlarmSpy.mockResolvedValueOnce(stalePast);
+        expect(await scheduleAlarmAt(state.storage, target)).toBe(target);
+        expect(setAlarmSpy).toHaveBeenCalledTimes(1);
+        expect(setAlarmSpy).toHaveBeenCalledWith(target);
+      } finally {
+        getAlarmSpy.mockRestore();
+        setAlarmSpy.mockRestore();
+      }
+    });
+  });
+
+  it('re-arms the relay alarm at the audit backlog ceiling when a stale past alarm sits in storage and clears on alarm', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    StsBundleDO.maxUnrelayedRows = 2;
+    try {
+      const stub = getBundleStub(env, config, 'o11y');
+      await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
+      expect((await read(stub)).status).toBe('ok');
+      expect((await read(stub)).status).toBe('ok');
+      // Simulate an abandoned past alarm left in storage after retry exhaustion.
+      await runInDurableObject(stub, async (instance, state) => {
+        const stalePast = Date.now() - STALE_ALARM_GRACE_MS - 60_000;
+        const getAlarmSpy = vi.spyOn(state.storage, 'getAlarm').mockResolvedValueOnce(stalePast);
+        const setAlarmSpy = vi.spyOn(state.storage, 'setAlarm');
+        try {
+          const refused = await instance.getBundle(
+            'o11y',
+            'development',
+            {},
+            null,
+            workerBindingDigest
+          );
+          expect(refused).toEqual({
+            status: 'unavailable',
+            reason: 'audit_write_failed',
+            retryAfterSeconds: expect.any(Number),
+          });
+          // `waitUntil(#scheduleRelay(true))` runs asynchronously; wait for it to overwrite the stale alarm.
+          await vi.waitFor(() => {
+            expect(setAlarmSpy).toHaveBeenCalledTimes(1);
+          });
+          expect(Number(setAlarmSpy.mock.calls[0]?.[0])).toBeGreaterThan(Date.now() - 1_000);
+        } finally {
+          getAlarmSpy.mockRestore();
+          setAlarmSpy.mockRestore();
+        }
+      });
+      // Once the alarm runs, the backlog relays and deliveries succeed again.
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect((await read(stub)).status).toBe('ok');
+    } finally {
+      StsBundleDO.maxUnrelayedRows = 250_000;
+    }
+  });
+
+  it('revalidates cold-isolate rows once across oversized batch splits and honors maxBatches', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await runInDurableObject(stub, async (_instance, state) => {
+      // Seed 60 rows (~21 KB each, >1 MiB combined) so `relayAudit` must binary-split the batch.
+      const wideSecrets = Array.from({ length: 100 }, (_, k) => `KEY_${k}_${'x'.repeat(200)}:1`);
+      const now = Date.now();
+      for (let i = 0; i < 60; i += 1) {
+        const event = JSON.stringify({
+          specversion: '1.0',
+          id: crypto.randomUUID(),
+          source: 'kilo:sts:development',
+          type: 'ai.kilo.sts.bundle.delivered',
+          time: new Date(now + i).toISOString(),
+          datacontenttype: 'application/json',
+          data: {
+            classUid: 6003,
+            activityId: 2,
+            outcome: 'success',
+            actor: { kind: 'workload', id: 'o11y' },
+            attributes: { secrets: wideSecrets },
+          },
+        });
+        state.storage.sql.exec(
+          'INSERT INTO audit_event (event, created_at) VALUES (?, ?)',
+          event,
+          now + i
+        );
+      }
+      const parseSpy = vi.spyOn(AuditEventSchema, 'parse');
+      const sent: Uint8Array[] = [];
+      const queue = {
+        send: async (body: unknown) => {
+          sent.push(body as Uint8Array);
+        },
+      } as unknown as Queue;
+      try {
+        const log = new AuditLog(state.storage, queue);
+        const count = await log.relay('sts:development:bundle:o11y', { maxBatches: 1 });
+        expect(count).toBe(60);
+        // Binary splitting sent multiple queue messages, yet every row was schema-parsed exactly once.
+        expect(sent.length).toBeGreaterThan(1);
+        expect(parseSpy).toHaveBeenCalledTimes(60);
+
+        // Seed 505 small rows and verify `maxBatches: 1` caps the run to one 500-row batch.
+        for (let i = 0; i < 505; i += 1) {
+          const small = JSON.stringify({
+            specversion: '1.0',
+            id: crypto.randomUUID(),
+            source: 'kilo:sts:development',
+            type: 'ai.kilo.sts.bundle.delivered',
+            time: new Date(now + 100 + i).toISOString(),
+            datacontenttype: 'application/json',
+            data: {
+              classUid: 6003,
+              activityId: 2,
+              outcome: 'success',
+              actor: { kind: 'workload', id: 'o11y' },
+              attributes: {},
+            },
+          });
+          state.storage.sql.exec(
+            'INSERT INTO audit_event (event, created_at) VALUES (?, ?)',
+            small,
+            now + 100 + i
+          );
+        }
+        expect(await log.relay('sts:development:bundle:o11y', { maxBatches: 1 })).toBe(500);
+        expect(log.unrelayedCount()).toBe(5);
+      } finally {
+        parseSpy.mockRestore();
+      }
+    });
+  });
+
+  it('keeps 30s relay pacing for non-capped leftovers and uses 5s drain pacing only on capped runs', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
+    await read(stub);
+    await runInDurableObject(stub, async (instance, state) => {
+      await state.storage.deleteAlarm();
+      const relaySpy = vi.spyOn(AuditLog.prototype, 'relay').mockResolvedValueOnce(1);
+      try {
+        // Non-capped run with an unrelayed row still present keeps the 30s RELAY_DELAY_MS cadence.
+        const beforeUncapped = Date.now();
+        await instance.alarm();
+        const uncappedAlarm = await state.storage.getAlarm();
+        expect(uncappedAlarm).not.toBeNull();
+        expect(uncappedAlarm! - beforeUncapped).toBeGreaterThanOrEqual(25_000);
+
+        // A capped run (2,000 rows relayed) with unrelayed rows remaining paces at 5s.
+        await state.storage.deleteAlarm();
+        relaySpy.mockResolvedValueOnce(2_000);
+        const beforeCapped = Date.now();
+        await instance.alarm();
+        const cappedAlarm = await state.storage.getAlarm();
+        expect(cappedAlarm).not.toBeNull();
+        expect(cappedAlarm! - beforeCapped).toBeLessThan(10_000);
+      } finally {
+        relaySpy.mockRestore();
+      }
+    });
+  });
+
+  it('respects an active relay backoff fence when refusing at the audit backlog ceiling', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    StsBundleDO.maxUnrelayedRows = 1;
+    try {
+      const stub = getBundleStub(env, config, 'o11y');
+      await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
+      expect((await read(stub)).status).toBe('ok');
+      await runInDurableObject(stub, async (instance, state) => {
+        const fence = Date.now() + 45_000;
+        await state.storage.setAlarm(fence);
+        state.storage.kv.put('audit-relay-next-at', fence);
+        const pending: Promise<unknown>[] = [];
+        const origWaitUntil = state.waitUntil.bind(state);
+        const waitUntilSpy = vi.spyOn(state, 'waitUntil').mockImplementation(promise => {
+          pending.push(promise);
+          origWaitUntil(promise);
+        });
+        const setAlarmSpy = vi.spyOn(state.storage, 'setAlarm');
+        try {
+          expect(
+            await instance.getBundle('o11y', 'development', {}, null, workerBindingDigest)
+          ).toEqual({
+            status: 'unavailable',
+            reason: 'audit_write_failed',
+            retryAfterSeconds: expect.any(Number),
+          });
+          expect(pending.length).toBeGreaterThan(0);
+          await Promise.all(pending);
+          expect(setAlarmSpy).not.toHaveBeenCalled();
+          expect(await state.storage.getAlarm()).toBe(fence);
+        } finally {
+          setAlarmSpy.mockRestore();
+          waitUntilSpy.mockRestore();
+        }
+      });
+    } finally {
+      StsBundleDO.maxUnrelayedRows = 250_000;
+    }
   });
 });

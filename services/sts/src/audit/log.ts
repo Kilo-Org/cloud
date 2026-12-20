@@ -513,22 +513,33 @@ export class AuditLog {
     return Math.max(0, latest - relayed);
   }
 
-  /** Sends every unrelayed row as batches of `stream`; throws when the queue refuses one. */
-  async relay(stream: string): Promise<number> {
+  /** Sends unrelayed rows as batches of `stream`; throws when the queue refuses one. */
+  async relay(stream: string, options?: { maxBatches?: number }): Promise<number> {
     try {
+      let validatedThroughSeq = 0;
+      let fetchedBatches = 0;
+      const maxBatches = options?.maxBatches;
       return await relayAudit<string>({
         store: {
-          nextRows: (afterSeq, limit) => selectAuditEventRelayRows(this.storage, afterSeq, limit),
+          nextRows: (afterSeq, limit) => {
+            if (maxBatches !== undefined && fetchedBatches >= maxBatches) return [];
+            fetchedBatches += 1;
+            return selectAuditEventRelayRows(this.storage, afterSeq, limit);
+          },
           watermark: () => this.watermark(),
           advanceWatermark: toSeq => this.#advanceWatermark(toSeq),
         },
         stream,
         encode: ({ stream: batchStream, fromSeq, toSeq, rows }) => {
           // Rows written before this isolate started may come from an older schema or build:
-          // revalidate them against the current `AuditEventSchema` so an unrelayable row fails
-          // closed with the watermark unchanged instead of quarantining a batch downstream.
-          if (this.#validatedFromSeq === null || fromSeq < this.#validatedFromSeq) {
+          // revalidate each row at most once (never again when `relayAudit` splits an oversized
+          // batch) so an unrelayable row fails closed without multiplying CPU work on splits.
+          if (
+            (this.#validatedFromSeq === null || fromSeq < this.#validatedFromSeq) &&
+            toSeq > validatedThroughSeq
+          ) {
             for (const raw of rows) AuditEventSchema.parse(JSON.parse(raw));
+            validatedThroughSeq = toSeq;
           }
           return encodePrevalidatedAuditBatchJson({
             stream: batchStream,
@@ -854,8 +865,16 @@ export class AuditLog {
 }
 
 /**
- * Brings the object's alarm forward to `at`, never past an already earlier one; null leaves it.
- * Every object schedules its audit work this way, so a due alarm always moves to the future.
+ * Grace window past which a stored past alarm is treated as abandoned (e.g. after Cloudflare
+ * exhausted automatic alarm retries) and overwritten. Five minutes stays well past Cloudflare's
+ * retry window so a live due alarm is never pushed back.
+ */
+export const STALE_ALARM_GRACE_MS = 5 * 60 * 1000;
+
+/**
+ * Brings the object's alarm forward to `at`, never past a live earlier one; null leaves it.
+ * A stored alarm further in the past than `STALE_ALARM_GRACE_MS` is treated as abandoned and
+ * overwritten so an object never strands with an unfireable past alarm.
  */
 export async function scheduleAlarmAt(
   storage: DurableObjectStorage,
@@ -863,7 +882,7 @@ export async function scheduleAlarmAt(
 ): Promise<number> {
   if (at === null) return (await storage.getAlarm()) ?? 0;
   const current = await storage.getAlarm();
-  if (current === null || current > at) {
+  if (current === null || current > at || current <= Date.now() - STALE_ALARM_GRACE_MS) {
     await storage.setAlarm(at);
     return at;
   }

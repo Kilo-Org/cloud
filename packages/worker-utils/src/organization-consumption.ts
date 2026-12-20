@@ -135,27 +135,47 @@ export async function recordOrganizationConsumption(
     )
     .for('update');
 
-  for (const snapshot of snapshots) {
-    const [event] = await tx
-      .insert(kilo_pass_org_qualifying_spend_events)
-      .values({
+  if (snapshots.length === 0) return { recorded: true, organizationUsage };
+
+  const insertedEvents = await tx
+    .insert(kilo_pass_org_qualifying_spend_events)
+    .values(
+      snapshots.map(snapshot => ({
         issuance_snapshot_id: snapshot.id,
         allocation_container_organization_id: input.organizationId,
         credit_transaction_id: credit.id,
         spent_microdollars: input.amountMicrodollars,
         occurred_at: input.occurredAt,
-      })
-      .onConflictDoNothing()
-      .returning({ id: kilo_pass_org_qualifying_spend_events.id });
-    if (!event) continue;
+      }))
+    )
+    .onConflictDoNothing()
+    .returning({
+      issuance_snapshot_id: kilo_pass_org_qualifying_spend_events.issuance_snapshot_id,
+    });
+  if (insertedEvents.length === 0) return { recorded: true, organizationUsage };
 
-    const [updated] = await tx
-      .update(kilo_pass_org_issuance_snapshots)
-      .set({
-        qualifying_spend_microdollars: sql`${kilo_pass_org_issuance_snapshots.qualifying_spend_microdollars} + ${input.amountMicrodollars}`,
-      })
-      .where(eq(kilo_pass_org_issuance_snapshots.id, snapshot.id))
-      .returning();
+  const insertedSnapshotIds = insertedEvents.map(event => event.issuance_snapshot_id);
+  const updatedSnapshots = await tx
+    .update(kilo_pass_org_issuance_snapshots)
+    .set({
+      qualifying_spend_microdollars: sql`${kilo_pass_org_issuance_snapshots.qualifying_spend_microdollars} + ${input.amountMicrodollars}`,
+    })
+    .where(inArray(kilo_pass_org_issuance_snapshots.id, insertedSnapshotIds))
+    .returning();
+  if (updatedSnapshots.length < insertedSnapshotIds.length) {
+    throw new Error('organization pass snapshot disappeared during consumption');
+  }
+
+  const insertedSnapshotIdSet = new Set(insertedSnapshotIds);
+  const updatedSnapshotById = new Map(
+    updatedSnapshots.map(updated => [updated.id, updated] as const)
+  );
+  const expiredRepairSnapshotIds: string[] = [];
+  const expiredAuditRecords: (typeof kilo_pass_org_audit_records.$inferInsert)[] = [];
+
+  for (const snapshot of snapshots) {
+    if (!insertedSnapshotIdSet.has(snapshot.id)) continue;
+    const updated = updatedSnapshotById.get(snapshot.id);
     if (!updated) throw new Error('organization pass snapshot disappeared during consumption');
 
     const expired = new Date(updated.window_end) < new Date();
@@ -168,23 +188,17 @@ export async function recordOrganizationConsumption(
     }
 
     if (expired) {
-      await tx
-        .update(kilo_pass_org_issuance_snapshots)
-        .set({ repair_completed_at: input.occurredAt })
-        .where(eq(kilo_pass_org_issuance_snapshots.id, updated.id));
-      await tx
-        .insert(kilo_pass_org_audit_records)
-        .values({
-          agreement_id: updated.agreement_id,
-          action: 'bonus_missed_after_expiry',
-          reason: 'qualifying_spend_repair',
-          after_json: {
-            issuanceSnapshotId: updated.id,
-            qualifyingSpendMicrodollars: updated.qualifying_spend_microdollars,
-          },
-          idempotency_key: `kpo:expired-bonus-miss:${updated.id}`,
-        })
-        .onConflictDoNothing();
+      expiredRepairSnapshotIds.push(updated.id);
+      expiredAuditRecords.push({
+        agreement_id: updated.agreement_id,
+        action: 'bonus_missed_after_expiry',
+        reason: 'qualifying_spend_repair',
+        after_json: {
+          issuanceSnapshotId: updated.id,
+          qualifyingSpendMicrodollars: updated.qualifying_spend_microdollars,
+        },
+        idempotency_key: `kpo:expired-bonus-miss:${updated.id}`,
+      });
       continue;
     }
 
@@ -247,6 +261,14 @@ export async function recordOrganizationConsumption(
           isNull(kilo_pass_org_issuance_snapshots.bonus_unlocked_at)
         )
       );
+  }
+
+  if (expiredRepairSnapshotIds.length > 0) {
+    await tx
+      .update(kilo_pass_org_issuance_snapshots)
+      .set({ repair_completed_at: input.occurredAt })
+      .where(inArray(kilo_pass_org_issuance_snapshots.id, expiredRepairSnapshotIds));
+    await tx.insert(kilo_pass_org_audit_records).values(expiredAuditRecords).onConflictDoNothing();
   }
 
   return { recorded: true, organizationUsage };

@@ -536,7 +536,29 @@ export type SignInPorts = {
   freshSso?: SsoAuthority | null;
   freshOrgs?: OrgsDirectory | null;
   personalDomainSsoMode?: PersonalDomainSsoMode;
+  /**
+   * One `signInAccess` callback shares the session authority resolution across its statements.
+   * Direct `identityStoreSignIn` calls stay unmemoized so a long-lived store observes live
+   * authority changes between calls. Defaults to true for `signInAccess`.
+   */
+  memoizeSessionSso?: boolean;
 };
+
+const SESSION_SSO_MEMO_MAX_ENTRIES = 64;
+const SESSION_SSO_MEMO_TTL_MS = 30_000;
+type SessionAuthorityTarget = NonNullable<Awaited<ReturnType<typeof sessionAuthorityTarget>>>;
+type SessionSsoMemoBucket = {
+  createdAt: number;
+  target?: Promise<SessionAuthorityTarget | null>;
+  sso?: Promise<OrgAuthority | null | undefined>;
+};
+type SessionSsoMemoSlot = {
+  memo: Map<string, SessionSsoMemoBucket>;
+  key: string;
+  bucket: SessionSsoMemoBucket;
+};
+const sessionTokenKey = (sessionTokenHash: Uint8Array): string =>
+  Buffer.from(sessionTokenHash).toString('hex');
 
 /**
  * Each call opens one identity-store connection for its work and closes it in the background,
@@ -553,7 +575,15 @@ export function signInAccess(
     session === undefined
       ? work => withIdentityStore(connectionString, context, work)
       : session.access;
-  return work => run(store => work(identityStoreSignIn(store, sso, ports)));
+  return work =>
+    run(store =>
+      work(
+        identityStoreSignIn(store, sso, {
+          ...ports,
+          memoizeSessionSso: ports.memoizeSessionSso ?? true,
+        })
+      )
+    );
 }
 
 /** Every sign-in statement over one identity-store connection. */
@@ -592,18 +622,62 @@ export function identityStoreSignIn(
     if (freshSso === null) return undefined;
     return connection === null ? null : await ssoAuthorityForConnection(freshSso, connection);
   };
+  const sessionSsoMemo =
+    ports.memoizeSessionSso === true ? new Map<string, SessionSsoMemoBucket>() : null;
+  const memoBucket = (
+    memo: Map<string, SessionSsoMemoBucket>,
+    key: string
+  ): SessionSsoMemoBucket => {
+    const now = Date.now();
+    const existing = memo.get(key);
+    if (existing !== undefined && now - existing.createdAt < SESSION_SSO_MEMO_TTL_MS) {
+      return existing;
+    }
+    if (existing !== undefined) memo.delete(key);
+    if (memo.size >= SESSION_SSO_MEMO_MAX_ENTRIES) {
+      const oldest = memo.keys().next().value;
+      if (oldest !== undefined) memo.delete(oldest);
+    }
+    const bucket: SessionSsoMemoBucket = { createdAt: now };
+    memo.set(key, bucket);
+    return bucket;
+  };
+  const invalidateSessionSso = (sessionTokenHash: Uint8Array): void => {
+    sessionSsoMemo?.delete(sessionTokenKey(sessionTokenHash));
+  };
+  const sessionSsoSlot = (sessionTokenHash: Uint8Array): SessionSsoMemoSlot | null => {
+    if (sessionSsoMemo === null) return null;
+    const key = sessionTokenKey(sessionTokenHash);
+    return { memo: sessionSsoMemo, key, bucket: memoBucket(sessionSsoMemo, key) };
+  };
+  const sessionSlotLive = (slot: SessionSsoMemoSlot | null): slot is SessionSsoMemoSlot =>
+    slot !== null && slot.memo.get(slot.key) === slot.bucket;
+  const sessionTargetInSlot = (
+    sessionTokenHash: Uint8Array,
+    slot: SessionSsoMemoSlot | null
+  ): Promise<SessionAuthorityTarget | null> => {
+    if (slot === null) {
+      return store.drizzle(db => sessionAuthorityTarget(db, sessionTokenHash));
+    }
+    if (slot.bucket.target !== undefined) return slot.bucket.target;
+    const pending = store.drizzle(db => sessionAuthorityTarget(db, sessionTokenHash));
+    const target = pending.catch(error => {
+      if (slot.memo.get(slot.key) === slot.bucket) slot.memo.delete(slot.key);
+      throw error;
+    });
+    slot.bucket.target = target;
+    return target;
+  };
   const sessionAuthorities = async (
     sessionTokenHash: Uint8Array,
     orgId: string | null,
     requireSsoAuthority?: boolean
   ) => {
-    const target =
-      freshSso === null
-        ? null
-        : await store.drizzle(db => sessionAuthorityTarget(db, sessionTokenHash));
+    const slot = freshSso === null ? null : sessionSsoSlot(sessionTokenHash);
+    const target = freshSso === null ? null : await sessionTargetInSlot(sessionTokenHash, slot);
     return Promise.all([
       authorityFor(target?.accountId ?? null, orgId, requireSsoAuthority),
-      sessionSsoOf(target?.connection ?? null),
+      sessionSsoInSlot(sessionTokenHash, slot, target),
     ]);
   };
   /**
@@ -612,12 +686,57 @@ export function identityStoreSignIn(
    * through a since-disabled or rotated connection proves nothing. Undefined without an SSO
    * port, when no authority exists to check against.
    */
+  const sessionSsoInSlot = async (
+    sessionTokenHash: Uint8Array,
+    slot: SessionSsoMemoSlot | null,
+    knownTarget?: SessionAuthorityTarget | null
+  ): Promise<OrgAuthority | null | undefined> => {
+    if (freshSso === null) return undefined;
+    if (!sessionSlotLive(slot)) {
+      const target =
+        knownTarget !== undefined ? knownTarget : await sessionTargetInSlot(sessionTokenHash, null);
+      return sessionSsoOf(target?.connection ?? null);
+    }
+    const { memo, key, bucket } = slot;
+    if (knownTarget !== undefined && bucket.target === undefined) {
+      bucket.target = Promise.resolve(knownTarget);
+    }
+    const cached = bucket.sso;
+    if (cached !== undefined) return await cached;
+    let sso: Promise<OrgAuthority | null | undefined>;
+    if (knownTarget !== undefined) {
+      const connection = knownTarget?.connection ?? null;
+      sso =
+        connection === null
+          ? Promise.resolve(null)
+          : ssoAuthorityForConnection(freshSso, connection);
+    } else {
+      sso = sessionTargetInSlot(sessionTokenHash, slot).then(target =>
+        target?.connection == null ? null : ssoAuthorityForConnection(freshSso, target.connection)
+      );
+    }
+    const tracked = sso.then(
+      authority => {
+        if (authority?.kind === 'unavailable' && memo.get(key) === bucket) {
+          memo.delete(key);
+        }
+        return authority;
+      },
+      error => {
+        if (memo.get(key) === bucket) memo.delete(key);
+        throw error;
+      }
+    );
+    bucket.sso = tracked;
+    return await tracked;
+  };
   const sessionSsoFor = async (
-    sessionTokenHash: Uint8Array | null
+    sessionTokenHash: Uint8Array | null,
+    knownTarget?: SessionAuthorityTarget | null
   ): Promise<OrgAuthority | null | undefined> => {
     if (sessionTokenHash === null || freshSso === null) return undefined;
-    const target = await store.drizzle(db => sessionAuthorityTarget(db, sessionTokenHash));
-    return sessionSsoOf(target?.connection ?? null);
+    const slot = sessionSsoSlot(sessionTokenHash);
+    return await sessionSsoInSlot(sessionTokenHash, slot, knownTarget);
   };
   return {
     readSession: async (sessionTokenHash, selectedOrganization, options) => {
@@ -669,8 +788,16 @@ export function identityStoreSignIn(
             };
       });
     },
-    endSession: (environment, sessionTokenHash) =>
-      store.transaction(tx => endIssuerBrowserSession(tx, environment, sessionTokenHash)),
+    endSession: async (environment, sessionTokenHash) => {
+      invalidateSessionSso(sessionTokenHash);
+      try {
+        return await store.transaction(tx =>
+          endIssuerBrowserSession(tx, environment, sessionTokenHash)
+        );
+      } finally {
+        invalidateSessionSso(sessionTokenHash);
+      }
+    },
 
     createChallenge: async input => {
       const sessionSso =
@@ -688,10 +815,15 @@ export function identityStoreSignIn(
       return store.drizzle(db => readAssertion(db, input, sessionSso));
     },
     completeSignIn: async input => {
-      const decision = await store.drizzle(db =>
-        ssoRequiredForSignIn(db, freshSso, { kind: 'passkey', passkeyId: input.passkeyId })
-      );
-      return await store.transaction(tx => completeSignIn(tx, input, decision));
+      invalidateSessionSso(input.sessionTokenHash);
+      try {
+        const decision = await store.drizzle(db =>
+          ssoRequiredForSignIn(db, freshSso, { kind: 'passkey', passkeyId: input.passkeyId })
+        );
+        return await store.transaction(tx => completeSignIn(tx, input, decision));
+      } finally {
+        invalidateSessionSso(input.sessionTokenHash);
+      }
     },
     completeStepUp: async input => {
       const sessionSso = await sessionSsoFor(input.sessionTokenHash);
@@ -728,9 +860,8 @@ export function identityStoreSignIn(
     readDeviceCode: async entry => {
       // A live page needs the code's organization; a terminal lookup (no session, expired,
       // unknown or attempt-limited) is decided by the statement without a Web authority read.
-      const sessionTarget = await store.drizzle(db =>
-        sessionAuthorityTarget(db, entry.sessionTokenHash)
-      );
+      const sessionSlot = sessionSsoSlot(entry.sessionTokenHash);
+      const sessionTarget = await sessionTargetInSlot(entry.sessionTokenHash, sessionSlot);
       // `deviceCodeAuthorityTarget` inner-joins on an active browser session, so without one it
       // cannot match: skip it rather than running a query whose answer is known.
       if (sessionTarget === null) {
@@ -740,7 +871,7 @@ export function identityStoreSignIn(
       // resolve both together when an active session exists.
       const [target, sessionSso] = await Promise.all([
         store.drizzle(db => deviceCodeAuthorityTarget(db, entry)),
-        sessionSsoOf(sessionTarget.connection),
+        sessionSsoInSlot(entry.sessionTokenHash, sessionSlot, sessionTarget),
       ]);
       let authority = target === null ? null : await authorityFor(target.accountId, target.orgId);
       try {

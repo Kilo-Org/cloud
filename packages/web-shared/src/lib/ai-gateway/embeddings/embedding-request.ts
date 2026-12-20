@@ -10,6 +10,9 @@ export type EmbeddingProxyRequest = {
   /** Vercel routing options; the gateway sets them itself and rejects a client value. */
   providerOptions?: unknown;
   input_type?: string;
+  // Upstream fallback routing controls are not evaluated by admission checks.
+  models?: unknown;
+  fallbacks?: unknown;
   // Mistral-specific
   output_dtype?: string;
   output_dimension?: number;
@@ -41,6 +44,8 @@ export function buildUpstreamBody(
     output_dimension: __,
     user: ___,
     providerOptions: _____,
+    models: ______,
+    fallbacks: _______,
     ...upstreamBody
   } = body;
   if (getKiloEmbeddingModel(requestedModel)?.dimensionMode !== 'fixed') return upstreamBody;

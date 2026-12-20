@@ -53,6 +53,46 @@ describe('isOpenAiModelServed', () => {
     expect(read).not.toHaveBeenCalled();
   });
 
+  it('uses a supplied partner key for a live fetch without reading the secret store', async () => {
+    const read = jest.fn(async () => 'env-key');
+    installServerSecretRead(read);
+    try {
+      fetchMock.mockResolvedValue(modelsResponse(['gpt-5-nano']));
+
+      await expect(lookupOpenAiModelSupport('gpt-5-nano', 'resolved-key')).resolves.toBe(true);
+    } finally {
+      delete globalThis.__kilocodeServerSecretRead;
+    }
+    expect(fetchMock).toHaveBeenCalledWith(
+      `${OPENAI_CHATGPT_API_URL}/models`,
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          authorization: ['Bearer', 'resolved-key'].join(' '),
+        }),
+      })
+    );
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['empty', ''],
+    ['whitespace', '   '],
+  ])(
+    'treats a %s supplied partner key as missing, keeping the route without calling OpenAI',
+    async (_label, key) => {
+      const read = jest.fn(async () => 'env-key');
+      installServerSecretRead(read);
+      try {
+        await expect(lookupOpenAiModelSupport('gpt-5.6-luna-pro', key)).resolves.toBeNull();
+        await expect(isOpenAiModelServed('gpt-5.6-luna-pro', key)).resolves.toBe(true);
+      } finally {
+        delete globalThis.__kilocodeServerSecretRead;
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(read).not.toHaveBeenCalled();
+    }
+  );
+
   it('asks the delegated upstream for its model list', async () => {
     fetchMock.mockResolvedValue(modelsResponse(['gpt-5-nano']));
 

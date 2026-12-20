@@ -152,7 +152,8 @@ export async function lookupOpenAiModelSupport(
   modelId: string,
   partnerKey?: string | null
 ): Promise<boolean | null> {
-  const key = partnerKey === undefined ? await readOpenAiChatGptPartnerKey() : partnerKey;
+  const key =
+    partnerKey === undefined ? await readOpenAiChatGptPartnerKey() : partnerKey?.trim() || null;
   if (key === null) return null;
 
   if (!cachedModelIds || Date.now() >= cacheExpiresAt) {

@@ -85,6 +85,12 @@ const PAT_HASH_RE = /^[0-9a-f]{64}$/;
 const INFLIGHT_POLL_MIN_MS = 1;
 /** Upper bound on the exponential backoff between in-flight slot re-reads. */
 const INFLIGHT_POLL_MAX_MS = 100;
+/**
+ * Upper bound on the wave-chain map entries one limiter retains. A cancelled waiter may never
+ * resume to leave its chain, so the map keeps at most this many entries (and drops entries past
+ * their TTL first) to stay bounded regardless of traffic.
+ */
+export const MAX_LOOKUP_CHAINS = 128;
 
 /**
  * One in-flight lookup, as plain data: the request that owns it publishes its outcome here, and
@@ -150,6 +156,24 @@ function slotDeadline(slot: LookupInflight): number {
     slot.deadlineAt ?? Number.POSITIVE_INFINITY,
     slot.startedAt + PAT_LOOKUP_DEADLINE_MS
   );
+}
+
+/** Drops lapsed or abandoned wave chains and bounds the map when cancelled waiters accumulate. */
+function pruneLookupChains(limiter: LookupLimiter, now: number): void {
+  const chains = limiter.chains;
+  if (chains === undefined || chains.size === 0) return;
+  for (const [key, chain] of chains) {
+    // A cancelled waiter may never resume to leave its chain; drop chains with no waiters or
+    // whose latest wave is past every waiter's possible deadline so this isolate state cannot
+    // grow without bound.
+    if (chain.waiters <= 0 || now >= slotDeadline(chain.tail) + PAT_LOOKUP_DEADLINE_MS) {
+      chains.delete(key);
+    }
+  }
+  for (const key of chains.keys()) {
+    if (chains.size <= MAX_LOOKUP_CHAINS) break;
+    chains.delete(key);
+  }
 }
 
 function lookupDeadlineError(): IdentityStoreError {
@@ -271,11 +295,7 @@ async function lookupHash<Row>(
   for (const [key, slot] of limiter.inflight) {
     if (now >= slotDeadline(slot)) limiter.inflight.delete(key);
   }
-  for (const [key, chain] of limiter.chains ?? []) {
-    // A cancelled waiter may never resume to leave its chain; drop chains whose latest wave is
-    // past every waiter's possible deadline so this isolate state cannot grow without bound.
-    if (now >= slotDeadline(chain.tail) + PAT_LOOKUP_DEADLINE_MS) limiter.chains?.delete(key);
-  }
+  pruneLookupChains(limiter, now);
   if (limiter.leases.size >= inFlightCap) {
     return { status: 'rate_limited', retryAfterSeconds: RATE_LIMITED_RETRY_SECONDS };
   }
@@ -296,7 +316,15 @@ async function lookupHash<Row>(
       chain = { waiters: 0, tail: target };
       target.chain = chain;
     }
-    if (chains.get(inflightKey) !== chain) chains.set(inflightKey, chain);
+    // Refresh the entry's insertion order and enforce the map's hard cap. Oldest chains are
+    // dropped first; a waiter keeps its own local chain reference so its handoff still works.
+    chains.delete(inflightKey);
+    chains.set(inflightKey, chain);
+    while (chains.size > MAX_LOOKUP_CHAINS) {
+      const oldest = chains.keys().next().value;
+      if (oldest === undefined || oldest === inflightKey) break;
+      chains.delete(oldest);
+    }
     chain.waiters += 1;
     waiterChain = chain;
   };

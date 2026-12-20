@@ -3,6 +3,7 @@ import type { UtsBotKeyLookupResult, UtsPatLookupResult } from '@kilocode/uts-co
 import type * as PgModule from 'pg';
 import type * as DbClientModule from '../../src/db/client';
 import {
+  MAX_LOOKUP_CHAINS,
   PAT_LOOKUP_DEADLINE_MS,
   type BotKeyRow,
   type LookupInflight,
@@ -452,6 +453,31 @@ describe('the credential hash lookup', () => {
       expect(answer.record.patId).toBe('pat-fresh');
       expect(limiter.inflight.size).toBe(0);
       expect(limiter.leases.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('bounds the wave-chain map when cancelled waiters never resume', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_800_000_000_000;
+      vi.setSystemTime(now);
+      const limiter = lookupLimiter();
+      const stalled = () => new Promise<PatRow | null>(() => undefined);
+      const total = MAX_LOOKUP_CHAINS + 32;
+      const hashes = Array.from({ length: total }, (_, index) =>
+        (index + 1).toString(16).padStart(64, '0')
+      );
+      for (const hash of hashes) {
+        void lookupPatHash(hash, stalled, total * 2 + 2, limiter, now);
+        void lookupPatHash(hash, stalled, total * 2 + 2, limiter, now);
+      }
+      expect(limiter.chains?.size).toBe(MAX_LOOKUP_CHAINS);
+
+      void lookupPatHash('f'.repeat(64), stalled, total * 2 + 2, limiter, now);
+      expect(limiter.chains?.size).toBeLessThanOrEqual(MAX_LOOKUP_CHAINS);
+      expect(limiter.chains?.size).toBe(MAX_LOOKUP_CHAINS);
     } finally {
       vi.useRealTimers();
     }

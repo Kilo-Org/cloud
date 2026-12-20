@@ -30,8 +30,8 @@ describe('stack proxy certificates', () => {
     expectP384Certificate(ca);
     expect(ca.verify(ca.publicKey)).toBe(true);
     const days = (Date.parse(ca.validTo) - Date.parse(ca.validFrom)) / (24 * 60 * 60_000);
-    expect(days).toBeGreaterThanOrEqual(730);
-    expect(days).toBeLessThanOrEqual(731);
+    expect(days).toBeGreaterThanOrEqual(3650);
+    expect(days).toBeLessThanOrEqual(3651);
 
     let now = Date.now();
     const first = await createHostCertificates(runtime, authority, { now: () => now });

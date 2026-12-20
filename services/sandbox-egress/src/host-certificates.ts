@@ -15,7 +15,7 @@ const LEAF_BACKDATE_MS = 60 * 60_000;
 function asn1Time(at: number) {
   return new Date(at).toISOString().replace(/[-:T]|\.\d{3}/g, '');
 }
-const AUTHORITY_DAYS = 730;
+const AUTHORITY_DAYS = 3650;
 const EC_KEY_OPTIONS = [
   '-newkey',
   'ec',

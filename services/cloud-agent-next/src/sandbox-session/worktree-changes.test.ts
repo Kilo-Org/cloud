@@ -6,6 +6,7 @@ import {
   type WorktreeRecovery,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import {
+  classifyWorktreeChangesEvent,
   createWorktreeChanges,
   WORKTREE_CHANGES_KEY,
   WORKTREE_FILE_PREFIX,
@@ -57,6 +58,12 @@ function fixture() {
   let invalidRecords = false;
   let omittedRecords = false;
   let recovery: WorktreeRecovery | undefined;
+  const waitUntilTasks: Promise<unknown>[] = [];
+  const flush = async () => {
+    while (waitUntilTasks.length > 0) {
+      await Promise.all(waitUntilTasks.splice(0));
+    }
+  };
   const manager = createWorktreeChanges({
     storage: {
       kv: {
@@ -98,11 +105,14 @@ function fixture() {
         ...(recovery === undefined ? {} : { recovery }),
       },
     }),
-    waitUntil: () => undefined,
+    waitUntil: promise => {
+      waitUntilTasks.push(promise);
+    },
   });
   return {
     manager,
     values,
+    flush,
     setRecovery: (next: WorktreeRecovery | undefined) => {
       recovery = next;
     },
@@ -292,6 +302,68 @@ describe('scoped worktree snapshot persistence', () => {
       manager.getFile({ path: scoped.path, scope: scoped.scope, expectedRevision: 1 })
     ).toMatchObject({ file: { content: { text: 'scoped' } } });
     expect(values.has(WORKTREE_CHANGES_KEY)).toBe(true);
+  });
+});
+
+describe('worktree change event triggers', () => {
+  it('classifies each trigger kind in one canonical place', () => {
+    expect(classifyWorktreeChangesEvent('session.worktree.changed')).toBe('worktree-change');
+    expect(classifyWorktreeChangesEvent('session.turn.close')).toBe('terminal');
+    expect(classifyWorktreeChangesEvent('session.error')).toBe('terminal');
+    expect(classifyWorktreeChangesEvent('session.message.outcome')).toBe('terminal');
+    expect(classifyWorktreeChangesEvent('session.idle')).toBe('idle');
+    expect(classifyWorktreeChangesEvent('session.status')).toBe('status');
+    expect(classifyWorktreeChangesEvent('session.part.delta')).toBeNull();
+  });
+
+  it('does not consume a pending interruption on a worktree change', async () => {
+    const { manager, flush } = fixture();
+    manager.markInterrupted(context);
+
+    manager.onEvent(context, 'kilo_test', 'session.worktree.changed', {});
+    await flush();
+    expect(manager.saved()?.snapshot.revision).toBe(1);
+
+    manager.onEvent(context, 'kilo_test', 'session.idle', {});
+    await flush();
+    expect(manager.saved()?.snapshot.revision).toBe(2);
+
+    manager.onEvent(context, 'kilo_test', 'session.idle', {});
+    await flush();
+    expect(manager.saved()?.snapshot.revision).toBe(2);
+  });
+
+  it('requires a valid nested idle status and matching context to settle an interruption', async () => {
+    const { manager, flush } = fixture();
+    manager.markInterrupted(context);
+
+    manager.onEvent(context, 'kilo_test', 'session.status', { status: { type: 'busy' } });
+    manager.onEvent(context, 'kilo_test', 'session.status', {});
+    manager.onEvent(context, 'kilo_child', 'session.idle', {});
+    manager.onEvent(context, undefined, 'session.idle', {});
+    await flush();
+    expect(manager.saved()).toBeUndefined();
+
+    manager.onEvent(context, 'kilo_test', 'session.status', { status: { type: 'idle' } });
+    await flush();
+    expect(manager.saved()?.snapshot.revision).toBe(1);
+
+    manager.onEvent(context, 'kilo_test', 'session.status', { status: { type: 'idle' } });
+    await flush();
+    expect(manager.saved()?.snapshot.revision).toBe(1);
+  });
+
+  it('schedules terminal outcomes without an interruption and clears one', async () => {
+    const { manager, flush } = fixture();
+    manager.markInterrupted(context);
+
+    manager.onEvent(context, 'kilo_test', 'session.message.outcome', {});
+    await flush();
+    expect(manager.saved()?.snapshot.revision).toBe(1);
+
+    manager.onEvent(context, 'kilo_test', 'session.idle', {});
+    await flush();
+    expect(manager.saved()?.snapshot.revision).toBe(1);
   });
 });
 

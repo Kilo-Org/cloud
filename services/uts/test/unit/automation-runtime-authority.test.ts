@@ -8,7 +8,7 @@ import {
   automationRuntimePurpose,
   type AutomationAuthorities,
 } from '../../src/exchange/automation-runtime-authority';
-import type { OrgAuthorityAnswer } from '../../src/sso-authority/ports';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../../src/sso-authority/ports';
 
 const ORG = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const dialect = new PgDialect();
@@ -67,13 +67,29 @@ function authorities(overrides: Partial<AutomationAuthorities> = {}): Automation
     org: member('owner'),
     principal: member('member'),
     root: null,
+    sessionSso: null,
     ...overrides,
+  };
+}
+
+function connectionAuthority(connectionId: string, organizationId = 'wos-org-1'): OrgAuthority {
+  return {
+    kind: 'ok',
+    appOrganizationId: ORG,
+    orgName: 'Org',
+    workosOrganizationId: organizationId,
+    workosConnectionIds: [connectionId],
+    workosConnectionId: connectionId,
+    verifiedDomains: [],
+    enforcement: 'optional',
   };
 }
 
 type TxOptions = {
   candidate?: string;
   locked?: boolean;
+  connection?: string | null;
+  organization?: string | null;
   fenced?: (query: string, params: unknown[]) => boolean;
 };
 
@@ -139,8 +155,8 @@ function makeTx(options: TxOptions = {}) {
           rows = [
             {
               owner: options.candidate,
-              ssoConnectionId: null,
-              ssoOrganizationId: null,
+              ssoConnectionId: options.connection ?? null,
+              ssoOrganizationId: options.organization ?? null,
             },
           ];
         } else if (keys.includes('owner')) {
@@ -295,6 +311,87 @@ describe('automationRuntimePurpose authority locking and fencing', () => {
 
     const probe = executeLogs.find(record => record.sql.includes('authority_holds'));
     expect(probe?.sql).not.toContain('subject_operations');
+  });
+
+  it('refuses a personal source whose WorkOS connection authority is no longer live', async () => {
+    const source = personalSource();
+    const { tx } = makeTx({
+      candidate: source.subject,
+      connection: 'conn-1',
+      organization: 'wos-org-1',
+    });
+
+    await expect(
+      automationRuntimePurpose(
+        tx,
+        'production',
+        source,
+        authorities({ sessionSso: { kind: 'absent' } })
+      )
+    ).resolves.toBeNull();
+  });
+
+  it('refuses an optional-SSO source whose WorkOS connection authority no longer matches', async () => {
+    const source = orgBotSource();
+    const { tx } = makeTx({
+      candidate: source.subject,
+      connection: 'conn-1',
+      organization: 'wos-org-1',
+    });
+
+    await expect(
+      automationRuntimePurpose(
+        tx,
+        'production',
+        source,
+        authorities({ sessionSso: connectionAuthority('conn-other') })
+      )
+    ).resolves.toBeNull();
+  });
+
+  it('admits a personal source whose WorkOS connection authority is live', async () => {
+    const source = personalSource();
+    const { tx } = makeTx({
+      candidate: source.subject,
+      connection: 'conn-1',
+      organization: 'wos-org-1',
+    });
+
+    await expect(
+      automationRuntimePurpose(
+        tx,
+        'production',
+        source,
+        authorities({ sessionSso: connectionAuthority('conn-1') })
+      )
+    ).resolves.toBe('webhook-trigger');
+  });
+
+  it('throws retryable when a named connection has no prefetched authority', async () => {
+    const source = personalSource();
+    const { tx } = makeTx({
+      candidate: source.subject,
+      connection: 'conn-1',
+      organization: 'wos-org-1',
+    });
+
+    await expect(
+      automationRuntimePurpose(tx, 'production', source, authorities({ sessionSso: null }))
+    ).rejects.toThrow();
+  });
+
+  it('skips the connection check when a source stores no WorkOS connection', async () => {
+    const source = personalSource();
+    const { tx } = makeTx({ candidate: source.subject });
+
+    await expect(
+      automationRuntimePurpose(
+        tx,
+        'production',
+        source,
+        authorities({ sessionSso: { kind: 'absent' } })
+      )
+    ).resolves.toBe('webhook-trigger');
   });
 
   it('omits the subject_operations probe for null and unavailable org answers', async () => {

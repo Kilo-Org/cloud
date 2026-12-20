@@ -52,11 +52,12 @@ import {
   botLeaseGrant,
   workflowGrantBinding,
   workflowGrantBindings,
-  type OrgBinding,
 } from '../sso-authority/prefetch';
 import {
   resolveOrgAuthorityOrNull,
+  ssoAuthorityForConnection,
   type AuthorityPorts,
+  type OrgAuthority,
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
@@ -152,7 +153,7 @@ export function botRuntimeDelegations(
       ? null
       : await resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId);
   }
-  /** The three memberships an automation source rests on, read before its transaction. */
+  /** The memberships and original WorkOS connection an automation source rests on, read before its transaction. */
   async function automationAuthorities(
     store: IdentityStore,
     source: AutomationRuntimeSource
@@ -170,12 +171,9 @@ export function botRuntimeDelegations(
       return pending;
     };
     const principal = org === null ? Promise.resolve(null) : resolve(source.subject, org);
-    const bindings =
-      org === null && rootId === null
-        ? Promise.resolve(new Map<string, OrgBinding>())
-        : store.drizzle(db =>
-            workflowGrantBindings(db, rootId === null ? [source.grantId] : [source.grantId, rootId])
-          );
+    const bindings = store.drizzle(db =>
+      workflowGrantBindings(db, rootId === null ? [source.grantId] : [source.grantId, rootId])
+    );
     const orgAuthority = bindings.then(bindings => {
       const owner = org === null ? undefined : bindings.get(source.grantId.toLowerCase());
       return owner === undefined || org === null ? null : resolve(owner.accountId, org);
@@ -184,15 +182,23 @@ export function botRuntimeDelegations(
       const root = rootId === null ? undefined : bindings.get(rootId.toLowerCase());
       return root === undefined ? null : resolve(root.accountId, root.orgId);
     });
-    const [resolvedOrg, resolvedPrincipal, resolvedRoot] = await Promise.all([
+    const sessionSso = bindings.then((resolved): Promise<OrgAuthority | null> => {
+      const connectionId = resolved.get(source.grantId.toLowerCase())?.ssoConnectionId ?? null;
+      return connectionId === null
+        ? Promise.resolve(null)
+        : ssoAuthorityForConnection(ports.sso, connectionId);
+    });
+    const [resolvedOrg, resolvedPrincipal, resolvedRoot, resolvedSessionSso] = await Promise.all([
       orgAuthority,
       principal,
       rootAuthority,
+      sessionSso,
     ]);
     return {
       org: resolvedOrg,
       principal: resolvedPrincipal,
       root: resolvedRoot,
+      sessionSso: resolvedSessionSso,
     };
   }
   /** What a delegation lease rests on, read before its transaction opens. */

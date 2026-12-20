@@ -17,9 +17,10 @@ const browserSession = {
   reservationLive: false,
   sso: { connection: 'conn_live', organization: 'org_live' },
 };
+const requestHeaders = () => new Headers({ cookie: 'synthetic-session=opaque' });
 const context = {
   user,
-  headersList: new Headers({ cookie: 'synthetic-session=opaque' }),
+  headersList: requestHeaders(),
   scopedUtsBrowserSession: true as const,
   utsBrowserSession: browserSession,
   webSessionId: sid,
@@ -42,6 +43,7 @@ jest.mock('@/lib/auth/resource-delegation', () => ({
 let fetchSpy: jest.SpiedFunction<typeof fetch>;
 beforeEach(() => {
   jest.resetAllMocks();
+  context.headersList = requestHeaders();
   mockMintSession.mockResolvedValue({
     kind: 'issued',
     token: 'minted-token',
@@ -98,13 +100,21 @@ it('rejects a different live provider organization or a removed connection befor
   ]) {
     mockSso.mockResolvedValueOnce(sso);
     await expect(
-      createScopedOrganizationQuery(context, message, unavailable)
+      createScopedOrganizationQuery(
+        { ...context, headersList: requestHeaders() },
+        message,
+        unavailable
+      )
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   }
   mockSso.mockResolvedValueOnce({ id: 'org_live', connectionIds: ['conn_live'] });
   await expect(
     createScopedOrganizationQuery(
-      { ...context, utsBrowserSession: { ...browserSession, sso: null } },
+      {
+        ...context,
+        headersList: requestHeaders(),
+        utsBrowserSession: { ...browserSession, sso: null },
+      },
       message,
       unavailable
     )
@@ -147,4 +157,46 @@ it('maps a denied, retryable, stale or unavailable mint without dispatching', as
     code: 'UNAUTHORIZED',
   });
   expect(fetchSpy).not.toHaveBeenCalled();
+});
+
+it('coalesces SSO and delegation authority across reads sharing request headers', async () => {
+  await createScopedOrganizationQuery(context, offers, unavailable);
+  await createScopedOrganizationQuery(context, { ...message, org: org.toUpperCase() }, unavailable);
+  expect(mockSso).toHaveBeenCalledTimes(1);
+  expect(mockDelegation).toHaveBeenCalledTimes(1);
+  expect(mockMintSession).toHaveBeenCalledTimes(2);
+});
+
+it('isolates authority across requests and per-user delegation scope', async () => {
+  await createScopedOrganizationQuery(context, offers, unavailable);
+  await createScopedOrganizationQuery(
+    { ...context, headersList: requestHeaders() },
+    offers,
+    unavailable
+  );
+  expect(mockSso).toHaveBeenCalledTimes(2);
+  expect(mockDelegation).toHaveBeenCalledTimes(2);
+
+  const otherUser = { id: 'synthetic-org-member' } as User;
+  await createScopedOrganizationQuery({ ...context, user: otherUser }, offers, unavailable);
+  expect(mockSso).toHaveBeenCalledTimes(2);
+  expect(mockDelegation).toHaveBeenCalledTimes(3);
+});
+
+it('evicts rejected SSO and delegation authority promises so failures are not cached', async () => {
+  mockSso.mockRejectedValueOnce(new Error('workos unavailable'));
+  await expect(createScopedOrganizationQuery(context, offers, unavailable)).rejects.toMatchObject({
+    code: 'SERVICE_UNAVAILABLE',
+  });
+  await createScopedOrganizationQuery(context, offers, unavailable);
+  expect(mockSso).toHaveBeenCalledTimes(2);
+
+  const headers = requestHeaders();
+  const retryContext = { ...context, headersList: headers };
+  mockDelegation.mockRejectedValueOnce(new TRPCError({ code: 'SERVICE_UNAVAILABLE' }));
+  await expect(
+    createScopedOrganizationQuery(retryContext, offers, unavailable)
+  ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+  await createScopedOrganizationQuery(retryContext, offers, unavailable);
+  expect(mockDelegation).toHaveBeenCalledTimes(3);
 });

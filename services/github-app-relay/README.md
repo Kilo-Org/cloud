@@ -124,13 +124,24 @@ certificate issuance on the first deploy.
 - **A bad relay build:** `deploy.sh` rolls back automatically when loopback or external HTTPS
   checks fail. To roll back by hand:
   `sudo cp /opt/github-app-relay/server.mjs.previous /opt/github-app-relay/server.mjs && sudo systemctl restart github-app-relay`.
-- **Caddy upgrade:** automatic rollback restores the Caddyfile, not the Caddy binary or unit.
-  To revert both, restore the last working `deploy/startup.sh` (including `CADDY_VERSION`,
-  `CADDY_SHA512` and the unit) in the repository and as instance metadata `startup-script`.
+- **First Caddy migration:** deploy keeps Debian Caddy installed until the next provisioning
+  run. Automatic rollback restores the Caddyfile and removes the local unit to expose Debian's
+  unit. To do this manually while the package is still installed, restore the previous instance
+  `startup-script` metadata, then run:
+  ```sh
+  sudo install -m 0644 /opt/github-app-relay/Caddyfile.previous /etc/caddy/Caddyfile
+  sudo rm -f /etc/systemd/system/caddy.service && sudo systemctl daemon-reload
+  sudo systemctl reenable caddy && sudo systemctl restart caddy
+  ```
+- **Caddy upgrade:** automatic rollback restores the previous Caddyfile and local unit, not
+  the pinned binary. To revert the binary, restore the last working `deploy/startup.sh`
+  (including `CADDY_VERSION`, `CADDY_SHA512` and the unit) in the repository and as instance
+  metadata `startup-script`.
   Use a Caddyfile compatible with that version. On the host, run
   `sudo google_metadata_script_runner startup` and `sudo systemctl restart caddy`, then repeat
   the HTTPS checks above. Deploy saves an existing local unit as
-  `/opt/github-app-relay/caddy.service.previous` before provisioning. The initial migration
+  `/opt/github-app-relay/caddy.service.previous` before provisioning. After a successful
+  migration, running `sudo google_metadata_script_runner startup` with the new metadata
   removes the Debian package without purging its configuration or certificate data.
 - **Node upgrade:** update `NODE_VERSION` and `NODE_SHA256` in `deploy/startup.sh` together with
   `.nvmrc`, update instance metadata `startup-script`, run `sudo google_metadata_script_runner startup`,

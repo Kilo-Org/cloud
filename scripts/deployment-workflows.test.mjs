@@ -7276,7 +7276,9 @@ fi
       mkdirSync(dir, { recursive: true });
     }
     writeFileSync(join(systemdDir, 'github-relay.service'), '[Unit]\nDescription=legacy\n');
-    writeFileSync(join(systemdDir, 'caddy.service'), '[Unit]\nDescription=previous Caddy\n');
+    const localUnit = join(systemdDir, 'caddy.service');
+    writeFileSync(join(stateDir, 'debian-unit'), 'ExecStart=/usr/bin/caddy run\n');
+    writeFileSync(join(stateDir, 'new-unit'), '[Unit]\nDescription=previous Caddy\n');
     writeFileSync(join(caddyDir, 'Caddyfile'), 'github-relay.kiloapps.io {}\n');
     writeFileSync(join(stateDir, 'active-github-relay'), '1');
     writeFileSync(join(stateDir, 'enabled-github-relay'), '1');
@@ -7304,7 +7306,12 @@ fi
 set -euo pipefail
 cmd="$1"; shift
 case "$cmd" in
-  daemon-reload) exit 0 ;;
+  daemon-reload)
+    unit="$RELAY_SYSTEMD_DIR/caddy.service"
+    if [[ ! -f "$unit" ]]; then unit="$VM_STATE_DIR/debian-unit"; fi
+    cp "$unit" "$VM_STATE_DIR/loaded-unit"
+    ;;
+  reenable) cp "$VM_STATE_DIR/loaded-unit" "$VM_STATE_DIR/enabled-$1" ;;
   show) echo 123 ;;
   is-active)
     [[ "$1" == "--quiet" ]] && shift
@@ -7326,7 +7333,12 @@ case "$cmd" in
     if [[ "$1" == caddy ]]; then
       echo "$cmd" > "$VM_STATE_DIR/caddy-action"
       if [[ "$cmd" == reload && -f "$VM_STATE_DIR/fail-reload" ]]; then exit 1; fi
-      touch "$VM_STATE_DIR/pinned-caddy"
+      cp "$VM_STATE_DIR/loaded-unit" "$VM_STATE_DIR/running-unit"
+      if cmp -s "$VM_STATE_DIR/running-unit" "$VM_STATE_DIR/debian-unit"; then
+        rm -f "$VM_STATE_DIR/pinned-caddy"
+      else
+        touch "$VM_STATE_DIR/pinned-caddy"
+      fi
     fi
     touch "$VM_STATE_DIR/active-$1"
     ;;
@@ -7413,9 +7425,17 @@ fi
         },
       });
 
+    const assertDebianRestored = () => {
+      assert.equal(existsSync(localUnit), false);
+      for (const file of ['enabled-caddy', 'running-unit']) {
+        assert.equal(readFileSync(join(stateDir, file), 'utf8'), 'ExecStart=/usr/bin/caddy run\n');
+      }
+    };
+
     // 1. Fail first cutover during remote loopback verification.
     const failLoopback1 = runHarness('500', 'ok', '403');
     assert.equal(failLoopback1.status, 1);
+    assertDebianRestored();
     assert.equal(existsSync(join(stateDir, 'active-github-relay')), true);
     assert.equal(existsSync(join(stateDir, 'enabled-github-relay')), true);
     assert.equal(existsSync(join(systemdDir, 'github-relay.service')), true);
@@ -7430,6 +7450,7 @@ fi
     // 2. Fail retry on external HTTPS check (e.g. ACME timeout) after first failed cutover.
     const failExternalRetry = runHarness('ok', '502', '403');
     assert.equal(failExternalRetry.status, 1);
+    assertDebianRestored();
     assert.equal(existsSync(join(stateDir, 'active-github-relay')), true);
     assert.equal(existsSync(join(stateDir, 'enabled-github-relay')), true);
     assert.equal(existsSync(join(systemdDir, 'github-relay.service')), true);
@@ -7462,10 +7483,8 @@ fi
 
     const action = join(stateDir, 'caddy-action');
     assert.equal(readFileSync(action, 'utf8'), 'restart\n');
-    assert.equal(
-      readFileSync(join(optDir, 'caddy.service.previous'), 'utf8'),
-      '[Unit]\nDescription=previous Caddy\n'
-    );
+    assert.equal(existsSync(localUnit), true);
+    assert.equal(existsSync(join(optDir, 'caddy.service.previous')), false);
 
     const unchanged = runHarness('ok', 'ok', '403');
     assert.equal(unchanged.status, 0, unchanged.stderr);
@@ -7492,8 +7511,14 @@ fi
 
     // 5. Post-cutover failed update rolls back to previous github-app-relay server.mjs.
     writeFileSync(join(relayDir, 'dist', 'server.mjs'), 'console.log("app-relay-v2-bad");\n');
+    writeFileSync(join(stateDir, 'new-unit'), '[Unit]\nDescription=bad Caddy\n');
     const postCutoverFail = runHarness('ok', '502', '403');
     assert.equal(postCutoverFail.status, 1);
+    assert.equal(readFileSync(localUnit, 'utf8'), '[Unit]\nDescription=new Caddy\n');
+    assert.equal(
+      readFileSync(join(stateDir, 'running-unit'), 'utf8'),
+      '[Unit]\nDescription=new Caddy\n'
+    );
     assert.equal(existsSync(join(stateDir, 'active-github-app-relay')), true);
     assert.equal(
       readFileSync(join(optDir, 'server.mjs'), 'utf8'),

@@ -169,6 +169,25 @@ gcloud_scp \
   "$STARTUP_FILE" \
   "${RELAY_GCP_INSTANCE}:${REMOTE_STAGE}/"
 
+# Both SSH sessions use the same pre-deploy snapshot, including absence of a local unit.
+RESTORE_CADDY=$(cat <<'EOF'
+restore_caddy() {
+  if sudo test -f "$OPT_DIR/Caddyfile.previous"; then
+    sudo install -m 0644 "$OPT_DIR/Caddyfile.previous" "$CADDY_DIR/Caddyfile.rollback" || return 1
+    sudo mv -f "$CADDY_DIR/Caddyfile.rollback" "$CADDY_DIR/Caddyfile" || return 1
+  fi
+  if sudo test -f "$OPT_DIR/caddy.service.previous"; then
+    sudo install -m 0644 "$OPT_DIR/caddy.service.previous" "$SYSTEMD_DIR/caddy.service" || return 1
+  elif sudo test -f "$OPT_DIR/caddy.service.was-absent"; then
+    sudo rm -f "$SYSTEMD_DIR/caddy.service" || return 1
+  else
+    return 1
+  fi
+  sudo systemctl daemon-reload && sudo systemctl reenable caddy && sudo systemctl restart caddy
+}
+EOF
+)
+
 REMOTE_APPLY_SCRIPT=$(cat <<EOF
 set -euo pipefail
 STAGE_DIR="\$HOME/${REMOTE_STAGE}"
@@ -199,15 +218,23 @@ backup_if_present() {
   fi
 }
 
+$RESTORE_CADDY
+
 caddy_unit="\${SYSTEMD_DIR}/caddy.service"
 caddy_backup="\${OPT_DIR}/caddy.service.previous"
+absent="\${OPT_DIR}/caddy.service.was-absent"
 if sudo test -f "\$caddy_unit"; then
   backup_if_present "\$caddy_unit" "\$caddy_backup"
+  sudo rm -f "\$absent"
 else
   sudo rm -f "\$caddy_backup"
+  sudo touch "\$absent"
 fi
-sudo bash startup.sh --prepare-caddy
-caddy validate --config Caddyfile --adapter caddyfile >/dev/null
+backup_if_present "\${CADDY_DIR}/Caddyfile" "\${OPT_DIR}/Caddyfile.previous"
+if ! sudo bash startup.sh --prepare-caddy || ! caddy validate --config Caddyfile --adapter caddyfile >/dev/null; then
+  restore_caddy
+  exit 1
+fi
 
 # Reload cannot apply unit settings, replace the binary or evict a cached leaf.
 caddy_action=restart
@@ -220,7 +247,6 @@ fi
 
 backup_if_present "\${OPT_DIR}/server.mjs" "\${OPT_DIR}/server.mjs.previous"
 backup_if_present "\${SYSTEMD_DIR}/github-app-relay.service" "\${OPT_DIR}/github-app-relay.service.previous"
-backup_if_present "\${CADDY_DIR}/Caddyfile" "\${OPT_DIR}/Caddyfile.previous"
 if sudo test -f "\$LEGACY_UNIT"; then
   backup_if_present "\$LEGACY_UNIT" "\$LEGACY_BACKUP"
 fi
@@ -245,10 +271,7 @@ check_loopback_health() {
 rollback() {
   echo "Deploy verification failed on VM; rolling back..." >&2
   sudo journalctl -u github-app-relay -n 25 --no-pager >&2 || true
-  if sudo test -f "\${OPT_DIR}/Caddyfile.previous"; then
-    sudo install -m 0644 "\${OPT_DIR}/Caddyfile.previous" "\${CADDY_DIR}/Caddyfile.rollback"
-    sudo mv -f "\${CADDY_DIR}/Caddyfile.rollback" "\${CADDY_DIR}/Caddyfile"
-  fi
+  restore_caddy || echo "::error::Failed to restore Caddy." >&2
   if sudo test -f "\${OPT_DIR}/server.mjs.previous" && sudo test -f "\${OPT_DIR}/github-app-relay.service.previous"; then
     sudo install -m 0644 "\${OPT_DIR}/server.mjs.previous" "\${OPT_DIR}/server.mjs.rollback"
     sudo mv -f "\${OPT_DIR}/server.mjs.rollback" "\${OPT_DIR}/server.mjs"
@@ -256,7 +279,6 @@ rollback() {
     sudo mv -f "\${SYSTEMD_DIR}/github-app-relay.service.rollback" "\${SYSTEMD_DIR}/github-app-relay.service"
     sudo systemctl daemon-reload || true
     sudo systemctl restart github-app-relay || true
-    sudo systemctl restart caddy || true
     if check_loopback_health github-app-relay; then
       echo "Rollback succeeded: previous github-app-relay is healthy on 127.0.0.1:8080/healthz." >&2
     else
@@ -269,7 +291,6 @@ rollback() {
     sudo mv -f "\${LEGACY_UNIT}.rollback" "\$LEGACY_UNIT"
     sudo systemctl daemon-reload || true
     sudo systemctl enable --now github-relay || true
-    sudo systemctl restart caddy || true
     if check_loopback_health github-relay; then
       echo "Cutover rollback succeeded: legacy github-relay restored on 127.0.0.1:8080/healthz." >&2
     else
@@ -317,10 +338,8 @@ CADDY_DIR=${RELAY_CADDY_DIR}
 LEGACY_UNIT="\${SYSTEMD_DIR}/github-relay.service"
 LEGACY_BACKUP="\${OPT_DIR}/legacy-github-relay.service.backup"
 
-if sudo test -f "\${OPT_DIR}/Caddyfile.previous"; then
-  sudo install -m 0644 "\${OPT_DIR}/Caddyfile.previous" "\${CADDY_DIR}/Caddyfile.rollback"
-  sudo mv -f "\${CADDY_DIR}/Caddyfile.rollback" "\${CADDY_DIR}/Caddyfile"
-fi
+$RESTORE_CADDY
+restore_caddy || echo "::error::Failed to restore Caddy." >&2
 if sudo test -f "\${OPT_DIR}/server.mjs.previous" && sudo test -f "\${OPT_DIR}/github-app-relay.service.previous"; then
   sudo install -m 0644 "\${OPT_DIR}/server.mjs.previous" "\${OPT_DIR}/server.mjs.rollback"
   sudo mv -f "\${OPT_DIR}/server.mjs.rollback" "\${OPT_DIR}/server.mjs"
@@ -341,7 +360,6 @@ else
   echo "::error::No previous artifact or legacy unit found to roll back to." >&2
   exit 1
 fi
-sudo systemctl restart caddy
 for attempt in \$(seq 1 "\$ATTEMPTS"); do
   body="\$(curl -fsS --max-time 3 http://127.0.0.1:8080/healthz 2>/dev/null || true)"
   if [[ "\$body" == "ok" ]] && sudo systemctl is-active --quiet "\$target_unit"; then

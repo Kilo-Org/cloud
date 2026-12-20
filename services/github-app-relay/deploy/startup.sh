@@ -80,7 +80,7 @@ UNIT
 unit=/etc/systemd/system/caddy.service
 # Debian's removal scripts stop and mask Caddy. Only purge deletes its config and data.
 removed_package=false
-if [[ $(dpkg-query -W -f='${db:Status-Status}' caddy 2>/dev/null || true) == installed ]]; then
+if [[ ${1:-} != --prepare-caddy && $(dpkg-query -W -f='${db:Status-Status}' caddy 2>/dev/null || true) == installed ]]; then
   apt-get remove -y caddy
   systemctl unmask caddy
   removed_package=true
@@ -94,9 +94,6 @@ if $removed_package || ! cmp -s "$workdir/caddy.service" "$unit"; then
 fi
 
 if [[ ${1:-} == --prepare-caddy ]]; then
-  if $removed_package; then
-    systemctl start caddy
-  fi
   exit 0
 fi
 

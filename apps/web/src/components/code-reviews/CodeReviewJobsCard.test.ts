@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import React, { act, createElement, type ComponentProps, type ReactNode } from 'react';
 import type { createRoot as createReactRoot, Root } from 'react-dom/client';
 import type { CodeReviewJobsCard as CodeReviewJobsCardComponent } from './CodeReviewJobsCard';
+import { GitLabReviewCredentialRejectedError } from '@/lib/code-reviews/errors';
 
 type Platform = ComponentProps<typeof CodeReviewJobsCardComponent>['platform'];
 
@@ -321,12 +322,12 @@ describe('CodeReviewJobsCard', () => {
     }
   });
 
-  async function render(platform: Platform, state: ListState) {
+  async function render(platform: Platform, state: ListState, organizationId?: string) {
     mockListState.isLoading = state.isLoading;
     mockListState.data = state.data;
     root = createRoot(dom.container);
     await act(async () => {
-      root?.render(createElement(Component, { platform }));
+      root?.render(createElement(Component, { platform, organizationId }));
     });
     await flush();
   }
@@ -364,6 +365,34 @@ describe('CodeReviewJobsCard', () => {
       }
     }
   );
+
+  it('shows a GitLab reconnect link alongside Retry for a rejected GitLab credential', async () => {
+    const errorMessage = new GitLabReviewCredentialRejectedError('integration-1', 'group/project')
+      .message;
+    await render('gitlab', {
+      isLoading: false,
+      data: {
+        success: true,
+        reviews: [
+          {
+            ...REVIEW,
+            platform: 'gitlab',
+            status: 'failed',
+            error_message: `Dispatch failed: ${errorMessage}`,
+            pr_title: 'GitLab merge request',
+          },
+        ],
+        total: 1,
+        hasMore: false,
+      },
+    });
+
+    const reconnectLink = Array.from(dom.container.querySelectorAll('a')).find(anchor =>
+      anchor.textContent?.includes('Reconnect GitLab')
+    );
+    expect(reconnectLink?.getAttribute('href')).toBe('/integrations/gitlab');
+    expect(findButton(dom.container, 'Retry')).toBeDefined();
+  });
 
   it.each([
     ['github', 'GitHub pull request', 'GitHub URL'],

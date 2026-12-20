@@ -6,8 +6,8 @@ test('tracked production sources match the exact PQC waiver inventory', () => {
   assert.deepEqual(violations(trackedSources()), []);
 });
 
-test('reports every new occurrence, including createHmac, non-PQ ALB, EC agree/sign, and RSA <3072 keys', () => {
-  const source = `createHash('md5'); createHmac("md5", k);
+test('reports every new occurrence, including createHmac, SQL md5(), non-PQ ALB, EC agree/sign, and RSA <3072 keys', () => {
+  const source = `createHash('md5'); createHmac("md5", k); SELECT md5(col);
     crypto.subtle.digest(
       'SHA-1', bytes);
     createHash('sha1'); createHmac('sha1', k);
@@ -26,6 +26,7 @@ test('reports every new occurrence, including createHmac, non-PQ ALB, EC agree/s
     KeyGenParameterSpec.Builder(i, PURPOSE_SIGN).setAlgorithmParameterSpec(RSAKeyGenParameterSpec(2048, F4)).build()
     KeyGenParameterSpec.Builder(j, PURPOSE_SIGN).setAlgorithmParameterSpec(RSAKeyGenParameterSpec(3072, F4)).build()`;
   assert.deepEqual(violations([['new.ts', source]], ['PQC-031 MD5 new.ts']), [
+    'Unwaived MD5 new.ts:1',
     'Unwaived MD5 new.ts:1',
     'Unwaived SHA-1 new.ts:2',
     'Unwaived SHA-1 new.ts:4',

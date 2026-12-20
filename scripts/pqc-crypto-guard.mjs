@@ -14,16 +14,12 @@ const baseline = [
   'PQC-028 SHA-1 apps/web/src/lib/user/deletion-queue/substack-totp.ts',
   'PQC-028 SHA-1 services/sandbox-egress/src/websocket-at-address.ts',
   'PQC-031 SHA-1 packages/db/src/operation-ledger.ts',
-  'PQC-031 MD5 apps/web/src/app/admin/components/UserAdmin/UserAdminAccountInfo.tsx',
-  'PQC-031 MD5 apps/web/src/lib/cloud-agent/workspace-read-model-queries.ts',
   'PQC-031 MD5 apps/web/src/lib/code-indexing/milvus-storage.ts',
-  'PQC-031 MD5 apps/web/src/lib/organizations/sales-demo.ts',
   `PQC-036 key-size ${widgets}/HomeWidgetUts.kt`,
-  'PQC-007 ALB services/github-egress/deploy/aws/template.egress.json',
 ];
 
 const rules = [
-  ['MD5', /\bcreate(?:Hash|Hmac)\s*\(\s*['"`]md5['"`]/gi],
+  ['MD5', /\b(?:create(?:Hash|Hmac)\s*\(\s*['"`]md5['"`]|md5\s*\()/gi],
   ['SHA-1', /\b(?:subtle\s*\.\s*digest|create(?:Hash|Hmac))\s*\(\s*['"`]sha-?1['"`]/gi],
   ['ALB', /ELBSecurityPolicy-TLS13-1-2-(?![\w-]*PQ-)/g],
   ['P-256', /ec_paramgen_curve:P-256/g],
@@ -82,7 +78,7 @@ export function* trackedSources(root = fileURLToPath(new URL('../', import.meta.
     [
       'grep',
       '-IlzE',
-      'createHash|createHmac|subtle|KeyGenParameterSpec|ELBSecurityPolicy|ec_paramgen_curve',
+      'createHash|createHmac|\\bmd5\\s*\\(|subtle|KeyGenParameterSpec|ELBSecurityPolicy|ec_paramgen_curve',
       '--',
       '.',
       ':!dev',

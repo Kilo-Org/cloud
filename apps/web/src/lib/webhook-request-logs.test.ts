@@ -7,6 +7,7 @@ import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { cliSessions, cli_sessions_v2 } from '@kilocode/db/schema';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
+import { convertToCloudMessages } from '@/components/cloud-agent-next/legacy-session-types';
 
 let mockSessionSyncWorkerUrl = '';
 
@@ -28,6 +29,10 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/utils.server'),
   errorExceptInTest: jest.fn(),
 }));
+jest.mock('@/components/cloud-agent-next/legacy-session-types', () => {
+  const actual = jest.requireActual('@/components/cloud-agent-next/legacy-session-types');
+  return { ...actual, convertToCloudMessages: jest.fn(actual.convertToCloudMessages) };
+});
 const mockLimit = jest.fn();
 const mockWhere = jest.fn((_where: SQL) => ({ limit: mockLimit }));
 const mockFrom = jest.fn((_table: typeof cliSessions | typeof cli_sessions_v2) => ({
@@ -202,6 +207,40 @@ it('ignores non-record v1 blob entries in the structured transcript', async () =
     version: 'v1',
     messages: [expect.objectContaining({ text: 'kept' })],
   });
+});
+
+it('issues v1 and v2 session lookups concurrently', async () => {
+  let resolveV1!: (rows: unknown[]) => void;
+  const v1Rows = new Promise<unknown[]>(resolve => {
+    resolveV1 = resolve;
+  });
+  let v2Requested = false;
+  mockLimit.mockImplementationOnce(() => v1Rows);
+  mockLimit.mockImplementationOnce(() => {
+    v2Requested = true;
+    return Promise.resolve([]);
+  });
+
+  const resultPromise = readLogs();
+  await new Promise(resolve => setImmediate(resolve));
+  const requestedConcurrently = v2Requested;
+  resolveV1([]);
+  const result = await resultPromise;
+
+  expect(requestedConcurrently).toBe(true);
+  expect(result.logsReady).toBe(false);
+});
+
+it('converts v1 blob content into CloudMessages only once', async () => {
+  mockLimit.mockResolvedValueOnce([{ blobUrl: 'blob-key' }]);
+  jest
+    .mocked(getBlobContent)
+    .mockResolvedValue([{ ts: 1, type: 'say', say: 'text', text: 'hello' }]);
+
+  const result = await readLogs();
+
+  expect(result.logs).toEqual([expect.objectContaining({ message: 'hello' })]);
+  expect(convertToCloudMessages).toHaveBeenCalledTimes(1);
 });
 
 it('converts v2 snapshots using the stored owner for storage access', async () => {

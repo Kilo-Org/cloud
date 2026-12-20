@@ -23,6 +23,7 @@ import {
 } from '@/lib/security-agent/db/security-config';
 import {
   lockWorkGrantIntegration,
+  previewWorkGrantIntegration,
   workGrantEnrollment,
 } from '@/lib/agent-config/db/unattended-work-grants';
 import {
@@ -95,7 +96,11 @@ import {
   type SecuritySyncPreconditionCode,
 } from '@kilocode/app-shared/security-agent';
 import { UpstreamApiError } from '@kilocode/web-shared/lib/trpc/transport';
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import {
+  db,
+  type DrizzleConnection,
+  type DrizzleTransaction,
+} from '@kilocode/web-shared/lib/drizzle';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import {
   SaveSecurityConfigInputSchema,
@@ -926,6 +931,24 @@ function securityAgentPreconditionError(
   });
 }
 
+function assertSecurityWorkGrantIntegration(
+  owner: Owner,
+  integration: Awaited<ReturnType<typeof previewWorkGrantIntegration>>,
+  config: Parameters<typeof getRepoFullNamesInScope>[2]
+): string {
+  if (
+    !integration ||
+    !hasSecurityReviewPermissions(integration) ||
+    getRepoFullNamesInScope(owner, integration, config).length === 0
+  ) {
+    throw new TRPCError({
+      code: 'PRECONDITION_FAILED',
+      message: 'Select an accessible repository before enabling automatic analysis.',
+    });
+  }
+  return integration.id;
+}
+
 function securityWorkGrant(ctx: TRPCContext, owner: Owner) {
   const enroll = workGrantEnrollment(
     ctx,
@@ -935,6 +958,22 @@ function securityWorkGrant(ctx: TRPCContext, owner: Owner) {
   if (!enroll) return undefined;
   return {
     enroll,
+    preflight: async (
+      connection: DrizzleConnection,
+      config: Parameters<typeof getRepoFullNamesInScope>[2]
+    ) => {
+      const selected = await getIntegrationForOwner(owner, 'github', undefined, connection);
+      const integration =
+        selected &&
+        (await previewWorkGrantIntegration(
+          connection,
+          selected.id,
+          owner,
+          'github',
+          'security-auto-analysis'
+        ));
+      assertSecurityWorkGrantIntegration(owner, integration, config);
+    },
     integration: async (
       tx: DrizzleTransaction,
       config: Parameters<typeof getRepoFullNamesInScope>[2]
@@ -949,17 +988,7 @@ function securityWorkGrant(ctx: TRPCContext, owner: Owner) {
           'github',
           'security-auto-analysis'
         ));
-      if (
-        !integration ||
-        !hasSecurityReviewPermissions(integration) ||
-        getRepoFullNamesInScope(owner, integration, config).length === 0
-      ) {
-        throw new TRPCError({
-          code: 'PRECONDITION_FAILED',
-          message: 'Select an accessible repository before enabling automatic analysis.',
-        });
-      }
-      return integration.id;
+      return assertSecurityWorkGrantIntegration(owner, integration, config);
     },
   };
 }

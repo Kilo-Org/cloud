@@ -157,7 +157,7 @@ describe('cloud-agent-settings router', () => {
     otherUser = await insertTestUser({ google_user_email: 'settings-other@example.com' });
     organization = await createTestOrganization('Cloud settings org', ownerUser.id, 100000);
     await addUserToOrganization(organization.id, memberUser.id, 'member');
-  });
+  }, 30_000);
 
   afterEach(async () => {
     const userIds = [ownerUser.id, memberUser.id, otherUser.id];

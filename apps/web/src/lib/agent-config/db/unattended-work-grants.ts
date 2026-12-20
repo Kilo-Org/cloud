@@ -28,7 +28,12 @@ import {
   WorkGrantRootRevokeSchema,
   type WorkflowGrantRequest,
 } from '@kilocode/uts-contracts';
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { captureException } from '@sentry/nextjs';
+import {
+  db,
+  type DrizzleConnection,
+  type DrizzleTransaction,
+} from '@kilocode/web-shared/lib/drizzle';
 import { stsCallerToken, stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import {
@@ -59,12 +64,187 @@ const workScopes = {
   ],
 } satisfies Record<Purpose, WorkflowGrantRequest['scopes']>;
 
-type Target = z.infer<typeof WorkGrantRootRevokeSchema>['target'];
+export type WorkGrantTarget = z.infer<typeof WorkGrantRootRevokeSchema>['target'];
+export type EnrolledWorkGrant = { id: string; authorizer: string };
+export type PreEnrolledWorkGrants = Map<WorkGrantTarget, EnrolledWorkGrant>;
 export type EnrollWorkGrant = (
-  target: Target,
-  tx: DrizzleTransaction
-) => Promise<{ id: string; authorizer: string }>;
-export type DesiredWorkGrant = { target: Target; integrationId: string; authorize: boolean };
+  target: WorkGrantTarget,
+  tx?: DrizzleTransaction
+) => Promise<EnrolledWorkGrant>;
+export type DesiredWorkGrant = {
+  target: WorkGrantTarget;
+  integrationId: string;
+  authorize: boolean;
+};
+
+export class MissingPreEnrolledWorkGrantsError extends Error {
+  constructor(readonly targets: readonly WorkGrantTarget[]) {
+    super(`Work grants were not pre-enrolled for: ${targets.join(', ')}`);
+    this.name = 'MissingPreEnrolledWorkGrantsError';
+  }
+}
+
+/**
+ * Signals that a caller-owned transaction found work grants that were not pre-enrolled. The
+ * transaction must roll back; the caller enrolls the missing grants outside any transaction
+ * (`enroll`) and retries the transaction once.
+ */
+export class RetryableWorkGrantEnrollmentError extends MissingPreEnrolledWorkGrantsError {
+  constructor(
+    targets: readonly WorkGrantTarget[],
+    readonly enroll: () => Promise<void>
+  ) {
+    super(targets);
+    this.name = 'RetryableWorkGrantEnrollmentError';
+  }
+}
+
+function workGrantRetirement(
+  target: WorkGrantTarget,
+  grant: EnrolledWorkGrant
+): WorkGrantRetirement {
+  return { grant_id: grant.id, target, authorizer_id: grant.authorizer };
+}
+
+export function unusedPreEnrolledWorkGrants(
+  preEnrolled: PreEnrolledWorkGrants,
+  used: ReadonlySet<WorkGrantTarget>
+): WorkGrantRetirement[] {
+  const retirements: WorkGrantRetirement[] = [];
+  for (const [target, grant] of preEnrolled) {
+    if (!used.has(target)) retirements.push(workGrantRetirement(target, grant));
+  }
+  return retirements;
+}
+
+export async function recordWorkGrantRetirements(
+  retirements: readonly WorkGrantRetirement[],
+  { backoff = false }: { backoff?: boolean } = {}
+): Promise<void> {
+  if (!retirements.length) return;
+  await db
+    .insert(work_grant_root_retirements)
+    .values(
+      backoff
+        ? retirements.map(retirement => ({
+            ...retirement,
+            due_at: sql`now() + interval '1 hour'`,
+          }))
+        : [...retirements]
+    )
+    .onConflictDoNothing();
+}
+
+async function publishUnusedWorkGrantRetirements(
+  retirements: readonly WorkGrantRetirement[]
+): Promise<void> {
+  if (!retirements.length) return;
+  const targets = retirements.map(retirement => retirement.target);
+  let recorded = true;
+  try {
+    await recordWorkGrantRetirements(retirements);
+  } catch (error) {
+    recorded = false;
+    console.warn('Could not record unused pre-enrolled work-grant retirements', error);
+    captureException(error, {
+      tags: { operation: 'unattended-work-grants', step: 'record-unused-retirement' },
+      extra: { targets },
+    });
+  }
+  try {
+    const failed = await publishWorkGrantRetirementsDetailed(retirements, recorded);
+    if (failed.length) {
+      if (!recorded) {
+        // The outbox insert failed and the revoke failed too: retry recording the failed
+        // retirements so the drain can retry them instead of losing the live grant.
+        try {
+          await recordWorkGrantRetirements(failed, { backoff: true });
+          recorded = true;
+        } catch (error) {
+          console.warn('Could not record failed unused work-grant retirements', error);
+          captureException(error, {
+            tags: { operation: 'unattended-work-grants', step: 'record-unused-retirement' },
+            extra: { targets: failed.map(retirement => retirement.target) },
+          });
+        }
+      }
+      captureException(new Error('Could not publish unused pre-enrolled work-grant retirements'), {
+        tags: { operation: 'unattended-work-grants', step: 'publish-unused-retirement' },
+        extra: {
+          failed: failed.length,
+          recorded,
+          targets: failed.map(retirement => retirement.target),
+        },
+      });
+    }
+  } catch (error) {
+    console.warn('Could not publish unused pre-enrolled work-grant retirements', error);
+    captureException(error, {
+      tags: { operation: 'unattended-work-grants', step: 'publish-unused-retirement' },
+      extra: { recorded, targets },
+    });
+  }
+}
+
+export async function enrollWorkGrants(
+  enroll: EnrollWorkGrant,
+  targets: readonly WorkGrantTarget[]
+): Promise<PreEnrolledWorkGrants> {
+  const unique = [...new Set(targets)];
+  const settled = await Promise.allSettled(
+    unique.map(async target => ({ target, grant: await enroll(target) }))
+  );
+  const enrolled: PreEnrolledWorkGrants = new Map();
+  let firstFailure: PromiseRejectedResult | undefined;
+  for (const result of settled) {
+    if (result.status === 'fulfilled') {
+      enrolled.set(result.value.target, result.value.grant);
+    } else {
+      firstFailure ??= result;
+    }
+  }
+  if (firstFailure) {
+    await publishUnusedWorkGrantRetirements(unusedPreEnrolledWorkGrants(enrolled, new Set()));
+    throw firstFailure.reason;
+  }
+  return enrolled;
+}
+
+export async function addPreEnrolledWorkGrants(
+  enroll: EnrollWorkGrant,
+  preEnrolled: PreEnrolledWorkGrants,
+  targets: readonly WorkGrantTarget[]
+): Promise<void> {
+  const missing = targets.filter(target => !preEnrolled.has(target));
+  if (!missing.length) return;
+  const added = await enrollWorkGrants(enroll, missing);
+  for (const [target, grant] of added) preEnrolled.set(target, grant);
+}
+
+export async function retireUnusedWorkGrants(
+  preEnrolled: PreEnrolledWorkGrants,
+  used: ReadonlySet<WorkGrantTarget>
+): Promise<void> {
+  await publishUnusedWorkGrantRetirements(unusedPreEnrolledWorkGrants(preEnrolled, used));
+}
+
+export async function committedPreEnrolledTargets(
+  tx: Pick<DrizzleConnection, 'select'>,
+  configId: string,
+  preEnrolled: PreEnrolledWorkGrants
+): Promise<Set<WorkGrantTarget>> {
+  const used = new Set<WorkGrantTarget>();
+  if (preEnrolled.size === 0) return used;
+  const [row] = await tx
+    .select({ state: agent_configs.runtime_state })
+    .from(agent_configs)
+    .where(eq(agent_configs.id, configId));
+  const active = workGrantRuntimeSchema.parse(row?.state ?? {})[activeKey];
+  for (const [target, grant] of preEnrolled) {
+    if (active[target] === grant.id) used.add(target);
+  }
+  return used;
+}
 
 function unavailable() {
   return new TRPCError({
@@ -77,16 +257,32 @@ function unauthorized() {
   return new TRPCError({ code: 'UNAUTHORIZED', message: 'Sign in again to authorize automation.' });
 }
 
+async function readWorkGrantAuthorizer(
+  connection: DrizzleConnection,
+  userId: string,
+  lock: boolean
+): Promise<void> {
+  const query = connection
+    .select({ blockedReason: kilocode_users.blocked_reason })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, userId));
+  const [user] = lock ? await query.for('share') : await query;
+  if (!user || isGoneOrDeletingBlockedReason(user.blockedReason)) throw unauthorized();
+}
+
 export async function lockWorkGrantAuthorizer(
   tx: DrizzleTransaction,
   userId: string
 ): Promise<void> {
-  const [user] = await tx
-    .select({ blockedReason: kilocode_users.blocked_reason })
-    .from(kilocode_users)
-    .where(eq(kilocode_users.id, userId))
-    .for('share');
-  if (!user || isGoneOrDeletingBlockedReason(user.blockedReason)) throw unauthorized();
+  await readWorkGrantAuthorizer(tx, userId, true);
+}
+
+/** Unlocked preflight read used only to reject an authorizer before pre-enrolling grants. */
+export async function previewWorkGrantAuthorizer(
+  connection: DrizzleConnection,
+  userId: string
+): Promise<void> {
+  await readWorkGrantAuthorizer(connection, userId, false);
 }
 
 export function workGrantEnrollment(
@@ -137,14 +333,15 @@ export function workGrantEnrollment(
   };
 }
 
-export async function lockWorkGrantIntegration(
-  tx: DrizzleTransaction,
+async function readWorkGrantIntegration(
+  connection: DrizzleConnection,
   integrationId: string,
   owner: { type: 'user' | 'org'; id: string },
   platform: string,
-  purpose: Purpose
+  purpose: Purpose,
+  lock: boolean
 ) {
-  const [integration] = await tx
+  const query = connection
     .select()
     .from(platform_integrations)
     .where(
@@ -159,12 +356,12 @@ export async function lockWorkGrantIntegration(
           ? eq(platform_integrations.owned_by_organization_id, owner.id)
           : eq(platform_integrations.owned_by_user_id, owner.id)
       )
-    )
-    .for('update');
+    );
+  const [integration] = lock ? await query.for('update') : await query;
   if (!integration || platform !== 'github') return integration ?? null;
 
   // After a lock wait, a new statement sees the repository snapshot committed by the writer.
-  const [canonical] = await tx
+  const [canonical] = await connection
     .select({ repositories: github_app_installations.repositories })
     .from(platform_integrations)
     .innerJoin(
@@ -187,14 +384,41 @@ export async function lockWorkGrantIntegration(
   return canonical ? { ...integration, repositories: canonical.repositories } : null;
 }
 
+export async function lockWorkGrantIntegration(
+  tx: DrizzleTransaction,
+  integrationId: string,
+  owner: { type: 'user' | 'org'; id: string },
+  platform: string,
+  purpose: Purpose
+) {
+  return readWorkGrantIntegration(tx, integrationId, owner, platform, purpose, true);
+}
+
+/** Unlocked preflight read used only to pre-enroll grants before a transaction. */
+export async function previewWorkGrantIntegration(
+  connection: DrizzleConnection,
+  integrationId: string,
+  owner: { type: 'user' | 'org'; id: string },
+  platform: string,
+  purpose: Purpose
+) {
+  return readWorkGrantIntegration(connection, integrationId, owner, platform, purpose, false);
+}
+
 /** Reconcile only the caller's root family while holding the row lock. */
 export async function reconcileWorkGrants(
   tx: DrizzleTransaction,
   configId: string,
   family: 'security-config:' | 'review-installation:',
   desired: readonly DesiredWorkGrant[],
-  enroll?: EnrollWorkGrant
+  enroll?: EnrollWorkGrant | PreEnrolledWorkGrants
 ): Promise<WorkGrantRetirement[]> {
+  if (enroll && typeof enroll !== 'function') {
+    const missing = desired
+      .filter(root => root.authorize && !enroll.has(root.target))
+      .map(root => root.target);
+    if (missing.length) throw new MissingPreEnrolledWorkGrantsError(missing);
+  }
   const [row] = await tx
     .select({ state: agent_configs.runtime_state })
     .from(agent_configs)
@@ -217,7 +441,9 @@ export async function reconcileWorkGrants(
   if (enroll) {
     for (const root of desired) {
       if (!root.authorize) continue;
-      const opened = await enroll(root.target, tx);
+      const opened =
+        typeof enroll === 'function' ? await enroll(root.target, tx) : enroll.get(root.target);
+      if (!opened) throw new MissingPreEnrolledWorkGrantsError([root.target]);
       active[root.target] = opened.id;
       state[integrationsKey][root.target] = root.integrationId;
       state[authorizersKey][root.target] = opened.authorizer;
@@ -252,10 +478,13 @@ export async function drainPendingWorkGrantRevocations() {
   };
 }
 
-export async function publishWorkGrantRetirements(
-  pending: readonly WorkGrantRetirement[]
-): Promise<number> {
-  const settled = await Promise.allSettled(pending.map(grant => revokePendingWorkGrants([grant])));
+async function publishWorkGrantRetirementsDetailed(
+  pending: readonly WorkGrantRetirement[],
+  outboxRecorded = true
+): Promise<WorkGrantRetirement[]> {
+  const settled = await Promise.allSettled(
+    pending.map(grant => revokePendingWorkGrants([grant], { outboxRecorded }))
+  );
   const failed = pending.filter((_, i) => settled[i].status === 'rejected');
   if (failed.length) {
     await db
@@ -269,11 +498,18 @@ export async function publishWorkGrantRetirements(
       )
       .catch(() => console.warn('Could not back off pending work-grant retirements'));
   }
-  return failed.length;
+  return failed;
+}
+
+export async function publishWorkGrantRetirements(
+  pending: readonly WorkGrantRetirement[]
+): Promise<number> {
+  return (await publishWorkGrantRetirementsDetailed(pending)).length;
 }
 
 export async function revokePendingWorkGrants(
-  pending: readonly WorkGrantRetirement[]
+  pending: readonly WorkGrantRetirement[],
+  { outboxRecorded = true }: { outboxRecorded?: boolean } = {}
 ): Promise<void> {
   if (pending.length === 0) return;
 
@@ -305,10 +541,12 @@ export async function revokePendingWorkGrants(
       }
       if (response.status === 404) {
         // An acknowledged terminal authority version means the issuer already cascaded this author's grant.
-        await db.delete(work_grant_root_retirements).where(
-          and(
-            exactRetirement,
-            sql`EXISTS (
+        const cascaded = await db
+          .delete(work_grant_root_retirements)
+          .where(
+            and(
+              exactRetirement,
+              sql`EXISTS (
           SELECT FROM ${uts_web_authority_versions} v
           WHERE v.stream = 'user' AND v.subject = ${work_grant_root_retirements.authorizer_id}
             AND v.deleted AND NOT EXISTS (
@@ -316,14 +554,17 @@ export async function revokePendingWorkGrants(
               WHERE q.stream = v.stream AND q.subject = v.subject AND q.source_version = v.source_version
             )
         )`
+            )
           )
-        );
+          .returning({ id: work_grant_root_retirements.grant_id });
+        if (cascaded.length) continue;
         const [stillPending] = await db
           .select({ id: work_grant_root_retirements.grant_id })
           .from(work_grant_root_retirements)
           .where(exactRetirement)
           .limit(1);
-        if (!stillPending) continue;
+        // Without an outbox row, a 404 cannot be trusted to mean the grant was already revoked.
+        if (!stillPending && outboxRecorded) continue;
       }
       throw unavailable();
     }

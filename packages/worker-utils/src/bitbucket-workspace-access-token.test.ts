@@ -8,14 +8,19 @@ import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_EFFECTIVE_SCOPES,
   BitbucketOAuthCredentialRowSchema,
   BitbucketWorkspaceAccessTokenCredentialRowSchema,
+  BitbucketWorkspaceAccessTokenMetadataSchema,
+  BitbucketWorkspaceWorkflowGrantMetadataSchema,
+  NonEmptyBitbucketMetadataStringSchema,
   buildBitbucketOrganizationCredentialLockKey,
   buildBitbucketWorkspaceAccessTokenAad,
   getMissingBitbucketWorkspaceAccessTokenScopes,
   getUnexpectedBitbucketWorkspaceAccessTokenScopes,
   hasBitbucketAccessTokenFamilyPrefix,
+  hasBitbucketWorkspaceDisconnectingMetadata,
   hasRequiredBitbucketWorkspaceAccessTokenScopes,
   isValidBitbucketRepositoryPaginationUrl,
   normalizeBitbucketWorkspaceAccessTokenScopes,
+  parseBitbucketWorkspaceWorkflowGrantMetadata,
 } from './bitbucket-workspace-access-token';
 
 const aadInput = {
@@ -253,5 +258,105 @@ describe('Bitbucket Workspace Access Token contract', () => {
     expect(hasBitbucketAccessTokenFamilyPrefix('ATCT-valid-looking-token')).toBe(true);
     expect(hasBitbucketAccessTokenFamilyPrefix(' ATCT-valid-looking-token')).toBe(false);
     expect(hasBitbucketAccessTokenFamilyPrefix('oauth-token')).toBe(false);
+  });
+});
+
+describe('Bitbucket workspace workflow grant metadata contract', () => {
+  const grantId = '7d4a0f8e-2c3b-4f6a-9b1d-5e8c7a6b4d21';
+
+  it('applies the same trimmed non-empty rules to workspace access-token metadata', () => {
+    expect(NonEmptyBitbucketMetadataStringSchema.safeParse('Acme').success).toBe(true);
+    expect(NonEmptyBitbucketMetadataStringSchema.safeParse(' Acme').success).toBe(false);
+    expect(NonEmptyBitbucketMetadataStringSchema.safeParse('Acme ').success).toBe(false);
+    expect(NonEmptyBitbucketMetadataStringSchema.safeParse('   ').success).toBe(false);
+    expect(
+      BitbucketWorkspaceAccessTokenMetadataSchema.safeParse({
+        displayName: 'Acme',
+        workflowGrantId: grantId,
+        workflowGrantSubjectId: 'member-1',
+      }).success
+    ).toBe(true);
+    expect(
+      BitbucketWorkspaceAccessTokenMetadataSchema.safeParse({
+        displayName: 'Acme',
+        workflowGrantId: grantId,
+        workflowGrantSubjectId: ' member-1',
+      }).success
+    ).toBe(false);
+    expect(
+      BitbucketWorkspaceWorkflowGrantMetadataSchema.safeParse({
+        workflowGrantId: grantId,
+        workflowGrantSubjectId: '   ',
+      }).success
+    ).toBe(false);
+    expect(
+      hasBitbucketWorkspaceDisconnectingMetadata({ displayName: 'Acme', disconnecting: false })
+    ).toBe(true);
+    expect(hasBitbucketWorkspaceDisconnectingMetadata([])).toBe(false);
+  });
+
+  it('parses valid bound and unenrolled metadata', () => {
+    expect(
+      parseBitbucketWorkspaceWorkflowGrantMetadata({
+        displayName: 'Acme',
+        workflowGrantId: grantId,
+        workflowGrantSubjectId: 'member-1',
+      })
+    ).toEqual({
+      workflowGrantId: grantId,
+      workflowGrantSubjectId: 'member-1',
+      hasWorkflowGrantMetadata: true,
+    });
+    expect(
+      parseBitbucketWorkspaceWorkflowGrantMetadata({
+        displayName: 'Acme',
+        workflowGrantId: grantId,
+      })
+    ).toEqual({
+      workflowGrantId: grantId,
+      workflowGrantSubjectId: null,
+      hasWorkflowGrantMetadata: true,
+    });
+    expect(parseBitbucketWorkspaceWorkflowGrantMetadata({ displayName: 'Acme' })).toEqual({
+      workflowGrantId: null,
+      workflowGrantSubjectId: null,
+      hasWorkflowGrantMetadata: false,
+    });
+    expect(parseBitbucketWorkspaceWorkflowGrantMetadata(null)).toEqual({
+      workflowGrantId: null,
+      workflowGrantSubjectId: null,
+      hasWorkflowGrantMetadata: false,
+    });
+  });
+
+  it.each([
+    [
+      'a null subject tombstone',
+      { displayName: 'Acme', workflowGrantId: grantId, workflowGrantSubjectId: null },
+    ],
+    [
+      'a whitespace-only subject',
+      { displayName: 'Acme', workflowGrantId: grantId, workflowGrantSubjectId: '   ' },
+    ],
+    [
+      'a whitespace-padded subject',
+      { displayName: 'Acme', workflowGrantId: grantId, workflowGrantSubjectId: ' member-1 ' },
+    ],
+    [
+      'a disconnecting grant',
+      { displayName: 'Acme', workflowGrantId: grantId, disconnecting: true },
+    ],
+    ['a subject-only partial binding', { displayName: 'Acme', workflowGrantSubjectId: 'member-1' }],
+    [
+      'an invalid grant id alongside a subject',
+      { displayName: 'Acme', workflowGrantId: null, workflowGrantSubjectId: 'member-1' },
+    ],
+    ['a disconnecting-only row', { displayName: 'Acme', disconnecting: false }],
+  ] as const)('fails closed for %s', (_, metadata) => {
+    expect(parseBitbucketWorkspaceWorkflowGrantMetadata(metadata)).toEqual({
+      workflowGrantId: null,
+      workflowGrantSubjectId: null,
+      hasWorkflowGrantMetadata: true,
+    });
   });
 });

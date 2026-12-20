@@ -106,11 +106,19 @@ export type EnkryptCachedScanResult = Omit<EnkryptGuardrailScanResult, 'report'>
 
 type ReadyConfig = Extract<EnkryptGuardrailConfig, { status: 'ready' }>;
 
+/** How many uncached scan calls one request may have in flight at once by default. */
+const DEFAULT_SCAN_CONCURRENCY = 4;
+
 type ScanDependencies = EnkryptDetectDependencies & {
   store: EnkryptVerdictCacheStore | null;
   /**
-   * Called with a call's cache entry as soon as the call finishes, before the next call starts, so
-   * the entry can be written while the scan goes on. The same object is also in the part's result.
+   * How many uncached scan calls one request may have in flight at once. Clamped to at least 1;
+   * defaults to `DEFAULT_SCAN_CONCURRENCY`.
+   */
+  concurrency?: number;
+  /**
+   * Called with a call's cache entry as soon as the call finishes, so the entry can be written
+   * while the scan goes on. The same object is also in the part's result.
    */
   onCacheEntry?: (entry: EnkryptVerdictCacheEntry) => void;
   /**
@@ -480,8 +488,9 @@ function sum(values: number[]): number {
 /**
  * The result of a part's calls that ran, one unit each: it blocks when any call blocks, is
  * otherwise unavailable when any call's scan is, and otherwise fails open when any call's scan
- * does. The calls run one at a time, so their latencies add up. When none of them ran, because the
- * request was blocked first, the part reports no call and gates nothing.
+ * does. Its calls' latencies are summed, so with bounded concurrency the part's `latency_ms` is
+ * total Enkrypt call time, which can exceed the elapsed time of the scan. When none of them ran,
+ * because the request was blocked first, the part reports no call and gates nothing.
  */
 function combineChunks(
   scans: EnkryptGuardrailScan[],
@@ -926,9 +935,9 @@ async function planTools(
  * its conversation, each with its own verdict cache entries. Returns one result per scanned part,
  * in tools, system, conversation order.
  *
- * Every verdict cache lookup finishes before any scan starts. The calls then run strictly one at a
- * time: Enkrypt is shared by every request of every organization, and one request holding several
- * calls in flight at once only slows the others down. They run in this order:
+ * Every verdict cache lookup finishes before any scan starts. The calls then run with bounded
+ * concurrency (`deps.concurrency`, default 4): Enkrypt is shared by every request of every
+ * organization, so one request holds only a few calls in flight at once. They start in this order:
  *
  * 1. The conversation, last unit first: earlier content was usually scanned by an earlier step of
  *    the conversation and is cached, so what is left is mostly the newest content, which is where
@@ -941,10 +950,13 @@ async function planTools(
  * Only the order of the calls changes: each part's chunk indices and cache entries follow its
  * units.
  *
- * The first call that blocks, and any cached block, stops the scan: the remaining calls are
- * skipped, neither scanned nor cached, since they cannot change the outcome. Only blocking scans
- * block. A scan the guardrail cannot run, for an invalid configuration or a missing API key, makes
- * no call, so it does not stop the others.
+ * The first call that blocks, and any cached block, stops the scan: no further call is started and
+ * the unstarted calls are skipped, neither scanned nor cached, since they cannot change the
+ * outcome. Calls already in flight finish and are cached. Only blocking scans block. A scan the
+ * guardrail cannot run, for an invalid configuration or a missing API key, makes no call, so it
+ * does not stop the others. An unexpected rejection stops the scan the same way, except that the
+ * calls already in flight only finish before the error is rethrown; their results are not recorded
+ * and no further cache entries are emitted.
  *
  * Each finished call is cached on its own, so when the deadline cuts a long conversation short, the
  * next request rescans only the calls that did not finish. Its entry goes to `deps.onCacheEntry` as
@@ -958,12 +970,16 @@ async function planTools(
  */
 export async function scanRequestWithVerdictCache(
   { parts, ...request }: EnkryptGuardrailRequest,
-  { store, onCacheEntry, onCacheHits, ...deps }: ScanDependencies
+  { store, onCacheEntry, onCacheHits, concurrency, ...deps }: ScanDependencies
 ): Promise<EnkryptCachedScanResult[]> {
   const scanDeps: EnkryptDetectDependencies = {
     ...deps,
     deadline: deps.deadline ?? AbortSignal.timeout(deps.timeoutMs),
   };
+  const requestedConcurrency = concurrency ?? DEFAULT_SCAN_CONCURRENCY;
+  const concurrencyLimit = Number.isFinite(requestedConcurrency)
+    ? Math.max(1, Math.floor(requestedConcurrency))
+    : DEFAULT_SCAN_CONCURRENCY;
   const { config } = request;
   const cache =
     store && config.status === 'ready' ? { store, config, hits: new Set<string>() } : null;
@@ -981,22 +997,61 @@ export async function scanRequestWithVerdictCache(
   const results = new Map<EnkryptGuardrailScan, EnkryptGuardrailScanResult | null>();
   const entries = new Map<EnkryptGuardrailScan, EnkryptVerdictCacheEntry>();
   let blocked = plans.some(plan => plan.cachedBlock);
-  for (const scan of scanOrder) {
-    // A scan of no text makes no call; it only reports a fully cached part.
-    if (blocked && scan.text.length > 0) {
-      results.set(scan, null);
-      continue;
+  let next = 0;
+  const failure: { stopped: boolean; error: unknown } = { stopped: false, error: undefined };
+  const fail = (error: unknown) => {
+    if (!failure.stopped) {
+      failure.stopped = true;
+      failure.error = error;
     }
-    const result = await scanRequest(scan, scanDeps);
-    results.set(scan, result);
-    blocked ||= result.verdict.action === 'block';
-    const unit = unitOfScan.get(scan);
-    const entry = unit && callCacheEntry(unit, result, cache);
-    if (entry) {
-      entries.set(scan, entry);
-      onCacheEntry?.(entry);
+  };
+  const emptyScans: Promise<void>[] = [];
+  const worker = async () => {
+    while (!failure.stopped && next < scanOrder.length) {
+      const scan = required(scanOrder[next++]);
+      // A scan of no text makes no call, never consumes a concurrency slot, and is never skipped
+      // on block; it only reports a fully cached part.
+      if (scan.text.length === 0) {
+        emptyScans.push(
+          scanRequest(scan, scanDeps).then(
+            result => {
+              results.set(scan, result);
+            },
+            error => {
+              fail(error);
+            }
+          )
+        );
+        continue;
+      }
+      if (blocked) {
+        results.set(scan, null);
+        continue;
+      }
+      const result = await scanRequest(scan, scanDeps);
+      // Another call failed while this one was in flight: drain it, but do not record or cache
+      // anything more before rejecting.
+      if (failure.stopped) continue;
+      results.set(scan, result);
+      blocked ||= result.verdict.action === 'block';
+      const unit = unitOfScan.get(scan);
+      const entry = unit && callCacheEntry(unit, result, cache);
+      if (entry) {
+        entries.set(scan, entry);
+        onCacheEntry?.(entry);
+      }
     }
-  }
+  };
+  const workers = Array.from({ length: Math.min(concurrencyLimit, scanOrder.length) }, async () => {
+    try {
+      await worker();
+    } catch (error) {
+      fail(error);
+    }
+  });
+  await Promise.all(workers);
+  await Promise.all(emptyScans);
+  if (failure.stopped) throw failure.error;
   return plans.map(plan =>
     plan.finish(
       scan => required(results.get(scan)),

@@ -181,8 +181,12 @@ function scannedText(init: RequestInit | undefined): string {
 
 function deps(
   store: EnkryptVerdictCacheStore | null,
-  respond: (text: string) => Response = () => enkryptResponse({ injection_attack: 0 })
-): EnkryptDetectDependencies & { store: EnkryptVerdictCacheStore | null } {
+  respond: (text: string) => Response = () => enkryptResponse({ injection_attack: 0 }),
+  concurrency: number | null = 1
+): EnkryptDetectDependencies & {
+  store: EnkryptVerdictCacheStore | null;
+  concurrency?: number;
+} {
   return {
     apiKey: 'test-enkrypt-key',
     fetch: jest.fn(async (_url: string, init: RequestInit) =>
@@ -192,6 +196,7 @@ function deps(
     signal: new AbortController().signal,
     maxScanCharacters: ENKRYPT_MAX_SCAN_CHARACTERS,
     store,
+    ...(concurrency === null ? {} : { concurrency }),
   };
 }
 
@@ -2113,6 +2118,194 @@ describe('scanRequestWithVerdictCache', () => {
         ...tools.map(toolText).toReversed(),
       ]);
       expect(results.map(result => result.verdict.action)).toEqual(['allow', 'allow', 'allow']);
+    });
+
+    it('bounds in-flight scans to the default concurrency and starts them in priority order', async () => {
+      let inFlight = 0;
+      let maxInFlight = 0;
+      const dependencies = deps(null, undefined, null);
+      jest.mocked(dependencies.fetch).mockImplementation(async () => {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise(resolve => setImmediate(resolve));
+        inFlight--;
+        return enkryptResponse({ injection_attack: 0 });
+      });
+
+      const results = await scanRequestWithVerdictCache(
+        makeRequest(conversation, {}, { tools, system }),
+        dependencies
+      );
+
+      expect(maxInFlight).toBe(4);
+      expect(maxInFlight).toBeGreaterThan(1);
+      expect(maxInFlight).toBeLessThanOrEqual(4);
+      expect(scannedTexts(dependencies)).toEqual([
+        ...unitTexts(conversation).toReversed(),
+        ...unitTexts(system).toReversed(),
+        ...tools.map(toolText).toReversed(),
+      ]);
+      expect(results.map(result => result.verdict.action)).toEqual(['allow', 'allow', 'allow']);
+    });
+
+    it('honors a configured concurrency and clamps it to at least one', async () => {
+      const peak = async (concurrency: number) => {
+        let inFlight = 0;
+        let maxInFlight = 0;
+        const dependencies = deps(null, undefined, concurrency);
+        jest.mocked(dependencies.fetch).mockImplementation(async () => {
+          inFlight++;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          await new Promise(resolve => setImmediate(resolve));
+          inFlight--;
+          return enkryptResponse({ injection_attack: 0 });
+        });
+        await scanRequestWithVerdictCache(makeRequest(conversation), dependencies);
+        return maxInFlight;
+      };
+
+      await expect(peak(2)).resolves.toBe(2);
+      await expect(peak(0)).resolves.toBe(1);
+      await expect(peak(-3)).resolves.toBe(1);
+    });
+
+    it('stops launching new waves on a block and skips the unstarted units', async () => {
+      const segments = Array.from({ length: 8 }, (_, index) => segment('user', `m${index}`));
+      const blocked = segments.with(7, segment('user', injection));
+      const respond = (text: string) =>
+        enkryptResponse({ injection_attack: text.includes(injection) ? 1 : 0 });
+      const dependencies = deps(memoryStore(), respond, null);
+      let inFlight = 0;
+      let maxInFlight = 0;
+      jest.mocked(dependencies.fetch).mockImplementation(async (_url, init) => {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise(resolve => setImmediate(resolve));
+        inFlight--;
+        return respond(scannedText(init));
+      });
+
+      const result = await scanConversation(makeRequest(blocked), dependencies);
+
+      expect(maxInFlight).toBe(4);
+      expect(scannedTexts(dependencies)).toEqual(
+        [7, 6, 5, 4].map(index => renderSegment(blocked[index]))
+      );
+      expect(result.verdict.action).toBe('block');
+      expect(result.report).toMatchObject({
+        decision: 'blocked',
+        chunks: 8,
+        attempts: 4,
+        calls_skipped: 4,
+        call_outcomes: { allowed: 3, flagged: 0, blocked: 1, failed: 0, not_sent: 0 },
+      });
+      const keys = keysFor(blocked);
+      expect(result.cacheEntries).toEqual([
+        ...allowed([keys[4]!, keys[5]!, keys[6]!]),
+        {
+          key: keys[7]!,
+          verdict: { action: 'block', detectors: ['injection_attack'] },
+          ttlSeconds: ENKRYPT_VERDICT_CACHE_TTL_SECONDS,
+        },
+      ]);
+    });
+
+    it('emits cache entries as calls settle and preserves result order under concurrency', async () => {
+      const segments = Array.from({ length: 6 }, (_, index) => segment('user', `m${index}`));
+      const reported: EnkryptVerdictCacheEntry[] = [];
+      const gates = new Map<string, () => void>();
+      const dependencies = deps(memoryStore(), undefined, null);
+      jest.mocked(dependencies.fetch).mockImplementation(
+        (_url: string | URL | Request, init?: RequestInit) =>
+          new Promise<Response>(resolve => {
+            gates.set(scannedText(init), () => resolve(enkryptResponse({ injection_attack: 0 })));
+          })
+      );
+
+      const pending = scanRequestWithVerdictCache(makeRequest(segments), {
+        ...dependencies,
+        onCacheEntry: entry => reported.push(entry),
+      });
+      for (let round = 0; round < 5; round++) await new Promise(resolve => setImmediate(resolve));
+      expect(gates.size).toBe(4);
+      const keys = keysFor(segments);
+
+      gates.get(renderSegment(segments[2]))!();
+      for (let round = 0; round < 5; round++) await new Promise(resolve => setImmediate(resolve));
+      expect(reported.map(entry => entry.key)).toEqual([keys[2]]);
+      gates.get(renderSegment(segments[5]))!();
+      for (let round = 0; round < 5; round++) await new Promise(resolve => setImmediate(resolve));
+      expect(reported.map(entry => entry.key)).toEqual([keys[2], keys[5]]);
+
+      for (const index of [4, 3, 1, 0]) {
+        gates.get(renderSegment(segments[index]))!();
+        for (let round = 0; round < 5; round++) await new Promise(resolve => setImmediate(resolve));
+      }
+      const results = await pending;
+      const [result] = results;
+      if (!result) throw new Error('expected a result');
+
+      expect(reported).toHaveLength(6);
+      expect(result.cacheEntries).toEqual(allowed(keys));
+    });
+
+    it('stops claiming scans after a worker rejects, drains in-flight calls, then rejects', async () => {
+      const segments = Array.from({ length: 3 }, (_, index) => segment('user', `m${index}`));
+      const [oldest, middle, newest] = segments;
+      if (!oldest || !middle || !newest) throw new Error('expected three segments');
+      const gates = new Map<string, () => void>();
+      const reported: string[] = [];
+      const dependencies = deps(memoryStore(), undefined, 2);
+      jest.mocked(dependencies.fetch).mockImplementation(
+        (_url: string | URL | Request, init?: RequestInit) =>
+          new Promise<Response>(resolve => {
+            gates.set(scannedText(init), () => resolve(enkryptResponse({ injection_attack: 0 })));
+          })
+      );
+      const flush = async () => {
+        for (let round = 0; round < 5; round++) await new Promise(resolve => setImmediate(resolve));
+      };
+      let settled = false;
+      const pending = scanRequestWithVerdictCache(makeRequest(segments), {
+        ...dependencies,
+        onCacheEntry: entry => {
+          reported.push(entry.key);
+          if (reported.length === 1) throw new Error('cache callback failed');
+        },
+      }).then(
+        () => {
+          settled = true;
+          return { error: null };
+        },
+        error => {
+          settled = true;
+          return { error };
+        }
+      );
+
+      try {
+        await flush();
+        expect([...gates.keys()]).toEqual([renderSegment(newest), renderSegment(middle)]);
+
+        gates.get(renderSegment(newest))!();
+        await flush();
+        expect(settled).toBe(false);
+        expect(gates.size).toBe(2);
+
+        gates.get(renderSegment(middle))!();
+        const outcome = await pending;
+        expect(settled).toBe(true);
+        expect(outcome.error).toBeInstanceOf(Error);
+        expect((outcome.error as Error).message).toBe('cache callback failed');
+        expect(reported).toHaveLength(1);
+        expect([...gates.keys()]).toEqual([renderSegment(newest), renderSegment(middle)]);
+        expect(gates.has(renderSegment(oldest))).toBe(false);
+      } finally {
+        for (let round = 0; round < 2; round++) {
+          for (const resolve of gates.values()) resolve();
+          await flush();
+        }
+      }
     });
 
     it('stops at a conversation block, without scanning the system prompt or the tools', async () => {

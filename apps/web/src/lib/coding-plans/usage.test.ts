@@ -26,11 +26,22 @@ jest.mock('@kilocode/web-shared/lib/redis', () => {
     set: jest.fn(),
     del: jest.fn(),
   };
-  return { redisClient, getRedisClient: async () => redisClient };
+  const replicaReadRedisClient = {
+    get: jest.fn(),
+    set: jest.fn(),
+    del: jest.fn(),
+  };
+  return {
+    redisClient,
+    replicaReadRedisClient,
+    getRedisClient: async () => redisClient,
+    getReplicaReadRedisClient: async () => replicaReadRedisClient,
+  };
 });
-const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
-  '@kilocode/web-shared/lib/redis'
-);
+const { redisClient, replicaReadRedisClient } = jest.requireMock<{
+  redisClient: RedisClient;
+  replicaReadRedisClient: RedisClient;
+}>('@kilocode/web-shared/lib/redis');
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   sentryLogger: jest.fn(() => jest.fn()),
 }));
@@ -58,7 +69,9 @@ const mockedGetAssignedCodingPlanApiKey = jest.mocked(getAssignedCodingPlanApiKe
 const mockedGetAssignedCodingPlanUsageContext = jest.mocked(getAssignedCodingPlanUsageContext);
 const mockedGetBytePlusUsage = jest.mocked(getBytePlusUsage);
 const mockedGetMiniMaxUsage = jest.mocked(getMiniMaxUsage);
-const mockedRedisGet = jest.mocked(redisClient.get);
+const mockedRedisGet = jest.mocked(replicaReadRedisClient.get);
+const mockedReplicaRedisSet = jest.mocked(replicaReadRedisClient.set);
+const mockedReplicaRedisDel = jest.mocked(replicaReadRedisClient.del);
 const mockedRedisSet = jest.mocked(redisClient.set);
 const mockedRedisDel = jest.mocked(redisClient.del);
 const originalSecretRead = globalThis.__kilocodeServerSecretRead;
@@ -77,6 +90,8 @@ beforeEach(() => {
     seatId: 'seat-id',
   });
   mockedRedisGet.mockResolvedValue(null);
+  mockedReplicaRedisSet.mockResolvedValue('OK');
+  mockedReplicaRedisDel.mockResolvedValue(1);
   mockedRedisSet.mockResolvedValue('OK');
   mockedRedisDel.mockResolvedValue(1);
 });
@@ -142,7 +157,21 @@ describe('Coding Plan usage cache', () => {
     await getCodingPlanUsageResponse('other-user-id', subscription);
 
     expect(mockedRedisDel).toHaveBeenCalledTimes(1);
+    expect(mockedReplicaRedisDel).not.toHaveBeenCalled();
     expect(mockedGetMiniMaxUsage).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads through the replica read client and invalidates malformed entries through the primary client', async () => {
+    mockedRedisGet.mockResolvedValueOnce('{}').mockResolvedValueOnce(JSON.stringify(snapshot));
+
+    await getCodingPlanUsageResponse('user-id', subscription);
+    await getCodingPlanUsageResponse('other-user-id', subscription);
+
+    expect(mockedRedisGet).toHaveBeenCalledTimes(2);
+    expect(mockedRedisDel).toHaveBeenCalledTimes(1);
+    expect(mockedReplicaRedisDel).not.toHaveBeenCalled();
+    expect(mockedRedisSet).toHaveBeenCalledTimes(1);
+    expect(mockedReplicaRedisSet).not.toHaveBeenCalled();
   });
 
   it('fails open when a successful provider response cannot be cached', async () => {

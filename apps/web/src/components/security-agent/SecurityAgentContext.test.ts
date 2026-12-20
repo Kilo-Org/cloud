@@ -88,6 +88,26 @@ describe('Security Agent navigation', () => {
     );
   });
 
+  it('keeps setup-only navigation without the annotation during query errors', () => {
+    const enabledItems = getSecurityAgentNavItems({
+      basePath,
+      showSetupOnly: true,
+      showSetupAnnotation: false,
+      isEnabled: true,
+    });
+    expect(enabledItems.map(item => item.label)).toEqual(['Audit report', 'Settings']);
+    expect(enabledItems.every(item => item.annotation === undefined)).toBe(true);
+
+    const disabledItems = getSecurityAgentNavItems({
+      basePath,
+      showSetupOnly: true,
+      showSetupAnnotation: false,
+      isEnabled: false,
+    });
+    expect(disabledItems.map(item => item.label)).toEqual(['Audit report', 'Settings']);
+    expect(disabledItems.every(item => item.annotation === undefined)).toBe(true);
+  });
+
   it('preserves configured navigation without setup annotations', () => {
     const enabledItems = getSecurityAgentNavItems({
       basePath,

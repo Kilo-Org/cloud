@@ -474,7 +474,10 @@ describe('SecurityAgentLayout', () => {
       const container = await mountLayout();
       const badge = container.querySelector('[data-connection-status]');
       expect(badge?.textContent).toBe('GitHub connected');
-      expect(container.querySelector('nav')?.textContent).not.toContain('Setup required');
+      const nav = container.querySelector('nav[aria-label="Security Agent"]');
+      expect(nav?.textContent).not.toContain('Setup required');
+      expect(nav?.textContent).not.toContain('Dashboard');
+      expect(nav?.textContent).not.toContain('Findings');
     }
   );
 
@@ -551,12 +554,15 @@ describe('SecurityAgentLayout', () => {
       const container = await mountLayout();
       const badge = container.querySelector('[data-connection-status]');
       expect(badge?.textContent).toBe('GitHub status unavailable');
+      const nav = container.querySelector('nav[aria-label="Security Agent"]');
       const auditTab = container.querySelector<HTMLAnchorElement>(
         'nav[aria-label="Security Agent"] a[href="/security-agent/audit-report"]'
       );
       expect(auditTab).not.toBeNull();
       expect(auditTab?.textContent).toBe('Audit report');
-      expect(container.querySelector('nav')?.textContent).not.toContain('Setup required');
+      expect(nav?.textContent).not.toContain('Setup required');
+      expect(nav?.textContent).not.toContain('Dashboard');
+      expect(nav?.textContent).not.toContain('Findings');
     }
   );
 

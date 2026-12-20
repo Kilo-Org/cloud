@@ -292,17 +292,19 @@ export function getSecurityAgentNavItems({
   showSetupOnly,
   isEnabled,
   canViewAuditReport = true,
+  showSetupAnnotation = showSetupOnly,
 }: {
   basePath: string;
   showSetupOnly: boolean;
   isEnabled: boolean | undefined;
   canViewAuditReport?: boolean;
+  showSetupAnnotation?: boolean;
 }): SecurityAgentNavItem[] {
   const auditReport = {
     label: 'Audit report',
     href: `${basePath}/audit-report`,
     icon: FileClock,
-    ...(showSetupOnly ? { annotation: 'Setup required' } : {}),
+    ...(showSetupAnnotation ? { annotation: 'Setup required' } : {}),
   } satisfies SecurityAgentNavItem;
   const settings = {
     label: 'Settings',
@@ -408,9 +410,8 @@ export function SecurityAgentLayout({ children }: SecurityAgentLayoutProps) {
 
   const basePath = isOrg ? `/organizations/${organizationId}/security-agent` : '/security-agent';
   const showSetupOnly =
-    !permissionError &&
-    !configError &&
-    ((!isLoadingPermission && !hasIntegration) || (!isLoadingConfig && !hasConfig));
+    (!isLoadingPermission && !hasIntegration) || (!isLoadingConfig && !hasConfig);
+  const showSetupAnnotation = showSetupOnly && !permissionError && !configError;
   const gitHubConnectionStatus = getSecurityAgentGitHubConnectionStatus({
     isLoadingPermission,
     permissionError,
@@ -424,6 +425,7 @@ export function SecurityAgentLayout({ children }: SecurityAgentLayoutProps) {
     showSetupOnly,
     isEnabled,
     canViewAuditReport,
+    showSetupAnnotation,
   });
 
   // Refresh installation mutation (only used in layout for permission alert)

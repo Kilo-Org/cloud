@@ -5,6 +5,7 @@ import {
   getSandboxAllocationInstance,
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
+import { INSUFFICIENT_CREDITS_MESSAGE } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { readSandboxV1Allowlist, sandboxV1AllowlistAdmits } from '@kilocode/uts-contracts';
@@ -701,8 +702,9 @@ export async function assertBillableBalance(
     hasOrganization: orgId !== null,
   });
   if (result.status === 402) {
-    throw new V1Failure(402, 'insufficient_credits', 'Insufficient credits: $1 minimum required');
+    throw new V1Failure(402, 'insufficient_credits', INSUFFICIENT_CREDITS_MESSAGE);
   }
+
   throw new V1Failure(503, 'balance_unavailable', 'The account balance is unavailable', {
     retryable: true,
     retryAfterSeconds: 2,

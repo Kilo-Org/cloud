@@ -2,6 +2,7 @@ import type { ToolDisplayMode } from './tool-detail-marker';
 import type { AgentBoardState } from './agent-board';
 import type { BackgroundActivityState } from './background-activity';
 import type { CloudAgentAttachments } from '@kilocode/app-shared/cloud-agent';
+import { MINIMUM_CREDIT_BALANCE_DOLLARS } from '@kilocode/app-shared/utils';
 import {
   readCloudAgentErrorFields,
   WORKSPACE_STOP_RETRY_MESSAGE,
@@ -921,9 +922,10 @@ function formatErrorDetail(err: unknown): FormattedErrorDetail {
     const { code, httpStatus } = fields;
     if (code === 'PAYMENT_REQUIRED' || httpStatus === 402)
       return {
-        message: 'Insufficient credits. Please add at least $1 to continue using Cloud Agent.',
+        message: `Insufficient credits. Please add at least $${MINIMUM_CREDIT_BALANCE_DOLLARS} to continue using Cloud Agent.`,
         code: 'insufficient-credits',
       };
+
     if (code === 'UNAUTHORIZED' || code === 'FORBIDDEN')
       return { message: 'You are not authorized to use the Cloud Agent.', code: 'not-authorized' };
     if (code === 'NOT_FOUND')

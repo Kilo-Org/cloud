@@ -14,7 +14,10 @@ import {
 } from '@kilocode/db/schema-types';
 import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
 import type { GateThreshold } from '@kilocode/app-shared/code-review';
-import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  INSUFFICIENT_CREDITS_MESSAGE,
+  UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
+} from '@kilocode/app-shared/cloud-agent-error';
 import { z } from 'zod';
 import type { EgressMode } from './egress-allowlist.js';
 import {
@@ -28,7 +31,7 @@ import {
   type GetEgressAuditResponse,
 } from './egress-audit';
 
-export { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE };
+export { INSUFFICIENT_CREDITS_MESSAGE, UNCONFIRMED_SESSION_REGISTRATION_MESSAGE };
 
 const UnconfirmedSessionRegistrationResponseSchema = z.object({
   error: z.object({

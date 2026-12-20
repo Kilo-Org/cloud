@@ -3,6 +3,7 @@ import {
   sealRuntimeAuthorization,
   RuntimeAuthorizationRevokedError,
 } from '@kilocode/worker-utils/runtime-authorization';
+import { INSUFFICIENT_CREDITS_MESSAGE } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { hasLegacyRsaProfileEnvelope } from '../kms-envelope.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
@@ -666,11 +667,7 @@ function interactionRefusal(
       });
     case 'balance':
       if (outcome.status === 402)
-        return new V1Failure(
-          402,
-          'insufficient_credits',
-          'Insufficient credits: $1 minimum required'
-        );
+        return new V1Failure(402, 'insufficient_credits', INSUFFICIENT_CREDITS_MESSAGE);
       if (outcome.status === 404) return notFound('No such chat');
       // A balance read that failed is retryable, exactly like the /v1 balance gate; the
       // interaction is still pending and the same reply can be sent again.

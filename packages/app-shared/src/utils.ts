@@ -87,9 +87,15 @@ export function firstNonEmpty(...values: (string | null | undefined)[]): string 
 
 export const MICRODOLLARS_PER_DOLLAR = 1_000_000;
 
+/** Minimum account balance, in dollars, required for billable Cloud Agent work. */
+export const MINIMUM_CREDIT_BALANCE_DOLLARS = 1;
+
 export function toMicrodollars(amount: number): number {
   return Math.round(amount * MICRODOLLARS_PER_DOLLAR);
 }
+
+/** The minimum account balance carried in microdollars, derived from the dollar threshold. */
+export const MINIMUM_CREDIT_BALANCE_MICRODOLLARS = toMicrodollars(MINIMUM_CREDIT_BALANCE_DOLLARS);
 
 export function fromMicrodollars(microdollars: number): number {
   return microdollars / MICRODOLLARS_PER_DOLLAR;

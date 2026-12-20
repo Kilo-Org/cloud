@@ -1,3 +1,5 @@
+import { MINIMUM_CREDIT_BALANCE_DOLLARS } from './utils';
+
 /**
  * The parts of a cloud-agent error that every caller (web tRPC client, mobile
  * app, internal REST fetchers) needs, read from whichever shape it arrived in.
@@ -27,6 +29,9 @@ export type CloudAgentErrorFields = {
 
 export const UNCONFIRMED_SESSION_REGISTRATION_MESSAGE =
   'Session registration could not be confirmed.';
+
+/** The 402 refusal returned when the payer is below the minimum credit balance. */
+export const INSUFFICIENT_CREDITS_MESSAGE = `Insufficient credits: $${MINIMUM_CREDIT_BALANCE_DOLLARS} minimum required`;
 
 /**
  * The organization subscription gate's sentence for a trial that passed its

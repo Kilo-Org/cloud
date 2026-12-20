@@ -1,6 +1,26 @@
 import { describe, expect, it } from 'vitest';
 
-import { readCloudAgentErrorFields, sessionReadUnavailableMessage } from './cloud-agent-error';
+import {
+  INSUFFICIENT_CREDITS_MESSAGE,
+  readCloudAgentErrorFields,
+  sessionReadUnavailableMessage,
+} from './cloud-agent-error';
+import {
+  MINIMUM_CREDIT_BALANCE_DOLLARS,
+  MINIMUM_CREDIT_BALANCE_MICRODOLLARS,
+  toMicrodollars,
+} from './utils';
+
+describe('minimum credit balance contract', () => {
+  it('derives the refusal copy and microdollar threshold from one dollar value', () => {
+    expect(INSUFFICIENT_CREDITS_MESSAGE).toBe(
+      `Insufficient credits: $${MINIMUM_CREDIT_BALANCE_DOLLARS} minimum required`
+    );
+    expect(MINIMUM_CREDIT_BALANCE_MICRODOLLARS).toBe(
+      toMicrodollars(MINIMUM_CREDIT_BALANCE_DOLLARS)
+    );
+  });
+});
 
 describe('readCloudAgentErrorFields', () => {
   it('reads code and httpStatus from data', () => {

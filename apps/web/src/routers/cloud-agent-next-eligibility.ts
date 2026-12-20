@@ -1,10 +1,11 @@
+import { MINIMUM_CREDIT_BALANCE_DOLLARS } from '@kilocode/app-shared/utils';
 import {
   buildAccessLevelEligibility,
   type AccessLevel,
   type AccessLevelEligibility,
 } from '@/lib/access-level-eligibility';
 
-export const CLOUD_AGENT_NEXT_MIN_BALANCE_DOLLARS = 1;
+export const CLOUD_AGENT_NEXT_MIN_BALANCE_DOLLARS = MINIMUM_CREDIT_BALANCE_DOLLARS;
 
 export type CloudAgentNextAccessLevel = AccessLevel;
 

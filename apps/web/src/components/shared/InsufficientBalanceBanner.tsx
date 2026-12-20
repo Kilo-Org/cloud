@@ -1,5 +1,6 @@
 'use client';
 
+import { MINIMUM_CREDIT_BALANCE_DOLLARS } from '@kilocode/app-shared/utils';
 import { AlertTriangle, Info, type LucideIcon } from 'lucide-react';
 import { Button } from '@/components/Button';
 import { cn } from '@/lib/utils';
@@ -7,7 +8,7 @@ import { setReturnUrlAndRedirect } from './InsufficientBalanceBanner.actions';
 import { usePathname, useRouter } from 'next/navigation';
 
 /** Minimum balance required to use features that require credits (in dollars) */
-export const MIN_BALANCE_DOLLARS_DEFAULT = 1;
+export const MIN_BALANCE_DOLLARS_DEFAULT = MINIMUM_CREDIT_BALANCE_DOLLARS;
 
 type ColorScheme = 'warning' | 'info';
 

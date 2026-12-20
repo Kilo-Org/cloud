@@ -1,4 +1,6 @@
 import jwt from 'jsonwebtoken';
+import { MINIMUM_CREDIT_BALANCE_DOLLARS } from '@kilocode/app-shared/utils';
+import { INSUFFICIENT_CREDITS_MESSAGE } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { DEFAULT_BACKEND_URL } from './constants.js';
 import { logger } from './logger.js';
@@ -10,8 +12,6 @@ import {
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { readCloudAgentNextSecret } from './secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-
-const MIN_BALANCE_DOLLARS = 1;
 
 /**
  * Result of balance validation - either success or failure with HTTP status.
@@ -127,8 +127,12 @@ export async function validateBalanceOnly(
     return { success: false, status: 500, message: 'Invalid balance response' };
   }
 
-  if (data.isDepleted || typeof data.balance !== 'number' || data.balance < MIN_BALANCE_DOLLARS) {
-    return { success: false, status: 402, message: 'Insufficient credits: $1 minimum required' };
+  if (
+    data.isDepleted ||
+    typeof data.balance !== 'number' ||
+    data.balance < MINIMUM_CREDIT_BALANCE_DOLLARS
+  ) {
+    return { success: false, status: 402, message: INSUFFICIENT_CREDITS_MESSAGE };
   }
 
   return { success: true };

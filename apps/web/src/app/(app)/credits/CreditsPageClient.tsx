@@ -49,7 +49,7 @@ const EXPIRY_TIMESTAMP_FORMATTER = new Intl.DateTimeFormat('en-US', {
 const HEADER_ACTIONS = (
   <Link
     href="/subscriptions"
-    className="type-body text-link hover:text-link-hover flex items-center gap-1 hover:underline"
+    className="type-body text-link hover:text-link-hover focus-visible:ring-ring/50 inline-flex min-h-control-touch w-fit items-center gap-1 rounded-md hover:underline focus-visible:ring-[3px] focus-visible:outline-none sm:min-h-0"
   >
     Manage subscriptions <ChevronRight className="size-4" />
   </Link>
@@ -196,6 +196,7 @@ function CreditsPageContent() {
                       <TableHeaderCell>Purchase date</TableHeaderCell>
                       <TableHeaderCell>Type</TableHeaderCell>
                       <TableHeaderCell>Credits added</TableHeaderCell>
+                      <TableHeaderCell>Expires</TableHeaderCell>
                       <TableHeaderCell>Invoice</TableHeaderCell>
                     </tr>
                   </thead>
@@ -210,6 +211,9 @@ function CreditsPageContent() {
                         </TableCell>
                         <TableCell>
                           <Skeleton className="group-even:bg-background h-4 w-16" />
+                        </TableCell>
+                        <TableCell>
+                          <Skeleton className="group-even:bg-background h-4 w-20" />
                         </TableCell>
                         <TableCell>
                           <Skeleton className="group-even:bg-background h-4 w-16" />
@@ -280,6 +284,9 @@ function CreditsPageContent() {
   // loads, or after it fails, would repeat the old non-expiration promise.
   const purchasedCreditTerms = purchasedCreditTermsText(paidCreditPolicy, isPaidCreditPolicyError);
   const deductionGroups = buildDeductionGroups(creditData.deductions);
+  const showPurchaseHistoryTable =
+    !isPurchaseHistoryError &&
+    (isPurchaseHistoryLoading || (purchaseHistoryData?.entries.length ?? 0) > 0);
 
   return (
     <PageLayout
@@ -413,7 +420,7 @@ function CreditsPageContent() {
                 {isPaidCreditPolicyError && (
                   <button
                     type="button"
-                    className="type-label text-link hover:text-link-hover mt-1 underline underline-offset-4"
+                    className="type-label text-link hover:text-link-hover focus-visible:ring-ring/50 mt-1 inline-flex min-h-control-touch items-center rounded-md underline underline-offset-4 focus-visible:ring-[3px] focus-visible:outline-none sm:min-h-0"
                     onClick={() => void refetchPaidCreditPolicy()}
                   >
                     Retry loading terms
@@ -465,91 +472,95 @@ function CreditsPageContent() {
             <CardDescription>Completed personal credit purchases and invoices.</CardDescription>
           </CardHeader>
           <CardContent className="p-0">
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[36rem]">
-                <thead>
-                  <tr className="bg-muted border-b">
-                    <TableHeaderCell>Purchase date</TableHeaderCell>
-                    <TableHeaderCell>Type</TableHeaderCell>
-                    <TableHeaderCell>Credits added</TableHeaderCell>
-                    <TableHeaderCell>Expires</TableHeaderCell>
-                    <TableHeaderCell>Invoice</TableHeaderCell>
-                  </tr>
-                </thead>
-                <tbody className="divide-border divide-y">
-                  {isPurchaseHistoryLoading && (
-                    <tr>
-                      <TableCell>
-                        <Skeleton className="h-4 w-20" />
-                      </TableCell>
-                      <TableCell>
-                        <Skeleton className="h-4 w-24" />
-                      </TableCell>
-                      <TableCell>
-                        <Skeleton className="h-4 w-16" />
-                      </TableCell>
-                      <TableCell>
-                        <Skeleton className="h-4 w-20" />
-                      </TableCell>
-                      <TableCell>
-                        <Skeleton className="h-4 w-20" />
-                      </TableCell>
+            {showPurchaseHistoryTable && (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[36rem]">
+                  <thead>
+                    <tr className="bg-muted border-b">
+                      <TableHeaderCell>Purchase date</TableHeaderCell>
+                      <TableHeaderCell>Type</TableHeaderCell>
+                      <TableHeaderCell>Credits added</TableHeaderCell>
+                      <TableHeaderCell>Expires</TableHeaderCell>
+                      <TableHeaderCell>Invoice</TableHeaderCell>
                     </tr>
-                  )}
-                  {purchaseHistoryData?.entries.map(entry => {
-                    const isOpeningReceipt =
-                      receiptMutation.isPending &&
-                      receiptMutation.variables?.transactionId === entry.id;
-                    return (
-                      <tr key={entry.id} className="even:bg-muted">
-                        <TableCell>{formatIsoDateString_UsaDateOnlyFormat(entry.date)}</TableCell>
+                  </thead>
+                  <tbody className="divide-border divide-y">
+                    {isPurchaseHistoryLoading && (
+                      <tr>
                         <TableCell>
-                          {entry.kind === 'auto_top_up' ? 'Automatic top-up' : 'Credit purchase'}
-                        </TableCell>
-                        <TableCell numeric>{formatMicrodollars(entry.amount_mUsd)}</TableCell>
-                        <TableCell>
-                          {entry.expiryDate
-                            ? formatExpiryTimestamp(entry.expiryDate)
-                            : 'Does not expire'}
+                          <Skeleton className="h-4 w-20" />
                         </TableCell>
                         <TableCell>
-                          {/* A pack bought in the app has no Stripe invoice: the
-                              store's own record is its receipt. */}
-                          {entry.creditSource === 'apple' ||
-                          entry.creditSource === 'google_play' ? (
-                            <span className="type-body text-muted-foreground">
-                              {entry.creditSource === 'apple'
-                                ? 'Receipt from the App Store'
-                                : 'Receipt from Google Play'}
-                            </span>
-                          ) : (
-                            <Button
-                              variant="link"
-                              className="h-auto p-0"
-                              disabled={receiptMutation.isPending}
-                              onClick={() => openReceipt(entry.id)}
-                            >
-                              {isOpeningReceipt ? (
-                                <>
-                                  <Loader2 className="size-3 animate-spin motion-reduce:animate-none" />
-                                  Opening...
-                                </>
-                              ) : (
-                                <>
-                                  View invoice <ExternalLink className="size-3" />
-                                </>
-                              )}
-                            </Button>
-                          )}
+                          <Skeleton className="h-4 w-24" />
+                        </TableCell>
+                        <TableCell>
+                          <Skeleton className="h-4 w-16" />
+                        </TableCell>
+                        <TableCell>
+                          <Skeleton className="h-4 w-20" />
+                        </TableCell>
+                        <TableCell>
+                          <Skeleton className="h-4 w-20" />
                         </TableCell>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                    )}
+                    {purchaseHistoryData?.entries.map(entry => {
+                      const isOpeningReceipt =
+                        receiptMutation.isPending &&
+                        receiptMutation.variables?.transactionId === entry.id;
+                      return (
+                        <tr key={entry.id} className="even:bg-muted">
+                          <TableCell numeric>
+                            {formatIsoDateString_UsaDateOnlyFormat(entry.date)}
+                          </TableCell>
+                          <TableCell>
+                            {entry.kind === 'auto_top_up' ? 'Automatic top-up' : 'Credit purchase'}
+                          </TableCell>
+                          <TableCell numeric>{formatMicrodollars(entry.amount_mUsd)}</TableCell>
+                          <TableCell numeric>
+                            {entry.expiryDate
+                              ? formatExpiryTimestamp(entry.expiryDate)
+                              : 'Does not expire'}
+                          </TableCell>
+                          <TableCell>
+                            {/* A pack bought in the app has no Stripe invoice: the
+                                store's own record is its receipt. */}
+                            {entry.creditSource === 'apple' ||
+                            entry.creditSource === 'google_play' ? (
+                              <span className="type-body text-muted-foreground">
+                                {entry.creditSource === 'apple'
+                                  ? 'Receipt from the App Store'
+                                  : 'Receipt from Google Play'}
+                              </span>
+                            ) : (
+                              <Button
+                                variant="link"
+                                className="h-auto p-0"
+                                disabled={receiptMutation.isPending}
+                                onClick={() => openReceipt(entry.id)}
+                              >
+                                {isOpeningReceipt ? (
+                                  <>
+                                    <Loader2 className="size-3 animate-spin motion-reduce:animate-none" />
+                                    Opening...
+                                  </>
+                                ) : (
+                                  <>
+                                    View invoice <ExternalLink className="size-3" />
+                                  </>
+                                )}
+                              </Button>
+                            )}
+                          </TableCell>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
             {isPurchaseHistoryError && (
-              <div className="flex flex-col items-center gap-3 px-6 py-8 text-center">
+              <div className="flex flex-col items-center gap-3 px-6 py-8 text-center" role="alert">
                 <p className="type-body text-destructive">Could not load purchase history.</p>
                 <Button
                   variant="outline"
@@ -560,12 +571,13 @@ function CreditsPageContent() {
                 </Button>
               </div>
             )}
-            {purchaseHistoryData?.entries.length === 0 && (
+            {!isPurchaseHistoryError && purchaseHistoryData?.entries.length === 0 && (
               <div className="type-body text-muted-foreground px-6 py-12 text-center">
                 No credit purchases yet.
               </div>
             )}
-            {purchaseHistoryData &&
+            {showPurchaseHistoryTable &&
+              purchaseHistoryData &&
               (purchaseHistoryData.previousCursor !== null ||
                 purchaseHistoryData.nextCursor !== null) && (
                 <div className="border-border flex items-center justify-end gap-2 border-t px-6 py-3">
@@ -604,20 +616,21 @@ function CreditsPageContent() {
             </CardDescription>
           </CardHeader>
           <CardContent className="p-0">
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[36rem]">
-                <thead>
-                  <tr className="bg-muted border-b">
-                    <TableHeaderCell>Date</TableHeaderCell>
-                    <TableHeaderCell>Description</TableHeaderCell>
-                    <TableHeaderCell>Type</TableHeaderCell>
-                    <TableHeaderCell align="right">Amount</TableHeaderCell>
-                  </tr>
-                </thead>
-                <CreditsDeductionRows groups={deductionGroups} />
-              </table>
-            </div>
-            {creditData.deductions.length === 0 && (
+            {deductionGroups.length > 0 ? (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[36rem]">
+                  <thead>
+                    <tr className="bg-muted border-b">
+                      <TableHeaderCell>Date</TableHeaderCell>
+                      <TableHeaderCell>Description</TableHeaderCell>
+                      <TableHeaderCell>Type</TableHeaderCell>
+                      <TableHeaderCell align="right">Amount</TableHeaderCell>
+                    </tr>
+                  </thead>
+                  <CreditsDeductionRows groups={deductionGroups} />
+                </table>
+              </div>
+            ) : (
               <div className="type-body text-muted-foreground px-6 py-12 text-center">
                 No credit deductions or adjustments yet.
               </div>

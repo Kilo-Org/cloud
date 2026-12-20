@@ -6,7 +6,7 @@
   "scripts": {
     "typecheck": "tsgo --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json packages/db/src",
-    "test": "jest"
+    "test": "NODE_ENV=test jest"
   },
   "exports": {
     ".": "./src/index.ts",

@@ -7,8 +7,8 @@
  * none, including the migration-journal guard (which reads generated files
  * only) and the spend-alert schema guard.
  *
- * To run the database-backed suites, point `POSTGRES_URL` at a migrated database
- * and run `jest --testPathIgnorePatterns /node_modules/`.
+ * To run the database-backed suites, point `POSTGRES_URL` at a migrated database;
+ * they are ignored when no database is configured.
  */
 const databaseBackedSuites = [
   '<rootDir>/src/schema.test.ts',
@@ -16,6 +16,7 @@ const databaseBackedSuites = [
   '<rootDir>/src/webhook-events-partitioning.test.ts',
   '<rootDir>/src/device-session-realtime-outbox.test.ts',
 ];
+const databaseConfigured = Boolean(process.env.POSTGRES_URL);
 
 /** @type {import('jest').Config} */
 export default {
@@ -33,5 +34,5 @@ export default {
     ],
   },
   testMatch: ['<rootDir>/src/**/*.test.ts'],
-  testPathIgnorePatterns: ['/node_modules/', ...databaseBackedSuites],
+  testPathIgnorePatterns: ['/node_modules/', ...(databaseConfigured ? [] : databaseBackedSuites)],
 };

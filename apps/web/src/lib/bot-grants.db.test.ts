@@ -7,6 +7,8 @@ import {
   organizations,
   platform_bot_grants,
   platform_integrations,
+  uts_web_authority_outbox,
+  uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import {
@@ -21,8 +23,12 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import type * as WebBrowserAuthorityModule from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import type { KiloWebClient } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
+import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { webStsDeployment } from '@/lib/internal-api-auth';
 import {
   enrollBotGrant,
+  flushPendingBotGrantRevocations,
   lookupBotGrant,
   retireInstallationBotGrants,
   revokeBotGrant,
@@ -42,6 +48,11 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
     '@kilocode/web-shared/lib/uts-bff/web-browser-authority'
   ),
   readBrowserAuthority: jest.fn(),
+}));
+
+jest.mock('@/lib/internal-api-auth', () => ({ webStsDeployment: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
+  stsServiceTokenFrom: jest.fn(),
 }));
 
 const organizationId = randomUUID();
@@ -84,11 +95,25 @@ function browserSessionSetup(): BrowserSessionSetup {
   };
 }
 
+function mockRevokeFetch(resolve: (grantId: string) => number | Promise<number>) {
+  return jest.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+    const { grant_id: grantId } = JSON.parse(String(init?.body)) as { grant_id: string };
+    return new Response(null, { status: await resolve(grantId) });
+  });
+}
+
 beforeEach(async () => {
   mockCreateWorkflowGrant.mockReset();
   mockCreateWorkflowGrant.mockResolvedValue({ kind: 'ok', value: randomUUID() });
   jest.mocked(existingBrowserSessionSetup).mockReturnValue(browserSessionSetup());
   jest.mocked(readBrowserAuthority).mockReset();
+  jest.mocked(webStsDeployment).mockResolvedValue({
+    environment: 'development',
+    issuer: STS_ISSUERS.development,
+    origin: 'https://example.test',
+  });
+  jest.mocked(stsServiceTokenFrom).mockReset();
+  jest.mocked(stsServiceTokenFrom).mockResolvedValue('fixture-service-token');
   await db.insert(kilocode_users).values(
     [owner, member].map(id => ({
       id,
@@ -128,6 +153,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  jest.restoreAllMocks();
   await db
     .delete(platform_bot_grants)
     .where(eq(platform_bot_grants.platform_integration_id, integrationId));
@@ -400,4 +426,271 @@ it('rejects a superseded grant and does not revive retired consent after unsuspe
     .where(eq(platform_integrations.id, integrationId));
   await expect(validateBotGrant({ ...ownerProof, grantId: replacement })).resolves.toBe(false);
   await expect(validateBotGrant(memberProof)).resolves.toBe(false);
+});
+
+it('clears cascade-deleted 404 revocations and unblocks the queue behind twenty poison rows', async () => {
+  const deletedUser = `oauth/${randomUUID()}`;
+  const old = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000).toISOString();
+  await db.insert(kilocode_users).values({
+    id: deletedUser,
+    google_user_email: `${deletedUser}@example.test`,
+    google_user_name: 'Deleted Bot Grant User',
+    google_user_image_url: '',
+    stripe_customer_id: `test-${deletedUser}`,
+  });
+  await db.insert(uts_web_authority_versions).values({
+    stream: 'user',
+    subject: deletedUser,
+    source_version: 1,
+    deleted: true,
+  });
+  const poisonRows = Array.from({ length: 20 }, (_, index) => {
+    const authorityDeleted = index === 19;
+    return {
+      grant_id: randomUUID(),
+      environment: 'development',
+      platform_integration_id: integrationId,
+      platform: 'slack',
+      provider_installation_id: providerInstallation,
+      provider_account_id: authorityDeleted ? 'actor-deleted-user' : null,
+      kilo_user_id: authorityDeleted ? deletedUser : null,
+      organization_id: organizationId,
+      revoked_at: old,
+      next_retire_attempt_at: old,
+    };
+  });
+  await db.insert(platform_bot_grants).values(poisonRows);
+  await db
+    .update(platform_bot_grants)
+    .set({ revoked_at: new Date(Date.now() - 60 * 60 * 1000).toISOString() })
+    .where(eq(platform_bot_grants.grant_id, memberGrant));
+  const poisonIds: string[] = poisonRows.map(row => row.grant_id);
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  mockRevokeFetch(grantId => (poisonIds.includes(grantId) ? 404 : 204));
+
+  try {
+    await flushPendingBotGrantRevocations();
+    const remainingPoison = await db
+      .select({ grant_id: platform_bot_grants.grant_id })
+      .from(platform_bot_grants)
+      .where(inArray(platform_bot_grants.grant_id, poisonIds));
+    expect(remainingPoison).toEqual([]);
+    expect(
+      await db
+        .select({ grant_id: platform_bot_grants.grant_id })
+        .from(platform_bot_grants)
+        .where(eq(platform_bot_grants.grant_id, memberGrant))
+    ).toHaveLength(1);
+    expect(warn).not.toHaveBeenCalled();
+
+    await flushPendingBotGrantRevocations();
+    expect(
+      await db
+        .select({ grant_id: platform_bot_grants.grant_id })
+        .from(platform_bot_grants)
+        .where(eq(platform_bot_grants.grant_id, memberGrant))
+    ).toEqual([]);
+    const [ownerRow] = await db
+      .select({
+        grant_id: platform_bot_grants.grant_id,
+        revoked_at: platform_bot_grants.revoked_at,
+      })
+      .from(platform_bot_grants)
+      .where(eq(platform_bot_grants.grant_id, ownerGrant));
+    expect(ownerRow).toEqual({ grant_id: ownerGrant, revoked_at: null });
+    expect(warn).not.toHaveBeenCalled();
+  } finally {
+    await db.delete(platform_bot_grants).where(eq(platform_bot_grants.kilo_user_id, deletedUser));
+    await db
+      .delete(uts_web_authority_versions)
+      .where(eq(uts_web_authority_versions.subject, deletedUser));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, deletedUser));
+  }
+});
+
+it('backs off non-cascaded 404 revocations without modifying revoked_at', async () => {
+  const pendingUser = `oauth/${randomUUID()}`;
+  const revokedAt = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+  await db.insert(kilocode_users).values({
+    id: pendingUser,
+    google_user_email: `${pendingUser}@example.test`,
+    google_user_name: 'Pending Deletion Bot Grant User',
+    google_user_image_url: '',
+    stripe_customer_id: `test-${pendingUser}`,
+  });
+  await db.insert(uts_web_authority_versions).values({
+    stream: 'user',
+    subject: pendingUser,
+    source_version: 9,
+    deleted: true,
+  });
+  await db.insert(uts_web_authority_outbox).values({
+    operation_id: randomUUID(),
+    stream: 'user',
+    subject: pendingUser,
+    source_version: 9,
+    kind: 'revoke',
+    body: { reason: 'account_deleted' },
+  });
+  await db
+    .update(platform_bot_grants)
+    .set({ revoked_at: revokedAt })
+    .where(eq(platform_bot_grants.grant_id, ownerGrant));
+  const raceGrant = randomUUID();
+  const pendingGrant = randomUUID();
+  await db.insert(platform_bot_grants).values([
+    {
+      grant_id: raceGrant,
+      environment: 'development',
+      platform_integration_id: integrationId,
+      platform: 'slack',
+      provider_installation_id: providerInstallation,
+      provider_account_id: 'actor-race',
+      kilo_user_id: null,
+      organization_id: organizationId,
+      revoked_at: revokedAt,
+      next_retire_attempt_at: revokedAt,
+    },
+    {
+      grant_id: pendingGrant,
+      environment: 'development',
+      platform_integration_id: integrationId,
+      platform: 'slack',
+      provider_installation_id: providerInstallation,
+      provider_account_id: 'actor-pending',
+      kilo_user_id: pendingUser,
+      organization_id: organizationId,
+      revoked_at: revokedAt,
+      next_retire_attempt_at: revokedAt,
+    },
+  ]);
+  const grantIds = [ownerGrant, raceGrant, pendingGrant];
+  const before = await db
+    .select({ grant_id: platform_bot_grants.grant_id, revoked_at: platform_bot_grants.revoked_at })
+    .from(platform_bot_grants)
+    .where(inArray(platform_bot_grants.grant_id, grantIds));
+  const revokedById = new Map(before.map(row => [row.grant_id, row.revoked_at]));
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  mockRevokeFetch(() => 404);
+
+  try {
+    await flushPendingBotGrantRevocations();
+    const rows = await db
+      .select({
+        grant_id: platform_bot_grants.grant_id,
+        revoked_at: platform_bot_grants.revoked_at,
+        next_retire_attempt_at: platform_bot_grants.next_retire_attempt_at,
+      })
+      .from(platform_bot_grants)
+      .where(inArray(platform_bot_grants.grant_id, grantIds));
+    expect(rows).toHaveLength(3);
+    const backedOffAfter = Date.now() + 55 * 60 * 1000;
+    for (const row of rows) {
+      expect(row.revoked_at).toBe(revokedById.get(row.grant_id));
+      expect(new Date(row.next_retire_attempt_at).getTime()).toBeGreaterThan(backedOffAfter);
+    }
+    expect(warn).toHaveBeenCalledWith('bot_grant_revoke_unavailable');
+
+    await db
+      .delete(uts_web_authority_outbox)
+      .where(eq(uts_web_authority_outbox.subject, pendingUser));
+    await db
+      .update(platform_bot_grants)
+      .set({ next_retire_attempt_at: revokedAt })
+      .where(eq(platform_bot_grants.grant_id, pendingGrant));
+    await flushPendingBotGrantRevocations();
+    expect(
+      await db
+        .select({ grant_id: platform_bot_grants.grant_id })
+        .from(platform_bot_grants)
+        .where(eq(platform_bot_grants.grant_id, pendingGrant))
+    ).toEqual([]);
+    expect(
+      await db
+        .select({ grant_id: platform_bot_grants.grant_id })
+        .from(platform_bot_grants)
+        .where(inArray(platform_bot_grants.grant_id, [ownerGrant, raceGrant]))
+    ).toHaveLength(2);
+  } finally {
+    await db
+      .delete(uts_web_authority_outbox)
+      .where(eq(uts_web_authority_outbox.subject, pendingUser));
+    await db.delete(platform_bot_grants).where(eq(platform_bot_grants.kilo_user_id, pendingUser));
+    await db
+      .delete(uts_web_authority_versions)
+      .where(eq(uts_web_authority_versions.subject, pendingUser));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, pendingUser));
+  }
+});
+
+it('backs off transient revoke failures without modifying revoked_at', async () => {
+  const revokedAt = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+  await db
+    .update(platform_bot_grants)
+    .set({ revoked_at: revokedAt })
+    .where(inArray(platform_bot_grants.grant_id, [ownerGrant, memberGrant]));
+  const before = await db
+    .select({ grant_id: platform_bot_grants.grant_id, revoked_at: platform_bot_grants.revoked_at })
+    .from(platform_bot_grants)
+    .where(inArray(platform_bot_grants.grant_id, [ownerGrant, memberGrant]));
+  const revokedById = new Map(before.map(row => [row.grant_id, row.revoked_at]));
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  mockRevokeFetch(grantId => {
+    if (grantId === ownerGrant) throw new Error('network unavailable');
+    return 503;
+  });
+
+  await flushPendingBotGrantRevocations();
+  const rows = await db
+    .select({
+      grant_id: platform_bot_grants.grant_id,
+      revoked_at: platform_bot_grants.revoked_at,
+      next_retire_attempt_at: platform_bot_grants.next_retire_attempt_at,
+    })
+    .from(platform_bot_grants)
+    .where(inArray(platform_bot_grants.grant_id, [ownerGrant, memberGrant]));
+  expect(rows).toHaveLength(2);
+  const backedOffAfter = Date.now() + 55 * 60 * 1000;
+  for (const row of rows) {
+    expect(row.revoked_at).toBe(revokedById.get(row.grant_id));
+    expect(new Date(row.next_retire_attempt_at).getTime()).toBeGreaterThan(backedOffAfter);
+  }
+  expect(warn).toHaveBeenCalledWith('bot_grant_revoke_unavailable');
+});
+
+it('warns without backing off rows when STS token acquisition fails', async () => {
+  const old = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+  const [updated] = await db
+    .update(platform_bot_grants)
+    .set({ revoked_at: old, next_retire_attempt_at: old })
+    .where(eq(platform_bot_grants.grant_id, ownerGrant))
+    .returning({ next_retire_attempt_at: platform_bot_grants.next_retire_attempt_at });
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const fetchSpy = mockRevokeFetch(() => 204);
+  jest.mocked(stsServiceTokenFrom).mockRejectedValueOnce(new Error('sts unavailable'));
+
+  await flushPendingBotGrantRevocations();
+  const [row] = await db
+    .select({ next_retire_attempt_at: platform_bot_grants.next_retire_attempt_at })
+    .from(platform_bot_grants)
+    .where(eq(platform_bot_grants.grant_id, ownerGrant));
+  expect(row?.next_retire_attempt_at).toBe(updated?.next_retire_attempt_at);
+  expect(fetchSpy).not.toHaveBeenCalled();
+  expect(warn).toHaveBeenCalledWith('bot_grant_revoke_unavailable');
+});
+
+it('does not warn when a 404 row was concurrently deleted by another worker', async () => {
+  const revokedAt = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+  await db
+    .update(platform_bot_grants)
+    .set({ revoked_at: revokedAt })
+    .where(eq(platform_bot_grants.grant_id, ownerGrant));
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  mockRevokeFetch(async grantId => {
+    await db.delete(platform_bot_grants).where(eq(platform_bot_grants.grant_id, grantId));
+    return 404;
+  });
+
+  await flushPendingBotGrantRevocations();
+  expect(warn).not.toHaveBeenCalled();
 });

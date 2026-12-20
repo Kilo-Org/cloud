@@ -930,6 +930,56 @@ describe('the credential hash lookup', () => {
     }
   });
 
+  it('answers unavailable when an SSO PAT has no connection or authority port', async () => {
+    let calls = 0;
+    const sso: SsoAuthority = async () => {
+      calls += 1;
+      return liveSso();
+    };
+    for (const row of [
+      ssoPatRow({ ssoConnectionId: null }),
+      { ...ssoPatRow(), ssoConnectionId: undefined },
+    ]) {
+      expect(
+        await lookupPatHash(HASH, async () => row, 4, lookupLimiter(), Date.now(), 'target', sso)
+      ).toEqual({ status: 'unavailable', retryAfterSeconds: 2 });
+    }
+    expect(calls).toBe(0);
+    expect(
+      await lookupPatHash(HASH, async () => ssoPatRow(), 4, lookupLimiter(), Date.now(), 'target')
+    ).toEqual({ status: 'unavailable', retryAfterSeconds: 2 });
+  });
+
+  it('ends the lookup by its deadline when the SSO authority read does not settle', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_800_000_000_000;
+      vi.setSystemTime(now);
+      const limiter = lookupLimiter();
+      const sso: SsoAuthority = () => new Promise(() => undefined);
+      const pending = lookupPatHash(
+        HASH,
+        async () => {
+          await new Promise(resolve => setTimeout(resolve, 2000));
+          return ssoPatRow();
+        },
+        1,
+        limiter,
+        now,
+        'target',
+        sso
+      );
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(limiter.leases.size).toBe(1);
+      await vi.advanceTimersByTimeAsync(PAT_LOOKUP_DEADLINE_MS - 2000);
+      expect(await pending).toEqual({ status: 'unavailable', retryAfterSeconds: 2 });
+      expect(limiter.leases.size).toBe(0);
+      expect(limiter.inflight.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('skips the SSO authority for personal and non-SSO org PATs', async () => {
     let calls = 0;
     const sso: SsoAuthority = async () => {

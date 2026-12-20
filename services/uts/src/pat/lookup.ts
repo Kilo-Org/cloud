@@ -8,7 +8,7 @@ import {
 import { type PatLookupTarget, lookupBotKey, lookupPat } from '../db/lookups';
 import type { Env } from '../env';
 import { type SsoAuthority, ssoAuthorityForConnection } from '../sso-authority/ports';
-import { originalConnectionLive } from '../subjects/selected-sso';
+import { orgAuthorityUnavailable, originalConnectionLive } from '../subjects/selected-sso';
 import { hashOfHex } from './format';
 
 /**
@@ -475,9 +475,9 @@ export function patTargetKey(target: PatLookupTarget): string {
 
 /**
  * The answer for `hash`, the lowercase-hex SHA-256 of the whole PAT. When a PAT was minted under
- * a WorkOS SSO connection and an SSO authority port is supplied, the connection must still be
- * live; a disabled, deleted, misconfigured, or rotated connection answers `not_found`, and an
- * authority read that cannot answer fails closed as retryable.
+ * a WorkOS SSO connection, that connection must still be live and its authority port present;
+ * a disabled, deleted, misconfigured, or rotated connection answers `not_found`, and an
+ * authority read that cannot answer within the lookup budget answers retryable unavailable.
  */
 export async function lookupPatHash(
   hash: string,
@@ -488,21 +488,32 @@ export async function lookupPatHash(
   targetKey?: string,
   ssoAuthority?: SsoAuthority
 ): Promise<UtsPatLookupResult> {
-  const checkedStore: PatLookupStore =
-    ssoAuthority === undefined
-      ? store
-      : async (hashBytes, deadlineMs) => {
-          const row = await store(hashBytes, deadlineMs);
-          const connection = row?.ssoConnectionId ?? null;
-          if (row === null || connection === null) return row;
-          const sessionSso = await ssoAuthorityForConnection(ssoAuthority, connection);
-          return originalConnectionLive(sessionSso, {
-            connection,
-            organization: row.ssoOrg ?? null,
-          })
-            ? row
-            : null;
-        };
+  const checkedStore: PatLookupStore = async (hashBytes, deadlineMs) => {
+    const budgetMs = lookupBudgetMs(deadlineMs);
+    const deadlineAt = Date.now() + budgetMs;
+    const row = await store(hashBytes, budgetMs);
+    if (row === null) return null;
+    const connection = row.ssoConnectionId ?? null;
+    const organization = row.ssoOrg ?? null;
+    if (connection === null) {
+      if (organization !== null) orgAuthorityUnavailable();
+      return row;
+    }
+    if (ssoAuthority === undefined) orgAuthorityUnavailable();
+    const remainingMs = deadlineAt - Date.now();
+    if (remainingMs <= 0) throw lookupDeadlineError();
+    const timedOut = Promise.withResolvers<never>();
+    const timer = setTimeout(() => timedOut.reject(lookupDeadlineError()), remainingMs);
+    try {
+      const sessionSso = await Promise.race([
+        ssoAuthorityForConnection(ssoAuthority, connection),
+        timedOut.promise,
+      ]);
+      return originalConnectionLive(sessionSso, { connection, organization }) ? row : null;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   const answer = await lookupHash(
     'pat_lookup',
     hash,

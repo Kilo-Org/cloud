@@ -1,7 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
 import { z } from 'zod';
-import { awsRegionSchema } from '@kilocode/worker-utils/aws-byoc';
-import { awsEc2AccountIdSchema } from '@kilocode/worker-utils/aws-ec2';
 import {
   AWS_STACK_PROXY_EGRESS_DIAGNOSTICS_MIN_PROTOCOL_VERSION,
   AWS_STACK_PROXY_FRESHNESS_MS,
@@ -10,9 +8,11 @@ import {
   awsStackProxyGrantSchema,
   awsStackProxyInstallationIdSchema,
   awsStackProxyMessageSchema,
+  awsStackProxyStackSchema,
   awsStackProxySupportsGitSigning,
   type AwsStackProxyGrant,
   type AwsStackProxyMessage,
+  type AwsStackProxyStack,
   type AwsStackProxyWorkerMessage,
 } from '@kilocode/worker-utils/aws-stack-proxy';
 import type { AwsProxyStatus } from '@kilocode/worker-utils/aws-onboarding-api';
@@ -24,6 +24,8 @@ import { markRetryable } from '../utils/retryable-registry.js';
 import { logger } from '../logger.js';
 import type { Env } from '../types.js';
 import { answerStackProxyRequest } from './stack-proxy-requests.js';
+
+export type { AwsStackProxyStack } from '@kilocode/worker-utils/aws-stack-proxy';
 
 const LINK_TAG = 'link';
 /**
@@ -47,10 +49,6 @@ const DELETE_BATCH = 128;
 const EXPIRY_MARGIN_MS = 5_000;
 const CLOSE = { protocol: 4400, unauthorized: 4401, replaced: 4409, unavailable: 4503 } as const;
 
-const stackSchema = z
-  .object({ region: awsRegionSchema, accountId: awsEc2AccountIdSchema })
-  .strict();
-export type AwsStackProxyStack = z.infer<typeof stackSchema>;
 const revocationSchema = z.object({ requestedAt: z.number().int().nonnegative() });
 const disconnectedSchema = z.object({ at: z.number().int().nonnegative() });
 const activeLinkSchema = z
@@ -280,7 +278,7 @@ export class AwsStackProxy extends DurableObject<Env> {
    * the marker stays, so no later call restores authority. A fresh setup uses a new installation.
    */
   async configure(stack: AwsStackProxyStack): Promise<boolean> {
-    const next = stackSchema.parse(stack);
+    const next = awsStackProxyStackSchema.parse(stack);
     const current = await this.stackAuthority();
     if (current && JSON.stringify(current) === JSON.stringify(next)) return true;
     // The marker check and the authority write must commit together: a disconnect that runs
@@ -315,8 +313,15 @@ export class AwsStackProxy extends DurableObject<Env> {
 
   /** A snapshot alone cannot prove that the proxy has applied it. */
   async releaseHealth(account: string, region: string) {
+    const requested = awsStackProxyStackSchema.safeParse({ accountId: account, region });
+    if (!requested.success) return null;
     const stack = await this.stackAuthority();
-    if (!stack || stack.accountId !== account || stack.region !== region) return null;
+    if (
+      !stack ||
+      stack.accountId !== requested.data.accountId ||
+      stack.region !== requested.data.region
+    )
+      return null;
     const active = await this.loadActiveLink();
     if (!active) return null;
     const heartbeat = await this.ctx.storage.get<number>(KEYS.freshSentAt);
@@ -356,7 +361,7 @@ export class AwsStackProxy extends DurableObject<Env> {
   async grant(stack: AwsStackProxyStack, value: AwsStackProxyGrant): Promise<void> {
     const authority = await this.stackAuthority();
     if (!authority) throw new Error('AWS stack proxy is not configured');
-    if (JSON.stringify(authority) !== JSON.stringify(stackSchema.parse(stack)))
+    if (JSON.stringify(authority) !== JSON.stringify(awsStackProxyStackSchema.parse(stack)))
       throw new Error('AWS stack proxy belongs to another stack');
     const grant = awsStackProxyGrantSchema.parse(value);
     const grants = await this.loadGrants();
@@ -498,7 +503,7 @@ export class AwsStackProxy extends DurableObject<Env> {
 
   /** The stack this installation is authorized for, or undefined when never set or disconnected. */
   private async stackAuthority(): Promise<AwsStackProxyStack | undefined> {
-    const stack = stackSchema.safeParse(await this.ctx.storage.get(KEYS.stack));
+    const stack = awsStackProxyStackSchema.safeParse(await this.ctx.storage.get(KEYS.stack));
     if (!stack.success) return undefined;
     if (disconnectedSchema.safeParse(await this.ctx.storage.get(KEYS.disconnected)).success)
       return undefined;

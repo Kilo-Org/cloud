@@ -4050,6 +4050,35 @@ describe('scanRequestWithVerdictCache', () => {
       expect(batches[0]).toHaveLength(inResults.length);
       for (const entry of inResults) expect(batches[0]).toContain(entry);
     });
+
+    it('flushes collected entries when the scan aborts before its calls drain', async () => {
+      const controller = new AbortController();
+      const firstEntry = Promise.withResolvers<void>();
+      const hang = Promise.withResolvers<void>();
+      const batches: EnkryptVerdictCacheEntry[][] = [];
+      let made = 0;
+      const dependencies = deps(memoryStore());
+      dependencies.signal = controller.signal;
+      dependencies.fetch = jest.fn(async () => {
+        made += 1;
+        if (made === 1) return enkryptResponse({ injection_attack: 0 });
+        await hang.promise;
+        return enkryptResponse({ injection_attack: 0 });
+      }) as unknown as typeof fetch;
+
+      const scanning = scanRequestWithVerdictCache(makeRequest(conversation), {
+        ...dependencies,
+        onCacheEntry: () => firstEntry.resolve(),
+        onCacheEntries: entries => batches.push(entries),
+      });
+      await firstEntry.promise;
+      controller.abort();
+
+      const newestFirst = keysFor(conversation).toReversed();
+      expect(batches).toEqual([allowed([newestFirst[0]!])]);
+      hang.resolve();
+      await scanning;
+    });
   });
 });
 
@@ -4087,6 +4116,23 @@ describe('rememberRequestVerdicts', () => {
       'failed',
       'failed',
     ]);
+    expect(mockedWarnExceptInTest).toHaveBeenCalledWith(
+      '[enkrypt-guardrail] verdict cache write failed',
+      { entries: 3, failed: 2 }
+    );
+    const unknown = {
+      ...base,
+      setMany: jest.fn(async () => ['OK', 'unexpected', null]),
+    } satisfies EnkryptVerdictCacheStore;
+    await expect(rememberRequestVerdicts(entries, unknown)).resolves.toEqual([
+      'written',
+      'failed',
+      'skipped',
+    ]);
+    expect(mockedWarnExceptInTest).toHaveBeenCalledWith(
+      '[enkrypt-guardrail] verdict cache write failed',
+      { entries: 3, failed: 1 }
+    );
     const rejected = {
       ...base,
       setMany: jest.fn(async () => {

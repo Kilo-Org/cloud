@@ -540,6 +540,7 @@ describe('session creation preflight', () => {
         profileId: '123e4567-e89b-12d3-a456-426614174011',
         owner: { type: 'organization', id: organizationId },
         userId: 'user-123',
+        includePersonalDefault: true,
         repoFullName: 'acme/repo',
         platform: 'github',
       })
@@ -1911,6 +1912,33 @@ describe('user automatic git settings', () => {
       autoCommit: true,
       autoBranch: false,
     });
+  });
+
+  const orgId = 'f47ac10b-58cc-4372-a567-0e02b2c3d479';
+  it.each([
+    ['hosted CLI organization tenant', { hostedTenant: { organizationId: orgId } }],
+    ['legacy organization-bound token', { legacyTokenOrganizationId: orgId }],
+    ['UTS organization token', { utsSessionReaderOrganizationId: orgId }],
+  ])('does not apply personal defaults for a %s', async (_name, credentialContext) => {
+    await preflightSessionCreation(
+      request({
+        options: {
+          createdOnPlatform: 'cloud-agent-web',
+          kilocodeOrganizationId: orgId,
+        },
+      }),
+      { ...context, ...credentialContext },
+      'prepareSession'
+    );
+
+    expect(mergeProfileConfigurationMock).toHaveBeenCalledWith(
+      db,
+      expect.objectContaining({
+        owner: { type: 'organization', id: orgId },
+        userId: 'user-123',
+        includePersonalDefault: false,
+      })
+    );
   });
 
   it('does not apply personal defaults to an automation origin', async () => {

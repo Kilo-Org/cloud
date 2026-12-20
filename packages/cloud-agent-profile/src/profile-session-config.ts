@@ -81,6 +81,12 @@ export type MergeProfileConfigurationArgs = {
   owner: ProfileOwner;
   /** When in org context, enables selecting a personal profile and using effective default. */
   userId?: string;
+  /**
+   * Whether the effective default may be the user's personal default. Defaults
+   * to true; an organization-scoped credential sets false so only the
+   * organization default applies.
+   */
+  includePersonalDefault?: boolean;
   repoFullName?: string;
   platform?: 'github' | 'gitlab';
   /**
@@ -456,7 +462,9 @@ async function mergeProfileLayers(
     // resolution never reads one.
     const effectiveDefaultProfileId = implicit
       ? owner.type === 'organization' && userId
-        ? await getEffectiveDefaultProfileId(db, userId, owner.id)
+        ? await getEffectiveDefaultProfileId(db, userId, owner.id, {
+            includePersonalDefault: args.includePersonalDefault,
+          })
         : await getDefaultProfileId(db, owner)
       : null;
     return { explicitOverrideProfileId: null, effectiveDefaultProfileId };

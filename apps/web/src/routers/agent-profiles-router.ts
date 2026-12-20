@@ -282,13 +282,16 @@ export const agentProfilesRouter = createTRPCRouter({
           : profileService.listProfiles(db, { type: 'user', id: ctx.user.id }),
       ]);
 
-      const effectiveDefault =
-        personalProfiles.find(p => p.isDefault) ?? orgProfiles.find(p => p.isDefault);
+      const effectiveDefaultId = profileService.resolveEffectiveDefaultProfileId({
+        personalDefaultProfileId: personalProfiles.find(p => p.isDefault)?.id ?? null,
+        organizationDefaultProfileId: orgProfiles.find(p => p.isDefault)?.id ?? null,
+        includePersonalDefault: !organizationDelegated,
+      });
 
       return {
         orgProfiles: orgProfiles.map(p => ({ ...p, ownerType: 'organization' as const })),
         personalProfiles: personalProfiles.map(p => ({ ...p, ownerType: 'user' as const })),
-        effectiveDefaultId: effectiveDefault?.id ?? null,
+        effectiveDefaultId,
       };
     }),
 

@@ -139,7 +139,8 @@ async function mintDoRpcToken(
   config: UtsConfig,
   ctx: ExecutionContext,
   target: { class: string; method: string; object: string },
-  startedAt: number
+  startedAt: number,
+  generation: number
 ): Promise<string> {
   const key = await cacheFingerprint([
     target.class,
@@ -147,7 +148,6 @@ async function mintDoRpcToken(
     target.object,
     doRpcSecretSource(env),
   ]);
-  const generation = doRpcTokens.generation;
   const cached = doRpcTokens.get(key, startedAt);
   if (cached !== undefined) return cached;
   const minted = await mintDoRpcAuth(env, config, ctx, target, { nowMs: startedAt });
@@ -177,6 +177,8 @@ export async function feedCall<
   feedAuth?: unknown
 ): Promise<z.output<Schema> | Refused | { status: 'misconfigured' } | { status: 'unavailable' }> {
   const startedAt = Date.now();
+  const admissionGeneration = feedProofAdmissions.generation;
+  const tokenGeneration = doRpcTokens.generation;
   const operation: FeedRpcOperation = { entrypoint: 'FeedReads', method };
   const caller = callerOf(props);
   const feedSecrets = readFeedRpcSecretKeys(env);
@@ -196,7 +198,6 @@ export async function feedCall<
           feedAuth,
         ])
       : null;
-  const admissionGeneration = feedProofAdmissions.generation;
   const cachedAdmission =
     admissionKey === null ? undefined : feedProofAdmissions.get(admissionKey, startedAt);
   const admissionPromise =
@@ -223,7 +224,8 @@ export async function feedCall<
             method,
             object: feedRpcIdentity(config, index.data),
           },
-          startedAt
+          startedAt,
+          tokenGeneration
         )
       : null;
   if (mintPromise !== null) void mintPromise.catch(() => undefined);
@@ -247,7 +249,8 @@ export async function feedCall<
           method,
           object: feedRpcIdentity(config, index.data),
         },
-        startedAt
+        startedAt,
+        tokenGeneration
       );
     const auth = await tokenPromise;
     if (auth === 'unavailable') return { status: 'unavailable' };

@@ -4,7 +4,8 @@ import {
   mintFeedRpcProof,
   type FeedRpcOperation,
 } from '@kilocode/uts-contracts';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { invalidateDoRpcAuthCache } from '../../src/dos/rpc-auth';
 import type { Env } from '../../src/env';
 import { FeedReads, feedCall, invalidateFeedReadsAuthCaches } from '../../src/feed/reads';
 import { SignerKeys } from '../../src/signer-keys';
@@ -49,8 +50,8 @@ const CURRENT = '0123456789abcdef0123456789abcdef';
 const PREVIOUS = 'fedcba9876543210fedcba9876543210';
 const CALLER = 'uts-feed-local';
 const BUCKET_MS = 30_000;
-// Freeze near real time so module-level auth and bundle caches are not left with far-future times.
-const BUCKET_START = Math.floor(Date.now() / BUCKET_MS) * BUCKET_MS;
+// Freeze near real time so the Durable Object keys and alarms stay near wall time.
+const NOW = Date.now();
 const signerKeys = { entrypoint: 'SignerKeys', method: 'jwks' } as const;
 const head = { entrypoint: 'FeedReads', method: 'head' } as const;
 const list = { entrypoint: 'FeedReads', method: 'list' } as const;
@@ -96,13 +97,20 @@ const callerContext = (caller = CALLER) =>
   Object.assign(createExecutionContext(), { props: { caller } });
 const configuredEnv = { ...env, UTS_FEED_RPC_HMAC_KEY: CURRENT };
 
-afterEach(() => {
-  vi.restoreAllMocks();
+const resetAuthState = () => {
   invalidateFeedReadsAuthCaches();
+  invalidateDoRpcAuthCache();
   authCalls.admit = 0;
   authCalls.mint = 0;
   authGate.gate = null;
   authGate.onEnter = null;
+};
+
+beforeEach(resetAuthState);
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  resetAuthState();
 });
 
 describe('UTS feed RPC caller admission', () => {
@@ -130,9 +138,9 @@ describe('UTS feed RPC caller admission', () => {
     );
 
   it('reuses cached proof admission and DO tokens, and clears both on explicit invalidation', async () => {
-    vi.spyOn(Date, 'now').mockReturnValue(BUCKET_START);
+    vi.spyOn(Date, 'now').mockReturnValue(NOW);
     const ctx = createExecutionContext();
-    const presented = await proof(list, CURRENT, BUCKET_START);
+    const presented = await proof(list, CURRENT, NOW);
     expect(await listCall(ctx, { feedAuth: presented })).toEqual({ status: 'not_found' });
     expect(authCalls).toEqual({ admit: 1, mint: 1 });
     expect(await listCall(ctx, { feedAuth: presented })).toEqual({ status: 'not_found' });
@@ -144,25 +152,25 @@ describe('UTS feed RPC caller admission', () => {
   });
 
   it('expires cached feed admissions and DO tokens at the 30-second bucket boundary', async () => {
-    const now = vi.spyOn(Date, 'now').mockReturnValue(BUCKET_START);
+    const now = vi.spyOn(Date, 'now').mockReturnValue(NOW);
     const ctx = createExecutionContext();
-    const firstProof = await proof(list, CURRENT, BUCKET_START);
+    const firstProof = await proof(list, CURRENT, NOW);
     expect(await listCall(ctx, { feedAuth: firstProof })).toEqual({ status: 'not_found' });
     expect(authCalls).toEqual({ admit: 1, mint: 1 });
     expect(await listCall(ctx, { feedAuth: firstProof })).toEqual({ status: 'not_found' });
     expect(authCalls).toEqual({ admit: 1, mint: 1 });
 
     // The same proof stays inside the ±1 bucket tolerance, so only cache expiry forces rework.
-    now.mockReturnValue(BUCKET_START + BUCKET_MS);
+    now.mockReturnValue(NOW + BUCKET_MS);
     expect(await listCall(ctx, { feedAuth: firstProof })).toEqual({ status: 'not_found' });
     expect(authCalls).toEqual({ admit: 2, mint: 2 });
     await waitOnExecutionContext(ctx);
   });
 
   it('does not repopulate auth caches from work in flight across invalidation', async () => {
-    vi.spyOn(Date, 'now').mockReturnValue(BUCKET_START);
+    vi.spyOn(Date, 'now').mockReturnValue(NOW);
     const ctx = createExecutionContext();
-    const presented = await proof(list, CURRENT, BUCKET_START);
+    const presented = await proof(list, CURRENT, NOW);
     const gate = Promise.withResolvers<void>();
     const entered = Promise.withResolvers<void>();
     authGate.gate = gate.promise;

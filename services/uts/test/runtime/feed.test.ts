@@ -70,11 +70,13 @@ vi.mock('../../src/revocation/store', async importOriginal => {
     }) as typeof actual.readFeedEntries,
   };
 });
+import { invalidateDoRpcAuthCache } from '../../src/dos/rpc-auth';
 import { FeedLedger } from '../../src/feed/ledger';
 import {
   FEED_HEAD_OBJECT_CALL_DEADLINE_MS,
   FEED_HEAD_TOTAL_CALL_DEADLINE_MS,
   feedCall,
+  invalidateFeedReadsAuthCaches,
 } from '../../src/feed/reads';
 import {
   FEED_ALARM_INTERVAL_MS,
@@ -99,8 +101,6 @@ import { config, env } from './test-env';
  */
 
 const feedStub = (feed: number) => getFeedStub(env, config, feed);
-// Freeze near real time so the shared feed object's stored key state and alarm stay near now.
-const BUCKET_START = Math.floor(Date.now() / 30_000) * 30_000;
 
 afterEach(() => {
   feedBackfill.mode = 'real';
@@ -109,11 +109,19 @@ afterEach(() => {
   feedAuth.delayMs = 0;
   feedAuth.verifyCalls = 0;
   vi.restoreAllMocks();
+  invalidateFeedReadsAuthCaches();
+  invalidateDoRpcAuthCache();
 });
 
 describe('feed objects', () => {
   it('reuses a verified DO token within its acceptance bucket', async () => {
-    vi.spyOn(Date, 'now').mockReturnValue(BUCKET_START);
+    const previous = feedStub(0);
+    // Restart the object so a token verified by another test file cannot mask the count.
+    await runInDurableObject(previous, (_instance, state) => state.abort('test cache reset')).catch(
+      () => undefined
+    );
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(now);
     const stub = feedStub(0);
     const auth = fixtureRpcAuth('feed', 'publicKeys');
     const before = feedAuth.verifyCalls;

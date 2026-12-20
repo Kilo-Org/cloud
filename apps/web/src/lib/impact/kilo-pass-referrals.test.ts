@@ -67,6 +67,7 @@ import {
 } from '@/lib/impact/kilo-pass-referrals';
 import {
   dispatchQueuedImpactAdvocateRewardRedemptions,
+  dispatchQueuedImpactConversionReports,
   queueImpactAdvocateRewardRedemption,
 } from '@/lib/impact/referral-delivery';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -444,20 +445,68 @@ describe('Kilo Pass Impact referral conversions', () => {
       { programKey: ImpactAdvocateProgramKey.KiloPass }
     );
 
-    const report = await db.query.impact_conversion_reports.findFirst({
+    expect(mockSendImpactConversionPayload).not.toHaveBeenCalled();
+
+    const queuedReport = await db.query.impact_conversion_reports.findFirst({
       where: eq(impact_conversion_reports.conversion_id, disposition.conversionId ?? ''),
     });
-    expect(report).toEqual(
+    expect(queuedReport).toEqual(
       expect.objectContaining({
         action_tracker_id: 71659,
         order_id: expect.stringMatching(/^inv_/),
-        state: ImpactConversionReportState.Delivered,
+        state: ImpactConversionReportState.Queued,
         request_payload: expect.objectContaining({
           ItemCategory1: 'kilo-pass-tier-49-monthly',
           ItemSubTotal1: '49.00',
         }),
       })
     );
+
+    const reportSummary = await dispatchQueuedImpactConversionReports();
+    expect(reportSummary).toEqual({ claimed: 1, delivered: 1, retried: 0, failed: 0 });
+    expect(mockSendImpactConversionPayload).toHaveBeenCalledTimes(1);
+    const report = await db.query.impact_conversion_reports.findFirst({
+      where: eq(impact_conversion_reports.conversion_id, disposition.conversionId ?? ''),
+    });
+    expect(report?.state).toBe(ImpactConversionReportState.Delivered);
+  });
+
+  test('webhook processing leaves the conversion report queued for the cron outbox and deduplicates redeliveries', async () => {
+    const referrer = await insertTestUser({ created_at: '2025-12-01T00:00:00.000Z' });
+    const referee = await insertTestUser({ created_at: '2026-01-02T00:00:00.000Z' });
+    const referralCode = await insertParticipant(referrer.id);
+    await insertTouch({ userId: referee.id, type: 'referral', referralCode });
+    const subscriptionId = await insertKiloPassSubscription({ userId: referee.id });
+    const invoiceId = `inv_${randomUUID()}`;
+
+    const first = await processInvoice({ refereeId: referee.id, subscriptionId, invoiceId });
+    const second = await processPersonalKiloPassStripePaidConversion({
+      userId: referee.id,
+      kiloPassSubscriptionId: subscriptionId,
+      sourcePaymentId: invoiceId,
+      orderId: invoiceId,
+      amount: 49,
+      currencyCode: 'usd',
+      itemCategory: 'kilo-pass-tier-49-monthly',
+      itemName: 'Kilo Pass Tier 49 Monthly',
+      sourceTier: KiloPassTier.Tier49,
+      cadence: KiloPassCadence.Monthly,
+      convertedAt: new Date('2026-01-03T00:00:00.000Z'),
+    });
+
+    expect(second.conversionId).toBe(first.conversionId);
+    expect(mockSendImpactConversionPayload).not.toHaveBeenCalled();
+    const queuedReports = await db
+      .select()
+      .from(impact_conversion_reports)
+      .where(eq(impact_conversion_reports.conversion_id, first.conversionId ?? ''));
+    expect(queuedReports).toEqual([
+      expect.objectContaining({ state: ImpactConversionReportState.Queued }),
+    ]);
+
+    const summary = await dispatchQueuedImpactConversionReports();
+    expect(summary).toEqual({ claimed: 1, delivered: 1, retried: 0, failed: 0 });
+    expect(mockSendImpactConversionPayload).toHaveBeenCalledTimes(1);
   });
 
   test('affiliate sale-attributed before referral wins and is marked sale-attributed for Kilo Pass', async () => {
@@ -831,6 +880,17 @@ describe('Kilo Pass Impact referral conversions', () => {
       .where(eq(impact_referral_rewards.conversion_id, first.conversionId ?? ''));
     expect(rewards).toHaveLength(1);
     expect(rewards[0]?.beneficiary_user_id).toBe(referee.id);
+    expect(mockSendImpactConversionPayload).not.toHaveBeenCalled();
+    const queuedReports = await db
+      .select()
+      .from(impact_conversion_reports)
+      .where(eq(impact_conversion_reports.conversion_id, first.conversionId ?? ''));
+    expect(queuedReports).toEqual([
+      expect.objectContaining({ state: ImpactConversionReportState.Queued }),
+    ]);
+
+    const reportSummary = await dispatchQueuedImpactConversionReports();
+    expect(reportSummary).toEqual({ claimed: 1, delivered: 1, retried: 0, failed: 0 });
     expect(mockSendImpactConversionPayload).toHaveBeenCalledTimes(1);
   });
 
@@ -883,6 +943,14 @@ describe('Kilo Pass Impact referral conversions', () => {
       subscriptionId: retrySubscriptionId,
     });
 
+    const queuedRetryReport = await db.query.impact_conversion_reports.findFirst({
+      where: eq(impact_conversion_reports.conversion_id, retryDisposition.conversionId ?? ''),
+    });
+    expect(queuedRetryReport?.state).toBe(ImpactConversionReportState.Queued);
+    expect(mockSendImpactConversionPayload).not.toHaveBeenCalled();
+
+    const reportSummary = await dispatchQueuedImpactConversionReports();
+    expect(reportSummary).toEqual({ claimed: 1, delivered: 0, retried: 1, failed: 0 });
     const retryReport = await db.query.impact_conversion_reports.findFirst({
       where: eq(impact_conversion_reports.conversion_id, retryDisposition.conversionId ?? ''),
     });

@@ -779,42 +779,50 @@ export async function getSecurityFindingsSummary(params: {
       }
     }
 
-    const severityCounts = await db
+    const [counts] = await db
       .select({
-        severity: security_findings.severity,
-        count: count(),
+        critical:
+          sql<number>`count(*) FILTER (WHERE ${security_findings.severity} = 'critical')`.mapWith(
+            Number
+          ),
+        high: sql<number>`count(*) FILTER (WHERE ${security_findings.severity} = 'high')`.mapWith(
+          Number
+        ),
+        medium:
+          sql<number>`count(*) FILTER (WHERE ${security_findings.severity} = 'medium')`.mapWith(
+            Number
+          ),
+        low: sql<number>`count(*) FILTER (WHERE ${security_findings.severity} = 'low')`.mapWith(
+          Number
+        ),
+        open: sql<number>`count(*) FILTER (WHERE ${security_findings.status} = 'open')`.mapWith(
+          Number
+        ),
+        fixed: sql<number>`count(*) FILTER (WHERE ${security_findings.status} = 'fixed')`.mapWith(
+          Number
+        ),
+        ignored:
+          sql<number>`count(*) FILTER (WHERE ${security_findings.status} = 'ignored')`.mapWith(
+            Number
+          ),
       })
       .from(security_findings)
-      .where(and(...baseConditions))
-      .groupBy(security_findings.severity);
+      .where(and(...baseConditions));
 
-    const statusCounts = await db
-      .select({
-        status: security_findings.status,
-        count: count(),
-      })
-      .from(security_findings)
-      .where(and(...baseConditions))
-      .groupBy(security_findings.status);
-
-    const severityMap = Object.fromEntries(severityCounts.map(s => [s.severity, s.count]));
-    const statusMap = Object.fromEntries(statusCounts.map(s => [s.status, s.count]));
-
-    const total =
-      (severityMap['critical'] || 0) +
-      (severityMap['high'] || 0) +
-      (severityMap['medium'] || 0) +
-      (severityMap['low'] || 0);
+    const critical = counts?.critical ?? 0;
+    const high = counts?.high ?? 0;
+    const medium = counts?.medium ?? 0;
+    const low = counts?.low ?? 0;
 
     return {
-      total,
-      critical: severityMap['critical'] || 0,
-      high: severityMap['high'] || 0,
-      medium: severityMap['medium'] || 0,
-      low: severityMap['low'] || 0,
-      open: statusMap['open'] || 0,
-      fixed: statusMap['fixed'] || 0,
-      ignored: statusMap['ignored'] || 0,
+      total: critical + high + medium + low,
+      critical,
+      high,
+      medium,
+      low,
+      open: counts?.open ?? 0,
+      fixed: counts?.fixed ?? 0,
+      ignored: counts?.ignored ?? 0,
     };
   } catch (error) {
     captureException(error, {

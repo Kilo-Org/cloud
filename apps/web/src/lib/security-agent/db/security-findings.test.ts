@@ -11,6 +11,7 @@ import { SecurityAuditLogAction } from '@kilocode/db/schema-types';
 import type { SecurityFindingAnalysis } from '@kilocode/db/schema-types';
 import { eq, and, inArray } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import {
   buildSecurityFindingAuditHumanActor,
   buildSecurityFindingAuditSnapshot,
@@ -21,6 +22,7 @@ import {
   supersedeDuplicateFindings,
   getLastSyncTime,
   listSecurityFindings,
+  getSecurityFindingsSummary,
   deleteFindingsByRepository,
   DELETE_FINDINGS_CHUNK_SIZE,
 } from './security-findings';
@@ -1191,5 +1193,191 @@ describe('deleteFindingsByRepository', () => {
         )
       );
     expect(auditRows).toEqual([]);
+  });
+});
+
+describe('getSecurityFindingsSummary', () => {
+  it('executes a single query and returns severity and status counts across filters', async () => {
+    const user = await insertTestUser();
+    const repo = `test-org/summary-${randomUUID()}`;
+    const owner = { userId: user.id };
+
+    await upsertSecurityFinding({
+      ...makeFinding({ source_id: 'summary-critical', severity: 'critical', status: 'open' }),
+      owner,
+      repoFullName: repo,
+    });
+    await upsertSecurityFinding({
+      ...makeFinding({ source_id: 'summary-high', severity: 'high', status: 'fixed' }),
+      owner,
+      repoFullName: repo,
+    });
+    await upsertSecurityFinding({
+      ...makeFinding({ source_id: 'summary-medium', severity: 'medium', status: 'ignored' }),
+      owner,
+      repoFullName: repo,
+    });
+    await upsertSecurityFinding({
+      ...makeFinding({ source_id: 'summary-low', severity: 'low', status: 'open' }),
+      owner,
+      repoFullName: repo,
+    });
+    // Another owner's row with the same repository must not leak into the summary.
+    const otherUser = await insertTestUser();
+    await upsertSecurityFinding({
+      ...makeFinding({ source_id: 'summary-foreign', severity: 'critical', status: 'open' }),
+      owner: { userId: otherUser.id },
+      repoFullName: repo,
+    });
+
+    const querySpy = jest.spyOn(pool, 'query');
+    try {
+      const all = await getSecurityFindingsSummary({ owner, repoFullName: repo });
+      expect(querySpy).toHaveBeenCalledTimes(1);
+      expect(all).toEqual({
+        total: 4,
+        critical: 1,
+        high: 1,
+        medium: 1,
+        low: 1,
+        open: 2,
+        fixed: 1,
+        ignored: 1,
+      });
+      for (const value of Object.values(all)) {
+        expect(typeof value).toBe('number');
+        expect(Number.isInteger(value)).toBe(true);
+      }
+
+      querySpy.mockClear();
+      const openOnly = await getSecurityFindingsSummary({
+        owner,
+        repoFullName: repo,
+        status: 'open',
+      });
+      expect(querySpy).toHaveBeenCalledTimes(1);
+      expect(openOnly).toEqual({
+        total: 2,
+        critical: 1,
+        high: 0,
+        medium: 0,
+        low: 1,
+        open: 2,
+        fixed: 0,
+        ignored: 0,
+      });
+
+      querySpy.mockClear();
+      const closedOnly = await getSecurityFindingsSummary({
+        owner,
+        repoFullName: repo,
+        status: 'closed',
+      });
+      expect(querySpy).toHaveBeenCalledTimes(1);
+      expect(closedOnly).toEqual({
+        total: 2,
+        critical: 0,
+        high: 1,
+        medium: 1,
+        low: 0,
+        open: 0,
+        fixed: 1,
+        ignored: 1,
+      });
+    } finally {
+      querySpy.mockRestore();
+    }
+  });
+
+  it('returns zeros with a single query for empty result sets', async () => {
+    const user = await insertTestUser();
+    const querySpy = jest.spyOn(pool, 'query');
+    try {
+      const summary = await getSecurityFindingsSummary({
+        owner: { userId: user.id },
+        repoFullName: `test-org/missing-${randomUUID()}`,
+      });
+      expect(querySpy).toHaveBeenCalledTimes(1);
+      expect(summary).toEqual({
+        total: 0,
+        critical: 0,
+        high: 0,
+        medium: 0,
+        low: 0,
+        open: 0,
+        fixed: 0,
+        ignored: 0,
+      });
+    } finally {
+      querySpy.mockRestore();
+    }
+  });
+
+  it('keeps organization and user findings isolated', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization(`summary-org-${randomUUID()}`, user.id, 0);
+    const repo = `test-org/summary-org-${randomUUID()}`;
+
+    await upsertSecurityFinding({
+      ...makeFinding({ source_id: 'summary-user-row', severity: 'low', status: 'open' }),
+      owner: { userId: user.id },
+      repoFullName: repo,
+    });
+    await upsertSecurityFinding({
+      ...makeFinding({ source_id: 'summary-org-row', severity: 'critical', status: 'ignored' }),
+      owner: { organizationId: organization.id },
+      repoFullName: repo,
+    });
+
+    const userSummary = await getSecurityFindingsSummary({
+      owner: { userId: user.id },
+      repoFullName: repo,
+    });
+    expect(userSummary).toMatchObject({ total: 1, low: 1, open: 1, critical: 0, ignored: 0 });
+
+    const orgSummary = await getSecurityFindingsSummary({
+      owner: { organizationId: organization.id },
+      repoFullName: repo,
+    });
+    expect(orgSummary).toMatchObject({ total: 1, critical: 1, ignored: 1, low: 0, open: 0 });
+  });
+
+  it('excludes unrecognized severities from total while counting their statuses', async () => {
+    const user = await insertTestUser();
+    const repo = `test-org/summary-unknown-${randomUUID()}`;
+
+    await upsertSecurityFinding({
+      ...makeFinding({ source_id: 'summary-known', severity: 'high', status: 'fixed' }),
+      owner: { userId: user.id },
+      repoFullName: repo,
+    });
+    await pool.query(
+      `INSERT INTO security_findings (
+        owned_by_user_id, repo_full_name, source, source_id, severity,
+        package_name, package_ecosystem, title, status
+      ) VALUES ($1, $2, 'dependabot', $3, 'unknown', 'pkg', 'npm', 'Unknown severity', 'open')`,
+      [user.id, repo, `summary-unknown-${randomUUID()}`]
+    );
+
+    const summary = await getSecurityFindingsSummary({
+      owner: { userId: user.id },
+      repoFullName: repo,
+    });
+    expect(summary).toEqual({
+      total: 1,
+      critical: 0,
+      high: 1,
+      medium: 0,
+      low: 0,
+      open: 1,
+      fixed: 1,
+      ignored: 0,
+    });
+  });
+
+  it('throws for an invalid owner', async () => {
+    await expect(getSecurityFindingsSummary({ owner: {} as SecurityReviewOwner })).rejects.toThrow(
+      'Invalid owner'
+    );
   });
 });

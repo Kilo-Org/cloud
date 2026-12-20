@@ -208,7 +208,12 @@ describe('ManagerClient', () => {
   it('refuses an oversized login answer instead of buffering it whole', async () => {
     const huge = standIn(
       () => Response.json({ secret: { id: 'secret-1' } }),
-      () => new Response('x'.repeat(65 * 1024))
+      () =>
+        Response.json({
+          accessToken: 'x'.repeat(65 * 1024),
+          expiresIn: 600,
+          tokenType: 'Bearer',
+        })
     );
     expect(
       await new ManagerClient(CONFIG, signed, huge.fetcher).createIdentityStoreSecret(NAME, VALUE)

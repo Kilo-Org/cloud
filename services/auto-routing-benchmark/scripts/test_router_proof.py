@@ -67,6 +67,7 @@ class PreparedExecutionTests(unittest.TestCase):
             put(directory / "bundle/router-isolated-worker.js.map", "{}\n")
             json_put(directory / "wrangler.jsonc", {"main": str(root / self.proof.WRAPPER)})
             inputs = [root / "services/auto-routing/src/index.ts", root / self.proof.WRAPPER,
+                      root / self.proof.ISOLATION,
                       root / "node_modules/fixture-worker/index.js"]
             json_put(directory / "bundle-meta.json", {"inputs": {
                 os.path.relpath(path, directory): {"bytes": path.stat().st_size} for path in inputs
@@ -92,6 +93,7 @@ class PreparedExecutionTests(unittest.TestCase):
         json_put(root / "services/auto-routing/wrangler.jsonc", {"compatibility_date": "2026-05-15"})
         put(root / "services/auto-routing-benchmark/scripts/router-runtime.ts", "export {};\n")
         put(root / "services/auto-routing-benchmark/scripts/router-isolated-worker.ts", "export {};\n")
+        put(root / "services/auto-routing-benchmark/scripts/router-isolation.ts", "export {};\n")
         for package in ("wrangler", "fixture-worker", "miniflare", "workerd", "tsx", "zod", "jsonc-parser",
                         "@kilocode/auto-routing-contracts"):
             dependencies = {"workerd": "1.0.0"} if package == "miniflare" else {}

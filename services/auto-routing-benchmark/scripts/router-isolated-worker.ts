@@ -2,8 +2,7 @@ import app, {
   AutoRoutingDecisionCacheDO as RealDecisionCacheDO,
   AutoRoutingModeConfigDO as RealModeConfigDO,
 } from '../../auto-routing/src/index';
-
-const ISOLATION_VIOLATION_HEADER = 'x-benchmark-isolation-violations';
+import { ISOLATION_VIOLATION_HEADER } from './router-isolation';
 
 type RouterEnv = Env;
 type LocalRouterEnv = RouterEnv & { BENCHMARK_INTERNAL_TOKEN: string };

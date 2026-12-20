@@ -912,6 +912,7 @@ function createSlaMaterializationDb(options: {
   pendingDueRows?: Array<Record<string, unknown>>;
   reactivatedIds?: string[];
   insertResult?: (values: Array<Record<string, unknown>>) => Array<{ id: string }>;
+  onCandidateQuery?: () => Promise<void>;
 }) {
   const dialect = new PgDialect();
   const candidateQueries: RenderedQuery[] = [];
@@ -1023,6 +1024,7 @@ function createSlaMaterializationDb(options: {
       if (/FROM\s+"?security_findings"?(?:\s|$)/.test(rendered.sql)) {
         const index = candidateQueries.length;
         candidateQueries.push(rendered);
+        await options.onCandidateQuery?.();
         return { rows: options.candidateRowsByQuery?.[index] ?? [] };
       }
       return { rows: [] };
@@ -1415,6 +1417,38 @@ describe('SLA notification materialization', () => {
     expect(fetchMock).toHaveBeenCalledTimes(28);
   });
 
+  it('materializes enabled owners in bounded concurrent waves', async () => {
+    const ownerCount = 25;
+    const userIds = Array.from({ length: ownerCount }, (_, index) => `user-${index}`);
+    let active = 0;
+    let maxActive = 0;
+
+    const { db, candidateQueries } = createSlaMaterializationDb({
+      states: userIds.map(userId => ({
+        ownedByOrganizationId: null,
+        ownedByUserId: userId,
+        isEnabled: true,
+        config: slaConfig(),
+      })),
+      userRecipients: userIds,
+      onCandidateQuery: async () => {
+        active++;
+        maxActive = Math.max(maxActive, active);
+        await Promise.resolve();
+        active--;
+      },
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await runSecurityNotificationSweep({
+      HYPERDRIVE: { connectionString: 'postgres://worker' },
+    });
+
+    expect(candidateQueries).toHaveLength(ownerCount);
+    expect(maxActive).toBeGreaterThan(1);
+    expect(maxActive).toBeLessThanOrEqual(10);
+  });
+
   it('detects single-owner overflow from LIMIT owner cap + 1', async () => {
     const overflowCandidates = Array.from({ length: 1001 }, (_, index) => ({
       findingId: `finding-${index}`,
@@ -1449,5 +1483,136 @@ describe('SLA notification materialization', () => {
       materialized: 250,
       materializationCapReached: true,
     });
+  });
+});
+
+describe('pending ineligible notification cancellation', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.restoreAllMocks();
+  });
+
+  it('groups cancellations by reason into bounded status-guarded batches', async () => {
+    const ineligibleCount = 501;
+    const pendingRows = [
+      {
+        notificationId: 'disabled-1',
+        findingId: 'finding-disabled-1',
+        recipientUserId: 'disabled-user',
+        kind: 'new_finding',
+        status: 'pending',
+        attemptCount: 0,
+        ownedByOrganizationId: null,
+        ownedByUserId: 'disabled-user',
+        repoFullName: 'acme/api',
+        findingStatus: 'open',
+        severity: 'high',
+        slaDueAt: null,
+        ignoredReason: null,
+      },
+      ...Array.from({ length: ineligibleCount }, (_, index) => ({
+        notificationId: `ineligible-${index}`,
+        findingId: `finding-ineligible-${index}`,
+        recipientUserId: 'user-1',
+        kind: 'new_finding',
+        status: 'pending',
+        attemptCount: 0,
+        ownedByOrganizationId: null,
+        ownedByUserId: 'user-1',
+        repoFullName: 'acme/api',
+        findingStatus: 'open',
+        severity: 'high',
+        slaDueAt: null,
+        ignoredReason: null,
+      })),
+    ];
+    const allIds = new Set(pendingRows.map(row => row.notificationId));
+    const dialect = new PgDialect();
+    const cancellationUpdates: Array<{
+      values: Record<string, unknown>;
+      where: RenderedQuery;
+      matched: string[];
+    }> = [];
+    let notificationLimitCount = 0;
+
+    const notificationSelection = () => {
+      const chain = {
+        from: () => chain,
+        innerJoin: () => chain,
+        where: () => chain,
+        orderBy: () => chain,
+        limit: async () => {
+          const index = notificationLimitCount++;
+          return index === 1 ? pendingRows : [];
+        },
+      };
+      return chain;
+    };
+
+    const db = {
+      select: (fields?: Record<string, unknown>) => {
+        if (fields && 'isEnabled' in fields) {
+          return {
+            from: () => ({
+              where: async () => [
+                {
+                  ownedByOrganizationId: null,
+                  ownedByUserId: 'user-1',
+                  isEnabled: true,
+                  config: slaConfig({
+                    new_finding_notifications_enabled: false,
+                    sla_enabled: false,
+                  }),
+                },
+              ],
+            }),
+          };
+        }
+        if (fields && 'id' in fields) {
+          return {
+            from: () => ({
+              where: async () => [{ id: 'user-1' }],
+            }),
+          };
+        }
+        return notificationSelection();
+      },
+      update: () => ({
+        set: (values: Record<string, unknown>) => ({
+          where: (condition: unknown) => ({
+            returning: async () => {
+              if (values.status !== 'cancelled') return [];
+              const where = dialect.sqlToQuery(condition as never);
+              const matched = [...allIds].filter(id => where.params.includes(id));
+              cancellationUpdates.push({ values, where, matched });
+              return matched.map(id => ({ id }));
+            },
+            then: (resolve: (value: unknown) => void) => resolve(undefined),
+          }),
+        }),
+      }),
+      execute: async () => ({ rows: [] }),
+    };
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    const result = await runSecurityNotificationSweep({
+      HYPERDRIVE: { connectionString: 'postgres://worker' },
+    });
+
+    expect(result.cancelled).toBe(pendingRows.length);
+    expect(cancellationUpdates.map(update => update.matched.length)).toEqual([1, 500, 1]);
+    const disabled = cancellationUpdates[0]!;
+    expect(disabled.values.error_message).toBe('security_agent_disabled');
+    expect(disabled.matched).toEqual(['disabled-1']);
+    for (const update of cancellationUpdates) {
+      expect(update.where.sql).toMatch(
+        /"security_finding_notifications"\."status"\s+in\s+\(\$\d+,\s*\$\d+,\s*\$\d+\)/
+      );
+      expect(update.where.params).toEqual(expect.arrayContaining(['staged', 'pending', 'sending']));
+    }
+    const findingIneligible = cancellationUpdates.slice(1);
+    expect(
+      findingIneligible.every(update => update.values.error_message === 'finding_ineligible')
+    ).toBe(true);
   });
 });

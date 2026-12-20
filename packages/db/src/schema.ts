@@ -9748,6 +9748,18 @@ export const security_findings = pgTable(
     index('idx_security_findings_status').on(table.status),
     index('idx_security_findings_package').on(table.package_name),
     index('idx_security_findings_sla_due_at').on(table.sla_due_at),
+    index('idx_security_findings_org_open_sla_due_at')
+      .on(table.owned_by_organization_id, table.sla_due_at, table.id)
+      .where(
+        sql`${table.owned_by_organization_id} IS NOT NULL AND ${table.status} = 'open' AND ${table.sla_due_at} IS NOT NULL`
+      )
+      .concurrently(),
+    index('idx_security_findings_user_open_sla_due_at')
+      .on(table.owned_by_user_id, table.sla_due_at, table.id)
+      .where(
+        sql`${table.owned_by_user_id} IS NOT NULL AND ${table.status} = 'open' AND ${table.sla_due_at} IS NOT NULL`
+      )
+      .concurrently(),
     // Agent session indexes
     index('idx_security_findings_session_id').on(table.session_id),
     index('idx_security_findings_cli_session_id').on(table.cli_session_id),
@@ -9813,6 +9825,10 @@ export const security_finding_notifications = pgTable(
     index('idx_security_finding_notifications_pending')
       .on(table.next_attempt_at, table.created_at, table.id)
       .where(sql`${table.status} = 'pending'`),
+    index('idx_security_finding_notifications_pending_created_at_id')
+      .on(table.created_at, table.id)
+      .where(sql`${table.status} = 'pending'`)
+      .concurrently(),
     index('idx_security_finding_notifications_staged')
       .on(table.created_at, table.id)
       .where(sql`${table.status} = 'staged'`),

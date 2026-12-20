@@ -41,6 +41,8 @@ const DISPATCH_TIMEOUT_MS = 10_000;
 const INVALID_POLICY_RETRY_DELAY_MINUTES = 60;
 const STAGED_RECOVERY_LIMIT = 500;
 const INELIGIBLE_EVALUATION_LIMIT = 5000;
+const CANCEL_BATCH_SIZE = 500;
+const SLA_MATERIALIZATION_CONCURRENCY = 10;
 const PENDING_SELECTION_LIMIT = 250;
 const MAX_ATTEMPTS = 4;
 
@@ -444,8 +446,12 @@ async function selectNotificationRows(
   statuses: Array<'staged' | 'pending' | 'sending'>,
   limit: number
 ): Promise<NotificationFindingRow[]> {
+  const singleStatus = statuses.length === 1 ? statuses[0] : undefined;
+  const statusPredicate = singleStatus
+    ? eq(security_finding_notifications.status, singleStatus)
+    : inArray(security_finding_notifications.status, statuses);
   return selectNotificationFindings(db)
-    .where(inArray(security_finding_notifications.status, statuses))
+    .where(statusPredicate)
     .orderBy(security_finding_notifications.created_at, security_finding_notifications.id)
     .limit(limit);
 }
@@ -457,11 +463,23 @@ async function cancelIneligibleRows(
   now: Date
 ): Promise<number> {
   const rows = await selectNotificationRows(db, ['pending'], INELIGIBLE_EVALUATION_LIMIT);
-  let cancelled = 0;
+  const idsByReason = new Map<string, string[]>();
   for (const row of rows) {
     const decision = classifyNotificationEligibility(row, states, recipients, now);
-    if (decision.outcome === 'cancel') {
-      cancelled += await cancelNotification(db, row.notificationId, decision.reason);
+    if (decision.outcome !== 'cancel') continue;
+    const ids = idsByReason.get(decision.reason);
+    if (ids) ids.push(row.notificationId);
+    else idsByReason.set(decision.reason, [row.notificationId]);
+  }
+
+  let cancelled = 0;
+  for (const [reason, ids] of idsByReason) {
+    for (let offset = 0; offset < ids.length; offset += CANCEL_BATCH_SIZE) {
+      cancelled += await cancelNotifications(
+        db,
+        ids.slice(offset, offset + CANCEL_BATCH_SIZE),
+        reason
+      );
     }
   }
   return cancelled;
@@ -472,12 +490,20 @@ async function cancelNotification(
   notificationId: string,
   reason: string
 ): Promise<number> {
+  return cancelNotifications(db, [notificationId], reason);
+}
+
+async function cancelNotifications(
+  db: WorkerDb,
+  notificationIds: string[],
+  reason: string
+): Promise<number> {
   const rows = await db
     .update(security_finding_notifications)
     .set({ status: 'cancelled', claimed_at: null, error_message: reason, updated_at: sql`now()` })
     .where(
       and(
-        eq(security_finding_notifications.id, notificationId),
+        inArray(security_finding_notifications.id, notificationIds),
         inArray(security_finding_notifications.status, ['staged', 'pending', 'sending'])
       )
     )
@@ -522,25 +548,18 @@ async function materializeSlaNotifications(
     const rotation = Math.floor(now.getTime() / (60 * 60 * 1000)) % eligibleOwners.length;
     const orderedOwners = [...eligibleOwners.slice(rotation), ...eligibleOwners.slice(0, rotation)];
 
-    for (const orderedOwner of orderedOwners) {
-      const { state, recipientIds } = orderedOwner;
-      const remainingGlobal = MAX_SLA_MATERIALIZATION_PER_TICK - attempted;
-      if (remainingGlobal <= 0) {
-        capReached = true;
-        break;
-      }
-
-      const ownerCap = Math.min(MAX_SLA_MATERIALIZATION_PER_OWNER_PER_TICK, remainingGlobal);
-
+    type SlaCandidateRow = {
+      findingId: string;
+      recipientUserId: string;
+      kind: 'sla_warning' | 'sla_breach';
+      notificationId: string | null;
+      slaDueAt: string | Date;
+    };
+    const fetchSlaCandidates = (owner: (typeof orderedOwners)[number]) => {
+      const { state, recipientIds } = owner;
       const minimumSeverityRank =
         getSecurityNotificationSeverityRank(state.policy.sla_notification_min_severity) ?? -1;
-      const result = await db.execute<{
-        findingId: string;
-        recipientUserId: string;
-        kind: 'sla_warning' | 'sla_breach';
-        notificationId: string | null;
-        slaDueAt: string | Date;
-      }>(sql`
+      return db.execute<SlaCandidateRow>(sql`
         SELECT
           ${security_findings.id} AS "findingId",
           r.recipient_user_id AS "recipientUserId",
@@ -573,79 +592,99 @@ async function materializeSlaNotifications(
           AND ${security_findings.sla_due_at} <= (${nowIso}::timestamptz + (${state.policy.sla_notification_warning_days} * interval '1 day'))
           AND (n.id IS NULL OR n.status = 'cancelled')
         ORDER BY
-          CASE
-            WHEN ${security_findings.sla_due_at} <= ${nowIso}::timestamptz THEN 0
-            ELSE 1
-          END,
           ${security_findings.sla_due_at},
           ${security_findings.id},
           r.recipient_user_id
-        LIMIT ${ownerCap + 1}
+        LIMIT ${MAX_SLA_MATERIALIZATION_PER_OWNER_PER_TICK + 1}
       `);
+    };
 
-      const overflowed = result.rows.length > ownerCap;
-      const candidates = overflowed ? result.rows.slice(0, ownerCap) : result.rows;
-      if (overflowed) capReached = true;
+    let exhausted = false;
+    for (
+      let waveStart = 0;
+      waveStart < orderedOwners.length && !exhausted;
+      waveStart += SLA_MATERIALIZATION_CONCURRENCY
+    ) {
+      const wave = orderedOwners.slice(waveStart, waveStart + SLA_MATERIALIZATION_CONCURRENCY);
+      const waveResults = await Promise.all(wave.map(fetchSlaCandidates));
+      for (let waveIndex = 0; waveIndex < wave.length; waveIndex++) {
+        const orderedOwner = wave[waveIndex];
+        const result = waveResults[waveIndex];
+        if (!orderedOwner || !result) continue;
+        const { state } = orderedOwner;
+        const remainingGlobal = MAX_SLA_MATERIALIZATION_PER_TICK - attempted;
+        if (remainingGlobal <= 0) {
+          capReached = true;
+          exhausted = true;
+          break;
+        }
 
-      for (const candidate of candidates) {
-        const eligibleAt =
-          candidate.kind === 'sla_breach'
-            ? candidate.slaDueAt
-            : calculateSlaWarningBoundary(
-                candidate.slaDueAt,
-                state.policy.sla_notification_warning_days
-              );
-        recordOldestAge(
-          oldestEligibleSlaCandidateAgeMsByKind,
-          candidate.kind,
-          getAgeMs(now, eligibleAt)
+        const ownerCap = Math.min(MAX_SLA_MATERIALIZATION_PER_OWNER_PER_TICK, remainingGlobal);
+
+        const overflowed = result.rows.length > ownerCap;
+        const candidates = overflowed ? result.rows.slice(0, ownerCap) : result.rows;
+        if (overflowed) capReached = true;
+
+        for (const candidate of candidates) {
+          const eligibleAt =
+            candidate.kind === 'sla_breach'
+              ? candidate.slaDueAt
+              : calculateSlaWarningBoundary(
+                  candidate.slaDueAt,
+                  state.policy.sla_notification_warning_days
+                );
+          recordOldestAge(
+            oldestEligibleSlaCandidateAgeMsByKind,
+            candidate.kind,
+            getAgeMs(now, eligibleAt)
+          );
+        }
+
+        const cancelledIds = candidates.flatMap(candidate =>
+          candidate.notificationId ? [candidate.notificationId] : []
         );
-      }
-
-      const cancelledIds = candidates.flatMap(candidate =>
-        candidate.notificationId ? [candidate.notificationId] : []
-      );
-      if (cancelledIds.length > 0) {
-        const reactivatedRows = await db
-          .update(security_finding_notifications)
-          .set({
-            status: 'pending',
-            attempt_count: 0,
-            next_attempt_at: nowIso,
-            claimed_at: null,
-            sent_at: null,
-            error_message: null,
-            updated_at: sql`now()`,
-          })
-          .where(
-            and(
-              inArray(security_finding_notifications.id, cancelledIds),
-              eq(security_finding_notifications.status, 'cancelled')
-            )
-          )
-          .returning({ id: security_finding_notifications.id });
-        reactivated += reactivatedRows.length;
-      }
-
-      const missing = candidates.filter(candidate => candidate.notificationId === null);
-      if (missing.length > 0) {
-        const inserted = await db
-          .insert(security_finding_notifications)
-          .values(
-            missing.map(candidate => ({
-              finding_id: candidate.findingId,
-              recipient_user_id: candidate.recipientUserId,
-              kind: candidate.kind,
-              status: 'pending' as const,
+        if (cancelledIds.length > 0) {
+          const reactivatedRows = await db
+            .update(security_finding_notifications)
+            .set({
+              status: 'pending',
+              attempt_count: 0,
               next_attempt_at: nowIso,
-            }))
-          )
-          .onConflictDoNothing()
-          .returning({ id: security_finding_notifications.id });
-        materialized += inserted.length;
-      }
+              claimed_at: null,
+              sent_at: null,
+              error_message: null,
+              updated_at: sql`now()`,
+            })
+            .where(
+              and(
+                inArray(security_finding_notifications.id, cancelledIds),
+                eq(security_finding_notifications.status, 'cancelled')
+              )
+            )
+            .returning({ id: security_finding_notifications.id });
+          reactivated += reactivatedRows.length;
+        }
 
-      attempted += candidates.length;
+        const missing = candidates.filter(candidate => candidate.notificationId === null);
+        if (missing.length > 0) {
+          const inserted = await db
+            .insert(security_finding_notifications)
+            .values(
+              missing.map(candidate => ({
+                finding_id: candidate.findingId,
+                recipient_user_id: candidate.recipientUserId,
+                kind: candidate.kind,
+                status: 'pending' as const,
+                next_attempt_at: nowIso,
+              }))
+            )
+            .onConflictDoNothing()
+            .returning({ id: security_finding_notifications.id });
+          materialized += inserted.length;
+        }
+
+        attempted += candidates.length;
+      }
     }
   }
 

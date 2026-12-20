@@ -447,11 +447,7 @@ export async function armSandboxAlarmOnColdStart(
     storage,
     keepEarlier
       ? firstAlarmAt(
-          previous === undefined
-            ? existing
-            : isStalePastAlarm(previous)
-              ? null
-              : previous,
+          previous === undefined ? existing : isStalePastAlarm(previous) ? null : previous,
           maintenanceAt
         )
       : maintenanceAt
@@ -748,11 +744,7 @@ export async function armSandboxAlarm(
     storage,
     keepEarlier
       ? firstAlarmAt(
-          previous === undefined
-            ? existing
-            : isStalePastAlarm(previous)
-              ? null
-              : previous,
+          previous === undefined ? existing : isStalePastAlarm(previous) ? null : previous,
           maintenanceAt
         )
       : maintenanceAt
@@ -784,11 +776,7 @@ export async function armSandboxAlarmBy(storage: DurableObjectStorage, at: numbe
   saveMaintenanceAlarmAt(
     storage,
     firstAlarmAt(
-      previous === undefined
-        ? keptExisting
-        : isStalePastAlarm(previous)
-          ? null
-          : previous,
+      previous === undefined ? keptExisting : isStalePastAlarm(previous) ? null : previous,
       at
     )
   );

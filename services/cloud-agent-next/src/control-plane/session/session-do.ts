@@ -7898,10 +7898,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (at === null) return;
     const existing = await this.ctx.storage.getAlarm();
     if (this.ctx.storage.kv.get(MAINTENANCE_ALARM_AT_KEY) === undefined) {
-      saveMaintenanceAlarmAt(
-        this.ctx.storage,
-        isStalePastAlarm(existing) ? null : existing
-      );
+      saveMaintenanceAlarmAt(this.ctx.storage, isStalePastAlarm(existing) ? null : existing);
     }
     if (shouldReplaceAlarm(existing, at)) await this.ctx.storage.setAlarm(at);
   }

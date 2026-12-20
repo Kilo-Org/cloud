@@ -40,9 +40,9 @@ export async function scheduleAlarmAt(
   graceMs = STALE_ALARM_GRACE_MS
 ): Promise<number> {
   const current = await storage.getAlarm();
-  if (shouldReplaceAlarm(current, target, now, graceMs)) {
+  if (current === null || shouldReplaceAlarm(current, target, now, graceMs)) {
     await storage.setAlarm(target);
     return target;
   }
-  return current!;
+  return current;
 }

@@ -199,7 +199,7 @@ describe('organizations active OSS sponsorship index', () => {
 
   it('matches the active OSS query predicates and bounds active scan work', () => {
     const routerSource = readRepoFile('apps/web/src/routers/admin/oss-sponsorship-router.ts');
-    const publicRouteSource = readRepoFile('apps/web/src/app/api/public/oss-sponsors/route.ts');
+    const publicRouteSource = readRepoFile('apps/web/src/lib/public-reports/oss-sponsors.ts');
     const cronRouteSource = readRepoFile('apps/web/src/app/api/cron/oss-monthly-reset/route.ts');
 
     for (const source of [routerSource, publicRouteSource, cronRouteSource]) {

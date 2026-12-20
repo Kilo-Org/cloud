@@ -16,7 +16,6 @@ const CACHE_TTL_SECONDS = 300;
 const IN_MEMORY_CACHE_TTL_MS = CACHE_TTL_SECONDS * 1000;
 
 export type PublicReportOptions<Usage> = {
-  errorMessage: string;
   /** Loads the report from its source. Throws when the source fails. */
   load: () => Promise<Usage>;
   schema: ZodType<Usage>;

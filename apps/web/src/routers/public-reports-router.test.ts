@@ -123,11 +123,46 @@ describe('publicReportsRouter', () => {
     ]);
   });
 
-  test('serves the provider race history', async () => {
+  test('serves the provider race history when asked for all weeks', async () => {
     const caller = await createCallerForUser(user.id);
 
-    await expect(caller.publicReports.getLeaderboardProviderRace()).resolves.toEqual(
+    await expect(caller.publicReports.getLeaderboardProviderRace({ weeks: 200 })).resolves.toEqual(
       HISTORICAL_PROVIDER_RACE
+    );
+  });
+
+  test('defaults the provider race to the latest two weeks so MCP results fit the cap', async () => {
+    const caller = await createCallerForUser(user.id);
+
+    const rows = await caller.publicReports.getLeaderboardProviderRace();
+    const weeks = [...new Set(rows.map(row => row.weekStart))];
+
+    expect(weeks).toEqual(
+      [...new Set(HISTORICAL_PROVIDER_RACE.map(row => row.weekStart))].slice(-2)
+    );
+    expect(rows.at(-1)?.weekStart).toBe(HISTORICAL_PROVIDER_RACE.at(-1)?.weekStart);
+    expect(Buffer.byteLength(JSON.stringify(rows))).toBeLessThan(16 * 1024);
+  });
+
+  test('bounds leaderboard row counts with the optional limit input', async () => {
+    await insertLeaderboardUsage([
+      { requested_model: 'synthetic/leaderboard-a', inference_provider: 'particle' },
+      {
+        requested_model: 'synthetic/leaderboard-b',
+        inference_provider: 'particle',
+        input_tokens: 20_000_000,
+        output_tokens: 4_000_000,
+      },
+    ]);
+    const caller = await createCallerForUser(user.id);
+
+    await expect(
+      caller.publicReports.getLeaderboardModelProviderUsage({ limit: 1 })
+    ).resolves.toEqual([
+      expect.objectContaining({ model: 'leaderboard-b', sumTokens: 24_000_000 }),
+    ]);
+    await expect(caller.publicReports.getLeaderboardModelUsage({ limit: 1 })).resolves.toHaveLength(
+      1
     );
   });
 
@@ -161,6 +196,20 @@ describe('publicReportsRouter', () => {
     await expect(caller.publicReports.getLeaderboardModelProviderUsage()).rejects.toMatchObject({
       code: 'BAD_GATEWAY',
     });
+  });
+
+  test('throws BAD_GATEWAY when the OSS sponsors database read fails', async () => {
+    const caller = await createCallerForUser(user.id);
+    const selectSpy = jest.spyOn(readDb, 'select').mockImplementationOnce(() => {
+      throw new Error('sponsors database unavailable');
+    });
+    try {
+      await expect(caller.publicReports.listOssSponsors()).rejects.toMatchObject({
+        code: 'BAD_GATEWAY',
+      });
+    } finally {
+      selectSpy.mockRestore();
+    }
   });
 
   test('throws BAD_GATEWAY when the leaderboard database read fails', async () => {

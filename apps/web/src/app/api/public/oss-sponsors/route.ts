@@ -1,27 +1,26 @@
-import { loadOssSponsors } from '@/lib/public-reports';
+import { CORS_HEADERS, publicReportOptions } from '@/lib/public-report';
+import { ossSponsorsReport } from '@/lib/public-reports/oss-sponsors';
 import { NextResponse } from 'next/server';
 
 export async function GET(): Promise<NextResponse> {
-  const sponsors = await loadOssSponsors();
+  const sponsors = await ossSponsorsReport.loader.loadCached();
+  if (sponsors === null) {
+    return NextResponse.json(
+      { error: ossSponsorsReport.errorMessage },
+      {
+        status: 502,
+        headers: { ...CORS_HEADERS, 'Cache-Control': 'no-store' },
+      }
+    );
+  }
 
   return NextResponse.json(sponsors, {
     headers: {
+      ...CORS_HEADERS,
       'Cache-Control': 'public, max-age=300',
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET',
-      'Access-Control-Allow-Headers': 'Content-Type',
     },
   });
 }
 
 /** Handle CORS preflight requests. */
-export async function OPTIONS(): Promise<NextResponse> {
-  return new NextResponse(null, {
-    status: 204,
-    headers: {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET',
-      'Access-Control-Allow-Headers': 'Content-Type',
-    },
-  });
-}
+export const OPTIONS = publicReportOptions;

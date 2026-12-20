@@ -131,6 +131,20 @@ describe('kiloApiUtsProcedurePolicy', () => {
   });
 
   test.each([
+    'publicReports.getLeaderboardModelProviderUsage',
+    'publicReports.getLeaderboardModelUsage',
+    'publicReports.getLeaderboardProviderRace',
+    'publicReports.listOssSponsors',
+  ])('a signed organization can call the global public report %s', async path => {
+    const policy = kiloApiUtsProcedurePolicy(single('query', path, {}), KILO_API_MCP_CALL_SCOPE);
+    if (policy === undefined || !('scope' in policy)) throw new Error('Expected invoke policy');
+    await expect(policy.acceptsOrganization?.(null)).resolves.toBe(true);
+    await expect(
+      policy.acceptsOrganization?.('abcdefab-0000-4000-8000-000000000001')
+    ).resolves.toBe(true);
+  });
+
+  test.each([
     ['mutation', 'agentProfiles.create'],
     ['query', 'agentProfiles.list'],
     ['query', 'user.getContextBalance'],

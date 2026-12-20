@@ -37,11 +37,11 @@ import { atom } from 'jotai';
 import type { Atom, WritableAtom } from 'jotai';
 import {
   createCloudAgentSession,
-  REMOTE_SESSION_EXIT_NOT_SUPPORTED,
   REMOTE_SESSION_CREATION_NOT_SUPPORTED,
   REMOTE_SESSION_CREATION_SCOPE_UNRESOLVED,
   REMOTE_SESSION_ORGANIZATION_MISMATCH,
 } from './session';
+import { REMOTE_SESSION_EXIT_NOT_SUPPORTED } from './remote-session-exit-messages';
 import type { CloudAgentSession, CloudAgentSessionConfig } from './session';
 import { createChatProcessor, createSyntheticUserMessage } from './chat-processor';
 import { removePendingRequest, upsertByRequestId } from './pending-requests';

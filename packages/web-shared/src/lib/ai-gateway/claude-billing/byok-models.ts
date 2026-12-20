@@ -4,6 +4,7 @@ import { markByokAvailable } from '@kilocode/web-shared/lib/ai-gateway/byok/avai
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { isClaudeModel } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/claude-model';
 import { isLatestAliasId } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
+import { getCachedClaudeBillingByokAvailability } from '@kilocode/web-shared/lib/ai-gateway/catalog-billing-cache';
 import { isClaudeOperatorConfigured } from './operator';
 import { resolveClaudeBillingModel } from './routing';
 import { getGrantedClaudeBillingConnection, type ClaudeBillingOwner } from './store';
@@ -22,9 +23,13 @@ export async function tagClaudeBillingByokModels<
   T extends { id: string; hasUserByokAvailable?: boolean; isFree?: boolean },
 >(owner: ClaudeBillingOwner, models: T[]): Promise<T[]> {
   if (!isClaudeOperatorConfigured()) return models;
-  // A lagging replica only delays the badge, which later page loads recompute.
-  const granted = await getGrantedClaudeBillingConnection(owner, readDb);
-  if (granted?.connection.status !== ClaudeBillingConnectionStatus.Connected) return models;
+  // A lagging replica only delays the badge, which later page loads recompute. Only
+  // the connected boolean is cached; the connection row and its profile are not.
+  const connected = await getCachedClaudeBillingByokAvailability(owner, async () => {
+    const granted = await getGrantedClaudeBillingConnection(owner, readDb);
+    return granted?.connection.status === ClaudeBillingConnectionStatus.Connected;
+  });
+  if (!connected) return models;
 
   const candidates: number[] = [];
   for (let i = 0; i < models.length; i++) {

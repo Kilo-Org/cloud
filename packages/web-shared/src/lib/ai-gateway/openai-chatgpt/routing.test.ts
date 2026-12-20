@@ -85,6 +85,10 @@ import {
   tagOpenAiChatGptByokModels,
   type OpenAiChatGptRoutingInput,
 } from './routing';
+import {
+  clearOpenAiChatGptByokAvailabilityCache,
+  invalidateOpenAiChatGptByokAvailability,
+} from '../catalog-billing-cache';
 import type { OpenAiChatGptConnection } from './types';
 import type { OpenAiChatGptOwner, OpenAiChatGptStoredConnection } from './store';
 import { OPENAI_CHATGPT_API_URL } from './upstream';
@@ -207,6 +211,7 @@ async function transformResponsesRequest(
 }
 
 beforeEach(() => {
+  clearOpenAiChatGptByokAvailabilityCache();
   jest.mocked(logExceptInTest).mockClear();
   resetReportWindowsForTest();
   process.env.OPENAI_CHATGPT_API_KEY = PARTNER_KEY;
@@ -286,6 +291,36 @@ describe('getOpenAiChatGptByokModelIds', () => {
       new Set()
     );
     expect(isOpenAiModelServed).not.toHaveBeenCalled();
+  });
+
+  it('caches connection availability per owner until invalidated', async () => {
+    await getOpenAiChatGptByokModelIds(USER_OWNER, ['openai/gpt-5-nano']);
+    await getOpenAiChatGptByokModelIds(USER_OWNER, ['openai/gpt-5-nano']);
+    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(1);
+
+    invalidateOpenAiChatGptByokAvailability(USER_OWNER);
+    await getOpenAiChatGptByokModelIds(USER_OWNER, ['openai/gpt-5-nano']);
+    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache an unreadable KMS outcome', async () => {
+    jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue({
+      kind: 'unreadable',
+      causeName: 'Error',
+      createdBy: CONNECTOR_ID,
+    });
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(
+        getOpenAiChatGptByokModelIds(USER_OWNER, ['openai/gpt-5-nano'])
+      ).resolves.toBeNull();
+      await expect(
+        getOpenAiChatGptByokModelIds(USER_OWNER, ['openai/gpt-5-nano'])
+      ).resolves.toBeNull();
+    } finally {
+      errorSpy.mockRestore();
+    }
+    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(2);
   });
 });
 

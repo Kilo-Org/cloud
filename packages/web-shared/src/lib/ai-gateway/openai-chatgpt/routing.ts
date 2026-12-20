@@ -15,6 +15,7 @@ import type {
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { resolveOpenAiChatGptAccessToken } from './refresh';
 import { openAiChatGptConnectorGone } from './connector';
+import { getCachedOpenAiChatGptByokAvailability } from '@kilocode/web-shared/lib/ai-gateway/catalog-billing-cache';
 import {
   openAiChatGptOwnerKey,
   openAiChatGptSharedServicesOwner,
@@ -387,9 +388,15 @@ export async function getOpenAiChatGptByokModelIds(
 
   // An unreadable connection fails every request it takes, so it tags nothing: automatic routing
   // reads these ids as servable and must not pick a model only that connection serves.
-  const stored = await readServableStoredConnection(owner);
-  // A connection that cannot serve tags nothing, like a missing one.
-  if (!stored || 'kind' in stored) return null;
+  const available = await getCachedOpenAiChatGptByokAvailability(owner, async () => {
+    const stored = await readServableStoredConnection(owner);
+    if (!stored) return false;
+    if ('kind' in stored) return stored.kind === 'unreadable' ? null : false;
+    return true;
+  });
+  // A connection that cannot serve tags nothing, like a missing one. The cache only
+  // stores this boolean, never the credential the connection carries.
+  if (!available) return null;
 
   const tagged = await Promise.all(
     candidateModelIds.map(async modelId => {

@@ -15,6 +15,7 @@ import {
   activateClaudeBillingGrant,
   type ClaudeBillingOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
+import { invalidateClaudeBillingByokAvailability } from '@kilocode/web-shared/lib/ai-gateway/catalog-billing-cache';
 import { consumeClaudeBillingPending } from '@/lib/claude-billing/pending';
 import { validateReturnPath } from '@/lib/integrations/validate-return-path';
 import {
@@ -185,6 +186,7 @@ export async function GET(request: NextRequest) {
   } catch {
     return outcomeRedirect(returnPath, owner, 'failed');
   }
+  invalidateClaudeBillingByokAvailability(owner);
 
   return outcomeRedirect(returnPath, owner, 'connected');
 }

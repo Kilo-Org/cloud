@@ -23,6 +23,10 @@ import {
 } from './owner';
 import { specificRefusalCodesFor } from './refusal';
 import { classifyConnectionConnectorColumns, type ConnectionConnector } from '../connector';
+import {
+  clearClaudeBillingByokAvailabilityCache,
+  invalidateClaudeBillingByokAvailability,
+} from '@kilocode/web-shared/lib/ai-gateway/catalog-billing-cache';
 
 export type { ClaudeBillingOwner } from './owner';
 
@@ -189,6 +193,7 @@ export async function activateClaudeBillingGrant(
     .update(claude_billing_connection_grants)
     .set({ payer_connection_id: payerConnectionId, created_by: createdBy, removed_at: null })
     .where(claudeBillingGrantOwnerWhere(owner));
+  invalidateClaudeBillingByokAvailability(owner);
 }
 
 /**
@@ -398,7 +403,8 @@ function claudeBillingTargetAcceptsShare(status: ClaudeBillingConnectionStatus |
  */
 async function retireClaudeBillingConnection(
   onDb: DrizzleConnection,
-  connectionId: string
+  connectionId: string,
+  owner: ClaudeBillingOwner
 ): Promise<void> {
   await onDb
     .update(claude_billing_connections)
@@ -410,6 +416,7 @@ async function retireClaudeBillingConnection(
       last_refusal_at: null,
     })
     .where(eq(claude_billing_connections.id, connectionId));
+  invalidateClaudeBillingByokAvailability(owner);
 }
 
 /**
@@ -429,6 +436,8 @@ async function writePayerOwnerColumns(
       updated_at: sql`clock_timestamp()`,
     })
     .where(eq(claude_billing_connections.id, connectionId));
+  const nextOwner = ownerFromColumns(columns);
+  if (nextOwner) invalidateClaudeBillingByokAvailability(nextOwner);
 }
 
 async function freeClaudeBillingOwnerColumns(
@@ -453,10 +462,11 @@ async function freeClaudeBillingOwnerColumns(
 
   if (otherGrant) {
     await writePayerOwnerColumns(onDb, occupant.id, otherGrant);
+    invalidateClaudeBillingByokAvailability(owner);
     return;
   }
 
-  await retireClaudeBillingConnection(onDb, occupant.id);
+  await retireClaudeBillingConnection(onDb, occupant.id, owner);
 }
 
 export async function insertClaudeBillingProfile(
@@ -496,6 +506,7 @@ export async function insertClaudeBillingProfile(
     }
   }
   await activateClaudeBillingGrant(owner, row.id, createdBy, onDb);
+  invalidateClaudeBillingByokAvailability(owner);
   return row;
 }
 
@@ -517,7 +528,7 @@ export async function shareClaudeBillingConnection(
   createdBy: string,
   onDb: DrizzleConnection = db
 ): Promise<ClaudeBillingConnectionRow> {
-  return await withClaudeBillingPayerLock(
+  const shared = await withClaudeBillingPayerLock(
     sourceOwner,
     async (tx, source) => {
       if (!source || source.connection.status !== ClaudeBillingConnectionStatus.Connected) {
@@ -588,7 +599,7 @@ export async function shareClaudeBillingConnection(
         if (!remaining) {
           // A Pending row never carries the retirement columns: only the insert
           // default writes Pending, and the approval callback sets the columns.
-          await retireClaudeBillingConnection(tx, target.connection.id);
+          await retireClaudeBillingConnection(tx, target.connection.id, targetOwner);
         }
       }
       if (targetOwner.kind === 'personal') {
@@ -602,6 +613,9 @@ export async function shareClaudeBillingConnection(
     },
     onDb
   );
+  invalidateClaudeBillingByokAvailability(sourceOwner);
+  invalidateClaudeBillingByokAvailability(targetOwner);
+  return shared;
 }
 
 async function deletePersonalAnthropicByokKey(
@@ -675,7 +689,7 @@ export async function removeClaudeBillingGrant(
   owner: ClaudeBillingOwner,
   onDb: DrizzleConnection = db
 ): Promise<UnreferencedClaudeBillingPayer | null> {
-  return await withClaudeBillingPayerLock(
+  const unreferenced = await withClaudeBillingPayerLock(
     owner,
     async (tx, connection) => {
       if (!connection) return null;
@@ -693,7 +707,7 @@ export async function removeClaudeBillingGrant(
       const remaining = await selectNextActiveGrant(tx, connection.connection.id);
 
       if (!remaining) {
-        await retireClaudeBillingConnection(tx, connection.connection.id);
+        await retireClaudeBillingConnection(tx, connection.connection.id, owner);
         return {
           id: connection.connection.id,
           userProfileId: connection.connection.user_profile_id,
@@ -713,6 +727,8 @@ export async function removeClaudeBillingGrant(
     },
     onDb
   );
+  invalidateClaudeBillingByokAvailability(owner);
+  return unreferenced;
 }
 
 function ownerToInput(owner: ClaudeBillingOwner): ClaudeBillingOwnerInput {
@@ -1023,6 +1039,7 @@ export async function removeUserClaudeBillingGrants(
       }
     }
   });
+  clearClaudeBillingByokAvailabilityCache();
 }
 
 /**
@@ -1056,6 +1073,9 @@ async function updateConnectedClaudeBillingConnection(
         eq(claude_billing_connections.status, ClaudeBillingConnectionStatus.Connected)
       )
     );
+  // A status change affects every owner sharing this payer's profile, so drop the
+  // whole per-owner cache rather than guess which owners hold a grant on it.
+  if (change.status !== undefined) clearClaudeBillingByokAvailabilityCache();
 }
 
 /**

@@ -55,6 +55,10 @@ import {
 } from '@/lib/auth/sign-in-method-change-codes';
 import { removeUserClaudeBillingGrants } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import {
+  clearClaudeBillingByokAvailabilityCache,
+  clearOpenAiChatGptByokAvailabilityCache,
+} from '@kilocode/web-shared/lib/ai-gateway/catalog-billing-cache';
+import {
   clearOpenAiChatGptConnection,
   openAiChatGptPersonalOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
@@ -2850,6 +2854,8 @@ export async function anonymizeCloudUserData(
       )
     );
   await removeUserClaudeBillingGrants(userId, tx);
+  clearOpenAiChatGptByokAvailabilityCache();
+  clearClaudeBillingByokAvailabilityCache();
   await tx
     .delete(coding_plan_availability_intents)
     .where(eq(coding_plan_availability_intents.user_id, userId));

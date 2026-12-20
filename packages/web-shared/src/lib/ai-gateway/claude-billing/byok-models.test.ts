@@ -18,6 +18,10 @@ import { isClaudeOperatorConfigured } from './operator';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { resolveClaudeBillingModel } from './routing';
 import { tagClaudeBillingByokModels } from './byok-models';
+import {
+  clearClaudeBillingByokAvailabilityCache,
+  invalidateClaudeBillingByokAvailability,
+} from '../catalog-billing-cache';
 
 const owner = { kind: 'personal', kiloUserId: 'user-1' } as const;
 const models = [
@@ -46,6 +50,7 @@ function granted(row: ClaudeBillingConnectionRow | null): ClaudeBillingGrantedCo
 
 describe('tagClaudeBillingByokModels', () => {
   beforeEach(() => {
+    clearClaudeBillingByokAvailabilityCache();
     jest.mocked(isClaudeOperatorConfigured).mockReset().mockReturnValue(true);
     jest.mocked(resolveClaudeBillingModel).mockClear();
     jest
@@ -128,6 +133,16 @@ describe('tagClaudeBillingByokModels', () => {
       isFree: false,
     });
     expect(catalog[1]).toEqual({ id: 'anthropic/claude-sonnet-4.6', isFree: true });
+  });
+
+  it('reuses the connected lookup for the same owner until invalidated', async () => {
+    await tagClaudeBillingByokModels(owner, models);
+    await tagClaudeBillingByokModels(owner, models);
+    expect(getGrantedClaudeBillingConnection).toHaveBeenCalledTimes(1);
+
+    invalidateClaudeBillingByokAvailability(owner);
+    await tagClaudeBillingByokModels(owner, models);
+    expect(getGrantedClaudeBillingConnection).toHaveBeenCalledTimes(2);
   });
 
   it('returns the original array when no model needs tagging or normalization', async () => {

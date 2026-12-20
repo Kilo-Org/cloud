@@ -23,9 +23,34 @@ export async function tagPersonalByokAvailability(
     getDirectByokCatalogServingForKeys(keys),
   ]);
   const withKeys = addDirectByokCatalogAvailability(modelsWithKeys, directServing);
-  const withChatGpt = await tagOpenAiChatGptByokModels(
-    { kiloUserId: userId, organizationId: null },
-    withKeys
-  );
-  return tagClaudeBillingByokModels({ kind: 'personal', kiloUserId: userId }, withChatGpt);
+  const [withChatGpt, withClaude] = await Promise.all([
+    tagOpenAiChatGptByokModels({ kiloUserId: userId, organizationId: null }, withKeys),
+    tagClaudeBillingByokModels({ kind: 'personal', kiloUserId: userId }, withKeys),
+  ]);
+  return mergeByokAvailability(withKeys, withChatGpt, withClaude);
+}
+
+/**
+ * Merges independent tagger results over the same input catalog. When at most one
+ * tagger changed models, its result is already the merged list and is returned
+ * as-is; otherwise only the differing object references are carried into one new
+ * array, leaving the input and every unchanged model untouched.
+ */
+function mergeByokAvailability<T, R1 extends T[], R2 extends T[]>(
+  input: T[],
+  chatGpt: R1,
+  claude: R2
+): T[] {
+  if (chatGpt === input) return claude === input ? input : claude;
+  if (claude === input) return chatGpt;
+  const merged = input.slice();
+  let changed = false;
+  for (let i = 0; i < input.length; i++) {
+    const selected = chatGpt[i] !== input[i] ? chatGpt[i] : claude[i];
+    if (selected !== input[i]) {
+      merged[i] = selected;
+      changed = true;
+    }
+  }
+  return changed ? merged : input;
 }

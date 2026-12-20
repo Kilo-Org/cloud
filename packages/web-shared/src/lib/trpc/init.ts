@@ -133,6 +133,8 @@ export type TRPCContext = {
   user: User;
   deviceSessionId?: string;
   cloudAgentAuthority?: CloudAgentAuthority;
+  /** The bot identity on a bot bearer credential, when the credential names one. */
+  botId?: string;
   // Admin audit signals threaded from the auth layer so `adminProcedure` can
   // emit IP-independent, identity-attributed access telemetry. Optional so the
   // many existing `{ user }` context constructors (tests, scripts) keep working;
@@ -469,6 +471,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     deviceSessionId,
     tokenSource,
     cloudAgentAuthority,
+    botId,
     internalApiUse,
     webSessionId,
     webSessionPepper,
@@ -529,6 +532,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     user,
     deviceSessionId,
     cloudAgentAuthority,
+    ...(botId !== undefined && { botId }),
     authViaToken,
     credential: deriveContextCredential({
       authViaToken,

@@ -125,6 +125,79 @@ describe('organization SSO policy', () => {
     }
   });
 
+  test('enforces organization SSO for legacy Kilo API bearers', async () => {
+    const required = await createOrganization({ name: 'Legacy API SSO Organization' }, [
+      'legacy-api.example',
+    ]);
+    const open = await createOrganization({ name: 'Legacy API Open Organization' });
+
+    await expect(assertOrganizationSso({}, required.id)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(assertOrganizationSso({}, open.id)).resolves.toBeUndefined();
+  });
+
+  test('enforces organization SSO for unwrapped personal non-interactive UTS bearers', async () => {
+    const required = await createOrganization({ name: 'Personal UTS SSO Organization' }, [
+      'personal-uts.example',
+    ]);
+    const open = await createOrganization({ name: 'Personal UTS Open Organization' });
+
+    await expect(
+      assertOrganizationSso({ userBearerFamily: 'uts' }, required.id)
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      assertOrganizationSso({ userBearerFamily: 'uts' }, open.id)
+    ).resolves.toBeUndefined();
+  });
+
+  test('keeps grant-based admission for organization-bound non-interactive UTS bearers', async () => {
+    const organization = await createOrganization({ name: 'Bound Workload SSO Organization' }, [
+      'bound-workload.example',
+    ]);
+
+    await expect(
+      assertOrganizationSso(
+        { userBearerFamily: 'uts', signedOrganizationId: organization.id.toUpperCase() },
+        organization.id
+      )
+    ).resolves.toBeUndefined();
+  });
+
+  test('keeps grant-based admission for non-UTS workload, bot, and service credentials', async () => {
+    const organization = await createOrganization({ name: 'Workload SSO Organization' }, [
+      'workload.example',
+    ]);
+
+    for (const ctx of [
+      { user: { is_bot: true } },
+      { botId: 'bot-1' },
+      { cloudAgentAuthority: {} },
+      { delegatedWorkload: true },
+      { internalApiUse: true },
+      { credential: 'delegated_workload' },
+      { credential: 'service_assertion' },
+    ]) {
+      await expect(assertOrganizationSso(ctx, organization.id)).resolves.toBeUndefined();
+    }
+  });
+
+  test('refuses with SERVICE_UNAVAILABLE when a legacy bearer policy read fails', async () => {
+    const organization = await createOrganization(
+      { name: 'Legacy API Read Failure Organization' },
+      ['legacy-read-failure.example']
+    );
+    const failingClient = {
+      select: () => {
+        throw new Error('policy read failed');
+      },
+    } as unknown as typeof db;
+
+    await expect(assertOrganizationSso({}, organization.id, failingClient)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+  });
+
   test("reads the claiming organization's WorkOS binding", async () => {
     const organization = await createOrganization(
       { name: 'Bound SSO Organization', external_org_id: 'org_sso_policy_fixture' },

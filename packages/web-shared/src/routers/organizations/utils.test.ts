@@ -2380,6 +2380,66 @@ describe('organization credential binding', () => {
     ).resolves.toBe(user.id);
   });
 
+  test('refuses a legacy Kilo API bearer on an SSO-required organization', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+    const legacyCtx = { ...utsCtx(user), userBearerFamily: undefined };
+
+    await expect(
+      createCaller(legacyCtx).memberPing({ organizationId: organization.id })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(ensureOrganizationsAccess(legacyCtx, [organization.id])).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+  });
+
+  test('refuses an unwrapped personal non-interactive UTS bearer on an SSO-required organization', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(
+      createCaller(utsCtx(user)).memberPing({ organizationId: organization.id })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(ensureOrganizationsAccess(utsCtx(user), [organization.id])).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+  });
+
+  test('keeps grant-based admission for an organization-bound non-interactive UTS bearer', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(
+      createCaller(utsCtx(user, { signedOrganizationId: organization.id })).memberPing({
+        organizationId: organization.id,
+      })
+    ).resolves.toBe(user.id);
+    await expect(
+      ensureOrganizationsAccess(utsCtx(user, { signedOrganizationId: organization.id }), [
+        organization.id,
+      ])
+    ).resolves.toBeUndefined();
+  });
+
+  test('keeps grant-based admission for non-UTS internal service credentials', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+    const serviceCtx = {
+      ...utsCtx(user),
+      userBearerFamily: undefined,
+      internalApiUse: true,
+    };
+
+    await expect(
+      createCaller(serviceCtx).memberPing({ organizationId: organization.id })
+    ).resolves.toBe(user.id);
+    await expect(ensureOrganizationsAccess(serviceCtx, [organization.id])).resolves.toBeUndefined();
+  });
+
   test('refuses a signed organization in a batch that names another', async () => {
     const user = await insertTestUser({ is_admin: false });
     const signed = await ownedOrganization(user.id);

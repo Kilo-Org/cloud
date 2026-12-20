@@ -43,7 +43,7 @@ import {
   REMOTE_SESSION_ORGANIZATION_MISMATCH,
 } from './session';
 import type { CloudAgentSession, CloudAgentSessionConfig } from './session';
-import { createChatProcessor } from './chat-processor';
+import { createChatProcessor, createSyntheticUserMessage } from './chat-processor';
 import { removePendingRequest, upsertByRequestId } from './pending-requests';
 import {
   isSessionSnapshotFailure,
@@ -82,8 +82,6 @@ import type {
   MessageInfo,
   Part,
   FilePart,
-  TextPart,
-  UserMessage,
   OlderMessagesError,
   PreparationAttempt,
   SessionCommit,
@@ -1056,25 +1054,13 @@ function insertOptimisticUserMessage(input: {
   attachmentParts?: RemoteAttachmentPart[];
 }): void {
   const { storage, sessionId, messageId, messageText } = input;
-  const syntheticMessage: UserMessage = {
-    id: messageId,
-    sessionID: sessionId,
-    role: 'user',
-    time: { created: Date.now() },
-    agent: '',
-    model: { providerID: '', modelID: '' },
-    synthetic: true,
-  };
+  const { message: syntheticMessage, part: textPart } = createSyntheticUserMessage({
+    messageId,
+    sessionId,
+    text: messageText,
+  });
   runStorageBatch(storage, () => {
     storage.upsertMessage(syntheticMessage);
-    const textPart: TextPart = {
-      id: `${messageId}-text`,
-      sessionID: sessionId,
-      messageID: messageId,
-      type: 'text',
-      text: messageText,
-      synthetic: true,
-    };
     storage.upsertPart(messageId, textPart);
     for (const filePart of buildOptimisticFileParts(messageId, sessionId, input)) {
       storage.upsertPart(messageId, filePart);

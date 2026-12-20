@@ -8,7 +8,11 @@ import type {
   ToolPart,
   UserMessage,
 } from '@kilocode/app-shared/opencode';
-import { createChatProcessor } from './chat-processor';
+import {
+  createChatProcessor,
+  createSyntheticUserMessage,
+  syntheticUserTextPartId,
+} from './chat-processor';
 import type { ChatEvent } from './normalizer';
 import { createMemoryStorage } from './storage/memory';
 import { createJotaiStorage } from './storage/jotai';
@@ -1076,6 +1080,85 @@ describe('createChatProcessor', () => {
       expect(textPart.synthetic).toBe(true);
     });
 
+    it('uses the canonical synthetic message and placeholder part shape', () => {
+      const storage = createMemoryStorage();
+      const processor = createChatProcessor(storage);
+
+      processor.synthesizeQueuedUserMessage({
+        messageId: 'msg-queued',
+        sessionId: 'ses-1',
+        content: 'hello',
+        createdAt: 100,
+      });
+
+      expect(storage.getMessageInfo('msg-queued')).toEqual({
+        id: 'msg-queued',
+        sessionID: 'ses-1',
+        role: 'user',
+        time: { created: 100 },
+        agent: '',
+        model: { providerID: '', modelID: '' },
+        synthetic: true,
+        queuedAt: 100,
+      });
+      expect(storage.getParts('msg-queued')).toEqual([
+        {
+          id: 'msg-queued-text',
+          sessionID: 'ses-1',
+          messageID: 'msg-queued',
+          type: 'text',
+          text: 'hello',
+          synthetic: true,
+        },
+      ]);
+      expect(syntheticUserTextPartId('msg-queued')).toBe('msg-queued-text');
+    });
+
+    it('createSyntheticUserMessage derives created time and omits unknown queuedAt', () => {
+      const { message, part } = createSyntheticUserMessage({
+        messageId: 'msg-1',
+        sessionId: 'ses-1',
+        text: 'hello',
+        queuedAt: 50,
+      });
+      expect(message).toEqual({
+        id: 'msg-1',
+        sessionID: 'ses-1',
+        role: 'user',
+        time: { created: 50 },
+        agent: '',
+        model: { providerID: '', modelID: '' },
+        synthetic: true,
+        queuedAt: 50,
+      });
+      expect(part).toEqual({
+        id: 'msg-1-text',
+        sessionID: 'ses-1',
+        messageID: 'msg-1',
+        type: 'text',
+        text: 'hello',
+        synthetic: true,
+      });
+
+      const optimistic = createSyntheticUserMessage({
+        messageId: 'msg-2',
+        sessionId: 'ses-1',
+        text: 'optimistic',
+      });
+      expect(optimistic.message).not.toHaveProperty('queuedAt');
+      expect(optimistic.message.time.created).toEqual(expect.any(Number));
+
+      const explicit = createSyntheticUserMessage({
+        messageId: 'msg-3',
+        sessionId: 'ses-1',
+        text: 'explicit',
+        createdAt: 10,
+        queuedAt: 50,
+      });
+      expect(explicit.message.time.created).toBe(10);
+      expect(explicit.message.queuedAt).toBe(50);
+    });
+
     it('is idempotent when the message already exists in storage', () => {
       const storage = createMemoryStorage();
       const processor = createChatProcessor(storage);
@@ -1115,6 +1198,14 @@ describe('createChatProcessor', () => {
       processor.process({ type: 'message.updated', info: authoritativeMsg });
 
       expect(storage.getMessageInfo('msg-1')).toEqual(authoritativeMsg);
+
+      processor.process({
+        type: 'message.part.updated',
+        part: makeTextPart('part-real', 'msg-1', 'authoritative text'),
+      });
+      expect(storage.getParts('msg-1')).toMatchObject([
+        { id: 'part-real', text: 'authoritative text' },
+      ]);
     });
 
     it('does nothing when content is undefined and storage has no existing message', () => {

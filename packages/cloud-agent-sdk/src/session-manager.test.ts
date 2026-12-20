@@ -3997,8 +3997,17 @@ describe('createSessionManager', () => {
 
       // The unconfirmed row carries the marker on the message and on the
       // placeholder text part, exactly as the mobile selector reads it.
-      expect(storage!.getMessageInfo(messageId!)).toMatchObject({ role: 'user', synthetic: true });
+      expect(storage!.getMessageInfo(messageId!)).toMatchObject({
+        id: messageId!,
+        sessionID: kiloId('ses-1'),
+        role: 'user',
+        agent: '',
+        model: { providerID: '', modelID: '' },
+        synthetic: true,
+      });
+      expect(storage!.getMessageInfo(messageId!)).not.toHaveProperty('queuedAt');
       expect(storage!.getParts(messageId!)[0]).toMatchObject({
+        id: `${messageId!}-text`,
         type: 'text',
         text: 'Continue',
         synthetic: true,
@@ -4021,6 +4030,18 @@ describe('createSessionManager', () => {
       const confirmedInfo = storage!.getMessageInfo(messageId!);
       expect(confirmedInfo).toBe(authoritative);
       expect(confirmedInfo?.role === 'user' ? confirmedInfo.synthetic : undefined).toBeUndefined();
+
+      createChatProcessor(storage!).process({
+        type: 'message.part.updated',
+        part: {
+          id: 'part-real',
+          sessionID: kiloId('ses-1'),
+          messageID: messageId!,
+          type: 'text',
+          text: 'Continue',
+        },
+      });
+      expect(storage!.getParts(messageId!)).toMatchObject([{ id: 'part-real' }]);
     });
 
     it('deletes the optimistic row on transport failure', async () => {

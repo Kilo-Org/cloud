@@ -1,7 +1,7 @@
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
-import { reservePlayDecode } from '../../src/attest/statements';
+import { reservePlayDecode, settleCodeAttestation } from '../../src/attest/statements';
 import { identityStoreAttestations, type ClaimInput } from '../../src/attest/store';
 import { IdentityStoreError, type IdentityStore, type UtsDb } from '../../src/db/client';
 
@@ -12,7 +12,8 @@ const ACCOUNT = '11111111-2222-4333-8444-555555555555';
 
 type StoreOptions = {
   rowCount?: number | null;
-  advancedRows?: { keyId: Uint8Array }[];
+  advancedRows?: Record<string, unknown>[];
+  updateRows?: Record<string, unknown>[];
   reservedRows?: Record<string, unknown>[];
   claimRows?: Record<string, unknown>[];
   claimSequence?: Record<string, unknown>[][];
@@ -35,7 +36,12 @@ function claimInput(overrides: Partial<ClaimInput> = {}): ClaimInput {
 function fakeStore(options: StoreOptions = {}) {
   const calls: string[] = [];
   const statements: string[] = [];
+  const updates: { set: Record<string, string>; where: string; returning: string }[] = [];
   const claimSequence = options.claimSequence?.map(rows => [...rows]);
+  const toSql = (value: unknown) =>
+    value !== null && typeof value === 'object' && 'queryChunks' in value
+      ? dialect.sqlToQuery(value as SQL).sql
+      : String(value);
   const db = {
     execute: async (query: SQL) => {
       calls.push('statement');
@@ -52,12 +58,19 @@ function fakeStore(options: StoreOptions = {}) {
       throw new Error('unexpected multi-statement operation');
     },
     update: () => ({
-      set: () => ({
-        where: () => ({
-          returning: async () => {
+      set: (values: Record<string, unknown>) => ({
+        where: (condition: SQL) => ({
+          returning: async (selection?: Record<string, unknown>) => {
             calls.push('statement');
             if (options.error) throw options.error;
-            return options.advancedRows ?? [];
+            const set: Record<string, string> = {};
+            for (const [name, value] of Object.entries(values)) set[name] = toSql(value);
+            updates.push({
+              set,
+              where: dialect.sqlToQuery(condition).sql,
+              returning: selection ? Object.keys(selection).join(',') : '',
+            });
+            return options.updateRows ?? options.advancedRows ?? [];
           },
         }),
       }),
@@ -73,7 +86,7 @@ function fakeStore(options: StoreOptions = {}) {
       return work(db);
     },
   } as unknown as IdentityStore;
-  return { calls, statements, store };
+  return { calls, statements, updates, store, db };
 }
 
 describe('identityStoreAttestations', () => {
@@ -200,10 +213,82 @@ describe('identityStoreAttestations', () => {
       environment: 'production',
       codeHash: new Uint8Array([1]),
       claimId: 'claim',
-      result: { kind: 'released' },
+      result: { kind: 'refused', reason: 'bad_verdict' },
     });
     await expect(work).rejects.toThrow('unexpected multi-statement operation');
     expect(calls).toEqual(['transaction']);
+  });
+
+  it.each([
+    [[{ codeHash: new Uint8Array([1]) }], 'released'],
+    [[], 'stale'],
+  ] as const)(
+    'releases a code attestation claim in one autocommit statement (rows %j)',
+    async (rows, expected) => {
+      const { calls, updates, statements, store } = fakeStore({ updateRows: [...rows] });
+      const result = await identityStoreAttestations(store).settle({
+        environment: 'production',
+        codeHash: new Uint8Array([1]),
+        claimId: 'claim',
+        result: { kind: 'released' },
+      });
+      expect(result).toBe(expected);
+      expect(calls).toEqual(['drizzle', 'statement']);
+      expect(statements).toHaveLength(0);
+      expect(updates).toHaveLength(1);
+      const { set, where, returning } = updates[0]!;
+      expect(where).toMatch(/"code_hash" = \$1/);
+      expect(where).toMatch(/"claim_id" = \$2/);
+      expect(where).toMatch(/"state" = \$3/);
+      expect(set.claimedAt).toMatch(/interval '15 seconds'/);
+      expect(set.claimId).toMatch(/gen_random_uuid\(\)/);
+      expect(returning).toBe('codeHash');
+    }
+  );
+
+  it('releases a code attestation claim without a locking read when called directly', async () => {
+    const { calls, db, updates } = fakeStore({ updateRows: [{ codeHash: new Uint8Array([1]) }] });
+    const result = await settleCodeAttestation(db, {
+      environment: 'production',
+      codeHash: new Uint8Array([1]),
+      claimId: 'claim',
+      result: { kind: 'released' },
+    });
+    expect(result).toBe('released');
+    expect(calls).toEqual(['statement']);
+    expect(updates).toHaveLength(1);
+  });
+
+  it('rejects missing release inputs before running a statement', async () => {
+    const { calls, store } = fakeStore();
+    await expect(
+      identityStoreAttestations(store).settle({
+        environment: undefined as unknown as 'production',
+        codeHash: new Uint8Array([1]),
+        claimId: 'claim',
+        result: { kind: 'released' },
+      })
+    ).rejects.toMatchObject({ sqlState: '22004' });
+    expect(calls).toEqual(['drizzle']);
+  });
+
+  it('propagates IdentityStoreError from the release statement', async () => {
+    const error = new IdentityStoreError('retryable', {
+      sqlState: '40001',
+      constraint: undefined,
+      table: undefined,
+      systemCode: undefined,
+    });
+    const { calls, store } = fakeStore({ error });
+    await expect(
+      identityStoreAttestations(store).settle({
+        environment: 'production',
+        codeHash: new Uint8Array([1]),
+        claimId: 'claim',
+        result: { kind: 'released' },
+      })
+    ).rejects.toBe(error);
+    expect(calls).toEqual(['drizzle', 'statement']);
   });
 
   it('claims a code in one statement inside a bounded transaction', async () => {

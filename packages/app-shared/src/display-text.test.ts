@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { displaySafeText, hasVisibleGlyph } from './display-text';
 
@@ -82,6 +82,26 @@ describe('displaySafeText', () => {
     expect(displaySafeText('a\uD800b')).toBe('a\\ud800b');
     expect(displaySafeText('\uDC00')).toBe('\\udc00');
     expect(displaySafeText('\uD83D\uDE00')).toBe('\uD83D\uDE00');
+  });
+
+  it('returns clean input after a single test and stays stable across calls', () => {
+    const input = 'pnpm test --filter @kilocode/app-shared';
+    const testSpy = vi.spyOn(RegExp.prototype, 'test');
+    try {
+      expect(displaySafeText(input)).toBe(input);
+      expect(testSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      testSpy.mockRestore();
+    }
+    expect(displaySafeText('')).toBe('');
+    expect(displaySafeText('echo مرحبا 👋🏽')).toBe('echo مرحبا 👋🏽');
+  });
+
+  it('repeats escaping without carrying regex state between calls', () => {
+    expect(displaySafeText('a\nb')).toBe('a\\nb');
+    expect(displaySafeText('a\nb')).toBe('a\\nb');
+    expect(displaySafeText('a\u3164b')).toBe('a\\u3164b');
+    expect(displaySafeText('a\u3164b')).toBe('a\\u3164b');
   });
 });
 

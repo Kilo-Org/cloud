@@ -1,10 +1,22 @@
 import {
+  SLASH_COMMAND_CATALOG_MAX_COMMANDS,
+  SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES,
+  type SlashCommandCatalogStatus,
+  type SlashCommandInfo,
+} from '@kilocode/app-shared/cloud-agent';
+import {
   DEFAULT_SLASH_COMMANDS,
   DEFAULT_SLASH_COMMANDS_SOURCE,
-  type SlashCommandInfo,
 } from './default-slash-commands.generated';
 
-export { DEFAULT_SLASH_COMMANDS, DEFAULT_SLASH_COMMANDS_SOURCE, type SlashCommandInfo };
+export {
+  DEFAULT_SLASH_COMMANDS,
+  DEFAULT_SLASH_COMMANDS_SOURCE,
+  SLASH_COMMAND_CATALOG_MAX_COMMANDS,
+  SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES,
+  type SlashCommandCatalogStatus,
+  type SlashCommandInfo,
+};
 
 const SESSION_SLASH_COMMANDS = [
   {
@@ -35,15 +47,6 @@ export function toSlashCommandInfo(raw: unknown): SlashCommandInfo | null {
   };
 }
 
-/**
- * Catalog bounds shared with the remote CLI catalog
- * (`packages/cloud-agent-sdk/src/schemas.ts`). The cloud-agent path builds its
- * own catalog in the wrapper and now carries skill rows too, so it must respect
- * the same 256-command / 512 KiB limits the composer is sized for.
- */
-export const SLASH_COMMAND_CATALOG_MAX_COMMANDS = 256;
-export const SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES = 512 * 1024;
-
 export type BoundedSlashCommandCatalog = {
   commands: SlashCommandInfo[];
   /** Non-skill rows removed to bring the catalog back inside its bounds. */
@@ -53,17 +56,6 @@ export type BoundedSlashCommandCatalog = {
    * alone are over it. Skills are never truncated, so the caller must report
    * the full catalog instead of hiding skills silently.
    */
-  overLimit: boolean;
-};
-
-/**
- * The bound status a client needs to tell the reader that the catalog the
- * wrapper sent is not the whole catalog: `dropped` non-skill rows are missing,
- * and `overLimit` means the rows kept still exceed a bound because the skill
- * rows alone are over it.
- */
-export type SlashCommandCatalogStatus = {
-  dropped: number;
   overLimit: boolean;
 };
 

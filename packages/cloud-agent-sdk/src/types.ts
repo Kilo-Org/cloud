@@ -224,34 +224,7 @@ export type SuggestionState = {
   callId?: string | undefined;
 };
 
-/**
- * Slash command catalog item from kilo. Mirrors the wire shape sent over
- * `commands.available` events — `template` is intentionally omitted because
- * kilo handles `$1`/`$2`/`$ARGUMENTS` substitution server-side.
- */
-export type SlashCommandInfo = {
-  name: string;
-  description?: string | undefined;
-  agent?: string | undefined;
-  model?: string | undefined;
-  source?: 'command' | 'mcp' | 'skill' | undefined;
-  hints: string[];
-  subtask?: boolean | undefined;
-};
-
-/**
- * Bound status the wrapper reports beside a `commands.available` catalog.
- *
- * Present only when the wrapper bounded the catalog to the shared 256-command
- * and 512 KiB limits: `dropped` counts the non-skill rows it removed, and
- * `overLimit` means the rows it kept still exceed a bound because the skill
- * rows alone are over it (a skill row is never truncated). A consumer shows a
- * notice for it, so a catalog that is missing rows is never silent.
- */
-export type SlashCommandCatalogStatus = {
-  dropped: number;
-  overLimit: boolean;
-};
+export type { SlashCommandInfo, SlashCommandCatalogStatus } from '@kilocode/app-shared/cloud-agent';
 
 /** Per-user-message delivery state, tracked via server-emitted cloud.message.* events. */
 export type MessageDeliveryState =

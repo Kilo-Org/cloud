@@ -9,6 +9,29 @@ import {
   type SlashCommandInfo,
 } from './slash-commands.js';
 import { DEFAULT_SLASH_COMMANDS } from './default-slash-commands.generated';
+import {
+  SLASH_COMMAND_CATALOG_MAX_COMMANDS as SHARED_MAX_COMMANDS,
+  SLASH_COMMAND_CATALOG_MAX_HINTS as SHARED_MAX_HINTS,
+  SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES as SHARED_MAX_BYTES,
+  SLASH_COMMAND_CATALOG_MAX_STRING_LENGTH as SHARED_MAX_STRING_LENGTH,
+} from '@kilocode/app-shared/cloud-agent';
+import {
+  REMOTE_COMMAND_CATALOG_MAX_SERIALIZED_BYTES,
+  REMOTE_COMMAND_MAX_COMMANDS,
+  REMOTE_COMMAND_MAX_HINTS,
+  REMOTE_COMMAND_MAX_STRING_LENGTH,
+} from '@kilocode/cloud-agent-sdk/schemas';
+
+describe('slash command catalog bounds', () => {
+  it('derives every consumer bound from the shared contract', () => {
+    expect(SLASH_COMMAND_CATALOG_MAX_COMMANDS).toBe(SHARED_MAX_COMMANDS);
+    expect(SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES).toBe(SHARED_MAX_BYTES);
+    expect(REMOTE_COMMAND_MAX_COMMANDS).toBe(SHARED_MAX_COMMANDS);
+    expect(REMOTE_COMMAND_MAX_HINTS).toBe(SHARED_MAX_HINTS);
+    expect(REMOTE_COMMAND_MAX_STRING_LENGTH).toBe(SHARED_MAX_STRING_LENGTH);
+    expect(REMOTE_COMMAND_CATALOG_MAX_SERIALIZED_BYTES).toBe(SHARED_MAX_BYTES);
+  });
+});
 
 describe('toSlashCommandInfo', () => {
   it('strips template and validates required fields', () => {

@@ -7,10 +7,10 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { TokenResponseSchema, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
-import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import pg from 'pg';
 import { z } from 'zod';
 import { isLoopbackHost } from './connection';
+import { dpopKey } from './dpop';
 import { localDatabaseUrl } from './e2e-store';
 
 // Run from services/uts with a migrated local identity store, the local Hyperdrive URLs,
@@ -42,14 +42,7 @@ const thirdPartyCallback = 'https://client.example.com/callback';
 const cookie = randomBytes(32).toString('base64url');
 const sha256 = (value: string) => createHash('sha256').update(value).digest();
 const verifier = randomBytes(32).toString('base64url');
-const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
-const jwk = await exportJWK(publicKey);
-const jkt = await calculateJwkThumbprint(jwk, 'sha256');
-const proof = () =>
-  new SignJWT({ jti: randomUUID(), htm: 'POST', htu: `${UTS_ENDPOINTS.development.issuer}/token` })
-    .setIssuedAt()
-    .setProtectedHeader({ alg: 'EdDSA', typ: 'dpop+jwt', jwk })
-    .sign(privateKey);
+const { jkt, proof } = await dpopKey({ issuer: UTS_ENDPOINTS.development.issuer });
 
 function request(path: string, init?: RequestInit) {
   return fetch(new URL(path, base), {

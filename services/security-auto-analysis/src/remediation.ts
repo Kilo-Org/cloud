@@ -47,6 +47,7 @@ import {
   type SecurityRemediationOrigin,
 } from '@kilocode/worker-utils/security-remediation-policy';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
+import { resolveSecurityAgentModels } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import {
   STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE,
   webInternalSender,
@@ -873,11 +874,7 @@ export async function admitRemediationAttempt(params: {
       requested_by_user_id: params.requestedByUserId ?? null,
       analysis_fingerprint: acceptedAnalysisFingerprint,
       analysis_completed_at: acceptedAnalysisCompletedAt,
-      remediation_model_slug:
-        runtime.config.remediation_model_slug ??
-        runtime.config.analysis_model_slug ??
-        runtime.config.model_slug ??
-        'anthropic/claude-opus-4.6',
+      remediation_model_slug: resolveSecurityAgentModels(runtime.config).remediationModel,
       branch_name: branchName,
       priority: priorityForOrigin(params.origin),
     } satisfies NewSecurityRemediationAttempt;

@@ -42,7 +42,13 @@ import type {
   SecurityFindingAnalysis,
   SecurityFindingAnalysisStatus,
 } from '../core/types';
-import { SECURITY_ANALYSIS_OWNER_CAP } from '../core/constants';
+import {
+  AUTO_ANALYSIS_MAX_ATTEMPTS,
+  AUTO_ANALYSIS_OWNER_CAP,
+  SECURITY_ANALYSIS_OWNER_CAP,
+} from '../core/constants';
+
+export { AUTO_ANALYSIS_MAX_ATTEMPTS, AUTO_ANALYSIS_OWNER_CAP, SECURITY_ANALYSIS_OWNER_CAP };
 
 type Owner = { type: 'org'; id: string } | { type: 'user'; id: string };
 
@@ -100,9 +106,6 @@ export type AutoAnalysisFailureCode =
   | 'INSUFFICIENT_CREDITS'
   | 'START_CALL_AMBIGUOUS'
   | 'RUN_LOST';
-
-export const AUTO_ANALYSIS_OWNER_CAP = 2;
-export const AUTO_ANALYSIS_MAX_ATTEMPTS = 5;
 
 const severityRankBySeverity = {
   critical: 0,

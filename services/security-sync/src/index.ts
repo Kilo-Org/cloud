@@ -30,6 +30,7 @@ import {
   createScheduledJobRun,
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
+import { SecurityAgentConfigSchema } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { eq, and, isNotNull, or } from 'drizzle-orm';
 import { SECURITY_SYNC_OWNER_BUDGET_MS, releaseOwnerSyncLease, syncOwner } from './sync';
 import { processSecurityFindingDismissal } from './dismiss';
@@ -126,14 +127,8 @@ type ScheduledSyncOwnerRow = {
   config: unknown;
 };
 
-const ScheduledSecurityAgentConfigSchema = z
-  .object({
-    auto_sync_enabled: z.boolean().default(true),
-  })
-  .passthrough();
-
 function isScheduledSyncEnabled(config: unknown): boolean {
-  const parsed = ScheduledSecurityAgentConfigSchema.safeParse(config ?? {});
+  const parsed = SecurityAgentConfigSchema.safeParse(config ?? {});
   if (!parsed.success) {
     console.warn('Invalid scheduled security agent config, skipping owner', {
       error: parsed.error.message,

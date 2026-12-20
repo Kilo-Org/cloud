@@ -35,8 +35,12 @@ import {
   type PlatformRepository,
 } from '@kilocode/db/schema-types';
 import {
+  DEFAULT_SECURITY_AGENT_CONFIG,
+  SecurityAgentConfigSchema,
   decideAutoAnalysisEligibility,
+  getSlaForSeverity,
   type AutoAnalysisMinSeverity,
+  type SecurityAgentConfig,
 } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import {
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
@@ -137,41 +141,6 @@ type ParsedSecurityFinding = {
   cwe_ids: string[] | null;
   cvss_score: number | null;
   dependency_scope: 'development' | 'runtime' | null;
-};
-
-type SecurityAgentConfig = {
-  sla_critical_days: number;
-  sla_high_days: number;
-  sla_medium_days: number;
-  sla_low_days: number;
-  repository_selection_mode: 'all' | 'selected';
-  selected_repository_ids?: number[];
-  auto_analysis_enabled: boolean;
-  auto_analysis_min_severity: AutoAnalysisMinSeverity;
-  auto_analysis_include_existing: boolean;
-};
-
-const securityAgentConfigSchema = z.object({
-  sla_critical_days: z.number(),
-  sla_high_days: z.number(),
-  sla_medium_days: z.number(),
-  sla_low_days: z.number(),
-  repository_selection_mode: z.enum(['all', 'selected']),
-  selected_repository_ids: z.array(z.number()).optional(),
-  auto_analysis_enabled: z.boolean(),
-  auto_analysis_min_severity: z.enum(['critical', 'high', 'medium', 'all']),
-  auto_analysis_include_existing: z.boolean(),
-});
-
-const DEFAULT_SLA_CONFIG: SecurityAgentConfig = {
-  sla_critical_days: 15,
-  sla_high_days: 30,
-  sla_medium_days: 45,
-  sla_low_days: 90,
-  repository_selection_mode: 'all',
-  auto_analysis_enabled: false,
-  auto_analysis_min_severity: 'high',
-  auto_analysis_include_existing: false,
 };
 
 type SecurityReviewOwner =
@@ -893,7 +862,7 @@ export async function getOwnerConfig(
 
   const repoNameToId = new Map(allRepos.map(r => [r.full_name, r.id]));
 
-  const parsed = securityAgentConfigSchema.partial().safeParse(agentConfig.config);
+  const parsed = SecurityAgentConfigSchema.partial().safeParse(agentConfig.config);
   if (!parsed.success) {
     console.warn('Invalid security agent config, skipping owner', { error: parsed.error.message });
     return null;
@@ -954,7 +923,7 @@ export async function getOwnerConfig(
     installationId: integration.platform_installation_id,
     repositories: selectedRepos,
     repoNameToId,
-    slaConfig: { ...DEFAULT_SLA_CONFIG, ...securityConfig },
+    slaConfig: { ...DEFAULT_SECURITY_AGENT_CONFIG, ...securityConfig },
     notificationPolicy,
     autoAnalysisEnabledAt: ownerStates[0]?.autoAnalysisEnabledAt ?? null,
     authInvalidAt: integration.authInvalidAt,
@@ -1188,19 +1157,6 @@ function parseDependabotAlert(alert: DependabotAlertRaw): ParsedSecurityFinding 
     cvss_score: alert.security_advisory.cvss?.score ?? null,
     dependency_scope: alert.dependency.scope ?? null,
   };
-}
-
-function getSlaForSeverity(config: SecurityAgentConfig, severity: SecuritySeverity): number {
-  switch (severity) {
-    case 'critical':
-      return config.sla_critical_days;
-    case 'high':
-      return config.sla_high_days;
-    case 'medium':
-      return config.sla_medium_days;
-    case 'low':
-      return config.sla_low_days;
-  }
 }
 
 function calculateSlaDueAt(firstDetectedAt: string, slaDays: number): string {

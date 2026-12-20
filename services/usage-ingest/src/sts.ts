@@ -3,7 +3,12 @@ import {
   type BrokerProofEnv,
   type MintBinding,
 } from '@kilocode/service-token-client';
-import { STS_ISSUERS, StsEnvironmentSchema, type StsEnvironment } from '@kilocode/sts-contracts';
+import {
+  STS_ISSUERS,
+  StsEnvironmentSchema,
+  USAGE_INGEST_PRODUCTION_ORIGIN,
+  type StsEnvironment,
+} from '@kilocode/sts-contracts';
 
 /** STS settings shared by the publish routes, the usage writer and the STS canary. */
 export type StsEnv = BrokerProofEnv & {
@@ -21,7 +26,7 @@ export type StsEnv = BrokerProofEnv & {
  * taken from the request, so a client cannot choose the challenge or a verifier instance.
  */
 export const USAGE_INGEST_RESOURCE_ORIGINS: Readonly<Record<StsEnvironment, string>> = {
-  production: 'https://usage-ingest.engineering-e11.workers.dev',
+  production: USAGE_INGEST_PRODUCTION_ORIGIN,
   development: 'http://localhost:8787',
 };
 

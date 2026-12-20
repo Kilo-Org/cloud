@@ -88,6 +88,7 @@ import {
   STS_WEB_USAGE_RECORD_CLASSIFIER,
   STS_WEB_USAGE_RECORD_REGION_HANDOFF,
   STS_WEB_USER_DATA_EXPORT_READY,
+  USAGE_INGEST_PRODUCTION_ORIGIN,
   isRegisteredStsScope,
   stsScopeRegistryProblems,
   type StsScopeRegistry,
@@ -1033,5 +1034,14 @@ describe('issuers', () => {
 
   it('reject the removed staging environment', () => {
     expect(StsEnvironmentSchema.safeParse('staging').success).toBe(false);
+  });
+});
+
+describe('production origins', () => {
+  it('names the usage-ingest production origin', () => {
+    const origin = new URL(USAGE_INGEST_PRODUCTION_ORIGIN);
+    expect(origin.protocol).toBe('https:');
+    expect(origin.origin).toBe(USAGE_INGEST_PRODUCTION_ORIGIN);
+    expect(USAGE_INGEST_PRODUCTION_ORIGIN).toBe('https://usage-ingest.engineering-e11.workers.dev');
   });
 });

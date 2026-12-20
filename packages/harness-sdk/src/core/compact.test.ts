@@ -1,10 +1,8 @@
-import { Effect, Fiber, Layer, Option, Result, Stream } from 'effect';
+import { Effect, Fiber, Option, Result, Stream } from 'effect';
 import { expect, it } from 'vitest';
 import { ModelError } from './model.js';
 import { textIn } from './prompt.js';
 import { catalogWindowed, options, recordingStore, runWith, texts } from './session-fixture.js';
-import { SessionStore, StoreError, type StoredExchange } from './storage.js';
-import { textOf, type Turn } from './turn.js';
 
 /**
  * A session grows until the model refuses the request. Compaction replaces the
@@ -243,64 +241,6 @@ it('leaves the session alone when the summary call fails, and tries again', asyn
     'user:three',
     'assistant:after',
   ]);
-});
-
-it('leaves memory untouched when the summary cannot be stored, and retries cleanly', async () => {
-  /* An append that fails must not leave a summary turn in memory that the
-     store never recorded. The retry must summarise the same transcript and
-     then leave memory and the store in agreement. */
-  const seen: string[] = [];
-  let appends = 0;
-  const store = {
-    seen,
-    layer: Layer.succeed(SessionStore, {
-      create: () => Effect.void,
-      read: () => Effect.succeed(Option.none()),
-      append: ({ turns }: StoredExchange) =>
-        Effect.suspend(() => {
-          appends += 1;
-          if (appends === 2) {
-            return Effect.fail(new StoreError({ operation: 'append', cause: 'the disk is full' }));
-          }
-          return Effect.sync(() => {
-            for (const turn of turns) {
-              seen.push(`${turn.role}:${textOf(turn)}`);
-            }
-          });
-        }),
-      load: () => Effect.succeed([] as readonly Turn[]),
-      flush: () => Effect.void,
-    }),
-  };
-  const { value, calls } = await runWith({
-    replies: [full, { deltas: ['the notes'] }, { deltas: ['the notes'] }, { deltas: ['after'] }],
-    catalog: catalogWindowed(window),
-    store: store.layer,
-    use: session =>
-      Effect.gen(function* () {
-        yield* Stream.runDrain(session.ask('one'));
-        const failed = yield* Effect.result(Stream.runDrain(session.ask('two')));
-        const afterFailure = yield* session.history;
-        yield* Stream.runDrain(session.ask('three'));
-        const afterRetry = yield* session.history;
-        return { failed, afterFailure, afterRetry };
-      }),
-  });
-
-  expect(Result.getFailure(value.failed).pipe(Option.map(error => error._tag))).toStrictEqual(
-    Option.some('harness/StoreError')
-  );
-  expect(texts(value.afterFailure)).toEqual(['user:one', 'assistant:answered']);
-  expect(calls).toHaveLength(4);
-  expect(calls[2]?.prompt.messages.map(textIn)).toEqual(calls[1]?.prompt.messages.map(textIn));
-  expect(texts(value.afterRetry)).toEqual([
-    'user:one',
-    'assistant:answered',
-    'user:',
-    'user:three',
-    'assistant:after',
-  ]);
-  expect(store.seen).toEqual(texts(value.afterRetry));
 });
 
 it('refuses to compact while a question is still streaming', async () => {

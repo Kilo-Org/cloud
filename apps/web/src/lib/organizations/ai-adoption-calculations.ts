@@ -681,6 +681,260 @@ export function generateDailyTimeseries(
   return { timeseries, userMetricsByDate };
 }
 
+/**
+ * Computes the daily timeseries and every member's score in a single pass over
+ * days and active members, without materializing per-day metrics maps.
+ */
+export function generateDailyTimeseriesAndUserScores(
+  startDate: string,
+  endDate: string,
+  members: MemberInfo[],
+  activityData: DailyActivityData
+): {
+  timeseries: AdoptionTimeseriesPoint[];
+  userScores: UserScore[];
+} {
+  const start = new Date(startDate);
+  const end = new Date(endDate);
+  const timeseries: AdoptionTimeseriesPoint[] = [];
+  const currentDate = new Date(start);
+  const memberIds = new Set(members.map(member => member.userId));
+  const accumulators = new Map<string, UserScoreAccumulator>();
+  const getAccumulator = (userId: string): UserScoreAccumulator => {
+    let accumulator = accumulators.get(userId);
+    if (!accumulator) {
+      accumulator = emptyUserScoreAccumulator();
+      accumulators.set(userId, accumulator);
+    }
+    return accumulator;
+  };
+
+  while (Math.floor(currentDate.getTime() / DAY_MS) * DAY_MS < end.getTime()) {
+    const timestamp = currentDate.toISOString();
+    const dateStr = timestamp.slice(0, 10);
+
+    const todayAgent = activityData.agentInteractions.get(dateStr);
+    const todayCloud = activityData.cloudAgentSessions.get(dateStr);
+    const todayReview = activityData.codeReviews.get(dateStr);
+
+    const activeUserIds: string[] = [];
+    const seenUserIds = new Set<string>();
+    const collectActiveUsers = (map: Map<string, number> | undefined) => {
+      if (!map) return;
+      for (const [userId, count] of map) {
+        if (count > 0 && memberIds.has(userId) && !seenUserIds.has(userId)) {
+          seenUserIds.add(userId);
+          activeUserIds.push(userId);
+        }
+      }
+    };
+    collectActiveUsers(todayAgent);
+    collectActiveUsers(todayCloud);
+    collectActiveUsers(todayReview);
+
+    if (activeUserIds.length === 0) {
+      timeseries.push({ datetime: timestamp, frequency: null, depth: null, coverage: null });
+      currentDate.setDate(currentDate.getDate() + 1);
+      continue;
+    }
+
+    const lookback: LookbackDayMaps[] = [
+      {
+        agent: todayAgent,
+        cloud: todayCloud,
+        review: todayReview,
+        weekdayBit: 1 << currentDate.getDay(),
+      },
+    ];
+    const checkDate = new Date(currentDate);
+    for (let i = 1; i < COVERAGE_LOOKBACK_DAYS; i++) {
+      checkDate.setDate(checkDate.getDate() - 1);
+      const checkDateStr = checkDate.toISOString().slice(0, 10);
+      lookback.push({
+        agent: activityData.agentInteractions.get(checkDateStr),
+        cloud: activityData.cloudAgentSessions.get(checkDateStr),
+        review: activityData.codeReviews.get(checkDateStr),
+        weekdayBit: 1 << checkDate.getDay(),
+      });
+    }
+
+    const today = lookback[0];
+    let activeCount = 0;
+    let agentInteractionsSum = 0;
+    let cloudAgentSessionsSum = 0;
+    let reviewerAgentRunsSum = 0;
+    let queriesPerHourSum = 0;
+    let suggestionsAcceptedSum = 0;
+    let multiAgentChainsSum = 0;
+    let weeklyAIUsageSum = 0;
+    let twoAgentAdoptionSum = 0;
+    let threeAgentAdoptionSum = 0;
+    let weekdayUsageBreadthSum = 0;
+
+    for (const userId of activeUserIds) {
+      const agentInteractionsForDay = today.agent?.get(userId) || 0;
+      const cloudAgentSessionsForDay = today.cloud?.get(userId) || 0;
+      const codeReviewsForDay = today.review?.get(userId) || 0;
+
+      if (agentInteractionsForDay <= 0 && cloudAgentSessionsForDay <= 0 && codeReviewsForDay <= 0) {
+        continue;
+      }
+
+      const queriesPerHourWorked = agentInteractionsForDay / STANDARD_WORKDAY_HOURS;
+      const suggestionsAcceptedPercent = MOCK_SUGGESTIONS_ACCEPTED_PERCENT;
+      const multiAgentChains =
+        agentInteractionsForDay > 0 && cloudAgentSessionsForDay > 0 && codeReviewsForDay > 0
+          ? Math.min(agentInteractionsForDay, cloudAgentSessionsForDay, codeReviewsForDay)
+          : 0;
+
+      let daysWithActivity = 0;
+      let agentTypesUsed = 0;
+      let weekdaysUsed = 0;
+
+      for (let i = 0; i < lookback.length; i++) {
+        const day = lookback[i];
+        const hasAgentInteractions = (day.agent?.get(userId) || 0) > 0;
+        const hasCloudAgent = (day.cloud?.get(userId) || 0) > 0;
+        const hasCodeReview = (day.review?.get(userId) || 0) > 0;
+
+        if (hasAgentInteractions || hasCloudAgent || hasCodeReview) {
+          daysWithActivity++;
+          weekdaysUsed |= day.weekdayBit;
+        }
+
+        if (hasAgentInteractions) agentTypesUsed |= AGENT_TYPE_AGENT;
+        if (hasCloudAgent) agentTypesUsed |= AGENT_TYPE_CLOUD;
+        if (hasCodeReview) agentTypesUsed |= AGENT_TYPE_REVIEW;
+      }
+
+      const agentTypeCount = countBits(agentTypesUsed);
+      const weeklyAIUsagePercent = (daysWithActivity / COVERAGE_LOOKBACK_DAYS) * 100;
+      const twoAgentAdoptionPercent = agentTypeCount >= MIN_AGENT_TYPES_FOR_TWO_PLUS ? 100 : 0;
+      const threeAgentAdoptionPercent = agentTypeCount >= MIN_AGENT_TYPES_FOR_THREE_PLUS ? 100 : 0;
+      const weekdayUsageBreadth = (countBits(weekdaysUsed) / DAYS_IN_WEEK) * 100;
+
+      const agentInteractionsScore = normalizeComponentScore(
+        agentInteractionsForDay,
+        AI_ADOPTION_THRESHOLDS.frequency.agentInteractionsPerDay,
+        FREQUENCY_POINTS_PER_COMPONENT
+      );
+      const cloudAgentSessionsScore = normalizeComponentScore(
+        cloudAgentSessionsForDay,
+        AI_ADOPTION_THRESHOLDS.frequency.cloudAgentSessions,
+        FREQUENCY_POINTS_PER_COMPONENT
+      );
+      const reviewerAgentRunsScore = normalizeComponentScore(
+        codeReviewsForDay,
+        AI_ADOPTION_THRESHOLDS.frequency.reviewerAgentRuns,
+        FREQUENCY_POINTS_PER_COMPONENT
+      );
+      const queriesPerHourScore = normalizeComponentScore(
+        queriesPerHourWorked,
+        AI_ADOPTION_THRESHOLDS.depth.queriesPerHourWorked,
+        DEPTH_POINTS_PER_COMPONENT
+      );
+      const suggestionsAcceptedScore = normalizeComponentScore(
+        suggestionsAcceptedPercent,
+        AI_ADOPTION_THRESHOLDS.depth.suggestionsAcceptedPercent,
+        DEPTH_POINTS_PER_COMPONENT
+      );
+      const multiAgentChainsScore = normalizeComponentScore(
+        multiAgentChains,
+        AI_ADOPTION_THRESHOLDS.depth.multiAgentChains,
+        DEPTH_POINTS_PER_COMPONENT
+      );
+      const weeklyAIUsageScore = normalizeComponentScore(
+        weeklyAIUsagePercent,
+        AI_ADOPTION_THRESHOLDS.coverage.weeklyAIUsagePercent,
+        COVERAGE_POINTS_PER_COMPONENT
+      );
+      const twoAgentAdoptionScore = normalizeComponentScore(
+        twoAgentAdoptionPercent,
+        AI_ADOPTION_THRESHOLDS.coverage.twoAgentAdoptionPercent,
+        COVERAGE_POINTS_PER_COMPONENT
+      );
+      const threeAgentAdoptionScore = normalizeComponentScore(
+        threeAgentAdoptionPercent,
+        AI_ADOPTION_THRESHOLDS.coverage.threeAgentAdoptionPercent,
+        COVERAGE_POINTS_PER_COMPONENT
+      );
+      const weekdayUsageBreadthScore = normalizeComponentScore(
+        weekdayUsageBreadth,
+        AI_ADOPTION_THRESHOLDS.coverage.weekdayUsageBreadth,
+        COVERAGE_POINTS_PER_COMPONENT
+      );
+
+      activeCount++;
+      agentInteractionsSum += agentInteractionsScore;
+      cloudAgentSessionsSum += cloudAgentSessionsScore;
+      reviewerAgentRunsSum += reviewerAgentRunsScore;
+      queriesPerHourSum += queriesPerHourScore;
+      suggestionsAcceptedSum += suggestionsAcceptedScore;
+      multiAgentChainsSum += multiAgentChainsScore;
+      weeklyAIUsageSum += weeklyAIUsageScore;
+      twoAgentAdoptionSum += twoAgentAdoptionScore;
+      threeAgentAdoptionSum += threeAgentAdoptionScore;
+      weekdayUsageBreadthSum += weekdayUsageBreadthScore;
+
+      const accumulator = getAccumulator(userId);
+      accumulator.frequencySum += Math.min(
+        MAX_FREQUENCY_SCORE,
+        agentInteractionsScore + cloudAgentSessionsScore + reviewerAgentRunsScore
+      );
+      accumulator.depthSum += Math.min(
+        MAX_DEPTH_SCORE,
+        queriesPerHourScore + suggestionsAcceptedScore + multiAgentChainsScore
+      );
+      accumulator.coverageSum += Math.min(
+        MAX_COVERAGE_SCORE,
+        weeklyAIUsageScore +
+          twoAgentAdoptionScore +
+          threeAgentAdoptionScore +
+          weekdayUsageBreadthScore
+      );
+      accumulator.daysWithActivity++;
+    }
+
+    if (activeCount === 0) {
+      timeseries.push({ datetime: timestamp, frequency: 0, depth: 0, coverage: 0 });
+    } else {
+      const frequency = Math.min(
+        MAX_FREQUENCY_SCORE,
+        agentInteractionsSum / activeCount +
+          cloudAgentSessionsSum / activeCount +
+          reviewerAgentRunsSum / activeCount
+      );
+      const depth = Math.min(
+        MAX_DEPTH_SCORE,
+        queriesPerHourSum / activeCount +
+          suggestionsAcceptedSum / activeCount +
+          multiAgentChainsSum / activeCount
+      );
+      const coverage = Math.min(
+        MAX_COVERAGE_SCORE,
+        weeklyAIUsageSum / activeCount +
+          twoAgentAdoptionSum / activeCount +
+          threeAgentAdoptionSum / activeCount +
+          weekdayUsageBreadthSum / activeCount
+      );
+      timeseries.push({
+        datetime: timestamp,
+        frequency: roundScore(frequency),
+        depth: roundScore(depth),
+        coverage: roundScore(coverage),
+      });
+    }
+
+    currentDate.setDate(currentDate.getDate() + 1);
+  }
+
+  const userScores = members.map(member =>
+    finalizeUserScore(accumulators.get(member.userId) ?? emptyUserScoreAccumulator())
+  );
+
+  return { timeseries, userScores };
+}
+
 export function calculateUserScore(
   userId: string,
   userMetricsByDate: Map<string, Map<string, UserMetrics>>

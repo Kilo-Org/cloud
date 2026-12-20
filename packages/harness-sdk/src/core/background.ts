@@ -70,8 +70,9 @@ const attempt = (wiring: Wiring): Effect.Effect<void, SessionBusyError> =>
            round rather than asking the model nothing at all. */
         return run.length === 0
           ? Effect.void
-          : Stream.runForEach(askHeld(wiring)(partsIn(run), run[0]?.options), event =>
-              say({ answering, event })
+          : Stream.runForEach(
+              askHeld(wiring)(partsIn(run), run[0]?.options, run[0]?.kind === 'toolResult'),
+              event => say({ answering, event })
             ).pipe(Effect.catch(sayFailed(wiring, answering)));
       }),
       wait: busyTimeout,

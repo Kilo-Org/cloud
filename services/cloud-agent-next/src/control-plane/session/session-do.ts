@@ -6337,7 +6337,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (existing !== null) await this.ctx.storage.deleteAlarm();
       return;
     }
-    if (existing !== nextAt) {
+    if (existing !== nextAt || isStalePastAlarm(existing, now)) {
       await this.ctx.storage.setAlarm(nextAt);
       logAlarmSchedule({
         entrypoint: 'SandboxSession',

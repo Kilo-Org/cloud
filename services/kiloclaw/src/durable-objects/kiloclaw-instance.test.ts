@@ -11539,6 +11539,36 @@ describe('tryMarkInstanceReady', () => {
     expect(result).toEqual({ shouldNotify: false, userId: 'user-1' });
   });
 
+  it('allows a new notification after the in-flight claim expires', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-20T12:00:00.000Z'));
+    const { instance, storage } = createInstance();
+    await seedProvisioned(storage, { instanceReadyEmailSent: false });
+
+    const first = await instance.tryMarkInstanceReady();
+    vi.advanceTimersByTime(60_000);
+    const second = await instance.tryMarkInstanceReady();
+
+    expect(first.shouldNotify).toBe(true);
+    expect(second.shouldNotify).toBe(true);
+  });
+
+  it('does not keep the sent flag in memory when persisting confirmation fails', async () => {
+    const { instance, storage } = createInstance();
+    await seedProvisioned(storage, { instanceReadyEmailSent: false });
+    await instance.tryMarkInstanceReady();
+    const putSpy = vi.spyOn(storage, 'put').mockRejectedValueOnce(new Error('write failed'));
+
+    await expect(instance.confirmInstanceReadyEmailSent()).rejects.toThrow('write failed');
+    putSpy.mockRestore();
+
+    expect(storage._store.get('instanceReadyEmailSent')).toBe(false);
+    expect(await instance.tryMarkInstanceReady()).toEqual({
+      shouldNotify: true,
+      userId: 'user-1',
+    });
+  });
+
   it('allows email for newly provisioned instances with the field explicitly set', async () => {
     const { instance, storage } = createInstance();
     // New instances created after deploy will have the field explicitly in storage.

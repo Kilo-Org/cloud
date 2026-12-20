@@ -731,6 +731,42 @@ describe('POST /checkin', () => {
     expect(confirmInstanceReadyEmailSent).not.toHaveBeenCalled();
   });
 
+  it('releases the instance-ready claim when the backend reports the instance unresolved', async () => {
+    const tryMarkInstanceReady = vi.fn().mockResolvedValue({ shouldNotify: true, userId: null });
+    const confirmInstanceReadyEmailSent = vi.fn().mockResolvedValue(undefined);
+    const releaseInstanceReadyEmailClaim = vi.fn().mockResolvedValue(undefined);
+    const env = makeEnv({
+      tryMarkInstanceReady,
+      confirmInstanceReadyEmailSent,
+      releaseInstanceReadyEmailClaim,
+      internalApiSecret: 'internal-secret',
+      workerEnv: 'development',
+    });
+    const headers = await makeAuthHeaders();
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ sent: false, reason: 'instance_unresolved' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+
+    const response = await controller.request(
+      '/checkin',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(makeBody({ loadAvg5m: 0.05 })),
+      },
+      env
+    );
+
+    expect(response.status).toBe(204);
+    await vi.waitFor(() => {
+      expect(releaseInstanceReadyEmailClaim).toHaveBeenCalledTimes(1);
+    });
+    expect(confirmInstanceReadyEmailSent).not.toHaveBeenCalled();
+  });
+
   it('still dispatches instance-ready notification when the one-time email gate is closed', async () => {
     const tryMarkInstanceReady = vi.fn().mockResolvedValue({ shouldNotify: false, userId: null });
     const env = makeEnv({

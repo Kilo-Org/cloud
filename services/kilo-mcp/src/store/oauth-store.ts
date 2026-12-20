@@ -1,4 +1,3 @@
-import { isStalePastAlarm, shouldReplaceAlarm } from '@kilocode/worker-utils';
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import { and, desc, eq, gt, inArray, isNotNull, lt, notInArray, sql } from 'drizzle-orm';
@@ -39,6 +38,9 @@ const STORE_INSTANCE_NAME = 'kilo-mcp-oauth';
  * so an idle store never wakes on a timer.
  */
 const PURGE_RETRY_INTERVAL_MS = 5 * 60 * 1000;
+
+/** Grace window before a stored alarm is treated as abandoned and replaced. */
+const STALE_ALARM_GRACE_MS = 5 * 60 * 1000;
 
 /**
  * Most expired rows deleted from each purgeable table per alarm turn. Kept
@@ -106,7 +108,7 @@ export class KiloMcpOAuthStore
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.db, migrations);
       const scheduled = await ctx.storage.getAlarm();
-      if (scheduled === null || isStalePastAlarm(scheduled)) {
+      if (scheduled === null || scheduled <= Date.now() - STALE_ALARM_GRACE_MS) {
         const next = this.earliestExpiryMs();
         if (next !== null) await ctx.storage.setAlarm(next);
       }
@@ -610,7 +612,10 @@ export class KiloMcpOAuthStore
     const at = Date.parse(expiresAtIso);
     if (!Number.isFinite(at)) return;
     const scheduled = await this.ctx.storage.getAlarm();
-    if (shouldReplaceAlarm(scheduled, at)) await this.ctx.storage.setAlarm(at);
+    const now = Date.now();
+    if (scheduled === null || scheduled > at || scheduled <= now - STALE_ALARM_GRACE_MS) {
+      await this.ctx.storage.setAlarm(at);
+    }
   }
 }
 

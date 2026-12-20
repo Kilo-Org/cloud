@@ -204,6 +204,17 @@ async function notifyInstanceReady(
     console.error('[controller] instance-ready notification failed:', res.status, await res.text());
     return false;
   }
+  const body = await res.json().catch((): unknown => null);
+  if (
+    typeof body === 'object' &&
+    body !== null &&
+    'sent' in body &&
+    'reason' in body &&
+    body.sent === false &&
+    body.reason === 'instance_unresolved'
+  ) {
+    return false;
+  }
   return true;
 }
 

@@ -220,6 +220,7 @@ type PendingRegistryCleanup = {
 const PENDING_REGISTRY_CLEANUP_KEY = 'pendingRegistryCleanup';
 const SKIP_PROVISION_RESERVATION_RELEASE_KEY = 'skipProvisionReservationRelease';
 const REGISTRY_CLEANUP_RETRY_MS = 60_000;
+const CLAIM_TTL_MS = 60_000;
 
 const JSON_LOG_STRING_ESCAPES: Record<string, string> = {
   '\b': '\\b',
@@ -262,7 +263,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
 
   private s: InstanceMutableState = createMutableState();
   private startInProgress = false;
-  private instanceReadyEmailInFlight = false;
+  private instanceReadyEmailClaimUntil = 0;
 
   // Kept as `loadState` for backward compat with tests that cast to access private methods.
   private async loadState(): Promise<void> {
@@ -3154,7 +3155,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
     userId: string | null;
   }> {
     await this.loadState();
-    if (this.s.instanceReadyEmailSent || this.instanceReadyEmailInFlight) {
+    if (this.s.instanceReadyEmailSent || this.instanceReadyEmailClaimUntil > Date.now()) {
       return { shouldNotify: false, userId: this.s.userId };
     }
 
@@ -3165,7 +3166,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
       return { shouldNotify: false, userId: this.s.userId };
     }
 
-    this.instanceReadyEmailInFlight = true;
+    this.instanceReadyEmailClaimUntil = Date.now() + CLAIM_TTL_MS;
     return { shouldNotify: true, userId: this.s.userId };
   }
 
@@ -3174,19 +3175,25 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
    */
   async confirmInstanceReadyEmailSent(): Promise<void> {
     await this.loadState();
-    this.instanceReadyEmailInFlight = false;
+    this.instanceReadyEmailClaimUntil = 0;
     if (this.s.instanceReadyEmailSent) {
       return;
     }
+    const previous = this.s.instanceReadyEmailSent;
     this.s.instanceReadyEmailSent = true;
-    await this.persist({ instanceReadyEmailSent: true });
+    try {
+      await this.persist({ instanceReadyEmailSent: true });
+    } catch (error) {
+      this.s.instanceReadyEmailSent = previous;
+      throw error;
+    }
   }
 
   /**
    * Release a failed claim so a subsequent check-in retries the notification.
    */
   async releaseInstanceReadyEmailClaim(): Promise<void> {
-    this.instanceReadyEmailInFlight = false;
+    this.instanceReadyEmailClaimUntil = 0;
   }
 
   async listVolumeSnapshots(): Promise<FlyVolumeSnapshot[]> {

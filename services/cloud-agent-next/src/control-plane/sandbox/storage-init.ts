@@ -35,10 +35,8 @@ export type StorageInitOwners = SandboxAlarmOwners & {
   provider: {
     /** Builds the adapter for `pin` without adopting it, so a failure leaves storage untouched. */
     build(pin: StoredProviderPin): ProviderAdapter;
-    /** Adopts `pin` and its adapter, built from the pin when none is given. */
-    use(pin: StoredProviderPin, adapter?: ProviderAdapter): void;
-    /** Writes the pin column, which exists once the allocation row does. */
-    store(pin: StoredProviderPin): Promise<void>;
+    /** Stores `pin` and adopts it with its adapter, built from the pin when none is given. */
+    bind(pin: StoredProviderPin, adapter?: ProviderAdapter): Promise<void>;
     /** Adopts the stored pin and returns it. */
     restore(): Promise<StoredProviderPin>;
   };
@@ -74,7 +72,6 @@ export async function initializeStorage(
     await storage.put(GENERATION_KEY, GENERATION);
     await migrate(db, migrations);
     for (const [key, value] of retainedBilling) await storage.put(key, value);
-    owners.provider.use(pin, provider);
     const state: AllocationState = {
       ...initialAllocationState(),
       ...(cutover.providerRef === null
@@ -88,7 +85,7 @@ export async function initializeStorage(
           }),
     };
     await owners.allocation.adopt(state);
-    await owners.provider.store(pin);
+    await owners.provider.bind(pin, provider);
     await armSandboxAlarmOnColdStart(platform, storage, db, owners, state);
     return;
   }

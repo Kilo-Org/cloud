@@ -743,10 +743,17 @@ export async function lockPoolOwners(
   tx: DrizzleTransaction,
   owners: readonly CustomRouterOwner[]
 ): Promise<void> {
+  if (owners.length === 0) return;
   const keys = [...new Set(owners.map(ownerLockKey))].sort();
-  for (const key of keys) {
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
-  }
+  await tx.execute(sql`
+    WITH ordered_keys AS MATERIALIZED (
+      SELECT lock_key
+      FROM unnest(${sql.param(keys)}::text[]) WITH ORDINALITY AS u(lock_key, ord)
+      ORDER BY ord
+    )
+    SELECT pg_advisory_xact_lock(hashtextextended(lock_key, 0))
+    FROM ordered_keys
+  `);
 }
 
 /**

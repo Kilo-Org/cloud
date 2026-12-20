@@ -227,10 +227,8 @@ async function lockOwnersAndReadCandidates(
   const locked = new Set<string>();
   for (let pass = 0; pass < 3; pass += 1) {
     const owners = await readCandidateOwners(tx, aliases);
-    await lockPoolOwners(
-      tx,
-      owners.filter(owner => !locked.has(ownerKey(owner)))
-    );
+    const unlocked = owners.filter(owner => !locked.has(ownerKey(owner)));
+    if (unlocked.length > 0) await lockPoolOwners(tx, unlocked);
     for (const owner of owners) locked.add(ownerKey(owner));
     // Only rows whose owner lock this transaction already holds are covered. A pool created
     // between the discovery and this read is read again after its owner is locked, so no row is

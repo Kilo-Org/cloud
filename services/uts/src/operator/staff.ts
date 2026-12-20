@@ -4,6 +4,7 @@ import { withIdentityStore, type WaitUntil } from '../db/client';
 import type { UtsConfig } from '../env';
 import { readStaffSession, type StaffSession } from '../keys/revoke-store';
 import { jsonResponse } from '../responses';
+import { staffStepUpPurposeForScope } from '../signin/passkey/step-up-purpose';
 import { browserSessionConnectionById } from '../sso-authority/prefetch';
 import {
   ssoAuthorityForConnection,
@@ -55,6 +56,7 @@ export function staffAdmission(params: {
   sso: SsoAuthority;
 }): (authorization: string | null) => Promise<StaffCheck> {
   const requireStepUp = staffStepUpRequired(params.scope);
+  const expectedPurpose = staffStepUpPurposeForScope(params.scope);
   return async authorization => {
     const check = await checkAccountBearer(
       authorization,
@@ -81,7 +83,13 @@ export function staffAdmission(params: {
             target === null || target.connection === null
               ? null
               : await ssoAuthorityForConnection(params.sso, target.connection);
-          return readStaffSession(store, check.caller.grantId, check.caller.kid, sessionSso);
+          return readStaffSession(
+            store,
+            check.caller.grantId,
+            check.caller.kid,
+            sessionSso,
+            expectedPurpose
+          );
         },
         { connectionTimeoutMillis: 5_000 }
       );

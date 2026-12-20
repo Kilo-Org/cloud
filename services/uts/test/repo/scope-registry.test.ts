@@ -29,6 +29,7 @@ import {
   UTS_FIRST_PARTY_CLIENTS,
   UTS_KEYS_REVOKE_KID_SCOPE,
   UTS_KEYS_STAFF_LIST,
+  STS_SECRET_CRUD_APPROVE_SCOPE,
   UTS_OPENID_EMAIL_SCOPE,
   UTS_OPENID_SCOPE,
   UTS_ORG_ROLES,
@@ -66,6 +67,7 @@ import {
 import { importClosure } from './import-graph';
 import { firstPartyClientProblems, scopeRegistryProblems } from './scope-registry';
 import { ORGANIZATION_ROLES } from '@kilocode/app-shared/organizations';
+import { staffStepUpPurposeForScope } from '../../src/signin/passkey/step-up-purpose';
 
 /** The scope registry as code (design 5.3), checked against its rules. */
 
@@ -118,6 +120,31 @@ describe('the UTS scope registry', () => {
     expect(accountOnlyRefusal(['sts:secret-crud.approve'], 'org_1', utsScopeEntry)).toBe(
       'sts:secret-crud.approve'
     );
+  });
+
+  it('maps every handle-gated step-up scope to an exact staff step-up purpose', () => {
+    const stepUpScopes = Object.entries(UTS_SCOPE_REGISTRY)
+      .filter(([, entry]) => entry.stepUp)
+      .map(([scope]) => scope);
+    expect(stepUpScopes).toEqual(
+      expect.arrayContaining([
+        'sts:secret-crud',
+        STS_SECRET_CRUD_APPROVE_SCOPE,
+        'internal-read-proxy:staff.manage',
+        UTS_KEYS_REVOKE_KID_SCOPE,
+      ])
+    );
+    for (const scope of stepUpScopes) {
+      if (scope === STS_SECRET_CRUD_APPROVE_SCOPE) {
+        expect(staffStepUpPurposeForScope(scope)).toBeNull();
+      } else {
+        expect(staffStepUpPurposeForScope(scope)).not.toBeNull();
+      }
+    }
+    const purposes = stepUpScopes
+      .filter(scope => scope !== STS_SECRET_CRUD_APPROVE_SCOPE)
+      .map(scope => staffStepUpPurposeForScope(scope));
+    expect(new Set(purposes).size).toBe(purposes.length);
   });
 
   it('keeps the UTS step-up on the key removal and leaves the recovery clear to the Web action', () => {

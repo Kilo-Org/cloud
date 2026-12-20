@@ -581,3 +581,47 @@ describe('mintBrowserToken browser session touch concurrency', () => {
     expect(queries).toHaveLength(1);
   });
 });
+
+describe('mintBrowserToken staff step-up purpose binding', () => {
+  async function mintWithPurpose(scope: string, purpose: string | null) {
+    const { db } = database(query => {
+      if (isSnapshot(query)) {
+        return [
+          {
+            ...snapshot(false),
+            fresh_passkey: true,
+            handle_amr: ['oauth', 'passkey'],
+            handle_step_up_purpose: purpose,
+          },
+        ];
+      }
+      const control = controlRows(query);
+      if (control !== undefined) return control;
+      if (isShareLock(query)) return [[SESSION_ID, REFRESHED_DEADLINE, false]];
+      if (isAudit(query)) return [];
+      return undefined;
+    });
+    return mintBrowserToken(db, { ...input, scope, stepUp: true }, null);
+  }
+
+  it('mints a step-up-gated staff scope only for its exact scope-bound purpose', async () => {
+    await expect(
+      mintWithPurpose('sts:secret-crud', 'staff:sts:secret-crud.manage')
+    ).resolves.toMatchObject({ outcome: 'issued' });
+    await expect(
+      mintWithPurpose('uts:keys.revoke-kid', 'staff:uts:keys.revoke-kid')
+    ).resolves.toMatchObject({ outcome: 'issued' });
+  });
+
+  it("refuses a legacy unbound staff proof, a generic proof, and another scope's proof", async () => {
+    for (const purpose of ['staff', null, 'staff:internal-read-proxy:staff.manage'] as const) {
+      await expect(mintWithPurpose('sts:secret-crud', purpose)).resolves.toEqual({
+        outcome: 'step_up_required',
+      });
+    }
+    // A proof for the secret-CRUD scope cannot mint the emergency key-revocation scope.
+    await expect(
+      mintWithPurpose('uts:keys.revoke-kid', 'staff:sts:secret-crud.manage')
+    ).resolves.toEqual({ outcome: 'step_up_required' });
+  });
+});

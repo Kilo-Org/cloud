@@ -505,6 +505,25 @@ describe('StepUpDialog', () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
+  it('redirects session-class step-up on /admin/signing-keys directly to UTS passkey step-up', async () => {
+    const sessionId = '11111111-1111-4111-8111-111111111111';
+    mockStatus.utsStepUp = { issuer: 'https://uts.kiloapps.io', sessionId };
+    mount({ code: 'MFA_REQUIRED', actionClass: 'platform_read' });
+    const assign = jest.fn();
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { pathname: '/admin/signing-keys', search: '', assign },
+    });
+
+    act(() => button('Verify with passkey')?.click());
+    await flush();
+
+    expect(assign).toHaveBeenCalledWith(
+      `https://uts.kiloapps.io/signin/passkey/step-up?return_to=%2Fadmin%2Fsigning-keys&session_id=${sessionId}`
+    );
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
   it('redirects session-class step-up on /admin/secrets with query directly to UTS passkey step-up', async () => {
     const sessionId = '11111111-1111-4111-8111-111111111111';
     mockStatus.utsStepUp = { issuer: 'https://uts.kiloapps.io', sessionId };

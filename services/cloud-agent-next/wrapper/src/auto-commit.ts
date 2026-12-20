@@ -889,7 +889,6 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     const errorMsg = redact(error instanceof Error ? error.message : String(error));
     logToFile(`auto-commit: error - ${errorMsg}`);
     if (locallyCommitted) return completeLocalCommit(`Changes committed (${errorMsg})`);
-
     emitCompleted(
       onEvent,
       { success: false, message: `Auto-commit failed: ${errorMsg}` },

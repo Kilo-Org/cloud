@@ -3570,9 +3570,7 @@ describe('branch observation', () => {
       },
     ]);
     expect(completed.some(event => event.properties?.skipped === true)).toBe(false);
-    expect(outcomeFrames(h.frames)).toMatchObject([
-      { status: 'completed', lastMessageId: 'm1' },
-    ]);
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed', lastMessageId: 'm1' }]);
 
     late.resolve({ success: true, skipped: true });
     await settle();

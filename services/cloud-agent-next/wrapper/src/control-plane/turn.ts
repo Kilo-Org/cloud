@@ -1556,7 +1556,9 @@ export function createTurnManager(deps: TurnManagerDeps) {
         turns.get(sessionId) !== turn &&
         interruptedFinalizations.get(sessionId)?.abort.signal !== signal
       );
-    const progressFor = (event: IngestEvent): {
+    const progressFor = (
+      event: IngestEvent
+    ): {
       key: string;
       messageId?: string;
       repository?: string;
@@ -1592,10 +1594,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
     const deliver = (event: IngestEvent) => {
       if (!canDeliver()) return;
       const progress = progressFor(event);
-      if (
-        event.streamEventType === 'autocommit_completed' &&
-        closedProgress.has(progress.key)
-      )
+      if (event.streamEventType === 'autocommit_completed' && closedProgress.has(progress.key))
         return;
       emitProgress(event, progress);
     };

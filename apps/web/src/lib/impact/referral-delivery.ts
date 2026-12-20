@@ -245,6 +245,59 @@ function isAlreadyRedeemedResponse(responseBody: string | null | undefined): boo
   return normalized.includes('already') && normalized.includes('redeem');
 }
 
+type ImpactAdvocateRewardRedemptionCandidate = {
+  id: string;
+  beneficiaryUserId: string;
+  rewardAmountUsd: number | null;
+  status: ImpactReferralRewardStatus;
+  product: ImpactReferralProduct;
+  rewardKind: ImpactReferralRewardKind;
+  email: string;
+};
+
+function buildImpactAdvocateRewardRedemptionValues(
+  reward: ImpactAdvocateRewardRedemptionCandidate
+): typeof impact_advocate_reward_redemptions.$inferInsert | null {
+  const isRedeemableKiloPassReward =
+    reward.product === ImpactReferralProduct.KiloPass &&
+    reward.rewardKind === ImpactReferralRewardKind.KiloPassBonus &&
+    isRedeemableReferralRewardStatus(reward.status) &&
+    reward.rewardAmountUsd !== null &&
+    reward.rewardAmountUsd > 0;
+
+  if (!isRedeemableKiloPassReward) {
+    return null;
+  }
+
+  const accountId = reward.email.trim();
+  if (!accountId) {
+    console.error('[impact-referrals] missing beneficiary email for Impact reward redemption', {
+      rewardId: reward.id,
+      beneficiaryUserId: reward.beneficiaryUserId,
+    });
+    return null;
+  }
+
+  return {
+    reward_id: reward.id,
+    dedupe_key: `impact-advocate-reward-redemption:${reward.id}`,
+    beneficiary_user_id: reward.beneficiaryUserId,
+    state: ImpactAdvocateRewardRedemptionState.Queued,
+    request_payload: {
+      programKey: ImpactAdvocateProgramKey.KiloPass,
+      lookup: {
+        accountId,
+        userId: accountId,
+        rewardTypeFilter: 'CREDIT',
+      },
+      redemption: {
+        amount: reward.rewardAmountUsd,
+        unit: IMPACT_ADVOCATE_KILO_PASS_REWARD_UNIT,
+      },
+    } satisfies Record<string, unknown>,
+  };
+}
+
 /**
  * Queue Impact Advocate reward redemption so Impact reporting matches local
  * allocation state. Redemption is reporting-only: it never gates local reward
@@ -273,46 +326,14 @@ export async function queueImpactAdvocateRewardRedemption(params: {
     return;
   }
 
-  const isRedeemableKiloPassReward =
-    reward.product === ImpactReferralProduct.KiloPass &&
-    reward.rewardKind === ImpactReferralRewardKind.KiloPassBonus &&
-    isRedeemableReferralRewardStatus(reward.status) &&
-    reward.rewardAmountUsd !== null &&
-    reward.rewardAmountUsd > 0;
-
-  if (!isRedeemableKiloPassReward) {
-    return;
-  }
-
-  const accountId = reward.email.trim();
-  if (!accountId) {
-    console.error('[impact-referrals] missing beneficiary email for Impact reward redemption', {
-      rewardId: params.rewardId,
-      beneficiaryUserId: reward.beneficiaryUserId,
-    });
+  const values = buildImpactAdvocateRewardRedemptionValues(reward);
+  if (!values) {
     return;
   }
 
   await params.database
     .insert(impact_advocate_reward_redemptions)
-    .values({
-      reward_id: reward.id,
-      dedupe_key: `impact-advocate-reward-redemption:${reward.id}`,
-      beneficiary_user_id: reward.beneficiaryUserId,
-      state: ImpactAdvocateRewardRedemptionState.Queued,
-      request_payload: {
-        programKey: ImpactAdvocateProgramKey.KiloPass,
-        lookup: {
-          accountId,
-          userId: accountId,
-          rewardTypeFilter: 'CREDIT',
-        },
-        redemption: {
-          amount: reward.rewardAmountUsd,
-          unit: IMPACT_ADVOCATE_KILO_PASS_REWARD_UNIT,
-        },
-      } satisfies Record<string, unknown>,
-    })
+    .values(values)
     .onConflictDoNothing({ target: [impact_advocate_reward_redemptions.reward_id] });
 }
 
@@ -568,9 +589,22 @@ async function dispatchImpactAdvocateRewardRedemptionById(
 }
 
 async function queueMissingImpactAdvocateRewardRedemptions(limit: number): Promise<void> {
+  if (limit <= 0) {
+    return;
+  }
+
   const rows = await db
-    .select({ id: impact_referral_rewards.id })
+    .select({
+      id: impact_referral_rewards.id,
+      beneficiaryUserId: impact_referral_rewards.beneficiary_user_id,
+      rewardAmountUsd: impact_referral_rewards.reward_amount_usd,
+      status: impact_referral_rewards.status,
+      product: impact_referral_rewards.product,
+      rewardKind: impact_referral_rewards.reward_kind,
+      email: kilocode_users.google_user_email,
+    })
     .from(impact_referral_rewards)
+    .innerJoin(kilocode_users, eq(kilocode_users.id, impact_referral_rewards.beneficiary_user_id))
     .where(
       and(
         eq(impact_referral_rewards.product, ImpactReferralProduct.KiloPass),
@@ -587,9 +621,17 @@ async function queueMissingImpactAdvocateRewardRedemptions(limit: number): Promi
     .orderBy(asc(impact_referral_rewards.earned_at), asc(impact_referral_rewards.created_at))
     .limit(limit);
 
-  for (const row of rows) {
-    await queueImpactAdvocateRewardRedemption({ rewardId: row.id, database: db });
+  const values = rows
+    .map(buildImpactAdvocateRewardRedemptionValues)
+    .filter((row): row is NonNullable<typeof row> => row !== null);
+  if (values.length === 0) {
+    return;
   }
+
+  await db
+    .insert(impact_advocate_reward_redemptions)
+    .values(values)
+    .onConflictDoNothing({ target: [impact_advocate_reward_redemptions.reward_id] });
 }
 
 export async function dispatchQueuedImpactAdvocateRewardRedemptions(params?: {

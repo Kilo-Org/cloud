@@ -9,7 +9,7 @@ export const settingsDialogOpenAtom = atom(false);
 export const conversationModeAtom = atom<AgentMode | undefined>(get => {
   const store = get(conversationStoreAtom);
   if (store === undefined) {
-    return undefined;
+    return;
   }
   const active = store.conversations.find(
     conversation => conversation.id === store.activeConversationId

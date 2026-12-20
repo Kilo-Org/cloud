@@ -22,10 +22,12 @@ import {
   conversationItemStoreKey,
   scopedStoreKey,
 } from '@/src/shared/account-scope';
-import { conversationStoreAtom } from './agent-chat-atoms';
 import { toPersistedConversationEvents } from '@/src/shared/agent-conversation-persistence';
 import type { AgentConversationEvent } from '@/src/shared/agent-conversation';
-import { normalizeStoredConversations } from '@/src/shared/agent-conversation-tabs';
+import {
+  conversationStoreAtom,
+  normalizeStoredConversations,
+} from '@/src/shared/agent-conversation-tabs';
 import { SUMMARY_PREFIX } from '@/src/shared/agent-context-compaction';
 import type {
   StoredAgentConversation,
@@ -979,12 +981,15 @@ export const useStoredAgentConversations = (): readonly [
   }, [isSuccess, loadedStore, setConversationStoreAtom]);
 
   useEffect(() => {
-    // Re-publish the loaded store after a StrictMode remount or provider swap so
-    // derived readers never observe a cleared atom while the hook stays loaded.
+    /*
+     * Re-publish the loaded store after a StrictMode remount or provider swap so
+     * derived readers never observe a cleared atom while the hook stays loaded.
+     */
     if (isLoadedRef.current) {
       setConversationStoreAtom(storeRef.current);
     }
     return () => {
+      // Reset the canonical store so derived readers see the unloaded state.
       setConversationStoreAtom(undefined);
     };
   }, [setConversationStoreAtom]);

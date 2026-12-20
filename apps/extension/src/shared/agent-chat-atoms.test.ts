@@ -19,6 +19,7 @@ import {
   activeConversationIdAtom,
   conversationModeAtom,
 } from '@/entrypoints/sidepanel/settings-dialog-state';
+import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
 
 describe('per-conversation atom eviction', () => {
   it('evictConversationAtoms resets draft, usage, session cost, and streaming id for a conversation id', () => {
@@ -78,22 +79,21 @@ describe('per-conversation atom eviction', () => {
 
   it('derives active conversation mode and id from the canonical store atom', () => {
     const store = getDefaultStore();
-    store.set(conversationStoreAtom, {
+    const initialStore: StoredAgentConversationStore = {
       activeConversationId: 'conversation-1',
       conversations: [
         { events: [], id: 'conversation-1', mode: 'dangerous', title: 'One', updatedAt: '' },
         { events: [], id: 'conversation-2', mode: 'safe', title: 'Two', updatedAt: '' },
       ],
       openConversationIds: ['conversation-1', 'conversation-2'],
-    });
+    };
+    store.set(conversationStoreAtom, initialStore);
 
     expect(store.get(activeConversationIdAtom)).toBe('conversation-1');
     expect(store.get(conversationModeAtom)).toBe('dangerous');
 
     // Switching the active conversation updates both derived atoms.
-    store.set(conversationStoreAtom, current =>
-      current === undefined ? undefined : { ...current, activeConversationId: 'conversation-2' }
-    );
+    store.set(conversationStoreAtom, { ...initialStore, activeConversationId: 'conversation-2' });
     expect(store.get(activeConversationIdAtom)).toBe('conversation-2');
     expect(store.get(conversationModeAtom)).toBe('safe');
   });

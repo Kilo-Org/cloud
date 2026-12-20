@@ -952,16 +952,20 @@ describe('useStoredAgentConversations persistence', () => {
     renderHook();
     await waitForInitialSync();
 
-    expect(atomStore.get(activeConversationIdAtom)).toBe('first');
-    expect(atomStore.get(conversationModeAtom)).toBe('dangerous');
+    expect({
+      id: atomStore.get(activeConversationIdAtom),
+      mode: atomStore.get(conversationModeAtom),
+    }).toStrictEqual({ id: 'first', mode: 'dangerous' });
 
     act(() => {
       hook![1](previous => ({ ...previous, activeConversationId: 'second' }));
     });
 
     expect(atomStore.get(conversationStoreAtom)?.activeConversationId).toBe('second');
-    expect(atomStore.get(activeConversationIdAtom)).toBe('second');
-    expect(atomStore.get(conversationModeAtom)).toBe('safe');
+    expect({
+      id: atomStore.get(activeConversationIdAtom),
+      mode: atomStore.get(conversationModeAtom),
+    }).toStrictEqual({ id: 'second', mode: 'safe' });
 
     act(() => {
       hook![1](previous =>

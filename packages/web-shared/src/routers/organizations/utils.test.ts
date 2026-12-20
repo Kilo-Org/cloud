@@ -1,5 +1,5 @@
 jest.mock('@kilocode/app-shared/organizations/sso-policy', () => {
-  const actual = jest.requireActual<typeof import('@kilocode/app-shared/organizations/sso-policy')>(
+  const actual = jest.requireActual<typeof SsoPolicy>(
     '@kilocode/app-shared/organizations/sso-policy'
   );
   return {
@@ -38,7 +38,7 @@ import { supportStepUpPort } from '@kilocode/web-shared/lib/admin/support-step-u
 import { setAdminStepUpEnabledForTest } from '@kilocode/web-shared/lib/config.server';
 
 import { evaluateSupportAccess } from '@kilocode/web-shared/lib/admin/support-access-resolver';
-import * as SsoPolicy from '@kilocode/app-shared/organizations/sso-policy';
+import type * as SsoPolicy from '@kilocode/app-shared/organizations/sso-policy';
 import type { AdminStepUpDecision } from '@kilocode/web-shared/lib/admin/privileged-access';
 import {
   createCallerFactory,

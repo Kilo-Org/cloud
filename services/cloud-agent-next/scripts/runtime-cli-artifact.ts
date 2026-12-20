@@ -1,7 +1,10 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
-import type { ArtifactObjectStore } from '../src/sandbox-control/runtime-artifact-keys.js';
+import {
+  runtimeArtifactCliSourceKey,
+  type ArtifactObjectStore,
+} from '../src/sandbox-control/runtime-artifact-keys.js';
 import { RUNTIME_HARD_MAX_TRANSFER_BYTES } from '../src/sandbox-control/runtime-release.js';
 import type { RuntimeHarness } from '../src/shared/control-plane-runtime-contract.js';
 import { KILO_CLI_VERSION } from '../src/shared/kilo-cli-version.js';
@@ -56,8 +59,7 @@ const registryMetadataSchema = z.object({
 const REGISTRY_ATTEMPTS = 3;
 
 /** Version and digest both key the cache, so a version bump with a stale digest still fails. */
-export const pinnedCliSourceKey = (cli: { version: string; sha256: string }) =>
-  `runtime-artifacts/v1/sources/cli-linux-x64-baseline-${cli.version}-${cli.sha256}.tgz`;
+export const pinnedCliSourceKey = runtimeArtifactCliSourceKey;
 
 /** A definitive registry answer; retrying it cannot succeed. */
 class RegistryResponseError extends Error {}

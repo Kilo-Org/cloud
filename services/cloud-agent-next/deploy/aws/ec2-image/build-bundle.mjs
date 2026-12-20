@@ -6,6 +6,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import {
+  runtimeArtifactObjectKey,
+  runtimeArtifactReleaseKey,
+} from '../../../src/sandbox-control/runtime-artifact-keys.ts';
 
 const image = new URL('./', import.meta.url);
 const runtime = new URL('../runtime/', import.meta.url);
@@ -117,12 +121,12 @@ async function runtimeArchives(root, releases) {
   const archives = new Map();
   for (const release of releases) {
     if (!SHA256.test(release)) throw new Error('Invalid runtime release');
-    const bytes = await readFile(join(root, `runtime-artifacts/v1/releases/${release}.json`));
+    const bytes = await readFile(join(root, runtimeArtifactReleaseKey(release)));
     if (createHash('sha256').update(bytes).digest('hex') !== release)
       throw new Error('Runtime release does not match its hash');
     for (const artifact of JSON.parse(bytes.toString('utf8')).artifacts) {
       if (!SHA256.test(artifact.sha256)) throw new Error('Invalid runtime artifact');
-      const file = join(root, `runtime-artifacts/v1/objects/${artifact.sha256}`);
+      const file = join(root, runtimeArtifactObjectKey(artifact.sha256));
       const payload = await readFile(file);
       if (
         payload.byteLength !== artifact.transferBytes ||

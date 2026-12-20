@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { isGitHubTaskRef } from './github-task-grant.js';
+import { isGitHubTaskRef } from './github-task-grant';
 
 export const GITHUB_LFS_CONTENT_TYPE = 'application/vnd.git-lfs+json';
 export const githubLfsObjectSchema = z

@@ -16,7 +16,7 @@ import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
 import type { GateThreshold } from '@kilocode/app-shared/code-review';
 import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { z } from 'zod';
-import type { EgressMode } from './egress-allowlist.js';
+import type { EgressMode } from './egress-allowlist';
 import {
   sandboxAllocationSchema,
   type SandboxAllocation,

@@ -6,7 +6,7 @@ import {
   CloudAgentFailureResponsibilitySchema,
   CloudAgentFailureStageSchema,
   WorkspaceFailureSubtypeSchema,
-} from './cloud-agent-failure.js';
+} from './cloud-agent-failure';
 
 export const CloudAgentRunStatuses = [
   'queued',

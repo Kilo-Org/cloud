@@ -491,6 +491,52 @@ describe('dispatch pending code review owners', () => {
     });
   });
 
+  it('isolates a batch bot-status lookup failure and falls back to per-owner lookups', async () => {
+    await db.insert(cloud_agent_code_reviews).values([
+      reviewValues({
+        owner: { type: 'user', id: firstUser.id },
+        status: 'pending',
+        createdAt: minutesAgo(66),
+      }),
+      reviewValues({
+        owner: { type: 'org', id: firstOrganizationId },
+        status: 'pending',
+        createdAt: minutesAgo(65),
+      }),
+    ]);
+
+    mockGetBotUserStatusesForOrgs.mockRejectedValue(new Error('transient bot lookup failure'));
+    mockEnsureBotUserForOrg.mockResolvedValue({ id: 'recovered-bot-user' });
+    mockTryDispatchPendingReviews.mockResolvedValue({
+      dispatched: 1,
+      notDispatched: 0,
+      activeCount: 1,
+    });
+
+    const summary = await dispatchPendingCodeReviewOwners();
+
+    expect(mockGetBotUserStatusesForOrgs).toHaveBeenCalledTimes(1);
+    expect(mockEnsureBotUserForOrg).toHaveBeenCalledTimes(1);
+    expect(mockEnsureBotUserForOrg).toHaveBeenCalledWith(firstOrganizationId, 'code-review');
+    expect(mockTryDispatchPendingReviews).toHaveBeenCalledWith(
+      { type: 'user', id: firstUser.id, userId: firstUser.id },
+      expect.objectContaining({ pendingCreatedAtWindow: expect.anything() })
+    );
+    expect(mockTryDispatchPendingReviews).toHaveBeenCalledWith(
+      { type: 'org', id: firstOrganizationId, userId: 'recovered-bot-user' },
+      expect.objectContaining({ pendingCreatedAtWindow: expect.anything() })
+    );
+    expect(summary).toEqual({
+      ownersConsidered: 2,
+      ownersProcessed: 2,
+      ownersWithNoNewDispatch: 0,
+      ownersSkippedMissingBotUsers: 0,
+      coordinatorFailures: 0,
+      reviewsDispatched: 2,
+      hasMoreCandidateOwners: false,
+    });
+  });
+
   it('does not run the bot-user batch lookup when there are no organization candidates', async () => {
     await db.insert(cloud_agent_code_reviews).values([
       reviewValues({

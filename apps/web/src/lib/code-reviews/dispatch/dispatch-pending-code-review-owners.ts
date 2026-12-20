@@ -55,6 +55,28 @@ async function resolveDispatchOwner(
   return { type: 'org', id: candidate.id, userId: botUser.id };
 }
 
+async function preloadBotStatuses(
+  organizationCandidates: Extract<DispatchableCodeReviewOwnerCandidate, { type: 'org' }>[]
+): Promise<Map<string, BotUserOrgStatus>> {
+  if (organizationCandidates.length === 0) {
+    return new Map();
+  }
+
+  const organizationIds = organizationCandidates.map(candidate => candidate.id);
+  try {
+    return await getBotUserStatusesForOrgs(organizationIds, 'code-review');
+  } catch (error) {
+    errorExceptInTest('[dispatchPendingCodeReviewOwners] Bot-user batch preload failed', {
+      organizationIds,
+      error,
+    });
+    captureException(error, {
+      tags: { operation: 'dispatch-pending-code-review-owner-preload' },
+    });
+    return new Map();
+  }
+}
+
 async function drainOwner(
   candidate: DispatchableCodeReviewOwnerCandidate,
   pendingCreatedAtWindow: PendingCodeReviewCreatedAtWindow,
@@ -91,13 +113,7 @@ export async function dispatchPendingCodeReviewOwners(): Promise<DispatchPending
     (candidate): candidate is Extract<DispatchableCodeReviewOwnerCandidate, { type: 'org' }> =>
       candidate.type === 'org'
   );
-  const preloadedBotStatuses: Map<string, BotUserOrgStatus> =
-    organizationCandidates.length > 0
-      ? await getBotUserStatusesForOrgs(
-          organizationCandidates.map(candidate => candidate.id),
-          'code-review'
-        )
-      : new Map();
+  const preloadedBotStatuses = await preloadBotStatuses(organizationCandidates);
   const limit = pLimit(OWNER_DISPATCH_CONCURRENCY);
   const outcomes = await Promise.all(
     candidates.owners.map(candidate =>

@@ -116,6 +116,23 @@ describe('CNSA 2.0 SHA-512 + ML-DSA-87 release/SBOM attestation', () => {
     assert.equal(ml65Result.ok, false);
     assert.equal(ml65Result.reason, 'unsupported_key_type');
 
+    // Non-canonical trailing base64 padding bits rejected fail-closed
+    const lastCharIndex = envelope.signatureBase64.length - 3;
+    const base64Alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    const origChar = envelope.signatureBase64[lastCharIndex];
+    const altChar = base64Alphabet[(base64Alphabet.indexOf(origChar) + 1) % 64];
+    const nonCanonicalSig =
+      envelope.signatureBase64.slice(0, lastCharIndex) +
+      altChar +
+      envelope.signatureBase64.slice(lastCharIndex + 1);
+    const nonCanonicalResult = verifyAttestationEnvelope(
+      { ...envelope, signatureBase64: nonCanonicalSig },
+      artifactBytes,
+      publicKey
+    );
+    assert.equal(nonCanonicalResult.ok, false);
+    assert.equal(nonCanonicalResult.reason, 'invalid_signature_encoding');
+
     // Truncated signature rejected before verification
     const truncatedSig = verifyAttestationEnvelope(
       { ...envelope, signatureBase64: Buffer.alloc(64).toString('base64') },
@@ -189,6 +206,25 @@ describe('CNSA 2.0 SHA-512 + ML-DSA-87 release/SBOM attestation', () => {
         { encoding: 'utf8' }
       );
       assert.match(verifyOut, /^OK ml-dsa-87 sha512=[0-9a-f]{128} key=/);
+
+      // Mistyped security flags must fail closed instead of silently skipping checks
+      assert.throws(() => {
+        execFileSync(
+          process.execPath,
+          [
+            CLI_PATH,
+            'verify',
+            artifactFile,
+            '--attestation',
+            attestFile,
+            '--pubkey',
+            pubFile,
+            '--expected-artifact-name',
+            'cloud-sbom.cyclonedx.json',
+          ],
+          { encoding: 'utf8', stdio: 'pipe' }
+        );
+      });
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

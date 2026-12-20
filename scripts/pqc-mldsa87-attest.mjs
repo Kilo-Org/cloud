@@ -24,7 +24,6 @@ export const DEFAULT_KMS_KEY_VERSION =
 
 const HEX_SHA512_RE = /^[0-9a-f]{128}$/;
 const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
-const STRICT_BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
 /**
  * Compute lowercase hexadecimal SHA-512 digest of `bytes`.
@@ -261,18 +260,21 @@ export function verifyAttestationEnvelope(envelope, artifactBytes, publicKeyInpu
     };
   }
 
-  if (
-    typeof rec.signatureBase64 !== 'string' ||
-    rec.signatureBase64.length === 0 ||
-    !STRICT_BASE64_RE.test(rec.signatureBase64)
-  ) {
+  if (typeof rec.signatureBase64 !== 'string' || rec.signatureBase64.length === 0) {
     return {
       ok: false,
       reason: 'invalid_signature_encoding',
-      detail: 'signatureBase64 must be strict base64',
+      detail: 'signatureBase64 must be a non-empty canonical base64 string',
     };
   }
   const sigBytes = Buffer.from(rec.signatureBase64, 'base64');
+  if (sigBytes.toString('base64') !== rec.signatureBase64) {
+    return {
+      ok: false,
+      reason: 'invalid_signature_encoding',
+      detail: 'signatureBase64 must use canonical base64 encoding with zero trailing padding bits',
+    };
+  }
   if (sigBytes.length !== ML_DSA_87_SIGNATURE_BYTES) {
     return {
       ok: false,
@@ -302,13 +304,20 @@ function defaultPublicKeyPath() {
   return path.resolve(here, '..', 'config', 'pqc', 'release-mldsa87-public.json');
 }
 
-function parseFlags(argv) {
+function parseFlags(argv, command, allowedFlags, expectedPositionals) {
+  const allowed = new Set(allowedFlags);
   const positional = [];
   const flags = new Map();
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg.startsWith('--')) {
       const key = arg.slice(2);
+      if (!allowed.has(key)) {
+        throw new Error(`Unknown flag --${key} for "${command}"`);
+      }
+      if (flags.has(key)) {
+        throw new Error(`Duplicate flag --${key} for "${command}"`);
+      }
       const val = argv[i + 1];
       if (val === undefined || val.startsWith('--')) {
         throw new Error(`Missing value for --${key}`);
@@ -318,6 +327,11 @@ function parseFlags(argv) {
     } else {
       positional.push(arg);
     }
+  }
+  if (positional.length !== expectedPositionals) {
+    throw new Error(
+      `Expected ${expectedPositionals} positional argument(s) for "${command}", received ${positional.length}`
+    );
   }
   return { positional, flags };
 }
@@ -335,19 +349,22 @@ function runCli(argv) {
     return 0;
   }
 
-  const { positional, flags } = parseFlags(rest);
-
   if (command === 'digest') {
+    const { positional } = parseFlags(rest, 'digest', [], 1);
     const [filePath] = positional;
-    if (!filePath) throw new Error('digest requires <artifact-file>');
     const digest = computeSha512Hex(fs.readFileSync(filePath));
     process.stdout.write(`${digest}  ${path.basename(filePath)}\n`);
     return 0;
   }
 
   if (command === 'prepare') {
+    const { positional, flags } = parseFlags(
+      rest,
+      'prepare',
+      ['subject-sha', 'payload-out', 'meta-out', 'artifact-name', 'kms-key-version', 'created-at'],
+      1
+    );
     const [filePath] = positional;
-    if (!filePath) throw new Error('prepare requires <artifact-file>');
     const subjectSha = flags.get('subject-sha');
     const payloadOut = flags.get('payload-out');
     const metaOut = flags.get('meta-out');
@@ -388,6 +405,7 @@ function runCli(argv) {
   }
 
   if (command === 'assemble') {
+    const { flags } = parseFlags(rest, 'assemble', ['meta', 'signature-file', 'out'], 0);
     const metaPath = flags.get('meta');
     const sigPath = flags.get('signature-file');
     const outPath = flags.get('out');
@@ -407,10 +425,16 @@ function runCli(argv) {
   }
 
   if (command === 'verify') {
+    const { positional, flags } = parseFlags(
+      rest,
+      'verify',
+      ['attestation', 'pubkey', 'expected-name'],
+      1
+    );
     const [filePath] = positional;
     const attestationPath = flags.get('attestation');
-    if (!filePath || !attestationPath) {
-      throw new Error('verify requires <artifact-file> and --attestation <attestation.json>');
+    if (!attestationPath) {
+      throw new Error('verify requires --attestation <attestation.json>');
     }
     const pubkeyPath = flags.get('pubkey') ?? defaultPublicKeyPath();
     const expectedArtifactName = flags.get('expected-name');

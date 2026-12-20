@@ -1,6 +1,6 @@
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { webhook_event_signatures, webhook_events_v2 } from '@kilocode/db/schema';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { S3ServiceException } from '@aws-sdk/client-s3';
 import { after } from 'next/server';
 import { captureException, captureMessage } from '@sentry/nextjs';
@@ -48,6 +48,12 @@ function stripNulBytes(value: unknown): unknown {
     );
   }
   return value;
+}
+
+/** Serializes a sanitized jsonb parameter, preserving an explicit JSON null. */
+function serializeJsonb(value: unknown): string | null {
+  const serialized = JSON.stringify(stripNulBytes(value));
+  return serialized === undefined ? null : serialized;
 }
 
 /**
@@ -198,46 +204,78 @@ export async function logWebhookEvent(data: {
 }): Promise<{ event?: WebhookEventRef; isDuplicate: boolean }> {
   const event = newWebhookEventRef();
   const storeInR2 = webhookEventsBucketName() !== undefined;
+  const payload = storeInR2 ? null : serializeJsonb(data.payload);
+  const headers = storeInR2 ? null : serializeJsonb(data.headers);
 
+  // One writable CTE keeps the claim and the event insert in a single
+  // statement: PostgreSQL runs it atomically without an explicit transaction,
+  // and a concurrent claim of the same signature blocks on the unique key
+  // until this statement finishes.
   const result = await withWebhookEventPartitions(db, () =>
-    db.transaction(async tx => {
-      if (!(await claimWebhookEventSignature(tx, data.event_signature, event))) {
-        console.log('Duplicate webhook event detected:', data.event_signature);
-        return { isDuplicate: true };
-      }
-
-      await tx.insert(webhook_events_v2).values({
-        id: event.id,
-        created_at: event.createdAt,
-        owned_by_organization_id: data.owner.type === 'org' ? data.owner.id : null,
-        owned_by_user_id: data.owner.type === 'user' ? data.owner.id : null,
-        platform: data.platform,
-        event_type: data.event_type,
-        event_action: data.event_action,
-        payload: storeInR2 ? null : stripNulBytes(data.payload),
-        headers: storeInR2 ? null : stripNulBytes(data.headers),
-        event_signature: data.event_signature,
-      });
-
-      return { event, isDuplicate: false };
-    })
+    db.execute(sql`
+      WITH claimed AS (
+        INSERT INTO webhook_event_signatures (
+          event_signature,
+          webhook_event_id,
+          webhook_event_created_at
+        )
+        VALUES (
+          ${data.event_signature},
+          ${event.id}::uuid,
+          ${event.createdAt}::timestamptz
+        )
+        ON CONFLICT (event_signature) DO NOTHING
+        RETURNING event_signature
+      ),
+      inserted AS (
+        INSERT INTO webhook_events_v2 (
+          id,
+          created_at,
+          owned_by_organization_id,
+          owned_by_user_id,
+          platform,
+          event_type,
+          event_action,
+          payload,
+          headers,
+          event_signature
+        )
+        SELECT
+          ${event.id}::uuid,
+          ${event.createdAt}::timestamptz,
+          ${data.owner.type === 'org' ? data.owner.id : null}::uuid,
+          ${data.owner.type === 'user' ? data.owner.id : null}::text,
+          ${data.platform},
+          ${data.event_type},
+          ${data.event_action},
+          ${payload}::jsonb,
+          ${headers}::jsonb,
+          ${data.event_signature}
+        FROM claimed
+        RETURNING id
+      )
+      SELECT id FROM inserted
+    `)
   );
 
-  if (result.event) {
-    if (storeInR2) {
-      scheduleWebhookEventObjectUpload(result.event, data.platform, {
-        payload: data.payload,
-        headers: data.headers,
-      });
-    } else {
-      logWebhookEventOutcome(warnExceptInTest, 'webhook_event_body_stored_in_table', {
-        reason: 'bucket_unset',
-        eventId: result.event.id,
-        platform: data.platform,
-      });
-    }
+  if (result.rows.length === 0) {
+    console.log('Duplicate webhook event detected:', data.event_signature);
+    return { isDuplicate: true };
   }
-  return result;
+
+  if (storeInR2) {
+    scheduleWebhookEventObjectUpload(event, data.platform, {
+      payload: data.payload,
+      headers: data.headers,
+    });
+  } else {
+    logWebhookEventOutcome(warnExceptInTest, 'webhook_event_body_stored_in_table', {
+      reason: 'bucket_unset',
+      eventId: event.id,
+      platform: data.platform,
+    });
+  }
+  return { event, isDuplicate: false };
 }
 
 export async function releaseWebhookEvent(

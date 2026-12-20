@@ -3,7 +3,11 @@ import { UTS_GRANT_TYPES, utsScopeEntry } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { identityStoreAttestations } from '../../src/attest/store';
-import { IdentityStore, type UtsDb } from '../../src/db/client';
+import {
+  IdentityStore,
+  type IdentityStoreTransactionOptions,
+  type UtsDb,
+} from '../../src/db/client';
 import { personalGrantRefOf } from '../../src/grants/personal-sso';
 import {
   type DeviceContext,
@@ -86,22 +90,38 @@ function ssoDomain() {
   return { orgId, domain, proof };
 }
 
-/** A store that counts the binding reads its sign-in statements make outside transactions. */
-function drizzleCountingStore(real: IdentityStore): { store: IdentityStore; reads: () => number } {
-  let reads = 0;
+/** A store that records binding reads and transaction attempts for one exchange. */
+function exchangeOrderStore(real: IdentityStore): { store: IdentityStore; events: string[] } {
+  const events: string[] = [];
   const store = new Proxy(real, {
     get(target, property) {
       const value = Reflect.get(target, property, target);
       if (property === 'drizzle') {
         return async (work: (db: UtsDb) => PromiseLike<unknown>) => {
-          reads++;
+          events.push('binding-read');
           return await target.drizzle(work);
+        };
+      }
+      if (property === 'transaction') {
+        return async (
+          work: (tx: UtsDb) => PromiseLike<unknown>,
+          options?: IdentityStoreTransactionOptions
+        ) => {
+          events.push('transaction-start');
+          try {
+            const result = await target.transaction(work, options);
+            events.push('transaction-commit');
+            return result;
+          } catch (error) {
+            events.push('transaction-rollback');
+            throw error;
+          }
         };
       }
       return typeof value === 'function' ? value.bind(target) : value;
     },
   });
-  return { store, reads: () => reads };
+  return { store, events };
 }
 
 type BrowserProof = { workosConnectionId: string; workosOrganizationId: string | null };
@@ -900,8 +920,8 @@ describe('personal device-code exchange domain SSO', () => {
       enforceSignIn,
       await browserSession(accountId)
     );
-    const counted = drizzleCountingStore(new IdentityStore(app));
-    const racing = identityStoreSignIn(counted.store, authorityFixture.sso, {
+    const recorded = exchangeOrderStore(new IdentityStore(app));
+    const racing = identityStoreSignIn(recorded.store, authorityFixture.sso, {
       freshOrgs: authorityFixture.orgs,
       personalDomainSsoMode: 'enforce',
     });
@@ -909,6 +929,12 @@ describe('personal device-code exchange domain SSO', () => {
     expect(await racing.exchangeDeviceCode(deviceExchangeInput(code, grantId))).toMatchObject({
       outcome: 'issued',
     });
-    expect(counted.reads()).toBe(1);
+    expect(recorded.events).toEqual([
+      'transaction-start',
+      'transaction-rollback',
+      'binding-read',
+      'transaction-start',
+      'transaction-commit',
+    ]);
   });
 });

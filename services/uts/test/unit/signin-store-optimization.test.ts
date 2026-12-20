@@ -1,8 +1,9 @@
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { IdentityStore, type UtsDb } from '../../src/db/client';
+import type { IdentityStore, UtsDb } from '../../src/db/client';
 import { DeviceAuthorityPrefetchMissing } from '../../src/signin/device/exchange-store';
+import type * as ExchangeStore from '../../src/signin/device/exchange-store';
 import {
   identityStoreSignIn,
   signInAccess,
@@ -16,7 +17,7 @@ import { AuthorityFixture } from '../db/sso-stub';
 const exchangeDeviceCodeMock = vi.hoisted(() => vi.fn());
 
 vi.mock('../../src/signin/device/exchange-store', async importOriginal => {
-  const actual = await importOriginal<typeof import('../../src/signin/device/exchange-store')>();
+  const actual = await importOriginal<typeof ExchangeStore>();
   return { ...actual, exchangeDeviceCode: exchangeDeviceCodeMock };
 });
 
@@ -88,6 +89,22 @@ async function ignoredStepUp(signIn: SignInStore, sessionTokenHash: Uint8Array):
   } catch (error) {
     if (!(error instanceof Error && error.message === 'transaction-sentinel')) throw error;
   }
+}
+
+/** Resolves only after `parties` callers have reached the barrier, so a sequential caller deadlocks. */
+function deferredBarrier(parties: number) {
+  let reached = 0;
+  let release!: () => void;
+  const done = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  return {
+    reach: async (): Promise<void> => {
+      reached += 1;
+      if (reached === parties) release();
+      await done;
+    },
+  };
 }
 
 function ssoRecorder(outcome: 'not_found' | 'retry' = 'not_found') {
@@ -313,17 +330,15 @@ describe('SignInStore optimization', () => {
       }
       return [];
     });
-    let orgsResolved = false;
-    let ssoStartedBeforeOrgsResolved = false;
+    const bothStarted = deferredBarrier(2);
     const orgs: OrgsDirectory = async input => {
-      await new Promise(resolve => setTimeout(resolve, 25));
-      orgsResolved = true;
+      await bothStarted.reach();
       return await fixture.orgs(input);
     };
     const ssoInputs: unknown[] = [];
     const sso: SsoAuthority = async input => {
-      if (!orgsResolved) ssoStartedBeforeOrgsResolved = true;
       ssoInputs.push(input);
+      await bothStarted.reach();
       return await fixture.sso(input);
     };
     const signIn = identityStoreSignIn(store, sso, { freshOrgs: orgs });
@@ -342,7 +357,6 @@ describe('SignInStore optimization', () => {
     expect(calls).toEqual({ drizzle: 1, transaction: 1 });
     expect(queries).toHaveLength(1);
     expect(queries[0].text).toContain('"sso_connection_id"');
-    expect(ssoStartedBeforeOrgsResolved).toBe(true);
     expect(ssoInputs).toEqual([{ kind: 'connection', workosConnectionId: CONNECTION }]);
   });
 
@@ -357,17 +371,15 @@ describe('SignInStore optimization', () => {
       }
       return [];
     });
-    let ssoResolved = false;
-    let orgsCalledBeforeSsoResolved = false;
+    const bothStarted = deferredBarrier(2);
     const orgs: OrgsDirectory = async input => {
-      if (!ssoResolved) orgsCalledBeforeSsoResolved = true;
+      await bothStarted.reach();
       return await fixture.orgs(input);
     };
     const ssoInputs: unknown[] = [];
     const sso: SsoAuthority = async input => {
       ssoInputs.push(input);
-      await new Promise(resolve => setTimeout(resolve, 25));
-      ssoResolved = true;
+      await bothStarted.reach();
       return await fixture.sso(input);
     };
     const signIn = identityStoreSignIn(store, sso, { freshOrgs: orgs });
@@ -382,7 +394,6 @@ describe('SignInStore optimization', () => {
     expect(calls).toEqual({ drizzle: 2, transaction: 1 });
     expect(queries).toHaveLength(2);
     expect(queries.some(query => query.text.includes('"sso_connection_id"'))).toBe(true);
-    expect(orgsCalledBeforeSsoResolved).toBe(true);
     expect(ssoInputs).toEqual([{ kind: 'connection', workosConnectionId: CONNECTION }]);
   });
 
@@ -422,6 +433,8 @@ describe('SignInStore optimization', () => {
     const evicting = identityStoreSignIn(freshStore.store, fresh.sso, { sessionSsoMemo: true });
     const tokens = Array.from({ length: 17 }, (_, index) => new Uint8Array(32).fill(index + 1));
     for (const token of tokens) await ignoredStepUp(evicting, token);
+    expect(fresh.calls).toHaveLength(17);
+    await ignoredStepUp(evicting, tokens[1]!);
     expect(fresh.calls).toHaveLength(17);
     await ignoredStepUp(evicting, tokens[0]!);
     expect(fresh.calls).toHaveLength(18);

@@ -6,7 +6,9 @@ import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { describe, expect, it } from 'vitest';
 
 import sessionMigrations from '../../drizzle/migrations';
+import relayMigrations from '../../drizzle-relay/migrations';
 import tenantMigrations from '../../drizzle-tenant/migrations';
+import { getRelayStub } from '../../src/dos/SessionRelayDO';
 import { getSessionSyncDOStub } from '../../src/dos/SessionSyncDO';
 import { migrationsCurrent } from '../../src/dos/migrations';
 import { getTenantStub } from '../../src/dos/SessionSyncTenantDO';
@@ -94,6 +96,96 @@ describe('SessionSyncDO migration', () => {
           request: { version: 1, sourceID },
         })
       ).toMatchObject({ ok: true, value: { created: false, state: { sourceID } } });
+      return true;
+    });
+    expect(result).toBe(true);
+  });
+});
+
+describe('SessionRelayDO migration', () => {
+  it('adds active mailbox and receipt indexes over existing relay commands', async () => {
+    const principal = personal(`migrate-relay-${crypto.randomUUID()}`);
+    const stub = getRelayStub(testEnv, principal.tenant, newSessionID());
+
+    const result = await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage);
+      for (const table of [
+        'relay_commands',
+        'relay_rates',
+        'relay_watches',
+        'relay_state',
+        '__drizzle_migrations',
+      ]) {
+        db.run(sql.raw(`DROP TABLE IF EXISTS ${table}`));
+      }
+
+      await migrate(
+        db,
+        migrationsBefore(relayMigrations.journal, relayMigrations, '0001_relay_command_indexes')
+      );
+      db.run(sql`
+        INSERT INTO relay_commands (
+          command_id, "from", type, payload, bytes, live_only, created_at, expires_at,
+          delivered_at, status, finished_at
+        ) VALUES
+          ('active', 'runner', 'send_message', '{"prompt":"hi"}', 16, 0, 100, 1000, NULL, 'queued', NULL),
+          ('receipt', 'runner', 'send_message', NULL, 0, 0, 100, 200, 150, 'delivered', 150)
+      `);
+
+      await migrate(db, relayMigrations);
+
+      const indexes = db
+        .all<{ name: string }>(
+          sql`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'relay_commands'`
+        )
+        .map(index => index.name);
+      expect(indexes).toEqual(
+        expect.arrayContaining(['relay_commands_active_idx', 'relay_commands_finished_idx'])
+      );
+
+      const rows = db.all<{
+        command_id: string;
+        payload: string | null;
+        finished_at: number | null;
+      }>(sql`SELECT command_id, payload, finished_at FROM relay_commands ORDER BY command_id`);
+      expect(rows).toEqual([
+        { command_id: 'active', payload: '{"prompt":"hi"}', finished_at: null },
+        { command_id: 'receipt', payload: null, finished_at: 150 },
+      ]);
+
+      const plan = (query: string) =>
+        db
+          .all<{ detail: string }>(sql.raw(`EXPLAIN QUERY PLAN ${query}`))
+          .map(row => row.detail)
+          .join('\n');
+
+      const activeExpiry = plan(
+        'SELECT expires_at FROM relay_commands WHERE payload IS NOT NULL ORDER BY expires_at ASC LIMIT 1'
+      );
+      expect(activeExpiry).toContain('relay_commands_active_idx');
+      expect(activeExpiry).not.toMatch(/TEMP B-TREE/i);
+
+      const activeTotals = plan(
+        'SELECT count(*), sum(bytes) FROM relay_commands WHERE payload IS NOT NULL'
+      );
+      expect(activeTotals).toContain('relay_commands_active_idx');
+
+      const receiptExpiry = plan(
+        'SELECT finished_at FROM relay_commands WHERE finished_at IS NOT NULL ORDER BY finished_at ASC LIMIT 1'
+      );
+      expect(receiptExpiry).toContain('relay_commands_finished_idx');
+      expect(receiptExpiry).not.toMatch(/TEMP B-TREE/i);
+
+      const receiptRoom = plan(
+        'SELECT ordinal FROM relay_commands WHERE payload IS NULL ORDER BY finished_at ASC LIMIT 1'
+      );
+      expect(receiptRoom).toContain('relay_commands_finished_idx');
+      expect(receiptRoom).not.toMatch(/TEMP B-TREE/i);
+
+      const receiptPrune = plan(
+        'DELETE FROM relay_commands WHERE payload IS NULL AND finished_at <= 150'
+      );
+      expect(receiptPrune).toContain('relay_commands_finished_idx');
       return true;
     });
     expect(result).toBe(true);

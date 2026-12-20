@@ -146,6 +146,7 @@ const adopt = vi.fn(
       ...input,
       contract: 'sandbox_v1',
       origin: 'sandbox-v1',
+      idleTimeoutMs: input.spec.idleTimeoutMs,
       desiredState: 'stopped',
       specRevision: 1,
       lastError: null,

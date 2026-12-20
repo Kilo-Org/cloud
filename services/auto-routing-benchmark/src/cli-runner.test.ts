@@ -1,10 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import {
-  BENCHMARK_CASE_STOP_HEADER,
-  BENCHMARK_CASE_STOP_REASONS,
-  BENCHMARK_INFERENCE_APIS,
-  BENCHMARK_ADMISSION_HEADERS,
-} from '@kilocode/auto-routing-contracts';
+import { BENCHMARK_ADMISSION_HEADERS } from '@kilocode/auto-routing-contracts';
 import {
   BENCHMARK_CASE_STOP_HEADER as RUNNER_CASE_STOP_HEADER,
   BENCHMARK_CASE_STOP_REASONS as RUNNER_CASE_STOP_REASONS,
@@ -1047,10 +1042,8 @@ describe('trusted case stop', () => {
       'server_misconfigured',
       'model_permanently_failed',
     ]);
-    expect([...BENCHMARK_CASE_STOP_REASONS]).toEqual([...RUNNER_CASE_STOP_REASONS]);
-    expect(RUNNER_CASE_STOP_HEADER).toBe(BENCHMARK_CASE_STOP_HEADER);
-    expect(BENCHMARK_CASE_STOP_HEADER).toBe('x-kilo-benchmark-stop');
-    expect([...PROBE_GATEWAY_ENDPOINTS]).toEqual([...BENCHMARK_INFERENCE_APIS]);
+    expect(RUNNER_CASE_STOP_HEADER).toBe('x-kilo-benchmark-stop');
+    expect([...PROBE_GATEWAY_ENDPOINTS]).toEqual(['chat/completions', 'messages', 'responses']);
     expect([...BENCHMARK_ADMISSION_HEADERS]).toEqual([
       'x-kilo-benchmark-admission',
       'x-kilo-benchmark-usage-id',

@@ -1,10 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BENCHMARK_ADMISSION_HEADERS,
-  BENCHMARK_CASE_INFERENCE_GATEWAY_PATH,
   BENCHMARK_CASE_INFERENCE_PATH,
-  BENCHMARK_CASE_STOP_HEADER as CONTRACT_CASE_STOP_HEADER,
-  BENCHMARK_CASE_STOP_REASONS as CONTRACT_CASE_STOP_REASONS,
   BENCHMARK_MODEL_REQUEST_ID_HEADER,
   type BenchmarkCaseInvocation,
 } from '@kilocode/auto-routing-contracts';
@@ -27,10 +24,6 @@ import {
   CASE_INFERENCE_MAX_REQUESTS,
   CASE_INFERENCE_MAX_SPEND_MICRODOLLARS,
 } from './paid-case-store';
-import {
-  BENCHMARK_CASE_STOP_HEADER as RUNNER_CASE_STOP_HEADER,
-  BENCHMARK_CASE_STOP_REASONS as RUNNER_CASE_STOP_REASONS,
-} from './cli-runner';
 
 const STOP = BENCHMARK_CASE_STOP_HEADER;
 const SECRET = 'synthetic-case-inference-secret';
@@ -1144,14 +1137,19 @@ describe('trusted case stop marker', () => {
     expect(upstream).toHaveLength(1);
   });
 
-  it('keeps the Worker and runner stop vocabularies identical', () => {
-    expect([...BENCHMARK_CASE_STOP_REASONS]).toEqual([...RUNNER_CASE_STOP_REASONS]);
-    expect(BENCHMARK_CASE_STOP_HEADER).toBe(RUNNER_CASE_STOP_HEADER);
-    expect([...BENCHMARK_CASE_STOP_REASONS]).toEqual([...CONTRACT_CASE_STOP_REASONS]);
-    expect(BENCHMARK_CASE_STOP_HEADER).toBe(CONTRACT_CASE_STOP_HEADER);
-    expect(CASE_INFERENCE_GATEWAY_PATH).toBe(
-      `/api/gateway/v1${BENCHMARK_CASE_INFERENCE_GATEWAY_PATH}`
-    );
+  it('pins the Worker wire stop vocabulary, gateway path, and admission headers', () => {
+    expect([...BENCHMARK_CASE_STOP_REASONS]).toEqual([
+      'paused',
+      'no_payer',
+      'cancelled',
+      'not_live',
+      'case_limit_exceeded',
+      'infra_unavailable',
+      'server_misconfigured',
+      'model_permanently_failed',
+    ]);
+    expect(BENCHMARK_CASE_STOP_HEADER).toBe('x-kilo-benchmark-stop');
+    expect(CASE_INFERENCE_GATEWAY_PATH).toBe('/api/gateway/v1/internal/benchmark/case-inference');
     expect([...BENCHMARK_ADMISSION_HEADERS]).toEqual([
       'x-kilo-benchmark-admission',
       'x-kilo-benchmark-usage-id',

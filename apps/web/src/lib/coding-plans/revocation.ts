@@ -145,7 +145,7 @@ export async function replaceManualCredentialRevocation(
   adminUserId: string,
   options: ManualCredentialReplacementOptions = {}
 ): Promise<void> {
-  const { credential, normalizedApiKey, replacementFingerprint, nextUpstreamUsageId } =
+  const { normalizedApiKey, replacementFingerprint, nextUpstreamUsageId } =
     await prepareCredentialReplacement({
       inventoryKeyId,
       apiKey,

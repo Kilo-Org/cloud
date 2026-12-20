@@ -19,7 +19,10 @@ import {
   type WorkspaceParentBinding,
 } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import { backendUrlForSandbox } from './kilo/kilo-targets.js';
-import { controlPlaneCloudAgentMcpUrlSchema } from './shared/control-plane-protocol.js';
+import {
+  CLOUD_AGENT_MCP_URL,
+  controlPlaneCloudAgentMcpUrlSchema,
+} from './shared/control-plane-protocol.js';
 import { environmentReferenceSchema } from './environment-build/reference.js';
 import { canonicalOrganizationIdSchema } from './shared/organization-id.js';
 import { SessionProfileBundleSchema } from './persistence/schemas.js';
@@ -30,7 +33,7 @@ import {
 
 export const CLOUD_AGENT_PARENT_AUTHORITY_DENIED = 'Cloud Agent parent authority denied';
 
-export const CLOUD_AGENT_MCP_URL = 'https://mcp.kiloapps.io/mcp';
+export { CLOUD_AGENT_MCP_URL };
 
 const WORKTREE_ID_PREFIX = 'worktree_';
 const WORKSPACE_SESSION_ID_PREFIX = 'workspace_';

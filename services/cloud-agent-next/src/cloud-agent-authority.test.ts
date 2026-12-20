@@ -9,6 +9,11 @@ import {
 import type { RuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization-contract';
 import type { SessionMetadata } from './persistence/session-metadata.js';
 import {
+  CLOUD_AGENT_MCP_URL as SHARED_CLOUD_AGENT_MCP_URL,
+  controlPlaneCloudAgentMcpUrlSchema,
+} from './shared/control-plane-protocol.js';
+import {
+  CLOUD_AGENT_MCP_URL,
   CLOUD_AGENT_PARENT_AUTHORITY_DENIED,
   assertWorkspaceAuthority,
   deriveWorkspaceRuntimeAuthorization,
@@ -383,7 +388,12 @@ describe('workspace delegation', () => {
 
 describe('scoped worker preparation', () => {
   it('pins the production MCP URL and accepts only overrides the prepare frame accepts', () => {
+    expect(CLOUD_AGENT_MCP_URL).toBe(SHARED_CLOUD_AGENT_MCP_URL);
+    expect(resolveCloudAgentMcpUrl()).toBe(CLOUD_AGENT_MCP_URL);
     expect(resolveCloudAgentMcpUrl()).toBe('https://mcp.kiloapps.io/mcp');
+    expect(controlPlaneCloudAgentMcpUrlSchema.safeParse(resolveCloudAgentMcpUrl()).success).toBe(
+      true
+    );
     expect(resolveCloudAgentMcpUrl('not a url')).toBeNull();
     expect(resolveCloudAgentMcpUrl('ftp://localhost:8815/mcp')).toBeNull();
     expect(resolveCloudAgentMcpUrl('https://mcp.example.com/mcp')).toBeNull();

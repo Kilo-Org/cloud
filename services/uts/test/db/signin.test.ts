@@ -2720,6 +2720,181 @@ describe('device grant with an organization', () => {
     ).toMatchObject({ outcome: 'issued', orgId, orgRole: 'member' });
   });
 
+  it('preserves an optional-SSO organization approval’s WorkOS provenance and refuses a disabled connection', async () => {
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    const connection = authorityFixture.connection(orgId, {
+      workosConnectionId: `conn_${randomUUID()}`,
+      workosOrganizationId: `org_${randomUUID()}`,
+    });
+    authorityFixture.member(accountId, orgId, 'member');
+    authorityFixture.domain(orgId, `${orgId.slice(0, 8)}.example.test`);
+    const session = await browserSession(accountId);
+    await owner.query(
+      `UPDATE uts.browser_sessions
+       SET amr = '{sso}', sso_connection_id = $2, sso_organization_id = $3,
+         selected_sso_activation = $4
+       WHERE token_hash = $1`,
+      [
+        session.hash,
+        connection.workosConnectionId,
+        connection.workosOrganizationId,
+        connection.selectedSsoActivation,
+      ]
+    );
+    const { code, userCodeHash, deviceCodeId } = await deviceCode(
+      ['kilo-api:permission-policy.read'],
+      orgId
+    );
+    expect(
+      await signIn.decideDeviceCode({
+        environment,
+        userCodeHash,
+        deviceCodeId,
+        sessionTokenHash: session.hash,
+        clientIp: network.clientIp,
+        source: 'typed',
+        approve: true,
+      })
+    ).toBe('approved');
+    const jkt = randomBytes(32);
+    const grantId = randomUUID();
+    const exchange = exchangeInput(code, { proof: proofOf(jkt), grantId });
+    expect(await signIn.exchangeDeviceCode(exchange)).toMatchObject({
+      outcome: 'issued',
+      orgId,
+      orgRole: 'member',
+    });
+    const stored = await owner.query<{
+      selected_sso_connection: string;
+      selected_sso_organization: string;
+      selected_sso_activation: string;
+    }>(
+      `SELECT selected_sso_connection, selected_sso_organization, selected_sso_activation
+       FROM uts.refresh_grants WHERE id = $1`,
+      [grantId]
+    );
+    expect(stored.rows).toEqual([
+      {
+        selected_sso_connection: connection.workosConnectionId,
+        selected_sso_organization: connection.workosOrganizationId,
+        selected_sso_activation: connection.selectedSsoActivation,
+      },
+    ]);
+
+    const second = await deviceCode(['kilo-api:permission-policy.read'], orgId);
+    expect(
+      await signIn.decideDeviceCode({
+        environment,
+        userCodeHash: second.userCodeHash,
+        deviceCodeId: second.deviceCodeId,
+        sessionTokenHash: session.hash,
+        clientIp: network.clientIp,
+        source: 'typed',
+        approve: true,
+      })
+    ).toBe('approved');
+    authorityFixture.connectionStatus(connection.workosConnectionId, 'inactive');
+    const secondGrantId = randomUUID();
+    expect(
+      await signIn.exchangeDeviceCode(
+        exchangeInput(second.code, { proof: proofOf(randomBytes(32)), grantId: secondGrantId })
+      )
+    ).toMatchObject({ outcome: 'invalid_grant' });
+    const minted = await owner.query<{ count: number }>(
+      'SELECT count(*)::int AS count FROM uts.refresh_grants WHERE id = $1',
+      [secondGrantId]
+    );
+    expect(minted.rows).toEqual([{ count: 0 }]);
+  });
+
+  it('preserves cross-organization WorkOS provenance on an optional-SSO approval and refuses a disabled connection', async () => {
+    const accountId = await insertAccount(owner);
+    const ssoOrgId = randomUUID();
+    const connection = authorityFixture.connection(ssoOrgId, {
+      workosConnectionId: `conn_${randomUUID()}`,
+      workosOrganizationId: `org_${randomUUID()}`,
+    });
+    authorityFixture.domain(ssoOrgId, `${ssoOrgId.slice(0, 8)}.example.test`);
+    const orgId = randomUUID();
+    authorityFixture.member(accountId, orgId, 'member');
+    const session = await browserSession(accountId);
+    await owner.query(
+      `UPDATE uts.browser_sessions
+       SET amr = '{sso}', sso_connection_id = $2, sso_organization_id = $3,
+         selected_sso_activation = $4
+       WHERE token_hash = $1`,
+      [
+        session.hash,
+        connection.workosConnectionId,
+        connection.workosOrganizationId,
+        connection.selectedSsoActivation,
+      ]
+    );
+    const { code, userCodeHash, deviceCodeId } = await deviceCode(
+      ['kilo-api:permission-policy.read'],
+      orgId
+    );
+    expect(
+      await signIn.decideDeviceCode({
+        environment,
+        userCodeHash,
+        deviceCodeId,
+        sessionTokenHash: session.hash,
+        clientIp: network.clientIp,
+        source: 'typed',
+        approve: true,
+      })
+    ).toBe('approved');
+    const grantId = randomUUID();
+    expect(
+      await signIn.exchangeDeviceCode(
+        exchangeInput(code, { proof: proofOf(randomBytes(32)), grantId })
+      )
+    ).toMatchObject({ outcome: 'issued', orgId, orgRole: 'member' });
+    const stored = await owner.query<{
+      selected_sso_connection: string;
+      selected_sso_organization: string;
+      selected_sso_activation: string;
+    }>(
+      `SELECT selected_sso_connection, selected_sso_organization, selected_sso_activation
+       FROM uts.refresh_grants WHERE id = $1`,
+      [grantId]
+    );
+    expect(stored.rows).toEqual([
+      {
+        selected_sso_connection: connection.workosConnectionId,
+        selected_sso_organization: connection.workosOrganizationId,
+        selected_sso_activation: connection.selectedSsoActivation,
+      },
+    ]);
+
+    const second = await deviceCode(['kilo-api:permission-policy.read'], orgId);
+    expect(
+      await signIn.decideDeviceCode({
+        environment,
+        userCodeHash: second.userCodeHash,
+        deviceCodeId: second.deviceCodeId,
+        sessionTokenHash: session.hash,
+        clientIp: network.clientIp,
+        source: 'typed',
+        approve: true,
+      })
+    ).toBe('approved');
+    authorityFixture.connectionStatus(connection.workosConnectionId, 'inactive');
+    const secondGrantId = randomUUID();
+    expect(
+      await signIn.exchangeDeviceCode(
+        exchangeInput(second.code, { proof: proofOf(randomBytes(32)), grantId: secondGrantId })
+      )
+    ).toMatchObject({ outcome: 'invalid_grant' });
+    const minted = await owner.query<{ count: number }>(
+      'SELECT count(*)::int AS count FROM uts.refresh_grants WHERE id = $1',
+      [secondGrantId]
+    );
+    expect(minted.rows).toEqual([{ count: 0 }]);
+  });
+
   it('refuses a code whose organization the session does not belong to', async () => {
     const accountId = await insertAccount(owner);
     const orgId = randomUUID();
@@ -2822,8 +2997,9 @@ describe('device grant with an organization', () => {
     const stored = await owner.query<{
       selected_sso_connection: string;
       selected_sso_organization: string;
+      selected_sso_activation: string;
     }>(
-      `SELECT selected_sso_connection, selected_sso_organization
+      `SELECT selected_sso_connection, selected_sso_organization, selected_sso_activation
        FROM uts.refresh_grants WHERE id = $1`,
       [grantId]
     );
@@ -2831,6 +3007,7 @@ describe('device grant with an organization', () => {
       {
         selected_sso_connection: connection.workosConnectionId,
         selected_sso_organization: connection.workosOrganizationId,
+        selected_sso_activation: connection.selectedSsoActivation,
       },
     ]);
     // The organization now serves a different connection, so the stored proof no longer names
@@ -2932,7 +3109,7 @@ describe('device grant with an organization', () => {
     expect(minted.rows).toEqual([{ count: 0 }]);
   });
 
-  it('stores no SSO proof from another organization on an open organization', async () => {
+  it('stores the approving session’s SSO proof on an open organization', async () => {
     const accountId = await insertAccount(owner);
     const orgA = randomUUID();
     const orgB = randomUUID();
@@ -2980,9 +3157,9 @@ describe('device grant with an organization', () => {
       })
     ).toBe('approved');
     const stored = await owner.query<{
-      selected_sso_connection: string | null;
-      selected_sso_organization: string | null;
-      selected_sso_activation: string | null;
+      selected_sso_connection: string;
+      selected_sso_organization: string;
+      selected_sso_activation: string;
     }>(
       `SELECT selected_sso_connection, selected_sso_organization, selected_sso_activation
        FROM uts.device_codes WHERE device_code_hash = $1`,
@@ -2990,9 +3167,9 @@ describe('device grant with an organization', () => {
     );
     expect(stored.rows).toEqual([
       {
-        selected_sso_connection: null,
-        selected_sso_organization: null,
-        selected_sso_activation: null,
+        selected_sso_connection: connectionB.workosConnectionId,
+        selected_sso_organization: connectionB.workosOrganizationId,
+        selected_sso_activation: connectionB.selectedSsoActivation,
       },
     ]);
     const grantId = randomUUID();
@@ -3005,7 +3182,7 @@ describe('device grant with an organization', () => {
       'SELECT selected_sso_connection FROM uts.refresh_grants WHERE id = $1',
       [grantId]
     );
-    expect(grant.rows).toEqual([{ selected_sso_connection: null }]);
+    expect(grant.rows).toEqual([{ selected_sso_connection: connectionB.workosConnectionId }]);
   });
 
   it('accepts any live connection for a non-CLI organization scope', async () => {

@@ -43,7 +43,7 @@ import type {
   UserCodeEntry,
 } from '../store';
 import { writeSignInAudit, writeSignInNotice } from '../store-effects';
-import { DeviceAuthorityPrefetchMissing } from './exchange-store';
+import { DeviceAuthorityPrefetchMissing, effectiveDeviceSessionSso } from './exchange-store';
 
 const now = sql<string>`now()`;
 const c = deviceCodes;
@@ -151,24 +151,6 @@ export async function readDeviceEntrySession(
     sso: live.ssoConnectionId !== null,
     approval,
   };
-}
-
-function effectiveDeviceSessionSso(
-  sessionSso: OrgAuthority | null | undefined,
-  authority: OrgAuthorityAnswer | null
-): OrgAuthority | null | undefined {
-  if (sessionSso === undefined || sessionSso === null || sessionSso.kind === 'ok')
-    return sessionSso;
-  // An organization-resolved authority proves a live connection even when the org holds no
-  // verified domain (for non-CLI scopes where IdP-initiated domain routing is not required).
-  if (
-    sessionSso.kind !== 'unavailable' &&
-    authority?.kind === 'member' &&
-    authority.sso.kind === 'ok'
-  ) {
-    return authority.sso;
-  }
-  return sessionSso;
 }
 
 export async function readDeviceCode(
@@ -506,8 +488,9 @@ export async function decideDeviceCode(
     // proves the live membership, the member's role for the requested scopes, the organization's
     // required SSO and, for `kilo-cli`'s permission-policy grant only, the same strict authority
     // `/authorize` checks. A required SSO proof stays on the code so redemption and refresh
-    // re-check the same organization; an optional policy stores none, so a session signed in to
-    // another organization can never contaminate this grant.
+    // re-check the same organization; an optional policy keeps the approving session's live WorkOS
+    // SSO proof when it signed in through one, so disabling that connection still revokes the
+    // grant, while a non-SSO session stores none.
     if (authority === null) throw new DeviceAuthorityPrefetchMissing(accountId, code.orgId, false);
     const eligibility = organizationEligibility(
       { clientId: code.clientId, orgId: code.orgId, scopes: code.scopes },
@@ -535,6 +518,11 @@ export async function decideDeviceCode(
       ) {
         return 'org_denied';
       }
+    } else {
+      // An optional organization still records the approving session's live WorkOS SSO proof,
+      // including one for another organization, so exchange and refresh can re-check its
+      // original connection; a non-SSO session stores none.
+      selectedSso = personalSsoFromBrowser(live, effectiveSso);
     }
   }
   if (!thirdParty && !(await grantIssuanceAllowed(tx, accountId, code.clientId)))

@@ -3,6 +3,7 @@ import type pg from 'pg';
 import { describe, expect, it } from 'vitest';
 import { IdentityStore, type UtsDb } from '../../src/db/client';
 import type { DeviceExchangeInput } from '../../src/signin/store';
+import type { OrgAuthorityAnswer } from '../../src/sso-authority/ports';
 import { exchangeDeviceCode } from '../../src/signin/device/exchange-store';
 
 const CODE_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
@@ -213,6 +214,12 @@ const isBrowserSessionShareSelect = (query: Query) =>
 const isRefreshGrantSelect = (query: Query) => query.text.includes('from "uts"."refresh_grants"');
 const isGrantUpdate = (query: Query) =>
   query.text.toLowerCase().includes('update "uts"."refresh_grants"');
+const isIssuanceLimit = (query: Query) =>
+  query.text.includes('AS allowed') && query.text.includes('count(*)');
+const isThirdPartyFamilySelect = (query: Query) =>
+  query.text.includes('from "uts"."third_party_grant_families"');
+const isThirdPartyFamilyLock = (query: Query) =>
+  isThirdPartyFamilySelect(query) && query.text.toLowerCase().includes('for update');
 
 const input: DeviceExchangeInput = {
   environment: 'development',
@@ -735,6 +742,224 @@ describe('device code exchange store', () => {
     expect(isBrowserSessionShareSelect(queries[4])).toBe(true);
     expect(queries.some(query => query.text.includes('third_party_grant_families'))).toBe(false);
     expect(queries.some(query => query.text.includes('pg_advisory_xact_lock('))).toBe(false);
+  });
+
+  it('rejects an org-bound exchange whose stored WorkOS connection is disabled before consuming the code', async () => {
+    const orgId = '11111111-1111-4111-8111-111111111111';
+    const authority: OrgAuthorityAnswer = {
+      kind: 'member',
+      organization: { id: orgId, name: 'Org', role: 'member', ssoEnforcement: 'off' },
+      sso: { kind: 'not_checked' },
+    };
+    const { db, queries } = database(query => {
+      if (isDevicePoll(query))
+        return pollRows({
+          status: 'approved',
+          accountId: 'acct-1',
+          jkt: Buffer.from(JKT),
+        });
+      if (isAdvisoryShared(query)) return [];
+      if (isDeviceLockedSelect(query))
+        return lockedRows({
+          status: 'approved',
+          accountId: 'acct-1',
+          jkt: Buffer.from(JKT),
+          scopes: ['kilo-api:permission-policy.read'],
+          orgId,
+          selectedSsoConnection: 'conn_disabled',
+          selectedSsoOrganization: 'workos_org_1',
+        });
+      if (isProofInsert(query)) return [['proof-1']];
+      if (isSubjectUnrevokedSelect(query)) return [['acct-1']];
+      if (isAccountStatusSelect(query)) return [['active']];
+      return undefined;
+    });
+    await expect(
+      exchangeDeviceCode(db, { ...input, firstParty }, authority, undefined, { kind: 'absent' })
+    ).resolves.toEqual({ outcome: 'invalid_grant', feedEntries: [] });
+    expect(queries.some(isDeviceUpdate)).toBe(false);
+    expect(queries.some(isGrantUpdate)).toBe(false);
+    expect(
+      queries.some(query => query.text.toLowerCase().includes('insert into "uts"."refresh_grants"'))
+    ).toBe(false);
+  });
+
+  it('retries an org-bound exchange when the stored WorkOS connection authority is unavailable', async () => {
+    const orgId = '11111111-1111-4111-8111-111111111111';
+    const authority: OrgAuthorityAnswer = {
+      kind: 'member',
+      organization: { id: orgId, name: 'Org', role: 'member', ssoEnforcement: 'off' },
+      sso: { kind: 'not_checked' },
+    };
+    const { db, queries } = database(query => {
+      if (isDevicePoll(query))
+        return pollRows({ status: 'approved', accountId: 'acct-1', jkt: Buffer.from(JKT) });
+      if (isAdvisoryShared(query)) return [];
+      if (isDeviceLockedSelect(query))
+        return lockedRows({
+          status: 'approved',
+          accountId: 'acct-1',
+          jkt: Buffer.from(JKT),
+          scopes: ['kilo-api:permission-policy.read'],
+          orgId,
+          selectedSsoConnection: 'conn_live',
+          selectedSsoOrganization: 'workos_org_1',
+        });
+      if (isProofInsert(query)) return [['proof-1']];
+      if (isSubjectUnrevokedSelect(query)) return [['acct-1']];
+      if (isAccountStatusSelect(query)) return [['active']];
+      return undefined;
+    });
+    await expect(
+      exchangeDeviceCode(db, { ...input, firstParty }, authority, undefined, {
+        kind: 'unavailable',
+      })
+    ).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
+    expect(queries.some(isDeviceUpdate)).toBe(false);
+    expect(queries.some(isGrantUpdate)).toBe(false);
+  });
+
+  it('uses the organization’s live authority when the session connection authority is absent', async () => {
+    const orgId = '11111111-1111-4111-8111-111111111111';
+    const sso = {
+      kind: 'ok' as const,
+      appOrganizationId: orgId,
+      orgName: 'Org',
+      workosOrganizationId: 'workos_org_1',
+      workosConnectionIds: ['conn_live'],
+      workosConnectionId: 'conn_live',
+      verifiedDomains: [],
+      enforcement: 'optional' as const,
+    };
+    const authority: OrgAuthorityAnswer = {
+      kind: 'member',
+      organization: { id: orgId, name: 'Org', role: 'member', ssoEnforcement: 'off' },
+      sso,
+    };
+    const { db } = database(query => {
+      if (isDevicePoll(query))
+        return pollRows({ status: 'approved', accountId: 'acct-1', jkt: Buffer.from(JKT) });
+      if (isAdvisoryShared(query)) return [];
+      if (isDeviceLockedSelect(query))
+        return lockedRows({
+          status: 'approved',
+          accountId: 'acct-1',
+          jkt: Buffer.from(JKT),
+          scopes: ['kilo-api:permission-policy.read'],
+          orgId,
+          selectedSsoConnection: 'conn_live',
+          selectedSsoOrganization: 'workos_org_1',
+        });
+      if (isProofInsert(query)) return [['proof-1']];
+      if (isSubjectUnrevokedSelect(query)) return [['acct-1']];
+      if (isAccountStatusSelect(query)) return [['active']];
+      if (isIssuanceLimit(query)) return [{ allowed: false }];
+      return undefined;
+    });
+    await expect(
+      exchangeDeviceCode(db, { ...input, firstParty }, authority, undefined, { kind: 'absent' })
+    ).resolves.toEqual({ outcome: 'grant_limit', feedEntries: [] });
+  });
+
+  it('rejects an org-bound third-party exchange whose stored WorkOS connection is disabled before consuming the code', async () => {
+    const orgId = '11111111-1111-4111-8111-111111111111';
+    const authority: OrgAuthorityAnswer = {
+      kind: 'member',
+      organization: { id: orgId, name: 'Org', role: 'member', ssoEnforcement: 'off' },
+      sso: { kind: 'not_checked' },
+    };
+    const { db, queries } = database(query => {
+      if (isDevicePoll(query)) return pollRows({ status: 'approved', accountId: 'acct-1' });
+      if (isAdvisoryShared(query)) return [];
+      if (isDeviceLockedSelect(query))
+        return lockedRows({ status: 'approved', accountId: 'acct-1' });
+      if (isIssuanceLimit(query)) return [{ allowed: true }];
+      if (isThirdPartyFamilyLock(query))
+        return [
+          [
+            'acct-1',
+            orgId,
+            ['kilo-mcp:catalog.read'],
+            '2026-01-01T00:00:00.000Z',
+            ['device_grant'],
+            null,
+            'conn_disabled',
+            'workos_org_1',
+            'org_sso_1',
+            'activation_1',
+          ],
+        ];
+      if (isSubjectUnrevokedSelect(query)) return [['acct-1']];
+      return undefined;
+    });
+    await expect(
+      exchangeDeviceCode(db, input, authority, undefined, { kind: 'absent' })
+    ).resolves.toEqual({ outcome: 'invalid_grant', feedEntries: [] });
+    expect(queries.some(isDeviceUpdate)).toBe(false);
+    expect(
+      queries.some(query =>
+        query.text.toLowerCase().includes('insert into "uts"."third_party_refresh_tokens"')
+      )
+    ).toBe(false);
+  });
+
+  it('raises the org-bound third-party retry with the pending family WorkOS connection', async () => {
+    const orgId = '11111111-1111-4111-8111-111111111111';
+    const { db } = database(query => {
+      if (isDevicePoll(query)) return pollRows({ status: 'approved', accountId: 'acct-1' });
+      if (isAdvisoryShared(query)) return [];
+      if (isDeviceLockedSelect(query))
+        return lockedRows({ status: 'approved', accountId: 'acct-1' });
+      if (isIssuanceLimit(query)) return [{ allowed: true }];
+      if (isThirdPartyFamilySelect(query) && !isThirdPartyFamilyLock(query))
+        return [[orgId, ['kilo-mcp:catalog.read'], 'conn_pending']];
+      return undefined;
+    });
+    await expect(
+      exchangeDeviceCode(db, input, null, {
+        mode: 'observe',
+        sessionSso: undefined,
+        domainSso: undefined,
+        bindingMissing: true,
+      })
+    ).rejects.toMatchObject({
+      accountId: 'acct-1',
+      orgId,
+      ssoConnectionId: 'conn_pending',
+    });
+  });
+
+  it('raises the org-bound third-party retry with the locked family WorkOS connection', async () => {
+    const orgId = '11111111-1111-4111-8111-111111111111';
+    const { db } = database(query => {
+      if (isDevicePoll(query)) return pollRows({ status: 'approved', accountId: 'acct-1' });
+      if (isAdvisoryShared(query)) return [];
+      if (isDeviceLockedSelect(query))
+        return lockedRows({ status: 'approved', accountId: 'acct-1' });
+      if (isIssuanceLimit(query)) return [{ allowed: true }];
+      if (isThirdPartyFamilyLock(query))
+        return [
+          [
+            'acct-1',
+            orgId,
+            ['kilo-mcp:catalog.read'],
+            '2026-01-01T00:00:00.000Z',
+            ['device_grant'],
+            null,
+            'conn_family',
+            'workos_org_1',
+            'org_sso_1',
+            'activation_1',
+          ],
+        ];
+      if (isSubjectUnrevokedSelect(query)) return [['acct-1']];
+      return undefined;
+    });
+    await expect(exchangeDeviceCode(db, input, null)).rejects.toMatchObject({
+      accountId: 'acct-1',
+      orgId,
+      ssoConnectionId: 'conn_family',
+    });
   });
 
   it('revokes an approved grant when the code is consumed under the same key before the locked read', async () => {

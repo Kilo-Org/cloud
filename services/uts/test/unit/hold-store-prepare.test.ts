@@ -21,7 +21,8 @@ type ContextRow = {
   heartbeat_stale: boolean;
   pending_present: boolean;
   collision_present: boolean;
-  committed_last_version: string | null;
+  // pg's int8 parser yields bigint for raw execute rows, even before the SQL text cast.
+  committed_last_version: string | bigint | null;
 };
 
 function context(overrides: Partial<ContextRow> = {}): ContextRow {
@@ -206,6 +207,7 @@ describe('authority hold prepare', () => {
     expect(contextSql).toContain('web_authority_readiness');
     expect(contextSql).toContain('authority_hold_effects');
     expect(contextSql).toContain('subject_operations');
+    expect(contextSql).toContain('last_version::text');
 
     expect(accountSelects).toHaveLength(1);
     expect(accountSelects[0]?.forClause).toBe('update');
@@ -284,6 +286,11 @@ describe('authority hold prepare', () => {
         context: { committed_last_version: '5' },
         expected: { outcome: 'refused', error: 'version_conflict' },
       },
+      {
+        name: 'a committed hold past the predecessor as bigint conflicts without reading accounts',
+        context: { committed_last_version: 5n },
+        expected: { outcome: 'refused', error: 'version_conflict' },
+      },
     ];
 
     for (const testCase of cases) {
@@ -320,5 +327,14 @@ describe('authority hold prepare', () => {
     });
     await expect(prepare(reconciled.store)).resolves.toMatchObject({ outcome: 'prepared' });
     expect(reconciled.accountSelects).toHaveLength(1);
+
+    // A committed hold at exactly predecessor_version proceeds even when the raw driver value is
+    // a bigint and account.copyVersion does not match.
+    const equalCommitted = fixture({
+      context: { committed_last_version: 1n },
+      account: { copyVersion: '0', versionConflict: false },
+    });
+    await expect(prepare(equalCommitted.store)).resolves.toMatchObject({ outcome: 'prepared' });
+    expect(equalCommitted.accountSelects).toHaveLength(1);
   });
 });

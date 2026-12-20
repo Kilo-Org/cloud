@@ -99,7 +99,7 @@ async function prepare(
         WHERE operation.operation_id = ANY(${sql.param(opIds)}::uuid[])
       ) AS collision_present,
       (
-        SELECT committed.last_version FROM ${h} AS committed
+        SELECT committed.last_version::text FROM ${h} AS committed
         WHERE committed.subject = ${subject} AND committed.state = 'committed'
         ORDER BY committed.last_version DESC
         LIMIT 1
@@ -145,7 +145,7 @@ async function prepare(
   // A reconciled snapshot may advance the subject past its last held effect.
   if (
     committedLastVersion !== null &&
-    committedLastVersion !== predecessorVersion &&
+    String(committedLastVersion) !== predecessorVersion &&
     account?.copyVersion !== predecessorVersion
   ) {
     return refuse('version_conflict');

@@ -1,4 +1,5 @@
 import {
+  checkoutLockPool,
   cleanupDbForTest,
   pool,
   db,
@@ -42,6 +43,20 @@ describe('drizzle', () => {
       const res = await client.query("SELECT current_setting('application_name')");
       expect(res.rows[0].current_setting).toBe('kilocode-web');
       client.release();
+    });
+
+    it('uses a dedicated checkout-lock pool with its own application name', async () => {
+      expect(checkoutLockPool).not.toBe(pool);
+      expect(checkoutLockPool.options.application_name).toBe('kilocode-web-checkout-lock');
+      // Bounded auxiliary pool: the primary pool keeps its own connection envelope.
+      expect(checkoutLockPool.options.max).toBe(2);
+      const client = await checkoutLockPool.connect();
+      try {
+        const res = await client.query("SELECT current_setting('application_name') AS name");
+        expect(res.rows[0]?.name).toBe('kilocode-web-checkout-lock');
+      } finally {
+        client.release();
+      }
     });
   });
 
@@ -103,10 +118,16 @@ describe('drizzle', () => {
       expect(shouldExitOnPoolError('tagged-writer', 'production')).toBe(false);
     });
 
+    it('does not exit on a checkout-lock pool error outside test mode', () => {
+      // A checkout fails per request while the primary pool keeps serving the instance.
+      expect(shouldExitOnPoolError('checkout-lock', 'production')).toBe(false);
+    });
+
     it('never exits in test mode, so pool.end() cleanup cannot kill the runner', () => {
       expect(shouldExitOnPoolError('primary', 'test')).toBe(false);
       expect(shouldExitOnPoolError('replica', 'test')).toBe(false);
       expect(shouldExitOnPoolError('tagged-writer', 'test')).toBe(false);
+      expect(shouldExitOnPoolError('checkout-lock', 'test')).toBe(false);
     });
   });
 

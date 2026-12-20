@@ -357,8 +357,9 @@ describe('ensureAttachmentRoot', () => {
       await symlink(outside, root);
       const captures: Array<{ error: unknown; context: WrapperSentryContext }> = [];
       let flushed = 0;
-      await expect(
-        runControlPlaneWrapper(
+      let caught: unknown;
+      try {
+        await runControlPlaneWrapper(
           {
             HOME: directory,
             WRAPPER_LOG_PATH: join(directory, 'wrapper.log'),
@@ -378,8 +379,12 @@ describe('ensureAttachmentRoot', () => {
             },
           },
           { attachmentRoot: root }
-        )
-      ).rejects.toThrow(`Attachment root ${root} is unavailable`);
+        );
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).message).toBe(`Attachment root ${root} is unavailable`);
       expect(flushed).toBe(1);
       expect(captures).toHaveLength(1);
       expect(captures[0]?.context).toMatchObject({

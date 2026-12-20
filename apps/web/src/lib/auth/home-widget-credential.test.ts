@@ -1,4 +1,4 @@
-import type { User, DeviceSession, DeviceRefreshToken } from '@kilocode/db/schema';
+import { device_refresh_tokens, device_sessions, type User } from '@kilocode/db/schema';
 import jwt from 'jsonwebtoken';
 import { getResourceDelegationAuthority } from './resource-delegation';
 import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
@@ -27,11 +27,7 @@ jest.mock('./email-signin-eligibility', () => ({
 const originalEnv = process.env;
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
-    query: {
-      kilocode_users: { findFirst: jest.fn() },
-      device_sessions: { findFirst: jest.fn() },
-      device_refresh_tokens: { findFirst: jest.fn() },
-    },
+    select: jest.fn(),
   },
 }));
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -46,10 +42,38 @@ const user = {
 const organizationId = '11111111-1111-4111-8111-111111111111';
 const deviceSessionId = '22222222-2222-4222-8222-222222222222';
 const authority = jest.mocked(getResourceDelegationAuthority);
-const currentUser = jest.mocked(db.query.kilocode_users.findFirst);
-const session = jest.mocked(db.query.device_sessions.findFirst);
-const refresh = jest.mocked(db.query.device_refresh_tokens.findFirst);
+const selectPrincipal = jest.mocked(db.select);
 const effectiveMembership = jest.mocked(loadEffectiveMembershipRows);
+
+type WidgetPrincipalRow = {
+  id: string;
+  blocked_at: string | null;
+  blocked_reason: string | null;
+  api_token_pepper: string | null;
+  google_user_email: string;
+};
+
+const principalRow: WidgetPrincipalRow = {
+  id: user.id,
+  blocked_at: null,
+  blocked_reason: null,
+  api_token_pepper: 'current-pepper',
+  google_user_email: user.google_user_email,
+};
+let principalRows: WidgetPrincipalRow[] = [];
+let joinedTables: unknown[] = [];
+
+function createSelectChain() {
+  const chain: Record<string, jest.Mock> = {};
+  chain.from = jest.fn(() => chain);
+  chain.innerJoin = jest.fn((table: unknown) => {
+    joinedTables.push(table);
+    return chain;
+  });
+  chain.where = jest.fn(() => chain);
+  chain.limit = jest.fn(async () => principalRows);
+  return chain;
+}
 
 function headers(token: string): Headers {
   return new Headers({ Authorization: `Bearer ${token}` });
@@ -58,9 +82,9 @@ function headers(token: string): Headers {
 beforeEach(() => {
   process.env = { ...originalEnv, NEXTAUTH_SECRET: 'widget-contract-test-secret' };
   jest.clearAllMocks();
-  currentUser.mockResolvedValue(user);
-  session.mockResolvedValue({ id: deviceSessionId } as DeviceSession);
-  refresh.mockResolvedValue({ token_hash: 'unconsumed' } as DeviceRefreshToken);
+  principalRows = [{ ...principalRow }];
+  joinedTables = [];
+  selectPrincipal.mockImplementation(() => createSelectChain() as never);
   effectiveMembership.mockResolvedValue([{ role: 'owner', organizationId }]);
   mockSsoPolicy.mockResolvedValue({ status: 'not_required', organizationId });
   mockEligibility.mockResolvedValue({ ok: true, existingUser: true });
@@ -154,17 +178,61 @@ describe('dedicated Home widget credential', () => {
     'organization access removed',
   ])('rejects %s on every read', async failure => {
     const issued = await issueHomeWidgetCredential(user, organizationId);
-    if (failure === 'user missing') currentUser.mockResolvedValue(undefined);
-    if (failure === 'blocked')
-      currentUser.mockResolvedValue({ ...user, blocked_reason: 'blocked' });
+    if (failure === 'user missing') principalRows = [];
+    if (failure === 'blocked') principalRows = [{ ...principalRow, blocked_reason: 'blocked' }];
     if (failure === 'pepper rotated')
-      currentUser.mockResolvedValue({ ...user, api_token_pepper: 'rotated' });
-    if (failure === 'session revoked') session.mockResolvedValue(undefined);
-    if (failure === 'session expired') refresh.mockResolvedValue(undefined);
+      principalRows = [{ ...principalRow, api_token_pepper: 'rotated' }];
+    if (failure === 'session revoked') principalRows = [];
+    if (failure === 'session expired') principalRows = [];
     if (failure === 'organization access removed') effectiveMembership.mockResolvedValue([]);
     await expect(authenticateHomeWidget(headers(issued.token))).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
     });
+  });
+
+  it('reads the user, device session, and live refresh token in one joined query', async () => {
+    const issued = await issueHomeWidgetCredential(user, organizationId);
+    joinedTables = [];
+    selectPrincipal.mockClear();
+    await expect(authenticateHomeWidget(headers(issued.token))).resolves.toMatchObject({
+      userId: user.id,
+      organizationId,
+    });
+    expect(selectPrincipal).toHaveBeenCalledTimes(1);
+    expect(joinedTables).toEqual([device_sessions, device_refresh_tokens]);
+  });
+
+  it('overlaps the joined principal read with the organization policy reads', async () => {
+    const issued = await issueHomeWidgetCredential(user, organizationId);
+    let resolvePrincipal!: (rows: WidgetPrincipalRow[]) => void;
+    const principalDeferred = new Promise<WidgetPrincipalRow[]>(resolve => {
+      resolvePrincipal = resolve;
+    });
+    selectPrincipal.mockImplementation(() => {
+      const chain = createSelectChain();
+      chain.limit = jest.fn(() => principalDeferred);
+      return chain as never;
+    });
+    let resolveMembership!: (rows: Awaited<ReturnType<typeof loadEffectiveMembershipRows>>) => void;
+    effectiveMembership.mockReturnValue(
+      new Promise<Awaited<ReturnType<typeof loadEffectiveMembershipRows>>>(resolve => {
+        resolveMembership = resolve;
+      })
+    );
+    let resolvePolicy!: (policy: { status: string; organizationId: string }) => void;
+    mockSsoPolicy.mockReturnValue(
+      new Promise(resolve => {
+        resolvePolicy = resolve;
+      })
+    );
+    const receipt = authenticateHomeWidget(headers(issued.token));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(effectiveMembership).toHaveBeenCalledWith(user.id, organizationId);
+    expect(mockSsoPolicy).toHaveBeenCalledWith(organizationId);
+    resolvePrincipal([{ ...principalRow }]);
+    resolveMembership([{ role: 'owner', organizationId }]);
+    resolvePolicy({ status: 'not_required', organizationId });
+    await expect(receipt).resolves.toMatchObject({ userId: user.id, organizationId });
   });
 
   it('decides organization access through the shared effective-membership rule', async () => {
@@ -193,11 +261,11 @@ describe('dedicated Home widget credential', () => {
     const secret = process.env.NEXTAUTH_SECRET;
     delete process.env.NEXTAUTH_SECRET;
     try {
-      currentUser.mockClear();
+      selectPrincipal.mockClear();
       await expect(authenticateHomeWidget(headers(issued.token))).rejects.toMatchObject({
         code: 'SERVICE_UNAVAILABLE',
       });
-      expect(currentUser).not.toHaveBeenCalled();
+      expect(selectPrincipal).not.toHaveBeenCalled();
     } finally {
       if (secret !== undefined) process.env.NEXTAUTH_SECRET = secret;
     }
@@ -217,11 +285,11 @@ describe('dedicated Home widget credential', () => {
         claims,
         failure === 'wrong signature' ? 'wrong-secret' : 'widget-contract-test-secret'
       );
-      currentUser.mockClear();
+      selectPrincipal.mockClear();
       await expect(authenticateHomeWidget(headers(token))).rejects.toMatchObject({
         code: 'UNAUTHORIZED',
       });
-      expect(currentUser).not.toHaveBeenCalled();
+      expect(selectPrincipal).not.toHaveBeenCalled();
     }
   );
 
@@ -231,21 +299,21 @@ describe('dedicated Home widget credential', () => {
     if (typeof claims === 'string') throw new Error('claims missing');
     delete claims.deviceSessionId;
     const token = jwt.sign(claims, 'widget-contract-test-secret');
-    currentUser.mockClear();
+    selectPrincipal.mockClear();
     await expect(authenticateHomeWidget(headers(token))).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
     });
-    expect(currentUser).not.toHaveBeenCalled();
+    expect(selectPrincipal).not.toHaveBeenCalled();
   });
 
   it('answers a retryable unavailable for a UTS credential without a UTS transport', async () => {
     const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
     const uts = `${encode({ alg: 'EdDSA', typ: 'at+jwt' })}.${encode({ sub: user.id })}.signature`;
-    currentUser.mockClear();
+    selectPrincipal.mockClear();
     await expect(authenticateHomeWidget(headers(uts))).rejects.toMatchObject({
       code: 'SERVICE_UNAVAILABLE',
     });
-    expect(currentUser).not.toHaveBeenCalled();
+    expect(selectPrincipal).not.toHaveBeenCalled();
   });
 
   it('still accepts a legacy credential', async () => {

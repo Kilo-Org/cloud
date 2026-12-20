@@ -18,6 +18,8 @@ import {
   resolveSsoAuthorityForDomain,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
+import { isGmailDomain } from '@kilocode/web-shared/lib/auth/constants';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { checkDomainSignInEligibility } from './email-signin-eligibility';
 import {
   kiloApiBearerFamily,
@@ -95,13 +97,10 @@ export async function authenticateUtsHomeWidget(
   }
 
   const { subject: userId, org: organizationId } = result.caller;
-  const user = await db.query.kilocode_users.findFirst({
+  const userPromise = db.query.kilocode_users.findFirst({
     columns: { blocked_at: true, blocked_reason: true, google_user_email: true },
     where: eq(kilocode_users.id, userId),
   });
-  if (!user || isBlockedAccount(user)) {
-    throw new TRPCError({ code: 'UNAUTHORIZED' });
-  }
   const proof = interactiveSsoProof({
     amr: parsed.data.amr,
     workosOrganizationId: parsed.data.sso_org,
@@ -111,30 +110,48 @@ export async function authenticateUtsHomeWidget(
     // The grant carries the organization the member picked at sign-in. Read it through the same
     // effective-membership rule UTS uses to offer that organization, so a role inherited from a
     // live parent accepts exactly where the picker offered it, and a lost role still denies.
-    const memberships = await loadEffectiveMembershipRows(userId, organizationId);
+    // The user, membership, and SSO policy reads are independent, so overlap them.
+    const [user, memberships, sso] = await Promise.all([
+      userPromise,
+      loadEffectiveMembershipRows(userId, organizationId),
+      resolveEffectiveOrganizationSsoPolicy(organizationId.toLowerCase()),
+    ]);
+    if (!user || isBlockedAccount(user)) {
+      throw new TRPCError({ code: 'UNAUTHORIZED' });
+    }
     if (memberships.length === 0) throw new TRPCError({ code: 'UNAUTHORIZED' });
-    const sso = await resolveEffectiveOrganizationSsoPolicy(organizationId.toLowerCase());
     if (!admitsSsoPolicy(sso, proof)) throw new TRPCError({ code: 'UNAUTHORIZED' });
   } else {
+    const user = await userPromise;
+    if (!user || isBlockedAccount(user)) {
+      throw new TRPCError({ code: 'UNAUTHORIZED' });
+    }
     // A personal widget still answers to the account domain's sign-in policy:
     // a domain that became SSO-required refuses a non-SSO personal token, and
     // an SSO token that carries `sso_org` must name that domain's WorkOS organization.
+    // Resolve the domain authority once for non-Gmail domains and reuse it for the refusal.
+    const domain = getLowerDomainFromEmail(user.google_user_email);
+    const normalizedDomain = domain !== null ? normalizeSsoDomain(domain) : null;
+    const ssoAuthority =
+      normalizedDomain !== null && !isGmailDomain(normalizedDomain)
+        ? await resolveSsoAuthorityForDomain(normalizedDomain)
+        : undefined;
     const eligibility = await checkDomainSignInEligibility(user.google_user_email, {
       knownExistingUser: { google_user_email: user.google_user_email },
+      ...(ssoAuthority !== undefined ? { preloadedSsoAuthority: ssoAuthority } : {}),
     });
     if (!eligibility.ok) {
       if (eligibility.status === 503) {
         throw new TRPCError({ code: 'SERVICE_UNAVAILABLE' });
       }
-      const domain = getLowerDomainFromEmail(user.google_user_email);
-      const authority = domain ? await resolveSsoAuthorityForDomain(domain) : null;
       const ssoProven =
         eligibility.status === 403 &&
         eligibility.errorCode === 'SSO_ERROR' &&
-        authority?.status === 'required' &&
-        authority.workosOrganizationId !== null &&
-        eligibility.ssoOrganizationId === authority.workosOrganizationId &&
-        admitsSsoPolicy(authority, proof);
+        ssoAuthority !== undefined &&
+        ssoAuthority.status === 'required' &&
+        ssoAuthority.workosOrganizationId !== null &&
+        eligibility.ssoOrganizationId === ssoAuthority.workosOrganizationId &&
+        admitsSsoPolicy(ssoAuthority, proof);
       if (!ssoProven) throw new TRPCError({ code: 'UNAUTHORIZED' });
     }
   }

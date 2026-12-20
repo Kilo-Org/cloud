@@ -110,7 +110,40 @@ describe('UTS Home widget receipt', () => {
     mockMembershipRows.mockResolvedValue([]);
     const receipt = authenticateUtsHomeWidget('Bearer uts-token', 'uts-token');
     await expect(receipt).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
-    expect(mockSsoPolicy).not.toHaveBeenCalled();
+  });
+
+  it('overlaps the user, membership, and organization SSO policy reads', async () => {
+    let resolveUser!: (value: unknown) => void;
+    mockUser.mockReturnValue(
+      new Promise(resolve => {
+        resolveUser = resolve;
+      })
+    );
+    let resolveMembership!: (value: unknown) => void;
+    mockMembershipRows.mockReturnValue(
+      new Promise(resolve => {
+        resolveMembership = resolve;
+      })
+    );
+    let resolveSso!: (value: unknown) => void;
+    mockSsoPolicy.mockReturnValue(
+      new Promise(resolve => {
+        resolveSso = resolve;
+      })
+    );
+    const receipt = authenticateUtsHomeWidget('Bearer uts-token', 'uts-token');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(mockUser).toHaveBeenCalled();
+    expect(mockMembershipRows).toHaveBeenCalledWith(userId, organizationId);
+    expect(mockSsoPolicy).toHaveBeenCalledWith(organizationId.toLowerCase());
+    resolveUser({
+      blocked_at: null,
+      blocked_reason: null,
+      google_user_email: 'widget@example.com',
+    });
+    resolveMembership([{ role: 'owner', organizationId }]);
+    resolveSso({ status: 'not_required' });
+    await expect(receipt).resolves.toMatchObject({ userId, organizationId });
   });
 
   it('admits an SSO-required organization with amr=["sso"] when sso_org is omitted or matches', async () => {
@@ -282,5 +315,61 @@ describe('UTS Home widget receipt', () => {
     const receipt = authenticateUtsHomeWidget('Bearer uts-token', 'uts-token');
     await expect(receipt).resolves.toMatchObject({ userId, organizationId: null });
     expect(mockMembershipRows).not.toHaveBeenCalled();
+  });
+
+  it('resolves a non-Gmail domain authority once and passes it to sign-in eligibility', async () => {
+    verifyAs({ org: undefined, amr: ['sso'] }, null);
+    mockEligibility.mockResolvedValue({
+      ok: false,
+      status: 403,
+      errorCode: 'SSO_ERROR',
+      ssoOrganizationId: 'org-bound',
+    });
+    const authority = {
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: organizationId,
+      workosOrganizationId: 'org-bound',
+    };
+    mockDomainAuthority.mockResolvedValue(authority);
+
+    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).resolves.toMatchObject(
+      { userId, organizationId: null }
+    );
+    expect(mockDomainAuthority).toHaveBeenCalledTimes(1);
+    expect(mockDomainAuthority).toHaveBeenCalledWith('example.com');
+    expect(mockEligibility).toHaveBeenCalledWith('widget@example.com', {
+      knownExistingUser: { google_user_email: 'widget@example.com' },
+      preloadedSsoAuthority: authority,
+    });
+  });
+
+  it('skips domain SSO authority resolution for Gmail personal accounts', async () => {
+    verifyAs({ org: undefined, amr: ['sso'] }, null);
+    mockUser.mockResolvedValue({
+      blocked_at: null,
+      blocked_reason: null,
+      google_user_email: 'widget@gmail.com',
+    });
+    mockEligibility.mockResolvedValue({
+      ok: false,
+      status: 403,
+      errorCode: 'SSO_ERROR',
+      ssoOrganizationId: 'org-bound',
+    });
+    mockDomainAuthority.mockResolvedValue({
+      status: 'required',
+      domain: 'gmail.com',
+      sourceOrganizationId: organizationId,
+      workosOrganizationId: 'org-bound',
+    });
+
+    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+    expect(mockDomainAuthority).not.toHaveBeenCalled();
+    expect(mockEligibility).toHaveBeenCalledWith('widget@gmail.com', {
+      knownExistingUser: { google_user_email: 'widget@gmail.com' },
+    });
   });
 });

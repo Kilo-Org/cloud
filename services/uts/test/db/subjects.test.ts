@@ -2409,6 +2409,76 @@ describe('membership removal authority', () => {
     );
   });
 
+  async function delegatedCode(orgId: string, serviceAccount: string) {
+    const approver = await insertAccount(owner);
+    const clientId = `https://client.example.test/${randomUUID()}`;
+    const codeHash = randomBytes(32);
+    await owner.query(
+      `INSERT INTO uts.third_party_clients
+         (client_id, client_name, redirect_uris, document, fetched_at, cache_expires_at)
+       VALUES ($1, 'Example', '{https://client.example.test/callback}', '{}', now(),
+         now() + interval '1 hour')`,
+      [clientId]
+    );
+    const consent = await owner.query<{ id: string }>(
+      `INSERT INTO uts.third_party_consents
+         (account_id, client_id, org_id, scopes, gate_pass_id, service_account_id)
+       VALUES ($1, $2, $3, '{gateway:models.read}', $4, $5) RETURNING id`,
+      [
+        approver,
+        clientId,
+        orgId,
+        await insertGatePass(owner, approver, 'third_party_approve'),
+        serviceAccount,
+      ]
+    );
+    await owner.query(
+      `INSERT INTO uts.authorization_codes
+         (code_hash, client_id, client_kind, account_id, redirect_uri, scopes, code_challenge,
+          auth_time, amr, expires_at, consent_id, org_id, service_account_id)
+       VALUES ($1, $2, 'third_party', $3, 'https://client.example.test/callback',
+         '{gateway:models.read}', $4, now(), '{oauth}', now() + interval '30 seconds', $5, $6, $7)`,
+      [
+        codeHash,
+        clientId,
+        approver,
+        'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
+        consent.rows[0].id,
+        orgId,
+        serviceAccount,
+      ]
+    );
+    return codeHash;
+  }
+
+  it('removes a managed service account delegated code with its organization membership', async () => {
+    const orgId = randomUUID();
+    const serviceAccount = `bot-sa-${randomUUID()}`;
+    const codeHash = await delegatedCode(orgId, serviceAccount);
+
+    const removed = await membership(serviceAccount, orgId, 'removed');
+    expect(removed).toMatchObject({ outcome: 'applied' });
+    const remaining = await owner.query(
+      'SELECT 1 FROM uts.authorization_codes WHERE code_hash = $1',
+      [codeHash]
+    );
+    expect(remaining.rowCount).toBe(0);
+  });
+
+  it('removes a managed service account delegated code on subject revoke', async () => {
+    const orgId = randomUUID();
+    const serviceAccount = `bot-sa-${randomUUID()}`;
+    const codeHash = await delegatedCode(orgId, serviceAccount);
+
+    const revoked = await operation('revoke', serviceAccount, 'access_block', 1);
+    expect(revoked).toMatchObject({ outcome: 'applied' });
+    const remaining = await owner.query(
+      'SELECT 1 FROM uts.authorization_codes WHERE code_hash = $1',
+      [codeHash]
+    );
+    expect(remaining.rowCount).toBe(0);
+  });
+
   it('records an account UTS does not hold as no_subject, without a tombstone', async () => {
     const subject = `oauth/absent-${randomUUID()}`;
     const operationId = randomUUID();

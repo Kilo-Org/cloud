@@ -40,6 +40,7 @@ type State = {
   codeRow: Record<string, unknown> | null;
   consentId: string;
   sessionId: string;
+  executed: { text: string; params: unknown[] }[];
 };
 
 const state: State = {
@@ -48,6 +49,7 @@ const state: State = {
   codeRow: null,
   consentId: CONSENT_ID,
   sessionId: SESSION_ID,
+  executed: [],
 };
 
 function selectBuilder() {
@@ -92,6 +94,7 @@ function selectBuilder() {
                   accountId: code.accountId,
                   authTime: code.authTime,
                   orgId: code.orgId,
+                  serviceAccountId: code.serviceAccountId,
                   code,
                   fresh: true,
                 },
@@ -113,7 +116,9 @@ function fakeTx(): UtsDb {
       return selectBuilder();
     },
     execute: async (query: SQL) => {
-      const sqlText = dialect.sqlToQuery(query).sql;
+      const compiled = dialect.sqlToQuery(query);
+      const sqlText = compiled.sql;
+      state.executed.push({ text: sqlText, params: compiled.params });
       if (sqlText.includes('device_sessions') && sqlText.includes('RETURNING id'))
         return { rows: [{ id: state.sessionId }] };
       if (
@@ -281,6 +286,7 @@ beforeEach(() => {
   state.codeRow = null;
   state.consentId = CONSENT_ID;
   state.sessionId = SESSION_ID;
+  state.executed.length = 0;
 });
 
 describe('codes browser session query reuse', () => {
@@ -291,6 +297,32 @@ describe('codes browser session query reuse', () => {
     expect(state.browserQueries).toBe(1);
   });
 
+  it('issueCode takes shared subject locks for the approver and delegated service account', async () => {
+    const serviceAccountId = 'bot-sa-00000000-0000-4000-8000-000000000001';
+    const result = await issueCode(
+      fakeTx(),
+      {
+        ...issueInput(),
+        client: {
+          kind: 'third_party',
+          clientId: 'https://client.example.test/metadata.json',
+          consentId: CONSENT_ID,
+        },
+        serviceAccountId,
+      },
+      requiredAuthority(),
+      null
+    );
+
+    expect(result).toEqual({ outcome: 'issued', orgRole: 'member' });
+    const locks = state.executed.filter(query =>
+      query.text.toLowerCase().includes('pg_advisory_xact_lock_shared')
+    );
+    expect(locks).toHaveLength(2);
+    expect(JSON.stringify(locks.map(lock => lock.params))).toContain(ACCOUNT_ID);
+    expect(JSON.stringify(locks.map(lock => lock.params))).toContain(serviceAccountId);
+  });
+
   it('exchangeCode reuses the liveness-locked browser session for grant origin', async () => {
     state.codeRow = codeRow();
 
@@ -298,6 +330,33 @@ describe('codes browser session query reuse', () => {
 
     expect(result).toMatchObject({ outcome: 'issued', ssoOrganizationId: WORKOS_ORG });
     expect(state.browserQueries).toBe(1);
+  });
+
+  it('exchangeCode takes shared subject locks for the approver and delegated service account', async () => {
+    const serviceAccountId = 'bot-sa-00000000-0000-4000-8000-000000000001';
+    state.codeRow = codeRow({
+      clientKind: 'third_party',
+      dpopJkt: null,
+      consentId: CONSENT_ID,
+      serviceAccountId,
+    });
+    state.executed.length = 0;
+
+    const result = await exchangeCode(
+      fakeTx(),
+      { ...mcpExchangeInput(), clientId: CLIENT_ID },
+      requiredAuthority(),
+      undefined,
+      { accountId: ACCOUNT_ID, orgId: ORG_ID, serviceAccountId }
+    );
+
+    expect(result).toMatchObject({ outcome: 'issued' });
+    const locks = state.executed.filter(query =>
+      query.text.toLowerCase().includes('pg_advisory_xact_lock_shared')
+    );
+    expect(locks).toHaveLength(2);
+    expect(JSON.stringify(locks.map(lock => lock.params))).toContain(ACCOUNT_ID);
+    expect(JSON.stringify(locks.map(lock => lock.params))).toContain(serviceAccountId);
   });
 
   it('exchangeCode skips liveness query when the MCP SSO proof locked the session', async () => {

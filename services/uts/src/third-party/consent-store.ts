@@ -14,7 +14,7 @@ import {
 } from '../db/schema';
 import { revokeThirdPartyFamilies } from '../grants/end';
 import { feedEntriesOfTransaction } from '../revocation/store';
-import { lockAccount } from '../subjects/authority-locks';
+import { lockAccount, lockSubjectShared } from '../subjects/authority-locks';
 import {
   browserSessionProofMatches,
   type OrgAuthority,
@@ -99,6 +99,7 @@ export async function grantConsent(
     resources = null,
     requiresReview = false,
   } = input;
+  if (serviceAccountId !== null) await lockSubjectShared(tx, serviceAccountId);
   const session = await readSession(tx, input.sessionTokenHash, sessionSso);
   if (!session) return { outcome: 'no_session' };
   const [client] = await tx

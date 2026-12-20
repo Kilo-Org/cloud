@@ -122,7 +122,7 @@ function exchangeDatabase() {
     const text = query.text.toLowerCase();
     if (text.includes('pg_advisory_xact_lock_shared')) return [];
     if (text.includes('for update')) return [];
-    if (text.includes('authorization_codes')) return [[ACCOUNT_ID, ORG_ID]];
+    if (text.includes('authorization_codes')) return [[ACCOUNT_ID, ORG_ID, null]];
     throw new Error(`Unexpected query: ${query.text}`);
   });
 }
@@ -180,6 +180,31 @@ describe('exchangeCode prologue and revocation folding', () => {
     expect(codeQueries[0].text.toLowerCase()).not.toContain('for update');
     expect(codeQueries[1].text.toLowerCase()).toContain('for update');
   });
+
+  it('locks the approving account and delegated service account before reading the code row', async () => {
+    const serviceAccountId = 'bot-sa-00000000-0000-4000-8000-000000000001';
+    const { db, queries } = exchangeDatabase();
+
+    const result = await exchangeCode(db, exchangeInput(), null, undefined, {
+      accountId: ACCOUNT_ID,
+      orgId: ORG_ID,
+      serviceAccountId,
+    });
+
+    expect(result).toEqual({ outcome: 'invalid_grant', feedEntries: [] });
+    const locks = queries.filter(query =>
+      query.text.toLowerCase().includes('pg_advisory_xact_lock_shared')
+    );
+    expect(locks).toHaveLength(2);
+    expect(locks.map(lock => lock.params)).toEqual(
+      expect.arrayContaining([
+        expect.arrayContaining([expect.stringContaining(ACCOUNT_ID)]),
+        expect.arrayContaining([expect.stringContaining(serviceAccountId)]),
+      ])
+    );
+    const codeQuery = authCodeQueries(queries)[0];
+    expect(queries.indexOf(locks[1]!)).toBeLessThan(queries.indexOf(codeQuery!));
+  });
 });
 
 describe('identityStoreGrants.exchangeCode prefetch', () => {
@@ -204,7 +229,7 @@ describe('identityStoreGrants.exchangeCode prefetch', () => {
       const text = query.text.toLowerCase();
       if (text.includes('pg_advisory_xact_lock_shared')) return [];
       if (text.includes('inner join') && text.includes('authorization_codes'))
-        return [[ACCOUNT_ID, null, [], null, null]];
+        return [[ACCOUNT_ID, null, [], null, null, null]];
       if (text.includes('for update')) return [];
       throw new Error(`Unexpected query: ${query.text}`);
     });

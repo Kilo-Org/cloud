@@ -463,14 +463,15 @@ export async function revokeEverything(
     grantFeedIds
   );
   const devices = await endDeviceGrantsOf(tx, subject, reason, feedMode, 'all', grantFeedIds);
+  const subjectFamilies = or(
+    eq(thirdPartyGrantFamilies.accountId, subject),
+    eq(thirdPartyGrantFamilies.serviceAccountId, subject)
+  );
   const thirdPartyFamilies = (
     await revokeThirdPartyFamilies(
       tx,
       serviceAccount
-        ? or(
-            eq(thirdPartyGrantFamilies.accountId, subject),
-            eq(thirdPartyGrantFamilies.serviceAccountId, subject)
-          )!
+        ? (subjectFamilies ?? eq(thirdPartyGrantFamilies.accountId, subject))
         : eq(thirdPartyGrantFamilies.accountId, subject),
       reason,
       feedMode,

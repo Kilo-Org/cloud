@@ -49,6 +49,8 @@ export type OrgBinding = {
   ssoConnectionId?: string | null;
   /** The account's primary email, where the binding read joined the account row. */
   primaryEmail?: string | null;
+  /** The delegated service account an authorization code binds, if any. */
+  serviceAccountId?: string | null;
 };
 
 /** Whether a grant's scope always carries the selected organization's WorkOS proof. */
@@ -72,6 +74,7 @@ export async function codeBinding(db: UtsDb, codeHash: Uint8Array): Promise<OrgB
       scopes: authorizationCodes.scopes,
       ssoConnectionId: authorizationCodes.selectedSsoConnection,
       primaryEmail: accounts.primaryEmail,
+      serviceAccountId: authorizationCodes.serviceAccountId,
     })
     .from(authorizationCodes)
     .innerJoin(accounts, eq(accounts.id, authorizationCodes.accountId))
@@ -84,6 +87,7 @@ export async function codeBinding(db: UtsDb, codeHash: Uint8Array): Promise<OrgB
         requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
         ssoConnectionId: row.ssoConnectionId,
         primaryEmail: row.primaryEmail,
+        serviceAccountId: row.serviceAccountId,
       };
 }
 

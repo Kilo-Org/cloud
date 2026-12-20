@@ -90,7 +90,10 @@ export async function issueCode(
   sessionSso: OrgAuthority | null
 ): Promise<IssueCodeResult> {
   const { accountId, orgId, client, scopes, audiences, browserSessionId, redirectUri } = input;
+  const delegatedServiceAccountId =
+    client.kind === 'third_party' ? (input.serviceAccountId ?? null) : null;
   await lockSubjectShared(tx, accountId);
+  if (delegatedServiceAccountId !== null) await lockSubjectShared(tx, delegatedServiceAccountId);
   if (!(await subjectIsUnrevoked(tx, accountId, sql`${input.authTime.toISOString()}::timestamptz`)))
     return { outcome: 'access_denied' };
   // A browser approval is only as live as the session that rendered it, so an ended or expired
@@ -162,8 +165,6 @@ export async function issueCode(
   if (!(await codeIssuanceAllowed(tx, accountId, client.clientId))) {
     return { outcome: 'rate_limited' };
   }
-  const delegatedServiceAccountId =
-    client.kind === 'third_party' ? (input.serviceAccountId ?? null) : null;
   const authorizationDetails =
     client.kind === 'third_party' ? (input.authorizationDetails ?? null) : null;
   const oidc = scopes.some(isOidcScope);
@@ -311,31 +312,36 @@ export async function exchangeCode(
   input: ExchangeCodeInput,
   authority: OrgAuthorityAnswer | null,
   personal: PersonalGrantSso = noPersonalGrantSso,
-  prefetched?: Pick<OrgBinding, 'accountId' | 'orgId'> | null
+  prefetched?: Pick<OrgBinding, 'accountId' | 'orgId' | 'serviceAccountId'> | null
 ): Promise<ExchangeResult> {
   const { binding, codeHash, clientId, grantId, refreshTokenHash } = input;
   const key = sql`${authorizationCodes.codeHash} = ${codeHash}`;
   let accountId: string;
   let orgId: string | null;
+  let serviceAccountId: string | null;
   if (prefetched !== undefined && prefetched !== null) {
     accountId = prefetched.accountId;
     orgId = prefetched.orgId;
+    serviceAccountId = prefetched.serviceAccountId ?? null;
   } else {
     const [identified] = await tx
       .select({
         accountId: authorizationCodes.accountId,
         orgId: authorizationCodes.orgId,
+        serviceAccountId: authorizationCodes.serviceAccountId,
       })
       .from(authorizationCodes)
       .where(key);
     if (!identified) return { outcome: 'invalid_grant', feedEntries: [] };
     accountId = identified.accountId;
     orgId = identified.orgId;
+    serviceAccountId = identified.serviceAccountId ?? null;
   }
-  // The reset holds the exclusive subject lock and sweeps issued codes; this statement takes the
-  // shared half first, so a code whose approval predates the reset cannot redeem after it and
-  // cannot be swept while it redeems.
+  // The reset and service-account revocations hold an exclusive subject lock and sweep issued
+  // codes; this statement takes the shared half first, so a code whose approval predates the
+  // revocation cannot redeem after it and cannot be swept while it redeems.
   await lockSubjectShared(tx, accountId);
+  if (serviceAccountId !== null) await lockSubjectShared(tx, serviceAccountId);
   const [row] = await tx
     .select({
       code: authorizationCodes,
@@ -348,6 +354,8 @@ export async function exchangeCode(
     .for('update', binding.kind === 'first_party' && orgId !== null ? { noWait: true } : undefined);
   if (!row) return { outcome: 'invalid_grant', feedEntries: [] };
   const { code, fresh } = row;
+  if (code.serviceAccountId !== serviceAccountId)
+    return { outcome: 'invalid_grant', feedEntries: [] };
   // Reuse detection runs before the authority checks: a consumed code replayed after the org's
   // authority changed must still end its grant and record the reuse, not answer a quiet refusal.
   const retry = code.status === 'consumed';

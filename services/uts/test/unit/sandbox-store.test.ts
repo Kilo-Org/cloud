@@ -403,6 +403,18 @@ describe('sandbox grant store mint', () => {
     expect(parsed.data.attributes).not.toHaveProperty('expiresAt');
   });
 
+  it('denies a role-limited scope on an org-less grant', async () => {
+    const scope = 'ai-attribution:identity.read';
+    const { store, statements } = mintStore({
+      binding: { accountId: ACCOUNT, orgId: null, allowedScopes: [scope] },
+      respond: (_text, _params, index) => (index === 1 ? [mintRow({ org_id: null })] : []),
+    });
+
+    await store.mint({ grantId: GRANT_ID, scope });
+
+    expect(statements[1]?.params).toContain('scope_denied');
+  });
+
   it('omits the subject_operations fence when authority carries no version', async () => {
     const { store, statements } = mintStore({
       binding: { accountId: ACCOUNT, orgId: ORG },

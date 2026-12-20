@@ -124,7 +124,7 @@ function mintAuthorityOutcome(
   authority: OrgAuthorityAnswer | null,
   scope: string
 ): 'allowed' | 'membership_denied' | 'sso_required' | 'scope_denied' | 'fenced' {
-  if (authority === null) return 'allowed';
+  if (authority === null) return scopeAllowed(scope, null) ? 'allowed' : 'scope_denied';
   if (authority.kind === 'unavailable') return 'fenced';
   if (!orgAuthorityIsMember(authority)) return 'membership_denied';
   if (selectedOrgSsoRequirement(authority) === 'required') return 'sso_required';

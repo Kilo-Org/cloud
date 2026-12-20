@@ -2662,9 +2662,12 @@ INHERIT FALSE` passes on no privilege until the session switches, and reports su
   in `src/account/credential-writes.ts`, with `tierBChecks` in `src/signin/gates-store.ts`) now
   decide the gate and write the audit row and the notice in the same transaction. The other
   gated credential writes exist in TypeScript: `createOidcTrustPolicy` and `createOidcPolicy`
-  (`src/oidc-exchange/store.ts` and `src/account/store.ts`) for CI trust policies, `grantConsent`
-  (`src/third-party/consent-store.ts`) for third-party consents, and `decideDeviceCode`
-  (`src/signin/device/store.ts`) for device approval.
+  (`src/oidc-exchange/store.ts` and `src/account/store.ts`) for OIDC trust policies (they write
+  `uts.oidc_trust_policies`, not the CI trust-policy table, and do not write a gate pass),
+  `grantConsent` (`src/third-party/consent-store.ts`) for third-party consents, and
+  `decideDeviceCode` (`src/signin/device/store.ts`) for device approval. The CI trust-policy
+  create path is not implemented; `uts.ci_trust_policies` has only the revoke and flag updates in
+  `src/subjects/revoke-store.ts` and `src/subjects/membership-removal.ts`.
 - A PAT bound to an organization, and every org bot key, needs an active membership (owner or
   admin for a bot key), which the account statements read from Web's live authority; the identity
   store keeps no membership row. An account holds at most 100 live PATs and an organization at

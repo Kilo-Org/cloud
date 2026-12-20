@@ -1,5 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { security_remediation_attempts, security_remediations } from '@kilocode/db/schema';
+import type { SecurityRemediationFinding } from '@kilocode/worker-utils/security-remediation-policy';
+import type { SecurityAgentConfig } from '../core/types';
 import type * as remediationDbModule from './security-remediation';
 
 const mockSelect: jest.Mock = jest.fn();
@@ -12,6 +14,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 
 let getLatestRemediationSummaries: typeof remediationDbModule.getLatestRemediationSummaries;
 let getRemediationAttemptHistory: typeof remediationDbModule.getRemediationAttemptHistory;
+let decorateFindingsWithRemediation: typeof remediationDbModule.decorateFindingsWithRemediation;
 
 function createSelectChain(rows: unknown[]) {
   const chain = {
@@ -24,6 +27,65 @@ function createSelectChain(rows: unknown[]) {
   };
   return chain;
 }
+
+function createDeferredSelectChain() {
+  let resolvePromise!: (rows: unknown[]) => void;
+  let rejectPromise!: (reason: unknown) => void;
+  const promise = new Promise<unknown[]>((resolve, reject) => {
+    resolvePromise = resolve;
+    rejectPromise = reject;
+  });
+  const chain = {
+    from: () => chain,
+    leftJoin: () => chain,
+    where: () => chain,
+    orderBy: () => chain,
+    then: (onFulfilled: (value: unknown) => unknown, onRejected?: (reason: unknown) => unknown) =>
+      promise.then(onFulfilled, onRejected),
+  };
+  return {
+    chain,
+    resolve: (rows: unknown[]) => resolvePromise(rows),
+    reject: (reason: unknown) => rejectPromise(reason),
+  };
+}
+
+function makeFinding(id = 'finding-1'): SecurityRemediationFinding {
+  return {
+    id,
+    source: 'dependabot',
+    source_id: `source-${id}`,
+    status: 'open',
+    severity: 'high',
+    repo_full_name: 'kilo/repo',
+    package_name: 'lodash',
+    package_ecosystem: 'npm',
+    dependency_scope: null,
+    cve_id: null,
+    ghsa_id: null,
+    cwe_ids: null,
+    cvss_score: null,
+    title: 'Test finding',
+    description: null,
+    vulnerable_version_range: null,
+    patched_version: null,
+    manifest_path: null,
+    raw_data: null,
+    last_synced_at: null,
+    analysis_status: 'pending',
+    analysis_completed_at: null,
+    analysis: null,
+  };
+}
+
+const config = {
+  repository_selection_mode: 'all',
+  auto_remediation_enabled: false,
+  auto_remediation_min_severity: 'high',
+  auto_remediation_include_existing: false,
+  auto_remediation_require_approval: false,
+  auto_remediation_enabled_at: null,
+} as unknown as SecurityAgentConfig;
 
 function makeAttemptRow() {
   return {
@@ -73,8 +135,11 @@ function makeRemediationRow() {
 }
 
 beforeAll(async () => {
-  ({ getLatestRemediationSummaries, getRemediationAttemptHistory } =
-    await import('./security-remediation'));
+  ({
+    getLatestRemediationSummaries,
+    getRemediationAttemptHistory,
+    decorateFindingsWithRemediation,
+  } = await import('./security-remediation'));
 });
 
 beforeEach(() => {
@@ -255,5 +320,65 @@ describe('getRemediationAttemptHistory', () => {
       createdAt: '2026-01-01T00:00:00.000Z',
       updatedAt: '2026-01-01T00:02:00.000Z',
     });
+  });
+});
+
+describe('decorateFindingsWithRemediation', () => {
+  it('dispatches summary and block-state queries concurrently', async () => {
+    const deferreds = [createDeferredSelectChain(), createDeferredSelectChain()];
+    let call = 0;
+    mockSelect.mockImplementation(() => deferreds[call++]!.chain);
+
+    const promise = decorateFindingsWithRemediation({
+      findings: [makeFinding()],
+      config,
+      isAgentEnabled: false,
+      repoFullNamesInScope: [],
+    });
+
+    expect(mockSelect).toHaveBeenCalledTimes(2);
+
+    deferreds[1]!.resolve([]);
+    deferreds[0]!.resolve([
+      {
+        findingId: 'finding-1',
+        remediation: makeRemediationRow(),
+        attempt: makeAttemptRow(),
+      },
+    ]);
+
+    const decorated = await promise;
+    expect(decorated).toHaveLength(1);
+    expect(decorated[0]?.remediationSummary?.id).toBe('remediation-1');
+  });
+
+  it('returns [] without querying the database when no findings are provided', async () => {
+    const decorated = await decorateFindingsWithRemediation({
+      findings: [],
+      config,
+      isAgentEnabled: false,
+      repoFullNamesInScope: [],
+    });
+
+    expect(decorated).toEqual([]);
+    expect(mockSelect).not.toHaveBeenCalled();
+  });
+
+  it('propagates rejections from either concurrent query', async () => {
+    const deferreds = [createDeferredSelectChain(), createDeferredSelectChain()];
+    let call = 0;
+    mockSelect.mockImplementation(() => deferreds[call++]!.chain);
+
+    const promise = decorateFindingsWithRemediation({
+      findings: [makeFinding()],
+      config,
+      isAgentEnabled: false,
+      repoFullNamesInScope: [],
+    });
+
+    deferreds[1]!.resolve([]);
+    deferreds[0]!.reject(new Error('summary query failed'));
+
+    await expect(promise).rejects.toThrow('summary query failed');
   });
 });

@@ -1,5 +1,6 @@
 import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import {
+  AUDIT_BATCH_MAX_EVENTS,
   BundleRequestSchema,
   WorkloadNameSchema,
   type BundleRequest,
@@ -778,15 +779,17 @@ export class BundleDO extends DurableObject<Env> {
       this.ctx.storage.kv.delete(RELAY_NEXT_AT_KEY);
     }
     let relayFailed = false;
+    let relayCapped = false;
     let relaySkippedUntil: number | null = null;
     if (row !== null) {
       if (nextRelayAt !== undefined && startNow < nextRelayAt) {
         relaySkippedUntil = nextRelayAt;
       } else {
         try {
-          await this.#audit.relay(this.#stream(row.workload), {
+          const relayed = await this.#audit.relay(this.#stream(row.workload), {
             maxBatches: BUNDLE_RELAY_MAX_BATCHES_PER_ALARM,
           });
+          relayCapped = relayed >= BUNDLE_RELAY_MAX_BATCHES_PER_ALARM * AUDIT_BATCH_MAX_EVENTS;
           if (nextRelayAt !== undefined) this.ctx.storage.kv.delete(RELAY_NEXT_AT_KEY);
         } catch (error) {
           relayFailed = true;
@@ -845,7 +848,8 @@ export class BundleDO extends DurableObject<Env> {
       relayFailed,
       backfillState,
       relaySkippedUntil,
-      prune.more
+      prune.more,
+      relayCapped
     );
   }
 
@@ -1375,15 +1379,17 @@ export class BundleDO extends DurableObject<Env> {
   async #scheduleRelay(urgent = false): Promise<void> {
     try {
       const now = Date.now();
-      if (
-        !urgent &&
-        this.#backfillPending &&
-        this.ctx.storage.kv.get<number>(RELAY_NEXT_AT_KEY) === undefined
-      ) {
+      const existingFence = this.ctx.storage.kv.get<number>(RELAY_NEXT_AT_KEY);
+      const activeFence =
+        existingFence !== undefined && existingFence > now && existingFence <= now + RELAY_RETRY_MS
+          ? existingFence
+          : undefined;
+      if (!urgent && this.#backfillPending && activeFence === undefined) {
         this.ctx.storage.kv.put(RELAY_NEXT_AT_KEY, now + RELAY_DELAY_MS);
       }
+      const target = now + (urgent ? DELIVERED_KEY_BACKFILL_RETRY_MS : RELAY_DELAY_MS);
       await this.#alarm.scheduleAt(
-        now + (urgent ? DELIVERED_KEY_BACKFILL_RETRY_MS : RELAY_DELAY_MS)
+        activeFence !== undefined ? Math.max(target, activeFence) : target
       );
     } catch (error) {
       // The row is committed; the next delivery or alarm relays it.
@@ -1396,7 +1402,8 @@ export class BundleDO extends DurableObject<Env> {
     relayFailed: boolean,
     backfillState: 'done' | 'more' | 'failed' = 'done',
     relaySkippedUntil: number | null = null,
-    pruneMore = false
+    pruneMore = false,
+    relayCapped = false
   ): Promise<void> {
     const counters =
       this.#db
@@ -1413,9 +1420,12 @@ export class BundleDO extends DurableObject<Env> {
     const hasUnrelayed = this.#audit.unrelayedCount() > 0;
     // Never store the 6-hour audit prune deadline in RELAY_NEXT_AT_KEY: only an active relay
     // delay/backoff fence should defer future relay attempts.
-    const relayAt =
-      relaySkippedUntil ??
-      (hasUnrelayed ? now + (relayFailed ? RELAY_RETRY_MS : BUNDLE_RELAY_DRAIN_DELAY_MS) : null);
+    const relayDelay = relayFailed
+      ? RELAY_RETRY_MS
+      : relayCapped
+        ? BUNDLE_RELAY_DRAIN_DELAY_MS
+        : RELAY_DELAY_MS;
+    const relayAt = relaySkippedUntil ?? (hasUnrelayed ? now + relayDelay : null);
     const auditPruneAt = !hasUnrelayed ? this.#audit.nextAlarmAt(now, relayFailed) : null;
     const counterPruneAt = counters ? Math.max(now + 1_000, this.#audit.nextPruneAt()) : null;
     // A bounded prune with work left ticks again in a second; that maintenance tick must never

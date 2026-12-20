@@ -259,7 +259,7 @@ export class TokenSignerDO extends DurableObject<Env> {
       if (!granted) return { status: 'unavailable' };
     }
     if (this.#audit.unrelayedCount() >= TokenSignerDO.maxUnrelayedRows) {
-      this.ctx.waitUntil(this.#scheduleRelay());
+      this.ctx.waitUntil(this.#scheduleRelay(true));
       return { status: 'unavailable' };
     }
     await this.#advanceIfDue();
@@ -497,11 +497,11 @@ export class TokenSignerDO extends DurableObject<Env> {
   }
 
   /** Sets the relay alarm unless one is already due sooner. */
-  async #scheduleRelay(): Promise<void> {
+  async #scheduleRelay(urgent = false): Promise<void> {
     // The running alarm will check the audit rows and choose the next wake with its relay result.
     if (this.#servicingAlarm) return;
     try {
-      await this.#alarm.scheduleAt(Date.now() + RELAY_DELAY_MS);
+      await this.#alarm.scheduleAt(Date.now() + (urgent ? 1_000 : RELAY_DELAY_MS));
     } catch (error) {
       // The row is committed; the next mint or alarm relays it.
       console.warn('sts: relay alarm could not be set', { reason: errorName(error) });

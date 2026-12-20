@@ -1501,8 +1501,9 @@ describe('Worker GitHub auth-invalid sync', () => {
     ).resolves.toMatchObject({ exhaustedBudget: false, remainingRepoCount: 0 });
 
     expect(fetchStub).toHaveBeenCalledTimes(2);
-    expect(String(fetchStub.mock.calls[0]?.[0])).toContain('/repositories/2/dependabot/alerts');
-    expect(String(fetchStub.mock.calls[1]?.[0])).toContain('/repositories/1/dependabot/alerts');
+    const calls = fetchStub.mock.calls as unknown[][];
+    expect(String(calls[0]?.[0])).toContain('/repositories/2/dependabot/alerts');
+    expect(String(calls[1]?.[0])).toContain('/repositories/1/dependabot/alerts');
   });
 
   it('counts a fresh-run GitHub failure toward the owner budget and does not mark it complete', async () => {

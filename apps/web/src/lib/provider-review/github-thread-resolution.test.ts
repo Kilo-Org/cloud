@@ -159,6 +159,7 @@ beforeEach(() => {
   mockPullsGet.mockResolvedValue({
     data: { state: 'open', merged: false, draft: false, head: { sha: PINNED } },
   });
+  mockGetReviewComment.mockResolvedValue({ data: comment() });
   mockListReviewComments.mockResolvedValue({ data: [comment()] });
   mockListReviews.mockResolvedValue({ data: [review()] });
   mockThreads([thread()]);

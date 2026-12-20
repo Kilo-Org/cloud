@@ -48,6 +48,30 @@ describe('OpenRouterClientCatalogModelSchema', () => {
     expect(parsed.opencode).toEqual({ variants: { high: {} } });
   });
 
+  it('drops malformed opencode.variants instead of rejecting', () => {
+    expect(
+      OpenRouterClientCatalogModelSchema.parse({
+        id: 'a',
+        name: 'A',
+        opencode: { variants: null },
+      }).opencode
+    ).toEqual({});
+    expect(
+      OpenRouterClientCatalogModelSchema.parse({
+        id: 'a',
+        name: 'A',
+        opencode: { variants: 'nope' },
+      }).opencode
+    ).toEqual({});
+    expect(
+      OpenRouterClientCatalogModelSchema.parse({
+        id: 'a',
+        name: 'A',
+        opencode: { variants: { high: {} } },
+      }).opencode
+    ).toEqual({ variants: { high: {} } });
+  });
+
   it('drops a non-string retires_on instead of rejecting the catalog', () => {
     expect(
       OpenRouterClientCatalogModelSchema.parse({ id: 'a', name: 'A', retires_on: null }).retires_on

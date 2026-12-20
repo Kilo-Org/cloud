@@ -10,7 +10,10 @@ import {
   UserByokTestModels,
   normalizeInferenceProviderIds,
   normalizeVercelInferenceProviderIdForRouting,
+  openRouterEndpointSlugMatches,
   openRouterToVercelInferenceProviderId,
+  openRouterToVercelInferenceProviderIdForRouting,
+  openRouterToVercelInferenceProviderIdsForRouting,
   OpenRouterInferenceProviderIdSchema,
   VercelInferenceProviderIdSchema,
   VercelNonUserByokInferenceProviderIdSchema,
@@ -94,6 +97,26 @@ describe('inference provider ids', () => {
     expect(UserByokProviderIdSchema.safeParse('meituan').success).toBe(false);
     expect(openRouterToVercelInferenceProviderId('meituan')).toBe('meituan');
     expect(normalizeVercelInferenceProviderIdForRouting('meituan')).toBe('meituan');
+  });
+
+  test('keeps endpoint variant suffixes out of Vercel provider routing', () => {
+    expect(openRouterToVercelInferenceProviderIdForRouting('fireworks')).toBe('fireworks');
+    expect(openRouterToVercelInferenceProviderIdForRouting('fireworks/spot/flex')).toBeNull();
+    expect(
+      openRouterToVercelInferenceProviderIdsForRouting(['fireworks/spot/flex', 'amazon-bedrock'])
+    ).toEqual(['bedrock']);
+  });
+
+  test('matches OpenRouter endpoint tags by their full slug prefixes', () => {
+    expect(openRouterEndpointSlugMatches('fireworks/spot/flex', 'fireworks/spot/flex')).toBe(true);
+    expect(openRouterEndpointSlugMatches('fireworks/spot', 'fireworks/spot/us')).toBe(true);
+    expect(openRouterEndpointSlugMatches('fireworks/spot', 'fireworks/spot/flex')).toBe(false);
+    expect(openRouterEndpointSlugMatches('fireworks/spot/flex', 'fireworks')).toBe(false);
+    expect(openRouterEndpointSlugMatches('baseten/fp4', 'baseten/fp4/us')).toBe(true);
+    expect(openRouterEndpointSlugMatches('baseten/fp4', 'baseten/fp4/us/priority')).toBe(false);
+    expect(openRouterEndpointSlugMatches('baseten/fp4/us', 'baseten/fp4/us/priority')).toBe(false);
+    expect(openRouterEndpointSlugMatches('openai/fast', 'openai/priority')).toBe(true);
+    expect(openRouterEndpointSlugMatches('Fireworks/Spot/Flex ', 'fireworks/spot/flex')).toBe(true);
   });
 
   test('direct BYOK provider ids do not overlap with OpenRouter provider ids', () => {

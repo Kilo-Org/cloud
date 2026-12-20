@@ -15,12 +15,13 @@ import {
   type WebMirrorImportRequest,
   type WorkosRelinkRequest,
 } from '@kilocode/uts-contracts';
-import { IdentityStoreError, type IdentityStore } from '../db/client';
+import { IdentityStoreError, type IdentityStore, type UtsDb } from '../db/client';
 import type { FeedEntry } from '../revocation/entries';
 import type { ImportContinuity } from './import-continuity';
 import type { OrgAuthority, SsoAuthority } from '../sso-authority/ports';
 import { ssoAuthorityForConnection, ssoAuthorityForOrganization } from '../sso-authority/ports';
 import { abortedImport, importAccountRows } from './account-import';
+import { lockSubject } from './authority-locks';
 import {
   accountEmailAndUnmirroredWorkosOf,
   remainingAuthorityUnavailable,
@@ -157,6 +158,8 @@ export type AuthorityHoldInput = Caller &
 
 export type SubjectStore = {
   applyOperation(input: OperationInput): Promise<OperationRow>;
+  /** Applies each operation in order inside one bounded transaction. */
+  applyOperations(inputs: readonly OperationInput[]): Promise<OperationRow[]>;
   importAccount(input: ImportInput): Promise<ImportRow>;
   reconcileWebAccount(
     request: WebMirrorImportRequest,
@@ -196,19 +199,35 @@ export function identityStoreSubjects(
   requireFreshHold = false,
   ports: SubjectAuthorityPorts = {}
 ): SubjectStore {
+  const afterOperation = async (tx: UtsDb, input: OperationInput, result: OperationRow) => {
+    if (input.workload === 'web' && input.operation !== 'unblock' && 'feedEntries' in result)
+      await advanceWebInvalidationFloor(tx, input.subject, input.sourceVersion, input.operationId);
+  };
   return {
     applyOperation: input =>
       store.transaction(async tx => {
         const result = await applySubjectOperation(tx, input);
-        if (input.workload === 'web' && input.operation !== 'unblock' && 'feedEntries' in result)
-          await advanceWebInvalidationFloor(
-            tx,
-            input.subject,
-            input.sourceVersion,
-            input.operationId
-          );
+        await afterOperation(tx, input, result);
         return result;
       }),
+    applyOperations: inputs => {
+      if (inputs.length === 0) return Promise.resolve([]);
+      return store.transaction(async tx => {
+        const subjects = [...new Set(inputs.map(input => input.subject))].sort();
+        for (const subject of subjects) await lockSubject(tx, subject);
+        const claimedFeedEntries = new Set<string>();
+        const rows: OperationRow[] = [];
+        for (const input of inputs) {
+          const result = await applySubjectOperation(tx, input, 'credential', {
+            subjectLocked: true,
+            claimedFeedEntries,
+          });
+          await afterOperation(tx, input, result);
+          rows.push(result);
+        }
+        return rows;
+      });
+    },
     async reconcileWebAccount(request, environment, rpId) {
       // The bulk writer admits the same providers as the guided bulk import: refuse an
       // out-of-list provider before any continuity read, for live snapshots only.

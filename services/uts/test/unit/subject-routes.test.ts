@@ -78,6 +78,9 @@ function deps(stub: Stub = {}): InternalDeps & {
       if (stub.operation instanceof Error) throw stub.operation;
       return stub.operation ?? { outcome: 'applied', feedEntries: [entry] };
     },
+    async applyOperations(inputs) {
+      return inputs.map(() => ({ outcome: 'applied' as const, feedEntries: [entry] }));
+    },
     async importAccount() {
       return { outcome: 'imported' };
     },

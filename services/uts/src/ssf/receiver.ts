@@ -56,6 +56,8 @@ export type SsfStore = {
   /** Applies each subject operation in order, over one identity-store connection. */
   applyOperations(inputs: readonly OperationInput[]): Promise<OperationRow[]>;
   publish: FeedPublish;
+  /** Runs the database phase in the request's connection reuse scope, when one is supplied. */
+  scope?<Result>(work: () => Promise<Result>): Promise<Result>;
 };
 
 export type SsfDeps = {
@@ -240,23 +242,28 @@ async function endSessions(
   const store = deps.store;
   if (store === null) return unavailable();
   try {
-    const accounts = await store.accounts(transmitter, lookup);
-    const inputs: OperationInput[] = [];
-    for (const account of accounts) {
-      for (const operation of SESSION_OPERATIONS) {
-        inputs.push({
-          environment: deps.environment,
-          workload: SSF_SIGNAL.workload,
-          operation,
-          operationId: await operationIdOf(transmitter.issuer, set.jti, operation, account),
-          subject: account,
-          reason: SSF_SIGNAL.reason,
-          actor: SSF_SIGNAL.actor,
-          sourceVersion: 0,
-        });
+    const applyDatabase = async () => {
+      const accounts = await store.accounts(transmitter, lookup);
+      const inputs: OperationInput[] = [];
+      for (const account of accounts) {
+        for (const operation of SESSION_OPERATIONS) {
+          inputs.push({
+            environment: deps.environment,
+            workload: SSF_SIGNAL.workload,
+            operation,
+            operationId: await operationIdOf(transmitter.issuer, set.jti, operation, account),
+            subject: account,
+            reason: SSF_SIGNAL.reason,
+            actor: SSF_SIGNAL.actor,
+            sourceVersion: 0,
+          });
+        }
       }
-    }
-    const rows = inputs.length === 0 ? [] : await store.applyOperations(inputs);
+      const rows = inputs.length === 0 ? [] : await store.applyOperations(inputs);
+      return { accounts, rows };
+    };
+    const { accounts, rows } =
+      store.scope === undefined ? await applyDatabase() : await store.scope(applyDatabase);
     const entries = rows.flatMap(row => ('feedEntries' in row ? row.feedEntries : []));
     if ((await store.publish(entries)) === 'unpublished') return unavailable();
     log({

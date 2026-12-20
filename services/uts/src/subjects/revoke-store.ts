@@ -62,6 +62,8 @@ function operationAllowed({ workload, operation, reason }: OperationInput): bool
 const now = sql`now()`;
 const emailAmr = sql`ARRAY['email_link', 'email_code']::uts.auth_method[]`;
 
+const feedEntryKey = (entry: FeedEntry) => `${entry.kind}\0${entry.id}`;
+
 export function emailProvenPass(gatePassId: SQLWrapper) {
   return sql<boolean>`EXISTS (
     SELECT 1 FROM ${gatePasses} AS gp
@@ -533,7 +535,8 @@ async function applyUnheld(
   tx: UtsDb,
   input: OperationInput,
   operationId: string,
-  feedMode: FeedMode
+  feedMode: FeedMode,
+  claimed: Set<string>
 ): Promise<OperationRow> {
   const { operation, subject, reason, sourceVersion } = input;
   const dbOperation = operationNames[operation];
@@ -713,13 +716,20 @@ async function applyUnheld(
       .set({ statusVersion: version })
       .where(and(target, sql`${a.statusVersion} < ${version}::bigint`));
   }
-  const feedEntries = await feedEntriesOfTransaction(tx);
+  const feedEntries = (await feedEntriesOfTransaction(tx)).filter(
+    entry => !claimed.has(feedEntryKey(entry))
+  );
   if (operation === 'end-browser-sessions') {
-    const seen = new Set(feedEntries.map(entry => `${entry.kind}\0${entry.id}`));
+    const seen = new Set(feedEntries.map(feedEntryKey));
     for (const entry of await liveBrowserSessionFeedEntries(tx, subject)) {
-      if (!seen.has(`${entry.kind}\0${entry.id}`)) feedEntries.push(entry);
+      const key = feedEntryKey(entry);
+      if (!claimed.has(key) && !seen.has(key)) {
+        feedEntries.push(entry);
+        seen.add(key);
+      }
     }
   }
+  for (const entry of feedEntries) claimed.add(feedEntryKey(entry));
   if (reason === 'account_deleted') {
     await tx.execute(tombstone);
     await tx.delete(a).where(target);
@@ -739,7 +749,8 @@ async function applyUnheld(
 export async function applySubjectOperation(
   tx: UtsDb,
   input: OperationInput,
-  feedMode: FeedMode = 'credential'
+  feedMode: FeedMode = 'credential',
+  options: { subjectLocked?: boolean; claimedFeedEntries?: Set<string> } = {}
 ): Promise<OperationRow> {
   if (!operationAllowed(input)) rejectAuthorityEffect('22023');
   // A generic web account-deleted revoke never deletes a reserved UTS-native or bot account:
@@ -751,7 +762,7 @@ export async function applySubjectOperation(
     rejectAuthorityEffect('22023');
   const { subject, workload, operation, reason, actor, sourceVersion } = input;
   const operationId = input.operationId.toLowerCase();
-  await lockSubject(tx, subject);
+  if (!options.subjectLocked) await lockSubject(tx, subject);
   const effect = await beginAuthorityEffect(tx, {
     operationId,
     subject,
@@ -769,7 +780,13 @@ export async function applySubjectOperation(
         }
       : { outcome: effect.outcome, feedEntries: effect.feedEntries };
   if (effect.kind === 'held') await restoreHeldAccount(tx, subject, effect.intentId);
-  const result = await applyUnheld(tx, { ...input, operationId }, operationId, feedMode);
+  const result = await applyUnheld(
+    tx,
+    { ...input, operationId },
+    operationId,
+    feedMode,
+    options.claimedFeedEntries ?? new Set()
+  );
   if (effect.kind === 'held') {
     const feedEntries: FeedEntry[] = 'feedEntries' in result ? result.feedEntries : [];
     await settleAuthorityEffect(tx, {

@@ -1,6 +1,6 @@
 /* eslint-disable drizzle/enforce-delete-with-where */
 import { randomUUID } from 'node:crypto';
-import { Client, db } from '@kilocode/web-shared/lib/drizzle';
+import { Client, db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { computeDatabaseUrl } from '@kilocode/db';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { agent_configs, kilocode_users, work_grant_root_retirements } from '@kilocode/db/schema';
@@ -37,6 +37,7 @@ import {
   resetCodeReviewConfigForOwner,
   setAgentEnabledForOwner,
   upsertAgentConfigForOwner,
+  type AgentConfigRow,
 } from './agent-configs';
 import {
   runWithConcurrentAgentConfigWrite,
@@ -507,6 +508,46 @@ it('returns no row and retires pre-enrolled grants when enabling a missing confi
     await db
       .delete(work_grant_root_retirements)
       .where(eq(work_grant_root_retirements.grant_id, grantId));
+    await db.delete(agent_configs).where(eq(agent_configs.owned_by_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+  }
+});
+
+it('settles consent against the locked predecessor row instead of re-reading after consent', async () => {
+  const user = await insertTestUser();
+  const owner = { type: 'user', id: user.id } as const;
+  await seedConfig(user.id, 'github', { focus_areas: ['security'] });
+  let consentPreviousConfig: unknown;
+  const consent: ReviewWorkGrantConsent = Object.assign(
+    async (tx: DrizzleTransaction) => {
+      await tx
+        .update(agent_configs)
+        .set({ config: { focus_areas: ['changed-during-consent'] } })
+        .where(eq(agent_configs.owned_by_user_id, user.id));
+      return async (_row: AgentConfigRow, previous?: AgentConfigRow) => {
+        consentPreviousConfig = previous?.config;
+        return [];
+      };
+    },
+    {
+      prepare: async () => ({
+        preEnrolled: new Map(),
+        enroll: async () => {},
+      }),
+    }
+  );
+  try {
+    const result = await upsertAgentConfigForOwner({
+      owner,
+      agentType: 'code_review',
+      platform: 'github',
+      config: { focus_areas: ['new'] },
+      workGrantConsent: consent,
+      createdBy: user.id,
+    });
+    expect(consentPreviousConfig).toEqual({ focus_areas: ['security'] });
+    expect(result.predecessor?.config).toEqual({ focus_areas: ['security'] });
+  } finally {
     await db.delete(agent_configs).where(eq(agent_configs.owned_by_user_id, user.id));
     await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
   }

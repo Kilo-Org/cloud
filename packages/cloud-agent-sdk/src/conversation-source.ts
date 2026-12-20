@@ -71,6 +71,13 @@ export function createConversationSourceReader() {
   // update re-emits only what changed. Bounded and TTL-expiring to match the
   // other reader caches; a miss or expiry falls back to full emission.
   const emittedMessages = new Map<string, EmittedMessage>();
+  function markCompleted(messageId: string): void {
+    completed.add(messageId);
+    if (completed.size > MAX_TRACKED_MESSAGES) {
+      const oldest = completed.values().next().value;
+      if (oldest) completed.delete(oldest);
+    }
+  }
   function invalidateEmittedPart(messageId: string, partId: string): void {
     emittedMessages.get(messageId)?.parts.delete(partId);
   }
@@ -102,13 +109,7 @@ export function createConversationSourceReader() {
       const parsed = kilo2ConversationMessageSchema.safeParse(properties);
       if (!parsed.success) return [];
       const { source, message, parentID } = parsed.data;
-      if (message.time.completed !== undefined) {
-        completed.add(message.id);
-        if (completed.size > MAX_TRACKED_MESSAGES) {
-          const oldest = completed.values().next().value;
-          if (oldest) completed.delete(oldest);
-        }
-      }
+      if (message.time.completed !== undefined) markCompleted(message.id);
       setBounded(layouts, message.id, readKilo2ContentLayout(message), MAX_TRACKED_MESSAGES);
       // A live event must never throw into the socket handler: omit only the message
       // that cannot display and keep the rest of the event batch.
@@ -151,7 +152,8 @@ export function createConversationSourceReader() {
         : undefined;
     if (!kind) return [];
     const data = conversationTextEventDataSchema.safeParse(event.data);
-    if (!data.success || completed.has(data.data.assistantMessageID)) return [];
+    if (!data.success) return [];
+    if (event.type.endsWith('.delta') && completed.has(data.data.assistantMessageID)) return [];
     const id = kilo2PartId(
       data.data.assistantMessageID,
       positionOf(data.data.assistantMessageID, kind, data.data.ordinal)
@@ -197,6 +199,9 @@ export function createConversationSourceReader() {
   return {
     observeProjected(messages: SessionSnapshot['messages']): void {
       for (const message of messages) {
+        if (message.info.role === 'assistant' && message.info.time.completed !== undefined) {
+          markCompleted(message.info.id);
+        }
         observeReasoning(message.info.id, message.parts);
         const layout = layoutFromProjected(message);
         if (!layout) continue;

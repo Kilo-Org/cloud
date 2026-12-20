@@ -540,7 +540,11 @@ function adminPageGuardProblem(file: ParsedFile): string | null {
   if (!first) return 'no admin page guard';
   const call = unwrap(childNode(first, 'argument'));
   const guard = calleeName(call);
-  if (guard !== 'requireAdminPage' && guard !== 'getUserFromAuth') {
+  if (
+    guard !== 'requireAdminPage' &&
+    guard !== 'getAdminServerComponentAuth' &&
+    guard !== 'getUserFromAuth'
+  ) {
     return 'the first awaited call is not the admin page guard';
   }
   if (guard === 'getUserFromAuth' && !hasTrueOption(call, 'adminOnly')) {
@@ -1299,7 +1303,9 @@ describe('privileged inventory covers discovered route handlers', () => {
         problems.push(`${relative}: server action`);
       if (
         file.nodes.some(node =>
-          ['requireAdminPage', 'getUserFromAuth'].includes(calleeName(node) ?? '')
+          ['requireAdminPage', 'getAdminServerComponentAuth', 'getUserFromAuth'].includes(
+            calleeName(node) ?? ''
+          )
         )
       ) {
         const problem = adminPageGuardProblem(file);
@@ -1784,6 +1790,9 @@ describe('structural guard checks reject their known bypasses', () => {
     ].join('\n');
 
     expect(page(guarded)).toBeNull();
+    expect(
+      page(guarded.replace('await requireAdminPage()', 'await getAdminServerComponentAuth()'))
+    ).toBeNull();
     expect(
       page(guarded.replace('const access =', 'const rows = await load();\n  const access ='))
     ).toBe('the first awaited call is not the admin page guard');

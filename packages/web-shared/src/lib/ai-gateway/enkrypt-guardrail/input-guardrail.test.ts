@@ -1860,17 +1860,19 @@ describe('startEnkryptInputGuardrail with many tool definitions', () => {
       });
       expect(fetchSpy).toHaveBeenCalledTimes(4);
       const logs = await guardrail.requestLogs();
-      expect(
-        logs.map(log => ({
-          chunk: log.chunk,
-          blocked: log.response?.includes('"injection_attack":1') ?? false,
-        }))
-      ).toEqual([
-        { chunk: { index: 5, count: conversationChunks }, blocked: true },
-        { chunk: { index: 4, count: conversationChunks }, blocked: false },
-        { chunk: { index: 3, count: conversationChunks }, blocked: false },
-        { chunk: { index: 2, count: conversationChunks }, blocked: false },
-      ]);
+      const loggedCalls = logs.map(log => ({
+        chunk: log.chunk,
+        blocked: log.response?.includes('"injection_attack":1') ?? false,
+      }));
+      expect(loggedCalls).toHaveLength(4);
+      expect(loggedCalls).toEqual(
+        expect.arrayContaining([
+          { chunk: { index: 5, count: conversationChunks }, blocked: true },
+          { chunk: { index: 4, count: conversationChunks }, blocked: false },
+          { chunk: { index: 3, count: conversationChunks }, blocked: false },
+          { chunk: { index: 2, count: conversationChunks }, blocked: false },
+        ])
+      );
       const report = await guardrail.report();
       expect(report?.verdict).toBe('block');
       expect(report?.scans).toEqual([
@@ -1890,14 +1892,17 @@ describe('startEnkryptInputGuardrail with many tool definitions', () => {
       ]);
       // The four started chunks are cached; the skipped chunks are not.
       const keys = conversationKeys(scan.config);
-      expect(mockedRedisSet.mock.calls).toEqual([
-        [
-          keys[5],
-          { action: 'block', detectors: ['injection_attack'] },
-          { ex: ENKRYPT_VERDICT_CACHE_TTL_SECONDS },
-        ],
-        ...allowWrites([keys[4], keys[3], keys[2]]),
-      ]);
+      expect(mockedRedisSet.mock.calls).toHaveLength(4);
+      expect(mockedRedisSet.mock.calls).toEqual(
+        expect.arrayContaining([
+          [
+            keys[5],
+            { action: 'block', detectors: ['injection_attack'] },
+            { ex: ENKRYPT_VERDICT_CACHE_TTL_SECONDS },
+          ],
+          ...allowWrites([keys[4], keys[3], keys[2]]),
+        ])
+      );
       await runAfterTasks();
       expect(mockedRecordUsage.mock.calls.map(([record]) => record.decision)).toEqual([
         'allowed',
@@ -1972,7 +1977,10 @@ describe('startEnkryptInputGuardrail with many tool definitions', () => {
           verdict_cache_write: expected,
         }),
       ]);
-      expect(mockedRedisSet.mock.calls).toEqual(allowWrites(keys.toReversed()));
+      expect(mockedRedisSet.mock.calls).toHaveLength(conversationChunks);
+      expect(mockedRedisSet.mock.calls).toEqual(
+        expect.arrayContaining(allowWrites(keys.toReversed()))
+      );
     });
   });
 });

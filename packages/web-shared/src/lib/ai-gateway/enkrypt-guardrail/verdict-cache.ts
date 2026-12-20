@@ -488,8 +488,9 @@ function sum(values: number[]): number {
 /**
  * The result of a part's calls that ran, one unit each: it blocks when any call blocks, is
  * otherwise unavailable when any call's scan is, and otherwise fails open when any call's scan
- * does. The calls run one at a time, so their latencies add up. When none of them ran, because the
- * request was blocked first, the part reports no call and gates nothing.
+ * does. Its calls' latencies are summed, so with bounded concurrency the part's `latency_ms` is
+ * total Enkrypt call time, which can exceed the elapsed time of the scan. When none of them ran,
+ * because the request was blocked first, the part reports no call and gates nothing.
  */
 function combineChunks(
   scans: EnkryptGuardrailScan[],

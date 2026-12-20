@@ -90,31 +90,49 @@ async function lockInvoice(tx: DrizzleTransaction, invoiceStripeId: string): Pro
   );
 }
 
+async function collectStripePages<T extends { id: string }>(input: {
+  initial?: { items: T[]; hasMore: boolean };
+  filter?: (item: T) => boolean;
+  fetchPage: (startingAfter: string | undefined) => Promise<Stripe.ApiList<T>>;
+  missingCursorError: () => string;
+}): Promise<T[]> {
+  const items = input.initial ? [...input.initial.items] : [];
+  let hasMore = input.initial?.hasMore ?? true;
+  let startingAfter = input.initial?.items.at(-1)?.id;
+  while (hasMore) {
+    const page = await input.fetchPage(startingAfter);
+    const filter = input.filter;
+    items.push(...(filter ? page.data.filter(item => filter(item)) : page.data));
+    if (!page.has_more) break;
+    const cursor = page.data.at(-1)?.id;
+    if (!cursor) throw new Error(input.missingCursorError());
+    startingAfter = cursor;
+  }
+  return items;
+}
+
 async function listAllInvoiceLines(
   stripe: Stripe,
   invoice: Stripe.Invoice,
   limit: StripeReadLimiter
 ): Promise<Stripe.InvoiceLineItem[]> {
-  const lines = [...(invoice.lines?.data ?? [])];
-  let hasMore = invoice.lines?.has_more ?? invoice.lines == null;
-  let startingAfter = lines.at(-1)?.id;
-  while (hasMore) {
-    if (!invoice.id) throw new Error('Cannot page invoice lines without an invoice id');
-    const invoiceId = invoice.id;
-    const page = await limit(() =>
-      stripe.invoices.listLineItems(invoiceId, {
-        limit: PAGE_SIZE,
-        ...(startingAfter ? { starting_after: startingAfter } : {}),
-      })
-    );
-    lines.push(...page.data);
-    hasMore = page.has_more;
-    if (!hasMore) break;
-    const cursor = page.data.at(-1)?.id;
-    if (!cursor) throw new Error(`Invoice line page for invoice ${invoiceId} has no cursor`);
-    startingAfter = cursor;
-  }
-  return lines;
+  return collectStripePages({
+    initial: {
+      items: [...(invoice.lines?.data ?? [])],
+      hasMore: invoice.lines?.has_more ?? invoice.lines == null,
+    },
+    fetchPage: async startingAfter => {
+      const invoiceId = invoice.id;
+      if (!invoiceId) throw new Error('Cannot page invoice lines without an invoice id');
+      return limit(() =>
+        stripe.invoices.listLineItems(invoiceId, {
+          limit: PAGE_SIZE,
+          ...(startingAfter ? { starting_after: startingAfter } : {}),
+        })
+      );
+    },
+    missingCursorError: () => `Invoice line page for invoice ${invoice.id} has no cursor`,
+  });
 }
 
 async function listAllInvoicePayments(
@@ -127,24 +145,19 @@ async function listAllInvoicePayments(
   }
   if (!invoice.id) throw new Error('Cannot list invoice payments without an invoice id');
   const invoiceId = invoice.id;
-  const payments: Stripe.InvoicePayment[] = [];
-  let startingAfter: string | undefined;
-  for (;;) {
-    const page = await limit(() =>
-      stripe.invoicePayments.list({
-        invoice: invoiceId,
-        status: 'paid',
-        limit: PAGE_SIZE,
-        ...(startingAfter ? { starting_after: startingAfter } : {}),
-      })
-    );
-    payments.push(...page.data.filter(payment => payment.status === 'paid'));
-    if (!page.has_more) break;
-    const cursor = page.data.at(-1)?.id;
-    if (!cursor) throw new Error(`Invoice payment page for invoice ${invoiceId} has no cursor`);
-    startingAfter = cursor;
-  }
-  return payments;
+  return collectStripePages({
+    filter: payment => payment.status === 'paid',
+    fetchPage: startingAfter =>
+      limit(() =>
+        stripe.invoicePayments.list({
+          invoice: invoiceId,
+          status: 'paid',
+          limit: PAGE_SIZE,
+          ...(startingAfter ? { starting_after: startingAfter } : {}),
+        })
+      ),
+    missingCursorError: () => `Invoice payment page for invoice ${invoiceId} has no cursor`,
+  });
 }
 
 async function resolveSettledInvoicePayments(
@@ -228,23 +241,17 @@ async function listAllRefunds(
   chargeId: string,
   limit: StripeReadLimiter
 ): Promise<Stripe.Refund[]> {
-  const refunds: Stripe.Refund[] = [];
-  let startingAfter: string | undefined;
-  for (;;) {
-    const page = await limit(() =>
-      stripe.refunds.list({
-        charge: chargeId,
-        limit: PAGE_SIZE,
-        ...(startingAfter ? { starting_after: startingAfter } : {}),
-      })
-    );
-    refunds.push(...page.data);
-    if (!page.has_more) break;
-    const cursor = page.data.at(-1)?.id;
-    if (!cursor) throw new Error(`Refund page for charge ${chargeId} has no cursor`);
-    startingAfter = cursor;
-  }
-  return refunds;
+  return collectStripePages({
+    fetchPage: startingAfter =>
+      limit(() =>
+        stripe.refunds.list({
+          charge: chargeId,
+          limit: PAGE_SIZE,
+          ...(startingAfter ? { starting_after: startingAfter } : {}),
+        })
+      ),
+    missingCursorError: () => `Refund page for charge ${chargeId} has no cursor`,
+  });
 }
 
 async function listAllDisputes(
@@ -252,23 +259,17 @@ async function listAllDisputes(
   chargeId: string,
   limit: StripeReadLimiter
 ): Promise<Stripe.Dispute[]> {
-  const disputes: Stripe.Dispute[] = [];
-  let startingAfter: string | undefined;
-  for (;;) {
-    const page = await limit(() =>
-      stripe.disputes.list({
-        charge: chargeId,
-        limit: PAGE_SIZE,
-        ...(startingAfter ? { starting_after: startingAfter } : {}),
-      })
-    );
-    disputes.push(...page.data);
-    if (!page.has_more) break;
-    const cursor = page.data.at(-1)?.id;
-    if (!cursor) throw new Error(`Dispute page for charge ${chargeId} has no cursor`);
-    startingAfter = cursor;
-  }
-  return disputes;
+  return collectStripePages({
+    fetchPage: startingAfter =>
+      limit(() =>
+        stripe.disputes.list({
+          charge: chargeId,
+          limit: PAGE_SIZE,
+          ...(startingAfter ? { starting_after: startingAfter } : {}),
+        })
+      ),
+    missingCursorError: () => `Dispute page for charge ${chargeId} has no cursor`,
+  });
 }
 
 async function listAllCreditNotes(
@@ -276,45 +277,34 @@ async function listAllCreditNotes(
   invoiceId: string,
   limit: StripeReadLimiter
 ): Promise<PaidSeatCoverageCreditNote[]> {
-  const rawCreditNotes: Stripe.CreditNote[] = [];
-  let startingAfter: string | undefined;
-  for (;;) {
-    const page = await limit(() =>
-      stripe.creditNotes.list({
-        invoice: invoiceId,
-        limit: PAGE_SIZE,
-        ...(startingAfter ? { starting_after: startingAfter } : {}),
-      })
-    );
-    rawCreditNotes.push(...page.data);
-    if (!page.has_more) break;
-    const cursor = page.data.at(-1)?.id;
-    if (!cursor) throw new Error(`Credit note page for invoice ${invoiceId} has no cursor`);
-    startingAfter = cursor;
-  }
+  const rawCreditNotes = await collectStripePages({
+    fetchPage: startingAfter =>
+      limit(() =>
+        stripe.creditNotes.list({
+          invoice: invoiceId,
+          limit: PAGE_SIZE,
+          ...(startingAfter ? { starting_after: startingAfter } : {}),
+        })
+      ),
+    missingCursorError: () => `Credit note page for invoice ${invoiceId} has no cursor`,
+  });
 
   return Promise.all(
     rawCreditNotes.map(async creditNote => {
-      const lines = [...(creditNote.lines?.data ?? [])];
-      let hasMore = creditNote.lines?.has_more ?? creditNote.lines == null;
-      let lineCursor = lines.at(-1)?.id;
-      while (hasMore) {
-        const creditNoteId = creditNote.id;
-        const linePage = await limit(() =>
-          stripe.creditNotes.listLineItems(creditNoteId, {
-            limit: PAGE_SIZE,
-            ...(lineCursor ? { starting_after: lineCursor } : {}),
-          })
-        );
-        lines.push(...linePage.data);
-        hasMore = linePage.has_more;
-        if (!hasMore) break;
-        const nextCursor = linePage.data.at(-1)?.id;
-        if (!nextCursor) {
-          throw new Error(`Credit note ${creditNoteId} line page has no cursor`);
-        }
-        lineCursor = nextCursor;
-      }
+      const lines = await collectStripePages({
+        initial: {
+          items: [...(creditNote.lines?.data ?? [])],
+          hasMore: creditNote.lines?.has_more ?? creditNote.lines == null,
+        },
+        fetchPage: startingAfter =>
+          limit(() =>
+            stripe.creditNotes.listLineItems(creditNote.id, {
+              limit: PAGE_SIZE,
+              ...(startingAfter ? { starting_after: startingAfter } : {}),
+            })
+          ),
+        missingCursorError: () => `Credit note ${creditNote.id} line page has no cursor`,
+      });
       return {
         id: creditNote.id,
         status: creditNote.status,

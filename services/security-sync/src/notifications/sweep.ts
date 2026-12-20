@@ -34,11 +34,12 @@ import { stsBrokerProof, secretsSource, type SecuritySyncSecretsEnv } from '../s
 const STUCK_CLAIM_RECOVERY_MINUTES = 5;
 const MAX_SLA_MATERIALIZATION_PER_OWNER_PER_TICK = 250;
 // Each dispatch costs one fetch subrequest, and the tick mints one STS token over a service
-// binding. Workers allow 1,000 subrequests per invocation, so 500 dispatches leave about half
-// the subrequest budget. Concurrency 10 with a 10 s timeout bounds worst-case wall time to 500 s,
-// inside the cron trigger's 15-minute duration limit; the CPU work per row is two small SQL
-// statements and a tiny JSON exchange, far below the 30 s CPU limit.
-const MAX_DISPATCH_PER_TICK = 500;
+// binding. Workers allow 1,000 subrequests per invocation, so 250 dispatches leave headroom in
+// the subrequest budget. Concurrency 10 with a 10 s timeout bounds worst-case wall time to 250 s,
+// strictly inside the 300 s STS token TTL and the cron trigger's 15-minute duration limit; the
+// CPU work per row is two small SQL statements and a tiny JSON exchange, far below the 30 s CPU
+// limit.
+const MAX_DISPATCH_PER_TICK = 250;
 const MAX_DISPATCH_PER_OWNER_PER_TICK = 25;
 const DISPATCH_CONCURRENCY = 10;
 const DISPATCH_TIMEOUT_MS = 10_000;
@@ -224,8 +225,14 @@ async function countPendingNotifications(db: Pick<WorkerDb, 'execute'>): Promise
   const result = await db.execute<{ count: number }>(sql`
     SELECT count(*)::int AS count
     FROM security_finding_notifications
-    WHERE status = 'pending'
-      AND next_attempt_at <= now()
+    INNER JOIN security_findings
+      ON security_findings.id = security_finding_notifications.finding_id
+    WHERE security_finding_notifications.status = 'pending'
+      AND security_finding_notifications.next_attempt_at <= now()
+      AND (
+        security_findings.owned_by_organization_id IS NOT NULL
+        OR security_findings.owned_by_user_id IS NOT NULL
+      )
   `);
   return Number(result.rows[0]?.count ?? 0);
 }

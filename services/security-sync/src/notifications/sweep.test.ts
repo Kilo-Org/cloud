@@ -59,11 +59,13 @@ function createStagedRecoveryDb(
       slaDueAt: '2026-06-08T10:00:00.000Z',
       canonicalFindingId: '22222222-2222-4222-8222-222222222222',
     },
-  ]
+  ],
+  pendingCount = 0
 ) {
   const operations: string[] = [];
   const dialect = new PgDialect();
   const canonicalizeQueries: Array<{ sql: string; params: unknown[] }> = [];
+  const countQueries: RenderedQuery[] = [];
   const auditValues: Array<Record<string, unknown>> = [];
   let updateCount = 0;
   let selectCount = 0;
@@ -155,7 +157,8 @@ function createStagedRecoveryDb(
     execute: async (query: unknown) => {
       const rendered = dialect.sqlToQuery(query as never);
       if (/SELECT count\(\*\)::int AS count/i.test(rendered.sql)) {
-        return { rows: [{ count: 0 }] };
+        countQueries.push(rendered);
+        return { rows: [{ count: pendingCount }] };
       }
       executeCount++;
       operations.push(`load-backlog-observability:${executeCount}`);
@@ -163,7 +166,7 @@ function createStagedRecoveryDb(
     },
   };
 
-  return { db, operations, canonicalizeQueries, auditValues };
+  return { db, operations, canonicalizeQueries, auditValues, countQueries };
 }
 
 describe('resolveNotificationRecipientUserIdsForOwners', () => {
@@ -391,6 +394,44 @@ describe('runSecurityNotificationSweep', () => {
     const auditInserts = operations.filter(op => op === 'insert-audit:security.finding.superseded');
     expect(auditInserts).toHaveLength(2);
     expect(operations.filter(op => op === 'publish-staged')).toHaveLength(2);
+  });
+
+  it('counts only due pending rows with a dispatchable owner when sizing admission', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { db, countQueries } = createStagedRecoveryDb();
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await runSecurityNotificationSweep({
+      HYPERDRIVE: { connectionString: 'postgres://worker' },
+    });
+
+    expect(countQueries).toHaveLength(1);
+    const { sql } = countQueries[0]!;
+    expect(sql).toMatch(/INNER JOIN\s+security_findings/i);
+    expect(sql).toMatch(/security_finding_notifications\.status = 'pending'/);
+    expect(sql).toMatch(/security_finding_notifications\.next_attempt_at <= now\(\)/);
+    expect(sql).toMatch(/security_findings\.owned_by_organization_id IS NOT NULL/);
+    expect(sql).toMatch(/security_findings\.owned_by_user_id IS NOT NULL/);
+  });
+
+  it('leaves staged notifications staged when the pending backlog fills admission headroom', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { db, operations } = createStagedRecoveryDb(
+      { new_finding_notifications_enabled: true },
+      undefined,
+      undefined,
+      250
+    );
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    const result = await runSecurityNotificationSweep({
+      HYPERDRIVE: { connectionString: 'postgres://worker' },
+    });
+
+    expect(result).toMatchObject({ stagedRecovered: 0, cancelled: 0 });
+    expect(operations.filter(op => op === 'publish-staged')).toHaveLength(0);
   });
 
   it('partitions canonicalization by repository identity and normalizes Date timestamps', async () => {
@@ -1106,7 +1147,7 @@ describe('SLA notification materialization', () => {
       slaDueAt: null,
       ignoredReason: null,
     });
-    const pendingDueRows = Array.from({ length: 501 }, (_, index) =>
+    const pendingDueRows = Array.from({ length: 251 }, (_, index) =>
       rowFor(userIds[index % ownerCount]!, index)
     );
     const candidates = Array.from({ length: 20 }, (_, index) => ({
@@ -1124,7 +1165,7 @@ describe('SLA notification materialization', () => {
         config: slaConfig({ new_finding_notifications_enabled: true }),
       })),
       userRecipients: userIds,
-      pendingCount: 500,
+      pendingCount: 250,
       pendingDueRows,
       candidateRowsByQuery: [candidates],
       insertResult: values => values.map((_, index) => ({ id: `inserted-${index}` })),
@@ -1146,11 +1187,11 @@ describe('SLA notification materialization', () => {
       materialized: 0,
       reactivated: 0,
       materializationCapReached: true,
-      processed: 500,
-      sent: 500,
+      processed: 250,
+      sent: 250,
       dispatchCapReached: true,
     });
-    expect(fetchMock).toHaveBeenCalledTimes(500);
+    expect(fetchMock).toHaveBeenCalledTimes(250);
   });
 
   it('admits SLA notifications only into remaining pending backlog headroom', async () => {
@@ -1345,7 +1386,7 @@ describe('SLA notification materialization', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it('bounds per-owner materialization and continues to remaining owners after overflow', async () => {
+  it('stops materialization once an owner overflow consumes the global backlog cap', async () => {
     const overflowCandidates = Array.from({ length: 251 }, (_, index) => ({
       findingId: `finding-${index}`,
       recipientUserId: 'user-1',
@@ -1378,15 +1419,12 @@ describe('SLA notification materialization', () => {
       HYPERDRIVE: { connectionString: 'postgres://worker' },
     });
 
-    expect(candidateQueries).toHaveLength(2);
-    for (const query of candidateQueries) {
-      expect(query.params).toContain(251);
-    }
-    expect(insertBatches).toHaveLength(2);
+    expect(candidateQueries).toHaveLength(1);
+    expect(candidateQueries[0]!.params).toContain(251);
+    expect(insertBatches).toHaveLength(1);
     expect(insertBatches[0]).toHaveLength(250);
-    expect(insertBatches[1]).toHaveLength(250);
     expect(result).toMatchObject({
-      materialized: 500,
+      materialized: 250,
       materializationCapReached: true,
     });
   });

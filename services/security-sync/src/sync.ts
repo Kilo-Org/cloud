@@ -2227,7 +2227,15 @@ export async function syncOwner(params: {
   }
 
   const completedRepos = new Set(previousProgress?.completedRepos ?? []);
-  const remainingRepositories = repositories.filter(name => !completedRepos.has(name));
+  const incompleteRepositories = repositories.filter(name => !completedRepos.has(name));
+  const partialRepoFullName = previousProgress?.partialRepo?.repoFullName;
+  const remainingRepositories =
+    partialRepoFullName && incompleteRepositories.includes(partialRepoFullName)
+      ? [
+          partialRepoFullName,
+          ...incompleteRepositories.filter(name => name !== partialRepoFullName),
+        ]
+      : incompleteRepositories;
   const totalResult = createEmptySyncResult();
   if (previousProgress) {
     applySyncRunProgress(totalResult, previousProgress);
@@ -2806,8 +2814,6 @@ async function syncRepo(params: {
       stoppedEarly = true;
       break;
     }
-    processedSourceIds.add(finding.source_id);
-    newlyProcessedCount++;
     try {
       const slaDays = getSlaForSeverity(slaConfig, finding.severity);
       const slaDueAt = calculateSlaDueAt(finding.first_detected_at, slaDays);
@@ -2892,10 +2898,14 @@ async function syncRepo(params: {
         autoAnalysisIncludeExisting: slaConfig.auto_analysis_include_existing,
       });
       result.synced++;
+      processedSourceIds.add(finding.source_id);
+      newlyProcessedCount++;
     } catch (error) {
       if (error instanceof LegacyFindingMismatchError) {
         // Fail closed: the older row keeps its history and this alert is not stored.
         result.skipped++;
+        processedSourceIds.add(finding.source_id);
+        newlyProcessedCount++;
         console.warn(
           `Skipped an alert that does not match the older finding for ${redactedRepoRef(repoFullName)}`,
           {
@@ -2922,12 +2932,6 @@ async function syncRepo(params: {
       totalAlertCount: findings.length,
       errors: result.errors,
     });
-    return {
-      ...result,
-      partial: true,
-      processedSourceIds: [...processedSourceIds],
-      newlyProcessedCount,
-    };
   }
 
   let supersedeResult: SupersedeResult = { count: 0, supersededFindingIds: [] };
@@ -2958,6 +2962,15 @@ async function syncRepo(params: {
       pending: finalizedNewFindingNotifications.pending,
       cancelled: finalizedNewFindingNotifications.cancelled,
     });
+  }
+
+  if (stoppedEarly) {
+    return {
+      ...result,
+      partial: true,
+      processedSourceIds: [...processedSourceIds],
+      newlyProcessedCount,
+    };
   }
 
   if (result.errors > 0 || (params.priorPartialErrors ?? 0) > 0) {

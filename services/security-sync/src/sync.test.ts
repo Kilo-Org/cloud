@@ -250,6 +250,7 @@ function createFindingUpsertRow(sourceId: string) {
 
 function installFindingUpsertMocks(db: object, options: { firstSourceId?: number } = {}) {
   let nextSourceId = options.firstSourceId ?? 1;
+  const upsertQueries: string[] = [];
   const mutableDb = db as unknown as {
     execute: (query: unknown) => Promise<{ rows: unknown[] }>;
     insert: () => {
@@ -265,6 +266,7 @@ function installFindingUpsertMocks(db: object, options: { firstSourceId?: number
       return { rows: [{ adopted: false, eligible: true, legacyPresent: false }] };
     }
     if (text.includes('wasInserted') && text.includes('FROM upserted')) {
+      upsertQueries.push(text);
       const sourceId = String(nextSourceId++);
       return { rows: [createFindingUpsertRow(sourceId)] };
     }
@@ -276,6 +278,7 @@ function installFindingUpsertMocks(db: object, options: { firstSourceId?: number
       onConflictDoUpdate: async () => undefined,
     }),
   });
+  return { upsertQueries };
 }
 
 function createDependabotAlert(overrides: Record<string, unknown> = {}) {
@@ -1433,7 +1436,7 @@ describe('Worker GitHub auth-invalid sync', () => {
       },
     });
     const gitTokenService = createGitTokenService();
-    installFindingUpsertMocks(db, { firstSourceId: 3 });
+    const { upsertQueries } = installFindingUpsertMocks(db, { firstSourceId: 3 });
     const alerts = [1, 2, 3].map(number =>
       createDependabotAlert({
         number,
@@ -1457,6 +1460,49 @@ describe('Worker GitHub auth-invalid sync', () => {
       exhaustedBudget: false,
       remainingRepoCount: 0,
     });
+    expect(upsertQueries).toHaveLength(1);
+    expect(upsertQueries[0]).toContain('"number":3');
+    expect(upsertQueries[0]).not.toMatch(/"number":(?:1|2)\b/);
+  });
+
+  it('resumes the partially processed repository before other remaining repositories', async () => {
+    const { db } = createFakeDb({
+      repositories: ['acme/api', 'acme/widgets'],
+      runtimeState: {
+        sync_run: {
+          runId: 'run-resume-order',
+          completedRepos: [],
+          staleRepos: [],
+          authInvalidRepos: [],
+          synced: 0,
+          errors: 0,
+          skipped: 0,
+          authInvalid: 0,
+          reauthRequired: false,
+          noProgressChunks: 0,
+          partialRepo: {
+            repoFullName: 'acme/widgets',
+            processedSourceIds: ['1'],
+            errors: 0,
+          },
+        },
+      },
+    });
+    const gitTokenService = createGitTokenService();
+    const fetchStub = stubFetch(() => new Response(JSON.stringify([]), { status: 200 }));
+
+    await expect(
+      syncOwner({
+        db: db as never,
+        gitTokenService,
+        owner: { userId: 'user-1' },
+        runId: 'run-resume-order',
+      })
+    ).resolves.toMatchObject({ exhaustedBudget: false, remainingRepoCount: 0 });
+
+    expect(fetchStub).toHaveBeenCalledTimes(2);
+    expect(String(fetchStub.mock.calls[0]?.[0])).toContain('/repositories/2/dependabot/alerts');
+    expect(String(fetchStub.mock.calls[1]?.[0])).toContain('/repositories/1/dependabot/alerts');
   });
 
   it('counts a fresh-run GitHub failure toward the owner budget and does not mark it complete', async () => {

@@ -265,7 +265,6 @@ describe('Slack credential runtime policy', () => {
   });
 
   it('allows an offline operator script with an explicit legacy keyset to verify a legacy RSA row', async () => {
-    const { privateKeys } = await requireSlackCredentialKeyset();
     const ciphertext = await encryptSlackCredentialSecret(BOT_TOKEN, identity, 'access', {
       activeKey: { keyId: TEST_KEY_ID, publicKeyPem: testKeyPair.publicKey },
     });
@@ -273,7 +272,9 @@ describe('Slack credential runtime policy', () => {
     process.env.VERCEL_TARGET_ENV = 'production';
 
     await expect(
-      decryptSlackCredentialSecret(ciphertext, identity, 'access', privateKeys)
+      decryptSlackCredentialSecret(ciphertext, identity, 'access', {
+        active: { keyId: TEST_KEY_ID, privateKeyPem: testKeyPair.privateKey },
+      })
     ).resolves.toBe(BOT_TOKEN);
   });
 

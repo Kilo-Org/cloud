@@ -52,7 +52,11 @@ import {
   assertRepositoryAccessBeforeSessionCreation,
 } from '../../session/validate-repository-access.js';
 import type { Env, TRPCContext } from '../../types.js';
-import { isBuiltinMode } from '../schemas.js';
+import {
+  allowsRepositoryAgentMode,
+  isModeAvailableForRuntimeAgents,
+  validateModeForRuntimeAgents,
+} from '../../shared/agent-modes.js';
 import { resolveHostedWorkspaceRepositories } from './hosted-workspace-repositories.js';
 import { assertOrganizationMembership } from './organization-membership.js';
 import { assertRequestedRepositories } from './requested-environment-repositories.js';
@@ -68,7 +72,6 @@ import {
 } from '../../session/organization-admission.js';
 import { SKIP_BALANCE_CHECK_HEADER, decideBalanceBypass } from '../../internal-service-auth.js';
 import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
-import { isRepositoryAgentOrigin } from '../../shared/agent-modes.js';
 import { logger } from '../../logger.js';
 import { NETWORK_SECRET_LIMITS } from '@kilocode/worker-utils/network-secrets';
 
@@ -621,14 +624,12 @@ export function assertModeAvailableForProfile(
   allowRepositoryAgent: boolean
 ): void {
   // Automation repositories are cloned later; Kilo resolves their agent files at execution.
-  if (isBuiltinMode(mode) || allowRepositoryAgent) return;
-  const slugs = new Set((profile.runtimeAgents ?? []).map(a => a.slug));
-  if (slugs.has(mode)) return;
-
-  throw new TRPCError({
-    code: 'BAD_REQUEST',
-    message: `Mode "${mode}" is not a built-in slug and does not match any runtimeAgents on this session`,
+  const error = validateModeForRuntimeAgents(mode, profile.runtimeAgents, {
+    allowRepositoryAgent,
   });
+  if (!error) return;
+
+  throw new TRPCError({ code: 'BAD_REQUEST', message: error });
 }
 
 /**
@@ -642,9 +643,9 @@ export function resolveContinuationMode(
   requestedMode: string,
   resolvedProfile: SessionProfileBundle
 ): { mode: string; modeFallback: boolean } {
-  if (isBuiltinMode(requestedMode)) return { mode: requestedMode, modeFallback: false };
-  const slugs = new Set((resolvedProfile.runtimeAgents ?? []).map(a => a.slug));
-  if (slugs.has(requestedMode)) return { mode: requestedMode, modeFallback: false };
+  if (isModeAvailableForRuntimeAgents(requestedMode, resolvedProfile.runtimeAgents)) {
+    return { mode: requestedMode, modeFallback: false };
+  }
   return { mode: 'code', modeFallback: true };
 }
 
@@ -937,11 +938,15 @@ export async function preflightSessionCreation(
       runtime: { ...resolvedRequest.runtime, egressAudit: true },
     };
   }
+  const createdOnPlatform = resolvedRequest.options?.createdOnPlatform;
   assertModeAvailableForProfile(
     resolvedRequest.agent.mode,
     resolvedRequest.profile?.resolved ?? {},
     procedure === 'prepareSession' &&
-      isRepositoryAgentOrigin(resolvedRequest.options?.createdOnPlatform)
+      allowsRepositoryAgentMode({
+        createdOnPlatform,
+        billingOrigin: ctx.cloudAgentAuthority ? 'cloud-agent' : createdOnPlatform,
+      })
   );
   await validateEndpoint?.(resolvedRequest);
 

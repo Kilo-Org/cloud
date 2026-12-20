@@ -6,9 +6,8 @@ import {
   serializeSessionMetadata,
   type SessionMetadata,
 } from '../persistence/session-metadata.js';
-import { readProfileBundle, type SessionProfileBundle } from '../session-profile.js';
-import { BUILTIN_AGENT_MODES } from '../schema.js';
-import { isRepositoryAgentOrigin } from '../shared/agent-modes.js';
+import type { SessionProfileBundle } from '../session-profile.js';
+import { allowsRepositoryAgentMode, validateModeForRuntimeAgents } from '../shared/agent-modes.js';
 import type {
   AgentSelection,
   ExecutionTurnSubmission,
@@ -147,18 +146,9 @@ export function validateModeAgainstRuntimeAgents(
   mode = metadata.agent?.mode
 ): string | null {
   // Only internal automation can stamp the Worker-owned billing origin.
-  const { billingOrigin, createdOnPlatform } = metadata.identity;
-  if (
-    !mode ||
-    BUILTIN_AGENT_MODES.has(mode) ||
-    (billingOrigin === createdOnPlatform && isRepositoryAgentOrigin(billingOrigin))
-  )
-    return null;
-
-  const knownSlugs = new Set((readProfileBundle(metadata).runtimeAgents ?? []).map(a => a.slug));
-  if (knownSlugs.has(mode)) return null;
-
-  return `Mode "${mode}" is not a built-in and does not match any runtimeAgents on this session`;
+  return validateModeForRuntimeAgents(mode, metadata.profile?.runtimeAgents, {
+    allowRepositoryAgent: allowsRepositoryAgentMode(metadata.identity),
+  });
 }
 
 function initialMessageFromRegistration(

@@ -369,7 +369,7 @@ export type EmailLinkResult =
   | RedeemedEmail
   | { outcome: 'signed_in'; returnTo: string; signedIn: SignedIn }
   | { outcome: 'invalid_link' }
-  | { outcome: 'confirm_other_browser'; returnTo: string }
+  | { outcome: 'confirm_other_browser'; email: string; returnTo: string }
   | { outcome: AccountRefusal; returnTo: string };
 
 /**

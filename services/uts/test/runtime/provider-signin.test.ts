@@ -3828,15 +3828,14 @@ describe('email routes', () => {
     const binder = 'G'.repeat(43);
     const cookieName = await emailCookieNameFor(token);
     const { methods, calls } = methodsWith({
-      readEmailLink: async () => ({
-        email: 'person@example.com',
-        binderHash: await sha256('H'.repeat(43)),
-        returnTo: '/signin/done',
-      }),
       completeEmailLink: async input => {
         expect(input.otherBrowser).toBe(false);
         expect(input.binderHash).not.toBeNull();
-        return { outcome: 'confirm_other_browser', returnTo: '/signin/done' };
+        return {
+          outcome: 'confirm_other_browser',
+          email: 'person@example.com',
+          returnTo: '/signin/done',
+        };
       },
     });
     const request = post('/signin/email/link', `step=review&token=${token}`);
@@ -3845,8 +3844,9 @@ describe('email routes', () => {
     expect(response?.status).toBe(200);
     const html = (await response?.text()) ?? '';
     expect(html).toContain('requested in another browser');
+    expect(html).toContain('p…@example.com');
     expect(html).toContain('name="other_browser" value="confirmed"');
-    expect(calls.map(call => call.method)).toEqual(['completeEmailLink', 'readEmailLink']);
+    expect(calls.map(call => call.method)).toEqual(['completeEmailLink']);
     expect(calls[0].input).toMatchObject({ otherBrowser: false });
   });
 
@@ -3932,7 +3932,11 @@ describe('email routes', () => {
           }
           const sameBrowser = input.binderHash !== null && same(row.binderHash, input.binderHash);
           if (!sameBrowser && !input.otherBrowser) {
-            return { outcome: 'confirm_other_browser', returnTo: '/signin/done' };
+            return {
+              outcome: 'confirm_other_browser',
+              email: 'person@example.com',
+              returnTo: '/signin/done',
+            };
           }
           row.consumed = true;
           return {
@@ -4108,6 +4112,7 @@ describe('email routes', () => {
       }),
       completeEmailLink: async () => ({
         outcome: 'confirm_other_browser',
+        email: 'person@example.com',
         returnTo: '/signin/done',
       }),
     });
@@ -4152,7 +4157,11 @@ describe('email routes', () => {
             ? { outcome: 'invalid_link' }
             : input.otherBrowser
               ? { outcome: 'signed_in', returnTo: row.returnTo, signedIn: signedIn() }
-              : { outcome: 'confirm_other_browser', returnTo: row.returnTo },
+              : {
+                  outcome: 'confirm_other_browser',
+                  email: 'person@example.com',
+                  returnTo: row.returnTo,
+                },
       },
       mail
     );
@@ -4254,7 +4263,11 @@ describe('email routes', () => {
             ? { outcome: 'invalid_link' }
             : input.otherBrowser
               ? { outcome: 'signed_in', returnTo: row.returnTo, signedIn: signedIn() }
-              : { outcome: 'confirm_other_browser', returnTo: row.returnTo },
+              : {
+                  outcome: 'confirm_other_browser',
+                  email: 'person@example.com',
+                  returnTo: row.returnTo,
+                },
       },
       mail
     );

@@ -2717,6 +2717,7 @@ describe('email sign-in', () => {
     );
     expect(await follow(link, 'other')).toEqual({
       outcome: 'confirm_other_browser',
+      email,
       returnTo: '/device?user_code=STARTER',
     });
     // B3-C8: confirming in another browser never follows the starter's stored return path.

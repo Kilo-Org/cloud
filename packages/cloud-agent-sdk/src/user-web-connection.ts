@@ -1,3 +1,4 @@
+import { VIEWER_KEEPALIVE_NONCE, VIEWER_PING_FRAME } from '@kilocode/session-ingest-contracts';
 import {
   createBaseConnection,
   MAX_RECONNECT_ATTEMPTS,
@@ -201,9 +202,10 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
   // superseded, released, or destroyed attempt must not update the ticket.
   let authAttemptGeneration = 0;
   const authDeadlines = new Set<ReturnType<typeof setTimeout>>();
-  let pingInterval: ReturnType<typeof setInterval> | null = null;
+  let pingTimer: ReturnType<typeof setTimeout> | null = null;
   let pongTimeout: ReturnType<typeof setTimeout> | null = null;
   let outstandingPingNonce: string | null = null;
+  let lastInboundAt = 0;
   const subscriptionCounts = new Map<string, number>();
   const cliListeners = new Map<string, Set<(event: CliEvent) => void>>();
   const systemListeners = new Set<(event: SystemEvent) => void>();
@@ -259,9 +261,9 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
   }
 
   function clearLiveness(): void {
-    if (pingInterval !== null) {
-      clearInterval(pingInterval);
-      pingInterval = null;
+    if (pingTimer !== null) {
+      clearTimeout(pingTimer);
+      pingTimer = null;
     }
     clearPongTimeout();
   }
@@ -335,25 +337,42 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
 
   function replaceUnresponsiveSocket(): void {
     if (destroyed || !hasLifetime()) return;
-    clearPongTimeout();
+    clearLiveness();
     currentWs = null;
     baseConnection?.reconnectWithRefreshedAuth?.();
+  }
+
+  function scheduleNextPing(delayMs: number): void {
+    if (pingTimer !== null) clearTimeout(pingTimer);
+    pingTimer = setTimeout(onPingTimer, Math.max(0, delayMs));
+  }
+
+  function onPingTimer(): void {
+    pingTimer = null;
+    if (destroyed || !hasLifetime()) return;
+    const elapsed = Date.now() - lastInboundAt;
+    if (elapsed < VIEWER_PING_INTERVAL_MS) {
+      scheduleNextPing(VIEWER_PING_INTERVAL_MS - elapsed);
+      return;
+    }
+    sendPing();
+    scheduleNextPing(VIEWER_PING_INTERVAL_MS);
   }
 
   function sendPing(): void {
     if (destroyed || !hasLifetime() || outstandingPingNonce !== null) return;
     if (!currentWs || currentWs.readyState !== WebSocket.OPEN) return;
 
-    const nonce = cloudAgentSdkRuntime.randomUUID();
-    outstandingPingNonce = nonce;
-    sendWire({ type: 'ping', nonce });
+    outstandingPingNonce = VIEWER_KEEPALIVE_NONCE;
+    currentWs.send(VIEWER_PING_FRAME);
     pongTimeout = setTimeout(replaceUnresponsiveSocket, VIEWER_PONG_TIMEOUT_MS);
   }
 
   function startLiveness(): void {
     clearLiveness();
     if (!hasLifetime()) return;
-    pingInterval = setInterval(sendPing, VIEWER_PING_INTERVAL_MS);
+    lastInboundAt = Date.now();
+    scheduleNextPing(VIEWER_PING_INTERVAL_MS);
   }
 
   function rejectPending(message: string): void {
@@ -424,6 +443,8 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
       if (msg.nonce === outstandingPingNonce) clearPongTimeout();
       return;
     }
+
+    lastInboundAt = Date.now();
 
     if (msg.type === 'event') {
       for (const key of [msg.sessionId, msg.parentSessionId]) {

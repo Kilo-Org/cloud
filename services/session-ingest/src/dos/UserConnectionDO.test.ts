@@ -12,7 +12,11 @@ import {
   type UtsFixture,
 } from '@kilocode/worker-uts-auth/testing';
 import { decodeJwt, decodeProtectedHeader } from 'jose';
-import { MAX_GIT_BRANCH_LENGTH } from '@kilocode/session-ingest-contracts';
+import {
+  MAX_GIT_BRANCH_LENGTH,
+  VIEWER_PING_FRAME,
+  VIEWER_PONG_FRAME,
+} from '@kilocode/session-ingest-contracts';
 import { STS_WEB_GLANCEABLE_SNAPSHOT_READ } from '@kilocode/sts-contracts';
 import type { RecordCheckResult } from '@kilocode/verify';
 import { drizzle } from 'drizzle-orm/pg-proxy';
@@ -200,9 +204,11 @@ function makeStorageFake() {
 function createMockCtx() {
   const sockets: MockWS[] = [];
   const storage = makeStorageFake();
+  let webSocketAutoResponse: { request: string; response: string } | null = null;
   return {
     sockets,
     storage,
+    getWebSocketAutoResponse: () => webSocketAutoResponse,
     addSocket(ws: MockWS) {
       sockets.push(ws);
     },
@@ -224,6 +230,10 @@ function createMockCtx() {
         getTags(ws: MockWS) {
           return ws._tags;
         },
+        setWebSocketAutoResponse(pair?: { request: string; response: string }) {
+          webSocketAutoResponse = pair ?? null;
+        },
+        getWebSocketAutoResponse: () => webSocketAutoResponse,
         storage,
         // Auto-run waitUntil work so delayed readyPush / rename catch-up settle in tests.
         waitUntil: vi.fn((p: Promise<unknown>) => {
@@ -325,6 +335,16 @@ function setup(env: Partial<Env> = {}) {
   );
   return { doInstance, ctx, mockCtx };
 }
+
+describe('viewer keepalive auto-response', () => {
+  it('registers the static ping/pong pair on the Durable Object context', () => {
+    const { mockCtx } = setup();
+    expect(mockCtx.getWebSocketAutoResponse()).toEqual({
+      request: VIEWER_PING_FRAME,
+      response: VIEWER_PONG_FRAME,
+    });
+  });
+});
 
 describe('UTS CLI relay authorization', () => {
   it('only claims persisted personal sessions and stops routing at expiry', async () => {

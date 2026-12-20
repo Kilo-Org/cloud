@@ -47,6 +47,7 @@ import { dbFailureFields, isRetryableTransportFailure } from '../util/db-failure
 import { errorClass } from '../util/error-class';
 import { checkUtsSession } from '../uts-user-gate';
 import { closeWebSocketQuietly } from '@kilocode/worker-utils/websocket-close';
+import { VIEWER_PING_FRAME, VIEWER_PONG_FRAME } from '@kilocode/session-ingest-contracts';
 
 type CliRelayFrame = Extract<CLIOutboundMessage, { type: 'event' }>;
 const MAX_RELAY_BATCH_FRAMES = 64;
@@ -691,6 +692,13 @@ const RENAME_ENTRY_TTL_MS = 7 * 24 * 60 * 60 * 1_000;
 export const CLI_ABSENCE_ATTENTION_RESET_MS = 600_000;
 
 export class UserConnectionDO extends DurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.ctx.setWebSocketAutoResponse(
+      new WebSocketRequestResponsePair(VIEWER_PING_FRAME, VIEWER_PONG_FRAME)
+    );
+  }
+
   private static readonly HEARTBEAT_TIMEOUT_MS = 30_000;
   private static readonly WEB_GRANT_CHECK_MS = 30_000;
   private static readonly WEB_GRANT_REFRESH_LEAD_MS = 10_000;

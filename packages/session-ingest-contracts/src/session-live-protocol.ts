@@ -31,6 +31,10 @@ export function liveTicketSubprotocol(ticket: string): string {
   return `${LIVE_TICKET_SUBPROTOCOL_PREFIX}${ticket}`;
 }
 
+export const VIEWER_KEEPALIVE_NONCE = 'keepalive';
+export const VIEWER_PING_FRAME = JSON.stringify({ type: 'ping', nonce: VIEWER_KEEPALIVE_NONCE });
+export const VIEWER_PONG_FRAME = JSON.stringify({ type: 'pong', nonce: VIEWER_KEEPALIVE_NONCE });
+
 export const LIVE_RECONNECT_BOUNDS_MS = { min: 1000, max: 60_000 } as const;
 
 export function clampLiveReconnectAfterMs(value: number): number {

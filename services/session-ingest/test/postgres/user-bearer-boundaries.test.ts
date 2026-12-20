@@ -630,6 +630,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
+        setWebSocketAutoResponse: () => undefined,
         storage: { put, kv: { get: () => undefined } },
       } as never,
       env
@@ -690,6 +691,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [],
+        setWebSocketAutoResponse: () => undefined,
         storage: { put, kv: { get: () => undefined } },
       } as never,
       env
@@ -766,6 +768,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
+        setWebSocketAutoResponse: () => undefined,
         storage: renameStorage(stored),
       } as never,
       env
@@ -807,6 +810,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [],
+        setWebSocketAutoResponse: () => undefined,
         storage: renameStorage(stored),
       } as never,
       env
@@ -836,6 +840,7 @@ describe('Session Ingest personal rename relay', () => {
     const replay = new UserConnection(
       {
         getWebSockets: () => [socket],
+        setWebSocketAutoResponse: () => undefined,
         storage: renameStorage(stored),
       } as never,
       env
@@ -882,6 +887,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [],
+        setWebSocketAutoResponse: () => undefined,
         storage: renameStorage(stored),
       } as never,
       env
@@ -910,6 +916,7 @@ describe('Session Ingest personal rename relay', () => {
     const replay = new UserConnection(
       {
         getWebSockets: () => [socket],
+        setWebSocketAutoResponse: () => undefined,
         storage: renameStorage(stored),
       } as never,
       env
@@ -952,6 +959,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
+        setWebSocketAutoResponse: () => undefined,
         storage: renameStorage(stored),
       } as never,
       env
@@ -996,6 +1004,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
+        setWebSocketAutoResponse: () => undefined,
         storage: renameStorage(stored),
       } as never,
       env
@@ -1042,6 +1051,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
+        setWebSocketAutoResponse: () => undefined,
         storage: renameStorage(stored),
       } as never,
       env
@@ -1090,6 +1100,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
+        setWebSocketAutoResponse: () => undefined,
         storage: { put: async () => undefined, get, delete: remove, kv: { get: () => undefined } },
       } as never,
       env
@@ -1149,7 +1160,11 @@ describe('Session Ingest personal rename relay', () => {
       expect(updateSettled).toBe(false);
     });
     const connection = new UserConnection(
-      { getWebSockets: () => [socket], storage: { put, kv: { get: () => undefined } } } as never,
+      {
+        getWebSockets: () => [socket],
+        setWebSocketAutoResponse: () => undefined,
+        storage: { put, kv: { get: () => undefined } },
+      } as never,
       env
     );
     notifyPersonalSessionRenamed.mockImplementation(

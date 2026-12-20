@@ -63,6 +63,7 @@ import { type FlowValues, type IdentityResult, workosAuthorizationUrl } from './
 import type { SsoConnectionCard, SsoDispatch } from './providers/flow-store';
 import type {
   ClaimWebLinkResult,
+  CompleteFlowInput,
   FlowIntent,
   FlowProvider,
   ProviderIdentity,
@@ -1409,18 +1410,18 @@ export async function finishFlow(
     );
   const secrets = await flowSecrets(binder);
   const connection = flow.connection;
+  let callbackAuthority: OrgAuthority | null = null;
   if (provider === 'workos' && connection !== null) {
     // Check the named connection's live authority before the provider's single-use code is spent.
     // An outage here leaves the code unspent and keeps the binder cookie, so the same callback can
     // run again; spending the code first would leave only a dead retry.
-    let authority: OrgAuthority | null;
     try {
-      authority = (await methods.ssoAuthorityOf?.(connection)) ?? null;
+      callbackAuthority = (await methods.ssoAuthorityOf?.(connection)) ?? null;
     } catch (error) {
       classifyFailure(error, 'signin_authority');
       return unavailablePage(true, pageBack(storedReturnTo), deviceRecovery);
     }
-    if (authority === null || authority.kind === 'unavailable') {
+    if (callbackAuthority === null || callbackAuthority.kind === 'unavailable') {
       return unavailablePage(true, pageBack(storedReturnTo), deviceRecovery);
     }
   }
@@ -1462,6 +1463,7 @@ export async function finishFlow(
   // A bound renewal is settled server-side against its initiating session and account, so it
   // needs no resolver and may not create or link an account.
   let expectedAccount: string | undefined;
+  let prefetchedMethod: CompleteFlowInput['prefetchedMethod'];
   const proved = identity.identity;
   // The provider answered now: a proof Web records carries this instant, not its own lock time.
   const observedAt = new Date().toISOString();
@@ -1473,9 +1475,13 @@ export async function finishFlow(
     resolve !== undefined
   ) {
     try {
-      expectedAccount = await methods.store(store =>
-        store.localSignInOwner(provider, proved.subject)
-      );
+      expectedAccount = await methods.store(async store => {
+        const readOwner = store.localSignInOwnerAccount;
+        if (readOwner === undefined) return await store.localSignInOwner(provider, proved.subject);
+        const owner = await readOwner(provider, proved.subject);
+        prefetchedMethod = owner;
+        return owner?.id;
+      });
       if (expectedAccount === undefined) {
         let result;
         if (provider === 'workos') {
@@ -1749,6 +1755,13 @@ export async function finishFlow(
         identity: identity.identity,
         sessionTokenHash: await sha256(sessionToken),
         expectedAccount,
+        ...(prefetchedMethod === undefined ? {} : { prefetchedMethod }),
+        ...(provider === 'workos' &&
+        connection !== null &&
+        callbackAuthority !== null &&
+        proved.workosConnectionId === connection
+          ? { authority: callbackAuthority }
+          : {}),
         ...(currentSessionTokenHash === undefined ? {} : { currentSessionTokenHash }),
         ...(cliOrgSso === null || sessionBeforeSso === null
           ? {}

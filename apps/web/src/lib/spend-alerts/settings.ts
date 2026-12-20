@@ -156,91 +156,65 @@ export async function readSpendAlertSettings(
   return inTransaction(database, async tx => {
     // Bound the on-demand history read without changing a caller-owned transaction.
     if (isDatabase(database)) await tx.execute(sql`SET LOCAL statement_timeout = '10s'`);
-    const [settingsRow] = await tx
-      .select({ id: spend_alert_settings.id, enabled: spend_alert_settings.enabled })
+    // One read for the whole metadata chain: the settings row, its rules and
+    // their live state. A scope with no settings row yields one row with null
+    // rule columns, so it takes the schema defaults below.
+    const rows = await tx
+      .select({
+        settingsEnabled: spend_alert_settings.enabled,
+        ruleId: spend_alert_rules.id,
+        kind: spend_alert_rules.kind,
+        ruleEnabled: spend_alert_rules.enabled,
+        thresholdMicrodollars: spend_alert_rules.threshold_microdollars,
+        windowHours: spend_alert_rules.window_hours,
+        multiplierBasisPoints: spend_alert_rules.multiplier_basis_points,
+        emailEnabled: spend_alert_rules.email_enabled,
+        pushEnabled: spend_alert_rules.push_enabled,
+        firing: spend_alert_rule_state.firing,
+        conditionStartedAt: spend_alert_rule_state.condition_started_at,
+        lastValueMicrodollars: spend_alert_rule_state.last_value_microdollars,
+      })
       .from(spend_alert_settings)
-      .where(eq(spend_alert_settings.scope_key, scopeKey))
-      .limit(1);
+      .leftJoin(spend_alert_rules, eq(spend_alert_rules.settings_id, spend_alert_settings.id))
+      .leftJoin(spend_alert_rule_state, eq(spend_alert_rule_state.rule_id, spend_alert_rules.id))
+      .where(eq(spend_alert_settings.scope_key, scopeKey));
 
-    const rules = settingsRow
-      ? await readRules(tx, settingsRow.id)
-      : RULE_KIND_ORDER.map(kind => ({ ...DEFAULT_RULES[kind] }));
+    const settingsRow = rows[0];
+    const enabled = settingsRow?.settingsEnabled ?? false;
+
+    const rulesByKind = new Map<SpendAlertRuleKind, SpendAlertRuleView>();
+    for (const row of rows) {
+      const kind = row.kind;
+      if (kind === null) continue;
+      rulesByKind.set(kind, {
+        kind,
+        // The rule columns are NOT NULL once `kind` is present; the fallbacks
+        // only satisfy the left join's nullable type.
+        enabled: row.ruleEnabled ?? true,
+        thresholdMicrodollars: row.thresholdMicrodollars,
+        windowHours: row.windowHours,
+        multiplierBasisPoints: row.multiplierBasisPoints,
+        emailEnabled: row.emailEnabled ?? true,
+        pushEnabled: row.pushEnabled ?? false,
+        firing: row.firing ?? false,
+        conditionStartedAt: row.conditionStartedAt ?? null,
+        lastValueMicrodollars: row.lastValueMicrodollars ?? null,
+      });
+    }
+
+    // Always return both kinds in a stable order, filling a missing rule with
+    // defaults so the surfaces never have to handle a half-configured scope.
+    const rules = RULE_KIND_ORDER.map(kind => rulesByKind.get(kind) ?? { ...DEFAULT_RULES[kind] });
 
     const spend = await readSpend(tx, scopeKey);
 
     return {
       scopeKey,
-      enabled: settingsRow?.enabled ?? false,
+      enabled,
       rules,
       spend,
     };
   });
-}
-
-async function readRules(
-  tx: DrizzleTransaction,
-  settingsId: string
-): Promise<SpendAlertRuleView[]> {
-  const ruleRows = await tx
-    .select({
-      id: spend_alert_rules.id,
-      kind: spend_alert_rules.kind,
-      enabled: spend_alert_rules.enabled,
-      thresholdMicrodollars: spend_alert_rules.threshold_microdollars,
-      windowHours: spend_alert_rules.window_hours,
-      multiplierBasisPoints: spend_alert_rules.multiplier_basis_points,
-      emailEnabled: spend_alert_rules.email_enabled,
-      pushEnabled: spend_alert_rules.push_enabled,
-    })
-    .from(spend_alert_rules)
-    .where(eq(spend_alert_rules.settings_id, settingsId));
-
-  const stateByRuleId = new Map<string, SpendAlertRuleState>();
-  if (ruleRows.length > 0) {
-    const stateRows = await tx
-      .select({
-        ruleId: spend_alert_rule_state.rule_id,
-        firing: spend_alert_rule_state.firing,
-        conditionStartedAt: spend_alert_rule_state.condition_started_at,
-        lastValueMicrodollars: spend_alert_rule_state.last_value_microdollars,
-      })
-      .from(spend_alert_rule_state)
-      .where(
-        inArray(
-          spend_alert_rule_state.rule_id,
-          ruleRows.map(rule => rule.id)
-        )
-      );
-    for (const state of stateRows) {
-      stateByRuleId.set(state.ruleId, {
-        firing: state.firing,
-        conditionStartedAt: state.conditionStartedAt,
-        lastValueMicrodollars: state.lastValueMicrodollars,
-      });
-    }
-  }
-
-  const rulesByKind = new Map<SpendAlertRuleKind, SpendAlertRuleView>();
-  for (const rule of ruleRows) {
-    rulesByKind.set(rule.kind, {
-      kind: rule.kind,
-      enabled: rule.enabled,
-      thresholdMicrodollars: rule.thresholdMicrodollars,
-      windowHours: rule.windowHours,
-      multiplierBasisPoints: rule.multiplierBasisPoints,
-      emailEnabled: rule.emailEnabled,
-      pushEnabled: rule.pushEnabled,
-      ...(stateByRuleId.get(rule.id) ?? {
-        firing: false,
-        conditionStartedAt: null,
-        lastValueMicrodollars: null,
-      }),
-    });
-  }
-
-  // Always return both kinds in a stable order, filling a missing rule with
-  // defaults so the surfaces never have to handle a half-configured scope.
-  return RULE_KIND_ORDER.map(kind => rulesByKind.get(kind) ?? { ...DEFAULT_RULES[kind] });
 }
 
 async function readSpend(tx: DrizzleTransaction, scopeKey: string): Promise<SpendAlertSpend> {

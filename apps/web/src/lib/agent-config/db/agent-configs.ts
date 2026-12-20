@@ -1,6 +1,6 @@
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { agent_configs } from '@kilocode/db/schema';
-import { eq, and, sql, type SQLWrapper } from 'drizzle-orm';
+import { eq, and, getTableColumns, sql, type SQLWrapper } from 'drizzle-orm';
 import type { CodeReviewAgentConfig } from '@/lib/agent-config/core/types';
 import type { BranchExclusionConfig } from '@/lib/code-reviews/core/branch-exclusions';
 import { ensureBotUserForOrg } from '@/lib/bot-users/bot-user-service';
@@ -598,13 +598,9 @@ export async function upsertAgentConfigForOwner(
           executor: tx,
         });
         const apply = await data.workGrantConsent?.(tx, preEnrolled);
-        const [previous] = apply
-          ? await tx
-              .select()
-              .from(agent_configs)
-              .where(and(...agentConfigOwnerConditions(data.owner, data.agentType, data.platform)))
-              .for('update')
-          : [];
+        // PostgreSQL keeps the inserting/updating transaction id in the row's `xmax`: zero means this
+        // statement inserted it. It is returned from the upsert itself, so a concurrent writer cannot
+        // change the answer.
         const [row] = await tx
           .insert(agent_configs)
           .values(values)
@@ -612,21 +608,15 @@ export async function upsertAgentConfigForOwner(
             target: agentConfigConflictTarget(data.owner),
             set: updateSet,
           })
-          .returning();
-        // PostgreSQL keeps the inserting/updating transaction id in the row's `xmax`: zero means this
-        // statement inserted it. It is read in the same transaction as the upsert, so a concurrent
-        // writer cannot change the answer.
-        const [identity] = await tx
-          .select({ inserted: sql<boolean>`(${agent_configs}.xmax = 0)` })
-          .from(agent_configs)
-          .where(eq(agent_configs.id, row.id))
-          .limit(1);
-        const inserted = identity?.inserted ?? false;
+          .returning({
+            ...getTableColumns(agent_configs),
+            inserted: sql<boolean>`(${agent_configs}.xmax = 0)`,
+          });
         if (row?.is_enabled && data.preserveCodeReviewRepositorySelection) {
           const used = preEnrolled
             ? await committedPreEnrolledTargets(tx, row.id, preEnrolled)
             : undefined;
-          return { retirements: [], row: { ...row, inserted }, predecessor, used };
+          return { retirements: [], row, predecessor, used };
         }
         // A deferred write holds the settlement so the caller can run it inside its forge-binding
         // transaction, committing the `runtime_state` swap and outbox retirements atomically with
@@ -639,19 +629,19 @@ export async function upsertAgentConfigForOwner(
               agentType: data.agentType,
               platform: data.platform,
               row,
-              previous,
+              previous: predecessor,
               workGrantConsent: data.workGrantConsent,
             },
             preEnrolled
           );
           return {
             retirements: undefined,
-            row: { ...row, inserted },
+            row,
             predecessor,
             used: undefined,
           };
         }
-        const retirements = await completeReviewConfigWrite(tx, row, apply, previous);
+        const retirements = await completeReviewConfigWrite(tx, row, apply, predecessor);
         const used = preEnrolled
           ? row
             ? await committedPreEnrolledTargets(tx, row.id, preEnrolled)
@@ -659,7 +649,7 @@ export async function upsertAgentConfigForOwner(
           : undefined;
         return {
           retirements,
-          row: { ...row, inserted },
+          row,
           predecessor,
           used,
         };

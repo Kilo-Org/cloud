@@ -234,6 +234,107 @@ describe('addCacheBreakpoints', () => {
 
     expect(request.body.messages[1].content).toBe('hello');
   });
+
+  test('enumerates each object once without allocating key or value arrays', () => {
+    let ownKeysCalls = 0;
+    const nested = new Proxy(
+      { first: 'a', second: { third: 'b' } },
+      {
+        ownKeys(target) {
+          ownKeysCalls += 1;
+          return Reflect.ownKeys(target);
+        },
+      }
+    );
+    const request = chatRequestWithAssistantField({ metadata: nested });
+    const spies = [
+      jest.spyOn(Object, 'values'),
+      jest.spyOn(Object, 'keys'),
+      jest.spyOn(Object, 'entries'),
+    ];
+    let allocationCalls: number[] = [];
+    try {
+      addCacheBreakpoints(request);
+      allocationCalls = spies.map(spy => spy.mock.calls.length);
+    } finally {
+      for (const spy of spies) {
+        spy.mockRestore();
+      }
+    }
+
+    expect(ownKeysCalls).toBe(1);
+    expect(allocationCalls).toEqual([0, 0, 0]);
+    expect(request.body.messages[1].content).not.toBe('hello');
+  });
+
+  test('stops inspecting object keys as soon as the node budget is reached', () => {
+    const budgetFiller = Array.from({ length: CACHE_CONTROL_NODE_BUDGET - 20 }, () => 'x');
+    const wideTarget: Record<string, string> = {};
+    for (let index = 0; index < 500; index += 1) {
+      wideTarget[`key${index}`] = 'x';
+    }
+    let inspectedKeys = 0;
+    const wideObject = new Proxy(wideTarget, {
+      getOwnPropertyDescriptor(target, property) {
+        if (property !== 'cache_control' && property !== 'prompt_cache_breakpoint') {
+          inspectedKeys += 1;
+        }
+        return Reflect.getOwnPropertyDescriptor(target, property);
+      },
+    });
+    // Stack traversal visits later keys first, so place `budgetFiller` after `wideObject`.
+    const request = chatRequestWithAssistantField({
+      metadata: { wideObject, budgetFiller },
+    });
+
+    addCacheBreakpoints(request);
+
+    expect(request.body.messages[1].content).toBe('hello');
+    expect(inspectedKeys).toBeLessThan(100);
+  });
+
+  test('enforces exact node budget boundaries for plain objects and arrays', () => {
+    const arrayAtBudget = chatRequestWithAssistantField({
+      content: Array.from({ length: CACHE_CONTROL_NODE_BUDGET - 7 }, () => 'x'),
+    });
+    addCacheBreakpoints(arrayAtBudget);
+    expect(arrayAtBudget.body.messages[1].content).not.toBe('hello');
+
+    const arrayOverBudget = chatRequestWithAssistantField({
+      content: Array.from({ length: CACHE_CONTROL_NODE_BUDGET - 6 }, () => 'x'),
+    });
+    addCacheBreakpoints(arrayOverBudget);
+    expect(arrayOverBudget.body.messages[1].content).toBe('hello');
+
+    const objectAtBudgetEntries: Record<string, string> = {};
+    for (let index = 0; index < CACHE_CONTROL_NODE_BUDGET - 8; index += 1) {
+      objectAtBudgetEntries[`key${index}`] = 'x';
+    }
+    const objectAtBudget = chatRequestWithAssistantField({ metadata: objectAtBudgetEntries });
+    addCacheBreakpoints(objectAtBudget);
+    expect(objectAtBudget.body.messages[1].content).not.toBe('hello');
+
+    const objectOverBudgetEntries: Record<string, string> = {
+      ...objectAtBudgetEntries,
+      extra: 'x',
+    };
+    const objectOverBudget = chatRequestWithAssistantField({ metadata: objectOverBudgetEntries });
+    addCacheBreakpoints(objectOverBudget);
+    expect(objectOverBudget.body.messages[1].content).toBe('hello');
+  });
+
+  test('does not count inherited properties toward the node budget', () => {
+    const prototype: Record<string, string> = {};
+    for (let index = 0; index < CACHE_CONTROL_NODE_BUDGET; index += 1) {
+      prototype[`key${index}`] = 'x';
+    }
+    const metadata = Object.create(prototype) as Record<string, unknown>;
+    const request = chatRequestWithAssistantField({ metadata });
+
+    addCacheBreakpoints(request);
+
+    expect(request.body.messages[1].content).not.toBe('hello');
+  });
 });
 
 describe('getMaxTokens and getReasoningEffort for generate_content', () => {

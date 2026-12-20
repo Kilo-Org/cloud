@@ -239,18 +239,16 @@ function containsCacheControl(value: unknown): boolean {
   }
   const pending: object[] = [value];
   let visited = 0;
-  while (pending.length > 0) {
-    const current = pending.pop()!;
+  for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
     visited += 1;
-    let childCount: number;
     if (Array.isArray(current)) {
-      childCount = current.length;
+      const items = current as readonly unknown[];
       // Bounds the queued frontier and, through it, the total visited work. An over-budget
       // payload returns `true` so the caller skips the transformation.
-      if (visited + pending.length + childCount > CACHE_CONTROL_NODE_BUDGET) {
+      if (visited + pending.length + items.length > CACHE_CONTROL_NODE_BUDGET) {
         return true;
       }
-      for (const child of current) {
+      for (const child of items) {
         if (typeof child === 'object' && child !== null) {
           pending.push(child);
         } else {
@@ -265,17 +263,12 @@ function containsCacheControl(value: unknown): boolean {
       ) {
         return true;
       }
-      childCount = 0;
-      for (const key in record) {
-        if (Object.hasOwn(record, key)) {
-          childCount += 1;
-        }
-      }
-      if (visited + pending.length + childCount > CACHE_CONTROL_NODE_BUDGET) {
-        return true;
-      }
+      // Single-pass enumeration bounds per-object work as well as the queued frontier.
       for (const key in record) {
         if (!Object.hasOwn(record, key)) continue;
+        if (visited + pending.length >= CACHE_CONTROL_NODE_BUDGET) {
+          return true;
+        }
         const child = record[key];
         if (typeof child === 'object' && child !== null) {
           pending.push(child);

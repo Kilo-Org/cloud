@@ -549,38 +549,38 @@ export async function startController(env: NodeJS.ProcessEnv = process.env): Pro
   if (!gogInstallFailed) {
     try {
       const migrationResult = await migrateLegacyGoogleCredentialsToBroker({
-      apiKey: env.KILOCODE_API_KEY ?? '',
-      gatewayToken: config.expectedToken,
-      sandboxId: env.KILOCLAW_SANDBOX_ID ?? '',
-      checkinUrl: env.KILOCLAW_CHECKIN_URL ?? '',
-    });
+        apiKey: env.KILOCODE_API_KEY ?? '',
+        gatewayToken: config.expectedToken,
+        sandboxId: env.KILOCLAW_SANDBOX_ID ?? '',
+        checkinUrl: env.KILOCLAW_CHECKIN_URL ?? '',
+      });
 
-    legacyGoogleMigration.attempted = migrationResult.attempted;
-    legacyGoogleMigration.migrated = migrationResult.migrated;
-    legacyGoogleMigration.reason = migrationResult.reason;
+      legacyGoogleMigration.attempted = migrationResult.attempted;
+      legacyGoogleMigration.migrated = migrationResult.migrated;
+      legacyGoogleMigration.reason = migrationResult.reason;
 
-    const enableLegacyFallback =
-      migrationResult.attempted &&
-      !migrationResult.migrated &&
-      migrationResult.reason !== 'no_legacy_account' &&
-      migrationResult.reason !== 'skipped';
+      const enableLegacyFallback =
+        migrationResult.attempted &&
+        !migrationResult.migrated &&
+        migrationResult.reason !== 'no_legacy_account' &&
+        migrationResult.reason !== 'skipped';
 
-    if (enableLegacyFallback) {
+      if (enableLegacyFallback) {
+        process.env.KILOCLAW_GOOGLE_LEGACY_MIGRATION_FAILED = '1';
+        process.env.KILOCLAW_GOOGLE_LEGACY_MIGRATION_REASON = migrationResult.reason;
+        console.warn(
+          `[gog] Legacy Google migration did not complete; enabling gog.real fallback (reason=${migrationResult.reason})`
+        );
+      } else {
+        delete process.env.KILOCLAW_GOOGLE_LEGACY_MIGRATION_FAILED;
+        delete process.env.KILOCLAW_GOOGLE_LEGACY_MIGRATION_REASON;
+      }
+    } catch (err) {
+      legacyGoogleMigration.attempted = true;
+      legacyGoogleMigration.migrated = false;
+      legacyGoogleMigration.reason = 'migration_exception';
       process.env.KILOCLAW_GOOGLE_LEGACY_MIGRATION_FAILED = '1';
-      process.env.KILOCLAW_GOOGLE_LEGACY_MIGRATION_REASON = migrationResult.reason;
-      console.warn(
-        `[gog] Legacy Google migration did not complete; enabling gog.real fallback (reason=${migrationResult.reason})`
-      );
-    } else {
-      delete process.env.KILOCLAW_GOOGLE_LEGACY_MIGRATION_FAILED;
-      delete process.env.KILOCLAW_GOOGLE_LEGACY_MIGRATION_REASON;
-    }
-  } catch (err) {
-    legacyGoogleMigration.attempted = true;
-    legacyGoogleMigration.migrated = false;
-    legacyGoogleMigration.reason = 'migration_exception';
-    process.env.KILOCLAW_GOOGLE_LEGACY_MIGRATION_FAILED = '1';
-    process.env.KILOCLAW_GOOGLE_LEGACY_MIGRATION_REASON = 'migration_exception';
+      process.env.KILOCLAW_GOOGLE_LEGACY_MIGRATION_REASON = 'migration_exception';
       console.error('[gog] Legacy Google migration failed:', err);
     }
   }

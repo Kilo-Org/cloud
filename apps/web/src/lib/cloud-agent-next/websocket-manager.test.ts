@@ -1,3 +1,6 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+
 import {
   createWebSocketManager,
   type ConnectionState,
@@ -504,5 +507,12 @@ describe('cloud-agent-next websocket-manager', () => {
     socketAt(1).simulateClose(1011, 'Host shutting down');
 
     expect(reconnectAttempts).toEqual([1, 2]);
+  });
+});
+
+describe('legacy cloud-agent websocket modules', () => {
+  it('does not keep the superseded cloud-agent websocket implementation', () => {
+    expect(existsSync(join(__dirname, '../cloud-agent/websocket-manager.ts'))).toBe(false);
+    expect(existsSync(join(__dirname, '../cloud-agent/event-normalizer.ts'))).toBe(false);
   });
 });

@@ -104,15 +104,28 @@ export type GitForgeGrantCreation =
   | { kind: 'unavailable' };
 
 /**
- * The user's consent to `request.scopes`, created from the live UTS browser session of exactly
- * `userId` that `headers` carry. A request with an `Authorization` header, a legacy browser
- * session, another user's session or a retired session binding is `denied`.
+ * A verified live UTS browser session of `userId`, able to mint `git-forge` grants from the
+ * request's own consent. The raw session handle stays encapsulated in this closure: callers may
+ * reuse one resolution across several grant requests in the same pass without repeating the
+ * authority, cookie and pepper lookups.
  */
-export async function createGitForgeGrant(
+export type GitForgeGrantSession =
+  | {
+      kind: 'ok';
+      createGrant: (request: { scopes: string[]; org?: string }) => Promise<GitForgeGrantCreation>;
+    }
+  | { kind: 'denied' }
+  | { kind: 'unavailable' };
+
+/**
+ * Validates the live UTS browser session of exactly `userId` that `headers` carry, once. A request
+ * with an `Authorization` header, a legacy browser session, another user's session or a retired
+ * session binding is `denied`.
+ */
+export async function resolveGitForgeGrantSession(
   headers: Headers,
-  userId: string,
-  request: { scopes: string[]; org?: string }
-): Promise<GitForgeGrantCreation> {
+  userId: string
+): Promise<GitForgeGrantSession> {
   const setup = existingBrowserSessionSetup();
   if (!setup) return { kind: 'unavailable' };
   if (headers.has('authorization')) return { kind: 'denied' };
@@ -135,16 +148,37 @@ export async function createGitForgeGrant(
   if (!credential || !isBrowserSessionBindingCurrent(credential.binding, pepper)) {
     return { kind: 'denied' };
   }
-  const answer = await setup.client.createWorkflowGrant(credential.handle, {
-    purpose: 'git-forge',
-    scopes: request.scopes,
-    ...(request.org === undefined ? {} : { org: request.org }),
-  });
-  if (answer.kind === 'ok') return { kind: 'created', grantId: answer.value };
-  return answer.kind === 'invalid_session' ||
-    (answer.kind === 'failed' && answer.httpStatus !== null && answer.httpStatus < 500)
-    ? { kind: 'denied' }
-    : { kind: 'unavailable' };
+  const handle = credential.handle;
+  return {
+    kind: 'ok',
+    createGrant: async request => {
+      const answer = await setup.client.createWorkflowGrant(handle, {
+        purpose: 'git-forge',
+        scopes: request.scopes,
+        ...(request.org === undefined ? {} : { org: request.org }),
+      });
+      if (answer.kind === 'ok') return { kind: 'created', grantId: answer.value };
+      return answer.kind === 'invalid_session' ||
+        (answer.kind === 'failed' && answer.httpStatus !== null && answer.httpStatus < 500)
+        ? { kind: 'denied' }
+        : { kind: 'unavailable' };
+    },
+  };
+}
+
+/**
+ * The user's consent to `request.scopes`, created from the live UTS browser session of exactly
+ * `userId` that `headers` carry. A request with an `Authorization` header, a legacy browser
+ * session, another user's session or a retired session binding is `denied`.
+ */
+export async function createGitForgeGrant(
+  headers: Headers,
+  userId: string,
+  request: { scopes: string[]; org?: string }
+): Promise<GitForgeGrantCreation> {
+  const session = await resolveGitForgeGrantSession(headers, userId);
+  if (session.kind !== 'ok') return session;
+  return session.createGrant(request);
 }
 
 /**

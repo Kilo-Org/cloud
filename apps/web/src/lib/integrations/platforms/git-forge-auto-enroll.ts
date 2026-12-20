@@ -19,7 +19,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getDeferredRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
 import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { createGitForgeGrant } from './git-forge-grants';
+import { resolveGitForgeGrantSession, type GitForgeGrantSession } from './git-forge-grants';
 import {
   BITBUCKET_WORKSPACE_DISCONNECTING_KEY,
   BITBUCKET_WORKSPACE_GRANT_ID_KEY,
@@ -59,7 +59,18 @@ type AutoEnrollContext = {
   deadlineAt: number;
   redis: RedisClient;
   sessionFingerprint: string;
+  grantSession?: Promise<GitForgeGrantSession>;
 };
+
+async function resolvePassGrantSession(context: AutoEnrollContext): Promise<GitForgeGrantSession> {
+  context.grantSession ??= resolveGitForgeGrantSession(context.headers, context.userId);
+  try {
+    return await context.grantSession;
+  } catch (error) {
+    context.grantSession = undefined;
+    throw error;
+  }
+}
 
 /** The whole deferred pass stops starting new items after this budget. */
 const AUTO_ENROLL_BUDGET_MS = 60_000;
@@ -422,7 +433,28 @@ async function enrollBitbucketWorkspace(context: AutoEnrollContext): Promise<Pla
         continue;
       }
       if (Date.now() >= context.deadlineAt) break;
-      const created = await createGitForgeGrant(context.headers, context.userId, {
+      const session = await resolvePassGrantSession(context);
+      if (session.kind === 'denied') {
+        counts.denied += 1;
+        await setBackoff(
+          context.redis,
+          deniedKeys[index] ?? '',
+          DENIED_BACKOFF_SECONDS,
+          session.kind
+        );
+        continue;
+      }
+      if (session.kind !== 'ok') {
+        counts.failed += 1;
+        await setBackoff(
+          context.redis,
+          errorKeys[index] ?? '',
+          ERROR_BACKOFF_SECONDS,
+          session.kind
+        );
+        continue;
+      }
+      const created = await session.createGrant({
         scopes: [BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE],
         org: organizationId,
       });
@@ -603,7 +635,28 @@ async function enrollBitbucketCodeReview(context: AutoEnrollContext): Promise<Pl
         continue;
       }
       if (Date.now() >= context.deadlineAt) break;
-      const created = await createGitForgeGrant(context.headers, context.userId, {
+      const session = await resolvePassGrantSession(context);
+      if (session.kind === 'denied') {
+        counts.denied += 1;
+        await setBackoff(
+          context.redis,
+          deniedKeys[index] ?? '',
+          DENIED_BACKOFF_SECONDS,
+          session.kind
+        );
+        continue;
+      }
+      if (session.kind !== 'ok') {
+        counts.failed += 1;
+        await setBackoff(
+          context.redis,
+          errorKeys[index] ?? '',
+          ERROR_BACKOFF_SECONDS,
+          session.kind
+        );
+        continue;
+      }
+      const created = await session.createGrant({
         scopes: Object.values(BITBUCKET_CODE_REVIEW_SCOPES),
         org: organizationId,
       });

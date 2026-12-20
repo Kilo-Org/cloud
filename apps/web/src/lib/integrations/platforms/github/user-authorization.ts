@@ -175,10 +175,6 @@ export async function exchangeAndStoreGitHubUserAuthorization(input: {
       ).toISOString(),
     },
     input.expected,
-    async () => {
-      const current = await getAuthenticatedGitHubUser(tokens.access_token);
-      if (current.id !== user.id) throw new Error('GitHub authorization identity changed');
-    },
     input.forgeGrantConsent
   );
   if (result.status === 'disconnect_existing_identity_first') {

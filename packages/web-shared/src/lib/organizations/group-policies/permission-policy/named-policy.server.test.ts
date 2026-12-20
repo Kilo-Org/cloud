@@ -27,6 +27,7 @@ import {
   assertNamedPolicyMembersCompatible,
   createNamedOrganizationPolicy,
   deleteNamedOrganizationPolicy,
+  getNamedPolicyDiagnostics,
   getNamedPolicyV2MemberSnapshot,
   listNamedOrganizationPolicies,
   setNamedOrganizationPolicyLink,
@@ -852,6 +853,70 @@ describe('named policy v2 member snapshot', () => {
     expect(unauthorized.error).toBeInstanceOf(TRPCError);
     expect(unauthorized.error).toMatchObject({ code: 'UNAUTHORIZED' });
     expect(unauthorized.selects).toHaveLength(1);
+  });
+
+  it('reports diagnostics from default and group links with parsed policy metadata and lock state', async () => {
+    const access = await createOrganization();
+    const { organizationId } = access;
+    await enableFor(organizationId);
+    const [group] = await addMemberGroups(organizationId, 'Diagnostics group');
+    const [locked, groupPolicy] = await seedPolicies(
+      organizationId,
+      {
+        kind: 'client_configuration',
+        name: 'Locked default',
+        document: { disable_auto_approve: true },
+        restrict_to_organization: true,
+      },
+      {
+        kind: 'agent_permissions',
+        name: 'Group agent policy',
+        document: { tools: { websearch: 'deny' } },
+      }
+    );
+    await db.insert(organization_default_policy_links).values(policyLink(locked));
+    await db
+      .insert(organization_group_policy_links)
+      .values({ ...policyLink(groupPolicy), ...group });
+    const input = { kiloUserId: member };
+    const statements: string[] = [];
+    const countingDb = drizzle(pool, {
+      schema,
+      logger: { logQuery: query => statements.push(query) },
+    });
+    const capture = (callback: (tx: DrizzleTransaction) => Promise<unknown>, config?: unknown) =>
+      countingDb.transaction(callback as never, config as never);
+    const transaction = jest.spyOn(db, 'transaction').mockImplementation(capture as never);
+    let diagnostics: Awaited<ReturnType<typeof getNamedPolicyDiagnostics>>;
+    try {
+      diagnostics = await getNamedPolicyDiagnostics(access, input);
+    } finally {
+      transaction.mockRestore();
+    }
+    const selects = statements.filter(statement => statement.trimStart().startsWith('select'));
+    const namedPolicyReads = selects.filter(statement =>
+      statement.includes('organization_named_policies')
+    );
+    expect(namedPolicyReads).toHaveLength(1);
+    expect(namedPolicyReads[0]).toContain('restrict_to_organization');
+    const snapshot = await getNamedPolicyV2MemberSnapshot({ organizationId, ...input });
+    expect(diagnostics.response).toEqual(snapshot);
+    expect(diagnostics).toMatchObject({
+      organizationLocksEnabled: true,
+      restrictsToOrganization: true,
+      sources: {
+        defaultPolicies: [{ id: locked.id, name: 'Locked default', kind: 'client_configuration' }],
+        groups: [
+          {
+            groupId: group.group_id,
+            groupName: 'Diagnostics group',
+            policies: [
+              { id: groupPolicy.id, name: 'Group agent policy', kind: 'agent_permissions' },
+            ],
+          },
+        ],
+      },
+    });
   });
 
   it('orders anonymous All OS and matching OS layers by policy ID, retaining empty sets and deduplicating only links', async () => {

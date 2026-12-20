@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
 /** Reserved sequence ceiling: hibernation skips unused values rather than reusing them. */
@@ -26,6 +27,10 @@ export const relayCommands = sqliteTable(
   table => [
     uniqueIndex('relay_commands_id_idx').on(table.command_id),
     index('relay_commands_expiry_idx').on(table.status, table.expires_at),
+    index('relay_commands_active_idx')
+      .on(table.expires_at, table.bytes)
+      .where(sql`${table.payload} IS NOT NULL`),
+    index('relay_commands_finished_idx').on(table.finished_at),
   ]
 );
 

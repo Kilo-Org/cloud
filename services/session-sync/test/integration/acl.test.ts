@@ -172,7 +172,9 @@ describe('session creator ACL', () => {
     const now = 1_700_000_000_000;
     await runInDurableObject(stub, (_instance: SessionSyncDO, ctx) => {
       const db = drizzle(ctx.storage);
+      // eslint-disable-next-line drizzle/enforce-delete-with-where
       db.delete(sessionRoles).run();
+      // eslint-disable-next-line drizzle/enforce-delete-with-where
       db.delete(session).run();
       const created = createSession(db, owner, sessionID, now, {
         retention_policy: 'hosted_explicit',

@@ -409,7 +409,6 @@ describe('Session Sync descendant authorization', () => {
     const f = await fixture({
       scopeId: 'synthetic-scope',
       expectedOrganizationId: null,
-      memberRootKiloSessionIds: [],
       memberRoots: [],
     });
     expect(
@@ -421,7 +420,6 @@ describe('Session Sync descendant authorization', () => {
     const f = await fixture({
       scopeId: 'synthetic-scope',
       expectedOrganizationId: null,
-      memberRootKiloSessionIds: [memberRoot],
       memberRoots: [{ kiloSessionId: memberRoot, cloudAgentSessionId: memberCloudSessionId }],
     });
     const statement = postgres({});
@@ -454,7 +452,6 @@ describe('Session Sync descendant authorization', () => {
     const f = await fixture({
       scopeId: 'synthetic-scope',
       expectedOrganizationId: null,
-      memberRootKiloSessionIds: [memberRoot],
       memberRoots: [{ kiloSessionId: memberRoot, cloudAgentSessionId: memberCloudSessionId }],
     });
     postgres({});
@@ -528,8 +525,9 @@ describe('Session Sync descendant authorization', () => {
     const f = await fixture({
       scopeId: 'synthetic-scope',
       expectedOrganizationId: null,
-      memberRootKiloSessionIds: [memberRoot],
-      memberRoots: [],
+      memberRoots: [
+        { kiloSessionId: memberRoot, cloudAgentSessionId: `${memberCloudSessionId}_stale` },
+      ],
     });
     const statements = postgres({
       owner: {
@@ -617,7 +615,6 @@ describe('Session Sync descendant authorization', () => {
     const f = await fixture({
       scopeId: 'synthetic-scope',
       expectedOrganizationId: null,
-      memberRootKiloSessionIds: [memberRoot],
       memberRoots: [{ kiloSessionId: memberRoot, cloudAgentSessionId: memberCloudSessionId }],
     });
     // The runtime id in a manifest entry is client-supplied when its chat is created, so another

@@ -92,13 +92,14 @@ const flush = async (): Promise<void> => {
   });
 };
 
-const change = async (
-  payload: OrgChange = { accountId: 'account-1', organizationId: 'org-1' }
-): Promise<void> => {
+const defaultChange: OrgChange = { accountId: 'account-1', organizationId: 'org-1' };
+
+const change = async (payload: OrgChange = defaultChange): Promise<void> => {
   await act(async () => {
     for (const listener of state.orgListeners) {
       listener(payload);
     }
+    await Promise.resolve();
   });
 };
 
@@ -262,11 +263,8 @@ describe('useOrgGrant active lifecycle', () => {
 
     const first = Promise.withResolvers<StoreRecord | undefined>();
     const second = Promise.withResolvers<StoreRecord | undefined>();
-    let reads = 0;
-    state.readSession = () => {
-      reads++;
-      return reads === 1 ? first.promise : second.promise;
-    };
+    const reads = [first.promise, second.promise];
+    state.readSession = () => Promise.resolve(reads.shift());
     await change();
     await change();
 
@@ -316,6 +314,77 @@ describe('useOrgGrant active lifecycle', () => {
     expect(state.authorizations).toHaveLength(1);
 
     state.readSession = () => Promise.resolve(undefined);
+    await change();
+    await flush();
+    expect(latest?.state).toBe('authorizing');
+    expect(state.authorizations[0]?.signal.aborted).toBe(false);
+
+    authorization.resolve(signedIn('org-1', 'grant-org-1'));
+    await waitFor(() => {
+      expect(latest?.state).toBe('ready');
+      expect(latest?.grant).toStrictEqual({ grantId: 'grant-org-1', subject: 'subject-1' });
+    });
+  });
+
+  it('falls back to missing and allows a recheck when a store read fails after aborting a check', async () => {
+    const check = Promise.withResolvers<UtsOrgSessionStatus>();
+    state.checkSession = () => check.promise;
+    const { rerender } = render(<Probe active organizationId="org-1" />);
+    await flush();
+    expect(state.checks).toHaveLength(1);
+
+    state.readSession = () => Promise.reject(new Error('idb unavailable'));
+    await change();
+    await waitFor(() => {
+      expect(latest?.state).toBe('missing');
+      expect(latest?.grant).toBeNull();
+    });
+    expect(state.checks[0]?.signal.aborted).toBe(true);
+
+    check.resolve(signedIn('org-1', 'grant-stale'));
+    await flush();
+    expect(latest?.state).toBe('missing');
+
+    state.checkSession = () => Promise.resolve(signedIn('org-1', 'grant-retry'));
+    rerender(<Probe active={false} organizationId="org-1" />);
+    await flush();
+    rerender(<Probe active organizationId="org-1" />);
+    await waitFor(() => {
+      expect(latest?.state).toBe('ready');
+      expect(latest?.grant).toStrictEqual({ grantId: 'grant-retry', subject: 'subject-1' });
+    });
+    expect(state.checks).toHaveLength(2);
+  });
+
+  it('clears a ready grant when a store read fails during reconciliation', async () => {
+    state.checkSession = () => Promise.resolve(signedIn('org-1', 'grant-org-1'));
+    render(<Probe active organizationId="org-1" />);
+    await waitFor(() => {
+      expect(latest?.state).toBe('ready');
+    });
+
+    state.readSession = () => Promise.reject(new Error('idb unavailable'));
+    await change();
+    await waitFor(() => {
+      expect(latest?.state).toBe('missing');
+      expect(latest?.grant).toBeNull();
+    });
+  });
+
+  it('keeps an in-flight authorization when a store read fails during reconciliation', async () => {
+    render(<Probe active organizationId="org-1" />);
+    await waitFor(() => {
+      expect(latest?.state).toBe('missing');
+    });
+
+    const authorization = Promise.withResolvers<UtsOrgSessionStatus>();
+    state.authorize = () => authorization.promise;
+    act(() => {
+      latest?.onAuthorize();
+    });
+    await flush();
+
+    state.readSession = () => Promise.reject(new Error('idb unavailable'));
     await change();
     await flush();
     expect(latest?.state).toBe('authorizing');

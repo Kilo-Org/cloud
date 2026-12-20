@@ -8,7 +8,6 @@ import {
   orgSessionChanges,
   readOrgSession,
 } from '@/src/shared/uts-org-session-store';
-import type { OrgSessionRecord } from '@/src/shared/uts-org-session-store';
 import { checkUtsOrgSession, signInUtsOrg } from '@/src/shared/uts-org-session';
 import type { UtsOrgSessionStatus } from '@/src/shared/uts-org-session';
 import type { UtsTarget } from '@/src/shared/uts-target';
@@ -159,29 +158,38 @@ export const useOrgGrant = (
         operationKind.current = null;
       }
       void (async () => {
-        let record: OrgSessionRecord | undefined;
         try {
-          record = await readOrgSession(target.environment, accountId, organizationId);
+          const record = await readOrgSession(target.environment, accountId, organizationId);
+          if (version !== reconcileVersion.current) {
+            return;
+          }
+          if (record?.kind === 'active') {
+            checkedKey.current = identityKey;
+            setResult({
+              grant: { grantId: record.account.grantId, subject: record.account.subject },
+              key: identityKey,
+              state: 'ready',
+            });
+            return;
+          }
+          setResult(previous =>
+            previous.key === identityKey && previous.state === 'authorizing'
+              ? previous
+              : { grant: null, key: identityKey, state: 'missing' }
+          );
         } catch {
-          return;
+          if (version !== reconcileVersion.current) {
+            return;
+          }
+          if (operationKind.current !== 'authorize') {
+            checkedKey.current = null;
+          }
+          setResult(previous =>
+            previous.key === identityKey && previous.state === 'authorizing'
+              ? previous
+              : { grant: null, key: identityKey, state: 'missing' }
+          );
         }
-        if (version !== reconcileVersion.current) {
-          return;
-        }
-        if (record?.kind === 'active') {
-          checkedKey.current = identityKey;
-          setResult({
-            grant: { grantId: record.account.grantId, subject: record.account.subject },
-            key: identityKey,
-            state: 'ready',
-          });
-          return;
-        }
-        setResult(previous =>
-          previous.key === identityKey && previous.state === 'authorizing'
-            ? previous
-            : { grant: null, key: identityKey, state: 'missing' }
-        );
       })();
     };
     const local = onOrgSessionChange(target.environment, onChange);

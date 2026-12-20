@@ -380,7 +380,7 @@ describe('environment-separated organization storage', () => {
     const activeRecord = active as unknown as OrgSessionRecord;
     await writeOrgSession('development', identity, activeRecord);
     await writeOrgSession('development', identity, revoking);
-    await writeOrgSession('development', identity, undefined);
+    await writeOrgSession('development', identity);
     off();
     expect(changes).toStrictEqual([identity, identity, identity]);
   });
@@ -397,13 +397,14 @@ describe('environment-separated organization storage', () => {
       refreshToken,
     };
     const receiver = new BroadcastChannel(utsOrgSessionStore('development'));
-    const received = new Promise(resolve => {
-      receiver.addEventListener('message', event => resolve(event.data));
+    const received = Promise.withResolvers<unknown>();
+    receiver.addEventListener('message', event => {
+      received.resolve(event.data);
     });
     try {
       // eslint-disable-next-line typescript/no-unsafe-type-assertion -- test writes a raw active record without real crypto keys
       await writeOrgSession('development', identity, active as unknown as OrgSessionRecord);
-      await expect(received).resolves.toStrictEqual(identity);
+      await expect(received.promise).resolves.toStrictEqual(identity);
     } finally {
       receiver.close();
     }

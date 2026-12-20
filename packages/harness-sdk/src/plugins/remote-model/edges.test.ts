@@ -2,14 +2,9 @@ import { Effect, Schedule, Stream } from 'effect';
 import { expect, it, vi } from 'vitest';
 import { fakeFetch, sampleRequest, sse } from '../gateway/fake.js';
 import { completionsWire } from '../gateway/wire/completions.js';
-import {
-  isChatCall,
-  isIndexedChatCall,
-  isIndexedMessageCall,
-  isIndexedResponseCall,
-  isMessagesCallStart,
-  isResponsesCallStart,
-} from '../gateway/wire/events.js';
+import { isChatCall, isIndexedChatCall } from '../gateway/wire/events-chat.js';
+import { isIndexedMessageCall, isMessagesCallStart } from '../gateway/wire/events-messages.js';
+import { isIndexedResponseCall, isResponsesCallStart } from '../gateway/wire/events-responses.js';
 import { messagesWire } from '../gateway/wire/messages.js';
 import { responsesWire } from '../gateway/wire/responses.js';
 import { remoteModelClient } from './index.js';
@@ -102,12 +97,12 @@ it('requires index keys on direct-provider call frames while gateway readers acc
   });
 });
 
-it('keeps one canonical schema for shared provider frames and their indexed variants', () => {
+it('keeps one canonical Chat Completions schema for shared frames and their indexed variants', () => {
   const chatContinuation = {
     choices: [{ delta: { tool_calls: [{ function: { arguments: '{"city":' } }] } }],
   };
   expect(isChatCall(chatContinuation)).toBe(true);
-  expect(isIndexedChatCall(chatContinuation)).toBe(false);
+  expect(isIndexedChatCall(chatContinuation)).toBeFalsy();
 
   const indexedChat = {
     choices: [
@@ -116,22 +111,60 @@ it('keeps one canonical schema for shared provider frames and their indexed vari
   };
   expect(isChatCall(indexedChat)).toBe(true);
   expect(isIndexedChatCall(indexedChat)).toBe(true);
+});
 
+it('keeps one canonical Responses schema for shared frames and their indexed variants', () => {
   const responseStart = {
     type: 'response.output_item.added',
     item: { type: 'function_call', call_id: 'call-2', name: 'weather' },
   };
   expect(isResponsesCallStart(responseStart)).toBe(true);
-  expect(isIndexedResponseCall(responseStart)).toBe(false);
+  expect(isIndexedResponseCall(responseStart)).toBeFalsy();
   expect(isIndexedResponseCall({ ...responseStart, output_index: 0 })).toBe(true);
+});
 
+it('keeps one canonical Messages schema for shared frames and their indexed variants', () => {
   const messageStart = {
     type: 'content_block_start',
     content_block: { type: 'tool_use', id: 'call-3', name: 'weather' },
   };
   expect(isMessagesCallStart(messageStart)).toBe(true);
-  expect(isIndexedMessageCall(messageStart)).toBe(false);
+  expect(isIndexedMessageCall(messageStart)).toBeFalsy();
   expect(isIndexedMessageCall({ ...messageStart, index: 0 })).toBe(true);
+});
+
+it('ignores opening arguments and input on gateway frames while indexed call frames validate them', () => {
+  const responseCall = {
+    type: 'response.output_item.added',
+    item: {
+      type: 'function_call',
+      call_id: 'call-2',
+      name: 'weather',
+      arguments: 0,
+    },
+  };
+  expect(responsesWire.toDelta(responseCall)).toEqual({
+    kind: 'callStart',
+    id: 'call-2',
+    name: 'weather',
+  });
+  expect(
+    isIndexedResponseCall({
+      ...responseCall,
+      output_index: 0,
+    })
+  ).toBeFalsy();
+
+  const messageCall = {
+    type: 'content_block_start',
+    content_block: { type: 'tool_use', id: 'call-3', name: 'weather', input: 'not-an-object' },
+  };
+  expect(messagesWire.toDelta(messageCall)).toEqual({
+    kind: 'callStart',
+    id: 'call-3',
+    name: 'weather',
+  });
+  expect(isIndexedMessageCall({ ...messageCall, index: 0 })).toBeFalsy();
 });
 
 it('parses classified Chat Completions frames without re-dispatching through completionsWire.toDelta', () => {

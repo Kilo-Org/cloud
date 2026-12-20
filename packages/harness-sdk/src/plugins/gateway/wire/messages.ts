@@ -15,7 +15,7 @@ import {
   isMessagesStop,
   isMessagesThinking,
   isMessagesUsage,
-} from './events.js';
+} from './events-messages.js';
 
 /**
  * Why this shape says the model stopped. `pause_turn` is not mapped: nothing

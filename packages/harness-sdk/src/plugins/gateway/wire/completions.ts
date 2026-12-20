@@ -10,7 +10,7 @@ import {
   isChatReasoning,
   isChatStop,
   isChatUsage,
-} from './events.js';
+} from './events-chat.js';
 
 const stopReasons: Readonly<Record<string, StopReason>> = {
   stop: 'end',

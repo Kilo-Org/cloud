@@ -4,15 +4,17 @@ import { remoteCompletionsBody } from '../gateway/wire/completions-body.js';
 import {
   type ChatFields,
   type IndexedChatCallEvent,
-  type IndexedResponseCall,
   isChatFields,
   isChatRefusal,
   isIndexedChatCall,
-  isIndexedMessageCall,
+} from '../gateway/wire/events-chat.js';
+import { isIndexedMessageCall } from '../gateway/wire/events-messages.js';
+import {
+  type IndexedResponseCall,
   isIndexedResponseCall,
   isResponsesFailure,
   isResponsesRefusal,
-} from '../gateway/wire/events.js';
+} from '../gateway/wire/events-responses.js';
 import { messagesWire } from '../gateway/wire/messages.js';
 import { responsesWire } from '../gateway/wire/responses.js';
 import { isFailure, type Wire, type WirePart } from '../gateway/wire/wire.js';

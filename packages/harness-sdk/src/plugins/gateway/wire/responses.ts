@@ -13,7 +13,7 @@ import {
   isResponsesModel,
   isResponsesReasoning,
   isResponsesReasoningDone,
-} from './events.js';
+} from './events-responses.js';
 
 /**
  * Why this shape says the model stopped. A finished response says so in its

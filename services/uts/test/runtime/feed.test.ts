@@ -115,20 +115,31 @@ afterEach(() => {
 
 describe('feed objects', () => {
   it('reuses a verified DO token within its acceptance bucket', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now());
     const previous = feedStub(0);
-    // Restart the object so a token verified by another test file cannot mask the count.
+    const auth = fixtureRpcAuth('feed', 'publicKeys');
+    // Warm this instance's verified-token cache before restarting it so a call still reaching
+    // the old instance hits its cache, while the reloaded instance's empty cache verifies.
+    expect((await previous.publicKeys(auth)).status).toBe('ok');
     await runInDurableObject(previous, (_instance, state) => state.abort('test cache reset')).catch(
       () => undefined
     );
-    const now = Date.now();
-    vi.spyOn(Date, 'now').mockReturnValue(now);
     const stub = feedStub(0);
-    const auth = fixtureRpcAuth('feed', 'publicKeys');
+    // The restart lands asynchronously: poll until a call reaches the reloaded instance before
+    // taking the baseline for the reuse assertions.
+    await vi.waitFor(
+      async () => {
+        const before = feedAuth.verifyCalls;
+        expect((await stub.publicKeys(auth)).status).toBe('ok');
+        expect(feedAuth.verifyCalls).toBe(before + 1);
+      },
+      { timeout: 5000, interval: 50 }
+    );
     const before = feedAuth.verifyCalls;
     expect((await stub.publicKeys(auth)).status).toBe('ok');
-    expect(feedAuth.verifyCalls).toBe(before + 1);
+    expect(feedAuth.verifyCalls).toBe(before);
     expect((await stub.publicKeys(auth)).status).toBe('ok');
-    expect(feedAuth.verifyCalls).toBe(before + 1);
+    expect(feedAuth.verifyCalls).toBe(before);
   });
 
   it('publish two keys each under their own feed kid, kept across a restart', async () => {

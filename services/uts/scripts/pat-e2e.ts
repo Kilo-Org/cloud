@@ -25,10 +25,10 @@ import {
   KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_ENDPOINTS,
 } from '@kilocode/uts-contracts';
-import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import pg from 'pg';
 import { z } from 'zod';
 import { isLoopbackHost } from './connection';
+import { dpopKey } from './dpop';
 import { lookupInferencePatId } from './e2e-store';
 
 const base = z.url().parse(process.env.UTS_E2E_BASE_URL);
@@ -72,21 +72,11 @@ function claimsOf(accessToken: string) {
  * handed out a code; `refresh` mints again from the grant with a new proof of the same key.
  */
 async function cliGrant(scope: string, org: string | null) {
-  const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
-  const jwk = await exportJWK(publicKey);
-  const proof = () =>
-    new SignJWT({
-      jti: randomUUID(),
-      htm: 'POST',
-      htu: `${issuer}/token`,
-      iat: Math.floor(Date.now() / 1000),
-    })
-      .setProtectedHeader({ alg: 'EdDSA', typ: 'dpop+jwt', jwk })
-      .sign(privateKey);
+  const key = await dpopKey({ issuer });
   const post = async (form: Record<string, string>) => {
     const response = await fetch(new URL('token', base), {
       method: 'POST',
-      headers: { DPoP: await proof() },
+      headers: { DPoP: await key.proof() },
       body: new URLSearchParams({ client_id: 'kilo-cli', ...form }),
     });
     const body: unknown = await response.json();
@@ -113,7 +103,7 @@ async function cliGrant(scope: string, org: string | null) {
     code_challenge: createHash('sha256').update(verifier).digest('base64url'),
     code_challenge_method: 'S256',
     scope,
-    dpop_jkt: await calculateJwkThumbprint(jwk, 'sha256'),
+    dpop_jkt: key.jkt,
     ...(org === null ? {} : { org }),
   })) {
     url.searchParams.set(name, value);

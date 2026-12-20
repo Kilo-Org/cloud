@@ -28,17 +28,10 @@ import {
   httpsFeedSources,
   type RevocationListWire,
 } from '@kilocode/uts-contracts';
-import {
-  SignJWT,
-  calculateJwkThumbprint,
-  compactVerify,
-  decodeProtectedHeader,
-  exportJWK,
-  generateKeyPair,
-  importJWK,
-} from 'jose';
+import { compactVerify, decodeProtectedHeader, importJWK } from 'jose';
 import pg from 'pg';
 import { z } from 'zod';
+import { dpopKey } from './dpop';
 import { localDatabaseUrl } from './e2e-store';
 import { startFakeSts } from './fake-sts';
 
@@ -105,26 +98,9 @@ async function until(found: (opened: Opened) => boolean, limitS: number): Promis
   return null;
 }
 
-async function dpop() {
-  const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
-  const jwk = await exportJWK(publicKey);
-  return {
-    jkt: await calculateJwkThumbprint(jwk, 'sha256'),
-    proof: (path: string) =>
-      new SignJWT({
-        jti: randomUUID(),
-        htm: 'POST',
-        htu: `${issuer}${path}`,
-        iat: Math.floor(Date.now() / 1000),
-      })
-        .setProtectedHeader({ alg: 'EdDSA', typ: 'dpop+jwt', jwk })
-        .sign(privateKey),
-  };
-}
-
 /** A first-party grant through the development sign-in; answers its refresh token and grant id. */
 async function firstPartyGrant(): Promise<{ refreshToken: string; grantId: string }> {
-  const device = await dpop();
+  const device = await dpopKey({ issuer });
   const verifier = randomBytes(32).toString('base64url');
   const authorize = new URL('authorize', base);
   for (const [name, value] of Object.entries({

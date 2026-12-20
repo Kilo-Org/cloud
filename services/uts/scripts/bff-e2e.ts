@@ -54,6 +54,7 @@ import {
 } from 'jose';
 import pg from 'pg';
 import { z } from 'zod';
+import { dpopKey } from './dpop';
 import { localDatabaseUrl } from './e2e-store';
 
 const adminUrl = localDatabaseUrl('UTS_E2E_ADMIN_URL').toString();
@@ -65,7 +66,6 @@ const PORT = z.coerce
   .parse(process.env.UTS_E2E_PORT ?? '9200');
 const base = `http://127.0.0.1:${PORT}`;
 const issuer = UTS_ENDPOINTS.development.issuer;
-const TOKEN_URL = `${issuer}/token`;
 const WEB_REDIRECT = 'http://localhost:3000/api/auth/uts/callback';
 const CLI_REDIRECT = 'http://127.0.0.1:4100/callback';
 const MOBILE_REDIRECT = 'com.kilocode.kiloapp:/oauth/callback';
@@ -275,18 +275,6 @@ async function webSessionOf(authorization: WebAuthorization) {
 // ---------------------------------------------------------------------------------------------
 // CLI and mobile grants of the same account, DPoP-bound.
 
-async function dpop() {
-  const { publicKey, privateKey } = await generateKeyPair('ES256', { extractable: true });
-  const jwk = await exportJWK(publicKey);
-  return {
-    jkt: await calculateJwkThumbprint(jwk, 'sha256'),
-    proof: () =>
-      new SignJWT({ jti: randomUUID(), htm: 'POST', htu: TOKEN_URL, iat: now() })
-        .setProtectedHeader({ alg: 'ES256', typ: 'dpop+jwt', jwk })
-        .sign(privateKey),
-  };
-}
-
 const DeviceTokenSchema = z.looseObject({ access_token: z.string(), refresh_token: z.string() });
 type DeviceGrant = {
   clientId: string;
@@ -297,7 +285,7 @@ type DeviceGrant = {
 
 async function deviceGrant(clientId: 'kilo-cli' | 'kilo-mobile'): Promise<DeviceGrant> {
   const verifier = keep(randomBytes(32).toString('base64url'));
-  const key = await dpop();
+  const key = await dpopKey({ issuer, alg: 'ES256' });
   const redirect = clientId === 'kilo-cli' ? CLI_REDIRECT : MOBILE_REDIRECT;
   const url = new URL('/authorize', base);
   for (const [name, value] of Object.entries({

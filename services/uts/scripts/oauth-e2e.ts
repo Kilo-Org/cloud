@@ -17,7 +17,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { request } from 'node:http';
 import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
-import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import pg from 'pg';
 import { z } from 'zod';
 import { maintainRows } from '../src/audit/outbox';
@@ -25,6 +24,7 @@ import { IdentityStore } from '../src/db/client';
 import { identityStoreGrants } from '../src/grants/store';
 import { devOrgsDirectory, devSsoAuthority } from '../src/sso-authority/dev-resolver';
 import { isLoopbackHost } from './connection';
+import { dpopKey } from './dpop';
 
 const base = z.url().parse(process.env.UTS_E2E_BASE_URL);
 const adminUrl = z.url().parse(process.env.UTS_E2E_ADMIN_URL);
@@ -62,23 +62,6 @@ function jtiOf(token: string): string {
   secrets.push(token);
   const payload: unknown = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
   return z.object({ jti: z.string() }).parse(payload).jti;
-}
-
-async function dpop() {
-  const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
-  const jwk = await exportJWK(publicKey);
-  return {
-    jkt: await calculateJwkThumbprint(jwk, 'sha256'),
-    proof: (path: string) =>
-      new SignJWT({
-        jti: randomUUID(),
-        htm: 'POST',
-        htu: `${issuer}${path}`,
-        iat: Math.floor(Date.now() / 1000),
-      })
-        .setProtectedHeader({ alg: 'EdDSA', typ: 'dpop+jwt', jwk })
-        .sign(privateKey),
-  };
 }
 
 async function post(
@@ -193,7 +176,7 @@ async function main() {
   ).rows[0].id;
 
   // First party: code with PKCE and a DPoP key, token, refresh.
-  const device = await dpop();
+  const device = await dpopKey({ issuer });
   const verifier = randomBytes(32).toString('base64url');
   const challenge = sha256(verifier).toString('base64url');
   const code = await authorize({
@@ -240,7 +223,7 @@ async function main() {
     status: refreshed.status,
     jtis: TokenSchema.parse(refreshed.body).issued_tokens.map(token => jtiOf(token.access_token)),
   });
-  const otherKey = await dpop();
+  const otherKey = await dpopKey({ issuer });
   const stolen = await post(
     '/token',
     { grant_type: 'refresh_token', refresh_token: grant, client_id: 'kilo-cli' },

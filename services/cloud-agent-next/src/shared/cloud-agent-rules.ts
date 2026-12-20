@@ -11,6 +11,11 @@ import {
 const COMMAND_TIMEOUT_BUFFER_MS = 30_000;
 const MIB = 1024 * 1024;
 
+/** Shared built-in rules path and reserved instruction name. */
+export const CLOUD_AGENT_RULES_DIRECTORY_SEGMENTS = ['.kilocode', 'rules'] as const;
+export const CLOUD_AGENT_RULES_FILENAME = 'cloud-agent.md';
+export const CLOUD_AGENT_RULES_INSTRUCTION_NAME = 'cloud-agent';
+
 function formatDuration(ms: number): string {
   const totalSeconds = Math.max(0, Math.round(ms / 1000));
   const minutes = Math.floor(totalSeconds / 60);

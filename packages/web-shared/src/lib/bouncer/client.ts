@@ -11,6 +11,8 @@ import {
   BOUNCER_SIGNUP_WAIT,
   bouncerAuthHeaders,
   bouncerTokenRefused,
+  primeBouncerAuth,
+  BOUNCER_STS_ORIGIN,
   type BouncerAuthHeaders,
   type BouncerTokenRefusal,
   type BouncerTokenWait,
@@ -741,6 +743,19 @@ async function post(
 const CREDIT_EVENT_PATH = '/api/v2/credit-event';
 const USAGE_EVENT_PATH = '/api/v1/usage-event';
 const DECIDE_PATH = '/api/v1/decide';
+let checkedBouncerUrl: typeof BOUNCER_URL | undefined;
+let productionOrigin = false;
+
+export function primeBouncerDecide(): void {
+  if (process.env.VERCEL_ENV !== 'production' || !bouncerEnabledForDeployment()) return;
+  if (checkedBouncerUrl !== BOUNCER_URL) {
+    checkedBouncerUrl = BOUNCER_URL;
+    productionOrigin =
+      parseInternalServiceEndpoint(BOUNCER_URL, DECIDE_PATH)?.origin === BOUNCER_STS_ORIGIN;
+  }
+  if (productionOrigin) primeBouncerAuth('bouncer:decide');
+}
+
 const CHARGE_DECIDE_PATH = '/api/v1/charge-decide';
 const SIGNUP_DECIDE_PATH = '/api/v1/signup-decide';
 const RELEASE_PATH = '/api/v1/release';

@@ -15,6 +15,12 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import { gatewayAccountRateLimitRejection } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
 import { startBouncerDecide } from '@kilocode/web-shared/lib/bouncer/inference';
+import { primeBouncerDecide } from '@kilocode/web-shared/lib/bouncer/client';
+
+jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/bouncer/client'),
+  primeBouncerDecide: jest.fn(),
+}));
 
 jest.mock('./gateway-bearer', () => ({
   getGatewayUserFromAuth: jest.fn(),
@@ -180,6 +186,7 @@ beforeEach(() => {
 
 test('requires a bearer and stops on an org refusal before quota, routing or billing', async () => {
   expect((await handleAutoRoutingPreview(request(undefined, ''))).status).toBe(401);
+  expect(primeBouncerDecide).not.toHaveBeenCalled();
   expect(auth).not.toHaveBeenCalled();
   auth.mockResolvedValue({
     user: null,
@@ -202,6 +209,10 @@ test('runs the existing flood limit with the resolved bearer before account or b
   const req = request({ invalid: true });
 
   expect((await handleAutoRoutingPreview(req)).status).toBe(429);
+  expect(jest.mocked(primeBouncerDecide).mock.invocationCallOrder[0]).toBeLessThan(
+    resolveBearer.mock.invocationCallOrder[0]
+  );
+  expect(decide).not.toHaveBeenCalled();
   expect(floodLimit).toHaveBeenCalledWith(req, undefined, bearer);
   expect(auth).not.toHaveBeenCalled();
   expect(getRedis).not.toHaveBeenCalled();

@@ -1583,6 +1583,30 @@ describe('a preview or staging deployment with BOUNCER_URL set', () => {
     }
   );
 
+  it('primes only the production decide token without sending a verdict request', () => {
+    const { primeBouncerDecide } = jest.requireActual<typeof BouncerClient>(
+      '@kilocode/web-shared/lib/bouncer/client'
+    );
+    const prime = jest.fn<BouncerAuth['prime']>();
+    globalThis.__kilocodeBouncerAuth = { headers: async () => ({}), refused: jest.fn(), prime };
+    mockConfigState.bouncerUrl = 'https://bouncer.kiloapps.io/';
+    process.env.VERCEL_ENV = 'preview';
+    primeBouncerDecide();
+    process.env.VERCEL_ENV = 'development';
+    primeBouncerDecide();
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    expect(prime).not.toHaveBeenCalled();
+    primeBouncerDecide();
+    expect(prime).toHaveBeenCalledWith('bouncer:decide');
+    mockConfigState.bouncerUrl = 'https://bouncer.kiloapps.io.example.com';
+    primeBouncerDecide();
+    mockConfigState.bouncerUrl = null;
+    primeBouncerDecide();
+    expect(prime).toHaveBeenCalledTimes(1);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
   it('still calls Bouncer on Vercel production', async () => {
     process.env.VERCEL_ENV = 'production';
     process.env.VERCEL_TARGET_ENV = 'production';

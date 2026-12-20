@@ -1,4 +1,5 @@
 import { type NextResponse as NextResponseType } from 'next/server';
+import { primeBouncerDecide } from '@kilocode/web-shared/lib/bouncer/client';
 import { after, type NextRequest } from 'next/server';
 import { ensureAnthropicUserProfile } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/ensure';
 import {
@@ -202,6 +203,7 @@ export async function handleLlmProxyRequest(
         : path.kind === 'responses'
           ? 'responses'
           : 'other-chat';
+  primeBouncerDecide();
   const gatewayBearer = benchmark
     ? undefined
     : await resolveGatewayBearer(request.headers, bearerRoute);

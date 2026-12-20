@@ -213,6 +213,57 @@ describe('handleCliV1Blobs', () => {
     expect(remainingSessions).toHaveLength(0);
   });
 
+  it('batches shared-session and session deletes for one loaded chunk', async () => {
+    const user = await insertTestUser();
+
+    await db.insert(sharedCliSessions).values([
+      { kilo_user_id: user.id, shared_state: 'public', pending_copy_ids: [] },
+      { kilo_user_id: user.id, shared_state: 'public', pending_copy_ids: [] },
+    ]);
+    await db.insert(cliSessions).values([
+      { kilo_user_id: user.id, title: 'Session 1', created_on_platform: 'vscode' },
+      { kilo_user_id: user.id, title: 'Session 2', created_on_platform: 'vscode' },
+      { kilo_user_id: user.id, title: 'Session 3', created_on_platform: 'vscode' },
+    ]);
+
+    const deleteSpy = jest.spyOn(db, 'delete');
+    const transactionSpy = jest.spyOn(db, 'transaction');
+
+    try {
+      const outcome = await handleCliV1Blobs({
+        request: { user_id: user.id } as UserDeletionRequest,
+        step: {
+          step_key: UserDeletionStepKey.CliV1Blobs,
+          status: UserDeletionStepStatus.Running,
+          progress_json: {},
+        } as UserDeletionStep,
+        context: handlerContext(),
+      });
+
+      expect(outcome).toEqual({
+        kind: 'succeeded',
+        progress: { processed_count: 5 },
+      });
+      expect(transactionSpy).toHaveBeenCalledTimes(1);
+      expect(deleteSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      deleteSpy.mockRestore();
+      transactionSpy.mockRestore();
+    }
+
+    const remainingShared = await db
+      .select()
+      .from(sharedCliSessions)
+      .where(eq(sharedCliSessions.kilo_user_id, user.id));
+    expect(remainingShared).toHaveLength(0);
+
+    const remainingSessions = await db
+      .select()
+      .from(cliSessions)
+      .where(eq(cliSessions.kilo_user_id, user.id));
+    expect(remainingSessions).toHaveLength(0);
+  });
+
   it('deletes shared session copy targets added concurrently before deleting the row', async () => {
     const user = await insertTestUser();
 

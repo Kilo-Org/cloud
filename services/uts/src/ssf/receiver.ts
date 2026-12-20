@@ -10,7 +10,7 @@ import { anonymousWriter, requestNetwork } from '../signin/network';
 import { RETRY_AFTER_SECONDS } from '../subjects/operations';
 import { SSF_SIGNAL } from '../subjects/revoke-store';
 import type { OperationInput, OperationRow } from '../subjects/store';
-import { type Window, windowRetryAfter } from '../windows';
+import { peekWindowRetryAfter, type Window, windowRetryAfter } from '../windows';
 import type { SsfTransmitter } from './config';
 import {
   CAEP_ASSURANCE_LEVEL_CHANGE,
@@ -44,7 +44,6 @@ const MAX_SET_BYTES = 64 * 1024;
  * retryable failures never count.
  */
 const REFUSALS_PER_MINUTE = 30;
-const WINDOW_MS = 60_000;
 const SESSION_OPERATIONS = ['end-browser-sessions', 'end-device-sessions'] as const;
 
 /** How a subject names its accounts: a provider subject, or a lower-case verified address. */
@@ -286,14 +285,6 @@ async function endSessions(
   }
 }
 
-/** The seconds until the writer's refusal window ends once it is spent; null while it is not. */
-function refusalRetryAfter(refusals: Map<string, Window>, writer: string, now: number) {
-  const current = refusals.get(writer);
-  if (current === undefined || now - current.startedAt >= WINDOW_MS) return null;
-  if (current.count < REFUSALS_PER_MINUTE) return null;
-  return Math.min(60, Math.max(1, Math.ceil((current.startedAt + WINDOW_MS - now) / 1000)));
-}
-
 /**
  * `POST /ssf/events`: one SET by RFC 8935 push delivery. A writer that spent its refusals waits
  * before its next SET is read; every `400` answer spends one.
@@ -303,7 +294,7 @@ export async function handleSsfEvents(request: Request, deps: SsfDeps): Promise<
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
   const writer = anonymousWriter(requestNetwork(request).clientIp) ?? 'unknown';
-  const retryAfter = refusalRetryAfter(deps.refusals, writer, Date.now());
+  const retryAfter = peekWindowRetryAfter(deps.refusals, REFUSALS_PER_MINUTE, writer, Date.now());
   // No log line here: a throttled flood must not become a log flood.
   if (retryAfter !== null) {
     return jsonResponse(

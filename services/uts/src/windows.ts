@@ -15,6 +15,22 @@ function readOrderState(open: Map<string, Window>): number {
   return state === undefined ? Number.NaN : state;
 }
 
+/**
+ * The seconds until a writer's refusal window ends once it is spent; null while it is not.
+ * Read-only: unlike `windowRetryAfter`, it never inserts, deletes, or increments entries.
+ */
+export function peekWindowRetryAfter(
+  open: Map<string, Window>,
+  maximum: number,
+  key: string,
+  now: number
+): number | null {
+  const current = open.get(key);
+  if (current === undefined || now - current.startedAt >= WINDOW_MS) return null;
+  if (current.count < maximum) return null;
+  return Math.min(60, Math.max(1, Math.ceil((current.startedAt + WINDOW_MS - now) / 1000)));
+}
+
 export function windowRetryAfter(
   open: Map<string, Window>,
   maximum: number,

@@ -4,6 +4,7 @@ import {
   signerOfTokenKid,
   UTS_ENDPOINTS,
   UTS_SIGNER_COUNT,
+  withRpcResult,
 } from '@kilocode/uts-contracts';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -60,15 +61,17 @@ describe('SignerKeys entrypoint reads', () => {
       answer: z.strictObject({ signers: z.array(z.unknown()) }),
     });
     const result: unknown = await env.FEED_MINT.signerKeys();
-    const previous = PreviousReleaseRead.safeParse(result);
-    if (typeof result === 'object' && result !== null && Symbol.dispose in result) {
-      const dispose = result[Symbol.dispose];
-      if (typeof dispose === 'function') dispose.call(result);
-    }
-    expect(previous.success).toBe(true);
+    expect(withRpcResult(result, raw => PreviousReleaseRead.safeParse(raw)).success).toBe(true);
     const asked = await readSignerKeys(env.FEED_MINT, { feeds: true });
     if (asked.status !== 'answered') throw new Error(`answered ${asked.status}`);
     expect(asked.answer.feeds).toHaveLength(2);
+  });
+
+  it('disposes an RPC result that fails validation', async () => {
+    const dispose = vi.fn();
+    const binding = { signerKeys: async () => ({ [Symbol.dispose]: dispose }) };
+    await expect(readSignerKeys(binding)).rejects.toThrow();
+    expect(dispose).toHaveBeenCalledOnce();
   });
 
   it('answers the feed caller with every signer exactly once, each read now', async () => {

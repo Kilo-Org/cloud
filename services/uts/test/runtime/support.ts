@@ -4,6 +4,7 @@ import {
   SignerKeysReadSchema,
   UTS_SIGNER_COUNT,
   UtsJwksSchema,
+  withRpcResult,
   type SignerKeysAnswer,
   type SignerKeysBinding,
   type SignerKeysRead,
@@ -140,13 +141,7 @@ export async function readSignerKeys(
   binding: SignerKeysBinding = env.FEED_MINT,
   request: SignerKeysRequest = { feeds: true }
 ): Promise<SignerKeysRead> {
-  const result = await binding.signerKeys(request);
-  const read = SignerKeysReadSchema.parse(result);
-  if (typeof result === 'object' && result !== null && Symbol.dispose in result) {
-    const dispose = result[Symbol.dispose];
-    if (typeof dispose === 'function') dispose.call(result);
-  }
-  return read;
+  return withRpcResult(await binding.signerKeys(request), raw => SignerKeysReadSchema.parse(raw));
 }
 
 /** The answer the feed caller gets; any refusal fails the test. */

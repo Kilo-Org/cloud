@@ -1,10 +1,15 @@
 import {
+  AUDIT_QUEUES,
+  CREDENTIAL_ISSUANCE_QUEUES,
   INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX,
   INTERNAL_READ_PROXY_AUDIT_SOURCE_PREFIX,
   INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX,
+  auditDeadLetterQueue,
   internalReadProxyAuditSource,
   isInternalReadProxyAuditEvent,
+  isInternalReadProxyAuditQueueName,
   isValidInternalReadProxyStreamRest,
+  stripAuditDeadLetterSuffix,
   type AuditBatch,
 } from '@kilocode/sts-contracts';
 import type { AuditEnvironment } from '../env';
@@ -14,6 +19,8 @@ import {
   CREDENTIAL_ISSUANCE_TYPE,
   isCredentialIssuanceReceipt,
 } from './credential-issuance';
+
+export { CREDENTIAL_ISSUANCE_QUEUES };
 
 /**
  * A queue message carries no producer identity, so the queue names it: each producer has its own
@@ -37,19 +44,6 @@ type Producer = {
   deployment: AuditEnvironment;
 };
 
-const DLQ_SUFFIX = '-dlq';
-
-export const CREDENTIAL_ISSUANCE_QUEUES = {
-  production: {
-    web: 'kilo-audit-credential-issuance-web',
-    uts: 'kilo-audit-credential-issuance-uts',
-  },
-  development: {
-    web: 'kilo-audit-credential-issuance-web-local',
-    uts: 'kilo-audit-credential-issuance-uts-local',
-  },
-} as const;
-
 type ReceiptQueue = { producer: 'web' | 'uts'; deployment: AuditEnvironment };
 const RECEIPT_QUEUES = new Map<string, ReceiptQueue>();
 for (const deployment of ['production', 'development'] as const) {
@@ -57,7 +51,7 @@ for (const deployment of ['production', 'development'] as const) {
     const queue = CREDENTIAL_ISSUANCE_QUEUES[deployment][producer];
     const identity = { producer, deployment };
     RECEIPT_QUEUES.set(queue, identity);
-    RECEIPT_QUEUES.set(`${queue}${DLQ_SUFFIX}`, identity);
+    RECEIPT_QUEUES.set(auditDeadLetterQueue(queue), identity);
   }
 }
 
@@ -84,8 +78,6 @@ export function isCredentialIssuanceDelivery(queue: string, batch: unknown): boo
   );
 }
 
-const INTERNAL_READ_PROXY_QUEUE_PREFIX = 'kilo-audit-internal-read-proxy';
-
 function hasProxyMarker(event: unknown): boolean {
   return (
     typeof event === 'object' &&
@@ -104,12 +96,7 @@ function hasProxyMarker(event: unknown): boolean {
  * bytes) in the immutable archive, matching credential-issuance quarantine hygiene.
  */
 export function isInternalReadProxyDelivery(queue: string, batch: unknown): boolean {
-  if (
-    queue === INTERNAL_READ_PROXY_QUEUE_PREFIX ||
-    queue.startsWith(`${INTERNAL_READ_PROXY_QUEUE_PREFIX}-`)
-  ) {
-    return true;
-  }
+  if (isInternalReadProxyAuditQueueName(queue)) return true;
   if (typeof batch !== 'object' || batch === null) return false;
   return (
     ('stream' in batch &&
@@ -121,18 +108,30 @@ export function isInternalReadProxyDelivery(queue: string, batch: unknown): bool
 }
 
 const QUEUE_PRODUCERS: ReadonlyMap<string, Producer> = new Map([
-  ['kilo-audit', { kind: 'sts', environment: 'production', deployment: 'production' }],
-  ['kilo-audit-local', { kind: 'sts', environment: 'development', deployment: 'development' }],
-  ['kilo-audit-uts', { kind: 'uts', environment: 'production', deployment: 'production' }],
+  [
+    AUDIT_QUEUES.sts.production,
+    { kind: 'sts', environment: 'production', deployment: 'production' },
+  ],
+  [
+    AUDIT_QUEUES.sts.development,
+    { kind: 'sts', environment: 'development', deployment: 'development' },
+  ],
+  [
+    AUDIT_QUEUES.uts.production,
+    { kind: 'uts', environment: 'production', deployment: 'production' },
+  ],
   // The local UTS runs as `development` (`services/uts/wrangler.dev.jsonc`) and names that
   // environment in its streams and sources.
-  ['kilo-audit-uts-local', { kind: 'uts', environment: 'development', deployment: 'development' }],
   [
-    'kilo-audit-internal-read-proxy',
+    AUDIT_QUEUES.uts.development,
+    { kind: 'uts', environment: 'development', deployment: 'development' },
+  ],
+  [
+    AUDIT_QUEUES['internal-read-proxy'].production,
     { kind: 'internal-read-proxy', environment: 'production', deployment: 'production' },
   ],
   [
-    'kilo-audit-internal-read-proxy-local',
+    AUDIT_QUEUES['internal-read-proxy'].development,
     { kind: 'internal-read-proxy', environment: 'development', deployment: 'development' },
   ],
 ]);
@@ -170,9 +169,7 @@ export function streamRefusal(
       ? null
       : 'invalid_credential_issuance_receipt';
   }
-  const producer = QUEUE_PRODUCERS.get(
-    queue.endsWith(DLQ_SUFFIX) ? queue.slice(0, -DLQ_SUFFIX.length) : queue
-  );
+  const producer = QUEUE_PRODUCERS.get(stripAuditDeadLetterSuffix(queue));
   if (producer === undefined) return 'queue_not_allowed';
   if (producer.kind === 'internal-read-proxy' && deployment !== producer.deployment) {
     return 'environment_mismatch';

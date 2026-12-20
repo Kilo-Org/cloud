@@ -22,6 +22,7 @@ const kinds: Readonly<Record<number, string>> = {
   503: 'Unavailable',
   504: 'Unavailable',
 };
+const retryableStatuses = new Set([429, 502, 503, 504]);
 
 export class SandboxError extends Error {
   constructor(
@@ -326,14 +327,12 @@ async function httpError(response: Response, op: Operation): Promise<SandboxErro
       retryAfterMs
     );
   }
-  const status = response.status;
-  const retryable = status === 429 || status === 502 || status === 503 || status === 504;
   return new SandboxError(
-    `Sandbox API returned HTTP ${status}.`,
-    kinds[status] ?? 'HttpError',
+    `Sandbox API returned HTTP ${response.status}.`,
+    kinds[response.status] ?? 'HttpError',
     'http_error',
-    status,
-    retryable,
+    response.status,
+    retryableStatuses.has(response.status),
     null,
     retryAfterMs
   );
@@ -461,7 +460,7 @@ export function createTransport(options: ClientOptions) {
           !isWakeRefusal(error) &&
           (error.code === 'network_error' ||
             error.code === 'idempotency_in_progress' ||
-            [429, 502, 503, 504].includes(error.status ?? 0));
+            retryableStatuses.has(error.status ?? 0));
         if (!safe || !retry || attempt >= 3) throw error;
         await op.sleep(error.retryAfterMs ?? 250 * (attempt + 1));
       }

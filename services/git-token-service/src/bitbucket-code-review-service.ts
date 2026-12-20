@@ -1,4 +1,7 @@
-import { hasRequiredBitbucketWorkspaceAccessTokenScopes } from '@kilocode/worker-utils';
+import {
+  hasRequiredBitbucketWorkspaceAccessTokenScopes,
+  isBitbucketCodeReviewSummaryBody,
+} from '@kilocode/worker-utils';
 import { z } from 'zod';
 import {
   BitbucketWorkspaceAccessTokenAuthorizationService,
@@ -22,12 +25,10 @@ const BITBUCKET_MAX_COMMENTS = 1_000;
 const BITBUCKET_COMMENT_PAGE_MAX_BYTES = 1_024 * 1_024;
 /**
  * The Code Reviewer summary is the durable top-level comment the sandbox CLI
- * writes as the workspace access token account. These are the same body and
- * author checks the CLI applies to its own summary (bitbucket-review-cli.ts),
- * so the read layer accepts exactly the comment the write layer owns.
+ * writes as the workspace access token account. The body predicate and author
+ * check match the CLI's own summary (isBitbucketCodeReviewSummaryBody), so the
+ * read layer accepts exactly the comment the write layer owns.
  */
-const BITBUCKET_SUMMARY_HEADING = '## Code Review Summary';
-const BITBUCKET_LEGACY_SUMMARY_MARKER = '<!-- kilo-review:bitbucket:pr:';
 const BITBUCKET_SUMMARY_AUTHOR_KIND = 'workspace_access_token';
 
 export const BITBUCKET_CODE_REVIEW_WEBHOOK_EVENTS = [
@@ -542,10 +543,7 @@ function classifyBitbucketReviewSummaryComment(
   if (kind !== undefined && kind !== BITBUCKET_SUMMARY_AUTHOR_KIND) return 'not_candidate';
 
   const body = comment.content?.raw;
-  const bodyMatches =
-    typeof body === 'string' &&
-    (body.trimStart().startsWith(BITBUCKET_SUMMARY_HEADING) ||
-      body.includes(BITBUCKET_LEGACY_SUMMARY_MARKER));
+  const bodyMatches = typeof body === 'string' && isBitbucketCodeReviewSummaryBody(body);
 
   if (kind === BITBUCKET_SUMMARY_AUTHOR_KIND) {
     if (typeof body !== 'string') return 'incomplete_candidate';

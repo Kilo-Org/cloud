@@ -20,6 +20,8 @@ beforeAll(async () => {
         'google/gemma-4-31b-it:free',
         'qwen/qwen3.8-27b:free',
         'example/region-restricted',
+        'synthetic/hf',
+        'synthetic/hf:vendor/model',
       ],
     },
   });
@@ -33,10 +35,12 @@ describe('unavailable models', () => {
       'google/gemma-4-31b-it:free',
       'qwen/qwen3.8-27b:free',
       'example/region-restricted',
+      'synthetic/hf',
+      'synthetic/hf:vendor/model',
     ]);
   });
 
-  test('keeps exact matching for request rejection', async () => {
+  test('matches bare and variant-specific unavailable entries', async () => {
     expect(await isUnavailableModel('apodex/apodex-1.1-mini:free')).toBe(true);
     expect(await isUnavailableModel('apodex/apodex-1.1-mini')).toBe(false);
     expect(await isUnavailableModel(AUTO_SMALL_TARGET_MODELS.free)).toBe(true);
@@ -49,12 +53,102 @@ describe('unavailable models', () => {
     expect(await isUnavailableModel('openai/gpt-oss-20b:free')).toBe(false);
   });
 
+  test('blocks OpenRouter variant suffixes on bare unavailable models in both checks', async () => {
+    for (const variant of [
+      'online',
+      'nitro',
+      'floor',
+      'exacto',
+      'free',
+      'thinking',
+      'extended',
+      'free:online',
+      'online:free',
+      'nitro:free:online',
+    ]) {
+      const modelId = `example/region-restricted:${variant}`;
+      expect(await isUnavailableModel(modelId)).toBe(true);
+      expect(await isConfiguredUnavailableModel(modelId)).toBe(true);
+    }
+
+    for (const modelId of [
+      'EXAMPLE/REGION-RESTRICTED',
+      '  example/region-restricted  ',
+      'EXAMPLE/REGION-RESTRICTED:Online',
+      ' example/region-restricted:FREE:NITRO ',
+    ]) {
+      expect(await isUnavailableModel(modelId)).toBe(true);
+      expect(await isConfiguredUnavailableModel(modelId)).toBe(true);
+    }
+  });
+
+  test('blocks chained variants containing a variant-specific unavailable entry', async () => {
+    for (const modelId of [
+      'apodex/apodex-1.1-mini:free:online',
+      'apodex/apodex-1.1-mini:online:free',
+      'apodex/apodex-1.1-mini:free:nitro',
+      'apodex/apodex-1.1-mini:FREE:ONLINE',
+      ' apodex/apodex-1.1-mini:free:nitro ',
+    ]) {
+      expect(await isUnavailableModel(modelId)).toBe(true);
+      expect(await isConfiguredUnavailableModel(modelId)).toBe(true);
+    }
+
+    for (const modelId of [
+      'apodex/apodex-1.1-mini',
+      'apodex/apodex-1.1-mini:online',
+      'apodex/apodex-1.1-mini:nitro',
+    ]) {
+      expect(await isUnavailableModel(modelId)).toBe(false);
+      expect(await isConfiguredUnavailableModel(modelId)).toBe(false);
+    }
+  });
+
+  test("rejects Auto Small's internal free fallback and chained variants", async () => {
+    for (const modelId of [
+      AUTO_SMALL_TARGET_MODELS.free,
+      `${AUTO_SMALL_TARGET_MODELS.free}:online`,
+      `${AUTO_SMALL_TARGET_MODELS.free}:online:nitro`,
+    ]) {
+      expect(await isUnavailableModel(modelId)).toBe(true);
+      expect(await isConfiguredUnavailableModel(modelId)).toBe(false);
+    }
+
+    expect(await isUnavailableModel(AUTO_SMALL_TARGET_MODELS.paid)).toBe(false);
+    expect(await isUnavailableModel(`${AUTO_SMALL_TARGET_MODELS.paid}:online`)).toBe(false);
+    expect(await isConfiguredUnavailableModel(`${AUTO_SMALL_TARGET_MODELS.paid}:online`)).toBe(
+      false
+    );
+  });
+
+  test('preserves namespace colons before the final slash', async () => {
+    for (const modelId of ['synthetic/hf', 'synthetic/hf:vendor/model']) {
+      expect(await isUnavailableModel(modelId)).toBe(true);
+      expect(await isConfiguredUnavailableModel(modelId)).toBe(true);
+    }
+
+    for (const modelId of [
+      'synthetic/hf:vendor/model:free:online',
+      'SYNTHETIC/HF:VENDOR/MODEL:ONLINE',
+    ]) {
+      expect(await isUnavailableModel(modelId)).toBe(true);
+      expect(await isConfiguredUnavailableModel(modelId)).toBe(true);
+    }
+
+    for (const modelId of ['synthetic/hf:other/model', 'synthetic/hf:vendor/other']) {
+      expect(await isUnavailableModel(modelId)).toBe(false);
+      expect(await isConfiguredUnavailableModel(modelId)).toBe(false);
+    }
+  });
+
   test("excludes Auto Small's internal free fallback from operator-configured unavailable models", async () => {
     expect([...(await getConfiguredUnavailableModelIdSet())]).toEqual([
       'apodex/apodex-1.1-mini:free',
       'google/gemma-4-31b-it:free',
       'qwen/qwen3.8-27b:free',
       'example/region-restricted',
+      'synthetic/hf',
+      'synthetic/hf:vendor/model',
     ]);
     expect(await isConfiguredUnavailableModel(AUTO_SMALL_TARGET_MODELS.free)).toBe(false);
     expect(await isConfiguredUnavailableModel('example/region-restricted')).toBe(true);

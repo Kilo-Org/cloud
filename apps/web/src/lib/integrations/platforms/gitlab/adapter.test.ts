@@ -34,6 +34,11 @@ import {
   fetchGitLabRepositorySize,
   fetchGitLabProjectAccessLevel,
   fetchGitLabUser,
+  invalidateGitLabUserCache,
+  GITLAB_USER_CACHE_MAX_ENTRIES,
+  GITLAB_USER_CACHE_TTL_MS,
+  GITLAB_USER_INFLIGHT_MAX_ENTRIES,
+  type GitLabUser,
   findKiloProjectAccessToken,
   findKiloReviewNote,
   observeKiloReviewNotes,
@@ -72,6 +77,7 @@ beforeEach(() => {
   mockLookup.mockReset();
   mockLookup.mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
   mockHttpsRequest.mockReset();
+  invalidateGitLabUserCache();
 });
 
 function mockSelfHostedGitLabResponse(args: {
@@ -1596,6 +1602,55 @@ describe('merge request reads', () => {
       'GitLab MR fetch failed: 500'
     );
   });
+
+  it('coalesces concurrent merge request reads for the same credential and MR', async () => {
+    let resolveFetch: ((value: unknown) => void) | undefined;
+    mockFetch.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveFetch = resolve;
+        })
+    );
+
+    const headCommit = getMRHeadCommit('test-token', 'group/project', 9, 'https://gitlab.com/');
+    const diffRefs = getMRDiffRefs('test-token', 'group/project', 9, 'https://gitlab.com');
+
+    await new Promise(resolve => setImmediate(resolve));
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    if (!resolveFetch) throw new Error('merge request fetch was not issued');
+    resolveFetch({
+      ok: true,
+      status: 200,
+      json: async () => mergeRequest,
+      headers: new Headers(),
+    });
+
+    await expect(Promise.all([headCommit, diffRefs])).resolves.toEqual([
+      'abc123def456',
+      { baseSha: 'base00000000', headSha: 'head00000000', startSha: 'start000000' },
+    ]);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('fetches fresh merge request state on sequential reads', async () => {
+    mockFetch
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ ...mergeRequest, sha: 'first-sha' }),
+        headers: new Headers(),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ ...mergeRequest, sha: 'second-sha' }),
+        headers: new Headers(),
+      });
+
+    await expect(getMRHeadCommit('test-token', 'group/project', 9)).resolves.toBe('first-sha');
+    await expect(getMRHeadCommit('test-token', 'group/project', 9)).resolves.toBe('second-sha');
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('revokeProjectAccessToken', () => {
@@ -2200,19 +2255,26 @@ describe('findKiloReviewNote', () => {
   });
 
   it('propagates identity lookup failures', async () => {
-    mockFetch.mockImplementationOnce((_url: string) =>
-      Promise.resolve({
-        ok: false,
-        status: 500,
-        text: async () => 'Server error',
+    mockFetch.mockImplementation((url: string) => {
+      if (String(url).endsWith('/api/v4/user')) {
+        return Promise.resolve({
+          ok: false,
+          status: 500,
+          text: async () => 'Server error',
+          headers: { get: () => null },
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: async () => [],
         headers: { get: () => null },
-      })
-    );
+      });
+    });
 
     await expect(findKiloReviewNote('test-token', 'group/project', 7)).rejects.toThrow(
       'GitLab user fetch failed: 500'
     );
-    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 
   it('keeps the author check on a later notes page', async () => {
@@ -2344,18 +2406,26 @@ describe('observeKiloReviewNotes', () => {
   });
 
   it('propagates identity lookup failures rather than reporting absence', async () => {
-    mockFetch.mockImplementationOnce((_url: string) =>
-      Promise.resolve({
-        ok: false,
-        status: 500,
-        text: async () => 'Server error',
+    mockFetch.mockImplementation((url: string) => {
+      if (String(url).endsWith('/api/v4/user')) {
+        return Promise.resolve({
+          ok: false,
+          status: 500,
+          text: async () => 'Server error',
+          headers: { get: () => null },
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: async () => [],
         headers: { get: () => null },
-      })
-    );
+      });
+    });
 
     await expect(observeKiloReviewNotes('test-token', 'group/project', 7)).rejects.toThrow(
       'GitLab user fetch failed: 500'
     );
+    expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -3145,5 +3215,482 @@ describe('fetchGitLabMergeRequestPipelines', () => {
     );
     expect(url).not.toContain('%3F');
     expect(init.method).toBeUndefined();
+  });
+});
+
+function gitLabUserResponse() {
+  return {
+    ok: true,
+    status: 200,
+    json: async () => TOKEN_USER,
+    headers: new Headers(),
+  };
+}
+
+describe('fetchGitLabUser cache', () => {
+  beforeEach(() => {
+    mockFetch.mockReset();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('reuses a cached user for repeated lookups with the same credential and normalized instance', async () => {
+    mockFetch.mockResolvedValue(gitLabUserResponse());
+
+    await expect(fetchGitLabUser('cache-token')).resolves.toEqual(TOKEN_USER);
+    await expect(fetchGitLabUser('cache-token', 'https://gitlab.com/')).resolves.toEqual(
+      TOKEN_USER
+    );
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps different tokens isolated', async () => {
+    mockFetch.mockResolvedValue(gitLabUserResponse());
+
+    await fetchGitLabUser('token-a');
+    await fetchGitLabUser('token-b');
+
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('deduplicates concurrent user lookups for the same credential', async () => {
+    let resolveFetch: ((value: unknown) => void) | undefined;
+    mockFetch.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveFetch = resolve;
+        })
+    );
+
+    const first = fetchGitLabUser('shared-token');
+    const second = fetchGitLabUser('shared-token');
+
+    await new Promise(resolve => setImmediate(resolve));
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    if (!resolveFetch) throw new Error('user fetch was not issued');
+    resolveFetch(gitLabUserResponse());
+
+    await expect(Promise.all([first, second])).resolves.toEqual([TOKEN_USER, TOKEN_USER]);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('expires cached users after the short TTL', async () => {
+    let now = 1_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    mockFetch.mockResolvedValue(gitLabUserResponse());
+
+    await fetchGitLabUser('ttl-token');
+    now += GITLAB_USER_CACHE_TTL_MS - 1;
+    await fetchGitLabUser('ttl-token');
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    now += 2;
+    await fetchGitLabUser('ttl-token');
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('bounds the cache with least-recently-used eviction', async () => {
+    mockFetch.mockImplementation(() => Promise.resolve(gitLabUserResponse()));
+    for (let index = 0; index < GITLAB_USER_CACHE_MAX_ENTRIES; index++) {
+      await fetchGitLabUser(`lru-token-${index}`);
+    }
+    expect(mockFetch).toHaveBeenCalledTimes(GITLAB_USER_CACHE_MAX_ENTRIES);
+
+    await fetchGitLabUser('lru-token-0');
+    expect(mockFetch).toHaveBeenCalledTimes(GITLAB_USER_CACHE_MAX_ENTRIES);
+
+    await fetchGitLabUser('lru-token-200');
+    expect(mockFetch).toHaveBeenCalledTimes(GITLAB_USER_CACHE_MAX_ENTRIES + 1);
+
+    await fetchGitLabUser('lru-token-1');
+    expect(mockFetch).toHaveBeenCalledTimes(GITLAB_USER_CACHE_MAX_ENTRIES + 2);
+
+    await fetchGitLabUser('lru-token-0');
+    expect(mockFetch).toHaveBeenCalledTimes(GITLAB_USER_CACHE_MAX_ENTRIES + 2);
+  });
+
+  it('invalidates cached users and ignores stale in-flight writes', async () => {
+    mockFetch.mockResolvedValue(gitLabUserResponse());
+
+    await fetchGitLabUser('invalidate-token');
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    invalidateGitLabUserCache();
+    await fetchGitLabUser('invalidate-token');
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+
+    let resolveInflight: ((value: unknown) => void) | undefined;
+    mockFetch.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveInflight = resolve;
+        })
+    );
+    const inFlight = fetchGitLabUser('invalidate-in-flight-token');
+    await new Promise(resolve => setImmediate(resolve));
+    invalidateGitLabUserCache();
+    if (!resolveInflight) throw new Error('user fetch was not issued');
+    resolveInflight(gitLabUserResponse());
+    await inFlight;
+
+    await fetchGitLabUser('invalidate-in-flight-token');
+    expect(mockFetch).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([401, 403])(
+    'evicts the cached user after an authenticated request returns %i',
+    async status => {
+      mockFetch.mockResolvedValueOnce(gitLabUserResponse()).mockResolvedValueOnce({
+        ok: false,
+        status,
+        text: async () => '',
+        headers: new Headers(),
+      });
+
+      await fetchGitLabUser('evict-token');
+      await expect(getMRHeadCommit('evict-token', 'group/project', 9)).rejects.toThrow(
+        `GitLab MR fetch failed: ${status}`
+      );
+
+      mockFetch.mockResolvedValueOnce(gitLabUserResponse());
+      await fetchGitLabUser('evict-token');
+      expect(mockFetch).toHaveBeenCalledTimes(3);
+    }
+  );
+
+  it('bounds the in-flight lookup map', async () => {
+    const resolvers: Array<(value: unknown) => void> = [];
+    mockFetch.mockImplementation(
+      () =>
+        new Promise(resolve => {
+          resolvers.push(resolve);
+        })
+    );
+    const pending: Array<Promise<GitLabUser>> = [];
+    for (let index = 0; index < GITLAB_USER_INFLIGHT_MAX_ENTRIES; index++) {
+      pending.push(fetchGitLabUser(`inflight-token-${index}`));
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    expect(mockFetch).toHaveBeenCalledTimes(GITLAB_USER_INFLIGHT_MAX_ENTRIES);
+
+    pending.push(fetchGitLabUser('inflight-token-overflow'));
+    await new Promise(resolve => setImmediate(resolve));
+    expect(mockFetch).toHaveBeenCalledTimes(GITLAB_USER_INFLIGHT_MAX_ENTRIES + 1);
+
+    // The oldest lookup was evicted from the in-flight map, so asking for it again starts
+    // a fresh request instead of retaining every stalled token indefinitely.
+    pending.push(fetchGitLabUser('inflight-token-0'));
+    await new Promise(resolve => setImmediate(resolve));
+    expect(mockFetch).toHaveBeenCalledTimes(GITLAB_USER_INFLIGHT_MAX_ENTRIES + 2);
+
+    for (const resolve of resolvers) resolve(gitLabUserResponse());
+    await Promise.all(pending);
+  });
+
+  it('ends a stalled token-user request at the request deadline', async () => {
+    const realTimeout = AbortSignal.timeout;
+    const timeoutSpy = jest
+      .spyOn(AbortSignal, 'timeout')
+      .mockImplementation(() => realTimeout.call(AbortSignal, 50));
+    mockFetch.mockImplementation((_url: string, init?: RequestInit) => {
+      const signal = init?.signal;
+      if (!signal) return Promise.resolve(gitLabUserResponse());
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    });
+
+    try {
+      await expect(fetchGitLabUser('stalled-token')).rejects.toMatchObject({
+        name: 'TimeoutError',
+      });
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+
+      await expect(fetchGitLabUser('stalled-token')).rejects.toMatchObject({
+        name: 'TimeoutError',
+      });
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+  });
+
+  it('bounds a stalled self-hosted host lookup with the request deadline', async () => {
+    const realTimeout = AbortSignal.timeout;
+    const timeoutSpy = jest
+      .spyOn(AbortSignal, 'timeout')
+      .mockImplementation(() => realTimeout.call(AbortSignal, 50));
+    mockLookup.mockImplementationOnce(() => new Promise(() => {}));
+
+    try {
+      await expect(
+        fetchGitLabUser('dns-token', 'https://gitlab.self-hosted.example')
+      ).rejects.toMatchObject({ name: 'TimeoutError' });
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+
+    expect(mockHttpsRequest).not.toHaveBeenCalled();
+  });
+});
+
+describe('Kilo review note scan scheduling', () => {
+  beforeEach(() => {
+    mockFetch.mockReset();
+  });
+
+  it('requests MR notes newest first', async () => {
+    mockTokenUser();
+    mockNotePage([makeNote({ id: 1, body: '<!-- kilo-review -->', authorId: 42 })]);
+
+    await findKiloReviewNote('order-token', 'group/project', 7);
+
+    const notesUrl = mockFetch.mock.calls
+      .map(([url]) => String(url))
+      .find(url => url.includes('/notes'));
+    expect(notesUrl).toBeDefined();
+    const params = new URL(notesUrl ?? '').searchParams;
+    expect(params.get('order_by')).toBe('updated_at');
+    expect(params.get('sort')).toBe('desc');
+  });
+
+  it('launches the token-user lookup alongside the first notes page', async () => {
+    const pending: Array<{ url: string; resolve: (value: unknown) => void }> = [];
+    mockFetch.mockImplementation(
+      (url: string) =>
+        new Promise<unknown>(resolve => {
+          pending.push({ url: String(url), resolve });
+        })
+    );
+
+    const lookup = findKiloReviewNote('parallel-token', 'group/project', 7);
+    await new Promise(resolve => setImmediate(resolve));
+
+    const paths = pending.map(entry => new URL(entry.url).pathname);
+    expect(paths).toEqual(
+      expect.arrayContaining([
+        '/api/v4/user',
+        '/api/v4/projects/group%2Fproject/merge_requests/7/notes',
+      ])
+    );
+
+    const userRequest = pending.find(entry => entry.url.endsWith('/api/v4/user'));
+    const notesRequest = pending.find(entry => entry.url.includes('/notes'));
+    if (!userRequest || !notesRequest) throw new Error('expected both requests');
+    userRequest.resolve({
+      ok: true,
+      status: 200,
+      json: async () => TOKEN_USER,
+      headers: new Headers(),
+    });
+    notesRequest.resolve({
+      ok: true,
+      status: 200,
+      json: async () => [makeNote({ id: 1, body: '<!-- kilo-review -->', authorId: 42 })],
+      headers: new Headers(),
+    });
+
+    await expect(lookup).resolves.toEqual({ noteId: 1, body: '<!-- kilo-review -->' });
+  });
+
+  it('stops findKiloReviewNote after the first page with a trusted summary note', async () => {
+    mockTokenUser();
+    mockNotePageOf([makeNote({ id: 8, body: '<!-- kilo-review --> summary', authorId: 42 })], 5);
+
+    const result = await findKiloReviewNote('stop-token', 'group/project', 7);
+
+    expect(result).toEqual({ noteId: 8, body: '<!-- kilo-review --> summary' });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps observeKiloReviewNotes scanning every page newest first', async () => {
+    mockTokenUser();
+    mockNotePageOf([makeNote({ id: 9, body: '<!-- kilo-review --> summary', authorId: 42 })], 2);
+    mockNotePage([makeNote({ id: 10, body: 'other <!-- kilo-review -->', authorId: 77 })]);
+
+    const observation = await observeKiloReviewNotes('observe-token', 'group/project', 7);
+
+    expect(observation).toEqual({
+      complete: true,
+      trustedNotes: [
+        { noteId: 9, body: '<!-- kilo-review --> summary', updatedAt: '2026-01-02T00:00:00Z' },
+      ],
+      otherAuthorMarker: true,
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('gives the notes listing a full deadline after a slow identity lookup', async () => {
+    jest.useFakeTimers();
+    try {
+      mockFetch.mockImplementation((url: string, init?: RequestInit) => {
+        const path = new URL(String(url)).pathname;
+        const delayMs = path.endsWith('/api/v4/user') ? 20_000 : 12_000;
+        const signal = init?.signal;
+        return new Promise<unknown>((resolve, reject) => {
+          const onAbort = () => {
+            clearTimeout(timer);
+            reject(signal?.reason);
+          };
+          const timer = setTimeout(() => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve(
+              path.endsWith('/api/v4/user')
+                ? {
+                    ok: true,
+                    status: 200,
+                    json: async () => TOKEN_USER,
+                    headers: new Headers(),
+                  }
+                : {
+                    ok: true,
+                    status: 200,
+                    json: async () => [],
+                    headers: {
+                      get: (name: string) => (name.toLowerCase() === 'x-total-pages' ? '5' : null),
+                    },
+                  }
+            );
+          }, delayMs);
+          if (signal?.aborted) onAbort();
+          else signal?.addEventListener('abort', onAbort, { once: true });
+        });
+      });
+
+      const observation = observeKiloReviewNotes('slow-user-token', 'group/project', 7);
+      // The identity lookup takes 20 s and the five note pages take 12 s each, so the pages
+      // finish 68 s after the read started but 48 s after the lookup settled.
+      await jest.advanceTimersByTimeAsync(70_000);
+
+      await expect(observation).resolves.toEqual({
+        complete: true,
+        trustedNotes: [],
+        otherAuthorMarker: false,
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});
+
+describe('sequential MR discussion paging', () => {
+  beforeEach(() => {
+    mockFetch.mockReset();
+  });
+
+  it('walks discussions back one page at a time and overlaps the user lookup', async () => {
+    type PendingRequest = { page: number | 'user'; resolve: (value: unknown) => void };
+    const pending: PendingRequest[] = [];
+    const discussionResponse = (page: number) => ({
+      ok: true,
+      status: 200,
+      json: async () => [
+        discussionWithNote({
+          discussionId: `d${page}`,
+          noteId: page,
+          authorId: 300,
+          authorUsername: 'contributor',
+          body: `comment ${page}`,
+        }),
+      ],
+      headers: {
+        get: (name: string) => (name.toLowerCase() === 'x-total-pages' ? '3' : null),
+      },
+    });
+
+    mockFetch.mockImplementation(
+      (url: string) =>
+        new Promise<unknown>(resolve => {
+          const parsed = new URL(String(url));
+          if (parsed.pathname.endsWith('/api/v4/user')) {
+            pending.push({ page: 'user', resolve });
+            return;
+          }
+          pending.push({ page: Number(parsed.searchParams.get('page') ?? '1'), resolve });
+        })
+    );
+
+    const request = fetchMRInlineComments('prat-token', 'group/project', 10);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(pending.map(entry => entry.page)).toEqual([1]);
+
+    const resolvePage = (page: number) => {
+      const entry = pending.find(item => item.page === page);
+      if (!entry) throw new Error(`page ${page} was not requested`);
+      entry.resolve(discussionResponse(page));
+    };
+    resolvePage(1);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(pending.map(entry => entry.page)).toEqual([1, 3]);
+
+    resolvePage(3);
+    await new Promise(resolve => setImmediate(resolve));
+    // The newest page yielded an inline note, so the token lookup starts alongside page 2.
+    expect(pending).toHaveLength(4);
+    expect(pending.map(entry => entry.page)).toEqual(expect.arrayContaining(['user', 2]));
+    expect(pending.filter(entry => entry.page === 'user')).toHaveLength(1);
+    expect(pending.filter(entry => entry.page === 2)).toHaveLength(1);
+
+    resolvePage(2);
+    const userRequest = pending.find(entry => entry.page === 'user');
+    if (!userRequest) throw new Error('user lookup was not requested');
+    userRequest.resolve({
+      ok: true,
+      status: 200,
+      json: async () => TOKEN_USER,
+      headers: new Headers(),
+    });
+
+    const comments = await request;
+    expect(comments.map(comment => comment.id)).toEqual([3, 2, 1]);
+  });
+
+  it('stops before requesting older pages once a response exhausts the note budget', async () => {
+    const body = 'x'.repeat(MAX_INLINE_COMMENT_BODY_CHARS);
+    const noteCount = Math.ceil(MAX_MR_NOTE_BODY_BYTES / Buffer.byteLength(body));
+    const hugeDiscussion = {
+      id: 'd-huge',
+      individual_note: false,
+      notes: Array.from({ length: noteCount }, (_, index) => ({
+        id: index + 1,
+        body,
+        author: { id: 300, username: 'contributor', name: 'Author' },
+        system: false,
+        resolvable: true,
+        resolved: false,
+        position: {
+          old_path: 'src/file.ts',
+          new_path: 'src/file.ts',
+          old_line: null,
+          new_line: index + 1,
+        },
+      })),
+    };
+    mockFetch.mockImplementation((url: string) => {
+      if (String(url).endsWith('/api/v4/user')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => TOKEN_USER,
+          headers: new Headers(),
+        });
+      }
+      const page = Number(new URL(String(url)).searchParams.get('page') ?? '1');
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => (page === 5 ? [hugeDiscussion] : []),
+        headers: {
+          get: (name: string) => (name.toLowerCase() === 'x-total-pages' ? '5' : null),
+        },
+      });
+    });
+
+    const comments = await fetchMRInlineComments('prat-token', 'group/project', 10);
+
+    expect(comments).toHaveLength(noteCount);
+    expect(requestedDiscussionPages()).toEqual([1, 5]);
   });
 });

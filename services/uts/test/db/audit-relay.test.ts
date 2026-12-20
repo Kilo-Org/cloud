@@ -502,6 +502,14 @@ describe('the single-statement relay advanceAndRead', () => {
         eventId: row.event.id,
       }))
     );
+    // The batch is oldest-first, so its last row is the watermark maximum the relay reports.
+    for (let index = 1; index < read.rows.length; index += 1) {
+      const previous = read.rows[index - 1];
+      const current = read.rows[index];
+      expect(
+        previous.txid < current.txid || (previous.txid === current.txid && previous.id < current.id)
+      ).toBe(true);
+    }
     expect(await watermarkSeq(shard)).toBe(1n);
 
     const last = rows[3];
@@ -514,6 +522,64 @@ describe('the single-statement relay advanceAndRead', () => {
     );
     expect(empty).toEqual({ status: 'empty', waitingBehindHorizon: false });
     expect(await watermarkSeq(shard)).toBe(4n);
+  }, 35_000);
+
+  it('ends the advance-and-read statement with the oldest-first batch order', async () => {
+    const statements: string[] = [];
+    const query = islandApp.query.bind(islandApp);
+    const spy = vi.spyOn(islandApp, 'query').mockImplementation(((
+      config: unknown,
+      ...args: unknown[]
+    ) => {
+      if (typeof config === 'string') statements.push(config);
+      else if (config !== null && typeof config === 'object' && 'text' in config) {
+        const { text } = config as { text?: unknown };
+        if (typeof text === 'string') statements.push(text);
+      }
+      return (query as (...parameters: unknown[]) => unknown)(config, ...args);
+    }) as typeof islandApp.query);
+    try {
+      const shard = 7;
+      const rows = await insertShardRows(shard, 1);
+      await waitFinal(shard);
+      await advanceAndRead(
+        relayOutbox,
+        shard,
+        0n,
+        { txid: rows[0].txid, id: rows[0].id, seq: 1n },
+        500
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    const statement = statements.find(text => text.includes('LEFT JOIN batch'));
+    if (statement === undefined) throw new Error('advanceAndRead ran no batch statement');
+    expect(statement).toMatch(/ORDER BY batch\.txid, batch\.id\s*$/);
+  }, 35_000);
+
+  it('returns a limited batch oldest-first with the watermark maximum last', async () => {
+    const shard = 4;
+    const rows = await insertShardRows(shard, 6);
+    await waitFinal(shard);
+
+    const read = await advanceAndRead(
+      relayOutbox,
+      shard,
+      0n,
+      { txid: rows[0].txid, id: rows[0].id, seq: 1n },
+      2
+    );
+    expect(read).not.toBe(false);
+    if (read === false || read.status !== 'rows') {
+      throw new Error('expected advanceAndRead to return the next rows');
+    }
+    expect(read.rows.map(row => ({ txid: row.txid, id: row.id }))).toEqual(
+      rows.slice(1, 3).map(row => ({ txid: row.txid, id: row.id }))
+    );
+    const last = read.rows.at(-1);
+    const first = read.rows[0];
+    if (first === undefined || last === undefined) throw new Error('expected two rows');
+    expect(first.txid < last.txid || (first.txid === last.txid && first.id < last.id)).toBe(true);
   }, 35_000);
 
   it('reports a committed row waiting behind an open transaction', async () => {

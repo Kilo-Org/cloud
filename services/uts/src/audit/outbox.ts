@@ -295,6 +295,7 @@ const ADVANCE_AND_READ_QUERY = DIALECT.sqlToQuery(sql`
   FROM cur
   LEFT JOIN moved ON true
   LEFT JOIN batch ON true
+  ORDER BY batch.txid, batch.id
 `);
 
 type PreparedRowQuery<Row> = {
@@ -396,8 +397,9 @@ export function identityStoreOutbox(store: IdentityStore): AuditOutbox {
     ): Promise<OutboxRead | false> {
       // The move and the next batch read share one statement: `moved` returns the new watermark,
       // and the lateral read plus waiting probe are keyed from those returned values rather than
-      // the table's (pre-update) snapshot. The batch only runs from `moved`, so a lost
-      // compare-and-set does no event work and is classified exactly like `advance`.
+      // the table's (pre-update) snapshot. The final `ORDER BY` preserves the oldest-first batch
+      // order that makes the last row the watermark maximum. The batch only runs from `moved`, so
+      // a lost compare-and-set does no event work and is classified exactly like `advance`.
       const { rows } = await store.drizzle(async db =>
         preparedFor(db).advanceAndRead.execute({
           shard,

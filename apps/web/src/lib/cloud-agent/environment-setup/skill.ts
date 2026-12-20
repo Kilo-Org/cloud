@@ -1,7 +1,15 @@
-import { SETUP_SCRIPT_LIMITS } from '@kilocode/cloud-agent-profile/setup-script';
+import { ENVIRONMENT_KEY_PATTERN, ENVIRONMENT_LIMITS } from '@kilocode/cloud-agent-profile';
 import type { RuntimeSkillInput } from '@/lib/cloud-agent-next/cloud-agent-client';
 
-const MAX_SCRIPT_CHARACTERS = SETUP_SCRIPT_LIMITS.MAX_LENGTH.toLocaleString('en-US');
+const MAX_SCRIPT_CHARACTERS = ENVIRONMENT_LIMITS.MAX_COMMAND_LENGTH.toLocaleString('en-US');
+const MAX_VARIABLES = ENVIRONMENT_LIMITS.MAX_VARS.toLocaleString('en-US');
+const MAX_PLAINTEXT_VALUE_CHARACTERS =
+  ENVIRONMENT_LIMITS.MAX_PLAINTEXT_VALUE_LENGTH.toLocaleString('en-US');
+const MAX_SECRET_VALUE_CHARACTERS =
+  ENVIRONMENT_LIMITS.MAX_SECRET_VALUE_LENGTH.toLocaleString('en-US');
+const ENVIRONMENT_KEY_PATTERN_SOURCE = ENVIRONMENT_KEY_PATTERN.source
+  .replace(/^\^/, '')
+  .replace(/\$$/, '');
 
 export const ENVIRONMENT_SETUP_SKILL: RuntimeSkillInput = {
   name: 'environment-setup',
@@ -25,7 +33,7 @@ If the user gives no guidance, inspect the repositories and choose a useful deve
 - One Bash script, at most ${MAX_SCRIPT_CHARACTERS} characters, run with \`bash -e -o pipefail\` in the setup working directory after all repositories are cloned.
 - It runs on every session start and rebuild, also on top of a snapshot. Make it idempotent and fast: skip work that is already done.
 - Timeouts: 5 minutes without output, 8 minutes total.
-- Variables: keys match [A-Za-z_][A-Za-z0-9_]*, at most 50 variables, plain values at most 256 characters, secrets at most 8,192. Reserved: HOME, SESSION_*, XDG_*, KILO*, OPENCODE*, and sandbox control names.
+- Variables: keys match ${ENVIRONMENT_KEY_PATTERN_SOURCE}, at most ${MAX_VARIABLES} variables, plain values at most ${MAX_PLAINTEXT_VALUE_CHARACTERS} characters, secrets at most ${MAX_SECRET_VALUE_CHARACTERS}. Reserved: HOME, SESSION_*, XDG_*, KILO*, OPENCODE*, and sandbox control names.
 
 ## Prefer what the repository has
 - If the repository ships a setup script, call it (for example \`bash .kilo/cloud-agent-setup.sh\`) instead of copying it.

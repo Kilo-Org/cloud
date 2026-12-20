@@ -239,13 +239,11 @@ describe('usage writer post-commit Bouncer delivery', () => {
 
   test('a database connection outage answers 503 without retrying or delivering', async () => {
     const payload = await fixture();
-    const transaction = jest
-      .spyOn(db, 'transaction')
-      .mockRejectedValue(
-        Object.assign(new Error('terminating connection due to administrator command'), {
-          code: '57P01',
-        })
-      );
+    const transaction = jest.spyOn(db, 'transaction').mockRejectedValue(
+      Object.assign(new Error('terminating connection due to administrator command'), {
+        code: '57P01',
+      })
+    );
     const findExisting = jest.spyOn(db, 'select');
     jest.spyOn(console, 'error').mockImplementation(() => {});
 

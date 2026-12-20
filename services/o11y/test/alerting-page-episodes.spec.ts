@@ -311,11 +311,7 @@ function makeFetch(state: {
       const queueId = DEAD_LETTER_IDS.get(queueName);
       if (queueId) return queueLookup(url, queueName, queueId);
     }
-    if (
-      [...DEAD_LETTER_IDS.values()].some(queueId =>
-        url.includes(`/queues/${queueId}/metrics`)
-      )
-    ) {
+    if ([...DEAD_LETTER_IDS.values()].some(queueId => url.includes(`/queues/${queueId}/metrics`))) {
       return Response.json({
         success: true,
         result: { backlog_count: 0, backlog_bytes: 0, oldest_message_timestamp_ms: 0 },

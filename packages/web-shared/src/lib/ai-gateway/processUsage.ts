@@ -1088,11 +1088,7 @@ export async function insertUsageRecord(
             // retrying — `id` is fixed for the delivery — so stop immediately and
             // let the outer handler recover the committed row's identity. Retrying
             // it burned three attempts and rebuilt the statement each time.
-            if (
-              attempt >= 2 ||
-              isUsageRowConflict(error) ||
-              isDependencyUnavailableError(error)
-            ) {
+            if (attempt >= 2 || isUsageRowConflict(error) || isDependencyUnavailableError(error)) {
               throw error;
             }
             // Never log the raw error: its message is the interpolated statement,

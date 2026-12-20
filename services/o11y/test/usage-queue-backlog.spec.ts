@@ -1,10 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { evaluateAlerts } from '../src/alerting/evaluate';
 import { MONITORED_QUEUE_ID } from '../src/alerting/queue-backlog';
-import {
-  DEAD_LETTER_QUEUE_NAME,
-  DEAD_LETTER_QUEUE_NAMES,
-} from '../src/alerting/dead-letter-queue';
+import { DEAD_LETTER_QUEUE_NAME, DEAD_LETTER_QUEUE_NAMES } from '../src/alerting/dead-letter-queue';
 import { stsBundle } from './sts-bundle-fixture';
 
 const NAME = 'usage-ingest-processing-eu';

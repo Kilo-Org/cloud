@@ -154,8 +154,7 @@ export function authorizationServerMetadata(
  * `create` included (Initiating User Registration via OpenID Connect 1.0 section 4.2).
  * `end_session_endpoint` is RP-Initiated Logout 1.0 (src/oauth/end-session.ts). Back-Channel
  * Logout stays advertised as unsupported until a client can register its `backchannel_logout_uri`
- * and ID Tokens carry `sid`; until then no session end sends a Logout Token
- * (src/oauth/backchannel-logout.ts holds only the signing and delivery).
+ * and ID Tokens carry `sid`; until then no session end sends a Logout Token.
  */
 export function openIdProviderMetadata(
   config: UtsConfig,

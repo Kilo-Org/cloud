@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import type { Context } from 'hono';
 import { trpcServer } from '@hono/trpc-server';
 import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -85,7 +86,8 @@ vi.mock('../logger.js', () => {
 const { authMiddleware, sessionReaderResourceMetadata } = await import('./auth.js');
 const { appRouter } = await import('../router.js');
 const { createTrpcContext } = await import('../trpc-context.js');
-const { currentInteractiveSessionSso } = await import('../interactive-session-sso.js');
+const { currentInteractiveSessionSso, requireInteractiveSessionSso } =
+  await import('../interactive-session-sso.js');
 
 // One fixture for the whole file: the module-scope gates cache the verifier for an environment,
 // and a second fixture would sign with keys that verifier never learned.
@@ -2226,6 +2228,290 @@ describe('interactive session SSO context', () => {
       ssoOrganizationId: 'org_target',
       admittedOrganizationId: organization,
     });
+  });
+});
+
+describe('legacy Kilo token organization SSO enforcement', () => {
+  const organization = '11111111-1111-4111-8111-111111111111';
+  type LegacySuccess = Extract<Awaited<ReturnType<typeof validateKiloToken>>, { success: true }>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    admitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
+  });
+
+  async function requestLegacy(
+    result: LegacySuccess,
+    options: {
+      path?: string;
+      method?: string;
+      onCall?: (c: Context<HonoContext>) => void | Promise<void>;
+    } = {}
+  ) {
+    vi.mocked(validateKiloToken).mockResolvedValue(result);
+    const app = new Hono<HonoContext>();
+    let handlerCalled = false;
+    let observedSso = undefined as ReturnType<typeof currentInteractiveSessionSso>;
+    app.use('/trpc/*', authMiddleware);
+    app.all('/trpc/*', async c => {
+      handlerCalled = true;
+      observedSso = currentInteractiveSessionSso();
+      await options.onCall?.(c);
+      return c.json({ ok: true });
+    });
+    const response = await app.request(
+      options.path ?? '/trpc/getSession',
+      {
+        method: options.method ?? 'GET',
+        headers: { authorization: 'Bearer legacy-token' },
+      },
+      {
+        NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
+        HYPERDRIVE: { connectionString: 'postgres://fixture' },
+        ENVIRONMENT: 'development',
+      } as Env,
+      { waitUntil: () => {}, props: {}, passThroughOnException: () => {} }
+    );
+    return { response, handlerCalled, observedSso };
+  }
+
+  it('refuses an org-bound legacy token the live SSO policy denies', async () => {
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const { response, handlerCalled } = await requestLegacy({
+      success: true,
+      userId: 'legacy',
+      token: 'legacy',
+      organizationId: organization,
+    });
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(handlerCalled).toBe(false);
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: undefined,
+      tokenOrganizationId: organization,
+    });
+  });
+
+  it('fails closed with 503 when the legacy SSO policy read fails', async () => {
+    admitsInteractiveOrganizationCredential.mockRejectedValue(new Error('policy read failed'));
+    const { response, handlerCalled } = await requestLegacy({
+      success: true,
+      userId: 'legacy',
+      token: 'legacy',
+      organizationId: organization,
+    });
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(handlerCalled).toBe(false);
+  });
+
+  it('carries an admitted org-bound legacy token into the interactive SSO context', async () => {
+    const { response, observedSso } = await requestLegacy(
+      {
+        success: true,
+        userId: 'legacy',
+        token: 'legacy',
+        organizationId: organization,
+      },
+      {
+        onCall: async c => {
+          await requireInteractiveSessionSso(c.env, organization);
+        },
+      }
+    );
+
+    expect(response.status).toBe(200);
+    expect(observedSso).toBeDefined();
+    expect(observedSso?.amr).toBeUndefined();
+    expect(observedSso).toMatchObject({
+      tokenOrganizationId: organization,
+      admittedOrganizationId: organization,
+    });
+    // The middleware admission is reused for the same organization downstream.
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledTimes(1);
+  });
+
+  it('carries a personal legacy token into the interactive SSO context', async () => {
+    const { response, observedSso } = await requestLegacy({
+      success: true,
+      userId: 'legacy',
+      token: 'legacy',
+    });
+
+    expect(response.status).toBe(200);
+    expect(observedSso).toBeDefined();
+    expect(observedSso?.amr).toBeUndefined();
+    expect(observedSso).not.toHaveProperty('tokenOrganizationId');
+    expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+  });
+
+  it('refuses an unbound personal legacy token whose resolved organization requires SSO', async () => {
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    let refusal: unknown;
+    const { response } = await requestLegacy(
+      { success: true, userId: 'legacy', token: 'legacy' },
+      {
+        onCall: async c => {
+          await requireInteractiveSessionSso(c.env, organization).catch(error => {
+            refusal = error;
+          });
+        },
+      }
+    );
+
+    expect(response.status).toBe(200);
+    expect(refusal).toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'This organization requires SSO sign-in',
+    });
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: undefined,
+    });
+  });
+
+  it('fails closed when an unbound personal legacy token reaches an unavailable SSO policy', async () => {
+    admitsInteractiveOrganizationCredential.mockRejectedValue(new Error('policy read failed'));
+    let refusal: unknown;
+    const { response } = await requestLegacy(
+      { success: true, userId: 'legacy', token: 'legacy' },
+      {
+        onCall: async c => {
+          await requireInteractiveSessionSso(c.env, organization).catch(error => {
+            refusal = error;
+          });
+        },
+      }
+    );
+
+    expect(response.status).toBe(200);
+    expect(refusal).toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+  });
+
+  it('keeps bot legacy credentials exempt from interactive SSO policy checks', async () => {
+    const { response, observedSso } = await requestLegacy({
+      success: true,
+      userId: 'bot',
+      token: 'bot-token',
+      botId: 'bot-1',
+      organizationId: organization,
+    });
+
+    expect(response.status).toBe(200);
+    expect(observedSso).toBeUndefined();
+    expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+  });
+
+  type CredentialMarkers = Pick<
+    LegacySuccess,
+    'tokenPurpose' | 'internalApiUse' | 'tokenSource' | 'runtimeAdmissionSource'
+  >;
+  it.each<[string, CredentialMarkers]>([
+    [
+      'an internal-service automation token',
+      {
+        tokenPurpose: 'internal-service',
+        runtimeAdmissionSource: 'automation',
+        internalApiUse: true,
+      },
+    ],
+    ['an internal-service token without bot identity', { tokenPurpose: 'internal-service' }],
+    [
+      'an internal-service token marked as a user runtime admission',
+      { tokenPurpose: 'internal-service', runtimeAdmissionSource: 'user' },
+    ],
+    ['a delegated-workload token', { tokenPurpose: 'delegated-workload' }],
+    [
+      'a delegated-workload token marked as a user runtime admission',
+      { tokenPurpose: 'delegated-workload', runtimeAdmissionSource: 'user' },
+    ],
+    ['an internal API token', { internalApiUse: true }],
+    ['an automation runtime admission token', { runtimeAdmissionSource: 'automation' }],
+    ['a legacy service token source', { tokenSource: 'cloud-agent' }],
+    ['an automation workflow token source', { tokenSource: 'webhook-trigger' }],
+  ])('keeps %s exempt from interactive SSO policy checks', async (_name, credential) => {
+    const { response, observedSso } = await requestLegacy({
+      success: true,
+      userId: 'service',
+      token: 'service-token',
+      organizationId: organization,
+      ...credential,
+    });
+
+    expect(response.status).toBe(200);
+    expect(observedSso).toBeUndefined();
+    expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, CredentialMarkers]>([
+    [
+      'a legacy credential marked as a user runtime admission',
+      { tokenSource: 'cloud-agent', runtimeAdmissionSource: 'user' },
+    ],
+    ['a legacy credential with an unrecognized service token source', { tokenSource: 'unknown' }],
+  ])('enforces SSO for %s', async (_name, credential) => {
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const { response } = await requestLegacy({
+      success: true,
+      userId: 'user-1',
+      token: 'user-token',
+      organizationId: organization,
+      ...credential,
+    });
+
+    expect(response.status).toBe(403);
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: undefined,
+      tokenOrganizationId: organization,
+    });
+  });
+
+  it('enforces SSO for a human-api credential with a service token source', async () => {
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const { response } = await requestLegacy({
+      success: true,
+      userId: 'user-1',
+      token: 'human-token',
+      organizationId: organization,
+      tokenPurpose: 'human-api',
+      tokenSource: 'cloud-agent',
+    });
+
+    expect(response.status).toBe(403);
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: undefined,
+      tokenOrganizationId: organization,
+    });
+  });
+
+  it('keeps Cloud Agent authority credentials exempt from SSO policy checks', async () => {
+    const cloudAgentAuthority = {
+      version: 1 as const,
+      ownerId: 'user-1',
+      parentSessionId: 'workspace_12345678-1234-4234-8234-123456789abc',
+      organizationId: organization,
+      authorizationId: '12345678-1234-4234-8234-123456789abc',
+      expiresAt: Math.floor(Date.now() / 1000) + 24 * 3600,
+    };
+    const { response, observedSso } = await requestLegacy(
+      {
+        success: true,
+        userId: 'user-1',
+        token: 'authority-token',
+        organizationId: organization,
+        cloudAgentAuthority,
+      },
+      { path: '/trpc/prepareSession', method: 'POST' }
+    );
+
+    expect(response.status).toBe(200);
+    expect(observedSso).toBeUndefined();
+    expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
   });
 });
 

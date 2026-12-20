@@ -22,6 +22,7 @@ import type { TRPCContext } from '../../types.js';
 import { collectEnvironmentSecretPins } from '../../v1/environment-secret-pins.js';
 import { personalEnvironmentBuildReadProcedure, protectedProcedure } from '../auth.js';
 import { canonicalOrganizationUuidSchema } from '../../shared/organization-id.js';
+import { requireInteractiveSessionSso } from '../../interactive-session-sso.js';
 
 /**
  * Environment build operations (plan "Build admission and execution"). Every
@@ -78,6 +79,7 @@ async function authorize(
       message: 'Managing environment builds requires an organization owner or admin',
     });
   }
+  await requireInteractiveSessionSso(ctx.env, scope.kilocodeOrganizationId);
   return reference;
 }
 
@@ -214,6 +216,7 @@ export const getEnvironmentNetworkSecretPins = protectedProcedure
           message: 'Managing environment builds requires an organization owner or admin',
         });
       }
+      await requireInteractiveSessionSso(ctx.env, input.kilocodeOrganizationId);
     }
     const reference = await readEnvironmentReference(getPgDb(ctx.env), input.environmentId);
     if (

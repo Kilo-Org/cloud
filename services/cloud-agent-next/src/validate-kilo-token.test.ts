@@ -244,8 +244,39 @@ describe('validateKiloToken', () => {
         success: true,
         userId: 'user-1',
         token,
+        tokenSource,
       });
     }
+  });
+
+  it('forwards credential purpose and service markers for classification', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
+    organizationMembership.accessible = true;
+    const token = signResourceToken({
+      apiTokenPepper: 'pepper-current',
+      aud: 'cloud-agent-next',
+      organizationId,
+      tokenPurpose: 'internal-service',
+      credentialExchange: false,
+      internalApiUse: true,
+      tokenSource: 'webhook',
+      runtimeAdmission: {
+        source: 'automation',
+        authorizationUserId: 'user-1',
+        authorizationPepper: 'pepper-current',
+      },
+    });
+
+    await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toMatchObject({
+      success: true,
+      userId: 'user-1',
+      organizationId,
+      tokenPurpose: 'internal-service',
+      internalApiUse: true,
+      tokenSource: 'webhook',
+      runtimeAdmissionSource: 'automation',
+    });
   });
 
   it('accepts matching cloud-agent-next audiences as a string or an array', async () => {

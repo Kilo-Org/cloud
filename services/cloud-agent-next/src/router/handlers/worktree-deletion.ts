@@ -22,6 +22,7 @@ import { sessionIngest } from '../../session-ingest-auth';
 import { hasOrganizationAccess } from '@kilocode/worker-utils';
 import { getPgDb } from '../../db/pg';
 import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant';
+import { requireInteractiveSessionSso } from '../../interactive-session-sso';
 import {
   canonicalOrganizationId,
   canonicalOrganizationUuidSchema,
@@ -241,14 +242,16 @@ async function deleteWorktreeResourcesForOwner(
   let retryable: boolean | undefined;
   logControlDiagnostic('worktree_deletion', { worktreeId: params.worktreeId, phase: 'started' });
   try {
-    if (
-      params.organizationId &&
-      !(await hasOrganizationAccess(getPgDb(env), {
-        kiloUserId: params.kiloUserId,
-        organizationId: params.organizationId,
-      }))
-    ) {
-      throw new TRPCError({ code: 'FORBIDDEN', message: 'Worktree access denied' });
+    if (params.organizationId) {
+      if (
+        !(await hasOrganizationAccess(getPgDb(env), {
+          kiloUserId: params.kiloUserId,
+          organizationId: params.organizationId,
+        }))
+      ) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Worktree access denied' });
+      }
+      await requireInteractiveSessionSso(env, params.organizationId);
     }
     const beginParams: BeginCloudAgentWorktreeDeletionParams = {
       ...params,

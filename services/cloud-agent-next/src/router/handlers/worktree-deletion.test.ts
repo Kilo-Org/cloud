@@ -12,8 +12,10 @@ import {
   type RecordCloudAgentWorktreeCleanupParams,
 } from '@kilocode/session-ingest-contracts';
 import type { TRPCContext } from '../../types';
+import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
 import { router } from '../auth';
 import { deleteWorktree } from './worktree-deletion';
+import { withInteractiveSessionSso } from '../../interactive-session-sso';
 
 const mocks = vi.hoisted(() => ({
   getSession: vi.fn(),
@@ -23,6 +25,7 @@ const mocks = vi.hoisted(() => ({
   markWorkspaceDeleted: vi.fn(),
   getWorkspace: vi.fn(),
   invalidateWorkspaceAuthority: vi.fn(),
+  admitsInteractiveOrganizationCredential: vi.fn(),
 }));
 vi.mock('../../control-plane/workspace/workspace-stub', () => ({
   getWorkspaceStub: mocks.getWorkspace,
@@ -38,6 +41,10 @@ vi.mock('../../sandbox-control/stub', () => ({
   getSandboxControlStub: mocks.getControl,
 }));
 vi.mock('../../db/pg', () => ({ getPgDb: mocks.getDb }));
+vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
+  ...(await importOriginal<typeof OrganizationSsoModule>()),
+  admitsInteractiveOrganizationCredential: mocks.admitsInteractiveOrganizationCredential,
+}));
 
 const worktreeId = 'worktree_11111111-1111-4111-8111-111111111111' as const;
 const organizationId = '22222222-2222-4222-8222-222222222222';
@@ -191,6 +198,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   mocks.markWorkspaceDeleted.mockResolvedValue(undefined);
   mocks.getWorkspace.mockReturnValue({ markDeleted: mocks.markWorkspaceDeleted });
+  mocks.admitsInteractiveOrganizationCredential.mockResolvedValue(true);
 });
 
 describe('deleteWorktree authorization and completion', () => {
@@ -873,6 +881,25 @@ describe('deleteWorktree authorization and completion', () => {
     expect(f.begin).not.toHaveBeenCalled();
     expect(f.membershipSql()?.params).toEqual(expect.arrayContaining([userId, organizationId]));
     expect(f.membershipJoinSql()).toContain('"deleted_at" is null');
+  });
+
+  it('refuses an organization deletion the live SSO policy denies', async () => {
+    const f = fixture();
+    mocks.admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+
+    await expect(
+      withInteractiveSessionSso({ amr: undefined }, () =>
+        f.caller.deleteWorktree({ worktreeId, kilocodeOrganizationId: organizationId })
+      )
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'This organization requires SSO sign-in',
+    });
+    expect(f.begin).not.toHaveBeenCalled();
+    expect(mocks.admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId,
+      amr: undefined,
+    });
   });
 
   it('cleans every root, including unopened roots beyond 200, and returns all descendants', async () => {

@@ -5,8 +5,42 @@ import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-servi
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { getWorkerDb } from '@kilocode/db/client';
+import { decodeJwt } from 'jose';
 
 const ORGANIZATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export type RuntimeAdmissionSource = 'user' | 'automation';
+
+type LegacyCredentialClaims = {
+  tokenPurpose?: string;
+  internalApiUse?: boolean;
+  tokenSource?: string;
+  runtimeAdmissionSource?: RuntimeAdmissionSource;
+};
+
+function readRuntimeAdmissionSource(value: unknown): RuntimeAdmissionSource | undefined {
+  if (typeof value !== 'object' || value === null || !('source' in value)) return undefined;
+  const { source } = value as { source?: unknown };
+  return source === 'user' || source === 'automation' ? source : undefined;
+}
+
+/**
+ * The verified signature's claims that classify a credential's origin. The authorization
+ * verifier projects only user, organization and authority fields, so the remaining markers are
+ * read from the decoded signed token after verification.
+ */
+function readLegacyCredentialClaims(token: string): LegacyCredentialClaims {
+  const claims = decodeJwt(token);
+  const runtimeAdmissionSource = readRuntimeAdmissionSource(claims.runtimeAdmission);
+  return {
+    ...(typeof claims.tokenPurpose === 'string' ? { tokenPurpose: claims.tokenPurpose } : {}),
+    ...(typeof claims.internalApiUse === 'boolean'
+      ? { internalApiUse: claims.internalApiUse }
+      : {}),
+    ...(typeof claims.tokenSource === 'string' ? { tokenSource: claims.tokenSource } : {}),
+    ...(runtimeAdmissionSource === undefined ? {} : { runtimeAdmissionSource }),
+  };
+}
 
 export async function validateKiloToken(
   authHeader: string | null,
@@ -24,6 +58,10 @@ export async function validateKiloToken(
       botId?: string;
       organizationId?: string;
       cloudAgentAuthority?: CloudAgentAuthority;
+      tokenPurpose?: string;
+      internalApiUse?: boolean;
+      tokenSource?: string;
+      runtimeAdmissionSource?: RuntimeAdmissionSource;
     }
   | { success: false; error: string; unavailable?: true }
 > {
@@ -132,5 +170,6 @@ export async function validateKiloToken(
     botId: auth.botId,
     ...(organizationId === undefined ? {} : { organizationId }),
     ...(cloudAgentAuthority === undefined ? {} : { cloudAgentAuthority }),
+    ...readLegacyCredentialClaims(token),
   };
 }

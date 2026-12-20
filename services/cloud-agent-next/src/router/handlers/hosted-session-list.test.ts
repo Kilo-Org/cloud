@@ -1,9 +1,11 @@
 import { encodeCloudAgentRootSessionsCursor } from '@kilocode/session-ingest-contracts';
 import { describe, expect, it, vi } from 'vitest';
+import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
 import type { HostedTenant } from '../../hosted-tenant.js';
 import type { Env, TRPCContext } from '../../types.js';
 import { router } from '../auth.js';
 import { listHostedSessions } from './hosted-session-list.js';
+import { withInteractiveSessionSso } from '../../interactive-session-sso.js';
 
 const userId = 'oauth/google:hosted-session-owner';
 const sessionId = 'ses_12345678901234567890123456';
@@ -28,6 +30,10 @@ const organizationAccess = vi.hoisted(() => ({
   hasOrganizationAccess: vi.fn(),
 }));
 
+const organizationSso = vi.hoisted(() => ({
+  admitsInteractiveOrganizationCredential: vi.fn(),
+}));
+
 vi.mock('../../session-sync-root-sessions.js', () => ({
   listHostedRootSessions: async (_env: unknown, ctx: unknown, params: Record<string, unknown>) => {
     hostedRoots.params.push(params);
@@ -43,6 +49,11 @@ vi.mock('@kilocode/worker-utils', async importOriginal => {
   return { ...actual, hasOrganizationAccess: organizationAccess.hasOrganizationAccess };
 });
 
+vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
+  ...(await importOriginal<typeof OrganizationSsoModule>()),
+  admitsInteractiveOrganizationCredential: organizationSso.admitsInteractiveOrganizationCredential,
+}));
+
 function fixture(
   options: {
     legacyTokenOrganizationId?: string;
@@ -57,6 +68,8 @@ function fixture(
   organizationAccess.getPgDb.mockReturnValue('pg-db');
   organizationAccess.hasOrganizationAccess.mockReset();
   organizationAccess.hasOrganizationAccess.mockResolvedValue(true);
+  organizationSso.admitsInteractiveOrganizationCredential.mockReset();
+  organizationSso.admitsInteractiveOrganizationCredential.mockResolvedValue(true);
   hostedRoots.page = {
     items: [
       {
@@ -137,6 +150,62 @@ describe('listHostedSessions', () => {
     expect(hostedRoots.params).toEqual([{ userId, organizationId: undefined, limit: 25, cursor }]);
     expect(organizationAccess.hasOrganizationAccess).not.toHaveBeenCalled();
     expect(test.durableObjectAccess).not.toHaveBeenCalled();
+  });
+
+  it('omits organization sessions whose policy refuses the interactive credential', async () => {
+    const refusedOrganization = '33333333-3333-4333-8333-333333333333';
+    const openOrganization = '44444444-4444-4444-8444-444444444444';
+    const test = fixture();
+    const base = hostedRoots.page.items[0] as Record<string, unknown>;
+    hostedRoots.page.items = [
+      { ...base, organizationId: null },
+      {
+        ...base,
+        kiloSessionId: 'ses_22345678901234567890123456',
+        cloudAgentSessionId: 'workspace_22222222-2222-4222-8222-222222222222',
+        organizationId: refusedOrganization,
+      },
+      {
+        ...base,
+        kiloSessionId: 'ses_32345678901234567890123456',
+        cloudAgentSessionId: 'workspace_33333333-3333-4333-8333-333333333333',
+        organizationId: openOrganization,
+      },
+    ];
+    organizationSso.admitsInteractiveOrganizationCredential.mockImplementation(
+      async (_db: unknown, params: { organizationId: string }) =>
+        params.organizationId !== refusedOrganization
+    );
+
+    const result = await withInteractiveSessionSso({ amr: undefined }, () =>
+      test.caller.listHostedSessions({ limit: 25, cursor })
+    );
+
+    expect(result.items.map(item => item.organizationId)).toEqual([null, openOrganization]);
+    expect(organizationSso.admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(
+      expect.anything(),
+      { organizationId: refusedOrganization, amr: undefined }
+    );
+  });
+
+  it('refuses an organization-bound listing the live SSO policy denies', async () => {
+    const organizationId = '33333333-3333-4333-8333-333333333333';
+    const test = fixture({ hostedTenant: { organizationId } });
+    organizationSso.admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+
+    await expect(
+      withInteractiveSessionSso({ amr: undefined }, () =>
+        test.caller.listHostedSessions({ limit: 25, cursor })
+      )
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'This organization requires SSO sign-in',
+    });
+    expect(organizationAccess.hasOrganizationAccess).toHaveBeenCalledWith('pg-db', {
+      kiloUserId: userId,
+      organizationId,
+    });
+    expect(hostedRoots.params).toEqual([]);
   });
 
   it('reads the personal index for a personal-bound hosted token', async () => {

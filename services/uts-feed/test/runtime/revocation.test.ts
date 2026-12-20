@@ -916,7 +916,9 @@ describe('lists', () => {
           entry.status === 'ok' ? new TextDecoder().decode(entry.bytes) : entry.status
         )
       ).toEqual([entries[0]?.text, entries[1]?.text]);
-      expect(matchSpy).toHaveBeenCalledTimes(1);
+      // Both hashes in the initial bounded-parallel lookup window were probed before the
+      // stalled first body timed out.
+      expect(matchSpy).toHaveBeenCalledTimes(2);
       expect(reads.calls).toEqual(['lists 0', 'lists 1']);
     } finally {
       matchSpy.mockRestore();

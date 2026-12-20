@@ -37,7 +37,11 @@ export function wakeupDelayMs(delay: string): number | null {
 
 export function createCloudWakeups(db: DrizzleSqliteDODatabase) {
   const pending = () =>
-    db.select().from(cloudWakeups).where(eq(cloudWakeups.state, 'pending')).get();
+    db
+      .select()
+      .from(cloudWakeups)
+      .where(sql`${cloudWakeups.state} = 'pending'`)
+      .get();
   function settle(
     row: Row,
     state: 'cancelled' | 'failed' | 'fired',

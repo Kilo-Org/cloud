@@ -44,6 +44,8 @@ import {
   GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE,
   GITHUB_INSTALLATION_TOKEN_REJECTED,
   GITHUB_IP_ALLOW_LIST,
+  GitHubUserAccessTokenOpSchema,
+  GitHubUserAccessTokenResponseSchema,
   type GitHubBrokerRejectionProvenance,
   type GitHubRepositoryAuthorizationFailureReason,
   type GitHubRepositoryAuthorizationResult,
@@ -457,23 +459,6 @@ const BitbucketDeleteWebhookHttpRequestSchema = BitbucketDeleteWebhookRequestSch
 const BitbucketWorkspaceAccessTokenHttpRequestSchema = BitbucketWorkspaceTargetSchema.omit({
   owner: true,
 });
-
-const UserAccessTokenFetchRequestSchema = z.object({ op: z.literal('fetch') });
-const UserAccessTokenRotateRequestSchema = z.object({
-  op: z.literal('rotate'),
-  staleAuthorizationId: z.string().min(1),
-  staleCredentialVersion: z.number().int().nonnegative(),
-});
-const UserAccessTokenReportRejectedRequestSchema = z.object({
-  op: z.literal('reportRejected'),
-  authorizationId: z.string().min(1),
-  credentialVersion: z.number().int().nonnegative(),
-});
-const UserAccessTokenRequestSchema = z.union([
-  UserAccessTokenFetchRequestSchema,
-  UserAccessTokenRotateRequestSchema,
-  UserAccessTokenReportRejectedRequestSchema,
-]);
 
 function isGitTokenRoute(path: string): path is GitTokenRoute {
   return Object.hasOwn(GIT_TOKEN_LEGACY_AUDIENCES, path);
@@ -2887,7 +2872,7 @@ export default {
           { status: 400, headers: { 'Cache-Control': 'no-store' } }
         );
       }
-      const parsed = UserAccessTokenRequestSchema.safeParse(body);
+      const parsed = GitHubUserAccessTokenOpSchema.safeParse(body);
       if (!parsed.success) {
         return Response.json(
           { error: 'invalid_request' },
@@ -2914,15 +2899,16 @@ export default {
             { status: 403, headers: { 'Cache-Control': 'no-store' } }
           );
         }
-        if (
+        const payload =
           result.connected &&
           result.credentialSource === 'github_app' &&
           env.GITHUB_USER_TOKEN_SOURCE_METADATA_ENABLED !== 'true'
-        ) {
-          const { credentialSource: _source, refreshSupported: _refresh, ...legacy } = result;
-          return Response.json(legacy, { headers: { 'Cache-Control': 'no-store' } });
-        }
-        return Response.json(result, { headers: { 'Cache-Control': 'no-store' } });
+            ? (() => {
+                const { credentialSource: _source, refreshSupported: _refresh, ...legacy } = result;
+                return GitHubUserAccessTokenResponseSchema.parse(legacy);
+              })()
+            : GitHubUserAccessTokenResponseSchema.parse(result);
+        return Response.json(payload, { headers: { 'Cache-Control': 'no-store' } });
       } catch (error) {
         if (error instanceof Error && error.message === 'temporarily_unavailable') {
           return Response.json(

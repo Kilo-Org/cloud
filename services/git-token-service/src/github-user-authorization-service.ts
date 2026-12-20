@@ -29,6 +29,10 @@ import {
   type GitCommitValidationFailureReason,
   type ParsedOpenSshEd25519PrivateKey,
 } from '@kilocode/encryption/ssh-signing';
+import type {
+  GitHubUserAccessTokenOp,
+  GitHubUserAccessTokenResponse,
+} from '@kilocode/worker-utils/github-authorization';
 import { availableAccountCondition } from './account-availability.js';
 import {
   COMMIT_SIGNING_KMS_BUDGET_MS,
@@ -85,23 +89,8 @@ export type UserAuthorizationSelection =
     }
   | { selected: false; reason: ManagedGitHubFallbackReason };
 
-export type GitHubUserAccessTokenOp =
-  | { op: 'fetch' }
-  | { op: 'rotate'; staleAuthorizationId: string; staleCredentialVersion: number }
-  | { op: 'reportRejected'; authorizationId: string; credentialVersion: number };
-
-export type GitHubUserAccessTokenResult =
-  | {
-      connected: true;
-      token: string;
-      expiresAtEpochMs: number | null;
-      credentialSource: 'github_app' | 'provided_token';
-      refreshSupported: boolean;
-      githubLogin: string;
-      authorizationId: string;
-      credentialVersion: number;
-    }
-  | { connected: false; reason: 'not_connected' | 'revoked' };
+export type { GitHubUserAccessTokenOp };
+export type GitHubUserAccessTokenResult = GitHubUserAccessTokenResponse;
 
 export type GitHubUserAccessTokenTransientReason = 'temporarily_unavailable';
 

@@ -27,8 +27,6 @@ const DEFAULT_MAX_QUEUED = 500;
 const DEFAULT_BUDGET_MS = 4 * 60 * 1000;
 const PENDING_BATCH_SIZE = 100;
 
-type DbOrTransaction = Pick<typeof db, 'select' | 'update' | 'insert'>;
-
 export type AnthropicUserProfileCleanupCounts =
   | { skipped: true }
   | {
@@ -52,7 +50,7 @@ function isOldEnough(profile: UserProfile, cutoff: Date): boolean {
   );
 }
 
-/** Profiles of a page that nothing obviously keeps; `queueDeletion` rechecks each one. */
+/** Profiles of a page that nothing obviously keeps; `queueDeletions` rechecks each one. */
 async function deletionCandidates(profiles: UserProfile[], cutoff: Date): Promise<UserProfile[]> {
   if (profiles.length === 0) return [];
   const ids = profiles.map(profile => profile.id);
@@ -93,66 +91,108 @@ function blockedSince(cutoff: Date) {
 }
 
 /**
- * Detaches the profile and queues its remote delete in one transaction, after
- * rechecking under row locks that nothing still needs it. Returns the reason it
- * was queued for, or null when it is kept or already queued.
+ * Detaches the profiles and queues their remote deletes in one transaction,
+ * after rechecking under row locks that nothing still needs them. Returns each
+ * profile's queue reason, or null when it is kept or already queued.
  */
-async function queueDeletion(
-  profile: UserProfile,
+async function queueDeletions(
+  profiles: UserProfile[],
   cutoff: Date
-): Promise<AnthropicUserProfileDeletionReason | null> {
+): Promise<Map<string, AnthropicUserProfileDeletionReason | null>> {
+  if (profiles.length === 0) return new Map();
+  const ids = profiles.map(profile => profile.id);
   return await db.transaction(async tx => {
     const users = await tx
-      .select({ id: kilocode_users.id, blockedLongEnough: blockedSince(cutoff) })
+      .select({
+        id: kilocode_users.id,
+        profileId: kilocode_users.anthropic_user_profile_id,
+        blockedLongEnough: blockedSince(cutoff),
+      })
       .from(kilocode_users)
-      .where(eq(kilocode_users.anthropic_user_profile_id, profile.id))
+      .where(inArray(kilocode_users.anthropic_user_profile_id, ids))
+      .orderBy(asc(kilocode_users.id))
       .for('update');
-    if (users.some(user => !user.blockedLongEnough)) return null;
-    if (await isReferencedOutsideUsers(tx, profile.id)) return null;
+    const liveOrganizations = await tx
+      .select({ profileId: organizations.anthropic_user_profile_id })
+      .from(organizations)
+      .where(
+        and(inArray(organizations.anthropic_user_profile_id, ids), isNull(organizations.deleted_at))
+      );
+    const billingConnections = await tx
+      .select({ profileId: claude_billing_connections.user_profile_id })
+      .from(claude_billing_connections)
+      .where(inArray(claude_billing_connections.user_profile_id, ids));
 
-    const reason =
-      users.length === 0
-        ? AnthropicUserProfileDeletionReason.Unlinked
-        : AnthropicUserProfileDeletionReason.UserBlocked;
-    if (users.length > 0) {
+    const keptByOrganization = new Set(
+      liveOrganizations.flatMap(row => (row.profileId ? [row.profileId] : []))
+    );
+    const keptByBilling = new Set(
+      billingConnections.flatMap(row => (row.profileId ? [row.profileId] : []))
+    );
+    const usersByProfile = new Map<string, { id: string; blockedLongEnough: boolean }[]>();
+    for (const user of users) {
+      if (!user.profileId) continue;
+      const profileUsers = usersByProfile.get(user.profileId);
+      if (profileUsers) profileUsers.push(user);
+      else usersByProfile.set(user.profileId, [user]);
+    }
+
+    const reasons = new Map<string, AnthropicUserProfileDeletionReason | null>();
+    const eligible: {
+      profile: UserProfile;
+      reason: AnthropicUserProfileDeletionReason;
+      kiloUserId: string | null;
+    }[] = [];
+    const detachedUserIds: string[] = [];
+    for (const profile of profiles) {
+      const profileUsers = usersByProfile.get(profile.id) ?? [];
+      if (
+        profileUsers.some(user => !user.blockedLongEnough) ||
+        keptByOrganization.has(profile.id) ||
+        keptByBilling.has(profile.id)
+      ) {
+        reasons.set(profile.id, null);
+        continue;
+      }
+      reasons.set(profile.id, null);
+      eligible.push({
+        profile,
+        reason:
+          profileUsers.length === 0
+            ? AnthropicUserProfileDeletionReason.Unlinked
+            : AnthropicUserProfileDeletionReason.UserBlocked,
+        kiloUserId: profileUsers[0]?.id ?? null,
+      });
+      detachedUserIds.push(...profileUsers.map(user => user.id));
+    }
+
+    if (detachedUserIds.length > 0) {
       await tx
         .update(kilocode_users)
         .set({ anthropic_user_profile_id: null })
-        .where(eq(kilocode_users.anthropic_user_profile_id, profile.id));
+        .where(inArray(kilocode_users.id, detachedUserIds));
     }
-    const [queued] = await tx
-      .insert(anthropic_user_profile_deletions)
-      .values({
-        user_profile_id: profile.id,
-        reason,
-        kilo_user_id: users[0]?.id ?? null,
-        profile_created_at: profile.created_at,
-        profile_updated_at: profile.updated_at,
-      })
-      .onConflictDoNothing({ target: anthropic_user_profile_deletions.user_profile_id })
-      .returning({ id: anthropic_user_profile_deletions.id });
-    return queued ? reason : null;
+    if (eligible.length > 0) {
+      const queued = await tx
+        .insert(anthropic_user_profile_deletions)
+        .values(
+          eligible.map(({ profile, reason, kiloUserId }) => ({
+            user_profile_id: profile.id,
+            reason,
+            kilo_user_id: kiloUserId,
+            profile_created_at: profile.created_at,
+            profile_updated_at: profile.updated_at,
+          }))
+        )
+        .onConflictDoNothing({ target: anthropic_user_profile_deletions.user_profile_id })
+        .returning({ profileId: anthropic_user_profile_deletions.user_profile_id });
+      const queuedIds = new Set(queued.map(row => row.profileId));
+      for (const entry of eligible) {
+        if (queuedIds.has(entry.profile.id)) reasons.set(entry.profile.id, entry.reason);
+      }
+    }
+    return reasons;
   });
-}
-
-async function isReferencedOutsideUsers(tx: DbOrTransaction, userProfileId: string) {
-  const [organization] = await tx
-    .select({ id: organizations.id })
-    .from(organizations)
-    .where(
-      and(
-        eq(organizations.anthropic_user_profile_id, userProfileId),
-        isNull(organizations.deleted_at)
-      )
-    )
-    .limit(1);
-  if (organization) return true;
-  const [billing] = await tx
-    .select({ id: claude_billing_connections.id })
-    .from(claude_billing_connections)
-    .where(eq(claude_billing_connections.user_profile_id, userProfileId))
-    .limit(1);
-  return billing !== undefined;
 }
 
 async function readNextPage(): Promise<string | null> {
@@ -236,19 +276,30 @@ export async function runAnthropicUserProfileCleanup({
       profile => isGatewayAnthropicUserProfile(profile) && isOldEnough(profile, cutoff)
     );
     let stoppedMidPage = false;
-    for (const profile of await deletionCandidates(old, cutoff)) {
-      if (counts.queuedUnlinked + counts.queuedUserBlocked >= maxQueued) {
+    const candidates = await deletionCandidates(old, cutoff);
+    for (let index = 0; index < candidates.length;) {
+      const remaining = maxQueued - (counts.queuedUnlinked + counts.queuedUserBlocked);
+      if (remaining <= 0) {
         stoppedMidPage = true;
         break;
       }
-      counts.candidates++;
+      const batch = candidates.slice(index, index + remaining);
+      index += batch.length;
+      counts.candidates += batch.length;
       try {
-        const reason = await queueDeletion(profile, cutoff);
-        if (reason === AnthropicUserProfileDeletionReason.Unlinked) counts.queuedUnlinked++;
-        if (reason === AnthropicUserProfileDeletionReason.UserBlocked) counts.queuedUserBlocked++;
+        const reasons = await queueDeletions(batch, cutoff);
+        for (const profile of batch) {
+          const reason = reasons.get(profile.id) ?? null;
+          if (reason === AnthropicUserProfileDeletionReason.Unlinked) counts.queuedUnlinked++;
+          if (reason === AnthropicUserProfileDeletionReason.UserBlocked) {
+            counts.queuedUserBlocked++;
+          }
+        }
       } catch (error) {
-        counts.failed++;
-        reportFailure('failed to queue profile deletion', profile.id, error);
+        counts.failed += batch.length;
+        for (const profile of batch) {
+          reportFailure('failed to queue profile deletion', profile.id, error);
+        }
       }
     }
     // Rescan this page next run instead of skipping its unqueued candidates.

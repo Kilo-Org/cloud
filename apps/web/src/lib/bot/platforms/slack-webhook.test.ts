@@ -20,6 +20,7 @@ import { captureException } from '@sentry/nextjs';
 import { unlinkTeamKiloUsers } from '@/lib/bot-identity';
 import { deleteInstallationByTeamId } from '@/lib/integrations/slack-service';
 import { createSlackWebhookHandler } from './slack-webhook';
+import { createSignedWebhookHandler } from './signed-webhook';
 import { MAX_WEBHOOK_BODY_BYTES } from '@/lib/webhook-body';
 
 const SIGNING_SECRET = 'test-signing-secret';
@@ -184,5 +185,24 @@ describe('createSlackWebhookHandler', () => {
     expect(slackAdapter.deleteInstallation).not.toHaveBeenCalled();
     expect(chat.initialize).not.toHaveBeenCalled();
     expect(captureException).not.toHaveBeenCalled();
+  });
+});
+
+describe('createSignedWebhookHandler', () => {
+  test('returns 413 for an oversized body before verification or forwarding', async () => {
+    const verify = jest.fn(async () => true);
+    const handleVerified = jest.fn(async () => new Response('ok'));
+    const handler = createSignedWebhookHandler(verify, handleVerified);
+    const request = new Request('https://example.test/webhook', {
+      method: 'POST',
+      headers: { 'content-length': String(MAX_WEBHOOK_BODY_BYTES + 1) },
+      body: '',
+    });
+
+    const response = await handler(request);
+
+    expect(response.status).toBe(413);
+    expect(verify).not.toHaveBeenCalled();
+    expect(handleVerified).not.toHaveBeenCalled();
   });
 });

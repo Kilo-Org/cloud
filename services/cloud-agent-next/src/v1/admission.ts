@@ -24,7 +24,18 @@ import { SandboxProviderBindingSchema } from '../sandbox-provider-binding.js';
 import { byocOwnerFields, enrolledByocOwner, type ByocOwner } from '../byoc/owner.js';
 import { ByocAwsProviderError, fetchAwsByocConnection } from '../byoc/aws-credential-resolver.js';
 import type { Env } from '../types.js';
+import {
+  PUBLIC_SANDBOX_PROVIDERS,
+  allocationForProviderSize,
+  internalProviderOf,
+  sizesForProvider,
+  type V1Provider,
+  type V1Size,
+} from '../sandbox-v1-catalog.js';
 import { V1Failure, forbidden, invalid } from './errors.js';
+
+export { PROVIDER_SIZES, sizeOf } from '../sandbox-v1-catalog.js';
+export type { V1Provider, V1Size } from '../sandbox-v1-catalog.js';
 
 /** The policy admission a fresh managed compute lookup returned, before it is recorded. */
 export type FreshBillingAdmission = { policy: ComputeBillingPolicy; admitted: true };
@@ -39,45 +50,12 @@ export type RecordedWorkspaceBillingAdmission = {
 /** The caller of one `/v1` request, after both auth ports agree on it. */
 export type V1Principal = { userId: string; orgId: string | null };
 
-export type V1Provider = 'aws-ec2' | 'kilo-managed';
-export type V1Size = 'small' | 'medium' | 'large';
-
 /** A resolved, admitted placement: the concrete allocation and the binding it runs on. */
 export type V1ResolvedPlacement = {
   provider: V1Provider;
   allocation: SandboxAllocation;
   binding: SandboxProviderBinding;
 };
-
-/**
- * The one provider table: each provider lists only the sizes that select a distinct allocation.
- * A size absent here is refused instead of silently sharing another size's allocation, so an
- * accepted size always reads back as itself.
- */
-export const PROVIDER_SIZES: Readonly<
-  Record<V1Provider, Readonly<Partial<Record<V1Size, SandboxAllocation>>>>
-> = {
-  'aws-ec2': {
-    small: 'aws-ec2-4g',
-    medium: 'aws-ec2-8g',
-    large: 'aws-ec2-16g',
-  },
-  'kilo-managed': {
-    small: 'cloudflare-containers-standard-3',
-    large: 'cloudflare-containers-standard-4',
-  },
-};
-
-const SIZE_BY_ALLOCATION: ReadonlyMap<string, V1Size> = new Map(
-  Object.values(PROVIDER_SIZES).flatMap(bySize =>
-    Object.entries(bySize).map(([size, allocation]) => [allocation, size as V1Size] as const)
-  )
-);
-
-/** The public size one allocation selects, for a sandbox read. */
-export function sizeOf(allocation: string | null): V1Size | null {
-  return allocation === null ? null : (SIZE_BY_ALLOCATION.get(allocation) ?? null);
-}
 
 /** How long one payer's entitlement reads stay cached in the isolate. */
 const ENTITLEMENT_TTL_MS = 60_000;
@@ -263,7 +241,7 @@ function resolveAllocation(
   provider: V1Provider,
   size: V1Size | undefined
 ): SandboxAllocation | null {
-  return PROVIDER_SIZES[provider][size ?? 'small'] ?? null;
+  return allocationForProviderSize(provider, size);
 }
 
 /**
@@ -302,7 +280,7 @@ export async function resolvePlacement(
     });
     throw invalid(
       'unsupported_size',
-      `The ${provider} provider supports sizes ${Object.keys(PROVIDER_SIZES[provider]).join(', ')}`
+      `The ${provider} provider supports sizes ${sizesForProvider(provider).join(', ')}`
     );
   }
   if (provider === 'kilo-managed') {
@@ -316,7 +294,7 @@ export async function resolvePlacement(
         'Sandbox compute requires a ready BYOC connection or paid managed compute'
       );
     }
-    return { provider, allocation, binding: { kind: 'cloudflare-containers' } };
+    return { provider, allocation, binding: { kind: internalProviderOf(provider) } };
   }
   const byoc = await byocEntitlement(env, principal);
   if (byoc === null) {
@@ -358,7 +336,7 @@ async function defaultPlacement(
 ): Promise<DefaultPlacement> {
   let unknown = false;
   let entitled = false;
-  for (const provider of ['aws-ec2', 'kilo-managed'] as const) {
+  for (const provider of PUBLIC_SANDBOX_PROVIDERS) {
     let isEntitled: boolean;
     if (provider === 'kilo-managed') {
       isEntitled = (await managedComputeAdmission(env, principal)).admitted;
@@ -387,10 +365,13 @@ export async function entitledProviders(
   principal: V1Principal
 ): Promise<Array<{ provider: V1Provider; persistence: 'durable' | 'ephemeral' }>> {
   const providers: Array<{ provider: V1Provider; persistence: 'durable' | 'ephemeral' }> = [];
-  if (await byocReady(env, principal))
-    providers.push({ provider: 'aws-ec2', persistence: 'durable' });
-  if ((await managedComputeAdmission(env, principal)).admitted)
-    providers.push({ provider: 'kilo-managed', persistence: 'durable' });
+  for (const provider of PUBLIC_SANDBOX_PROVIDERS) {
+    const entitled =
+      provider === 'kilo-managed'
+        ? (await managedComputeAdmission(env, principal)).admitted
+        : (await byocReady(env, principal)) !== null;
+    if (entitled) providers.push({ provider, persistence: 'durable' });
+  }
   return providers;
 }
 
@@ -723,9 +704,14 @@ export type EnvironmentBuildTargetAdmission = {
 function builderAllocationForTarget(
   target: Extract<EnvironmentBuildTarget, { provider: 'cloudflare-containers' }>
 ): SandboxAllocation {
-  return target.instance === 'standard-4'
-    ? 'cloudflare-containers-standard-4'
-    : 'cloudflare-containers-standard-3';
+  const allocation = allocationForProviderSize(
+    'kilo-managed',
+    target.instance === 'standard-4' ? 'large' : 'small'
+  );
+  if (allocation === null) {
+    throw new Error(`No kilo-managed allocation serves builder instance ${target.instance}`);
+  }
+  return allocation;
 }
 
 /**

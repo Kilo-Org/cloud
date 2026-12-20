@@ -31,6 +31,7 @@ import {
 import type { SessionMetadata } from '../persistence/session-metadata.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { Env } from '../types.js';
+import { internalProviderOf } from '../sandbox-v1-catalog.js';
 import {
   adoptedProvider,
   internalWorktreeProvider,
@@ -165,7 +166,7 @@ export function chatMetadata(input: {
 }): SessionMetadata {
   const row = input.handle.row;
   const spec = input.spec;
-  const provider = spec.provider === 'kilo-managed' ? 'cloudflare-containers' : spec.provider;
+  const provider = internalProviderOf(spec.provider);
   const allocation = sandboxAllocationSchema.parse(spec.allocation);
   const binding = SandboxProviderBindingSchema.parse(spec.providerBinding);
   const repository = metadataRepository(spec, row);

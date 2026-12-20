@@ -21,6 +21,7 @@ import {
 } from '../../shared/sandbox-control-protocol.js';
 import type { AgentSandboxProvider } from '../../types.js';
 import { getWorktreeWorkspacePath } from '../../workspace.js';
+import { worktreeLocationProvider } from '../../sandbox-v1-catalog.js';
 import { ALARM_FAILURE_BACKOFF_MS } from '../alarm-failure-backoff.js';
 import type { AllocationState } from './allocation.js';
 import { beginControlRequest, type ControlOwners } from './control-requests.js';
@@ -428,8 +429,7 @@ async function finishWorkspaceDeletion(
 function deletionLocation(
   owners: TeardownOwners
 ): 'cloudflare' | 'cloudflare-containers' | 'vercel' | 'aws' {
-  const provider = owners.provider.kind();
-  return provider === 'aws-ec2' ? 'aws' : provider;
+  return worktreeLocationProvider(owners.provider.kind());
 }
 
 /**

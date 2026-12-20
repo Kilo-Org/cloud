@@ -4,7 +4,7 @@ import type { UtsDb } from '../db/client';
 import { auditEvents } from '../db/schema';
 import { base64url, sha256 } from '../token/credentials';
 
-type AuditWrite = {
+export type AuditWrite = {
   environment: string;
   type: string;
   classUid: number;
@@ -88,6 +88,11 @@ function auditInsertRow(eventId: string, input: AuditWrite, time: string): Audit
     accountId: input.accountId,
     event: JSON.stringify(envelope),
   };
+}
+
+/** Builds one audit event's JSON envelope for inserts batched inside another statement's CTE. */
+export function auditEventJson(eventId: string, input: AuditWrite, time: string): string {
+  return auditInsertRow(eventId, input, time).event;
 }
 
 const AUDIT_INSERT_PREFIX = sql`INSERT INTO ${auditEvents} (event_id, event_type, account_id, event) VALUES `;

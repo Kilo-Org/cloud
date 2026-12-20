@@ -1,14 +1,35 @@
-import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
+import type * as DbClient from '../../src/db/client';
 import type { IdentityStore, UtsDb } from '../../src/db/client';
-import { type SandboxGrantInput, identityStoreSandboxGrants } from '../../src/sandbox/store';
+import {
+  type SandboxGrantInput,
+  identityStoreSandboxGrants,
+  sandboxGrantAccess,
+} from '../../src/sandbox/store';
 import type { AuthorityPorts } from '../../src/sso-authority/ports';
 
 const ACCOUNT = 'subject-1';
 const ORG = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const GRANT_ID = '0198a3f2-0000-7000-8000-000000000001';
 const ENVIRONMENT = 'development' as const;
+type SessionStub = {
+  scope: <Result>(work: () => Promise<Result>) => Promise<Result>;
+  access: <Result>(work: (store: IdentityStore) => Promise<Result>) => Promise<Result>;
+  release: () => void;
+};
+const sessionControl = vi.hoisted(() => ({ current: null as SessionStub | null }));
+
+vi.mock('../../src/db/client', async importOriginal => {
+  const actual = await importOriginal<typeof DbClient>();
+  return {
+    ...actual,
+    createIdentityStoreSession: vi.fn(() => {
+      if (sessionControl.current === null) throw new Error('session stub is not set');
+      return sessionControl.current;
+    }),
+  };
+});
 
 type Statement = { text: string; params: unknown[] };
 
@@ -49,35 +70,13 @@ function scriptedTx(
 ) {
   const dialect = new PgDialect();
   const statements: Statement[] = [];
-  const inserts: { values: Record<string, unknown> }[] = [];
-  const updates: { values: Record<string, unknown> }[] = [];
   const tx = {
-    execute: async (query: SQL) => {
-      const { sql, params } = dialect.sqlToQuery(query);
+    execute: async (query: { queryChunks: unknown[] }) => {
+      const { sql, params } = dialect.sqlToQuery(query as never);
       const index = statements.length;
       statements.push({ text: sql, params });
       return { rows: respond(sql, params, index) };
     },
-    insert: () => ({
-      values: (values: Record<string, unknown>) => {
-        inserts.push({ values });
-        return {
-          onConflictDoNothing: () => ({
-            returning: async () => [{ grantId: 'grant-1', expiresAt: 1_800_003_600 }],
-          }),
-        };
-      },
-    }),
-    update: () => ({
-      set: (values: Record<string, unknown>) => {
-        updates.push({ values });
-        return {
-          where: () => ({
-            returning: async () => [{ accountId: ACCOUNT, orgId: null }],
-          }),
-        };
-      },
-    }),
     select: () => ({
       from: () => ({
         where: () => ({
@@ -86,7 +85,7 @@ function scriptedTx(
       }),
     }),
   } as unknown as UtsDb;
-  return { tx, statements, inserts, updates, dialect };
+  return { tx, statements, dialect };
 }
 
 function storeWith(tx: UtsDb, ports: AuthorityPorts = authorityPorts()) {
@@ -101,7 +100,13 @@ function storeWith(tx: UtsDb, ports: AuthorityPorts = authorityPorts()) {
 }
 
 function mintStore(options: {
-  binding: { accountId: string; orgId: string | null } | null;
+  binding: {
+    accountId: string;
+    orgId: string | null;
+    status?: 'active' | 'ended';
+    expired?: boolean;
+    allowedScopes?: string[];
+  } | null;
   respond?: (text: string, params: unknown[], index: number) => unknown[];
   authorityVersion?: number;
 }) {
@@ -109,18 +114,29 @@ function mintStore(options: {
   const bindingDb = {
     select: () => ({
       from: () => ({
-        where: async () => (options.binding === null ? [] : [options.binding]),
+        where: async () =>
+          options.binding === null
+            ? []
+            : [
+                {
+                  status: 'active',
+                  expired: false,
+                  allowedScopes: ['kilo-api:profile.read'],
+                  ...options.binding,
+                },
+              ],
       }),
     }),
   } as unknown as UtsDb;
   const drizzle = vi.fn((work: (db: UtsDb) => Promise<unknown>) => work(bindingDb));
   const transaction = vi.fn((work: (tx: UtsDb) => Promise<unknown>) => work(scripted.tx));
+  const ports = authorityPorts(options.authorityVersion);
   const store = identityStoreSandboxGrants(
     { drizzle, transaction } as unknown as IdentityStore,
-    authorityPorts(options.authorityVersion),
+    ports,
     ENVIRONMENT
   );
-  return { store, ...scripted, drizzle, transaction };
+  return { store, ...scripted, drizzle, transaction, ports };
 }
 
 function mintRow(overrides: Record<string, unknown> = {}) {
@@ -164,27 +180,24 @@ describe('sandbox grant store issue', () => {
     expect(transaction).not.toHaveBeenCalled();
   });
 
-  it('acquires both locks before one batched pre-check and refuses a hold', async () => {
-    const { tx, statements, inserts } = scriptedTx((text, _params, index) => {
-      if (index === 1) {
-        return [
-          {
-            retired: false,
-            held: true,
-            stale: false,
-            account_status: null,
-            subject_reset: false,
-          },
-        ];
-      }
-      return [];
-    });
+  it('fails unavailable org authority before opening a transaction', async () => {
+    const ports = authorityPorts();
+    ports.orgs = vi.fn(async () => ({ outcome: 'retry' as const }));
+    const { store, transaction } = storeWith(scriptedTx().tx, ports);
+
+    await expect(store.issue(input())).rejects.toMatchObject(fenced);
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
+  it('acquires both locks before one batched pre-check, insert, audit and lookup', async () => {
+    const { tx, statements } = scriptedTx((_text, _params, index) =>
+      index === 1 ? [{ outcome: 'fenced', grant_id: null, expires_at: null }] : []
+    );
     const { store } = storeWith(tx, authorityPorts(42));
 
     await expect(store.issue(input())).rejects.toMatchObject(fenced);
 
     expect(statements).toHaveLength(2);
-    expect(inserts).toHaveLength(0);
     const locks = statements[0];
     expect(locks?.text).toContain('pg_advisory_xact_lock');
     expect(locks?.text).toContain('uts.sandbox_session:');
@@ -201,49 +214,45 @@ describe('sandbox grant store issue', () => {
     expect(locks?.text).not.toContain('try_advisory');
     expect(locks?.text).not.toContain('uts.retired_sandbox_sessions');
 
-    const precheck = statements[1];
-    expect(precheck?.text).toContain('uts.retired_sandbox_sessions');
-    expect(precheck?.text).toContain('uts.authority_holds');
-    expect(precheck?.text).toContain('uts.subject_operations');
-    expect(precheck?.text).toMatch(/source_version\s*>\s*\$\d+::bigint/);
-    expect(precheck?.text).toContain('uts.accounts');
-    expect(precheck?.text).toContain('LEFT JOIN');
-    expect(precheck?.text).not.toContain('statement_timestamp');
+    const combined = statements[1];
+    expect(combined?.text).toMatch(/WITH\s+precheck\s+AS\s+MATERIALIZED/i);
+    expect(combined?.text).toContain('uts.retired_sandbox_sessions');
+    expect(combined?.text).toContain('uts.authority_holds');
+    expect(combined?.text).toContain('uts.subject_operations');
+    expect(combined?.text).toMatch(/source_version\s*>\s*\$\d+::bigint/);
+    expect(combined?.text).toContain('uts.accounts');
+    expect(combined?.text).toContain('INSERT INTO uts.sandbox_grants');
+    expect(combined?.text).toContain('INSERT INTO uts.audit_events');
+    expect(combined?.text).toContain("date_trunc('second', statement_timestamp())");
+    expect(combined?.text).toContain('make_interval(secs =>');
+    expect(combined?.text).toContain('ON CONFLICT (sandbox_session_id) DO NOTHING');
+    expect(combined?.text).toContain('g.allowed_scopes =');
+    expect(combined?.text).toMatch(/AND g\.org_id IS NOT DISTINCT FROM\s+\$\d+::uuid/);
   });
 
-  it('refuses a stale authority version even when the account row is absent', async () => {
+  it('preserves refusal precedence in the batched decision', async () => {
     const { tx, statements } = scriptedTx((_text, _params, index) =>
-      index === 1
-        ? [
-            {
-              retired: false,
-              held: false,
-              stale: true,
-              account_status: null,
-              subject_reset: false,
-            },
-          ]
-        : []
+      index === 1 ? [{ outcome: 'session_conflict', grant_id: null, expires_at: null }] : []
     );
-    const { store } = storeWith(tx, authorityPorts(42));
 
-    await expect(store.issue(input())).rejects.toMatchObject(fenced);
-    expect(statements).toHaveLength(2);
+    await expect(storeWith(tx, authorityPorts(42)).store.issue(input())).resolves.toEqual({
+      outcome: 'session_conflict',
+    });
+    const decision = statements[1]?.text ?? '';
+    expect(decision.indexOf("THEN 'session_conflict'")).toBeLessThan(
+      decision.indexOf("WHEN held OR stale THEN 'fenced'")
+    );
+    expect(decision.indexOf("WHEN held OR stale THEN 'fenced'")).toBeLessThan(
+      decision.indexOf("THEN 'account_inactive'")
+    );
+    expect(decision.indexOf("THEN 'account_inactive'")).toBeLessThan(
+      decision.indexOf("THEN 'subject_reset'")
+    );
   });
 
   it('omits the subject_operations fence when the authority carries no version', async () => {
     const { tx, statements } = scriptedTx((_text, _params, index) =>
-      index === 1
-        ? [
-            {
-              retired: false,
-              held: false,
-              stale: false,
-              account_status: 'blocked',
-              subject_reset: false,
-            },
-          ]
-        : []
+      index === 1 ? [{ outcome: 'account_inactive', grant_id: null, expires_at: null }] : []
     );
     const { store } = storeWith(tx, authorityPorts());
 
@@ -252,89 +261,30 @@ describe('sandbox grant store issue', () => {
     expect(statements[1]?.text).not.toContain('uts.subject_operations');
   });
 
-  it('preserves refusal precedence: retired, fenced, inactive, then reset', async () => {
-    const retired = scriptedTx((_text, _params, index) =>
-      index === 1
-        ? [
-            {
-              retired: true,
-              held: true,
-              stale: true,
-              account_status: 'blocked',
-              subject_reset: true,
-            },
-          ]
-        : []
+  it('maps issued and existing batches to their grant id and expiry', async () => {
+    const issued = scriptedTx((_text, _params, index) =>
+      index === 1 ? [{ outcome: 'issued', grant_id: 'grant-1', expires_at: 1_800_003_600 }] : []
     );
-    await expect(storeWith(retired.tx, authorityPorts(42)).store.issue(input())).resolves.toEqual({
-      outcome: 'session_conflict',
-    });
-    expect(retired.statements).toHaveLength(2);
-
-    const inactive = scriptedTx((_text, _params, index) =>
-      index === 1
-        ? [
-            {
-              retired: false,
-              held: false,
-              stale: false,
-              account_status: 'blocked',
-              subject_reset: true,
-            },
-          ]
-        : []
-    );
-    await expect(storeWith(inactive.tx, authorityPorts(42)).store.issue(input())).resolves.toEqual({
-      outcome: 'account_inactive',
-    });
-
-    const reset = scriptedTx((_text, _params, index) =>
-      index === 1
-        ? [
-            {
-              retired: false,
-              held: false,
-              stale: false,
-              account_status: 'active',
-              subject_reset: true,
-            },
-          ]
-        : []
-    );
-    await expect(storeWith(reset.tx, authorityPorts(42)).store.issue(input())).resolves.toEqual({
-      outcome: 'subject_reset',
-    });
-  });
-
-  it('inlines statement_timestamp() in the insert without a clock read', async () => {
-    const { tx, statements, inserts, dialect } = scriptedTx((_text, _params, index) =>
-      index === 1
-        ? [
-            {
-              retired: false,
-              held: false,
-              stale: false,
-              account_status: 'active',
-              subject_reset: false,
-            },
-          ]
-        : []
-    );
-    const { store } = storeWith(tx, authorityPorts(42));
-
-    await expect(store.issue(input())).resolves.toEqual({
+    await expect(storeWith(issued.tx, authorityPorts(42)).store.issue(input())).resolves.toEqual({
       outcome: 'issued',
       grantId: 'grant-1',
       expiresAt: 1_800_003_600,
     });
-    expect(statements.some(statement => /select\s+statement_timestamp/i.test(statement.text))).toBe(
-      false
+    expect(issued.statements).toHaveLength(2);
+    expect(
+      issued.statements[1]?.params.some(
+        param => typeof param === 'string' && param.includes('ai.kilo.uts.sandbox_grant.created')
+      )
+    ).toBe(true);
+
+    const existing = scriptedTx((_text, _params, index) =>
+      index === 1 ? [{ outcome: 'existing', grant_id: 'grant-2', expires_at: 1_800_000_060 }] : []
     );
-    const expiresAt = inserts[0]?.values.expiresAt as SQL;
-    const rendered = dialect.sqlToQuery(expiresAt);
-    expect(rendered.sql).toContain("date_trunc('second', statement_timestamp())");
-    expect(rendered.sql).toContain('make_interval(secs =>');
-    expect(rendered.params).toContain(3600);
+    await expect(storeWith(existing.tx).store.issue(input())).resolves.toEqual({
+      outcome: 'existing',
+      grantId: 'grant-2',
+      expiresAt: 1_800_000_060,
+    });
   });
 });
 
@@ -350,6 +300,40 @@ describe('sandbox grant store mint', () => {
     expect(drizzle).not.toHaveBeenCalled();
     expect(transaction).not.toHaveBeenCalled();
     expect(ports.orgs).not.toHaveBeenCalled();
+  });
+
+  it('short-circuits terminal and out-of-scope grants before authority or DB work', async () => {
+    const ended = mintStore({
+      binding: { accountId: ACCOUNT, orgId: ORG, status: 'ended' },
+    });
+    await expect(
+      ended.store.mint({ grantId: GRANT_ID, scope: 'kilo-api:profile.read' })
+    ).resolves.toEqual({ outcome: 'grant_ended' });
+    expect(ended.drizzle).toHaveBeenCalledTimes(1);
+    expect(ended.transaction).not.toHaveBeenCalled();
+    expect(ended.ports.orgs).not.toHaveBeenCalled();
+
+    const expired = mintStore({
+      binding: { accountId: ACCOUNT, orgId: ORG, expired: true },
+    });
+    await expect(
+      expired.store.mint({ grantId: GRANT_ID, scope: 'kilo-api:profile.read' })
+    ).resolves.toEqual({ outcome: 'grant_ended' });
+    expect(expired.transaction).not.toHaveBeenCalled();
+    expect(expired.ports.orgs).not.toHaveBeenCalled();
+
+    const outOfScope = mintStore({
+      binding: {
+        accountId: ACCOUNT,
+        orgId: ORG,
+        allowedScopes: ['kilo-gateway:inference'],
+      },
+    });
+    await expect(
+      outOfScope.store.mint({ grantId: GRANT_ID, scope: 'kilo-api:profile.read' })
+    ).resolves.toEqual({ outcome: 'scope_not_granted' });
+    expect(outOfScope.transaction).not.toHaveBeenCalled();
+    expect(outOfScope.ports.orgs).not.toHaveBeenCalled();
   });
 
   it('locks the subject shared and reads the grant in one consolidated statement', async () => {
@@ -465,6 +449,166 @@ describe('sandbox grant store mint', () => {
   });
 });
 
+describe('sandbox grant access connection lifecycle', () => {
+  function sessionStub(inner: IdentityStore, events: string[]): SessionStub {
+    return {
+      async scope<Result>(work: () => Promise<Result>): Promise<Result> {
+        return await work();
+      },
+      async access<Result>(work: (store: IdentityStore) => Promise<Result>): Promise<Result> {
+        return await work(inner);
+      },
+      release: () => {
+        events.push('release');
+      },
+    };
+  }
+
+  function bindingDb(orgId: string | null): UtsDb {
+    return {
+      select: () => ({
+        from: () => ({
+          where: async () => [
+            {
+              accountId: ACCOUNT,
+              orgId,
+              status: 'active',
+              expired: false,
+              allowedScopes: ['kilo-api:profile.read'],
+            },
+          ],
+        }),
+      }),
+    } as unknown as UtsDb;
+  }
+
+  it('releases before org authority RPCs on issue and org-bound mint', async () => {
+    const issueEvents: string[] = [];
+    const issuePorts = authorityPorts(42);
+    const issueOrgs = issuePorts.orgs;
+    const tracedIssueOrgs: AuthorityPorts['orgs'] = async request => {
+      issueEvents.push('orgs');
+      return await issueOrgs(request);
+    };
+    issuePorts.orgs = tracedIssueOrgs;
+    const issueTx = scriptedTx((_text, _params, index) =>
+      index === 1 ? [{ outcome: 'issued', grant_id: 'grant-1', expires_at: 1_800_003_600 }] : []
+    ).tx;
+    const issueInner = {
+      drizzle: async () => [],
+      transaction: async (work: (tx: UtsDb) => Promise<unknown>) => {
+        issueEvents.push('transaction');
+        return work(issueTx);
+      },
+    } as unknown as IdentityStore;
+    sessionControl.current = sessionStub(issueInner, issueEvents);
+
+    const issueAccess = sandboxGrantAccess(
+      'postgres://unused',
+      { waitUntil: () => undefined },
+      issuePorts,
+      ENVIRONMENT
+    );
+    await issueAccess(store => store.issue(input()));
+    expect(issueEvents).toEqual(['release', 'orgs', 'transaction']);
+
+    const mintEvents: string[] = [];
+    const mintPorts = authorityPorts(42);
+    const mintOrgs = mintPorts.orgs;
+    const tracedMintOrgs: AuthorityPorts['orgs'] = async request => {
+      mintEvents.push('orgs');
+      return await mintOrgs(request);
+    };
+    mintPorts.orgs = tracedMintOrgs;
+    const mintTx = scriptedTx((_text, _params, index) => (index === 1 ? [mintRow()] : [])).tx;
+    const mintInner = {
+      drizzle: async (work: (db: UtsDb) => Promise<unknown>) => {
+        mintEvents.push('drizzle');
+        return work(bindingDb(ORG));
+      },
+      transaction: async (work: (tx: UtsDb) => Promise<unknown>) => {
+        mintEvents.push('transaction');
+        return work(mintTx);
+      },
+    } as unknown as IdentityStore;
+    sessionControl.current = sessionStub(mintInner, mintEvents);
+
+    const mintAccess = sandboxGrantAccess(
+      'postgres://unused',
+      { waitUntil: () => undefined },
+      mintPorts,
+      ENVIRONMENT
+    );
+    await mintAccess(store => store.mint({ grantId: GRANT_ID, scope: 'kilo-api:profile.read' }));
+    expect(mintEvents).toEqual(['drizzle', 'release', 'orgs', 'transaction']);
+  });
+
+  it('keeps the single connection for personal and fallback mints', async () => {
+    const personalEvents: string[] = [];
+    const personalPorts = authorityPorts(42);
+    const personalOrgs = personalPorts.orgs;
+    const tracedPersonalOrgs: AuthorityPorts['orgs'] = async request => {
+      personalEvents.push('orgs');
+      return await personalOrgs(request);
+    };
+    personalPorts.orgs = tracedPersonalOrgs;
+    const personalTx = scriptedTx((_text, _params, index) =>
+      index === 1 ? [mintRow({ org_id: null })] : []
+    ).tx;
+    const personalInner = {
+      drizzle: async (work: (db: UtsDb) => Promise<unknown>) => {
+        personalEvents.push('drizzle');
+        return work(bindingDb(null));
+      },
+      transaction: async (work: (tx: UtsDb) => Promise<unknown>) => {
+        personalEvents.push('transaction');
+        return work(personalTx);
+      },
+    } as unknown as IdentityStore;
+    sessionControl.current = sessionStub(personalInner, personalEvents);
+
+    const personalAccess = sandboxGrantAccess(
+      'postgres://unused',
+      { waitUntil: () => undefined },
+      personalPorts,
+      ENVIRONMENT
+    );
+    await personalAccess(store =>
+      store.mint({ grantId: GRANT_ID, scope: 'kilo-api:profile.read' })
+    );
+    expect(personalEvents).toEqual(['drizzle', 'transaction']);
+
+    const fallbackEvents: string[] = [];
+    const fallbackTx = scriptedTx((_text, _params, index) => {
+      if (index === 0) return [{ locked: true }];
+      if (index === 1) return [mintRow({ org_id: null })];
+      return [];
+    }).tx;
+    const fallbackInner = {
+      drizzle: async (work: (db: UtsDb) => Promise<unknown>) => {
+        fallbackEvents.push('drizzle');
+        return work({ select: () => ({ from: () => ({ where: async () => [] }) }) } as never);
+      },
+      transaction: async (work: (tx: UtsDb) => Promise<unknown>) => {
+        fallbackEvents.push('transaction');
+        return work(fallbackTx);
+      },
+    } as unknown as IdentityStore;
+    sessionControl.current = sessionStub(fallbackInner, fallbackEvents);
+
+    const fallbackAccess = sandboxGrantAccess(
+      'postgres://unused',
+      { waitUntil: () => undefined },
+      authorityPorts(42),
+      ENVIRONMENT
+    );
+    await fallbackAccess(store =>
+      store.mint({ grantId: GRANT_ID, scope: 'kilo-api:profile.read' })
+    );
+    expect(fallbackEvents).toEqual(['drizzle', 'transaction']);
+  });
+});
+
 describe('sandbox grant store end', () => {
   const endInput = {
     sessionId: 'session-1:0',
@@ -473,133 +617,89 @@ describe('sandbox grant store end', () => {
     environment: ENVIRONMENT,
   };
 
-  it('locks the grant in a MATERIALIZED CTE and skips duplicate retirement inserts', async () => {
-    const { tx, statements, inserts, updates } = scriptedTx((_text, _params, index) =>
-      index === 1
-        ? [
-            {
-              retired: true,
-              retired_authorization_id: 'auth-1',
-              retired_allocation_id: 'alloc-1',
-              grant_id: null,
-              grant_authorization_id: null,
-              grant_allocation_id: null,
-              grant_status: null,
-            },
-          ]
-        : []
+  it('locks the grant and batches retirement, update and audit into one statement', async () => {
+    const { tx, statements } = scriptedTx((_text, _params, index) =>
+      index === 1 ? [{ mismatch: false, grant_id: null }] : []
     );
     const { store } = storeWith(tx);
 
     await expect(store.end(endInput)).resolves.toEqual([]);
 
     expect(statements).toHaveLength(2);
-    expect(inserts).toHaveLength(0);
-    expect(updates).toHaveLength(0);
     expect(statements[0]?.text).toContain('pg_advisory_xact_lock');
     const combined = statements[1];
     expect(combined?.text).toMatch(/WITH\s+locked_grant\s+AS\s+MATERIALIZED/i);
     expect(combined?.text).toContain('FOR UPDATE');
     expect(combined?.text).toContain('uts.retired_sandbox_sessions');
     expect(combined?.text).toMatch(/LEFT JOIN\s+locked_grant/i);
-    expect(combined?.text).not.toContain('statement_timestamp');
+    expect(combined?.text).toContain('INSERT INTO uts.retired_sandbox_sessions');
+    expect(combined?.text).toContain('UPDATE uts.sandbox_grants');
+    expect(combined?.text).toContain("SET status = 'ended', ended_at = statement_timestamp()");
+    expect(combined?.text).toContain('INSERT INTO uts.audit_events');
+    expect(combined?.text).not.toContain('jsonb_strip_nulls');
+    expect(combined?.text).toContain('ended.account_id');
+    expect(combined?.text).toContain("jsonb_build_object('grantId', ended.id::text)");
+    expect(combined?.text).toContain("WHEN ended.org_id IS NULL THEN '{}'::jsonb");
+    expect(combined?.text).toContain("jsonb_build_object('org', ended.org_id::text)");
+    expect(combined?.text).toContain('WHERE NOT retired AND NOT mismatch');
   });
 
-  it('inserts the retirement tombstone when absent and returns [] without a grant', async () => {
+  it('builds the revoked audit event without stripping the envelope and with the ended binding', async () => {
     const { tx, statements } = scriptedTx((_text, _params, index) =>
-      index === 1
-        ? [
-            {
-              retired: false,
-              retired_authorization_id: null,
-              retired_allocation_id: null,
-              grant_id: null,
-              grant_authorization_id: null,
-              grant_allocation_id: null,
-              grant_status: null,
-            },
-          ]
-        : []
+      index === 1 ? [{ mismatch: false, grant_id: null }] : []
     );
     const { store } = storeWith(tx);
 
     await expect(store.end(endInput)).resolves.toEqual([]);
 
-    expect(statements).toHaveLength(3);
-    expect(statements[2]?.text).toMatch(/insert\s+into\s+"?uts"?\.?"?retired_sandbox_sessions/i);
+    const combined = statements[1];
+    expect(combined?.text).toContain('ended.account_id');
+    expect(combined?.text).toContain('jsonb_set(');
+    expect(combined?.text).toMatch(/#>\s*'\{data,attributes\}'/);
+    expect(combined?.text).not.toContain('jsonb_strip_nulls');
+    const eventJson = combined?.params.find(
+      param => typeof param === 'string' && param.includes('ai.kilo.uts.grant.revoked')
+    );
+    expect(typeof eventJson).toBe('string');
+    expect(JSON.parse(String(eventJson))).toMatchObject({
+      id: expect.any(String),
+      type: 'ai.kilo.uts.grant.revoked',
+      data: {
+        classUid: 3002,
+        activityId: 2,
+        outcome: 'success',
+        actor: { kind: 'system', id: 'uts' },
+        attributes: { reason: 'sandbox_ended' },
+      },
+    });
   });
 
-  it('returns null without writes when the retirement or grant binding mismatches', async () => {
-    const mismatchedRetirement = scriptedTx((_text, _params, index) =>
-      index === 1
-        ? [
-            {
-              retired: true,
-              retired_authorization_id: 'other-auth',
-              retired_allocation_id: 'alloc-1',
-              grant_id: null,
-              grant_authorization_id: null,
-              grant_allocation_id: null,
-              grant_status: null,
-            },
-          ]
-        : []
-    );
-    await expect(storeWith(mismatchedRetirement.tx).store.end(endInput)).resolves.toBeNull();
-    expect(mismatchedRetirement.statements).toHaveLength(2);
-    expect(mismatchedRetirement.inserts).toHaveLength(0);
-    expect(mismatchedRetirement.updates).toHaveLength(0);
-
-    const mismatchedGrant = scriptedTx((_text, _params, index) =>
-      index === 1
-        ? [
-            {
-              retired: false,
-              retired_authorization_id: null,
-              retired_allocation_id: null,
-              grant_id: 'grant-1',
-              grant_authorization_id: 'auth-1',
-              grant_allocation_id: 'other-alloc',
-              grant_status: 'active',
-            },
-          ]
-        : []
-    );
-    await expect(storeWith(mismatchedGrant.tx).store.end(endInput)).resolves.toBeNull();
-    expect(mismatchedGrant.statements).toHaveLength(2);
-    expect(mismatchedGrant.inserts).toHaveLength(0);
-    expect(mismatchedGrant.updates).toHaveLength(0);
+  it('returns null without feed reads when a grant binding mismatches', async () => {
+    for (const outcome of [
+      { mismatch: true, grant_id: null },
+      { mismatch: true, grant_id: 'grant-1' },
+    ]) {
+      const { tx, statements } = scriptedTx((_text, _params, index) =>
+        index === 1 ? [outcome] : []
+      );
+      await expect(storeWith(tx).store.end(endInput)).resolves.toBeNull();
+      expect(statements).toHaveLength(2);
+    }
   });
 
-  it('ends an active grant with an inlined statement_timestamp() and audits once', async () => {
-    const { tx, statements, inserts, updates, dialect } = scriptedTx((_text, _params, index) =>
-      index === 1
-        ? [
-            {
-              retired: true,
-              retired_authorization_id: 'auth-1',
-              retired_allocation_id: 'alloc-1',
-              grant_id: 'grant-1',
-              grant_authorization_id: 'auth-1',
-              grant_allocation_id: 'alloc-1',
-              grant_status: 'active',
-            },
-          ]
-        : []
+  it('reads live feed entries only after a grant row exists', async () => {
+    const { tx, statements } = scriptedTx((_text, _params, index) =>
+      index === 1 ? [{ mismatch: false, grant_id: 'grant-1' }] : []
     );
     const { store } = storeWith(tx);
 
     await expect(store.end(endInput)).resolves.toEqual([]);
 
-    expect(inserts).toHaveLength(0);
-    expect(updates).toHaveLength(1);
-    const endedAt = updates[0]?.values.endedAt as SQL;
-    expect(dialect.sqlToQuery(endedAt).sql).toContain('statement_timestamp()');
-    expect(statements.some(statement => /select\s+statement_timestamp/i.test(statement.text))).toBe(
-      false
-    );
+    expect(statements).toHaveLength(2);
     expect(
-      statements.some(statement => statement.params.includes('ai.kilo.uts.grant.revoked'))
+      statements[1]?.params.some(
+        param => typeof param === 'string' && param.includes('ai.kilo.uts.grant.revoked')
+      )
     ).toBe(true);
   });
 });

@@ -95,7 +95,6 @@ jest.mock('@/lib/bot/organization-model', () => ({
   ),
 }));
 jest.mock('@/lib/bot/request-logging', () => ({
-  linkBotRequestToSession: jest.fn(),
   recordBotRequestCloudAgentSession: jest.fn(),
   updateBotRequest: jest.fn(),
 }));

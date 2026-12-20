@@ -72,7 +72,6 @@ jest.mock('@/lib/bot/organization-model', () => ({
 }));
 jest.mock('@/lib/bot/request-logging', () => ({
   updateBotRequest: jest.fn(),
-  linkBotRequestToSession: jest.fn(),
   recordBotRequestCloudAgentSession: jest.fn(),
 }));
 jest.mock('@/lib/slack-bot/github-repository-context', () => ({

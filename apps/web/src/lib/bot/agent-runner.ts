@@ -4,11 +4,7 @@ import { getBotPlatform, type BotPlatform } from '@/lib/bot/platforms';
 import { composeBotAttachmentPromptContext, composeBotSystemPrompt } from '@/lib/bot/prompt';
 import { getGitHubRepositoryReference } from '@/lib/bot/platforms/github';
 import { buildPrSignature } from '@/lib/bot/pr-signature';
-import {
-  linkBotRequestToSession,
-  recordBotRequestCloudAgentSession,
-  updateBotRequest,
-} from '@/lib/bot/request-logging';
+import { recordBotRequestCloudAgentSession, updateBotRequest } from '@/lib/bot/request-logging';
 import { getNextBotCallbackStep, getRemainingBotIterations } from '@/lib/bot/step-budget';
 import { resolveBotRunModel } from '@/lib/bot/model';
 import {
@@ -432,8 +428,6 @@ This tool returns an acknowledgement immediately. The final Cloud Agent result w
           // Persist the session link synchronously so callbacks can
           // correlate immediately — must complete before we return.
           if (resolvedCloudAgentSessionId) {
-            await linkBotRequestToSession(params.botRequestId, resolvedCloudAgentSessionId);
-
             await recordBotRequestCloudAgentSession({
               botRequestId: params.botRequestId,
               spawnGroupId,

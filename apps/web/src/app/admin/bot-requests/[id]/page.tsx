@@ -242,11 +242,27 @@ export default function BotRequestDetailPage() {
             <InfoRow label="Thread ID">
               <code className="text-xs">{data.platformThreadId}</code>
             </InfoRow>
-            {data.cloudAgentSessionId && (
+            {data.cloudAgentSessions.length > 0 ? (
+              <InfoRow label="Cloud Agent Sessions">
+                <div className="flex flex-col gap-1">
+                  {data.cloudAgentSessions.map(session => (
+                    <div key={session.cloudAgentSessionId} className="flex items-center gap-2">
+                      <code className="text-xs">{session.cloudAgentSessionId}</code>
+                      <Badge variant="outline">{session.status}</Badge>
+                      {(session.githubRepo ?? session.gitlabProject) ? (
+                        <span className="text-muted-foreground text-xs">
+                          {session.githubRepo ?? session.gitlabProject}
+                        </span>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              </InfoRow>
+            ) : data.cloudAgentSessionId ? (
               <InfoRow label="Cloud Agent Session">
                 <code className="text-xs">{data.cloudAgentSessionId}</code>
               </InfoRow>
-            )}
+            ) : null}
             <InfoRow label="Created">
               {format(parseISO(data.createdAt), 'MMM d, yyyy HH:mm:ss')}
             </InfoRow>

@@ -27,10 +27,11 @@ secrets:
   - NEXTAUTH_SECRET
   - CLOUD_AGENT_STREAM_TICKET_SECRET
   - CLOUD_AGENT_PREVIEW_SESSION_SECRET
-  # Retained only as a lazy legacy-RSA fallback for pre-cutover SessionDO / SandboxDO snapshots
-  # (`cloud-agent-env`) copied by value before IMP-19 Phase 3/4. `byoc-credentials` fails closed
-  # on legacy RSA when KMS_GCP is bound. Retire once `[cloud-agent-kms] legacy_rsa_decrypt_used`
-  # stays at zero over the session retention window.
+  # Retained temporarily as an explicit workload-bundle exception solely for already-persisted
+  # pre-cutover SandboxDO / SessionDO snapshots (`cloud-agent-env`). Fresh session admission and
+  # fresh Postgres reads (`byoc-credentials`, `cloud-agent-env`) reject legacy RSA when KMS_GCP
+  # is bound. Retire after explicit DO snapshot inventory/rewrap or an enforced expiry cutoff
+  # (with `[cloud-agent-kms] legacy_rsa_decrypt_used` telemetry as supporting evidence only).
   - AGENT_ENV_VARS_PRIVATE_KEY
   - R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID
   - R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY

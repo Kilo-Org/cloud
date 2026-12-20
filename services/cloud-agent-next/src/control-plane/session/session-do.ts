@@ -536,7 +536,11 @@ import {
   type StoredHistoryLineageState,
 } from './history-lineage.js';
 import { parseWipeLocator, runTransactionalWipe, type WipeLocator } from './transactional-wipe.js';
-import { GcpKmsTransientError } from '@kilocode/encryption';
+import {
+  classifyEnvelope,
+  EncryptionFormatError,
+  GcpKmsTransientError,
+} from '@kilocode/encryption';
 import { cloudAgentEnvelopeKeys, type EnvelopeKeys } from '../../kms-envelope.js';
 import {
   buildControlPlaneSessionRegistration,
@@ -568,6 +572,35 @@ import { readSentryIdentity } from '../../sentry-identity.js';
 
 /** Where a committed message transition came from (legacy diagnostic field). */
 type ControlPlaneMessageSource = 'coordinator' | 'wrapper_outcome' | 'operation_result';
+
+function assertKmsOnlyMetadataEnvelopes(metadata: {
+  profile?: {
+    encryptedSecrets?: Record<string, unknown>;
+    networkSecrets?: Record<string, { envelope?: unknown }>;
+    mcpServers?: Record<
+      string,
+      { type: 'local'; environment?: Record<string, unknown> } | { type: 'remote'; headers?: Record<string, unknown> }
+    >;
+  };
+}): void {
+  const profile = metadata.profile;
+  if (!profile) return;
+  const reject = () => {
+    throw new EncryptionFormatError('Legacy RSA credential envelopes are not accepted for new sessions');
+  };
+  for (const value of Object.values(profile.encryptedSecrets ?? {})) {
+    if (classifyEnvelope(value) !== 'gcp-kms') reject();
+  }
+  for (const entry of Object.values(profile.networkSecrets ?? {})) {
+    if (entry && 'envelope' in entry && classifyEnvelope(entry.envelope) !== 'gcp-kms') reject();
+  }
+  for (const server of Object.values(profile.mcpServers ?? {})) {
+    const record = server.type === 'local' ? server.environment : server.headers;
+    for (const value of Object.values(record ?? {})) {
+      if (typeof value !== 'string' && classifyEnvelope(value) !== 'gcp-kms') reject();
+    }
+  }
+}
 
 const GENERATION_KEY = 'control_plane_generation';
 const GENERATION = 2;
@@ -1947,6 +1980,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (!validated.success) return createFailure('BAD_REQUEST', 'Invalid session metadata');
     let registration: ControlPlaneSessionRegistration;
     try {
+      if (this.env.KMS_GCP) assertKmsOnlyMetadataEnvelopes(validated.data);
       registration = buildControlPlaneSessionRegistration(
         validated.data,
         sandboxSelection,
@@ -2303,6 +2337,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     let registration: ControlPlaneSessionRegistration;
     try {
+      if (this.env.KMS_GCP) assertKmsOnlyMetadataEnvelopes(metadata);
       registration = buildControlPlaneSessionRegistration(
         metadata,
         sandboxSelection,
@@ -3942,7 +3977,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   private envelopeKeys(): EnvelopeKeys {
-    return cloudAgentEnvelopeKeys(this.env, 'cloud-agent-env', { allowLegacyDoSnapshot: true });
+    return cloudAgentEnvelopeKeys(this.env, 'cloud-agent-env');
   }
 
   private async unsealAuthorization(

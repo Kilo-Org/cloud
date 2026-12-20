@@ -61,13 +61,31 @@ export type CodeReviewDispatchBilling =
       balanceMicrodollars: number;
     };
 
-async function loadPayerUser(owner: Owner): Promise<User | null> {
+type PayerUserBalance = Pick<
+  User,
+  'total_microdollars_acquired' | 'microdollars_used' | 'next_credit_expiration_at'
+>;
+
+async function loadPayerUserBalance(owner: Owner): Promise<PayerUserBalance | null> {
   const [user] = await db
-    .select()
+    .select({
+      total_microdollars_acquired: kilocode_users.total_microdollars_acquired,
+      microdollars_used: kilocode_users.microdollars_used,
+      next_credit_expiration_at: kilocode_users.next_credit_expiration_at,
+    })
     .from(kilocode_users)
     .where(eq(kilocode_users.id, owner.userId))
     .limit(1);
   return user ?? null;
+}
+
+async function organizationIsSponsored(organizationId: string): Promise<boolean> {
+  const [organization] = await db
+    .select({ settings: organizations.settings })
+    .from(organizations)
+    .where(eq(organizations.id, organizationId))
+    .limit(1);
+  return organization?.settings?.oss_sponsorship_tier != null;
 }
 
 /**
@@ -77,37 +95,42 @@ async function loadPayerUser(owner: Owner): Promise<User | null> {
  * allowance. Auto top-up scheduling is a request-scoped side effect, so it is
  * intentionally not part of this read.
  */
-async function loadEffectiveBalanceMicrodollars(params: {
-  owner: Owner;
-  user: User;
-}): Promise<number> {
+async function loadOrganizationEffectiveBalance(
+  owner: Owner
+): Promise<{ sponsored: true } | { sponsored: false; balanceMicrodollars: number }> {
   const expireBefore = new Date();
-
-  if (params.owner.type === 'org') {
-    const row = await findOrganizationMemberBalanceRow(
-      db,
-      params.owner.id,
-      params.user.id,
-      'daily'
-    );
-    if (!row) return 0;
-
-    let currentRow = row;
-    if (row.next_credit_expiration_at && expireBefore >= new Date(row.next_credit_expiration_at)) {
-      const expiryResult = await processOrganizationExpirations(params.owner.id, expireBefore);
-      currentRow = { ...row, ...expiryResult };
-    }
-
-    return organizationMemberBalance(currentRow).balanceMicrodollars;
+  const row = await findOrganizationMemberBalanceRow(db, owner.id, owner.userId, 'daily');
+  if (!row) {
+    return (await organizationIsSponsored(owner.id))
+      ? { sponsored: true }
+      : { sponsored: false, balanceMicrodollars: 0 };
   }
 
-  let user = params.user;
+  if (row.settings?.oss_sponsorship_tier != null) {
+    return { sponsored: true };
+  }
+
+  let currentRow = row;
+  if (row.next_credit_expiration_at && expireBefore >= new Date(row.next_credit_expiration_at)) {
+    const expiryResult = await processOrganizationExpirations(owner.id, expireBefore);
+    currentRow = { ...row, ...expiryResult };
+  }
+
+  return {
+    sponsored: false,
+    balanceMicrodollars: organizationMemberBalance(currentRow).balanceMicrodollars,
+  };
+}
+
+async function loadUserEffectiveBalance(owner: Owner, user: PayerUserBalance): Promise<number> {
+  const expireBefore = new Date();
+  let currentUser = user;
   if (user.next_credit_expiration_at && expireBefore >= new Date(user.next_credit_expiration_at)) {
-    const result = await processLocalExpirations(user.id, expireBefore);
-    user = { ...user, ...result };
+    const result = await processLocalExpirations(owner.userId, expireBefore);
+    currentUser = { ...user, ...result };
   }
 
-  return accountBalanceMicrodollars(user);
+  return accountBalanceMicrodollars(currentUser);
 }
 
 /**
@@ -142,31 +165,24 @@ export async function resolveCodeReviewDispatchBilling(params: {
     return { skipBalanceCheck: true, reason: anyByok ? 'byok' : 'free_model' };
   }
 
-  if (organizationId) {
-    const [organization] = await db
-      .select({ settings: organizations.settings })
-      .from(organizations)
-      .where(eq(organizations.id, organizationId))
-      .limit(1);
-    if (organization?.settings?.oss_sponsorship_tier != null) {
+  if (params.owner.type === 'org') {
+    const organization = await loadOrganizationEffectiveBalance(params.owner);
+    if (organization.sponsored) {
       return { skipBalanceCheck: true, reason: 'sponsored_organization' };
     }
+    return toBalanceResult(organization.balanceMicrodollars);
   }
 
-  const user = await loadPayerUser(params.owner);
+  const user = await loadPayerUserBalance(params.owner);
   if (!user) {
-    return {
-      skipBalanceCheck: false,
-      reconnectRequired: false,
-      canAfford: false,
-      balanceMicrodollars: 0,
-    };
+    return toBalanceResult(0);
   }
 
-  const balanceMicrodollars = await loadEffectiveBalanceMicrodollars({
-    owner: params.owner,
-    user,
-  });
+  const balanceMicrodollars = await loadUserEffectiveBalance(params.owner, user);
+  return toBalanceResult(balanceMicrodollars);
+}
+
+function toBalanceResult(balanceMicrodollars: number): CodeReviewDispatchBilling {
   return {
     skipBalanceCheck: false,
     reconnectRequired: false,

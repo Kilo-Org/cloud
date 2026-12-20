@@ -33,6 +33,7 @@ import {
   type RetiredSandboxProvider,
 } from '../shared/sandbox-provider.js';
 import { MESSAGE_ID_FORMAT_DESCRIPTION, MESSAGE_ID_PATTERN } from '../session/message-id.js';
+import { environmentSetupBindingSchema } from '../shared/environment-setup.js';
 import { agentSandboxProviderSchema, type AgentSandboxProvider } from '../types.js';
 import {
   bindingFromLegacyProvider,
@@ -512,14 +513,6 @@ const MetadataCloneSchema = z
   })
   .strip();
 
-const MetadataEnvironmentSetupSchema = z
-  .object({
-    runId: z.string().uuid(),
-    environmentId: z.string().uuid(),
-    role: z.enum(['setup', 'verification']),
-  })
-  .strict();
-
 export const CurrentSessionMetadataSchema = z
   .object({
     metadataSchemaVersion: z.literal(2),
@@ -542,7 +535,7 @@ export const CurrentSessionMetadataSchema = z
     profile: SessionProfileBundleSchema.optional(),
     /** The repository environment this session admitted, for snapshot selection. */
     environment: environmentReferenceSchema.optional(),
-    environmentSetup: MetadataEnvironmentSetupSchema.optional(),
+    environmentSetup: environmentSetupBindingSchema.optional(),
     hostedGitHubRepositories: hostedGitHubRepositoriesSchema.optional(),
     callback: MetadataCallbackSchema.optional(),
     workspace: MetadataWorkspaceSchema.optional(),

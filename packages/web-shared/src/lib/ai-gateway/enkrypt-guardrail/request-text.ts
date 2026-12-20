@@ -914,6 +914,13 @@ export function renderSegment({ header, body }: RequestSegment): string {
   return body === null ? `[${header} omitted]` : `${segmentHeaderLine(header)}\n${body}`;
 }
 
+/** The length of `renderSegment(segment)` without allocating its text. */
+export function renderedSegmentLength({ header, body }: RequestSegment): number {
+  return body === null
+    ? header.length + '[ omitted]'.length
+    : header.length + '[]\n'.length + body.length;
+}
+
 /**
  * Pieces of one item are segments of their own; consecutive pieces with the same header, such as
  * two text parts of one message, are merged. Items are never merged, so each tool call and tool

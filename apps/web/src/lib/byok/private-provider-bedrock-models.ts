@@ -3,10 +3,8 @@ import { isClaudeModel } from '@kilocode/web-shared/lib/ai-gateway/providers/ant
 import { isGrokModel } from '@kilocode/web-shared/lib/ai-gateway/providers/xai';
 import {
   isUsableModelsDevModel,
-  toRawModel,
   type ModelsDevModel,
   type ModelsDevProvider,
-  type RawModel,
 } from '@/lib/providers/direct-byok/models-dev';
 
 const BEDROCK_INFERENCE_PROFILE_PREFIX = /^(global|us|us-gov|eu|apac|au|jp|in|ca)\./;
@@ -17,8 +15,6 @@ const BEDROCK_MANTLE_SDK = '@ai-sdk/amazon-bedrock/mantle';
 const BEDROCK_UNSUPPORTED_MODEL_PREFIXES = ['amazon.', 'mistral.pixtral-', 'qwen.qwen3-235b-'];
 // Verified on 2026-10-26: open-weight models that mantle does not serve.
 const BEDROCK_RUNTIME_ONLY_MODEL_PREFIXES = ['qwen.qwen3-next-', 'qwen.qwen3-vl-'];
-
-type DiscoveredBedrockModel = { raw: RawModel; endpoint: ByokPrivateBedrockEndpoint };
 
 export type SelectedBedrockModel = {
   model: ModelsDevModel;
@@ -89,18 +85,4 @@ export function selectAwsBedrockModelsDevModels({
     }
   }
   return [...selected.values()];
-}
-
-/**
- * One entry per Bedrock model, on the endpoint that serves it best; see
- * `selectBedrockModel`. Models that models.dev lists only as `global.`
- * inference profiles are included through that profile.
- */
-export function parseAwsBedrockModelsDevModels(
-  provider: ModelsDevProvider
-): DiscoveredBedrockModel[] {
-  return selectAwsBedrockModelsDevModels(provider).map(({ model, id, endpoint }) => ({
-    raw: { ...toRawModel(model), id },
-    endpoint,
-  }));
 }

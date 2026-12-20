@@ -293,6 +293,49 @@ describe('CreditsPage', () => {
     expect(html).not.toContain('No credit purchases yet.');
   });
 
+  it('hides cached purchase history rows and pagination when the history query errors', () => {
+    const html = renderPage(
+      { creditExpiryPolicy: 'one_year' },
+      {
+        creditBlocks: {
+          data: {
+            creditBlocks: [],
+            deductions: [],
+            totalBalance_mUsd: 0,
+            isFirstPurchase: false,
+            autoTopUpEnabled: false,
+          },
+        },
+        purchaseHistory: {
+          data: {
+            entries: [
+              {
+                id: 'cached-purchase',
+                date: '2026-09-01T00:00:00Z',
+                kind: 'credit_purchase',
+                amount_mUsd: 42_000_000,
+                expiryDate: '2027-09-01T00:00:00Z',
+                creditSource: 'stripe',
+              },
+            ],
+            previousCursor: 0,
+            nextCursor: 10,
+          },
+          isError: true,
+          error: new Error('Purchase history unavailable'),
+        },
+      }
+    );
+
+    expect(html).toContain('Could not load purchase history.');
+    expect(html).not.toContain('$42.00');
+    expect(html).not.toContain('Purchase date');
+    expect(html).not.toContain('<table');
+    expect(html).not.toContain('Previous</button>');
+    expect(html).not.toContain('Next</button>');
+    expect(html).not.toContain('No credit purchases yet.');
+  });
+
   it('renders a headerless retryable purchase history error state', () => {
     const html = renderPage(
       { creditExpiryPolicy: 'one_year' },
@@ -319,6 +362,8 @@ describe('CreditsPage', () => {
     expect(html).toContain('Try again');
     expect(html).not.toContain('Purchase date');
     expect(html).not.toContain('<table');
+    expect(html).not.toContain('Previous</button>');
+    expect(html).not.toContain('Next</button>');
     expect(html).not.toContain('No credit purchases yet.');
   });
 

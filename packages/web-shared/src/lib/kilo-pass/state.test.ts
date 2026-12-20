@@ -437,6 +437,9 @@ describe('getKiloPassStateForUser', () => {
         resumes_at: '2025-10-01T00:00:00.000Z',
       });
     });
+    // Surface a failure before the transaction locks the row instead of leaving
+    // the gate unresolved until the test times out.
+    void holder.catch(error => holderLocked.reject(error));
 
     let pending: Promise<Awaited<ReturnType<typeof getKiloPassStateForUser>>> | undefined;
     try {
@@ -589,7 +592,7 @@ describe('getKiloPassStateForUser', () => {
       };
     }
 
-    function recordingDb(row: Record<string, unknown>): {
+    function recordingDb(rows: Record<string, unknown>[]): {
       db: DrizzleConnection;
       state: {
         statements: {
@@ -629,8 +632,10 @@ describe('getKiloPassStateForUser', () => {
           onFulfilled: (value: unknown) => unknown,
           onRejected?: (reason: unknown) => unknown
         ) => {
+          const statementIndex = state.statements.length;
           state.statements.push({ joins, forCalls: [...forCalls] });
-          return Promise.resolve([row]).then(onFulfilled, onRejected);
+          const row = rows[statementIndex];
+          return Promise.resolve(row ? [row] : []).then(onFulfilled, onRejected);
         };
         return query;
       };
@@ -638,12 +643,12 @@ describe('getKiloPassStateForUser', () => {
     }
 
     test('executes a single joined statement and resolves an indefinite pause from the joined row', async () => {
-      const { db: fakeDb, state } = recordingDb(
+      const { db: fakeDb, state } = recordingDb([
         stateRow({
           openPauseEventId: 'pause-1',
           openPauseResumesAt: null,
-        })
-      );
+        }),
+      ]);
 
       const result = await getKiloPassStateForUser(fakeDb, 'user-1');
 
@@ -658,14 +663,14 @@ describe('getKiloPassStateForUser', () => {
 
     test('executes a single joined statement for an expired store-managed subscription', async () => {
       const expiresAt = '2025-02-01T00:00:00.000Z';
-      const { db: fakeDb, state } = recordingDb(
+      const { db: fakeDb, state } = recordingDb([
         stateRow({
           paymentProvider: KiloPassPaymentProvider.AppStore,
           stripeSubscriptionId: null,
           providerSubscriptionId: 'store-sub-1',
           latestStorePurchaseExpiresAt: expiresAt,
-        })
-      );
+        }),
+      ]);
 
       const result = await getKiloPassStateForUser(fakeDb, 'user-1');
 
@@ -681,12 +686,13 @@ describe('getKiloPassStateForUser', () => {
     });
 
     test('locks subscription rows before reading joined dependent tables', async () => {
-      const { db: fakeDb, state } = recordingDb(
+      const { db: fakeDb, state } = recordingDb([
+        stateRow(),
         stateRow({
           openPauseEventId: 'pause-1',
           openPauseResumesAt: '2025-10-01T00:00:00.000Z',
-        })
-      );
+        }),
+      ]);
 
       const result = await getKiloPassStateForUser(fakeDb, 'user-1', { forUpdate: true });
 
@@ -696,6 +702,18 @@ describe('getKiloPassStateForUser', () => {
           resumesAt: '2025-10-01T00:00:00.000Z',
         })
       );
+      expect(state.statements).toEqual([
+        { joins: 0, forCalls: [{ lock: 'update', options: undefined }] },
+        { joins: 2, forCalls: [] },
+      ]);
+    });
+
+    test('returns null when the locked subscription disappears before the joined read', async () => {
+      const { db: fakeDb, state } = recordingDb([stateRow()]);
+
+      const result = await getKiloPassStateForUser(fakeDb, 'user-1', { forUpdate: true });
+
+      expect(result).toBeNull();
       expect(state.statements).toEqual([
         { joins: 0, forCalls: [{ lock: 'update', options: undefined }] },
         { joins: 2, forCalls: [] },

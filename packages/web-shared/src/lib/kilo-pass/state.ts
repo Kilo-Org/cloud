@@ -228,6 +228,7 @@ export async function getKiloPassStateForUser(
     const [lockedWithDetails] = await selectSubscriptionsWithDetails(db)
       .where(eq(kilo_pass_subscriptions.id, locked.subscriptionId))
       .limit(1);
+    if (!lockedWithDetails) return null;
     selected = lockedWithDetails;
   } else {
     const subscriptions = await selectSubscriptionsWithDetails(db).where(

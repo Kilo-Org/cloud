@@ -158,9 +158,8 @@ describe('readFirstPageStreamStateRows', () => {
   });
 
   it('projects an omitted watermark field to null', async () => {
-    const { latestEventId: _omit, ...withoutWatermark } = watermarkSession;
     await expect(
-      readFirstPageStreamStateRows(readerWith(withoutWatermark), sessionId, user.id)
+      readFirstPageStreamStateRows(readerWith({ sessionId, userId: user.id }), sessionId, user.id)
     ).resolves.toEqual({ watermarkEventId: null, preparationAttempts: attempts });
   });
 

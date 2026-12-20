@@ -1,5 +1,6 @@
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import {
+  FeedReadsHeadSchema,
   FeedReadsListSchema,
   mintFeedRpcProof,
   type FeedRpcOperation,
@@ -7,7 +8,12 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { invalidateDoRpcAuthCache } from '../../src/dos/rpc-auth';
 import type { Env } from '../../src/env';
-import { FeedReads, feedCall, invalidateFeedReadsAuthCaches } from '../../src/feed/reads';
+import {
+  FEED_HEAD_TOTAL_CALL_DEADLINE_MS,
+  FeedReads,
+  feedCall,
+  invalidateFeedReadsAuthCaches,
+} from '../../src/feed/reads';
 import { SignerKeys } from '../../src/signer-keys';
 import { WidgetGrantReads } from '../../src/widget-grants';
 import { config, env } from './test-env';
@@ -17,7 +23,10 @@ import type * as RpcAuthModule from '../../src/dos/rpc-auth';
 const authCalls = vi.hoisted(() => ({ admit: 0, mint: 0 }));
 const authGate = vi.hoisted(() => ({
   gate: null as Promise<void> | null,
+  admitGate: null as Promise<void> | null,
+  mintGate: null as Promise<void> | null,
   onEnter: null as (() => void) | null,
+  onMintDone: null as (() => void) | null,
 }));
 
 vi.mock('../../src/feed-rpc-auth', async importOriginal => {
@@ -28,6 +37,7 @@ vi.mock('../../src/feed-rpc-auth', async importOriginal => {
       authCalls.admit += 1;
       authGate.onEnter?.();
       if (authGate.gate !== null) await authGate.gate;
+      if (authGate.admitGate !== null) await authGate.admitGate;
       return await actual.admitFeedRpcCaller(...args);
     }) as typeof actual.admitFeedRpcCaller,
   };
@@ -41,7 +51,10 @@ vi.mock('../../src/dos/rpc-auth', async importOriginal => {
       authCalls.mint += 1;
       authGate.onEnter?.();
       if (authGate.gate !== null) await authGate.gate;
-      return await actual.mintDoRpcAuth(...args);
+      if (authGate.mintGate !== null) await authGate.mintGate;
+      const minted = await actual.mintDoRpcAuth(...args);
+      authGate.onMintDone?.();
+      return minted;
     }) as typeof actual.mintDoRpcAuth,
   };
 });
@@ -103,7 +116,10 @@ const resetAuthState = () => {
   authCalls.admit = 0;
   authCalls.mint = 0;
   authGate.gate = null;
+  authGate.admitGate = null;
+  authGate.mintGate = null;
   authGate.onEnter = null;
+  authGate.onMintDone = null;
 };
 
 beforeEach(resetAuthState);
@@ -331,6 +347,198 @@ describe('UTS feed RPC caller admission', () => {
       })
     );
     await waitOnExecutionContext(ctx);
+  });
+
+  describe('head call budget', () => {
+    const listHash = 'A'.repeat(43);
+    const headAnswer = (nowMs: number) => ({
+      status: 'ok' as const,
+      head: 'head',
+      listHash,
+      issuedAt: Math.floor(nowMs / 1000),
+    });
+    type RetryCapture = {
+      retry?: { timeoutMs?: number; maxRetries?: number };
+    };
+    const captureNamespace = (captured: Array<RetryCapture | undefined>) =>
+      new Proxy(env.UTS_FEED_DO, {
+        get(target, property) {
+          if (property !== 'getByName') return Reflect.get(target, property);
+          return (name: string, options?: DurableObjectNamespaceGetDurableObjectOptions) => {
+            captured.push({ retry: options?.retry });
+            return target.getByName(name, options);
+          };
+        },
+      });
+    const headCall = (
+      ctx: ExecutionContext,
+      options: {
+        bindings?: Env;
+        feedAuth?: unknown;
+        call?: () => Promise<unknown>;
+      } = {}
+    ) =>
+      feedCall(
+        options.bindings ?? configuredEnv,
+        config,
+        ctx,
+        { caller: CALLER },
+        0,
+        FeedReadsHeadSchema,
+        'uts.feed_reads.head',
+        'head',
+        options.call ?? (async () => headAnswer(Date.now())),
+        options.feedAuth
+      );
+
+    it('charges admission and mint to the head budget and gives the object only the remainder', async () => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+      const ctx = createExecutionContext();
+      const presented = await proof(head, CURRENT, NOW);
+      const gate = Promise.withResolvers<void>();
+      const entered = Promise.withResolvers<void>();
+      authGate.gate = gate.promise;
+      authGate.onEnter = () => {
+        if (authCalls.admit === 1 && authCalls.mint === 1) entered.resolve();
+      };
+      const captured: Array<RetryCapture | undefined> = [];
+      const answer = headAnswer(NOW + 400);
+      const pending = headCall(ctx, {
+        bindings: { ...configuredEnv, UTS_FEED_DO: captureNamespace(captured) },
+        feedAuth: presented,
+        call: async () => answer,
+      });
+      try {
+        await entered.promise;
+        expect(authCalls).toEqual({ admit: 1, mint: 1 });
+        clock.mockReturnValue(NOW + 400);
+        gate.resolve();
+        await expect(pending).resolves.toEqual(answer);
+        expect(captured).toHaveLength(1);
+        expect(captured[0]?.retry).toEqual({ timeoutMs: 950 });
+        await waitOnExecutionContext(ctx);
+      } finally {
+        gate.resolve();
+        authGate.gate = null;
+        authGate.onEnter = null;
+      }
+    });
+
+    it('disables native retries under 500 ms remaining but accepts a fast first answer', async () => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+      const ctx = createExecutionContext();
+      const presented = await proof(head, CURRENT, NOW);
+      const gate = Promise.withResolvers<void>();
+      const entered = Promise.withResolvers<void>();
+      authGate.gate = gate.promise;
+      authGate.onEnter = () => {
+        if (authCalls.admit === 1 && authCalls.mint === 1) entered.resolve();
+      };
+      const captured: Array<RetryCapture | undefined> = [];
+      const answer = headAnswer(NOW + 900);
+      const pending = headCall(ctx, {
+        bindings: { ...configuredEnv, UTS_FEED_DO: captureNamespace(captured) },
+        feedAuth: presented,
+        call: async () => answer,
+      });
+      try {
+        await entered.promise;
+        expect(authCalls).toEqual({ admit: 1, mint: 1 });
+        clock.mockReturnValue(NOW + 900);
+        gate.resolve();
+        await expect(pending).resolves.toEqual(answer);
+        expect(captured).toHaveLength(1);
+        expect(captured[0]?.retry).toEqual({ maxRetries: 0 });
+        await waitOnExecutionContext(ctx);
+      } finally {
+        gate.resolve();
+        authGate.gate = null;
+        authGate.onEnter = null;
+      }
+    });
+
+    it('returns unavailable with no object call when preparation outlasts the head budget', async () => {
+      vi.useFakeTimers({ now: NOW });
+      const ctx = createExecutionContext();
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const presented = await proof(head, CURRENT, NOW);
+      const gate = Promise.withResolvers<void>();
+      const entered = Promise.withResolvers<void>();
+      const minted = Promise.withResolvers<void>();
+      authGate.gate = gate.promise;
+      authGate.onEnter = () => {
+        if (authCalls.admit === 1 && authCalls.mint === 1) entered.resolve();
+      };
+      authGate.onMintDone = () => minted.resolve();
+      const captured: Array<RetryCapture | undefined> = [];
+      const call = vi.fn(async () => headAnswer(NOW));
+      const pending = headCall(ctx, {
+        bindings: { ...configuredEnv, UTS_FEED_DO: captureNamespace(captured) },
+        feedAuth: presented,
+        call,
+      });
+      try {
+        await entered.promise;
+        await vi.advanceTimersByTimeAsync(FEED_HEAD_TOTAL_CALL_DEADLINE_MS);
+        await expect(pending).resolves.toEqual({ status: 'unavailable' });
+        expect(call).not.toHaveBeenCalled();
+        expect(captured).toHaveLength(0);
+        gate.resolve();
+        await minted.promise;
+        await vi.advanceTimersByTimeAsync(10);
+        expect(call).not.toHaveBeenCalled();
+        expect(captured).toHaveLength(0);
+        expect(error).toHaveBeenCalledWith(expect.stringContaining('uts.feed_reads.head_failed'));
+      } finally {
+        gate.resolve();
+        authGate.gate = null;
+        authGate.onEnter = null;
+        authGate.onMintDone = null;
+        vi.useRealTimers();
+        await waitOnExecutionContext(ctx);
+      }
+    });
+
+    it('returns an admission refusal without waiting for the eligible speculative mint', async () => {
+      const ctx = createExecutionContext();
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const wrongProof = await proof(head, PREVIOUS);
+      const admissionGate = Promise.withResolvers<void>();
+      const mintGate = Promise.withResolvers<void>();
+      const entered = Promise.withResolvers<void>();
+      const minted = Promise.withResolvers<void>();
+      authGate.admitGate = admissionGate.promise;
+      authGate.mintGate = mintGate.promise;
+      authGate.onEnter = () => {
+        if (authCalls.admit === 1 && authCalls.mint === 1) entered.resolve();
+      };
+      authGate.onMintDone = () => minted.resolve();
+      const captured: Array<RetryCapture | undefined> = [];
+      const call = vi.fn(async () => headAnswer(Date.now()));
+      const pending = headCall(ctx, {
+        bindings: { ...configuredEnv, UTS_FEED_DO: captureNamespace(captured) },
+        feedAuth: wrongProof,
+        call,
+      });
+      try {
+        await entered.promise;
+        expect(authCalls).toEqual({ admit: 1, mint: 1 });
+        admissionGate.resolve();
+        await expect(pending).resolves.toEqual({ status: 'refused' });
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('uts.feed_rpc.auth_refused'));
+        expect(call).not.toHaveBeenCalled();
+        expect(captured).toHaveLength(0);
+      } finally {
+        admissionGate.resolve();
+        mintGate.resolve();
+        authGate.admitGate = null;
+        authGate.mintGate = null;
+        authGate.onEnter = null;
+        await minted.promise;
+        authGate.onMintDone = null;
+        await waitOnExecutionContext(ctx);
+      }
+    });
   });
 
   it('fails closed in production when UTS_FEED_RPC_HMAC_KEY is absent', async () => {

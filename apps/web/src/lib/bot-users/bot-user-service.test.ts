@@ -26,6 +26,7 @@ import { randomUUID } from 'crypto';
 import {
   ensureBotUserForOrg,
   ensureInternalBotUser,
+  getBotUserStatusesForOrgs,
   InternalBotUnusableError,
 } from './bot-user-service';
 import { generateBotUserId } from './types';
@@ -499,5 +500,63 @@ describe('ensureBotUserForOrg', () => {
       `Cannot use blocked bot user ${botId}`
     );
     expect(await membershipsOf(botId)).toHaveLength(0);
+  });
+});
+
+describe('getBotUserStatusesForOrgs', () => {
+  it('classifies ready orgs and handles empty and duplicate inputs', async () => {
+    const org = await newOrganization();
+    const botId = generateBotUserId(org.id, 'code-review');
+    await ensureBotUserForOrg(org.id, 'code-review');
+
+    const statuses = await getBotUserStatusesForOrgs([org.id, org.id], 'code-review');
+
+    expect([...statuses.keys()]).toEqual([org.id]);
+    expect(statuses.get(org.id)).toMatchObject({ status: 'ready', botUser: { id: botId } });
+    expect((await getBotUserStatusesForOrgs([], 'code-review')).size).toBe(0);
+  });
+
+  it.each([
+    ['blocked_at', { blocked_at: '2026-10-01T00:00:00.000Z' }],
+    ['blocked_reason', { blocked_reason: 'soft-deleted' }],
+  ])('classifies a bot with %s set as blocked', async (_label, overrides) => {
+    const org = await newOrganization();
+    const botId = generateBotUserId(org.id, 'code-review');
+    await ensureBotUserForOrg(org.id, 'code-review');
+    await db.update(kilocode_users).set(overrides).where(eq(kilocode_users.id, botId));
+
+    const statuses = await getBotUserStatusesForOrgs([org.id], 'code-review');
+
+    expect(statuses.get(org.id)).toEqual({ status: 'blocked', botUserId: botId });
+  });
+
+  it('omits orgs missing a membership and ignores cross-org memberships', async () => {
+    const org = await newOrganization();
+    const otherOrg = await newOrganization();
+    const botId = generateBotUserId(org.id, 'code-review');
+    await ensureBotUserForOrg(org.id, 'code-review');
+    await db
+      .delete(organization_memberships)
+      .where(inArray(organization_memberships.kilo_user_id, [botId]));
+
+    expect((await getBotUserStatusesForOrgs([org.id], 'code-review')).has(org.id)).toBe(false);
+
+    await db.insert(organization_memberships).values({
+      organization_id: otherOrg.id,
+      kilo_user_id: botId,
+      role: 'member',
+    });
+
+    expect((await getBotUserStatusesForOrgs([org.id], 'code-review')).has(org.id)).toBe(false);
+  });
+
+  it('omits an org whose generated bot id is held by a non-bot user', async () => {
+    const org = await newOrganization();
+    const botId = generateBotUserId(org.id, 'code-review');
+    await insertTestUser({ id: botId, is_bot: false });
+
+    const statuses = await getBotUserStatusesForOrgs([org.id], 'code-review');
+
+    expect(statuses.has(org.id)).toBe(false);
   });
 });

@@ -125,101 +125,6 @@ const headerListSchema = z.array(z.tuple([z.string(), z.string()]));
 const portSchema = z.number().int().min(PREVIEW_PORT_MIN).max(PREVIEW_PORT_MAX);
 const pathSchema = z.string().min(1).startsWith('/');
 
-const OPEN_KEYS = ['port', 'method', 'path', 'headers'] as const;
-const WS_OPEN_KEYS = ['port', 'path', 'headers', 'protocols'] as const;
-
-function hasCallableToJSON(value: object): boolean {
-  return typeof (value as { toJSON?: unknown }).toJSON === 'function';
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  const prototype: unknown = Object.getPrototypeOf(value);
-  if (prototype !== Object.prototype && prototype !== null) return false;
-  return !hasCallableToJSON(value);
-}
-
-function isPlainArray(value: unknown): value is unknown[] {
-  return (
-    Array.isArray(value) &&
-    Object.getPrototypeOf(value) === Array.prototype &&
-    !hasCallableToJSON(value)
-  );
-}
-
-function jsonOmits(value: unknown): boolean {
-  return value === undefined || typeof value === 'function' || typeof value === 'symbol';
-}
-
-/** Required keys are present and the only extra keys are the ones JSON would omit. */
-function hasSchemaKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
-  for (const key of keys) {
-    if (!Object.prototype.propertyIsEnumerable.call(value, key) || jsonOmits(value[key])) {
-      return false;
-    }
-  }
-  for (const key of Object.keys(value)) {
-    if (!jsonOmits(value[key]) && !keys.includes(key)) return false;
-  }
-  return true;
-}
-
-function isValidPort(value: unknown): boolean {
-  return (
-    typeof value === 'number' &&
-    Number.isInteger(value) &&
-    value >= PREVIEW_PORT_MIN &&
-    value <= PREVIEW_PORT_MAX
-  );
-}
-
-function isValidPath(value: unknown): boolean {
-  return typeof value === 'string' && value.length > 0 && value.startsWith('/');
-}
-
-function isValidHeaderList(value: unknown): boolean {
-  if (!isPlainArray(value)) return false;
-  for (let index = 0; index < value.length; index += 1) {
-    const entry: unknown = value[index];
-    if (!isPlainArray(entry) || entry.length !== 2) return false;
-    if (typeof entry[0] !== 'string' || typeof entry[1] !== 'string') return false;
-  }
-  return true;
-}
-
-/**
- * Validates an open payload without the encode/decode round trip of `openSchema`.
- * The payload must be built from plain objects and arrays of primitives; values
- * that rely on `toJSON`, boxed primitives, getters or non-enumerable properties
- * are outside this contract.
- */
-export function isValidPreviewTunnelOpen(value: unknown): value is PreviewTunnelOpen {
-  if (!isPlainRecord(value) || !hasSchemaKeys(value, OPEN_KEYS)) return false;
-  return (
-    isValidPort(value.port) &&
-    typeof value.method === 'string' &&
-    /^[A-Za-z]{1,16}$/.test(value.method) &&
-    isValidPath(value.path) &&
-    isValidHeaderList(value.headers)
-  );
-}
-
-/**
- * Validates a WebSocket open payload without the encode/decode round trip of
- * `wsOpenSchema`, under the same plain-object contract as `isValidPreviewTunnelOpen`.
- */
-export function isValidPreviewTunnelWebSocketOpen(
-  value: unknown
-): value is PreviewTunnelWebSocketOpen {
-  if (!isPlainRecord(value) || !hasSchemaKeys(value, WS_OPEN_KEYS)) return false;
-  const protocols = value.protocols;
-  if (!isPlainArray(protocols) || protocols.length > 32) return false;
-  for (let index = 0; index < protocols.length; index += 1) {
-    if (typeof protocols[index] !== 'string') return false;
-  }
-  return isValidPort(value.port) && isValidPath(value.path) && isValidHeaderList(value.headers);
-}
-
 const openSchema = z
   .object({
     port: portSchema,
@@ -239,6 +144,120 @@ const wsOpenSchema = z
 const headSchema = z
   .object({ status: z.number().int().min(200).max(599), headers: headerListSchema })
   .strict();
+
+const INVALID_PLAIN_JSON = Symbol('preview-tunnel-invalid-plain-json');
+
+function hasCallableToJSON(value: object): boolean {
+  return typeof (value as { toJSON?: unknown }).toJSON === 'function';
+}
+
+function jsonOmits(value: unknown): boolean {
+  return value === undefined || typeof value === 'function' || typeof value === 'symbol';
+}
+
+/** Mirrors the value JSON.stringify would produce, rejecting values outside the plain contract. */
+function toPlainJsonValue(value: unknown, ancestors: Set<object>): unknown {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : INVALID_PLAIN_JSON;
+  if (typeof value !== 'object') return INVALID_PLAIN_JSON;
+  if (ancestors.has(value)) return INVALID_PLAIN_JSON;
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      if (Object.getPrototypeOf(value) !== Array.prototype || hasCallableToJSON(value)) {
+        return INVALID_PLAIN_JSON;
+      }
+      const length = value.length;
+      let changed = false;
+      for (let index = 0; index < length; index += 1) {
+        const descriptor = Object.getOwnPropertyDescriptor(value, index);
+        if (descriptor === undefined || !descriptor.enumerable || !('value' in descriptor)) {
+          return INVALID_PLAIN_JSON;
+        }
+        const element: unknown = descriptor.value;
+        if (jsonOmits(element)) {
+          changed = true;
+          continue;
+        }
+        const normalized = toPlainJsonValue(element, ancestors);
+        if (normalized === INVALID_PLAIN_JSON) return INVALID_PLAIN_JSON;
+        if (!Object.is(normalized, element)) changed = true;
+      }
+      if (!changed) return value;
+      const projected: unknown[] = new Array(length);
+      for (let index = 0; index < length; index += 1) {
+        const element = (value as unknown[])[index];
+        projected[index] = jsonOmits(element) ? null : toPlainJsonValue(element, ancestors);
+      }
+      return projected;
+    }
+
+    const prototype: unknown = Object.getPrototypeOf(value);
+    if (prototype !== Object.prototype && prototype !== null) return INVALID_PLAIN_JSON;
+    if (hasCallableToJSON(value)) return INVALID_PLAIN_JSON;
+
+    const record = value as Record<string, unknown>;
+    const names = Object.getOwnPropertyNames(record);
+    let changed = false;
+    for (const name of names) {
+      const descriptor = Object.getOwnPropertyDescriptor(record, name);
+      if (descriptor === undefined || !('value' in descriptor)) {
+        return INVALID_PLAIN_JSON;
+      }
+      if (!descriptor.enumerable || jsonOmits(descriptor.value)) {
+        changed = true;
+        continue;
+      }
+      const normalized = toPlainJsonValue(descriptor.value, ancestors);
+      if (normalized === INVALID_PLAIN_JSON) return INVALID_PLAIN_JSON;
+      if (!Object.is(normalized, descriptor.value)) changed = true;
+    }
+    if (!changed) return value;
+    const projected: Record<string, unknown> = {};
+    for (const name of names) {
+      const descriptor = Object.getOwnPropertyDescriptor(record, name);
+      if (descriptor === undefined || !descriptor.enumerable || !('value' in descriptor)) continue;
+      if (jsonOmits(descriptor.value)) continue;
+      defineEnumerable(projected, name, toPlainJsonValue(descriptor.value, ancestors));
+    }
+    return projected;
+  } finally {
+    ancestors.delete(value);
+  }
+}
+
+function defineEnumerable(target: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+function matchesPlainJsonSchema<T>(schema: z.ZodType<T>, value: unknown): value is T {
+  const projected = toPlainJsonValue(value, new Set());
+  if (projected === INVALID_PLAIN_JSON) return false;
+  return schema.safeParse(projected).success;
+}
+
+/**
+ * Validates an open payload against the canonical `openSchema` without an
+ * encode/decode round trip, under the plain-JSON contract of `toPlainJsonValue`.
+ */
+export function isValidPreviewTunnelOpen(value: unknown): value is PreviewTunnelOpen {
+  return matchesPlainJsonSchema(openSchema, value);
+}
+
+/**
+ * Validates a WebSocket open payload against the canonical `wsOpenSchema` without
+ * an encode/decode round trip, under the same plain-JSON contract.
+ */
+export function isValidPreviewTunnelWebSocketOpen(
+  value: unknown
+): value is PreviewTunnelWebSocketOpen {
+  return matchesPlainJsonSchema(wsOpenSchema, value);
+}
 
 export const PREVIEW_TUNNEL_RESET_CODES = [
   'reserved',

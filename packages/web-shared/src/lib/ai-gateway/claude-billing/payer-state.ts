@@ -9,6 +9,7 @@ import {
   type ClaudeBillingOwner,
 } from './store';
 import { claudeBillingOwnerMatches } from './owner';
+import type { ConnectionConnector } from '../connector';
 
 /**
  * The owner a pending link completes, and the owner the web app's internal
@@ -27,10 +28,11 @@ export const ClaudeBillingOwnerSchema = z.discriminatedUnion('kind', [
 export type ClaudeBillingPayerState = Pick<
   ClaudeBillingConnectionRow,
   'status' | 'user_profile_id' | 'kilo_user_id' | 'organization_id' | 'created_by'
-> & { connected_at: string | null };
+> & { connected_at: string | null; connector?: ConnectionConnector };
 
 export function claudeBillingPayerState(
-  row: ClaudeBillingConnectionRow | null
+  row: ClaudeBillingConnectionRow | null,
+  connector?: ConnectionConnector
 ): ClaudeBillingPayerState | null {
   return row
     ? {
@@ -40,6 +42,7 @@ export function claudeBillingPayerState(
         kilo_user_id: row.kilo_user_id,
         organization_id: row.organization_id,
         created_by: row.created_by,
+        ...(connector ? { connector } : {}),
       }
     : null;
 }
@@ -57,5 +60,7 @@ export async function getClaudeBillingPayerState(
   const granted = await getGrantedClaudeBillingConnection(owner, readDb);
   if (!granted) return null;
   const connection = claudeBillingEffectiveConnection(granted);
-  return claudeBillingOwnerMatches(connection, owner) ? claudeBillingPayerState(connection) : null;
+  return claudeBillingOwnerMatches(connection, owner)
+    ? claudeBillingPayerState(connection, granted.connector)
+    : null;
 }

@@ -1,11 +1,14 @@
 import { describe, expect, it, jest } from '@jest/globals';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import {
   byok_api_keys,
   claude_billing_connection_grants,
   claude_billing_connections,
+  kilocode_users,
   organization_memberships,
 } from '@kilocode/db/schema';
+import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -709,6 +712,161 @@ describe('Claude billing grants', () => {
       kilo_user_id: null,
       organization_id: organization.id,
       created_by: bob.id,
+    });
+  });
+
+  it('projects the organization grant connector from the grant creator', async () => {
+    const payerCreator = await insertTestUser();
+    const grantCreator = await insertTestUser();
+    const organization = await createTestOrganization('Claude grant connector', payerCreator.id, 0);
+    const payer = await connectedPayer(null, organization.id);
+    await db
+      .update(claude_billing_connections)
+      .set({ created_by: payerCreator.id })
+      .where(eq(claude_billing_connections.id, payer.id));
+    await db.insert(claude_billing_connection_grants).values({
+      payer_connection_id: payer.id,
+      kilo_user_id: null,
+      organization_id: organization.id,
+      created_by: grantCreator.id,
+    });
+    const organizationOwner: ClaudeBillingOwner = {
+      kind: 'organization',
+      organizationId: organization.id,
+    };
+    const grantConnector = (createdBy: string) =>
+      db
+        .update(claude_billing_connection_grants)
+        .set({ created_by: createdBy })
+        .where(eq(claude_billing_connection_grants.payer_connection_id, payer.id));
+
+    await expect(getGrantedClaudeBillingConnection(organizationOwner)).resolves.toMatchObject({
+      connector: { kind: 'present' },
+    });
+
+    // The payer row's own creator does not determine the grant's connector.
+    await db
+      .update(kilocode_users)
+      .set({ blocked_reason: createSoftDeletedBlockedReason() })
+      .where(eq(kilocode_users.id, payerCreator.id));
+    await expect(getGrantedClaudeBillingConnection(organizationOwner)).resolves.toMatchObject({
+      connector: { kind: 'present' },
+    });
+
+    await grantConnector(`missing-${crypto.randomUUID()}`);
+    await expect(getGrantedClaudeBillingConnection(organizationOwner)).resolves.toMatchObject({
+      connector: { kind: 'gone' },
+    });
+
+    await grantConnector(grantCreator.id);
+    await db
+      .update(kilocode_users)
+      .set({ google_user_email: '   ' })
+      .where(eq(kilocode_users.id, grantCreator.id));
+    await expect(getGrantedClaudeBillingConnection(organizationOwner)).resolves.toMatchObject({
+      connector: { kind: 'gone' },
+    });
+
+    await db
+      .update(kilocode_users)
+      .set({
+        google_user_email: grantCreator.google_user_email,
+        blocked_reason: createSoftDeletedBlockedReason(),
+      })
+      .where(eq(kilocode_users.id, grantCreator.id));
+    await expect(getGrantedClaudeBillingConnection(organizationOwner)).resolves.toMatchObject({
+      connector: { kind: 'gone' },
+    });
+  });
+
+  it('projects the connector joins only for an organization owner', async () => {
+    const user = await insertTestUser();
+    await connectedPayer(user.id);
+    const organization = await createTestOrganization('Claude connector scoping', user.id, 0);
+    const payer = await connectedPayer(null, organization.id);
+    await db
+      .update(claude_billing_connections)
+      .set({ created_by: user.id })
+      .where(eq(claude_billing_connections.id, payer.id));
+    const execute = jest.spyOn(db, 'execute');
+    try {
+      const personal = await getGrantedClaudeBillingConnection({
+        kind: 'personal',
+        kiloUserId: user.id,
+      });
+      expect(personal).not.toBeNull();
+      expect(personal).not.toHaveProperty('connector');
+
+      const organizationGrant = await getGrantedClaudeBillingConnection({
+        kind: 'organization',
+        organizationId: organization.id,
+      });
+      expect(organizationGrant).toMatchObject({ connector: { kind: 'present' } });
+
+      const dialect = new PgDialect();
+      const personalSql = dialect.sqlToQuery(execute.mock.calls[0][0] as SQL).sql;
+      const organizationSql = dialect.sqlToQuery(execute.mock.calls[1][0] as SQL).sql;
+      expect(personalSql).not.toContain('kilocode_users AS connector_user');
+      expect(organizationSql).toContain(
+        'ON connector_user.id = claude_billing_connection_grants.created_by'
+      );
+      expect(organizationSql).toContain(
+        'ON connector_user.id = claude_billing_connections.created_by'
+      );
+    } finally {
+      execute.mockRestore();
+    }
+  });
+
+  it('projects the legacy organization payer connector from the payer row creator', async () => {
+    const connector = await insertTestUser();
+    const organization = await createTestOrganization('Claude fallback connector', connector.id, 0);
+    const payer = await connectedPayer(null, organization.id);
+    await db
+      .update(claude_billing_connections)
+      .set({ created_by: connector.id })
+      .where(eq(claude_billing_connections.id, payer.id));
+    const organizationOwner: ClaudeBillingOwner = {
+      kind: 'organization',
+      organizationId: organization.id,
+    };
+
+    await expect(getGrantedClaudeBillingConnection(organizationOwner)).resolves.toMatchObject({
+      connection: { id: payer.id },
+      grant: { created_by: connector.id },
+      connector: { kind: 'present' },
+    });
+
+    await db
+      .update(claude_billing_connections)
+      .set({ created_by: `missing-${crypto.randomUUID()}` })
+      .where(eq(claude_billing_connections.id, payer.id));
+    await expect(getGrantedClaudeBillingConnection(organizationOwner)).resolves.toMatchObject({
+      connection: { id: payer.id },
+      connector: { kind: 'gone' },
+    });
+
+    await db
+      .update(claude_billing_connections)
+      .set({ created_by: connector.id })
+      .where(eq(claude_billing_connections.id, payer.id));
+    await db
+      .update(kilocode_users)
+      .set({ google_user_email: '   ' })
+      .where(eq(kilocode_users.id, connector.id));
+    await expect(getGrantedClaudeBillingConnection(organizationOwner)).resolves.toMatchObject({
+      connector: { kind: 'gone' },
+    });
+
+    await db
+      .update(kilocode_users)
+      .set({
+        google_user_email: connector.google_user_email,
+        blocked_reason: createSoftDeletedBlockedReason(),
+      })
+      .where(eq(kilocode_users.id, connector.id));
+    await expect(getGrantedClaudeBillingConnection(organizationOwner)).resolves.toMatchObject({
+      connector: { kind: 'gone' },
     });
   });
 });

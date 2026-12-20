@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it } from '@jest/globals';
 import type { ClaudeBillingConnectionRow } from '@kilocode/db/schema';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getGrantedClaudeBillingConnection, type ClaudeBillingGrantedConnection } from './store';
+import type { ConnectionConnector } from '../connector';
 import { getClaudeBillingPayerState } from './payer-state';
 
 const owner = { kind: 'personal', kiloUserId: 'owner' } as const;
@@ -30,9 +31,14 @@ const row: ClaudeBillingConnectionRow = {
 
 function grantedTo(
   grant: ClaudeBillingGrantedConnection['grant'],
-  connection: Partial<ClaudeBillingConnectionRow> = {}
+  connection: Partial<ClaudeBillingConnectionRow> = {},
+  connector?: ConnectionConnector
 ): ClaudeBillingGrantedConnection {
-  return { connection: { ...row, ...connection }, grant };
+  return {
+    connection: { ...row, ...connection },
+    grant,
+    ...(connector ? { connector } : {}),
+  };
 }
 
 const granted = jest.mocked(getGrantedClaudeBillingConnection);
@@ -71,6 +77,19 @@ describe('Claude payer state', () => {
       organization_id: null,
       created_by: 'sharer',
     });
+  });
+
+  it('propagates the projected connector for an organization owner', async () => {
+    granted.mockResolvedValue(
+      grantedTo(
+        { kilo_user_id: null, organization_id: ORGANIZATION_ID, created_by: 'owner' },
+        { user_profile_id: 'uprof_org' },
+        { kind: 'gone' }
+      )
+    );
+    await expect(
+      getClaudeBillingPayerState({ kind: 'organization', organizationId: ORGANIZATION_ID })
+    ).resolves.toMatchObject({ user_profile_id: 'uprof_org', connector: { kind: 'gone' } });
   });
 
   it('answers null when the owner holds no connection', async () => {

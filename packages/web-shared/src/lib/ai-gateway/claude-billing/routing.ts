@@ -113,6 +113,7 @@ async function connectorGone(
   connection: ClaudeBillingPayerState
 ): Promise<boolean> {
   if (owner.kind !== 'organization' || !connection.created_by) return false;
+  if (connection.connector !== undefined) return connection.connector.kind === 'gone';
   const connector = await resolveConnectionConnector(connection.created_by, readDb);
   return connector.kind === 'gone';
 }

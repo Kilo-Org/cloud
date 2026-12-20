@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from '@jest/globals';
+import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   kilocode_users,
@@ -268,5 +268,113 @@ describe('authorizeDiscordSessionRequester', () => {
       discordUserId,
       reason: 'unlinked_account',
     });
+  });
+
+  it('runs a single database query when allowing a user-owned installation', async () => {
+    const discordUserId = nextDiscordUserId();
+    await linkDiscordAccount(installationOwner.id, discordUserId);
+    const owner = await createUserOwnedInstallation(installationOwner.id);
+    const selectSpy = jest.spyOn(db, 'select');
+
+    try {
+      await expect(authorizeDiscordSessionRequester(owner, discordUserId)).resolves.toMatchObject({
+        authorized: true,
+      });
+      expect(selectSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      selectSpy.mockRestore();
+    }
+  });
+
+  it('runs a single database query when denying a non-owner user', async () => {
+    const discordUserId = nextDiscordUserId();
+    const otherUser = await insertTestUser();
+    await linkDiscordAccount(otherUser.id, discordUserId);
+    const owner = await createUserOwnedInstallation(installationOwner.id);
+    const selectSpy = jest.spyOn(db, 'select');
+
+    try {
+      await expect(authorizeDiscordSessionRequester(owner, discordUserId)).resolves.toMatchObject({
+        authorized: false,
+        reason: 'not_installation_owner',
+      });
+      expect(selectSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      selectSpy.mockRestore();
+    }
+  });
+
+  it('runs a single database query when allowing a direct organization member', async () => {
+    const discordUserId = nextDiscordUserId();
+    const member = await insertTestUser();
+    await linkDiscordAccount(member.id, discordUserId);
+    const organization = await createTestOrganization(
+      'Session single query member',
+      installationOwner.id,
+      0
+    );
+    await addMembership(organization.id, member.id, 'member');
+    const selectSpy = jest.spyOn(db, 'select');
+
+    try {
+      await expect(
+        authorizeDiscordSessionRequester({ type: 'org', id: organization.id }, discordUserId)
+      ).resolves.toMatchObject({ authorized: true });
+      expect(selectSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      selectSpy.mockRestore();
+    }
+  });
+
+  it('runs a single database query when allowing a parent-organization admin', async () => {
+    const discordUserId = nextDiscordUserId();
+    const parentAdmin = await insertTestUser();
+    await linkDiscordAccount(parentAdmin.id, discordUserId);
+    const parent = await createTestOrganization(
+      'Session single query parent',
+      installationOwner.id,
+      0
+    );
+    const child = await createTestOrganization(
+      'Session single query child',
+      installationOwner.id,
+      0
+    );
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, child.id));
+    await addMembership(parent.id, parentAdmin.id, 'admin');
+    const selectSpy = jest.spyOn(db, 'select');
+
+    try {
+      await expect(
+        authorizeDiscordSessionRequester({ type: 'org', id: child.id }, discordUserId)
+      ).resolves.toMatchObject({ authorized: true });
+      expect(selectSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      selectSpy.mockRestore();
+    }
+  });
+
+  it('runs a single database query when denying an organization outsider', async () => {
+    const discordUserId = nextDiscordUserId();
+    const outsider = await insertTestUser();
+    await linkDiscordAccount(outsider.id, discordUserId);
+    const organization = await createTestOrganization(
+      'Session single query outsiders',
+      installationOwner.id,
+      0
+    );
+    const selectSpy = jest.spyOn(db, 'select');
+
+    try {
+      await expect(
+        authorizeDiscordSessionRequester({ type: 'org', id: organization.id }, discordUserId)
+      ).resolves.toMatchObject({ authorized: false, reason: 'not_organization_member' });
+      expect(selectSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      selectSpy.mockRestore();
+    }
   });
 });

@@ -1,4 +1,4 @@
-import { closeWebSocketQuietly as closeQuietly } from '../shared/websocket-close.js';
+import { closeWebSocketQuietly as closeQuietly } from '@kilocode/worker-utils/websocket-close';
 import {
   gateUtsSocketFrame,
   utsSocketLiveness,

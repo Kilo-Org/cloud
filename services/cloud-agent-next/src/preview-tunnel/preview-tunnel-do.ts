@@ -36,7 +36,7 @@ import {
   closeWebSocketQuietly,
   sendableCloseCode,
   sendableCloseReason,
-} from '../shared/websocket-close.js';
+} from '@kilocode/worker-utils/websocket-close';
 import type { Env } from '../types.js';
 import {
   checkUtsSocketRevocation,

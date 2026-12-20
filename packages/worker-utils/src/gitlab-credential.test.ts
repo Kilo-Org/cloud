@@ -284,6 +284,12 @@ describe('GitLab credential contract', () => {
       'https://gitlab.example.com?group=one',
       'https://gitlab.example.com#group',
       'https://GitLab.Example.com/',
+      'https://gitlab.example.com/',
+      'https://gitlab.example.com//root',
+      'https://gitlab.example.com/../root',
+      'https://gitlab.example.com/%2e%2e/root',
+      'https://gitlab.example.com/%2f/root',
+      'https://gitlab.example.com/root\\..\\other',
     ]) {
       expect(
         GitLabOAuthCredentialRowSchema.safeParse({

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { parseGitLabBaseUrl } from './gitlab-url';
 import { ProviderCredentialTimestampSchema } from './provider-credential-timestamp';
 
 export const GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME = 'gitlab-oauth-credential-rsa-aes-256-gcm';
@@ -37,35 +38,12 @@ export type GitLabProjectAccessTokenMetadata = z.infer<
   typeof GitLabProjectAccessTokenMetadataSchema
 >;
 
-function isCanonicalGitLabProviderBaseUrl(value: string): boolean {
-  try {
-    const parsed = new URL(value);
-    const rawPath = /^https:\/\/[^/]*(\/[^?#]*)?/.exec(value)?.[1] ?? '';
-    if (
-      parsed.protocol !== 'https:' ||
-      !parsed.hostname ||
-      parsed.username !== '' ||
-      parsed.password !== '' ||
-      parsed.search !== '' ||
-      parsed.hash !== '' ||
-      rawPath.includes('\\') ||
-      /%2f|%5c/i.test(rawPath) ||
-      /\/\//.test(rawPath) ||
-      /\/(?:(?:\.|%2e){1,2})(?:\/|$)/i.test(rawPath)
-    ) {
-      return false;
-    }
-
-    const basePath = parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/$/, '');
-    return value === `${parsed.origin}${basePath}`;
-  } catch {
-    return false;
-  }
-}
-
 const GitLabProviderBaseUrlSchema = z
   .string()
-  .refine(isCanonicalGitLabProviderBaseUrl, 'Invalid canonical GitLab provider base URL');
+  .refine(
+    value => parseGitLabBaseUrl(value)?.instanceUrl === value,
+    'Invalid canonical GitLab provider base URL'
+  );
 
 export const GitLabOAuthCredentialRowSchema = z
   .object({

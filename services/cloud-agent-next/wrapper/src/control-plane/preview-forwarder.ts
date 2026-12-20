@@ -1,7 +1,7 @@
 import { PREVIEW_MARKER_PREFIX } from '../../../src/shared/preview-headers.js';
 import { PREVIEW_PORT_MAX, PREVIEW_PORT_MIN } from '../../../src/shared/preview-port.js';
 import { previewResponseHasNoBody } from '../../../src/shared/preview-tunnel-protocol.js';
-import { closeWebSocketQuietly as closeQuietly } from '../../../src/shared/websocket-close.js';
+import { closeWebSocketQuietly as closeQuietly } from '@kilocode/worker-utils/websocket-close';
 
 /**
  * Forwards one preview request to a dev server on loopback. It targets only

@@ -284,7 +284,7 @@ import type {
   PreparingStep,
   SessionStatus,
 } from '../../shared/protocol.js';
-import { closeWebSocketQuietly } from '../../shared/websocket-close.js';
+import { closeWebSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 import {
   CONTROL_PLANE_PREPARATION_DETAIL_MAX_LENGTH,
   CONTROL_PLANE_SETUP_EVENTS,

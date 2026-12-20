@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { closeWebSocketQuietly } from './shared/websocket-close.js';
+import { closeWebSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 import {
   gateUtsSocketFrame,
   invalidateUtsSocketLiveness,

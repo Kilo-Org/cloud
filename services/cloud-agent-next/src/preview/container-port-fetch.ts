@@ -7,7 +7,7 @@ import {
   utsSocketGate,
   type PreviewSocketAuthorization,
 } from './websocket-bridge.js';
-import { closeWebSocketQuietly } from '../shared/websocket-close.js';
+import { closeWebSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 
 // Time to response headers. A dev server can compile a page on its first request.
 export const PREVIEW_UPSTREAM_TIMEOUT_MS = 60_000;

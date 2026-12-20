@@ -10,7 +10,7 @@ import {
   PREVIEW_TUNNEL_PING_INTERVAL_MS,
   type PreviewTunnelFrame,
 } from '../../../src/shared/preview-tunnel-protocol.js';
-import { closeWebSocketQuietly } from '../../../src/shared/websocket-close.js';
+import { closeWebSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 import type { PreviewForwarder } from './preview-forwarder.js';
 import {
   HttpWrapperStream,

@@ -14,7 +14,7 @@ import {
   SANDBOX_TERMINAL_LIMITS,
   sandboxTerminalIdSchema,
 } from '../../shared/sandbox-terminal-protocol.js';
-import { closeWebSocketQuietly } from '../../shared/websocket-close.js';
+import { closeWebSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 
 /**
  * Internal Sandbox DO paths. Only the `/v1` terminal handler builds the client path, after it

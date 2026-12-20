@@ -11,7 +11,7 @@ import {
   closeWebSocketQuietly,
   sendableCloseCode,
   sendableCloseReason,
-} from '../../../src/shared/websocket-close.js';
+} from '@kilocode/worker-utils/websocket-close';
 import type { PreviewForwarder, PreviewForwardFailure } from './preview-forwarder.js';
 
 /**

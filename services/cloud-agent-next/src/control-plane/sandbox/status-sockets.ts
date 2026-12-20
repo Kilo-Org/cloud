@@ -11,7 +11,7 @@ import {
 } from '../../uts-socket-revocation.js';
 import { logger } from '../../logger.js';
 import type { SandboxStatusSnapshot } from '../../shared/sandbox-status.js';
-import { closeWebSocketQuietly } from '../../shared/websocket-close.js';
+import { closeWebSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 import type { Env } from '../../types.js';
 import type { AllocationState, AllocationView } from './allocation.js';
 import type { Platform } from './platform.js';

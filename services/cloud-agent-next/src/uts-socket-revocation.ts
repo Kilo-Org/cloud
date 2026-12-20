@@ -1,7 +1,7 @@
 import { createUtsUserGate } from '@kilocode/worker-uts-auth';
 import { cloudAgentFeedEnv, type CloudAgentFeedEnv } from './uts/feed-auth.js';
 import { z } from 'zod';
-import { closeWebSocketQuietly } from './shared/websocket-close.js';
+import { closeWebSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 
 /** Verified source records accompany UTS-backed socket upgrades on internal headers. */
 export const UTS_SOCKET_SID_HEADER = 'x-kilo-uts-sid';

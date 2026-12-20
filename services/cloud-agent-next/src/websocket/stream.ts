@@ -17,7 +17,7 @@ import type {
 } from './types.js';
 import type { SessionId, EventId } from '../types/ids.js';
 import { InvalidStreamFiltersError, parseStreamFilters, matchesFilters } from './filters.js';
-import { closeWebSocketQuietly } from '../shared/websocket-close.js';
+import { closeWebSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 import { isTransientDurableObjectFailure } from '@kilocode/worker-utils';
 import type { SessionEventQueries } from '../control-plane/session/event-queries.js';
 import type {

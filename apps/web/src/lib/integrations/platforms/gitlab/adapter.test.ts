@@ -1915,11 +1915,19 @@ describe('provider failure content', () => {
 
   it('keeps the established fail-open merge check without logging a malformed response', async () => {
     mockFetch.mockResolvedValueOnce(new Response('synthetic-gitlab-response-body'));
-    await expect(isMergeCommit('test-token', 123, 'fixture-sha')).resolves.toBe(false);
+    await expect(isMergeCommit('test-token', 123, 'abcdef0')).resolves.toBe(false);
     expect(mockLogExceptInTest.mock.calls).toEqual([
       ['[isMergeCommit] Failed to check commit parents, proceeding with review'],
     ]);
   });
+
+  it.each(['../../access_tokens', 'abc?foo=bar', 'abcdefg', './..'])(
+    'treats invalid commit SHA %p as non-merge without requesting GitLab',
+    async sha => {
+      await expect(isMergeCommit('test-token', 123, sha)).resolves.toBe(false);
+      expect(mockFetch).not.toHaveBeenCalled();
+    }
+  );
 
   it('does not expose errors reading a successful raw-file response', async () => {
     mockFetch.mockResolvedValueOnce({
@@ -2089,6 +2097,16 @@ describe('setCommitStatus', () => {
       { projectId: 123, sha: 'abc123de', state: 'running' }
     );
   });
+
+  it.each(['../../access_tokens', 'abc?foo=bar', 'abcdefg', './..'])(
+    'rejects invalid commit SHA %p without requesting GitLab',
+    async sha => {
+      await expect(setCommitStatus('test-token', 123, sha, 'running')).rejects.toThrow(
+        'Invalid GitLab commit SHA'
+      );
+      expect(mockFetch).not.toHaveBeenCalled();
+    }
+  );
 
   it('still fails a running 400 that is not the duplicate transition', async () => {
     const providerText = 'private-request-detail-7f3a';

@@ -2,9 +2,10 @@ const mockIntegrations = jest.fn();
 const mockIntegrationSelect = jest.fn();
 const mockRows = jest.fn();
 const mockRowSelect = jest.fn();
+const mockOrderBy = jest.fn();
 const mockLock = jest.fn();
 const mockUpdate = jest.fn();
-const mockAuthorize = jest.fn();
+const mockFilterAuthorized = jest.fn();
 const mockTransaction = jest.fn();
 const mockTx = {
   select: (selection: unknown) => {
@@ -13,13 +14,22 @@ const mockTx = {
       from: () => ({
         where: (condition: unknown) => {
           mockRows(condition);
-          return { for: mockLock };
+          return {
+            orderBy: (...order: unknown[]) => {
+              mockOrderBy(...order);
+              return { for: mockLock };
+            },
+          };
         },
       }),
     };
   },
   update: () => ({
-    set: (value: unknown) => ({ where: (condition: unknown) => mockUpdate(value, condition) }),
+    set: (value: unknown) => ({
+      from: (fromClause: unknown) => ({
+        where: (condition: unknown) => mockUpdate(value, condition, fromClause),
+      }),
+    }),
   }),
 };
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
@@ -32,12 +42,12 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   },
 }));
 jest.mock('@/lib/integrations/github/runtime-authorization', () => ({
-  assertGitHubInstallationRuntimeAuthorized: (...args: unknown[]) => mockAuthorize(...args),
-  GitHubRuntimeAuthorizationError: class extends Error {},
+  filterAuthorizedGitHubInstallationIntegrationIds: (...args: unknown[]) =>
+    mockFilterAuthorized(...args),
 }));
 
+import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { GitHubRuntimeAuthorizationError } from '@/lib/integrations/github/runtime-authorization';
 import { observePrWebhook } from './pr-observations-webhook';
 import {
   createEmptyPrObservations,
@@ -45,6 +55,21 @@ import {
   normalizePrObservationEvent,
   reducePrObservation,
 } from './pr-observations';
+
+type UpdatedRow = {
+  owned_by_organization_id: string | null;
+  owned_by_user_id: string | null;
+  pr_number: number;
+  pr_observations: unknown;
+};
+
+function extractUpdates(fromClause: unknown): UpdatedRow[] {
+  const query = new PgDialect().sqlToQuery(fromClause as SQL);
+  const payload = query.params.find(value => typeof value === 'string' && value.startsWith('['));
+  if (typeof payload !== 'string') throw new Error('expected update payload');
+  return JSON.parse(payload) as UpdatedRow[];
+}
+
 const head = 'a'.repeat(40);
 const payload = {
   installation: { id: 10 },
@@ -63,6 +88,8 @@ const integration = {
   repositories: [{ id: 20, full_name: 'owner/repo' }],
 };
 const cache = {
+  owned_by_organization_id: null,
+  owned_by_user_id: 'oauth/user',
   git_url: 'https://github.com/owner/repo',
   pr_number: 7,
   pr_head_sha: head,
@@ -73,28 +100,44 @@ describe('passive PR webhook observer', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockIntegrations.mockResolvedValue([integration]);
+    mockFilterAuthorized.mockImplementation((_installationId, _appType, ids: string[]) =>
+      Promise.resolve(ids)
+    );
     mockLock.mockResolvedValue([cache]);
-    mockAuthorize.mockResolvedValue(undefined);
     mockUpdate.mockResolvedValue(undefined);
     mockTransaction.mockImplementation(callback => callback(mockTx));
   });
-  it('authorizes the association and locks tenant/repository-scoped rows', async () => {
+  it('batches authorization and locks tenant/repository-scoped rows', async () => {
     await observePrWebhook(input);
     expect(Object.keys(mockIntegrationSelect.mock.calls[0][0])).toEqual([
       'id',
       'owned_by_organization_id',
       'owned_by_user_id',
     ]);
+    expect(mockFilterAuthorized).toHaveBeenCalledTimes(1);
+    expect(mockFilterAuthorized).toHaveBeenCalledWith('10', 'standard', ['integration-1']);
     expect(Object.keys(mockRowSelect.mock.calls[0][0])).toEqual([
+      'owned_by_organization_id',
+      'owned_by_user_id',
       'pr_number',
       'pr_head_sha',
       'pr_observations',
     ]);
-    expect(mockAuthorize).toHaveBeenCalledWith('10', 'standard', 'integration-1', 'agent');
+    expect(mockOrderBy).toHaveBeenCalledTimes(1);
+    expect(mockOrderBy.mock.calls[0]).toHaveLength(3);
     expect(mockLock).toHaveBeenCalledWith('update');
     expect(mockUpdate).toHaveBeenCalledTimes(1);
-    const [value, condition] = mockUpdate.mock.calls[0];
-    expect(getPrObservationSummary(value.pr_observations, head)?.checks).toEqual({
+    const [value, condition, fromClause] = mockUpdate.mock.calls[0];
+    expect(new PgDialect().sqlToQuery(value.updated_at).sql).toBe('now()');
+    expect(new PgDialect().sqlToQuery(value.pr_observations).sql).toBe('updates.pr_observations');
+    const updated = extractUpdates(fromClause);
+    expect(updated).toHaveLength(1);
+    expect(updated[0]).toMatchObject({
+      owned_by_organization_id: null,
+      owned_by_user_id: 'oauth/user',
+      pr_number: 7,
+    });
+    expect(getPrObservationSummary(updated[0].pr_observations, head)?.checks).toEqual({
       total: 1,
       failed: 1,
       passed: 0,
@@ -104,13 +147,16 @@ describe('passive PR webhook observer', () => {
       complete: false,
     });
     const query = new PgDialect().sqlToQuery(condition);
-    expect(query.params).toEqual(
-      expect.arrayContaining(['oauth/user', 'https://github.com/owner/repo', 7])
+    expect(query.params).toEqual(expect.arrayContaining(['https://github.com/owner/repo']));
+    expect(query.sql).toContain('updates.owned_by_organization_id is not null');
+    expect(query.sql).toContain('updates.owned_by_user_id is not null');
+    const rowQuery = new PgDialect().sqlToQuery(mockRows.mock.calls[0][0]);
+    expect(rowQuery.params).toEqual(
+      expect.arrayContaining(['oauth/user', 'https://github.com/owner/repo', head])
     );
-    expect(query.sql).toContain('"owned_by_organization_id" is null');
-    expect(new PgDialect().sqlToQuery(mockRows.mock.calls[0][0]).params).toContain(head);
+    expect(rowQuery.sql).toContain('"owned_by_organization_id" is null');
   });
-  it('observes every separately authorized shared-installation tenant', async () => {
+  it('observes every separately authorized shared-installation tenant in one transaction and update', async () => {
     mockIntegrations.mockResolvedValue([
       integration,
       {
@@ -120,10 +166,43 @@ describe('passive PR webhook observer', () => {
         owned_by_organization_id: 'org-2',
       },
     ]);
+    mockLock.mockResolvedValue([
+      cache,
+      {
+        ...cache,
+        owned_by_user_id: null,
+        owned_by_organization_id: 'org-2',
+        pr_number: 8,
+      },
+    ]);
     await observePrWebhook(input);
-    expect(mockAuthorize).toHaveBeenCalledTimes(2);
-    expect(mockUpdate).toHaveBeenCalledTimes(2);
-    expect(new PgDialect().sqlToQuery(mockUpdate.mock.calls[1][1]).params).toContain('org-2');
+    expect(mockFilterAuthorized).toHaveBeenCalledTimes(1);
+    expect(mockFilterAuthorized).toHaveBeenCalledWith('10', 'standard', [
+      'integration-1',
+      'integration-2',
+    ]);
+    expect(mockTransaction).toHaveBeenCalledTimes(1);
+    expect(mockLock).toHaveBeenCalledTimes(1);
+    expect(mockUpdate).toHaveBeenCalledTimes(1);
+    const updated = extractUpdates(mockUpdate.mock.calls[0][2]);
+    expect(updated.map(row => row.owned_by_user_id ?? row.owned_by_organization_id)).toEqual([
+      'oauth/user',
+      'org-2',
+    ]);
+    const rowQuery = new PgDialect().sqlToQuery(mockRows.mock.calls[0][0]);
+    expect(rowQuery.params).toEqual(expect.arrayContaining(['oauth/user', 'org-2']));
+  });
+  it('applies a single set-based update for multiple changed PR rows', async () => {
+    mockLock.mockResolvedValue([
+      { ...cache, pr_number: 7 },
+      { ...cache, pr_number: 8 },
+      { ...cache, pr_number: 9 },
+    ]);
+    await observePrWebhook(input);
+    expect(mockTransaction).toHaveBeenCalledTimes(1);
+    expect(mockUpdate).toHaveBeenCalledTimes(1);
+    const updated = extractUpdates(mockUpdate.mock.calls[0][2]);
+    expect(updated.map(row => row.pr_number)).toEqual([7, 8, 9]);
   });
   it('persists resolution/reopening actions against a previously fetched thread without GitHub reads', async () => {
     let observations = {
@@ -149,7 +228,8 @@ describe('passive PR webhook observer', () => {
           thread: { node_id: 'PRRT_100', comments: [{ id: 100 }] },
         },
       });
-      observations = mockUpdate.mock.calls.at(-1)?.[0].pr_observations;
+      observations = extractUpdates(mockUpdate.mock.calls.at(-1)?.[2])[0]
+        .pr_observations as typeof observations;
       expect(getPrObservationSummary(observations, head)).toMatchObject({
         unresolvedThreads: count,
         threadsComplete: true,
@@ -157,7 +237,7 @@ describe('passive PR webhook observer', () => {
       });
       expect(observations.threads).toHaveLength(1);
     }
-    expect(mockAuthorize).toHaveBeenCalledTimes(3);
+    expect(mockFilterAuthorized).toHaveBeenCalledTimes(3);
   });
   it('filters repository membership in SQL and skips unavailable associations', async () => {
     await observePrWebhook(input);
@@ -181,11 +261,29 @@ describe('passive PR webhook observer', () => {
     jest.clearAllMocks();
     mockIntegrations.mockResolvedValue([]);
     await observePrWebhook(input);
-    expect(mockAuthorize).not.toHaveBeenCalled();
-    mockIntegrations.mockResolvedValue([integration]);
-    mockAuthorize.mockRejectedValueOnce(new GitHubRuntimeAuthorizationError());
-    await observePrWebhook(input);
+    expect(mockFilterAuthorized).not.toHaveBeenCalled();
     expect(mockTransaction).not.toHaveBeenCalled();
+
+    mockIntegrations.mockResolvedValue([integration]);
+    mockFilterAuthorized.mockResolvedValueOnce([]);
+    await observePrWebhook(input);
+    expect(mockFilterAuthorized).toHaveBeenCalledTimes(1);
+    expect(mockTransaction).not.toHaveBeenCalled();
+    expect(mockUpdate).not.toHaveBeenCalled();
+  });
+  it('skips transactions when no authorized integration has a valid XOR owner', async () => {
+    mockIntegrations.mockResolvedValue([
+      {
+        ...integration,
+        id: 'integration-both',
+        owned_by_user_id: 'oauth/user',
+        owned_by_organization_id: 'org-1',
+      },
+    ]);
+    await observePrWebhook(input);
+    expect(mockFilterAuthorized).toHaveBeenCalledTimes(1);
+    expect(mockTransaction).not.toHaveBeenCalled();
+    expect(mockUpdate).not.toHaveBeenCalled();
   });
   it('skips the observations UPDATE when an event does not change stored state', async () => {
     const event = normalizePrObservationEvent('status', payload);
@@ -235,9 +333,10 @@ describe('passive PR webhook observer', () => {
     jest.clearAllMocks();
     await observePrWebhook({ ...input, eventType: 'issue_comment' });
     expect(mockIntegrations).not.toHaveBeenCalled();
+    expect(mockFilterAuthorized).not.toHaveBeenCalled();
   });
   it('propagates transient failures for webhook retry', async () => {
-    mockAuthorize.mockRejectedValueOnce(new Error('database unavailable'));
+    mockFilterAuthorized.mockRejectedValueOnce(new Error('database unavailable'));
     await expect(observePrWebhook(input)).rejects.toThrow('database unavailable');
     mockUpdate.mockRejectedValueOnce(new Error('write failed'));
     await expect(observePrWebhook(input)).rejects.toThrow('write failed');

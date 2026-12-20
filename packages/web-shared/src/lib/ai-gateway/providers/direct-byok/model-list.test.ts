@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
+import type * as UtilsServer from '@kilocode/web-shared/lib/utils.server';
 import { direct_byok_model_lists } from '@kilocode/db/schema';
+
+const mockWarnExceptInTest = jest.fn();
+
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  ...jest.requireActual<typeof UtilsServer>('@kilocode/web-shared/lib/utils.server'),
+  warnExceptInTest: (...args: unknown[]) => mockWarnExceptInTest(...args),
+}));
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -194,6 +202,42 @@ describe('cachedDirectByokModelList', () => {
       expectProviderReads('chutes-byok', 'chutes-byok', 'chutes-byok', 'chutes-byok');
     }
   );
+
+  test('clears inFlight when a refresh rejects so later reads retry', async () => {
+    mockLimit.mockRejectedValueOnce(new Error('replica unavailable'));
+    mockWarnExceptInTest.mockImplementationOnce(() => {
+      throw new Error('warn failed');
+    });
+
+    await expect(getModels()).rejects.toThrow('warn failed');
+    expect(mockWarnExceptInTest).toHaveBeenCalledTimes(1);
+
+    mockLimit.mockResolvedValueOnce([{ models: [model('recovered')] }]);
+    await expect(getModels()).resolves.toStrictEqual([model('recovered')]);
+    expectProviderReads('chutes-byok', 'chutes-byok');
+  });
+
+  test('derives a stale failure fallback from its own generation snapshot', async () => {
+    mockLimit.mockResolvedValueOnce([{ models: [model('old')] }]);
+    await expect(getModels()).resolves.toStrictEqual([model('old')]);
+
+    now += ttl;
+    let rejectStale: (error: unknown) => void = () => {};
+    const staleRead = new Promise<{ models: unknown }[]>((_, reject) => {
+      rejectStale = reject;
+    });
+    mockLimit.mockImplementationOnce(() => staleRead);
+    const stale = getModels();
+
+    invalidateDirectByokModelLists();
+    mockLimit.mockResolvedValueOnce([{ models: [model('new')] }]);
+    await expect(getModels()).resolves.toStrictEqual([model('new')]);
+
+    rejectStale(new Error('stale read failed'));
+    await expect(stale).resolves.toStrictEqual([model('old')]);
+    await expect(getModels()).resolves.toStrictEqual([model('new')]);
+    expectProviderReads('chutes-byok', 'chutes-byok', 'chutes-byok');
+  });
 
   test('isolates provider predicates, cached models, expiry and stale fallback', async () => {
     const getSynthetic = cachedDirectByokModelList('synthetic');

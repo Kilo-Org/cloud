@@ -35,7 +35,7 @@ type ModelListCache = {
 };
 
 // Bounded by the lifetime of the model-list getters that act as keys.
-const cachesByGetter = new WeakMap<Function, ModelListCache>();
+const cachesByGetter = new WeakMap<() => Promise<ModelList>, ModelListCache>();
 
 let cacheGeneration = 0;
 
@@ -65,9 +65,9 @@ function recordSuccess(
 function recordFailure(
   cache: ModelListCache,
   generation: number,
+  cached: CacheWrite | null,
   error: unknown
 ): CachedFetchResult<ModelList> {
-  const cached = cache.cached;
   const served =
     cached === null ? 'default' : cached.state === 'fresh' ? 'last-known-good' : cached.served;
   const reason = (error instanceof Error ? error.message : String(error))
@@ -93,14 +93,16 @@ function trackInFlight(
   promise: Promise<CachedFetchResult<ModelList>>
 ): Promise<CachedFetchResult<ModelList>> {
   cache.inFlight = promise;
-  void promise.then(() => {
+  const clear = () => {
     if (cache.inFlight === promise) cache.inFlight = null;
-  });
+  };
+  void promise.then(clear, clear);
   return promise;
 }
 
 function startSingleRefresh(cache: ModelListCache): Promise<CachedFetchResult<ModelList>> {
   const generation = cache.generation;
+  const cached = cache.cached;
   const promise = (async (): Promise<CachedFetchResult<ModelList>> => {
     try {
       const [row] = await readDb
@@ -114,7 +116,7 @@ function startSingleRefresh(cache: ModelListCache): Promise<CachedFetchResult<Mo
         DirectByokModelArraySchema.parse(row ? row.models : [])
       );
     } catch (error) {
-      return recordFailure(cache, generation, error);
+      return recordFailure(cache, generation, cached, error);
     }
   })();
   return trackInFlight(cache, promise);
@@ -143,8 +145,9 @@ function startBatchRefresh(
 
   return caches.map(cache => {
     const generation = cache.generation;
+    const cached = cache.cached;
     const promise = batch.then((outcome): CachedFetchResult<ModelList> => {
-      if ('error' in outcome) return recordFailure(cache, generation, outcome.error);
+      if ('error' in outcome) return recordFailure(cache, generation, cached, outcome.error);
       try {
         const models = DirectByokModelArraySchema.parse(
           outcome.rowsByProviderId.has(cache.providerId)
@@ -153,7 +156,7 @@ function startBatchRefresh(
         );
         return recordSuccess(cache, generation, models);
       } catch (error) {
-        return recordFailure(cache, generation, error);
+        return recordFailure(cache, generation, cached, error);
       }
     });
     return trackInFlight(cache, promise);

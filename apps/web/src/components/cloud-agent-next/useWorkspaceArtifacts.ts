@@ -64,59 +64,77 @@ export function useWorkspaceArtifacts({
   });
 
   const sandboxScope = sandboxScopeId ?? cloudAgentSessionId;
-  const sandboxRequest = useRef<AbortController | null>(null);
-
-  // A read for a retired session or worktree must never publish: abort it as
-  // soon as the scope changes or the hook unmounts.
-  useEffect(
-    () => () => {
-      sandboxRequest.current?.abort();
-      sandboxRequest.current = null;
-    },
-    [cloudAgentSessionId, sandboxScopeId, organizationId]
+  const sandboxStatusKey = useMemo(
+    () => [
+      'workspace-artifacts-sandbox-status',
+      organizationId ?? null,
+      cloudAgentSessionId,
+      sandboxScope,
+    ],
+    [organizationId, cloudAgentSessionId, sandboxScope]
   );
-
-  const refreshSandboxStatus = useCallback(async () => {
-    sandboxRequest.current?.abort();
-    const controller = new AbortController();
-    sandboxRequest.current = controller;
-    try {
-      const snapshot = await (organizationId
+  const sandboxStatus = useQuery({
+    queryKey: sandboxStatusKey,
+    queryFn: ({ signal }) =>
+      organizationId
         ? trpcClient.organizations.cloudAgentNext.getSandboxStatus.query(
             { organizationId, cloudAgentSessionId },
-            { signal: controller.signal, context: { skipBatch: true } }
+            { signal, context: { skipBatch: true } }
           )
         : trpcClient.cloudAgentNext.getSandboxStatus.query(
             { cloudAgentSessionId },
-            { signal: controller.signal, context: { skipBatch: true } }
-          ));
-      if (controller.signal.aborted) return;
-      const parsed = baseGetSandboxStatusNextOutputSchema.safeParse(snapshot);
-      if (!parsed.success) return;
-      publishSandboxStatusPush({
-        scopeId: sandboxScope,
-        sessionId: cloudAgentSessionId,
-        snapshot: parsed.data,
-      });
+            { signal, context: { skipBatch: true } }
+          ),
+    enabled: enabled && sandboxStatusEnabled,
+    staleTime: 30_000,
+    refetchOnWindowFocus: true,
+    refetchOnReconnect: true,
+    retry: false,
+    // Every successful read must reach the push store even when its payload is
+    // deeply equal, e.g. after the store evicted this key or a push diverged.
+    structuralSharing: false,
+  });
+  const sandboxSnapshot = sandboxStatus.data;
+  const sandboxDataUpdatedAt = sandboxStatus.dataUpdatedAt;
+  const refetchSandboxStatus = sandboxStatus.refetch;
+
+  // The panel's read feeds the shared push store rather than keeping a second
+  // copy of the status, so the indicator and wakeup bar see the same snapshot.
+  useEffect(() => {
+    if (!sandboxStatusEnabled || sandboxSnapshot === undefined) return;
+    const parsed = baseGetSandboxStatusNextOutputSchema.safeParse(sandboxSnapshot);
+    if (!parsed.success) return;
+    publishSandboxStatusPush({
+      scopeId: sandboxScope,
+      sessionId: cloudAgentSessionId,
+      snapshot: parsed.data,
+    });
+  }, [
+    cloudAgentSessionId,
+    sandboxScope,
+    sandboxSnapshot,
+    sandboxDataUpdatedAt,
+    sandboxStatusEnabled,
+  ]);
+
+  // A read for a retired session, organization, or worktree scope must never
+  // publish: cancel it as soon as the key changes or the hook unmounts.
+  useEffect(
+    () => () => {
+      void queryClient.cancelQueries({ queryKey: sandboxStatusKey, exact: true });
+    },
+    [queryClient, sandboxStatusKey]
+  );
+
+  const refreshSandboxStatus = useCallback(async () => {
+    try {
+      // A manual refresh bypasses staleTime and restarts a read already in flight.
+      await queryClient.cancelQueries({ queryKey: sandboxStatusKey, exact: true });
+      await refetchSandboxStatus({ cancelRefetch: true });
     } catch {
       // The status is advisory: a failed read leaves the last pushed snapshot.
-    } finally {
-      if (sandboxRequest.current === controller) sandboxRequest.current = null;
     }
-  }, [organizationId, cloudAgentSessionId, sandboxScope, trpcClient]);
-
-  useEffect(() => {
-    if (!enabled || !sandboxStatusEnabled) return;
-    void refreshSandboxStatus();
-    if (typeof window === 'undefined') return;
-    const onRefresh = () => void refreshSandboxStatus();
-    window.addEventListener('focus', onRefresh);
-    window.addEventListener('online', onRefresh);
-    return () => {
-      window.removeEventListener('focus', onRefresh);
-      window.removeEventListener('online', onRefresh);
-    };
-  }, [enabled, sandboxStatusEnabled, refreshSandboxStatus]);
+  }, [queryClient, refetchSandboxStatus, sandboxStatusKey]);
 
   const handledSignal = useRef(refreshSignal);
   useEffect(() => {

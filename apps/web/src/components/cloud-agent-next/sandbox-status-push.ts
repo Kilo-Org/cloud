@@ -30,8 +30,14 @@ const listenersByKey = new Map<string, Set<SandboxStatusListener>>();
 const latestByKey = new Map<string, { snapshot: SandboxStatusSnapshot; receivedAt: number }>();
 /** Listeners for `useSandboxStatus`; notified when a key's latest snapshot changes. */
 const syncListenersByKey = new Map<string, Set<() => void>>();
-/** A long-lived page visits many worktrees; keep replay without unbounded growth. */
+/** A long-lived page visits many worktrees; bound idle replay without dropping subscribers. */
 const LATEST_SNAPSHOT_LIMIT = 64;
+
+function hasActiveSubscribers(scopeId: string): boolean {
+  return (
+    (syncListenersByKey.get(scopeId)?.size ?? 0) > 0 || (listenersByKey.get(scopeId)?.size ?? 0) > 0
+  );
+}
 
 function rememberSnapshot(
   scopeId: string,
@@ -42,9 +48,16 @@ function rememberSnapshot(
   latestByKey.delete(scopeId);
   latestByKey.set(scopeId, { snapshot, receivedAt });
   while (latestByKey.size > LATEST_SNAPSHOT_LIMIT) {
-    const oldest = latestByKey.keys().next().value;
-    if (oldest === undefined) return;
-    latestByKey.delete(oldest);
+    // Idle keys are evicted first: a mounted subscriber must keep its snapshot
+    // (and its observedAt guard) even while unrelated keys keep arriving.
+    let evicted: string | undefined;
+    for (const key of latestByKey.keys()) {
+      if (hasActiveSubscribers(key)) continue;
+      evicted = key;
+      break;
+    }
+    if (evicted === undefined) return;
+    latestByKey.delete(evicted);
   }
 }
 

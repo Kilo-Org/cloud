@@ -244,4 +244,29 @@ describe('useSandboxStatus', () => {
     act(() => publishSandboxStatusPush({ scopeId: scopeA, sessionId: scopeA, snapshot: sleeping }));
     expect(observed.value).toBeNull();
   });
+
+  it('keeps an active subscriber snapshot while evicting idle keys past the limit', () => {
+    const suffix = `${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    const activeScope = `worktree_evict_active_${suffix}`;
+    const idleScope = `worktree_evict_idle_${suffix}`;
+    const idleSession = `workspace_evict_idle_${suffix}`;
+
+    render(activeScope);
+    act(() =>
+      publishSandboxStatusPush({ scopeId: activeScope, sessionId: activeScope, snapshot: active })
+    );
+    expect(observed.value).toBe(active);
+
+    publishSandboxStatusPush({ scopeId: idleScope, sessionId: idleSession, snapshot: active });
+    for (let index = 0; index < 40; index++) {
+      const scope = `worktree_evict_${suffix}_${index}`;
+      const session = `workspace_evict_${suffix}_${index}`;
+      publishSandboxStatusPush({ scopeId: scope, sessionId: session, snapshot: sleeping });
+    }
+
+    expect(getLatestSandboxStatus(activeScope)).toBe(active);
+    expect(observed.value).toBe(active);
+    expect(getLatestSandboxStatus(idleScope)).toBeNull();
+    expect(getLatestSandboxStatus(idleSession)).toBeNull();
+  });
 });

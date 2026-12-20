@@ -2,21 +2,22 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@j
 import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import {
+  focusManager,
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+} from '@tanstack/react-query';
 import type { SandboxStatusSnapshot } from '@/routers/cloud-agent-next-schemas';
 import type { useWorkspaceArtifacts as UseWorkspaceArtifacts } from './useWorkspaceArtifacts';
 import { getLatestSandboxStatus, publishSandboxStatusPush } from './sandbox-status-push';
 
 type SandboxStatusQuery = (input: unknown, options?: { signal?: AbortSignal }) => Promise<unknown>;
+type WorkspaceListQuery = (input: unknown, options?: { signal?: AbortSignal }) => Promise<unknown>;
 const mockPersonalGetSandboxStatus = jest.fn<SandboxStatusQuery>();
 const mockOrganizationGetSandboxStatus = jest.fn<SandboxStatusQuery>();
-
-jest.mock('@tanstack/react-query', () => ({
-  useQuery: () => ({ data: undefined, refetch: () => Promise.resolve() }),
-  useQueryClient: () => ({
-    getQueryData: () => undefined,
-    invalidateQueries: () => Promise.resolve(),
-  }),
-}));
+const mockPersonalListWorkspaceArtifacts = jest.fn<WorkspaceListQuery>();
+const mockOrganizationListWorkspaceArtifacts = jest.fn<WorkspaceListQuery>();
 
 jest.mock('jotai', () => ({
   useAtomValue: () => undefined,
@@ -28,9 +29,15 @@ jest.mock('./CloudAgentProvider', () => ({
 
 jest.mock('@/lib/trpc/utils', () => ({
   useRawTRPCClient: () => ({
-    cloudAgentNext: { getSandboxStatus: { query: mockPersonalGetSandboxStatus } },
+    cloudAgentNext: {
+      getSandboxStatus: { query: mockPersonalGetSandboxStatus },
+      listWorkspaceArtifacts: { query: mockPersonalListWorkspaceArtifacts },
+    },
     organizations: {
-      cloudAgentNext: { getSandboxStatus: { query: mockOrganizationGetSandboxStatus } },
+      cloudAgentNext: {
+        getSandboxStatus: { query: mockOrganizationGetSandboxStatus },
+        listWorkspaceArtifacts: { query: mockOrganizationListWorkspaceArtifacts },
+      },
     },
   }),
 }));
@@ -116,9 +123,10 @@ function uniqueId(prefix: string) {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2)}`;
 }
 
-describe('useWorkspaceArtifacts.refreshSandboxStatus', () => {
+describe('useWorkspaceArtifacts', () => {
   let root: Root;
   let dom: ReturnType<typeof installDom>;
+  let queryClient: QueryClient;
   let latestRefresh: (() => Promise<void>) | null;
 
   function Probe({
@@ -144,19 +152,45 @@ describe('useWorkspaceArtifacts.refreshSandboxStatus', () => {
   }
 
   function render(props: Parameters<typeof Probe>[0]) {
-    act(() => root.render(createElement(Probe, props)));
+    act(() => {
+      root.render(
+        createElement(QueryClientProvider, { client: queryClient }, createElement(Probe, props))
+      );
+    });
+  }
+
+  async function settle() {
+    for (let index = 0; index < 6; index++) {
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+    }
+  }
+
+  async function refresh() {
+    await act(async () => {
+      await latestRefresh?.();
+    });
+    await settle();
   }
 
   beforeEach(() => {
-    jest.clearAllMocks();
+    jest.resetAllMocks();
     latestRefresh = null;
+    queryClient = new QueryClient({
+      defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+    });
+    mockPersonalListWorkspaceArtifacts.mockResolvedValue({ entries: [], revision: 0 });
+    mockOrganizationListWorkspaceArtifacts.mockResolvedValue({ entries: [], revision: 0 });
     dom = installDom();
     root = createRoot(dom.container);
   });
 
   afterEach(() => {
     act(() => root.unmount());
+    queryClient.clear();
     dom.cleanup();
+    jest.restoreAllMocks();
   });
 
   it('validates the read and publishes it under both the worktree and session keys', async () => {
@@ -165,10 +199,7 @@ describe('useWorkspaceArtifacts.refreshSandboxStatus', () => {
     mockPersonalGetSandboxStatus.mockResolvedValue(active);
 
     render({ cloudAgentSessionId: session, sandboxScopeId: worktree });
-
-    await act(async () => {
-      await latestRefresh?.();
-    });
+    await refresh();
 
     expect(getLatestSandboxStatus(worktree)).toEqual(active);
     expect(getLatestSandboxStatus(session)).toEqual(active);
@@ -179,10 +210,7 @@ describe('useWorkspaceArtifacts.refreshSandboxStatus', () => {
     mockPersonalGetSandboxStatus.mockResolvedValue({ status: 'not-a-status' });
 
     render({ cloudAgentSessionId: session });
-
-    await act(async () => {
-      await latestRefresh?.();
-    });
+    await refresh();
 
     expect(getLatestSandboxStatus(session)).toBeNull();
   });
@@ -195,13 +223,104 @@ describe('useWorkspaceArtifacts.refreshSandboxStatus', () => {
     mockPersonalGetSandboxStatus.mockResolvedValue(active);
 
     render({ cloudAgentSessionId: session, sandboxScopeId: worktree });
-
-    await act(async () => {
-      await latestRefresh?.();
-    });
+    await refresh();
 
     expect(getLatestSandboxStatus(worktree)).toEqual(newer);
     expect(getLatestSandboxStatus(session)).toEqual(newer);
+  });
+
+  it('reads and publishes when enabled, and refetches on focus only once stale', async () => {
+    const session = uniqueId('workspace_enabled');
+    const worktree = uniqueId('worktree_enabled');
+    let now = 1_000_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    mockPersonalGetSandboxStatus.mockResolvedValue(active);
+
+    render({ cloudAgentSessionId: session, sandboxScopeId: worktree, enabled: true });
+    await settle();
+
+    expect(mockPersonalGetSandboxStatus).toHaveBeenCalledTimes(1);
+    expect(getLatestSandboxStatus(worktree)).toEqual(active);
+    expect(getLatestSandboxStatus(session)).toEqual(active);
+
+    // A fresh read ignores focus and reconnect events within the 30s window.
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+    onlineManager.setOnline(false);
+    onlineManager.setOnline(true);
+    await settle();
+    expect(mockPersonalGetSandboxStatus).toHaveBeenCalledTimes(1);
+
+    // Once the freshness window has passed, focus refetches.
+    now += 31_000;
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+    await settle();
+    expect(mockPersonalGetSandboxStatus).toHaveBeenCalledTimes(2);
+
+    // Unmounting removes the focus/reconnect listeners.
+    act(() => root.unmount());
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+    onlineManager.setOnline(false);
+    onlineManager.setOnline(true);
+    await settle();
+    expect(mockPersonalGetSandboxStatus).toHaveBeenCalledTimes(2);
+    root = createRoot(dom.container);
+
+    nowSpy.mockRestore();
+  });
+
+  it('republishes equal data after the shared store evicted the snapshot', async () => {
+    const session = uniqueId('workspace_republish');
+    const worktree = uniqueId('worktree_republish');
+    mockPersonalGetSandboxStatus.mockResolvedValue(active);
+
+    render({ cloudAgentSessionId: session, sandboxScopeId: worktree });
+    await refresh();
+    expect(getLatestSandboxStatus(worktree)).toEqual(active);
+
+    for (let index = 0; index < 40; index++) {
+      publishSandboxStatusPush({
+        scopeId: uniqueId(`worktree_republish_evict_${index}`),
+        sessionId: uniqueId(`workspace_republish_evict_${index}`),
+        snapshot: active,
+      });
+    }
+    expect(getLatestSandboxStatus(worktree)).toBeNull();
+    expect(getLatestSandboxStatus(session)).toBeNull();
+
+    await refresh();
+
+    expect(getLatestSandboxStatus(worktree)).toEqual(active);
+    expect(getLatestSandboxStatus(session)).toEqual(active);
+  });
+
+  it('aborts an in-flight read when the worktree scope changes for the same session', async () => {
+    const session = uniqueId('workspace_scope');
+    const oldWorktree = uniqueId('worktree_scope_old');
+    const newWorktree = uniqueId('worktree_scope_new');
+    const pending = deferred<SandboxStatusSnapshot>();
+    mockPersonalGetSandboxStatus.mockImplementationOnce(() => pending.promise);
+
+    render({ cloudAgentSessionId: session, sandboxScopeId: oldWorktree });
+    const staleRefresh = latestRefresh!();
+    await settle();
+    const signal = (mockPersonalGetSandboxStatus.mock.calls[0]?.[1] as { signal?: AbortSignal })
+      ?.signal;
+
+    render({ cloudAgentSessionId: session, sandboxScopeId: newWorktree });
+    expect(signal?.aborted).toBe(true);
+
+    await act(async () => {
+      pending.resolve(active);
+      await staleRefresh;
+    });
+    await settle();
+
+    expect(getLatestSandboxStatus(oldWorktree)).toBeNull();
+    expect(getLatestSandboxStatus(newWorktree)).toBeNull();
+    expect(getLatestSandboxStatus(session)).toBeNull();
   });
 
   it('aborts a previous refresh and ignores its late response', async () => {
@@ -215,10 +334,12 @@ describe('useWorkspaceArtifacts.refreshSandboxStatus', () => {
     render({ cloudAgentSessionId: session });
 
     const firstRefresh = latestRefresh!();
+    await settle();
     const firstSignal = (
       mockPersonalGetSandboxStatus.mock.calls[0]?.[1] as { signal?: AbortSignal }
     )?.signal;
     const secondRefresh = latestRefresh!();
+    await settle();
     const secondSignal = (
       mockPersonalGetSandboxStatus.mock.calls[1]?.[1] as { signal?: AbortSignal }
     )?.signal;
@@ -230,10 +351,12 @@ describe('useWorkspaceArtifacts.refreshSandboxStatus', () => {
       second.resolve(active);
       await secondRefresh;
     });
+    await settle();
     await act(async () => {
       first.resolve({ ...sleeping, observedAt: 999 });
       await firstRefresh;
     });
+    await settle();
 
     expect(getLatestSandboxStatus(session)).toEqual(active);
   });
@@ -248,6 +371,7 @@ describe('useWorkspaceArtifacts.refreshSandboxStatus', () => {
     render({ cloudAgentSessionId: oldSession, sandboxScopeId: oldWorktree });
 
     const staleRefresh = latestRefresh!();
+    await settle();
     const signal = (mockPersonalGetSandboxStatus.mock.calls[0]?.[1] as { signal?: AbortSignal })
       ?.signal;
 
@@ -259,20 +383,20 @@ describe('useWorkspaceArtifacts.refreshSandboxStatus', () => {
       pending.resolve(active);
       await staleRefresh;
     });
+    await settle();
 
     expect(getLatestSandboxStatus(oldSession)).toBeNull();
     expect(getLatestSandboxStatus(oldWorktree)).toBeNull();
     expect(getLatestSandboxStatus(newSession)).toBeNull();
   });
 
-  it('aborts an in-flight refresh on unmount and never publishes', async () => {
+  it('aborts an in-flight enabled read on unmount and never publishes', async () => {
     const session = uniqueId('workspace_unmount');
     const pending = deferred<SandboxStatusSnapshot>();
     mockPersonalGetSandboxStatus.mockImplementationOnce(() => pending.promise);
 
-    render({ cloudAgentSessionId: session });
-
-    const refresh = latestRefresh!();
+    render({ cloudAgentSessionId: session, enabled: true });
+    await settle();
     const signal = (mockPersonalGetSandboxStatus.mock.calls[0]?.[1] as { signal?: AbortSignal })
       ?.signal;
 
@@ -281,7 +405,7 @@ describe('useWorkspaceArtifacts.refreshSandboxStatus', () => {
 
     await act(async () => {
       pending.resolve(active);
-      await refresh;
+      await new Promise(resolve => setTimeout(resolve, 0));
     });
 
     expect(getLatestSandboxStatus(session)).toBeNull();
@@ -295,10 +419,7 @@ describe('useWorkspaceArtifacts.refreshSandboxStatus', () => {
     mockOrganizationGetSandboxStatus.mockResolvedValue(active);
 
     render({ cloudAgentSessionId: session, sandboxScopeId: worktree, organizationId: 'org_1' });
-
-    await act(async () => {
-      await latestRefresh?.();
-    });
+    await refresh();
 
     expect(mockOrganizationGetSandboxStatus).toHaveBeenCalledWith(
       expect.objectContaining({ organizationId: 'org_1', cloudAgentSessionId: session }),

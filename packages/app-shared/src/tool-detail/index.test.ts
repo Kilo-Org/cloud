@@ -1,6 +1,11 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { buildToolDetail, buildToolDetailSummary, formatToolDetailOutput } from './index';
+import {
+  buildToolDetail,
+  buildToolDetailSummary,
+  clearToolDetailCache,
+  formatToolDetailOutput,
+} from './index';
 import type { ToolPart } from '../opencode';
 
 type ToolState = ToolPart['state'];
@@ -429,5 +434,195 @@ describe('buildToolDetail output and error', () => {
       arguments: {},
       fields: [],
     });
+  });
+});
+
+function capValue(value: string, maxLength: number): string {
+  return value.length <= maxLength ? value : `${value.slice(0, maxLength)}…`;
+}
+
+function parseCount(parse: { mock: { calls: readonly unknown[][] } }, text: string): number {
+  return parse.mock.calls.filter(call => call[0] === text).length;
+}
+
+describe('buildToolDetail bounded field serialization', () => {
+  afterEach(() => {
+    clearToolDetailCache();
+    vi.restoreAllMocks();
+  });
+
+  it('matches capValue(JSON.stringify(value, null, 2), maxLength) for JSON edge cases', () => {
+    const values: unknown[] = [
+      {},
+      [],
+      { s: 'line\n\t"quote"\\ \u0000 \u001f' },
+      { emoji: '\uD83D\uDE00', loneHigh: '\uD800', loneLow: '\uDC00' },
+      { a: 1, skip: undefined, fn: () => 1, sym: Symbol('x') },
+      [1, undefined, () => 1, Symbol('x'), NaN, Infinity, -Infinity, -0],
+      [new Number(3), new String('s'), new Boolean(true)],
+      { nested: { a: [1, { b: 'two' }] } },
+      { when: new Date(0) },
+      { toJSON: () => ({ replaced: true }) },
+      { keep: 1, drop: { toJSON: () => undefined } },
+    ];
+
+    for (const value of values) {
+      const full = JSON.stringify(value, null, 2) as string;
+      const caps = new Set([0, 1, 2, Math.max(0, full.length - 1), full.length, full.length + 1]);
+      for (const maxLength of caps) {
+        clearToolDetailCache();
+        const result = detail('custom', pending({ value }), { valueMaxLength: maxLength });
+        const field = result.fields.find(entry => entry.key === 'value');
+
+        expect(field?.value, `maxLength=${maxLength} for ${full}`).toBe(capValue(full, maxLength));
+      }
+    }
+  });
+
+  it('stops scanning a large unescaped string once the cap is exceeded', () => {
+    const value = { text: 'a'.repeat(200_000) };
+    const full = JSON.stringify(value, null, 2);
+    const charCodeAt = vi.spyOn(String.prototype, 'charCodeAt');
+
+    const result = detail('custom', pending({ value }), { valueMaxLength: 200 });
+    const field = result.fields.find(entry => entry.key === 'value');
+
+    expect(field?.value).toBe(capValue(full, 200));
+    expect(charCodeAt.mock.calls.length).toBeLessThan(1_000);
+  });
+
+  it('bounds nested property visits by the display cap', () => {
+    const items = Array.from({ length: 5_000 }, (_, index) => ({
+      label: `item-${index}`,
+      payload: 'x'.repeat(40),
+    }));
+    let visits = 0;
+    const tracked = new Proxy(items, {
+      get(target, property, receiver) {
+        if (typeof property === 'string' && /^\d+$/.test(property)) visits += 1;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const full = JSON.stringify(items, null, 2);
+
+    const result = detail('custom', pending({ value: tracked }), { valueMaxLength: 400 });
+    const field = result.fields.find(entry => entry.key === 'value');
+
+    expect(field?.value).toBe(capValue(full, 400));
+    expect(visits).toBeGreaterThan(0);
+    expect(visits).toBeLessThan(50);
+  });
+});
+
+describe('tool detail caching', () => {
+  afterEach(() => {
+    clearToolDetailCache();
+    vi.restoreAllMocks();
+  });
+
+  it('parses completed output once for an unchanged state', () => {
+    const output = '{"b":2}';
+    const state = completed({ a: 1 }, output);
+    const parse = vi.spyOn(JSON, 'parse');
+
+    const first = detail('custom', state);
+    const second = detail('custom', state);
+
+    expect(parseCount(parse, output)).toBe(1);
+    expect(second.output).toEqual(first.output);
+  });
+
+  it('recomputes details after clearToolDetailCache()', () => {
+    const output = '{"c":3}';
+    const state = completed({ a: 1 }, output);
+    const parse = vi.spyOn(JSON, 'parse');
+
+    detail('custom', state);
+    detail('custom', state);
+    expect(parseCount(parse, output)).toBe(1);
+
+    clearToolDetailCache();
+    detail('custom', state);
+    expect(parseCount(parse, output)).toBe(2);
+  });
+
+  it('caches formatted output and clears it with clearToolDetailCache()', () => {
+    const raw = '{"d":4}';
+    const parse = vi.spyOn(JSON, 'parse');
+
+    const first = formatToolDetailOutput(raw);
+    const second = formatToolDetailOutput(raw);
+    expect(second).toEqual(first);
+    expect(parseCount(parse, raw)).toBe(1);
+
+    clearToolDetailCache();
+    formatToolDetailOutput(raw);
+    expect(parseCount(parse, raw)).toBe(2);
+  });
+
+  it('expires memoized output after the cache TTL', () => {
+    let now = 1_000;
+    const dateNow = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const output = '{"e":5}';
+    const state = completed({ a: 1 }, output);
+    const parse = vi.spyOn(JSON, 'parse');
+
+    detail('custom', state);
+    now += 59_999;
+    detail('custom', state);
+    expect(parseCount(parse, output)).toBe(1);
+
+    now += 1;
+    detail('custom', state);
+    expect(parseCount(parse, output)).toBe(2);
+    expect(dateNow).toHaveBeenCalled();
+  });
+
+  it('evicts the least recently used detail past the cache size bound', () => {
+    const states: ToolState[] = [];
+    for (let index = 0; index < 65; index += 1) {
+      states.push(completed({ index }, `{"i":${index}}`));
+    }
+
+    const first = detail('custom', states[0] as ToolState);
+    const second = detail('custom', states[1] as ToolState);
+    for (let index = 2; index < 64; index += 1) {
+      detail('custom', states[index] as ToolState);
+    }
+    // Touch the oldest entry so the second becomes the least recently used.
+    expect(detail('custom', states[0] as ToolState)).toBe(first);
+    detail('custom', states[64] as ToolState);
+
+    expect(detail('custom', states[0] as ToolState)).toBe(first);
+    expect(detail('custom', states[1] as ToolState)).not.toBe(second);
+  });
+
+  it('evicts the least recently used formatted output past the cache size bound', () => {
+    const raws = Array.from({ length: 65 }, (_, index) => `{"i":${index}}`);
+    const parse = vi.spyOn(JSON, 'parse');
+
+    for (let index = 0; index < 64; index += 1) {
+      formatToolDetailOutput(raws[index] as string);
+    }
+    expect(parseCount(parse, raws[0] as string)).toBe(1);
+
+    formatToolDetailOutput(raws[0] as string);
+    formatToolDetailOutput(raws[64] as string);
+    formatToolDetailOutput(raws[0] as string);
+    formatToolDetailOutput(raws[1] as string);
+
+    expect(parseCount(parse, raws[0] as string)).toBe(1);
+    expect(parseCount(parse, raws[1] as string)).toBe(2);
+  });
+
+  it('recomputes when the same state object has a new output reference', () => {
+    const state = completed({ a: 1 }, '{"v":1}');
+    const first = detail('custom', state);
+
+    (state as { output: string }).output = '{"v":2}';
+    const second = detail('custom', state);
+
+    expect(first.output?.text).toBe('{\n  "v": 1\n}');
+    expect(second.output?.text).toBe('{\n  "v": 2\n}');
   });
 });

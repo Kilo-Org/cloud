@@ -5,10 +5,14 @@ import { USAGE_INGEST_URL } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import {
   toUsageRecordWireBody,
+  USAGE_INGEST_ENKRYPT_USAGE_PATH,
+  USAGE_INGEST_EXA_USAGE_PATH,
+  USAGE_INGEST_USAGE_PATH,
   type EnkryptUsageBatchWriteInput,
   type EnkryptUsageWriteInput,
   type ExaUsageRecord,
   type LlmUsageQueueMessage,
+  type UsageIngestPublishPath,
 } from '@kilocode/usage-contracts';
 import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-service-url';
 import { getVercelExecutionRegion } from '@kilocode/worker-utils/vercel-execution-region';
@@ -221,13 +225,10 @@ export async function enqueueUsage(
   );
 }
 
-const USAGE_INGEST_PATH = '/usage';
-const ENKRYPT_USAGE_INGEST_PATH = '/enkrypt-usage';
-const EXA_USAGE_INGEST_PATH = '/exa-usage';
-type IngestPath =
-  | typeof USAGE_INGEST_PATH
-  | typeof ENKRYPT_USAGE_INGEST_PATH
-  | typeof EXA_USAGE_INGEST_PATH;
+const USAGE_INGEST_PATH = USAGE_INGEST_USAGE_PATH;
+const ENKRYPT_USAGE_INGEST_PATH = USAGE_INGEST_ENKRYPT_USAGE_PATH;
+const EXA_USAGE_INGEST_PATH = USAGE_INGEST_EXA_USAGE_PATH;
+type IngestPath = UsageIngestPublishPath;
 
 /**
  * `USAGE_INGEST_URL` is documented as the Worker's `/usage` endpoint, and each tagged kind's path

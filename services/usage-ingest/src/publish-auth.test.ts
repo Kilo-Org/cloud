@@ -12,6 +12,8 @@ import type { Env } from './publish-usage';
 import { stsVerifyConfig, RESOURCE_METADATA_PATH, USAGE_INGEST_RESOURCE_ORIGINS } from './sts';
 import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-canary.test-fixture';
 import { usage } from './usage.test-fixture';
+import { USAGE_INGEST_PUBLISH_PATHS } from '@kilocode/usage-contracts';
+import { PUBLISH_WORKLOADS } from './publish-auth';
 
 const STS_URL = 'https://sts.kilo-sts.dev';
 const DEVELOPMENT = { STS_ENVIRONMENT: 'development', STS_URL: LOCAL_STS_ISSUER };
@@ -548,5 +550,16 @@ describe('protected-resource metadata', () => {
 
   it('uses the shared production usage-ingest origin', () => {
     expect(USAGE_INGEST_RESOURCE_ORIGINS.production).toBe(USAGE_INGEST_PRODUCTION_ORIGIN);
+  });
+});
+
+describe('shared publish path contracts', () => {
+  it('pins the canonical paths and their accepted STS workloads', () => {
+    expect(USAGE_INGEST_PUBLISH_PATHS).toEqual(['/usage', '/enkrypt-usage', '/exa-usage']);
+    expect(PUBLISH_WORKLOADS).toEqual({
+      '/usage': 'ai-gateway',
+      '/enkrypt-usage': 'ai-gateway',
+      '/exa-usage': 'web',
+    });
   });
 });

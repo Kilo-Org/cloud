@@ -25,11 +25,8 @@ import {
 } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
+import { NextResponse } from 'next/server';
 import type * as UserServerModule from '@kilocode/web-shared/lib/user/server';
-import {
-  getUserFromInstanceSetupBearer,
-  getUserFromSessionForCredentialIssuance,
-} from '@kilocode/web-shared/lib/user/server';
 import { KILOCLAW_GOOGLE_SETUP_AUDIENCE } from '@/lib/auth/kilo-token-signing';
 import {
   LEGACY_KILOCLAW_PRICE_VERSION,
@@ -213,6 +210,9 @@ let createCaller: (ctx: {
 };
 const kiloclawClientMock = jest.requireMock<KiloClawClientMock>(
   '@/lib/kiloclaw/kiloclaw-internal-client'
+);
+const userServerMock = jest.requireMock<typeof UserServerModule>(
+  '@kilocode/web-shared/lib/user/server'
 );
 
 const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
@@ -1122,7 +1122,7 @@ describe('kiloclawRouter installFromSource', () => {
 });
 
 describe('kiloclawRouter getGoogleSetupCommand', () => {
-  const mockCredentialSession = jest.mocked(getUserFromSessionForCredentialIssuance);
+  const mockCredentialSession = jest.mocked(userServerMock.getUserFromSessionForCredentialIssuance);
 
   beforeEach(() => {
     mockCredentialSession.mockReset();
@@ -1136,7 +1136,7 @@ describe('kiloclawRouter getGoogleSetupCommand', () => {
       if (deviceSessionId) {
         await db.insert(device_sessions).values({ id: deviceSessionId, kilo_user_id: user.id });
       }
-      mockCredentialSession.mockResolvedValue({ user });
+      mockCredentialSession.mockResolvedValue({ user, authFailedResponse: null });
       const instanceId = await createActivePersonalInstance(user.id);
       await db.insert(kiloclaw_subscriptions).values({
         user_id: user.id,
@@ -1149,7 +1149,7 @@ describe('kiloclawRouter getGoogleSetupCommand', () => {
       const token = result.command.match(/--token="([^"]+)"/)?.[1];
       expect(token).toBeDefined();
       if (!token) throw new Error('Expected setup command credential');
-      const verified = await getUserFromInstanceSetupBearer(
+      const verified = await userServerMock.getUserFromInstanceSetupBearer(
         new Headers({ Authorization: `Bearer ${token}` }),
         KILOCLAW_GOOGLE_SETUP_AUDIENCE
       );
@@ -1181,7 +1181,7 @@ describe('kiloclawRouter getGoogleSetupCommand', () => {
   it('rejects with NOT_FOUND when the anchored personal instance is destroyed', async () => {
     await cleanupDbForTest();
     const user = await insertTestUser({ api_token_pepper: 'setup-no-instance-pepper' });
-    mockCredentialSession.mockResolvedValue({ user });
+    mockCredentialSession.mockResolvedValue({ user, authFailedResponse: null });
     const destroyedInstanceId = await createActivePersonalInstance(user.id);
     await db
       .update(kiloclaw_instances)
@@ -1211,14 +1211,24 @@ describe('kiloclawRouter getGoogleSetupCommand', () => {
       trial_ends_at: new Date(Date.now() + 86400000).toISOString(),
     });
 
-    mockCredentialSession.mockResolvedValueOnce({ user: null });
+    mockCredentialSession.mockResolvedValueOnce({
+      user: null,
+      authFailedResponse: NextResponse.json(
+        { success: false, error: 'Unauthorized' },
+        { status: 401 }
+      ),
+    });
     await expect(createCaller({ user }).getGoogleSetupCommand()).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
     });
 
     mockCredentialSession.mockResolvedValueOnce({
       user: null,
-      sessionCheckUnavailable: { reason: 'issuer_unavailable', retryAfterSeconds: 5 },
+      authFailedResponse: NextResponse.json(
+        { success: false, error: 'Unavailable' },
+        { status: 503 }
+      ),
+      sessionCheckUnavailable: { retryAfterSeconds: 5 },
     });
     await expect(createCaller({ user }).getGoogleSetupCommand()).rejects.toMatchObject({
       code: 'SERVICE_UNAVAILABLE',

@@ -26,11 +26,12 @@ const hoisted = vi.hoisted(() => ({
   worktreeRows: [] as Row[],
   feedEntries: [] as unknown[],
   recordedOperations: [] as unknown[][],
+  accountRows: [{ id: 'acct-1', status: 'active' }] as Row[],
 }));
 
 vi.mock('../../src/subjects/authority-locks', () => ({
   lockSubject: async () => undefined,
-  lockAccount: async () => [{ id: 'acct-1', status: 'active' }],
+  lockAccount: async () => hoisted.accountRows,
 }));
 
 vi.mock('../../src/subjects/held-effects', () => ({
@@ -263,18 +264,19 @@ function reset(): void {
   hoisted.insertQueues.clear();
   hoisted.worktreeRows = [];
   hoisted.recordedOperations.length = 0;
+  hoisted.accountRows = [{ id: SUBJECT, status: 'active' }];
   hoisted.feedEntries = [
     { kind: 'grant', id: 'feed-1', revokedBefore: null, revokedAt: 1, expiresAt: 2 },
   ];
 }
 
-function input(change: 'removed' | 'demoted'): MembershipRemovalInput {
+function input(change: 'removed' | 'demoted', subject = SUBJECT): MembershipRemovalInput {
   return {
     environment: 'development',
     workload: 'web',
     request: {
       operation_id: 'op-1',
-      subject: SUBJECT,
+      subject,
       actor: 'user-1',
       org_id: ORG,
       change,
@@ -379,7 +381,12 @@ function setupDemoted(n: number, elevated: number) {
 }
 
 function auditEvents() {
-  const events: { type: string; envelope: Row; attributes: Row }[] = [];
+  const events: {
+    type: string;
+    accountId: string | null;
+    envelope: Row;
+    attributes: Row;
+  }[] = [];
   for (const query of hoisted.queries) {
     if (query.kind !== 'execute' || !/insert\s+into\s+"uts"\."audit_events"/i.test(query.text))
       continue;
@@ -387,6 +394,7 @@ function auditEvents() {
       const envelope = JSON.parse(String(query.params[index + 3])) as Row;
       events.push({
         type: String(query.params[index + 1]),
+        accountId: query.params[index + 2] === null ? null : String(query.params[index + 2]),
         envelope,
         attributes: (envelope.data as Row).attributes as Row,
       });
@@ -669,5 +677,96 @@ describe('syncMembershipRemoval', () => {
     expect(workflowUpdate).toBeDefined();
     expect(workflowUpdate?.params).toContain('wf-0');
     expect(workflowUpdate?.params).not.toContain('wf-1');
+  });
+
+  it('revokes delegated OAuth state, OIDC policies, and bound bot keys for a service account without an accounts row', async () => {
+    const subject = 'bot-sa-22222222-2222-4222-8222-222222222222';
+    reset();
+    hoisted.accountRows = [];
+    hoisted.selectResponses.set('third_party_grant_families', (query: Query) =>
+      query.text.includes('consent_id') ? [] : [{ id: 'fam-sa-1' }]
+    );
+    hoisted.updateQueues.set('third_party_grant_families', [
+      [{ id: 'fam-sa-1', accountId: 'admin-1', clientId: 'tp-client-1' }],
+    ]);
+    hoisted.selectResponses.set('third_party_consents', [{ id: 'consent-sa-1' }]);
+    hoisted.updateQueues.set('third_party_consents', [[{ id: 'consent-sa-1' }]]);
+    hoisted.deleteQueues.set('authorization_codes', [[{ codeHash: 'code-sa-1' }]]);
+    hoisted.updateQueues.set('oidc_trust_policies', [[{ id: 'policy-sa-1', orgId: ORG }]]);
+    hoisted.updateQueues.set('org_bot_keys', [
+      [{ id: 'key-sa-1', org: ORG, tokenHash: new Uint8Array(32).fill(3) }],
+      [],
+    ]);
+
+    const result = await syncMembershipRemoval(tx, input('removed', subject));
+
+    expect(result.outcome).toBe('applied');
+    const familySelect = hoisted.queries.find(
+      query => query.kind === 'select' && query.table === 'third_party_grant_families'
+    );
+    expect(familySelect?.whereSql).toMatch(/service_account_id/i);
+    expect(familySelect?.params).toContain(subject);
+    const consentSelect = hoisted.queries.find(
+      query => query.kind === 'select' && query.table === 'third_party_consents'
+    );
+    expect(consentSelect?.whereSql).toMatch(/service_account_id/i);
+    const codeDelete = hoisted.queries.find(
+      query => query.kind === 'delete' && query.table === 'authorization_codes'
+    );
+    expect(codeDelete?.whereSql).toMatch(/service_account_id/i);
+    expect(codeDelete?.whereSql).toMatch(/org_id/i);
+    expect(codeDelete?.params).toEqual(expect.arrayContaining([subject, ORG]));
+
+    const oidcUpdate = hoisted.queries.find(
+      query => query.kind === 'update' && query.table === 'oidc_trust_policies'
+    );
+    expect(oidcUpdate?.text).toMatch(/bot_user_id/i);
+    expect(oidcUpdate?.text).toMatch(/org_id/i);
+    const boundKeyUpdate = hoisted.queries.find(
+      query =>
+        query.kind === 'update' && query.table === 'org_bot_keys' && /bot_user_id/i.test(query.text)
+    );
+    expect(boundKeyUpdate?.text).toMatch(/org_id/i);
+    expect(boundKeyUpdate?.params).toEqual(expect.arrayContaining([subject, ORG]));
+
+    const events = auditEvents();
+    const oidcEvent = events.find(event => event.type === 'ai.kilo.uts.oidc_policy.revoked');
+    expect(oidcEvent?.accountId).toBe(subject);
+    expect(oidcEvent?.attributes.policyId).toBe('policy-sa-1');
+    const botKeyEvent = events.find(event => event.type === 'ai.kilo.uts.bot_key.revoked');
+    expect(botKeyEvent?.accountId).toBe(subject);
+    expect(botKeyEvent?.attributes.botKeyId).toBe('key-sa-1');
+
+    const combinedFeed = hoisted.queries.find(
+      query =>
+        query.kind === 'execute' &&
+        /insert\s+into\s+"uts"\."revocations"/i.test(query.text) &&
+        /union all/i.test(query.text)
+    );
+    expect(combinedFeed?.text).toMatch(
+      /select 'bot_key'::uts\.revocation_kind, id, now\(\) \+ interval '15 minutes'/i
+    );
+    expect(combinedFeed?.text).toMatch(
+      /select 'grant'::uts\.revocation_kind, id, now\(\) \+ interval '20 minutes'/i
+    );
+    expect(JSON.stringify(combinedFeed?.params)).toContain('policy-sa-1');
+    expect(JSON.stringify(combinedFeed?.params)).toContain('key-sa-1');
+    expect(
+      hoisted.queries.some(
+        query => query.kind === 'execute' && /subject_tombstones/i.test(query.text)
+      )
+    ).toBe(false);
+  });
+
+  it('keeps no_subject for a non-service-account subject without an accounts row', async () => {
+    reset();
+    hoisted.accountRows = [];
+    const result = await syncMembershipRemoval(tx, input('removed', 'acct-missing'));
+    expect(result).toEqual({ outcome: 'no_subject', feedEntries: [] });
+    expect(
+      hoisted.queries.some(
+        query => query.kind === 'update' && query.table === 'oidc_trust_policies'
+      )
+    ).toBe(false);
   });
 });

@@ -1,14 +1,38 @@
 import { getTableName, sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { writeAuditEvent, writeAuditEvents } from '../../src/audit/write';
 import type { UtsDb } from '../../src/db/client';
 import {
+  applySubjectOperation,
   botKeyStopsAt,
   flagBotKeys,
   revokeEverything,
   revokePats,
 } from '../../src/subjects/revoke-store';
+
+const hoisted = vi.hoisted(() => ({ recordedOperations: [] as unknown[][] }));
+
+vi.mock('../../src/subjects/authority-locks', () => ({
+  lockSubject: async () => undefined,
+}));
+
+vi.mock('../../src/subjects/held-effects', () => ({
+  beginAuthorityEffect: async () => ({ kind: 'unheld' }),
+  restoreHeldAccount: async () => undefined,
+  settleAuthorityEffect: async () => undefined,
+  rejectAuthorityEffect: (code: string) => {
+    throw new Error(`rejectAuthorityEffect:${code}`);
+  },
+}));
+
+vi.mock('../../src/subjects/operation-receipts', () => ({
+  repeatedOperation: async () => null,
+  replayFeedEntries: async () => [],
+  recordOperation: async (...args: unknown[]) => {
+    hoisted.recordedOperations.push(args);
+  },
+}));
 
 type Compiled = { text: string; params: unknown[] };
 type Row = Record<string, unknown>;
@@ -25,6 +49,7 @@ beforeEach(() => {
   state.queries.length = 0;
   state.updateReturning = [];
   state.returningFields = undefined;
+  hoisted.recordedOperations.length = 0;
 });
 
 function tableName(table: unknown): string {
@@ -421,6 +446,8 @@ function revokeEverythingTx() {
               stopsAt: '2026-12-26T00:00:00Z',
             },
           ];
+        else if (name === 'oidc_trust_policies' && hasReturning)
+          value = [{ id: 'policy-1', orgId: 'org-1' }];
         else if (name === 'browser_sessions' && hasReturning) value = [{ id: 'browser-1' }];
         return Promise.resolve(value).then(onFulfilled, onRejected);
       },
@@ -665,6 +692,126 @@ describe('revokeEverything', () => {
     expect(conservativeBatch?.text).toContain("'grant'");
     expect(conservativeBatch?.text).toContain("'third_party_family'");
     expect(conservativeBatch?.text).toContain("'pat'");
+  });
+
+  it('revokes delegated OAuth state, OIDC policies, and bound bot keys for a service account', async () => {
+    const subject = 'bot-sa-22222222-2222-4222-8222-222222222222';
+    const { tx, queries } = revokeEverythingTx();
+
+    const result = await revokeEverything(
+      tx,
+      subject,
+      'member_removed',
+      70,
+      { environment: 'development', auditPats: true },
+      'credential'
+    );
+
+    expect(result).toMatchObject({
+      thirdPartyFamilies: 1,
+      oidcTrustPolicies: 1,
+      botKeys: 1,
+      authorizationCodes: 1,
+      consents: 1,
+    });
+    expect(
+      queries.some(query => query.kind === 'update' && query.table === 'oidc_trust_policies')
+    ).toBe(true);
+    expect(queries.some(query => query.kind === 'update' && query.table === 'org_bot_keys')).toBe(
+      true
+    );
+    const auditJson = queries
+      .filter(query => query.kind === 'execute' && /audit_events/i.test(query.text))
+      .flatMap(query => query.params)
+      .filter((param): param is string => typeof param === 'string');
+    expect(auditJson.some(param => param.includes('ai.kilo.uts.oidc_policy.revoked'))).toBe(true);
+    expect(auditJson.some(param => param.includes('ai.kilo.uts.bot_key.revoked'))).toBe(true);
+
+    const batch = queries.find(isExplicitFeedBatch);
+    expect(batch?.text).toContain("'grant'");
+    expect(batch?.text).toContain("'bot_key'");
+    expect(JSON.stringify(batch?.params)).toContain('policy-1');
+    expect(JSON.stringify(batch?.params)).toContain('key-1');
+  });
+});
+
+describe('applySubjectOperation for managed service accounts', () => {
+  const subject = 'bot-sa-22222222-2222-4222-8222-222222222222';
+
+  it('revokes a service account without an accounts row instead of returning no_subject', async () => {
+    const { tx, queries } = revokeEverythingTx();
+    const result = await applySubjectOperation(tx, {
+      environment: 'development',
+      workload: 'web',
+      operation: 'revoke',
+      reason: 'account_reset',
+      actor: 'admin-1',
+      subject,
+      sourceVersion: 1,
+      operationId: '11111111-1111-4111-8111-111111111111',
+    });
+
+    expect(result.outcome).toBe('applied');
+    expect(queries.some(query => query.text.includes('subject_tombstones'))).toBe(false);
+    expect(
+      queries.some(query => query.kind === 'update' && query.table === 'oidc_trust_policies')
+    ).toBe(true);
+    expect(queries.some(query => query.kind === 'update' && query.table === 'org_bot_keys')).toBe(
+      true
+    );
+    const auditParams = queries
+      .filter(query => query.kind === 'execute' && /audit_events/i.test(query.text))
+      .flatMap(query => query.params)
+      .filter((param): param is string => typeof param === 'string');
+    for (const type of [
+      'ai.kilo.uts.oidc_policy.revoked',
+      'ai.kilo.uts.bot_key.revoked',
+      'ai.kilo.uts.subject.revoked',
+    ])
+      expect(auditParams.some(param => param.includes(type))).toBe(true);
+    expect(
+      queries.some(
+        query =>
+          query.kind === 'execute' &&
+          /insert\s+into\s+"uts"\."revocations"/i.test(query.text) &&
+          /clock_timestamp\(\)/i.test(query.text)
+      )
+    ).toBe(true);
+  });
+
+  it('revokes bound org bot keys for revoke-api-credentials without an accounts row', async () => {
+    const { tx, queries } = revokeEverythingTx();
+    const result = await applySubjectOperation(tx, {
+      environment: 'development',
+      workload: 'web',
+      operation: 'revoke-api-credentials',
+      reason: 'staff_api_reset',
+      actor: 'admin-1',
+      subject,
+      sourceVersion: 1,
+      operationId: '22222222-2222-4222-8222-222222222222',
+    });
+
+    expect(result.outcome).toBe('applied');
+    expect(queries.some(query => query.kind === 'update' && query.table === 'org_bot_keys')).toBe(
+      true
+    );
+    const auditParams = queries
+      .filter(query => query.kind === 'execute' && /audit_events/i.test(query.text))
+      .flatMap(query => query.params)
+      .filter((param): param is string => typeof param === 'string');
+    expect(auditParams.some(param => param.includes('ai.kilo.uts.bot_key.revoked'))).toBe(true);
+    expect(auditParams.some(param => param.includes('ai.kilo.uts.api_credentials.revoked'))).toBe(
+      true
+    );
+    const botKeyFeed = queries.find(
+      query =>
+        query.kind === 'execute' &&
+        /insert\s+into\s+"uts"\."revocations"/i.test(query.text) &&
+        /'bot_key'/i.test(query.text)
+    );
+    expect(botKeyFeed).toBeDefined();
+    expect(JSON.stringify(botKeyFeed?.params)).toContain('key-1');
   });
 });
 

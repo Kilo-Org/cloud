@@ -484,6 +484,29 @@ function recordOidcPolicyTouch(policyId: string, at: number): void {
   }
 }
 
+export async function revokeOidcTrustPoliciesForBot(
+  tx: UtsDb,
+  input: { botUserId: string; orgId?: string; revokedBy: string }
+): Promise<{ id: string; orgId: string }[]> {
+  const rows = await tx
+    .update(oidcTrustPolicies)
+    .set({
+      status: 'revoked',
+      revokedAt: sql`now()`,
+      revokedBy: input.revokedBy,
+    })
+    .where(
+      and(
+        eq(oidcTrustPolicies.botUserId, input.botUserId),
+        eq(oidcTrustPolicies.status, 'active'),
+        input.orgId === undefined ? undefined : eq(oidcTrustPolicies.orgId, input.orgId)
+      )
+    )
+    .returning({ id: oidcTrustPolicies.id, orgId: oidcTrustPolicies.orgId });
+  for (const row of rows) oidcPolicyTouchCache.delete(row.id);
+  return rows;
+}
+
 export async function revokeOidcTrustPolicy(
   tx: UtsDb,
   input: { orgId: string; policyId: string; revokedBy: string }

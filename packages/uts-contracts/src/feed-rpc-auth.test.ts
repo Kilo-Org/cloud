@@ -31,9 +31,13 @@ describe('feed RPC proofs', () => {
       false,
       ['sign']
     );
-    const message = encoder.encode('v2\nUtsFeedRpc\nSignerKeys\njwks\ndevelopment\nuts-feed-local\n7');
+    const message = encoder.encode(
+      'v2\nUtsFeedRpc\nSignerKeys\njwks\ndevelopment\nuts-feed-local\n7'
+    );
     const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, message));
-    const tag = btoa(String.fromCharCode(...mac)).replaceAll('+', '-').replaceAll('/', '_');
+    const tag = btoa(String.fromCharCode(...mac))
+      .replaceAll('+', '-')
+      .replaceAll('/', '_');
     expect(v2).toBe(`v2.${tag}`);
     expect(await verifyFeedRpcProof([PREVIOUS, CURRENT], SIGNER_KEYS, v2, NOW)).toBe(true);
     expect(await verifyFeedRpcProof([PREVIOUS], SIGNER_KEYS, v2, NOW)).toBe(false);

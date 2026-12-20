@@ -200,7 +200,14 @@ export async function verifyDoCapability(
     const bucket = Math.floor(nowMs / DO_CAPABILITY_BUCKET_MS);
     for (const secret of config.secrets) {
       for (const candidate of [bucket - 1, bucket, bucket + 1]) {
-        const expected = await capabilityMac(version, secret, doClass, method, objectName, candidate);
+        const expected = await capabilityMac(
+          version,
+          secret,
+          doClass,
+          method,
+          objectName,
+          candidate
+        );
         if (
           expected.byteLength === presentedBytes.byteLength &&
           crypto.subtle.timingSafeEqual(expected, presentedBytes)

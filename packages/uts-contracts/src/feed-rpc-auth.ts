@@ -92,7 +92,10 @@ async function importKey(key: string, version: Version): Promise<CryptoKey> {
   // Domain-separate the cache fingerprint from HMAC-SHA-256's SHA-256(key) reduction for keys > 64 bytes.
   const digest = encodeBase64Url(
     new Uint8Array(
-      await crypto.subtle.digest('SHA-256', encoder.encode(`${CACHE_DIGEST_PREFIX}${version}:${key}`))
+      await crypto.subtle.digest(
+        'SHA-256',
+        encoder.encode(`${CACHE_DIGEST_PREFIX}${version}:${key}`)
+      )
     )
   );
   const imported =
@@ -152,7 +155,9 @@ async function mintWithKey(
 ): Promise<string> {
   const parsedTarget = FeedRpcTargetSchema.parse(target);
   if (!Number.isFinite(nowMs)) throw new RangeError('Invalid feed RPC proof time');
-  const tag = encodeBase64Url(await sign(version, key, parsedTarget, Math.floor(nowMs / BUCKET_MS)));
+  const tag = encodeBase64Url(
+    await sign(version, key, parsedTarget, Math.floor(nowMs / BUCKET_MS))
+  );
   return version === 'v2' ? `v2.${tag}` : tag;
 }
 
@@ -192,7 +197,12 @@ export async function verifyFeedRpcProof(
     for (const key of parsedKeys.data) {
       const imported = await importKey(key, version);
       for (const offset of BUCKET_OFFSETS) {
-        if (constantTimeEqual(await sign(version, imported, parsedTarget.data, bucket + offset), supplied)) {
+        if (
+          constantTimeEqual(
+            await sign(version, imported, parsedTarget.data, bucket + offset),
+            supplied
+          )
+        ) {
           return true;
         }
       }

@@ -278,7 +278,9 @@ async function hmacKey(secret: string, version: Version): Promise<CryptoKey> {
 }
 
 function message(version: Version, target: DoRpcTarget, bucket: number): Uint8Array {
-  return encoder.encode(`${version}\n${target.class}\n${target.method}\n${target.object}\n${bucket}`);
+  return encoder.encode(
+    `${version}\n${target.class}\n${target.method}\n${target.object}\n${bucket}`
+  );
 }
 
 async function sign(
@@ -363,7 +365,9 @@ async function mint(
   }
   if (keys.primary === undefined) return { status: 'unavailable' };
   const nowMs = options.nowMs ?? Date.now();
-  const tag = base64UrlEncode(await sign(version, keys.primary, target, Math.floor(nowMs / BUCKET_MS)));
+  const tag = base64UrlEncode(
+    await sign(version, keys.primary, target, Math.floor(nowMs / BUCKET_MS))
+  );
   return { status: 'token', token: version === 'v2' ? `v2.${tag}` : tag };
 }
 

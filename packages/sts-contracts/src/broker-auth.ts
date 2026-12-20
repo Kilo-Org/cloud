@@ -125,7 +125,10 @@ export type BrokerCallerSigningKeys = Readonly<Record<Version, CryptoKey>>;
 /** STS retains only non-extractable handles for each configured secret. */
 export async function importBrokerCallerKey(key: string): Promise<BrokerCallerSigningKeys> {
   const bytes = TEXT_ENCODER.encode(BrokerCallerKeySchema.parse(key));
-  const [v1, v2] = await Promise.all([importSigningKey(bytes, 'v1'), importSigningKey(bytes, 'v2')]);
+  const [v1, v2] = await Promise.all([
+    importSigningKey(bytes, 'v1'),
+    importSigningKey(bytes, 'v2'),
+  ]);
   return { v1, v2 };
 }
 
@@ -169,7 +172,14 @@ async function mint(
   const bucket = Math.floor(nowMs / BROKER_CALLER_BUCKET_MS);
   const cryptoKey = await importBrokerKey(parsedKey, version);
   const tag = bytesToBase64url(
-    await signBrokerCallerMessage(version, cryptoKey, parsedMethod, parsedEnvironment, parsedCaller, bucket)
+    await signBrokerCallerMessage(
+      version,
+      cryptoKey,
+      parsedMethod,
+      parsedEnvironment,
+      parsedCaller,
+      bucket
+    )
   );
   return version === 'v2' ? `v2.${tag}` : tag;
 }

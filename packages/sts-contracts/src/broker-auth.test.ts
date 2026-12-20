@@ -34,12 +34,18 @@ describe('broker caller proof', () => {
     );
     const message = encoder.encode('v2\nSecretsBroker\ngetBundle\nproduction\no11y\n1000');
     const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, message));
-    const tag = btoa(String.fromCharCode(...mac)).replaceAll('+', '-').replaceAll('/', '_');
+    const tag = btoa(String.fromCharCode(...mac))
+      .replaceAll('+', '-')
+      .replaceAll('/', '_');
     expect(v2).toBe(`v2.${tag}`);
     for (const proof of [v1, v2]) {
-      expect(await matchBrokerCallerProof([PREVIOUS_KEY, KEY], ...args, proof, NOW)).toBe('previous');
+      expect(await matchBrokerCallerProof([PREVIOUS_KEY, KEY], ...args, proof, NOW)).toBe(
+        'previous'
+      );
       expect(await verifyBrokerCallerProof(PREVIOUS_KEY, ...args, proof, NOW)).toBe(false);
-      expect(await verifyBrokerCallerProof(KEY, 'getBundle', 'production', 'uts', proof, NOW)).toBe(false);
+      expect(await verifyBrokerCallerProof(KEY, 'getBundle', 'production', 'uts', proof, NOW)).toBe(
+        false
+      );
     }
     for (const proof of [
       v1.slice(1),

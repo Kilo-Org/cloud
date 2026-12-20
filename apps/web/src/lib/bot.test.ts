@@ -122,6 +122,7 @@ jest.mock('@/lib/bot/platform-helpers', () => ({
   getPlatformIntegration: jest.fn(),
   getPlatformIntegrationByBotUserId: jest.fn(),
   isBotUserAccountAvailable: jest.fn(() => true),
+  startBotAccessOrganizationRoleLookup: jest.fn(),
 }));
 
 jest.mock('@/lib/bot/platforms/github', () => ({
@@ -176,6 +177,7 @@ import {
   canKiloUserAccessPlatformIntegration,
   getPlatformIntegration,
   isBotUserAccountAvailable,
+  startBotAccessOrganizationRoleLookup,
 } from '@/lib/bot/platform-helpers';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { processLinkedMessage } from '@/lib/bot/run';
@@ -190,9 +192,20 @@ const mockedCanKiloUserAccessPlatformIntegration = jest.mocked(
 );
 const mockedGetPlatformIntegration = jest.mocked(getPlatformIntegration);
 const mockedIsBotUserAccountAvailable = jest.mocked(isBotUserAccountAvailable);
+const mockedStartBotAccessOrganizationRoleLookup = jest.mocked(
+  startBotAccessOrganizationRoleLookup
+);
 const mockedFindUserById = jest.mocked(findUserById);
 const mockedProcessLinkedMessage = jest.mocked(processLinkedMessage);
 const mockState = getMockState();
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(res => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
 
 const slackSigningSecret = 'fixture-slack-signing-secret';
 /** `platform_integrations.id` is a UUID, so the fixture must be one to reach the grants table. */
@@ -464,5 +477,40 @@ describe('bot mention authorization', () => {
       'kilo-user-1',
       user
     );
+  });
+
+  it('loads the linked user and organization membership role concurrently', async () => {
+    const identity = { platform: 'slack', teamId: 'T123', userId: 'U123' };
+    const integration = { id: slackIntegrationId, owned_by_organization_id: 'org-1' };
+    const user = { id: 'kilo-user-1' };
+    mockSlackBotPlatform.getIdentity.mockResolvedValue(identity as never);
+    mockedGetPlatformIntegration.mockResolvedValue(integration as never);
+    mockedResolveKiloUserId.mockResolvedValue('kilo-user-1');
+    const userLookup = deferred<unknown>();
+    const roleLookup = deferred<null>();
+    mockedFindUserById.mockReturnValueOnce(userLookup.promise as never);
+    mockedStartBotAccessOrganizationRoleLookup.mockReturnValueOnce(roleLookup.promise);
+    mockedCanKiloUserAccessPlatformIntegration.mockResolvedValue(true);
+
+    const handlerPromise = getMentionHandler()(makeThread(), makeMessage());
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(mockedFindUserById).toHaveBeenCalledWith('kilo-user-1');
+      expect(mockedStartBotAccessOrganizationRoleLookup).toHaveBeenCalledWith(
+        integration,
+        'kilo-user-1'
+      );
+    } finally {
+      userLookup.resolve(user);
+      roleLookup.resolve(null);
+      await handlerPromise;
+    }
+    expect(mockedCanKiloUserAccessPlatformIntegration).toHaveBeenCalledWith(
+      integration,
+      'kilo-user-1',
+      user,
+      roleLookup.promise
+    );
+    expect(mockedProcessLinkedMessage).toHaveBeenCalledWith(expect.objectContaining({ user }));
   });
 });

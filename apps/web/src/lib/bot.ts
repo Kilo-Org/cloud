@@ -9,6 +9,7 @@ import {
   canKiloUserAccessPlatformIntegration,
   getPlatformIntegration,
   isBotUserAccountAvailable,
+  startBotAccessOrganizationRoleLookup,
 } from '@/lib/bot/platform-helpers';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { processLinkedMessage } from '@/lib/bot/run';
@@ -61,6 +62,13 @@ function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatfo
       return;
     }
 
+    const organizationRoleLookup = startBotAccessOrganizationRoleLookup(
+      platformIntegration,
+      kiloUserId
+    );
+    // Early returns for a missing or blocked user discard this lookup; keep its
+    // rejection from becoming unhandled.
+    organizationRoleLookup?.catch(() => undefined);
     const user = await findUserById(kiloUserId);
 
     if (!user) {
@@ -82,10 +90,17 @@ function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatfo
       return;
     }
 
-    if (
-      !isBotUserAccountAvailable(user) ||
-      !(await canKiloUserAccessPlatformIntegration(platformIntegration, user.id, user))
-    ) {
+    const hasAccess =
+      isBotUserAccountAvailable(user) &&
+      (organizationRoleLookup
+        ? await canKiloUserAccessPlatformIntegration(
+            platformIntegration,
+            user.id,
+            user,
+            organizationRoleLookup
+          )
+        : await canKiloUserAccessPlatformIntegration(platformIntegration, user.id, user));
+    if (!hasAccess) {
       if (identity.platform === 'slack' || identity.platform === 'github') {
         await retireBotActorLink({
           integrationId: platformIntegration.id,

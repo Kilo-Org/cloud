@@ -174,6 +174,18 @@ let mockValidateGitLabRepoAccessForOrganization: jest.MockedFunction<
 >;
 let mockGetBotUserId: jest.MockedFunction<typeof GetBotUserId>;
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(res => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+async function flushMicrotasks() {
+  await new Promise<void>(resolve => setImmediate(resolve));
+}
+
 describe('spawnCloudAgentSession delegation', () => {
   // Dynamic imports keep the mocked modules' lazy `server-only` / config
   // side effects from running before jest.mock factories are registered.
@@ -546,7 +558,6 @@ describe('spawnCloudAgentSession delegation', () => {
       })
     );
     expect(mockValidateGitLabRepoAccessForUser).toHaveBeenCalledWith('owner-1', 'outside/project');
-    expect(mockGetGitLabTokenForUser).not.toHaveBeenCalled();
     expect(mockBuildGitLabCloneUrl).not.toHaveBeenCalled();
     expect(mockPrepareSession).not.toHaveBeenCalled();
   });
@@ -611,7 +622,6 @@ describe('spawnCloudAgentSession delegation', () => {
     expect(mockGetAllIntegrationsForOwner).toHaveBeenCalledWith({ type: 'user', id: 'user-9' });
     expect(mockGetValidGitLabToken).not.toHaveBeenCalled();
     expect(mockFetchGitLabProjectAccessLevel).not.toHaveBeenCalled();
-    expect(mockGetGitLabTokenForOrganization).not.toHaveBeenCalled();
     expect(mockPrepareSession).not.toHaveBeenCalled();
   });
 
@@ -636,7 +646,6 @@ describe('spawnCloudAgentSession delegation', () => {
       'group/repo',
       'https://gitlab.com'
     );
-    expect(mockGetGitLabTokenForOrganization).not.toHaveBeenCalled();
     expect(mockBuildGitLabCloneUrl).not.toHaveBeenCalled();
     expect(mockPrepareSession).not.toHaveBeenCalled();
   });
@@ -659,8 +668,6 @@ describe('spawnCloudAgentSession delegation', () => {
         "Error: The GitLab connection for this integration has an invalid instance URL. Update the integration's GitLab connection in Kilo Code settings.",
     });
     expect(mockGetGitLabInstanceUrlForUser).not.toHaveBeenCalled();
-    expect(mockValidateGitLabRepoAccessForOrganization).not.toHaveBeenCalled();
-    expect(mockGetGitLabTokenForOrganization).not.toHaveBeenCalled();
     expect(mockPrepareSession).not.toHaveBeenCalled();
   });
 
@@ -687,7 +694,6 @@ describe('spawnCloudAgentSession delegation', () => {
       'bot-user-1',
       'group/repo'
     );
-    expect(mockGetGitLabTokenForOrganization).not.toHaveBeenCalled();
     expect(mockGetGitLabTokenForUser).not.toHaveBeenCalled();
     expect(mockBuildGitLabCloneUrl).not.toHaveBeenCalled();
     expect(mockPrepareSession).not.toHaveBeenCalled();
@@ -715,7 +721,6 @@ describe('spawnCloudAgentSession delegation', () => {
         'group/repo'
       );
       expect(mockPrepareSession).not.toHaveBeenCalled();
-      expect(mockGetGitLabTokenForOrganization).not.toHaveBeenCalled();
     }
   );
 
@@ -741,7 +746,6 @@ describe('spawnCloudAgentSession delegation', () => {
         'group/repo'
       );
       expect(mockValidateGitLabRepoAccessForUser).not.toHaveBeenCalled();
-      expect(mockGetGitLabTokenForOrganization).not.toHaveBeenCalled();
       expect(mockGetGitLabTokenForUser).not.toHaveBeenCalled();
       expect(mockBuildGitLabCloneUrl).not.toHaveBeenCalled();
       expect(mockPrepareSession).not.toHaveBeenCalled();
@@ -765,7 +769,6 @@ describe('spawnCloudAgentSession delegation', () => {
     expect(result).toEqual({
       response: 'Error: Could not verify access to that GitLab project. Please try again.',
     });
-    expect(mockGetGitLabTokenForOrganization).not.toHaveBeenCalled();
     expect(mockPrepareSession).not.toHaveBeenCalled();
   });
 
@@ -783,8 +786,71 @@ describe('spawnCloudAgentSession delegation', () => {
     ).resolves.toEqual(
       expect.objectContaining({ response: expect.stringContaining('Could not verify access') })
     );
-    expect(mockGetGitLabTokenForUser).not.toHaveBeenCalled();
     expect(mockPrepareSession).not.toHaveBeenCalled();
+  });
+
+  it('overlaps GitLab instance URL, project access validation, and token lookups', async () => {
+    const instanceUrl = deferred<string>();
+    const validation = deferred<boolean>();
+    const token = deferred<string>();
+    mockGetGitLabInstanceUrlForUser.mockReturnValueOnce(instanceUrl.promise);
+    mockValidateGitLabRepoAccessForUser.mockReturnValueOnce(validation.promise);
+    mockGetGitLabTokenForUser.mockReturnValueOnce(token.promise);
+
+    const spawnPromise = spawnCloudAgentSession(
+      { gitlabProject: 'group/repo', prompt: 'Use the files', mode: 'code' },
+      'model',
+      userIntegration,
+      'auth-token',
+      'request-gitlab-concurrent-user'
+    );
+    try {
+      await flushMicrotasks();
+      expect(mockGetGitLabInstanceUrlForUser).toHaveBeenCalledTimes(1);
+      expect(mockValidateGitLabRepoAccessForUser).toHaveBeenCalledTimes(1);
+      expect(mockGetGitLabTokenForUser).toHaveBeenCalledTimes(1);
+    } finally {
+      instanceUrl.resolve('https://gitlab.com');
+      validation.resolve(true);
+      token.resolve('gitlab-token');
+      await spawnPromise;
+    }
+  });
+
+  it('overlaps organization bot-user and GitLab instance lookups before access checks', async () => {
+    const actor = deferred<string | null>();
+    const instanceUrl = deferred<string>();
+    const validation = deferred<boolean>();
+    const token = deferred<string>();
+    mockGetBotUserId.mockReturnValueOnce(actor.promise);
+    mockGetGitLabInstanceUrlForOrganization.mockReturnValueOnce(instanceUrl.promise);
+    mockValidateGitLabRepoAccessForOrganization.mockReturnValueOnce(validation.promise);
+    mockGetGitLabTokenForOrganization.mockReturnValueOnce(token.promise);
+
+    const spawnPromise = spawnCloudAgentSession(
+      { gitlabProject: 'group/repo', prompt: 'Use the files', mode: 'code' },
+      'model',
+      organizationIntegration,
+      'auth-token',
+      'request-gitlab-concurrent-org',
+      undefined,
+      { requesterUserId: 'user-9' }
+    );
+    try {
+      await flushMicrotasks();
+      expect(mockGetBotUserId).toHaveBeenCalledWith('organization-1', 'code-review');
+      expect(mockGetGitLabInstanceUrlForOrganization).toHaveBeenCalledTimes(1);
+      actor.resolve('bot-user-1');
+      await flushMicrotasks();
+      expect(mockValidateGitLabRepoAccessForOrganization).toHaveBeenCalledTimes(1);
+      expect(mockGetGitLabTokenForOrganization).toHaveBeenCalledTimes(1);
+    } finally {
+      actor.resolve('bot-user-1');
+      instanceUrl.resolve('https://gitlab.com');
+      validation.resolve(true);
+      token.resolve('gitlab-org-token');
+      await spawnPromise;
+    }
   });
 
   it.each(['slack', 'github', 'linear'])(

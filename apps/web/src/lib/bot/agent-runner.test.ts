@@ -52,6 +52,9 @@ type AgentOptions = {
 const mockAgentOptions = jest.fn<void, [AgentOptions]>();
 const mockGenerate = jest.fn<Promise<{ text: string }>, [{ prompt: string }]>();
 const mockGetConversationContext = jest.fn<Promise<string>, []>();
+const mockGetRequesterInfo = jest.fn<Promise<{ displayName: string; platform: string }>, [unknown]>(
+  async () => ({ displayName: 'Requester', platform: 'github' })
+);
 const mockGetGitHubIntegrationById = jest.fn<Promise<PlatformIntegration | null>, unknown[]>();
 const mockPrepareSession = jest.fn<
   Promise<{ cloudAgentSessionId: string; kiloSessionId: string }>,
@@ -86,7 +89,7 @@ jest.mock('@/lib/bot/platforms', () => ({
   getBotPlatform: async () => ({
     documentationUrl: 'https://kilo.ai/docs',
     getConversationContext: () => mockGetConversationContext(),
-    getRequesterInfo: async () => ({ displayName: 'Requester', platform: 'github' }),
+    getRequesterInfo: (params: unknown) => mockGetRequesterInfo(params),
   }),
 }));
 jest.mock('@/lib/bot/organization-model', () => ({
@@ -610,7 +613,7 @@ describe.each(['slack', 'linear'] as const)('%s repository selection', platform 
     }
   );
 
-  it('rejects inaccessible GitLab projects before looking up a token or preparing a session', async () => {
+  it('rejects inaccessible GitLab projects without preparing a session', async () => {
     jest.mocked(validateGitLabRepoAccessForOrganization).mockResolvedValue(false);
     toolInput = { ...toolInput, gitlabProject };
 
@@ -623,7 +626,6 @@ describe.each(['slack', 'linear'] as const)('%s repository selection', platform 
       'bot-user-1',
       gitlabProject
     );
-    expect(getGitLabTokenForOrganization).not.toHaveBeenCalled();
     expect(mockPrepareSession).not.toHaveBeenCalled();
     expect(createCloudAgentNextClient).not.toHaveBeenCalled();
   });
@@ -640,4 +642,42 @@ describe('organization model resolution', () => {
       expect.objectContaining({ model: 'org/allowed-model' })
     );
   });
+});
+
+it('starts inference authorization, model resolution, requester info, and system prompt setup concurrently', async () => {
+  let resolveAuthorization!: (value: null) => void;
+  let resolveModel!: (value: string) => void;
+  let resolveRequester!: (value: { displayName: string; platform: string }) => void;
+  let resolveConversation!: (value: string) => void;
+  const authorizationPromise = new Promise<null>(resolve => {
+    resolveAuthorization = resolve;
+  });
+  const modelPromise = new Promise<string>(resolve => {
+    resolveModel = resolve;
+  });
+  const requesterPromise = new Promise<{ displayName: string; platform: string }>(resolve => {
+    resolveRequester = resolve;
+  });
+  const conversationPromise = new Promise<string>(resolve => {
+    resolveConversation = resolve;
+  });
+  jest.mocked(botInferenceAuthorization).mockReturnValueOnce(authorizationPromise);
+  jest.mocked(resolveOrganizationBotModel).mockReturnValueOnce(modelPromise);
+  mockGetRequesterInfo.mockReturnValueOnce(requesterPromise);
+  mockGetConversationContext.mockReturnValueOnce(conversationPromise);
+
+  const resultPromise = runBotAgent(runParams());
+  try {
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(botInferenceAuthorization).toHaveBeenCalledTimes(1);
+    expect(resolveOrganizationBotModel).toHaveBeenCalledTimes(1);
+    expect(mockGetRequesterInfo).toHaveBeenCalledTimes(1);
+    expect(mockGetConversationContext).toHaveBeenCalledTimes(1);
+  } finally {
+    resolveAuthorization(null);
+    resolveModel('model-slug');
+    resolveRequester({ displayName: 'Requester', platform: 'github' });
+    resolveConversation('Conversation');
+    await resultPromise;
+  }
 });

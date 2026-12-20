@@ -23,7 +23,11 @@ import {
 import { and, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 
 import { type ActiveSession, listActiveSessions } from '@/lib/active-sessions-list';
-import { readCloudAgentWidgetApprovalKey } from '@/lib/cloud-agent-next/cloud-agent-internal-api';
+import {
+  readCloudAgentWidgetApprovalKey,
+  readCloudAgentWidgetApprovalKeys,
+  type CloudAgentWidgetApproval,
+} from '@/lib/cloud-agent-next/cloud-agent-internal-api';
 import { sessionAssociatedPr } from '@/lib/session-associated-pr';
 
 type HomeWidgetScope = { userId: string; organizationId: string | null };
@@ -206,112 +210,173 @@ function liveSummaryOrNull(value: unknown): SessionLiveSummary | null {
   return parsed.success ? parsed.data : null;
 }
 
+async function readStoredSessionCards(scope: HomeWidgetScope, ids: readonly string[]) {
+  if (ids.length === 0) return [];
+  return db
+    .select({
+      sessionId: cli_sessions_v2.session_id,
+      cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
+      title: cli_sessions_v2.title,
+      statusUpdatedAt: cli_sessions_v2.status_updated_at,
+      updatedAt: cli_sessions_v2.updated_at,
+      summary: cli_sessions_v2.live_summary,
+      lastActivityAt: cli_sessions_v2.last_activity_at,
+      costMicrodollars: cli_sessions_v2.total_cost_microdollars,
+      createdAt: cli_sessions_v2.created_at,
+      prVerifiedAt: cli_sessions_v2.pr_link_verified_at,
+      // Null when no verified link joins a cache row, or the cache has
+      // not synced the pull request yet.
+      prState: sessionAssociatedPr.pr_state,
+      prFromWorkspace: sessionAssociatedPr.pr_from_workspace,
+    })
+    .from(cli_sessions_v2)
+    .leftJoinLateral(sessionAssociatedPr, sql`true`)
+    .where(
+      and(
+        inArray(cli_sessions_v2.session_id, ids),
+        eq(cli_sessions_v2.kilo_user_id, scope.userId),
+        scope.organizationId === null
+          ? isNull(cli_sessions_v2.organization_id)
+          : eq(cli_sessions_v2.organization_id, scope.organizationId)
+      )
+    );
+}
+
+type StoredSessionCardRow = Awaited<ReturnType<typeof readStoredSessionCards>>[number];
+
 async function readSessionCards(
   scope: HomeWidgetScope,
   followed: ReadonlySet<string>,
   read: ScopeRead,
+  stored: readonly StoredSessionCardRow[],
   signal: AbortSignal | undefined
 ): Promise<GlanceableSessionCardSource[]> {
   const ids = [...followed];
   const listed = new Map(read.sessions.map(row => [row.id, row]));
-  const stored =
-    ids.length === 0
-      ? []
-      : await db
-          .select({
-            sessionId: cli_sessions_v2.session_id,
-            title: cli_sessions_v2.title,
-            statusUpdatedAt: cli_sessions_v2.status_updated_at,
-            updatedAt: cli_sessions_v2.updated_at,
-            summary: cli_sessions_v2.live_summary,
-            lastActivityAt: cli_sessions_v2.last_activity_at,
-            costMicrodollars: cli_sessions_v2.total_cost_microdollars,
-            createdAt: cli_sessions_v2.created_at,
-            prVerifiedAt: cli_sessions_v2.pr_link_verified_at,
-            // Null when no verified link joins a cache row, or the cache has
-            // not synced the pull request yet.
-            prState: sessionAssociatedPr.pr_state,
-            prFromWorkspace: sessionAssociatedPr.pr_from_workspace,
-          })
-          .from(cli_sessions_v2)
-          .leftJoinLateral(sessionAssociatedPr, sql`true`)
-          .where(
-            and(
-              inArray(cli_sessions_v2.session_id, ids),
-              eq(cli_sessions_v2.kilo_user_id, scope.userId),
-              scope.organizationId === null
-                ? isNull(cli_sessions_v2.organization_id)
-                : eq(cli_sessions_v2.organization_id, scope.organizationId)
-            )
-          );
   const storedById = new Map(stored.map(row => [row.sessionId, row]));
+  type PendingApproval = { sessionId: string; kiloSessionId: string; cloudAgentSessionId: string };
+  const pending: PendingApproval[] = [];
 
-  return Promise.all(
-    ids.map(async (sessionId): Promise<GlanceableSessionCardSource> => {
-      const row = listed.get(sessionId);
-      const kept = storedById.get(sessionId);
-      if (row === undefined && kept === undefined) return { sessionId, row: null };
-      const summary = liveSummaryOrNull(kept?.summary);
-      const lastActivityAt = timestampToIso(row?.lastActivityAt ?? kept?.lastActivityAt ?? null);
-      const costMicrodollars = row?.totalCostMicrodollars ?? kept?.costMicrodollars ?? null;
-      const startedAt = timestampToIso(row?.createdAt ?? kept?.createdAt ?? null);
-      // A listed row's `associatedPr` is present only for a verified link.
-      const prOpened =
-        row?.associatedPr === undefined
-          ? isSessionCardPrOpened({
-              verified: (kept?.prVerifiedAt ?? null) !== null || kept?.prFromWorkspace === true,
-              state: kept?.prState ?? null,
-            })
-          : isSessionCardPrOpened({ verified: true, state: row.associatedPr.state });
-      if (row === undefined) {
-        // No open run or live connection holds it any more: the agent finished.
-        return {
-          sessionId,
-          row: {
-            title: kept?.title ?? null,
-            status: 'idle',
-            statusUpdatedAt:
-              timestampToIso(kept?.statusUpdatedAt ?? null) ??
-              timestampToIso(kept?.updatedAt ?? null),
-            scheduledAt: null,
-            approvalKey: null,
-            summary,
-            permissionCommand: null,
-            lastActivityAt,
-            costMicrodollars,
-            startedAt,
-            prOpened,
-          },
-        };
-      }
-      // The approval identity is read only on a waiting permission and the
-      // command comes from that same request the key binds.
-      const approval =
-        row.status !== 'permission'
-          ? { approvalKey: null, command: null }
-          : row === read.front
-            ? read.frontApproval
-            : await readApproval(scope, row, signal);
+  const cards = ids.map((sessionId): GlanceableSessionCardSource => {
+    const row = listed.get(sessionId);
+    const kept = storedById.get(sessionId);
+    if (row === undefined && kept === undefined) return { sessionId, row: null };
+    const summary = liveSummaryOrNull(kept?.summary);
+    const lastActivityAt = timestampToIso(row?.lastActivityAt ?? kept?.lastActivityAt ?? null);
+    const costMicrodollars = row?.totalCostMicrodollars ?? kept?.costMicrodollars ?? null;
+    const startedAt = timestampToIso(row?.createdAt ?? kept?.createdAt ?? null);
+    // A listed row's `associatedPr` is present only for a verified link.
+    const prOpened =
+      row?.associatedPr === undefined
+        ? isSessionCardPrOpened({
+            verified: (kept?.prVerifiedAt ?? null) !== null || kept?.prFromWorkspace === true,
+            state: kept?.prState ?? null,
+          })
+        : isSessionCardPrOpened({ verified: true, state: row.associatedPr.state });
+    if (row === undefined) {
+      // No open run or live connection holds it any more: the agent finished.
       return {
         sessionId,
         row: {
-          title: row.title,
-          status: row.status,
+          title: kept?.title ?? null,
+          status: 'idle',
           statusUpdatedAt:
-            timestampToIso(row.statusUpdatedAt ?? null) ??
-            timestampToIso(kept?.statusUpdatedAt ?? null),
-          scheduledAt: row.scheduledAt ?? null,
-          approvalKey: approval.approvalKey,
+            timestampToIso(kept?.statusUpdatedAt ?? null) ??
+            timestampToIso(kept?.updatedAt ?? null),
+          scheduledAt: null,
+          approvalKey: null,
           summary,
-          permissionCommand: approval.command,
+          permissionCommand: null,
           lastActivityAt,
           costMicrodollars,
           startedAt,
           prOpened,
         },
       };
-    })
-  );
+    }
+    // The approval identity is read only on a waiting permission and the
+    // command comes from that same request the key binds.
+    let approval: CloudAgentWidgetApproval = { approvalKey: null, command: null };
+    if (row.status === 'permission') {
+      if (row === read.front) {
+        approval = read.frontApproval;
+      } else if (kept?.cloudAgentSessionId) {
+        pending.push({
+          sessionId,
+          kiloSessionId: row.id,
+          cloudAgentSessionId: kept.cloudAgentSessionId,
+        });
+      }
+    }
+    return {
+      sessionId,
+      row: {
+        title: row.title,
+        status: row.status,
+        statusUpdatedAt:
+          timestampToIso(row.statusUpdatedAt ?? null) ??
+          timestampToIso(kept?.statusUpdatedAt ?? null),
+        scheduledAt: row.scheduledAt ?? null,
+        approvalKey: approval.approvalKey,
+        summary,
+        permissionCommand: approval.command,
+        lastActivityAt,
+        costMicrodollars,
+        startedAt,
+        prOpened,
+      },
+    };
+  });
+
+  if (pending.length > 0) {
+    let approvals: CloudAgentWidgetApproval[] = [];
+    try {
+      if (pending.length === 1) {
+        const only = pending[0];
+        if (only !== undefined) {
+          approvals = [
+            await readCloudAgentWidgetApprovalKey(
+              {
+                userId: scope.userId,
+                organizationId: scope.organizationId,
+                kiloSessionId: only.kiloSessionId,
+                cloudAgentSessionId: only.cloudAgentSessionId,
+              },
+              signal
+            ),
+          ];
+        }
+      } else {
+        approvals = await readCloudAgentWidgetApprovalKeys(
+          {
+            userId: scope.userId,
+            organizationId: scope.organizationId,
+            sessions: pending.map(item => ({
+              kiloSessionId: item.kiloSessionId,
+              cloudAgentSessionId: item.cloudAgentSessionId,
+            })),
+          },
+          signal
+        );
+      }
+    } catch (error) {
+      console.warn(
+        '[home-widget] approval identity unavailable:',
+        error instanceof Error ? error.name : 'unknown'
+      );
+      approvals = pending.map(() => ({ approvalKey: null, command: null }));
+    }
+    const cardById = new Map(cards.map(card => [card.sessionId, card]));
+    pending.forEach((item, index) => {
+      const card = cardById.get(item.sessionId);
+      const approval = approvals[index];
+      if (card?.row == null || approval === undefined) return;
+      card.row.approvalKey = approval.approvalKey;
+      card.row.permissionCommand = approval.command;
+    });
+  }
+
+  return cards;
 }
 
 /**
@@ -324,9 +389,8 @@ export async function buildGlanceableDeliveryForUser(
   scope: HomeWidgetScope,
   signal?: AbortSignal
 ): Promise<GlanceableDelivery> {
-  const [read, tokens] = await Promise.all([
-    readScope(scope, signal),
-    db
+  const followedCardsPromise = (async () => {
+    const tokens = await db
       .select({ sessionId: user_activity_tokens.session_id })
       .from(user_activity_tokens)
       .where(
@@ -352,9 +416,16 @@ export async function buildGlanceableDeliveryForUser(
             eq(user_activity_tokens.kind, 'android_session_ongoing')
           )
         )
-      ),
-  ]);
-  const followed = new Set(tokens.flatMap(row => (row.sessionId === null ? [] : [row.sessionId])));
+      );
+    const ids = [
+      ...new Set(tokens.flatMap(row => (row.sessionId === null ? [] : [row.sessionId]))),
+    ];
+    // Chain the batched stored-card read straight off the followed set so it
+    // runs concurrently with `listActiveSessions` and the front approval.
+    return { ids, stored: await readStoredSessionCards(scope, ids) };
+  })();
+  const [read, followedRead] = await Promise.all([readScope(scope, signal), followedCardsPromise]);
+  const followed = new Set(followedRead.ids);
   const response = homeWidgetResponse(scope, read);
   if (followed.size === 0) {
     return { response, liveActivitySnapshot: response.snapshot, sessionCards: [] };
@@ -367,6 +438,6 @@ export async function buildGlanceableDeliveryForUser(
       organizationId: scope.organizationId,
       now: read.now,
     }),
-    sessionCards: await readSessionCards(scope, followed, read, signal),
+    sessionCards: await readSessionCards(scope, followed, read, followedRead.stored, signal),
   };
 }

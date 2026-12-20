@@ -19,6 +19,7 @@ import { ServiceFetchTimeoutError } from '../bounded-service-fetch';
 import {
   closeCloudAgentOrgStreams,
   readCloudAgentWidgetApprovalKey,
+  readCloudAgentWidgetApprovalKeys,
 } from './cloud-agent-internal-api';
 
 const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
@@ -260,5 +261,104 @@ describe('readCloudAgentWidgetApprovalKey', () => {
       expect((error as Error).name).toBe('TimeoutError');
       expect(fetchMock).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('readCloudAgentWidgetApprovalKeys', () => {
+  const originalFetch = global.fetch;
+  const sessions = [
+    {
+      kiloSessionId: 'ses_0123456789abcdefghijklmnop',
+      cloudAgentSessionId: 'workspace_12345678-1234-4234-9234-123456789abc',
+    },
+    {
+      kiloSessionId: 'ses_abcdefghijklmnop0123456789',
+      cloudAgentSessionId: 'workspace_abcdef12-1234-4234-9234-123456789abc',
+    },
+  ];
+  const input = { userId: 'usr_1', organizationId: null, sessions };
+  const key = 'b'.repeat(64);
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+  });
+
+  function respond(response: Response) {
+    const fetchMock = jest
+      .fn<Promise<Response>, [RequestInfo | URL, RequestInit?]>()
+      .mockResolvedValue(response);
+    global.fetch = fetchMock as unknown as typeof fetch;
+    return fetchMock;
+  }
+
+  it('POSTs every exact owned session once and preserves the answer order', async () => {
+    const fetchMock = respond(
+      new Response(
+        JSON.stringify({
+          approvals: [{ approvalKey: key, command: 'one' }, { approvalKey: 'c'.repeat(64) }],
+        })
+      )
+    );
+
+    await expect(readCloudAgentWidgetApprovalKeys(input)).resolves.toEqual([
+      { approvalKey: key, command: 'one' },
+      { approvalKey: 'c'.repeat(64), command: null },
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://cloud-agent-next/internal/widgets/approval-keys',
+      expect.objectContaining({
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-internal-api-key': 'test-secret' },
+        body: JSON.stringify(input),
+      })
+    );
+  });
+
+  it('falls back to single-session requests when the Worker lacks the batch route', async () => {
+    const fetchMock = jest
+      .fn<Promise<Response>, [RequestInfo | URL, RequestInit?]>()
+      .mockImplementation(async (url, init) => {
+        if (String(url).endsWith('/internal/widgets/approval-keys')) {
+          return new Response('not found', { status: 404 });
+        }
+        const body = JSON.parse(String(init?.body)) as { kiloSessionId: string };
+        return new Response(
+          JSON.stringify({
+            approvalKey: key,
+            command: body.kiloSessionId === sessions[0]?.kiloSessionId ? 'one' : 'two',
+          })
+        );
+      });
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    await expect(readCloudAgentWidgetApprovalKeys(input)).resolves.toEqual([
+      { approvalKey: key, command: 'one' },
+      { approvalKey: key, command: 'two' },
+    ]);
+    expect(fetchMock.mock.calls.map(call => call[0])).toEqual([
+      'http://cloud-agent-next/internal/widgets/approval-keys',
+      'http://cloud-agent-next/internal/widgets/approval-key',
+      'http://cloud-agent-next/internal/widgets/approval-key',
+    ]);
+    expect(fetchMock.mock.calls.slice(1).map(call => JSON.parse(String(call[1]?.body)))).toEqual([
+      { userId: 'usr_1', organizationId: null, ...sessions[0] },
+      { userId: 'usr_1', organizationId: null, ...sessions[1] },
+    ]);
+  });
+
+  it('throws on a non-404 refusal without falling back', async () => {
+    const fetchMock = respond(new Response('Session access denied', { status: 403 }));
+    await expect(readCloudAgentWidgetApprovalKeys(input)).rejects.toThrow(
+      /^Cloud Agent widget approval keys failed: 403$/
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects an answer whose size does not match the request', async () => {
+    respond(new Response(JSON.stringify({ approvals: [{ approvalKey: key, command: null }] })));
+    await expect(readCloudAgentWidgetApprovalKeys(input)).rejects.toThrow(
+      'Cloud Agent widget approval keys response size mismatch'
+    );
   });
 });

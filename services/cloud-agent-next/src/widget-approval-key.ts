@@ -4,8 +4,9 @@ import {
   sessionLiveText,
   SESSION_LIVE_COMMAND_LIMIT,
 } from '@kilocode/session-ingest-contracts';
+import { TRPCError } from '@trpc/server';
 import { sessionIdSchema } from './router/schemas.js';
-import { requireCurrentSessionAccess } from './session-access.js';
+import { requireCurrentSessionAccess, resolveCurrentSessionsAccess } from './session-access.js';
 import { isControlSession } from './session-identity.js';
 import { getSandboxSessionStub } from './sandbox-session/session-stub.js';
 import type { Env } from './types.js';
@@ -30,6 +31,28 @@ export const widgetApprovalKeyRequestSchema = z
   .strict();
 
 export type WidgetApprovalKeyRequest = z.infer<typeof widgetApprovalKeyRequestSchema>;
+
+// A stored row keeps the cloud session id it was created with, including
+// retired pre-control-plane `agent_*` ids; the batch read accepts any stored id
+// shape and yields no identity for a non-control session.
+const storedCloudAgentSessionIdSchema = z.string().min(1).max(256);
+
+const widgetApprovalKeySessionSchema = z
+  .object({
+    kiloSessionId: kiloSessionIdSchema,
+    cloudAgentSessionId: storedCloudAgentSessionIdSchema,
+  })
+  .strict();
+
+export const widgetApprovalKeysRequestSchema = z
+  .object({
+    userId: z.string().min(1),
+    organizationId: z.string().min(1).nullable(),
+    sessions: z.array(widgetApprovalKeySessionSchema).min(1).max(200),
+  })
+  .strict();
+
+export type WidgetApprovalKeysRequest = z.infer<typeof widgetApprovalKeysRequestSchema>;
 
 /** The identity and command the read returns; both are null when nothing waits. */
 export type WidgetApproval = { approvalKey: string | null; command: string | null };
@@ -103,4 +126,57 @@ export async function readWidgetApprovalKey(
     approvalKey: await widgetApprovalKey(request.kiloSessionId, permission.id),
     command: permission.command,
   };
+}
+
+/**
+ * Batched form of `readWidgetApprovalKey`: one `resolveCurrentSessionsAccess`
+ * call enforces user, organization scope and live SSO for every control-plane
+ * session, then each session's pairing is checked and its Session DO read runs
+ * in parallel. Results stay aligned with `request.sessions`; retired `agent_*`
+ * sessions yield no identity (their pending set lives only in the wrapper).
+ * Any access or pairing refusal rejects with FORBIDDEN before a DO is read.
+ */
+export async function readWidgetApprovalKeys(
+  env: Pick<Env, 'HYPERDRIVE' | 'SANDBOX_SESSION'>,
+  request: WidgetApprovalKeysRequest
+): Promise<WidgetApproval[]> {
+  const none = (): WidgetApproval => ({ approvalKey: null, command: null });
+  const controlSessions = request.sessions.filter(session =>
+    isControlSession(session.cloudAgentSessionId)
+  );
+  if (controlSessions.length === 0) return request.sessions.map(none);
+
+  const accessible = await resolveCurrentSessionsAccess({
+    env,
+    kiloUserId: request.userId,
+    cloudAgentSessionIds: [...new Set(controlSessions.map(s => s.cloudAgentSessionId))],
+    expectedOrganizationId: request.organizationId,
+  });
+  for (const session of controlSessions) {
+    const access = accessible.get(session.cloudAgentSessionId);
+    if (access === undefined || access.kiloSessionId !== session.kiloSessionId) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+    }
+  }
+
+  return Promise.all(
+    request.sessions.map(async session => {
+      if (!isControlSession(session.cloudAgentSessionId)) return none();
+      const pending = pendingPermissionsSchema.parse(
+        await Promise.resolve(
+          getSandboxSessionStub(
+            env,
+            request.userId,
+            session.cloudAgentSessionId
+          ).getPendingInteractions()
+        )
+      );
+      const permission = oldestPermission(pending.permissions);
+      if (permission === null) return none();
+      return {
+        approvalKey: await widgetApprovalKey(session.kiloSessionId, permission.id),
+        command: permission.command,
+      };
+    })
+  );
 }

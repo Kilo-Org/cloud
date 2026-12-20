@@ -31,6 +31,7 @@ const {
   runCloudAgentOutcomeCollectionMock,
   runCloudAgentOpenStockCollectionMock,
   requireCurrentSessionAccessMock,
+  resolveCurrentSessionsAccessMock,
   reconcilePersonalSessionDeletesMock,
   resumePendingWorktreeDeletionsMock,
   fetchAwsByocConnectionMock,
@@ -48,6 +49,7 @@ const {
   runCloudAgentOutcomeCollectionMock: vi.fn().mockResolvedValue(undefined),
   runCloudAgentOpenStockCollectionMock: vi.fn().mockResolvedValue(undefined),
   requireCurrentSessionAccessMock: vi.fn(),
+  resolveCurrentSessionsAccessMock: vi.fn(),
   reconcilePersonalSessionDeletesMock: vi.fn().mockResolvedValue(undefined),
   resumePendingWorktreeDeletionsMock: vi.fn().mockResolvedValue(undefined),
   getPgDbMock: vi.fn(),
@@ -133,6 +135,7 @@ vi.mock('./middleware/balance.js', () => ({
 
 vi.mock('./session-access.js', () => ({
   requireCurrentSessionAccess: requireCurrentSessionAccessMock,
+  resolveCurrentSessionsAccess: resolveCurrentSessionsAccessMock,
   projectSessionAccessHttpError: (error: unknown) =>
     new Response(
       error instanceof Error && 'code' in error && error.code === 'FORBIDDEN'
@@ -288,6 +291,7 @@ beforeEach(() => {
     kiloSessionId: 'ses_12345678901234567890123456',
     organizationId: null,
   });
+  resolveCurrentSessionsAccessMock.mockReset();
 });
 
 describe('server /stream', () => {
@@ -2344,6 +2348,7 @@ describe('server /internal/* credential mode', () => {
     ['GET', '/internal/containers/billing/user/usr_1/standard-1'],
     ['POST', '/internal/streams/close'],
     ['POST', '/internal/widgets/approval-key'],
+    ['POST', '/internal/widgets/approval-keys'],
   ];
 
   it.each(routes)('%s %s refuses the shared secret under sts-only', async (method, path) => {
@@ -2886,6 +2891,187 @@ describe('server /internal/widgets/approval-key', () => {
     expect(requireCurrentSessionAccessMock).not.toHaveBeenCalled();
     expect(getPendingInteractions).not.toHaveBeenCalled();
     expect(env.SANDBOX_SESSION.get).not.toHaveBeenCalled();
+  });
+});
+
+describe('server /internal/widgets/approval-keys', () => {
+  const cloudId1 = 'workspace_bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+  const cloudId2 = 'workspace_cccccccc-cccc-cccc-cccc-cccccccccccc';
+  const kiloSessionId = 'ses_0123456789abcdefghijklmnop';
+  const KEY_PER_WIDGET_1 = '5af2c75e8f72c8f988b4dddda11194e70bc8bab08c4b6abb9f9c6a5f8f34e099';
+  const KEY_PER_WIDGET_2 = '841791022542364fd7f7a8c347f13bd075c52134170cb9dc5d6c81e8c7c1a485';
+
+  const sessions = [
+    { kiloSessionId, cloudAgentSessionId: cloudId1 },
+    { kiloSessionId, cloudAgentSessionId: cloudId2 },
+  ];
+  const body = { userId: 'usr_1', organizationId: 'org_1', sessions };
+
+  function approvalKeysRequest(
+    requestBody: unknown,
+    internalKey: string | null = 'test-internal-secret'
+  ) {
+    return new Request('http://worker.test/internal/widgets/approval-keys', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(internalKey === null ? {} : { 'x-internal-api-key': internalKey }),
+      },
+      body: JSON.stringify(requestBody),
+    });
+  }
+
+  function envWithPending(permissionsByCloudId: Record<string, unknown[]>) {
+    const env = createEnv();
+    const pendingCalls: string[] = [];
+    env.SANDBOX_SESSION.idFromName.mockImplementation((name: string) => {
+      const cloudId = name.slice(name.indexOf(':') + 1);
+      return cloudId;
+    });
+    env.SANDBOX_SESSION.get.mockImplementation((cloudId: string) => ({
+      getPendingInteractions: vi.fn(async () => {
+        pendingCalls.push(cloudId);
+        return { questions: [], permissions: permissionsByCloudId[cloudId] ?? [] };
+      }),
+    }));
+    return { env, pendingCalls };
+  }
+
+  function accessMap(
+    overrides: Record<string, { kiloSessionId: string; organizationId: string | null }> = {}
+  ) {
+    const map = new Map<string, { kiloSessionId: string; organizationId: string | null }>([
+      [cloudId1, { kiloSessionId, organizationId: 'org_1' }],
+      [cloudId2, { kiloSessionId, organizationId: 'org_1' }],
+    ]);
+    for (const [cloudId, access] of Object.entries(overrides)) map.set(cloudId, access);
+    return map;
+  }
+
+  beforeEach(() => {
+    resolveCurrentSessionsAccessMock.mockReset().mockResolvedValue(accessMap());
+  });
+
+  it.each([null, 'wrong-key'])('rejects internal key %s before any session read', async key => {
+    const { env, pendingCalls } = envWithPending({ [cloudId1]: [{ id: 'per_widget_1' }] });
+    const response = await fetchWorker(approvalKeysRequest(body, key), env);
+
+    expect(response.status).toBe(401);
+    expect(resolveCurrentSessionsAccessMock).not.toHaveBeenCalled();
+    expect(pendingCalls).toEqual([]);
+  });
+
+  it.each([
+    { ...body, sessions: [] },
+    { ...body, sessions: [{ kiloSessionId }] },
+    { ...body, extra: 'mutation-authority' },
+  ])('rejects a malformed body', async invalid => {
+    const { env, pendingCalls } = envWithPending({});
+    const response = await fetchWorker(approvalKeysRequest(invalid), env);
+
+    expect(response.status).toBe(400);
+    expect(resolveCurrentSessionsAccessMock).not.toHaveBeenCalled();
+    expect(pendingCalls).toEqual([]);
+  });
+
+  it('checks access once and reads every Session DO in parallel', async () => {
+    const env = createEnv();
+    env.SANDBOX_SESSION.idFromName.mockImplementation((name: string) =>
+      name.slice(name.indexOf(':') + 1)
+    );
+    const resolvers = new Map<string, (value: unknown) => void>();
+    const started: string[] = [];
+    env.SANDBOX_SESSION.get.mockImplementation((cloudId: string) => ({
+      getPendingInteractions: vi.fn(
+        () =>
+          new Promise(resolve => {
+            started.push(cloudId);
+            resolvers.set(cloudId, resolve);
+          })
+      ),
+    }));
+    const responsePromise = fetchWorker(approvalKeysRequest(body), env);
+    await new Promise(resolve => setImmediate(resolve));
+
+    expect(resolveCurrentSessionsAccessMock).toHaveBeenCalledTimes(1);
+    expect(resolveCurrentSessionsAccessMock).toHaveBeenCalledWith({
+      env,
+      kiloUserId: 'usr_1',
+      cloudAgentSessionIds: [cloudId1, cloudId2],
+      expectedOrganizationId: 'org_1',
+    });
+    expect(started.sort()).toEqual([cloudId1, cloudId2].sort());
+    resolvers.get(cloudId1)?.({ questions: [], permissions: [{ id: 'per_widget_1' }] });
+    resolvers.get(cloudId2)?.({ questions: [], permissions: [{ id: 'per_widget_2' }] });
+    const response = await responsePromise;
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    const text = await response.text();
+    expect(JSON.parse(text)).toEqual({
+      approvals: [
+        { approvalKey: KEY_PER_WIDGET_1, command: null },
+        { approvalKey: KEY_PER_WIDGET_2, command: null },
+      ],
+    });
+    expect(text).not.toContain('per_widget');
+  });
+
+  it('returns null identities for retired legacy sessions without reading access state', async () => {
+    const { env, pendingCalls } = envWithPending({});
+    const response = await fetchWorker(
+      approvalKeysRequest({
+        ...body,
+        sessions: [
+          { kiloSessionId, cloudAgentSessionId: 'agent_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' },
+        ],
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    expect(resolveCurrentSessionsAccessMock).not.toHaveBeenCalled();
+    expect(pendingCalls).toEqual([]);
+    await expect(response.json()).resolves.toEqual({
+      approvals: [{ approvalKey: null, command: null }],
+    });
+  });
+
+  it('refuses a session the caller cannot access before reading any Session DO', async () => {
+    resolveCurrentSessionsAccessMock.mockResolvedValue(
+      new Map([[cloudId1, { kiloSessionId, organizationId: 'org_1' }]])
+    );
+    const { env, pendingCalls } = envWithPending({ [cloudId1]: [{ id: 'per_widget_1' }] });
+    const response = await fetchWorker(approvalKeysRequest(body), env);
+
+    expect(response.status).toBe(403);
+    expect(pendingCalls).toEqual([]);
+  });
+
+  it('refuses a session whose Kilo/cloud pairing does not match', async () => {
+    resolveCurrentSessionsAccessMock.mockResolvedValue(
+      accessMap({
+        [cloudId2]: { kiloSessionId: 'ses_abcdefghijklmnop0123456789', organizationId: 'org_1' },
+      })
+    );
+    const { env, pendingCalls } = envWithPending({});
+    const response = await fetchWorker(approvalKeysRequest(body), env);
+
+    expect(response.status).toBe(403);
+    expect(pendingCalls).toEqual([]);
+  });
+
+  it('maps an unavailable access read to 503', async () => {
+    resolveCurrentSessionsAccessMock.mockRejectedValue(
+      new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Session access is temporarily unavailable',
+      })
+    );
+    const { env } = envWithPending({});
+    const response = await fetchWorker(approvalKeysRequest(body), env);
+
+    expect(response.status).toBe(503);
   });
 });
 

@@ -2858,6 +2858,34 @@ describe('SandboxControlV2 cold-start alarm', () => {
     expect(armed.due).not.toBeNull();
     expect(armed.after).toBe(armed.due);
   });
+
+  it('keeps a recently due alarm when the cold-start stop instant is earlier', async () => {
+    const provider = createFakeProvider();
+    const stub = await startAllocation(provider, { preparingRoute: 'waiting' });
+    await awaitStarting(provider, stub);
+    const outcome = await runInDurableObject(stub, async (instance, state) => {
+      await state.storage.setAlarm(Date.now() - MINUTE);
+      const due = await state.storage.getAlarm();
+      if (due === null) throw new Error('Expected a due alarm');
+      const current = await instance.getAllocationState();
+      seedAllocation(state, {
+        ...current,
+        kind: 'stopping',
+        stopAttempt: 1,
+        stopPending: true,
+        stopAt: due - 1_000,
+      });
+      let writes = 0;
+      observeAlarmWrites(state, () => {
+        writes += 1;
+      });
+      await restart(instance, state, fresh => installFakeProvider(fresh, provider.adapter));
+      return { due, after: await state.storage.getAlarm(), writes };
+    });
+
+    expect(outcome.after).toBe(outcome.due);
+    expect(outcome.writes).toBe(0);
+  });
 });
 
 describe('SandboxControlV2 pending alarm', () => {
@@ -2962,16 +2990,17 @@ describe('SandboxControlV2 pending alarm', () => {
     const stub = await startAllocation(provider, { preparingRoute: 'waiting' });
     await awaitStarting(provider, stub);
     const outcome = await runInDurableObject(stub, async (instance, state) => {
+      await state.storage.setAlarm(Date.now() - MINUTE);
+      const due = await state.storage.getAlarm();
+      if (due === null) throw new Error('Expected a due alarm');
       seedAllocation(state, {
         ...initialAllocationState(),
         kind: 'stopping',
         allocationId: 'alloc-past-stop',
         providerRef: 'provider-past-stop',
         stopPending: true,
-        stopAt: Date.now() - 2 * MINUTE,
+        stopAt: due - MINUTE,
       });
-      await state.storage.setAlarm(Date.now() - MINUTE);
-      const due = await state.storage.getAlarm();
       let writes = 0;
       observeAlarmWrites(state, () => {
         writes += 1;
@@ -2980,7 +3009,6 @@ describe('SandboxControlV2 pending alarm', () => {
       return { due, after: await state.storage.getAlarm(), writes };
     });
 
-    expect(outcome.due).not.toBeNull();
     expect(outcome.after).toBe(outcome.due);
     expect(outcome.writes).toBe(0);
   }, 20_000);

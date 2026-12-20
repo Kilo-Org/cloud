@@ -357,6 +357,24 @@ type PersonalKiloPassCheckoutTestDeps = ServiceFeeCheckoutDependencies & {
   createSession?: (params: Stripe.Checkout.SessionCreateParams) => Promise<CheckoutSessionLike>;
 };
 
+function checkoutFeeLine(assessmentKey: string): Stripe.LineItem {
+  return {
+    id: 'li_kilo_pass_fee',
+    price: {
+      id: 'price_kilo_pass_fee',
+      product: {
+        id: 'prod_kilo_pass_fee',
+        metadata: {
+          type: SERVICE_FEE_METADATA_TYPE,
+          serviceFeeVersion: SERVICE_FEE_VERSION,
+          serviceFeeAssessmentKey: assessmentKey,
+          serviceFeeRateBasisPoints: String(SERVICE_FEE_RATE_BASIS_POINTS),
+        },
+      },
+    },
+  } as unknown as Stripe.LineItem;
+}
+
 function kiloPassCheckoutDeps(
   store: ServiceFeeAssessmentStore,
   overrides: Partial<PersonalKiloPassCheckoutTestDeps> = {}
@@ -5848,6 +5866,7 @@ describe('kiloPassRouter', () => {
 
       expect(result).toEqual({ url: 'https://stripe.example.test/checkout' });
       expect(stripeMock.prices.retrieve).toHaveBeenCalledWith('price_test_kilo_pass');
+      expect(stripeMock.prices.retrieve).toHaveBeenCalledTimes(1);
       expect(stripeMock.checkout.sessions.create).toHaveBeenCalledWith(
         expect.objectContaining({
           mode: 'subscription',
@@ -6040,24 +6059,72 @@ describe('kiloPassRouter', () => {
       expect(sendAlert).toHaveBeenCalled();
     });
 
+    it.each([
+      { index: 1, taxBehavior: 'exclusive' },
+      { index: 2, taxBehavior: 'inclusive' },
+    ] as const)(
+      'propagates Kilo Pass Price tax_behavior ($taxBehavior) to the fee line with one Price retrieval',
+      async ({ index, taxBehavior }) => {
+        const store = createMemoryAssessmentStore();
+        const assessmentKey = `checkout:22222222-2222-4222-8222-00000000000${index}`;
+        const retrieve = jest.fn(async (id: string) => ({
+          id,
+          currency: 'usd',
+          unit_amount: 4900,
+          tax_behavior: taxBehavior,
+        }));
+        const createSession = jest.fn(
+          async (_params: Stripe.Checkout.SessionCreateParams): Promise<CheckoutSessionLike> => ({
+            id: `cs_tax_${taxBehavior}`,
+            created: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+            url: `https://stripe.example.test/${taxBehavior}`,
+            line_items: { data: [checkoutFeeLine(assessmentKey)], has_more: false },
+          })
+        );
+
+        const session = await createPersonalKiloPassCheckoutSession({
+          kiloUserId: 'user_kilo_pass',
+          stripeCustomerId: 'cus_kilo_pass',
+          tier: KiloPassTier.Tier49,
+          cadence: KiloPassCadence.Monthly,
+          affiliateTrackingId: '',
+          priceId: 'price_test_kilo_pass',
+          deps: kiloPassCheckoutDeps(store, {
+            createAssessmentKey: () => assessmentKey,
+            stripe: { prices: { retrieve } },
+            createSession,
+          }),
+        });
+
+        expect(session.id).toBe(`cs_tax_${taxBehavior}`);
+        expect(retrieve).toHaveBeenCalledTimes(1);
+        expect(retrieve).toHaveBeenCalledWith('price_test_kilo_pass');
+        const createParams = createSession.mock.calls[0]?.[0];
+        expect(createParams?.line_items).toHaveLength(2);
+        expect(createParams?.line_items?.[1]).toEqual({
+          quantity: 1,
+          price_data: {
+            currency: 'usd',
+            unit_amount: 245,
+            product_data: {
+              name: SERVICE_FEE_DESCRIPTION,
+              metadata: {
+                type: SERVICE_FEE_METADATA_TYPE,
+                serviceFeeVersion: SERVICE_FEE_VERSION,
+                serviceFeeAssessmentKey: assessmentKey,
+                serviceFeeRateBasisPoints: String(SERVICE_FEE_RATE_BASIS_POINTS),
+              },
+            },
+            tax_behavior: taxBehavior,
+          },
+        });
+      }
+    );
+
     it('adds a separate discountable one-time 5% fee line when tax input is injected', async () => {
       const store = createMemoryAssessmentStore();
       const assessmentKey = 'checkout:11111111-1111-4111-8111-111111111111';
-      const feeLine = {
-        id: 'li_kilo_pass_fee',
-        price: {
-          id: 'price_kilo_pass_fee',
-          product: {
-            id: 'prod_kilo_pass_fee',
-            metadata: {
-              type: SERVICE_FEE_METADATA_TYPE,
-              serviceFeeVersion: SERVICE_FEE_VERSION,
-              serviceFeeAssessmentKey: assessmentKey,
-              serviceFeeRateBasisPoints: String(SERVICE_FEE_RATE_BASIS_POINTS),
-            },
-          },
-        },
-      } as unknown as Stripe.LineItem;
+      const feeLine = checkoutFeeLine(assessmentKey);
       const createSession = jest.fn(
         async (_params: Stripe.Checkout.SessionCreateParams): Promise<CheckoutSessionLike> => ({
           id: 'cs_with_fee',

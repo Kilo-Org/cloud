@@ -27,6 +27,7 @@ import {
   isWithinServiceFeeActivationBoundaryWindow,
   prepareAutoTopUpInvoiceFee,
   prepareTopUpCheckoutFee,
+  resolveFixedUsdPriceDetails,
   resolveFixedUsdPriceUnitAmount,
   settleTrustedAutoTopUpInvoice,
   settleTrustedTopUpCharge,
@@ -182,6 +183,38 @@ describe('checkout service-fee helpers', () => {
     ).rejects.toThrow(/fixed usd unit_amount/);
   });
 
+  test('fixed usd price details carry unit_amount and tax_behavior', async () => {
+    const retrieve = jest.fn(async (id: string) => ({
+      id,
+      currency: 'usd',
+      unit_amount: 10_000,
+      tax_behavior: 'inclusive' as const,
+    }));
+    await expect(
+      resolveFixedUsdPriceDetails({
+        stripe: { prices: { retrieve } },
+        priceId: 'price_1',
+      })
+    ).resolves.toEqual({ unitAmount: 10_000, taxBehavior: 'inclusive' });
+    expect(retrieve).toHaveBeenCalledTimes(1);
+
+    await expect(
+      resolveFixedUsdPriceDetails({
+        stripe: {
+          prices: {
+            retrieve: async () => ({
+              id: 'price_2',
+              currency: 'usd',
+              unit_amount: 0,
+              tax_behavior: 'exclusive',
+            }),
+          },
+        },
+        priceId: 'price_2',
+      })
+    ).rejects.toThrow(/must be positive/);
+  });
+
   test('positive fee line carries exact product_data metadata', () => {
     const line = buildTopUpServiceFeeCheckoutLineItem({
       assessmentKey: 'checkout:abc',
@@ -275,6 +308,29 @@ describe('prepareTopUpCheckoutFee', () => {
     expect(prepared.outcome).toBe('pending');
     expect(prepared.checkoutLineItem?.price_data?.unit_amount).toBe(500);
     expect(prepared.checkoutLineItem?.price_data?.product_data?.name).toBe(SERVICE_FEE_DESCRIPTION);
+  });
+
+  test('price principal with direct taxBehavior builds a fee line without retrieving the Price', async () => {
+    const store = createMemoryAssessmentStore();
+    const retrieve = jest.fn(async () => {
+      throw new Error('should not retrieve');
+    });
+    const prepared = await prepareTopUpCheckoutFee({
+      flow: 'personal_top_up',
+      principalMinor: 10_000,
+      kiloUserId: 'user_1',
+      taxPrincipal: { kind: 'price', priceId: 'price_1', taxBehavior: 'exclusive' },
+      deps: {
+        ...deps(store),
+        resolveTaxInput: undefined,
+        stripe: { prices: { retrieve } },
+      },
+    });
+
+    expect(prepared.outcome).toBe('pending');
+    expect(prepared.checkoutLineItem?.price_data?.tax_behavior).toBe('exclusive');
+    expect(prepared.checkoutLineItem?.price_data?.unit_amount).toBe(500);
+    expect(retrieve).not.toHaveBeenCalled();
   });
 
   test('exact organization exemption omits the fee line', async () => {

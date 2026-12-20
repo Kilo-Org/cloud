@@ -14,7 +14,8 @@ import {
   organization_user_usage,
   organizations,
 } from '@kilocode/db/schema';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, type SQL, sql } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { getExaMonthlyUsage, getExaFreeAllowanceMicrodollars, recordExaUsage } from './exa-usage';
 import { EXA_MONTHLY_ALLOWANCE_MICRODOLLARS } from '@kilocode/web-shared/lib/constants';
@@ -192,6 +193,69 @@ describe('Exa Usage Tracking', () => {
           { deadlineMs: 5_000 }
         )
       ).resolves.toBe('recorded');
+    });
+
+    describe('transaction-local timeouts', () => {
+      function captureTimeoutStatements() {
+        const dialect = new PgDialect();
+        const executed: string[] = [];
+        const tx = {
+          execute: async (query: SQL) => {
+            executed.push(dialect.sqlToQuery(query).sql);
+            return [];
+          },
+          select: () => {
+            throw new Error('stop-after-timeouts');
+          },
+        };
+        const fromDb = {
+          transaction: async (fn: (transaction: typeof tx) => Promise<unknown>) => fn(tx),
+        } as unknown as typeof db;
+        return { executed, fromDb };
+      }
+
+      const input: ExaUsageRecord = {
+        id: '00000000-0000-0000-0000-000000000001',
+        occurredAt: '2026-01-01T00:00:00.000Z',
+        userId: 'user-1',
+        organizationId: null,
+        path: '/search',
+        costMicrodollars: 7000,
+        chargedToBalance: false,
+        freeAllowanceMicrodollars: 10_000_000,
+      };
+
+      test('sets all timeouts in a single statement', async () => {
+        const { executed, fromDb } = captureTimeoutStatements();
+
+        await expect(recordExaUsage(input, { deadlineMs: 300_000, fromDb })).rejects.toThrow(
+          'stop-after-timeouts'
+        );
+
+        expect(executed).toEqual([
+          "SET LOCAL lock_timeout = '120000'; SET LOCAL statement_timeout = '120000'; SET LOCAL idle_in_transaction_session_timeout = '60000'",
+        ]);
+      });
+
+      test('clamps the budget to the documented lower bound', async () => {
+        const { executed, fromDb } = captureTimeoutStatements();
+
+        await expect(recordExaUsage(input, { deadlineMs: 100, fromDb })).rejects.toThrow(
+          'stop-after-timeouts'
+        );
+
+        expect(executed).toEqual([
+          "SET LOCAL lock_timeout = '1000'; SET LOCAL statement_timeout = '1000'; SET LOCAL idle_in_transaction_session_timeout = '1000'",
+        ]);
+      });
+
+      test('executes no timeout statements without a deadline', async () => {
+        const { executed, fromDb } = captureTimeoutStatements();
+
+        await expect(recordExaUsage(input, { fromDb })).rejects.toThrow('stop-after-timeouts');
+
+        expect(executed).toEqual([]);
+      });
     });
 
     test('increments existing counter on subsequent requests', async () => {

@@ -108,6 +108,31 @@ describe('sanitizeAnalyticsUrl', () => {
     );
   });
 
+  it('drops the query of a callbackPath targeting a sensitive path in other forms', () => {
+    for (const callbackPath of [
+      'https://app.kilo.ai/auth/verify-magic-link?token=secret&foo=bar#top',
+      '//app.kilo.ai/auth/verify-magic-link?token=secret&foo=bar#top',
+      '/%61uth/verify-magic-link?token=secret&foo=bar#top',
+      '/x/../auth/verify-magic-link?token=secret&foo=bar#top',
+    ]) {
+      const sanitized = sanitizeAnalyticsUrlValue(
+        `https://app.kilo.ai/users/sign_in?${new URLSearchParams({ callbackPath }).toString()}`
+      );
+      expect(sanitized).not.toContain('secret');
+      expect(sanitized).not.toContain('foo');
+      const parsed = new URL(sanitized as string);
+      const sanitizedCallback = parsed.searchParams.get('callbackPath')!;
+      expect(new URL(sanitizedCallback, 'https://app.kilo.ai').search).toBe('');
+      expect(sanitizedCallback.endsWith('#top')).toBe(true);
+    }
+  });
+
+  it('drops the query of encoded paths in full URL values', () => {
+    expect(
+      sanitizeAnalyticsUrlValue('https://app.kilo.ai/%61uth/verify-magic-link?token=secret&foo=bar')
+    ).toBe('https://app.kilo.ai/%61uth/verify-magic-link');
+  });
+
   it('recursively sanitizes nested callbackPath parameters', () => {
     const callbackPath = `/workspace?state=secret&callbackPath=${encodeURIComponent(
       `/drive?token=secret-token&callbackPath=${encodeURIComponent(

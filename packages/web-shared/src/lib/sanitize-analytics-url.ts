@@ -34,6 +34,23 @@ export function isSharedSessionPath(pathname: string): boolean {
   );
 }
 
+function normalizePathnameForMatch(path: string): string {
+  try {
+    const pathname = new URL(path, 'https://example.test').pathname;
+    try {
+      return decodeURIComponent(pathname);
+    } catch {
+      return pathname;
+    }
+  } catch {
+    return path;
+  }
+}
+
+function isSensitivePath(path: string): boolean {
+  return SENSITIVE_PATHS.has(normalizePathnameForMatch(path));
+}
+
 function redactCapabilityPaths(value: string): string {
   return value
     .replace(
@@ -79,7 +96,7 @@ function sanitizeNestedPath(value: string, depth: number): string {
     queryStart === -1 ? beforeFragment : beforeFragment.slice(0, queryStart)
   );
   const query =
-    queryStart === -1 || SENSITIVE_PATHS.has(path)
+    queryStart === -1 || isSensitivePath(path)
       ? ''
       : sanitizeSearchParams(beforeFragment.slice(queryStart + 1), depth);
   return `${path}${query ? `?${query}` : ''}${fragment ? `#${fragment}` : ''}`;
@@ -103,7 +120,7 @@ function sanitizeSearchParams(searchParams: string, depth = 0): string {
 function sanitizeUrlParts(origin: string, pathname: string, searchParams: string): string {
   const sanitizedPathname = redactCapabilityPaths(pathname);
   const baseUrl = `${origin}${sanitizedPathname}`;
-  if (SENSITIVE_PATHS.has(sanitizedPathname) || !searchParams) {
+  if (isSensitivePath(sanitizedPathname) || !searchParams) {
     return baseUrl;
   }
 

@@ -2,10 +2,14 @@ import { useMemo } from 'react';
 import { skipToken, useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { BreakdownDimension } from '@/routers/usage-analytics-schemas';
-import type { CostSource, Dimension, Granularity, MetricKey, PeriodOption } from './types';
+import type { Dimension, Granularity, MetricKey, PeriodOption } from './types';
 import type { DateRange } from './date-range';
+import { commonFilters, type UsageQueryCommonArgs } from './usage-query-inputs';
 
 export { periodToDateRange, type DateRange } from './date-range';
+export { defaultGranularityForPeriod } from './dashboard-state';
+export { EMPTY_FILTERS } from './usage-query-inputs';
+export type { PersonalScope, UsageFilters, ViewAs } from './usage-query-inputs';
 
 const USAGE_STALE_TIME_MS = 5 * 60 * 1000;
 
@@ -145,23 +149,6 @@ export function useUsageCoverage(scope: {
 }
 
 /**
- * Default granularity for the given period. Used to initialize the granularity
- * selector when the period changes.
- */
-export function defaultGranularityForPeriod(period: PeriodOption): Granularity {
-  switch (period) {
-    case 'today':
-    case 'yesterday':
-    case '7d':
-      return 'hour';
-    case '30d':
-      return 'day';
-    case '1y':
-      return 'month';
-  }
-}
-
-/**
  * Available granularity choices for the given period.
  * - today / yesterday / past week → hourly or daily
  * - past month / past year → daily, weekly, or monthly
@@ -178,100 +165,7 @@ export function granularityOptionsForPeriod(period: PeriodOption): Granularity[]
   }
 }
 
-export type UsageFilters = {
-  features: string[];
-  excludedFeatures: string[];
-  models: string[];
-  excludedModels: string[];
-  modes: string[];
-  excludedModes: string[];
-  userIds: string[];
-  excludedUserIds: string[];
-  providers: string[];
-  excludedProviders: string[];
-  projects: string[];
-  excludedProjects: string[];
-};
-
-export const EMPTY_FILTERS: UsageFilters = {
-  features: [],
-  excludedFeatures: [],
-  models: [],
-  excludedModels: [],
-  modes: [],
-  excludedModes: [],
-  userIds: [],
-  excludedUserIds: [],
-  providers: [],
-  excludedProviders: [],
-  projects: [],
-  excludedProjects: [],
-};
-
-export type PersonalScope = 'personal-only' | 'include-orgs';
-
-export type ViewAs = 'self' | 'org-wide';
-
-type CommonArgs = {
-  organizationId: string | null;
-  /**
-   * Multi-org aggregate ("All Organizations"). When set and non-empty, the
-   * server aggregates org-wide usage across these orgs and ignores
-   * `organizationId` / `viewAs`.
-   */
-  organizationIds?: string[] | null;
-  dateRange: DateRange;
-  granularity: Granularity;
-  costSource: CostSource;
-  filters: UsageFilters;
-  /** Personal-context narrowing; ignored when `organizationId` is set. */
-  personalScope?: PersonalScope;
-  /**
-   * Accept totals that leave out history not built yet. Only for views that
-   * say so themselves, such as the dashboard's backfill notice; without it a
-   * range starting before built history fails instead of looking complete.
-   */
-  allowPartialHistory?: boolean;
-  /** Org-scope narrowing; ignored when `organizationId` is not set. */
-  viewAs?: ViewAs;
-};
-
-function pickFiltersInput(filters: UsageFilters) {
-  const nonEmpty = (arr: string[]) => (arr.length > 0 ? arr : undefined);
-  return {
-    features: nonEmpty(filters.features),
-    models: nonEmpty(filters.models),
-    modes: nonEmpty(filters.modes),
-    providers: nonEmpty(filters.providers),
-    projects: nonEmpty(filters.projects),
-    userIds: nonEmpty(filters.userIds),
-    excludedFeatures: nonEmpty(filters.excludedFeatures),
-    excludedModels: nonEmpty(filters.excludedModels),
-    excludedModes: nonEmpty(filters.excludedModes),
-    excludedProviders: nonEmpty(filters.excludedProviders),
-    excludedProjects: nonEmpty(filters.excludedProjects),
-    excludedUserIds: nonEmpty(filters.excludedUserIds),
-  };
-}
-
-function commonFilters(args: CommonArgs) {
-  const organizationIds =
-    args.organizationIds && args.organizationIds.length > 0 ? args.organizationIds : undefined;
-  return {
-    startDate: args.dateRange.startDate,
-    endDate: args.dateRange.endDate,
-    granularity: args.granularity,
-    costSource: args.costSource,
-    // In multi-org aggregate mode the server keys off `organizationIds`; don't
-    // also send a single `organizationId` (they are mutually exclusive).
-    organizationId: organizationIds ? undefined : (args.organizationId ?? undefined),
-    organizationIds,
-    personalScope: args.personalScope ?? 'personal-only',
-    viewAs: args.viewAs ?? 'self',
-    allowPartialHistory: args.allowPartialHistory,
-    ...pickFiltersInput(args.filters),
-  };
-}
+type CommonArgs = UsageQueryCommonArgs;
 
 export function useUsageSummary(args: CommonArgs & { enabled?: boolean }) {
   const trpc = useTRPC();

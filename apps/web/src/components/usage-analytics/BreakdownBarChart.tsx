@@ -111,7 +111,7 @@ export function BreakdownBarChart({
         <CardTitle className="text-base">{title}</CardTitle>
       </CardHeader>
       <CardContent className="pt-3">
-        {isError ? (
+        {isError && data === undefined ? (
           <BreakdownEmptyState kind="error" dimension={dimension} onRetry={onRetry} />
         ) : loading ? (
           <div

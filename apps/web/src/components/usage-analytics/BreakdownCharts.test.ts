@@ -1,4 +1,22 @@
-import React from 'react';
+jest.mock('recharts', () => {
+  const react = jest.requireActual<typeof React>('react');
+  const Chart = ({ children }: { children?: ReactNode }) =>
+    react.createElement('div', null, children);
+  return {
+    ResponsiveContainer: Chart,
+    BarChart: Chart,
+    PieChart: Chart,
+    Bar: Chart,
+    Pie: Chart,
+    Cell: () => null,
+    Tooltip: () => null,
+    XAxis: () => null,
+    YAxis: () => null,
+    CartesianGrid: () => null,
+  };
+});
+
+import React, { type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { BreakdownBarChart } from './BreakdownBarChart';
 import { BreakdownPieChart } from './BreakdownPieChart';
@@ -72,7 +90,17 @@ describe('BreakdownBarChart states', () => {
     const html = renderBar({ period: '1y', onExpandPeriod: () => {} });
 
     expect(html).toContain('No feature usage in Past Year');
+    expect(html).toContain('Nothing was recorded in Past Year.');
+    expect(html).not.toContain('wider date range');
     expect(html).not.toContain('View ');
+  });
+
+  it('keeps cached data on screen when a background refetch fails', () => {
+    const html = renderBar({ data: BREAKDOWN, isError: true, onRetry: () => {} });
+
+    expect(html).toContain('height:420px');
+    expect(html).not.toContain('role="alert"');
+    expect(html).not.toContain('Try again');
   });
 
   it('keeps the fixed chart height for loading and loaded states', () => {
@@ -134,7 +162,17 @@ describe('BreakdownPieChart states', () => {
     const html = renderPie({ period: '1y', onExpandPeriod: () => {} });
 
     expect(html).toContain('No feature usage in Past Year');
+    expect(html).toContain('Nothing was recorded in Past Year.');
+    expect(html).not.toContain('wider date range');
     expect(html).not.toContain('View ');
+  });
+
+  it('keeps cached data on screen when a background refetch fails', () => {
+    const html = renderPie({ data: BREAKDOWN, isError: true, onRetry: () => {} });
+
+    expect(html).toContain('75.0%');
+    expect(html).not.toContain('role="alert"');
+    expect(html).not.toContain('Try again');
   });
 
   it('renders a labelled loading status', () => {

@@ -52,6 +52,7 @@ export function BreakdownEmptyState({
   const noun = DIMENSION_LABELS[dimension].toLowerCase();
   const periodLabel = period ? PERIOD_LABELS[period] : undefined;
   const widerPeriod = kind === 'empty' ? nextWiderPeriod(period) : undefined;
+  const canWiden = kind === 'empty' && widerPeriod !== undefined && onExpandPeriod !== undefined;
 
   if (kind === 'error') {
     return (
@@ -94,8 +95,12 @@ export function BreakdownEmptyState({
       ? `No ${noun} usage was found in ${periodLabel} with the active filters.`
       : 'No usage matches the active filters.'
     : periodLabel
-      ? `Nothing was recorded in ${periodLabel}. Try a wider date range to see earlier usage.`
-      : 'Try a wider date range to see usage across more of your history.';
+      ? canWiden
+        ? `Nothing was recorded in ${periodLabel}. Try a wider date range to see earlier usage.`
+        : `Nothing was recorded in ${periodLabel}.`
+      : canWiden
+        ? 'Try a wider date range to see usage across more of your history.'
+        : 'No usage has been recorded yet.';
 
   return (
     <div className="flex flex-col items-center justify-center gap-3 px-1 py-8 text-center">

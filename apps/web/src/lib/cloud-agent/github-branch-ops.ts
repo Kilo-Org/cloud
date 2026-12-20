@@ -1,9 +1,11 @@
 import 'server-only';
 
-import { Octokit } from '@octokit/rest';
-
 import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
 import { generateGitHubInstallationToken } from '@/lib/integrations/platforms/github/adapter';
+import { gitHubEgressFetchForInstallation } from '@/lib/integrations/platforms/github/egress';
+import { createGitHubOctokit } from '@/lib/integrations/platforms/github/octokit';
+
+const GITHUB_BRANCH_OPS_TIMEOUT_MS = 10_000;
 
 function splitRepository(repositoryFullName: string): { owner: string; repo: string } {
   const [owner, repo] = repositoryFullName.split('/');
@@ -30,14 +32,17 @@ export async function fetchGitHubBranchHead(params: {
   branch: string;
   purpose: 'workflow' | 'agent';
 }): Promise<{ sha: string } | null> {
+  const { owner, repo } = splitRepository(params.repositoryFullName);
+  const signal = AbortSignal.timeout(GITHUB_BRANCH_OPS_TIMEOUT_MS);
+  const egress = await gitHubEgressFetchForInstallation(params.installationId);
   const token = await generateGitHubInstallationToken(
     params.installationId,
     params.appType,
     params.expectedIntegrationId,
-    params.purpose
+    params.purpose,
+    signal
   );
-  const octokit = new Octokit({ auth: token.token });
-  const { owner, repo } = splitRepository(params.repositoryFullName);
+  const octokit = createGitHubOctokit({ auth: token.token, egress, signal });
   try {
     const { data } = await octokit.repos.getBranch({
       owner,
@@ -63,14 +68,17 @@ export async function retargetGitHubPullRequestBase(params: {
   base: string;
   purpose: 'workflow' | 'agent';
 }): Promise<void> {
+  const { owner, repo } = splitRepository(params.repositoryFullName);
+  const signal = AbortSignal.timeout(GITHUB_BRANCH_OPS_TIMEOUT_MS);
+  const egress = await gitHubEgressFetchForInstallation(params.installationId);
   const token = await generateGitHubInstallationToken(
     params.installationId,
     'standard',
     params.expectedIntegrationId,
-    params.purpose
+    params.purpose,
+    signal
   );
-  const octokit = new Octokit({ auth: token.token });
-  const { owner, repo } = splitRepository(params.repositoryFullName);
+  const octokit = createGitHubOctokit({ auth: token.token, egress, signal });
   await octokit.pulls.update({
     owner,
     repo,

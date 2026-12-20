@@ -266,6 +266,15 @@ async function captureRejection(promise: Promise<unknown>): Promise<BitbucketRev
   throw new Error('Expected the call to reject.');
 }
 
+/** Yield the event loop until a concurrent-call predicate holds. */
+async function waitUntil(predicate: () => boolean): Promise<void> {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    if (predicate()) return;
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+  throw new Error('Condition was not met.');
+}
+
 beforeEach(() => {
   jest.clearAllMocks();
   mockGetBitbucketWorkspaceAccessTokenStatus.mockResolvedValue({
@@ -367,6 +376,67 @@ describe('getPullRequest', () => {
     const summary = await getPullRequest(ORG_OWNER, 'acme', 'repo', 12);
 
     expect(summary.state).toBe('merged');
+  });
+
+  it('starts the diffstat scan concurrently with the PR detail fetch', async () => {
+    let detailStarted = false;
+    let diffstatStarted = false;
+    let releaseDetail!: () => void;
+    let releaseDiffstat!: () => void;
+    const detailGate = new Promise<void>(resolve => {
+      releaseDetail = resolve;
+    });
+    const diffstatGate = new Promise<void>(resolve => {
+      releaseDiffstat = resolve;
+    });
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const pathname = new URL(full).pathname;
+      if (pathname.endsWith('/pullrequests/12/diffstat')) {
+        diffstatStarted = true;
+        await diffstatGate;
+        return jsonResponse({ ...diffstatPage1, next: null });
+      }
+      if (pathname.endsWith('/pullrequests/12')) {
+        detailStarted = true;
+        await detailGate;
+        return jsonResponse(prDetail);
+      }
+      return jsonResponse({ pagelen: 50, values: [], next: null });
+    });
+
+    const pending = getPullRequest(ORG_OWNER, 'acme', 'repo', 12);
+    await waitUntil(() => detailStarted && diffstatStarted);
+    releaseDetail();
+    releaseDiffstat();
+    const summary = await pending;
+
+    expect(summary.changedFiles).toBe(2);
+    expect(summary.additions).toBe(5);
+  });
+
+  it('checks the PR detail error before the concurrent diffstat error', async () => {
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const pathname = new URL(full).pathname;
+      if (pathname.endsWith('/pullrequests/12/diffstat')) {
+        return new Response(null, { status: 403 });
+      }
+      if (pathname.endsWith('/pullrequests/12')) {
+        return new Response(null, { status: 404 });
+      }
+      return jsonResponse({ pagelen: 50, values: [], next: null });
+    });
+
+    const error = await captureRejection(getPullRequest(ORG_OWNER, 'acme', 'repo', 12));
+
+    expect(error.kind).toBe('not_found');
   });
 
   it('follows a same-origin 302 the diffstat endpoint answers with', async () => {
@@ -1038,6 +1108,67 @@ describe('listDiscussions', () => {
     // thread actions.
     expect(new Set(pageIds).size).toBe(pageIds.length);
     expect(secondPage.threads.map(thread => thread.threadId)).toEqual(['900:901']);
+  });
+
+  it('overlaps the comments page fetch with the task-evidence walk', async () => {
+    let commentsStarted = false;
+    let tasksStarted = false;
+    let releaseComments!: () => void;
+    let releaseTasks!: () => void;
+    const commentsGate = new Promise<void>(resolve => {
+      releaseComments = resolve;
+    });
+    const tasksGate = new Promise<void>(resolve => {
+      releaseTasks = resolve;
+    });
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const pathname = new URL(full).pathname;
+      if (pathname.endsWith('/pullrequests/12/comments')) {
+        commentsStarted = true;
+        await commentsGate;
+        return jsonResponse(commentFixture);
+      }
+      if (pathname.endsWith('/pullrequests/12/tasks')) {
+        tasksStarted = true;
+        await tasksGate;
+        return jsonResponse(taskFixture);
+      }
+      return jsonResponse({ pagelen: 50, values: [], next: null });
+    });
+
+    const pending = listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    await waitUntil(() => commentsStarted && tasksStarted);
+    releaseComments();
+    releaseTasks();
+    const result = await pending;
+
+    expect(result.threads).toHaveLength(2);
+    expect(result.threads[0]).toMatchObject({ threadId: '101', resolved: false, taskCount: 1 });
+  });
+
+  it('checks the comments page error before the concurrent task-evidence error', async () => {
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const pathname = new URL(full).pathname;
+      if (pathname.endsWith('/pullrequests/12/comments')) {
+        return new Response(null, { status: 404 });
+      }
+      if (pathname.endsWith('/pullrequests/12/tasks')) {
+        return new Response(null, { status: 500 });
+      }
+      return jsonResponse({ pagelen: 50, values: [], next: null });
+    });
+
+    const error = await captureRejection(listDiscussions(ORG_OWNER, 'acme', 'repo', 12));
+
+    expect(error.kind).toBe('not_found');
   });
 });
 
@@ -2336,6 +2467,132 @@ describe('getMergeRestrictions', () => {
 
     expect(state.approvalsRequired).toBe(0);
     expect(state.pipelineMustSucceed).toBe(false);
+  });
+
+  it('fetches the PR detail and branch restrictions concurrently', async () => {
+    let detailStarted = false;
+    let restrictionsStarted = false;
+    let releaseDetail!: () => void;
+    let releaseRestrictions!: () => void;
+    const detailGate = new Promise<void>(resolve => {
+      releaseDetail = resolve;
+    });
+    const restrictionsGate = new Promise<void>(resolve => {
+      releaseRestrictions = resolve;
+    });
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const pathname = new URL(full).pathname;
+      if (pathname.endsWith('/pullrequests/12')) {
+        detailStarted = true;
+        await detailGate;
+        return jsonResponse({ ...prDetail, task_count: 0 });
+      }
+      if (pathname.endsWith('/branch-restrictions')) {
+        restrictionsStarted = true;
+        await restrictionsGate;
+        return jsonResponse({ pagelen: 10, values: [], next: null });
+      }
+      return jsonResponse({ pagelen: 10, values: [], next: null });
+    });
+
+    const pending = getMergeRestrictions(ORG_OWNER, 'acme', 'repo', 12);
+    await waitUntil(() => detailStarted && restrictionsStarted);
+    releaseDetail();
+    releaseRestrictions();
+    const state = await pending;
+
+    expect(state.canMerge).toBe(true);
+  });
+
+  it('overlaps the file-conflicts and conditional build-status checks', async () => {
+    let conflictsStarted = false;
+    let statusesStarted = false;
+    let releaseConflicts!: () => void;
+    let releaseStatuses!: () => void;
+    const conflictsGate = new Promise<void>(resolve => {
+      releaseConflicts = resolve;
+    });
+    const statusesGate = new Promise<void>(resolve => {
+      releaseStatuses = resolve;
+    });
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const pathname = new URL(full).pathname;
+      if (pathname.endsWith('/pullrequests/12')) {
+        return jsonResponse({ ...prDetail, task_count: 0 });
+      }
+      if (pathname.endsWith('/branch-restrictions')) {
+        return jsonResponse(branchRestrictionsFixture);
+      }
+      if (pathname.includes('/file-conflicts/')) {
+        conflictsStarted = true;
+        await conflictsGate;
+        return jsonResponse({ pagelen: 100, values: [], next: null });
+      }
+      if (pathname.endsWith('/statuses')) {
+        statusesStarted = true;
+        await statusesGate;
+        return jsonResponse(buildStatusesFixture);
+      }
+      return jsonResponse({ pagelen: 10, values: [], next: null });
+    });
+
+    const pending = getMergeRestrictions(ORG_OWNER, 'acme', 'repo', 12);
+    await waitUntil(() => conflictsStarted && statusesStarted);
+    releaseConflicts();
+    releaseStatuses();
+    const state = await pending;
+
+    expect(state.pipelineMustSucceed).toBe(true);
+    expect(state.blockedReasons.map(reason => reason.code)).toContain('pending_pipeline');
+  });
+
+  it('short-circuits file-conflicts when merge_state already reports a conflict', async () => {
+    let conflictRequests = 0;
+    let statusRequests = 0;
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const pathname = new URL(full).pathname;
+      if (pathname.endsWith('/pullrequests/12')) {
+        return jsonResponse({ ...prDetail, merge_state: 'UNCLEAN', task_count: 0 });
+      }
+      if (pathname.endsWith('/branch-restrictions')) {
+        return jsonResponse({
+          pagelen: 10,
+          values: [{ kind: 'require_passing_builds_to_merge', value: null }],
+          next: null,
+        });
+      }
+      if (pathname.includes('/file-conflicts/')) {
+        conflictRequests += 1;
+        return jsonResponse({ pagelen: 100, values: [], next: null });
+      }
+      if (pathname.endsWith('/statuses')) {
+        statusRequests += 1;
+        return jsonResponse({
+          pagelen: 10,
+          values: [{ state: 'SUCCESSFUL', key: 'pipeline.build', name: 'Build', url: null }],
+          next: null,
+        });
+      }
+      return jsonResponse({ pagelen: 10, values: [], next: null });
+    });
+
+    const state = await getMergeRestrictions(ORG_OWNER, 'acme', 'repo', 12);
+
+    expect(state.conflicts).toBe(true);
+    expect(conflictRequests).toBe(0);
+    expect(statusRequests).toBe(1);
   });
 });
 

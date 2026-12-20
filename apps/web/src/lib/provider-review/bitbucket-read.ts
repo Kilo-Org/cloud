@@ -584,17 +584,27 @@ export async function getPullRequest(
   const access = await authorizeRepository(owner, workspaceSlug, repoSlug);
   try {
     const identity = `bitbucket-pr:${access.repository.fullName}#${prId}`;
-    const detail = await fetchPullRequestDetail(access, prId);
     // Counts come from the diffstat; cap the pages so one detail load can
     // never fan out into an unbounded crawl on a huge pull request.
-    const files: z.infer<typeof BitbucketDiffstatEntrySchema>[] = [];
-    let cursor: string | undefined = undefined;
-    for (let page = 0; page < MAX_SUMMARY_DIFFSTAT_PAGES; page++) {
-      const result = await fetchDiffstatPage(access, prId, identity, cursor);
-      files.push(...result.values);
-      if (!result.nextCursor) break;
-      cursor = result.nextCursor;
-    }
+    const diffstatScan = async () => {
+      const files: z.infer<typeof BitbucketDiffstatEntrySchema>[] = [];
+      let cursor: string | undefined = undefined;
+      for (let page = 0; page < MAX_SUMMARY_DIFFSTAT_PAGES; page++) {
+        const result = await fetchDiffstatPage(access, prId, identity, cursor);
+        files.push(...result.values);
+        if (!result.nextCursor) break;
+        cursor = result.nextCursor;
+      }
+      return files;
+    };
+    const [detailResult, diffstatResult] = await Promise.allSettled([
+      fetchPullRequestDetail(access, prId),
+      diffstatScan(),
+    ]);
+    if (detailResult.status === 'rejected') throw detailResult.reason;
+    if (diffstatResult.status === 'rejected') throw diffstatResult.reason;
+    const detail = detailResult.value;
+    const files = diffstatResult.value;
     let additions = 0;
     let deletions = 0;
     for (const file of files) {
@@ -904,21 +914,26 @@ export async function listDiscussions(
   const access = await authorizeRepository(owner, workspaceSlug, repoSlug);
   try {
     const identity = `bitbucket-comments:${access.repository.fullName}#${prId}`;
-    const page = await fetchPage(
-      access,
-      `/2.0/repositories/${repositorySegment(access.repository)}/pullrequests/${prId}/comments`,
-      identity,
-      cursor,
-      repositoryPathGuard(access)
-    );
+    const [pageResult, taskEvidenceResult] = await Promise.allSettled([
+      fetchPage(
+        access,
+        `/2.0/repositories/${repositorySegment(access.repository)}/pullrequests/${prId}/comments`,
+        identity,
+        cursor,
+        repositoryPathGuard(access)
+      ),
+      fetchTaskEvidence(access, prId),
+    ]);
+    if (pageResult.status === 'rejected') throw pageResult.reason;
+    if (taskEvidenceResult.status === 'rejected') throw taskEvidenceResult.reason;
+    const page = pageResult.value;
     const comments: z.infer<typeof BitbucketCommentSchema>[] = [];
     for (const value of page.values) {
       const parsed = BitbucketCommentSchema.safeParse(value);
       if (parsed.success) comments.push(parsed.data);
     }
-    const taskEvidence = await fetchTaskEvidence(access, prId);
     return {
-      threads: buildThreadsFromComments(comments, taskEvidence),
+      threads: buildThreadsFromComments(comments, taskEvidenceResult.value),
       nextCursor: page.nextCursor,
     };
   } catch (error) {
@@ -1413,6 +1428,38 @@ function inboxRefFrom(
   };
 }
 
+/** The repository branch restrictions, or none when the token cannot read them. */
+async function fetchBranchRestrictions(
+  access: BitbucketRepositoryAccess
+): Promise<z.infer<typeof BitbucketBranchRestrictionSchema>[]> {
+  const restrictions: z.infer<typeof BitbucketBranchRestrictionSchema>[] = [];
+  try {
+    // Repository merge checks: a workspace access token without the
+    // administration scope may not read branch restrictions — absent
+    // restrictions mean no visible merge gate, not a missing repository.
+    const page = await fetchPage(
+      access,
+      `/2.0/repositories/${repositorySegment(access.repository)}/branch-restrictions`,
+      `bitbucket-restrictions:${access.repository.fullName}`,
+      undefined,
+      repositoryPathGuard(access),
+      { pagelen: 100 }
+    );
+    for (const value of page.values) {
+      const parsed = BitbucketBranchRestrictionSchema.safeParse(value);
+      if (parsed.success) restrictions.push(parsed.data);
+    }
+  } catch (error) {
+    if (
+      !(error instanceof BitbucketReviewError) ||
+      (error.kind !== 'forbidden' && error.kind !== 'not_found')
+    ) {
+      throw error;
+    }
+  }
+  return restrictions;
+}
+
 /**
  * The merge gate: the PR's own state (open, draft, unresolved tasks) plus the
  * repository's merge checks (branch restrictions, where the token can reach
@@ -1427,38 +1474,19 @@ export async function getMergeRestrictions(
 ): Promise<ProviderPrMergeState> {
   const access = await authorizeRepository(owner, workspaceSlug, repoSlug);
   try {
-    const detail = await fetchPullRequestDetail(access, prId);
+    const [detailResult, restrictionsResult] = await Promise.allSettled([
+      fetchPullRequestDetail(access, prId),
+      fetchBranchRestrictions(access),
+    ]);
+    if (detailResult.status === 'rejected') throw detailResult.reason;
+    if (restrictionsResult.status === 'rejected') throw restrictionsResult.reason;
+    const detail = detailResult.value;
+    const restrictions = restrictionsResult.value;
 
     const participants: z.infer<typeof BitbucketParticipantSchema>[] = [];
     for (const value of detail.participants ?? []) {
       const parsed = BitbucketParticipantSchema.safeParse(value);
       if (parsed.success) participants.push(parsed.data);
-    }
-
-    // Repository merge checks: a workspace access token without the
-    // administration scope may not read branch restrictions — absent
-    // restrictions mean no visible merge gate, not a missing repository.
-    const restrictions: z.infer<typeof BitbucketBranchRestrictionSchema>[] = [];
-    try {
-      const page = await fetchPage(
-        access,
-        `/2.0/repositories/${repositorySegment(access.repository)}/branch-restrictions`,
-        `bitbucket-restrictions:${access.repository.fullName}`,
-        undefined,
-        repositoryPathGuard(access),
-        { pagelen: 100 }
-      );
-      for (const value of page.values) {
-        const parsed = BitbucketBranchRestrictionSchema.safeParse(value);
-        if (parsed.success) restrictions.push(parsed.data);
-      }
-    } catch (error) {
-      if (
-        !(error instanceof BitbucketReviewError) ||
-        (error.kind !== 'forbidden' && error.kind !== 'not_found')
-      ) {
-        throw error;
-      }
     }
 
     const approvalsRequired = readRestrictionNumber(restrictions, 'require_approvals_to_merge');
@@ -1467,9 +1495,20 @@ export async function getMergeRestrictions(
     // state means the branches diverged — independent of the restriction list.
     // The pull-request detail usually carries no merge state at all, so the
     // documented file-conflicts endpoint answers whether the branches would
-    // clash on merge.
-    const conflicts =
-      isConflictMergeState(detail.merge_state) || (await fileConflictsExist(access, detail));
+    // clash on merge. Wave 2 overlaps it with the conditional build status
+    // read; the conflict verdict short-circuits the endpoint when merge_state
+    // already says conflict.
+    const mergeStateConflict = isConflictMergeState(detail.merge_state);
+    const [conflictsResult, buildStateResult] = await Promise.allSettled([
+      mergeStateConflict ? Promise.resolve(false) : fileConflictsExist(access, detail),
+      buildsMustPass && detail.state === 'OPEN'
+        ? latestBuildStateFor(access, detail.source?.commit?.hash ?? '')
+        : Promise.resolve(null),
+    ]);
+    if (conflictsResult.status === 'rejected') throw conflictsResult.reason;
+    if (buildStateResult.status === 'rejected') throw buildStateResult.reason;
+    const conflicts = mergeStateConflict || conflictsResult.value;
+    const buildState = buildStateResult.value;
 
     const blockedReasons: ProviderPrMergeBlockedReason[] = [];
     if (detail.state !== 'OPEN') {
@@ -1508,8 +1547,7 @@ export async function getMergeRestrictions(
         });
       }
     }
-    if (buildsMustPass && detail.state === 'OPEN') {
-      const buildState = await latestBuildStateFor(access, detail.source?.commit?.hash ?? '');
+    if (buildState !== null) {
       if (buildState === 'failed') {
         blockedReasons.push({
           code: 'failing_pipeline',

@@ -185,13 +185,16 @@ const completedResultSchema = z
   })
   .strict();
 
-const CONTINUATION_HTTP_CODES: Record<string, TRPCError['code']> = {
-  insufficient_balance: 'PAYMENT_REQUIRED',
-  organization_mismatch: 'FORBIDDEN',
-  continuation_incomplete: 'CONFLICT',
-  [conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE]: 'CONFLICT',
-  [conflicts.CREATION_IN_PROGRESS_MESSAGE]: 'CONFLICT',
-};
+const CONTINUATION_HTTP_CODES: Record<string, TRPCError['code']> = Object.assign(
+  Object.create(null) as Record<string, TRPCError['code']>,
+  {
+    insufficient_balance: 'PAYMENT_REQUIRED',
+    organization_mismatch: 'FORBIDDEN',
+    continuation_incomplete: 'CONFLICT',
+    [conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE]: 'CONFLICT',
+    [conflicts.CREATION_IN_PROGRESS_MESSAGE]: 'CONFLICT',
+  }
+);
 export function continuationError(code: string, retryable: boolean): TRPCError {
   const httpCode = CONTINUATION_HTTP_CODES[code] ?? 'BAD_REQUEST';
   return new TRPCError({ code: httpCode, message: code, cause: { code, retryable } });

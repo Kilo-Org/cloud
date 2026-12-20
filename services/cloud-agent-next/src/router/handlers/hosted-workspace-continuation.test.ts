@@ -217,6 +217,9 @@ describe('continuation helpers', () => {
       (continuationError('creation_in_progress', true).cause as unknown as { retryable: boolean })
         .retryable
     ).toBe(true);
+    for (const prototypeKey of ['constructor', 'toString', 'valueOf', '__proto__']) {
+      expect(continuationError(prototypeKey, false).code).toBe('BAD_REQUEST');
+    }
   });
 
   it('validates the output shape with the required fields', () => {

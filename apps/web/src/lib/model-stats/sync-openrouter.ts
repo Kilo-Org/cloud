@@ -97,7 +97,12 @@ function buildModelStatsUpdateStatement(
       price_output = model_updates.price_output,
       context_length = model_updates.context_length,
       max_output_tokens = model_updates.max_output_tokens,
-      input_modalities = model_updates.input_modalities,
+      input_modalities = CASE
+        WHEN model_updates.input_modalities IS NULL
+          OR jsonb_typeof(model_updates.input_modalities) <> 'array'
+        THEN NULL
+        ELSE ARRAY(SELECT jsonb_array_elements_text(model_updates.input_modalities))
+      END,
       openrouter_data = model_updates.openrouter_data,
       updated_at = now()
     FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb)
@@ -114,7 +119,7 @@ function buildModelStatsUpdateStatement(
         price_output numeric,
         context_length integer,
         max_output_tokens integer,
-        input_modalities text[],
+        input_modalities jsonb,
         openrouter_data jsonb
       )
     WHERE ${modelStats.id} = model_updates.id

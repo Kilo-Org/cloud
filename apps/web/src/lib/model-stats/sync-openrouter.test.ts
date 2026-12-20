@@ -257,12 +257,12 @@ describe('syncOpenRouterModels with PostgreSQL', () => {
     jest.spyOn(db, 'insert').mockReturnValue({
       values: () => Promise.reject(error),
     } as unknown as ReturnType<typeof db.insert>);
-    const execute = jest.spyOn(db, 'execute').mockImplementation(async () => {
+    const execute = jest.spyOn(db, 'execute').mockImplementation((async () => {
       pendingStarted.resolve();
       await pendingWrite.promise;
       events.push('write');
-      return { rows: [] } as never;
-    });
+      return { rows: [] };
+    }) as unknown as typeof db.execute);
 
     const completed = syncOpenRouterModels(
       [catalogModel(preferredId), catalogModel(ordinaryId), catalogModel()],
@@ -341,6 +341,31 @@ describe('syncOpenRouterModels with PostgreSQL', () => {
       benchmarks,
       inputModalities: ['text', 'image'],
       openrouterData: catalogModel(additionalId),
+    });
+  });
+
+  it('coalesces malformed input modalities instead of failing the batched update', async () => {
+    const preferred = await insertTestModelStats({ openrouterId: preferredId });
+    const ordinary = await insertTestModelStats({ openrouterId: ordinaryId });
+    const malformed = {
+      ...catalogModel(preferredId),
+      architecture: {
+        ...catalogModel(preferredId).architecture,
+        input_modalities: 'text,image' as unknown as string[],
+      },
+    };
+
+    const result = await syncOpenRouterModels(
+      [malformed, catalogModel(ordinaryId)],
+      [preferredId, ordinaryId]
+    );
+
+    expect(result.updatedModels).toEqual([preferredId, ordinaryId]);
+    const storedPreferred = await readModel(preferredId);
+    expect(storedPreferred).toMatchObject({ id: preferred.id, inputModalities: null });
+    expect(await readModel(ordinaryId)).toMatchObject({
+      id: ordinary.id,
+      inputModalities: ['text', 'image'],
     });
   });
 

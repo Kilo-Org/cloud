@@ -1,9 +1,10 @@
 import { UTS_FIRST_PARTY_CLIENTS, type UtsEnvironment } from '@kilocode/uts-contracts';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../../audit/write';
 import { endBrowserSessionsOf, endDeviceGrantsOf } from '../../bff/session-end';
 import { type UtsDb, type WaitUntil, withIdentityStore } from '../../db/client';
 import {
+  accounts,
   authorizationCodes,
   backchannelLogoutTokens,
   browserSessions,
@@ -11,13 +12,16 @@ import {
   deviceSessions,
   gatePasses,
   refreshGrants,
+  revocations,
+  sandboxGrants,
+  sessionIngestRuntimeParents,
   signInMethods,
   thirdPartyGrantFamilies,
 } from '../../db/schema';
 import type { Env, UtsConfig } from '../../env';
 import { identityStoreBinding } from '../../grants/binding';
 import { revokeFirstPartyGrants, revokeThirdPartyFamilies } from '../../grants/end';
-import { FeedEntriesSchema } from '../../revocation/entries';
+import { FeedEntriesSchema, grantFeedExpiry } from '../../revocation/entries';
 import { feedPublisher } from '../../revocation/publish';
 import { feedEntriesOfTransaction, verifiedFeedEntries } from '../../revocation/store';
 import { lockSubject } from '../../subjects/authority-locks';
@@ -275,6 +279,54 @@ export async function applyBackchannelLogout(
           selectedSsoActivation: null,
         })
         .where(and(eq(deviceCodes.accountId, accountId), eq(deviceCodes.status, 'approved')));
+
+      // End active session-ingest runtime parents and publish each parent's `runtime_lease` entry
+      // so live runtime tokens cannot keep verifying.
+      const endedParents = await tx
+        .update(sessionIngestRuntimeParents)
+        .set({ endedAt: now })
+        .where(
+          and(
+            eq(sessionIngestRuntimeParents.accountId, accountId),
+            isNull(sessionIngestRuntimeParents.endedAt)
+          )
+        )
+        .returning({ id: sessionIngestRuntimeParents.id });
+      if (endedParents.length !== 0) {
+        await tx.execute(sql`
+          INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
+          SELECT 'runtime_lease'::uts.revocation_kind, id, ${grantFeedExpiry}
+          FROM unnest(${sql.param(endedParents.map(row => row.id))}::text[]) AS ids(id)
+          ON CONFLICT (kind, subject_id) DO NOTHING
+        `);
+      }
+
+      // Ending an active sandbox grant fires `sandbox_grants_feed_end`, which publishes its
+      // `sandbox_grant` feed entry and closes runtime-handle minting and verification.
+      await tx
+        .update(sandboxGrants)
+        .set({ status: 'ended', endedAt: now })
+        .where(and(eq(sandboxGrants.accountId, accountId), eq(sandboxGrants.status, 'active')));
+
+      // A user logout also advances the account's revocation cutoff and publishes the matching
+      // `subject` feed entry so tokens issued before this logout cannot verify or refresh.
+      const {
+        rows: [{ cutoff }],
+      } = await tx.execute<{ cutoff: string }>(sql`
+        INSERT INTO ${revocations} (kind, subject_id, revoked_before, feed_expires_at)
+        VALUES ('subject', ${accountId}, clock_timestamp(), now() + interval '70 minutes')
+        ON CONFLICT (kind, subject_id) DO UPDATE SET
+          revoked_before = CASE WHEN ${revocations.revokedAt} = now() THEN ${revocations.revokedBefore}
+            ELSE greatest(${revocations.revokedBefore}, excluded.revoked_before) END,
+          revoked_at = now(),
+          feed_expires_at = greatest(${revocations.feedExpiresAt}, excluded.feed_expires_at)
+        RETURNING revoked_before::text AS cutoff
+      `);
+      if (cutoff === undefined) throw new Error('subject revocation upsert returned no cutoff');
+      await tx
+        .update(accounts)
+        .set({ revokedBefore: cutoff, updatedAt: now })
+        .where(eq(accounts.id, accountId));
     }
   }
 

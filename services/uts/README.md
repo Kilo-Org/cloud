@@ -2046,7 +2046,8 @@ ends only browser and device sessions bound to `(provider_issuer, provider_clien
 (checking `sub` ownership when also present; an unknown `sid` never triggers user logout). A token
 with `sub` and no `sid` ends every browser session, device session, and active third-party grant
 family of the matching OpenAI account(s), denies all approved device codes (`status = 'denied'`),
-and deletes issued first-party native authorization codes. Valid tokens
+deletes issued first-party native authorization codes, ends active session-ingest runtime parents
+and sandbox grants, and advances the account's subject revocation cutoff. Valid tokens
 answer `200` (`Cache-Control: no-store`); invalid requests answer `400` without diagnostics (rate
 limited to 30 refusals/minute per anonymized IP per isolate); JWKS, store, or feed outages answer
 `503` with `Retry-After`.

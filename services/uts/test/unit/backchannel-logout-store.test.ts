@@ -46,6 +46,7 @@ type Statement = {
   table: string;
   text: string;
   params?: unknown[];
+  setColumns?: string[];
 };
 type SelectResult = { match: RegExp; rows: Record<string, unknown>[] };
 type UpdateResult = { rows?: unknown[]; rowCount?: number };
@@ -53,6 +54,7 @@ type UpdateResult = { rows?: unknown[]; rowCount?: number };
 const state = {
   statements: [] as Statement[],
   selects: [] as SelectResult[],
+  executeSelects: [] as SelectResult[],
   updates: new Map<string, UpdateResult>(),
   audits: [] as AuditWrite[],
 };
@@ -71,6 +73,7 @@ function token(overrides: Partial<VerifiedLogoutToken> = {}): VerifiedLogoutToke
 beforeEach(() => {
   state.statements.length = 0;
   state.selects.length = 0;
+  state.executeSelects.length = 0;
   state.updates.clear();
   state.audits.length = 0;
   for (const mock of Object.values(mocks)) mock.mockReset();
@@ -100,7 +103,8 @@ function fakeTx() {
       text: compiled.sql,
       params: compiled.params,
     });
-    return { rows: [], rowCount: 0 } as never;
+    const rows = state.executeSelects.find(entry => entry.match.test(compiled.sql))?.rows ?? [];
+    return { rows, rowCount: rows.length } as never;
   };
 
   const select = () => {
@@ -142,8 +146,10 @@ function fakeTx() {
   const update = (table: unknown) => {
     const name = String(getTableName(table as never));
     let where = '';
+    let setColumns: string[] = [];
     const builder = {
-      set() {
+      set(values: Record<string, unknown>) {
+        setColumns = Object.keys(values);
         return builder;
       },
       where(condition: SQL) {
@@ -157,7 +163,7 @@ function fakeTx() {
         onFulfilled?: (value: unknown) => Result,
         onRejected?: (reason: unknown) => unknown
       ) {
-        state.statements.push({ kind: 'update', table: name, text: where });
+        state.statements.push({ kind: 'update', table: name, text: where, setColumns });
         const configured = state.updates.get(name);
         const value =
           configured?.rows !== undefined
@@ -339,6 +345,63 @@ describe('backchannel logout session revocation', () => {
     const many = await run(12);
 
     expect(many).toBe(baseline);
+  });
+
+  it('revokes runtime parents, sandbox grants, and the subject cutoff on user logout', async () => {
+    state.selects.push(
+      { match: /sign_in_methods/, rows: [{ accountId: 'acct-a' }] },
+      { match: /accounts/, rows: [{ id: 'acct-a' }] }
+    );
+    state.updates.set('browser_sessions', { rows: [] });
+    state.updates.set('session_ingest_runtime_parents', { rows: [{ id: 'parent-1' }] });
+    state.updates.set('sandbox_grants', { rows: [] });
+    state.executeSelects.push({
+      match: /AS cutoff/,
+      rows: [{ cutoff: '2026-12-20T00:00:00.000Z' }],
+    });
+    const { tx } = fakeTx();
+
+    const result = await applyBackchannelLogout(
+      tx,
+      'development',
+      token({ sub: 'openai-subject', sid: undefined })
+    );
+
+    expect(result).toMatchObject({
+      outcome: 'applied',
+      scope: 'user',
+      accounts: 1,
+      feedEntries: [],
+    });
+    expect(
+      state.statements.find(
+        statement =>
+          statement.kind === 'update' && statement.table === 'session_ingest_runtime_parents'
+      )?.setColumns
+    ).toEqual(['endedAt']);
+    const runtimeLeaseFeed = state.statements.find(
+      statement => statement.kind === 'execute' && statement.text.includes('runtime_lease')
+    );
+    expect(runtimeLeaseFeed).toBeDefined();
+    expect(JSON.stringify(runtimeLeaseFeed?.params)).toContain('parent-1');
+    expect(
+      state.statements.find(
+        statement => statement.kind === 'update' && statement.table === 'sandbox_grants'
+      )?.setColumns
+    ).toEqual(['status', 'endedAt']);
+    expect(
+      state.statements.some(
+        statement =>
+          statement.kind === 'execute' &&
+          statement.text.includes("'subject'") &&
+          statement.params?.includes('acct-a')
+      )
+    ).toBe(true);
+    expect(
+      state.statements.find(
+        statement => statement.kind === 'update' && statement.table === 'accounts'
+      )?.setColumns
+    ).toEqual(['revokedBefore', 'updatedAt']);
   });
 
   it('does not widen an unknown sub with a sid to user logout', async () => {

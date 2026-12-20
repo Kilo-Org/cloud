@@ -464,6 +464,59 @@ describe('direct BYOK model lists in catalog mode', () => {
 });
 
 describe('findDirectByokCatalogModels', () => {
+  test('batches cold provider model-list reads into one query', async () => {
+    const { readDb } = jest.requireMock<{ readDb: { select?: jest.Mock } }>(
+      '@kilocode/web-shared/lib/drizzle'
+    );
+    const originalSelect = readDb.select;
+    const limit = jest.fn();
+    const where = jest.fn(() =>
+      Object.assign(
+        Promise.resolve([
+          {
+            provider_id: 'chutes-byok',
+            models: [mockModel('chutes-model', 'moonshotai/kimi-k2.6')],
+          },
+          {
+            provider_id: 'synthetic',
+            models: [mockModel('synthetic-model', 'moonshotai/kimi-k2.6')],
+          },
+        ]),
+        { limit }
+      )
+    );
+    const from = jest.fn(() => ({ where }));
+    const select = jest.fn(() => ({ from }));
+    readDb.select = select;
+
+    try {
+      const { cachedDirectByokModelList } = await import('./model-list');
+      const chutes = {
+        ...mockProvider('chutes-byok', 'chutes-models-dev', []),
+        models: cachedDirectByokModelList('chutes-byok'),
+      } as DirectByokProvider;
+      const synthetic = {
+        ...mockProvider('synthetic', 'synthetic-models-dev', []),
+        models: cachedDirectByokModelList('synthetic'),
+      } as DirectByokProvider;
+
+      const results = await findDirectByokCatalogModels('moonshotai/kimi-k2.6', [
+        chutes,
+        synthetic,
+      ]);
+
+      expect(select).toHaveBeenCalledTimes(1);
+      expect(limit).not.toHaveBeenCalled();
+      expect(results.map(({ provider, model }) => [provider.id, model.id])).toEqual([
+        ['chutes-byok', 'chutes-model'],
+        ['synthetic', 'synthetic-model'],
+      ]);
+    } finally {
+      if (originalSelect === undefined) delete readDb.select;
+      else readDb.select = originalSelect;
+    }
+  });
+
   test('returns the primary model of each supporting provider in provider order', async () => {
     const found = await findDirectByokCatalogModels('moonshotai/kimi-k2.6');
 

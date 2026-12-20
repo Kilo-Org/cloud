@@ -507,8 +507,8 @@ describe('production queued accounting eligibility', () => {
     expect(result?.status).toBe('recorded');
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(publisher.enqueueUsage).toHaveBeenCalledTimes(1);
-    expect(db.transaction).toHaveBeenCalledTimes(1);
-    expect(writer).not.toHaveBeenCalled();
+    expect(db.transaction).not.toHaveBeenCalled();
+    expect(writer).toHaveBeenCalledTimes(1);
   });
 
   test.each(['publisher_not_configured', 'registration_failed'])(
@@ -860,8 +860,8 @@ describe('production queued transport details', () => {
       const bodies = jest.mocked(fetch).mock.calls.map(([, init]) => init?.body);
       expect(new Set(bodies).size).toBe(1);
       expect(publisher.enqueueUsage).toHaveBeenCalledTimes(1);
-      expect(writer).not.toHaveBeenCalled();
-      expect(db.transaction).toHaveBeenCalledTimes(status === 202 ? 0 : 1);
+      expect(writer).toHaveBeenCalledTimes(status === 202 ? 0 : 1);
+      expect(db.transaction).not.toHaveBeenCalled();
       expect(lifetime.errors).toEqual([]);
     }
   );

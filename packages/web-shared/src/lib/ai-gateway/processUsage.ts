@@ -557,7 +557,9 @@ async function logMicrodollarUsageWithTransport(
         outcome.reason === 'http_403' ||
         outcome.reason === 'http_503')
     ) {
-      // The queue confirmed it rejected the event, so no speculative delivery is in flight.
+      // Direct write is idempotent on the `core.id` primary key (ON CONFLICT DO NOTHING) and
+      // Bouncer outbox deduplicates on the same usage id, so falling back on 401/403/503
+      // recovers dropped billing even if a retried 503 raced with an earlier attempt.
       console.warn('usage accounting queue rejected publication; falling back to direct write', {
         usageId: core.id,
         execution_region: getVercelExecutionRegion(),

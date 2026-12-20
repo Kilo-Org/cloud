@@ -968,10 +968,10 @@ These kilocode-side rules hold these policies to what they name:
   what makes it mean those branches, and the policy's ref and workflow pins hold each policy to its
   own branch.
 - `publish.yml`'s `release-push` job is the only job that may declare `environment: release-commit-push`,
-  and `package-managers` and `jetbrains-pin` are the only jobs that may declare `environment: release-keys`.
+  and `package-managers`, `jetbrains-pin` and `cloud-cli-pin` are the only jobs that may declare `environment: release-keys`.
   `release-commit-push` is the single mandatory two-person environment approval gate (`cloud-codeowners`,
   `prevent_self_review: true`) for `publish.yml`: every publishing job in `release` (`publish`) and
-  `release-keys` (`package-managers`, `jetbrains-pin`) transitively requires `needs: release-push` in
+  `release-keys` (`package-managers`, `jetbrains-pin`, `cloud-cli-pin`) transitively requires `needs: release-push` in
   the same `workflow_dispatch` run on `main` (only the read-only `oidc-check` diagnostic job declares
   `release` without depending on `release-push`). Each job in `release-commit-push` or `release-keys`
   may run only SHA-pinned GitHub-org actions, repository code and runtimes pinned by version and digest:

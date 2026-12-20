@@ -1,4 +1,4 @@
-# kilocode release: the `package-managers` and `jetbrains-pin` jobs of publish.yml
+# kilocode release: the `package-managers`, `jetbrains-pin` and `cloud-cli-pin` jobs of publish.yml
 # in the protected `release-keys` environment (kilocode CI design 6). The AUR key bundle and
 # short-lived Kilo Maintainer installation tokens (`release-push` uses ci-kilocode-release-push).
 # legacySubject: Kilo-Org/kilocode still issues the default subject (npm/cli#9969); see
@@ -25,6 +25,7 @@ dynamic:
     repositories:
       - Kilo-Org/kilocode
       - Kilo-Org/homebrew-tap
+      - Kilo-Org/cloud
     permissions:
       contents: write
       pull_requests: write

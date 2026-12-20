@@ -41,7 +41,7 @@ const EXPECTED: Expected[] = [
       {
         grant: 'github-app-token',
         installation: 'kilo-maintainer',
-        repositories: ['Kilo-Org/kilocode', 'Kilo-Org/homebrew-tap'],
+        repositories: ['Kilo-Org/kilocode', 'Kilo-Org/homebrew-tap', 'Kilo-Org/cloud'],
         permissions: { contents: 'write', pull_requests: 'write' },
         maxPerHour: 6,
         maxPerRun: 6,

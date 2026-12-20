@@ -2276,7 +2276,8 @@
         "installation": "kilo-maintainer",
         "repositories": [
           "Kilo-Org/kilocode",
-          "Kilo-Org/homebrew-tap"
+          "Kilo-Org/homebrew-tap",
+          "Kilo-Org/cloud"
         ],
         "permissions": {
           "contents": "write",

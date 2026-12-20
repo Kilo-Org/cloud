@@ -193,7 +193,9 @@ const worktreeReviewQuoteSchema = z
       .array(worktreeReviewQuoteLineSchema)
       .min(1)
       .max(MAX_WORKTREE_REVIEW_SELECTION_LINES)
-      .refine(lines => lines.slice(0, -1).every(line => line.text.endsWith('\n'))),
+      .refine(lines =>
+        lines.every((line, index) => index === lines.length - 1 || line.text.endsWith('\n'))
+      ),
   })
   .strict();
 
@@ -238,9 +240,23 @@ export const worktreeReviewPayloadSchema = z
  */
 function utf8ByteLength(value: string): number {
   let bytes = 0;
-  for (const char of value) {
-    const code = char.codePointAt(0) ?? 0;
-    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x1_00_00 ? 3 : 4;
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && index + 1 < value.length) {
+      const next = value.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        index += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
   }
   return bytes;
 }
@@ -263,6 +279,39 @@ export function getWorktreeReviewRangeError(range: WorktreeReviewRange): string 
 }
 
 /**
+ * The byte length and range of a set of quote lines, computed in one pass
+ * without intermediate arrays.
+ */
+function summarizeWorktreeReviewQuote(
+  lines: readonly WorktreeReviewQuoteLine[]
+): { bytes: number; range: WorktreeReviewRange } | undefined {
+  if (lines.length === 0) return undefined;
+  let bytes = 0;
+  let hasAddition = false;
+  let additionStart = Infinity;
+  let additionEnd = -Infinity;
+  let deletionStart = Infinity;
+  let deletionEnd = -Infinity;
+  for (const line of lines) {
+    bytes += utf8ByteLength(line.text);
+    if (line.kind === 'deletion') {
+      if (line.lineNumber < deletionStart) deletionStart = line.lineNumber;
+      if (line.lineNumber > deletionEnd) deletionEnd = line.lineNumber;
+    } else {
+      hasAddition = true;
+      if (line.lineNumber < additionStart) additionStart = line.lineNumber;
+      if (line.lineNumber > additionEnd) additionEnd = line.lineNumber;
+    }
+  }
+  return {
+    bytes,
+    range: hasAddition
+      ? { side: 'additions', startLine: additionStart, endLine: additionEnd }
+      : { side: 'deletions', startLine: deletionStart, endLine: deletionEnd },
+  };
+}
+
+/**
  * The range a set of quote lines spans: the addition side when the selection
  * holds any non-deletion line, so a context line anchors to the new file, the
  * same side the diff row shows.
@@ -270,14 +319,7 @@ export function getWorktreeReviewRangeError(range: WorktreeReviewRange): string 
 export function deriveWorktreeReviewRange(
   lines: readonly WorktreeReviewQuoteLine[]
 ): WorktreeReviewRange | undefined {
-  if (lines.length === 0) return undefined;
-  const additions = lines.filter(line => line.kind !== 'deletion');
-  const selected = additions.length > 0 ? additions : lines;
-  return {
-    side: additions.length > 0 ? 'additions' : 'deletions',
-    startLine: Math.min(...selected.map(line => line.lineNumber)),
-    endLine: Math.max(...selected.map(line => line.lineNumber)),
-  };
+  return summarizeWorktreeReviewQuote(lines)?.range;
 }
 
 export function getWorktreeReviewAnchorError(anchor: WorktreeReviewAnchor): string | undefined {
@@ -290,19 +332,17 @@ export function getWorktreeReviewAnchorError(anchor: WorktreeReviewAnchor): stri
   if (!worktreeReviewQuoteSchema.safeParse(anchor.quote).success) {
     return 'The selected lines are not fully available in this saved diff.';
   }
-  let bytes = 0;
-  for (const line of anchor.quote.lines) {
-    bytes += utf8ByteLength(line.text);
-    if (bytes > MAX_WORKTREE_REVIEW_QUOTE_BYTES) {
-      return `The selected text exceeds the ${MAX_WORKTREE_REVIEW_QUOTE_BYTES}-byte review limit.`;
-    }
+  const quote = summarizeWorktreeReviewQuote(anchor.quote.lines);
+  if (!quote) {
+    return 'The selected lines are not fully available in this saved diff.';
   }
-  const range = deriveWorktreeReviewRange(anchor.quote.lines);
+  if (quote.bytes > MAX_WORKTREE_REVIEW_QUOTE_BYTES) {
+    return `The selected text exceeds the ${MAX_WORKTREE_REVIEW_QUOTE_BYTES}-byte review limit.`;
+  }
   if (
-    !range ||
-    range.side !== anchor.range.side ||
-    range.startLine !== anchor.range.startLine ||
-    range.endLine !== anchor.range.endLine
+    quote.range.side !== anchor.range.side ||
+    quote.range.startLine !== anchor.range.startLine ||
+    quote.range.endLine !== anchor.range.endLine
   ) {
     return 'The selected lines are not fully available in this saved diff.';
   }
@@ -342,8 +382,8 @@ export function getWorktreeReviewCommentsError(
 }
 
 export function sameWorktreeReviewScope(
-  left: Pick<WorktreeReviewCapture, 'userId' | 'organizationId' | 'workspaceScope'>,
-  right: Pick<WorktreeReviewCapture, 'userId' | 'organizationId' | 'workspaceScope'>
+  left: { userId: string; organizationId?: string | undefined; workspaceScope: string },
+  right: { userId: string; organizationId?: string | undefined; workspaceScope: string }
 ): boolean {
   return (
     left.userId === right.userId &&
@@ -458,6 +498,60 @@ export function removeWorktreeReviewComment(
 }
 
 /**
+ * Reads a serialized review back into its comments. The payload schema is
+ * validated once, then the remaining semantic invariants are checked in a
+ * single pass.
+ */
+export function parseWorktreeReviewMessage(text: string): ParsedWorktreeReview | null {
+  if (!text.startsWith(`${WORKTREE_REVIEW_PROMPT_INTRO}\n\n`)) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(text.slice(WORKTREE_REVIEW_PROMPT_INTRO.length + 2));
+  } catch {
+    return null;
+  }
+  const parsed = worktreeReviewPayloadSchema.safeParse(value);
+  if (!parsed.success) return null;
+  const first = parsed.data.comments[0];
+  const ids = new Set<string>();
+  const comments: WorktreeReviewComment[] = [];
+  for (const comment of parsed.data.comments) {
+    if (comment.id.trim().length === 0 || ids.has(comment.id)) return null;
+    ids.add(comment.id);
+    if (comment.text.trim().length === 0) return null;
+    if (comment.anchor.range.endLine < comment.anchor.range.startLine) return null;
+    const quote = summarizeWorktreeReviewQuote(comment.anchor.quote.lines);
+    if (!quote || quote.bytes > MAX_WORKTREE_REVIEW_QUOTE_BYTES) return null;
+    if (
+      quote.range.side !== comment.anchor.range.side ||
+      quote.range.startLine !== comment.anchor.range.startLine ||
+      quote.range.endLine !== comment.anchor.range.endLine
+    ) {
+      return null;
+    }
+    if (
+      first !== undefined &&
+      !sameWorktreeReviewScope(first.anchor.capture, comment.anchor.capture)
+    ) {
+      return null;
+    }
+    comments.push({
+      id: comment.id,
+      anchor: {
+        ...comment.anchor,
+        capture: {
+          ...comment.anchor.capture,
+          organizationId: comment.anchor.capture.organizationId,
+        },
+      },
+      text: comment.text,
+    });
+  }
+  const overall = parsed.data.overall?.trim() || undefined;
+  return { overall, comments };
+}
+
+/**
  * The review as one message: the intro, a blank line, and the payload as
  * pretty-printed JSON. Every app that sends a review renders it through this
  * function so the web chat always recognises the message it wrote.
@@ -487,9 +581,6 @@ export function serializeWorktreeReview(
       text: comment.text,
     })),
   };
-  if (!worktreeReviewPayloadSchema.safeParse(payload).success) {
-    return { ok: false, error: 'This review cannot be sent. Remove or shorten the comments.' };
-  }
   // The payload is JSON; the envelope's own characters are constant.
   const message = `${WORKTREE_REVIEW_PROMPT_INTRO}\n\n${JSON.stringify(payload, null, 2)}`;
   if (message.length > MAX_WORKTREE_REVIEW_PROMPT_LENGTH) {

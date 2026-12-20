@@ -453,10 +453,12 @@ export function openPinnedDirectory(root: string, input: string, maxDepth = 64):
   }
 }
 
-/** Opens a child directory relative to a pinned parent without following symlinks. */
-export function openPinnedDirectoryAt(parentFd: number, name: string): number | null {
+export type PinnedOpenResult = { ok: true; fd: number } | { ok: false; code: string | null };
+
+/** Opens a child directory relative to a pinned parent, retaining the errno on failure. */
+export function openPinnedDirectoryAtResult(parentFd: number, name: string): PinnedOpenResult {
   const libc = loadLibc();
-  if (libc === null) return null;
+  if (libc === null) return { ok: false, code: null };
   const flags = flagsForArch();
   const fd = libc.openat(
     parentFd,
@@ -464,13 +466,20 @@ export function openPinnedDirectoryAt(parentFd: number, name: string): number | 
     O_RDONLY | flags.O_DIRECTORY | flags.O_NOFOLLOW | flags.O_CLOEXEC,
     0
   );
-  return fd >= 0 ? fd : null;
+  if (fd >= 0) return { ok: true, fd };
+  return { ok: false, code: errnoCode(libc.errno()) };
 }
 
-/** Opens a regular-or-other file relative to a pinned parent without following symlinks. */
-export function openPinnedFileAt(parentFd: number, name: string): number | null {
+/** Opens a child directory relative to a pinned parent without following symlinks. */
+export function openPinnedDirectoryAt(parentFd: number, name: string): number | null {
+  const result = openPinnedDirectoryAtResult(parentFd, name);
+  return result.ok ? result.fd : null;
+}
+
+/** Opens a file relative to a pinned parent, retaining the errno on failure. */
+export function openPinnedFileAtResult(parentFd: number, name: string): PinnedOpenResult {
   const libc = loadLibc();
-  if (libc === null) return null;
+  if (libc === null) return { ok: false, code: null };
   const flags = flagsForArch();
   const fd = libc.openat(
     parentFd,
@@ -478,7 +487,54 @@ export function openPinnedFileAt(parentFd: number, name: string): number | null 
     O_RDONLY | flags.O_NOFOLLOW | flags.O_NONBLOCK | flags.O_CLOEXEC,
     0
   );
-  return fd >= 0 ? fd : null;
+  if (fd >= 0) return { ok: true, fd };
+  return { ok: false, code: errnoCode(libc.errno()) };
+}
+
+/** Opens a regular-or-other file relative to a pinned parent without following symlinks. */
+export function openPinnedFileAt(parentFd: number, name: string): number | null {
+  const result = openPinnedFileAtResult(parentFd, name);
+  return result.ok ? result.fd : null;
+}
+
+export type PinnedStatResult = { ok: true; stat: Stats } | { ok: false; code: string | null };
+
+/**
+ * Stats one child relative to a pinned parent without following a final
+ * symlink. Uses the metadata-only `*at` probe so links, FIFOs, sockets, and
+ * other special files are classified without opening them for reading.
+ */
+export function lstatPinnedChildAt(parentFd: number, name: string): PinnedStatResult {
+  const libc = loadLibc();
+  if (libc === null) return { ok: false, code: null };
+  const flags = flagsForArch();
+  const probe = libc.openat(parentFd, cstring(name), probeOpenFlags(flags), 0);
+  if (probe >= 0) {
+    try {
+      return { ok: true, stat: fs.fstatSync(probe) };
+    } finally {
+      closePinnedDescriptor(probe);
+    }
+  }
+  return { ok: false, code: errnoCode(libc.errno()) };
+}
+
+export type PinnedReadlinkResult =
+  | { ok: true; target: Buffer }
+  | { ok: false; code: string | null };
+
+/** Reads a symlink target relative to a pinned parent. */
+export function readlinkPinnedAt(parentFd: number, name: string): PinnedReadlinkResult {
+  const libc = loadLibc();
+  if (libc === null) return { ok: false, code: null };
+  let size = 256;
+  for (;;) {
+    const buffer = Buffer.allocUnsafe(size);
+    const length = libc.readlinkat(parentFd, cstring(name), buffer, size);
+    if (length < 0) return { ok: false, code: errnoCode(libc.errno()) };
+    if (length < size || size >= 65536) return { ok: true, target: buffer.subarray(0, length) };
+    size *= 2;
+  }
 }
 
 export function closePinnedDescriptor(fd: number): void {

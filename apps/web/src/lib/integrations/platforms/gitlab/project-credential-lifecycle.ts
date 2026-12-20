@@ -57,9 +57,13 @@ export function readProjectRevocationStatus(error: unknown): number | undefined 
   return undefined;
 }
 
-function projectTokenMap(metadata: Readonly<Record<string, unknown>>): Record<string, unknown> {
+function projectTokenMap(
+  metadata: Readonly<Record<string, unknown>>
+): Record<string, unknown> | null {
   const value = metadata.project_tokens;
-  return typeof value === 'object' && value !== null && !Array.isArray(value) ? { ...value } : {};
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
 }
 
 async function deleteProjectTokenMetadataEntry(
@@ -68,8 +72,10 @@ async function deleteProjectTokenMetadataEntry(
 ): Promise<void> {
   await mutateGitLabMetadataInTransaction(tx, input.integrationId, currentMetadata => {
     const projectTokens = projectTokenMap(currentMetadata);
-    delete projectTokens[input.projectId];
-    return { set: { project_tokens: projectTokens } };
+    if (!projectTokens || !Object.hasOwn(projectTokens, input.projectId)) return null;
+    const remaining = { ...projectTokens };
+    delete remaining[input.projectId];
+    return { set: { project_tokens: remaining } };
   });
 }
 

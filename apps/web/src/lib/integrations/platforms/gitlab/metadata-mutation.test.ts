@@ -3,7 +3,7 @@ import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { mutateGitLabMetadataInTransaction } from './metadata-mutation';
 
 function createTransactionHarness(initialMetadata: Record<string, unknown>) {
-  const store = { metadata: initialMetadata };
+  const store = { metadata: initialMetadata, updates: 0 };
   let lockTail = Promise.resolve();
 
   async function transaction<T>(callback: (tx: DrizzleTransaction) => Promise<T>): Promise<T> {
@@ -28,6 +28,7 @@ function createTransactionHarness(initialMetadata: Record<string, unknown>) {
         set: ({ metadata }: { metadata: Record<string, unknown> }) => ({
           where: async () => {
             store.metadata = metadata;
+            store.updates += 1;
           },
         }),
       }),
@@ -65,6 +66,18 @@ describe('mutateGitLabMetadataInTransaction', () => {
       webhook_secret: 'new-webhook-secret',
       gitlab_instance_url: 'https://gitlab.example.com',
     });
+  });
+
+  it('skips the update when the patch callback returns null', async () => {
+    const { store, transaction } = createTransactionHarness({ auth_type: 'oauth' });
+
+    const result = await transaction(tx =>
+      mutateGitLabMetadataInTransaction(tx, 'integration-1', () => null)
+    );
+
+    expect(result).toEqual({ auth_type: 'oauth' });
+    expect(store.metadata).toEqual({ auth_type: 'oauth' });
+    expect(store.updates).toBe(0);
   });
 
   it('keeps an explicitly deleted secret absent during a later unrelated mutation', async () => {

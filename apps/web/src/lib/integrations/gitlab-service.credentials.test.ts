@@ -1908,7 +1908,7 @@ describe('GitLab encrypted credential persistence', () => {
       .where(eq(platform_integrations.id, connected.integration.id));
 
     expect(projectCredentials.map(credential => credential.provider_resource_id)).toEqual(['43']);
-    expect(updatedIntegration.metadata).toEqual(expect.objectContaining({ project_tokens: {} }));
+    expect(updatedIntegration.metadata).not.toHaveProperty('project_tokens');
   });
 
   it.each([
@@ -1971,7 +1971,7 @@ describe('GitLab encrypted credential persistence', () => {
         provider_metadata: expect.objectContaining({ providerCredentialId: '888' }),
       })
     );
-    expect(updatedIntegration.metadata).toEqual(expect.objectContaining({ project_tokens: {} }));
+    expect(updatedIntegration.metadata).not.toHaveProperty('project_tokens');
   });
 
   it.each([
@@ -2124,7 +2124,7 @@ describe('GitLab encrypted credential persistence', () => {
 
     expect(credentials).toHaveLength(1);
     expect(credentials[0].provider_resource_id).toBeNull();
-    expect(updatedIntegration.metadata).toEqual(expect.objectContaining({ project_tokens: {} }));
+    expect(updatedIntegration.metadata).not.toHaveProperty('project_tokens');
   });
 
   it('keeps the stored project credential when GitLab does not settle the revocation', async () => {
@@ -2760,7 +2760,6 @@ describe('GitLab encrypted credential persistence', () => {
       expect.objectContaining({
         webhook_secret: expect.any(String),
         configured_webhooks: configuredWebhooks,
-        project_tokens: {},
       })
     );
   });
@@ -2847,9 +2846,7 @@ describe('GitLab encrypted credential persistence', () => {
 
     expect(mockRevokeProjectAccessToken).toHaveBeenCalledTimes(2);
     expect(credentials).toEqual([]);
-    expect(disconnectedIntegration.metadata).toEqual(
-      expect.objectContaining({ project_tokens: {} })
-    );
+    expect(disconnectedIntegration.metadata).not.toHaveProperty('project_tokens');
   });
 
   it('counts a project whose stored handles another attempt settled as settled', async () => {
@@ -3362,7 +3359,7 @@ describe('GitLab encrypted credential persistence', () => {
       }),
     ]);
     expect(reconnected.integration_status).toBe('active');
-    expect(reconnected.metadata).toEqual(expect.objectContaining({ project_tokens: {} }));
+    expect(reconnected.metadata).not.toHaveProperty('project_tokens');
   });
 
   it('keeps a project token a reconnect cannot settle and still connects', async () => {

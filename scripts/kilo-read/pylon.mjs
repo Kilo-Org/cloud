@@ -6,6 +6,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 const PYLON_USAGE = [
   'kilo-read pylon search [--days N] [--time-field created_at|updated_at] [--cursor <cursor>] [--limit N] [--json|--table]',
+  'kilo-read pylon get <issue-id> [--json|--table]',
   'kilo-read pylon messages <issue-id> [--cursor <cursor>] [--limit N] [--json|--table]',
 ];
 
@@ -21,6 +22,7 @@ const PYLON_OPTIONS = {
 };
 
 const SEARCH_ONLY_FLAGS = ['days', 'time-field'];
+const GET_DISALLOWED_FLAGS = ['days', 'time-field', 'cursor', 'limit'];
 // Mirrors `PylonCursorSchema` in `packages/sts-contracts`.
 const CURSOR_PATTERN = /^[A-Za-z0-9+/=_~.%-]{1,1024}$/;
 
@@ -29,7 +31,7 @@ export function parsePylonArgs(args, defaultOrigin, nowMs = Date.now()) {
     options: PYLON_OPTIONS,
   });
   const [input, ...ids] = positionals;
-  if (input !== 'search' && input !== 'messages') {
+  if (input !== 'search' && input !== 'get' && input !== 'messages') {
     throw new Error(`Specify a Pylon subcommand:\n${PYLON_USAGE.join('\n')}`);
   }
   if (values.json && values.table) {
@@ -37,7 +39,13 @@ export function parsePylonArgs(args, defaultOrigin, nowMs = Date.now()) {
   }
   const params = {};
   if (values.cursor !== undefined) params.cursor = values.cursor;
-  if (input === 'search') {
+  if (input === 'get') {
+    for (const flag of GET_DISALLOWED_FLAGS) {
+      if (values[flag] !== undefined) throw new Error(`Unknown option for pylon get: --${flag}`);
+    }
+    if (ids.length !== 1) throw new Error('pylon get requires exactly one <issue-id>');
+    params.issueId = ids[0];
+  } else if (input === 'search') {
     if (ids.length !== 0) throw new Error('pylon search takes no positional arguments');
     const days =
       values.days === undefined ? 7 : integerOption(values.days, 'days', { min: 1, max: 35 });
@@ -80,17 +88,26 @@ export const PYLON_COMMANDS = {
     clientTimeoutMs: () => 45_000,
     parseArgs: parsePylonArgs,
     async run(opts, client, stdout, { formatTable }) {
-      const search = opts.input === 'search';
-      const body = await client.post(
-        search ? '/v1/pylon/issues/search' : '/v1/pylon/issues/messages',
-        opts.params
-      );
+      const path =
+        opts.input === 'search'
+          ? '/v1/pylon/issues/search'
+          : opts.input === 'get'
+            ? '/v1/pylon/issues/get'
+            : '/v1/pylon/issues/messages';
+      const body = await client.post(path, opts.params);
       if (opts.format === 'json') {
         stdout.write(`${stringifyForDisplay(body, stdout)}\n`);
         return;
       }
-      const columns = search ? ISSUE_COLUMNS : MESSAGE_COLUMNS;
-      const rows = (search ? body.issues : body.messages) ?? [];
+      const columns = opts.input === 'messages' ? MESSAGE_COLUMNS : ISSUE_COLUMNS;
+      const rows =
+        opts.input === 'search'
+          ? (body.issues ?? [])
+          : opts.input === 'get'
+            ? body.issue
+              ? [body.issue]
+              : []
+            : (body.messages ?? []);
       stdout.write(
         `${formatTable(
           columns.map(name => ({ name })),

@@ -1,9 +1,11 @@
 import {
   INTERNAL_READ_PROXY_PATHS,
   PylonCursorSchema,
+  PylonIssuesGetRequestSchema,
   PylonIssuesMessagesRequestSchema,
   PylonIssuesSearchRequestSchema,
   type InternalReadProxyOperation,
+  type PylonIssuesGetRequest,
   type PylonIssuesMessagesRequest,
   type PylonIssuesSearchRequest,
 } from '@kilocode/sts-contracts';
@@ -12,13 +14,18 @@ import type { ProxyRoute, ProxyRouteDefinition, RouteAuditMetadata } from '../ro
 import { sha256Hex } from '../token-ledger';
 import { utf8ByteLength } from '../upstream';
 import {
+  PYLON_ISSUE_UPSTREAM_MAX_BYTES,
   PYLON_MESSAGES_UPSTREAM_MAX_BYTES,
   PYLON_SEARCH_UPSTREAM_MAX_BYTES,
   connectPylon,
 } from './client';
-import { projectPylonIssues, projectPylonMessages } from './project';
+import { projectPylonIssue, projectPylonIssues, projectPylonMessages } from './project';
 
 type PylonOperation = InternalReadProxyOperation<'pylon'>;
+
+const IssueResponseSchema = z.object({
+  data: z.unknown(),
+});
 
 const PageResponseSchema = z.object({
   data: z.array(z.unknown()),
@@ -62,10 +69,17 @@ function searchPreview(body: PylonIssuesSearchRequest): string[] {
   return preview;
 }
 
-function messagesPreview(body: PylonIssuesMessagesRequest): string[] {
+function safeAuditIssueId(issueId: string): string {
   // The schema admits only UUIDs and issue numbers; anything else is never recorded raw.
-  const issueId = /^[0-9a-f-]{1,36}$/i.test(body.issueId) ? body.issueId : '?';
-  const preview = [`issueId=${issueId}`, `limit=${body.limit}`];
+  return /^[0-9a-f-]{1,36}$/i.test(issueId) ? issueId : '?';
+}
+
+function issuePreview(body: PylonIssuesGetRequest): string[] {
+  return [`issueId=${safeAuditIssueId(body.issueId)}`];
+}
+
+function messagesPreview(body: PylonIssuesMessagesRequest): string[] {
+  const preview = [`issueId=${safeAuditIssueId(body.issueId)}`, `limit=${body.limit}`];
   if (body.cursor !== undefined) preview.push('cursor=?');
   return preview;
 }
@@ -118,6 +132,38 @@ export function pylonRoutes(
           ),
       }),
     ],
+    [
+      INTERNAL_READ_PROXY_PATHS.pylonIssuesGet,
+      defineRoute({
+        service: 'pylon',
+        operation: 'issues.get',
+        bodySchema: PylonIssuesGetRequestSchema,
+        invalidBodyMessage: 'invalid Pylon issues.get body',
+        buildAuditMetadata: body => pylonAuditMetadata('issues.get', issuePreview(body), body),
+        connect: (env, deps, body, waitUntil) =>
+          connectPylon(
+            env,
+            deps,
+            waitUntil,
+            {
+              method: 'GET',
+              path: `/issues/${encodeURIComponent(body.issueId)}`,
+            },
+            PYLON_ISSUE_UPSTREAM_MAX_BYTES,
+            (value, durationMs) => {
+              const parsed = IssueResponseSchema.safeParse(value);
+              if (!parsed.success) return null;
+              const issue = projectPylonIssue(parsed.data.data);
+              if (issue === null) return null;
+              return {
+                result: { status: 'ok', durationMs, issue },
+                rowCount: 1,
+              };
+            }
+          ),
+      }),
+    ],
+
     [
       INTERNAL_READ_PROXY_PATHS.pylonIssuesMessages,
       defineRoute({

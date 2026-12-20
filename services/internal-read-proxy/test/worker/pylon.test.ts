@@ -572,6 +572,40 @@ describe('Pylon read routes (kwf-scanner workload)', () => {
     });
   });
 
+  it('fetches a single issue by number or UUID, projects it, and drops identifying fields', async () => {
+    const fetchUpstream = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        data: rawIssue({
+          id: ISSUE_UUID,
+          number: 29604,
+          title: 'Billing issue for jane@customer.example.com',
+          body_html: '<p>See https://app.usepylon.com/issues/29604 and cus_Nf0aBcD1234xyz</p>',
+        }),
+      })
+    );
+    const proxy = await setup(fetchUpstream);
+    const res = await proxy.post(PATHS.pylonIssuesGet, { issueId: '29604' });
+    expect(res.status).toBe(200);
+    expect(InternalReadProxyPylonResultSchema.safeParse(res.body).success).toBe(true);
+    expect(res.body.issue).toMatchObject({
+      id: ISSUE_UUID,
+      number: 29604,
+      title: 'Billing issue for [email]',
+      bodyText: 'See [pylon-url] and [stripe-id]',
+    });
+    for (const leaked of ['jane@', 'usepylon.com', 'cus_Nf0aBcD1234xyz', 'requester', 'account']) {
+      expect(res.text).not.toContain(leaked);
+    }
+    const url = upstreamUrl(fetchUpstream);
+    expect(url.href).toBe('https://api.usepylon.com/issues/29604');
+    expect(fetchUpstream.mock.calls[0]?.[1]?.method).toBe('GET');
+    const events = await queryAudit(proxy.jti);
+    expect(events.map(e => e.data.attributes.requestPreview)).toEqual([
+      'issues.get issueId=29604',
+      'issues.get issueId=29604',
+    ]);
+  });
+
   it('pages messages: forwards the cursor and returns the next one', async () => {
     const fetchUpstream = vi.fn<typeof fetch>(async () =>
       Response.json({
@@ -664,6 +698,8 @@ describe('Pylon read routes (kwf-scanner workload)', () => {
     [PATHS.pylonIssuesSearch, { ...SEARCH_BODY, limit: 201 }],
     [PATHS.pylonIssuesSearch, { ...SEARCH_BODY, cursor: 'not a cursor' }],
     [PATHS.pylonIssuesSearch, { ...SEARCH_BODY, filter: { field: 'requester' } }],
+    [PATHS.pylonIssuesGet, { issueId: '../accounts' }],
+    [PATHS.pylonIssuesGet, { issueId: '42', extra: true }],
     [PATHS.pylonIssuesMessages, { issueId: '../accounts' }],
     [PATHS.pylonIssuesMessages, { issueId: '42', limit: 101 }],
   ])('refuses an invalid body before any upstream call: %s %j', async (path, body) => {
@@ -701,6 +737,13 @@ describe('Pylon read routes (kwf-scanner workload)', () => {
     );
     const bad = await malformed.post(PATHS.pylonIssuesSearch, SEARCH_BODY);
     expect(bad.body).toMatchObject({ status: 'unavailable' });
+
+    const malformedGet = await setup(
+      vi.fn<typeof fetch>(async () => Response.json({ data: { id: 'x', title: 'no number' } }))
+    );
+    expect((await malformedGet.post(PATHS.pylonIssuesGet, { issueId: '4321' })).body).toMatchObject({
+      status: 'unavailable',
+    });
 
     const notJson = await setup(vi.fn<typeof fetch>(async () => new Response('<html>')));
     expect((await notJson.post(PATHS.pylonIssuesSearch, SEARCH_BODY)).body).toMatchObject({
@@ -747,6 +790,7 @@ describe('Pylon read routes (kwf-scanner workload)', () => {
       const proxy = await setup(fetchUpstream, { verifier: stsVerifier(options) });
       for (const [path, body] of [
         [PATHS.pylonIssuesSearch, SEARCH_BODY],
+        [PATHS.pylonIssuesGet, { issueId: '4321' }],
         [PATHS.pylonIssuesMessages, { issueId: '4321' }],
       ] as const) {
         const res = await proxy.post(path, body);

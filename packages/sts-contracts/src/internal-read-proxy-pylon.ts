@@ -61,6 +61,11 @@ export const PylonIssuesSearchRequestSchema = z
   });
 export type PylonIssuesSearchRequest = z.infer<typeof PylonIssuesSearchRequestSchema>;
 
+export const PylonIssuesGetRequestSchema = z.strictObject({
+  issueId: PylonIssueIdSchema,
+});
+export type PylonIssuesGetRequest = z.infer<typeof PylonIssuesGetRequestSchema>;
+
 export const PylonIssuesMessagesRequestSchema = z.strictObject({
   issueId: PylonIssueIdSchema,
   limit: z
@@ -110,6 +115,10 @@ export const PylonIssuesSearchOkSchema = z.strictObject({
   nextCursor: PylonCursorSchema.nullable(),
   issues: z.array(PylonIssueProjectionSchema),
 });
+export const PylonIssuesGetOkSchema = z.strictObject({
+  ...Ok,
+  issue: PylonIssueProjectionSchema,
+});
 export const PylonIssuesMessagesOkSchema = z.strictObject({
   ...Ok,
   nextCursor: PylonCursorSchema.nullable(),
@@ -118,6 +127,7 @@ export const PylonIssuesMessagesOkSchema = z.strictObject({
 
 export const InternalReadProxyPylonResultSchema = z.union([
   PylonIssuesSearchOkSchema,
+  PylonIssuesGetOkSchema,
   PylonIssuesMessagesOkSchema,
   InternalReadProxyServiceErrorSchema,
 ]);

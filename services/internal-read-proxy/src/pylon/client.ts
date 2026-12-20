@@ -24,6 +24,7 @@ const PYLON_API_BASE = 'https://api.usepylon.com';
 export const PYLON_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 /** Upstream read caps: raw HTML bodies and dropped fields far exceed the projected answer. */
 export const PYLON_SEARCH_UPSTREAM_MAX_BYTES = 8 * 1024 * 1024;
+export const PYLON_ISSUE_UPSTREAM_MAX_BYTES = 1 * 1024 * 1024;
 export const PYLON_MESSAGES_UPSTREAM_MAX_BYTES = 4 * 1024 * 1024;
 const PYLON_TIMEOUT_MS = 15_000;
 const decoder = new TextDecoder();

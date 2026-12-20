@@ -48,7 +48,7 @@ them as CLI flags.
 | `sentry` | `KILO_READ_SENTRY_TOKEN` | `sentry` | `/v1/sentry/projects/list`, `/v1/sentry/issues/list`, `/v1/sentry/issues/get`, `/v1/sentry/issues/events`, `/v1/sentry/events/get`, `/v1/sentry/releases/get` |
 | `r2` | `KILO_READ_R2_TOKEN` | `r2` | `/v1/r2/list`, `/v1/r2/head`, `/v1/r2/get` |
 | `analytics-engine` | `KILO_READ_ANALYTICS_ENGINE_TOKEN` | `ae` | `/v1/analytics-engine/sql` |
-| `pylon` | `KILO_READ_PYLON_TOKEN` | `pylon` | `/v1/pylon/issues/search`, `/v1/pylon/issues/messages` |
+| `pylon` | `KILO_READ_PYLON_TOKEN` | `pylon` | `/v1/pylon/issues/search`, `/v1/pylon/issues/get`, `/v1/pylon/issues/messages` |
 | `posthog` | `KILO_READ_POSTHOG_TOKEN` | `posthog` | `/v1/posthog/flags/list`, `/v1/posthog/flags/get`, `/v1/posthog/flags/status`, `/v1/posthog/flags/dependents`, `/v1/posthog/flags/scheduled-changes` |
 
 `posthog` reads feature-flag metadata from one server-pinned PostHog project. Responses are
@@ -65,6 +65,7 @@ node scripts/kilo-read.mjs sentry projects
 node scripts/kilo-read.mjs r2 ls cloud-agent-runtime --limit 10
 node scripts/kilo-read.mjs ae "SHOW TABLES"
 node scripts/kilo-read.mjs pylon search --days 7
+node scripts/kilo-read.mjs pylon get <issue-id>
 node scripts/kilo-read.mjs posthog flags --active STALE
 ```
 

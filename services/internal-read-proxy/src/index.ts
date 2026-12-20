@@ -157,6 +157,7 @@ const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
   ...(
     [
       INTERNAL_READ_PROXY_PATHS.pylonIssuesSearch,
+      INTERNAL_READ_PROXY_PATHS.pylonIssuesGet,
       INTERNAL_READ_PROXY_PATHS.pylonIssuesMessages,
     ] as const
   ).map((path): readonly [string, WorkloadDataRoute] => [

@@ -3,6 +3,7 @@ import {
   organization_memberships,
   organization_sso_domains,
   organizations,
+  uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { TRPCError } from '@trpc/server';
 import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
@@ -58,6 +59,30 @@ export function domainAuthorityFromClaims(
 
 const parentOrganizations = alias(organizations, 'sso_policy_parent_organizations');
 
+function domainClaimProjection() {
+  return {
+    id: organizations.id,
+    domain: organization_sso_domains.domain,
+    matchedDomain: sql<string>`lower(${organization_sso_domains.domain})`,
+    parentOrganizationId: organizations.parent_organization_id,
+    workosOrganizationId: organizations.external_org_id,
+  };
+}
+
+function liveDomainClaimPredicate(domains: readonly string[]) {
+  return and(
+    inArray(organization_sso_domains.domain, [...domains]),
+    isNull(organizations.deleted_at)
+  );
+}
+
+function organizationStreamVersionJoin() {
+  return and(
+    eq(uts_web_authority_versions.stream, 'organization'),
+    sql`${uts_web_authority_versions.subject} = ${organizations.id}::text`
+  );
+}
+
 /**
  * The live organization claims for each of the given normalized domains. A
  * domain is unique in `organization_sso_domains`, so it normally maps to one
@@ -73,18 +98,10 @@ async function loadLiveDomainAuthorities(
   }
 
   return dbOrTx
-    .select({
-      id: organizations.id,
-      domain: organization_sso_domains.domain,
-      matchedDomain: sql<string>`lower(${organization_sso_domains.domain})`,
-      parentOrganizationId: organizations.parent_organization_id,
-      workosOrganizationId: organizations.external_org_id,
-    })
+    .select(domainClaimProjection())
     .from(organization_sso_domains)
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
-    .where(
-      and(inArray(organization_sso_domains.domain, [...domains]), isNull(organizations.deleted_at))
-    );
+    .where(liveDomainClaimPredicate(domains));
 }
 
 async function resolveAuthorityForNormalizedDomain(
@@ -110,6 +127,79 @@ export async function resolveSsoAuthorityForDomain(
   }
 
   return resolveAuthorityForNormalizedDomain(normalizedDomain, tx ?? db);
+}
+
+export type SsoDomainAuthoritySnapshot =
+  | { status: 'not_required'; domain: string }
+  | {
+      status: 'misconfigured';
+      domain: string;
+      reason: 'ambiguous_domain' | 'conflicting_child_policy';
+    }
+  | {
+      status: 'required';
+      domain: string;
+      sourceOrganizationId: string;
+      workosOrganizationId: string | null;
+      orgName: string;
+      organizationAuthorityVersion: number;
+    };
+
+/**
+ * The domain authority decision together with the source organization's live name and
+ * organization-stream authority version, read in ONE primary statement. A single SQL statement
+ * reads one MVCC snapshot, so the policy and the version fence the same organization state
+ * without a transaction. Invalid domains take no database statement.
+ */
+export async function resolveSsoAuthoritySnapshotForDomain(
+  domain: string,
+  dbOrTx: DrizzleConnection = db
+): Promise<SsoDomainAuthoritySnapshot> {
+  const normalizedDomain = normalizeSsoDomain(domain);
+  if (!normalizedDomain) {
+    return { status: 'not_required', domain: domain.trim().toLowerCase() };
+  }
+
+  const rows = await dbOrTx
+    .select({
+      ...domainClaimProjection(),
+      orgName: organizations.name,
+      sourceVersion: uts_web_authority_versions.source_version,
+    })
+    .from(organization_sso_domains)
+    .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
+    .leftJoin(uts_web_authority_versions, organizationStreamVersionJoin())
+    .where(liveDomainClaimPredicate([normalizedDomain]));
+
+  const claims: SsoAuthorityRow[] = rows.map(row => ({
+    id: row.id,
+    domain: row.domain,
+    matchedDomain: row.matchedDomain,
+    parentOrganizationId: row.parentOrganizationId,
+    workosOrganizationId: row.workosOrganizationId,
+  }));
+  // Bucket by PostgreSQL's own lowercase, matching `resolveSsoAuthoritiesForDomains`.
+  const matches = claims.filter(claim => claim.matchedDomain === normalizedDomain);
+  const authority = domainAuthorityFromClaims(normalizedDomain, matches);
+  if (authority.status === 'not_required') {
+    return { status: 'not_required', domain: normalizedDomain };
+  }
+  if (authority.status === 'misconfigured') {
+    if (authority.reason === 'invalid_domain') {
+      return { status: 'not_required', domain: normalizedDomain };
+    }
+    return { status: 'misconfigured', domain: normalizedDomain, reason: authority.reason };
+  }
+  const sourceRow = rows.find(row => row.id === authority.sourceOrganizationId);
+  if (sourceRow === undefined) throw new Error('Missing SSO domain source row');
+  return {
+    status: 'required',
+    domain: normalizedDomain,
+    sourceOrganizationId: authority.sourceOrganizationId,
+    workosOrganizationId: authority.workosOrganizationId,
+    orgName: sourceRow.orgName,
+    organizationAuthorityVersion: sourceRow.sourceVersion ?? 0,
+  };
 }
 
 /**

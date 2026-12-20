@@ -2310,13 +2310,11 @@ export async function syncOwner(params: {
       totalResult.staleRepos.push(...repoResult.staleRepos);
 
       if (repoResult.partial) {
-        if (partialRepo === null || partialRepo.repoFullName === selectedRepoFullName) {
-          partialRepo = {
-            repoFullName: selectedRepoFullName,
-            processedSourceIds: repoResult.processedSourceIds ?? [],
-            errors: (resumedPartialRepo?.errors ?? 0) + repoResult.errors,
-          };
-        }
+        partialRepo = {
+          repoFullName: selectedRepoFullName,
+          processedSourceIds: repoResult.processedSourceIds ?? [],
+          errors: (resumedPartialRepo?.errors ?? 0) + repoResult.errors,
+        };
         partiallyProcessedThisPass += repoResult.newlyProcessedCount ?? 0;
         exhaustedBudget = true;
         nextRepo = selectedRepoFullName;
@@ -2364,6 +2362,9 @@ export async function syncOwner(params: {
       });
       if (!firstError && error instanceof Error) {
         firstError = error;
+      }
+      if (resumedPartialRepo) {
+        partialRepo = null;
       }
       processedThisPass++;
     } finally {

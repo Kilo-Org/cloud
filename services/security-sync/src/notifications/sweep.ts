@@ -237,9 +237,11 @@ async function countPendingNotifications(
   }
   const ownerCondition = or(
     ...(organizationIds.length > 0
-      ? [inArray(security_findings.owned_by_organization_id, organizationIds)]
+      ? [sql`${security_findings.owned_by_organization_id} = ANY(${organizationIds}::text[])`]
       : []),
-    ...(userIds.length > 0 ? [inArray(security_findings.owned_by_user_id, userIds)] : [])
+    ...(userIds.length > 0
+      ? [sql`${security_findings.owned_by_user_id} = ANY(${userIds}::text[])`]
+      : [])
   );
   if (!ownerCondition) return 0;
   const result = await db.execute<{ count: number }>(sql`

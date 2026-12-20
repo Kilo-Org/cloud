@@ -6,6 +6,7 @@ import {
   AWS_EC2_ROOT_VOLUME_GIB,
   AWS_EC2_TAGS,
   awsEc2ByocConfigurationSchema,
+  awsEc2HostObjectKey,
   awsEc2ImageIdSchema,
   awsEc2InstanceIdSchema,
   awsEc2VolumeIdSchema,
@@ -138,8 +139,13 @@ export function awsEc2LaunchKey(workspace: AwsEc2Workspace): string {
 function hostObjectKey(workspace: AwsEc2Workspace, kind: 'launch' | 'stopped'): string {
   const { config, instanceId } = workspace;
   if (!instanceId) throw new ProviderCreationError('invalid_configuration');
-  const arn = `arn:aws:ec2:${config.region}:${config.roleArn.split(':')[4]}:instance/${instanceId}`;
-  return `kilo/${kind}/${arn}/${workspace.allocation.id}.json`;
+  return awsEc2HostObjectKey({
+    kind,
+    region: config.region,
+    accountId: config.roleArn.split(':')[4] ?? '',
+    instanceId,
+    allocationId: workspace.allocation.id,
+  });
 }
 
 /** A single sandbox DO owns this controller. Serialize all AWS mutations for its workspace. */

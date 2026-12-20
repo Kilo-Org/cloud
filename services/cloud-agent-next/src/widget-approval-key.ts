@@ -128,55 +128,76 @@ export async function readWidgetApprovalKey(
   };
 }
 
+/** Concurrent Session DO reads per batch wave, matching `/internal/streams/close`. */
+const WIDGET_APPROVAL_SESSION_CONCURRENCY = 8;
+
 /**
  * Batched form of `readWidgetApprovalKey`: one `resolveCurrentSessionsAccess`
  * call enforces user, organization scope and live SSO for every control-plane
  * session, then each session's pairing is checked and its Session DO read runs
- * in parallel. Results stay aligned with `request.sessions`; retired `agent_*`
- * sessions yield no identity (their pending set lives only in the wrapper).
- * Any access or pairing refusal rejects with FORBIDDEN before a DO is read.
+ * in waves of eight. Results stay aligned with `request.sessions`; retired
+ * `agent_*` sessions yield no identity (their pending set lives only in the
+ * wrapper). Any access or pairing refusal rejects with FORBIDDEN before a DO is
+ * read; a failed DO read yields no identity for that entry without discarding
+ * the other sessions' identities.
  */
 export async function readWidgetApprovalKeys(
   env: Pick<Env, 'HYPERDRIVE' | 'SANDBOX_SESSION'>,
   request: WidgetApprovalKeysRequest
 ): Promise<WidgetApproval[]> {
   const none = (): WidgetApproval => ({ approvalKey: null, command: null });
-  const controlSessions = request.sessions.filter(session =>
-    isControlSession(session.cloudAgentSessionId)
-  );
+  const controlSessions = request.sessions
+    .map((session, index) => ({ session, index }))
+    .filter(({ session }) => isControlSession(session.cloudAgentSessionId));
   if (controlSessions.length === 0) return request.sessions.map(none);
 
   const accessible = await resolveCurrentSessionsAccess({
     env,
     kiloUserId: request.userId,
-    cloudAgentSessionIds: [...new Set(controlSessions.map(s => s.cloudAgentSessionId))],
+    cloudAgentSessionIds: [
+      ...new Set(controlSessions.map(({ session }) => session.cloudAgentSessionId)),
+    ],
     expectedOrganizationId: request.organizationId,
   });
-  for (const session of controlSessions) {
+  for (const { session } of controlSessions) {
     const access = accessible.get(session.cloudAgentSessionId);
     if (access === undefined || access.kiloSessionId !== session.kiloSessionId) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
     }
   }
 
-  return Promise.all(
-    request.sessions.map(async session => {
-      if (!isControlSession(session.cloudAgentSessionId)) return none();
-      const pending = pendingPermissionsSchema.parse(
-        await Promise.resolve(
-          getSandboxSessionStub(
-            env,
-            request.userId,
-            session.cloudAgentSessionId
-          ).getPendingInteractions()
-        )
-      );
-      const permission = oldestPermission(pending.permissions);
-      if (permission === null) return none();
-      return {
-        approvalKey: await widgetApprovalKey(session.kiloSessionId, permission.id),
-        command: permission.command,
-      };
-    })
-  );
+  const approvals = request.sessions.map(none);
+  for (
+    let offset = 0;
+    offset < controlSessions.length;
+    offset += WIDGET_APPROVAL_SESSION_CONCURRENCY
+  ) {
+    await Promise.all(
+      controlSessions
+        .slice(offset, offset + WIDGET_APPROVAL_SESSION_CONCURRENCY)
+        .map(async ({ session, index }) => {
+          try {
+            const pending = pendingPermissionsSchema.parse(
+              await Promise.resolve(
+                getSandboxSessionStub(
+                  env,
+                  request.userId,
+                  session.cloudAgentSessionId
+                ).getPendingInteractions()
+              )
+            );
+            const permission = oldestPermission(pending.permissions);
+            if (permission === null) return;
+            approvals[index] = {
+              approvalKey: await widgetApprovalKey(session.kiloSessionId, permission.id),
+              command: permission.command,
+            };
+          } catch {
+            // One session's failed DO read or malformed pending set must not
+            // discard the identities of the other sessions in the batch.
+          }
+        })
+    );
+  }
+  return approvals;
 }

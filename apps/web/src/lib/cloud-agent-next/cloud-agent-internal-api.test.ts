@@ -281,6 +281,7 @@ describe('readCloudAgentWidgetApprovalKeys', () => {
 
   afterEach(() => {
     global.fetch = originalFetch;
+    jest.useRealTimers();
   });
 
   function respond(response: Response) {
@@ -360,5 +361,181 @@ describe('readCloudAgentWidgetApprovalKeys', () => {
     await expect(readCloudAgentWidgetApprovalKeys(input)).rejects.toThrow(
       'Cloud Agent widget approval keys response size mismatch'
     );
+  });
+
+  it('chunks more than 200 sessions into capped Worker requests', async () => {
+    const manySessions = Array.from({ length: 201 }, (_, index) => ({
+      kiloSessionId: `ses_${String(index).padStart(24, '0')}`,
+      cloudAgentSessionId: `workspace_${String(index).padStart(8, '0')}`,
+    }));
+    const fetchMock = jest
+      .fn<Promise<Response>, [RequestInfo | URL, RequestInit?]>()
+      .mockImplementation(async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as {
+          sessions: { kiloSessionId: string }[];
+        };
+        return new Response(
+          JSON.stringify({
+            approvals: body.sessions.map(session => ({
+              approvalKey: key,
+              command: session.kiloSessionId,
+            })),
+          })
+        );
+      });
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const approvals = await readCloudAgentWidgetApprovalKeys({
+      userId: 'usr_1',
+      organizationId: null,
+      sessions: manySessions,
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const sent = fetchMock.mock.calls.map(call => {
+      const body = JSON.parse(String(call[1]?.body)) as {
+        sessions: { kiloSessionId: string }[];
+      };
+      return body.sessions.length;
+    });
+    expect(sent).toEqual([200, 1]);
+    expect(approvals).toHaveLength(201);
+    expect(approvals.map(approval => approval.command)).toEqual(
+      manySessions.map(session => session.kiloSessionId)
+    );
+  });
+
+  it('keeps the identities of a chunk that succeeded', async () => {
+    const manySessions = Array.from({ length: 201 }, (_, index) => ({
+      kiloSessionId: `ses_${String(index).padStart(24, '0')}`,
+      cloudAgentSessionId: `workspace_${String(index).padStart(8, '0')}`,
+    }));
+    const fetchMock = jest
+      .fn<Promise<Response>, [RequestInfo | URL, RequestInit?]>()
+      .mockResolvedValueOnce(new Response('Session access denied', { status: 403 }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ approvals: [{ approvalKey: key, command: 'last' }] }))
+      );
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const approvals = await readCloudAgentWidgetApprovalKeys({
+      userId: 'usr_1',
+      organizationId: null,
+      sessions: manySessions,
+    });
+
+    expect(approvals).toHaveLength(201);
+    expect(approvals.slice(0, 200)).toEqual(
+      Array.from({ length: 200 }, () => ({ approvalKey: null, command: null }))
+    );
+    expect(approvals[200]).toEqual({ approvalKey: key, command: 'last' });
+  });
+
+  it('bounds concurrent single-session requests when the batch route is missing', async () => {
+    const manySessions = Array.from({ length: 9 }, (_, index) => ({
+      kiloSessionId: `ses_${String(index).padStart(24, '0')}`,
+      cloudAgentSessionId: `workspace_${String(index).padStart(8, '0')}`,
+    }));
+    const held = Array.from({ length: 8 }, () => Promise.withResolvers<Response>());
+    const singleBodies: { kiloSessionId: string }[] = [];
+    const fetchMock = jest
+      .fn<Promise<Response>, [RequestInfo | URL, RequestInit?]>()
+      .mockImplementation(async (url, init) => {
+        if (String(url).endsWith('/internal/widgets/approval-keys')) {
+          return new Response('not found', { status: 404 });
+        }
+        const body = JSON.parse(String(init?.body)) as { kiloSessionId: string };
+        const index = singleBodies.length;
+        singleBodies.push(body);
+        if (index < held.length) return held[index]!.promise;
+        return new Response(JSON.stringify({ approvalKey: key, command: body.kiloSessionId }));
+      });
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const resultPromise = readCloudAgentWidgetApprovalKeys({
+      userId: 'usr_1',
+      organizationId: null,
+      sessions: manySessions,
+    });
+    for (let tick = 0; tick < 10 && singleBodies.length < 8; tick += 1) {
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    expect(singleBodies).toHaveLength(8);
+    for (const item of held) {
+      item.resolve(new Response(JSON.stringify({ approvalKey: key, command: 'wave one' })));
+    }
+    const approvals = await resultPromise;
+
+    expect(singleBodies).toHaveLength(9);
+    expect(approvals).toHaveLength(9);
+    expect(approvals[8]).toEqual({
+      approvalKey: key,
+      command: manySessions[8]!.kiloSessionId,
+    });
+  });
+
+  it('mints the fallback credential once for the whole batch', async () => {
+    let reads = 0;
+    installServerSecretRead(async () => {
+      reads += 1;
+      return 'sts-delivered-secret';
+    });
+    const fetchMock = jest
+      .fn<Promise<Response>, [RequestInfo | URL, RequestInit?]>()
+      .mockImplementation(async (url, init) => {
+        expect(init?.headers).toMatchObject({ 'x-internal-api-key': 'sts-delivered-secret' });
+        if (String(url).endsWith('/internal/widgets/approval-keys')) {
+          return new Response('not found', { status: 404 });
+        }
+        return new Response(JSON.stringify({ approvalKey: key, command: null }));
+      });
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    try {
+      await expect(readCloudAgentWidgetApprovalKeys(input)).resolves.toEqual([
+        { approvalKey: key, command: null },
+        { approvalKey: key, command: null },
+      ]);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = undefined;
+    }
+    expect(reads).toBe(1);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps the batch deadline across the 404 fallback', async () => {
+    jest.useFakeTimers();
+    let fallbackSignal: AbortSignal | undefined;
+    const fetchMock = jest
+      .fn<Promise<Response>, [RequestInfo | URL, RequestInit?]>()
+      .mockImplementation((url, init) => {
+        if (String(url).endsWith('/internal/widgets/approval-keys')) {
+          return new Promise(resolve => {
+            setTimeout(() => resolve(new Response('not found', { status: 404 })), 1_000);
+          });
+        }
+        fallbackSignal = init?.signal ?? undefined;
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+        });
+      });
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const outcome = readCloudAgentWidgetApprovalKeys({
+      userId: 'usr_1',
+      organizationId: null,
+      sessions: [sessions[0]!],
+    }).catch((error: unknown) => error);
+    await jest.advanceTimersByTimeAsync(1_000);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(fallbackSignal).toBeDefined();
+    expect(fallbackSignal?.aborted).toBe(false);
+
+    await jest.advanceTimersByTimeAsync(499);
+    expect(fallbackSignal?.aborted).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(fallbackSignal?.aborted).toBe(true);
+    const error = await outcome;
+    expect((error as { name?: string }).name).toBe('TimeoutError');
   });
 });

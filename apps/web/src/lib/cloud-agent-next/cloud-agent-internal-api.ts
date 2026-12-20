@@ -68,33 +68,95 @@ export type CloudAgentWidgetApprovalKeyRequest = {
   cloudAgentSessionId: string;
 };
 
-async function sendWidgetApprovalRequest(
-  path: string,
-  body: unknown,
-  signal: AbortSignal | undefined
-): Promise<{ response: Response; readDeadlineAt: number }> {
-  const budget = AbortSignal.timeout(WIDGET_APPROVAL_KEY_BUDGET_MS);
-  const readDeadlineAt = Date.now() + WIDGET_APPROVAL_KEY_BUDGET_MS;
-  const deadline = signal ? AbortSignal.any([budget, signal]) : budget;
-  // Acquiring the service credential spends the same budget as the request.
-  deadline.throwIfAborted();
-  const auth = await untilAborted(
+/** Worker cap on the sessions named in one batched approval read. */
+const WIDGET_APPROVAL_KEYS_BATCH_LIMIT = 200;
+
+/** Concurrent single-session requests per 404 fallback wave. */
+const WIDGET_APPROVAL_KEY_FALLBACK_CONCURRENCY = 8;
+
+type WidgetApprovalAuth = Awaited<ReturnType<typeof cloudAgentInternalAuth>>;
+
+type WidgetApprovalBudget = {
+  signal: AbortSignal;
+  readDeadlineAt: number;
+  auth?: Promise<WidgetApprovalAuth>;
+  dispose: () => void;
+};
+
+function createWidgetApprovalBudget(signal: AbortSignal | undefined): WidgetApprovalBudget {
+  // An explicit controller (not AbortSignal.timeout) keeps the deadline on the
+  // same timer implementation the rest of the budget uses and lets the caller
+  // clear it as soon as the read settles.
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+  }, WIDGET_APPROVAL_KEY_BUDGET_MS);
+  return {
+    signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
+    readDeadlineAt: Date.now() + WIDGET_APPROVAL_KEY_BUDGET_MS,
+    dispose: () => clearTimeout(timer),
+  };
+}
+
+function widgetApprovalAuth(budget: WidgetApprovalBudget): Promise<WidgetApprovalAuth> {
+  budget.auth ??= untilAborted(
     cloudAgentInternalAuth(
       CLOUD_AGENT_NEXT_API_URL,
       STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ,
       true
     ),
-    deadline
+    budget.signal
   );
-  deadline.throwIfAborted();
-  const response = await fetchWithinBudget(`${CLOUD_AGENT_NEXT_API_URL}${path}`, {
+  return budget.auth;
+}
+
+const noWidgetApproval = (): CloudAgentWidgetApproval => ({
+  approvalKey: null,
+  command: null,
+});
+
+async function sendWidgetApprovalRequest(
+  path: string,
+  body: unknown,
+  budget: WidgetApprovalBudget
+): Promise<Response> {
+  // Acquiring the service credential spends the same budget as the request.
+  budget.signal.throwIfAborted();
+  const auth = await widgetApprovalAuth(budget);
+  budget.signal.throwIfAborted();
+  return fetchWithinBudget(`${CLOUD_AGENT_NEXT_API_URL}${path}`, {
     method: 'POST',
     ...auth,
     body: JSON.stringify(body),
     cache: 'no-store',
-    signal: deadline,
+    signal: budget.signal,
   });
-  return { response, readDeadlineAt };
+}
+
+async function readApprovalKeyWithinBudget(
+  input: {
+    userId: string;
+    organizationId: string | null;
+    kiloSessionId: string;
+    cloudAgentSessionId: string;
+  },
+  budget: WidgetApprovalBudget,
+  signal: AbortSignal | undefined
+): Promise<CloudAgentWidgetApproval> {
+  const response = await sendWidgetApprovalRequest('/internal/widgets/approval-key', input, budget);
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error(`Cloud Agent widget approval key failed: ${response.status}`);
+  }
+  const parsed = widgetApprovalKeyResponseSchema.parse(
+    await readJsonWithinBudget(
+      response,
+      budget.readDeadlineAt - Date.now(),
+      WIDGET_APPROVAL_KEY_BUDGET_MS,
+      signal
+    )
+  );
+  return { approvalKey: parsed.approvalKey, command: parsed.command ?? null };
 }
 
 /**
@@ -115,33 +177,89 @@ export async function readCloudAgentWidgetApprovalKey(
   },
   signal?: AbortSignal
 ): Promise<CloudAgentWidgetApproval> {
-  const { response, readDeadlineAt } = await sendWidgetApprovalRequest(
-    '/internal/widgets/approval-key',
-    input,
-    signal
+  const budget = createWidgetApprovalBudget(signal);
+  try {
+    return await readApprovalKeyWithinBudget(input, budget, signal);
+  } finally {
+    budget.dispose();
+  }
+}
+
+async function readApprovalKeysChunk(
+  scope: { userId: string; organizationId: string | null },
+  sessions: readonly CloudAgentWidgetApprovalKeyRequest[],
+  budget: WidgetApprovalBudget,
+  signal: AbortSignal | undefined
+): Promise<CloudAgentWidgetApproval[]> {
+  const response = await sendWidgetApprovalRequest(
+    '/internal/widgets/approval-keys',
+    { ...scope, sessions },
+    budget
   );
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined);
-    throw new Error(`Cloud Agent widget approval key failed: ${response.status}`);
+    if (response.status === 404) {
+      return readApprovalKeysFallback(scope, sessions, budget, signal);
+    }
+    throw new Error(`Cloud Agent widget approval keys failed: ${response.status}`);
   }
-  const parsed = widgetApprovalKeyResponseSchema.parse(
+  const parsed = widgetApprovalKeysResponseSchema.parse(
     await readJsonWithinBudget(
       response,
-      readDeadlineAt - Date.now(),
+      budget.readDeadlineAt - Date.now(),
       WIDGET_APPROVAL_KEY_BUDGET_MS,
       signal
     )
   );
-  return { approvalKey: parsed.approvalKey, command: parsed.command ?? null };
+  if (parsed.approvals.length !== sessions.length) {
+    throw new Error('Cloud Agent widget approval keys response size mismatch');
+  }
+  return parsed.approvals.map(approval => ({
+    approvalKey: approval.approvalKey,
+    command: approval.command ?? null,
+  }));
+}
+
+async function readApprovalKeysFallback(
+  scope: { userId: string; organizationId: string | null },
+  sessions: readonly CloudAgentWidgetApprovalKeyRequest[],
+  budget: WidgetApprovalBudget,
+  signal: AbortSignal | undefined
+): Promise<CloudAgentWidgetApproval[]> {
+  const approvals: CloudAgentWidgetApproval[] = [];
+  for (
+    let offset = 0;
+    offset < sessions.length;
+    offset += WIDGET_APPROVAL_KEY_FALLBACK_CONCURRENCY
+  ) {
+    const waveApprovals = await Promise.all(
+      sessions.slice(offset, offset + WIDGET_APPROVAL_KEY_FALLBACK_CONCURRENCY).map(session =>
+        readApprovalKeyWithinBudget(
+          {
+            userId: scope.userId,
+            organizationId: scope.organizationId,
+            kiloSessionId: session.kiloSessionId,
+            cloudAgentSessionId: session.cloudAgentSessionId,
+          },
+          budget,
+          signal
+        )
+      )
+    );
+    approvals.push(...waveApprovals);
+  }
+  return approvals;
 }
 
 /**
  * Batched form of `readCloudAgentWidgetApprovalKey`: resolves every waiting
- * permission session in one Worker request (one batched access check and
- * parallel DO reads) while preserving the input order. A 404 from an older
- * Worker deployment falls back to the per-session endpoint, so a rolling deploy
- * needs no ordering. Bounded, and throws on any other non-OK answer so the
- * caller can drop only the approval identity.
+ * permission session in chunked Worker requests of at most 200 sessions (one
+ * batched access check and wave-bounded DO reads each) while preserving the
+ * input order. A 404 from an older Worker deployment falls back to the
+ * per-session endpoint in waves, sharing the batch deadline and credential, so
+ * a rolling deploy needs no ordering. Bounded, and throws on any other non-OK
+ * answer so the caller can drop only the approval identity; an oversized read
+ * keeps the identities of the chunks that succeeded.
  */
 export async function readCloudAgentWidgetApprovalKeys(
   input: {
@@ -152,43 +270,29 @@ export async function readCloudAgentWidgetApprovalKeys(
   signal?: AbortSignal
 ): Promise<CloudAgentWidgetApproval[]> {
   if (input.sessions.length === 0) return [];
-  const { response, readDeadlineAt } = await sendWidgetApprovalRequest(
-    '/internal/widgets/approval-keys',
-    input,
-    signal
-  );
-  if (!response.ok) {
-    await response.body?.cancel().catch(() => undefined);
-    if (response.status === 404) {
-      return Promise.all(
-        input.sessions.map(session =>
-          readCloudAgentWidgetApprovalKey(
-            {
-              userId: input.userId,
-              organizationId: input.organizationId,
-              kiloSessionId: session.kiloSessionId,
-              cloudAgentSessionId: session.cloudAgentSessionId,
-            },
-            signal
-          )
-        )
-      );
+  const budget = createWidgetApprovalBudget(signal);
+  try {
+    const scope = { userId: input.userId, organizationId: input.organizationId };
+    if (input.sessions.length <= WIDGET_APPROVAL_KEYS_BATCH_LIMIT) {
+      return await readApprovalKeysChunk(scope, input.sessions, budget, signal);
     }
-    throw new Error(`Cloud Agent widget approval keys failed: ${response.status}`);
+    const approvals: CloudAgentWidgetApproval[] = [];
+    for (
+      let offset = 0;
+      offset < input.sessions.length;
+      offset += WIDGET_APPROVAL_KEYS_BATCH_LIMIT
+    ) {
+      const chunk = input.sessions.slice(offset, offset + WIDGET_APPROVAL_KEYS_BATCH_LIMIT);
+      try {
+        approvals.push(...(await readApprovalKeysChunk(scope, chunk, budget, signal)));
+      } catch (error) {
+        if (budget.signal.aborted) throw error;
+        // A failed chunk loses only its own identities; the other chunks keep theirs.
+        approvals.push(...chunk.map(noWidgetApproval));
+      }
+    }
+    return approvals;
+  } finally {
+    budget.dispose();
   }
-  const parsed = widgetApprovalKeysResponseSchema.parse(
-    await readJsonWithinBudget(
-      response,
-      readDeadlineAt - Date.now(),
-      WIDGET_APPROVAL_KEY_BUDGET_MS,
-      signal
-    )
-  );
-  if (parsed.approvals.length !== input.sessions.length) {
-    throw new Error('Cloud Agent widget approval keys response size mismatch');
-  }
-  return parsed.approvals.map(approval => ({
-    approvalKey: approval.approvalKey,
-    command: approval.command ?? null,
-  }));
 }

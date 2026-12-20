@@ -3073,6 +3073,84 @@ describe('server /internal/widgets/approval-keys', () => {
 
     expect(response.status).toBe(503);
   });
+
+  it('yields a null identity for a failed Session DO read without dropping the others', async () => {
+    const env = createEnv();
+    const pendingCalls: string[] = [];
+    env.SANDBOX_SESSION.idFromName.mockImplementation((name: string) =>
+      name.slice(name.indexOf(':') + 1)
+    );
+    env.SANDBOX_SESSION.get.mockImplementation((cloudId: string) => ({
+      getPendingInteractions: vi.fn(async () => {
+        pendingCalls.push(cloudId);
+        if (cloudId === cloudId1) throw new Error('Durable Object unavailable');
+        return { questions: [], permissions: [{ id: 'per_widget_2' }] };
+      }),
+    }));
+
+    const response = await fetchWorker(approvalKeysRequest(body), env);
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      approvals: [
+        { approvalKey: null, command: null },
+        { approvalKey: KEY_PER_WIDGET_2, command: null },
+      ],
+    });
+    expect(pendingCalls.sort()).toEqual([cloudId1, cloudId2].sort());
+  });
+
+  it('holds the ninth Session DO read until the first wave of eight finishes', async () => {
+    const cloudIds = Array.from(
+      { length: 9 },
+      (_, index) => `workspace_0000000${index}-0000-0000-0000-00000000000${index}`
+    );
+    const waveSessions = cloudIds.map(cloudAgentSessionId => ({
+      kiloSessionId,
+      cloudAgentSessionId,
+    }));
+    resolveCurrentSessionsAccessMock.mockResolvedValue(
+      new Map(
+        cloudIds.map(cloudAgentSessionId => [
+          cloudAgentSessionId,
+          { kiloSessionId, organizationId: 'org_1' },
+        ])
+      )
+    );
+    const held = Array.from({ length: 8 }, () =>
+      Promise.withResolvers<{ questions: unknown[]; permissions: unknown[] }>()
+    );
+    const calls: string[] = [];
+    const env = createEnv();
+    env.SANDBOX_SESSION.idFromName.mockImplementation((name: string) =>
+      name.slice(name.indexOf(':') + 1)
+    );
+    env.SANDBOX_SESSION.get.mockImplementation((cloudId: string) => ({
+      getPendingInteractions: vi.fn(() => {
+        const index = calls.length;
+        calls.push(cloudId);
+        if (index < held.length) return held[index]!.promise;
+        return Promise.resolve({ questions: [], permissions: [{ id: 'per_widget_1' }] });
+      }),
+    }));
+
+    const responsePromise = fetchWorker(
+      approvalKeysRequest({ ...body, sessions: waveSessions }),
+      env
+    );
+    await vi.waitFor(() => expect(calls).toHaveLength(8));
+    expect(calls).toHaveLength(8);
+    for (const item of held) {
+      item.resolve({ questions: [], permissions: [{ id: 'per_widget_1' }] });
+    }
+    const response = await responsePromise;
+
+    expect(response.status).toBe(200);
+    expect(calls).toHaveLength(9);
+    const parsed = (await response.json()) as { approvals: { approvalKey: string | null }[] };
+    expect(parsed.approvals).toHaveLength(9);
+    expect(parsed.approvals.every(approval => approval.approvalKey !== null)).toBe(true);
+  });
 });
 
 describe('server /sandbox-terminal', () => {

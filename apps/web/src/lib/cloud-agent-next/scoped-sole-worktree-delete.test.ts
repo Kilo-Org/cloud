@@ -253,6 +253,57 @@ describe('personal runtime control transport', () => {
     expect(legacy).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [
+      'an ended authority',
+      {
+        kind: 'ended',
+        authority: { family: 'uts', user_id: user.id, generation: browserSession.generation },
+      },
+    ],
+    [
+      'another generation',
+      {
+        kind: 'current',
+        authority: { family: 'uts', user_id: user.id, generation: randomUUID() },
+        credential: `${handle}.none`,
+      },
+    ],
+    [
+      'another handle',
+      {
+        kind: 'current',
+        authority: { family: 'uts', user_id: user.id, generation: browserSession.generation },
+        credential: `${'B'.repeat(43)}.none`,
+      },
+    ],
+  ] as const)('refuses personal runtime control for %s before the mint', async (_, authority) => {
+    mockReadAuthority.mockResolvedValue(authority);
+    const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
+    await expect(
+      controlPersonalRuntime(browser, operation, target, output, legacy)
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(mockRequestMint).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(legacy).not.toHaveBeenCalled();
+  });
+
+  it('refuses personal runtime control for a rotated pepper binding before the mint', async () => {
+    const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
+    await expect(
+      controlPersonalRuntime(
+        { ...browser, webSessionPepper: 'changed' },
+        operation,
+        target,
+        output,
+        legacy
+      )
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(mockRequestMint).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(legacy).not.toHaveBeenCalled();
+  });
+
   it('sends only the exact signed browser credential and target to the Worker', async () => {
     const token = await tokenWith({
       scope: controlScope,

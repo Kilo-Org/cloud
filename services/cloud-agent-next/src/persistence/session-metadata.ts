@@ -3,7 +3,6 @@ import { hostedGitHubRepositoriesSchema } from './hosted-github-repositories.js'
 import * as z from 'zod';
 import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
 import { RuntimeTokensSchema } from '@kilocode/worker-utils/runtime-authorization-contract';
-import { egressRequestSupported } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import {
   cloudAgentWorktreeIdSchema,
   sessionIdSchema as kiloSessionIdSchema,
@@ -22,6 +21,8 @@ import {
   type SandboxIdClass,
 } from '../sandbox-id.js';
 import {
+  isEgressEligibleSandbox,
+  isIsolatedSandboxPlacement,
   sandboxKindMatchesKey,
   sandboxKindSchema,
   type SandboxKind,
@@ -346,16 +347,6 @@ function sandboxIdentityMatchesAllocation(
     : classifySandboxId(sandboxId) === SANDBOX_ALLOCATION_ID_CLASS[allocation];
 }
 
-/** Vercel and Cloudflare Containers serve only a single-session sandbox. */
-function isIsolatedProviderWorkspace(workspace: {
-  sandboxId?: string;
-  sandboxKind?: SandboxKind;
-}): boolean {
-  return workspace.sandboxKind !== undefined
-    ? workspace.sandboxKind === 'isolated'
-    : workspace.sandboxId?.startsWith('ses-') === true;
-}
-
 const MetadataWorkspaceSchema = egressPolicySchema
   .safeExtend({
     sandboxId: SandboxIdSchema.optional(),
@@ -447,21 +438,24 @@ const MetadataWorkspaceSchema = egressPolicySchema
   })
   .refine(
     workspace =>
-      (workspace.egressMode !== 'allowlist' && workspace.egressAudit !== true) ||
-      (workspace.sandboxProvider !== undefined &&
-        egressRequestSupported(workspace.sandboxProvider, workspace) &&
-        isIsolatedProviderWorkspace(workspace) &&
-        workspace.sandboxRoute === undefined),
+      isEgressEligibleSandbox({
+        provider: workspace.sandboxProvider,
+        egressMode: workspace.egressMode,
+        egressAudit: workspace.egressAudit,
+        sandboxId: workspace.sandboxId,
+        sandboxKind: workspace.sandboxKind,
+        sandboxRoute: workspace.sandboxRoute,
+      }),
     'Egress policy requires an isolated sandbox whose provider enforces it'
   )
   .refine(
-    workspace => workspace.sandboxProvider !== 'vercel' || isIsolatedProviderWorkspace(workspace),
+    workspace => workspace.sandboxProvider !== 'vercel' || isIsolatedSandboxPlacement(workspace),
     'Vercel sandbox metadata requires an isolated sandbox'
   )
   .refine(
     workspace =>
       workspace.sandboxProvider !== 'cloudflare-containers' ||
-      isIsolatedProviderWorkspace(workspace) ||
+      isIsolatedSandboxPlacement(workspace) ||
       workspace.sandboxKind === 'code-review',
     'Cloudflare containers sandbox metadata requires an isolated sandbox'
   )

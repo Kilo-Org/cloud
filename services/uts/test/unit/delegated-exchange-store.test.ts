@@ -246,6 +246,20 @@ describe('delegated exchange statements', () => {
     expect(queries.some(query => /for update of "client"/.test(query.text))).toBe(false);
   });
 
+  it('skips the shared subject lock when the caller already holds it', async () => {
+    const { db, queries } = database(query =>
+      isGrantSelect(query) ? grantRows(liveGrant) : undefined
+    );
+    await expect(
+      exchangeDelegated(db, input, authority, undefined, undefined, { subjectLocked: true })
+    ).resolves.toMatchObject({ outcome: 'issued' });
+    expect(queries).toHaveLength(3);
+    expect(queries.some(isLock)).toBe(false);
+    expect(isGrantSelect(queries[0])).toBe(true);
+    expect(isRevocations(queries[1])).toBe(true);
+    expect(isAudit(queries[2])).toBe(true);
+  });
+
   it('does not probe organization fences on a personal exchange', async () => {
     const { db, queries } = database(query =>
       isGrantSelect(query) ? grantRows(liveGrant) : undefined

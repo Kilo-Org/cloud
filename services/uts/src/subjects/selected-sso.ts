@@ -128,14 +128,17 @@ export function authorityFenceSql(subject: string, authorityVersion: number | un
  * The subject's shared advisory lock, followed by its prepared hold and, when an
  * `authorityVersion` is present, the newer-operation check. The lock is a separate statement so
  * the table read takes a fresh `READ COMMITTED` snapshot strictly after acquiring it; both table
- * probes then run in one round trip. A contended lock refuses without reading either table.
+ * probes then run in one round trip. A contended lock refuses without reading either table. A
+ * caller that already holds the shared subject lock in this transaction passes `subjectLocked`
+ * and still runs the probes in their own statement.
  */
 async function authorityFenced(
   tx: UtsDb,
   subject: string,
-  authorityVersion: number | undefined
+  authorityVersion: number | undefined,
+  subjectLocked = false
 ): Promise<boolean> {
-  if (!(await tryLockSubjectShared(tx, subject))) return true;
+  if (!subjectLocked && !(await tryLockSubjectShared(tx, subject))) return true;
   const { rows } = await tx.execute<{ fenced: boolean }>(sql`
     SELECT (${authorityFenceSql(subject, authorityVersion)}) AS fenced
   `);
@@ -168,13 +171,15 @@ export async function lockSelectedOrgAuthority(
 export async function assertAuthorityFence(
   tx: UtsDb,
   subject: string,
-  answer: OrgAuthorityAnswer | null
+  answer: OrgAuthorityAnswer | null,
+  options: { subjectLocked?: boolean } = {}
 ) {
   if (
     await authorityFenced(
       tx,
       subject,
-      answer === null || answer.kind === 'unavailable' ? undefined : answer.authorityVersion
+      answer === null || answer.kind === 'unavailable' ? undefined : answer.authorityVersion,
+      options.subjectLocked === true
     )
   ) {
     orgAuthorityUnavailable();

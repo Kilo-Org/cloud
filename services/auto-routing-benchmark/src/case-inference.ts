@@ -23,9 +23,12 @@ import { withTimeout } from '@kilocode/worker-utils';
 import type { WebInternalAuthEnv } from '@kilocode/worker-utils/web-internal-credential';
 import {
   BENCHMARK_ADMISSION_HEADER,
+  BENCHMARK_ADMISSION_HEADERS,
   BENCHMARK_ASSIGNMENT_HEADER,
   BENCHMARK_CASE_ADMIT_PATH,
   BENCHMARK_CASE_INFERENCE_GATEWAY_PATH,
+  BENCHMARK_CASE_STOP_HEADER,
+  BENCHMARK_CASE_STOP_REASONS,
   BENCHMARK_MODEL_REQUEST_ID_HEADER,
   BENCHMARK_PLATFORM_PROJECT_ID,
   BENCHMARK_CASE_INFERENCE_PATH,
@@ -36,6 +39,7 @@ import {
   benchmarkGatewayAssignmentParts,
   isVirtualAutoModelId,
   type BenchmarkCaseInvocation,
+  type BenchmarkCaseStopReason,
   type BenchmarkGatewayAssignment,
   type BenchmarkInferenceApi,
 } from '@kilocode/auto-routing-contracts';
@@ -76,6 +80,8 @@ import {
 import { PaidBenchmarkPlanSchema } from './paid-benchmark-plan';
 import { reconcilePaidPayerReceipts, reconcilePaidUsageReceipts } from './paid-benchmark';
 
+export { BENCHMARK_CASE_STOP_HEADER, BENCHMARK_CASE_STOP_REASONS, type BenchmarkCaseStopReason };
+
 /** A disconnected runner's drain stops here; the writer has already seen the real usage. */
 const ADMITTED_DRAIN_MAX_BYTES = 32 * 1024 * 1024;
 
@@ -86,51 +92,11 @@ export const CASE_INFERENCE_BODY_MAX_BYTES = 8 * 1024 * 1024;
 export const CASE_INFERENCE_MAX_OUTPUT_TOKENS = 128_000;
 
 /**
- * Marks a reply this route originated as a terminal stop for the case. The runner's proxy
- * trusts it only when the reply is not an admitted upstream one, so a provider that echoes
- * the header can never pause a case. The reason travels here, never in body text: the runner
- * does not parse provider or error bodies for this.
- */
-export const BENCHMARK_CASE_STOP_HEADER = 'x-kilo-benchmark-stop';
-
-/**
- * The narrow stop union the runner records, mirrored by `cli-runner.ts` (the runner side)
- * and asserted equal in this file's test so the wire cannot drift. `no_payer` is the only
- * money verdict, so a balance refusal is always distinguishable from a pause, a cancel, a
- * dead generation, an infrastructure outage and a permanent model failure.
- */
-export const BENCHMARK_CASE_STOP_REASONS = [
-  'paused',
-  'no_payer',
-  'cancelled',
-  'not_live',
-  // A per-case inference limit (request, spend or output-token cap) ended this generation:
-  // never graded, never paused as unfunded, never a failure streak, and never retried.
-  'case_limit_exceeded',
-  // The Worker could not run its own billing/admission infrastructure before any provider
-  // call: nothing was spent, so the case is neither graded nor paused nor counted as a
-  // model attempt. The lane retries through normal backoff under the usual admission fence.
-  'infra_unavailable',
-  // The Gateway refused before admission because its receiver is misconfigured. Do not retry.
-  'server_misconfigured',
-  // The exact model is already terminally failed. Terminal for the pair, without a new
-  // attempt or another permanent-failure vote.
-  'model_permanently_failed',
-] as const;
-export type BenchmarkCaseStopReason = (typeof BENCHMARK_CASE_STOP_REASONS)[number];
-
-/**
  * The gateway's single benchmark inference route. `api` travels in the request envelope so
  * one route serves all three native shapes.
  */
-export const CASE_INFERENCE_GATEWAY_PATH = '/api/gateway/v1/internal/benchmark/case-inference';
+export const CASE_INFERENCE_GATEWAY_PATH = `/api/gateway/v1${BENCHMARK_CASE_INFERENCE_GATEWAY_PATH}`;
 const GATEWAY_STS_CASE_INFERENCE_URL = `https://ai-gateway.kilo.ai/api/v1${BENCHMARK_CASE_INFERENCE_GATEWAY_PATH}`;
-/** Admission facts the gateway always returns. */
-const ADMISSION_HEADERS = [
-  'x-kilo-benchmark-admission',
-  'x-kilo-benchmark-usage-id',
-  'x-kilo-benchmark-model-request-id',
-] as const;
 
 /**
  * A refusal that provably made no provider call, so another candidate may be tried. Every
@@ -612,7 +578,7 @@ export async function forwardCaseInference(
   const headers: Record<string, string> = {
     'content-type': upstream.headers.get('content-type') ?? 'application/json',
   };
-  for (const name of ADMISSION_HEADERS) {
+  for (const name of BENCHMARK_ADMISSION_HEADERS) {
     const value = upstream.headers.get(name);
     if (value !== null) headers[name] = value;
   }

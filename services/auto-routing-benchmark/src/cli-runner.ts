@@ -1,5 +1,14 @@
 import { stripVTControlCharacters } from 'node:util';
 import * as z from 'zod';
+import {
+  BENCHMARK_ADMISSION_HEADER,
+  BENCHMARK_CASE_STOP_HEADER,
+  BENCHMARK_CASE_STOP_REASONS,
+  BENCHMARK_INFERENCE_APIS,
+  isBenchmarkCaseStopReason,
+  type BenchmarkCaseStopReason,
+  type BenchmarkInferenceApi,
+} from '@kilocode/auto-routing-contracts';
 import { BENCHMARK_CASE_HEADER } from './case-inference-capability';
 import type { PaidExecutionKey } from './scheduler';
 import { THROTTLE_DIAGNOSTIC, parseKiloRunEvents, type ToolEvidence } from './kilo-events';
@@ -29,52 +38,27 @@ export type CliRunResult = {
   stop?: BenchmarkCaseStop;
 };
 
-/**
- * Header the Worker sets on its own case-inference refusals, and only there. The runner
- * proxy trusts it only when the response is not an admitted upstream reply, strips it (and
- * the admission header) from anything the CLI sends, and records it on the run result. A
- * provider body containing the same text is never a stop.
- */
-export const BENCHMARK_CASE_STOP_HEADER = 'x-kilo-benchmark-stop';
+export {
+  BENCHMARK_CASE_STOP_HEADER,
+  BENCHMARK_CASE_STOP_REASONS,
+  isBenchmarkCaseStopReason,
+  type BenchmarkCaseStopReason,
+};
 
-/** The narrow stop union: every value means "end this case without a paid retry". */
-export const BENCHMARK_CASE_STOP_REASONS = [
-  'paused',
-  'no_payer',
-  'cancelled',
-  'not_live',
-  // A per-case inference limit ended this generation: no grade, no unfunded pause, no
-  // failure streak and no retry.
-  'case_limit_exceeded',
-  // The Worker could not verify its own billing or gateway infrastructure before any
-  // provider call. Transient: no grade, no pause, no charge, no ledger clear; the lane is
-  // re-admitted normally. `costUsd` stays truthful so a caller can tell whether this attempt
-  // already billed.
-  'infra_unavailable',
-  'server_misconfigured',
-  // The exact model is permanently failed. Terminal for the pair without a new attempt or
-  // another permanent-failure vote.
-  'model_permanently_failed',
-] as const;
-export type BenchmarkCaseStopReason = (typeof BENCHMARK_CASE_STOP_REASONS)[number];
 export type BenchmarkCaseStop = { reason: BenchmarkCaseStopReason; status: number };
-
-export function isBenchmarkCaseStopReason(value: unknown): value is BenchmarkCaseStopReason {
-  return BENCHMARK_CASE_STOP_REASONS.some(reason => reason === value);
-}
 
 /**
  * The trusted stop a response carries, or null.
  *
  * The marker is honored only when the response is *not* an admitted upstream reply: a reply
- * from the gateway always carries `x-kilo-benchmark-admission`, so an upstream echo of the
- * stop header is exempt. A response without that header can only be one the Worker's
+ * from the gateway always carries the admission header, so an upstream echo of the stop
+ * header is exempt. A response without that header can only be one the Worker's
  * case-inference route originated (refusals do not pass through the gateway), which is why
  * an absent header is allowed for those. If the gateway ever answers an admitted call
  * without its admission header, this rule must change together with the wire contract.
  */
 export function trustedCaseStop(response: Response): BenchmarkCaseStop | null {
-  const admission = response.headers.get('x-kilo-benchmark-admission');
+  const admission = response.headers.get(BENCHMARK_ADMISSION_HEADER);
   if (admission !== null && admission !== 'refused') return null;
   const value = response.headers.get(BENCHMARK_CASE_STOP_HEADER);
   return isBenchmarkCaseStopReason(value) ? { reason: value, status: response.status } : null;
@@ -948,8 +932,8 @@ export async function checkPaidCaseAdmission(
 export const PROBE_RUNNER_HEADER = 'x-benchmark-runner';
 
 /** The only case-inference api a probe may reach: the object builds the URL from this enum. */
-export const PROBE_GATEWAY_ENDPOINTS = ['chat/completions', 'responses', 'messages'] as const;
-export type ProbeGatewayEndpoint = (typeof PROBE_GATEWAY_ENDPOINTS)[number];
+export const PROBE_GATEWAY_ENDPOINTS = BENCHMARK_INFERENCE_APIS;
+export type ProbeGatewayEndpoint = BenchmarkInferenceApi;
 
 const PROBE_HEADER_NAME = /^[a-z0-9!#$%&'*+.^_`|~-]+$/;
 export const PROBE_BODY_MAX_BYTES = 8 * 1024 * 1024;

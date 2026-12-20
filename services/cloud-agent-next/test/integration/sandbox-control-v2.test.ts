@@ -2819,6 +2819,7 @@ describe('SandboxControlV2 cold-start alarm', () => {
     const provider = createFakeProvider();
     const stub = await startAllocation(provider, { preparingRoute: 'waiting' });
     await awaitStarting(provider, stub);
+    await settleBackground();
     const later = Date.now() + 5 * MINUTE;
     const armed = await runInDurableObject(stub, async (instance, state) => {
       const db = drizzle(state.storage, { logger: false });
@@ -2841,6 +2842,7 @@ describe('SandboxControlV2 cold-start alarm', () => {
     const provider = createFakeProvider();
     const stub = await startAllocation(provider, { preparingRoute: 'waiting' });
     await awaitStarting(provider, stub);
+    await settleBackground();
     const armed = await runInDurableObject(stub, async (instance, state) => {
       const db = drizzle(state.storage, { logger: false });
       await db
@@ -2929,6 +2931,7 @@ describe('SandboxControlV2 pending alarm', () => {
     const provider = createFakeProvider();
     const stub = await startAllocation(provider, { preparingRoute: 'waiting' });
     await awaitStarting(provider, stub);
+    await settleBackground();
     const later = Date.now() + 5 * MINUTE;
     const outcome = await runInDurableObject(stub, async (instance, state) => {
       const db = drizzle(state.storage, { logger: false });

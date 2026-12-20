@@ -81,6 +81,27 @@ import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabi
 type AlarmDatabase = ReturnType<typeof drizzle>;
 
 /**
+ * Serializes alarm reads and writes for one storage. Computed instants come
+ * from awaited owner reads, so without this two concurrent arms can both read
+ * the old alarm and the later one overwrites an earlier urgent one.
+ */
+const alarmWrites = new WeakMap<DurableObjectStorage, Promise<void>>();
+
+function serializeAlarmWrite<T>(storage: DurableObjectStorage, task: () => Promise<T>): Promise<T> {
+  const previous = alarmWrites.get(storage) ?? Promise.resolve();
+  const result = previous.then(task);
+  const settled = result.then(
+    () => undefined,
+    () => undefined
+  );
+  alarmWrites.set(storage, settled);
+  void settled.then(() => {
+    if (alarmWrites.get(storage) === settled) alarmWrites.delete(storage);
+  });
+  return result;
+}
+
+/**
  * Retry instants for obligations that failed and have not succeeded since. Only the alarm reads or
  * writes it; it lives in memory, so a new instance starts with nothing backed off.
  */
@@ -433,28 +454,30 @@ export async function armSandboxAlarmOnColdStart(
   state: AllocationState
 ): Promise<void> {
   // Nothing has failed yet: a cold start runs once, in the constructor of a new instance.
-  const maintenanceAt = await maintenanceAlarmAt(platform, storage, db, owners, state, new Map());
-  const existing = await storage.getAlarm();
-  const at = firstAlarmAt(maintenanceAt, owners.status.alarmAt());
-  const previous = storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
-  const keepEarlier = existing !== null && (at === null || existing <= at);
-  saveMaintenanceAlarmAt(
-    storage,
-    keepEarlier
-      ? firstAlarmAt(previous === undefined ? existing : previous, maintenanceAt)
-      : maintenanceAt
-  );
-  if (at === null) return;
-  if (existing === null || at < existing) {
-    await storage.setAlarm(at);
-    logAlarmSchedule({
-      entrypoint: 'SandboxControl',
-      objectName: platform.sandboxId,
-      source: 'cold_start',
-      alarmAt: at,
-      replacedAt: existing,
-    });
-  }
+  await serializeAlarmWrite(storage, async () => {
+    const maintenanceAt = await maintenanceAlarmAt(platform, storage, db, owners, state, new Map());
+    const at = firstAlarmAt(maintenanceAt, owners.status.alarmAt());
+    const existing = await storage.getAlarm();
+    const previous = storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
+    const keepEarlier = existing !== null && (at === null || existing <= at);
+    saveMaintenanceAlarmAt(
+      storage,
+      keepEarlier
+        ? firstAlarmAt(previous === undefined ? existing : previous, maintenanceAt)
+        : maintenanceAt
+    );
+    if (at === null) return;
+    if (existing === null || at < existing) {
+      await storage.setAlarm(at);
+      logAlarmSchedule({
+        entrypoint: 'SandboxControl',
+        objectName: platform.sandboxId,
+        source: 'cold_start',
+        alarmAt: at,
+        replacedAt: existing,
+      });
+    }
+  });
 }
 
 /**
@@ -711,44 +734,46 @@ export async function armSandboxAlarm(
   backoff: SandboxAlarmBackoff,
   state: AllocationState
 ): Promise<void> {
-  const now = Date.now();
-  pruneExpiredBackoff(backoff, now);
-  const maintenanceAt = await maintenanceAlarmAt(
-    platform,
-    storage,
-    db,
-    owners,
-    state,
-    backoff,
-    now
-  );
-  const at = firstAlarmAt(maintenanceAt, owners.status.alarmAt());
-  // Each write replaces the pending alarm, and a replacement that lands while
-  // that alarm is due cancels its delivery. Keep an instant that is due or
-  // earlier than the computed one, and advance only to an earlier urgent
-  // instant. `getAlarm` is null inside the handler, so its re-arm still runs.
-  const existing = await storage.getAlarm();
-  const previous = storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
-  const keepEarlier =
-    existing !== null && at !== null && (existing <= at || existing <= Date.now());
-  saveMaintenanceAlarmAt(
-    storage,
-    keepEarlier
-      ? firstAlarmAt(previous === undefined ? existing : previous, maintenanceAt)
-      : maintenanceAt
-  );
-  if (at === null) {
-    if (existing !== null) await storage.deleteAlarm();
-    return;
-  }
-  if (keepEarlier) return;
-  await storage.setAlarm(at);
-  logAlarmSchedule({
-    entrypoint: 'SandboxControl',
-    objectName: platform.sandboxId,
-    source: 'arm',
-    alarmAt: at,
-    replacedAt: existing,
+  await serializeAlarmWrite(storage, async () => {
+    const now = Date.now();
+    pruneExpiredBackoff(backoff, now);
+    const maintenanceAt = await maintenanceAlarmAt(
+      platform,
+      storage,
+      db,
+      owners,
+      state,
+      backoff,
+      now
+    );
+    const at = firstAlarmAt(maintenanceAt, owners.status.alarmAt());
+    // Each write replaces the pending alarm, and a replacement that lands while
+    // that alarm is due cancels its delivery. Keep an instant that is due or
+    // earlier than the computed one, and advance only to an earlier urgent
+    // instant. `getAlarm` is null inside the handler, so its re-arm still runs.
+    const existing = await storage.getAlarm();
+    const previous = storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
+    const keepEarlier =
+      existing !== null && at !== null && (existing <= at || existing <= Date.now());
+    saveMaintenanceAlarmAt(
+      storage,
+      keepEarlier
+        ? firstAlarmAt(previous === undefined ? existing : previous, maintenanceAt)
+        : maintenanceAt
+    );
+    if (at === null) {
+      if (existing !== null) await storage.deleteAlarm();
+      return;
+    }
+    if (keepEarlier) return;
+    await storage.setAlarm(at);
+    logAlarmSchedule({
+      entrypoint: 'SandboxControl',
+      objectName: platform.sandboxId,
+      source: 'arm',
+      alarmAt: at,
+      replacedAt: existing,
+    });
   });
 }
 
@@ -758,8 +783,10 @@ export async function armSandboxAlarm(
  * It never moves the alarm later, so it cannot cancel a due delivery.
  */
 export async function armSandboxAlarmBy(storage: DurableObjectStorage, at: number): Promise<void> {
-  const existing = await storage.getAlarm();
-  const previous = storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
-  saveMaintenanceAlarmAt(storage, firstAlarmAt(previous === undefined ? existing : previous, at));
-  if (existing === null || existing > at) await storage.setAlarm(at);
+  await serializeAlarmWrite(storage, async () => {
+    const existing = await storage.getAlarm();
+    const previous = storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
+    saveMaintenanceAlarmAt(storage, firstAlarmAt(previous === undefined ? existing : previous, at));
+    if (existing === null || existing > at) await storage.setAlarm(at);
+  });
 }

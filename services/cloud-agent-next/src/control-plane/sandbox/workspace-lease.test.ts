@@ -11,7 +11,7 @@ import {
 } from './workspace-lease.js';
 import { finishWrapperHello } from './wrapper-frames.js';
 import { applyAllocationEvent } from './allocation-events.js';
-import { armSandboxAlarm } from './sandbox-alarm.js';
+import { armSandboxAlarm, armSandboxAlarmBy } from './sandbox-alarm.js';
 import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
 
 const workspaceSpec = vi.hoisted(() => ({ current: null as unknown }));
@@ -63,6 +63,28 @@ function facts(overrides: Partial<Facts> = {}): Facts {
     ...overrides,
   };
 }
+
+describe('sandbox alarm scheduling', () => {
+  it('keeps the earliest of concurrent arms', async () => {
+    let alarm: number | null = 10_000;
+    const storage = {
+      kv: {
+        get: () => undefined,
+        put: () => {},
+        delete: () => {},
+      },
+      getAlarm: async () => alarm,
+      setAlarm: async (at: number) => {
+        alarm = at;
+      },
+    };
+    await Promise.all([
+      armSandboxAlarmBy(storage as never, 1_000),
+      armSandboxAlarmBy(storage as never, 2_000),
+    ]);
+    expect(alarm).toBe(1_000);
+  });
+});
 
 describe('workspace lease billing admission', () => {
   function leaseState() {

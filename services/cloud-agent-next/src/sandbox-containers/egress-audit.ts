@@ -140,10 +140,13 @@ export class EgressAuditStore {
       const chunk = chunks[chunkIndex];
       if (!chunk) continue;
       const first = chunk.records[0];
-      if (!first || chunk.records[chunk.records.length - 1]!.id <= cursor) continue;
+      const last = chunk.records.at(-1);
+      if (!first || !last || last.id <= cursor) continue;
       const startIndex = cursor >= first.id ? cursor - first.id + 1 : 0;
       for (let index = startIndex; index < chunk.records.length; index++) {
-        records.push({ ...chunk.records[index]! });
+        const record = chunk.records[index];
+        if (!record) continue;
+        records.push({ ...record });
         if (records.length > limit) break;
       }
       if (records.length > limit) break;

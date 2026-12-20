@@ -15,7 +15,10 @@ import { cleanupExpiredDeviceRefreshTokens } from '@/lib/auth/device-sessions';
 import { cleanupExpiredPasskeyRows } from '@/lib/auth/passkey';
 import { cleanupExpiredAccessCodes } from '@/lib/kiloclaw/access-codes';
 import { cleanupExpiredSessionStepUpRows } from '@kilocode/web-shared/lib/admin/step-up-store';
-import { cleanupExpiredWebSessionRevocations } from '@kilocode/web-shared/lib/web-session-revocation';
+import {
+  cleanupExpiredWebSessionRevocations,
+  cleanupExpiredWebSessionSignOutAttempts,
+} from '@kilocode/web-shared/lib/web-session-revocation';
 import { cleanupExpiredInstallStates } from '@/lib/integrations/github/install-state';
 import { cleanupExpiredAppShellHandoffTokens } from '@/lib/app-shell/handoff-token';
 import { cleanupExpiredBrowserAuthorityRows } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
@@ -107,6 +110,12 @@ export async function GET(request: Request) {
       'info'
     )(`Cleaned up ${revokedSessionsDeleted} expired revoked web sessions`);
 
+    const signoutAttemptsDeleted = await cleanupExpiredWebSessionSignOutAttempts();
+    sentryLogger(
+      'cron',
+      'info'
+    )(`Cleaned up ${signoutAttemptsDeleted} expired web session sign-out attempts`);
+
     try {
       await cleanupExpiredDesktopProvenance();
     } catch {
@@ -136,6 +145,7 @@ export async function GET(request: Request) {
         deleted_step_up_challenge_count: stepUpDeleted.challenges,
         deleted_step_up_proof_count: stepUpDeleted.proofs,
         deleted_revoked_web_session_count: revokedSessionsDeleted,
+        deleted_web_session_signout_attempt_count: signoutAttemptsDeleted,
       })
     );
 
@@ -154,6 +164,7 @@ export async function GET(request: Request) {
       stepUpChallengesDeleted: stepUpDeleted.challenges,
       stepUpProofsDeleted: stepUpDeleted.proofs,
       revokedWebSessionsDeleted: revokedSessionsDeleted,
+      webSessionSignoutAttemptsDeleted: signoutAttemptsDeleted,
       timestamp: new Date().toISOString(),
     });
   } catch (error) {

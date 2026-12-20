@@ -10,6 +10,7 @@ import { base64url, sha256 } from '../../token/credentials';
 import type { SignInDeps } from '../deps';
 import { sessionCookieValue } from '../session';
 import type { BrowserSession, SignInStore, StoredPasskey } from '../store';
+import { stepUpRefusesPasskey } from './hardware';
 
 /**
  * The passkey sign-in ceremony's verification, shared by the sign-in page's JSON call and the
@@ -161,6 +162,33 @@ export async function verifyAssertion(
   } catch {
     return null;
   }
+}
+
+/** Verifies a step-up assertion with the shared hardware-passkey refusals and failure auditing. */
+export async function verifyStepUpAssertion(
+  response: AuthenticationResponse,
+  challenge: string,
+  passkey: StoredPasskey,
+  deps: SignInDeps,
+  store: SignInStore
+): Promise<
+  | { outcome: 'verified'; newCount: bigint; backedUp: boolean }
+  | { outcome: 'hardware_passkey_required' | 'passkey_refused' }
+> {
+  const refuse = async (
+    outcome: 'hardware_passkey_required' | 'passkey_refused',
+    reason: string
+  ) => {
+    await store.recordPasskeyFailure(deps.config.environment, passkey.passkeyId, 'step_up', reason);
+    return { outcome };
+  };
+  if (stepUpRefusesPasskey(deps.config, passkey))
+    return refuse('hardware_passkey_required', 'hardware passkey required');
+  const result = await verifyAssertion(response, challenge, passkey, deps, 'step_up');
+  if (result === null) return refuse('passkey_refused', 'assertion invalid');
+  if (stepUpRefusesPasskey(deps.config, result))
+    return refuse('hardware_passkey_required', 'hardware passkey required');
+  return { outcome: 'verified', newCount: result.newCount, backedUp: result.backedUp };
 }
 
 /** Why a passkey sign-in stopped; each is a refusal the caller answers, never a stored state. */

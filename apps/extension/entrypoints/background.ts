@@ -15,6 +15,7 @@ import {
   createTabLeaseRegistry,
 } from '@/src/shared/browser-tab-leases';
 import { resolveExtensionApi } from '@/src/shared/extension-global-api';
+import type { ExtensionGlobalScope } from '@/src/shared/extension-global-api';
 import { isTrustedExtensionSender } from '@/src/shared/extension-sender';
 import { createRuntimeBrowserBridge } from '@/src/shared/local-agents/browser-bridge';
 import { readLocalAgentsHostApis, startLocalAgentsHost } from '@/src/shared/local-agents/host';
@@ -78,7 +79,7 @@ interface ChromeRuntimeApi {
   };
 }
 
-interface BackgroundExtensionApis {
+export interface BackgroundExtensionApis {
   contextMenus?: NativeContextMenusApi;
   debugger?: ChromeDebuggerApi;
   downloads?: BrowserDownloadsApi;
@@ -140,14 +141,8 @@ const localAgentRegistry = createLocalAgentControllerRegistry({
 /** `chrome.tabs.group` is the one tab-group call that lives on the tabs API; the rest are `chrome.tabGroups`. */
 type NativeTabsApi = BrowserTabsApi & Pick<BrowserTabGroupsApi, 'group'>;
 
-export const getBrowserRuntime = ({
-  debuggerApi,
-  downloadHold: hold,
-  downloadsApi,
-  scriptingApi,
-  tabGroupsApi,
-  tabsApi,
-}: {
+/** Every dependency of a cached browser runtime; the tabs API keys the one runtime per browser. */
+export interface BrowserRuntimeDependencies {
   readonly debuggerApi: ChromeDebuggerApi | undefined;
   /** The hold that decides a download before its file exists; absent on Firefox, which has no such event. */
   readonly downloadHold?: DownloadHold | undefined;
@@ -157,7 +152,40 @@ export const getBrowserRuntime = ({
   /** Absent on Firefox or without the `tabGroups` permission: sessions track their tabs by id. */
   readonly tabGroupsApi?: BrowserTabGroupsApi | undefined;
   readonly tabsApi: NativeTabsApi;
-}): BrowserRuntime => {
+}
+
+/** The runtime dependencies resolved from the extension globals; the tabs API is absent without a browser. */
+export interface BackgroundBrowserRuntimeDependencies extends Omit<
+  BrowserRuntimeDependencies,
+  'tabsApi'
+> {
+  readonly tabsApi: NativeTabsApi | undefined;
+}
+
+/**
+ * The one way background code assembles browser runtime dependencies: browser-first with chrome
+ * fallback per namespace, `downloads` resolved per call, and the profile hold omitted when absent.
+ */
+export const resolveBackgroundBrowserRuntimeDependencies = (
+  scope: ExtensionGlobalScope<BackgroundExtensionApis>,
+  downloadHold: DownloadHold | undefined
+): BackgroundBrowserRuntimeDependencies => ({
+  debuggerApi: resolveExtensionApi(scope, 'debugger'),
+  ...(downloadHold === undefined ? {} : { downloadHold }),
+  downloadsApi: () => resolveExtensionApi(scope, 'downloads'),
+  scriptingApi: resolveExtensionApi(scope, 'scripting'),
+  tabGroupsApi: resolveExtensionApi(scope, 'tabGroups'),
+  tabsApi: resolveExtensionApi(scope, 'tabs'),
+});
+
+export const getBrowserRuntime = ({
+  debuggerApi,
+  downloadHold: hold,
+  downloadsApi,
+  scriptingApi,
+  tabGroupsApi,
+  tabsApi,
+}: BrowserRuntimeDependencies): BrowserRuntime => {
   const existing = browserRuntimes.get(tabsApi);
 
   if (existing !== undefined) {
@@ -220,35 +248,18 @@ export const getBrowserRuntime = ({
 };
 
 export const handleTabDebuggerRequest = async ({
-  debuggerApi,
-  downloadHold,
-  downloadsApi,
   request,
-  scriptingApi,
-  tabGroupsApi,
-  tabsApi,
-}: {
-  debuggerApi: ChromeDebuggerApi | undefined;
-  /** The one hold of the profile: passed here so the panel's first message cannot cache a runtime without it. */
-  downloadHold?: DownloadHold | undefined;
-  downloadsApi?: (() => BrowserDownloadsApi | undefined) | undefined;
+  ...dependencies
+}: BackgroundBrowserRuntimeDependencies & {
   request: TabDebuggerRequest;
-  scriptingApi: BrowserScriptingApi | undefined;
-  tabGroupsApi?: BrowserTabGroupsApi | undefined;
-  tabsApi: NativeTabsApi | undefined;
 }): Promise<TabDebuggerResponse> => {
+  const { debuggerApi, scriptingApi, tabsApi } = dependencies;
+
   // One runtime per tabs API, and the same tab-group surface for the panel and the agent bridge. The hold goes in
   // On both paths: the cache is keyed by the tabs API alone, so a panel message that created the runtime without it
   // Would leave the agent bridge reusing a runtime whose guard can only cancel a file after it starts.
   const runtimeFor = (tabs: NativeTabsApi): BrowserRuntime =>
-    getBrowserRuntime({
-      debuggerApi,
-      ...(downloadHold === undefined ? {} : { downloadHold }),
-      downloadsApi,
-      scriptingApi,
-      tabGroupsApi,
-      tabsApi: tabs,
-    });
+    getBrowserRuntime({ ...dependencies, tabsApi: tabs });
 
   try {
     if (request.type === LIST_INSPECTABLE_TABS_MESSAGE) {
@@ -495,9 +506,6 @@ export default defineBackground(() => {
   // Local agents register every listener here so one service-worker wake serves either feature.
   // The bridge resolves the runtime lazily: a CLI session opens it, not every worker boot.
   const tabsApi = resolve('tabs');
-  const debuggerApi = resolve('debugger');
-  const scriptingApi = resolve('scripting');
-  const tabGroupsApi = resolve('tabGroups');
 
   // The hold decides every download of the profile; its listener was installed when this module was
   // Evaluated, so the first download of this worker already has an answer. Firefox has none: its guard
@@ -510,19 +518,21 @@ export default defineBackground(() => {
       : {
           bridge: createRuntimeBrowserBridge({
             activeTabId: async () => {
-              const tabs = await tabsApi.query({ active: true, lastFocusedWindow: true });
+              const tabs = await resolve('tabs')?.query({ active: true, lastFocusedWindow: true });
 
-              return tabs[0]?.id;
+              return tabs?.[0]?.id;
             },
-            runtime: () =>
-              getBrowserRuntime({
-                debuggerApi,
-                ...(profileDownloadHold === undefined ? {} : { downloadHold: profileDownloadHold }),
-                downloadsApi: () => resolve('downloads'),
-                scriptingApi,
-                tabGroupsApi,
-                tabsApi,
-              }),
+            runtime: () => {
+              const dependencies = resolveBackgroundBrowserRuntimeDependencies(
+                extensionScope,
+                profileDownloadHold
+              );
+
+              return getBrowserRuntime({
+                ...dependencies,
+                tabsApi: dependencies.tabsApi ?? tabsApi,
+              });
+            },
           }),
         }),
   });
@@ -540,11 +550,12 @@ export default defineBackground(() => {
     void registerAddToMemoryMenu(menusApi);
   });
   runtimeApi?.onSuspend?.addListener(() => {
-    if (tabsApi === undefined) {
+    const tabs = resolve('tabs');
+    if (tabs === undefined) {
       return;
     }
 
-    void browserRuntimes.get(tabsApi)?.suspend();
+    void browserRuntimes.get(tabs)?.suspend();
   });
 
   menusApi?.onClicked.addListener((info, tab) => {
@@ -562,13 +573,8 @@ export default defineBackground(() => {
 
     void (async (): Promise<void> => {
       const response = await handleTabDebuggerRequest({
-        debuggerApi: resolve('debugger'),
-        ...(profileDownloadHold === undefined ? {} : { downloadHold: profileDownloadHold }),
-        downloadsApi: () => resolve('downloads'),
+        ...resolveBackgroundBrowserRuntimeDependencies(extensionScope, profileDownloadHold),
         request: message,
-        scriptingApi: resolve('scripting'),
-        tabGroupsApi: resolve('tabGroups'),
-        tabsApi: resolve('tabs'),
       });
       sendResponse(response);
     })();

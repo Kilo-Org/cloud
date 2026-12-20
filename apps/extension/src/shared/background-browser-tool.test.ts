@@ -16,6 +16,8 @@ import type {
   ChromeDebuggerEventListener,
   TabDebuggerRequest,
 } from '@/src/shared/tab-debugger';
+import type { BrowserDownloadsApi } from '@/src/shared/browser-runtime';
+import type { BrowserTabGroupsApi } from '@/src/shared/browser-tab-groups';
 import { startDownloadHold } from '@/src/shared/browser-download-hold-host';
 import { ADD_TO_MEMORY_MENU_ID } from '@/src/shared/side-panel';
 
@@ -97,7 +99,12 @@ const harness = vi.hoisted(() => {
 });
 
 // eslint-disable-next-line import/first
-import { handleTabDebuggerRequest } from '../../entrypoints/background';
+import {
+  handleTabDebuggerRequest,
+  resolveBackgroundBrowserRuntimeDependencies,
+} from '../../entrypoints/background';
+// eslint-disable-next-line import/first
+import type { BackgroundExtensionApis } from '../../entrypoints/background';
 
 interface FakeDebuggerState {
   attachCalls: number;
@@ -483,6 +490,74 @@ describe('background browser tool branch', () => {
     });
     // No page command may run for an invalid call.
     expect(state.commands).toStrictEqual([]);
+  });
+});
+
+describe('canonical background browser runtime dependencies', () => {
+  it('resolves every namespace browser-first with lazy downloads and conditional hold', () => {
+    const browserDebugger = createFakeDebuggerApi().api;
+    const chromeDebugger = createFakeDebuggerApi().api;
+    const browserScripting: BrowserScriptingApi = { executeScript: async () => [] };
+    const chromeScripting: BrowserScriptingApi = { executeScript: async () => [] };
+    const browserTabs = createFakeTabsApi(new Map()).api;
+    const chromeTabs = createFakeTabsApi(new Map()).api;
+    const browserTabGroups: BrowserTabGroupsApi = { update: async () => undefined };
+    const chromeTabGroups: BrowserTabGroupsApi = { update: async () => undefined };
+    const firstDownloads: BrowserDownloadsApi = {
+      cancel: async () => undefined,
+      onCreated: { addListener: () => undefined, removeListener: () => undefined },
+    };
+    const secondDownloads: BrowserDownloadsApi = {
+      cancel: async () => undefined,
+      onCreated: { addListener: () => undefined, removeListener: () => undefined },
+    };
+    const chromeScope: BackgroundExtensionApis = {
+      debugger: chromeDebugger,
+      downloads: firstDownloads,
+      scripting: chromeScripting,
+      tabGroups: chromeTabGroups,
+      tabs: chromeTabs,
+    };
+    const scope: { browser?: BackgroundExtensionApis; chrome?: BackgroundExtensionApis } = {
+      browser: {
+        debugger: browserDebugger,
+        scripting: browserScripting,
+        tabGroups: browserTabGroups,
+        tabs: browserTabs,
+      },
+      chrome: chromeScope,
+    };
+
+    const withoutHold = resolveBackgroundBrowserRuntimeDependencies(scope, undefined);
+
+    expect(withoutHold).toMatchObject({
+      debuggerApi: browserDebugger,
+      scriptingApi: browserScripting,
+      tabGroupsApi: browserTabGroups,
+      tabsApi: browserTabs,
+    });
+    expect('downloadHold' in withoutHold).toBe(false);
+    expect(withoutHold.downloadsApi?.()).toBe(firstDownloads);
+
+    // The optional downloads permission can change while the worker lives: the resolver reads it per call.
+    chromeScope.downloads = secondDownloads;
+    expect(withoutHold.downloadsApi?.()).toBe(secondDownloads);
+
+    const hold = {
+      announce: () => undefined,
+      arm: () => undefined,
+      closeSession: () => undefined,
+      drain: () => [],
+      handle: () => false,
+      navigate: () => undefined,
+      needOf: () => undefined,
+      settle: async () => 'no_sign' as const,
+      tab: () => undefined,
+      tracked: () => undefined,
+    };
+    const withHold = resolveBackgroundBrowserRuntimeDependencies(scope, hold);
+
+    expect(withHold.downloadHold).toBe(hold);
   });
 });
 

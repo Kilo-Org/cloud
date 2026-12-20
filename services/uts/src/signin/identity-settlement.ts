@@ -309,6 +309,7 @@ export async function openBrowserSession(
       update ${signInMethods}
       set ${col(signInMethods.lastUsedAt)} = now()
       where ${col(signInMethods.id)} = ${touchMethodId}
+        and ${col(signInMethods.accountId)} = ${accountId}
         and exists (select 1 from new_session)
       returning 1
     )`;
@@ -317,7 +318,9 @@ export async function openBrowserSession(
   // session's `auth_time`, so the session would be born revoked: no row is inserted, every
   // downstream CTE is gated on the session row, and the caller retries in a fresh transaction.
   // The session, sign-in history, notice, optional method touch, and audit event then commit in
-  // one statement, keeping the account and method row locks short.
+  // one statement, keeping the account and method row locks short. The prune probe sees the
+  // statement's snapshot, excluding the row just inserted, and fires one row early so concurrent
+  // sign-ins still prune.
   const { rows } = await tx.execute<{
     id: string;
     auth_time: Date;
@@ -402,7 +405,7 @@ export async function openBrowserSession(
       exists (
         select 1 from ${signIns}
         where ${col(signIns.accountId)} = ${accountId}
-        offset 49 limit 1
+        offset 48 limit 1
       ) as needs_prune
     from new_session
   `);

@@ -31,6 +31,8 @@ async function recordSignIn(tx: UtsDb, input: SignIn): Promise<void> {
     city: input.city ?? undefined,
     methods: input.amr,
   });
+  // The prune probe sees the statement's snapshot, excluding the row just inserted, and fires one
+  // row early so concurrent sign-ins still prune.
   const { rows } = await tx.execute<{ needs_prune: boolean }>(sql`
     WITH baseline AS (
       SELECT (
@@ -97,7 +99,7 @@ async function recordSignIn(tx: UtsDb, input: SignIn): Promise<void> {
       RETURNING 1
     )
     SELECT EXISTS (
-      SELECT 1 FROM ${signIns} WHERE account_id = ${accountId} OFFSET 49 LIMIT 1
+      SELECT 1 FROM ${signIns} WHERE account_id = ${accountId} OFFSET 48 LIMIT 1
     ) AS needs_prune
     FROM inserted_sign_in
   `);

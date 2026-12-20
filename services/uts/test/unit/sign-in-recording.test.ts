@@ -71,6 +71,7 @@ describe('sign-in recording', () => {
     expect(compiled.sql).toContain('ON CONFLICT (account_id, network_key)');
     expect(compiled.sql).toMatch(/FROM inserted_sign_in\s*$/);
     expect(compiled.sql).toContain('needs_prune');
+    expect(compiled.sql).toContain('OFFSET 48 LIMIT 1');
     expect(compiled.sql).not.toContain('DELETE FROM');
     expect(compiled.params).toContain('Kilo CLI 1.2.3');
     expect(compiled.params).toContain('linux');
@@ -116,7 +117,7 @@ describe('sign-in recording', () => {
     expect(JSON.stringify(parsed)).not.toContain('Mozilla');
   });
 
-  it('prunes sign-ins only when the consolidated CTE reports fifty existing rows', async () => {
+  it('prunes sign-ins when the consolidated CTE probes past the forty-ninth row', async () => {
     const { tx, queries } = fakeTx(true);
     await recordBrowserSignIn(tx, browserRow);
 

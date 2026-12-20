@@ -123,7 +123,7 @@ describe('openBrowserSession', () => {
     expect(create.text).toMatch(/from\s+(?:"uts"\.)?"revocations"\s+as r/i);
     expect(create.text).toMatch(/revoked_before/i);
     expect(create.values).toContain('ai.kilo.uts.session.created');
-    expect(create.text).toMatch(/offset 49 limit 1/i);
+    expect(create.text).toMatch(/offset 48 limit 1/i);
     expect(queries.some(query => /subject_cutoff/i.test(query.text))).toBe(false);
     expect(
       queries.some(
@@ -209,6 +209,7 @@ describe('signInWithMethod', () => {
     expect(create.text).toMatch(/insert into\s+(?:"uts"\.)?"browser_sessions"/i);
     expect(create.text).toMatch(/update\s+(?:"uts"\.)?"sign_in_methods"/i);
     expect(create.text).toMatch(/set "last_used_at" = now\(\)/i);
+    expect(create.text).toMatch(/"id" = \$\d+\s+and "account_id" = \$\d+/i);
     expect(create.values).toContain(METHOD);
     expect(
       queries.some(query => /^\s*update\s+(?:"uts"\.)?"sign_in_methods"/i.test(query.text))

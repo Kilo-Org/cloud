@@ -2797,6 +2797,9 @@ export const workflowGrants = uts.table(
   },
   table => [
     index('workflow_grants_account_idx').using('btree', table.accountId),
+    index('workflow_grants_org_account_active_idx')
+      .using('btree', table.orgId, table.accountId)
+      .where(sql`(status = 'active'::uts.grant_status)`),
     foreignKey({
       columns: [table.accountId],
       foreignColumns: [accounts.id],

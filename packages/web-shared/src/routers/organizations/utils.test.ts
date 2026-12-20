@@ -1910,6 +1910,45 @@ describe('organizationMemberProcedure replica membership read', () => {
     return { user, authViaToken: false, tokenSource: null, ip: null, fromDb };
   }
 
+  /** Wraps every query builder so each execution is delayed and overlapping reads are counted. */
+  function trackingSelect() {
+    let active = 0;
+    let maxActive = 0;
+    const wrap = <T extends object>(builder: T): T =>
+      new Proxy(builder, {
+        get(target, property) {
+          if (property === 'then') {
+            return (
+              onFulfilled?: (value: unknown) => unknown,
+              onRejected?: (reason: unknown) => unknown
+            ) => {
+              active += 1;
+              maxActive = Math.max(maxActive, active);
+              return new Promise<void>(resolve => setImmediate(resolve))
+                .then(() => Promise.resolve(target as Promise<unknown>))
+                .then(
+                  value => {
+                    active -= 1;
+                    return onFulfilled ? onFulfilled(value) : value;
+                  },
+                  reason => {
+                    active -= 1;
+                    return onRejected ? onRejected(reason) : Promise.reject(reason);
+                  }
+                );
+            };
+          }
+          const value: unknown = Reflect.get(target, property);
+          if (typeof value !== 'function') return value;
+          return (...args: unknown[]) => {
+            const result: unknown = value.apply(target, args);
+            return result !== null && typeof result === 'object' ? wrap(result as object) : result;
+          };
+        },
+      }) as T;
+    return { wrap, maxActive: () => maxActive };
+  }
+
   /** A read client whose every query chain resolves to the given rows, or throws on `select`. */
   function fakeReplica(outcome: 'empty' | 'throws') {
     const select = jest.fn(() => {
@@ -1917,6 +1956,20 @@ describe('organizationMemberProcedure replica membership read', () => {
       const chain: unknown = new Proxy(() => chain, {
         get: (_target, property) =>
           property === 'then' ? (resolve: (rows: unknown[]) => void) => resolve([]) : () => chain,
+      });
+      return chain;
+    });
+    return { select, client: { select } as unknown as TRPCContext['fromDb'] };
+  }
+
+  /** A read client whose every query chain resolves to the given rows. */
+  function fakeReplicaWithRows(rows: unknown[]) {
+    const select = jest.fn(() => {
+      const chain: unknown = new Proxy(() => chain, {
+        get: (_target, property) =>
+          property === 'then'
+            ? (resolve: (value: unknown[]) => void) => resolve(rows)
+            : () => chain,
       });
       return chain;
     });
@@ -1961,6 +2014,25 @@ describe('organizationMemberProcedure replica membership read', () => {
     expect(primarySelect).toHaveBeenCalled();
   });
 
+  test('a replica role excluded by the requested roles falls back to the primary', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await createTestOrganization(
+      `replica-role-${crypto.randomUUID()}`,
+      user.id,
+      0
+    );
+    const replica = fakeReplicaWithRows([{ role: 'member', organizationId: organization.id }]);
+    const primarySelect = jest.spyOn(db, 'select');
+
+    const access = await resolveOrganizationAccess(ctxFor(user, replica.client), organization.id, {
+      roles: ['owner'],
+    });
+
+    expect(access).toEqual({ kind: 'member', role: 'owner' });
+    expect(replica.select).toHaveBeenCalled();
+    expect(primarySelect).toHaveBeenCalled();
+  });
+
   test('a failed replica read falls back to the primary', async () => {
     const { user, organization } = await member();
     const replica = fakeReplica('throws');
@@ -1990,6 +2062,119 @@ describe('organizationMemberProcedure replica membership read', () => {
     await expect(
       createCaller(ctxFor(user)).ping({ organizationId: organization.id })
     ).resolves.toBe(user.id);
+    expect(primarySelect).toHaveBeenCalled();
+  });
+
+  async function requireSso(organizationId: string) {
+    await db.insert(organization_sso_domains).values({
+      organization_id: organizationId,
+      domain: `sso-${crypto.randomUUID()}.example.test`,
+    });
+  }
+
+  test('runs replica membership and SSO checks concurrently without primary reads', async () => {
+    const { user, organization } = await member();
+    await requireSso(organization.id);
+    const boundSelect = db.select.bind(db);
+    const tracker = trackingSelect();
+    const replicaSelect = jest.fn((...args: Parameters<typeof boundSelect>) =>
+      tracker.wrap(boundSelect(...args))
+    );
+    const primarySelect = jest.spyOn(db, 'select');
+    const fromDb = { select: replicaSelect } as unknown as TRPCContext['fromDb'];
+
+    await expect(
+      createCaller({
+        ...ctxFor(user, fromDb),
+        userBearerFamily: 'uts',
+        utsInteractiveSso: { amr: ['sso'] },
+      }).ping({ organizationId: organization.id })
+    ).resolves.toBe(user.id);
+
+    expect(replicaSelect).toHaveBeenCalled();
+    expect(tracker.maxActive()).toBeGreaterThanOrEqual(2);
+    expect(primarySelect).not.toHaveBeenCalled();
+  });
+
+  test('enforces an SSO refusal from the replica client without primary reads', async () => {
+    const { user, organization } = await member();
+    await requireSso(organization.id);
+    const boundSelect = db.select.bind(db);
+    const replicaSelect = jest.fn((...args: Parameters<typeof boundSelect>) =>
+      boundSelect(...args)
+    );
+    const primarySelect = jest.spyOn(db, 'select');
+    const fromDb = { select: replicaSelect } as unknown as TRPCContext['fromDb'];
+
+    await expect(
+      createCaller({
+        ...ctxFor(user, fromDb),
+        userBearerFamily: 'uts',
+        utsInteractiveSso: { amr: undefined },
+      }).ping({ organizationId: organization.id })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(primarySelect).not.toHaveBeenCalled();
+  });
+
+  test('a non-granting replica read falls back to parallel primary membership and SSO reads', async () => {
+    const { user, organization } = await member();
+    await requireSso(organization.id);
+    const replica = fakeReplica('empty');
+    const originalSelect = db.select.bind(db);
+    const tracker = trackingSelect();
+    const primarySelect = jest
+      .spyOn(db, 'select')
+      .mockImplementation((...args) => tracker.wrap(originalSelect(...args)));
+
+    await expect(
+      createCaller({
+        ...ctxFor(user, replica.client),
+        userBearerFamily: 'uts',
+        utsInteractiveSso: { amr: ['sso'] },
+      }).ping({ organizationId: organization.id })
+    ).resolves.toBe(user.id);
+
+    expect(replica.select).toHaveBeenCalled();
+    expect(primarySelect).toHaveBeenCalled();
+    expect(tracker.maxActive()).toBeGreaterThanOrEqual(2);
+  });
+
+  test('a non-member on an SSO-required organization gets the membership refusal', async () => {
+    const { organization } = await member();
+    const outsider = await insertTestUser({ is_admin: false });
+    await requireSso(organization.id);
+
+    await expect(
+      createCaller({
+        ...ctxFor(outsider),
+        userBearerFamily: 'uts',
+        utsInteractiveSso: { amr: undefined },
+      }).ping({ organizationId: organization.id })
+    ).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+      message: 'You do not have access to this organization',
+    });
+  });
+
+  test('caller-supplied membership rows use the primary SSO policy, not the replica', async () => {
+    const { user, organization } = await member();
+    await requireSso(organization.id);
+    const replica = fakeReplica('empty');
+    const primarySelect = jest.spyOn(db, 'select');
+
+    await expect(
+      resolveOrganizationAccess(
+        {
+          ...ctxFor(user, replica.client),
+          userBearerFamily: 'uts',
+          utsInteractiveSso: { amr: undefined },
+        },
+        organization.id,
+        { membershipRows: [{ role: 'owner' }] }
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    expect(replica.select).not.toHaveBeenCalled();
     expect(primarySelect).toHaveBeenCalled();
   });
 });

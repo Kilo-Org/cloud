@@ -157,6 +157,7 @@ export type OrganizationAccessContext = Pick<
   | 'utsPersonalScopeOnly'
   | 'utsInteractiveSso'
   | 'browserSso'
+  | 'fromDb'
 > & {
   auditSurface?: 'trpc' | 'rest' | 'server-component';
   auditMethod?: string;
@@ -470,6 +471,17 @@ export async function resolveOrganizationAccessAndFetchOrg(
   return { ...resolved, organization };
 }
 
+function membershipRowsOrThrow(
+  outcome: { ok: true; value: { role: OrganizationRole }[] } | { ok: false; error: unknown },
+  ctx: OrganizationAccessContext
+): { role: OrganizationRole }[] {
+  if (outcome.ok) return outcome.value;
+  if (!ctx.user.is_admin) throw outcome.error;
+  // An unreadable membership could otherwise look like a non-member and
+  // produce a misleading grant-required denial.
+  throw supportLookupFailedError();
+}
+
 async function resolveAccess(
   ctx: OrganizationAccessContext,
   organizationId: Organization['id'],
@@ -480,21 +492,47 @@ async function resolveAccess(
   // credential bound elsewhere never reads or acts in this organization through any resolver.
   assertSignedOrganizationTarget(ctx, organizationId);
   let rows: { role: OrganizationRole }[];
+  let sso: { ok: true; value: void } | { ok: false; error: unknown } | null = null;
   if (options.membershipRows) {
     rows = options.membershipRows;
-  } else {
-    try {
-      rows = await loadEffectiveMembershipRows(ctx.user.id, organizationId);
-    } catch (membershipError) {
-      if (!ctx.user.is_admin) throw membershipError;
-      // An unreadable membership could otherwise look like a non-member and
-      // produce a misleading grant-required denial.
-      throw supportLookupFailedError();
+  } else if (ctx.fromDb) {
+    // The local read replica answers both reads concurrently. Only a granting
+    // replica membership is trusted; an empty or failed read falls back to the
+    // primary for both the membership and the SSO policy so lag cannot deny a
+    // new member and primary membership is never paired with a replica policy.
+    const [replicaRows, replicaSso] = await Promise.all([
+      settle(loadEffectiveMembershipRows(ctx.user.id, organizationId, ctx.fromDb)),
+      settle(assertOrganizationSso(ctx, organizationId, ctx.fromDb)),
+    ]);
+    if (replicaRows.ok && effectiveMembershipRole(replicaRows.value, options.roles)) {
+      rows = replicaRows.value;
+      sso = replicaSso;
+    } else {
+      const [primaryRows, primarySso] = await Promise.all([
+        settle(loadEffectiveMembershipRows(ctx.user.id, organizationId)),
+        settle(assertOrganizationSso(ctx, organizationId)),
+      ]);
+      rows = membershipRowsOrThrow(primaryRows, ctx);
+      sso = primarySso;
     }
+  } else {
+    const [primaryRows, primarySso] = await Promise.all([
+      settle(loadEffectiveMembershipRows(ctx.user.id, organizationId)),
+      settle(assertOrganizationSso(ctx, organizationId)),
+    ]);
+    rows = membershipRowsOrThrow(primaryRows, ctx);
+    sso = primarySso;
   }
   const role = effectiveMembershipRole(rows, options.roles);
   if (role) {
-    await assertOrganizationSso(ctx, organizationId);
+    if (sso === null) {
+      // Caller-supplied membership rows may come from the primary (or a
+      // transaction), so read the policy from the primary too rather than
+      // pairing primary membership with a lagging replica policy.
+      await assertOrganizationSso(ctx, organizationId);
+    } else if (!sso.ok) {
+      throw sso.error;
+    }
     return { access: { kind: 'member', role }, user: ctx.user, organization: null };
   }
 
@@ -891,27 +929,6 @@ export async function ensureOrganizationAccessAndFetchOrg(
   return organization;
 }
 
-/**
- * Membership rows read through the caller's read client when it set one (the AI
- * gateway passes the local replica, since `db` is a cross-region round trip from
- * `sfo1`). Only a granting result is trusted: rows that grant no role return
- * undefined, so `resolveOrganizationAccess` re-reads the primary and replica lag
- * cannot deny a new member. A failed replica read falls back the same way.
- * Revocation is eventually consistent instead: a member just removed or demoted
- * keeps passing until the replica catches up, which `packages/web-shared/AGENTS.md`
- * accepts for gateway auth reads. Only the read-only model-list gate sets `fromDb`.
- */
-async function loadReplicaMembershipRows(
-  ctx: TRPCContext,
-  organizationId: Organization['id']
-): Promise<CallerRoleRow[] | undefined> {
-  if (!ctx.fromDb) return undefined;
-  const rows = await loadEffectiveMembershipRows(ctx.user.id, organizationId, ctx.fromDb).catch(
-    () => undefined
-  );
-  return rows && effectiveMembershipRole(rows) ? rows : undefined;
-}
-
 // Custom procedure that ensures user has access to the organization (any role)
 /**
  * A signed credential names the organization its target-bound procedure may act in. The input
@@ -1065,9 +1082,7 @@ export const organizationMemberProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
   .use(async ({ ctx, next, input, type, path }) => {
     assertSignedOrganizationTarget(ctx, input.organizationId);
-    const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId, {
-      membershipRows: await loadReplicaMembershipRows(ctx, input.organizationId),
-    });
+    const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId);
     const nextCtx: { organizationAccess: OrganizationAccess } = { organizationAccess };
     if (type === 'mutation' && organizationAccess.kind !== 'member') {
       return runOrganizationMutationAudit(

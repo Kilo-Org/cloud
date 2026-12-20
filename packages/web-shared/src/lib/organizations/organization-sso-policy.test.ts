@@ -5,6 +5,7 @@ import { organization_sso_domains, organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { admitsSsoPolicy, browserSsoProof } from '@kilocode/app-shared/organizations/sso-policy';
 import {
+  assertOrganizationSso,
   type EffectiveOrganizationSsoPolicy,
   resolveEffectiveOrganizationSsoPolicy,
   resolveEffectiveOrganizationSsoPolicies,
@@ -32,6 +33,18 @@ describe('organization SSO policy', () => {
     return organization;
   }
 
+  function trackingClient() {
+    const originalSelect = db.select.bind(db);
+    let calls = 0;
+    const client = {
+      select: (...args: unknown[]) => {
+        calls += 1;
+        return (originalSelect as (...selectArgs: unknown[]) => unknown)(...args);
+      },
+    } as unknown as typeof db;
+    return { client, calls: () => calls };
+  }
+
   afterEach(async () => {
     for (const organizationId of createdOrganizationIds.toReversed()) {
       await db.delete(organizations).where(eq(organizations.id, organizationId));
@@ -51,6 +64,65 @@ describe('organization SSO policy', () => {
       sourceOrganizationId: organization.id,
       domains: ['example.com'],
     });
+  });
+
+  test('reads the SSO policy through a supplied read client', async () => {
+    const organization = await createOrganization({ name: 'Custom Client SSO Organization' }, [
+      'custom-client.example',
+    ]);
+    const tracking = trackingClient();
+    const primarySelect = jest.spyOn(db, 'select');
+    try {
+      await expect(
+        resolveEffectiveOrganizationSsoPolicy(organization.id, tracking.client)
+      ).resolves.toMatchObject({
+        status: 'required',
+        organizationId: organization.id,
+        domains: ['custom-client.example'],
+      });
+      expect(tracking.calls()).toBeGreaterThan(0);
+      expect(primarySelect).not.toHaveBeenCalled();
+    } finally {
+      primarySelect.mockRestore();
+    }
+  });
+
+  test('enforces browser SSO through a supplied read client', async () => {
+    const organization = await createOrganization({ name: 'Custom Browser SSO Organization' }, [
+      'custom-browser.example',
+    ]);
+    const tracking = trackingClient();
+    const primarySelect = jest.spyOn(db, 'select');
+    try {
+      await expect(
+        assertOrganizationSso({ browserSso: {} }, organization.id, tracking.client)
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(tracking.calls()).toBeGreaterThan(0);
+      expect(primarySelect).not.toHaveBeenCalled();
+    } finally {
+      primarySelect.mockRestore();
+    }
+  });
+
+  test('enforces interactive UTS bearer SSO through a supplied read client', async () => {
+    const organization = await createOrganization({ name: 'Custom Bearer SSO Organization' }, [
+      'custom-bearer.example',
+    ]);
+    const tracking = trackingClient();
+    const primarySelect = jest.spyOn(db, 'select');
+    try {
+      await expect(
+        assertOrganizationSso(
+          { userBearerFamily: 'uts', utsInteractiveSso: { amr: undefined } },
+          organization.id,
+          tracking.client
+        )
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(tracking.calls()).toBeGreaterThan(0);
+      expect(primarySelect).not.toHaveBeenCalled();
+    } finally {
+      primarySelect.mockRestore();
+    }
   });
 
   test("reads the claiming organization's WorkOS binding", async () => {

@@ -22,21 +22,46 @@ const mockGetSummaries =
     ) => Promise<HostedSummaryRead<SessionSummary[]>>
   >();
 
+import type * as WorktreeSessionManifest from './worktree-session-manifest';
+
+const mockReadWorkspaceRegistryRows = jest.fn();
+
 jest.mock('./session-sync-summaries', () => ({
   getHostedSessionSummaries: (...args: Parameters<typeof mockGetSummaries>) =>
     mockGetSummaries(...args),
   logHostedSummaryFallback: jest.fn(),
 }));
 
+jest.mock('./worktree-session-manifest', () => {
+  const actual = jest.requireActual<typeof WorktreeSessionManifest>('./worktree-session-manifest');
+  return {
+    ...actual,
+    readWorkspaceRegistryRows: (...args: Parameters<typeof actual.readWorkspaceRegistryRows>) => {
+      mockReadWorkspaceRegistryRows(...args);
+      return actual.readWorkspaceRegistryRows(...args);
+    },
+  };
+});
+
 import type {
+  createWorkspaceReadContext as CreateWorkspaceReadContext,
   hydrateWorkspaceSummaries as HydrateWorkspaceSummaries,
   readWorkspaceChatPage as ReadWorkspaceChatPage,
   readWorkspaceDirectory as ReadWorkspaceDirectory,
+  readWorkspaceStackDirectory as ReadWorkspaceStackDirectory,
 } from './workspace-read-model-queries';
+import type {
+  listWorkspaceSummaries as ListWorkspaceSummaries,
+  readWorkspaceSummaries as ReadWorkspaceSummaries,
+} from './workspace-read-model';
 
+let createWorkspaceReadContext: typeof CreateWorkspaceReadContext;
 let readWorkspaceDirectory: typeof ReadWorkspaceDirectory;
+let readWorkspaceStackDirectory: typeof ReadWorkspaceStackDirectory;
 let readWorkspaceChatPage: typeof ReadWorkspaceChatPage;
 let hydrateWorkspaceSummaries: typeof HydrateWorkspaceSummaries;
+let listWorkspaceSummaries: typeof ListWorkspaceSummaries;
+let readWorkspaceSummaries: typeof ReadWorkspaceSummaries;
 
 const USER_ID = 'oauth/github|manifest-read-model';
 const GIT_URL = 'https://github.com/manifest-tests/repository';
@@ -179,8 +204,14 @@ async function seed() {
 beforeAll(async () => {
   user = await insertTestUser({ id: USER_ID, is_admin: false });
   expect(user.id).toBe(USER_ID);
-  ({ readWorkspaceDirectory, readWorkspaceChatPage, hydrateWorkspaceSummaries } =
-    await import('./workspace-read-model-queries'));
+  ({
+    createWorkspaceReadContext,
+    readWorkspaceDirectory,
+    readWorkspaceStackDirectory,
+    readWorkspaceChatPage,
+    hydrateWorkspaceSummaries,
+  } = await import('./workspace-read-model-queries'));
+  ({ listWorkspaceSummaries, readWorkspaceSummaries } = await import('./workspace-read-model'));
 });
 
 /** Appends a membership entry, as a PostgreSQL backfill would, without adopting Session Sync. */
@@ -584,5 +615,54 @@ describe('manifest tab paging', () => {
       tabState: 'open',
     });
     expect(page.chats.map(chat => chat.sessionId)).toEqual([SESSION_LEGACY]);
+  });
+});
+
+describe('workspace read context reuse', () => {
+  it('reads the registry and manifest once for standalone wrappers', async () => {
+    await readWorkspaceDirectory(scope, {});
+    expect(mockReadWorkspaceRegistryRows).toHaveBeenCalledTimes(1);
+    expect(mockGetSummaries).toHaveBeenCalledTimes(1);
+
+    jest.clearAllMocks();
+    await readWorkspaceStackDirectory(scope, [WORKTREE], {});
+    expect(mockReadWorkspaceRegistryRows).toHaveBeenCalledTimes(1);
+    expect(mockGetSummaries).toHaveBeenCalledTimes(1);
+
+    jest.clearAllMocks();
+    await hydrateWorkspaceSummaries(scope, [WORKTREE]);
+    expect(mockReadWorkspaceRegistryRows).toHaveBeenCalledTimes(1);
+    expect(mockGetSummaries).toHaveBeenCalledTimes(1);
+  });
+
+  it('reuses the registry and manifest loads across listWorkspaceSummaries passes', async () => {
+    const result = await listWorkspaceSummaries(scope, {});
+    expect(result.workspaces.map(workspace => workspace.worktreeId).sort()).toEqual(
+      [LEGACY_WORKTREE, WORKTREE].sort()
+    );
+    expect(mockReadWorkspaceRegistryRows).toHaveBeenCalledTimes(1);
+    expect(mockGetSummaries).toHaveBeenCalledTimes(1);
+  });
+
+  it('reuses the registry and manifest loads across readWorkspaceSummaries passes', async () => {
+    const result = await readWorkspaceSummaries(scope, { worktreeIds: [WORKTREE] });
+    expect(result.workspaces.map(workspace => workspace.worktreeId)).toContain(WORKTREE);
+    expect(mockReadWorkspaceRegistryRows).toHaveBeenCalledTimes(1);
+    expect(mockGetSummaries).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a filtered registry read out of the full-scope context', async () => {
+    const context = createWorkspaceReadContext();
+    await hydrateWorkspaceSummaries(scope, [WORKTREE], context);
+    expect(mockReadWorkspaceRegistryRows).toHaveBeenCalledTimes(1);
+    expect(mockGetSummaries).toHaveBeenCalledTimes(1);
+
+    mockReadWorkspaceRegistryRows.mockClear();
+    mockGetSummaries.mockClear();
+
+    const rows = await readWorkspaceDirectory(scope, {}, context);
+    expect(rows.map(row => row.worktreeId).sort()).toEqual([LEGACY_WORKTREE, WORKTREE].sort());
+    expect(mockReadWorkspaceRegistryRows).toHaveBeenCalledTimes(1);
+    expect(mockGetSummaries).not.toHaveBeenCalled();
   });
 });

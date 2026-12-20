@@ -560,6 +560,17 @@ type ManifestWorkspace = {
   pr: WorkspacePullRequest | null;
 };
 
+/** Request-scoped reuse of the workspace registry and hydrated manifest workspaces. */
+export type WorkspaceReadContext = {
+  /** Full-scope registry rows; never set from a worktreeIds-filtered read. */
+  registry?: WorkspaceRegistryRow[];
+  manifestWorkspaces: Map<string, ManifestWorkspace>;
+};
+
+export function createWorkspaceReadContext(): WorkspaceReadContext {
+  return { manifestWorkspaces: new Map() };
+}
+
 function hasRecentOpenRun(run: SessionRunOutcome | undefined): boolean {
   return (
     run !== undefined &&
@@ -860,6 +871,43 @@ function scopeDb(): Parameters<typeof readWorkspaceRegistryRows>[0] {
   return db as unknown as Parameters<typeof readWorkspaceRegistryRows>[0];
 }
 
+async function resolveRegistry(
+  scope: WorkspaceReadScope,
+  context: WorkspaceReadContext,
+  worktreeIds?: readonly string[]
+): Promise<WorkspaceRegistryRow[]> {
+  if (worktreeIds !== undefined) {
+    if (worktreeIds.length === 0) return [];
+    if (context.registry !== undefined) {
+      const selected = new Set(worktreeIds);
+      return context.registry.filter(row => selected.has(row.worktreeId));
+    }
+    // A filtered read is not the full scope registry, so it is never stored on the context.
+    return readWorkspaceRegistryRows(scopeDb(), scope, worktreeIds);
+  }
+  if (context.registry !== undefined) return context.registry;
+  const registry = await readWorkspaceRegistryRows(scopeDb(), scope);
+  context.registry = registry;
+  return registry;
+}
+
+async function resolveManifestWorkspaces(
+  scope: WorkspaceReadScope,
+  context: WorkspaceReadContext,
+  scopeRows: readonly WorkspaceRegistryRow[],
+  rows: readonly WorkspaceRegistryRow[]
+): Promise<ManifestWorkspace[]> {
+  const missing = rows.filter(row => !context.manifestWorkspaces.has(row.worktreeId));
+  if (missing.length > 0) {
+    const loaded = await loadManifestWorkspaces(scope, scopeRows, missing);
+    for (const item of loaded) context.manifestWorkspaces.set(item.row.worktreeId, item);
+  }
+  return rows.flatMap(row => {
+    const item = context.manifestWorkspaces.get(row.worktreeId);
+    return item === undefined ? [] : [item];
+  });
+}
+
 function chatMatchesPlatform(chat: ManifestChat, platforms: readonly string[]): boolean {
   const platform = chat.createdOnPlatform;
   if (platform === null) return false;
@@ -1066,9 +1114,10 @@ function revision(...parts: unknown[]): string {
 
 async function manifestDirectory(
   scope: WorkspaceReadScope,
-  options: WorkspaceDirectoryFilters & { directoryIds?: readonly string[]; search?: string }
+  options: WorkspaceDirectoryFilters & { directoryIds?: readonly string[]; search?: string },
+  context: WorkspaceReadContext
 ): Promise<WorkspaceDirectoryRow[]> {
-  const registry = await readWorkspaceRegistryRows(scopeDb(), scope);
+  const registry = await resolveRegistry(scope, context);
   const selected = options.directoryIds === undefined ? null : new Set(options.directoryIds);
   // A detail read names its workspaces: hydrate only those, not every manifest workspace the
   // account owns. The full registry still decides parent visibility and stack membership.
@@ -1077,7 +1126,7 @@ async function manifestDirectory(
   );
   if (manifestRows.length === 0) return [];
   const visibleWorktreeIds = new Set(registry.map(row => row.worktreeId));
-  const loaded = await loadManifestWorkspaces(scope, registry, manifestRows);
+  const loaded = await resolveManifestWorkspaces(scope, context, registry, manifestRows);
   const needle = options.search ?? '';
   return loaded.flatMap(item => {
     if (!manifestGitUrlMatches(item, options)) return [];
@@ -1089,12 +1138,13 @@ async function manifestDirectory(
 async function manifestStackDirectory(
   scope: WorkspaceReadScope,
   worktreeIds: readonly string[],
-  options: WorkspaceDirectoryFilters
+  options: WorkspaceDirectoryFilters,
+  context: WorkspaceReadContext
 ): Promise<WorkspaceStackDirectoryRow[]> {
-  const registry = await readWorkspaceRegistryRows(scopeDb(), scope);
+  const registry = await resolveRegistry(scope, context);
   const manifestRows = registry.filter(row => row.manifest.length > 0);
   if (manifestRows.length === 0) return [];
-  const loaded = await loadManifestWorkspaces(scope, registry, manifestRows);
+  const loaded = await resolveManifestWorkspaces(scope, context, registry, manifestRows);
   const prs = new Map(
     loaded.flatMap(item =>
       item.pr === null
@@ -1126,13 +1176,19 @@ async function manifestStackDirectory(
 
 async function manifestHydration(
   scope: WorkspaceReadScope,
-  worktreeIds: string[]
+  worktreeIds: string[],
+  registry: readonly WorkspaceRegistryRow[],
+  context: WorkspaceReadContext
 ): Promise<WorkspaceHydratedRow[]> {
   if (worktreeIds.length === 0) return [];
-  const registry = await readWorkspaceRegistryRows(scopeDb(), scope, worktreeIds);
   const manifestRows = registry.filter(row => row.manifest.length > 0);
   if (manifestRows.length === 0) return [];
-  const loaded = await loadManifestWorkspaces(scope, registry, manifestRows);
+  const loaded = await resolveManifestWorkspaces(
+    scope,
+    context,
+    context.registry ?? registry,
+    manifestRows
+  );
   return loaded.flatMap(item => {
     const { row, chats } = item;
     if (chats.length === 0) return [];
@@ -1161,50 +1217,54 @@ async function manifestHydration(
 }
 
 export async function readWorkspaceDirectory(
-  ...args: Parameters<typeof readLegacyWorkspaceDirectory>
+  scope: WorkspaceReadScope,
+  options: WorkspaceDirectoryFilters & { directoryIds?: readonly string[]; search?: string } = {},
+  context: WorkspaceReadContext = createWorkspaceReadContext()
 ): Promise<WorkspaceDirectoryRow[]> {
-  const [scope, options] = args;
-  const registry = await readWorkspaceRegistryRows(scopeDb(), scope);
+  const registry = await resolveRegistry(scope, context);
   const legacyIds = registry.filter(row => row.manifest.length === 0).map(row => row.worktreeId);
   const legacy =
     legacyIds.length === 0
       ? []
       : await readLegacyWorkspaceDirectory(scope, {
-          ...(options ?? {}),
+          ...options,
           directoryIds: legacyIds,
         });
-  const manifest = await manifestDirectory(scope, options ?? {});
+  const manifest = await manifestDirectory(scope, options, context);
   const byId = new Map(legacy.map(row => [row.worktreeId, row]));
   for (const row of manifest) byId.set(row.worktreeId, row);
   return [...byId.values()].sort((left, right) => left.worktreeId.localeCompare(right.worktreeId));
 }
 
 export async function readWorkspaceStackDirectory(
-  ...args: Parameters<typeof readLegacyWorkspaceStackDirectory>
+  scope: WorkspaceReadScope,
+  worktreeIds: readonly string[],
+  options: WorkspaceDirectoryFilters = {},
+  context: WorkspaceReadContext = createWorkspaceReadContext()
 ): Promise<WorkspaceStackDirectoryRow[]> {
-  const [scope, worktreeIds, options = {}] = args;
   if (worktreeIds.length === 0) return [];
-  const registry = await readWorkspaceRegistryRows(scopeDb(), scope);
+  const registry = await resolveRegistry(scope, context);
   const legacyIds = registry.filter(row => row.manifest.length === 0).map(row => row.worktreeId);
   const legacy =
     legacyIds.length === 0
       ? []
       : await readLegacyWorkspaceStackDirectory(scope, worktreeIds, options);
-  const manifest = await manifestStackDirectory(scope, worktreeIds, options);
+  const manifest = await manifestStackDirectory(scope, worktreeIds, options, context);
   const byId = new Map(legacy.map(row => [row.worktreeId, row]));
   for (const row of manifest) byId.set(row.worktreeId, row);
   return [...byId.values()].sort((left, right) => left.worktreeId.localeCompare(right.worktreeId));
 }
 
 export async function hydrateWorkspaceSummaries(
-  ...args: Parameters<typeof readLegacyWorkspaceHydration>
+  scope: WorkspaceReadScope,
+  worktreeIds: string[],
+  context: WorkspaceReadContext = createWorkspaceReadContext()
 ): Promise<WorkspaceHydratedRow[]> {
-  const [scope, worktreeIds] = args;
   if (worktreeIds.length === 0) return [];
-  const registry = await readWorkspaceRegistryRows(scopeDb(), scope, worktreeIds);
+  const registry = await resolveRegistry(scope, context, worktreeIds);
   const legacyIds = registry.filter(row => row.manifest.length === 0).map(row => row.worktreeId);
   const legacy = legacyIds.length === 0 ? [] : await readLegacyWorkspaceHydration(scope, legacyIds);
-  const manifest = await manifestHydration(scope, worktreeIds);
+  const manifest = await manifestHydration(scope, worktreeIds, registry, context);
   const byId = new Map(legacy.map(row => [row.worktreeId, row]));
   for (const row of manifest) byId.set(row.worktreeId, row);
   return [...byId.values()];

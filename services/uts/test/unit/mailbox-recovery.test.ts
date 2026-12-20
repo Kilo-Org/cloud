@@ -1,12 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { openContinuation, sealContinuation } from '../../src/signin/continuation-seal';
 import {
   CLEARED_MAILBOX_PROOF,
   issueMailboxProof,
   issueMailboxRecovery,
+  openMailboxClaims,
   openMailboxRecovery,
   readMailboxProof,
   readMailboxRecovery,
+  sealMailboxClaims,
 } from '../../src/signin/email/recovery';
 
 const now = Date.parse('2026-01-01T10:00:00.000Z');
@@ -79,6 +82,7 @@ describe('mailbox recovery', () => {
         await openMailboxRecovery(key, `${sealed.startsWith('A') ? 'B' : 'A'}${sealed.slice(1)}`)
       ).toBeNull();
       expect(await openMailboxRecovery(new Uint8Array(32), sealed)).toBeNull();
+      expect(await openMailboxRecovery(key, `${sealed}*`)).toBeNull();
       expect(await openContinuation(key, 'kilo-uts-device-continuation', sealed)).toBeNull();
       const malformed = await sealContinuation(key, 'kilo-uts-mailbox-recovery-v1', '{}');
       expect(await openMailboxRecovery(key, malformed)).toBeNull();
@@ -148,6 +152,47 @@ describe('mailbox proof', () => {
       expect(await readMailboxProof(request(future), key, returnTo)).toBeNull();
       time.mockReturnValue(now + 600_000);
       expect(await readMailboxProof(request(pair), key, returnTo)).toBeNull();
+    } finally {
+      time.mockRestore();
+    }
+  });
+});
+
+describe('shared mailbox claims', () => {
+  const schema = z.strictObject({
+    observedAt: z.iso.datetime(),
+    value: z.string().min(1),
+  });
+
+  it('seals and opens claims with shared shape, size and freshness validation', async () => {
+    const time = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      expect(
+        await sealMailboxClaims(key, 'kilo-uts-test', schema, {
+          observedAt: claims.observedAt,
+          value: '',
+        })
+      ).toBeNull();
+      const sealed = await sealMailboxClaims(key, 'kilo-uts-test', schema, {
+        observedAt: claims.observedAt,
+        value: 'ok',
+      });
+      if (sealed === null) throw new Error('valid claims did not seal');
+      expect(await openMailboxClaims(key, 'kilo-uts-test', schema, sealed)).toEqual({
+        observedAt: claims.observedAt,
+        value: 'ok',
+      });
+      expect(await openMailboxClaims(key, 'kilo-uts-test', schema, `${sealed}*`)).toBeNull();
+      expect(await openMailboxClaims(key, 'kilo-uts-test', schema, 'A'.repeat(3801))).toBeNull();
+      expect(await openMailboxClaims(key, 'other-purpose', schema, sealed)).toBeNull();
+      const future = await sealMailboxClaims(key, 'kilo-uts-test', schema, {
+        observedAt: new Date(now + 1).toISOString(),
+        value: 'future',
+      });
+      if (future === null) throw new Error('future claims did not seal');
+      expect(await openMailboxClaims(key, 'kilo-uts-test', schema, future)).toBeNull();
+      time.mockReturnValue(now + 600_000);
+      expect(await openMailboxClaims(key, 'kilo-uts-test', schema, sealed)).toBeNull();
     } finally {
       time.mockRestore();
     }

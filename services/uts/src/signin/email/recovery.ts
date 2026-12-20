@@ -28,7 +28,42 @@ function cookie(selector: string, value: string, age: number) {
 
 const hash = async (value: string) => base64url(await sha256(value));
 const returnHash = (value: string) => hash(ssoReturnPath(value));
-const expires = (claims: Claims) => Date.parse(claims.observedAt) + LIFETIME_SECONDS * 1000;
+const expires = (claims: { observedAt: string }) =>
+  Date.parse(claims.observedAt) + LIFETIME_SECONDS * 1000;
+
+export async function sealMailboxClaims<T>(
+  key: Uint8Array,
+  purpose: string,
+  schema: z.ZodType<T>,
+  value: unknown
+): Promise<string | null> {
+  const claims = schema.safeParse(value);
+  if (!claims.success) return null;
+  const sealed = await sealContinuation(key, purpose, JSON.stringify(claims.data));
+  return sealed.length > 3800 ? null : sealed;
+}
+
+export async function openMailboxClaims<T extends { observedAt: string }>(
+  key: Uint8Array,
+  purpose: string,
+  schema: z.ZodType<T>,
+  sealed: string
+): Promise<T | null> {
+  if (sealed.length > 3800 || !/^[A-Za-z0-9_-]+$/.test(sealed)) return null;
+  const plain = await openContinuation(key, purpose, sealed);
+  if (plain === null) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(plain);
+  } catch {
+    return null;
+  }
+  const claims = schema.safeParse(value);
+  if (!claims.success) return null;
+  const now = Date.now();
+  if (Date.parse(claims.data.observedAt) > now || expires(claims.data) <= now) return null;
+  return claims.data;
+}
 
 export async function issueMailboxRecovery(
   key: Uint8Array,
@@ -39,34 +74,19 @@ export async function issueMailboxRecovery(
   }
 ) {
   const { returnTo, stateHash, binderHash, ...identity } = input;
-  const claims = Claims.safeParse({
+  const sealed = await sealMailboxClaims(key, PURPOSE, Claims, {
     ...identity,
     stateHash: base64url(stateHash),
     binderHash: base64url(binderHash),
     returnToHash: await returnHash(returnTo),
   });
-  if (!claims.success) return null;
-  const sealed = await sealContinuation(key, PURPOSE, JSON.stringify(claims.data));
-  if (sealed.length > 3800) return null;
+  if (sealed === null) return null;
   const selector = await hash(sealed);
   return { selector, cookie: cookie(selector, sealed, LIFETIME_SECONDS) };
 }
 
 export async function openMailboxRecovery(key: Uint8Array, sealed: string) {
-  if (sealed.length > 3800 || !/^[A-Za-z0-9_-]+$/.test(sealed)) return null;
-  const plain = await openContinuation(key, PURPOSE, sealed);
-  if (plain === null) return null;
-  let value: unknown;
-  try {
-    value = JSON.parse(plain);
-  } catch {
-    return null;
-  }
-  const claims = Claims.safeParse(value);
-  const now = Date.now();
-  if (!claims.success || Date.parse(claims.data.observedAt) > now || expires(claims.data) <= now)
-    return null;
-  return claims.data;
+  return openMailboxClaims(key, PURPOSE, Claims, sealed);
 }
 
 export type RecoveryTransfer = {
@@ -138,13 +158,11 @@ export async function issueMailboxProof(
   input: Omit<MailboxProofClaims, 'returnToHash'> & { returnTo: string }
 ): Promise<string | null> {
   const { returnTo, ...proof } = input;
-  const claims = MailboxProofClaims.safeParse({
+  const sealed = await sealMailboxClaims(key, MAILBOX_PROOF_PURPOSE, MailboxProofClaims, {
     ...proof,
     returnToHash: await returnHash(returnTo),
   });
-  if (!claims.success) return null;
-  const sealed = await sealContinuation(key, MAILBOX_PROOF_PURPOSE, JSON.stringify(claims.data));
-  return sealed.length > 3800 ? null : mailboxProofCookie(sealed, LIFETIME_SECONDS);
+  return sealed === null ? null : mailboxProofCookie(sealed, LIFETIME_SECONDS);
 }
 
 export async function readMailboxProof(
@@ -153,20 +171,8 @@ export async function readMailboxProof(
   returnTo: string
 ): Promise<{ claims: MailboxProofClaims; sealed: string } | null> {
   const sealed = uniqueCookie(request.headers.get('Cookie'), MAILBOX_PROOF_COOKIE_NAME);
-  if (sealed === null || sealed.length > 3800 || !/^[A-Za-z0-9_-]+$/.test(sealed)) return null;
-  const plain = await openContinuation(key, MAILBOX_PROOF_PURPOSE, sealed);
-  if (plain === null) return null;
-  let value: unknown;
-  try {
-    value = JSON.parse(plain);
-  } catch {
-    return null;
-  }
-  const claims = MailboxProofClaims.safeParse(value);
-  if (!claims.success) return null;
-  const observed = Date.parse(claims.data.observedAt);
-  const now = Date.now();
-  if (observed > now || observed + LIFETIME_SECONDS * 1000 <= now) return null;
-  if ((await returnHash(returnTo)) !== claims.data.returnToHash) return null;
-  return { claims: claims.data, sealed };
+  if (sealed === null) return null;
+  const claims = await openMailboxClaims(key, MAILBOX_PROOF_PURPOSE, MailboxProofClaims, sealed);
+  if (!claims || (await returnHash(returnTo)) !== claims.returnToHash) return null;
+  return { claims, sealed };
 }

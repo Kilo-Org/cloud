@@ -16,7 +16,7 @@ import type { JtiUse } from '../bff/client-auth';
 import type { DpopProof } from '../oauth/dpop';
 import { audiencesOfResources, resourceTargetMismatch, targetMismatch } from '../oauth/params';
 import { matchOidcExtraClaims, matchOidcSubject } from './match';
-import { fetchIssuerJwks } from './ssrf-jwks';
+import { type JwksDocument, fetchIssuerJwks } from './ssrf-jwks';
 import {
   type StoredOidcTrustPolicy,
   listActiveOidcPoliciesForBot,
@@ -24,6 +24,7 @@ import {
 } from './store';
 import {
   type VerifiedOidcJwt,
+  type VerifyOidcJwtOutcome,
   decodeUnverifiedJwtType,
   decodeUnverifiedOidcIssuer,
   verifyExternalOidcJwtDetailed,
@@ -305,34 +306,56 @@ export async function mintForTrustPolicies(params: {
   let matchedPayload: VerifiedOidcJwt['payload'] | null = null;
   let issuerUnavailable = false;
   let refreshedThisRequest = false;
+  // Request-scoped memoization: JWKS results are keyed by issuer (null = unavailable) and
+  // verification outcomes by (issuer, expectedAudience) so multiple trust policies sharing an
+  // issuer/audience do not repeat JWKS lookups or asymmetric signature verifications.
+  const jwksByIssuer = new Map<string, JwksDocument | null>();
+  const outcomesByIssuer = new Map<string, Map<string, VerifyOidcJwtOutcome>>();
   for (const policy of policies) {
     if (!policyAllowsWorkloadScope(policy, targetScope)) {
       continue;
     }
     const expectedAudience = policy.audience ?? utsIssuer;
-    const expected = { ...params.verify, issuer: policy.issuer, audience: expectedAudience };
-    let jwks;
-    try {
-      jwks = await fetchIssuerJwks(policy.issuer, { fetcher: fetchImpl });
-    } catch {
-      issuerUnavailable = true;
-      continue;
-    }
-
-    let outcome = await verifyExternalOidcJwtDetailed(token, jwks, expected);
-    if (!outcome.ok && outcome.refreshable && !refreshedThisRequest) {
-      // Retry at most once per request with cooldown-throttled forceRefresh ONLY when jose
-      // reports a key mismatch or signature verification failure (possible JWKS rotation).
-      refreshedThisRequest = true;
-      try {
-        const refreshedJwks = await fetchIssuerJwks(policy.issuer, {
-          fetcher: fetchImpl,
-          forceRefresh: true,
-        });
-        outcome = await verifyExternalOidcJwtDetailed(token, refreshedJwks, expected);
-      } catch {
-        // Do not convert a definitive token failure into 503 if forceRefresh fails.
+    const outcomesForIssuer = outcomesByIssuer.get(policy.issuer);
+    let outcome = outcomesForIssuer?.get(expectedAudience);
+    if (outcome === undefined) {
+      let jwks = jwksByIssuer.get(policy.issuer);
+      if (jwks === undefined) {
+        try {
+          jwks = await fetchIssuerJwks(policy.issuer, { fetcher: fetchImpl });
+        } catch {
+          jwks = null;
+        }
+        jwksByIssuer.set(policy.issuer, jwks);
       }
+      if (jwks === null) {
+        issuerUnavailable = true;
+        continue;
+      }
+
+      const expected = { ...params.verify, issuer: policy.issuer, audience: expectedAudience };
+      outcome = await verifyExternalOidcJwtDetailed(token, jwks, expected);
+      if (!outcome.ok && outcome.refreshable && !refreshedThisRequest) {
+        // Retry at most once per request with cooldown-throttled forceRefresh ONLY when jose
+        // reports a key mismatch or signature verification failure (possible JWKS rotation).
+        refreshedThisRequest = true;
+        try {
+          const refreshedJwks = await fetchIssuerJwks(policy.issuer, {
+            fetcher: fetchImpl,
+            forceRefresh: true,
+          });
+          jwksByIssuer.set(policy.issuer, refreshedJwks);
+          outcome = await verifyExternalOidcJwtDetailed(token, refreshedJwks, expected);
+        } catch {
+          // Do not convert a definitive token failure into 503 if forceRefresh fails.
+        }
+      }
+      let issuerOutcomes = outcomesByIssuer.get(policy.issuer);
+      if (!issuerOutcomes) {
+        issuerOutcomes = new Map();
+        outcomesByIssuer.set(policy.issuer, issuerOutcomes);
+      }
+      issuerOutcomes.set(expectedAudience, outcome);
     }
     if (!outcome.ok) {
       continue;

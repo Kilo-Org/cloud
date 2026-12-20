@@ -1,7 +1,8 @@
 import { drizzle } from 'drizzle-orm/node-postgres';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IdentityStore, UtsDb } from '../../src/db/client';
 import {
+  type StoredOidcTrustPolicy,
   clearOidcPolicyTouchCache,
   listOidcPoliciesForOrg,
   revokeOidcTrustPolicy,
@@ -19,7 +20,7 @@ import {
   isAllowedOidcJwksUrl,
   type JwkKey,
 } from '../../src/oidc-exchange/ssrf-jwks';
-import { exchangeWorkloadOidcToken } from '../../src/oidc-exchange/endpoint';
+import { exchangeWorkloadOidcToken, mintForTrustPolicies } from '../../src/oidc-exchange/endpoint';
 import { handleWorkloadOidcGrant } from '../../src/oidc-exchange/http-handler';
 import { paramsOf } from '../../src/oauth/params';
 import {
@@ -659,6 +660,261 @@ describe('External OIDC JWT verification (ES256)', () => {
       accessToken: 'minted-jwt',
       policyId: 'pol-1',
     });
+  });
+});
+
+describe('mintForTrustPolicies OIDC verification memoization', () => {
+  const orgId = '11111111-1111-4111-8111-111111111111';
+  const botUserId = 'bot-sa-22222222-2222-4222-8222-222222222222';
+  const utsIssuer = 'https://uts.kiloapps.io';
+
+  function makePolicy(
+    overrides: Partial<StoredOidcTrustPolicy> & { id: string; issuer: string }
+  ): StoredOidcTrustPolicy {
+    return {
+      orgId,
+      botUserId,
+      name: overrides.id,
+      audience: null,
+      subjectPattern: 'repo:acme/*',
+      extraClaims: {},
+      maxTtlSeconds: 300,
+      status: 'active',
+      createdBy: 'u1',
+      createdAt: new Date(0).toISOString(),
+      lastUsedAt: null,
+      revokedAt: null,
+      ...overrides,
+    };
+  }
+
+  function fakeMintStore() {
+    return {
+      drizzle: async (fn: (db: unknown) => Promise<unknown>) =>
+        fn({
+          update: () => ({
+            set: () => ({
+              where: () => ({ returning: async () => [{ id: 'ok' }] }),
+            }),
+          }),
+        }),
+    } as never;
+  }
+
+  async function generateSigningKey(kid: string) {
+    const keyPair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ])) as CryptoKeyPair;
+    const publicJwk = (await crypto.subtle.exportKey('jwk', keyPair.publicKey)) as JwkKey;
+    publicJwk.kid = kid;
+    publicJwk.use = 'sig';
+    return { keyPair, publicJwk };
+  }
+
+  async function signJwt(params: {
+    keyPair: CryptoKeyPair;
+    kid: string;
+    issuer: string;
+    subject: string;
+    audience: string;
+    now: number;
+  }) {
+    const input = `${jsonToBase64Url({
+      alg: 'ES256',
+      kid: params.kid,
+      typ: 'JWT',
+    })}.${jsonToBase64Url({
+      iss: params.issuer,
+      sub: params.subject,
+      aud: params.audience,
+      iat: params.now,
+      exp: params.now + 300,
+    })}`;
+    const sig = await crypto.subtle.sign(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      params.keyPair.privateKey,
+      new TextEncoder().encode(input)
+    );
+    return `${input}.${bytesToBase64Url(new Uint8Array(sig))}`;
+  }
+
+  function fetcherForJwks(issuer: string, keys: () => JwkKey[], onFetch?: () => void) {
+    let calls = 0;
+    const fetcher = (async (url: string | URL | Request) => {
+      calls++;
+      onFetch?.();
+      const target = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
+      if (target.endsWith('/.well-known/openid-configuration')) {
+        return new Response(JSON.stringify({ jwks_uri: `${issuer}/jwks` }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ keys: keys() }), { status: 200 });
+    }) as typeof fetch;
+    return { fetcher, getCalls: () => calls };
+  }
+
+  afterEach(() => {
+    clearOidcJwksCache();
+    clearOidcPolicyTouchCache();
+    vi.restoreAllMocks();
+  });
+
+  it('verifies and fetches JWKS once across policies sharing an issuer and audience', async () => {
+    clearOidcJwksCache();
+    const issuer = 'https://oidc-memo.example.com';
+    const { keyPair, publicJwk } = await generateSigningKey('k1');
+    const now = Math.floor(Date.now() / 1000);
+    const token = await signJwt({
+      keyPair,
+      kid: 'k1',
+      issuer,
+      subject: 'repo:acme/app:main',
+      audience: utsIssuer,
+      now,
+    });
+    const { fetcher, getCalls } = fetcherForJwks(issuer, () => [publicJwk]);
+    const verifySpy = vi.spyOn(crypto.subtle, 'verify');
+
+    const result = await mintForTrustPolicies({
+      store: fakeMintStore(),
+      utsIssuer,
+      token,
+      serviceAccountId: botUserId,
+      policies: [
+        makePolicy({ id: 'pol-a1', issuer, subjectPattern: 'repo:other/*' }),
+        makePolicy({ id: 'pol-a2', issuer, extraClaims: { environment: 'prod' } }),
+        makePolicy({ id: 'pol-a3', issuer }),
+      ],
+      verify: { requireIat: true },
+      signInferenceToken: async () => 'minted-jwt',
+      isServiceAccountActive: async () => 'active',
+      fetchImpl: fetcher,
+    });
+
+    expect(result).toMatchObject({ ok: true, policyId: 'pol-a3' });
+    expect(verifySpy).toHaveBeenCalledTimes(1);
+    expect(getCalls()).toBe(2);
+  });
+
+  it('verifies each distinct expected audience independently', async () => {
+    clearOidcJwksCache();
+    const issuer = 'https://oidc-aud.example.com';
+    const audienceA = 'https://aud-a.example.com';
+    const audienceB = 'https://aud-b.example.com';
+    const { keyPair, publicJwk } = await generateSigningKey('k1');
+    const now = Math.floor(Date.now() / 1000);
+    const token = await signJwt({
+      keyPair,
+      kid: 'k1',
+      issuer,
+      subject: 'repo:acme/app:main',
+      audience: audienceA,
+      now,
+    });
+    const { fetcher, getCalls } = fetcherForJwks(issuer, () => [publicJwk]);
+    const verifySpy = vi.spyOn(crypto.subtle, 'verify');
+
+    const result = await mintForTrustPolicies({
+      store: fakeMintStore(),
+      utsIssuer,
+      token,
+      serviceAccountId: botUserId,
+      policies: [
+        makePolicy({ id: 'pol-aud-wrong', issuer, audience: audienceB }),
+        makePolicy({ id: 'pol-aud-right', issuer, audience: audienceA }),
+      ],
+      verify: { requireIat: true },
+      signInferenceToken: async () => 'minted-jwt',
+      isServiceAccountActive: async () => 'active',
+      fetchImpl: fetcher,
+    });
+
+    expect(result).toMatchObject({ ok: true, policyId: 'pol-aud-right' });
+    expect(verifySpy).toHaveBeenCalledTimes(2);
+    expect(getCalls()).toBe(2);
+  });
+
+  it('retries once with a force refresh on key rotation and reuses the verified outcome', async () => {
+    clearOidcJwksCache();
+    const issuer = 'https://oidc-refresh.example.com';
+    // Same kid on both keys so the initial attempt performs a signature verification that fails
+    // and is classified as refreshable, rather than rejecting on an unknown kid.
+    const oldKey = await generateSigningKey('rot-1');
+    const rotatedKey = await generateSigningKey('rot-1');
+    const now = Math.floor(Date.now() / 1000);
+    const token = await signJwt({
+      keyPair: rotatedKey.keyPair,
+      kid: 'rot-1',
+      issuer,
+      subject: 'repo:acme/app:main',
+      audience: utsIssuer,
+      now,
+    });
+    let jwksRequests = 0;
+    const { fetcher, getCalls } = fetcherForJwks(issuer, () => {
+      jwksRequests++;
+      return [jwksRequests === 1 ? oldKey.publicJwk : rotatedKey.publicJwk];
+    });
+    const verifySpy = vi.spyOn(crypto.subtle, 'verify');
+
+    const result = await mintForTrustPolicies({
+      store: fakeMintStore(),
+      utsIssuer,
+      token,
+      serviceAccountId: botUserId,
+      policies: [
+        makePolicy({ id: 'pol-rot-1', issuer, subjectPattern: 'repo:other/*' }),
+        makePolicy({ id: 'pol-rot-2', issuer }),
+      ],
+      verify: { requireIat: true },
+      signInferenceToken: async () => 'minted-jwt',
+      isServiceAccountActive: async () => 'active',
+      fetchImpl: fetcher,
+    });
+
+    expect(result).toMatchObject({ ok: true, policyId: 'pol-rot-2' });
+    // One failed verification, one retry against the refreshed JWKS, and no third verification.
+    expect(verifySpy).toHaveBeenCalledTimes(2);
+    // Initial discovery + JWKS, then force-refreshed discovery + JWKS.
+    expect(getCalls()).toBe(4);
+  });
+
+  it('memoizes an unavailable issuer across policies in the same request', async () => {
+    clearOidcJwksCache();
+    const issuer = 'https://oidc-down.example.com';
+    let calls = 0;
+    let clockOffset = 0;
+    const realNow = Date.now;
+    vi.spyOn(Date, 'now').mockImplementation(() => realNow() + clockOffset);
+    const fetcher = (async () => {
+      calls++;
+      // Advance past the negative-cache TTL so a repeated fetchIssuerJwks call would hit the
+      // network again; request-scoped memoization must prevent that.
+      clockOffset = 60_000;
+      return new Response('unavailable', { status: 500 });
+    }) as typeof fetch;
+
+    const result = await mintForTrustPolicies({
+      store: fakeMintStore(),
+      utsIssuer,
+      token: 'unverified-token-for-unavailable-issuer',
+      serviceAccountId: botUserId,
+      policies: [
+        makePolicy({ id: 'pol-down-1', issuer }),
+        makePolicy({ id: 'pol-down-2', issuer }),
+      ],
+      verify: { requireIat: true },
+      signInferenceToken: async () => 'minted-jwt',
+      isServiceAccountActive: async () => 'active',
+      fetchImpl: fetcher,
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      status: 503,
+      error: 'temporarily_unavailable',
+    });
+    expect(calls).toBe(1);
   });
 });
 

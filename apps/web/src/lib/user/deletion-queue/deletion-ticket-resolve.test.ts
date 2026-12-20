@@ -81,6 +81,79 @@ describe('customerEmailFromPylonIssue', () => {
     const result = customerEmailFromPylonIssue('cust@example.com', []);
     expect(result).toEqual({ kind: 'resolved', email: 'cust@example.com' });
   });
+
+  it('rejects display-name spoofing in the app-relay from header', () => {
+    const result = customerEmailFromPylonIssue(USER_DELETION_KILOCODE_APP_EMAIL, [
+      message({
+        fromEmail: `"${USER_DELETION_KILOCODE_APP_EMAIL}" <attacker@evil.com>`,
+        toEmails: [USER_DELETION_KILOCODE_APP_EMAIL],
+        replyTo: 'victim@example.com',
+      }),
+    ]);
+    expect(result).toEqual({ kind: 'attention', code: 'ticket_unresolved' });
+  });
+
+  it('does not use app-relay reply-to for a non-app-relay requester', () => {
+    const result = customerEmailFromPylonIssue('cust@example.com', [
+      message({
+        fromEmail: USER_DELETION_KILOCODE_APP_EMAIL,
+        toEmails: [USER_DELETION_KILOCODE_APP_EMAIL],
+        replyTo: 'victim@example.com',
+      }),
+    ]);
+    expect(result).toEqual({ kind: 'resolved', email: 'cust@example.com' });
+  });
+
+  it('fails closed when the requester email is not a bare address', () => {
+    const result = customerEmailFromPylonIssue(
+      `"${USER_DELETION_KILOCODE_APP_EMAIL}" <attacker@evil.com>`,
+      [message({ fromEmail: 'victim@example.com' })]
+    );
+    expect(result).toEqual({ kind: 'attention', code: 'ticket_unresolved' });
+  });
+
+  it('fails closed when the relay to_emails fallback has multiple external recipients', () => {
+    const result = customerEmailFromPylonIssue('user@mail.service.usepylon.com', [
+      message({
+        fromEmail: USER_DELETION_KILOCODE_APP_EMAIL,
+        toEmails: ['one@example.com', 'two@example.com'],
+        contactEmail: 'one@example.com',
+      }),
+    ]);
+    expect(result).toEqual({ kind: 'attention', code: 'ticket_unresolved' });
+  });
+
+  it('fails closed when the relay to_emails fallback contains a non-bare address', () => {
+    const result = customerEmailFromPylonIssue('user@mail.service.usepylon.com', [
+      message({
+        fromEmail: USER_DELETION_KILOCODE_APP_EMAIL,
+        toEmails: ['"One" <one@example.com>', USER_DELETION_KILOCODE_APP_EMAIL],
+        contactEmail: 'one@example.com',
+      }),
+    ]);
+    expect(result).toEqual({ kind: 'attention', code: 'ticket_unresolved' });
+  });
+
+  it('resolves a single external recipient from the relay to_emails fallback', () => {
+    const result = customerEmailFromPylonIssue('user@mail.service.usepylon.com', [
+      message({
+        fromEmail: USER_DELETION_KILOCODE_APP_EMAIL,
+        toEmails: [USER_DELETION_KILOCODE_APP_EMAIL, 'customer@example.com'],
+      }),
+    ]);
+    expect(result).toEqual({ kind: 'resolved', email: 'customer@example.com' });
+  });
+
+  it('does not resolve non-bare author contact emails', () => {
+    const result = customerEmailFromPylonIssue('user@mail.service.usepylon.com', [
+      message({
+        fromEmail: USER_DELETION_KILOCODE_APP_EMAIL,
+        toEmails: [USER_DELETION_KILOCODE_APP_EMAIL],
+        contactEmail: '"Victim" <victim@example.com>',
+      }),
+    ]);
+    expect(result).toEqual({ kind: 'attention', code: 'ticket_unresolved' });
+  });
 });
 
 describe('resolveTicketEmail', () => {

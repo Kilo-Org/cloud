@@ -3268,6 +3268,7 @@ describe('bundle delivered key index (B2-M01)', () => {
             reason: 'audit_write_failed',
             retryAfterSeconds: expect.any(Number),
           });
+          expect(pending.length).toBeGreaterThan(0);
           await Promise.all(pending);
           expect(setAlarmSpy).not.toHaveBeenCalled();
           expect(await state.storage.getAlarm()).toBe(fence);

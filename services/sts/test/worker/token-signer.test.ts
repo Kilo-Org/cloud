@@ -455,6 +455,37 @@ describe('token signer', () => {
     const capped = await signer().mint(signRequest());
     expect(capped).toEqual({ status: 'unavailable' });
   });
+
+  it('keeps the 60 s relay retry backoff when mints are refused at the ceiling', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    TokenSignerDO.maxUnrelayedRows = 1;
+    expect((await signer().mint(signRequest())).status).toBe('signed');
+    await runInDurableObject(signer(), async (instance, state) => {
+      const relaySpy = vi
+        .spyOn(AuditLog.prototype, 'relay')
+        .mockRejectedValueOnce(new Error('queue down'));
+      const pending: Promise<unknown>[] = [];
+      const origWaitUntil = state.waitUntil.bind(state);
+      const waitUntilSpy = vi.spyOn(state, 'waitUntil').mockImplementation(promise => {
+        pending.push(promise);
+        origWaitUntil(promise);
+      });
+      try {
+        await instance.alarm();
+        const backoffAlarm = await state.storage.getAlarm();
+        expect(backoffAlarm).not.toBeNull();
+        expect(backoffAlarm! - Date.now()).toBeGreaterThanOrEqual(50_000);
+
+        expect(await instance.mint(signRequest())).toEqual({ status: 'unavailable' });
+        expect(pending.length).toBeGreaterThan(0);
+        await Promise.all(pending);
+        expect(await state.storage.getAlarm()).toBe(backoffAlarm);
+      } finally {
+        relaySpy.mockRestore();
+        waitUntilSpy.mockRestore();
+      }
+    });
+  });
 });
 
 describe('service-token key set route', () => {

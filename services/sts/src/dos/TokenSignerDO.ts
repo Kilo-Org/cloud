@@ -143,6 +143,7 @@ export class TokenSignerDO extends DurableObject<Env> {
   #advancing: Promise<void> | null = null;
   #needsAlarm = true;
   #servicingAlarm = false;
+  #relayRetryAt = 0;
   /** The note of the latest change, while it is in flight; `getJwks` answers only after it. */
   #notifying: Promise<void> | null = null;
   /** The policies and scope registry each mint is re-checked against (a subclass may swap them). */
@@ -363,8 +364,10 @@ export class TokenSignerDO extends DurableObject<Env> {
       await this.#advanceIfDue();
       try {
         await this.#audit.relay(this.#stream);
+        this.#relayRetryAt = 0;
       } catch (error) {
         relayFailed = true;
+        this.#relayRetryAt = Date.now() + RELAY_RETRY_MS;
         console.warn('sts: token audit relay failed; rows stay for the next alarm', {
           reason: errorName(error),
         });
@@ -496,12 +499,16 @@ export class TokenSignerDO extends DurableObject<Env> {
     this.#startKeySetNotification();
   }
 
-  /** Sets the relay alarm unless one is already due sooner. */
+  /** Sets the relay alarm unless one is already due sooner or a relay retry backoff is active. */
   async #scheduleRelay(urgent = false): Promise<void> {
     // The running alarm will check the audit rows and choose the next wake with its relay result.
     if (this.#servicingAlarm) return;
     try {
-      await this.#alarm.scheduleAt(Date.now() + (urgent ? 1_000 : RELAY_DELAY_MS));
+      const now = Date.now();
+      const target = now + (urgent ? 1_000 : RELAY_DELAY_MS);
+      await this.#alarm.scheduleAt(
+        this.#relayRetryAt > now ? Math.max(target, this.#relayRetryAt) : target
+      );
     } catch (error) {
       // The row is committed; the next mint or alarm relays it.
       console.warn('sts: relay alarm could not be set', { reason: errorName(error) });

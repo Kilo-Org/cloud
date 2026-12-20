@@ -358,6 +358,58 @@ describe('useModelFavorites', () => {
     expect(mockGet).toHaveBeenCalledTimes(1);
   });
 
+  it('leaves an in-flight org-scoped refetch running when favorites change', async () => {
+    const { useModelPreferences: useModelPreferencesHookImport } =
+      await import('./use-model-preferences');
+    const orgQueryKey = [...GET_KEY, { input: { organizationId: 'org-1' } }];
+    function CombinedProbe() {
+      currentApi = useModelFavorites();
+      useModelPreferencesHookImport('org-1');
+      return null;
+    }
+    await act(async () => {
+      root.render(
+        createElement(QueryClientProvider, { client: queryClient }, createElement(CombinedProbe))
+      );
+    });
+    await settle();
+    await flushUntil(() => queryClient.getQueryState(orgQueryKey)?.status === 'success');
+    await flushUntil(() => api().favorites.length === SERVER_FAVORITES.length);
+    expect(mockGet).toHaveBeenCalledTimes(2);
+
+    const orgRefetch = deferred<Preferences>();
+    mockGet.mockReturnValueOnce(orgRefetch.promise);
+    let orgRefetchDone: Promise<unknown> | undefined;
+    await act(async () => {
+      orgRefetchDone = queryClient.refetchQueries({ queryKey: orgQueryKey, exact: true });
+    });
+    await flushUntil(() => queryClient.getQueryState(orgQueryKey)?.fetchStatus === 'fetching');
+    expect(mockGet).toHaveBeenCalledTimes(3);
+
+    serverFavorites = [...SERVER_FAVORITES, 'openai/gpt-5'];
+    await settle(() => api().addFavorite({ model: 'openai/gpt-5' }));
+    await flushUntil(() =>
+      queryClient.getQueryData<Preferences>(GET_KEY)?.favorites.includes('openai/gpt-5')
+    );
+    expect(mockAdd).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryState(orgQueryKey)?.fetchStatus).toBe('fetching');
+
+    orgRefetch.resolve({
+      favorites: [],
+      lastSelected: { model: 'org-scoped-model', variant: 'high' },
+    });
+    await flushUntil(
+      () =>
+        queryClient.getQueryData<Preferences>(orgQueryKey)?.lastSelected?.model ===
+        'org-scoped-model'
+    );
+    await act(async () => {
+      await orgRefetchDone;
+    });
+    expect(queryClient.getQueryState(orgQueryKey)?.status).toBe('success');
+    expect(queryClient.getQueryState(orgQueryKey)?.fetchStatus).toBe('idle');
+  });
+
   it('does not read when disabled and returns a stable empty list', async () => {
     await renderProbe({ enabled: false });
     expect(mockGet).not.toHaveBeenCalled();

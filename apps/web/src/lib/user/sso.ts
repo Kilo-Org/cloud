@@ -40,11 +40,20 @@ export async function verifyWorkOsSignInAuthority(
     throw new Error('Invalid email address ' + args.google_user_email);
   }
 
-  const orgs = await (
-    await getWorkOsClient()
-  ).organizations.listOrganizations({
-    domains: [userDomain],
-  });
+  // Both lookups depend only on the email domain. allSettled keeps the slower
+  // lookup handled if the faster one fails so it cannot surface as unhandled.
+  const [orgsResult, authorityResult] = await Promise.allSettled([
+    getWorkOsClient().then(client =>
+      client.organizations.listOrganizations({
+        domains: [userDomain],
+      })
+    ),
+    resolveSsoAuthorityForDomain(userDomain),
+  ]);
+  if (orgsResult.status === 'rejected') {
+    throw orgsResult.reason;
+  }
+  const orgs = orgsResult.value;
   if (!orgs.data.length) {
     throw new Error(`No organization found for domain: ${userDomain}`);
   }
@@ -60,7 +69,10 @@ export async function verifyWorkOsSignInAuthority(
     );
   }
 
-  const authority = await resolveSsoAuthorityForDomain(userDomain);
+  if (authorityResult.status === 'rejected') {
+    throw authorityResult.reason;
+  }
+  const authority = authorityResult.value;
   if (authority.status !== 'required' || authority.sourceOrganizationId !== orgExternalId) {
     throw new Error(
       `WorkOS organization does not match the active SSO authority for ${userDomain}`
@@ -136,42 +148,47 @@ async function processSSOInternal(
     isNewUser: res.isNew,
     ...(invitationToken ? { invitationToken } : {}),
   });
-  if (added) {
-    // Users who join through SSO should not be asked how they heard about Kilo.
-    await skipCustomerSourceSurveyForOrgJoin(savedUser.id);
-
-    // get all owners for org
-    const members = await getOrganizationMembers(kiloOrg.id);
-    const owners = members.filter(m => m.role === 'owner');
-    const ownerEmails = owners.map(o => o.email);
-    // send email to all owners
-
-    for (const email of ownerEmails) {
-      await sendOrgSSOUserJoinedEmail(email, {
-        new_user_email: savedUser.google_user_email,
-        organizationId: kiloOrg.id,
-      });
-    }
-
-    // create an audit log entry to track auto provisioning
-    await createAuditLog({
-      action: 'organization.sso.auto_provision',
+  const recordLoginAuditLog = () =>
+    createAuditLog({
+      action: 'organization.user.login',
       actor_email: savedUser.google_user_email,
       actor_id: savedUser.id,
       actor_name: savedUser.google_user_name,
-      message: `User joined organization via SSO`,
+      message: `User logged in via SSO`,
       organization_id: kiloOrg.id,
     });
-  }
 
-  await createAuditLog({
-    action: 'organization.user.login',
-    actor_email: savedUser.google_user_email,
-    actor_id: savedUser.id,
-    actor_name: savedUser.google_user_name,
-    message: `User logged in via SSO`,
-    organization_id: kiloOrg.id,
-  });
+  if (added) {
+    await Promise.all([
+      // Users who join through SSO should not be asked how they heard about Kilo.
+      skipCustomerSourceSurveyForOrgJoin(savedUser.id),
+      // get all owners for org and send email to all owners
+      getOrganizationMembers(kiloOrg.id).then(members =>
+        Promise.all(
+          members
+            .filter(m => m.role === 'owner')
+            .map(owner =>
+              sendOrgSSOUserJoinedEmail(owner.email, {
+                new_user_email: savedUser.google_user_email,
+                organizationId: kiloOrg.id,
+              })
+            )
+        )
+      ),
+      // create an audit log entry to track auto provisioning
+      createAuditLog({
+        action: 'organization.sso.auto_provision',
+        actor_email: savedUser.google_user_email,
+        actor_id: savedUser.id,
+        actor_name: savedUser.google_user_name,
+        message: `User joined organization via SSO`,
+        organization_id: kiloOrg.id,
+      }),
+      recordLoginAuditLog(),
+    ]);
+  } else {
+    await recordLoginAuditLog();
+  }
 
   return true;
 }

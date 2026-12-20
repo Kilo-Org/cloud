@@ -322,8 +322,12 @@ export async function decorateFindingsWithRemediation<
     }
   >
 > {
-  const summaries = await getLatestRemediationSummaries(params.findings.map(finding => finding.id));
-  const blockStates = await getRemediationBlockStates(params.findings);
+  if (params.findings.length === 0) return [];
+
+  const [summaries, blockStates] = await Promise.all([
+    getLatestRemediationSummaries(params.findings.map(finding => finding.id)),
+    getRemediationBlockStates(params.findings),
+  ]);
   const policyConfig = toPolicyConfig(params.config);
 
   return params.findings.map(finding => {

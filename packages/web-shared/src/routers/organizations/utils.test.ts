@@ -2155,6 +2155,28 @@ describe('organizationMemberProcedure replica membership read', () => {
       message: 'You do not have access to this organization',
     });
   });
+
+  test('caller-supplied membership rows use the primary SSO policy, not the replica', async () => {
+    const { user, organization } = await member();
+    await requireSso(organization.id);
+    const replica = fakeReplica('empty');
+    const primarySelect = jest.spyOn(db, 'select');
+
+    await expect(
+      resolveOrganizationAccess(
+        {
+          ...ctxFor(user, replica.client),
+          userBearerFamily: 'uts',
+          utsInteractiveSso: { amr: undefined },
+        },
+        organization.id,
+        { membershipRows: [{ role: 'owner' }] }
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    expect(replica.select).not.toHaveBeenCalled();
+    expect(primarySelect).toHaveBeenCalled();
+  });
 });
 
 /**

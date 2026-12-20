@@ -526,7 +526,10 @@ async function resolveAccess(
   const role = effectiveMembershipRole(rows, options.roles);
   if (role) {
     if (sso === null) {
-      await assertOrganizationSso(ctx, organizationId, ctx.fromDb);
+      // Caller-supplied membership rows may come from the primary (or a
+      // transaction), so read the policy from the primary too rather than
+      // pairing primary membership with a lagging replica policy.
+      await assertOrganizationSso(ctx, organizationId);
     } else if (!sso.ok) {
       throw sso.error;
     }

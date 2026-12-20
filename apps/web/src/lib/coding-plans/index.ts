@@ -345,7 +345,9 @@ export async function subscribeToCodingPlan(
   });
   const prepared = await prepareAvailableInventoryCredential(plan.planId, plan.providerId);
   const outcome = await db.transaction(async tx => {
-    await reconcileCreditExpirationsInTransaction({ type: 'user', id: userId }, tx);
+    await reconcileCreditExpirationsInTransaction({ type: 'user', id: userId }, tx, new Date(), {
+      onlyIfDue: true,
+    });
     const { rows: lockedUsers } = await tx.execute<{
       total_microdollars_acquired: string;
       microdollars_used: string;

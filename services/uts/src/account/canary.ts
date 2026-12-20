@@ -3,9 +3,11 @@ import { jsonResponse } from '../responses';
 
 /**
  * The single-account import canary. Web pins its trigger to one app user id with
- * `UTS_ACCOUNT_IMPORT_CANARY_ID`; UTS pins the import and read endpoints themselves with the same
- * id, so a valid token and body for another account still gets nothing. Only production is
- * pinned; every other environment keeps its behavior.
+ * `UTS_ACCOUNT_IMPORT_CANARY_ID`; UTS pins the production snapshot import and the `app_user_id`
+ * account check (`POST /internal/accounts/check`) with the same id, so a valid token and body for
+ * another account still gets nothing. Bulk and mirror imports and the email lookup and
+ * reservation routes (`/internal/accounts/email-exists`, `/internal/accounts/email-reserved`) do
+ * not consult the canary. Only production is pinned; outside production every id is admitted.
  */
 export type AccountCanary = {
   environment: UtsEnvironment;

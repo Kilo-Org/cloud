@@ -602,18 +602,85 @@ export async function listSecurityFindings(
       END`,
     };
 
-    const [findings, countResult] = await Promise.all([
+    // Evaluate the filter predicates (including JSONB analysis paths) once in a
+    // materialized CTE, then derive both the exact total and the requested page
+    // from it before joining back for the page rows' full columns.
+    const filtered = db.$with('filtered').as(
       db
-        .select(findingsWithRawUpdatedAt)
+        .select({
+          id: security_findings.id,
+          severity: security_findings.severity,
+          sla_due_at: security_findings.sla_due_at,
+          created_at: security_findings.created_at,
+        })
         .from(security_findings)
         .where(whereClause)
-        .orderBy(...orderByClause)
-        .limit(limit)
-        .offset(offset),
-      db.select({ count: count() }).from(security_findings).where(whereClause),
-    ]);
+    );
 
-    return { findings, totalCount: countResult[0]?.count ?? 0 };
+    const filteredSeverityOrder = sql`CASE ${filtered.severity}
+      WHEN 'critical' THEN 1
+      WHEN 'high' THEN 2
+      WHEN 'medium' THEN 3
+      WHEN 'low' THEN 4
+      ELSE 5
+    END`;
+
+    const filteredSeverityOrderReversed = sql`CASE ${filtered.severity}
+      WHEN 'low' THEN 1
+      WHEN 'medium' THEN 2
+      WHEN 'high' THEN 3
+      WHEN 'critical' THEN 4
+      ELSE 0
+    END`;
+
+    let filteredOrderByClause: SQL[];
+    if (sortBy === 'sla_due_at_asc') {
+      filteredOrderByClause = [
+        sql`${filtered.sla_due_at} ASC NULLS LAST`,
+        filteredSeverityOrder,
+        desc(filtered.created_at),
+      ];
+    } else if (sortBy === 'severity_asc') {
+      filteredOrderByClause = [filteredSeverityOrderReversed, desc(filtered.created_at)];
+    } else {
+      filteredOrderByClause = [filteredSeverityOrder, desc(filtered.created_at)];
+    }
+
+    const paged = db.$with('paged').as(
+      db
+        .select({ id: filtered.id })
+        .from(filtered)
+        .orderBy(...filteredOrderByClause)
+        .limit(limit)
+        .offset(offset)
+    );
+
+    const total = db
+      .$with('total')
+      .as(db.select({ totalCount: count().as('totalCount') }).from(filtered));
+
+    const rows = await db
+      .with(filtered, paged, total)
+      .select({
+        ...findingsWithRawUpdatedAt,
+        totalCount: total.totalCount,
+      })
+      .from(total)
+      .leftJoin(paged, sql`true`)
+      .leftJoin(security_findings, eq(security_findings.id, paged.id))
+      .orderBy(...orderByClause);
+
+    const totalCount = Number(rows[0]?.totalCount ?? 0);
+    const findings: SecurityFindingListRow[] = [];
+    for (const row of rows) {
+      if (!row.id) continue;
+      const { totalCount: _totalCount, ...finding } = row;
+      // The LEFT JOIN sentinel row (empty page) has no id and was skipped above;
+      // for real page rows every security_findings column is present.
+      findings.push(finding as SecurityFindingListRow);
+    }
+
+    return { findings, totalCount };
   } catch (error) {
     captureException(error, {
       tags: { operation: 'listSecurityFindings' },

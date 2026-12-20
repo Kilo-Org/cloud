@@ -18,6 +18,7 @@ type SelectRecord = {
   sql: string;
   params: unknown[];
   lock: string | undefined;
+  lockTables: string[];
   joins: number;
 };
 
@@ -64,6 +65,7 @@ function makeTx(options: TxOptions = {}) {
     let table: unknown;
     let condition: SQL | undefined;
     let lock: string | undefined;
+    let lockTables: string[] = [];
     let joins = 0;
     const keys =
       fields !== null && typeof fields === 'object'
@@ -78,8 +80,12 @@ function makeTx(options: TxOptions = {}) {
         condition = where;
         return builder;
       },
-      for(mode: string) {
+      for(mode: string, config?: { of?: unknown }) {
         lock = mode;
+        const of = config?.of;
+        lockTables = (Array.isArray(of) ? of : of === undefined ? [] : [of]).map(target =>
+          getTableName(target as never)
+        );
         return builder;
       },
       innerJoin() {
@@ -105,10 +111,22 @@ function makeTx(options: TxOptions = {}) {
           sql: compiled.sql,
           params: compiled.params,
           lock,
+          lockTables,
           joins,
         });
         let rows: Record<string, unknown>[] = [];
-        if (keys.includes('ssoConnectionId')) {
+        if (keys.includes('scope')) {
+          rows =
+            options.source === undefined || options.lease === undefined || options.pepperMissing
+              ? []
+              : [
+                  {
+                    ...options.source,
+                    ...options.lease,
+                    pepperGeneration: options.generation ?? 1,
+                  },
+                ];
+        } else if (keys.includes('ssoConnectionId')) {
           rows = options.source === undefined ? [] : [options.source];
         } else if (keys.includes('generation')) {
           rows = [{ generation: options.generation ?? 1 }];
@@ -158,9 +176,13 @@ function sourceSelect(selectLogs: SelectRecord[]) {
   return record!;
 }
 
-function expectFoldedCutoff(record: SelectRecord) {
+function expectFoldedCutoff(record: SelectRecord, cutoff: 'issuedAt' | 'lease') {
   expect(record.sql.match(/least\(/g)).toHaveLength(2);
-  expect(record.params).toContain(ISSUED_AT);
+  if (cutoff === 'issuedAt') {
+    expect(record.params).toContain(ISSUED_AT);
+  } else {
+    expect(record.sql).toMatch(/least\([^)]*"lease_row"\."launch_issued_at"\)/);
+  }
   expect(record.sql).toMatch(/"accounts"\."revoked_before" < least\(/);
   expect(record.sql).toMatch(/"revocations"\."revoked_before" >= least\(/);
 }
@@ -190,7 +212,7 @@ describe('botRuntimeSource query shape and authority fencing', () => {
     ).resolves.toMatchObject({ subject: 'account-1' });
 
     const joined = sourceSelect(selectLogs);
-    expectFoldedCutoff(joined);
+    expectFoldedCutoff(joined, 'issuedAt');
     expect(joined.sql).toContain('revocations');
   });
 
@@ -238,10 +260,10 @@ describe('botRuntimeSource query shape and authority fencing', () => {
 });
 
 describe('liveBotRuntimeLease query shape', () => {
-  it('passes lease.issuedAt into the single source query instead of re-querying accounts', async () => {
+  it('resolves the lease, pepper, grant, source, and account in one locked query', async () => {
     const grantId = randomUUID();
     const id = randomUUID();
-    const { tx, selectLogs } = makeTx({
+    const { tx, selectLogs, executeLogs } = makeTx({
       generation: 3,
       lease: {
         grantId,
@@ -253,17 +275,29 @@ describe('liveBotRuntimeLease query shape', () => {
     });
 
     await expect(
-      liveBotRuntimeLease(tx, 'production', id, member('owner', 7))
+      liveBotRuntimeLease(tx, 'production', id, member('owner', 7), 'slack-bot')
     ).resolves.toMatchObject({ subject: 'account-1', grantId, pepperGeneration: 3 });
 
-    expect(selectLogs).toHaveLength(2);
-    const leaseSelect = selectLogs.find(log => log.keys.includes('grantId'));
-    expect(leaseSelect).toBeDefined();
-    expect(leaseSelect).toMatchObject({ joins: 1, lock: 'share' });
-    expect(leaseSelect!.keys).toContain('pepperGeneration');
+    expect(selectLogs).toHaveLength(1);
     const joined = sourceSelect(selectLogs);
-    expect(selectLogs.at(-1)).toBe(joined);
-    expectFoldedCutoff(joined);
+    expect(joined).toMatchObject({ joins: 4, lock: 'share' });
+    expect(joined.lockTables).toEqual(
+      expect.arrayContaining(['lease_row', 'pepper_row', 'grant_row'])
+    );
+    expect(joined.lockTables.every(table => !table.includes('.'))).toBe(true);
+    expect(joined.keys).toEqual(
+      expect.arrayContaining(['grantId', 'pepperGeneration', 'scope', 'ssoConnectionId'])
+    );
+    expectFoldedCutoff(joined, 'lease');
+    expect(joined.sql).toContain('revocations');
+    expect(joined.params).toContain('slack-bot');
+    const lockStatement = executeLogs.find(record =>
+      record.sql.includes('pg_try_advisory_xact_lock_shared')
+    );
+    const probe = executeLogs.find(record => record.sql.includes('authority_holds'));
+    expect(lockStatement).toBeDefined();
+    expect(probe).toBeDefined();
+    expect(executeLogs.indexOf(lockStatement!)).toBeLessThan(executeLogs.indexOf(probe!));
   });
 
   it('returns null without a matching pepper generation row', async () => {

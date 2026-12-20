@@ -346,7 +346,158 @@ describe('detectToolCallArgumentErrors JSON Schema regex sanitization', () => {
       additionalProperties: false,
     };
 
-    expect(detectToolCallArgumentErrors(call({ y: 1 }), requestWithSchema(schema))).toBeNull();
+    expect(detectToolCallArgumentErrors(call({ x_a: 1 }), requestWithSchema(schema))).toBeNull();
+    expect(detectToolCallArgumentErrors(call('not-an-object'), requestWithSchema(schema))).toEqual({
+      invalid_tool_call_arguments: [
+        expect.objectContaining({ tool_name: 'get_weather', kind: 'schema_mismatch' }),
+      ],
+    });
+  });
+
+  test('drops unevaluatedProperties when nested patternProperties is removed', () => {
+    invalidateCompiledToolSchemaCache();
+    const schema = {
+      type: 'object',
+      allOf: [{ patternProperties: { '^x_': { type: 'string' } } }],
+      unevaluatedProperties: false,
+    };
+
+    expect(detectToolCallArgumentErrors(call({ x_a: 'ok' }), requestWithSchema(schema))).toBeNull();
+    expect(detectToolCallArgumentErrors(call('not-an-object'), requestWithSchema(schema))).toEqual({
+      invalid_tool_call_arguments: [
+        expect.objectContaining({ tool_name: 'get_weather', kind: 'schema_mismatch' }),
+      ],
+    });
+  });
+  test('skips validation when a dropped unevaluatedProperties sits in a oneOf branch', () => {
+    invalidateCompiledToolSchemaCache();
+    const schema = {
+      type: 'object',
+      properties: {
+        a: {
+          type: 'object',
+          patternProperties: { '^x_': { type: 'string' } },
+        },
+        b: {
+          oneOf: [
+            {
+              type: 'object',
+              properties: { k: { type: 'string' } },
+              unevaluatedProperties: false,
+            },
+            { type: 'object' },
+          ],
+        },
+      },
+    };
+
+    expect(
+      detectToolCallArgumentErrors(
+        call({ a: { x_1: 'ok' }, b: { k: 'ok', extra: 1 } }),
+        requestWithSchema(schema)
+      )
+    ).toBeNull();
+    expect(
+      detectToolCallArgumentErrors(call('not-an-object'), requestWithSchema(schema))
+    ).toBeNull();
+  });
+
+  test('skips validation when a dropped unevaluatedProperties sits in referenced $defs', () => {
+    invalidateCompiledToolSchemaCache();
+    const schema = {
+      type: 'object',
+      properties: {
+        a: {
+          type: 'object',
+          patternProperties: { '^x_': { type: 'string' } },
+        },
+        b: {
+          oneOf: [{ $ref: '#/$defs/strict' }, { type: 'object' }],
+        },
+      },
+      $defs: {
+        strict: {
+          type: 'object',
+          properties: { k: { type: 'string' } },
+          unevaluatedProperties: false,
+        },
+      },
+    };
+
+    expect(
+      detectToolCallArgumentErrors(
+        call({ a: { x_1: 'ok' }, b: { k: 'ok', extra: 1 } }),
+        requestWithSchema(schema)
+      )
+    ).toBeNull();
+    expect(
+      detectToolCallArgumentErrors(call('not-an-object'), requestWithSchema(schema))
+    ).toBeNull();
+  });
+
+  test('skips validation for pattern inside contains when maxContains is set', () => {
+    invalidateCompiledToolSchemaCache();
+    const schema = {
+      type: 'array',
+      contains: { type: 'string', pattern: '^a' },
+      maxContains: 1,
+    };
+
+    expect(detectToolCallArgumentErrors(call(['a', 'b']), requestWithSchema(schema))).toBeNull();
+    expect(
+      detectToolCallArgumentErrors(call('not-an-array'), requestWithSchema(schema))
+    ).toBeNull();
+  });
+
+  test.each([
+    [
+      'array-valued properties',
+      {
+        type: 'object',
+        properties: [{ type: 'string', pattern: '^a+$' }],
+        required: ['value'],
+      },
+    ],
+    [
+      'array-valued dependentSchemas',
+      {
+        type: 'object',
+        dependentSchemas: [{ properties: { value: { type: 'string', pattern: '^a+$' } } }],
+      },
+    ],
+    [
+      'array-valued dependencies',
+      {
+        type: 'object',
+        dependencies: [{ value: { type: 'string', pattern: '^a+$' } }],
+      },
+    ],
+    [
+      'array-valued nested $defs',
+      {
+        type: 'object',
+        properties: {
+          nested: {
+            type: 'object',
+            $defs: [{ type: 'string', pattern: '^a+$' }],
+            properties: { value: { type: 'string' } },
+          },
+        },
+      },
+    ],
+    [
+      'non-array anyOf',
+      {
+        type: 'object',
+        anyOf: { properties: { value: { type: 'string', pattern: '^a+$' } } },
+      },
+    ],
+  ])('skips validation for malformed %s containing pattern keywords', (_name, schema) => {
+    invalidateCompiledToolSchemaCache();
+    expect(detectToolCallArgumentErrors(call({}), requestWithSchema(schema))).toBeNull();
+    expect(
+      detectToolCallArgumentErrors(call('not-an-object'), requestWithSchema(schema))
+    ).toBeNull();
   });
 
   test('skips validation for regex keywords in non-monotonic not contexts', () => {
@@ -449,6 +600,32 @@ describe('detectToolCallArgumentErrors JSON Schema regex sanitization', () => {
     });
   });
 
+  test('does not treat parameter names as schema keywords', () => {
+    invalidateCompiledToolSchemaCache();
+    const schema = {
+      type: 'object',
+      properties: {
+        pattern: { type: 'string' },
+        $ref: { type: 'string' },
+      },
+      required: ['pattern', '$ref'],
+    };
+
+    expect(
+      detectToolCallArgumentErrors(
+        call({ pattern: 'ok', $ref: 'value' }),
+        requestWithSchema(schema)
+      )
+    ).toBeNull();
+    expect(
+      detectToolCallArgumentErrors(call({ pattern: 7, $ref: 'value' }), requestWithSchema(schema))
+    ).toEqual({
+      invalid_tool_call_arguments: [
+        expect.objectContaining({ tool_name: 'get_weather', kind: 'schema_mismatch' }),
+      ],
+    });
+  });
+
   test('does not mutate the caller-supplied schema', () => {
     invalidateCompiledToolSchemaCache();
     const schema = {
@@ -484,5 +661,6 @@ describe('detectToolCallArgumentErrors JSON Schema regex sanitization', () => {
 
     expect(detectToolCallArgumentErrors(call({ a: 1 }), requestWithSchema(schema))).toBeNull();
     expect(detectToolCallArgumentErrors(call({ b: 1 }), requestWithSchema(schema))).toBeNull();
+    expect(detectToolCallArgumentErrors(call(7), requestWithSchema(schema))).toBeNull();
   });
 });

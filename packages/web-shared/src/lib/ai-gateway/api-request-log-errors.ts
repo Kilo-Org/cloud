@@ -70,22 +70,38 @@ function setOwnProperty(target: Record<string, unknown>, key: string, value: unk
 type RawSchemaInspection = {
   risky: boolean;
   hasRegexKeyword: boolean;
+  hasPatternProperties: boolean;
   exceedsBounds: boolean;
   usesRootRef: boolean;
 };
 
 type SanitizedSchemaNode = {
   schema: unknown;
-  strippedRegex: boolean;
+  widened: boolean;
 };
 
 type SanitizeState = {
   nodes: number;
   usesNonMonotonic: boolean;
-  strippedInDefs: boolean;
+  widenedInDefs: boolean;
+  dropUnevaluatedProperties: boolean;
   memo: WeakMap<object, SanitizedSchemaNode>;
   inProgress: WeakSet<object>;
 };
+
+const SCHEMA_MAP_KEYWORDS = new Set([
+  'properties',
+  '$defs',
+  'definitions',
+  'dependentSchemas',
+  'dependentRequired',
+  'dependencies',
+  'patternProperties',
+]);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
 function isAllowedLocalRef(
   ref: unknown,
@@ -102,17 +118,17 @@ function isAllowedLocalRef(
 function inspectRawSchema(root: unknown): RawSchemaInspection {
   let risky = false;
   let hasRegexKeyword = false;
+  let hasPatternProperties = false;
   let exceedsBounds = false;
   let usesRootRef = false;
   let nodes = 0;
   const rootDefsContainers: Record<string, Record<string, unknown>> = {};
-  if (typeof root === 'object' && root !== null && !Array.isArray(root)) {
-    const rootObject = root as Record<string, unknown>;
+  if (isPlainObject(root)) {
     for (const containerKey of ['$defs', 'definitions'] as const) {
-      if (!Object.prototype.hasOwnProperty.call(rootObject, containerKey)) continue;
-      const container = rootObject[containerKey];
-      if (typeof container === 'object' && container !== null && !Array.isArray(container)) {
-        rootDefsContainers[containerKey] = container as Record<string, unknown>;
+      if (!Object.prototype.hasOwnProperty.call(root, containerKey)) continue;
+      const container = root[containerKey];
+      if (isPlainObject(container)) {
+        rootDefsContainers[containerKey] = container;
       } else {
         risky = true;
       }
@@ -122,7 +138,9 @@ function inspectRawSchema(root: unknown): RawSchemaInspection {
   const stack: { value: unknown; depth: number }[] = [{ value: root, depth: 0 }];
 
   while (stack.length > 0) {
-    const { value, depth } = stack.pop()!;
+    const entry = stack.pop();
+    if (entry === undefined) break;
+    const { value, depth } = entry;
     if (typeof value !== 'object' || value === null) continue;
     if (seen.has(value)) continue;
     seen.add(value);
@@ -137,8 +155,21 @@ function inspectRawSchema(root: unknown): RawSchemaInspection {
       continue;
     }
 
-    for (const key of Object.keys(value)) {
+    const object = value as Record<string, unknown>;
+    for (const key of Object.keys(object)) {
+      const child = object[key];
       if (key === 'pattern' || key === 'patternProperties') hasRegexKeyword = true;
+      if (key === 'patternProperties') hasPatternProperties = true;
+      if (SCHEMA_MAP_KEYWORDS.has(key)) {
+        if (isPlainObject(child)) {
+          for (const mapKey of Object.keys(child)) {
+            stack.push({ value: child[mapKey], depth: depth + 1 });
+          }
+        } else {
+          stack.push({ value: child, depth: depth + 1 });
+        }
+        continue;
+      }
       if (key === '__proto__') risky = true;
       if (
         key === '$dynamicRef' ||
@@ -150,15 +181,14 @@ function inspectRawSchema(root: unknown): RawSchemaInspection {
         risky = true;
       }
       if (key === '$ref') {
-        const ref = (value as Record<string, unknown>)[key];
-        if (ref === '#') usesRootRef = true;
-        if (!isAllowedLocalRef(ref, rootDefsContainers)) risky = true;
+        if (child === '#') usesRootRef = true;
+        if (!isAllowedLocalRef(child, rootDefsContainers)) risky = true;
       }
-      stack.push({ value: (value as Record<string, unknown>)[key], depth: depth + 1 });
+      stack.push({ value: child, depth: depth + 1 });
     }
   }
 
-  return { risky, hasRegexKeyword, exceedsBounds, usesRootRef };
+  return { risky, hasRegexKeyword, hasPatternProperties, exceedsBounds, usesRootRef };
 }
 
 function sanitizeSchemaNode(
@@ -169,14 +199,14 @@ function sanitizeSchemaNode(
   state: SanitizeState
 ): SanitizedSchemaNode | typeof ABORT_SANITIZE {
   if (typeof value !== 'object' || value === null) {
-    return { schema: value, strippedRegex: false };
+    return { schema: value, widened: false };
   }
   if (depth > MAX_SCHEMA_DEPTH) return ABORT_SANITIZE;
 
   const cached = state.memo.get(value);
   if (cached !== undefined) {
-    if (cached.strippedRegex && nonMonotonic) return ABORT_SANITIZE;
-    if (cached.strippedRegex && inDefs) state.strippedInDefs = true;
+    if (cached.widened && nonMonotonic) return ABORT_SANITIZE;
+    if (cached.widened && inDefs) state.widenedInDefs = true;
     return cached;
   }
   if (state.inProgress.has(value)) return ABORT_SANITIZE;
@@ -187,26 +217,26 @@ function sanitizeSchemaNode(
 
   const sanitizeArray = (items: unknown[], childNonMonotonic: boolean, childInDefs: boolean) => {
     const output: unknown[] = [];
-    let strippedRegex = false;
+    let widened = false;
     for (const item of items) {
       const child = sanitizeSchemaNode(item, depth + 1, childNonMonotonic, childInDefs, state);
       if (child === ABORT_SANITIZE) return ABORT_SANITIZE;
       output.push(child.schema);
-      if (child.strippedRegex) strippedRegex = true;
+      if (child.widened) widened = true;
     }
-    return { schema: output, strippedRegex };
+    return { schema: output, widened };
   };
 
   const sanitizeMap = (map: Record<string, unknown>, childInDefs: boolean) => {
     const output: Record<string, unknown> = {};
-    let strippedRegex = false;
+    let widened = false;
     for (const key of Object.keys(map)) {
       const child = sanitizeSchemaNode(map[key], depth + 1, nonMonotonic, childInDefs, state);
       if (child === ABORT_SANITIZE) return ABORT_SANITIZE;
       setOwnProperty(output, key, child.schema);
-      if (child.strippedRegex) strippedRegex = true;
+      if (child.widened) widened = true;
     }
-    return { schema: output, strippedRegex };
+    return { schema: output, widened };
   };
 
   if (Array.isArray(value)) {
@@ -219,52 +249,56 @@ function sanitizeSchemaNode(
 
   const object = value as Record<string, unknown>;
   const hasOwn = (key: string) => Object.prototype.hasOwnProperty.call(object, key);
-  if (hasOwn('not') || hasOwn('oneOf') || hasOwn('if')) state.usesNonMonotonic = true;
+  if (hasOwn('not') || hasOwn('oneOf') || hasOwn('if') || hasOwn('maxContains')) {
+    state.usesNonMonotonic = true;
+  }
 
-  const strippedHere = hasOwn('pattern') || hasOwn('patternProperties');
-  if (strippedHere) {
+  const strippedRegexHere = hasOwn('pattern') || hasOwn('patternProperties');
+  const dropsUnevaluatedHere = hasOwn('unevaluatedProperties') && state.dropUnevaluatedProperties;
+  if (strippedRegexHere || dropsUnevaluatedHere) {
     if (nonMonotonic) {
       state.inProgress.delete(value);
       return ABORT_SANITIZE;
     }
-    if (inDefs) state.strippedInDefs = true;
+    if (inDefs) state.widenedInDefs = true;
   }
-  const dropAdditional = hasOwn('patternProperties');
+  const dropPatternProperties = hasOwn('patternProperties');
 
   const output: Record<string, unknown> = {};
-  let strippedRegex = strippedHere;
+  let widened = strippedRegexHere || dropsUnevaluatedHere;
   let aborted = false;
 
   for (const key of Object.keys(object)) {
     if (key === 'pattern' || key === 'patternProperties') continue;
-    if (dropAdditional && (key === 'additionalProperties' || key === 'unevaluatedProperties')) {
+    if (key === 'additionalProperties' && dropPatternProperties) continue;
+    if (
+      key === 'unevaluatedProperties' &&
+      (dropPatternProperties || state.dropUnevaluatedProperties)
+    ) {
       continue;
     }
 
     const childValue = object[key];
     let child: SanitizedSchemaNode | typeof ABORT_SANITIZE;
 
-    if (key === 'properties') {
-      child =
-        typeof childValue === 'object' && childValue !== null && !Array.isArray(childValue)
-          ? sanitizeMap(childValue as Record<string, unknown>, inDefs)
-          : { schema: childValue, strippedRegex: false };
-    } else if (key === '$defs' || key === 'definitions') {
-      child =
-        typeof childValue === 'object' && childValue !== null && !Array.isArray(childValue)
-          ? sanitizeMap(childValue as Record<string, unknown>, true)
-          : { schema: childValue, strippedRegex: false };
-    } else if (key === 'dependentSchemas') {
-      child =
-        typeof childValue === 'object' && childValue !== null && !Array.isArray(childValue)
-          ? sanitizeMap(childValue as Record<string, unknown>, inDefs)
-          : { schema: childValue, strippedRegex: false };
-    } else if (key === 'dependencies') {
-      if (typeof childValue === 'object' && childValue !== null && !Array.isArray(childValue)) {
-        child = sanitizeMap(childValue as Record<string, unknown>, inDefs);
-      } else {
-        child = { schema: childValue, strippedRegex: false };
+    if (key === 'properties' || key === 'dependentSchemas') {
+      if (!isPlainObject(childValue)) {
+        aborted = true;
+        break;
       }
+      child = sanitizeMap(childValue, inDefs);
+    } else if (key === '$defs' || key === 'definitions') {
+      if (!isPlainObject(childValue)) {
+        aborted = true;
+        break;
+      }
+      child = sanitizeMap(childValue, true);
+    } else if (key === 'dependencies') {
+      if (!isPlainObject(childValue)) {
+        aborted = true;
+        break;
+      }
+      child = sanitizeMap(childValue, inDefs);
     } else if (key === 'items' || key === 'prefixItems') {
       if (Array.isArray(childValue)) {
         child = sanitizeArray(childValue, nonMonotonic, inDefs);
@@ -272,22 +306,31 @@ function sanitizeSchemaNode(
         child = sanitizeSchemaNode(childValue, depth + 1, nonMonotonic, inDefs, state);
       }
     } else if (key === 'anyOf' || key === 'allOf' || key === 'oneOf') {
-      child = Array.isArray(childValue)
-        ? sanitizeArray(childValue, key === 'oneOf' ? true : nonMonotonic, inDefs)
-        : { schema: childValue, strippedRegex: false };
+      if (!Array.isArray(childValue)) {
+        aborted = true;
+        break;
+      }
+      child = sanitizeArray(childValue, key === 'oneOf' ? true : nonMonotonic, inDefs);
     } else if (key === 'not' || key === 'if' || key === 'then' || key === 'else') {
       child = sanitizeSchemaNode(childValue, depth + 1, true, inDefs, state);
+    } else if (key === 'contains') {
+      child = sanitizeSchemaNode(
+        childValue,
+        depth + 1,
+        nonMonotonic || hasOwn('maxContains'),
+        inDefs,
+        state
+      );
     } else if (
       key === 'additionalProperties' ||
       key === 'unevaluatedProperties' ||
       key === 'propertyNames' ||
-      key === 'contains' ||
       key === 'additionalItems' ||
       key === 'unevaluatedItems'
     ) {
       child = sanitizeSchemaNode(childValue, depth + 1, nonMonotonic, inDefs, state);
     } else {
-      child = { schema: childValue, strippedRegex: false };
+      child = { schema: childValue, widened: false };
     }
 
     if (child === ABORT_SANITIZE) {
@@ -295,13 +338,13 @@ function sanitizeSchemaNode(
       break;
     }
     setOwnProperty(output, key, child.schema);
-    if (child.strippedRegex) strippedRegex = true;
+    if (child.widened) widened = true;
   }
 
   state.inProgress.delete(value);
   if (aborted) return ABORT_SANITIZE;
 
-  const result: SanitizedSchemaNode = { schema: output, strippedRegex };
+  const result: SanitizedSchemaNode = { schema: output, widened };
   state.memo.set(value, result);
   return result;
 }
@@ -316,15 +359,15 @@ function sanitizeToolSchemaParameters(
   const state: SanitizeState = {
     nodes: 0,
     usesNonMonotonic: false,
-    strippedInDefs: false,
+    widenedInDefs: false,
+    dropUnevaluatedProperties: inspection.hasPatternProperties,
     memo: new WeakMap(),
     inProgress: new WeakSet(),
   };
   const result = sanitizeSchemaNode(parameters, 0, false, false, state);
   if (result === ABORT_SANITIZE) return { ok: false };
-  if (state.strippedInDefs && state.usesNonMonotonic) return { ok: false };
-  if (inspection.usesRootRef && result.strippedRegex && state.usesNonMonotonic)
-    return { ok: false };
+  if (state.widenedInDefs && state.usesNonMonotonic) return { ok: false };
+  if (inspection.usesRootRef && result.widened && state.usesNonMonotonic) return { ok: false };
   return { ok: true, schema: result.schema };
 }
 

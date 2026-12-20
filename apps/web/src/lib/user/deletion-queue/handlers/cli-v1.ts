@@ -2,7 +2,7 @@ import { asc, eq, inArray, or } from 'drizzle-orm';
 import { cliSessions, sharedCliSessions } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { sharedSessionCurrentCopyIds } from '@/lib/cli-sessions/session-copies';
-import { deleteBlobs, type FileName } from '@/lib/r2/cli-sessions';
+import { deleteBlobsBatch, getBlobKey, type FileName } from '@/lib/r2/cli-sessions';
 import { USER_DELETION_RESOURCE_BATCH_SIZE } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import { userIdKeyedAbsenceOutcome } from '@/lib/user/deletion-queue/deletion-subject';
 import {
@@ -178,24 +178,32 @@ async function deleteBlobTargets(
   context: DeletionHandlerContext,
   deletedBlobs?: Set<string>
 ): Promise<DeletionHandlerOutcome | undefined> {
+  const keys: string[] = [];
+  const seen = new Set<string>();
   for (const target of targets) {
-    const blobs = deletedBlobs
-      ? target.blobs.filter(blob => !deletedBlobs.has(blobKey(target.id, blob)))
-      : target.blobs;
-    if (blobs.length === 0) continue;
-    try {
-      await deleteBlobs(target.id, blobs, { signal: providerAbortSignal(context) });
-    } catch (error) {
-      if (!isMissingObjectError(error)) {
-        return {
-          kind: 'retry',
-          errorCode: 'blob_delete_failed',
-          httpStatusClass: 'error',
-        };
-      }
+    for (const blob of target.blobs) {
+      const key = blobKey(target.id, blob);
+      if (deletedBlobs?.has(key) || seen.has(key)) continue;
+      seen.add(key);
+      keys.push(getBlobKey(target.id, blob.folderName, blob.filename));
     }
-    if (deletedBlobs) {
-      for (const blob of blobs) deletedBlobs.add(blobKey(target.id, blob));
+  }
+  if (keys.length === 0) return undefined;
+
+  try {
+    await deleteBlobsBatch(keys, { signal: providerAbortSignal(context) });
+  } catch (error) {
+    if (!isMissingObjectError(error)) {
+      return {
+        kind: 'retry',
+        errorCode: 'blob_delete_failed',
+        httpStatusClass: 'error',
+      };
+    }
+  }
+  if (deletedBlobs) {
+    for (const target of targets) {
+      for (const blob of target.blobs) deletedBlobs.add(blobKey(target.id, blob));
     }
   }
   return undefined;
@@ -212,44 +220,34 @@ async function cleanupSessionRows(
   progress: UserDeletionTaskProgress
 ): Promise<BatchCleanupResult> {
   let currentProgress = progress;
-  const cleanedIds: string[] = [];
 
-  const flush = async (): Promise<void> => {
-    if (cleanedIds.length === 0) return;
-    const ids = cleanedIds.splice(0);
-    await db.delete(cliSessions).where(inArray(cliSessions.session_id, ids));
-    currentProgress = incrementProcessed(currentProgress, ids.length);
-  };
-
-  for (const row of rows) {
-    const reserve = continueIfLowTime(context, currentProgress);
-    if (reserve) {
-      await flush();
-      return {
-        outcome: { kind: 'continue', progress: currentProgress },
-        progress: currentProgress,
-      };
-    }
-
-    const blobOutcome = await deleteBlobTargets(copyTargetsForRow(row), context);
-    if (blobOutcome) {
-      await flush();
-      return { outcome: blobOutcome, progress: currentProgress };
-    }
-
-    const afterBlobs = continueIfLowTime(context, currentProgress);
-    if (afterBlobs) {
-      await flush();
-      return {
-        outcome: { kind: 'continue', progress: currentProgress },
-        progress: currentProgress,
-      };
-    }
-
-    cleanedIds.push(row.id);
+  const reserve = continueIfLowTime(context, currentProgress);
+  if (reserve) {
+    return {
+      outcome: { kind: 'continue', progress: currentProgress },
+      progress: currentProgress,
+    };
   }
 
-  await flush();
+  const blobOutcome = await deleteBlobTargets(rows.flatMap(copyTargetsForRow), context);
+  if (blobOutcome) {
+    return { outcome: blobOutcome, progress: currentProgress };
+  }
+
+  const afterBlobs = continueIfLowTime(context, currentProgress);
+  if (afterBlobs) {
+    return {
+      outcome: { kind: 'continue', progress: currentProgress },
+      progress: currentProgress,
+    };
+  }
+
+  if (rows.length > 0) {
+    const ids = rows.map(row => row.id);
+    await db.delete(cliSessions).where(inArray(cliSessions.session_id, ids));
+    currentProgress = incrementProcessed(currentProgress, ids.length);
+  }
+
   return { progress: currentProgress };
 }
 
@@ -337,17 +335,19 @@ async function cleanupSharedRows(
 
     if (batch.toClean.length === 0) continue;
 
-    for (const item of batch.toClean) {
-      const reserveBeforeBlobs = continueIfLowTime(context, currentProgress);
-      if (reserveBeforeBlobs) {
-        return {
-          outcome: { kind: 'continue', progress: currentProgress },
-          progress: currentProgress,
-        };
-      }
-      const deleteOutcome = await deleteBlobTargets(item.targets, context, deletedBlobs);
-      if (deleteOutcome) return { outcome: deleteOutcome, progress: currentProgress };
+    const reserveBeforeBlobs = continueIfLowTime(context, currentProgress);
+    if (reserveBeforeBlobs) {
+      return {
+        outcome: { kind: 'continue', progress: currentProgress },
+        progress: currentProgress,
+      };
     }
+    const deleteOutcome = await deleteBlobTargets(
+      batch.toClean.flatMap(item => item.targets),
+      context,
+      deletedBlobs
+    );
+    if (deleteOutcome) return { outcome: deleteOutcome, progress: currentProgress };
 
     const afterBlobs = continueIfLowTime(context, currentProgress);
     if (afterBlobs) {

@@ -37,9 +37,8 @@
  * run's logs under a new temporary directory, whose path it prints. It stops its Workers when it
  * ends, also on SIGINT (exit 130) or SIGTERM (exit 143).
  */
-import { type ChildProcess, spawn } from 'node:child_process';
+import { type ChildProcess } from 'node:child_process';
 import {
-  createWriteStream,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -64,6 +63,12 @@ import {
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import type pg from 'pg';
 import { z } from 'zod';
+import {
+  createSpawnGuard,
+  startWorker,
+  stopWorker,
+  waitForHttp as waitForHttpPoll,
+} from './e2e-worker';
 import { type E2eStore, openE2eStore } from './e2e-store';
 
 const PORT = z.coerce
@@ -129,8 +134,7 @@ let admin: pg.Client | undefined;
 let cleaning: Promise<void> | undefined;
 
 /** Rejects when a Worker process cannot be spawned; the start-up waits race on it. */
-const { promise: spawnFailed, reject: failSpawn } = Promise.withResolvers<never>();
-spawnFailed.catch(() => undefined);
+const spawnFailed = createSpawnGuard();
 
 function start(
   label: string,
@@ -141,47 +145,21 @@ function start(
   if (cleaning !== undefined) throw new Error('the run is stopping');
   const lines: string[] = [];
   logs.set(label, lines);
-  const file = createWriteStream(join(LOGS, `${label}.log`), { flags: 'a' });
-  const child = spawn('./node_modules/.bin/wrangler', [...args], {
+  const child = startWorker({
+    label,
     cwd,
-    detached: true,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    env: {
-      ...process.env,
-      WRANGLER_REGISTRY_PATH: join(WORK, 'registry'),
-      XDG_CONFIG_HOME: join(WORK, 'xdg'),
-      WRANGLER_SEND_METRICS: 'false',
-      ...env,
-    },
+    args,
+    env,
+    workDir: WORK,
+    logFile: join(LOGS, `${label}.log`),
+    lines,
+    guard: spawnFailed,
   });
-  const collect = (chunk: Buffer) => {
-    lines.push(chunk.toString());
-    file.write(chunk);
-  };
-  child.stdout?.on('data', collect);
-  child.stderr?.on('data', collect);
-  child.once('exit', () => file.end());
-  child.once('error', error => failSpawn(new Error(`${label} did not start: ${error.message}`)));
   return { label, child };
 }
 
 function logText(label: string): string {
   return (logs.get(label) ?? []).join('');
-}
-
-function waitForExit(child: ChildProcess, ms: number): Promise<boolean> {
-  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
-  const { promise, resolve } = Promise.withResolvers<boolean>();
-  const onExit = () => {
-    clearTimeout(timer);
-    resolve(true);
-  };
-  const timer = setTimeout(() => {
-    child.off('exit', onExit);
-    resolve(false);
-  }, ms);
-  child.once('exit', onExit);
-  return promise;
 }
 
 /** The `code` of a library error (`jose` sets one), or its message. */
@@ -198,35 +176,11 @@ function errorCode(error: unknown): string {
 }
 
 async function stop(worker: Worker | undefined): Promise<void> {
-  const child = worker?.child;
-  if (child?.pid === undefined) return;
-  if (child.exitCode === null && child.signalCode === null) {
-    try {
-      process.kill(-child.pid, 'SIGTERM');
-    } catch {
-      // The Worker exited between the check and the signal.
-    }
-  }
-  if (!(await waitForExit(child, 5000))) {
-    try {
-      process.kill(-child.pid, 'SIGKILL');
-    } catch {
-      // The Worker exited between the check and the signal.
-    }
-    await waitForExit(child, 5000);
-  }
+  await stopWorker(worker?.child, 5000);
 }
 
 async function waitForHttp(url: string, name: string): Promise<void> {
-  for (let attempt = 0; attempt < 90; attempt += 1) {
-    const answered = await fetch(url).then(
-      () => true,
-      () => false
-    );
-    if (answered) return;
-    await Promise.race([sleep(1000), spawnFailed]);
-  }
-  throw new Error(`${name} did not answer at ${url}`);
+  await waitForHttpPoll(url, `${name} did not answer at ${url}`, spawnFailed);
 }
 
 async function waitForClosed(url: string): Promise<void> {

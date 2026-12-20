@@ -1,5 +1,4 @@
 import { Buffer } from 'node:buffer';
-import { encode } from 'cbor2';
 import { describe, expect, it, vi } from 'vitest';
 import {
   KILO_MOBILE_CLIENT_ID,
@@ -21,7 +20,6 @@ import {
   clientDataHashOf,
   playIntegrityToken,
   playVerdict,
-  rawToDerSignature,
   standInAppAttestCa,
   standInAppAttestDevice,
 } from '../../scripts/attest-standins';
@@ -40,6 +38,7 @@ import { exemptOnlyStore, fakeGrants, storeFailure, testScopes } from '../runtim
 import { fakeSignIn } from '../runtime/signin-support';
 import { config } from '../runtime/test-env';
 import { signInInput } from '../secrets-support';
+import { passkeyAssertion } from '../passkey-support';
 import type { UtsConfig } from '../../src/env';
 import { readSignInConfig, type SignInConfig } from '../../src/signin/providers/config';
 
@@ -1559,70 +1558,6 @@ describe('native sign-in token', () => {
   });
 });
 
-/** A COSE `EC2` public key (RFC 9053) for the ES256 signature WebAuthn uses. */
-function coseKey(x: Uint8Array, y: Uint8Array): Uint8Array {
-  return encode(
-    new Map<number, unknown>([
-      [1, 2],
-      [3, -7],
-      [-1, 1],
-      [-2, x],
-      [-3, y],
-    ])
-  );
-}
-
-async function passkeyAssertion(origin?: string, rpIdOverride?: string) {
-  const encoder = new TextEncoder();
-  const { origins } = config.relyingParty;
-  const rpId = rpIdOverride ?? config.relyingParty.rpId;
-  const challenge = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
-  const userHandle = crypto.getRandomValues(new Uint8Array(32));
-  const clientData = encoder.encode(
-    JSON.stringify({
-      type: 'webauthn.get',
-      challenge,
-      origin: origin ?? origins[0],
-      crossOrigin: false,
-    })
-  );
-  const authenticatorData = Buffer.concat([
-    Buffer.from(await crypto.subtle.digest('SHA-256', encoder.encode(rpId))),
-    Buffer.from([0x05, 0, 0, 0, 1]),
-  ]);
-  const signed = Buffer.concat([
-    authenticatorData,
-    Buffer.from(await crypto.subtle.digest('SHA-256', clientData)),
-  ]);
-  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
-    'sign',
-    'verify',
-  ]);
-  if (!('privateKey' in pair)) throw new Error('expected an ECDSA key pair');
-  const exported = await crypto.subtle.exportKey('raw', pair.publicKey);
-  if (!(exported instanceof ArrayBuffer)) throw new Error('expected binary key bytes');
-  const raw = new Uint8Array(exported);
-  const signature = new Uint8Array(
-    await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, pair.privateKey, signed)
-  );
-  return {
-    publicKey: coseKey(raw.subarray(1, 33), raw.subarray(33)),
-    userHandle,
-    response: {
-      id: 'credential',
-      rawId: 'credential',
-      type: 'public-key' as const,
-      clientExtensionResults: {},
-      response: {
-        clientDataJSON: Buffer.from(clientData).toString('base64url'),
-        authenticatorData: authenticatorData.toString('base64url'),
-        signature: Buffer.from(rawToDerSignature(signature)).toString('base64url'),
-        userHandle: Buffer.from(userHandle).toString('base64url'),
-      },
-    },
-  };
-}
-
 /** A store that recognises the assertion this test generated and signs its account in. */
 function signingInStore(passkey: {
   publicKey: Uint8Array;
@@ -1717,7 +1652,7 @@ describe('native passkey sign-in', () => {
       ...config,
       relyingParty: { ...config.relyingParty, androidOrigins: [androidOrigin] },
     };
-    const assertion = await passkeyAssertion(androidOrigin);
+    const assertion = await passkeyAssertion({ origin: androidOrigin });
     const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
     const native = await call(
       nativeDeps({ grants, signIn: fakeSignIn(signingInStore(assertion)), config: nativeConfig }),
@@ -1741,7 +1676,7 @@ describe('native passkey sign-in', () => {
       ...config,
       relyingParty: { rpId: 'app.kilo.ai', origins: ['https://uts.kiloapps.io'] },
     };
-    const assertion = await passkeyAssertion(iosOrigin, 'app.kilo.ai');
+    const assertion = await passkeyAssertion({ origin: iosOrigin, rpId: 'app.kilo.ai' });
     const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
     const native = await call(
       nativeDeps({ grants, signIn: fakeSignIn(signingInStore(assertion)), config: iosConfig }),

@@ -692,12 +692,11 @@ async function maintenanceAlarmAt(
   backoff: SandboxAlarmBackoff,
   now = Date.now()
 ): Promise<number | null> {
-  const at = nextAlarmAfterFailure(
+  return nextAlarmAfterFailure(
     await alarmCandidates(platform, storage, db, owners, state),
     backoff,
     now
   );
-  return at === null ? null : Math.max(at, now);
 }
 
 /** Arms the alarm for the earliest instant `state` and the other owners owe. */

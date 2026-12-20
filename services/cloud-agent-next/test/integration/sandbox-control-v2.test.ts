@@ -61,6 +61,7 @@ import {
   rearm,
   expireAllocation,
   setEnv,
+  observeAlarmWrites,
 } from './helpers/sandbox-control.js';
 import { installFakeProvider, setTimers } from './helpers/sandbox-seams.js';
 
@@ -2971,13 +2972,12 @@ describe('SandboxControlV2 pending alarm', () => {
       });
       await state.storage.setAlarm(Date.now() - MINUTE);
       const due = await state.storage.getAlarm();
-      const setAlarm = vi.spyOn(state.storage, 'setAlarm');
-      try {
-        await instance.endWakeup('waiting', 'wakeup-past-stop');
-        return { due, after: await state.storage.getAlarm(), writes: setAlarm.mock.calls.length };
-      } finally {
-        setAlarm.mockRestore();
-      }
+      let writes = 0;
+      observeAlarmWrites(state, () => {
+        writes += 1;
+      });
+      await instance.endWakeup('waiting', 'wakeup-past-stop');
+      return { due, after: await state.storage.getAlarm(), writes };
     });
 
     expect(outcome.due).not.toBeNull();

@@ -15,7 +15,8 @@ const LEAF_BACKDATE_MS = 60 * 60_000;
 function asn1Time(at: number) {
   return new Date(at).toISOString().replace(/[-:T]|\.\d{3}/g, '');
 }
-const AUTHORITY_DAYS = 3650;
+const AUTHORITY_DAYS = 730;
+const EC_KEY_OPTIONS = ['-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-384', '-noenc', '-sha384'];
 const LEAF_CA_CONFIG = `
 [ca]
 default_ca = leaf_ca
@@ -26,7 +27,7 @@ serial = serial
 new_certs_dir = .
 certificate = ../ca.pem
 private_key = ../ca.key
-default_md = sha256
+default_md = sha384
 policy = leaf_subject
 
 [leaf_subject]
@@ -48,12 +49,7 @@ export async function createProxyAuthority(runtimePath: string): Promise<HostTls
     await openssl(directory)([
       'req',
       '-x509',
-      '-newkey',
-      'ec',
-      '-pkeyopt',
-      'ec_paramgen_curve:P-256',
-      '-noenc',
-      '-sha256',
+      ...EC_KEY_OPTIONS,
       '-days',
       String(AUTHORITY_DAYS),
       '-keyout',
@@ -98,12 +94,7 @@ export async function createHostCertificates(
     await run([
       'req',
       '-new',
-      '-newkey',
-      'ec',
-      '-pkeyopt',
-      'ec_paramgen_curve:P-256',
-      '-noenc',
-      '-sha256',
+      ...EC_KEY_OPTIONS,
       '-keyout',
       'leaf.key',
       '-out',

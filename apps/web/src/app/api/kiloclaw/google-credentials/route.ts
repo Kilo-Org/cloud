@@ -81,7 +81,8 @@ async function withAccountBearer(
     if (error instanceof KiloClawApiError) {
       if (error.statusCode === 409) return json({ error: RETRY_SETUP_MESSAGE }, 409);
       if (error.statusCode === 404) return json({ error: 'No active KiloClaw instance' }, 404);
-      if (error.statusCode === 400) return json({ error: 'Invalid Google credentials upload' }, 400);
+      if (error.statusCode === 400)
+        return json({ error: 'Invalid Google credentials upload' }, 400);
     }
     console.error('[kiloclaw/google-credentials] unexpected failure', {
       name: error instanceof Error ? error.constructor.name : 'UnknownError',

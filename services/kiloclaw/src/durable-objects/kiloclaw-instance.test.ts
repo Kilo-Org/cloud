@@ -4624,23 +4624,26 @@ describe('updateKiloCodeConfig memory fields', () => {
 });
 
 describe('updateGoogleCredentials', () => {
-  it.each([null, 'new-sandbox'])('does not store credentials if the sandbox is %s', async sandboxId => {
-    const { instance, storage } = createInstance();
-    if (sandboxId !== null) await seedProvisioned(storage, { sandboxId });
-    const credentials = {
-      gogConfigTarball: {
-        encryptedData: 'enc-data',
-        encryptedDEK: 'enc-dek',
-        algorithm: 'rsa-aes-256-gcm' as const,
-        version: 1 as const,
-      },
-    };
-    await expect(instance.updateGoogleCredentials(credentials, 'previous-sandbox')).rejects.toThrow(
-      'Google credentials target sandbox changed'
-    );
-    expect(storage._store.get('googleCredentials')).toBeUndefined();
-    expect(storage._store.get('gmailPushOidcEmail')).toBeUndefined();
-  });
+  it.each([null, 'new-sandbox'])(
+    'does not store credentials if the sandbox is %s',
+    async sandboxId => {
+      const { instance, storage } = createInstance();
+      if (sandboxId !== null) await seedProvisioned(storage, { sandboxId });
+      const credentials = {
+        gogConfigTarball: {
+          encryptedData: 'enc-data',
+          encryptedDEK: 'enc-dek',
+          algorithm: 'rsa-aes-256-gcm' as const,
+          version: 1 as const,
+        },
+      };
+      await expect(
+        instance.updateGoogleCredentials(credentials, 'previous-sandbox')
+      ).rejects.toThrow('Google credentials target sandbox changed');
+      expect(storage._store.get('googleCredentials')).toBeUndefined();
+      expect(storage._store.get('gmailPushOidcEmail')).toBeUndefined();
+    }
+  );
 
   it('persists gmailPushOidcEmail when the expected sandbox matches', async () => {
     const { instance, storage } = createInstance();

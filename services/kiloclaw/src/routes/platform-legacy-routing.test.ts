@@ -19,7 +19,11 @@ vi.mock('../db', async importOriginal => {
 
 import { platform, resolveInstanceDoKey } from './platform';
 import { sandboxIdFromUserId } from '../auth/sandbox-id';
-import { getActivePersonalInstance, getInstanceById, getInstanceByIdIncludingDestroyed } from '../db';
+import {
+  getActivePersonalInstance,
+  getInstanceById,
+  getInstanceByIdIncludingDestroyed,
+} from '../db';
 import { GOOGLE_CREDENTIALS_TARGET_CHANGED } from '../schemas/instance-config';
 
 const currentUserId = '55555555-5555-4555-8555-555555555555';

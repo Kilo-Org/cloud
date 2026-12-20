@@ -36,7 +36,9 @@ async function publish(io, bytes, unsigned, checkArtifact) {
 function validSignatureFields(m) {
   const fields = Object.keys(m).sort().join();
   if (m.format === 1) {
-    return fields === 'format,keyId,sha256,signature,url,version' && typeof m.signature === 'string';
+    return (
+      fields === 'format,keyId,sha256,signature,url,version' && typeof m.signature === 'string'
+    );
   }
   if (
     m.format !== 2 ||

@@ -418,7 +418,12 @@ export class GithubAppTokenDO extends DurableObject<Env> {
             name => name !== 'contents' && name !== 'pull_requests'
           )
         );
-        if (invalidRepo || invalidPerm || grant.maxPerHour > KWF_DEPS_BUMP_MAX_PER_HOUR_CEILING) {
+        if (
+          invalidRepo ||
+          invalidPerm ||
+          grant.maxPerRun !== undefined ||
+          grant.maxPerHour > KWF_DEPS_BUMP_MAX_PER_HOUR_CEILING
+        ) {
           return { status: 'denied', reason: 'request_exceeds_grant' };
         }
       }

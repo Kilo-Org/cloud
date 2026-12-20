@@ -1209,7 +1209,7 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
     entry.installation === 'kwf-readonly' && isPinnedKwfReadonlyFleetIdentity(policy);
   if (entry.installation === 'kwf-publisher' && !isKwfPublisherGrant && !isKwfDepsBumpGrant) {
     problems.push(
-      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the ${KWF_PUBLISHER_WORKLOAD} gcp-oidc workload`
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the ${KWF_PUBLISHER_WORKLOAD} gcp-oidc or ${KWF_DEPS_BUMP_WORKLOAD} github-oidc workloads`
     );
   }
   const isKilocodeReleaseCommitterGrant =
@@ -1330,6 +1330,11 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
     if (entry.maxPerHour > KWF_DEPS_BUMP_MAX_PER_HOUR_CEILING) {
       problems.push(
         `dynamic ${GITHUB_APP_TOKEN_GRANT}: ${KWF_DEPS_BUMP_WORKLOAD} allows at most ${String(KWF_DEPS_BUMP_MAX_PER_HOUR_CEILING)} mints per hour`
+      );
+    }
+    if (entry.maxPerRun !== undefined) {
+      problems.push(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: ${KWF_DEPS_BUMP_WORKLOAD} must not set maxPerRun`
       );
     }
   }

@@ -2761,6 +2761,15 @@ dynamic:
         contents: 'write',
       })
     ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+
+    // A per-run limit is refused even when the caller names its run.
+    const runLimitedGrant: GithubAppTokenGrant = { ...depsGrant, maxPerRun: 2 };
+    GithubAppTokenDO.policyIndexOverride = syntheticOverride('ci-kwf-deps-bump', runLimitedGrant);
+    expect(
+      await mintAs('ci-kwf-deps-bump', runLimitedGrant, ['Kilo-Org/kilo-workflow'], {
+        contents: 'write',
+      })
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
   });
 
   it('denies kilo-env-sync at the DO boundary for multi-repo grants or non-actions_variables permissions', async () => {

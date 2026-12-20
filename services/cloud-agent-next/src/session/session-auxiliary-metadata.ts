@@ -120,50 +120,54 @@ const isWorkspacePr = sql<boolean>`(${github_branch_pull_requests.git_url}, ${gi
     ${cloud_agent_worktrees.git_url}, ${cloud_agent_worktrees.git_branch}
 )`;
 
-const sessionAssociatedPr = new QueryBuilder()
-  .select({
-    pr_url: github_branch_pull_requests.pr_url,
-    pr_number: github_branch_pull_requests.pr_number,
-    pr_state: github_branch_pull_requests.pr_state,
-    pr_title: github_branch_pull_requests.pr_title,
-    pr_head_sha: github_branch_pull_requests.pr_head_sha,
-    pr_last_synced_at: github_branch_pull_requests.pr_last_synced_at,
-    pr_review_decision: github_branch_pull_requests.pr_review_decision,
-    review_decision_pending: github_branch_pull_requests.review_decision_pending,
-    pr_from_workspace: sql<boolean>`coalesce(${isWorkspacePr}, false)`.as('pr_from_workspace'),
-  })
-  .from(github_branch_pull_requests)
-  .where(
-    and(
-      isNotNull(github_branch_pull_requests.pr_number),
-      or(
-        and(
-          isNotNull(cli_sessions_v2.organization_id),
+function createSessionAssociatedPr(tenant: 'organization' | 'user') {
+  const tenantPredicate =
+    tenant === 'organization'
+      ? and(
+          isNotNull(github_branch_pull_requests.owned_by_organization_id),
           eq(github_branch_pull_requests.owned_by_organization_id, cli_sessions_v2.organization_id)
-        ),
-        and(
-          isNull(cli_sessions_v2.organization_id),
-          eq(github_branch_pull_requests.owned_by_user_id, cli_sessions_v2.kilo_user_id)
         )
-      ),
-      or(
-        isWorkspacePr,
-        and(
-          isNotNull(cli_sessions_v2.pr_url),
-          isNotNull(cli_sessions_v2.pr_link_verified_at),
-          eq(github_branch_pull_requests.git_url, cli_sessions_v2.git_url),
-          eq(github_branch_pull_requests.pr_number, cli_sessions_v2.pr_number)
+      : and(
+          isNotNull(github_branch_pull_requests.owned_by_user_id),
+          eq(github_branch_pull_requests.owned_by_user_id, cli_sessions_v2.kilo_user_id)
+        );
+
+  return new QueryBuilder()
+    .select({
+      pr_url: github_branch_pull_requests.pr_url,
+      pr_number: github_branch_pull_requests.pr_number,
+      pr_state: github_branch_pull_requests.pr_state,
+      pr_title: github_branch_pull_requests.pr_title,
+      pr_head_sha: github_branch_pull_requests.pr_head_sha,
+      pr_last_synced_at: github_branch_pull_requests.pr_last_synced_at,
+      pr_review_decision: github_branch_pull_requests.pr_review_decision,
+      review_decision_pending: github_branch_pull_requests.review_decision_pending,
+      pr_from_workspace: sql<boolean>`coalesce(${isWorkspacePr}, false)`.as('pr_from_workspace'),
+    })
+    .from(github_branch_pull_requests)
+    .where(
+      and(
+        isNotNull(github_branch_pull_requests.pr_number),
+        tenantPredicate,
+        or(
+          isWorkspacePr,
+          and(
+            isNotNull(cli_sessions_v2.pr_url),
+            isNotNull(cli_sessions_v2.pr_link_verified_at),
+            eq(github_branch_pull_requests.git_url, cli_sessions_v2.git_url),
+            eq(github_branch_pull_requests.pr_number, cli_sessions_v2.pr_number)
+          )
         )
       )
     )
-  )
-  .orderBy(
-    sql`${github_branch_pull_requests.pr_state} IN ('open', 'draft') DESC`,
-    sql`"pr_from_workspace" DESC`,
-    desc(github_branch_pull_requests.pr_number)
-  )
-  .limit(1)
-  .as('session_pr');
+    .orderBy(
+      sql`${github_branch_pull_requests.pr_state} IN ('open', 'draft') DESC`,
+      sql`"pr_from_workspace" DESC`,
+      desc(github_branch_pull_requests.pr_number)
+    )
+    .limit(1)
+    .as('session_pr');
+}
 
 export async function getSessionAuxiliaryMetadata(
   db: Pick<WorkerDb, 'select'>,
@@ -180,6 +184,9 @@ export async function getSessionAuxiliaryMetadata(
   cloudAgentSessionScopeId: string | null;
   associatedPr: AssociatedPr | null;
 } | null> {
+  const sessionAssociatedPr = createSessionAssociatedPr(
+    input.organizationId === null ? 'user' : 'organization'
+  );
   const [row] = await db
     .select({
       createdOnPlatform: cli_sessions_v2.created_on_platform,

@@ -1069,9 +1069,15 @@ describe('getSessionAuxiliaryMetadata', () => {
     expect(join).toContain('"cloud_agent_worktrees"."git_branch"');
     expect(join).not.toMatch(/from\s+"?cloud_agent_worktrees"?/i);
     expect(join.match(/\bselect\b/gi)?.length ?? 0).toBeLessThanOrEqual(1);
-    expect(join).toContain('"owned_by_organization_id" = "cli_sessions_v2"."organization_id"');
-    expect(join).toContain('"owned_by_user_id" = "cli_sessions_v2"."kilo_user_id"');
-    expect(join).toContain('"cli_sessions_v2"."organization_id" is null');
+    if (orgId === null) {
+      expect(join).toContain('"owned_by_user_id" = "cli_sessions_v2"."kilo_user_id"');
+      expect(join).toContain('"owned_by_user_id" is not null');
+      expect(join).not.toContain('"owned_by_organization_id"');
+    } else {
+      expect(join).toContain('"owned_by_organization_id" = "cli_sessions_v2"."organization_id"');
+      expect(join).toContain('"owned_by_organization_id" is not null');
+      expect(join).not.toContain('"owned_by_user_id"');
+    }
     expect(join).toContain('"cli_sessions_v2"."pr_link_verified_at" is not null');
     expect(mock.limit).toHaveBeenCalledWith(1);
   });

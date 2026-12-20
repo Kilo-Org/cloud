@@ -143,9 +143,14 @@ export type NoticeStore = {
   maintainNoticeRows(batch: number): Promise<{ kind: string; deleted: number }[]>;
 };
 
+export type NoticesAccessOptions = {
+  operationDeadlineMillis?: number;
+};
+
 /** Runs `work` with the notice store of one identity-store connection. */
 export type NoticesAccess = <Result>(
-  work: (store: NoticeStore) => Promise<Result>
+  work: (store: NoticeStore) => Promise<Result>,
+  options?: NoticesAccessOptions
 ) => Promise<Result>;
 
 const OUT_OF_BAND = noticeChannel.enumValues.filter(
@@ -425,6 +430,11 @@ export function identityStoreNotices(store: IdentityStore): NoticeStore {
 
 /** Each call opens one identity-store connection for its work and closes it in the background. */
 export function noticesAccess(connectionString: string, context: WaitUntil): NoticesAccess {
-  return work =>
-    withIdentityStore(connectionString, context, store => work(identityStoreNotices(store)));
+  return (work, options) =>
+    withIdentityStore(
+      connectionString,
+      context,
+      store => work(identityStoreNotices(store)),
+      options
+    );
 }

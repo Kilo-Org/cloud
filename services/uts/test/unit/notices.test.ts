@@ -8,13 +8,19 @@ import {
 } from '@kilocode/uts-contracts';
 import pg from 'pg';
 import { describe, expect, it, vi } from 'vitest';
-import { IdentityStore, IdentityStoreError, TRANSACTION_LOCK_TIMEOUT } from '../../src/db/client';
+import {
+  IdentityStore,
+  IdentityStoreError,
+  OPERATION_DEADLINE_MS,
+  TRANSACTION_LOCK_TIMEOUT,
+} from '../../src/db/client';
 import { noticeAttemptOutcome, noticeKind } from '../../src/db/tables';
 import { credentialNotices } from '../../src/notices/credential';
 import {
   type NoticeDeps,
   deliverClaimed,
   dispatchNotice,
+  NOTICE_FINISH_BATCH_DEADLINE_MS,
   NOTICE_SWEEP_LIMIT,
   NOTICE_SWEEP_ROUNDS,
   sweepNotices,
@@ -474,8 +480,10 @@ describe('notice delivery', () => {
     let connections = 0;
     let active = 0;
     let activeDuringTransport = 0;
+    const accessOptions: Array<Parameters<NoticeDeps['notices']>[1]> = [];
     const result = await sweepNotices({
-      notices: async work => {
+      notices: async (work, options) => {
+        accessOptions.push(options);
         connections += 1;
         active += 1;
         try {
@@ -498,6 +506,12 @@ describe('notice delivery', () => {
     });
     expect(finished.map(input => input.noticeId)).toEqual(['n1', 'n2', 'n3']);
     expect(connections).toBe(3);
+    expect(accessOptions).toEqual([
+      undefined,
+      { operationDeadlineMillis: NOTICE_FINISH_BATCH_DEADLINE_MS },
+      undefined,
+    ]);
+    expect(NOTICE_FINISH_BATCH_DEADLINE_MS).toBeGreaterThan(OPERATION_DEADLINE_MS);
     expect(activeDuringTransport).toBe(0);
     expect(result).toMatchObject({
       claimed: 3,

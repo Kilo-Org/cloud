@@ -52,6 +52,12 @@ export const NOTICE_SWEEP_DEADLINE_MS = 30_000;
 /** Rows of each kind one background pass deletes at most. */
 export const NOTICE_RETENTION_BATCH = 500;
 
+/**
+ * One sweep round finishes up to `NOTICE_SWEEP_LIMIT` notices sequentially on one connection, so
+ * its operation deadline covers the whole batch rather than a single finish transaction.
+ */
+export const NOTICE_FINISH_BATCH_DEADLINE_MS = 60_000;
+
 async function sendOn(
   channel: OutOfBandChannel,
   claimed: ClaimedNotice,
@@ -246,24 +252,27 @@ export async function sweepNotices(deps: NoticeDeps): Promise<SweepResult> {
         console.error(JSON.stringify({ event: 'uts.notice.finish_failed', ...errorFields(error) }));
       };
       try {
-        await deps.notices(async store => {
-          for (const pending of pendingFinishes) {
-            // The batch may have aborted while the previous finish was in flight; every notice is
-            // already settled then, so do not start detached store work after sweepNotices returns.
-            if (pending.settled) break;
-            try {
-              const finish = await store.finishNotice({
-                noticeId: pending.claimed.noticeId,
-                claimId: pending.claimed.claimId,
-                planned: pending.planned,
-                attempts: pending.attempts,
-              });
-              markFinished(pending, finish);
-            } catch (error) {
-              markUnfinished(pending, error);
+        await deps.notices(
+          async store => {
+            for (const pending of pendingFinishes) {
+              // The batch may have aborted while the previous finish was in flight; every notice is
+              // already settled then, so do not start detached store work after sweepNotices returns.
+              if (pending.settled) break;
+              try {
+                const finish = await store.finishNotice({
+                  noticeId: pending.claimed.noticeId,
+                  claimId: pending.claimed.claimId,
+                  planned: pending.planned,
+                  attempts: pending.attempts,
+                });
+                markFinished(pending, finish);
+              } catch (error) {
+                markUnfinished(pending, error);
+              }
             }
-          }
-        });
+          },
+          { operationDeadlineMillis: NOTICE_FINISH_BATCH_DEADLINE_MS }
+        );
       } catch (error) {
         // A connection-level failure or the operation deadline rejects the whole batch; count
         // every notice that has not settled, and ignore any finish that settles later.

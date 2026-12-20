@@ -4473,6 +4473,47 @@ describe('processJob — retryable rubric grading', () => {
     );
   });
 
+  it('does not release the grading lease after the result batch deleted the pending row', async () => {
+    await processJob(env, deciderMessage());
+
+    expect(upsertCaseResult).toHaveBeenCalledTimes(1);
+    expect(releaseDeciderGrading).not.toHaveBeenCalled();
+  });
+
+  it('releases the grading lease when graded output fails before the result commits', async () => {
+    vi.mocked(createDeciderJudge).mockReturnValue(
+      vi.fn<DeciderJudge>().mockRejectedValue(new Error('Provider outage'))
+    );
+    vi.mocked(runDeciderCaseViaCli).mockResolvedValueOnce({
+      ...successfulCliResult,
+      text: 'A complete answer',
+    });
+
+    await processJob(env, judgedMessage());
+
+    expect(upsertCaseResult).not.toHaveBeenCalled();
+    expect(releaseDeciderGrading).toHaveBeenCalledWith(
+      env.BENCH_DB,
+      expect.objectContaining({ case_id: judgedCase?.id }),
+      expect.any(String),
+      0
+    );
+  });
+
+  it('releases the grading lease when the result batch fails', async () => {
+    vi.mocked(upsertCaseResult).mockRejectedValueOnce(new Error('D1 unavailable'));
+
+    await processJob(env, deciderMessage());
+
+    expect(upsertCaseResult).toHaveBeenCalledTimes(1);
+    expect(releaseDeciderGrading).toHaveBeenCalledWith(
+      env.BENCH_DB,
+      expect.objectContaining({ case_id: benchCase.id }),
+      expect.any(String),
+      0
+    );
+  });
+
   it('skips run accounting while scheduled work is unsettled', async () => {
     vi.mocked(hasUnsettledChunks).mockResolvedValue(true);
     await processJob(env, deciderMessage());

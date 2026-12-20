@@ -32,7 +32,7 @@ import {
   processLocalExpirations,
   processOrganizationExpirations,
 } from '@kilocode/web-shared/lib/creditExpiration';
-import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
+import { computeCloudAgentNextBalanceCheckEligibilities } from '@/lib/cloud-agent-next/balance-check-eligibility';
 import type { Owner } from '../core';
 
 /**
@@ -121,29 +121,22 @@ export async function resolveCodeReviewDispatchBilling(params: {
 }): Promise<CodeReviewDispatchBilling> {
   const organizationId = params.owner.type === 'org' ? params.owner.id : undefined;
 
-  let everyModelExempt = true;
-  let anyByok = false;
-  for (const model of new Set(params.models)) {
-    const eligibility = await computeCloudAgentNextBalanceCheckEligibility({
-      fromDb: db,
-      user: { id: params.owner.userId },
-      modelId: model,
-      organizationId,
-      includeSharedServicesConnection: true,
-    });
-    if (eligibility.reconnectRequired === 'claude_billing') {
-      return { skipBalanceCheck: false, reconnectRequired: true };
-    }
-    if (!eligibility.isFree && !eligibility.hasUserByokAvailable) {
-      // Keep scanning: a later model can still carry the reconnect requirement,
-      // which decides the review on its own.
-      everyModelExempt = false;
-      continue;
-    }
-    if (eligibility.hasUserByokAvailable) {
-      anyByok = true;
-    }
+  const eligibilities = await computeCloudAgentNextBalanceCheckEligibilities({
+    fromDb: db,
+    user: { id: params.owner.userId },
+    modelIds: [...new Set(params.models)],
+    organizationId,
+    includeSharedServicesConnection: true,
+  });
+  // A reconnect requirement decides the review on its own, regardless of other
+  // models, sponsorship, or balance.
+  if (eligibilities.some(eligibility => eligibility.reconnectRequired === 'claude_billing')) {
+    return { skipBalanceCheck: false, reconnectRequired: true };
   }
+  const everyModelExempt = eligibilities.every(
+    eligibility => eligibility.isFree || eligibility.hasUserByokAvailable
+  );
+  const anyByok = eligibilities.some(eligibility => eligibility.hasUserByokAvailable);
 
   if (everyModelExempt) {
     return { skipBalanceCheck: true, reason: anyByok ? 'byok' : 'free_model' };

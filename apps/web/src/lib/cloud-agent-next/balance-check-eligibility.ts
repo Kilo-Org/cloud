@@ -10,6 +10,7 @@ import {
   type EnabledByokProvider,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { hasEnabledUserByokForModel } from '@kilocode/web-shared/lib/ai-gateway/byok/availability';
+import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { CredentialKmsError } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-credential';
 import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { getAllowedDirectByokCatalogModelIds } from '@kilocode/web-shared/lib/ai-gateway/byok/organization-inference-provider-user-byok';
@@ -38,7 +39,8 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import { ClaudeBillingConnectionStatus } from '@kilocode/db/schema-types';
 import {
-  resolveOrganizationMemberModelDecision,
+  getEffectiveModelDecision,
+  resolveOrganizationMemberModelPolicy,
   type EffectiveOrganizationModelPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import {
@@ -85,18 +87,205 @@ export async function computeCloudAgentNextBalanceCheckEligibility(params: {
   organizationId?: string;
   includeSharedServicesConnection?: boolean;
 }): Promise<BalanceCheckModelEligibility> {
+  const [eligibility] = await computeCloudAgentNextBalanceCheckEligibilities({
+    fromDb: params.fromDb,
+    user: params.user,
+    modelIds: [params.modelId],
+    organizationId: params.organizationId,
+    includeSharedServicesConnection: params.includeSharedServicesConnection,
+  });
+  return eligibility;
+}
+
+type OwnerBillingContext = {
+  owner: ByokOwner;
+  organizationId?: string;
+  loadProviderIds: () => Promise<UserByokProviderId[]>;
+  loadEnabledKeys: () => Promise<EnabledByokProvider[]>;
+  loadMemberPolicy: (organizationId: string) => Promise<EffectiveOrganizationModelPolicy>;
+  loadDirectByokCatalogModelIds: () => Promise<ReadonlySet<string>>;
+  hasChatGptAvailableForModel: (modelId: string) => Promise<boolean>;
+  resolveClaudeBillingForModel: (modelId: string) => Promise<ClaudeBillingModelEligibility>;
+};
+
+/**
+ * Memoize owner-level lookups within one call so every distinct model in a
+ * council review shares them instead of re-reading them per model. Lookups
+ * stay lazy: a free-only review never issues an owner-level query.
+ */
+function createOwnerBillingContext(params: {
+  fromDb: typeof db;
+  user: Pick<User, 'id'>;
+  organizationId?: string;
+  includeSharedServicesConnection?: boolean;
+}): OwnerBillingContext {
+  const { fromDb, user, organizationId, includeSharedServicesConnection } = params;
+  const owner: ByokOwner = organizationId
+    ? { type: 'organization', id: organizationId }
+    : { type: 'user', id: user.id };
+
+  let providerIds: Promise<UserByokProviderId[]> | undefined;
+  const loadProviderIds = () =>
+    (providerIds ??= organizationId
+      ? getOrganizationByokProviderIds(fromDb, organizationId)
+      : getUserByokProviderIds(fromDb, user.id));
+
+  let enabledKeys: Promise<EnabledByokProvider[]> | undefined;
+  const loadEnabledKeys = () => (enabledKeys ??= getEnabledByokProviders(fromDb, owner));
+
+  // Callers authorize organization access first, which also admits Kilo admins
+  // and parent-organization owners who hold no membership row.
+  let memberPolicy: Promise<EffectiveOrganizationModelPolicy> | undefined;
+  const loadMemberPolicy = (orgId: string) =>
+    (memberPolicy ??= resolveOrganizationMemberModelPolicy({
+      organizationId: orgId,
+      kiloUserId: user.id,
+      allowNonMember: true,
+      fromDb,
+    }));
+
+  let directByokCatalogModelIds: Promise<ReadonlySet<string>> | undefined;
+  const loadDirectByokCatalogModelIds = () => {
+    directByokCatalogModelIds ??= (async () => {
+      if (organizationId) {
+        return getAllowedDirectByokCatalogModelIds(
+          organizationId,
+          await loadMemberPolicy(organizationId)
+        );
+      }
+      return getDirectByokCatalogModelIds(owner);
+    })();
+    return directByokCatalogModelIds;
+  };
+
+  const chatGptOwnerAvailability = new Map<string, Promise<boolean>>();
+  const hasUsableChatGptOwner = (chatGptOwner: OpenAiChatGptOwner) => {
+    const key = openAiChatGptOwnerKey(chatGptOwner);
+    let available = chatGptOwnerAvailability.get(key);
+    if (!available) {
+      available = (async () => {
+        // A payload the KMS service cannot open counts as no usable connection, so the
+        // ordinary balance check applies. A database failure still propagates.
+        const stored = await getOpenAiChatGptStoredConnection(chatGptOwner).catch(
+          (error: unknown) => {
+            if (!(error instanceof CredentialKmsError)) throw error;
+            console.warn(
+              '[openai-chatgpt] balance check skips an unreadable stored connection: %s (%s)',
+              error.causeName,
+              key
+            );
+            return null;
+          }
+        );
+        if (!stored?.isEnabled || stored.connection.status !== 'connected') return false;
+        // The shared row bills the organization only while the person who connected
+        // it is usable. A row that records no connector still counts.
+        if (
+          chatGptOwner.scope === 'shared_services' &&
+          (await openAiChatGptConnectorGone(stored, fromDb))
+        ) {
+          return false;
+        }
+        return true;
+      })();
+      chatGptOwnerAvailability.set(key, available);
+    }
+    return available;
+  };
+  const hasChatGptAvailableForModel = async (modelId: string) => {
+    if (!(await getOpenAiChatGptCandidateModel('responses', modelId))) return false;
+
+    const owners: OpenAiChatGptOwner[] = [];
+    if (includeSharedServicesConnection && organizationId) {
+      owners.push(openAiChatGptSharedServicesOwner(organizationId));
+    }
+    owners.push({ kiloUserId: user.id, organizationId: organizationId ?? null });
+
+    for (const chatGptOwner of owners) {
+      if (await hasUsableChatGptOwner(chatGptOwner)) return true;
+    }
+    return false;
+  };
+
+  const claudeOwner: ClaudeBillingOwner = organizationId
+    ? { kind: 'organization', organizationId }
+    : { kind: 'personal', kiloUserId: user.id };
+  let claudeOwnerEligibility: Promise<ClaudeBillingModelEligibility> | undefined;
+  const loadClaudeOwnerEligibility = () =>
+    (claudeOwnerEligibility ??= (async (): Promise<ClaudeBillingModelEligibility> => {
+      const granted = await getGrantedClaudeBillingConnection(claudeOwner, fromDb);
+      const row = granted ? claudeBillingEffectiveConnection(granted) : null;
+      if (row?.status === ClaudeBillingConnectionStatus.BillingUnavailable) return 'none';
+      if (row?.status !== ClaudeBillingConnectionStatus.Connected) return 'none';
+      if (claudeOwner.kind === 'organization') {
+        const connector = await resolveConnectionConnector(row.created_by, fromDb);
+        if (connector.kind === 'gone') return 'reconnect';
+      }
+      return 'byok';
+    })());
+  const resolveClaudeBillingForModel = async (
+    modelId: string
+  ): Promise<ClaudeBillingModelEligibility> => {
+    if (!(await resolveClaudeBillingModel(modelId))) return 'none';
+    return loadClaudeOwnerEligibility();
+  };
+
+  return {
+    owner,
+    organizationId,
+    loadProviderIds,
+    loadEnabledKeys,
+    loadMemberPolicy,
+    loadDirectByokCatalogModelIds,
+    hasChatGptAvailableForModel,
+    resolveClaudeBillingForModel,
+  };
+}
+
+/**
+ * Evaluate distinct models concurrently while sharing one owner-level billing
+ * context across them. Free models short-circuit before any owner lookup runs.
+ */
+export async function computeCloudAgentNextBalanceCheckEligibilities(params: {
+  fromDb: typeof db;
+  user: Pick<User, 'id'>;
+  modelIds: readonly string[];
+  organizationId?: string;
+  includeSharedServicesConnection?: boolean;
+}): Promise<BalanceCheckModelEligibility[]> {
+  const uniqueModelIds = [...new Set(params.modelIds)];
+  if (uniqueModelIds.length === 0) return [];
+
   // Naming a custom LLM the user cannot call skips this check too, but the
   // gateway refuses every request for it, so the session cannot run inference.
-  if (await isFreeModel(params.modelId)) {
-    return { isFree: true, hasUserByokAvailable: false };
+  const freeFlags = await Promise.all(uniqueModelIds.map(modelId => isFreeModel(modelId)));
+  const results: Record<string, BalanceCheckModelEligibility> = Object.create(null);
+  const paidModelIds: string[] = [];
+  uniqueModelIds.forEach((modelId, index) => {
+    if (freeFlags[index]) results[modelId] = { isFree: true, hasUserByokAvailable: false };
+    else paidModelIds.push(modelId);
+  });
+
+  if (paidModelIds.length > 0) {
+    const context = createOwnerBillingContext(params);
+    await Promise.all(
+      paidModelIds.map(async modelId => {
+        results[modelId] = await computePaidEligibility(context, modelId);
+      })
+    );
   }
 
-  const enabledProviderIds = params.organizationId
-    ? await getOrganizationByokProviderIds(params.fromDb, params.organizationId)
-    : await getUserByokProviderIds(params.fromDb, params.user.id);
+  return params.modelIds.map(modelId => results[modelId]);
+}
+
+async function computePaidEligibility(
+  context: OwnerBillingContext,
+  modelId: string
+): Promise<BalanceCheckModelEligibility> {
+  const enabledProviderIds = await context.loadProviderIds();
   if (enabledProviderIds.length === 0) {
-    const hasChatGptAvailable = await hasOpenAiChatGptByokForModel(params);
-    const claudeBilling = await resolveClaudeBillingForModel(params);
+    const hasChatGptAvailable = await context.hasChatGptAvailableForModel(modelId);
+    const claudeBilling = await context.resolveClaudeBillingForModel(modelId);
     return withClaudeBilling(
       {
         isFree: false,
@@ -107,18 +296,11 @@ export async function computeCloudAgentNextBalanceCheckEligibility(params: {
   }
 
   const enabled = new Set(enabledProviderIds);
-  const modelProviders = await getModelUserByokProviders(params.modelId, enabled);
-  // Callers authorize organization access first, which also admits Kilo admins
-  // and parent-organization owners who hold no membership row.
-  const memberDecision = params.organizationId
-    ? await resolveOrganizationMemberModelDecision({
-        organizationId: params.organizationId,
-        kiloUserId: params.user.id,
-        allowNonMember: true,
-        modelId: params.modelId,
-      })
+  const modelProviders = await getModelUserByokProviders(modelId, enabled);
+  const policy = context.organizationId
+    ? await context.loadMemberPolicy(context.organizationId)
     : undefined;
-  const decision = memberDecision?.decision;
+  const decision = policy ? await getEffectiveModelDecision(policy, modelId) : undefined;
   // Like routing, a denial leaves no allowed provider for the model.
   const allowedProviders = decision
     ? decision.allowed
@@ -126,7 +308,7 @@ export async function computeCloudAgentNextBalanceCheckEligibility(params: {
       : new Set<string>()
     : undefined;
   const hasUserByokAvailable = await hasEnabledUserByokForModel({
-    modelId: params.modelId,
+    modelId,
     modelProviders,
     enabledProviderIds: enabled,
     allowedProviders,
@@ -134,16 +316,12 @@ export async function computeCloudAgentNextBalanceCheckEligibility(params: {
   const hasByokAvailable =
     hasUserByokAvailable ||
     (await hasDirectByokForModel({
-      fromDb: params.fromDb,
-      owner: params.organizationId
-        ? { type: 'organization', id: params.organizationId }
-        : { type: 'user', id: params.user.id },
+      context,
       enabledProviderIds: enabled,
-      modelId: params.modelId,
-      policy: memberDecision?.policy,
+      modelId,
     }));
-  const hasChatGptAvailable = await hasOpenAiChatGptByokForModel(params);
-  const claudeBilling = await resolveClaudeBillingForModel(params);
+  const hasChatGptAvailable = await context.hasChatGptAvailableForModel(modelId);
+  const claudeBilling = await context.resolveClaudeBillingForModel(modelId);
   return withClaudeBilling(
     {
       isFree: false,
@@ -174,26 +352,24 @@ function withClaudeBilling(
  * catalog-mode key. Organization catalog ids also pass the organization policy.
  */
 async function hasDirectByokForModel(params: {
-  fromDb: typeof db;
-  owner: ByokOwner;
+  context: OwnerBillingContext;
   enabledProviderIds: ReadonlySet<string>;
   modelId: string;
-  policy?: EffectiveOrganizationModelPolicy;
 }): Promise<boolean> {
   const modelId = params.modelId.toLowerCase();
   // Routing serves a custom LLM before any direct BYOK route, so no key serves
   // an id a custom LLM owns.
   if (await isCustomLlm(modelId)) return false;
-  let enabledKeys: Promise<EnabledByokProvider[]> | undefined;
-  const loadEnabledKeys = () =>
-    (enabledKeys ??= getEnabledByokProviders(params.fromDb, params.owner));
+  const { context } = params;
   // Only the owner's keys know its private providers, whose model ids nobody else can use.
   const directByok = await getDirectByokModel(
     modelId,
-    isByokPrivateModelId(modelId) ? getByokPrivateProviders(await loadEnabledKeys()) : undefined
+    isByokPrivateModelId(modelId)
+      ? getByokPrivateProviders(await context.loadEnabledKeys())
+      : undefined
   );
   if (directByok) {
-    const key = (await loadEnabledKeys()).find(
+    const key = (await context.loadEnabledKeys()).find(
       enabled => enabled.providerId === directByok.provider.id
     );
     return (
@@ -209,60 +385,8 @@ async function hasDirectByokForModel(params: {
   if (!catalogModeCapable) {
     return false;
   }
-  const catalogModelIds =
-    params.owner.type === 'organization' && params.policy
-      ? await getAllowedDirectByokCatalogModelIds(params.owner.id, params.policy)
-      : await getDirectByokCatalogModelIds(params.owner);
+  const catalogModelIds = await context.loadDirectByokCatalogModelIds();
   return catalogModelIds.has(modelId);
-}
-
-/**
- * Whether a "Sign in with ChatGPT" connection serves the model, so the ChatGPT
- * plan pays instead of the Kilo balance. Service runs also consider the
- * organization's shared-services connection, which routing tries first, but only
- * while the person recorded as its connector is still usable: a gone connector
- * makes the row unusable, so it does not count and the caller's own connection
- * serves the request instead.
- */
-async function hasOpenAiChatGptByokForModel(params: {
-  fromDb: typeof db;
-  user: Pick<User, 'id'>;
-  modelId: string;
-  organizationId?: string;
-  includeSharedServicesConnection?: boolean;
-}): Promise<boolean> {
-  if (!(await getOpenAiChatGptCandidateModel('responses', params.modelId))) return false;
-
-  const owners: OpenAiChatGptOwner[] = [];
-  if (params.includeSharedServicesConnection && params.organizationId) {
-    owners.push(openAiChatGptSharedServicesOwner(params.organizationId));
-  }
-  owners.push({ kiloUserId: params.user.id, organizationId: params.organizationId ?? null });
-
-  for (const owner of owners) {
-    // A payload the KMS service cannot open counts as no usable connection, so the
-    // ordinary balance check applies. A database failure still propagates.
-    const stored = await getOpenAiChatGptStoredConnection(owner).catch((error: unknown) => {
-      if (!(error instanceof CredentialKmsError)) throw error;
-      console.warn(
-        '[openai-chatgpt] balance check skips an unreadable stored connection: %s (%s)',
-        error.causeName,
-        openAiChatGptOwnerKey(owner)
-      );
-      return null;
-    });
-    if (!stored?.isEnabled || stored.connection.status !== 'connected') continue;
-    // The shared row bills the organization only while the person who connected
-    // it is usable. A row that records no connector still counts.
-    if (
-      owner.scope === 'shared_services' &&
-      (await openAiChatGptConnectorGone(stored, params.fromDb))
-    ) {
-      continue;
-    }
-    return true;
-  }
-  return false;
 }
 
 type ClaudeBillingModelEligibility =
@@ -275,35 +399,3 @@ type ClaudeBillingModelEligibility =
   | 'reconnect'
   /** No Claude billing link serves the model. */
   | 'none';
-
-/**
- * How a Claude billing link serves the model, so the customer's Claude
- * organization pays instead of the Kilo balance. The owner matches
- * `checkClaudeBilling`: an organization request uses the organization link,
- * whether a member or a bot makes it, and a personal request uses only the
- * person's own link. An organization link whose recorded connector is gone
- * cannot bill either, because routing answers it with a reconnect requirement
- * instead of another payer.
- */
-async function resolveClaudeBillingForModel(params: {
-  fromDb: typeof db;
-  user: Pick<User, 'id'>;
-  modelId: string;
-  organizationId?: string;
-}): Promise<ClaudeBillingModelEligibility> {
-  if (!(await resolveClaudeBillingModel(params.modelId))) return 'none';
-
-  const owner: ClaudeBillingOwner = params.organizationId
-    ? { kind: 'organization', organizationId: params.organizationId }
-    : { kind: 'personal', kiloUserId: params.user.id };
-
-  const granted = await getGrantedClaudeBillingConnection(owner, params.fromDb);
-  const row = granted ? claudeBillingEffectiveConnection(granted) : null;
-  if (row?.status === ClaudeBillingConnectionStatus.BillingUnavailable) return 'none';
-  if (row?.status !== ClaudeBillingConnectionStatus.Connected) return 'none';
-  if (owner.kind === 'organization') {
-    const connector = await resolveConnectionConnector(row.created_by, params.fromDb);
-    if (connector.kind === 'gone') return 'reconnect';
-  }
-  return 'byok';
-}

@@ -3,7 +3,10 @@ import {
   assistantReportsNoActionableOutput,
 } from '../../src/shared/assistant-failure.js';
 import { isBitbucketCodeReviewSummaryBody } from '../../src/shared/bitbucket-review-summary.js';
-import type { BitbucketReviewTarget } from '../../src/shared/bitbucket-review-target.js';
+import {
+  isBitbucketReviewInputPath,
+  type BitbucketReviewTarget,
+} from '../../src/shared/bitbucket-review-target.js';
 import { GITHUB_REVIEW_TOOL_PERMISSION_KEY } from '../../src/shared/github-review-target.js';
 import {
   CODE_REVIEW_PUBLICATION_ERROR_CODES,
@@ -327,14 +330,6 @@ function projectPathOf(project: string): string {
 const BITBUCKET_PUBLICATION_SHELL_TOOLS = new Set(['bash', 'shell']);
 
 /**
- * The scratch JSON path the Bitbucket review cue hands the agent. The skill
- * requires the summary write to use that exact path, so a write that names
- * another file is not credited here.
- */
-const BITBUCKET_SUMMARY_INPUT_PATH =
-  /^\/tmp\/bb-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/input\.json$/i;
-
-/**
  * How a Bitbucket summary write command ended, as far as the turn observed it.
  * `absent` is a completed shell tool that reported no exit status.
  */
@@ -561,7 +556,7 @@ function matchesBitbucketSummaryCommand(
     tokens[index] === '--input' &&
     tokens[index + 1] === '-' &&
     tokens[index + 2] === '<' &&
-    BITBUCKET_SUMMARY_INPUT_PATH.test(tokens[index + 3] ?? '');
+    isBitbucketReviewInputPath(tokens[index + 3] ?? '');
   if (tokens[2] === 'create' && trustedPullRequest && tokens.length === 8 && redirection(4))
     return { kind: 'create', inputPath: tokens[7] ?? '' };
   if (

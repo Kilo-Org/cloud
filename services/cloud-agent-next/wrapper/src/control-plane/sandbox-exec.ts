@@ -11,6 +11,7 @@ import type {
   ControlPlaneSandboxProcessSignalFrame,
   ControlPlaneSandboxProcessStartFrame,
 } from '../../../src/shared/control-plane-protocol.js';
+import { BITBUCKET_TOKEN_ENV } from '../../../src/shared/bitbucket-review-target.js';
 import {
   RESERVED_ENV_VARS,
   RESERVED_ENV_VAR_PREFIXES,
@@ -35,7 +36,7 @@ const INHERITED_GIT_CREDENTIALS = new Set([
   'GITHUB_TOKEN',
   'GITLAB_TOKEN',
   'GITLAB_OAUTH_TOKEN',
-  'BITBUCKET_TOKEN',
+  BITBUCKET_TOKEN_ENV,
   'BITBUCKET_APP_PASSWORD',
 ]);
 

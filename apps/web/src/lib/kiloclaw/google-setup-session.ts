@@ -5,12 +5,10 @@ import type { User } from '@kilocode/db/schema';
 import { isBrowserSessionCredential } from '@kilocode/web-shared/lib/admin/privileged-access';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
+import { SessionCheckUnavailableError } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 
 export async function requireFreshGoogleSetupBrowserPrincipal(ctx: TRPCContext): Promise<User> {
-  if (
-    ctx.authViaToken ||
-    (ctx.credential !== undefined && !isBrowserSessionCredential(ctx.credential))
-  ) {
+  if (ctx.authViaToken || !isBrowserSessionCredential(ctx.credential)) {
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'Google setup requires an authenticated browser session',
@@ -22,6 +20,7 @@ export async function requireFreshGoogleSetupBrowserPrincipal(ctx: TRPCContext):
     throw new TRPCError({
       code: 'SERVICE_UNAVAILABLE',
       message: 'Session verification is temporarily unavailable. Retry in a moment.',
+      cause: new SessionCheckUnavailableError(session.sessionCheckUnavailable.retryAfterSeconds),
     });
   }
   if (!session.user || session.user.id !== ctx.user.id) {

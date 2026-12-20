@@ -27,6 +27,7 @@ import { eq } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import { NextResponse } from 'next/server';
 import type * as UserServerModule from '@kilocode/web-shared/lib/user/server';
+import { SessionCheckUnavailableError } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { KILOCLAW_GOOGLE_SETUP_AUDIENCE } from '@/lib/auth/kilo-token-signing';
 import {
   LEGACY_KILOCLAW_PRICE_VERSION,
@@ -171,6 +172,7 @@ jest.mock('@/lib/kiloclaw/install-dispatch', () => {
 let createCaller: (ctx: {
   user: Awaited<ReturnType<typeof insertTestUser>>;
   authViaToken?: boolean;
+  credential?: 'session' | 'uts_session';
   deviceSessionId?: string;
   signedOrganizationId?: string;
   utsPersonalScopeOnly?: true;
@@ -1145,7 +1147,11 @@ describe('kiloclawRouter getGoogleSetupCommand', () => {
         status: 'trialing',
         trial_ends_at: new Date(Date.now() + 86400000).toISOString(),
       });
-      const result = await createCaller({ user, deviceSessionId }).getGoogleSetupCommand();
+      const result = await createCaller({
+        user,
+        credential: 'session',
+        deviceSessionId,
+      }).getGoogleSetupCommand();
       const token = result.command.match(/--token="([^"]+)"/)?.[1];
       expect(token).toBeDefined();
       if (!token) throw new Error('Expected setup command credential');
@@ -1194,12 +1200,14 @@ describe('kiloclawRouter getGoogleSetupCommand', () => {
       status: 'trialing',
       trial_ends_at: new Date(Date.now() + 86400000).toISOString(),
     });
-    await expect(createCaller({ user }).getGoogleSetupCommand()).rejects.toMatchObject({
+    await expect(
+      createCaller({ user, credential: 'session' }).getGoogleSetupCommand()
+    ).rejects.toMatchObject({
       code: 'NOT_FOUND',
     });
   });
 
-  it('rejects stale or ended browser sessions and fails closed when session checks are unavailable', async () => {
+  it('rejects missing browser credential provenance, stale sessions, and preserves retry metadata when unavailable', async () => {
     await cleanupDbForTest();
     const user = await insertTestUser({ api_token_pepper: 'setup-stale-session-pepper' });
     const instanceId = await createActivePersonalInstance(user.id);
@@ -1211,6 +1219,11 @@ describe('kiloclawRouter getGoogleSetupCommand', () => {
       trial_ends_at: new Date(Date.now() + 86400000).toISOString(),
     });
 
+    await expect(createCaller({ user }).getGoogleSetupCommand()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(mockCredentialSession).not.toHaveBeenCalled();
+
     mockCredentialSession.mockResolvedValueOnce({
       user: null,
       authFailedResponse: NextResponse.json(
@@ -1218,7 +1231,9 @@ describe('kiloclawRouter getGoogleSetupCommand', () => {
         { status: 401 }
       ),
     });
-    await expect(createCaller({ user }).getGoogleSetupCommand()).rejects.toMatchObject({
+    await expect(
+      createCaller({ user, credential: 'session' }).getGoogleSetupCommand()
+    ).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
     });
 
@@ -1230,9 +1245,16 @@ describe('kiloclawRouter getGoogleSetupCommand', () => {
       ),
       sessionCheckUnavailable: { retryAfterSeconds: 5 },
     });
-    await expect(createCaller({ user }).getGoogleSetupCommand()).rejects.toMatchObject({
-      code: 'SERVICE_UNAVAILABLE',
-    });
+    const unavailableError = await createCaller({ user, credential: 'session' })
+      .getGoogleSetupCommand()
+      .catch((error: unknown) => error);
+    expect(unavailableError).toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect((unavailableError as { cause?: unknown }).cause).toBeInstanceOf(
+      SessionCheckUnavailableError
+    );
+    expect(
+      (unavailableError as { cause: SessionCheckUnavailableError }).cause.retryAfterSeconds
+    ).toBe(5);
   });
 
   it.each([

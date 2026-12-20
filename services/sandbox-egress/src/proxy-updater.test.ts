@@ -16,6 +16,12 @@ const { publicKey, privateKey } = generateKeyPairSync('ed25519', {
   privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
 });
 const keys = { 'prod-2026-01': publicKey };
+const mlDsa87 = generateKeyPairSync('ml-dsa-87');
+const trustedKeys = {
+  ...keys,
+  pq: mlDsa87.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+};
+type LegacyManifest = Extract<ProxyReleaseManifest, { format: 1 }>;
 const tempDirs: string[] = [];
 
 async function makeTempDir() {
@@ -26,8 +32,8 @@ async function makeTempDir() {
 
 function makeSignedManifest(
   bytes: Uint8Array,
-  overrides: Partial<ProxyReleaseManifest> = {}
-): ProxyReleaseManifest {
+  overrides: Partial<LegacyManifest> = {}
+): LegacyManifest {
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   const unsigned = {
     format: 1 as const,
@@ -37,10 +43,40 @@ function makeSignedManifest(
     keyId: 'prod-2026-01',
     ...overrides,
   };
-  const signature =
-    overrides.signature ??
-    sign(null, canonicalProxyReleasePayload(unsigned), privateKey).toString('base64');
+  // Reproduce the deployed v1 publisher independently of the expanded verifier.
+  const payload = Buffer.from(
+    `kilo-proxy-release-v1\n${unsigned.version}\n${unsigned.url}\n${unsigned.sha256}\n${unsigned.keyId}\n`
+  );
+  const signature = overrides.signature ?? sign(null, payload, privateKey).toString('base64');
   return { ...unsigned, signature };
+}
+
+function makeModernManifest(
+  bytes: Uint8Array,
+  options: { dual?: boolean; sha256?: string; sha512?: string } = {}
+) {
+  const unsigned = {
+    format: 2 as const,
+    version: '2026.12.20-1',
+    url: 'https://example.com/stack-proxy.mjs',
+    keyId: 'pq',
+    sha256: options.sha256 ?? createHash('sha256').update(bytes).digest('hex'),
+    sha512: options.sha512 ?? createHash('sha512').update(bytes).digest('hex'),
+    ed25519: options.dual ? { keyId: 'prod-2026-01' } : undefined,
+  };
+  const payload = canonicalProxyReleasePayload(unsigned);
+  return {
+    ...unsigned,
+    mlDsa87Signature: sign(null, payload, mlDsa87.privateKey).toString('base64'),
+    ed25519: unsigned.ed25519 && {
+      ...unsigned.ed25519,
+      signature: sign(null, payload, privateKey).toString('base64'),
+    },
+  };
+}
+
+function corrupt(signature: string) {
+  return (signature.startsWith('A') ? 'B' : 'A') + signature.slice(1);
 }
 
 afterEach(async () => {
@@ -48,6 +84,127 @@ afterEach(async () => {
     const dir = tempDirs.pop();
     if (dir) await rm(dir, { recursive: true, force: true });
   }
+});
+
+describe('ML-DSA-87 proxy releases', () => {
+  const bytes = Buffer.from('console.log("proxy");\n');
+  const modern = makeModernManifest(bytes);
+  const dual = makeModernManifest(bytes, { dual: true });
+
+  async function updater(manifest: unknown, download = bytes) {
+    const stateDir = await makeTempDir();
+    const readyFile = join(stateDir, 'ready');
+    return {
+      stateDir,
+      readyFile,
+      keys: trustedKeys,
+      readReleaseParameter: async () => JSON.stringify(manifest),
+      downloadBytes: vi.fn(async () => download),
+      checkSyntax: vi.fn(async () => {}),
+      restartProxy: vi.fn(async () => writeFile(readyFile, 'ready')),
+    };
+  }
+
+  it.each([
+    { kind: 'legacy', manifest: makeSignedManifest(bytes) },
+    { kind: 'ML-DSA-87', manifest: modern },
+    { kind: 'dual', manifest: dual },
+  ])('activates a $kind release with a mixed trust store', async ({ manifest }) => {
+    const deps = await updater(manifest);
+    await expect(runProxyUpdate(deps)).resolves.toMatchObject({ status: 'updated' });
+    expect(await readFile(join(deps.stateDir, 'current', 'stack-proxy.mjs'))).toEqual(bytes);
+    expect(deps.restartProxy).toHaveBeenCalledOnce();
+  });
+
+  it('accepts ML-DSA-87 alone only with the right trust key and signed fields', () => {
+    expect(verifyProxyReleaseSignature(modern, { pq: trustedKeys.pq })).toBe(true);
+    expect(verifyProxyReleaseSignature(modern, keys)).toBe(false);
+    const wrongKey = generateKeyPairSync('ml-dsa-87').publicKey;
+    expect(
+      verifyProxyReleaseSignature(modern, {
+        pq: wrongKey.export({ type: 'spki', format: 'pem' }).toString(),
+      })
+    ).toBe(false);
+    const aliases = { ...trustedKeys, alias: trustedKeys.pq };
+    for (const change of [
+      { version: 'other' },
+      { url: 'https://example.org/other' },
+      { sha256: '0'.repeat(64) },
+      { sha512: '0'.repeat(128) },
+      { keyId: 'alias' },
+      { mlDsa87Signature: modern.mlDsa87Signature.slice(0, -4) },
+    ]) {
+      expect(verifyProxyReleaseSignature({ ...modern, ...change }, aliases)).toBe(false);
+    }
+  });
+
+  it('does not treat an ML-DSA-87 key and signature as a format 1 Ed25519 release', () => {
+    const legacy = makeSignedManifest(bytes, { keyId: 'pq' });
+    const signature = sign(null, canonicalProxyReleasePayload(legacy), mlDsa87.privateKey);
+    const forged = { ...legacy, signature: signature.toString('base64') };
+    expect(verifyProxyReleaseSignature(forged, trustedKeys)).toBe(false);
+  });
+
+  it('rejects either invalid signature or a stripped signature before downloading', async () => {
+    const ed = dual.ed25519;
+    if (!ed) throw new Error('Dual release needs a co-signer');
+    for (const manifest of [
+      { ...dual, ed25519: { ...ed, signature: corrupt(ed.signature) } },
+      { ...dual, mlDsa87Signature: corrupt(dual.mlDsa87Signature) },
+      { ...dual, mlDsa87Signature: dual.mlDsa87Signature.slice(0, -4) },
+      { ...dual, ed25519: undefined },
+      { ...dual, ed25519: { keyId: ed.keyId } },
+      { ...dual, mlDsa87Signature: undefined },
+      { ...dual, sha512: undefined },
+      { ...makeSignedManifest(bytes), sha512: dual.sha512 },
+    ]) {
+      const deps = await updater(manifest);
+      await expect(runProxyUpdate(deps)).rejects.toThrow();
+      expect(deps.downloadBytes).not.toHaveBeenCalled();
+      expect(deps.restartProxy).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([
+    {
+      issue: 'tampered bundle',
+      manifest: modern,
+      download: Buffer.from('tampered'),
+      hash: 'SHA-512',
+    },
+    {
+      issue: 'wrong SHA-512',
+      manifest: makeModernManifest(bytes, { sha512: '0'.repeat(128) }),
+      download: bytes,
+      hash: 'SHA-512',
+    },
+    {
+      issue: 'wrong SHA-256',
+      manifest: makeModernManifest(bytes, { sha256: '0'.repeat(64) }),
+      download: bytes,
+      hash: 'SHA-256',
+    },
+  ])('rejects $issue before staging', async ({ manifest, download, hash }) => {
+    const deps = await updater(manifest, download);
+    await expect(runProxyUpdate(deps)).rejects.toThrow(`${hash} mismatch`);
+    expect(deps.checkSyntax).not.toHaveBeenCalled();
+    expect(existsSync(join(deps.stateDir, 'current'))).toBe(false);
+    expect(deps.restartProxy).not.toHaveBeenCalled();
+  });
+
+  it('checks SHA-512 even when an existing v1 install matches the signed SHA-256', async () => {
+    const deps = await updater(makeSignedManifest(bytes));
+    await runProxyUpdate(deps);
+    const mismatch = makeModernManifest(bytes, { sha512: '0'.repeat(128) });
+    await expect(
+      runProxyUpdate({ ...deps, readReleaseParameter: async () => JSON.stringify(mismatch) })
+    ).rejects.toThrow('SHA-512 mismatch');
+    await expect(
+      runProxyUpdate({ ...deps, readReleaseParameter: async () => JSON.stringify(dual) })
+    ).resolves.toMatchObject({ status: 'up_to_date' });
+    expect(deps.downloadBytes).toHaveBeenCalledOnce();
+    expect(deps.restartProxy).toHaveBeenCalledOnce();
+  });
 });
 
 describe('Ed25519-signed SSM proxy updater', () => {

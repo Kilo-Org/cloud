@@ -1,5 +1,4 @@
 import { execFile } from 'node:child_process';
-import { createHash, verify } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import {
   lstat,
@@ -19,25 +18,39 @@ import { z } from 'zod';
 import { awsStackProxyVersionSchema } from '@kilocode/worker-utils/aws-stack-proxy';
 import { isEntrypoint } from './entrypoint.js';
 import { createInstanceRole, createProxyControlAws } from './proxy-aws.js';
+import {
+  MAX_RELEASE_BYTES,
+  verifyProxyReleaseDigests,
+  verifyProxyReleaseSignature,
+} from './proxy-release.js';
+
+export { canonicalProxyReleasePayload, verifyProxyReleaseSignature } from './proxy-release.js';
 
 const execFileAsync = promisify(execFile);
 
 export const DEFAULT_STATE_DIR = '/var/lib/kilo-proxy';
 export const DEFAULT_KEYS_FILE = '/opt/kilo/proxy/release-keys.json';
 export const DEFAULT_READY_FILE = '/run/kilo-proxy/ready';
-const MAX_RELEASE_BYTES = 16 * 1024 * 1024;
-const SHA256_RE = /^[a-f0-9]{64}$/;
+const keyIdSchema = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
+const releaseFields = {
+  version: awsStackProxyVersionSchema,
+  url: z.url(),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  keyId: keyIdSchema,
+};
+const ed25519Signature = z.string().min(1).max(1024);
 
 export const proxyReleaseManifestSchema = z
-  .object({
-    format: z.literal(1),
-    version: awsStackProxyVersionSchema,
-    url: z.url(),
-    sha256: z.string().regex(SHA256_RE),
-    keyId: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/),
-    signature: z.string().min(1).max(1024),
-  })
-  .strict()
+  .discriminatedUnion('format', [
+    z.strictObject({ ...releaseFields, format: z.literal(1), signature: ed25519Signature }),
+    z.strictObject({
+      ...releaseFields,
+      format: z.literal(2),
+      sha512: z.string().regex(/^[a-f0-9]{128}$/),
+      mlDsa87Signature: z.string().length(6172), // 4627 bytes encoded as base64
+      ed25519: z.strictObject({ keyId: keyIdSchema, signature: ed25519Signature }).optional(),
+    }),
+  ])
   .refine(
     value => {
       const parsed = new URL(value.url);
@@ -47,37 +60,8 @@ export const proxyReleaseManifestSchema = z
   );
 export type ProxyReleaseManifest = z.infer<typeof proxyReleaseManifestSchema>;
 
-export const releaseKeySetSchema = z.record(
-  z.string().regex(/^[A-Za-z0-9._-]{1,64}$/),
-  z.string().min(1)
-);
+export const releaseKeySetSchema = z.record(keyIdSchema, z.string().min(1));
 export type ReleaseKeySet = z.infer<typeof releaseKeySetSchema>;
-
-/** Deterministic canonical bytes signed by Ed25519 for proxy release manifests. */
-export function canonicalProxyReleasePayload(
-  manifest: Omit<ProxyReleaseManifest, 'signature'>
-): Buffer {
-  return Buffer.from(
-    `kilo-proxy-release-v1\n${manifest.version}\n${manifest.url}\n${manifest.sha256}\n${manifest.keyId}\n`,
-    'utf8'
-  );
-}
-
-/** Verifies an Ed25519 manifest signature against the baked public key set. */
-export function verifyProxyReleaseSignature(
-  manifest: ProxyReleaseManifest,
-  keys: ReleaseKeySet
-): boolean {
-  const publicKey = keys[manifest.keyId];
-  if (!publicKey) return false;
-  try {
-    const signature = Buffer.from(manifest.signature, 'base64');
-    if (signature.byteLength === 0) return false;
-    return verify(null, canonicalProxyReleasePayload(manifest), publicKey, signature);
-  } catch {
-    return false;
-  }
-}
 
 export type ProxyUpdateResult =
   | { status: 'baked' }
@@ -155,7 +139,7 @@ async function pruneOldReleases(stateDir: string, keepTargets: Array<string | un
 }
 
 /**
- * Evaluates the stack's SSM proxy-release parameter, verifies Ed25519 signature + SHA-256 +
+ * Evaluates the stack's SSM proxy-release parameter, verifies all signatures and digests +
  * syntax check, atomically swaps `/var/lib/kilo-proxy/current`, and restarts only
  * `kilo-proxy.service` with automatic rollback to previous/baked on readiness failure.
  */
@@ -218,6 +202,10 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
     ? await readOptionalFile(join(deps.stateDir, currentTarget, 'sha256.txt'))
     : undefined;
   if (currentSha === manifest.sha256) {
+    // A v1 installation of these bytes has never been checked against the signed SHA-512.
+    if (manifest.format === 2) {
+      verifyProxyReleaseDigests(await readFile(join(currentLink, 'stack-proxy.mjs')), manifest);
+    }
     return { status: 'up_to_date', version: manifest.version, sha256: manifest.sha256 };
   }
 
@@ -227,15 +215,7 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
   }
 
   const bytes = await deps.downloadBytes(manifest.url);
-  if (bytes.byteLength === 0 || bytes.byteLength > MAX_RELEASE_BYTES) {
-    throw new Error(`Proxy release size out of bounds (${bytes.byteLength} bytes)`);
-  }
-  const actualSha = createHash('sha256').update(bytes).digest('hex');
-  if (actualSha !== manifest.sha256) {
-    throw new Error(
-      `Proxy release SHA-256 mismatch (expected ${manifest.sha256}, got ${actualSha})`
-    );
-  }
+  verifyProxyReleaseDigests(bytes, manifest);
 
   const stagingDir = join(releasesDir, `.stage-${manifest.sha256}-${process.pid}`);
   const releaseDir = join(releasesDir, manifest.sha256);

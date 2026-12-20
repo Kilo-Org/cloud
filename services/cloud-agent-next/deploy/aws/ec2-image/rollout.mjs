@@ -1,12 +1,17 @@
-import { createHash, verify } from 'node:crypto';
-import { canonicalProxyReleasePayload } from './sign-proxy-release.mjs';
+import { createHash } from 'node:crypto';
+import {
+  MAX_RELEASE_BYTES,
+  canonicalProxyReleasePayload,
+  verifyProxyReleaseDigests,
+  verifyProxyReleaseSignature,
+} from '../../../../sandbox-egress/src/proxy-release.ts';
 
 export function requireRelease(ok, reason) {
   if (!ok) throw new Error(reason);
 }
 
 export function digest(bytes) {
-  requireRelease(bytes.length > 0 && bytes.length <= 16 * 1024 * 1024, 'artifact size');
+  requireRelease(bytes.length > 0 && bytes.length <= MAX_RELEASE_BYTES, 'artifact size');
   return createHash('sha256').update(bytes).digest('hex');
 }
 
@@ -24,15 +29,40 @@ async function publish(io, bytes, unsigned, checkArtifact) {
   validate(io, raw);
   io.failureCode = 'proxy_publication_failed';
   await io.upload(sha256, bytes);
-  await checkArtifact(sha256, unsigned.url, true);
+  await checkArtifact(unsigned, true);
   return raw;
+}
+
+function validSignatureFields(m) {
+  const fields = Object.keys(m).sort().join();
+  if (m.format === 1) {
+    return fields === 'format,keyId,sha256,signature,url,version' && typeof m.signature === 'string';
+  }
+  if (
+    m.format !== 2 ||
+    typeof m.sha512 !== 'string' ||
+    !/^[a-f0-9]{128}$/.test(m.sha512) ||
+    typeof m.mlDsa87Signature !== 'string' ||
+    m.mlDsa87Signature.length !== 6172
+  ) {
+    return false;
+  }
+  const required = 'format,keyId,mlDsa87Signature,sha256,sha512,url,version';
+  if (m.ed25519 === undefined) return fields === required;
+  return (
+    fields === 'ed25519,' + required &&
+    m.ed25519 !== null &&
+    Object.keys(m.ed25519).sort().join() === 'keyId,signature' &&
+    typeof m.ed25519.keyId === 'string' &&
+    /^[A-Za-z0-9._-]{1,64}$/.test(m.ed25519.keyId) &&
+    typeof m.ed25519.signature === 'string'
+  );
 }
 
 function validate(io, raw) {
   const m = JSON.parse(raw);
   requireRelease(
-    Object.keys(m).sort().join() === 'format,keyId,sha256,signature,url,version' &&
-      m.format === 1 &&
+    validSignatureFields(m) &&
       typeof m.version === 'string' &&
       m.version !== 'baked' &&
       /^[A-Za-z0-9._-]{1,64}$/.test(m.version) &&
@@ -47,15 +77,7 @@ function validate(io, raw) {
           !new URL(m.url).password)) &&
       typeof m.keyId === 'string' &&
       /^[A-Za-z0-9._-]{1,64}$/.test(m.keyId) &&
-      Object.hasOwn(io.keys, m.keyId) &&
-      typeof m.signature === 'string' &&
-      /^[A-Za-z0-9+/]{86}==$/.test(m.signature) &&
-      verify(
-        null,
-        canonicalProxyReleasePayload(m),
-        io.keys[m.keyId],
-        Buffer.from(m.signature, 'base64')
-      ),
+      verifyProxyReleaseSignature(m, io.keys),
     'untrusted manifest'
   );
   return m;
@@ -108,7 +130,7 @@ async function baseline(io, target, next, protocol, checkArtifact) {
     previous.sha256 === next.sha256 || previous.version !== next.version,
     'ambiguous version'
   );
-  await checkArtifact(previous.sha256, previous.url);
+  await checkArtifact(previous);
   const health = await io.health(target);
   const link = health?.link;
   requireRelease(
@@ -220,11 +242,13 @@ export async function release(io, request) {
   const next = manifest(io, bytes, protocol, keyId);
   io.failureCode = 'proxy_compatibility_failed';
   const verified = new Map();
-  const checkArtifact = (sha256, url, force = false) => {
-    const key = sha256 + '\0' + url;
+  const checkArtifact = (manifest, force = false) => {
+    const key = manifest.sha256 + '\0' + (manifest.sha512 ?? '') + '\0' + manifest.url;
     if (force) verified.delete(key);
     if (!verified.has(key)) {
-      const check = Promise.resolve(io.checkArtifact(sha256, url));
+      const check = io.downloadArtifact(manifest.url).then(bytes => {
+        verifyProxyReleaseDigests(bytes, manifest);
+      });
       verified.set(key, check);
       check.catch(() => {
         if (verified.get(key) === check) verified.delete(key);

@@ -1,9 +1,9 @@
-import { hashSecret, parseBotKey, parsePat, secretReference } from '@kilocode/verify';
+import { parseBotKey, parsePat } from '@kilocode/verify';
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { readBoundedBody } from '@kilocode/worker-utils';
+import { base64url } from 'jose';
 import { z } from 'zod';
 import type { WaitUntil } from '../db/client';
-import { hashOfHex } from '../pat/format';
 import { BODY_DEADLINE_MS } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { FeedEntry } from '../revocation/entries';
@@ -83,7 +83,10 @@ type Classified =
 
 /** The offline check and the in-memory hash of one match; the raw value goes no further. */
 async function classify(alert: z.infer<typeof AlertsSchema>[number]): Promise<Classified> {
-  const tokenHash = await hashSecret(alert.token);
+  const digest = new Uint8Array(
+    await crypto.subtle.digest('SHA-256', new TextEncoder().encode(alert.token))
+  );
+  const tokenHash = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
   const kind = parsePat(alert.token).ok ? 'pat' : parseBotKey(alert.token).ok ? 'bot_key' : null;
   if (kind === null) return { kind: 'malformed', tokenHash, tokenType: alert.type };
   const source = alert.source && KNOWN_SOURCE.test(alert.source) ? alert.source : 'unknown';
@@ -93,8 +96,8 @@ async function classify(alert: z.infer<typeof AlertsSchema>[number]): Promise<Cl
     tokenType: alert.type,
     leak: {
       kind,
-      hash: hashOfHex(tokenHash),
-      reference: await secretReference(alert.token),
+      hash: digest,
+      reference: base64url.encode(digest).slice(0, 8),
       source,
     },
   };

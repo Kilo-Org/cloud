@@ -27,7 +27,19 @@ import {
   selectImportItems,
 } from '@kilocode/cloud-agent-profile/import';
 import { AgentConfigSchema } from '@kilocode/db/schema-types';
-import type { ProfileOwner } from '@kilocode/cloud-agent-profile';
+import {
+  combinedProfilesResultSchema,
+  profileAgentResponseSchema as ProfileAgentResponseSchema,
+  profileCommandResponseSchema as ProfileCommandResponseSchema,
+  profileInstructionResponseSchema as ProfileInstructionResponseSchema,
+  profileKiloCommandResponseSchema as ProfileKiloCommandResponseSchema,
+  profileMcpServerResponseSchema as ProfileMcpServerResponseSchema,
+  profileResponseSchema as ProfileResponseSchema,
+  profileSkillResponseSchema as ProfileSkillResponseSchema,
+  profileSummarySchema as ProfileSummarySchema,
+  profileVarResponseSchema as ProfileVarResponseSchema,
+  type ProfileOwner,
+} from '@kilocode/cloud-agent-profile';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { agentSecretEncryption } from '@/lib/cloud-agent/secret-encryption';
 import {
@@ -91,130 +103,6 @@ const CommandsSchema = z.object({
         message: `Profiles are limited to ${profileCommandsService.MAX_PROFILE_COMMANDS} setup commands`,
       }
     ),
-});
-
-// Owner type schema
-const ProfileOwnerTypeSchema = z.enum(['organization', 'user']);
-
-// Output schemas
-const ProfileSummarySchema = z.object({
-  id: z.uuid(),
-  name: z.string(),
-  description: z.string().nullable(),
-  isDefault: z.boolean(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-  varCount: z.number(),
-  commandCount: z.number(),
-  mcpServerCount: z.number(),
-  skillCount: z.number(),
-  agentCount: z.number(),
-  kiloCommandCount: z.number(),
-  instructionCount: z.number(),
-});
-
-const ProfileSummaryWithOwnerSchema = ProfileSummarySchema.extend({
-  ownerType: ProfileOwnerTypeSchema,
-});
-
-const ProfileVarResponseSchema = z.object({
-  delivery: z.enum(['env', 'network']).optional(),
-  allowedHosts: z.array(z.string()).nullable().optional(),
-  locations: z.array(z.string()).nullable().optional(),
-  key: z.string(),
-  value: z.string(),
-  isSecret: z.boolean(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-});
-
-const ProfileCommandResponseSchema = z.object({
-  sequence: z.number(),
-  command: z.string(),
-});
-
-const McpServerLocalConfigSchema = z.object({
-  command: z.array(z.string()),
-  environment: z.record(z.string(), z.string()).optional(),
-});
-
-const McpServerRemoteConfigSchema = z.object({
-  url: z.string(),
-  headers: z.record(z.string(), z.string()).optional(),
-});
-
-const ProfileMcpServerResponseSchema = z.object({
-  id: z.uuid(),
-  name: z.string(),
-  type: z.enum(['local', 'remote']),
-  enabled: z.boolean(),
-  timeout: z.number().nullable(),
-  /** env/header values are always the masked placeholder on GET responses. */
-  config: z.union([McpServerLocalConfigSchema, McpServerRemoteConfigSchema]),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-});
-
-const ProfileSkillResponseSchema = z.object({
-  id: z.uuid(),
-  name: z.string(),
-  description: z.string().nullable(),
-  sourceType: z.enum(['marketplace', 'custom', 'skills-sh']),
-  sourceUrl: z.string().nullable(),
-  rawMarkdown: z.string(),
-  files: z.record(z.string(), z.string()),
-  enabled: z.boolean(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-});
-
-const ProfileAgentResponseSchema = z.object({
-  id: z.uuid(),
-  slug: z.string(),
-  name: z.string(),
-  config: AgentConfigSchema,
-  createdAt: z.string(),
-  updatedAt: z.string(),
-});
-
-const ProfileKiloCommandResponseSchema = z.object({
-  id: z.uuid(),
-  name: z.string(),
-  description: z.string().nullable(),
-  template: z.string(),
-  agent: z.string().nullable(),
-  model: z.string().nullable(),
-  subtask: z.boolean(),
-  enabled: z.boolean(),
-  sortOrder: z.number(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-});
-
-const ProfileInstructionResponseSchema = z.object({
-  id: z.uuid(),
-  name: z.string(),
-  content: z.string(),
-  enabled: z.boolean(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-});
-
-const ProfileResponseSchema = z.object({
-  id: z.uuid(),
-  name: z.string(),
-  description: z.string().nullable(),
-  isDefault: z.boolean(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-  lastUsedAt: z.iso.datetime().nullable(),
-  vars: z.array(ProfileVarResponseSchema),
-  commands: z.array(ProfileCommandResponseSchema),
-  mcpServers: z.array(ProfileMcpServerResponseSchema),
-  skills: z.array(ProfileSkillResponseSchema),
-  agents: z.array(ProfileAgentResponseSchema),
-  kiloCommands: z.array(ProfileKiloCommandResponseSchema),
-  instructions: z.array(ProfileInstructionResponseSchema),
 });
 
 const ImportFieldChangeSchema = z.object({
@@ -379,13 +267,7 @@ export const agentProfilesRouter = createTRPCRouter({
   listCombined: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
     .input(z.object({ organizationId: z.uuid() }))
-    .output(
-      z.object({
-        orgProfiles: z.array(ProfileSummaryWithOwnerSchema),
-        personalProfiles: z.array(ProfileSummaryWithOwnerSchema),
-        effectiveDefaultId: z.uuid().nullable(),
-      })
-    )
+    .output(combinedProfilesResultSchema)
     .query(async ({ ctx, input }) => {
       await ensureOrganizationAccess(ctx, input.organizationId);
 

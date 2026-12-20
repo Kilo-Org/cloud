@@ -57,8 +57,29 @@ export {
   verifyProfileOwnership,
 } from './profile-utils';
 
+// Profile response contracts (single source of truth for API schemas)
+export {
+  MAX_OWNER_PROFILES,
+  profileOwnerTypeSchema,
+  profileMetadataSchema,
+  profileSummarySchema,
+  profileSummaryWithOwnerSchema,
+  profileVarResponseSchema,
+  profileCommandResponseSchema,
+  mcpServerLocalConfigSchema,
+  mcpServerRemoteConfigSchema,
+  mcpServerConfigFragmentSchema,
+  profileMcpServerResponseSchema,
+  profileSkillResponseSchema,
+  profileAgentResponseSchema,
+  profileKiloCommandResponseSchema,
+  profileInstructionResponseSchema,
+  profileResponseSchema,
+  profileResponseWithOwnerSchema,
+  combinedProfilesResultSchema,
+} from './contracts/profiles';
+
 // Profile CRUD + lookups
-export { MAX_OWNER_PROFILES } from './contracts/profiles';
 export {
   createProfile,
   insertProfileRow,

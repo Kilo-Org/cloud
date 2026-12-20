@@ -1,97 +1,72 @@
-# Cryptographic inventory and migration plan
+# Post-Quantum Cryptography (PQC) Standards, Ownership, and Vendor Governance
 
-Baseline: 2026-12-20. This is a working plan against NSA PP-26-4956, not a compliance attestation. Cloud codeowners coordinate the functional owners below. Update the inventory with each change to a trust boundary, key, certificate or runtime. Review open risks quarterly and retain dated verification evidence before closing a finding.
+This document defines Kilo's target cryptographic standards, trust-surface ownership, CI regression
+controls, and vendor readiness governance aligned with NSA Cybersecurity Advisory PP-26-4956
+(*Immediate Actions to Push Toward Post-Quantum*, December 2026) and CNSS Policy 15 (CNSA 2.0 and
+interim CNSA 1.0).
 
-## Cryptographic bill of materials (CBOM)
+Detailed internal operational inventories, remediation milestones, and active exception records are
+maintained in private internal security tracking rather than this public repository.
 
-Prioritize harvest-now, decrypt-later (HNDL) exposure by how long captured data remains useful. High covers durable customer data and renewable secrets (years); medium covers sessions and short-lived credentials (minutes to days); low covers public material. Low confidentiality risk does not reduce the urgency of signing or trust-chain failures. Managed means the supplier controls the patch level. Unknown fields require supplier evidence. A hybrid exchange does not imply a post-quantum signature.
+## Target Cryptographic Profiles
 
-|Product or service|Runtime or library at baseline|TLS and key establishment|Signatures or authentication|Symmetric and hashing|HNDL|Owner team|
-|---|---|---|---|---|---|---|
-|Ingress and STS edge|Cloudflare Workers, managed|TLS 1.2/1.3, hybrid available; legacy TLS on issuer|ECDSA or RSA WebPKI|AES-GCM, ChaCha20, SHA-256/384|High|Platform|
-|Web and gateway|Vercel managed, Node 24, OpenSSL 3.5|TLS 1.2/1.3, classical and hybrid offers|RSA or ECDSA WebPKI|AES-128-GCM, SHA-256|High|Web|
-|GitHub app relay|Debian 12, Caddy 2.6.2|Classical ECDHE, no hybrid|WebPKI|TLS suites negotiated by client|High|Platform|
-|GitHub egress|AWS ALB policy 2021-06|TLS 1.2/1.3, classical|ACM certificates|AES-GCM, SHA-256/384|High|Platform|
-|Sandbox interception|OpenSSL CLI, patch unknown|TLS, per-host keys|ECDSA P-256 CA and leaves|SHA-256|High|Sandbox|
-|Database and pooler|pg 8.23.1, Supabase managed|TLS 1.3, classical P-256 direct|RSA-2048 root|AES-256-GCM, SHA-384; root SHA-256|High|Data|
-|UTS, STS and web sessions|jose 6.2.17, jsonwebtoken 9.0.3, next-auth 4.24.15|Edge TLS; HKDF for seals|Ed25519, ES256, HS256|AES-256-GCM, HKDF-SHA-256|Medium|Identity|
-|Passkeys and devices|SimpleWebAuthn 14.0.1, Android Keystore and Apple OS APIs|Platform TLS|EdDSA, ES256, RS256|Widget AES-128-GCM, PKCE SHA-256|High|Mobile and Identity|
-|Sign-in delivery|Mailgun managed|API TLS 1.2, classical|RSA-2048|AES-128, suite hash to confirm|Medium|Identity|
-|App Store purchases|Apple managed PKI|Platform TLS|ES256, legacy RSA roots|SHA-256 and legacy SHA-1|Medium|Billing|
-|Proxy releases and SSH|AWS KMS managed|Not a transport|Ed25519|SHA-512|Low|Release|
-|Frozen agent and exports|KiloClaw gogcli, version unknown|Password-derived wrapping|Clawbyte Ed25519|AES-128-KW, SHA-256, SHA-1, MD5|High|KiloClaw|
-
-## Phased plan of action and milestones (POA&M)
-
-Targets run from baseline: Phase 0 in week one, Phase 1 in the first quarter, Phase 2 from the second quarter onward. Phase 0 and 1 authorize no incremental spend. These are proposed exit criteria, not completed changes. For each cutover, test compatibility and rollback in non-production first.
-
-|Phase|Action|Findings|Owner and exit evidence|
+|Function|CNSA 2.0 Target|Interim CNSA 1.0 Baseline|Prohibited for New Code|
 |---|---|---|---|
-|Baseline|REM-00|PQC-001 through PQC-048|Security: retain dated algorithm inventory and repeatable observations for comparison.|
-|0|REM-01|PQC-001|Identity: reject TLS 1.0/1.1 on issuer and alternate routes.|
-|0|REM-02|PQC-002|Platform: demonstrate relay TLS 1.3, hybrid exchange and P-384 certificate renewal.|
-|0|REM-06|PQC-007|Platform: verify hybrid ALB policy and restricted origin access.|
-|0|REM-10|PQC-014, PQC-046|Sandbox and Billing: rotate CA and leaves to P-384/SHA-384; remove expired Apple root and verify purchases. Track remaining roots with Apple.|
-|0–1|REM-12|PQC-025, PQC-026, PQC-044, PQC-045|Mobile and Identity: migrate existing widget keys to AES-256, retire RSA envelopes after readback and version KDFs. Separate frozen uses below.|
-|1|REM-03|PQC-003, PQC-015, PQC-037|Platform: validate edge minimums, certificate chains, DNSSEC delegation and CAA.|
-|1|REM-05|PQC-005|Platform: verify Cloud Run ingress policy and HSTS without alternate ingress bypass.|
-|1|REM-08|PQC-009, PQC-011, PQC-012|Platform and Data: verify Node hybrid negotiation, database hostname checks and removal or containment of plaintext paths.|
-|1 + vendor|REM-09|PQC-010, PQC-016, PQC-043|Data: enforce SSL, alert on downgrades and rehearse CA rollover. Track private connectivity separately.|
-|1–2|REM-11|PQC-018, PQC-019, PQC-020, PQC-021, PQC-022, PQC-036|Identity: retire shared JWT secrets, validate discovery and overlapping verification keys before rotating signers; test passkeys and device upgrades.|
-|1|REM-13|PQC-028, PQC-029, PQC-031|Web: eliminate deprecated digests, migrate owned MACs and preserve identifier lookups across versions.|
-|1|REM-14|PQC-032, PQC-033, PQC-034, PQC-035, PQC-048|Release: verify ML-DSA-87 on owned artifacts, P-384 where constrained, and reject tampering. Track store constraints and frozen distribution separately.|
-|1|REM-16|PQC-040, PQC-041|Security: review CBOM and ownership; require dependency-security checks and remove waivers with each fix.|
-|1|REM-17|PQC-042|Operations: demonstrate downgrade alerts, routing and recovery with synthetic events.|
-|2|REM-04|PQC-004, PQC-006|Platform: obtain managed edge and identity TLS commitments and verify custom domains.|
-|2|REM-07|PQC-008|Identity: obtain delivery API roadmap or seek migration approval below.|
-|2|REM-15|PQC-013, PQC-017, PQC-023, PQC-024, PQC-027, PQC-030, PQC-038, PQC-039, PQC-047|Security: verify managed roots, federation, protocol MACs, storage key controls, runtimes and interception trust against dated supplier evidence.|
+|Symmetric encryption|AES-256 (FIPS 197)|AES-256 (FIPS 197)|AES-128, AES-192, ChaCha20, 3DES, RC4|
+|Key establishment|ML-KEM-1024 (FIPS 203), RFC 10024 `SecP384r1MLKEM1024`|ECDH P-384, DH >= 3072, RSA >= 3072|X25519, P-256, RSA-2048, DH < 3072|
+|Digital signatures|ML-DSA-87 (FIPS 204); LMS / XMSS (SP 800-208) for software signing|ECDSA P-384, RSA >= 3072|Ed25519/EdDSA, ECDSA P-256, RSA < 3072, DSA|
+|Cryptographic hashing|SHA-384 or SHA-512 (FIPS 180-4)|SHA-384 (FIPS 180-4)|MD5, SHA-1, SHA-256 for new security digests/MACs|
+|Transport (TLS)|TLS 1.3 only with CNSA 2.0 / RFC 10024 hybrid key exchange|TLS 1.3 preferred; TLS 1.2 AEAD-only where required|TLS 1.0, TLS 1.1, non-AEAD ciphers, plaintext external links|
+|PKI roots & CAs|ML-DSA-87 roots as ecosystem matures|RSA >= 3072 or ECDSA P-384 roots & intermediates|Expired roots, RSA-2048/SHA-1 roots, unowned CAs|
 
-## KiloClaw EOL Retirement Exception Register
+## Trust-Surface Ownership
 
-Scope: frozen KiloClaw only. No new consumers or copied exceptions. KiloClaw owners must restrict access to existing workloads and review retirement by 2027-03-31 (proposed sunset). Escalate any extension to Security before that date. Close only after removing deployments, revoking credentials and confirming retained data disposition.
+Critical cryptographic, PKI, TLS termination, and signing surfaces are assigned explicit code
+ownership in `.github/CODEOWNERS`:
 
-|Finding|Frozen use|Control until retirement|
+|Surface|Repository Paths|Owner|
 |---|---|---|
-|PQC-045|gogcli Google OAuth keyring, PBES2-HS256+A128KW (AES-128-KW)|Isolate keyring storage and restrict token access.|
-|PQC-048|Clawbyte Ed25519 payloads|Keep signature verification mandatory; freeze distribution.|
-|PQC-025, PQC-026|Legacy RSA envelopes and WinZip PBKDF2-SHA1 exports|Limit decryption and export access; expire archives.|
-|PQC-028|MD5 identifiers|Do not use as proof of authenticity.|
-|PQC-033|Fly mutable `:latest` image|Freeze publishes and retain deployed digest for rollback.|
+|Identity & workload token issuers|`services/uts/`, `services/uts-feed/`, `services/sts/`|`@Kilo-Org/cloud-codeowners`|
+|GitHub relay & egress TLS|`services/github-app-relay/`, `services/github-egress/`|`@Kilo-Org/cloud-codeowners`|
+|Sandbox proxy CA & release verification|`services/sandbox-egress/`, `services/cloud-agent-next/`|`@Kilo-Org/cloud-codeowners`|
+|Mobile & extension signing / local protection|`apps/mobile/modules/home-widget-refresh/`, `apps/mobile/app.config.ts`, `apps/mobile/eas.json`, `apps/extension/`|`@Kilo-Org/cloud-codeowners`|
+|Production non-secret crypto config|`config/env/`, `docs/security/`|`@Kilo-Org/cloud-codeowners`|
 
-## Phase 2 Vendor PQC Engagement Questionnaire & Tracking Table
+## CI Crypto-Regression Guard
 
-Draft for ASD/CISA/NSA 2026 readiness discussions. Ask each supplier for a dated response per product, region and plan:
+`scripts/pqc-crypto-guard.mjs` (executed by `pnpm run test:dependency-security` in CI) enforces a
+ratchet across tracked production sources:
 
-1. Which versions, libraries, modules and subprocessors handle our data? Supply a CBOM, retention periods and validation evidence.
-2. Can we enforce TLS 1.3, AES-256-GCM and SHA-384? When will ML-KEM-1024 and `SecP384r1MLKEM1024` be available and default? Which fallbacks remain?
-3. What is the ML-DSA-87 roadmap for certificates, identity tokens, firmware and releases? How do customers rotate roots, pinned keys and stored ciphertext without downtime?
-4. Provide preview, GA, default and classical retirement dates, interoperability tests, downgrade telemetry, rollback steps and incident notification terms.
-5. Which controls require paid tiers, new hardware or contract changes? Name an escalation contact and provide a test environment and documented interim controls.
+- Blocks net-new `MD5`, `SHA-1`, non-PQ `ELBSecurityPolicy-TLS13-1-2-*` policies, `ec_paramgen_curve:P-256`
+  certificate generation, and non-CNSA Android `KeyGenParameterSpec.Builder` key sizes (AES < 256, EC < P-384).
+- Requires removing each legacy waiver entry in the same PR that remediates the underlying site so
+  retired primitives cannot be reintroduced.
+- Excludes retired end-of-life surfaces tracked separately in internal retirement governance.
 
-All rows are unsent drafts. Proposed response targets: A by 2027-04-30, B by 2027-06-30. Owners must record response date, evidence, GA commitment and next review. Escalate missed targets to Security; close only after independent verification.
+## Vendor PQC Readiness Questionnaire (NSA Action 5)
 
-|Supplier|Owner|Target|Specific evidence requested|
-|---|---|---|---|
-|Cloudflare|Platform|A|Workers TLS floors, fallback certificates and Containers intercept CA lifecycle|
-|Vercel|Web|A|Custom-domain cipher controls and origin protection|
-|Supabase|Data|A|Direct and pooled hybrid exchange, root replacement and private routing|
-|Mailgun|Identity|A|TLS 1.3 API delivery date and message retention|
-|Stytch|Identity|A|Custom-domain chain rotation and authentication token algorithms|
-|Atlassian Statuspage|Platform|B|Managed status certificate and TLS policy|
-|Stripe|Billing|B|Webhook MAC versioning and API TLS defaults|
-|GitHub|Release|A|OIDC keys, SSH, attestations and release verification|
-|Infisical|Platform|A|Secret transport, envelope rotation and workload identity|
-|WorkOS|Identity|B|Federation metadata and signing key overlap|
-|Upstash|Data|A|Redis transport and backup encryption|
-|AWS|Platform|A|ALB negotiation, S3 signing and KMS signature verification|
-|GCP|Platform|A|Cloud Run policy, workload federation and storage CMEK support|
-|Apple|Mobile and Billing|B|APNs, App Store JWS root rollover and signing requirements|
-|Google|Mobile|B|Play signing, device keys and OAuth token verification|
-|AI inference providers|Gateway|A|Per-provider prompt retention, regional hops and hybrid TLS support|
+For managed hosting, CDN, database, identity, payment, email, mobile store, and AI inference
+providers, procurement and security reviews track responses to the ASD/CISA/NSA vendor readiness
+questions:
 
-## Costed Spend Decision Notes
+1. **TLS 1.3 & Key Exchange:** Does the service support TLS 1.3-only enforcement, `TLS_AES_256_GCM_SHA384`,
+   and RFC 10024 `SecP384r1MLKEM1024` or pure `ML-KEM-1024` key establishment? What is the GA timeline?
+2. **Certificates & Roots:** Are leaf, intermediate, and root CAs available on ECDSA P-384 / RSA >= 3072
+   today, and what is the roadmap for ML-DSA-87 certificates?
+3. **Identity & OIDC Signing:** What is the timeline for migrating OIDC/JWKS/SAML/webhook signing off
+   RSA-2048/SHA-256 and Ed25519 to ECDSA P-384 and ML-DSA-87?
+4. **Data Protection & KMS:** Does data-at-rest encryption use AES-256 with customer-managed key
+   rotation options and PQC-ready KMS signing/wrapping algorithms?
+5. **Telemetry & Isolation:** Does the platform expose negotiated TLS version, cipher suite, and key
+   share fields for live weak-crypto detection, and private/IP-restricted connectivity options?
 
-Neither proposal is approved or required for Phase 0 or 1. Obtain a current quote and explicit budget approval before procurement.
+## Rollout Principles
 
-- **REM-07 — Mailgun → Resend sign-in email (~$20–$90/mo).** Consider if Mailgun cannot commit to TLS 1.3. Recheck Resend TLS 1.3, AES-256-GCM and X25519MLKEM768; this interim hybrid is not ML-KEM-1024 or end-to-end email encryption. Validate retention, warm SPF/DKIM/DMARC, then route a small cohort. Compare delivery, bounces and successful sign-ins. Restore Mailgun routing on regression without duplicating codes.
-- **REM-09 — Supabase PrivateLink / static egress isolation (~$600–$1,500+/mo).** First enforce SSL and monitor plaintext and non-TLS-1.3 sessions. Price endpoints, fixed egress and transfer by region. Validate direct and pooled clients, workers, migrations and failover before restricting public access. Keep the prior verified TLS route available for controlled rollback. Isolation limits exposure but does not replace hybrid key exchange.
+- **Zero user disruption:** All token, session, cookie, and key migrations use expand-and-contract
+  dual-verify rollouts so users are never forced to re-authenticate.
+- **Test before production:** Cryptographic and TLS profile changes validate in non-production
+  environments and automated tests prior to production rollout.
+- **Live detection:** Production observability monitors verify protocol floors and legacy-path
+  drain before removing backwards-compatibility verifiers.
+- **Spend governance:** Any vendor upgrade or private-networking add-on requires a separate costed
+  approval record prior to activation.

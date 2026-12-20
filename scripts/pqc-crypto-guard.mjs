@@ -6,9 +6,12 @@ import { join } from 'node:path';
 const widgets =
   'apps/mobile/modules/home-widget-refresh/android/src/main/java/com/kilocode/homewidgetrefresh';
 
-// One entry per occurrence. Delete the matching entry in the same change as the fix.
+// One entry per legacy occurrence. Delete the matching entry in the same PR as the remediation.
 const baseline = [
   'PQC-028 SHA-1 apps/web/src/components/ImpactIdentify.tsx',
+  'PQC-028 SHA-1 apps/web/src/lib/ai-attribution-service.ts',
+  'PQC-028 SHA-1 apps/web/src/lib/impact/index.ts',
+  'PQC-028 SHA-1 services/sandbox-egress/src/websocket-at-address.ts',
   'PQC-031 SHA-1 packages/db/src/operation-ledger.ts',
   'PQC-031 MD5 apps/web/src/app/admin/components/UserAdmin/UserAdminAccountInfo.tsx',
   'PQC-031 MD5 apps/web/src/lib/cloud-agent/workspace-read-model-queries.ts',
@@ -23,11 +26,22 @@ const baseline = [
 
 const rules = [
   ['MD5', /\bcreateHash\s*\(\s*['"`]md5['"`]/gi],
-  ['SHA-1', /\bsubtle\s*\.\s*digest\s*\(\s*['"`]SHA-1['"`]/gi],
-  ['ALB', /ELBSecurityPolicy-TLS13-1-2/g],
+  ['SHA-1', /\b(?:subtle\s*\.\s*digest|createHash)\s*\(\s*['"`]sha-?1['"`]/gi],
+  ['ALB', /ELBSecurityPolicy-TLS13-1-2-(?![\w-]*PQ-)/g],
   ['P-256', /ec_paramgen_curve:P-256/g],
   ['key-size', /\bKeyGenParameterSpec\s*\.\s*Builder\s*\(/g],
 ];
+
+function isCompliantKeyGenChain(chain) {
+  const isEc = /\bPURPOSE_SIGN\b|\bECGenParameterSpec\b/.test(chain);
+  if (isEc) {
+    return (
+      /\bECGenParameterSpec\s*\(\s*["']secp384r1["']\s*\)/.test(chain) ||
+      /\.\s*setKeySize\s*\(\s*384\s*\)/.test(chain)
+    );
+  }
+  return /\.\s*setKeySize\s*\(\s*(?:256|[A-Za-z0-9_.]*AES_KEY_SIZE_BITS)\s*\)/.test(chain);
+}
 
 export function violations(files, waivers = baseline) {
   const remaining = [...waivers];
@@ -39,7 +53,7 @@ export function violations(files, waivers = baseline) {
           const [chain] = source
             .slice(match.index + match[0].length)
             .split(/\.\s*build\s*\(|KeyGenParameterSpec|;/, 1);
-          if (/\.\s*setKeySize\s*\(\s*256\s*\)/.test(chain)) continue;
+          if (isCompliantKeyGenChain(chain)) continue;
         }
         const key = `${name} ${path}`;
         const index = remaining.findIndex(entry => entry.endsWith(` ${key}`));

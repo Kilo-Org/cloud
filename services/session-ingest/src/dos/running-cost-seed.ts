@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, gt, inArray, isNull, sql } from 'drizzle-orm';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 
 import { ingestItems } from '../db/sqlite-schema';
@@ -14,6 +14,8 @@ export const RUNNING_COST_SEED_BATCH_ROWS = 16;
 export const RUNNING_COST_SEED_BATCH_BYTES = 4 * 1024 * 1024;
 
 type SeedRow = { id: number; cost_usd: number | null; body_bytes: number };
+
+const inlineMessageType = sql`${ingestItems.item_type} = 'message'`;
 
 /**
  * A batch step reads each row's stored contribution and the size of the body a row without one
@@ -46,7 +48,11 @@ export function readStoredRunningAssistantCostUsd(db: DrizzleSqliteDODatabase): 
       .from(ingestItems)
       .where(
         and(
-          eq(ingestItems.item_type, 'message'),
+          // A literal inside CASE keeps SQLite from satisfying the filter through the leading
+          // item_type prefix of ingest_items_item_type_item_id_idx, while still proving the
+          // partial index predicate at prepare time; a bound parameter cannot match
+          // ingest_items_inline_message_id_idx.
+          sql`CASE WHEN ${inlineMessageType} THEN 1 ELSE 0 END`,
           isNull(ingestItems.item_data_r2_key),
           cursor === null ? undefined : gt(ingestItems.id, cursor)
         )

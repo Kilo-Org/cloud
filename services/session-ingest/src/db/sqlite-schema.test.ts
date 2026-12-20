@@ -3,9 +3,10 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { URL } from 'node:url';
 import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
-import type { SQL } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import { createPreviousPartLayoutChecker } from '../dos/kilo-sdk-materialization';
+import { readStoredRunningAssistantCostUsd } from '../dos/running-cost-seed';
 
 type Probe = { sql: string; plan: string };
 
@@ -25,31 +26,55 @@ function applyMigrations(sqlite: DatabaseSync) {
 function sqliteDrizzle(sqlite: DatabaseSync, probes: Probe[]): DrizzleSqliteDODatabase {
   const dialect = new SQLiteSyncDialect();
   return {
-    select: () => {
+    select: (selected: Record<string, unknown>) => {
       let condition: SQL | undefined;
+      let order: SQL | undefined;
+      let limit: number | undefined;
+      const execute = (mode: 'all' | 'get') => {
+        if (condition === undefined) throw new Error('Expected a WHERE condition');
+        const fields = Object.entries(selected).map(([alias, expression]) => {
+          const compiled = dialect.sqlToQuery(sql`${expression as SQL}`);
+          return { sql: `${compiled.sql} AS "${alias}"`, params: compiled.params };
+        });
+        const compiled = dialect.sqlToQuery(condition);
+        const compiledOrder = order === undefined ? undefined : dialect.sqlToQuery(order);
+        const statement =
+          `SELECT ${fields.map(field => field.sql).join(', ')} FROM ingest_items` +
+          ` WHERE ${compiled.sql}` +
+          (compiledOrder === undefined ? '' : ` ORDER BY ${compiledOrder.sql}`) +
+          (limit === undefined ? '' : ` LIMIT ${limit}`);
+        const params = [
+          ...fields.flatMap(field => field.params),
+          ...compiled.params,
+          ...(compiledOrder?.params ?? []),
+        ] as SQLInputValue[];
+        // Plan without bound values so a parameterized predicate cannot borrow them to match a
+        // partial index it could not use at prepare time.
+        const plan = (
+          sqlite.prepare(`EXPLAIN QUERY PLAN ${statement}`).all() as Array<{ detail: string }>
+        )
+          .map(row => row.detail)
+          .join('\n');
+        probes.push({ sql: statement, plan });
+        const prepared = sqlite.prepare(statement);
+        return mode === 'get' ? prepared.get(...params) : prepared.all(...params);
+      };
       const query = {
         from: () => query,
         where: (next: SQL) => {
           condition = next;
           return query;
         },
-        limit: (limit: number) => ({
-          get: () => {
-            if (condition === undefined) throw new Error('Expected a WHERE condition');
-            const compiled = dialect.sqlToQuery(condition);
-            const statement = `SELECT id FROM ingest_items WHERE ${compiled.sql} LIMIT ${limit}`;
-            const params = compiled.params as SQLInputValue[];
-            const plan = (
-              sqlite.prepare(`EXPLAIN QUERY PLAN ${statement}`).all(...params) as Array<{
-                detail: string;
-              }>
-            )
-              .map(row => row.detail)
-              .join('\n');
-            probes.push({ sql: statement, plan });
-            return sqlite.prepare(statement).get(...params);
-          },
-        }),
+        orderBy: (next: SQL) => {
+          order = next;
+          return query;
+        },
+        limit: (next: number) => {
+          limit = next;
+          return query;
+        },
+        all: () => execute('all'),
+        get: () => execute('get'),
       };
       return query;
     },
@@ -61,6 +86,29 @@ function insertRows(sqlite: DatabaseSync, rows: Array<[itemId: string, itemType:
     'INSERT INTO ingest_items (item_id, item_type, item_data) VALUES (?, ?, ?)'
   );
   for (const [itemId, itemType] of rows) insert.run(itemId, itemType, '{}');
+}
+
+function insertItem(
+  sqlite: DatabaseSync,
+  row: {
+    itemId: string;
+    itemType: string;
+    itemData?: string;
+    itemDataR2Key?: string | null;
+    costUsd?: number | null;
+  }
+) {
+  sqlite
+    .prepare(
+      'INSERT INTO ingest_items (item_id, item_type, item_data, item_data_r2_key, cost_usd) VALUES (?, ?, ?, ?, ?)'
+    )
+    .run(
+      row.itemId,
+      row.itemType,
+      row.itemData ?? '{}',
+      row.itemDataR2Key ?? null,
+      row.costUsd ?? null
+    );
 }
 
 describe('legacy part layout probe', () => {
@@ -117,6 +165,64 @@ describe('legacy part layout probe', () => {
       } finally {
         sqlite.close();
       }
+    }
+  });
+});
+
+describe('running cost seed', () => {
+  it('seeds inline message cost through the partial index across pages', () => {
+    const sqlite = new DatabaseSync(':memory:');
+    try {
+      applyMigrations(sqlite);
+      const legacyBody = JSON.stringify({
+        role: 'assistant',
+        time: { created: 1 },
+        tokens: {
+          input: 0,
+          output: 0,
+          reasoning: 0,
+          cache: { read: 0, write: 0 },
+        },
+        cost: 0.25,
+      });
+
+      for (let index = 0; index < 40; index++) {
+        insertItem(sqlite, {
+          itemId: `part/msg_${index}/prt_1`,
+          itemType: 'part',
+          itemData: '{}',
+          costUsd: 5,
+        });
+      }
+      for (let index = 0; index < 20; index++) {
+        insertItem(sqlite, {
+          itemId: `message/msg_${index}`,
+          itemType: 'message',
+          itemData: index === 4 ? legacyBody : '{}',
+          costUsd: index === 4 ? null : 0.125,
+        });
+      }
+      insertItem(sqlite, {
+        itemId: 'message/msg_r2',
+        itemType: 'message',
+        itemData: '{}',
+        itemDataR2Key: 'sessions/msg_r2',
+        costUsd: 10,
+      });
+
+      const probes: Probe[] = [];
+      const total = readStoredRunningAssistantCostUsd(sqliteDrizzle(sqlite, probes));
+
+      expect(total).toBe(2.625);
+      const pageProbes = probes.filter(probe => probe.sql.includes('ORDER BY'));
+      expect(pageProbes.length).toBeGreaterThanOrEqual(2);
+      for (const probe of pageProbes) {
+        expect(probe.plan).toContain('USING INDEX ingest_items_inline_message_id_idx');
+        expect(probe.plan).not.toMatch(/TEMP B-TREE/);
+        expect(probe.plan).not.toContain('ingest_items_item_type_item_id_idx');
+      }
+    } finally {
+      sqlite.close();
     }
   });
 });

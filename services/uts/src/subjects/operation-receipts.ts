@@ -7,7 +7,7 @@ import type { beginAuthorityEffect } from './held-effects';
 import { rejectAuthorityEffect, settleAuthorityEffect } from './held-effects';
 import type { SyncRow } from './store';
 
-type Operation = (typeof subjectOperations.$inferSelect)['operation'];
+export type SubjectOperation = (typeof subjectOperations.$inferSelect)['operation'];
 type CredentialReplay = Exclude<SyncRow, { outcome: 'retry_later' }>;
 const recoveryError = 'credential_recovery_required';
 
@@ -36,7 +36,7 @@ export async function replayFeedEntries(
 export async function replayCredentialOperation(
   tx: UtsDb,
   operationId: string,
-  operation: Operation,
+  operation: SubjectOperation,
   target: string,
   sourceVersion: number,
   input: {
@@ -47,13 +47,17 @@ export async function replayCredentialOperation(
     status?: string;
     filterBlocked?: boolean;
     settle?: boolean;
+    rejectRefusedReplay?: boolean;
   }
 ): Promise<CredentialReplay | null> {
-  const { effect, effectKind, ref, digest, status, filterBlocked, settle } = input;
-  if (effect.kind === 'replay')
-    return effect.outcome === 'refused'
-      ? { outcome: 'refused', error: recoveryError, feedEntries: effect.feedEntries }
-      : { outcome: effect.outcome, feedEntries: effect.feedEntries };
+  const { effect, effectKind, ref, digest, status, filterBlocked, settle, rejectRefusedReplay } =
+    input;
+  if (effect.kind === 'replay') {
+    if (effect.outcome !== 'refused')
+      return { outcome: effect.outcome, feedEntries: effect.feedEntries };
+    if (rejectRefusedReplay) rejectAuthorityEffect('22023');
+    return { outcome: 'refused', error: recoveryError, feedEntries: effect.feedEntries };
+  }
   const entries = await repeatedOperation(tx, operationId, operation, target, sourceVersion);
   if (entries === null) return null;
   const [receipt] = await tx
@@ -72,6 +76,7 @@ export async function replayCredentialOperation(
     rejectAuthorityEffect('22023');
   const feedEntries =
     filterBlocked === false ? entries : await replayFeedEntries(tx, target, entries, status);
+  if (receipt.recovery && rejectRefusedReplay) rejectAuthorityEffect('22023');
   const result: CredentialReplay = receipt.recovery
     ? { outcome: 'refused', error: recoveryError, feedEntries }
     : { outcome: 'already_applied', feedEntries };
@@ -89,7 +94,7 @@ export async function replayCredentialOperation(
 export async function repeatedOperation(
   tx: UtsDb,
   operationId: string,
-  operation: Operation,
+  operation: SubjectOperation,
   target: string,
   sourceVersion: number
 ): Promise<FeedEntry[] | null> {
@@ -122,7 +127,7 @@ export async function repeatedOperation(
 export async function recordOperation(
   tx: UtsDb,
   operationId: string,
-  operation: Operation,
+  operation: SubjectOperation,
   target: string,
   sourceVersion: number,
   feedEntries: readonly FeedEntry[],

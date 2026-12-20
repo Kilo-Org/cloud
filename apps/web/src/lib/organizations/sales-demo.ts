@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { getGravatarUrl } from '@/lib/gravatar';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   compute_usage_charge,
@@ -81,11 +81,6 @@ export function salesDemoMemberName(n: number): string {
   return `${first} ${last}`;
 }
 
-export function salesDemoMemberAvatarUrl(email: string): string {
-  const hash = createHash('md5').update(email.toLowerCase().trim()).digest('hex');
-  return `https://www.gravatar.com/avatar/${hash}?s=80&d=identicon`;
-}
-
 /**
  * Ensures the 25 shared demo member `kilocode_users` rows exist.
  * Returns the 25 stable ids.
@@ -97,7 +92,7 @@ export async function ensureSalesDemoUsers(txn: DrizzleTransaction): Promise<str
     const id = salesDemoMemberId(n);
     const email = salesDemoMemberEmail(n);
     const name = salesDemoMemberName(n);
-    const imageUrl = salesDemoMemberAvatarUrl(email);
+    const imageUrl = getGravatarUrl(email, 'identicon');
     const padded = String(n).padStart(2, '0');
     values.push({
       id,

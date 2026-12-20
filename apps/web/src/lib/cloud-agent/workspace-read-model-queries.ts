@@ -395,6 +395,24 @@ const hydratedRowSchema = z.object({
 
 export type WorkspaceHydratedRow = z.infer<typeof hydratedRowSchema>;
 
+// The web and MCP cursor schemas require a 32-hex change token, not a full digest.
+const TAB_REVISION_HEX_LENGTH = 32;
+
+function legacyTabRevision(tabState: 'open' | 'closed'): SQL {
+  const parts =
+    tabState === 'open'
+      ? sql`jsonb_build_array(w.worktree_id, w.closed_session_ids, w.tab_order)`
+      : sql`jsonb_build_array(w.worktree_id, w.closed_session_ids)`;
+  return sql`left(encode(sha384(convert_to(${parts}::text, 'UTF8')), 'hex'), ${TAB_REVISION_HEX_LENGTH})`;
+}
+
+function revision(...parts: unknown[]): string {
+  return createHash('sha384')
+    .update(JSON.stringify(parts))
+    .digest('hex')
+    .slice(0, TAB_REVISION_HEX_LENGTH);
+}
+
 export function workspaceSummaryHydrationQuery(scope: WorkspaceReadScope, worktreeIds: string[]) {
   return sql`WITH scoped_workspaces AS (${scopedDirectory(scope, true)}),
     workspace_open_runs AS (
@@ -418,7 +436,7 @@ export function workspaceSummaryHydrationQuery(scope: WorkspaceReadScope, worktr
       latest_open.session_id AS "latestOpenSessionId",
       latest_open.cloud_agent_session_id AS "latestOpenCloudAgentSessionId",
       counts."chatCount", counts."closedChatCount",
-      md5(jsonb_build_array(w.worktree_id, w.closed_session_ids, w.tab_order)::text) AS "chatTabsRevision",
+      ${legacyTabRevision('open')} AS "chatTabsRevision",
       open_runs.worktree_id IS NOT NULL AS "hasOpenRun",
       pr.pr_observations AS observations
     FROM scoped_workspaces w
@@ -476,12 +494,7 @@ export async function readLegacyWorkspaceChatPage(
         ? sql`coalesce(array_position(w.tab_order, ${sessionId}), 2147483647)`
         : sql`0`;
   const position = tabPosition(sql`s.session_id`);
-  const tabOrderVersion =
-    tabState === 'closed'
-      ? sql`md5(jsonb_build_array(w.worktree_id, w.closed_session_ids)::text)`
-      : tabState === 'open'
-        ? sql`md5(jsonb_build_array(w.worktree_id, w.closed_session_ids, w.tab_order)::text)`
-        : sql`NULL::text`;
+  const tabOrderVersion = tabState ? legacyTabRevision(tabState) : sql`NULL::text`;
   const { rows } = await db.execute(sql`WITH scoped_workspaces AS (${scopedDirectory(scope, true)})
     SELECT ${tabOrderVersion} AS "tabOrderVersion", to_jsonb(page) AS item
     FROM scoped_workspaces w
@@ -1353,10 +1366,6 @@ function manifestStackDirectoryRows(
     const branchKey = `${normalized}\u0000${row.gitBranch}`;
     return baseRefs.has(branchKey) || pullRequestBranches.has(branchKey);
   });
-}
-
-function revision(...parts: unknown[]): string {
-  return createHash('md5').update(JSON.stringify(parts)).digest('hex');
 }
 
 async function manifestDirectory(

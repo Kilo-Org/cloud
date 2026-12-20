@@ -1,9 +1,9 @@
+import { getGravatarUrl } from '@/lib/gravatar';
 import { isAllowedSalesDemoEmail } from './sales-demo-email';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   SALES_DEMO_MEMBER_COUNT,
   ensureSalesDemoUsers,
-  salesDemoMemberAvatarUrl,
   salesDemoMemberEmail,
   salesDemoMemberId,
   salesDemoMemberName,
@@ -37,12 +37,6 @@ describe('sales demo member helpers', () => {
     }
   });
 
-  it('builds a gravatar URL from the email', () => {
-    expect(salesDemoMemberAvatarUrl('ava.chen@harborline.ai')).toBe(
-      'https://www.gravatar.com/avatar/70a9d7183d05d7771f7f502f77c0d021?s=80&d=identicon'
-    );
-  });
-
   it('upserts all demo members in a single batched insert', async () => {
     const onConflictDoUpdate = jest.fn();
     const valuesCalls: unknown[] = [];
@@ -68,7 +62,7 @@ describe('sales demo member helpers', () => {
       id: salesDemoMemberId(1),
       google_user_email: email,
       google_user_name: salesDemoMemberName(1),
-      google_user_image_url: salesDemoMemberAvatarUrl(email),
+      google_user_image_url: getGravatarUrl(email, 'identicon'),
       stripe_customer_id: 'cus_sales_demo_01',
       normalized_email: email,
     });

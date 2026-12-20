@@ -3278,7 +3278,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       scopeView: {
         scopeId: 'scope_1',
         expectedOrganizationId: ORG_ID,
-        memberRootKiloSessionIds: [kiloSessionId()],
+        memberRoots: [{ kiloSessionId: kiloSessionId(), cloudAgentSessionId: siblingSessionId }],
       },
     };
     readFence.mockResolvedValue({ ...fence });

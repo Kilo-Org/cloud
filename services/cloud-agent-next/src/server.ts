@@ -934,7 +934,7 @@ async function forwardRuntimeCredentialProxy(
       method: c.req.method,
       pathname: path,
       search,
-      memberRootKiloSessionIds: scopeView.memberRootKiloSessionIds,
+      memberRootKiloSessionIds: scopeView.memberRoots.map(root => root.kiloSessionId),
       organizationId: credential.organizationId,
       contentType: c.req.header('content-type'),
       bodyText,

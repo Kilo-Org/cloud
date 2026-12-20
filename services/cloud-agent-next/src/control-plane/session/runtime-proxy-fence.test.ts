@@ -54,7 +54,6 @@ const fence = {
 const scopeView: ScopeGrantView = {
   scopeId: 'scope_1',
   expectedOrganizationId: null,
-  memberRootKiloSessionIds: ['kilo_1'],
   memberRoots: [],
 };
 

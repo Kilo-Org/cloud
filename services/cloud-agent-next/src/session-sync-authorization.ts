@@ -260,7 +260,10 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
     }
     // The handle signature binds its own root; scope members only add roots.
     const roots = [
-      ...new Set([claims.kiloSessionId, ...(credential.scopeView?.memberRootKiloSessionIds ?? [])]),
+      ...new Set([
+        claims.kiloSessionId,
+        ...(credential.scopeView?.memberRoots ?? []).map(root => root.kiloSessionId),
+      ]),
     ];
     if (sessionID !== undefined && !roots.includes(sessionID)) {
       const db = getPgDb(this.env);

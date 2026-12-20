@@ -1,15 +1,9 @@
-import { readFile } from 'node:fs/promises';
-import path from 'node:path';
 import { getTableName, is, sql, type SQL } from 'drizzle-orm';
 import { IndexedColumn, PgDialect, getTableConfig } from 'drizzle-orm/pg-core';
 import type pg from 'pg';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  DRIZZLE_DIR,
-  applyMigrations,
-  loadMigrations,
-  type Migration,
-} from '../../scripts/migrator';
+import { applyMigrations, type Migration } from '../../scripts/migrator';
+import { expectConcurrentIndexMigration, loadIndexMigration } from '../migration-index-support';
 import type { UtsDb } from '../../src/db/client';
 import { auditEvents } from '../../src/db/schema';
 import type * as Prefetch from '../../src/sso-authority/prefetch';
@@ -314,15 +308,6 @@ describe('git-forge migration single probe', () => {
 const AUDIT_INDEX = 'audit_events_account_type_created_idx';
 const AUDIT_INDEX_STATEMENT = `CREATE INDEX CONCURRENTLY "${AUDIT_INDEX}" ON "uts"."audit_events" USING btree ("account_id","event_type","created_at") WHERE (account_id IS NOT NULL);`;
 
-async function migration0139(): Promise<Migration> {
-  const migrations = await loadMigrations();
-  const migration = migrations.find(({ name }) =>
-    name.startsWith('drizzle/0139_audit_events_account_type_created_idx.sql')
-  );
-  if (!migration) throw new Error('0139 migration is missing from the Drizzle manifest');
-  return migration;
-}
-
 type RecordedQuery = { text: string; values?: unknown[]; queryMode?: string };
 
 function indexClient(options: {
@@ -388,30 +373,15 @@ describe('audit_events provenance index', () => {
   });
 
   it('ships a concurrent-index-only migration in the Drizzle journal', async () => {
-    const journal = JSON.parse(
-      await readFile(path.join(DRIZZLE_DIR, 'meta', '_journal.json'), 'utf8')
-    ) as {
-      entries: { idx: number; version: string; when: number; tag: string; breakpoints: boolean }[];
-    };
-    const entry = journal.entries.find(({ idx }) => idx === 139);
-    expect(entry).toMatchObject({
+    await expectConcurrentIndexMigration({
       idx: 139,
-      version: '7',
       tag: '0139_audit_events_account_type_created_idx',
-      breakpoints: true,
+      statements: [AUDIT_INDEX_STATEMENT],
     });
-    const previous = journal.entries.find(({ idx }) => idx === 138);
-    expect(previous).toBeDefined();
-    expect(entry!.when).toBeGreaterThan(previous!.when);
-    const text = await readFile(path.join(DRIZZLE_DIR, `${entry!.tag}.sql`), 'utf8');
-    expect(text.split('--> statement-breakpoint').map(statement => statement.trim())).toEqual([
-      AUDIT_INDEX_STATEMENT,
-    ]);
-    expect((await migration0139()).checksum).toMatch(/^[0-9a-f]+$/);
   });
 
   it('builds a partitioned index through ON ONLY, per-partition concurrent builds, and attachment', async () => {
-    const migration = await migration0139();
+    const migration = await loadIndexMigration('0139_audit_events_account_type_created_idx');
     const partitions = [
       { schema: 'uts', name: 'audit_events_20261220' },
       { schema: 'uts', name: 'audit_events_20261221' },
@@ -455,7 +425,7 @@ describe('audit_events provenance index', () => {
   });
 
   it('resumes a partial partitioned index build without dropping or redoing attached work', async () => {
-    const migration = await migration0139();
+    const migration = await loadIndexMigration('0139_audit_events_account_type_created_idx');
     const partitions = [
       { schema: 'uts', name: 'audit_events_20261220' },
       { schema: 'uts', name: 'audit_events_20261221' },
@@ -519,7 +489,7 @@ describe('audit_events provenance index', () => {
   });
 
   it('skips building a partitioned index that is already valid', async () => {
-    const migration = await migration0139();
+    const migration = await loadIndexMigration('0139_audit_events_account_type_created_idx');
     const { client, queries, applied } = indexClient({
       relkinds: { '"uts"."audit_events"': 'p' },
       partitions: [{ schema: 'uts', name: 'audit_events_20261220' }],
@@ -540,7 +510,7 @@ describe('audit_events provenance index', () => {
   });
 
   it('rejects sub-partitioned children before creating or altering any index', async () => {
-    const migration = await migration0139();
+    const migration = await loadIndexMigration('0139_audit_events_account_type_created_idx');
     const { client, queries, applied } = indexClient({
       relkinds: { '"uts"."audit_events"': 'p' },
       partitions: [
@@ -564,7 +534,7 @@ describe('audit_events provenance index', () => {
   });
 
   it('caps long and multibyte partition index names to 63 UTF-8 bytes without collisions', async () => {
-    const migration = await migration0139();
+    const migration = await loadIndexMigration('0139_audit_events_account_type_created_idx');
     const asciiPrefix = 'audit_events_';
     const asciiSuffixLength = 63 - asciiPrefix.length - 1;
     const partitions = [
@@ -616,7 +586,7 @@ describe('audit_events provenance index', () => {
   });
 
   it('builds a valid index directly when a partitioned table has no partitions', async () => {
-    const migration = await migration0139();
+    const migration = await loadIndexMigration('0139_audit_events_account_type_created_idx');
     const { client, queries, applied } = indexClient({
       relkinds: { '"uts"."audit_events"': 'p' },
       partitions: [],
@@ -632,7 +602,7 @@ describe('audit_events provenance index', () => {
   });
 
   it('replaces an invalid partitioned index when a partitioned table has no partitions', async () => {
-    const migration = await migration0139();
+    const migration = await loadIndexMigration('0139_audit_events_account_type_created_idx');
     const parentQualified = `"uts"."${AUDIT_INDEX}"`;
     const { client, queries, applied } = indexClient({
       relkinds: { '"uts"."audit_events"': 'p' },

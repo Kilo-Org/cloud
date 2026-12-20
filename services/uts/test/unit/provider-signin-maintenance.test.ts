@@ -1,16 +1,15 @@
-import { readFile } from 'node:fs/promises';
-import path from 'node:path';
 import { is } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { IndexedColumn, getTableConfig } from 'drizzle-orm/pg-core';
 import type pg from 'pg';
 import { describe, expect, it } from 'vitest';
+import { applyMigrations } from '../../scripts/migrator';
 import {
-  DRIZZLE_DIR,
-  applyMigrations,
-  loadMigrations,
-  type Migration,
-} from '../../scripts/migrator';
+  expectConcurrentIndexMigration,
+  expectConcurrentIndexRun,
+  fakeMigrationClient,
+  loadIndexMigration,
+} from '../migration-index-support';
 import { maintainRows } from '../../src/audit/outbox';
 import type { IdentityStore, UtsDb } from '../../src/db/client';
 import { networkEmailStartAttestations } from '../../src/db/tables';
@@ -31,53 +30,6 @@ const KINDS = [
   'sign_in_pending_signups',
   'sign_in_signup_ja4',
 ];
-
-type RecordedQuery = { text: string; values?: unknown[] };
-
-function fakeMigrationClient(options: { valid?: boolean; failOnCreate?: boolean } = {}): {
-  client: pg.Client;
-  queries: RecordedQuery[];
-  applied: { name: string; checksum: string }[];
-} {
-  const queries: RecordedQuery[] = [];
-  const applied: { name: string; checksum: string }[] = [];
-  const query = async (
-    config: string | { text: string; values?: unknown[] },
-    values?: unknown[]
-  ) => {
-    const text = typeof config === 'string' ? config : config.text;
-    const params = typeof config === 'string' ? values : config.values;
-    queries.push({ text, values: params });
-    if (text.includes("to_regclass('uts_migrations.applied')")) {
-      return { rows: [{ present: true }] };
-    }
-    if (text.startsWith('SELECT name, checksum FROM uts_migrations.applied')) {
-      return { rows: applied.map(row => ({ ...row })) };
-    }
-    if (text.includes('FROM pg_catalog.pg_index')) {
-      const value = options.valid;
-      return { rows: value === undefined ? [] : [{ valid: value }] };
-    }
-    if (text.startsWith('INSERT INTO uts_migrations.applied')) {
-      applied.push({ name: params?.[0] as string, checksum: params?.[1] as string });
-      return { rows: [] };
-    }
-    if (options.failOnCreate && text.startsWith('CREATE INDEX CONCURRENTLY')) {
-      throw new Error('interrupted index build');
-    }
-    return { rows: [] };
-  };
-  return { client: { query } as unknown as pg.Client, queries, applied };
-}
-
-async function migration0132(): Promise<Migration> {
-  const migrations = await loadMigrations();
-  const migration = migrations.find(({ name }) =>
-    name.startsWith('drizzle/0132_network_email_start_attestations_day_window_idx.sql')
-  );
-  if (!migration) throw new Error('0132 migration is missing from the Drizzle manifest');
-  return migration;
-}
 
 function fakeMaintenanceStore(options: { failOnTransaction?: number } = {}) {
   const queries: string[] = [];
@@ -129,41 +81,18 @@ describe('provider sign-in maintenance', () => {
   });
 
   it('ships a concurrent-index-only migration in the Drizzle journal', async () => {
-    const journal = JSON.parse(
-      await readFile(path.join(DRIZZLE_DIR, 'meta', '_journal.json'), 'utf8')
-    ) as {
-      entries: { idx: number; version: string; when: number; tag: string; breakpoints: boolean }[];
-    };
-    const entry = journal.entries.find(({ idx }) => idx === 132);
-    expect(entry).toMatchObject({
+    await expectConcurrentIndexMigration({
       idx: 132,
-      version: '7',
       tag: '0132_network_email_start_attestations_day_window_idx',
-      breakpoints: true,
+      statements: [STATEMENT],
     });
-    const previous = journal.entries.find(({ idx }) => idx === 131);
-    expect(previous).toBeDefined();
-    expect(entry!.when).toBeGreaterThan(previous!.when);
-    const sql = await readFile(path.join(DRIZZLE_DIR, `${entry!.tag}.sql`), 'utf8');
-    expect(sql.split('--> statement-breakpoint').map(statement => statement.trim())).toEqual([
-      STATEMENT,
-    ]);
-    const migration = await migration0132();
-    expect(migration.checksum).toMatch(/^[0-9a-f]+$/);
   });
 
   it('runs the index build concurrently outside a transaction and recovers an INVALID index', async () => {
-    const migration = await migration0132();
-    const { client, queries, applied } = fakeMigrationClient();
-
-    await applyMigrations(client, [migration]);
-
-    expect(queries.some(query => query.text === 'BEGIN')).toBe(false);
-    const create = queries.findIndex(query => query.text.trim() === STATEMENT);
-    const insert = queries.findIndex(query => query.text.startsWith('INSERT INTO uts_migrations'));
-    expect(create).toBeGreaterThan(-1);
-    expect(create).toBeLessThan(insert);
-    expect(applied).toEqual([{ name: migration.name, checksum: migration.checksum }]);
+    const migration = await loadIndexMigration(
+      '0132_network_email_start_attestations_day_window_idx'
+    );
+    await expectConcurrentIndexRun(migration, [STATEMENT]);
 
     const validRun = fakeMigrationClient({ valid: true });
     await applyMigrations(validRun.client, [migration]);

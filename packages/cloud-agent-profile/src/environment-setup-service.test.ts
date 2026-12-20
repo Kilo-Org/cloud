@@ -932,7 +932,7 @@ describe('createSetupRunWithDraft egress required hosts', () => {
 });
 
 describe('cleanupSetupRuns partial index predicate alignment', () => {
-  test('restricts stale draft candidates on draft_environment_id IS NOT NULL', async () => {
+  test('uses literal status SQL and aligned predicates for every partial index', async () => {
     const dialect = new PgDialect();
     const predicates: Array<{ sql: string; params: unknown[] }> = [];
 
@@ -976,16 +976,52 @@ describe('cleanupSetupRuns partial index predicate alignment', () => {
       new Date('2026-01-01T00:00:00.000Z')
     );
 
-    const staleDraftPredicate = predicates.find(predicate => {
-      const sql = predicate.sql.toLowerCase();
-      return (
-        sql.includes('"cloud_agent_environment_setup_runs"."updated_at" <') &&
-        sql.includes('"cloud_agent_environment_setup_runs"."draft_environment_id" is not null')
-      );
-    });
-    expect(staleDraftPredicate).toBeDefined();
-    expect(staleDraftPredicate?.params).toEqual(
-      expect.arrayContaining(['cancelled', 'failed', 'reverted', true])
+    const findPredicate = (...fragments: string[]) => {
+      const predicate = predicates.find(candidate => {
+        const sql = candidate.sql.toLowerCase();
+        return fragments.every(fragment => sql.includes(fragment));
+      });
+      expect(predicate).toBeDefined();
+      return predicate;
+    };
+    const abandonedPredicate = findPredicate(
+      '"cloud_agent_environment_setup_runs"."updated_at" <',
+      `"cloud_agent_environment_setup_runs"."status" in ('starting', 'running', 'needs_input', 'verifying', 'publish_conflict')`
     );
+    const openWithoutDraftPredicate = findPredicate(
+      `"cloud_agent_environment_setup_runs"."status" in ('starting', 'running', 'needs_input', 'verifying', 'publish_conflict', 'failed')`,
+      '"cloud_agent_environment_setup_runs"."draft_environment_id" is null'
+    );
+    const staleDraftPredicate = findPredicate(
+      '"cloud_agent_environment_setup_runs"."updated_at" <',
+      `"cloud_agent_environment_setup_runs"."status" in ('cancelled', 'failed', 'reverted')`,
+      '"cloud_agent_environment_setup_runs"."draft_environment_id" is not null'
+    );
+    const previousConfigurationPredicate = findPredicate(
+      '"cloud_agent_environment_setup_runs"."completed_at" <',
+      `"cloud_agent_environment_setup_runs"."status" = 'published'`
+    );
+
+    for (const predicate of [
+      abandonedPredicate,
+      openWithoutDraftPredicate,
+      staleDraftPredicate,
+      previousConfigurationPredicate,
+    ]) {
+      for (const status of [
+        'starting',
+        'running',
+        'needs_input',
+        'verifying',
+        'publish_conflict',
+        'failed',
+        'published',
+        'reverted',
+        'cancelled',
+      ]) {
+        expect(predicate?.params).not.toContain(status);
+      }
+    }
+    expect(staleDraftPredicate?.params).toContain(true);
   });
 });

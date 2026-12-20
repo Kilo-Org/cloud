@@ -2,11 +2,11 @@ import { describe, test, expect, beforeEach } from '@jest/globals';
 import { cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
 import { insertUsageDaily, recordUsageDays } from '@/tests/helpers/usage-daily.helper';
 import { GET, OPTIONS } from './route';
+import { HISTORICAL_PROVIDER_RACE } from './leaderboard-provider-race-data';
 import {
-  HISTORICAL_PROVIDER_RACE,
   LIVE_PROVIDER_RACE_START,
   providerRaceSchema,
-} from './leaderboard-provider-race-data';
+} from '@/lib/public-reports/provider-race-schema';
 
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 

@@ -539,24 +539,20 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
     note: 'Expose profile usage query via user/usageAnalytics tRPC router sharing readProfileUsage.',
   },
   '/api/public/leaderboard-model-provider-usage': {
-    status: 'pending',
-    resourceGroup: 'public-leaderboards',
-    note: 'Expose public model-provider usage leaderboard read via tRPC sharing leaderboard helpers.',
+    status: 'covered',
+    procedures: ['publicReports.getLeaderboardModelProviderUsage'],
   },
   '/api/public/leaderboard-model-usage': {
-    status: 'pending',
-    resourceGroup: 'public-leaderboards',
-    note: 'Expose public model usage leaderboard read via tRPC sharing leaderboard helpers.',
+    status: 'covered',
+    procedures: ['publicReports.getLeaderboardModelUsage'],
   },
   '/api/public/leaderboard-provider-race': {
-    status: 'pending',
-    resourceGroup: 'public-leaderboards',
-    note: 'Expose public provider race leaderboard read via tRPC sharing leaderboard helpers.',
+    status: 'covered',
+    procedures: ['publicReports.getLeaderboardProviderRace'],
   },
   '/api/public/oss-sponsors': {
-    status: 'pending',
-    resourceGroup: 'public-leaderboards',
-    note: 'Expose public OSS sponsors list via tRPC.',
+    status: 'covered',
+    procedures: ['publicReports.listOssSponsors'],
   },
   '/api/pylon/identity': {
     status: 'excluded',

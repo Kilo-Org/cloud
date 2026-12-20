@@ -46019,6 +46019,90 @@
     ],
     "searchBlob": "providerReview.unresolveThread Reopen a previously resolved review comment thread on a pull request or merge request. providerreview unresolvethread platform organizationid projectpath mriid instancehint discussionid operationkey workspace reposlug prid threadid platform organizationId projectPath mrIid instanceHint discussionId operationKey workspace repoSlug prId threadId"
   },
+  "publicReports.getLeaderboardModelProviderUsage": {
+    "path": "publicReports.getLeaderboardModelProviderUsage",
+    "kind": "query",
+    "summary": "Read the public leaderboard of AI model usage broken down by inference provider over the last 30 complete UTC days, including token volume, cost, cache ratio, error rate, and each provider's share of a model. Returns the top 50 rows by default; pass limit to request a different number of rows.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "limit": {
+          "default": 50,
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        }
+      }
+    },
+    "tags": [
+      "publicreports",
+      "getleaderboardmodelproviderusage",
+      "limit"
+    ],
+    "searchBlob": "publicReports.getLeaderboardModelProviderUsage Read the public leaderboard of AI model usage broken down by inference provider over the last 30 complete UTC days, including token volume, cost, cache ratio, error rate, and each provider's share of a model. Returns the top 50 rows by default; pass limit to request a different number of rows. publicreports getleaderboardmodelproviderusage limit limit"
+  },
+  "publicReports.getLeaderboardModelUsage": {
+    "path": "publicReports.getLeaderboardModelUsage",
+    "kind": "query",
+    "summary": "Read the public daily model usage leaderboard for the last 30 complete UTC days, with token totals per model and coding mode. Returns the top 100 rows by default; pass limit to request a different number of rows.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "limit": {
+          "default": 100,
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        }
+      }
+    },
+    "tags": [
+      "publicreports",
+      "getleaderboardmodelusage",
+      "limit"
+    ],
+    "searchBlob": "publicReports.getLeaderboardModelUsage Read the public daily model usage leaderboard for the last 30 complete UTC days, with token totals per model and coding mode. Returns the top 100 rows by default; pass limit to request a different number of rows. publicreports getleaderboardmodelusage limit limit"
+  },
+  "publicReports.getLeaderboardProviderRace": {
+    "path": "publicReports.getLeaderboardProviderRace",
+    "kind": "query",
+    "summary": "Read the public provider race leaderboard of weekly token volume by model lab, showing open-weights versus proprietary labs and historical weeks. Returns the latest 2 complete weeks by default; pass weeks to request more history.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "weeks": {
+          "default": 2,
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        }
+      }
+    },
+    "tags": [
+      "publicreports",
+      "getleaderboardproviderrace",
+      "weeks"
+    ],
+    "searchBlob": "publicReports.getLeaderboardProviderRace Read the public provider race leaderboard of weekly token volume by model lab, showing open-weights versus proprietary labs and historical weeks. Returns the latest 2 complete weeks by default; pass weeks to request more history. publicreports getleaderboardproviderrace weeks weeks"
+  },
+  "publicReports.listOssSponsors": {
+    "path": "publicReports.listOssSponsors",
+    "kind": "query",
+    "summary": "List active open-source sponsors with their GitHub repository URL and sponsorship tier.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {}
+    },
+    "tags": [
+      "publicreports",
+      "listosssponsors"
+    ],
+    "searchBlob": "publicReports.listOssSponsors List active open-source sponsors with their GitHub repository URL and sponsorship tier. publicreports listosssponsors"
+  },
   "requestLogs.getDetails": {
     "path": "requestLogs.getDetails",
     "kind": "query",

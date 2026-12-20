@@ -317,6 +317,27 @@ describe('UTS MCP route authority', () => {
     }
   );
 
+  it.each([
+    { path: 'publicReports.getLeaderboardModelProviderUsage', input: {} },
+    { path: 'publicReports.getLeaderboardModelUsage', input: {} },
+    { path: 'publicReports.getLeaderboardProviderRace', input: {} },
+    { path: 'publicReports.listOssSponsors', input: undefined },
+  ])('binds an org invoke grant to the global public report $path', async ({ path, input }) => {
+    const exchange = vi.fn(async () => ['Bearer', 'delegated'].join(' '));
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ result: { data: [] } }));
+    await fetchCatalogCall({
+      row: catalog[path],
+      auth: { ...caller(exchange, true), organizationId },
+      input,
+      webBaseUrl,
+      fetchImpl,
+    });
+    expect(exchange).toHaveBeenCalledWith(path);
+    expect(new Headers(fetchImpl.mock.calls[0]?.[1]?.headers).get(ORGANIZATION_ID_HEADER)).toBe(
+      organizationId
+    );
+  });
+
   it.each([row('user.getMe'), { ...row('agentProfiles.create'), kind: 'mutation' as const }])(
     'preserves the retry delay for the typed pre-dispatch 503 on $path',
     async procedure => {

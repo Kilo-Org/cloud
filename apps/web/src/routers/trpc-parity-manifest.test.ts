@@ -58,10 +58,6 @@ const GRANDFATHERED_PENDING_WEB_API_ROUTES: Readonly<Record<string, true>> = {
   '/api/profile': true,
   '/api/profile/redeem-promocode': true,
   '/api/profile/usage': true,
-  '/api/public/leaderboard-model-provider-usage': true,
-  '/api/public/leaderboard-model-usage': true,
-  '/api/public/leaderboard-provider-race': true,
-  '/api/public/oss-sponsors': true,
   '/api/user': true,
   '/api/users/notifications': true,
 };

@@ -149,6 +149,7 @@ exist as an org-scoped mirror under `organizations`, for example
 - `personalReviewAgent`
 - `platformIntegrations`
 - `providerReview`
+- `publicReports`
 - `requestLogs`
 - `reviewMemory`
 - `securityAgent`

@@ -62,6 +62,7 @@ import { customRouterBenchmarksRouter } from '@/routers/custom-router-benchmarks
 import { agentBriefingRouter } from '@/routers/agent-briefing-router';
 import { computeBillingRouter } from '@/routers/compute-billing-router';
 import { customLlmDataConsentRouter } from '@/routers/custom-llm-data-consent-router';
+import { publicReportsRouter } from '@/routers/public-reports-router';
 export const rootRouter = createTRPCRouter({
   awsCompute: personalAwsComputeRouter,
   test: testRouter,
@@ -127,6 +128,7 @@ export const rootRouter = createTRPCRouter({
   agentBriefing: agentBriefingRouter,
   computeBilling: computeBillingRouter,
   customLlmDataConsent: customLlmDataConsentRouter,
+  publicReports: publicReportsRouter,
 });
 // export type definition of API
 export type RootRouter = typeof rootRouter;

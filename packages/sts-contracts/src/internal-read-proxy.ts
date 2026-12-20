@@ -108,7 +108,7 @@ export const INTERNAL_READ_PROXY_OPERATIONS = {
     'flags.dependents',
     'flags.scheduled_changes',
   ],
-  pylon: ['issues.search', 'issues.messages'],
+  pylon: ['issues.search', 'issues.get', 'issues.messages'],
 } as const satisfies Record<InternalReadProxyKnownService, readonly string[]>;
 export type InternalReadProxyOperation<
   S extends InternalReadProxyKnownService = InternalReadProxyKnownService,
@@ -168,6 +168,7 @@ export const INTERNAL_READ_PROXY_PATHS = {
   posthogFlagsDependents: '/v1/posthog/flags/dependents',
   posthogFlagsScheduledChanges: '/v1/posthog/flags/scheduled-changes',
   pylonIssuesSearch: '/v1/pylon/issues/search',
+  pylonIssuesGet: '/v1/pylon/issues/get',
   pylonIssuesMessages: '/v1/pylon/issues/messages',
 } as const;
 

@@ -49,6 +49,7 @@ import {
   type BriefingEstimate,
 } from '@kilocode/app-shared/agent-briefing';
 import {
+  briefingContexts,
   briefingContextSettings,
   assertBriefingSourcesAccessible,
   type BriefingReportRow,
@@ -702,19 +703,25 @@ type BriefingEligibility = {
  * with the code each check reports.
  */
 async function assertBriefingEligible(row: BriefingReportRow): Promise<BriefingEligibility> {
-  const { facts } = await assertBriefingSourcesAccessible(row);
+  const contexts = await briefingContexts(row.kilo_user_id);
+  const [sourcesResult, settingsResult, userResult] = await Promise.allSettled([
+    assertBriefingSourcesAccessible(row, { contexts }),
+    briefingContextSettings(row.kilo_user_id, row.organization_id, { contexts }),
+    db.select().from(kilocode_users).where(eq(kilocode_users.id, row.kilo_user_id)),
+  ]);
+  if (sourcesResult.status === 'rejected') throw sourcesResult.reason;
+  const { facts } = sourcesResult.value;
   if (!briefingHasActivity(facts.scorecard)) throw new Error('permission_unavailable');
-  const setting = await briefingContextSettings(row.kilo_user_id, row.organization_id);
+  if (settingsResult.status === 'rejected') throw settingsResult.reason;
+  const setting = settingsResult.value;
   const authorization = briefingAuthorizationSchema.parse(row.summary.authorization);
   if (!briefingAuthorizationMatches(setting, authorization))
     throw new Error('permission_unavailable');
   // A window closed (or a duration the remaining window cannot hold) before any
   // model request records no admission, and maps to no provider time limit below.
   if (Date.now() >= Date.parse(row.morning_end_at)) throw new Error('not_admitted');
-  const [user] = await db
-    .select()
-    .from(kilocode_users)
-    .where(eq(kilocode_users.id, row.kilo_user_id));
+  if (userResult.status === 'rejected') throw userResult.reason;
+  const [user] = userResult.value;
   if (!user) throw new Error('permission_unavailable');
   return { facts, authorization, user };
 }
@@ -889,11 +896,15 @@ export async function runBriefingSummary(reportId: string): Promise<void> {
       // a generation with stale authorization, so the stored authorization and the
       // live settings are required to match again after the slot is held, with the
       // codes these checks report before the claim.
-      const setting = await briefingContextSettings(row.kilo_user_id, row.organization_id);
-      const liveAuthorization = briefingAuthorizationSchema.parse(row.summary.authorization);
-      if (!briefingAuthorizationMatches(setting, liveAuthorization))
+      const contexts = await briefingContexts(row.kilo_user_id);
+      const [settingsResult, sourcesResult] = await Promise.allSettled([
+        briefingContextSettings(row.kilo_user_id, row.organization_id, { contexts }),
+        assertBriefingSourcesAccessible(row, { contexts, facts }),
+      ]);
+      if (settingsResult.status === 'rejected') throw settingsResult.reason;
+      if (!briefingAuthorizationMatches(settingsResult.value, authorization))
         throw new Error('permission_unavailable');
-      await assertBriefingSourcesAccessible(row);
+      if (sourcesResult.status === 'rejected') throw sourcesResult.reason;
     } catch (error) {
       const code = briefingAdmissionCode(error);
       if (CODE_DESCRIBES_ROW[code]) {
@@ -970,7 +981,7 @@ export async function runBriefingSummary(reportId: string): Promise<void> {
         deadlineMs,
         () => generationBilled(row.id, generationId)
       );
-      await assertBriefingSourcesAccessible(row);
+      await assertBriefingSourcesAccessible(row, { facts });
       const finishedAt = new Date().toISOString();
       await db
         .update(agent_briefing_snapshots)

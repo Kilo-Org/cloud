@@ -60,11 +60,11 @@ export async function briefingContexts(userId: string): Promise<BriefingContext[
 }
 export async function requireBriefingContext(
   userId: string,
-  organizationId?: string | null
+  organizationId?: string | null,
+  options?: { contexts?: readonly BriefingContext[] }
 ): Promise<BriefingContext> {
-  const context = (await briefingContexts(userId)).find(
-    value => value.organizationId === (organizationId ?? null)
-  );
+  const contexts = options?.contexts ?? (await briefingContexts(userId));
+  const context = contexts.find(value => value.organizationId === (organizationId ?? null));
   if (!context)
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Briefing context is no longer accessible' });
   return context;
@@ -198,14 +198,35 @@ export async function saveBriefingPreferences(
   });
   return getBriefingPreferences(userId, 'UTC', 'en', tenant);
 }
-export async function briefingContextSettings(userId: string, organizationId?: string | null) {
-  const preferences = await getBriefingPreferences(userId);
-  const setting = preferences.contexts.find(
-    value => value.context.organizationId === (organizationId ?? null)
-  );
-  if (!setting)
+export async function briefingContextSettings(
+  userId: string,
+  organizationId?: string | null,
+  options?: { contexts?: readonly BriefingContext[] }
+) {
+  const [contexts, settings] = await Promise.all([
+    options?.contexts ?? briefingContexts(userId),
+    db
+      .select()
+      .from(agent_briefing_context_preferences)
+      .where(
+        and(
+          eq(agent_briefing_context_preferences.kilo_user_id, userId),
+          eq(agent_briefing_context_preferences.context_key, organizationId ?? 'personal')
+        )
+      ),
+  ]);
+  const context = contexts.find(value => value.organizationId === (organizationId ?? null));
+  if (!context)
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Briefing context is no longer accessible' });
-  return setting;
+  const setting = settings[0];
+  return {
+    context,
+    enabled: setting?.enabled ?? false,
+    model: setting?.model ?? DEFAULT_BRIEFING_MODEL,
+    maxDurationSeconds: setting?.max_duration_seconds ?? DEFAULT_BRIEFING_MAX_DURATION_SECONDS,
+    maxSpendMicrodollars:
+      setting?.max_spend_microdollars ?? DEFAULT_BRIEFING_MAX_SPEND_MICRODOLLARS,
+  };
 }
 type SourceSession = Pick<
   typeof cli_sessions_v2.$inferSelect,
@@ -255,11 +276,18 @@ function sourcesRemainAccessible(
   });
 }
 
-export async function assertBriefingSourcesAccessible(row: BriefingReportRow) {
-  const context = await requireBriefingContext(row.kilo_user_id, row.organization_id);
+export async function assertBriefingSourcesAccessible(
+  row: BriefingReportRow,
+  options?: { contexts?: readonly BriefingContext[]; facts?: BriefingFacts }
+) {
+  const context = await requireBriefingContext(
+    row.kilo_user_id,
+    row.organization_id,
+    options?.contexts ? { contexts: options.contexts } : undefined
+  );
   if (context.id !== row.context_key)
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Briefing context is no longer accessible' });
-  const facts = briefingFactsSchema.parse(row.facts);
+  const facts = options?.facts ?? briefingFactsSchema.parse(row.facts);
   const ids = briefingSourceIds(facts);
   const sessions = await sourceSessionsById(row.kilo_user_id, ids);
   if (!sourcesRemainAccessible(row, ids, sessions))

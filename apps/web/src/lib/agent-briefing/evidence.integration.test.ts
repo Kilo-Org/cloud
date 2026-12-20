@@ -19,9 +19,16 @@ import type { UsageAccountingResult } from '@kilocode/web-shared/lib/ai-gateway/
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { sweepAgentBriefings, generatePendingAgentBriefings } from './sweep';
 import { reconcileBriefingCharge, runBriefingSummary, SUMMARY_MAX_ATTEMPTS } from './summary';
-import { briefingFactsSchema, buildBriefingSnapshot, collectBriefingSnapshot } from './evidence';
+import {
+  briefingFactsSchema,
+  buildBriefingSnapshot,
+  collectBriefingSnapshot,
+  type BriefingFacts,
+} from './evidence';
 import { agentBriefingRouter } from '@/routers/agent-briefing-router';
 import * as briefingStore from './store';
+import type { BriefingReportRow } from './store';
+import type { BriefingContext } from '@kilocode/app-shared/agent-briefing';
 
 jest.mock('@kilocode/web-shared/lib/notifications-worker-client', () => ({
   dispatchAgentBriefingPush: jest.fn().mockResolvedValue(false),
@@ -55,19 +62,55 @@ jest.mock('./store', () => {
   const state = {
     transientPostClaimError: null as Error | null,
     transientArmed: false,
+    settingsCalls: [] as { hasContexts: boolean }[],
+    sourceCalls: [] as { hasContexts: boolean; hasFacts: boolean }[],
+    blockSettingsFromCall: null as number | null,
+    settingsGate: null as Promise<void> | null,
+    onSettingsBlocked: null as (() => void) | null,
   };
   (globalThis as unknown as { __briefingStoreMock: typeof state }).__briefingStoreMock = state;
   return {
     ...actual,
-    briefingContextSettings: (userId: string, organizationId?: string | null) => {
-      const { transientPostClaimError: error, transientArmed: armed } = (
-        globalThis as unknown as { __briefingStoreMock: typeof state }
-      ).__briefingStoreMock;
-      if (error && armed) {
-        state.transientArmed = false;
-        return Promise.reject(error);
+    briefingContextSettings: (
+      userId: string,
+      organizationId?: string | null,
+      options?: { contexts?: readonly BriefingContext[] }
+    ) => {
+      const callIndex = state.settingsCalls.length;
+      state.settingsCalls.push({ hasContexts: options?.contexts !== undefined });
+      const run = () => {
+        const { transientPostClaimError: error, transientArmed: armed } = (
+          globalThis as unknown as { __briefingStoreMock: typeof state }
+        ).__briefingStoreMock;
+        if (error && armed) {
+          state.transientArmed = false;
+          return Promise.reject(error);
+        }
+        return actual.briefingContextSettings(userId, organizationId, options);
+      };
+      if (
+        state.settingsGate &&
+        state.blockSettingsFromCall !== null &&
+        callIndex >= state.blockSettingsFromCall
+      ) {
+        const gate = state.settingsGate;
+        state.onSettingsBlocked?.();
+        return gate.then(run);
       }
-      return actual.briefingContextSettings(userId, organizationId);
+      return run();
+    },
+    assertBriefingSourcesAccessible: (
+      row: BriefingReportRow,
+      options?: {
+        contexts?: readonly BriefingContext[];
+        facts?: BriefingFacts;
+      }
+    ) => {
+      state.sourceCalls.push({
+        hasContexts: options?.contexts !== undefined,
+        hasFacts: options?.facts !== undefined,
+      });
+      return actual.assertBriefingSourcesAccessible(row, options);
     },
   };
 });
@@ -973,6 +1016,71 @@ it('releases a claimed slot and retries when the post-claim check fails transien
   expect(finished?.summary.status).toBe('ready');
   expect(finished?.summary.text).toBe('Recovered summary.');
   expect(finished?.generation_id).not.toBeNull();
+});
+
+it('reuses loaded contexts per admission phase and runs post-claim checks concurrently', async () => {
+  const { now } = await scheduled();
+  await sweepAgentBriefings(now);
+  const [row] = await db.select().from(agent_briefing_snapshots);
+  if (!row) throw new Error('No captured snapshot');
+  const state = (
+    globalThis as typeof globalThis & {
+      __briefingStoreMock?: {
+        settingsCalls: { hasContexts: boolean }[];
+        sourceCalls: { hasContexts: boolean; hasFacts: boolean }[];
+        blockSettingsFromCall: number | null;
+        settingsGate: Promise<void> | null;
+        onSettingsBlocked: (() => void) | null;
+      };
+    }
+  ).__briefingStoreMock;
+  if (!state) throw new Error('Missing store mock state');
+  state.settingsCalls.length = 0;
+  state.sourceCalls.length = 0;
+  let releaseGate = () => {};
+  const gate = new Promise<void>(resolve => {
+    releaseGate = resolve;
+  });
+  let enteredBlocked = false;
+  state.blockSettingsFromCall = 1;
+  state.settingsGate = gate;
+  state.onSettingsBlocked = () => {
+    enteredBlocked = true;
+  };
+  const fetcher = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(Response.json({ choices: [{ message: { content: 'Summary.' } }] }));
+  const select = jest.spyOn(db, 'select');
+  let run: Promise<void> | undefined;
+  try {
+    run = runBriefingSummary(row.id);
+    await Promise.race([
+      (async () => {
+        while (!enteredBlocked) await new Promise<void>(resolve => setImmediate(resolve));
+      })(),
+      run,
+    ]);
+    expect(enteredBlocked).toBe(true);
+    expect(state.settingsCalls).toHaveLength(2);
+    expect(state.sourceCalls).toHaveLength(2);
+    releaseGate();
+    await run;
+    expect(fetcher).toHaveBeenCalled();
+    expect(state.settingsCalls.every(call => call.hasContexts)).toBe(true);
+    expect(state.sourceCalls).toEqual([
+      { hasContexts: true, hasFacts: false },
+      { hasContexts: true, hasFacts: true },
+      { hasContexts: false, hasFacts: true },
+    ]);
+    expect(select).toHaveBeenCalledTimes(11);
+  } finally {
+    releaseGate();
+    state.blockSettingsFromCall = null;
+    state.settingsGate = null;
+    state.onSettingsBlocked = null;
+    select.mockRestore();
+    await run?.catch(() => {});
+  }
 });
 
 // While both pool slots are busy, a due row must not pay for the admission work

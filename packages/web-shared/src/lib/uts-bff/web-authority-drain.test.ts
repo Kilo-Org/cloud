@@ -9,7 +9,7 @@ import {
   jest,
 } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
-import { inArray } from 'drizzle-orm';
+import { inArray, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { UTS_AUTHORITY_SCOPE } from '@kilocode/uts-contracts';
@@ -28,7 +28,14 @@ const issuer = 'http://127.0.0.1:8800';
 describe('the authority drain claim', () => {
   function compile(statement: SQL) {
     const query = new PgDialect().sqlToQuery(statement);
-    return { sql: query.sql.replace(/\s+/g, ' ').trim(), params: query.params };
+    return {
+      sql: query.sql
+        .replace(/--[^\n]*/g, '')
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/\s+/g, ' ')
+        .trim(),
+      params: query.params,
+    };
   }
 
   async function captureStatements(run: () => Promise<void>, dueRows: unknown[] = []) {
@@ -72,6 +79,7 @@ describe('the authority drain claim', () => {
     );
     expect(dueQuery).toBeDefined();
     expect(dueQuery!.sql).toContain('due_row.dead_reason IS NULL AND due_row.due_at <= now()');
+    expect(dueQuery!.sql).not.toContain('NOT EXISTS');
     expect(dueQuery!.sql).toMatch(/ORDER BY due_row\.due_at, due_row\.operation_id LIMIT \$\d+/);
     expect(dueQuery!.params).toContain(WEB_AUTHORITY_BATCH_SIZE * 8);
     const nextDueQuery = statements.find(
@@ -82,6 +90,17 @@ describe('the authority drain claim', () => {
     expect(nextDueQuery).toBeDefined();
     const last = rows[rows.length - 1]!;
     expect(nextDueQuery!.params).toEqual(expect.arrayContaining([last.due_at, last.operation_id]));
+    const priorityQuery = statements.find(statement =>
+      statement.sql.startsWith('SELECT priority_row.stream, priority_row.subject')
+    );
+    expect(priorityQuery).toBeDefined();
+    expect(priorityQuery!.sql).toContain("priority_row.kind = 'revoke'");
+    expect(priorityQuery!.sql).not.toContain('security_effect');
+    expect(priorityQuery!.sql).not.toContain('credential-removal');
+    expect(priorityQuery!.sql).not.toContain('NOT EXISTS');
+    expect(priorityQuery!.sql).toMatch(
+      /ORDER BY priority_row\.due_at, priority_row\.operation_id LIMIT \$\d+/
+    );
     const candidateQuery = statements.find(statement =>
       statement.sql.includes('ORDER BY candidate.urgent DESC')
     );
@@ -108,6 +127,17 @@ describe('the authority drain claim', () => {
         values: dueQuery!.params,
       });
       expect(JSON.stringify(plan.rows)).toContain('uts_web_authority_outbox_due_idx');
+      const priorityQuery = statements.find(statement =>
+        statement.sql.startsWith('SELECT priority_row.stream, priority_row.subject')
+      );
+      expect(priorityQuery).toBeDefined();
+      const priorityPlan = await client.query({
+        text: `EXPLAIN (FORMAT JSON) ${priorityQuery!.sql}`,
+        values: priorityQuery!.params,
+      });
+      expect(JSON.stringify(priorityPlan.rows)).toContain(
+        'uts_web_authority_outbox_urgent_due_idx'
+      );
     } finally {
       await client.query('ROLLBACK').catch(() => {});
       client.release();
@@ -124,6 +154,7 @@ describe('the authority drain claim', () => {
       statement.sql.includes('ORDER BY candidate.urgent DESC')
     );
     expect(candidateQuery).toBeDefined();
+    expect(candidateQuery!.sql).not.toContain('--');
     expect(candidateQuery!.sql).toContain('candidate.operation_id IN');
     expect(candidateQuery!.sql).toContain(
       `(q.stream, q.subject) IN (SELECT stream, subject FROM "web_uts_authority"."uts_web_authority_outbox" WHERE operation_id IN`
@@ -146,7 +177,7 @@ describe('the authority drain claim against Postgres', () => {
   });
 
   beforeEach(async () => {
-    await db.delete(uts_web_authority_outbox);
+    await db.delete(uts_web_authority_outbox).where(sql`true`);
   });
 
   afterEach(async () => {
@@ -199,13 +230,61 @@ describe('the authority drain claim against Postgres', () => {
     const blocked = `blocked-${randomUUID()}`;
     const ready = `ready-${randomUUID()}`;
     const readyOperation = randomUUID();
-    await seedSubject(blocked, 200, [
+    const blockedRows = WEB_AUTHORITY_BATCH_SIZE * 8 * 8 + 1;
+    await seedSubject(blocked, blockedRows + 1, [
       { version: 1, dueAt: future(60) },
-      ...Array.from({ length: WEB_AUTHORITY_BATCH_SIZE * 8 }, (_, index) => ({
+      ...Array.from({ length: blockedRows }, (_, index) => ({
         version: index + 2,
         dueAt: past(30),
       })),
     ]);
+    await seedSubject(ready, 1, [{ id: readyOperation, version: 1, dueAt: past(5) }]);
+
+    const delivered: string[] = [];
+    const result = await drainWebAuthority({
+      send: async row => {
+        delivered.push(row.operation_id);
+        return { state: 'done' };
+      },
+    });
+
+    expect(result).toMatchObject({ enabled: true, claimed: 1, done: 1 });
+    expect(delivered).toEqual([readyOperation]);
+  });
+
+  it('keeps later subjects claimable behind a full window of blocked subjects', async () => {
+    const blockedSubjects = Array.from(
+      { length: WEB_AUTHORITY_BATCH_SIZE * 8 * 8 + 1 },
+      (_, index) => `blocked-many-${index}-${randomUUID()}`
+    );
+    for (const subject of blockedSubjects) subjects.add(subject);
+    await db
+      .insert(uts_web_authority_versions)
+      .values(blockedSubjects.map(subject => ({ stream: 'user', subject, source_version: 2 })));
+    await db.insert(uts_web_authority_outbox).values(
+      blockedSubjects.flatMap(subject => [
+        {
+          operation_id: randomUUID(),
+          stream: 'user',
+          subject,
+          source_version: 1,
+          kind: 'email',
+          body: {},
+          due_at: future(60),
+        },
+        {
+          operation_id: randomUUID(),
+          stream: 'user',
+          subject,
+          source_version: 2,
+          kind: 'email',
+          body: {},
+          due_at: past(30),
+        },
+      ])
+    );
+    const ready = `ready-${randomUUID()}`;
+    const readyOperation = randomUUID();
     await seedSubject(ready, 1, [{ id: readyOperation, version: 1, dueAt: past(5) }]);
 
     const delivered: string[] = [];
@@ -361,6 +440,126 @@ describe('the authority drain claim against Postgres', () => {
     });
     expect(urgentOperations.every(operation => delivered.includes(operation))).toBe(true);
     expect(delivered.filter(operation => normalOperations.includes(operation))).toHaveLength(
+      WEB_AUTHORITY_BATCH_SIZE - urgentOperations.length
+    );
+  });
+
+  it('keeps urgent revokes ahead of a full older due window', async () => {
+    const normalSubjects = Array.from({ length: WEB_AUTHORITY_BATCH_SIZE * 8 }, (_, index) => {
+      const subject = `normal-${index}-${randomUUID()}`;
+      subjects.add(subject);
+      return {
+        operation: randomUUID(),
+        subject,
+        dueAt: past(100 + index),
+      };
+    });
+    await db.insert(uts_web_authority_versions).values(
+      normalSubjects.map(row => ({
+        stream: 'user',
+        subject: row.subject,
+        source_version: 1,
+      }))
+    );
+    await db.insert(uts_web_authority_outbox).values(
+      normalSubjects.map(row => ({
+        operation_id: row.operation,
+        stream: 'user',
+        subject: row.subject,
+        source_version: 1,
+        kind: 'email',
+        body: {},
+        due_at: row.dueAt,
+      }))
+    );
+    const urgentOperations: string[] = [];
+    for (let index = 0; index < 4; index++) {
+      const operation = randomUUID();
+      urgentOperations.push(operation);
+      await seedSubject(`urgent-${index}-${randomUUID()}`, 1, [
+        {
+          id: operation,
+          version: 1,
+          dueAt: past(1 + index),
+          kind: 'revoke',
+          body: { actor: 'system:test', reason: 'account_deleted' },
+        },
+      ]);
+    }
+
+    const delivered: string[] = [];
+    const result = await drainWebAuthority({
+      send: async row => {
+        delivered.push(row.operation_id);
+        return { state: 'done' };
+      },
+    });
+
+    expect(result).toMatchObject({
+      enabled: true,
+      claimed: WEB_AUTHORITY_BATCH_SIZE,
+      done: WEB_AUTHORITY_BATCH_SIZE,
+    });
+    expect(urgentOperations.every(operation => delivered.includes(operation))).toBe(true);
+    expect(normalSubjects.filter(row => delivered.includes(row.operation))).toHaveLength(
+      WEB_AUTHORITY_BATCH_SIZE - urgentOperations.length
+    );
+  });
+
+  it('keeps urgent revokes ahead of older security effects', async () => {
+    const securitySubjects = Array.from({ length: WEB_AUTHORITY_BATCH_SIZE * 8 }, (_, index) => {
+      const subject = `security-${index}-${randomUUID()}`;
+      subjects.add(subject);
+      return { operation: randomUUID(), subject, dueAt: past(100 + index) };
+    });
+    await db.insert(uts_web_authority_versions).values(
+      securitySubjects.map(row => ({
+        stream: 'user',
+        subject: row.subject,
+        source_version: 1,
+      }))
+    );
+    await db.insert(uts_web_authority_outbox).values(
+      securitySubjects.map(row => ({
+        operation_id: row.operation,
+        stream: 'user',
+        subject: row.subject,
+        source_version: 1,
+        kind: 'credential-removal',
+        body: {},
+        due_at: row.dueAt,
+      }))
+    );
+    const urgentOperations: string[] = [];
+    for (let index = 0; index < 4; index++) {
+      const operation = randomUUID();
+      urgentOperations.push(operation);
+      await seedSubject(`urgent-${index}-${randomUUID()}`, 1, [
+        {
+          id: operation,
+          version: 1,
+          dueAt: past(1 + index),
+          kind: 'revoke',
+          body: { actor: 'system:test', reason: 'account_deleted' },
+        },
+      ]);
+    }
+
+    const delivered: string[] = [];
+    const result = await drainWebAuthority({
+      send: async row => {
+        delivered.push(row.operation_id);
+        return { state: 'done' };
+      },
+    });
+
+    expect(result).toMatchObject({
+      enabled: true,
+      claimed: WEB_AUTHORITY_BATCH_SIZE,
+      done: WEB_AUTHORITY_BATCH_SIZE,
+    });
+    expect(urgentOperations.every(operation => delivered.includes(operation))).toBe(true);
+    expect(securitySubjects.filter(row => delivered.includes(row.operation))).toHaveLength(
       WEB_AUTHORITY_BATCH_SIZE - urgentOperations.length
     );
   });

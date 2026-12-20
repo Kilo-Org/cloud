@@ -25,9 +25,13 @@ import {
 import { z } from 'zod';
 
 export const WEB_AUTHORITY_BATCH_SIZE = 16;
-/** Bounded due-index rows inspected before applying per-subject authority rules. */
+/** Bounded due-index rows inspected per claim window before choosing subjects. */
 const WEB_AUTHORITY_CLAIM_WINDOW = WEB_AUTHORITY_BATCH_SIZE * 8;
-/** Cap on due-index windows read by one claim, so blocked subjects cannot make it unbounded. */
+/**
+ * Cap on due-index windows that yield claimed work in one pass. A bounded page containing only
+ * blocked or already-seen subjects is skipped without consuming it, so blocked head rows cannot
+ * starve later work.
+ */
 const WEB_AUTHORITY_CLAIM_MAX_WINDOWS = 8;
 /** Ceiling for any one durable retry delay, upstream-supplied or computed. */
 const MAX_RETRY_DELAY_SECONDS = 3600;
@@ -60,7 +64,9 @@ export type WebAuthorityScope =
  * decides whether an older row still holds its subject back: a straggler is
  * written after the discard ran, so it must never gate a later event.
  */
-export function retiredWebAuthorityRow(alias: 'q' | 'previous' | 'retired' | 'due_row') {
+export function retiredWebAuthorityRow(
+  alias: 'q' | 'previous' | 'retired' | 'due_row' | 'priority_row'
+) {
   return sql`(${sql.identifier(alias)}.stream = 'organization' OR ${sql.identifier(alias)}.kind IN ('membership', 'sso-organization'))`;
 }
 
@@ -256,35 +262,61 @@ async function settleMailboxConflict(row: ClaimedRow, leaseId: string, retryDela
   });
 }
 
+type AuthorityRowAlias = 'q' | 'due_row' | 'priority_row';
+
+function urgentWebAuthorityRow(alias: AuthorityRowAlias) {
+  const q = sql.raw(alias);
+  return sql`${q}.kind = 'revoke' AND coalesce(${q}.body->>'reason' IN ('account_deleted', 'access_block'), false)`;
+}
+
+function authorityLane(alias: AuthorityRowAlias) {
+  const q = sql.raw(alias);
+  return {
+    urgent: sql`(${urgentWebAuthorityRow(alias)})`,
+    securityEffect: sql`(${q}.stream = 'user' AND (
+      (${q}.kind = 'revoke' AND coalesce(${q}.body->>'reason' IN ('account_recovery', 'account_reset'), false))
+      OR ${q}.kind IN ('credential-removal', 'credential-reset', 'workos-relink', 'end-browser-sessions', 'end-device-sessions', 'revoke-api-credentials', 'membership-removed')
+    ))`,
+  };
+}
+
+/**
+ * A row is held back while an earlier non-retired version of its subject still gates it. The
+ * per-lane rules match the ordering in `authorityCandidates`.
+ */
+function authorityHasNoBlockingPredecessor(alias: AuthorityRowAlias) {
+  const q = sql.raw(alias);
+  const lane = authorityLane(alias);
+  return sql`NOT EXISTS (
+    SELECT 1 FROM ${uts_web_authority_outbox} previous
+    WHERE previous.stream = ${q}.stream AND previous.subject = ${q}.subject
+      AND previous.source_version < ${q}.source_version
+      AND NOT ${retiredWebAuthorityRow('previous')}
+      AND (previous.dead_reason IS NULL OR (${webAccountCopyEnabled()} AND ${q}.kind = 'unblock'
+        AND previous.kind = 'revoke' AND previous.body->>'reason' = 'access_block'))
+      AND CASE WHEN ${lane.urgent} THEN
+        previous.kind = 'revoke' AND previous.body->>'reason' IN ('account_deleted', 'access_block')
+      WHEN ${lane.securityEffect} THEN NOT (
+        previous.kind = 'email' AND previous.body @> '{"move":{"kind":"unconfirmed"}}'::jsonb
+        AND previous.attempts > 0 AND previous.lease_id IS NULL
+      ) ELSE true END
+  )`;
+}
+
 function authorityCandidates(subjects: SQL) {
+  const lane = authorityLane('q');
   return sql`
     SELECT DISTINCT ON (q.stream, q.subject) q.stream, q.subject, q.operation_id, q.due_at,
       lane.urgent
     FROM ${uts_web_authority_outbox} q
     CROSS JOIN LATERAL (SELECT
-      q.kind = 'revoke' AND coalesce(q.body->>'reason' IN ('account_deleted', 'access_block'), false) AS urgent,
-      q.stream = 'user' AND (
-        (q.kind = 'revoke' AND coalesce(q.body->>'reason' IN ('account_recovery', 'account_reset'), false))
-        OR q.kind IN ('credential-removal', 'credential-reset', 'workos-relink', 'end-browser-sessions', 'end-device-sessions', 'revoke-api-credentials', 'membership-removed')
-      ) AS security_effect
+      ${lane.urgent} AS urgent,
+      ${lane.securityEffect} AS security_effect
     ) lane
     WHERE ${subjects} AND q.dead_reason IS NULL
       AND NOT ${retiredWebAuthorityRow('q')}
       AND (q.due_at <= now() OR (lane.security_effect AND q.lease_id IS NOT NULL))
-      AND NOT EXISTS (
-        SELECT 1 FROM ${uts_web_authority_outbox} previous
-        WHERE previous.stream = q.stream AND previous.subject = q.subject
-          AND previous.source_version < q.source_version
-          AND NOT ${retiredWebAuthorityRow('previous')}
-          AND (previous.dead_reason IS NULL OR (${webAccountCopyEnabled()} AND q.kind = 'unblock'
-            AND previous.kind = 'revoke' AND previous.body->>'reason' = 'access_block'))
-          AND CASE WHEN lane.urgent THEN
-            previous.kind = 'revoke' AND previous.body->>'reason' IN ('account_deleted', 'access_block')
-          WHEN lane.security_effect THEN NOT (
-            previous.kind = 'email' AND previous.body @> '{"move":{"kind":"unconfirmed"}}'::jsonb
-            AND previous.attempts > 0 AND previous.lease_id IS NULL
-          ) ELSE true END
-      )
+      AND ${authorityHasNoBlockingPredecessor('q')}
     -- An in-flight security effect reserves this lane until it settles or is reclaimed.
     ORDER BY q.stream, q.subject, lane.urgent DESC, lane.security_effect DESC, q.source_version
   `;
@@ -378,44 +410,63 @@ async function claim(leaseId: string, operationIds?: readonly string[]): Promise
 
     const claimed: ClaimedRow[] = [];
     const seenSubjects = new Set<string>();
-    let cursor: DueClaimCursor | null = null;
-    for (
-      let window = 0;
-      window < WEB_AUTHORITY_CLAIM_MAX_WINDOWS && claimed.length < WEB_AUTHORITY_BATCH_SIZE;
-      window++
-    ) {
-      const page: { rows: DueClaimRow[] } = await tx.execute<DueClaimRow>(sql`
-        SELECT due_row.stream, due_row.subject, due_row.due_at::text AS due_at,
-          due_row.operation_id
-        FROM ${uts_web_authority_outbox} due_row
-        WHERE due_row.dead_reason IS NULL AND due_row.due_at <= now()
-          AND NOT ${retiredWebAuthorityRow('due_row')}
-          ${
-            cursor
-              ? sql`AND (due_row.due_at, due_row.operation_id) >
-                  (${cursor.due_at}::timestamptz, ${cursor.operation_id}::uuid)`
-              : sql``
-          }
-        ORDER BY due_row.due_at, due_row.operation_id
-        LIMIT ${WEB_AUTHORITY_CLAIM_WINDOW}
-      `);
-      const rows = page.rows;
-      if (rows.length === 0) break;
-      const last = rows[rows.length - 1]!;
-      cursor = { due_at: last.due_at, operation_id: last.operation_id };
-      const pageSubjects: ClaimedSubject[] = [];
-      for (const row of rows) {
-        const key = `${row.stream}\u0000${row.subject}`;
-        if (seenSubjects.has(key)) continue;
-        seenSubjects.add(key);
-        pageSubjects.push({ stream: row.stream, subject: row.subject });
+    const claimDueWindows = async (urgentOnly: boolean) => {
+      const alias: AuthorityRowAlias = urgentOnly ? 'priority_row' : 'due_row';
+      const row = sql.raw(alias);
+      // `urgentOnly` matches the partial urgent due index, so the scan stays bounded even when a
+      // large normal backlog sits ahead of urgent revokes. Per-subject eligibility is applied by
+      // `claimSubjects` after the bounded page, never as a filter in this index scan.
+      const urgentFilter = urgentOnly ? sql`AND ${urgentWebAuthorityRow(alias)}` : sql``;
+      let cursor: DueClaimCursor | null = null;
+      let claimedWindows = 0;
+      while (
+        claimedWindows < WEB_AUTHORITY_CLAIM_MAX_WINDOWS &&
+        claimed.length < WEB_AUTHORITY_BATCH_SIZE
+      ) {
+        const page: { rows: DueClaimRow[] } = await tx.execute<DueClaimRow>(sql`
+          SELECT ${row}.stream, ${row}.subject, ${row}.due_at::text AS due_at,
+            ${row}.operation_id
+          FROM ${uts_web_authority_outbox} ${row}
+          WHERE ${row}.dead_reason IS NULL AND ${row}.due_at <= now()
+            AND NOT ${retiredWebAuthorityRow(alias)}
+            ${urgentFilter}
+            ${
+              cursor
+                ? sql`AND (${row}.due_at, ${row}.operation_id) >
+                    (${cursor.due_at}::timestamptz, ${cursor.operation_id}::uuid)`
+                : sql``
+            }
+          ORDER BY ${row}.due_at, ${row}.operation_id
+          LIMIT ${WEB_AUTHORITY_CLAIM_WINDOW}
+        `);
+        const rows = page.rows;
+        if (rows.length === 0) break;
+        const last = rows[rows.length - 1];
+        if (!last) break;
+        cursor = { due_at: last.due_at, operation_id: last.operation_id };
+        const claimedBefore = claimed.length;
+        const pageSubjects: ClaimedSubject[] = [];
+        for (const row of rows) {
+          const key = `${row.stream}\u0000${row.subject}`;
+          if (seenSubjects.has(key)) continue;
+          seenSubjects.add(key);
+          pageSubjects.push({ stream: row.stream, subject: row.subject });
+        }
+        if (pageSubjects.length > 0) {
+          const subjects = preselectedSubjectsSql(pageSubjects);
+          claimed.push(
+            ...(await claimSubjects(subjects, WEB_AUTHORITY_BATCH_SIZE - claimed.length))
+          );
+        }
+        if (claimed.length > claimedBefore) claimedWindows++;
+        if (rows.length < WEB_AUTHORITY_CLAIM_WINDOW) break;
       }
-      if (pageSubjects.length > 0) {
-        const subjects = preselectedSubjectsSql(pageSubjects);
-        claimed.push(...(await claimSubjects(subjects, WEB_AUTHORITY_BATCH_SIZE - claimed.length)));
-      }
-      if (rows.length < WEB_AUTHORITY_CLAIM_WINDOW) break;
-    }
+    };
+
+    // Urgent revokes use their own index-backed due windows so older normal or security-effect
+    // work cannot fill the batch ahead of them, regardless of how far back that backlog reaches.
+    await claimDueWindows(true);
+    if (claimed.length < WEB_AUTHORITY_BATCH_SIZE) await claimDueWindows(false);
     return claimed;
   });
 }

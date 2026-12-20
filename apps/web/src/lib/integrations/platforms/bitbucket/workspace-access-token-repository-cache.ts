@@ -134,13 +134,10 @@ async function loadIntegration(
     includeRepositoryCount?: boolean;
   } = {}
 ) {
-  const repositoryCountGates = [
-    sql`${platform_integrations.integration_status} = ${INTEGRATION_STATUS.ACTIVE}`,
-    sql`${platform_integrations.auth_invalid_at} is null`,
-    sql`${platform_integrations.platform_installation_id} is null`,
-    sql`not (coalesce(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_DISCONNECTING_KEY})`,
-    sql`${platform_access_token_credentials.id} is not null`,
-  ];
+  // Mirror the parseIntegration cache gates: cache reads only require a matched
+  // credential and matching expected identity, even for reconnect_required rows
+  // that retain the last successful cache.
+  const repositoryCountGates = [sql`${platform_access_token_credentials.id} is not null`];
   if (options.expectedWorkspaceSlug !== undefined) {
     repositoryCountGates.push(
       sql`lower(${platform_integrations.platform_account_login}) = ${options.expectedWorkspaceSlug}`

@@ -442,6 +442,29 @@ describe('Bitbucket parsed repository cache unit behavior', () => {
     }
   });
 
+  it('never projects repositories for invalidated integrations with a warm cache', async () => {
+    const integration = await insertIntegration(organization.id, user.id);
+    setCachedBitbucketRepositories(cacheKey({ integrationId: integration.id }), parsedValue());
+    await db
+      .update(platform_integrations)
+      .set({
+        auth_invalid_at: '2026-06-24T09:00:00.000Z',
+        auth_invalid_reason: 'provider_rejected',
+      })
+      .where(eq(platform_integrations.id, integration.id));
+    const selectSpy = jest.spyOn(db, 'select');
+    try {
+      await expect(getBitbucketWorkspaceAccessTokenStatus(organization.id)).resolves.toMatchObject({
+        status: 'reconnect_required',
+        repositoryCache: { status: 'available' },
+      });
+
+      assertNoRepositoryProjection(selectSpy.mock.calls);
+    } finally {
+      selectSpy.mockRestore();
+    }
+  });
+
   it('never projects repositories on slug-mismatch snapshots or mismatched integration reads', async () => {
     await insertIntegration(organization.id, user.id);
     const selectSpy = jest.spyOn(db, 'select');

@@ -93,10 +93,10 @@ function manifestContains(
   key: string,
   value: string
 ): SQL {
-  return sql`EXISTS (
-    SELECT 1 FROM jsonb_array_elements(${column}) AS entry
-    WHERE entry->>${key} = ${value}
-  )`;
+  // JSONB containment so the partial GIN index on session_manifest serves the lookup. A manifest
+  // that is empty or not an array does not contain the probe and evaluates to false.
+  const probe = JSON.stringify([{ [key]: value }]);
+  return sql`${column} @> ${probe}::jsonb`;
 }
 
 /** The worktree scope a membership check applies to: personal or one live organization. */

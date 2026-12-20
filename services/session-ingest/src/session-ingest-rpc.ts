@@ -170,6 +170,7 @@ import {
   lockWorktreeManifests,
   readWorktreeSessionManifest,
   removeDeletedSessionsFromManifests,
+  sessionManifestContainsSession,
 } from './services/worktree-session-manifest';
 import {
   isRetryableDeleteConflict,
@@ -1985,10 +1986,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
           eq(cloud_agent_worktrees.kilo_user_id, params.kiloUserId),
           isNull(cloud_agent_worktrees.deletion_started_at),
           isNull(cloud_agent_worktrees.deletion_completed_at),
-          sql`EXISTS (
-            SELECT 1 FROM jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS entry
-            WHERE entry->>'sessionId' = ${params.kiloSessionId}
-          )`,
+          sessionManifestContainsSession('sessionId', params.kiloSessionId),
           params.organizationId === undefined
             ? activeOrganizationAccessSql(cloud_agent_worktrees.organization_id, params.kiloUserId)
             : params.organizationId === null

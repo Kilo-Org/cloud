@@ -4,7 +4,7 @@ import {
   worktreeSessionManifestEntrySchema,
   type WorktreeSessionManifestEntry,
 } from '@kilocode/session-ingest-contracts';
-import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 
 import type { WorktreeTransaction } from './worktree-deletion.js';
@@ -47,6 +47,19 @@ export function removeWorktreeSessionManifestSessions(
 ): WorktreeSessionManifestEntry[] {
   const removed = new Set(sessionIds);
   return entries.filter(entry => !removed.has(entry.sessionId));
+}
+
+/**
+ * Whether a live workspace manifest carries a chat with the given field value. Written as JSONB
+ * containment so the partial GIN index on session_manifest serves the lookup. A manifest that is
+ * empty or not an array simply does not contain the probe and evaluates to false.
+ */
+export function sessionManifestContainsSession(
+  field: 'sessionId' | 'cloudAgentSessionId',
+  value: string
+): SQL {
+  const probe = JSON.stringify([{ [field]: value }]);
+  return sql`${cloud_agent_worktrees.session_manifest} @> ${probe}::jsonb`;
 }
 
 /** One row an ownership delete removed, named by its session and workspace. */
@@ -134,10 +147,7 @@ export async function findHostedSessionBinding(
         eq(cloud_agent_worktrees.kilo_user_id, params.kiloUserId),
         isNull(cloud_agent_worktrees.deletion_started_at),
         isNull(cloud_agent_worktrees.deletion_completed_at),
-        sql`EXISTS (
-          SELECT 1 FROM jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS entry
-          WHERE entry->>'sessionId' = ${params.kiloSessionId}
-        )`
+        sessionManifestContainsSession('sessionId', params.kiloSessionId)
       )
     )
     .limit(1);
@@ -176,10 +186,7 @@ export async function findHostedShareIdentity(
         eq(cloud_agent_worktrees.kilo_user_id, params.kiloUserId),
         isNull(cloud_agent_worktrees.deletion_started_at),
         isNull(cloud_agent_worktrees.deletion_completed_at),
-        sql`EXISTS (
-          SELECT 1 FROM jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS entry
-          WHERE entry->>'sessionId' = ${params.kiloSessionId}
-        )`
+        sessionManifestContainsSession('sessionId', params.kiloSessionId)
       )
     )
     .limit(1);
@@ -234,10 +241,7 @@ export async function findHostedSessionRepository(
       and(
         eq(cloud_agent_worktrees.kilo_user_id, params.kiloUserId),
         isNull(cloud_agent_worktrees.deletion_started_at),
-        sql`EXISTS (
-          SELECT 1 FROM jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS entry
-          WHERE entry->>'cloudAgentSessionId' = ${params.cloudAgentSessionId}
-        )`
+        sessionManifestContainsSession('cloudAgentSessionId', params.cloudAgentSessionId)
       )
     )
     .limit(1);

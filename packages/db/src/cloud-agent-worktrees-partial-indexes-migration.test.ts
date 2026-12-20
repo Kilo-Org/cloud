@@ -187,6 +187,7 @@ describe('cloud_agent_worktrees partial indexes migration', () => {
       'IDX_cloud_agent_worktrees_live_organization',
       'IDX_cloud_agent_worktrees_live_user',
       ...NEW_INDEXES,
+      'IDX_cloud_agent_worktrees_session_manifest_gin',
       'IDX_cloud_agent_worktrees_folder_id',
       'IDX_cloud_agent_worktrees_parent_worktree_id',
       'IDX_cloud_agent_worktrees_git_url_branch',

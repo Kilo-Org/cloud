@@ -974,6 +974,13 @@
       "when": 1797631200000,
       "tag": "0138_sign_in_methods_provider_verified_email_idx",
       "breakpoints": true
+    },
+    {
+      "idx": 139,
+      "version": "7",
+      "when": 1797631600000,
+      "tag": "0139_audit_events_account_type_created_idx",
+      "breakpoints": true
     }
   ]
 }

@@ -418,38 +418,57 @@ export async function migrateGitForgeGrant(
   // account never blocks the grant's real owner. The feed entry expires with its 20-minute window,
   // so the durable table is the answer that outlives it; the feed row still covers a cancellation
   // an older Worker recorded before the table existed.
-  const [retired] = await tx
-    .select({ grantId: retiredWorkflowMigrations.grantId })
-    .from(retiredWorkflowMigrations)
-    .where(
-      and(
-        eq(retiredWorkflowMigrations.grantId, grantId),
-        eq(retiredWorkflowMigrations.accountId, input.accountId)
-      )
-    )
-    .limit(1);
-  if (retired !== undefined) return { outcome: 'subject_revoked' };
-  const [tombstone] = await tx
-    .select({ id: revocations.id })
-    .from(revocations)
-    .where(and(eq(revocations.kind, 'workflow_grant'), eq(revocations.subjectId, grantId)))
-    .limit(1);
-  if (tombstone !== undefined) return { outcome: 'subject_revoked' };
-  const [existing] = await tx
-    .select({
-      accountId: workflowGrants.accountId,
-      orgId: workflowGrants.orgId,
-      purpose: workflowGrants.purpose,
-      requestingWorkload: workflowGrants.requestingWorkload,
-      allowedScopes: workflowGrants.allowedScopes,
-      status: workflowGrants.status,
-      createdAt: workflowGrants.createdAt,
-      serverMigration: workflowGrants.serverMigration,
-    })
-    .from(workflowGrants)
-    .where(eq(workflowGrants.id, grantId))
-    .limit(1);
-  if (existing !== undefined) {
+  const { rows: probes } = await tx.execute<{
+    retired: boolean;
+    tombstoned: boolean;
+    existing_id: string | null;
+    existing_account_id: string | null;
+    existing_org_id: string | null;
+    existing_purpose: string | null;
+    existing_requesting_workload: string | null;
+    existing_allowed_scopes: string[] | null;
+    existing_status: string | null;
+    existing_created_at: string | null;
+    existing_server_migration: boolean | null;
+  }>(sql`
+    SELECT
+      EXISTS (
+        SELECT 1 FROM ${retiredWorkflowMigrations} AS retired
+        WHERE retired.grant_id = ${grantId}
+          AND retired.account_id = ${input.accountId}
+      ) AS retired,
+      EXISTS (
+        SELECT 1 FROM ${revocations} AS tombstone
+        WHERE tombstone.kind = 'workflow_grant'
+          AND tombstone.subject_id = ${grantId}
+      ) AS tombstoned,
+      g.id AS existing_id,
+      g.account_id AS existing_account_id,
+      g.org_id AS existing_org_id,
+      g.purpose AS existing_purpose,
+      g.requesting_workload AS existing_requesting_workload,
+      g.allowed_scopes::text[] AS existing_allowed_scopes,
+      g.status AS existing_status,
+      g.created_at::text AS existing_created_at,
+      g.server_migration AS existing_server_migration
+    FROM (SELECT 1) AS anchor
+    LEFT JOIN ${workflowGrants} AS g ON g.id = ${grantId}
+  `);
+  const probe = probes[0];
+  if (probe?.retired === true || probe?.tombstoned === true) {
+    return { outcome: 'subject_revoked' };
+  }
+  if (probe?.existing_id !== null && probe?.existing_id !== undefined) {
+    const existing = {
+      accountId: probe.existing_account_id ?? '',
+      orgId: probe.existing_org_id,
+      purpose: probe.existing_purpose ?? '',
+      requestingWorkload: probe.existing_requesting_workload ?? '',
+      allowedScopes: probe.existing_allowed_scopes ?? [],
+      status: probe.existing_status ?? '',
+      createdAt: probe.existing_created_at ?? '',
+      serverMigration: probe.existing_server_migration === true,
+    };
     // A replay of the same backfill step addresses the grant it already minted, with no second
     // grant and no second creation audit. A mismatched or already revoked grant is never
     // resurrected, so the replay learns the grant is gone.
@@ -829,15 +848,24 @@ export function identityStoreWorkflowGrants(
       const accountId =
         target?.accountId ?? (await store.drizzle(db => handleAccountId(db, input.handleHash)));
       const authority =
-        accountId === null ? null : await resolveOrgAuthorityOrNull(ports, accountId, input.orgId);
-      const sessionSso: OrgAuthority | null | undefined =
+        accountId === null ? null : resolveOrgAuthorityOrNull(ports, accountId, input.orgId);
+      const sessionSso: Promise<OrgAuthority> | null | undefined =
         target === null
           ? undefined
           : target.connection === null
             ? null
-            : await ssoAuthorityForConnection(ports.sso, target.connection);
+            : ssoAuthorityForConnection(ports.sso, target.connection);
+      const [resolvedAuthority, resolvedSessionSso]: [
+        OrgAuthorityAnswer | null,
+        OrgAuthority | null | undefined,
+      ] = await Promise.all([authority, sessionSso]);
       return store.transaction(async tx => {
-        const admission = await admitWorkflowAuthorizer(tx, input, authority, sessionSso);
+        const admission = await admitWorkflowAuthorizer(
+          tx,
+          input,
+          resolvedAuthority,
+          resolvedSessionSso
+        );
         if (admission.outcome !== 'admitted') return admission;
         const { live } = admission;
         if (!input.idempotencyKey) return insertWorkflowGrant(tx, input, live, false);

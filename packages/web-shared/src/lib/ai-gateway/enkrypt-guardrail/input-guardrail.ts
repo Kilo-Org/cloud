@@ -16,7 +16,7 @@ import {
 import {
   mostSevereVerdict,
   refreshRequestVerdicts,
-  rememberRequestVerdict,
+  rememberRequestVerdicts,
   scanRequestWithVerdictCache,
   type EnkryptCachedScanResult,
   type EnkryptGuardrailRequest,
@@ -57,7 +57,10 @@ export type EnkryptInputGuardrail = {
 
 type VerdictCacheWrite = EnkryptGuardrailReport['scans'][number]['verdict_cache_write'];
 
-/** The write of each cache entry a scan reported, by entry, started as its call finished. */
+/**
+ * The write of each cache entry a scan reported, by entry, started when its scan flushes its
+ * entries: on abort, or once its calls drain.
+ */
 type CacheWrites = Map<EnkryptVerdictCacheEntry, Promise<VerdictCacheWrite>>;
 
 /** For a result's cache entries: `failed` if any write failed, else `written` if any was written. */
@@ -158,8 +161,42 @@ end
 return refreshed
 `;
 
+/** How long a late cache write may wait for its own Redis credential read. */
+const LATE_CACHE_WRITE_TIMEOUT_MS = 2_000;
+
+async function acquireWithin<T>(
+  read: () => Promise<T>,
+  timeoutMs: number
+): Promise<Acquisition<T>> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await acquire(read, controller.signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function verdictCacheStore(signal: AbortSignal, stop: AbortSignal): EnkryptVerdictCacheStore {
   let acquiredClient: RedisClient | undefined;
+  const writeClient = async (): Promise<RedisClient> => {
+    if (acquiredClient) return acquiredClient;
+    if (!stop.aborted) {
+      const result = await acquire(getRedisClient, stop);
+      if (result.kind === 'ready') {
+        acquiredClient = result.value;
+        return acquiredClient;
+      }
+      if (!stop.aborted) throw new Error('cache_client_read_failed');
+    }
+    // Entries collected before a client disconnect or the deadline are still written under
+    // after(), with a fresh bounded credential read when the scan no longer holds a client.
+    const result = await acquireWithin(getRedisClient, LATE_CACHE_WRITE_TIMEOUT_MS);
+    if (result.kind !== 'ready') throw new Error('cache_client_read_failed');
+    acquiredClient = result.value;
+    // The command itself remains subject to Redis's own deadline.
+    return acquiredClient;
+  };
   return {
     async mget(keys) {
       const result = await acquire(getRedisClient, stop);
@@ -174,19 +211,18 @@ function verdictCacheStore(signal: AbortSignal, stop: AbortSignal): EnkryptVerdi
       }
     },
     async set(key, value, options) {
-      if (signal.aborted) throw new Error('client_aborted');
-      if (!stop.aborted) {
-        const result = await acquire(getRedisClient, stop);
-        if (!stop.aborted) {
-          if (result.kind !== 'ready') throw new Error('cache_client_read_failed');
-          acquiredClient = result.value;
-        }
+      const client = await writeClient();
+      return client.set(key, value, options);
+    },
+    async setMany(entries) {
+      if (entries.length === 0) return [];
+      const client = await writeClient();
+      const pipeline = client.pipeline();
+      for (const { key, verdict, ttlSeconds } of entries) {
+        if (verdict === 'allow') pipeline.set(key, verdict, { ex: ttlSeconds, nx: true });
+        else pipeline.set(key, verdict, { ex: ttlSeconds });
       }
-      if (signal.aborted) throw new Error('client_aborted');
-      // Keep the existing cache writes on timeout, but without a new credential read. The
-      // command itself remains subject to Redis's own deadline.
-      if (!acquiredClient) throw new Error('timeout');
-      return acquiredClient.set(key, value, options);
+      return pipeline.exec();
     },
     // A write, so on an sfo1 gateway a round trip to the fra1 primary: nothing waits for it.
     async refresh(keys, { ex, minRemainingMs }) {
@@ -257,11 +293,12 @@ function failedGuardrailRuntime(error: unknown): GuardrailRuntime {
  *
  * Usage records are written in an `after()` callback registered now, so a request that returns
  * early still accounts for a scan Enkrypt performed. A request's verdict cache entries, each for
- * one segment or slice of one, are written as soon as the call that scanned it finishes, while the
- * scan goes on, so concurrent requests of the organization and the agent's next step can already
- * use them, and `after()` keeps the function alive until the writes finish. The cached verdicts a
- * scan found have their TTLs renewed as soon as its lookups finish, through the deferred Redis
- * client, since on an sfo1 gateway that write goes to the fra1 primary; nothing waits for it but
+ * one segment or slice of one, are collected per scan and written in one pipelined batch when its
+ * calls drain, or with the entries collected so far when the scan aborts on a client disconnect or
+ * deadline, so concurrent requests of the organization and the agent's next step can already use
+ * them, and `after()` keeps the function alive until the writes finish. The cached verdicts a scan
+ * found have their TTLs renewed as soon as its lookups finish, through the deferred Redis client,
+ * since on an sfo1 gateway that write goes to the fra1 primary; nothing waits for it but
  * `after()`.
  */
 export function startEnkryptInputGuardrail(
@@ -326,7 +363,15 @@ export function startEnkryptInputGuardrail(
         maxScanCharacters: limits.max_scan_characters,
         admitCall: () => enkryptCallRateLimiter.tryAcquire(limits.calls_per_minute),
         store,
-        onCacheEntry: entry => writes.set(entry, rememberRequestVerdict(entry, store)),
+        onCacheEntries: entries => {
+          const outcomes = rememberRequestVerdicts(entries, store);
+          entries.forEach((entry, index) => {
+            writes.set(
+              entry,
+              outcomes.then(result => result[index] ?? 'failed')
+            );
+          });
+        },
         onCacheHits: keys => refreshes.push(refreshRequestVerdicts(keys, store)),
         requestLog: {
           guardrail: 'input',
@@ -362,8 +407,9 @@ export function startEnkryptInputGuardrail(
       return [];
     });
     /**
-     * The outcome of each result's cache writes, which started as each call finished. Settles once
-     * every write started, also when the scan threw after some had, so `after()` keeps them alive.
+     * The outcome of each result's cache writes, which a scan starts when its collected entries
+     * flush: on abort, or once its calls drain. Settles once every write started, also when the
+     * scan threw after some had, so `after()` keeps them alive.
      */
     const resultWrites = async (
       results: Promise<EnkryptCachedScanResult[]>,

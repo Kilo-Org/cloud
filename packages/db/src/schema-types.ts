@@ -9,7 +9,7 @@ import {
   REVIEW_STYLES,
 } from '@kilocode/app-shared/code-review';
 import { RESERVED_AGENT_SLUGS } from '@kilocode/app-shared/agent-profile';
-import { AUDIT_REGION_TAGS } from '@kilocode/app-shared/organizations';
+import { AUDIT_REGION_TAGS, ENKRYPT_PII_GROUPS } from '@kilocode/app-shared/organizations';
 import {
   CUSTOM_ROUTER_MODEL_PREFIX,
   KILO_AUTO_MODEL_NAMESPACE_PREFIX,
@@ -1445,12 +1445,7 @@ export const OrganizationAutoModelSettingsSchema = z.object({
 
 export type OrganizationAutoModelSettings = z.infer<typeof OrganizationAutoModelSettingsSchema>;
 
-export const ENKRYPT_PII_GROUPS = [
-  'api_key',
-  'credentials',
-  'personal_info',
-  'contact_info',
-] as const;
+export { ENKRYPT_PII_GROUPS };
 export const EnkryptPiiGroupSchema = z.enum(ENKRYPT_PII_GROUPS);
 export type EnkryptPiiGroup = z.infer<typeof EnkryptPiiGroupSchema>;
 

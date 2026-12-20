@@ -1,3 +1,7 @@
+import {
+  ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS as APP_SHARED_ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS,
+  ENKRYPT_PII_GROUPS as APP_SHARED_ENKRYPT_PII_GROUPS,
+} from '@kilocode/app-shared/organizations';
 import { describe, expect, it } from 'vitest';
 
 import { configKey, draftsEqual } from '@/lib/organization/guardrails-config-key';
@@ -6,8 +10,10 @@ import {
   detectorChoice,
   fromDraft,
   hasBlockingDetector,
+  INPUT_DETECTOR_IDS,
   isGuardrailsFormDraft,
   type OrgGuardrailsConfig,
+  PII_GROUPS,
   toDraft,
   withInputDetectorChoice,
 } from '@/lib/organization/guardrails-draft';
@@ -37,6 +43,13 @@ function config(overrides: Partial<OrgGuardrailsConfig> = {}): OrgGuardrailsConf
     ...overrides,
   };
 }
+
+describe('shared guardrail constants', () => {
+  it('aliases the canonical input detectors and PII groups by reference', () => {
+    expect(INPUT_DETECTOR_IDS).toBe(APP_SHARED_ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS);
+    expect(PII_GROUPS).toBe(APP_SHARED_ENKRYPT_PII_GROUPS);
+  });
+});
 
 describe('draft round trip', () => {
   it('keeps a saved configuration intact through the draft', () => {

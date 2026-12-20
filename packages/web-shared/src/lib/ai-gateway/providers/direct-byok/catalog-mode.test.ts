@@ -25,6 +25,7 @@ import {
   getDirectByokCatalogServing,
   getDirectByokModelsForUser,
   supportsCatalogMode,
+  type DirectByokCatalogServingCheck,
   type DirectByokPolicyTarget,
 } from './index';
 
@@ -116,6 +117,16 @@ jest.mock('./direct-byok-definitions', () => {
     ]),
     mockProvider('morph-byok', 'morph', [mockModel('morph-v3-fast')]),
     mockProvider('chutes-byok', 'chutes', [mockModel('moonshotai/retired', 'moonshotai/retired')]),
+    {
+      ...mockProvider(
+        'zai-coding-secondary',
+        'zai-coding-plan',
+        [mockModel('glm-5.2-secondary', 'z-ai/glm-5.2')],
+        'z-ai'
+      ),
+      getModelChatApi: () => 'messages' as const,
+      getModelChatApis: () => ['messages'] as const,
+    },
   ];
   return { __esModule: true, default: providers, directByokProviderList: providers };
 });
@@ -302,6 +313,101 @@ describe('direct BYOK model lists in catalog mode', () => {
     ];
     expect(serving.get('moonshotai/kimi-k2.6')).toEqual(expected);
     expect(serving.get('~moonshotai/kimi-latest')).toEqual(expected);
+  });
+
+  test('evaluates serving checks concurrently and preserves model and provider order', async () => {
+    mockedKeys.mockResolvedValueOnce(
+      keys({ synthetic: true, 'zai-coding': true, 'zai-coding-secondary': true })
+    );
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let callIndex = 0;
+    const isServingAllowed = jest.fn(
+      async (_catalogModelId: string, _target: DirectByokPolicyTarget) => {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        const index = callIndex++;
+        for (let tick = 6 - index; tick > 0; tick--) await Promise.resolve();
+        inFlight--;
+        return true;
+      }
+    );
+
+    const serving = await getDirectByokCatalogServing(
+      { type: 'organization', id: 'org' },
+      isServingAllowed
+    );
+
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect([...serving.keys()]).toEqual([
+      'moonshotai/kimi-k2.6',
+      'z-ai/glm-5.2',
+      '~moonshotai/kimi-latest',
+      '~z-ai/glm-latest',
+    ]);
+    expect(serving.get('moonshotai/kimi-k2.6')?.map(entry => entry.providerSlug)).toEqual([
+      'synthetic',
+      'z-ai',
+    ]);
+    expect(serving.get('z-ai/glm-5.2')).toEqual([
+      { providerSlug: 'z-ai', chatApis: ['chat_completions'], clientApi: 'chat_completions' },
+      { providerSlug: 'z-ai', chatApis: ['messages'], clientApi: 'messages' },
+    ]);
+  });
+
+  test('checks each model and policy target once while keeping every serving key', async () => {
+    mockedKeys.mockResolvedValueOnce(keys({ 'zai-coding': true, 'zai-coding-secondary': true }));
+    const isServingAllowed = jest.fn(
+      async (_catalogModelId: string, _target: DirectByokPolicyTarget) => true
+    );
+
+    const serving = await getDirectByokCatalogServing(
+      { type: 'organization', id: 'org' },
+      isServingAllowed
+    );
+
+    const glmCalls = isServingAllowed.mock.calls.filter(
+      ([catalogModelId]) => catalogModelId === 'z-ai/glm-5.2'
+    );
+    expect(glmCalls).toEqual([['z-ai/glm-5.2', { kind: 'provider', providerSlug: 'z-ai' }]]);
+    expect(serving.get('z-ai/glm-5.2')).toEqual([
+      { providerSlug: 'z-ai', chatApis: ['chat_completions'], clientApi: 'chat_completions' },
+      { providerSlug: 'z-ai', chatApis: ['messages'], clientApi: 'messages' },
+    ]);
+  });
+
+  test('prepares the serving check with every catalog model id in one pass', async () => {
+    mockedKeys.mockResolvedValueOnce(keys({ synthetic: true, 'zai-coding': true }));
+    const preparedCheck = jest.fn(async () => true);
+    const forCatalogModels = jest.fn(async (_catalogModelIds: readonly string[]) => preparedCheck);
+    const isServingAllowed = Object.assign(
+      jest.fn(async () => true),
+      {
+        forCatalogModels,
+      }
+    ) as unknown as DirectByokCatalogServingCheck;
+
+    await getDirectByokCatalogServing({ type: 'organization', id: 'org' }, isServingAllowed);
+
+    expect(forCatalogModels).toHaveBeenCalledTimes(1);
+    expect(forCatalogModels).toHaveBeenCalledWith([
+      'moonshotai/kimi-k2.6',
+      'z-ai/glm-5.2',
+      '~moonshotai/kimi-latest',
+      '~z-ai/glm-latest',
+    ]);
+  });
+
+  test('skips validating latest aliases whose target is not served', async () => {
+    mockedKeys.mockResolvedValueOnce(keys({ synthetic: true }));
+    mockedIsValid.mockClear();
+
+    const catalogIds = await getDirectByokCatalogModelIds({ type: 'user', id: 'user-id' });
+
+    expect([...catalogIds]).toEqual(['moonshotai/kimi-k2.6', '~moonshotai/kimi-latest']);
+    expect(mockedIsValid).not.toHaveBeenCalledWith('~moonshotai/retired-latest');
+    expect(mockedIsValid).not.toHaveBeenCalledWith('~example/unknown-latest');
+    expect(mockedIsValid).toHaveBeenCalledWith('~moonshotai/kimi-latest');
   });
 
   test('omits latest aliases that left the catalog', async () => {

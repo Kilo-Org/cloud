@@ -94,7 +94,11 @@ export const watchPrCiInboxRedisKey = (input: {
   installationId: string;
   appType: 'standard' | 'lite';
   repositoryId: string;
-}) => redisKey(`watch-pr-ci:v1:${input.installationId}:${input.appType}:${input.repositoryId}`);
+  headSha: string;
+}) =>
+  redisKey(
+    `watch-pr-ci:v2:${input.installationId}:${input.appType}:${input.repositoryId}:${input.headSha.toLowerCase()}`
+  );
 
 /** Held while a run of the cron `name` is in progress; see `withCronRunLock`. */
 export const cronRunLockRedisKey = (name: string) => redisKey(`cron-run-lock:v1:${name}`);

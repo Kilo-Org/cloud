@@ -217,24 +217,46 @@ describe('awaited watch PR durable observation', () => {
     );
   });
 
-  it('retains early empty-association checks once without writing to unrelated watches', async () => {
+  it('retains early empty-association checks once for repositories with an active watch', async () => {
     const earlyHead = 'b'.repeat(40);
-    mockCandidates.mockResolvedValue([]);
     await observeWatchPrWebhook({
       ...input,
       payload: { ...input.payload, check_run: { ...input.payload.check_run, head_sha: earlyHead } },
     });
     const query = new PgDialect().sqlToQuery(mockCandidates.mock.calls[0][0]);
     expect(query.params).toEqual(['123', 'standard', '456', 'finished', earlyHead]);
+    expect(query.sql).toMatch(/"expires_at" > now\(\)/);
     expect(mockRetainCi).toHaveBeenCalledTimes(1);
-    expect(mockRetainCi.mock.calls[0][1]).toEqual(['watch-pr-ci:v1:123:standard:456']);
+    expect(mockRetainCi.mock.calls[0][1]).toEqual([`watch-pr-ci:v2:123:standard:456:${earlyHead}`]);
     expect(mockAuthorize).not.toHaveBeenCalled();
     expect(mockTransaction).not.toHaveBeenCalled();
     expect(mockUpdate).not.toHaveBeenCalled();
   });
 
-  it('uses the head-SHA predicate for status events too', async () => {
+  it('does not retain CI receipts for repositories without an active watch', async () => {
     mockCandidates.mockResolvedValue([]);
+    await observeWatchPrWebhook({
+      ...input,
+      eventType: 'status',
+      payload: {
+        installation: { id: 123 },
+        repository: { id: 456 },
+        id: 11,
+        sha: head,
+        context: 'ci',
+        state: 'failure',
+        updated_at: '2026-10-14T12:01:00Z',
+      },
+    });
+    expect(mockCandidates).toHaveBeenCalledTimes(1);
+    expect(mockRetainCi).not.toHaveBeenCalled();
+    expect(mockTransaction).not.toHaveBeenCalled();
+  });
+
+  it('retains status CI receipts for unexpired watches on another commit', async () => {
+    mockCandidates.mockResolvedValue([
+      { ...candidate, watch: { ...watch, head_sha: 'd'.repeat(40) } },
+    ]);
     await observeWatchPrWebhook({
       ...input,
       eventType: 'status',
@@ -250,6 +272,7 @@ describe('awaited watch PR durable observation', () => {
     });
     const query = new PgDialect().sqlToQuery(mockCandidates.mock.calls[0][0]);
     expect(query.params).toEqual(['123', 'standard', '456', 'finished', head]);
+    expect(query.sql).toMatch(/"expires_at" > now\(\)/);
     expect(mockRetainCi).toHaveBeenCalledTimes(1);
     expect(mockTransaction).not.toHaveBeenCalled();
   });
@@ -367,7 +390,7 @@ describe('awaited watch PR durable observation', () => {
     expect(order).toEqual(['transaction', 'lock', 'read']);
     expect(mockReadCi).toHaveBeenCalledTimes(1);
     expect(mockReadCi).toHaveBeenCalledWith(
-      'watch-pr-ci:v1:123:standard:456',
+      `watch-pr-ci:v2:123:standard:456:${nextHead}`,
       Date.parse(watch.created_at),
       '+inf',
       { byScore: true, offset: 0, count: 100 }
@@ -416,10 +439,15 @@ describe('awaited watch PR durable observation', () => {
   it('propagates inbox failures before acknowledging CI delivery', async () => {
     mockRetainCi.mockRejectedValue(new Error('inbox unavailable'));
     await expect(observeWatchPrWebhook(input)).rejects.toThrow('inbox unavailable');
-    expect(mockCandidates).not.toHaveBeenCalled();
+    expect(mockAuthorize).not.toHaveBeenCalled();
+    expect(mockTransaction).not.toHaveBeenCalled();
+    expect(mockUpdate).not.toHaveBeenCalled();
   });
 
-  it('retains the PR/head index predicate for checks carrying explicit associations', async () => {
+  it('matches checks carrying explicit associations against PR number or head SHA', async () => {
+    mockCandidates.mockResolvedValue([
+      { ...candidate, watch: { ...watch, head_sha: 'd'.repeat(40) } },
+    ]);
     await observeWatchPrWebhook({
       ...input,
       payload: {
@@ -429,6 +457,14 @@ describe('awaited watch PR durable observation', () => {
     });
     const query = new PgDialect().sqlToQuery(mockCandidates.mock.calls[0][0]);
     expect(query.params).toEqual(['123', 'standard', '456', 'finished', head, 42]);
+    expect(mockTransaction).toHaveBeenCalledTimes(1);
+    expect(mockUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projection: expect.objectContaining({
+          pending: [{ key: `check:7:run:10:tests:${head}`, reason: 'failed_check' }],
+        }),
+      })
+    );
   });
 
   it('continues to persist observations for a paused watch without resuming or changing its pause', async () => {
@@ -574,4 +610,57 @@ describe('awaited watch PR durable observation', () => {
       expect.objectContaining({ generation: 2, reason: 'expired' })
     );
   });
+
+  const expiredWatch = { ...watch, expires_at: '2000-01-01 12:00:00+00' };
+  const statusInput = {
+    ...input,
+    eventType: 'status',
+    payload: {
+      installation: { id: 123 },
+      repository: { id: 456 },
+      id: 11,
+      sha: head,
+      context: 'ci',
+      state: 'failure',
+      updated_at: '2026-10-14T12:01:00Z',
+    },
+  };
+
+  it.each(['check_run', 'status'])(
+    'does not retain CI receipts when every eligible watch is expired (%s webhook for another commit)',
+    async eventType => {
+      const otherSha = 'b'.repeat(40);
+      mockCandidates.mockResolvedValue([{ ...candidate, watch: expiredWatch }]);
+      await observeWatchPrWebhook(
+        eventType === 'check_run'
+          ? {
+              ...input,
+              payload: {
+                ...input.payload,
+                check_run: { ...input.payload.check_run, head_sha: otherSha },
+              },
+            }
+          : { ...statusInput, payload: { ...statusInput.payload, sha: otherSha } }
+      );
+      expect(mockRetainCi).not.toHaveBeenCalled();
+      expect(mockTransaction).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['check_run', 'status'])(
+    'finishes a targeted expired watch without retaining CI receipts (%s)',
+    async eventType => {
+      mockCandidates.mockResolvedValue([{ ...candidate, watch: expiredWatch }]);
+      mockLockedWatch.mockResolvedValue([expiredWatch]);
+      await observeWatchPrWebhook(eventType === 'check_run' ? input : statusInput);
+      expect(mockRetainCi).not.toHaveBeenCalled();
+      expect(mockTransaction).toHaveBeenCalledTimes(1);
+      expect(mockUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: 'finished',
+          lifecycle_reason: 'expired',
+        })
+      );
+    }
+  );
 });

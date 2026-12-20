@@ -1,4 +1,5 @@
 import { eq } from 'drizzle-orm';
+import { TRPCError } from '@trpc/server';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import {
   agent_briefing_snapshots,
@@ -8,8 +9,10 @@ import {
 } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import type { BriefingContext } from '@kilocode/app-shared/agent-briefing';
 import { buildBriefingSnapshot } from './evidence';
 import {
+  briefingContextSettings,
   emptySummary,
   getBriefingPreferences,
   getBriefingReport,
@@ -18,6 +21,62 @@ import {
 } from './store';
 
 beforeEach(cleanupDbForTest);
+
+function mockPreferenceQuery(result: Promise<unknown>) {
+  return jest.spyOn(db, 'select').mockReturnValue({
+    from: () => ({ where: () => result }),
+  } as unknown as ReturnType<typeof db.select>);
+}
+
+it('reports an inaccessible context before a failing preference read', async () => {
+  const forbidden = new TRPCError({
+    code: 'FORBIDDEN',
+    message: 'Briefing context is no longer accessible',
+  });
+  const transient = new Error('preference read failed');
+  const { promise: context, reject: rejectContext } = Promise.withResolvers<BriefingContext>();
+  const select = mockPreferenceQuery(Promise.reject(transient));
+  try {
+    const settled = briefingContextSettings('user-id', null, { context }).then(
+      value => ({ value, error: null }),
+      (error: unknown) => ({ value: null, error })
+    );
+    await new Promise(resolve => setImmediate(resolve));
+    rejectContext(forbidden);
+    expect((await settled).error).toBe(forbidden);
+  } finally {
+    select.mockRestore();
+  }
+});
+
+it('awaits an in-flight preference read before rejecting an inaccessible context', async () => {
+  const forbidden = new TRPCError({
+    code: 'FORBIDDEN',
+    message: 'Briefing context is no longer accessible',
+  });
+  const { promise: preference, resolve: resolvePreference } = Promise.withResolvers<unknown[]>();
+  const select = mockPreferenceQuery(preference);
+  try {
+    const context = Promise.reject(forbidden);
+    const settled = briefingContextSettings('user-id', null, { context }).then(
+      value => ({ status: 'fulfilled' as const, value }),
+      (error: unknown) => ({ status: 'rejected' as const, error })
+    );
+    let settledEarly = false;
+    void settled.then(() => {
+      settledEarly = true;
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    await Promise.resolve();
+    expect(settledEarly).toBe(false);
+    resolvePreference([]);
+    const result = await settled;
+    expect(result).toEqual({ status: 'rejected', error: forbidden });
+  } finally {
+    select.mockRestore();
+  }
+});
+
 async function fixture(organization = false) {
   const user = await insertTestUser();
   const org = organization ? await createTestOrganization('Snapshot context', user.id, 0) : null;

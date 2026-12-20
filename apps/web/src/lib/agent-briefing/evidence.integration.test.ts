@@ -16,6 +16,7 @@ import {
   recordBriefingUsage,
 } from '@kilocode/web-shared/lib/agent-briefing-usage';
 import type { UsageAccountingResult } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
+import type { BriefingContext } from '@kilocode/app-shared/agent-briefing';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { sweepAgentBriefings, generatePendingAgentBriefings } from './sweep';
 import { reconcileBriefingCharge, runBriefingSummary, SUMMARY_MAX_ATTEMPTS } from './summary';
@@ -59,7 +60,11 @@ jest.mock('./store', () => {
   (globalThis as unknown as { __briefingStoreMock: typeof state }).__briefingStoreMock = state;
   return {
     ...actual,
-    briefingContextSettings: (userId: string, organizationId?: string | null) => {
+    briefingContextSettings: (
+      userId: string,
+      organizationId?: string | null,
+      options?: { context?: BriefingContext | Promise<BriefingContext> }
+    ) => {
       const { transientPostClaimError: error, transientArmed: armed } = (
         globalThis as unknown as { __briefingStoreMock: typeof state }
       ).__briefingStoreMock;
@@ -67,7 +72,7 @@ jest.mock('./store', () => {
         state.transientArmed = false;
         return Promise.reject(error);
       }
-      return actual.briefingContextSettings(userId, organizationId);
+      return actual.briefingContextSettings(userId, organizationId, options);
     },
   };
 });
@@ -194,6 +199,24 @@ it('claims paid generation once across simultaneous workers and never refreshes 
   expect(finished?.facts).toEqual(row.facts);
   await runBriefingSummary(row.id);
   expect(fetcher).toHaveBeenCalledTimes(1);
+});
+it('reuses one context and preference read across briefing admission phases', async () => {
+  const { now } = await scheduled();
+  await sweepAgentBriefings(now);
+  const [row] = await db.select().from(agent_briefing_snapshots);
+  if (!row) throw new Error('No captured snapshot');
+  jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(Response.json({ choices: [{ message: { content: 'Summary' } }] }));
+  const select = jest.spyOn(db, 'select');
+  try {
+    await runBriefingSummary(row.id);
+    expect(select).toHaveBeenCalledTimes(11);
+  } finally {
+    select.mockRestore();
+  }
+  const [finished] = await db.select().from(agent_briefing_snapshots);
+  expect(finished?.summary.status).toBe('ready');
 });
 it('sends screened evidence to the model provider', async () => {
   const { user, now } = await scheduled();

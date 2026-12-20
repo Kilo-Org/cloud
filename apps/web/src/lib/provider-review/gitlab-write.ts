@@ -185,6 +185,9 @@ function buildTextPosition(
 const GITLAB_INLINE_PARTIAL_APPLY_REASON =
   'GitLab applied part of this review before the request failed. Check the merge request before retrying.';
 
+/** How many inline discussions one review submission keeps in flight at once. */
+const GITLAB_INLINE_DISCUSSION_CONCURRENCY = 4;
+
 /**
  * Classify one submitReview failure. A position outside the diff (400) is a
  * clean deterministic refusal only while nothing has committed: the failed
@@ -215,20 +218,41 @@ async function createInlineDiscussions(
   mrIid: number,
   anchored: Array<{ anchor: ProviderReviewInlineAnchor; body: string }>
 ): Promise<void> {
+  if (anchored.length === 0) return;
   const refs = await fetchMrDiffRefs(access, mrIid);
+  let nextIndex = 0;
   let committed = false;
-  for (const item of anchored) {
-    try {
-      await requestGitLabJson(access, `${mrPath(access, mrIid)}/discussions`, {
-        method: 'POST',
-        body: { body: item.body, position: buildTextPosition(refs, item.anchor) },
-      });
-    } catch (error) {
-      throw committed
-        ? new GitLabReviewError('retryable', GITLAB_INLINE_PARTIAL_APPLY_REASON)
-        : error;
+  let firstError: unknown;
+  let failed = false;
+  const worker = async () => {
+    while (!failed) {
+      const index = nextIndex++;
+      if (index >= anchored.length) return;
+      const item = anchored[index];
+      try {
+        await requestGitLabJson(access, `${mrPath(access, mrIid)}/discussions`, {
+          method: 'POST',
+          body: { body: item.body, position: buildTextPosition(refs, item.anchor) },
+        });
+        committed = true;
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          firstError = error;
+        }
+        return;
+      }
     }
-    committed = true;
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(GITLAB_INLINE_DISCUSSION_CONCURRENCY, anchored.length) }, () =>
+      worker()
+    )
+  );
+  if (failed) {
+    throw committed
+      ? new GitLabReviewError('retryable', GITLAB_INLINE_PARTIAL_APPLY_REASON)
+      : firstError;
   }
 }
 

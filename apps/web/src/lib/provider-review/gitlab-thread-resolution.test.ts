@@ -213,6 +213,60 @@ describe('recheckGitLabCandidate', () => {
       reason: 'root_edited',
     });
   });
+
+  it('starts the discussion read alongside the merge request read', async () => {
+    let resolveMr!: (value: unknown) => void;
+    let resolveDiscussion!: (value: unknown) => void;
+    mockFetchMergeRequest.mockReturnValue(
+      new Promise(resolve => {
+        resolveMr = resolve;
+      })
+    );
+    mockRequestGitLabJson.mockReturnValue(
+      new Promise(resolve => {
+        resolveDiscussion = resolve;
+      })
+    );
+
+    const pending = recheckGitLabCandidate(params);
+
+    expect(mockRequestGitLabJson).toHaveBeenCalledTimes(1);
+    expect(mockFetchMergeRequest).toHaveBeenCalledTimes(1);
+    resolveMr(mergeRequest());
+    resolveDiscussion(discussion([note()]));
+    await expect(pending).resolves.toEqual({
+      ok: true,
+      threadId: 'disc-1',
+      rootCommentId: '900',
+    });
+  });
+
+  it('keeps merge-request rejection ahead of a discussion failure', async () => {
+    mockFetchMergeRequest.mockResolvedValue(mergeRequest({ state: 'merged' }));
+    mockRequestGitLabJson.mockRejectedValue(new Error('discussion read failed'));
+    await expect(recheckGitLabCandidate(params)).resolves.toEqual({
+      ok: false,
+      reason: 'mr_not_open',
+    });
+
+    mockFetchMergeRequest.mockResolvedValue(mergeRequest({ sha: 'd'.repeat(40) }));
+    await expect(recheckGitLabCandidate(params)).resolves.toEqual({
+      ok: false,
+      reason: 'head_moved',
+    });
+  });
+
+  it('reuses a shared merge request value or promise without refetching', async () => {
+    const shared = mergeRequest();
+    mockRequestGitLabJson.mockResolvedValue(discussion([note()]));
+    await expect(recheckGitLabCandidate({ ...params, mrState: shared })).resolves.toMatchObject({
+      ok: true,
+    });
+    await expect(
+      recheckGitLabCandidate({ ...params, mrState: Promise.resolve(shared) })
+    ).resolves.toMatchObject({ ok: true });
+    expect(mockFetchMergeRequest).not.toHaveBeenCalled();
+  });
 });
 
 describe('readGitLabChangedPaths', () => {

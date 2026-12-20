@@ -33,6 +33,7 @@ jest.mock('@kilocode/web-shared/lib/admin/step-up-store', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/web-session-revocation', () => ({
   cleanupExpiredWebSessionRevocations: jest.fn(),
+  cleanupExpiredWebSessionSignOutAttempts: jest.fn(),
 }));
 jest.mock('@/lib/app-shell/handoff-token', () => ({
   cleanupExpiredAppShellHandoffTokens: jest.fn(),
@@ -54,7 +55,10 @@ import { cleanupExpiredPasskeyRows } from '@/lib/auth/passkey';
 import { cleanupExpiredAccessCodes } from '@/lib/kiloclaw/access-codes';
 import { cleanupExpiredInstallStates } from '@/lib/integrations/github/install-state';
 import { cleanupExpiredSessionStepUpRows } from '@kilocode/web-shared/lib/admin/step-up-store';
-import { cleanupExpiredWebSessionRevocations } from '@kilocode/web-shared/lib/web-session-revocation';
+import {
+  cleanupExpiredWebSessionRevocations,
+  cleanupExpiredWebSessionSignOutAttempts,
+} from '@kilocode/web-shared/lib/web-session-revocation';
 import { cleanupExpiredAppShellHandoffTokens } from '@/lib/app-shell/handoff-token';
 import { pruneProviderOAuthAttempts } from '@/lib/integrations/provider-oauth-attempts';
 import { emitScheduledJobEvent } from '@kilocode/worker-utils/scheduled-job-observability';
@@ -109,6 +113,7 @@ describe('GET /api/cron/cleanup-device-auth', () => {
     jest.mocked(cleanupExpiredInstallStates).mockResolvedValue(4);
     jest.mocked(cleanupExpiredSessionStepUpRows).mockResolvedValue({ challenges: 8, proofs: 9 });
     jest.mocked(cleanupExpiredWebSessionRevocations).mockResolvedValue(12);
+    jest.mocked(cleanupExpiredWebSessionSignOutAttempts).mockResolvedValue(13);
     jest.mocked(cleanupExpiredAppShellHandoffTokens).mockResolvedValue(10);
 
     const response = await GET(
@@ -121,6 +126,7 @@ describe('GET /api/cron/cleanup-device-auth', () => {
     expect(cleanupExpiredDesktopProvenance).toHaveBeenCalledTimes(1);
     expect(cleanupExpiredBrowserAuthorityRows).toHaveBeenCalledTimes(1);
     expect(cleanupExpiredWebSessionRevocations).toHaveBeenCalledTimes(1);
+    expect(cleanupExpiredWebSessionSignOutAttempts).toHaveBeenCalledTimes(1);
     expect(pruneProviderOAuthAttempts).toHaveBeenCalledTimes(1);
     expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith({
       outcome: 'succeeded',
@@ -137,6 +143,7 @@ describe('GET /api/cron/cleanup-device-auth', () => {
       deleted_step_up_challenge_count: 8,
       deleted_step_up_proof_count: 9,
       deleted_revoked_web_session_count: 12,
+      deleted_web_session_signout_attempt_count: 13,
     });
   });
 

@@ -154,6 +154,64 @@ export async function cleanupExpiredWebSessionRevocations(now: Date = new Date()
   return deleted.length;
 }
 
+/**
+ * Sign-out idempotency receipts must outlive UTS's 7-day operation receipt window, so a delayed
+ * retry still finds its receipt; 30 days comfortably covers it while bounding growth.
+ */
+export const WEB_SESSION_SIGNOUT_ATTEMPT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const WEB_SESSION_SIGNOUT_ATTEMPT_BATCH_SIZE = 1_000;
+const WEB_SESSION_SIGNOUT_ATTEMPT_MAX_BATCHES = 10;
+
+export type CleanupWebSessionSignOutAttemptsOptions = {
+  now?: Date;
+  retentionMs?: number;
+  batchSize?: number;
+  maxBatches?: number;
+};
+
+/**
+ * Delete sign-out attempt receipts older than the retention window in bounded
+ * `FOR UPDATE SKIP LOCKED` batches, capped per sweep. Resolves the number of
+ * rows deleted. Stops early when a batch deletes fewer rows than `batchSize`.
+ */
+export async function cleanupExpiredWebSessionSignOutAttempts(
+  options: CleanupWebSessionSignOutAttemptsOptions | Date = {}
+): Promise<number> {
+  const resolved = options instanceof Date ? { now: options } : options;
+  const now = resolved.now ?? new Date();
+  const retentionMs = resolved.retentionMs ?? WEB_SESSION_SIGNOUT_ATTEMPT_RETENTION_MS;
+  const batchSize = resolved.batchSize ?? WEB_SESSION_SIGNOUT_ATTEMPT_BATCH_SIZE;
+  const maxBatches = resolved.maxBatches ?? WEB_SESSION_SIGNOUT_ATTEMPT_MAX_BATCHES;
+  if (!Number.isInteger(batchSize) || batchSize <= 0) {
+    throw new Error(`batchSize must be a positive integer, got ${batchSize}`);
+  }
+  if (!Number.isInteger(maxBatches) || maxBatches <= 0) {
+    throw new Error(`maxBatches must be a positive integer, got ${maxBatches}`);
+  }
+  const cutoff = new Date(now.getTime() - retentionMs).toISOString();
+  let totalDeleted = 0;
+  for (let batch = 0; batch < maxBatches; batch++) {
+    const { rows } = await db.execute<{ attempt_key: string }>(sql`
+      WITH expired AS (
+        SELECT kilo_user_id, attempt_key
+        FROM web_session_signout_attempts
+        WHERE created_at < ${cutoff}
+        ORDER BY created_at ASC
+        LIMIT ${batchSize}
+        FOR UPDATE SKIP LOCKED
+      )
+      DELETE FROM web_session_signout_attempts AS attempts
+      USING expired
+      WHERE attempts.kilo_user_id = expired.kilo_user_id
+        AND attempts.attempt_key = expired.attempt_key
+      RETURNING attempts.attempt_key
+    `);
+    totalDeleted += rows.length;
+    if (rows.length < batchSize) break;
+  }
+  return totalDeleted;
+}
+
 /** The account a revocation signed out, read from the revoking update itself. */
 export type WebSessionRevocation = {
   user: Pick<User, 'id' | 'google_user_email'>;

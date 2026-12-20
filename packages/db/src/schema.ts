@@ -785,7 +785,10 @@ export const web_session_signout_attempts = pgTable(
       .defaultNow()
       .notNull(),
   },
-  table => [primaryKey({ columns: [table.kilo_user_id, table.attempt_key] })]
+  table => [
+    primaryKey({ columns: [table.kilo_user_id, table.attempt_key] }),
+    index('IDX_web_session_signout_attempts_created_at').on(table.created_at).concurrently(),
+  ]
 );
 
 /**

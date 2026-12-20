@@ -165,6 +165,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
         repositoryFullName: review.repo_full_name,
         pullNumber: review.pr_number,
         headRef: review.head_ref,
+        headSha: review.head_sha,
         comments: selection.comments,
         omittedCommentCount: selection.omittedCount,
         nonce: randomUUID(),

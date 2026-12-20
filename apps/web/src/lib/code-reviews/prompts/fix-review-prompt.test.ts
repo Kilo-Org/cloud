@@ -3,6 +3,7 @@ import type { FixReviewComment } from '@/lib/code-reviews/fix-review/select-comm
 import { buildFixReviewPrompt } from './fix-review-prompt';
 
 const NONCE = '7d1c4b9e-nonce';
+const HEAD_SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
 
 function comment(overrides: Partial<FixReviewComment> = {}): FixReviewComment {
   return {
@@ -24,6 +25,7 @@ function build(comments: readonly FixReviewComment[], omittedCommentCount = 0) {
     repositoryFullName: 'owner/repo',
     pullNumber: 123,
     headRef: 'feature/widgets',
+    headSha: HEAD_SHA,
     comments,
     omittedCommentCount,
     nonce: NONCE,
@@ -120,5 +122,66 @@ describe('buildFixReviewPrompt', () => {
 
     expect(prompt).toContain('7 earlier comments were left out to keep this prompt small');
     expect(prompt).toContain('List how many earlier comments were left out in the summary');
+  });
+
+  it('pins the prompt to the reviewed head SHA and verifies it before and after checkout', () => {
+    const prompt = build([comment()]);
+    const prUrl = 'https://github.com/owner/repo/pull/123';
+    const viewCommand = `gh pr view "${prUrl}" --json number,url,headRefName,headRefOid`;
+    const checkoutCommand = `gh pr checkout "${prUrl}"`;
+
+    expect(prompt).toContain(`PR head SHA: ${HEAD_SHA}`);
+    expect(prompt).toContain(viewCommand);
+    expect(prompt).toContain('headRefOid');
+    expect(prompt).toContain(`headRefOid must equal \`${HEAD_SHA}\``);
+    expect(prompt).toContain('number must equal `123`');
+    expect(prompt).toContain(`url must equal \`${prUrl}\``);
+    expect(prompt).toContain('headRefName must equal `feature/widgets`');
+    expect(prompt).toContain('git rev-parse HEAD');
+    expect(prompt).toContain(`The output must equal \`${HEAD_SHA}\``);
+    expect(prompt).toContain('stop immediately: make no commits, push nothing, reply to nothing');
+
+    const viewIndex = prompt.indexOf(viewCommand);
+    const checkoutIndex = prompt.indexOf(checkoutCommand);
+    const revParseIndex = prompt.indexOf('git rev-parse HEAD');
+    expect(viewIndex).toBeGreaterThan(-1);
+    expect(checkoutIndex).toBeGreaterThan(viewIndex);
+    expect(revParseIndex).toBeGreaterThan(checkoutIndex);
+  });
+
+  it('normalizes a valid uppercase head SHA to lowercase', () => {
+    const prompt = buildFixReviewPrompt({
+      prUrl: 'https://github.com/owner/repo/pull/123',
+      repositoryFullName: 'owner/repo',
+      pullNumber: 123,
+      headRef: 'feature/widgets',
+      headSha: HEAD_SHA.toUpperCase(),
+      comments: [],
+      omittedCommentCount: 0,
+      nonce: NONCE,
+    });
+
+    expect(prompt).toContain(`PR head SHA: ${HEAD_SHA}`);
+    expect(prompt).not.toContain(HEAD_SHA.toUpperCase());
+  });
+
+  it.each([
+    ['empty', ''],
+    ['whitespace', '   '],
+    ['short', 'a1b2c3d'],
+    ['non-hex', 'z'.repeat(40)],
+  ])('rejects an invalid head SHA (%s)', (_label, headSha) => {
+    expect(() =>
+      buildFixReviewPrompt({
+        prUrl: 'https://github.com/owner/repo/pull/123',
+        repositoryFullName: 'owner/repo',
+        pullNumber: 123,
+        headRef: 'feature/widgets',
+        headSha,
+        comments: [],
+        omittedCommentCount: 0,
+        nonce: NONCE,
+      })
+    ).toThrow('headSha must be a full 40- or 64-character hex commit SHA');
   });
 });

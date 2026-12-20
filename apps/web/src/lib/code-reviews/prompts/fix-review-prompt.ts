@@ -41,18 +41,26 @@ function renderReviewComment(
   ].join('\n');
 }
 
+const FULL_COMMIT_SHA_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+
 export function buildFixReviewPrompt(input: {
   prUrl: string;
   repositoryFullName: string;
   pullNumber: number;
   headRef: string;
+  /** Full commit SHA the PR head must be pinned to. */
+  headSha: string;
   comments: readonly FixReviewComment[];
   /** Comments left out of the prompt: not fetched, or beyond the prompt budget. */
   omittedCommentCount: number;
   /** Per-session random token embedded in the comment markers. */
   nonce: string;
 }): string {
-  const { prUrl, repositoryFullName, pullNumber, headRef, comments, nonce } = input;
+  const { prUrl, repositoryFullName, pullNumber, headRef, headSha, comments, nonce } = input;
+  if (!FULL_COMMIT_SHA_PATTERN.test(headSha)) {
+    throw new Error('headSha must be a full 40- or 64-character hex commit SHA');
+  }
+  const pinnedHeadSha = headSha.toLowerCase();
   const checkoutUrl = escapeForDoubleQuotedShell(prUrl);
 
   const commentBlocks =
@@ -78,6 +86,7 @@ export function buildFixReviewPrompt(input: {
     `Repository: ${repositoryFullName}`,
     `Pull request: #${pullNumber}`,
     `PR branch: ${headRef}`,
+    `PR head SHA: ${pinnedHeadSha}`,
     '',
     'Every `gh` and `git` command must target this repository and this pull request. Never clone, read, or modify another repository, never open, update, or comment on another pull request, and push only the PR branch above.',
     '',
@@ -91,19 +100,29 @@ export function buildFixReviewPrompt(input: {
     '',
     '## Steps',
     '',
-    '1. Check out the target PR before reading or editing files:',
+    '1. Before checking out the PR, verify GitHub still reports the pinned commit as the PR head, and stop if it does not:',
+    '',
+    '   ```',
+    `   gh pr view "${checkoutUrl}" --json number,url,headRefName,headRefOid --jq '{number: .number, url: .url, headRefName: .headRefName, headRefOid: .headRefOid}'`,
+    '   ```',
+    '',
+    `   The reported number must equal \`${pullNumber}\`, url must equal \`${prUrl}\`, and headRefName must equal \`${headRef}\`. The reported headRefOid must equal \`${pinnedHeadSha}\` (review.head_sha). If any check does not match, stop immediately: make no commits, push nothing, reply to nothing, and report the mismatch.`,
+    '',
+    '2. Check out the target PR before reading or editing files:',
     '',
     '   ```',
     `   gh pr checkout "${checkoutUrl}"`,
     '   ```',
     '',
-    '2. Confirm the checkout matches the target, and stop if it does not:',
+    '3. Immediately verify the checkout is on the pinned commit before reading or editing any files, and stop if it does not match:',
     '',
     '   ```',
-    "   gh pr view --json number,url,headRefName --jq '{number: .number, url: .url, headRefName: .headRefName}'",
+    '   git rev-parse HEAD',
     '   ```',
     '',
-    '3. For each review comment listed above:',
+    `   The output must equal \`${pinnedHeadSha}\` (review.head_sha). If it does not, stop immediately: make no commits, push nothing, reply to nothing, and report the mismatch.`,
+    '',
+    '4. For each review comment listed above:',
     '',
     '   a. Read the referenced file and lines to understand the context.',
     '',
@@ -122,13 +141,13 @@ export function buildFixReviewPrompt(input: {
     '   - Reply to that review comment with a very short, polite explanation of why no change is needed. Keep it to 1-2 sentences with simple words. No jargon, no essays.',
     '   - Do not react with thumbs down on the review comment.',
     '',
-    '4. After processing all comments, push the PR branch once:',
+    '5. After processing all comments, push the PR branch once:',
     '',
     '   ```',
     '   git push',
     '   ```',
     '',
-    '5. Print a short summary table: comment id, status (fixed / declined), commit or reason.',
+    '6. Print a short summary table: comment id, status (fixed / declined), commit or reason.',
     '',
     '## Rules',
     '',

@@ -26,6 +26,7 @@ type ReviewFixture = {
   pr_url: string;
   pr_author: string;
   head_ref: string;
+  head_sha: string;
   platform: string;
   model: string | null;
 };
@@ -138,6 +139,7 @@ const PR_URL = 'https://github.com/owner/repo/pull/123';
 const PR_NUMBER = 123;
 const PR_AUTHOR = 'pr-author';
 const PR_BRANCH = 'feature/widgets';
+const PR_HEAD_SHA = 'b1c2d3e4f5a60718293a4b5c6d7e8f9012345678';
 const CONFIGURED_BOT_MODEL = 'z-ai/glm-5.2';
 const RESOLVED_USAGE_MODEL = 'z-ai/glm-5.2-20260616';
 const PERSONAL_KILO_SESSION_ID = 'ses_12345678901234567890123456';
@@ -155,6 +157,7 @@ function makeReview(overrides: Partial<ReviewFixture> = {}): ReviewFixture {
     pr_url: PR_URL,
     pr_author: PR_AUTHOR,
     head_ref: PR_BRANCH,
+    head_sha: PR_HEAD_SHA,
     platform: 'github',
     model: RESOLVED_USAGE_MODEL,
     ...overrides,
@@ -422,6 +425,9 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
       expect(prompt).toContain('Repository: owner/repo');
       expect(prompt).toContain(`Pull request: #${PR_NUMBER}`);
       expect(prompt).toContain(`PR branch: ${PR_BRANCH}`);
+      expect(prompt).toContain(`PR head SHA: ${PR_HEAD_SHA}`);
+      expect(prompt).toContain(`headRefOid must equal \`${PR_HEAD_SHA}\``);
+      expect(prompt).toContain(`The output must equal \`${PR_HEAD_SHA}\``);
       expect(prompt).toContain(`id: ${SELECTED_COMMENT.id}`);
       expect(prompt).toContain(SELECTED_COMMENT.body);
 
@@ -561,6 +567,15 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
 
     it('redirects failed review result envelopes without creating a session', async () => {
       mockCodeReviewsGet.mockResolvedValue({ success: false, error: 'lookup failed' });
+
+      const response = await submitFixSession();
+
+      expectErrorRedirect(response, 'fix_session_failed');
+      expectNoSessionCreation();
+    });
+
+    it('rejects a review with an invalid head SHA without creating a session', async () => {
+      mockSuccessfulReview({ head_sha: 'not-a-sha' });
 
       const response = await submitFixSession();
 

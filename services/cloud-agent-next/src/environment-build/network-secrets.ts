@@ -15,6 +15,9 @@ import {
   type NetworkSecretResolution,
 } from '../network-secrets/contract.js';
 import { parseControlPlaneCredential } from '../shared/control-plane-credential.js';
+import type { CheckBuildAuthority } from './build-authority.js';
+import type { BuilderRefusal } from './builder-errors.js';
+import type { EnvironmentScope } from './reference.js';
 import type { EnvironmentBuildTarget } from './target.js';
 import { parseBuildInput, type BuildRow, type BuildStore } from './store.js';
 
@@ -70,6 +73,7 @@ const NETWORK_SECRET_CACHE_MAX_SECRETS = NETWORK_SECRET_LIMITS.MAX_SECRETS;
 type CachedBuildNetworkSecrets = {
   signature: string;
   grants: ReturnType<typeof readBuildNetworkSecretGrants>;
+  reference: EnvironmentScope;
   expiresAt: number;
 };
 
@@ -143,6 +147,7 @@ function readLiveBuilderBuild(input: {
   const live: CachedBuildNetworkSecrets = {
     signature,
     grants,
+    reference: record.reference,
     expiresAt: Math.min(build.deadline_at, input.now + NETWORK_SECRET_CACHE_TTL_MS),
   };
   cache.build = live;
@@ -208,6 +213,8 @@ export async function resolveBuilderNetworkSecret(input: {
   environmentId: string;
   physicalSandboxId: string;
   request: { credential: string; outboundContainerId: string; url: string; method: string };
+  authority: CheckBuildAuthority;
+  refuse(buildId: string, reason: BuilderRefusal): Promise<void>;
   now?: () => number;
 }): Promise<NetworkSecretResolution | null> {
   const alias = parseControlPlaneCredential(input.request.credential);
@@ -242,14 +249,25 @@ export async function resolveBuilderNetworkSecret(input: {
   );
   if (match === null || 'type' in match) return match;
   const { secret } = match;
+  if (live.build.allocation_id === null) return null;
+  const verdict = await input.authority({
+    buildId: live.build.id,
+    allocationId: live.build.allocation_id,
+    revision: live.build.revision,
+    deadlineAt: live.build.deadline_at,
+    trigger: live.build.trigger,
+    actorUserId: live.build.actor_user_id,
+    environmentId: live.reference.environmentId,
+    owner: live.reference.owner,
+    reference: live.reference,
+  });
+  if (!verdict.ok) {
+    invalidateBuilderNetworkSecretCache(input.store);
+    await input.refuse(live.build.id, verdict.reason);
+    return null;
+  }
   if (!('envelope' in secret)) return null;
 
-  const cache = cacheFor(input.store);
-  const cacheKey = envelopeCacheKey(secret);
-  const cached = readCachedSecret(cache, cacheKey, now);
-  if (cached !== undefined) return resolvedNetworkSecret(secret, cached);
-
-  const keys = cloudAgentEnvelopeKeys(input.env, 'cloud-agent-env');
   const stillLive = (at: number) => {
     const current = readLiveBuilderBuild({
       store: input.store,
@@ -258,6 +276,16 @@ export async function resolveBuilderNetworkSecret(input: {
     });
     return current && current.signature === live.signature ? current : null;
   };
+  const cache = cacheFor(input.store);
+  const cacheKey = envelopeCacheKey(secret);
+  const cachedAt = (input.now ?? Date.now)();
+  const cached = readCachedSecret(cache, cacheKey, cachedAt);
+  if (cached !== undefined) {
+    if (!stillLive(cachedAt)) return null;
+    return resolvedNetworkSecret(secret, cached);
+  }
+
+  const keys = cloudAgentEnvelopeKeys(input.env, 'cloud-agent-env');
   // A missing legacy key stays optional until a matched legacy envelope needs it. The key read is
   // awaited first, so the check below also covers the build changing during that read.
   if (keys.legacyPrivateKey && !('scheme' in secret.envelope)) await keys.legacyPrivateKey();

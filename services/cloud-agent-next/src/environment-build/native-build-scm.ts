@@ -7,7 +7,13 @@ import {
 } from '../scm-broker/scoped-admission.js';
 import { encodeCloudflareProviderRef } from '../sandbox-control/provider-ref.js';
 import type { Env } from '../types.js';
-import { BuildInactiveError, BuilderStateInvalidError } from './builder-errors.js';
+import { parseControlPlaneCredential } from '../shared/control-plane-credential.js';
+import type { BuildAuthoritySubject, CheckBuildAuthority } from './build-authority.js';
+import {
+  BuildInactiveError,
+  BuilderStateInvalidError,
+  type BuilderRefusal,
+} from './builder-errors.js';
 import { buildInputMembers } from './build-input.js';
 import {
   assertBuildActive,
@@ -52,8 +58,13 @@ export function createNativeBuildScm(deps: {
   environmentId: string;
   /** The environment's builder container name. Its container id is the builder's outbound identity. */
   physicalSandboxId: string;
+  authority: CheckBuildAuthority;
+  refuse(buildId: string, reason: BuilderRefusal): Promise<void>;
   now?: () => number;
 }) {
+  type NativeBuildScmTarget = BuildScmTarget & {
+    authoritySubject: BuildAuthoritySubject;
+  };
   const now = deps.now ?? Date.now;
   const scope = builderCredentialScope(deps.environmentId);
   const outboundContainerId = deps.env.SANDBOX_CONTAINERS.idFromName(
@@ -62,7 +73,7 @@ export function createNativeBuildScm(deps: {
   const scm = createBuildScm({ env: deps.env, transaction: write => deps.transaction(write), now });
 
   /** The build as this environment's Cloudflare builder; throws when it is not one. */
-  function pinned(buildId: string): BuildScmTarget {
+  function pinned(buildId: string): NativeBuildScmTarget {
     const build = deps.store.build(buildId);
     if (!build || build.allocation_id === null) throw new BuildInactiveError();
     const input = parseBuildInput(build);
@@ -104,11 +115,34 @@ export function createNativeBuildScm(deps: {
         cell(next);
         deps.store.setProviderState(buildId, next);
       },
+      authoritySubject: {
+        buildId,
+        allocationId: build.allocation_id,
+        revision: build.revision,
+        deadlineAt: build.deadline_at,
+        trigger: build.trigger,
+        actorUserId: build.actor_user_id,
+        environmentId: input.reference.environmentId,
+        owner: input.reference.owner,
+        reference: input.reference,
+      },
     };
   }
 
-  async function active(buildId: string): Promise<BuildScmTarget> {
+  async function authorityAllowed(
+    subject: BuildAuthoritySubject,
+    options?: { fresh?: boolean }
+  ): Promise<boolean> {
+    const verdict = await deps.authority(subject, options);
+    if (verdict.ok) return true;
+    if (!scm.admissionExpired()) await deps.refuse(subject.buildId, verdict.reason);
+    return false;
+  }
+
+  async function active(buildId: string): Promise<NativeBuildScmTarget> {
     const target = pinned(buildId);
+    target.assertActive();
+    if (!(await authorityAllowed(target.authoritySubject))) throw new BuildInactiveError();
     target.assertActive();
     return target;
   }
@@ -126,11 +160,25 @@ export function createNativeBuildScm(deps: {
     available: false,
   };
 
+  /** Live PostgreSQL authority of the active build; run outside the serialized admission. */
+  async function confirmAdmissionAuthority(options?: { fresh?: boolean }): Promise<boolean> {
+    const build = deps.store.activeBuild();
+    if (!build?.allocation_id) return false;
+    let target: NativeBuildScmTarget;
+    try {
+      target = pinned(build.id);
+      target.assertActive();
+    } catch {
+      return false;
+    }
+    return authorityAllowed(target.authoritySubject, options);
+  }
+
   /** Retirement and every build change alter the identity binding, fencing a renewal in flight. */
   function admissionContext(): typeof closed {
     const build = deps.store.activeBuild();
     if (!build?.allocation_id) return closed;
-    let target: BuildScmTarget;
+    let target: NativeBuildScmTarget;
     let cell: BuildScmCell;
     try {
       target = pinned(build.id);
@@ -187,6 +235,16 @@ export function createNativeBuildScm(deps: {
     },
     /** The SCM capability behind an alias of the current build, or null. Exactly `{ credential }`. */
     async resolveCredential(request: OutboundRequest): Promise<{ credential: string } | null> {
+      const alias = parseControlPlaneCredential(request.credential);
+      if (
+        alias === null ||
+        alias.sandboxId !== scope ||
+        alias.purpose === 'kilo' ||
+        alias.purpose === 'secret' ||
+        request.outboundContainerId !== outboundContainerId
+      )
+        return null;
+      if (!(await confirmAdmissionAuthority())) return null;
       const result = await admitScopedScmRequest<BuildScmGrant, typeof closed>(
         {
           target: { url: request.url, method: request.method },
@@ -202,6 +260,7 @@ export function createNativeBuildScm(deps: {
               : { ok: false, status: 403, code: 'invalid_identity' },
           resolve: input => resolveBuildScmCredential({ ...input, env: deps.env, now: now() }),
           persist: grant => scm.persist(pinned(grant.buildId), grant),
+          revalidate: () => confirmAdmissionAuthority({ fresh: true }),
           memberIds: grant => [grant.buildId],
           now,
         }

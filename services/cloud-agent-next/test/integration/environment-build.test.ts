@@ -41,6 +41,26 @@ import {
   type FakeCredentialBroker,
 } from './helpers/fake-credentials.js';
 
+const liveAuthority = vi.hoisted(() => ({
+  reference: null as null | (() => unknown),
+  actorAccess: null as null | (() => unknown),
+}));
+vi.mock('../../src/db/pg.js', () => ({ getPgDb: () => ({}) }));
+vi.mock('../../src/environment-build/access.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../src/environment-build/access.js')>();
+  return {
+    ...actual,
+    environmentActorAccess: async () => liveAuthority.actorAccess?.() ?? 'none',
+  };
+});
+vi.mock('@kilocode/cloud-agent-profile', async importOriginal => {
+  const actual = await importOriginal<typeof import('@kilocode/cloud-agent-profile')>();
+  return {
+    ...actual,
+    readEnvironmentReference: async () => liveAuthority.reference?.() ?? null,
+  };
+});
+
 const OWNER = { type: 'organization' as const, id: '22222222-2222-4222-8222-222222222222' };
 const REPOSITORY = { platform: 'github' as const, repoFullName: 'acme/widgets' };
 
@@ -192,6 +212,8 @@ async function setup(): Promise<Harness> {
     };
     await host.initialized;
     host.env.GIT_TOKEN_SERVICE = harness.broker;
+    liveAuthority.reference = () => (harness.environment.deleted ? null : reference(harness));
+    liveAuthority.actorAccess = () => harness.environment.access;
     const nativeScm = await host.nativeScmFor(environmentId);
     const deps: CoordinatorDeps = {
       networkSecretExcludedUrls: () => [],
@@ -456,6 +478,53 @@ describe('network secrets for environment builds', () => {
     );
     expect(retained).toBeNull();
   });
+
+  it('denies cached network secrets and stops the build when live authority is revoked', async () => {
+    const fixture = await networkSecretFixture();
+    const h = await setup();
+    h.networkSecrets = networkSecretsSchema.parse(fixture.snapshot);
+    const { buildId, auth } = await readyBuild(h);
+    const input = await h.stub.runnerInput(auth);
+    if ('refused' in input) throw new Error('Builder input refused');
+    const alias = input.env.SERVICE_TOKEN;
+    await runInDurableObject(h.stub, async instance => {
+      const host = instance as unknown as {
+        env: {
+          AGENT_ENV_VARS_PRIVATE_KEY?: string;
+          WORKER_URL?: string;
+          KILOCODE_BACKEND_BASE_URL?: string;
+          KILO_OPENROUTER_BASE?: string;
+          KILO_SESSION_INGEST_URL?: string;
+        };
+      };
+      Object.assign(host.env, {
+        AGENT_ENV_VARS_PRIVATE_KEY: fixture.privateKeyPem,
+        WORKER_URL: 'https://worker.example.com',
+        KILOCODE_BACKEND_BASE_URL: 'https://backend.example.com',
+        KILO_OPENROUTER_BASE: 'https://provider.example.com',
+        KILO_SESSION_INGEST_URL: 'https://ingest.example.com',
+      });
+    });
+    const request = {
+      credential: alias,
+      outboundContainerId: env.SANDBOX_CONTAINERS.idFromName(
+        await builderSandboxId(h.environmentId)
+      ).toString(),
+      url: 'https://api.example.com/',
+      method: 'GET',
+    };
+    expect(await resolveOutboundCredential(env, request)).toMatchObject({
+      type: 'network',
+      key: 'SERVICE_TOKEN',
+      value: fixture.value,
+    });
+    h.environment.access = 'none';
+    expect(await resolveOutboundCredential(env, request)).toBeNull();
+    const stored = await runInDurableObject(h.stub, instance =>
+      (instance as unknown as { store: BuildStore }).store.build(buildId)
+    );
+    expect(stored).toMatchObject({ state: 'stopping', failure_reason: 'actor_unauthorized' });
+  });
 });
 
 describe('repository aliases for Cloudflare builders', () => {
@@ -700,6 +769,36 @@ describe('repository aliases for Cloudflare builders', () => {
       else expect(await resolveOutboundCredential(env, request)).toBeNull();
     }
   );
+
+  async function deniedScmAfter(change: (harness: Harness) => void, reason: string) {
+    const h = await setup();
+    const { buildId, auth } = await readyBuild(h);
+    const alias = await deliveredAlias(h, auth);
+    change(h);
+    expect(await resolveOutboundCredential(env, await aliasRequest(h, alias))).toBeNull();
+    const stored = await runInDurableObject(h.stub, instance =>
+      (instance as unknown as { store: BuildStore }).store.build(buildId)
+    );
+    expect(stored).toMatchObject({ state: 'stopping', failure_reason: reason });
+  }
+
+  it('denies a repository alias and stops the build when actor access is revoked', async () => {
+    await deniedScmAfter(h => {
+      h.environment.access = 'none';
+    }, 'actor_unauthorized');
+  });
+
+  it('denies a repository alias and stops the build when the configuration revision changes', async () => {
+    await deniedScmAfter(h => {
+      h.environment.revision += 1;
+    }, 'configuration_changed');
+  });
+
+  it('denies a repository alias and stops the build when the environment is deleted', async () => {
+    await deniedScmAfter(h => {
+      h.environment.deleted = true;
+    }, 'environment_deleted');
+  });
 });
 
 describe('sandbox v1 build admission', () => {

@@ -11,6 +11,7 @@ const baseline = [
   'PQC-028 SHA-1 apps/web/src/components/ImpactIdentify.tsx',
   'PQC-028 SHA-1 apps/web/src/lib/ai-attribution-service.ts',
   'PQC-028 SHA-1 apps/web/src/lib/impact/index.ts',
+  'PQC-028 SHA-1 apps/web/src/lib/user/deletion-queue/substack-totp.ts',
   'PQC-028 SHA-1 services/sandbox-egress/src/websocket-at-address.ts',
   'PQC-031 SHA-1 packages/db/src/operation-ledger.ts',
   'PQC-031 MD5 apps/web/src/app/admin/components/UserAdmin/UserAdminAccountInfo.tsx',
@@ -20,20 +21,27 @@ const baseline = [
   `PQC-044 key-size ${widgets}/HomeWidgetStore.kt`,
   `PQC-036 key-size ${widgets}/HomeWidgetUts.kt`,
   'PQC-007 ALB services/github-egress/deploy/aws/template.egress.json',
-  'PQC-014 P-256 services/sandbox-egress/src/host-certificates.ts',
-  'PQC-014 P-256 services/sandbox-egress/src/host-certificates.ts',
 ];
 
 const rules = [
-  ['MD5', /\bcreateHash\s*\(\s*['"`]md5['"`]/gi],
-  ['SHA-1', /\b(?:subtle\s*\.\s*digest|createHash)\s*\(\s*['"`]sha-?1['"`]/gi],
+  ['MD5', /\bcreate(?:Hash|Hmac)\s*\(\s*['"`]md5['"`]/gi],
+  ['SHA-1', /\b(?:subtle\s*\.\s*digest|create(?:Hash|Hmac))\s*\(\s*['"`]sha-?1['"`]/gi],
   ['ALB', /ELBSecurityPolicy-TLS13-1-2-(?![\w-]*PQ-)/g],
   ['P-256', /ec_paramgen_curve:P-256/g],
   ['key-size', /\bKeyGenParameterSpec\s*\.\s*Builder\s*\(/g],
 ];
 
 function isCompliantKeyGenChain(chain) {
-  const isEc = /\bPURPOSE_SIGN\b|\bECGenParameterSpec\b/.test(chain);
+  const isRsa = /\b(?:RSAKeyGenParameterSpec|SIGNATURE_PADDING_RSA_|ENCRYPTION_PADDING_RSA_)\b/.test(
+    chain
+  );
+  if (isRsa) {
+    const sizeMatch =
+      chain.match(/\.\s*setKeySize\s*\(\s*(\d+)\s*\)/) ??
+      chain.match(/\bRSAKeyGenParameterSpec\s*\(\s*(\d+)\b/);
+    return sizeMatch !== null && Number(sizeMatch[1]) >= 3072;
+  }
+  const isEc = /\b(?:ECGenParameterSpec|PURPOSE_AGREE_KEY|PURPOSE_SIGN)\b/.test(chain);
   if (isEc) {
     return (
       /\bECGenParameterSpec\s*\(\s*["']secp384r1["']\s*\)/.test(chain) ||
@@ -76,7 +84,7 @@ export function* trackedSources(root = fileURLToPath(new URL('../', import.meta.
     [
       'grep',
       '-IlzE',
-      'createHash|subtle|KeyGenParameterSpec|ELBSecurityPolicy|ec_paramgen_curve',
+      'createHash|createHmac|subtle|KeyGenParameterSpec|ELBSecurityPolicy|ec_paramgen_curve',
       '--',
       '.',
       ':!dev',

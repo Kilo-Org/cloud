@@ -239,6 +239,42 @@ describe('autoRouting router', () => {
     expect(stored?.name).toBe('Coding');
   });
 
+  test('canonicalizes an uppercase organization id to the canonical owner', async () => {
+    const organization = await createTestOrganization('Canonical Org', user.id, 0);
+    const stored = await insertRouter({ organizationId: organization.id, slug: 'team' });
+    const uppercaseOrganizationId = organization.id.toUpperCase();
+    const caller = callerFor(user);
+
+    const listed = await caller.listCustomRouters({ organizationId: uppercaseOrganizationId });
+    expect(listed.routers.map(router => router.slug)).toEqual(['team']);
+
+    const mode = await caller.getMode({ organizationId: uppercaseOrganizationId });
+    expect(mockedGetMode).toHaveBeenCalledWith({
+      ownerType: 'org',
+      ownerId: organization.id,
+    });
+    expect(mode).toMatchObject({ ownerType: 'org', ownerId: organization.id });
+
+    await caller.setMode({ organizationId: uppercaseOrganizationId, mode: 'cheapest' });
+    expect(mockedRequireActiveSubscription).toHaveBeenCalledWith(organization.id);
+    expect(mockedUpdateMode).toHaveBeenCalledWith({
+      ownerType: 'org',
+      ownerId: organization.id,
+      mode: 'cheapest',
+    });
+
+    await caller.deleteCustomRouter({
+      scope: 'org',
+      slug: 'team',
+      organizationId: uppercaseOrganizationId,
+    });
+    expect(mockedPause).toHaveBeenCalledWith({
+      ownerType: 'org',
+      ownerId: organization.id,
+      routerId: stored.id,
+    });
+  });
+
   test('refuses a credential signed for another organization on personal and mismatched scopes', async () => {
     const organization = await createTestOrganization('Signed Org', user.id, 0);
     const otherOrganization = await createTestOrganization('Other Org', user.id, 0);

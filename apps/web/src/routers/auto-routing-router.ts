@@ -54,7 +54,7 @@ const OwnerTypeInput = z.enum(['user', 'org']);
 const AutoRouterInput = z.enum(['efficient', 'frontier']);
 const AutoRoutingModeInput = z.enum(['cost_per_accuracy', 'best_accuracy', 'cheapest']);
 
-const OrganizationIdInput = z.object({ organizationId: z.uuid().optional() });
+const OrganizationIdInput = z.object({ organizationId: z.uuid().toLowerCase().optional() });
 
 const RouterParamInput = OrganizationIdInput.extend({
   scope: OwnerTypeInput,
@@ -156,15 +156,16 @@ async function resolveCustomRouterContext(
   organizationId: string | undefined,
   access: 'read' | 'write'
 ): Promise<CustomRouterRequestContext> {
-  assertSignedOrganizationScope(ctx, organizationId);
+  const canonicalOrganizationId = organizationId?.toLowerCase();
+  assertSignedOrganizationScope(ctx, canonicalOrganizationId);
   let organization: CustomRouterRequestContext['organization'] = null;
-  if (organizationId !== undefined) {
+  if (canonicalOrganizationId !== undefined) {
     const role =
       access === 'write'
-        ? await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES)
-        : await ensureOrganizationAccess(ctx, organizationId);
+        ? await ensureOrganizationAccess(ctx, canonicalOrganizationId, ORGANIZATION_BILLING_ROLES)
+        : await ensureOrganizationAccess(ctx, canonicalOrganizationId);
     organization = {
-      id: organizationId,
+      id: canonicalOrganizationId,
       canEdit: access === 'write' || canManageOrganizationBilling(role),
       access: ctx,
     };
@@ -185,14 +186,17 @@ async function resolveModeOwner(
   organizationId: string | undefined,
   access: 'read' | 'write'
 ): Promise<ModeOwner> {
-  assertSignedOrganizationScope(ctx, organizationId);
-  if (organizationId === undefined) return { ownerType: 'user', ownerId: ctx.user.id };
-  if (access === 'write') {
-    await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES);
-  } else {
-    await ensureOrganizationAccess(ctx, organizationId);
+  const canonicalOrganizationId = organizationId?.toLowerCase();
+  assertSignedOrganizationScope(ctx, canonicalOrganizationId);
+  if (canonicalOrganizationId === undefined) {
+    return { ownerType: 'user', ownerId: ctx.user.id };
   }
-  return { ownerType: 'org', ownerId: organizationId };
+  if (access === 'write') {
+    await ensureOrganizationAccess(ctx, canonicalOrganizationId, ORGANIZATION_BILLING_ROLES);
+  } else {
+    await ensureOrganizationAccess(ctx, canonicalOrganizationId);
+  }
+  return { ownerType: 'org', ownerId: canonicalOrganizationId };
 }
 
 function modeResult(result: { status: number; body: unknown }): AutoRoutingModeResponse {
@@ -229,7 +233,7 @@ function modeResult(result: { status: number; body: unknown }): AutoRoutingModeR
 
 export const autoRoutingRouter = createTRPCRouter({
   listCustomRouters: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingRead })
+    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingRead, utsOrganizationBound: true })
     .input(ListCustomRoutersInput)
     .output(CustomRouterListResponseSchema)
     .query(async ({ ctx, input }) => {
@@ -238,7 +242,7 @@ export const autoRoutingRouter = createTRPCRouter({
     }),
 
   getCustomRouter: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingRead })
+    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingRead, utsOrganizationBound: true })
     .input(GetCustomRouterInput)
     .output(CustomRouterResponseSchema)
     .query(async ({ ctx, input }) => {
@@ -250,7 +254,7 @@ export const autoRoutingRouter = createTRPCRouter({
     }),
 
   createCustomRouter: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingWrite })
+    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingWrite, utsOrganizationBound: true })
     .input(CreateCustomRouterInput)
     .output(CustomRouterResponseSchema)
     .mutation(async ({ ctx, input }) => {
@@ -261,7 +265,7 @@ export const autoRoutingRouter = createTRPCRouter({
     }),
 
   updateCustomRouter: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingWrite })
+    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingWrite, utsOrganizationBound: true })
     .input(UpdateCustomRouterInput)
     .output(CustomRouterResponseSchema)
     .mutation(async ({ ctx, input }) => {
@@ -273,8 +277,11 @@ export const autoRoutingRouter = createTRPCRouter({
       );
     }),
 
+  // Deleting a pool stays available to MCP callers: it mirrors the REST route,
+  // enforces the same owner/editor membership and audit path, pauses any live
+  // benchmark before removing the row, and has no in-app-only consent step.
   deleteCustomRouter: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingWrite })
+    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingWrite, utsOrganizationBound: true })
     .input(DeleteCustomRouterInput)
     .output(z.void())
     .mutation(async ({ ctx, input }) => {
@@ -286,7 +293,7 @@ export const autoRoutingRouter = createTRPCRouter({
     }),
 
   registerClientEntry: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingWrite })
+    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingWrite, utsOrganizationBound: true })
     .input(RegisterClientEntryInput)
     .output(CustomRouterResponseSchema)
     .mutation(async ({ ctx, input }) => {
@@ -299,7 +306,7 @@ export const autoRoutingRouter = createTRPCRouter({
     }),
 
   removeClientEntry: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingWrite })
+    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingWrite, utsOrganizationBound: true })
     .input(RemoveClientEntryInput)
     .output(CustomRouterResponseSchema)
     .mutation(async ({ ctx, input }) => {
@@ -315,7 +322,7 @@ export const autoRoutingRouter = createTRPCRouter({
     }),
 
   getMode: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingRead })
+    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingRead, utsOrganizationBound: true })
     .input(GetModeInput)
     .output(AutoRoutingModeResponseSchema)
     .query(async ({ ctx, input }) => {
@@ -324,7 +331,7 @@ export const autoRoutingRouter = createTRPCRouter({
     }),
 
   setMode: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingWrite })
+    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingWrite, utsOrganizationBound: true })
     .input(SetModeInput)
     .output(AutoRoutingModeResponseSchema)
     .mutation(async ({ ctx, input }) => {
@@ -348,7 +355,7 @@ export const autoRoutingRouter = createTRPCRouter({
     }),
 
   getPlatformMeasurements: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingRead })
+    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingRead, utsOrganizationBound: true })
     .input(GetPlatformMeasurementsInput)
     .output(PlatformMeasurementsResponseSchema)
     .query(async ({ ctx, input }) => {

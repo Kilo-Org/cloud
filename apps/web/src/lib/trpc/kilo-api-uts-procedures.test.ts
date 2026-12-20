@@ -466,6 +466,25 @@ describe('kiloApiUtsProcedurePolicy', () => {
     });
   });
 
+  test.each([
+    ['query', 'autoRouting.listCustomRouters', KILO_API_UTS_SCOPES.autoRoutingRead],
+    ['query', 'autoRouting.getCustomRouter', KILO_API_UTS_SCOPES.autoRoutingRead],
+    ['query', 'autoRouting.getMode', KILO_API_UTS_SCOPES.autoRoutingRead],
+    ['query', 'autoRouting.getPlatformMeasurements', KILO_API_UTS_SCOPES.autoRoutingRead],
+    ['mutation', 'autoRouting.createCustomRouter', KILO_API_UTS_SCOPES.autoRoutingWrite],
+    ['mutation', 'autoRouting.updateCustomRouter', KILO_API_UTS_SCOPES.autoRoutingWrite],
+    ['mutation', 'autoRouting.deleteCustomRouter', KILO_API_UTS_SCOPES.autoRoutingWrite],
+    ['mutation', 'autoRouting.registerClientEntry', KILO_API_UTS_SCOPES.autoRoutingWrite],
+    ['mutation', 'autoRouting.removeClientEntry', KILO_API_UTS_SCOPES.autoRoutingWrite],
+    ['mutation', 'autoRouting.setMode', KILO_API_UTS_SCOPES.autoRoutingWrite],
+  ] as const)('%s %s binds the verified tenant', (kind, path, scope) => {
+    const organizationId = crypto.randomUUID();
+    expect(kiloApiUtsProcedurePolicy(calls(kind, path), null, organizationId)).toMatchObject({
+      scope,
+      organizationId,
+    });
+  });
+
   test('a personal procedure keeps no organization, so the gate refuses a signed one', () => {
     expect(
       kiloApiUtsProcedurePolicy(

@@ -26,6 +26,8 @@ type MockSecurityAgentState = {
   isEnabled: boolean;
   hasConfig: boolean;
   reauthorizeUrl: string | null;
+  permissionError: unknown;
+  configError: unknown;
 };
 
 let mockSecurityAgentState: MockSecurityAgentState = {
@@ -39,6 +41,8 @@ let mockSecurityAgentState: MockSecurityAgentState = {
   isEnabled: true,
   hasConfig: true,
   reauthorizeUrl: null,
+  permissionError: null,
+  configError: null,
 };
 
 function configuredState(overrides: Partial<MockSecurityAgentState> = {}): MockSecurityAgentState {
@@ -53,6 +57,8 @@ function configuredState(overrides: Partial<MockSecurityAgentState> = {}): MockS
     isEnabled: true,
     hasConfig: true,
     reauthorizeUrl: null,
+    permissionError: null,
+    configError: null,
     ...overrides,
   };
 }
@@ -66,7 +72,17 @@ jest.mock('next/link', () => ({
     mockElement('a', { href, ...props }, children),
 }));
 jest.mock('sonner', () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
-jest.mock('lucide-react', () => new Proxy({}, { get: () => () => null }));
+jest.mock(
+  'lucide-react',
+  () =>
+    new Proxy(
+      {},
+      {
+        get: () => (props: Record<string, unknown>) =>
+          mockElement('span', { 'data-lucide-icon': 'true', ...props }),
+      }
+    )
+);
 jest.mock('@tanstack/react-query', () => ({
   useMutation: () => ({ mutate: jest.fn(), isPending: false }),
   useQueryClient: () => ({ invalidateQueries: jest.fn() }),
@@ -111,6 +127,10 @@ jest.mock('@/components/ui/alert', () => ({
   AlertTitle: ({ children, ...props }: MockElementProps) => mockElement('strong', props, children),
   AlertDescription: ({ children, ...props }: MockElementProps) =>
     mockElement('div', props, children),
+}));
+jest.mock('@/components/ui/badge', () => ({
+  Badge: ({ children, variant: _variant, asChild: _asChild, ...props }: MockElementProps) =>
+    mockElement('span', { 'data-slot': 'badge', ...props }, children),
 }));
 jest.mock('@/components/ui/button', () => ({
   Button: ({
@@ -284,9 +304,12 @@ describe('SecurityAgentLayout', () => {
       }
 
       const subtitle = Array.from(header!.querySelectorAll('p')).find(candidate =>
-        candidate.textContent?.includes('Monitor and manage Security Findings')
+        candidate.textContent?.includes('Monitor and manage security findings')
       );
       expect(subtitle).toBeDefined();
+      expect(subtitle!.textContent).toBe(
+        'Monitor and manage security findings synced from Dependabot across your repositories.'
+      );
       expect(subtitle!.className).not.toContain('md:whitespace-nowrap');
 
       expect(tabContainer.className).toContain('gap-6');
@@ -299,6 +322,241 @@ describe('SecurityAgentLayout', () => {
       }
       const activeTab = tabs.find(tab => tab.getAttribute('aria-current') === 'page');
       expect(activeTab?.textContent).toContain('Settings');
+      expect(container.querySelector('nav')?.textContent).not.toContain('Setup required');
+    }
+  );
+
+  it.each([
+    {
+      label: 'loading',
+      state: configuredState({
+        isLoadingPermission: true,
+        hasIntegration: false,
+        hasPermission: false,
+        hasConfig: false,
+      }),
+      status: 'loading',
+      labelText: 'Checking GitHub',
+      badgeTokens: [
+        'border-status-neutral-border',
+        'bg-status-neutral-surface',
+        'text-status-neutral',
+      ],
+      iconToken: 'text-status-neutral-icon',
+      spinning: true,
+    },
+    {
+      label: 'unconnected',
+      state: configuredState({
+        hasIntegration: false,
+        hasPermission: false,
+        hasConfig: false,
+        isEnabled: false,
+      }),
+      status: 'unconnected',
+      labelText: 'GitHub not connected',
+      badgeTokens: [
+        'border-status-warning-border',
+        'bg-status-warning-surface',
+        'text-status-warning',
+      ],
+      iconToken: 'text-status-warning-icon',
+      spinning: false,
+    },
+    {
+      label: 'missing permissions',
+      state: configuredState({ hasIntegration: true, hasPermission: false }),
+      status: 'permissions-required',
+      labelText: 'GitHub permissions required',
+      badgeTokens: [
+        'border-status-warning-border',
+        'bg-status-warning-surface',
+        'text-status-warning',
+      ],
+      iconToken: 'text-status-warning-icon',
+      spinning: false,
+    },
+    {
+      label: 'connected',
+      state: configuredState(),
+      status: 'connected',
+      labelText: 'GitHub connected',
+      badgeTokens: [
+        'border-status-success-border',
+        'bg-status-success-surface',
+        'text-status-success',
+      ],
+      iconToken: 'text-status-success-icon',
+      spinning: false,
+    },
+    {
+      label: 'retryable permission query error',
+      state: configuredState({
+        hasIntegration: false,
+        hasPermission: false,
+        hasConfig: false,
+        isEnabled: false,
+        permissionError: new Error('network unavailable'),
+      }),
+      status: 'unavailable',
+      labelText: 'GitHub status unavailable',
+      badgeTokens: [
+        'border-status-destructive-border',
+        'bg-status-destructive-surface',
+        'text-status-destructive',
+      ],
+      iconToken: 'text-status-destructive-icon',
+      spinning: false,
+    },
+    {
+      label: 'non-retryable permission query error',
+      state: configuredState({
+        hasIntegration: false,
+        hasPermission: false,
+        hasConfig: false,
+        isEnabled: false,
+        permissionError: { data: { code: 'FORBIDDEN' } },
+      }),
+      status: 'unavailable',
+      labelText: 'GitHub status unavailable',
+      badgeTokens: [
+        'border-status-destructive-border',
+        'bg-status-destructive-surface',
+        'text-status-destructive',
+      ],
+      iconToken: 'text-status-destructive-icon',
+      spinning: false,
+    },
+  ])(
+    'renders a non-color-only GitHub connection status badge for the $label state',
+    async ({ state, status, labelText, badgeTokens, iconToken, spinning }) => {
+      mockSecurityAgentState = state;
+
+      const container = await mountLayout();
+      const badge = container.querySelector<HTMLElement>(`[data-connection-status="${status}"]`);
+      expect(badge).not.toBeNull();
+      expect(badge?.textContent).toBe(labelText);
+      expect(badge?.getAttribute('role')).toBe('status');
+      for (const token of badgeTokens) {
+        expect(badge?.className).toContain(token);
+      }
+
+      const icon = badge?.querySelector<HTMLElement>('[data-lucide-icon="true"]');
+      expect(icon).not.toBeNull();
+      expect(icon?.getAttribute('aria-hidden')).toBe('true');
+      expect(icon?.className).toContain(iconToken);
+      if (spinning) {
+        expect(icon?.className).toContain('animate-spin');
+        expect(icon?.className).toContain('motion-reduce:animate-none');
+      } else {
+        expect(icon?.className).not.toContain('animate-spin');
+      }
+    }
+  );
+
+  it.each([
+    {
+      label: 'retryable',
+      error: new Error('network unavailable'),
+    },
+    {
+      label: 'non-retryable',
+      error: { data: { code: 'FORBIDDEN' } },
+    },
+  ])(
+    'does not mark Audit report as setup required or GitHub as disconnected on $label config query errors',
+    async ({ error }) => {
+      mockSecurityAgentState = configuredState({
+        hasConfig: false,
+        configError: error,
+      });
+
+      const container = await mountLayout();
+      const badge = container.querySelector('[data-connection-status]');
+      expect(badge?.textContent).toBe('GitHub connected');
+      expect(container.querySelector('nav')?.textContent).not.toContain('Setup required');
+    }
+  );
+
+  it.each([
+    {
+      label: 'personal unconnected',
+      pathname: '/security-agent/config',
+      state: configuredState({
+        hasIntegration: false,
+        hasPermission: false,
+        hasConfig: false,
+        isEnabled: false,
+      }),
+      expectedAuditHref: '/security-agent/audit-report',
+    },
+    {
+      label: 'organization unconfigured',
+      pathname: '/organizations/org-1/security-agent/config',
+      state: configuredState({
+        organizationId: 'org-1',
+        isOrg: true,
+        hasConfig: false,
+        isEnabled: false,
+      }),
+      expectedAuditHref: '/organizations/org-1/security-agent/audit-report',
+    },
+  ])(
+    'annotates the Audit report tab with Setup required during $label setup without errors',
+    async ({ pathname, state, expectedAuditHref }) => {
+      mockPathname = pathname;
+      mockSecurityAgentState = state;
+
+      const container = await mountLayout();
+      const nav = container.querySelector('nav[aria-label="Security Agent"]');
+      const auditTab = nav?.querySelector<HTMLAnchorElement>(`a[href="${expectedAuditHref}"]`);
+      expect(auditTab).not.toBeNull();
+      expect(auditTab?.textContent).toContain('Audit report');
+      expect(auditTab?.textContent).toContain('Setup required');
+      expect(auditTab?.className).toContain('min-h-control-touch');
+      expect(auditTab?.className).toContain('focus-visible:ring-2');
+
+      const setupBadge = Array.from(auditTab?.querySelectorAll('[data-slot="badge"]') ?? []).find(
+        badge => badge.textContent === 'Setup required'
+      );
+      expect(setupBadge).toBeDefined();
+      expect(setupBadge?.className).toContain('border-status-warning-border');
+      expect(setupBadge?.className).toContain('bg-status-warning-surface');
+      expect(setupBadge?.className).toContain('text-status-warning');
+      expect(nav?.textContent).not.toContain('Dashboard');
+    }
+  );
+
+  it.each([
+    {
+      label: 'retryable',
+      error: new Error('network unavailable'),
+    },
+    {
+      label: 'non-retryable',
+      error: { data: { code: 'FORBIDDEN' } },
+    },
+  ])(
+    'keeps read-only historical Audit report access without setup annotation on $label permission query errors',
+    async ({ error }) => {
+      mockPathname = '/security-agent/config';
+      mockSecurityAgentState = configuredState({
+        hasIntegration: false,
+        hasPermission: false,
+        hasConfig: false,
+        isEnabled: false,
+        permissionError: error,
+      });
+
+      const container = await mountLayout();
+      const badge = container.querySelector('[data-connection-status]');
+      expect(badge?.textContent).toBe('GitHub status unavailable');
+      const auditTab = container.querySelector<HTMLAnchorElement>(
+        'nav[aria-label="Security Agent"] a[href="/security-agent/audit-report"]'
+      );
+      expect(auditTab).not.toBeNull();
+      expect(auditTab?.textContent).toBe('Audit report');
+      expect(container.querySelector('nav')?.textContent).not.toContain('Setup required');
     }
   );
 

@@ -3,6 +3,7 @@
 import { usePathname } from 'next/navigation';
 import Link from 'next/link';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   Sheet,
@@ -13,15 +14,19 @@ import {
   SheetTrigger,
 } from '@/components/ui/sheet';
 import {
+  AlertCircle,
   AlertTriangle,
   BookOpenText,
+  CheckCircle2,
   CircleHelp,
   ExternalLink,
   FileClock,
   LayoutDashboard,
   ListChecks,
+  Loader2,
   RefreshCw,
   Settings2,
+  ShieldAlert,
   type LucideIcon,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -33,6 +38,21 @@ import { useSecurityAgent } from './SecurityAgentContext';
 const SECURITY_AGENT_DOCS_URL = 'https://kilo.ai/docs/deploy-secure/security-reviews';
 
 const SECURITY_AGENT_CONTENT_CONTAINER_CLASS = 'm-auto w-full max-w-[1140px] px-4 md:px-6';
+
+const SECURITY_AGENT_STATUS_BADGE_CLASS = {
+  neutral: 'border-status-neutral-border bg-status-neutral-surface text-status-neutral',
+  warning: 'border-status-warning-border bg-status-warning-surface text-status-warning',
+  success: 'border-status-success-border bg-status-success-surface text-status-success',
+  destructive:
+    'border-status-destructive-border bg-status-destructive-surface text-status-destructive',
+} as const;
+
+const SECURITY_AGENT_STATUS_ICON_CLASS = {
+  neutral: 'text-status-neutral-icon',
+  warning: 'text-status-warning-icon',
+  success: 'text-status-success-icon',
+  destructive: 'text-status-destructive-icon',
+} as const;
 
 const SECURITY_AGENT_HELP_CONTENT = {
   dashboard: {
@@ -194,7 +214,78 @@ type SecurityAgentNavItem = {
   label: string;
   href: string;
   icon: LucideIcon;
+  annotation?: string;
 };
+
+type SecurityAgentGitHubConnectionStatus = {
+  key: 'loading' | 'unconnected' | 'permissions-required' | 'connected' | 'unavailable';
+  label: string;
+  icon: LucideIcon;
+  badgeClassName: string;
+  iconClassName: string;
+  spinning?: boolean;
+};
+
+function getSecurityAgentGitHubConnectionStatus({
+  isLoadingPermission,
+  permissionError,
+  hasIntegration,
+  hasPermission,
+}: {
+  isLoadingPermission: boolean;
+  permissionError: unknown;
+  hasIntegration: boolean;
+  hasPermission: boolean;
+}): SecurityAgentGitHubConnectionStatus {
+  if (isLoadingPermission) {
+    return {
+      key: 'loading',
+      label: 'Checking GitHub',
+      icon: Loader2,
+      badgeClassName: SECURITY_AGENT_STATUS_BADGE_CLASS.neutral,
+      iconClassName: SECURITY_AGENT_STATUS_ICON_CLASS.neutral,
+      spinning: true,
+    };
+  }
+
+  if (permissionError) {
+    return {
+      key: 'unavailable',
+      label: 'GitHub status unavailable',
+      icon: AlertTriangle,
+      badgeClassName: SECURITY_AGENT_STATUS_BADGE_CLASS.destructive,
+      iconClassName: SECURITY_AGENT_STATUS_ICON_CLASS.destructive,
+    };
+  }
+
+  if (!hasIntegration) {
+    return {
+      key: 'unconnected',
+      label: 'GitHub not connected',
+      icon: AlertCircle,
+      badgeClassName: SECURITY_AGENT_STATUS_BADGE_CLASS.warning,
+      iconClassName: SECURITY_AGENT_STATUS_ICON_CLASS.warning,
+    };
+  }
+
+  if (!hasPermission) {
+    return {
+      key: 'permissions-required',
+      label: 'GitHub permissions required',
+      icon: ShieldAlert,
+      badgeClassName: SECURITY_AGENT_STATUS_BADGE_CLASS.warning,
+      iconClassName: SECURITY_AGENT_STATUS_ICON_CLASS.warning,
+    };
+  }
+
+  return {
+    key: 'connected',
+    label: 'GitHub connected',
+    icon: CheckCircle2,
+    badgeClassName: SECURITY_AGENT_STATUS_BADGE_CLASS.success,
+    iconClassName: SECURITY_AGENT_STATUS_ICON_CLASS.success,
+  };
+}
 
 export function getSecurityAgentNavItems({
   basePath,
@@ -211,6 +302,7 @@ export function getSecurityAgentNavItems({
     label: 'Audit report',
     href: `${basePath}/audit-report`,
     icon: FileClock,
+    ...(showSetupOnly ? { annotation: 'Setup required' } : {}),
   } satisfies SecurityAgentNavItem;
   const settings = {
     label: 'Settings',
@@ -307,6 +399,8 @@ export function SecurityAgentLayout({ children }: SecurityAgentLayoutProps) {
     integrationId,
     isLoadingPermission,
     isLoadingConfig,
+    permissionError,
+    configError,
     isEnabled,
     hasConfig,
     reauthorizeUrl,
@@ -314,7 +408,16 @@ export function SecurityAgentLayout({ children }: SecurityAgentLayoutProps) {
 
   const basePath = isOrg ? `/organizations/${organizationId}/security-agent` : '/security-agent';
   const showSetupOnly =
-    (!isLoadingPermission && !hasIntegration) || (!isLoadingConfig && !hasConfig);
+    !permissionError &&
+    !configError &&
+    ((!isLoadingPermission && !hasIntegration) || (!isLoadingConfig && !hasConfig));
+  const gitHubConnectionStatus = getSecurityAgentGitHubConnectionStatus({
+    isLoadingPermission,
+    permissionError,
+    hasIntegration,
+    hasPermission,
+  });
+  const GitHubConnectionIcon = gitHubConnectionStatus.icon;
 
   const navItems = getSecurityAgentNavItems({
     basePath,
@@ -386,14 +489,32 @@ export function SecurityAgentLayout({ children }: SecurityAgentLayoutProps) {
             'grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-2 py-4 sm:gap-x-6 sm:py-5'
           )}
         >
-          <h1 id="security-agent-title" className="type-title self-center font-bold text-balance">
-            Security Agent
-          </h1>
+          <div className="col-start-1 row-start-1 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
+            <h1 id="security-agent-title" className="type-title font-bold text-balance">
+              Security Agent
+            </h1>
+            <Badge
+              variant="outline"
+              role="status"
+              data-connection-status={gitHubConnectionStatus.key}
+              className={gitHubConnectionStatus.badgeClassName}
+            >
+              <GitHubConnectionIcon
+                aria-hidden="true"
+                className={cn(
+                  'shrink-0',
+                  gitHubConnectionStatus.iconClassName,
+                  gitHubConnectionStatus.spinning && 'animate-spin motion-reduce:animate-none'
+                )}
+              />
+              {gitHubConnectionStatus.label}
+            </Badge>
+          </div>
           <div className="col-start-2 row-start-1 self-center sm:row-span-2">
             <SecurityAgentHelp pathname={pathname} basePath={basePath} />
           </div>
           <p className="text-muted-foreground type-body col-span-2 col-start-1 row-start-2 text-pretty sm:col-span-1">
-            Monitor and manage Security Findings synced from Dependabot across your repositories.
+            Monitor and manage security findings synced from Dependabot across your repositories.
           </p>
         </div>
       </header>
@@ -417,6 +538,11 @@ export function SecurityAgentLayout({ children }: SecurityAgentLayoutProps) {
               >
                 <Icon className="size-4" aria-hidden="true" />
                 {item.label}
+                {item.annotation && (
+                  <Badge variant="outline" className={SECURITY_AGENT_STATUS_BADGE_CLASS.warning}>
+                    {item.annotation}
+                  </Badge>
+                )}
               </Link>
             );
           })}

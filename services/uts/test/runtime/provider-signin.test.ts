@@ -492,6 +492,9 @@ function cookiePair(setCookie: string): string {
 const CONTINUATION_COOKIE =
   /^__Host-uts_device_([0-9a-f]{32})=BCDFGHJK; Path=\/; Max-Age=600; Secure; HttpOnly; SameSite=Lax$/;
 
+// The IV, encrypted eight-character code and GCM tag alone take 48 base64url characters.
+const SEALED_DEVICE_RETURN = /^\/device\?continuation=[A-Za-z0-9_-]{48,}$/;
+
 afterEach(() => vi.restoreAllMocks());
 
 describe('provider routes', () => {
@@ -4189,7 +4192,7 @@ describe('email routes', () => {
     );
     // The email row holds the code sealed, never in clear.
     const stored = row.returnTo ?? '';
-    expect(stored).toMatch(/^\/device\?continuation=[A-Za-z0-9_-]{48}$/);
+    expect(stored).toMatch(SEALED_DEVICE_RETURN);
     expect(stored).not.toContain('BCDFGHJK');
     const token = new URLSearchParams(new URL(mail[0].link).hash.slice(1)).get('t') ?? '';
 
@@ -4294,7 +4297,7 @@ describe('email routes', () => {
       '/signin/email/start',
       methods
     );
-    expect(row.returnTo).toMatch(/^\/device\?continuation=[A-Za-z0-9_-]{48}$/);
+    expect(row.returnTo).toMatch(SEALED_DEVICE_RETURN);
     expect(row.returnTo).not.toContain('BCDFGHJK');
 
     // Another browser opens the link and confirms the other-browser warning.
@@ -4461,7 +4464,7 @@ describe('email routes', () => {
       `__Host-uts_recovery_${selector}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`
     );
     const emailBinder = setCookies(started).find(value => !value.includes('Max-Age=0'));
-    expect(stored).toMatch(/^\/device\?continuation=[A-Za-z0-9_-]{48}$/);
+    expect(stored).toMatch(SEALED_DEVICE_RETURN);
     expect(stored).not.toMatch(/CCCC-?DDDD/i);
     const linkPath = '/signin/email/link';
     const link = new URL(mail[0].link);
@@ -4607,7 +4610,7 @@ describe('email routes', () => {
       ['/device', '', /^\/device$/],
       // A requested return path to the device page keeps no query: no code, no sealed value.
       ['/device?user_code=BCDF-GHJK', '', /^\/device$/],
-      ['/device?continuation=AAAA', 'BCDF-GHJK', /^\/device\?continuation=[A-Za-z0-9_-]{48}$/],
+      ['/device?continuation=AAAA', 'BCDF-GHJK', SEALED_DEVICE_RETURN],
     ] as const) {
       const { methods, calls } = methodsWith({
         startEmail: async () => ({

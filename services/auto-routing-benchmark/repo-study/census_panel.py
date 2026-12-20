@@ -19,16 +19,6 @@ def implementation_hashes():
     return {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in [Path(__file__), Path(modern.__file__), Path(study.__file__)]}
 
 
-def evidence_implementation_hashes(*, source_transition=None):
-    current = implementation_hashes()
-    if source_transition is None:
-        return current
-    previous, amended = source_transition["from_source_sha256"], source_transition["to_source_sha256"]
-    if not set(current).issubset(previous) or current != {name: amended.get(name) for name in current}:
-        raise RuntimeError("Census readiness drivers differ from the authorized source transition")
-    return {name: previous[name] for name in current}
-
-
 def file_hash(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
@@ -134,7 +124,7 @@ def prepare(out, prior_panel, modern_panel_path, *, rows=None, cfg=None, preregi
     return manifest
 
 
-def check_candidates(out, *, source_transition=None):
+def check_candidates(out):
     out = Path(out).resolve()
     manifest = study.load(out / "candidates.json")
     cfg = study.load(out / "census-config.json")
@@ -154,7 +144,7 @@ def check_candidates(out, *, source_transition=None):
         raise RuntimeError("Candidate order or identities changed")
     if [(row["instance_id"], study.digest(row)) for row in tasks] != [(row["instance_id"], row["fixture_sha256"]) for row in manifest["tasks"]]:
         raise RuntimeError("Frozen candidate payload changed")
-    if manifest["implementation_hashes"] != evidence_implementation_hashes(source_transition=source_transition):
+    if manifest["implementation_hashes"] != implementation_hashes():
         raise RuntimeError("Census readiness drivers changed after candidate freeze")
     return manifest, cfg, tasks
 
@@ -188,8 +178,8 @@ def select_ready(manifest, records, cfg):
     return {"instance_ids": selected, "families": families, "next_instance": None, "complete": False, "exhausted": True}
 
 
-def load_progress(out, manifest, cfg, *, source_transition=None):
-    hashes = evidence_implementation_hashes(source_transition=source_transition)
+def load_progress(out, manifest, cfg):
+    hashes = implementation_hashes()
     path = out / "readiness-progress.json"
     progress = study.load(path) if path.exists() else {"schema": "census-readiness-progress-v1", "candidates_sha256": study.digest(manifest), "attempt_order": [], "records": {}}
     if progress["candidates_sha256"] != study.digest(manifest) or set(progress["attempt_order"]) != set(progress["records"]) or len(progress["attempt_order"]) != len(progress["records"]):
@@ -395,9 +385,9 @@ def readiness(out, instance=None, remove_images=False, *, checker=None):
     return report
 
 
-def validate_task_evidence(out, task, cfg, *, source_transition=None):
+def validate_task_evidence(out, task, cfg, *, hashes=None):
     task_id = task["instance_id"]
-    hashes = evidence_implementation_hashes(source_transition=source_transition)
+    hashes = implementation_hashes() if hashes is None else hashes
     driver = modern.panel_driver(cfg, hashes, [task])
     paths = {name: out / directory / f"{task_id}.json" for name, directory in [("image", "images"), ("fixture", "fixtures"), ("image_audit", "image-audits"), ("runtime", "runtime"), ("license", "licenses"), ("license_check", "license-checks"), ("repository", "repositories")]}
     if any(not path.is_file() for path in paths.values()):
@@ -445,14 +435,16 @@ def validate_task_evidence(out, task, cfg, *, source_transition=None):
     return evidence
 
 
-def task_evidence(out, task, *, source_transition=None):
+def task_evidence(out, task, *, manifest=None, cfg=None, hashes=None):
     out = Path(out).resolve()
-    manifest, cfg, _ = check_candidates(out, source_transition=source_transition)
+    if manifest is None or cfg is None or hashes is None:
+        manifest, cfg, _ = check_candidates(out)
+        hashes = manifest["implementation_hashes"]
     path = out / "readiness-tasks" / f"{task['instance_id']}.json"
     record = study.load(path)
-    if record.get("ready") is not True or record.get("fixture_sha256") != study.digest(task) or record.get("implementation_hashes") != manifest["implementation_hashes"] or record.get("candidates_sha256") != study.digest(manifest):
+    if record.get("ready") is not True or record.get("fixture_sha256") != study.digest(task) or record.get("implementation_hashes") != hashes or record.get("candidates_sha256") != study.digest(manifest):
         raise RuntimeError("Task has no current successful readiness decision")
-    evidence = validate_task_evidence(out, task, cfg, source_transition=source_transition)
+    evidence = validate_task_evidence(out, task, cfg, hashes=hashes)
     if evidence != record.get("evidence"):
         raise RuntimeError("Readiness evidence changed after the structural decision")
     return {**evidence, str(path.relative_to(out)): file_hash(path)}
@@ -467,7 +459,7 @@ def freeze_panel(out):
         raise RuntimeError(f"Census needs {cfg['target_tasks']} ready tasks; next={state['next_instance']}; exhausted={state['exhausted']}")
     by_id = {row["instance_id"]: row for row in tasks}
     selected = [by_id[task_id] for task_id in state["instance_ids"]]
-    evidence = {row["instance_id"]: task_evidence(out, row) for row in selected}
+    evidence = {row["instance_id"]: task_evidence(out, row, manifest=manifest, cfg=cfg, hashes=manifest["implementation_hashes"]) for row in selected}
     public = []
     for row in selected:
         image = study.load(out / "images" / f"{row['instance_id']}.json")
@@ -481,11 +473,11 @@ def freeze_panel(out):
     return panel
 
 
-def check_panel(out, *, source_transition=None):
+def check_panel(out):
     out = Path(out).resolve()
-    manifest, cfg, _ = check_candidates(out, source_transition=source_transition)
+    manifest, cfg, _ = check_candidates(out)
     panel, frozen, tasks = study.load(out / "panel.json"), study.load(out / "panel-freeze.json"), study.load(out / "evaluator" / "tasks.json")
-    progress = load_progress(out, manifest, cfg, source_transition=source_transition)
+    progress = load_progress(out, manifest, cfg)
     state = select_ready(manifest, progress["records"], cfg)
     if not state["complete"] or len(tasks) != cfg["target_tasks"] or [row["instance_id"] for row in tasks] != state["instance_ids"]:
         raise RuntimeError("Final census panel differs from the preregistered replacement selection")
@@ -493,6 +485,6 @@ def check_panel(out, *, source_transition=None):
         raise RuntimeError("Final census panel provenance changed")
     if [(row["instance_id"], study.digest(row)) for row in tasks] != [(row["instance_id"], row["fixture_sha256"]) for row in panel["tasks"]] or study.load(out / "licenses.json") != [study.load(out / "licenses" / f"{row['instance_id']}.json") for row in tasks]:
         raise RuntimeError("Final census task payload or license evidence changed")
-    if frozen["task_evidence"] != {row["instance_id"]: task_evidence(out, row, source_transition=source_transition) for row in tasks}:
+    if frozen["task_evidence"] != {row["instance_id"]: task_evidence(out, row, manifest=manifest, cfg=cfg, hashes=manifest["implementation_hashes"]) for row in tasks}:
         raise RuntimeError("Final census readiness evidence changed")
     return panel, tasks

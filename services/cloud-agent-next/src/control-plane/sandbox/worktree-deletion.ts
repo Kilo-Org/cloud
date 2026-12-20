@@ -122,18 +122,36 @@ export type WorktreeDeletionBeginInput = {
   retainedGeneration?: string | null;
 };
 
+/**
+ * True when the journal records a confirmed deletion. Journals persisted before
+ * `finishWorktreeDeletion` wrote `completed: true` recorded completion only as
+ * `resourcesCleaned` (and `destroyed` for an exclusive teardown); treating them
+ * as completed keeps already-stored Durable Object KV state valid.
+ */
+export function worktreeDeletionCompleted(
+  journal: WorktreeRuntimeDeletionJournal | undefined,
+  options: { exclusive?: boolean } = {}
+): boolean {
+  if (journal === undefined) return false;
+  const exclusive = options.exclusive ?? journal.exclusiveTeardown;
+  if (exclusive && !journal.destroyed) return false;
+  return journal.completed || journal.resourcesCleaned;
+}
+
 function deletionJournalState(
   previous: WorktreeRuntimeDeletionJournal | undefined,
   requestSessionIds: readonly string[],
   exclusive: boolean
 ) {
   const sessionIds = [...new Set([...(previous?.sessionIds ?? []), ...requestSessionIds])];
+  const manifestCoversRequest =
+    previous !== undefined && previous.sessionIds.length === sessionIds.length;
   const scopedCleanupConfirmed =
-    previous?.resourcesCleaned === true && previous.sessionIds.length === sessionIds.length;
+    manifestCoversRequest && worktreeDeletionCompleted(previous, { exclusive: false });
   return {
     sessionIds,
     scopedCleanupConfirmed,
-    replay: scopedCleanupConfirmed && (!exclusive || previous?.destroyed === true),
+    replay: manifestCoversRequest && worktreeDeletionCompleted(previous, { exclusive }),
   };
 }
 
@@ -263,7 +281,8 @@ export async function finishWorktreeDeletion(
     // FIX 2: a terminal allocation can still hold stale routes/grants; the
     // caller has revoked them by the time this runs.
     resourcesCleaned: true,
-    destroyed: plan.exclusive,
+    destroyed: plan.exclusive || plan.journal.destroyed,
+    completed: true,
   };
   await storage.put(journalKey(worktreeId), journal);
   return journal;

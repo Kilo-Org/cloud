@@ -19,6 +19,7 @@ import {
   deleteWorktree,
   reconcileRetainedWorkspaceRelease,
   resumeWorkspaceTeardown,
+  workspaceDeletionRetryAt,
   type WorkspaceTeardownState,
 } from './workspace-teardown.js';
 import { dropWorkspacePrepareGrants } from './workspace-prepare.js';
@@ -39,6 +40,7 @@ vi.mock('../../workspace.js', () => ({ getWorktreeWorkspacePath: () => '/workspa
 vi.mock('./workspace-spec.js', () => ({
   readWorkspaceSpec: vi.fn(() => null),
   isSandboxV1Workspace: vi.fn(() => false),
+  requiresExactWorkspaceStop: vi.fn(() => false),
   workspaceIdleTimeoutMs: vi.fn(() => null),
   markWorkspaceDeleted: vi.fn(),
 }));
@@ -970,6 +972,7 @@ describe('Factory worktree teardown', () => {
       await expect(fixture.journal()).resolves.toMatchObject({
         resourcesCleaned: true,
         destroyed: true,
+        completed: true,
       });
     } finally {
       pending.resolve();
@@ -1014,6 +1017,7 @@ describe('Factory worktree teardown', () => {
         await expect(fixture.journal()).resolves.toMatchObject({
           resourcesCleaned: false,
           destroyed: false,
+          completed: false,
         });
       } finally {
         vi.useRealTimers();
@@ -1245,6 +1249,7 @@ describe('workspace teardown adopted workspace tombstone', () => {
     expect(await storage.get(`worktree_deletion/${WORKTREE_ID}`)).toMatchObject({
       destroyed: true,
       exclusiveTeardown: true,
+      completed: true,
     });
   });
 
@@ -1532,6 +1537,43 @@ describe('workspace teardown alarm resume', () => {
     vi.clearAllMocks();
     vi.mocked(readWorkspaceSpec).mockReturnValue(null);
     vi.mocked(listRoutes).mockResolvedValue([]);
+  });
+
+  it('treats finished worktree deletion journals as completed when deciding alarm retries', async () => {
+    vi.mocked(readWorkspaceSpec).mockReturnValue(adoptedWorkspace('deleted'));
+    const { values, kv, storage } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    teardown.scheduleRetry(Date.now() + 60_000);
+    const owners = { teardown } as never;
+
+    values.set(`worktree_deletion/${WORKTREE_ID}`, {
+      sessionIds: [],
+      resourcesCleaned: true,
+      destroyed: true,
+      completed: true,
+      exclusiveTeardown: true,
+    });
+    await expect(workspaceDeletionRetryAt(storage, {} as never, owners)).resolves.toBeNull();
+
+    values.set(`worktree_deletion/${WORKTREE_ID}`, {
+      sessionIds: [],
+      resourcesCleaned: true,
+      destroyed: true,
+      completed: false,
+      exclusiveTeardown: true,
+    });
+    await expect(workspaceDeletionRetryAt(storage, {} as never, owners)).resolves.toBeNull();
+
+    values.set(`worktree_deletion/${WORKTREE_ID}`, {
+      sessionIds: [],
+      resourcesCleaned: false,
+      destroyed: false,
+      completed: false,
+      exclusiveTeardown: true,
+    });
+    await expect(workspaceDeletionRetryAt(storage, {} as never, owners)).resolves.toBe(
+      teardown.retryAt()
+    );
   });
 
   it('skips retained deletion and release reconciliation for future retry deadlines', async () => {

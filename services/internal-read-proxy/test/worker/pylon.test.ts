@@ -741,9 +741,11 @@ describe('Pylon read routes (kwf-scanner workload)', () => {
     const malformedGet = await setup(
       vi.fn<typeof fetch>(async () => Response.json({ data: { id: 'x', title: 'no number' } }))
     );
-    expect((await malformedGet.post(PATHS.pylonIssuesGet, { issueId: '4321' })).body).toMatchObject({
-      status: 'unavailable',
-    });
+    expect((await malformedGet.post(PATHS.pylonIssuesGet, { issueId: '4321' })).body).toMatchObject(
+      {
+        status: 'unavailable',
+      }
+    );
 
     const notJson = await setup(vi.fn<typeof fetch>(async () => new Response('<html>')));
     expect((await notJson.post(PATHS.pylonIssuesSearch, SEARCH_BODY)).body).toMatchObject({

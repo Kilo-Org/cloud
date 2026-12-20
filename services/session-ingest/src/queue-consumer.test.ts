@@ -639,7 +639,7 @@ describe('queue', () => {
 
     await deliver(2);
     expect(abandonPendingPersonalDiff).not.toHaveBeenCalled();
-    await deliver(4);
+    await deliver(13);
     expect(abandonPendingPersonalDiff).toHaveBeenCalledExactlyOnceWith('ingest/settle');
   });
 

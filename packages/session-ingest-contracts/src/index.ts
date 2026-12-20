@@ -4,6 +4,7 @@ export * from './git-branch';
 export * from './part-text';
 export * from './tool-detail-marker';
 export * from './session-live-summary';
+export * from './session-live-protocol';
 export * from './cloud-agent-session-scope';
 export * from './cloud-agent-worktree-scope';
 export * from './public-worktree-projection';

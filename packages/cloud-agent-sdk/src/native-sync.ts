@@ -1,3 +1,11 @@
+import {
+  LIVE_RECONNECT_BOUNDS_MS,
+  clampLiveReconnectAfterMs,
+  liveEnvelopeSchema,
+  liveTicketSubprotocol,
+  sessionSyncTenantSchema,
+  type LiveEnvelope,
+} from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 import {
   fetchNativeSnapshot,
@@ -28,16 +36,7 @@ import {
   NATIVE_SYNC_TICKET_MINT_DEADLINE_MS,
 } from './limits';
 
-const tenantSchema = z.object({ type: z.enum(['user', 'organization']), id: z.string() });
-const envelopeSchema = z.object({
-  v: z.literal(1),
-  channel: z.enum(['events', 'commands', 'control']),
-  seq: z.number().int().nonnegative(),
-  from: z.string(),
-  at: z.number(),
-  type: z.string(),
-  body: z.unknown(),
-});
+const tenantSchema = sessionSyncTenantSchema;
 const ticketSchema = z.object({ ticket: z.string(), expiresAt: z.iso.datetime() });
 const grantSchema = z.object({ token: z.string(), expiresAt: z.iso.datetime() });
 const commandStatusSchema = z.enum(['queued', 'delivered', 'expired']);
@@ -71,7 +70,7 @@ const listSchema = z.object({
   ),
   cursor: z.string().nullable(),
 });
-export type NativeEvent = z.infer<typeof envelopeSchema>;
+export type NativeEvent = LiveEnvelope;
 export type NativeSessionSummary = z.infer<typeof listSchema>['items'][number];
 export type NativeConnection = 'connecting' | 'connected' | 'disconnected';
 export type NativePresenceState = {
@@ -269,8 +268,8 @@ const liveFrameBytes = 512 * 1024;
 const SNAPSHOT_FAILURE_LIMIT = 3;
 // Bounds for a connect that never reaches hello: a failing ticket mint, an offline fetch, or an
 // immediate close.
-const connectBackoffFloorMs = 1000;
-const connectBackoffCeilMs = 60_000;
+const connectBackoffFloorMs = LIVE_RECONNECT_BOUNDS_MS.min;
+const connectBackoffCeilMs = LIVE_RECONNECT_BOUNDS_MS.max;
 type SocketEpoch = {
   signal: AbortSignal;
   current: () => boolean;
@@ -723,8 +722,8 @@ export class NativeSyncClient {
     let socket: NativeSocket | undefined;
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
     let renewalTimer: ReturnType<typeof setTimeout> | undefined;
-    let reconnectAfterMs = 1000;
-    let connectBackoffMs = connectBackoffFloorMs;
+    let reconnectAfterMs: number = LIVE_RECONNECT_BOUNDS_MS.min;
+    let connectBackoffMs: number = connectBackoffFloorMs;
     let greeted = false;
     let generation = 0;
     let retire: (() => void) | undefined;
@@ -868,7 +867,7 @@ export class NativeSyncClient {
         if (!epoch.current()) return;
         const url = new URL(path, this.options.baseUrl);
         url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-        const next = new this.socketConstructor(url.href, [`kilo-session-ticket.${ticket.ticket}`]);
+        const next = new this.socketConstructor(url.href, [liveTicketSubprotocol(ticket.ticket)]);
         socket = next;
         const sendCurrent = (value: unknown) => epoch.current() && send(value);
         // Starts the one ticket mint this connection may have in flight and returns at once, so
@@ -897,13 +896,13 @@ export class NativeSyncClient {
               const item = queue.shift();
               if (!item) return;
               epoch.release(item.bytes);
-              const frame = envelopeSchema.parse(JSON.parse(item.data));
+              const frame = liveEnvelopeSchema.parse(JSON.parse(item.data));
               item.data = '';
               if (frame.channel === 'control') {
                 const body = record(frame.body);
                 if (frame.type === 'hello') {
                   if (typeof body['reconnectAfterMs'] === 'number')
-                    reconnectAfterMs = Math.min(60_000, Math.max(1000, body['reconnectAfterMs']));
+                    reconnectAfterMs = clampLiveReconnectAfterMs(body['reconnectAfterMs']);
                   greeted = true;
                   connectBackoffMs = connectBackoffFloorMs;
                   onConnection('connected');

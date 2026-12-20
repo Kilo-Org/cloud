@@ -175,17 +175,23 @@ export async function revokeLeak(
     : { status: 'not_found', feedEntries: [], noticeId: null };
 }
 
-type UniqueLeak = { leak: Leak; key: string; hash: string };
+type UniqueLeak = {
+  leak: Leak;
+  key: string;
+  hash: string;
+  parameter: Uint8Array;
+};
 type BatchRevoked = UniqueLeak & { row: { id: string; accountId: string; orgId: string | null } };
 
-function leakKey(leak: Leak): { key: string; hash: string } {
-  const hash = byteaParameter(leak.hash).toString('hex');
-  return { key: `${leak.kind}:${hash}`, hash };
+function leakKey(leak: Leak): { key: string; hash: string; parameter: Uint8Array } {
+  const parameter = byteaParameter(leak.hash);
+  const hash = parameter.toString('hex');
+  return { key: `${leak.kind}:${hash}`, hash, parameter };
 }
 
-function tokenHashList(entries: readonly { leak: Leak }[]) {
+function tokenHashList(entries: readonly UniqueLeak[]) {
   return sql.join(
-    entries.map(({ leak }) => sql`${byteaParameter(leak.hash)}`),
+    entries.map(({ parameter }) => sql`${parameter}`),
     sql`, `
   );
 }
@@ -250,17 +256,17 @@ async function revokeChunkBatch(
   const byKey = new Map<string, UniqueLeak>();
   const keys: string[] = [];
   for (const leak of chunk) {
-    const { key, hash } = leakKey(leak);
+    const { key, hash, parameter } = leakKey(leak);
     keys.push(key);
     if (byKey.has(key)) continue;
-    const entry: UniqueLeak = { leak, key, hash };
+    const entry: UniqueLeak = { leak, key, hash, parameter };
     byKey.set(key, entry);
     unique.push(entry);
   }
 
   const patLeaks = unique.filter(entry => entry.leak.kind === 'pat');
   const botKeyLeaks = unique.filter(entry => entry.leak.kind === 'bot_key');
-  const revoked: BatchRevoked[] = [];
+  const rowByKey = new Map<string, { id: string; accountId: string; orgId: string | null }>();
   if (patLeaks.length > 0) {
     const { rows } = await tx.execute<{
       id: string;
@@ -275,12 +281,9 @@ async function revokeChunkBatch(
       returning id, account_id, org_id, encode(token_hash, 'hex') as hash
     `);
     for (const row of rows) {
-      const entry = byKey.get(`pat:${row.hash}`);
-      if (entry !== undefined) {
-        revoked.push({
-          ...entry,
-          row: { id: row.id, accountId: row.account_id, orgId: row.org_id },
-        });
+      const key = `pat:${row.hash}`;
+      if (byKey.has(key)) {
+        rowByKey.set(key, { id: row.id, accountId: row.account_id, orgId: row.org_id });
       }
     }
   }
@@ -298,14 +301,18 @@ async function revokeChunkBatch(
       returning id, created_by as account_id, org_id, encode(token_hash, 'hex') as hash
     `);
     for (const row of rows) {
-      const entry = byKey.get(`bot_key:${row.hash}`);
-      if (entry !== undefined) {
-        revoked.push({
-          ...entry,
-          row: { id: row.id, accountId: row.account_id, orgId: row.org_id },
-        });
+      const key = `bot_key:${row.hash}`;
+      if (byKey.has(key)) {
+        rowByKey.set(key, { id: row.id, accountId: row.account_id, orgId: row.org_id });
       }
     }
+  }
+  // Preserve the input's first-occurrence order regardless of RETURNING row order or credential
+  // kind, so audit batches and notices are deterministic.
+  const revoked: BatchRevoked[] = [];
+  for (const entry of unique) {
+    const row = rowByKey.get(entry.key);
+    if (row !== undefined) revoked.push({ ...entry, row });
   }
 
   const outcomeByKey = new Map<string, LeakOutcome>();

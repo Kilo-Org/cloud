@@ -1016,6 +1016,30 @@ describe('the identity-store leak revocation batcher', () => {
     expect(texts.filter(text => text.startsWith('SET CONSTRAINTS'))).toHaveLength(2);
   });
 
+  it('keeps audit and notice order in input order for mixed credential kinds', async () => {
+    resetStoreTest();
+    const { identityStoreLeakRevocation } = await import('../../src/secret-scanning/store');
+    const botHash = testHash(11);
+    const bot = storeCredential('bot_key', botHash);
+    const patHash = testHash(12);
+    const pat = storeCredential('pat', patHash);
+
+    const outcomes = await identityStoreLeakRevocation(
+      'unused',
+      { waitUntil: () => undefined },
+      'development'
+    )([testLeak('bot_key', botHash, 'ref-bot'), testLeak('pat', patHash, 'ref-pat')]);
+
+    expect(outcomes.map(outcome => outcome.status)).toEqual(['revoked', 'revoked']);
+    expect(storeTest.auditInputs).toHaveLength(2);
+    expect(storeTest.auditInputs[0]).toMatchObject({
+      attributes: { botKeyId: bot.id, botKeyRef: 'ref-bot' },
+    });
+    expect(storeTest.auditInputs[1]).toMatchObject({
+      attributes: { patId: pat.id, patRef: 'ref-pat' },
+    });
+  });
+
   it('stops processing remaining chunks after a retryable chunk failure', async () => {
     resetStoreTest();
     vi.spyOn(console, 'error').mockImplementation(() => undefined);

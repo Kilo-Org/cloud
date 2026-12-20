@@ -364,6 +364,21 @@ describe('V1Terminals', () => {
     expect(await client.response.json()).toMatchObject({ code: 'not_found' });
   });
 
+  it.each([
+    ['capacity', 429],
+    ['workspace_not_ready', 409],
+  ] as const)('maps a %s connect refusal to HTTP %i', async (code, status) => {
+    const { terminals } = setup({
+      connect: () => ({
+        ok: false,
+        error: { code, message: 'Refused', retryable: true },
+      }),
+    });
+    const client = await openClient(terminals);
+    expect(client.response.status).toBe(status);
+    expect(await client.response.json()).toMatchObject({ code, retryable: true });
+  });
+
   it('refuses an older wrapper and a sandbox with no wrapper without sending a frame', async () => {
     const old = setup({ supported: false });
     const refused = await openClient(old.terminals);

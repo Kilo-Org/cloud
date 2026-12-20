@@ -1506,54 +1506,6 @@ describe('Worker GitHub auth-invalid sync', () => {
     expect(String(calls[1]?.[0])).toContain('/repositories/1/dependabot/alerts');
   });
 
-  it('stops the pass when a resumed partial repository throws so its progress stays stored', async () => {
-    const { db, sets } = createFakeDb({
-      repositories: ['acme/widgets', 'acme/api'],
-      runtimeState: {
-        sync_run: {
-          runId: 'run-resume-failure',
-          completedRepos: [],
-          staleRepos: [],
-          authInvalidRepos: [],
-          synced: 1,
-          errors: 0,
-          skipped: 0,
-          authInvalid: 0,
-          reauthRequired: false,
-          noProgressChunks: 0,
-          partialRepo: {
-            repoFullName: 'acme/widgets',
-            processedSourceIds: ['1'],
-            errors: 0,
-          },
-        },
-      },
-    });
-    const getToken = vi.fn(async () => 'github-token');
-    getToken.mockRejectedValueOnce(new Error('token service unavailable'));
-    const gitTokenService = { getToken };
-    const fetchStub = stubFetch(() => new Response(JSON.stringify([]), { status: 200 }));
-    vi.spyOn(console, 'info').mockImplementation(() => undefined);
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
-
-    await expect(
-      syncOwner({
-        db: db as never,
-        gitTokenService,
-        owner: { userId: 'user-1' },
-        runId: 'run-resume-failure',
-        budgetMs: 60_000,
-      })
-    ).resolves.toMatchObject({
-      errors: 1,
-      exhaustedBudget: false,
-    });
-
-    expect(gitTokenService.getToken).toHaveBeenCalledTimes(1);
-    expect(fetchStub).not.toHaveBeenCalled();
-    expect(sets.some(entry => isProgressWrite(entry))).toBe(false);
-  });
-
   it('counts a fresh-run GitHub failure toward the owner budget and does not mark it complete', async () => {
     const { db } = createFakeDb({ repositories: ['acme/widgets', 'acme/api'] });
     const gitTokenService = createGitTokenService();

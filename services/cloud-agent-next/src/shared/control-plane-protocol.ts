@@ -582,6 +582,43 @@ export type ControlPlaneReviewPublicationTarget = z.infer<
   typeof controlPlaneReviewPublicationTargetSchema
 >;
 
+/**
+ * Workspace fields materialized once per shared runtime, split into the
+ * environment fields and the runtime profile fields the wrapper applies.
+ * This canonical partition drives both strict schemas and every projection.
+ */
+export const WORKSPACE_ENV_FIELDS = [
+  'env',
+  'secretEnvKeys',
+  'setupCommands',
+  'startCommands',
+  'environmentSetupCommandCount',
+] as const;
+
+export const RUNTIME_PROFILE_FIELDS = [
+  'runtimeSkills',
+  'runtimeInstructions',
+  'runtimeAgents',
+  'builtinAgents',
+  'modelContextLimits',
+  'webSearchDisabled',
+  'webSearchProvider',
+  'kiloCommands',
+] as const;
+
+export const WORKSPACE_CONFIG_FIELDS = [
+  'mcp',
+  ...WORKSPACE_ENV_FIELDS,
+  ...RUNTIME_PROFILE_FIELDS,
+] as const;
+
+type WorkspaceConfigField = (typeof WORKSPACE_CONFIG_FIELDS)[number];
+type WorkspaceConfigFieldMask = { [K in WorkspaceConfigField]: true };
+
+const workspaceConfigFieldMask = Object.fromEntries(
+  WORKSPACE_CONFIG_FIELDS.map(field => [field, true])
+) as WorkspaceConfigFieldMask;
+
 const routeSpecObjectSchema = z
   .object({
     sessionId: z.string().min(1),
@@ -715,43 +752,11 @@ export const controlPlaneRouteSpecSchema =
   routeSpecObjectSchema.superRefine(checkRootsInsideDirectory);
 
 /** Fields that one shared runtime applies once, from its first live attachment. */
-export const workspaceConfigSchema = routeSpecObjectSchema
-  .pick({
-    mcp: true,
-    env: true,
-    secretEnvKeys: true,
-    setupCommands: true,
-    startCommands: true,
-    environmentSetupCommandCount: true,
-    runtimeSkills: true,
-    runtimeInstructions: true,
-    runtimeAgents: true,
-    builtinAgents: true,
-    modelContextLimits: true,
-    webSearchDisabled: true,
-    webSearchProvider: true,
-    kiloCommands: true,
-  })
-  .strict();
+export const workspaceConfigSchema = routeSpecObjectSchema.pick(workspaceConfigFieldMask).strict();
 export type WorkspaceConfig = z.infer<typeof workspaceConfigSchema>;
 
 export const attachmentSpecSchema = routeSpecObjectSchema
-  .omit({
-    mcp: true,
-    env: true,
-    secretEnvKeys: true,
-    setupCommands: true,
-    startCommands: true,
-    environmentSetupCommandCount: true,
-    runtimeSkills: true,
-    runtimeInstructions: true,
-    runtimeAgents: true,
-    builtinAgents: true,
-    modelContextLimits: true,
-    webSearchDisabled: true,
-    webSearchProvider: true,
-    kiloCommands: true,
-  })
+  .omit(workspaceConfigFieldMask)
   .strict()
   .superRefine(checkRootsInsideDirectory);
 export type AttachmentSpec = z.infer<typeof attachmentSpecSchema>;

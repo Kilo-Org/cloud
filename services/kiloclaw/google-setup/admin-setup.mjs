@@ -399,19 +399,18 @@ if (pushSetupOk) {
   console.log('  Push notifications: not configured (see errors above)');
 }
 console.log('');
-console.log('  Share this command with org members:');
+console.log('  Share these OAuth flags with org members to append to the');
+console.log('  Google setup command generated for their organization in the');
+console.log('  Kilo web app (so the image tag, token, app URL, and instance ID');
+console.log('  stay paired):');
 console.log('');
-console.log('  docker pull ghcr.io/kilo-org/google-setup:v2');
-console.log('  docker run -it --network host ghcr.io/kilo-org/google-setup:v2 \\');
-console.log('    --token=<THEIR_TOKEN> \\');
 console.log(`    --client-id="${clientId}" \\`);
 console.log(`    --client-secret="${clientSecret}" \\`);
-console.log(`    --project-id="${projectId}" \\`);
-console.log('    --instance-id=<ORG_INSTANCE_ID>');
+console.log(`    --project-id="${projectId}"`);
 console.log('');
-console.log('  Each member needs their own --token from https://app.kilo.ai');
-console.log('  and the <ORG_INSTANCE_ID> of the org KiloClaw instance to target');
-console.log('  (visible in the Kilo web app). Without --instance-id, credentials');
+console.log('  Each member must copy their own setup command from the org');
+console.log('  KiloClaw page on https://app.kilo.ai and append the three flags');
+console.log('  above. Without the org command\'s --instance-id, credentials');
 console.log("  upload to the member's personal instance instead of the org.");
 if (memberEmails.length > 0) {
   console.log('');

@@ -708,3 +708,108 @@ export async function drainPendingSpendAlertDeliveries(
 
   return summary;
 }
+
+/** Default retention for terminal rows, well past the 1-hour dedupe_key horizon. */
+const SPEND_ALERT_DELIVERY_SENT_RETENTION_DAYS = 7;
+const SPEND_ALERT_DELIVERY_FAILED_RETENTION_DAYS = 30;
+
+/** Default bounded prune batch size and per-run batch cap. */
+const SPEND_ALERT_DELIVERY_PRUNE_BATCH_SIZE = 500;
+const SPEND_ALERT_DELIVERY_PRUNE_MAX_BATCHES = 4;
+
+export type SpendAlertDeliveryPruneOptions = {
+  sentRetentionDays?: number;
+  failedRetentionDays?: number;
+  batchSize?: number;
+  maxBatches?: number;
+};
+
+export type SpendAlertDeliveryPruneSummary = {
+  sentPruned: number;
+  failedPruned: number;
+};
+
+/**
+ * Deletes expired terminal outbox rows in bounded batches so the outbox table,
+ * its JSONB payloads/recipients, and its indexes stay bounded. Pending rows are
+ * never touched, and both retention cutoffs sit well beyond the 1-hour
+ * `dedupe_key` horizon the sweep relies on. Each batch reads from the pending
+ * index order `(status, next_attempt_at, attempt_count, id)` and locks with
+ * `FOR UPDATE SKIP LOCKED`, so pruning never blocks concurrent drains or user
+ * erasure and stays paced for WAL.
+ */
+async function pruneTerminalSpendAlertDeliveriesByStatus(
+  database: Db,
+  status: 'sent' | 'failed',
+  retentionDays: number,
+  batchSize: number,
+  maxBatches: number
+): Promise<number> {
+  let pruned = 0;
+  for (let batch = 0; batch < maxBatches; batch++) {
+    const result = await database.execute(sql`
+      WITH doomed AS MATERIALIZED (
+        SELECT
+          delivery.id,
+          delivery.next_attempt_at,
+          delivery.attempt_count
+        FROM spend_alert_deliveries delivery
+        WHERE delivery.status = ${status}
+          AND delivery.next_attempt_at < CURRENT_TIMESTAMP - make_interval(days => ${retentionDays})
+          AND delivery.updated_at < CURRENT_TIMESTAMP - make_interval(days => ${retentionDays})
+        ORDER BY delivery.next_attempt_at, delivery.attempt_count, delivery.id
+        LIMIT ${batchSize}
+        FOR UPDATE SKIP LOCKED
+      )
+      DELETE FROM spend_alert_deliveries delivery
+      USING doomed
+      WHERE delivery.id = doomed.id
+    `);
+    const deleted = result.rowCount ?? 0;
+    pruned += deleted;
+    if (deleted < batchSize) break;
+  }
+  return pruned;
+}
+
+/**
+ * Prunes terminal `sent` and `failed` rows past their retention windows in
+ * bounded batches. Returns the number of rows deleted per status.
+ */
+export async function pruneTerminalSpendAlertDeliveries(
+  database: Db,
+  options: SpendAlertDeliveryPruneOptions = {}
+): Promise<SpendAlertDeliveryPruneSummary> {
+  const {
+    sentRetentionDays = SPEND_ALERT_DELIVERY_SENT_RETENTION_DAYS,
+    failedRetentionDays = SPEND_ALERT_DELIVERY_FAILED_RETENTION_DAYS,
+    batchSize = SPEND_ALERT_DELIVERY_PRUNE_BATCH_SIZE,
+    maxBatches = SPEND_ALERT_DELIVERY_PRUNE_MAX_BATCHES,
+  } = options;
+  for (const [name, value] of [
+    ['batchSize', batchSize],
+    ['maxBatches', maxBatches],
+    ['sentRetentionDays', sentRetentionDays],
+    ['failedRetentionDays', failedRetentionDays],
+  ] as const) {
+    if (!Number.isSafeInteger(value) || value <= 0) {
+      throw new Error(`Spend alert delivery prune ${name} must be a positive safe integer.`);
+    }
+  }
+
+  const sentPruned = await pruneTerminalSpendAlertDeliveriesByStatus(
+    database,
+    'sent',
+    sentRetentionDays,
+    batchSize,
+    maxBatches
+  );
+  const failedPruned = await pruneTerminalSpendAlertDeliveriesByStatus(
+    database,
+    'failed',
+    failedRetentionDays,
+    batchSize,
+    maxBatches
+  );
+  return { sentPruned, failedPruned };
+}

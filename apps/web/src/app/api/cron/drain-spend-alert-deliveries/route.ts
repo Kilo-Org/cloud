@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   drainPendingSpendAlertDeliveries,
+  pruneTerminalSpendAlertDeliveries,
   spendAlertDeliveryDeps,
 } from '@/lib/spend-alerts/delivery';
 import { cronAuthorizationRefusal } from '@/lib/cron-auth';
@@ -42,10 +43,21 @@ export async function GET(request: Request) {
     limit: SPEND_ALERT_DELIVERY_LIMIT,
   });
 
+  let pruned = { sentPruned: 0, failedPruned: 0 };
+  try {
+    pruned = await pruneTerminalSpendAlertDeliveries(db);
+  } catch (error) {
+    sentryLogger('cron', 'error')('Spend alert delivery prune failed', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+
   const summary = {
     claimed: deliveries.claimed,
     delivered: deliveries.delivered,
     failed: deliveries.failed.length,
+    sentPruned: pruned.sentPruned,
+    failedPruned: pruned.failedPruned,
   };
 
   sentryLogger('cron', 'info')('Spend alert delivery drain completed', summary);

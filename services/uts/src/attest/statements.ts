@@ -270,6 +270,9 @@ export async function settleCodeAttestation(tx: UtsDb, input: SettleInput): Prom
   if (result.kind === 'refused' && !/^[a-z_]{1,48}$/.test(result.reason))
     throw dbInputError('22004');
   const hash = bytes(input.codeHash);
+  if (result.kind === 'released') {
+    return (await releaseClaim(tx, hash, input.claimId)) ? 'released' : 'stale';
+  }
   const [existing] = await tx
     .select({
       state: claim.state,
@@ -282,10 +285,6 @@ export async function settleCodeAttestation(tx: UtsDb, input: SettleInput): Prom
     .for('update');
   if (!existing || existing.claimId !== input.claimId || existing.state !== 'verifying')
     return 'stale';
-  if (result.kind === 'released') {
-    await releaseClaim(tx, hash, input.claimId);
-    return 'released';
-  }
 
   let refusal = result.kind === 'refused' ? result.reason : null;
   if (result.kind === 'attested') {
@@ -353,11 +352,13 @@ export async function settleCodeAttestation(tx: UtsDb, input: SettleInput): Prom
   return outcome;
 }
 
-async function releaseClaim(tx: UtsDb, hash: Buffer, claimId: string) {
-  await tx
+async function releaseClaim(tx: UtsDb, hash: Buffer, claimId: string): Promise<boolean> {
+  const released = await tx
     .update(claim)
     .set({ claimedAt: expiredLease, claimId: sql`gen_random_uuid()` })
-    .where(and(eq(claim.codeHash, hash), eq(claim.claimId, claimId)));
+    .where(and(eq(claim.codeHash, hash), eq(claim.claimId, claimId), eq(claim.state, 'verifying')))
+    .returning({ codeHash: claim.codeHash });
+  return released.length > 0;
 }
 
 /** Counts one decode against one budget row of today's Pacific day; false once it holds `cap`. */

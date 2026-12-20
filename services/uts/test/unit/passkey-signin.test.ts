@@ -231,6 +231,29 @@ describe('passkey sign-in', () => {
     }
   );
 
+  it('offers ES384 first and only ES256 as a registration fallback', async () => {
+    const store = fakeSignIn({
+      createChallenge: async () => ({
+        outcome: 'created',
+        registration: { accountEmail: 'user@example.com', userHandle: new Uint8Array(32) },
+        passkeys: [],
+      }),
+    });
+    const response = await handlePasskeyOptions(
+      pageJson('/signin/passkey/options', { ceremony: 'registration' }, { cookie: 'A'.repeat(43) }),
+      store.deps
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      options: {
+        pubKeyCredParams: [
+          { type: 'public-key', alg: -35 },
+          { type: 'public-key', alg: -7 },
+        ],
+      },
+    });
+  });
+
   it('answers a registration with every passkey the account now accepts', async () => {
     const registration = await registrationOf();
     const accepted = [

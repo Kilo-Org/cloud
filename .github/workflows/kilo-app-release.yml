@@ -1144,13 +1144,13 @@ jobs:
             -o "$BUNDLETOOL_JAR"
           printf '%s  %s\n' "$BUNDLETOOL_SHA256" "$BUNDLETOOL_JAR" | sha256sum -c -
 
-          # Ephemeral RSA-2048 keystore for APK Signature Scheme v2/v3: KWF's
+          # Ephemeral RSA-4096 keystore for APK Signature Scheme v2/v3: KWF's
           # mobile E2E VM boots a clean AVD every run and authenticates via
           # UTS Ed25519 attestation rather than Play Integrity.
           KEYSTORE="$WORK_DIR/e2e-sign.jks"
           keytool -genkeypair -keystore "$KEYSTORE" \
             -storepass kwfe2esign -keypass kwfe2esign \
-            -alias kwfe2e -keyalg RSA -keysize 2048 -validity 3650 \
+            -alias kwfe2e -keyalg RSA -keysize 4096 -sigalg SHA384withRSA -validity 3650 \
             -dname "CN=KWF E2E Android,O=Kilo,C=US" >/dev/null 2>&1
 
           java -jar "$BUNDLETOOL_JAR" build-apks \

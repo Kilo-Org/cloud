@@ -179,6 +179,10 @@ describe('passkey', () => {
       expect(options.challenge).toHaveLength(43);
       expect(options.rp).toEqual({ id: rpId, name: 'Kilo Code' });
       expect(options.user.name).toBe(userEmail);
+      expect(options.pubKeyCredParams).toEqual([
+        { type: 'public-key', alg: -35 },
+        { type: 'public-key', alg: -7 },
+      ]);
       expect(options.user.id).toBe(
         isoBase64URL.fromBuffer(createHash('sha256').update(userId).digest())
       );

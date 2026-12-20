@@ -258,6 +258,7 @@ export async function handlePasskeyOptions(
       if (created.registration === null) throw new Error('a registration challenge without a user');
       const { generateRegistrationOptions } = await webauthn();
       const options = await generateRegistrationOptions({
+        supportedAlgorithmIDs: [-35, -7],
         rpName: RP_NAME,
         rpID: rpId,
         userName: created.registration.accountEmail,

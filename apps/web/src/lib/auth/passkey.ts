@@ -349,6 +349,7 @@ export async function createRegistrationOptions(
     .where(eq(passkey_credentials.kilo_user_id, kiloUserId));
 
   const options = await generateRegistrationOptions({
+    supportedAlgorithmIDs: [-35, -7],
     rpName,
     rpID: rpId,
     userName: email,

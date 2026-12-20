@@ -1382,6 +1382,21 @@ describe('first-party refresh', () => {
       ...overrides,
     });
 
+  it('refuses an unknown refresh token as invalid_grant', async () => {
+    await insertAccount(owner);
+    expect(
+      await grants.refreshFirstParty({
+        environment,
+        tokenHash: sha256(token()),
+        grantId: randomUUID(),
+        clientId: 'kilo-cli',
+        proof: proofOf(randomBytes(32)),
+        scopes: null,
+        resources: null,
+      })
+    ).toEqual({ outcome: 'invalid_grant' });
+  });
+
   it('requires current target SSO for CLI organization permission-policy codes and grants', async () => {
     const accountId = await insertAccount(owner);
     const orgId = randomUUID();

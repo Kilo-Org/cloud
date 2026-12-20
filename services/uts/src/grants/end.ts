@@ -1,5 +1,5 @@
-import { and, eq, gt, inArray, notExists, sql, type SQL } from 'drizzle-orm';
-import { auditClientId, writeAuditEvent, writeAuditEvents } from '../audit/write';
+import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import { auditClientId, writeAuditEvents } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import { deviceSessions, refreshGrants, revocations, thirdPartyGrantFamilies } from '../db/schema';
 import { grantFeedExpiry } from '../revocation/entries';
@@ -226,7 +226,6 @@ export async function endGrant(
     );
     return ended?.accountId ?? null;
   }
-  const revoked = { status: sql`'revoked'`, revokedAt: sql`now()`, revokeReason: reason };
   const [grant] = await tx
     .select({ parent: refreshGrants.parentGrantId })
     .from(refreshGrants)
@@ -238,73 +237,6 @@ export async function endGrant(
       .where(eq(refreshGrants.id, grant.parent))
       .for('no key update');
   }
-  const [ended] = await tx
-    .update(refreshGrants)
-    .set(revoked)
-    .where(and(eq(refreshGrants.id, grantId), eq(refreshGrants.status, 'active')))
-    .returning({
-      accountId: refreshGrants.accountId,
-      sessionId: refreshGrants.deviceSessionId,
-      needsFeed:
-        feedMode === 'credential'
-          ? sql<boolean>`${gt(refreshGrants.idleExpiresAt, grantFeedCutoff)}`
-          : sql<boolean>`true`,
-    });
-  if (!ended) return null;
-
-  const [widget] = await tx
-    .select({
-      id: refreshGrants.id,
-      accountId: refreshGrants.accountId,
-      clientId: refreshGrants.clientId,
-      environment: refreshGrants.auditEnvironment,
-    })
-    .from(refreshGrants)
-    .where(and(eq(refreshGrants.parentGrantId, grantId), eq(refreshGrants.status, 'active')));
-  if (
-    widget?.environment &&
-    (await endGrant(tx, 'first_party', widget.id, reason, feedMode)) !== null
-  ) {
-    await writeAuditEvent(tx, {
-      environment: widget.environment,
-      type: 'ai.kilo.uts.grant.revoked',
-      classUid: 3002,
-      activityId: 2,
-      outcome: 'success',
-      accountId: widget.accountId,
-      actor: { kind: 'system', id: 'uts' },
-      attributes: {
-        clientId: await auditClientId(widget.clientId),
-        clientKind: 'first_party',
-        grantId: widget.id,
-        parentGrantId: grantId,
-        reason,
-      },
-    });
-  }
-  await tx
-    .update(deviceSessions)
-    .set(revoked)
-    .where(
-      and(
-        eq(deviceSessions.id, ended.sessionId),
-        eq(deviceSessions.status, 'active'),
-        notExists(
-          tx
-            .select({ id: refreshGrants.id })
-            .from(refreshGrants)
-            .where(
-              and(
-                eq(refreshGrants.deviceSessionId, ended.sessionId),
-                eq(refreshGrants.status, 'active')
-              )
-            )
-        )
-      )
-    );
-  if (ended.needsFeed) {
-    await tx.execute(sql`INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
-      VALUES ('grant', ${grantId}, ${grantFeedExpiry}) ON CONFLICT (kind, subject_id) DO NOTHING`);
-  }
-  return ended.accountId;
+  const revoked = await revokeFirstPartyGrants(tx, eq(refreshGrants.id, grantId), reason, feedMode);
+  return revoked.find(row => row.id === grantId)?.accountId ?? null;
 }

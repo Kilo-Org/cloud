@@ -564,6 +564,41 @@ describe('the home-widget exchange in an organization', () => {
       ssoOrganizationId: ssoOrganization,
     });
   });
+
+  it('revoking an org-bound app grant terminates its widget and writes the cascade audit', async () => {
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    await member(accountId, orgId);
+    const parent = await appGrant({ accountId, orgId });
+    const widget = await issuedWidget(parent);
+    const revoked = await grants.revoke({
+      environment,
+      tokenHash: sha256(parent.token),
+      clientId: 'kilo-mobile',
+    });
+    expect(revoked.outcome).toBe('revoked');
+    expect(revoked.feedEntries.map(entry => entry.id).sort()).toEqual(
+      [parent.grantId, widget.grantId].sort()
+    );
+    expect(await grantRow(widget.grantId)).toMatchObject({
+      status: 'revoked',
+      revoke_reason: 'sign_out',
+    });
+    expect(await sessionStatus(parent.sessionId)).toBe('revoked');
+    const widgetAudit = await owner.query<{ attributes: unknown; source: string }>(
+      `SELECT event #> '{data,attributes}' AS attributes, event ->> 'source' AS source
+       FROM uts.audit_events
+       WHERE account_id = $1 AND event_type = 'ai.kilo.uts.grant.revoked'
+         AND event #>> '{data,attributes,grantId}' = $2`,
+      [parent.accountId, widget.grantId]
+    );
+    expect(widgetAudit.rows).toEqual([
+      {
+        attributes: expect.objectContaining({ parentGrantId: parent.grantId, reason: 'sign_out' }),
+        source: 'kilo:uts:development',
+      },
+    ]);
+  });
 });
 
 describe('widget grant status reads', () => {

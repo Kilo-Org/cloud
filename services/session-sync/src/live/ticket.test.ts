@@ -589,25 +589,31 @@ describe('UTS one-use live tickets', () => {
     expect(binding.redeem).not.toHaveBeenCalled();
   });
 
-  it('starts account authorization concurrently with ticket redemption on renewal', async () => {
+  it('does not authorize the account when renewal redemption fails', async () => {
     const legacy = await verified(await sign(ticketClaims()));
     const expected = { ...legacy, sid: SID };
-    const resource = await sessionSyncRelayResource('viewer', SESSION);
     const authorizeSpy = vi.spyOn(auth, 'authorizeUtsAccount').mockResolvedValue(undefined);
-    let authorizeCallsWhenRedeemFinished = -1;
-    const binding = {
-      redeem: vi.fn(async () => {
-        await Promise.resolve();
-        authorizeCallsWhenRedeemFinished = authorizeSpy.mock.calls.length;
-        return { status: 'redeemed', redemption: redeemed(resource) };
-      }),
-    };
+    expect(
+      await verifyLiveTicket(
+        OPAQUE,
+        { ...utsEnv, UTS_TICKETS: redeemer('invalid_ticket') },
+        expected
+      )
+    ).toBeUndefined();
 
-    const result = await verifyLiveTicket(OPAQUE, { ...utsEnv, UTS_TICKETS: binding }, expected);
+    const resource = await sessionSyncRelayResource('viewer', SESSION);
+    expect(
+      await verifyLiveTicket(
+        OPAQUE,
+        {
+          ...utsEnv,
+          UTS_TICKETS: redeemer('redeemed', redeemed(resource, { sid: crypto.randomUUID() })),
+        },
+        expected
+      )
+    ).toBeUndefined();
 
-    expect(result).toMatchObject({ sid: SID, userID: USER });
-    expect(authorizeSpy).toHaveBeenCalledWith(expect.anything(), expected);
-    expect(authorizeCallsWhenRedeemFinished).toBe(1);
+    expect(authorizeSpy).not.toHaveBeenCalled();
   });
 
   it('refuses renewal without redeeming or authorizing when preconditions fail', async () => {
@@ -652,10 +658,7 @@ describe('UTS one-use live tickets', () => {
     expect(
       await verifyLiveTicket(
         OPAQUE,
-        {
-          ...utsEnv,
-          UTS_TICKETS: redeemer('redeemed', redeemed(resource, { sid: crypto.randomUUID() })),
-        },
+        { ...utsEnv, UTS_TICKETS: redeemer('redeemed', redeemed(resource, { org: ORG })) },
         expected
       )
     ).toBeUndefined();
@@ -664,6 +667,7 @@ describe('UTS one-use live tickets', () => {
   it('redeems renewal only for the already connected role, and refuses a different device', async () => {
     const legacy = await verified(await sign(ticketClaims()));
     const resource = await sessionSyncRelayResource('viewer', SESSION);
+    const authorizeSpy = vi.spyOn(auth, 'authorizeUtsAccount').mockResolvedValue(undefined);
     const binding = redeemer('redeemed', redeemed(resource, { sid: crypto.randomUUID() }));
     expect(
       await verifyLiveTicket(OPAQUE, { ...utsEnv, UTS_TICKETS: binding }, { ...legacy, sid: SID })
@@ -675,6 +679,7 @@ describe('UTS one-use live tickets', () => {
       resource,
       true
     );
+    expect(authorizeSpy).not.toHaveBeenCalled();
   });
 
   it('cannot substitute a direct UTS access token for a legacy mint grant', async () => {

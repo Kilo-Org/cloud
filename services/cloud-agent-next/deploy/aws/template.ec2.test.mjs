@@ -3,6 +3,9 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 const template = JSON.parse(readFileSync(new URL('template.ec2.json', import.meta.url), 'utf8'));
+const publicResolvers = JSON.parse(
+  readFileSync(new URL('../../../sandbox-egress/public-resolvers.json', import.meta.url), 'utf8')
+);
 const resources = template.Resources;
 const statements = role =>
   Object.fromEntries(
@@ -82,6 +85,23 @@ test('sandboxes have no route, AWS DNS or AWS identity, only the stack proxy', (
     assert.deepEqual(Properties.GroupId, { Ref: 'ProxySecurityGroup' });
     assert.deepEqual(Properties.SourceSecurityGroupId, { Ref: 'HostSecurityGroup' });
   }
+});
+
+test('proxy DNS egress and image resolver script match the canonical public resolvers', () => {
+  assert.ok(publicResolvers.length > 0);
+  const proxyEgress = resources.ProxySecurityGroup.Properties.SecurityGroupEgress;
+  const dnsRules = proxyEgress
+    .filter(rule => rule.FromPort === 53 || rule.ToPort === 53)
+    .map(rule => `${rule.IpProtocol}/${rule.FromPort}-${rule.ToPort}@${rule.CidrIp}`)
+    .sort();
+  const expectedRules = publicResolvers
+    .flatMap(address => [`udp/53-53@${address}/32`, `tcp/53-53@${address}/32`])
+    .sort();
+  assert.deepEqual(dnsRules, expectedRules);
+
+  const pinResolver = readFileSync(new URL('ec2-image/pin-resolver', import.meta.url), 'utf8');
+  const nameservers = [...pinResolver.matchAll(/nameserver ([0-9.]+)/g)].map(match => match[1]);
+  assert.deepEqual(nameservers, publicResolvers);
 });
 
 test('the stack permits only the approved sandbox size tiers', () => {

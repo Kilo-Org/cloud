@@ -39,7 +39,11 @@ describe('continuation seals', () => {
       crypto.subtle.decrypt(params, await referenceKey('sha256'), ciphertext)
     ).rejects.toMatchObject({ name: 'OperationError' });
     await expect(
-      crypto.subtle.decrypt({ ...params, additionalData: Buffer.from('other') }, current, ciphertext)
+      crypto.subtle.decrypt(
+        { ...params, additionalData: Buffer.from('other') },
+        current,
+        ciphertext
+      )
     ).rejects.toMatchObject({ name: 'OperationError' });
   });
 

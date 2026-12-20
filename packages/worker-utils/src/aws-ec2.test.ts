@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { awsRoleArnAccountId } from './aws-byoc';
 import {
   awsEc2HostObjectKey,
   parseAwsEc2HostObjectKey,
@@ -33,6 +34,20 @@ describe('AWS EC2 host object keys', () => {
       awsEc2HostObjectKey(identity).replace('.json', ''),
     ]) {
       expect(parseAwsEc2HostObjectKey(key)).toBeNull();
+    }
+  });
+});
+
+describe('AWS role ARN account IDs', () => {
+  it('extracts the 12-digit account and fails closed for malformed ARNs', () => {
+    expect(awsRoleArnAccountId('arn:aws:iam::123456789012:role/customer')).toBe('123456789012');
+    for (const roleArn of [
+      'arn:aws:iam::12345678901:role/customer',
+      'arn:aws:iam::123456789012:user/customer',
+      'arn:aws:iam::123456789012:role/',
+      '',
+    ]) {
+      expect(awsRoleArnAccountId(roleArn)).toBeNull();
     }
   });
 });

@@ -52,7 +52,7 @@ RUN set -eux; \
 		arm64) checksum="${GLAB_SHA256_ARM64}" ;; \
 		*) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
 	esac; \
-	curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 \
+	curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.3 \
 		--retry 5 --retry-delay 2 --retry-connrefused --retry-max-time 60 --max-time 120 --connect-timeout 30 \
 		-o /tmp/glab.deb "https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/glab_${GLAB_VERSION}_linux_${arch}.deb"; \
 	echo "${checksum}  /tmp/glab.deb" | sha256sum -c -; \
@@ -66,7 +66,7 @@ RUN set -eux; \
 		arm64) checksum="${GH_SHA256_ARM64}" ;; \
 		*) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
 	esac; \
-	curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 \
+	curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.3 \
 		--retry 5 --retry-delay 2 --retry-connrefused --retry-max-time 60 --max-time 120 --connect-timeout 30 \
 		-o /tmp/gh.tar.gz "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${arch}.tar.gz"; \
 	echo "${checksum}  /tmp/gh.tar.gz" | sha256sum -c -; \
@@ -83,7 +83,7 @@ RUN set -eux; \
 		arm64) checksum="${GH_STACK_SHA256_ARM64}" ;; \
 		*) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
 	esac; \
-	curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 \
+	curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.3 \
 		--retry 5 --retry-delay 2 --retry-connrefused --retry-max-time 60 --max-time 120 --connect-timeout 30 \
 		-o /tmp/gh-stack "https://github.com/github/gh-stack/releases/download/v${GH_STACK_VERSION}/linux-${arch}"; \
 	echo "${checksum}  /tmp/gh-stack" | sha256sum -c -; \
@@ -97,7 +97,7 @@ RUN set -eux; \
 		arm64) node_arch="arm64"; checksum="${NODE_SHA256_ARM64}" ;; \
 		*) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
 	esac; \
-	curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 \
+	curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.3 \
 		--retry 5 --retry-delay 2 --retry-connrefused --retry-max-time 60 --max-time 120 --connect-timeout 30 \
 		"https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz" -o /tmp/node.tar.xz; \
 	echo "${checksum}  /tmp/node.tar.xz" | sha256sum -c -; \
@@ -113,7 +113,7 @@ RUN set -eux; \
 		arm64) bun_arch="aarch64"; checksum="${BUN_SHA256_ARM64}" ;; \
 		*) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
 	esac; \
-	curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 \
+	curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.3 \
 		--retry 5 --retry-delay 2 --retry-connrefused --retry-max-time 60 --max-time 120 --connect-timeout 30 \
 		"https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-${bun_arch}.zip" -o /tmp/bun.zip; \
 	echo "${checksum}  /tmp/bun.zip" | sha256sum -c -; \
@@ -123,7 +123,7 @@ RUN set -eux; \
 	bun --version
 
 RUN set -eux; \
-	curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 \
+	curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.3 \
 		--retry 5 --retry-delay 2 --retry-connrefused --retry-max-time 60 --max-time 120 --connect-timeout 30 \
 		"https://registry.npmjs.org/pnpm/-/pnpm-${PNPM_VERSION}.tgz" -o /tmp/pnpm.tgz; \
 	echo "${PNPM_SHA256}  /tmp/pnpm.tgz" | sha256sum -c -; \

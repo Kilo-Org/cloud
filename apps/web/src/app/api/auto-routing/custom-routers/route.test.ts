@@ -19,6 +19,7 @@ import {
 } from '@kilocode/db/schema';
 import {
   getCustomRouterStatus,
+  getCustomRouterStatusesBatch,
   getPaidBenchmarkProgress,
   getPlatformMeasurements,
   lookupCustomRouterBlockedModels,
@@ -62,6 +63,7 @@ jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@kilocode/web-shared/lib/organizations/trial-middleware');
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client', () => ({
   getCustomRouterStatus: jest.fn(),
+  getCustomRouterStatusesBatch: jest.fn(),
   getPlatformMeasurements: jest.fn(),
   getPaidBenchmarkProgress: jest.fn(),
   lookupCustomRouterBlockedModels: jest.fn(),
@@ -92,6 +94,7 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-models', () => ({
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedRequireActiveSubscription = jest.mocked(requireActiveSubscriptionOrTrial);
 const mockedGetStatus = jest.mocked(getCustomRouterStatus);
+const mockedGetStatusesBatch = jest.mocked(getCustomRouterStatusesBatch);
 const mockedGetPlatformMeasurements = jest.mocked(getPlatformMeasurements);
 const mockedBenchmarkProgress = jest.mocked(getPaidBenchmarkProgress);
 const mockedPoolPause = jest.mocked(pausePoolBenchmark);
@@ -255,6 +258,18 @@ describe('/api/auto-routing/custom-routers', () => {
         entries: request.entries.map(entry => ({
           key: customRouterEntryKey(entry),
           variants: variants(['missing']),
+        })),
+      },
+    }));
+    mockedGetStatusesBatch.mockImplementation(async requests => ({
+      status: 200,
+      body: {
+        results: requests.map(request => ({
+          ok: true as const,
+          entries: request.entries.map(entry => ({
+            key: customRouterEntryKey(entry),
+            variants: variants(['missing']),
+          })),
         })),
       },
     }));

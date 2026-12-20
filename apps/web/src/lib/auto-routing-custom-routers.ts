@@ -8,6 +8,7 @@ import {
   CustomRouterClientEntryIdSchema,
   OwnerTypeSchema,
   CustomRouterSlugSchema,
+  MAX_CUSTOM_ROUTER_STATUS_BATCH_SIZE,
   MAX_CUSTOM_ROUTERS_PER_OWNER,
   MAX_CUSTOM_ROUTER_ENTRIES,
   RegisterClientEntryRequestSchema,
@@ -51,6 +52,7 @@ import {
 } from '@kilocode/web-shared/lib/admin/privileged-access';
 import {
   getCustomRouterStatus,
+  getCustomRouterStatusesBatch,
   getPlatformMeasurements,
   lookupCustomRouterBlockedModels,
   pausePoolBenchmark,
@@ -494,22 +496,35 @@ export function needsClientEval(
   );
 }
 
+function customRouterStatusContext(
+  router: CustomRouterDefinition,
+  clientEvalKeys: string[]
+): CustomRouterBenchmarkContext {
+  return {
+    ownerType: router.ownerType,
+    ownerId: router.ownerId,
+    baseRouter: router.baseRouter,
+    entries: router.entries,
+    clientEvalEntryKeys: clientEvalKeys,
+  };
+}
+
+function statusMapFromEntries(
+  entries: readonly { key: string; variants: CustomRouterVariantStatus[] }[]
+): Map<string, CustomRouterVariantStatus[]> {
+  return new Map(entries.map(entry => [entry.key, entry.variants]));
+}
+
 async function fetchVariantStatuses(
   router: CustomRouterDefinition,
   clientEvalKeys: string[]
 ): Promise<Map<string, CustomRouterVariantStatus[]> | null> {
   try {
-    const result = await getCustomRouterStatus({
-      ownerType: router.ownerType,
-      ownerId: router.ownerId,
-      baseRouter: router.baseRouter,
-      entries: router.entries,
-      clientEvalEntryKeys: clientEvalKeys,
-    });
+    const result = await getCustomRouterStatus(customRouterStatusContext(router, clientEvalKeys));
     if (result.status !== 200 || !('entries' in result.body)) {
       throw new Error(`Custom router status request failed: ${result.status}`);
     }
-    return new Map(result.body.entries.map(entry => [entry.key, entry.variants]));
+    return statusMapFromEntries(result.body.entries);
   } catch (error) {
     captureException(error, {
       tags: { source: 'auto_routing_custom_router_status' },
@@ -519,13 +534,81 @@ async function fetchVariantStatuses(
   }
 }
 
-async function toSummary(
+/**
+ * Looks up variant statuses for several routers with chunked batch requests. A worker that still
+ * answers 404 (rolling deploy) falls back to the per-router endpoint; a batch transport failure
+ * degrades to empty variant lists for the affected chunk.
+ */
+async function fetchVariantStatusesBatch(
+  routers: readonly CustomRouterDefinition[]
+): Promise<(Map<string, CustomRouterVariantStatus[]> | null)[]> {
+  const entries = routers.map((router, index) => {
+    const clientEvalKeys = router.entries.filter(requiresClientEval).map(customRouterEntryKey);
+    return {
+      index,
+      router,
+      clientEvalKeys,
+      context: customRouterStatusContext(router, clientEvalKeys),
+    };
+  });
+  const results: (Map<string, CustomRouterVariantStatus[]> | null)[] = new Array(
+    routers.length
+  ).fill(null);
+  const chunks: (typeof entries)[] = [];
+  for (let offset = 0; offset < entries.length; offset += MAX_CUSTOM_ROUTER_STATUS_BATCH_SIZE) {
+    chunks.push(entries.slice(offset, offset + MAX_CUSTOM_ROUTER_STATUS_BATCH_SIZE));
+  }
+  await Promise.all(
+    chunks.map(async chunk => {
+      try {
+        const result = await getCustomRouterStatusesBatch(chunk.map(item => item.context));
+        if (result.status === 404) {
+          await Promise.all(
+            chunk.map(async item => {
+              results[item.index] = await fetchVariantStatuses(item.router, item.clientEvalKeys);
+            })
+          );
+          return;
+        }
+        if (
+          result.status !== 200 ||
+          !('results' in result.body) ||
+          result.body.results.length !== chunk.length
+        ) {
+          throw new Error(`Custom router status batch request failed: ${result.status}`);
+        }
+        result.body.results.forEach((entry, offset) => {
+          const item = chunk[offset];
+          if (!item) return;
+          if (!entry.ok) {
+            captureException(new Error(entry.error), {
+              tags: { source: 'auto_routing_custom_router_status_batch_item' },
+              extra: { routerId: item.router.id },
+            });
+            results[item.index] = null;
+            return;
+          }
+          results[item.index] = statusMapFromEntries(entry.entries);
+        });
+      } catch (error) {
+        captureException(error, {
+          tags: { source: 'auto_routing_custom_router_status_batch' },
+          extra: { routerIds: chunk.map(item => item.router.id) },
+        });
+        for (const item of chunk) results[item.index] = null;
+      }
+    })
+  );
+  return results;
+}
+
+function toSummaryFromStatuses(
   router: CustomRouterDefinition,
-  canEdit: boolean
-): Promise<CustomRouterSummary> {
+  canEdit: boolean,
+  statuses: Map<string, CustomRouterVariantStatus[]> | null
+): CustomRouterSummary {
   const clientEvalKeys = router.entries.filter(requiresClientEval).map(customRouterEntryKey);
   const clientEval = new Set(clientEvalKeys);
-  const statuses = await fetchVariantStatuses(router, clientEvalKeys);
   const entries = router.entries.map((entry): CustomRouterListEntry => {
     const key = customRouterEntryKey(entry);
     const variants = statuses?.get(key) ?? [];
@@ -548,6 +631,15 @@ async function toSummary(
     canEdit,
     entries,
   };
+}
+
+async function toSummary(
+  router: CustomRouterDefinition,
+  canEdit: boolean
+): Promise<CustomRouterSummary> {
+  const clientEvalKeys = router.entries.filter(requiresClientEval).map(customRouterEntryKey);
+  const statuses = await fetchVariantStatuses(router, clientEvalKeys);
+  return toSummaryFromStatuses(router, canEdit, statuses);
 }
 
 function gatewayEntryRejection(model: string, catalog: EligibleCatalog): string | null {
@@ -935,15 +1027,16 @@ export async function listCustomRoutersCore(
     owners.push({ type: 'org', id: context.organization.id });
   const routers = await listCustomRouters(owners, db);
   const orgCanEdit = organizationVisible ? (context.organization?.canEdit ?? false) : false;
-  const summaries = await Promise.all(
-    routers.map(router =>
-      toSummary(
-        router,
-        (router.ownerType === 'user' && personalVisible) ||
-          (router.ownerType === 'org' && orgCanEdit)
-      )
-    )
-  );
+  const canEditFor = (router: CustomRouterDefinition) =>
+    (router.ownerType === 'user' && personalVisible) || (router.ownerType === 'org' && orgCanEdit);
+  const summaries =
+    routers.length > 1
+      ? await fetchVariantStatusesBatch(routers).then(statuses =>
+          routers.map((router, index) =>
+            toSummaryFromStatuses(router, canEditFor(router), statuses[index] ?? null)
+          )
+        )
+      : await Promise.all(routers.map(router => toSummary(router, canEditFor(router))));
   return {
     routers: summaries,
     canCreate: organizationBound

@@ -8,6 +8,7 @@ import {
   AutoRouterSchema,
   CUSTOM_ROUTER_BLOCKED_MODELS_PATH,
   CUSTOM_ROUTER_EPOCH_PATH,
+  CUSTOM_ROUTER_STATUS_BATCH_PATH,
   CUSTOM_ROUTER_STATUS_PATH,
   CUSTOM_ROUTER_TABLE_PATH,
   CUSTOM_ROUTER_TABLE_VERSION_PATH,
@@ -15,6 +16,7 @@ import {
   CustomRouterBlockedModelsRequestSchema,
   CustomRouterEpochRequestSchema,
   CustomRouterEpochResponseSchema,
+  CustomRouterStatusBatchRequestSchema,
   CustomRouterTableVersionResponseSchema,
   PLATFORM_MEASUREMENTS_PATH,
   PlatformMeasurementsResponseSchema,
@@ -86,6 +88,7 @@ import {
   computeCustomRouterReadinessVersion,
   lookupCustomRouterBlockers,
   lookupCustomRouterStatuses,
+  lookupCustomRouterStatusesBatch,
 } from './custom-routers';
 import {
   lookupProfileStatuses,
@@ -1107,6 +1110,31 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
       return c.json(
         await lookupCustomRouterStatuses(c.env.BENCH_DB, config, context, { catalogEnv: c.env })
       );
+    }
+  );
+
+  app.post(
+    CUSTOM_ROUTER_STATUS_BATCH_PATH,
+    zodJsonValidator(CustomRouterStatusBatchRequestSchema, {
+      errorMessage: 'Invalid custom router status batch request',
+    }),
+    async c => {
+      const { requests } = c.req.valid('json');
+      const routers = [...new Set(requests.map(context => context.baseRouter))];
+      const loaded = await Promise.all(
+        routers.map(
+          async router => [router, await getBenchmarkConfig(c.env.BENCH_DB, router)] as const
+        )
+      );
+      const configs = new Map<AutoRouter, BenchmarkConfig>();
+      for (const [router, config] of loaded) {
+        if (config) configs.set(router, config);
+      }
+      return c.json({
+        results: await lookupCustomRouterStatusesBatch(c.env.BENCH_DB, requests, configs, {
+          catalogEnv: c.env,
+        }),
+      });
     }
   );
 

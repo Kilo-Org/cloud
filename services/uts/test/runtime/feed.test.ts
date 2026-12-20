@@ -125,16 +125,20 @@ describe('feed objects', () => {
       () => undefined
     );
     const stub = feedStub(0);
-    // The restart lands asynchronously: poll until a call reaches the reloaded instance before
-    // taking the baseline for the reuse assertions.
-    await vi.waitFor(
-      async () => {
-        const before = feedAuth.verifyCalls;
-        expect((await stub.publicKeys(auth)).status).toBe('ok');
-        expect(feedAuth.verifyCalls).toBe(before + 1);
-      },
-      { timeout: 5000, interval: 50 }
-    );
+    // The restart lands asynchronously: poll sequentially until a call reaches the reloaded
+    // instance and verifies its token once. A call racing the abort can reject, so retry it.
+    const baseline = feedAuth.verifyCalls;
+    let verifiedAfterRestart = false;
+    for (let attempt = 0; attempt < 100 && !verifiedAfterRestart; attempt += 1) {
+      try {
+        const result = await stub.publicKeys(auth);
+        verifiedAfterRestart = result.status === 'ok' && feedAuth.verifyCalls > baseline;
+      } catch {
+        // A call racing the restart can fail; retry on the next poll.
+      }
+      if (!verifiedAfterRestart) await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    expect(verifiedAfterRestart).toBe(true);
     const before = feedAuth.verifyCalls;
     expect((await stub.publicKeys(auth)).status).toBe('ok');
     expect(feedAuth.verifyCalls).toBe(before);

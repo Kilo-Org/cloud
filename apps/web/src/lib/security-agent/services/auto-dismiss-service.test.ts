@@ -358,6 +358,11 @@ describe('maybeAutoDismissAnalysis', () => {
     });
 
     expect(result).toEqual({ dismissed: true, source: 'sandbox' });
+    expect(mockGetIntegrationForOwner).toHaveBeenCalledWith(
+      { type: 'user', id: 'user-1', userId: 'user-1' },
+      'github',
+      'active'
+    );
     expect(mockDismissDependabotAlert).toHaveBeenCalledWith(
       'inst-123',
       'acme',

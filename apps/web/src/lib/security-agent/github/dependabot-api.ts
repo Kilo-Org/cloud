@@ -11,6 +11,7 @@ import {
   generateGitHubRepositoryInstallationToken,
   type GitHubAppType,
 } from '@/lib/integrations/platforms/github/adapter';
+import { assertGitHubInstallationRuntimeAuthorized } from '@/lib/integrations/github/runtime-authorization';
 import type {
   DependabotAlertRaw,
   DependabotAlertsAvailability,
@@ -164,7 +165,11 @@ const DEPENDABOT_DISMISS_TOKEN_CACHE_TTL_MS = 5 * 60_000;
 const DEPENDABOT_DISMISS_TOKEN_CACHE_MAX_ENTRIES = 1_000;
 const DEPENDABOT_DISMISS_TOKEN_EXPIRY_SAFETY_BUFFER_MS = 60_000;
 const dependabotDismissClientCache = new Map<string, { octokit: Octokit; expiresAtMs: number }>();
-const dependabotDismissClientInFlight = new Map<string, Promise<Octokit>>();
+type DependabotDismissClientInFlight = {
+  promise: Promise<Octokit>;
+  state: { invalidated: boolean };
+};
+const dependabotDismissClientInFlight = new Map<string, DependabotDismissClientInFlight>();
 
 function normalizeErrorMessage(message?: string): string {
   return (message ?? '').toLowerCase();
@@ -437,65 +442,128 @@ function setCachedDependabotDismissClient(
   }
 }
 
+async function assertDependabotDismissRuntimeAuthorized(installationId: string): Promise<void> {
+  await assertGitHubInstallationRuntimeAuthorized(installationId, 'standard');
+}
+
 async function getOrMintDependabotDismissClient(
   installationId: string,
   repositoryId?: number
 ): Promise<DependabotDismissClient> {
   const key = dependabotDismissClientCacheKey(installationId, repositoryId);
-  const now = Date.now();
-  const cached = dependabotDismissClientCache.get(key);
-  if (cached) {
-    if (cached.expiresAtMs > now) {
+  for (;;) {
+    const now = Date.now();
+    const cached = dependabotDismissClientCache.get(key);
+    if (cached) {
+      if (cached.expiresAtMs > now) {
+        try {
+          await assertDependabotDismissRuntimeAuthorized(installationId);
+        } catch (error) {
+          if (dependabotDismissClientCache.get(key) === cached) {
+            dependabotDismissClientCache.delete(key);
+          }
+          throw error;
+        }
+        // The cached entry can be revoked while authorization is being checked.
+        if (dependabotDismissClientCache.get(key) === cached) {
+          dependabotDismissClientCache.delete(key);
+          dependabotDismissClientCache.set(key, cached);
+          return { octokit: cached.octokit, fromCache: true };
+        }
+        continue;
+      }
       dependabotDismissClientCache.delete(key);
-      dependabotDismissClientCache.set(key, cached);
-      return { octokit: cached.octokit, fromCache: true };
     }
-    dependabotDismissClientCache.delete(key);
-  }
 
-  const inFlight = dependabotDismissClientInFlight.get(key);
-  if (inFlight) {
-    return { octokit: await inFlight, fromCache: false };
-  }
+    const inFlight = dependabotDismissClientInFlight.get(key);
+    if (inFlight) {
+      const octokit = await inFlight.promise;
+      try {
+        await assertDependabotDismissRuntimeAuthorized(installationId);
+      } catch (error) {
+        if (dependabotDismissClientCache.get(key)?.octokit === octokit) {
+          dependabotDismissClientCache.delete(key);
+        }
+        throw error;
+      }
+      return { octokit, fromCache: false };
+    }
 
-  const minted = (async (): Promise<Octokit> => {
-    const tokenData =
-      repositoryId === undefined
-        ? await generateGitHubInstallationToken(installationId)
-        : await generateGitHubRepositoryInstallationToken(installationId, repositoryId);
-    const octokit = new Octokit({ auth: tokenData.token });
-    const expiresAtMs = dependabotDismissTokenExpiresAtMs(tokenData.expires_at);
-    if (expiresAtMs > Date.now()) {
-      setCachedDependabotDismissClient(key, { octokit, expiresAtMs });
-    }
-    return octokit;
-  })();
-  dependabotDismissClientInFlight.set(key, minted);
-  const clearInFlight = () => {
-    if (dependabotDismissClientInFlight.get(key) === minted) {
-      dependabotDismissClientInFlight.delete(key);
-    }
-  };
-  minted.then(clearInFlight, clearInFlight);
-  return { octokit: await minted, fromCache: false };
+    const state = { invalidated: false };
+    const minted = (async (): Promise<Octokit> => {
+      const tokenData =
+        repositoryId === undefined
+          ? await generateGitHubInstallationToken(installationId)
+          : await generateGitHubRepositoryInstallationToken(installationId, repositoryId);
+      const octokit = new Octokit({ auth: tokenData.token });
+      const expiresAtMs = dependabotDismissTokenExpiresAtMs(tokenData.expires_at);
+      if (!state.invalidated && expiresAtMs > Date.now()) {
+        setCachedDependabotDismissClient(key, { octokit, expiresAtMs });
+      }
+      return octokit;
+    })();
+    const entry: DependabotDismissClientInFlight = { promise: minted, state };
+    dependabotDismissClientInFlight.set(key, entry);
+    const clearInFlight = () => {
+      if (dependabotDismissClientInFlight.get(key) === entry) {
+        dependabotDismissClientInFlight.delete(key);
+      }
+    };
+    minted.then(clearInFlight, clearInFlight);
+    return { octokit: await minted, fromCache: false };
+  }
+}
+
+function invalidateMatchingDependabotDismissClients(matches: (key: string) => boolean): void {
+  for (const key of dependabotDismissClientCache.keys()) {
+    if (matches(key)) dependabotDismissClientCache.delete(key);
+  }
+  for (const [key, entry] of dependabotDismissClientInFlight) {
+    if (!matches(key)) continue;
+    entry.state.invalidated = true;
+    dependabotDismissClientInFlight.delete(key);
+  }
 }
 
 /**
  * Clear cached Dependabot dismissal clients so the next dismissal mints a fresh token.
- * Pass an installation ID to clear only that installation (and repository, when given).
+ * Pass an installation ID to clear that installation (every repository-scoped client
+ * when no repository is given), or no ID to clear every installation.
  */
 export function invalidateDependabotDismissTokenCache(
   installationId?: string,
   repositoryId?: number
 ): void {
   if (installationId === undefined) {
-    dependabotDismissClientCache.clear();
-    dependabotDismissClientInFlight.clear();
+    invalidateMatchingDependabotDismissClients(() => true);
     return;
   }
+  const installationKey = dependabotDismissClientCacheKey(installationId);
+  if (repositoryId !== undefined) {
+    const key = dependabotDismissClientCacheKey(installationId, repositoryId);
+    invalidateMatchingDependabotDismissClients(candidate => candidate === key);
+    return;
+  }
+  const repositoryPrefix = `${installationKey}:`;
+  invalidateMatchingDependabotDismissClients(
+    candidate => candidate === installationKey || candidate.startsWith(repositoryPrefix)
+  );
+}
+
+function invalidateDependabotDismissClientIfCurrent(
+  installationId: string,
+  repositoryId: number | undefined,
+  failedOctokit: Octokit
+): void {
   const key = dependabotDismissClientCacheKey(installationId, repositoryId);
+  const cached = dependabotDismissClientCache.get(key);
+  if (cached?.octokit !== failedOctokit) return;
   dependabotDismissClientCache.delete(key);
-  dependabotDismissClientInFlight.delete(key);
+  const inFlight = dependabotDismissClientInFlight.get(key);
+  if (inFlight) {
+    inFlight.state.invalidated = true;
+    dependabotDismissClientInFlight.delete(key);
+  }
 }
 
 async function withDependabotDismissClient(
@@ -512,7 +580,7 @@ async function withDependabotDismissClient(
       const isRetryable =
         attempt === 0 && client.fromCache && (error as { status?: number }).status === 401;
       if (!isRetryable) throw error;
-      invalidateDependabotDismissTokenCache(installationId, repositoryId);
+      invalidateDependabotDismissClientIfCurrent(installationId, repositoryId, client.octokit);
     }
   }
 }

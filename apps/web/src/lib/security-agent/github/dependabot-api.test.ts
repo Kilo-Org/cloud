@@ -16,6 +16,7 @@ const mockGenerateGitHubRepositoryInstallationToken = jest.fn<
     repositoryId: number
   ) => Promise<{ token: string; expires_at: string | null }>
 >(async () => ({ token: 'repo-token', expires_at: null }));
+const mockAssertGitHubInstallationRuntimeAuthorized = jest.fn(async () => {});
 const mockWarnExceptInTest = jest.fn();
 const mockErrorExceptInTest = jest.fn();
 const mockSentryLog = jest.fn();
@@ -37,6 +38,10 @@ jest.mock('@octokit/rest', () => ({
 jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
   generateGitHubInstallationToken: mockGenerateGitHubInstallationToken,
   generateGitHubRepositoryInstallationToken: mockGenerateGitHubRepositoryInstallationToken,
+}));
+
+jest.mock('@/lib/integrations/github/runtime-authorization', () => ({
+  assertGitHubInstallationRuntimeAuthorized: mockAssertGitHubInstallationRuntimeAuthorized,
 }));
 
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
@@ -465,6 +470,86 @@ describe('dependabot-api', () => {
       await dismissDependabotAlert('manual-installation', 'acme', 'widgets', 2, 'not_used');
 
       expect(mockGenerateGitHubInstallationToken).toHaveBeenCalledTimes(2);
+    });
+
+    it('re-checks runtime authorization before reusing a cached token', async () => {
+      const { dismissDependabotAlert } = await import('./dependabot-api');
+
+      await dismissDependabotAlert('revoked-installation', 'acme', 'widgets', 1, 'not_used');
+      mockAssertGitHubInstallationRuntimeAuthorized.mockRejectedValueOnce(
+        new Error('installation disconnected')
+      );
+
+      await expect(
+        dismissDependabotAlert('revoked-installation', 'acme', 'widgets', 2, 'not_used')
+      ).rejects.toThrow('installation disconnected');
+
+      expect(mockAssertGitHubInstallationRuntimeAuthorized).toHaveBeenCalledWith(
+        'revoked-installation',
+        'standard'
+      );
+      expect(mockUpdateAlert).toHaveBeenCalledTimes(1);
+    });
+
+    it('clears repository-scoped cached tokens when invalidating an installation', async () => {
+      const { dismissDependabotAlertByRepositoryId, invalidateDependabotDismissTokenCache } =
+        await import('./dependabot-api');
+
+      await dismissDependabotAlertByRepositoryId('repo-installation', 301, 1, 'not_used');
+      invalidateDependabotDismissTokenCache('repo-installation');
+      await dismissDependabotAlertByRepositoryId('repo-installation', 301, 2, 'not_used');
+
+      expect(mockGenerateGitHubRepositoryInstallationToken).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not cache an in-flight token minted before invalidation', async () => {
+      const { dismissDependabotAlert, invalidateDependabotDismissTokenCache } =
+        await import('./dependabot-api');
+      let resolveToken!: (value: { token: string; expires_at: string | null }) => void;
+      mockGenerateGitHubInstallationToken.mockImplementationOnce(
+        () =>
+          new Promise<{ token: string; expires_at: string | null }>(resolve => {
+            resolveToken = resolve;
+          })
+      );
+
+      const first = dismissDependabotAlert(
+        'in-flight-invalidation-installation',
+        'acme',
+        'widgets',
+        1,
+        'not_used'
+      );
+      await Promise.resolve();
+      invalidateDependabotDismissTokenCache('in-flight-invalidation-installation');
+      resolveToken({ token: 'stale-token', expires_at: null });
+      await first;
+
+      await dismissDependabotAlert(
+        'in-flight-invalidation-installation',
+        'acme',
+        'widgets',
+        2,
+        'not_used'
+      );
+      expect(mockGenerateGitHubInstallationToken).toHaveBeenCalledTimes(2);
+    });
+
+    it('coalesces concurrent 401 retries into one fresh token mint', async () => {
+      const { dismissDependabotAlert } = await import('./dependabot-api');
+
+      await dismissDependabotAlert('concurrent-401-installation', 'acme', 'widgets', 1, 'not_used');
+      mockUpdateAlert
+        .mockRejectedValueOnce({ status: 401, message: 'Bad credentials' })
+        .mockRejectedValueOnce({ status: 401, message: 'Bad credentials' });
+
+      await Promise.all([
+        dismissDependabotAlert('concurrent-401-installation', 'acme', 'widgets', 2, 'not_used'),
+        dismissDependabotAlert('concurrent-401-installation', 'acme', 'widgets', 3, 'not_used'),
+      ]);
+
+      expect(mockGenerateGitHubInstallationToken).toHaveBeenCalledTimes(2);
+      expect(mockUpdateAlert).toHaveBeenCalledTimes(5);
     });
 
     it('expires cached tokens after the cache TTL and token expiry buffer', async () => {

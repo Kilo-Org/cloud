@@ -132,10 +132,12 @@ const EMPTY_SHARD = serializeFields([]);
  * good backfill.
  *
  * A head's `iat` is the start of the last good backfill, rounded down to whole seconds, not the
- * time it was signed: every revocation committed before `iat` is in the list it names, because
- * that backfill read every entry committed before it started. So `iat` advances only with a good
- * backfill, a verifier's head-age limit measures how current the list is, and a verifier that
- * moves to the other object's head (whose `iat` is not older) loses no entry committed before it.
+ * time it was signed: every revocation committed before `iat` is in the list it names. A recent
+ * backfill reads only the `feed_seq` delta after the last good `rev` and merges it into the
+ * entries already held in memory; a first or long-gap backfill reads every live entry. So `iat`
+ * advances only with a good backfill, a verifier's head-age limit measures how current the list
+ * is, and a verifier that moves to the other object's head (whose `iat` is not older) loses no
+ * entry committed before it.
  * Entries a publish adds after that point are in the list too. Under one date the object signs
  * one list only (`Claim`); a list that changes after a head of that date went out gets its head
  * from the next good backfill that starts in a later second.

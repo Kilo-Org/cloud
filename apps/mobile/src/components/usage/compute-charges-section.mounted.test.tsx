@@ -194,12 +194,17 @@ describe('ComputeChargesSection states', () => {
   });
 
   it('replaces loaded rows when a refetch ends in a terminal error', async () => {
-    hook.result.data = charges();
+    hook.result.data = charges({ truncated: true });
     hook.result.error = { data: { code: 'NOT_FOUND' } };
     const ui = await mount(PERSONAL, '30d');
 
     expect(findAll(ui.renderer, 'QueryError')).toHaveLength(1);
     expect(findAll(ui.renderer, 'RowFrame')).toHaveLength(0);
+    expect(
+      findAll(ui.renderer, 'Text').filter(
+        node => node.props.children === i18n.t('usage.compute.truncated')
+      )
+    ).toHaveLength(0);
     expect(buttonsWithTestId(ui.renderer, 'compute-charges-next')).toHaveLength(0);
     ui.unmount();
   });

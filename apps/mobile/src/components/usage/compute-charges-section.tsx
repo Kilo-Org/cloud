@@ -175,7 +175,9 @@ export function ComputeChargesView({
           accessibilityLabel={t('usage.compute.groupPicker')}
         />
         <Text variant="caption">{t('usage.compute.payerNotice', { payer })}</Text>
-        {data?.truncated === true && <Text variant="caption">{t('usage.compute.truncated')}</Text>}
+        {errorView === null && data?.truncated === true && (
+          <Text variant="caption">{t('usage.compute.truncated')}</Text>
+        )}
       </View>
 
       {body}

@@ -14,8 +14,18 @@ import { sendOrgSSOUserJoinedEmail } from '@kilocode/web-shared/lib/email';
 import { SSO_SIGNIN_PATH } from '@kilocode/web-shared/lib/auth/constants';
 import { authFailureRedirectUrl } from '@/lib/auth/redirect-urls';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { lookupWorkosConnection } from '@/lib/organizations/workos-authority';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+
+function normalizedDomainFromSignInEmail(email: string): string | null {
+  if (/\s/.test(email)) return null;
+  const parts = email.split('@');
+  if (parts.length !== 2) return null;
+  const [localPart, rawDomain] = parts;
+  if (!localPart || !rawDomain) return null;
+  return normalizeSsoDomain(rawDomain);
+}
 
 /**
  * Proves a WorkOS profile belongs to the organization its email domain maps
@@ -35,7 +45,7 @@ import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 export async function verifyWorkOsSignInAuthority(
   args: Pick<CreateOrUpdateUserArgs, 'google_user_email' | 'organization_id' | 'connection_id'>
 ): Promise<{ organizationId: string; workOSOrganizationId: string }> {
-  const userDomain = args.google_user_email.split('@').pop();
+  const userDomain = normalizedDomainFromSignInEmail(args.google_user_email);
   if (!userDomain) {
     throw new Error('Invalid email address ' + args.google_user_email);
   }
@@ -74,7 +84,11 @@ export async function verifyWorkOsSignInAuthority(
     throw authoritySettled.reason;
   }
   const authority = authoritySettled.value;
-  if (authority.status !== 'required' || authority.sourceOrganizationId !== orgExternalId) {
+  if (
+    authority.status !== 'required' ||
+    authority.sourceOrganizationId !== orgExternalId ||
+    (authority.workosOrganizationId !== null && authority.workosOrganizationId !== workOSOrg.id)
+  ) {
     throw new Error(
       `WorkOS organization does not match the active SSO authority for ${userDomain}`
     );
@@ -89,7 +103,12 @@ export async function verifyWorkOsSignInAuthority(
   const connectionAuthority = await lookupWorkosConnection(orgExternalId, args.connection_id).catch(
     () => null
   );
-  if (!connectionAuthority || !connectionAuthority.connectionIds.includes(args.connection_id)) {
+  if (
+    !connectionAuthority ||
+    connectionAuthority.id !== workOSOrg.id ||
+    !connectionAuthority.connectionIds.includes(args.connection_id) ||
+    !connectionAuthority.verifiedDomains.includes(userDomain)
+  ) {
     throw new Error('SSO sign-in connection does not belong to the domain organization');
   }
 

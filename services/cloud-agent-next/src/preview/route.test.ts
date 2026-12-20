@@ -345,7 +345,7 @@ it('rejects legacy preview cookies over non-loopback HTTP before validating them
   expect(resolvePreviewTarget).not.toHaveBeenCalled();
 });
 
-it('forwards only the verified preview parent on WebSocket upgrades', async () => {
+it('forwards the verified preview parent on WebSocket upgrades and HTTP requests', async () => {
   const { deps } = fixture();
   const now = Math.floor(Date.now() / 1000);
   const parentSession = {
@@ -396,7 +396,12 @@ it('forwards only the verified preview parent on WebSocket upgrades', async () =
     expect(
       (await handlePreviewRequest(new Request(origin, { headers }), selected, deps)).status
     ).toBe(200);
-    expect(upstream.mock.calls[1]?.[2].headers.has('x-kilo-preview-parent-sid')).toBe(false);
+    const http = upstream.mock.calls[1]?.[2];
+    expect(http?.headers.get('x-kilo-preview-parent-sid')).toBe(parentSession.sid);
+    expect(http?.headers.get('x-kilo-preview-parent-sub')).toBe(parentSession.sub);
+    expect(http?.headers.get('x-kilo-preview-parent-issued-at')).toBe(
+      String(parentSession.issuedAt)
+    );
   } finally {
     verify.mockRestore();
   }
@@ -2378,6 +2383,44 @@ describe('upgraded preview WebSocket revalidation', () => {
       await vi.advanceTimersByTimeAsync(UTS_SOCKET_RECHECK_INTERVAL_MS);
       expect(pairs[0]?.server.closes).toEqual([expect.objectContaining({ code: 1008 })]);
       expect(upstreamSocket.closes).toEqual(pairs[0]?.server.closes);
+      expect(verify).toHaveBeenCalledTimes(2);
+    } finally {
+      verify.mockRestore();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('errors an active HTTP preview stream when its UTS session is revoked', async () => {
+    vi.useFakeTimers();
+    const { deps, fetchUpstream } = fixture();
+    const verify = vi
+      .spyOn(utsLocalCredentials, 'requestUtsLocalCredential')
+      .mockResolvedValueOnce({ status: 'ok', body: utsBody() })
+      .mockResolvedValueOnce({ status: 'denied', error: null, description: null });
+    try {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('first'));
+        },
+      });
+      fetchUpstream.mockResolvedValueOnce(
+        new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+      );
+      const response = await handlePreviewRequest(
+        new Request(`${utsOrigin}/events`, { headers: { Cookie: utsCookie } }),
+        utsEnv,
+        deps
+      );
+      expect(response.status).toBe(200);
+      const reader = response.body!.getReader();
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe('first');
+      expect(verify).toHaveBeenCalledTimes(1);
+
+      const next = reader.read();
+      const rejection = expect(next).rejects.toThrow('Preview session revoked');
+      await vi.advanceTimersByTimeAsync(UTS_SOCKET_RECHECK_INTERVAL_MS);
+      await rejection;
       expect(verify).toHaveBeenCalledTimes(2);
     } finally {
       verify.mockRestore();

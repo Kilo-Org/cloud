@@ -285,7 +285,7 @@ export function previewSocketGate(options: PreviewSocketGateOptions): SocketRela
 }
 
 /** The preview's UTS parent-authorization gate. */
-function utsSocketGate({ record, check }: PreviewSocketAuthorization): SocketRelayGate {
+export function utsSocketGate({ record, check }: PreviewSocketAuthorization): SocketRelayGate {
   const state = utsSocketLiveness(record);
   let pending: Promise<UtsSocketRevocationOutcome> | undefined;
   return {
@@ -302,6 +302,176 @@ function utsSocketGate({ record, check }: PreviewSocketAuthorization): SocketRel
       return { action: 'allow' };
     },
   };
+}
+
+export type ResponseBodyGateOptions = {
+  expiresAtMs?: number;
+  gate?: SocketRelayGate;
+};
+
+/**
+ * Wraps an HTTP response body so its credential deadline and gate revoke an
+ * active stream, including while idle. Timers start on the first pull and are
+ * cleared when the body ends, errors, or the reader cancels.
+ */
+export function gateResponseBody(
+  body: ReadableStream<Uint8Array>,
+  options: ResponseBodyGateOptions = {}
+): ReadableStream<Uint8Array> {
+  const { expiresAtMs, gate } = options;
+  const reader = body.getReader();
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let cleaned = false;
+  let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+  let recheckTimer: ReturnType<typeof setInterval> | undefined;
+  let timersStarted = false;
+  let pullPending = false;
+  let upstreamTerminal: { kind: 'closed' } | { kind: 'error'; error: unknown } | undefined;
+
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    clearTimeout(expiryTimer);
+    clearInterval(recheckTimer);
+  };
+  const terminate = (reason: string) => {
+    if (cleaned) return;
+    cleanup();
+    void reader.cancel(reason).catch(() => {});
+    try {
+      controller?.error(new Error(reason));
+    } catch {
+      // The downstream may already be closed.
+    }
+  };
+  const finishUpstream = () => {
+    if (cleaned || upstreamTerminal === undefined) return;
+    cleanup();
+    try {
+      if (upstreamTerminal.kind === 'error') controller?.error(upstreamTerminal.error);
+      else controller?.close();
+    } catch {
+      // The downstream may already be closed.
+    }
+  };
+  const recordUpstreamTerminal = (
+    terminal: { kind: 'closed' } | { kind: 'error'; error: unknown }
+  ) => {
+    if (cleaned || upstreamTerminal !== undefined) return;
+    upstreamTerminal = terminal;
+    if (!pullPending) finishUpstream();
+  };
+  void reader.closed.then(
+    () => recordUpstreamTerminal({ kind: 'closed' }),
+    (error: unknown) => recordUpstreamTerminal({ kind: 'error', error })
+  );
+  const armExpiry = () => {
+    if (cleaned || expiresAtMs === undefined) return;
+    const remaining = expiresAtMs - Date.now();
+    if (remaining <= 0) {
+      terminate('Preview session expired');
+      return;
+    }
+    // A timer longer than 2^31-1 ms fires at once; re-arm past the clamp.
+    expiryTimer = setTimeout(
+      () => {
+        if (cleaned) return;
+        if (Date.now() >= expiresAtMs) terminate('Preview session expired');
+        else armExpiry();
+      },
+      Math.min(MAX_TIMER_MS, remaining)
+    );
+  };
+  const checkGate = async (): Promise<{ ok: true } | { ok: false; reason: string }> => {
+    if (expiresAtMs !== undefined && Date.now() >= expiresAtMs) {
+      return { ok: false, reason: 'Preview session expired' };
+    }
+    if (gate === undefined) return { ok: true };
+    let result: Awaited<ReturnType<SocketRelayGate['check']>>;
+    try {
+      result = await gate.check();
+    } catch {
+      return { ok: false, reason: 'Session check unavailable' };
+    }
+    if (result.action === 'close') return { ok: false, reason: result.reason };
+    if (expiresAtMs !== undefined && Date.now() >= expiresAtMs) {
+      return { ok: false, reason: 'Preview session expired' };
+    }
+    return { ok: true };
+  };
+  const startTimers = () => {
+    if (timersStarted) return;
+    timersStarted = true;
+    armExpiry();
+    if (cleaned) return;
+    if (gate !== undefined) {
+      recheckTimer = setInterval(() => {
+        if (cleaned) return;
+        void checkGate().then(result => {
+          if (!result.ok) terminate(result.reason);
+        });
+      }, gate.intervalMs);
+    }
+  };
+
+  return new ReadableStream<Uint8Array>(
+    {
+      start(streamController) {
+        controller = streamController;
+      },
+      async pull(streamController) {
+        controller = streamController;
+        if (cleaned) return;
+        startTimers();
+        if (cleaned) return;
+        pullPending = true;
+        try {
+          let chunk: ReadableStreamReadResult<Uint8Array>;
+          try {
+            chunk = await reader.read();
+          } catch (error) {
+            if (cleaned) return;
+            cleanup();
+            try {
+              streamController.error(error);
+            } catch {
+              // The downstream may already be closed.
+            }
+            return;
+          }
+          if (cleaned) return;
+          if (chunk.done) {
+            cleanup();
+            try {
+              streamController.close();
+            } catch {
+              // The downstream may already be closed.
+            }
+            return;
+          }
+          const gateResult = await checkGate();
+          if (cleaned) return;
+          if (!gateResult.ok) {
+            terminate(gateResult.reason);
+            return;
+          }
+          if (expiresAtMs !== undefined && Date.now() >= expiresAtMs) {
+            terminate('Preview session expired');
+            return;
+          }
+          streamController.enqueue(chunk.value);
+        } finally {
+          pullPending = false;
+        }
+        finishUpstream();
+      },
+      cancel(reason) {
+        cleanup();
+        return reader.cancel(reason);
+      },
+    },
+    { highWaterMark: 0 }
+  );
 }
 
 /**

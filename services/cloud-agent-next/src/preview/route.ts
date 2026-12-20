@@ -34,7 +34,7 @@ import { logger } from '../logger.js';
 import type { Env } from '../types.js';
 import type { UtsSocketRecord, UtsSocketRevocationOutcome } from '../uts-socket-revocation.js';
 import { setPreviewParentMarkers } from './socket-auth.js';
-import { previewSocketGate, relaySockets } from './websocket-bridge.js';
+import { gateResponseBody, previewSocketGate, relaySockets } from './websocket-bridge.js';
 import {
   isPreviewEnabled,
   matchPreviewHost,
@@ -980,28 +980,26 @@ async function handleProxy(
     const verifiedClaims = result.value;
     claims = verifiedClaims;
     expiresAtMs = verifiedClaims.expiresAt * 1000;
-    if (websocket) {
-      parentSession = verifiedClaims.parentSession;
-      socketCheck = async () => {
-        const verified = await verifyUtsPreviewSession(env, credential, url.host, match, ctx, {
-          bypassCache: true,
-        });
-        if (verified.status === 'unavailable') return 'unavailable';
-        if (verified.status !== 'ok') return 'revoked';
-        const next = verified.value;
-        if (
-          next.userId !== verifiedClaims.userId ||
-          next.port !== verifiedClaims.port ||
-          (next.organizationId ?? null) !== (verifiedClaims.organizationId ?? null) ||
-          next.worktreeId !== verifiedClaims.worktreeId ||
-          next.cloudAgentSessionId !== verifiedClaims.cloudAgentSessionId ||
-          !claimsMatchTarget(verifiedClaims, next)
-        ) {
-          return 'revoked';
-        }
-        return 'live';
-      };
-    }
+    parentSession = verifiedClaims.parentSession;
+    socketCheck = async () => {
+      const verified = await verifyUtsPreviewSession(env, credential, url.host, match, ctx, {
+        bypassCache: true,
+      });
+      if (verified.status === 'unavailable') return 'unavailable';
+      if (verified.status !== 'ok') return 'revoked';
+      const next = verified.value;
+      if (
+        next.userId !== verifiedClaims.userId ||
+        next.port !== verifiedClaims.port ||
+        (next.organizationId ?? null) !== (verifiedClaims.organizationId ?? null) ||
+        next.worktreeId !== verifiedClaims.worktreeId ||
+        next.cloudAgentSessionId !== verifiedClaims.cloudAgentSessionId ||
+        !claimsMatchTarget(verifiedClaims, next)
+      ) {
+        return 'revoked';
+      }
+      return 'live';
+    };
   } else {
     const [secret, previewSessionSecret] = await Promise.all([
       readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null),
@@ -1024,7 +1022,7 @@ async function handleProxy(
         return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
       }
       expiresAtMs = boundExpiresAtMs;
-      if (websocket && parentCredential.kind === 'access_token') {
+      if (parentCredential.kind === 'access_token') {
         parentSession = {
           sub: tokenClaims.userId,
           sid: parentCredential.sid,
@@ -1034,15 +1032,13 @@ async function handleProxy(
         };
       }
       credentialOutcome = revalidatePreviewCredentialCoalesced(tokenClaims, env, deps, ctx);
-      if (websocket) {
-        socketCheck = async () => {
-          const outcome = await revalidatePreviewCredentialCoalesced(tokenClaims, env, deps, ctx);
-          if (outcome.status === 'ok') return 'live';
-          if (outcome.status === 'unavailable') return 'unavailable';
-          return 'revoked';
-        };
-      }
-    } else if (websocket && tokenClaims.organizationId !== undefined) {
+      socketCheck = async () => {
+        const outcome = await revalidatePreviewCredentialCoalesced(tokenClaims, env, deps, ctx);
+        if (outcome.status === 'ok') return 'live';
+        if (outcome.status === 'unavailable') return 'unavailable';
+        return 'revoked';
+      };
+    } else if (tokenClaims.organizationId !== undefined) {
       socketCheck = async () => {
         const outcome = await resolveProxyAccessAndTarget(
           tokenClaims,
@@ -1123,7 +1119,21 @@ async function handleProxy(
     invalidatePreviewProxyLookup(previewTargetId(claims) ?? undefined, deps);
   }
   const sanitized = sanitizedResponse(response, claims.port, url.origin, secure);
-  if (socketCheck === undefined || sanitized.status !== 101 || sanitized.webSocket == null) {
+  if (sanitized.webSocket === null || sanitized.webSocket === undefined) {
+    if (sanitized.body === null || (expiresAtMs === undefined && socketCheck === undefined)) {
+      return sanitized;
+    }
+    return new Response(
+      gateResponseBody(sanitized.body, {
+        expiresAtMs,
+        ...(socketCheck === undefined
+          ? {}
+          : { gate: previewSocketGate({ check: socketCheck, expiresAtMs }) }),
+      }),
+      { status: sanitized.status, headers: sanitized.headers }
+    );
+  }
+  if (socketCheck === undefined || sanitized.status !== 101) {
     return sanitized;
   }
   const pair = new WebSocketPair();

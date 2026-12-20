@@ -1,4 +1,18 @@
 export * from './rpc-contract';
+export {
+  CLOUD_AGENT_PATH_ID_PREFIX_PATTERN,
+  CLOUD_AGENT_SESSION_ID_PATTERN,
+  CLOUD_AGENT_WORKSPACE_KIND_PATTERN,
+  KILO_SESSION_ID_PREFIX_PATTERN,
+  LOWERCASE_UUID_PATTERN,
+  RETIRED_CLOUD_AGENT_SESSION_PREFIXES,
+  WORKSPACE_SESSION_ID_PREFIX_PATTERN,
+  WORKTREE_ID_PREFIX_PATTERN,
+  lowercaseCloudAgentSessionIdSchema,
+  lowercaseCloudAgentWorktreeIdSchema,
+  lowercaseUuidSchema,
+  referencedKiloSessionIdSchema,
+} from './cloud-agent-ids';
 export * from './cloud-agent-live-state';
 export * from './git-branch';
 export * from './part-text';

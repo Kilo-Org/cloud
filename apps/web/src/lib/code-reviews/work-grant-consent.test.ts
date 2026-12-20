@@ -940,6 +940,85 @@ it('records and publishes unused pre-enrolled grants when a deferred settlement 
   }
 });
 
+it('records and publishes unused pre-enrolled grants when a deferred upsert settlement commits a subset', async () => {
+  const { reviewWorkGrantConsent } = await import('./work-grant-consent');
+  const { upsertAgentConfigForOwner } = await import('../agent-config/db/agent-configs');
+  const user = await insertTestUser();
+  const owner = { type: 'user' as const, id: user.id };
+  const { ctx, bindingHash } = await reviewBrowserContext(user);
+  const env = jest.replaceProperty(process, 'env', {
+    ...process.env,
+    CODE_REVIEW_WORK_GRANT_ISSUER: 'uts',
+  });
+  const fixture = {
+    configId: '',
+    integrationIds: [] as string[],
+    installationIds: [] as string[],
+  };
+  try {
+    const first = await insertGitHubIntegration(user.id, [651]);
+    const second = await insertGitHubIntegration(user.id, [652]);
+    fixture.integrationIds.push(first.integrationId, second.integrationId);
+    fixture.installationIds.push(first.installationId, second.installationId);
+    fixture.configId = await insertReviewConfig({
+      userId: user.id,
+      config: { repository_selection_mode: 'all' },
+      isEnabled: true,
+    });
+    const grantsByTarget = new Map<string, string>();
+    mockCreateWorkflowGrant.mockImplementation(async request => {
+      const id = randomUUID();
+      grantsByTarget.set(request.target, id);
+      return { kind: 'ok', value: id } as const;
+    });
+    const firstTarget = `review-installation:${first.integrationId}`;
+    const secondTarget = `review-installation:${second.integrationId}`;
+    const consent = reviewWorkGrantConsent(ctx, owner, 'github', 'enable');
+    if (!consent) throw new Error('Missing Review consent fixture');
+    const written = await upsertAgentConfigForOwner({
+      owner,
+      agentType: 'code_review',
+      platform: 'github',
+      config: { repository_selection_mode: 'all' },
+      isEnabled: true,
+      createdBy: user.id,
+      workGrantConsent: consent,
+      deferRetirements: true,
+    });
+    expect(grantsByTarget.size).toBe(2);
+    const firstGrantId = grantsByTarget.get(firstTarget);
+    const secondGrantId = grantsByTarget.get(secondTarget);
+    if (!firstGrantId || !secondGrantId) throw new Error('Missing pre-enrolled grant fixture');
+    await db
+      .update(platform_integrations)
+      .set({ integration_status: 'inactive' })
+      .where(eq(platform_integrations.id, second.integrationId));
+
+    const settlement = await written.runDeferredSettlement();
+    expect(settlement.outcome).toBe('staged');
+    expect(settlement.retirements).toEqual([
+      { grant_id: secondGrantId, target: secondTarget, authorizer_id: user.id },
+    ]);
+    await written.publishStagedRetirements(settlement.retirements);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(revokeRequestBody(mockFetch.mock.calls[0] ?? [])).toEqual({
+      grant_id: secondGrantId,
+      target: secondTarget,
+    });
+    const saved = await db.query.agent_configs.findFirst({
+      where: eq(agent_configs.id, fixture.configId),
+    });
+    expect(
+      workGrantRuntimeSchema.parse(saved?.runtime_state ?? {})[workGrantRuntimeKeys.active]
+    ).toEqual({
+      [firstTarget]: firstGrantId,
+    });
+  } finally {
+    env.restore();
+    if (fixture.configId) await cleanupReviewFixtures({ ...fixture, bindingHash });
+  }
+});
+
 it('rejects a gone authorizer before minting review work grants', async () => {
   const { reviewWorkGrantConsent } = await import('./work-grant-consent');
   const { setAgentEnabledForOwner } = await import('../agent-config/db/agent-configs');

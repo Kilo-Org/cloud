@@ -10,13 +10,13 @@
 
 import 'server-only';
 import type OpenAI from 'openai';
-import { sendProxiedChatCompletion } from '@kilocode/web-shared/lib/ai-gateway/proxied-chat-completion';
 import type { SecurityFinding } from '@kilocode/db/schema';
 import type { SecurityFindingSandboxAnalysis, SandboxSuggestedAction } from '../core/types';
-import { addBreadcrumb, captureException, startSpan } from '@sentry/nextjs';
+import { addBreadcrumb, captureException } from '@sentry/nextjs';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
-import { emitApiMetrics } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
 import { DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL } from '../core/constants';
+import { runStructuredOutputAnalysis } from './structured-output';
+import type { ChatMessage } from './structured-output';
 
 const VALID_SUGGESTED_ACTIONS: SandboxSuggestedAction[] = [
   'dismiss',
@@ -127,9 +127,6 @@ const SUBMIT_EXTRACTION_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
   },
 };
 
-type ChatMessage = OpenAI.Chat.Completions.ChatCompletionMessageParam;
-type ChatCompletionResponse = OpenAI.Chat.Completions.ChatCompletion;
-
 /**
  * Build the user prompt with finding details and raw analysis
  */
@@ -152,15 +149,6 @@ ${rawMarkdown}
 ---
 
 Please extract the structured analysis from the report above and call the submit_analysis_extraction tool with your findings. If tool calls are unavailable, return only a JSON object matching the tool parameters, without markdown or prose.`;
-}
-
-function extractJsonContent(content: string | null): string | null {
-  const trimmed = content?.trim();
-  if (!trimmed) return null;
-  if (trimmed.startsWith('{') && trimmed.endsWith('}')) return trimmed;
-
-  const fencedJson = trimmed.match(/^```(?:json)?\s*\n?([\s\S]*?)\n?```$/i);
-  return fencedJson?.[1]?.trim() || null;
 }
 
 /**
@@ -299,183 +287,79 @@ export async function extractSandboxAnalysis(options: {
     },
   ];
 
-  try {
-    const extractionResult = await startSpan(
-      { name: 'security-agent.extraction', op: 'ai.inference' },
-      async span => {
-        span.setAttribute('security_agent.model', model);
-        span.setAttribute('security_agent.finding_id', finding.id);
-        span.setAttribute('security_agent.correlation_id', correlationId);
-
-        const llmStart = performance.now();
-
-        const result = await sendProxiedChatCompletion<ChatCompletionResponse>({
-          authToken,
-          version: EXTRACTION_SERVICE_VERSION,
-          userAgent: EXTRACTION_SERVICE_USER_AGENT,
-          body: {
-            model,
-            messages,
-            tools: [SUBMIT_EXTRACTION_TOOL],
-            tool_choice: 'auto',
-          },
-          organizationId,
-          feature: 'security-agent',
-        });
-
-        const durationMs = Math.round(performance.now() - llmStart);
-        span.setAttribute('security_agent.duration_ms', durationMs);
-
-        if (!result.ok) {
-          logError('Extraction API error', {
-            correlationId,
-            findingId: finding.id,
-            status: result.status,
-          });
-          captureException(new Error(`Extraction API error: ${result.status}`), {
-            tags: { operation: 'extractSandboxAnalysis' },
-            extra: {
-              findingId: finding.id,
-              status: result.status,
-              error: result.error,
-              correlationId,
-            },
-          });
-
-          span.setAttribute('security_agent.status', 'error');
-          span.setAttribute('security_agent.is_fallback', true);
-
-          addBreadcrumb({
-            category: 'security-agent.extraction',
-            message: 'Extraction fallback used',
-            level: 'warning',
-            data: { correlationId, findingId: finding.id, isFallback: true },
-          });
-
-          return createFallbackExtraction(rawMarkdown, `API error: ${result.status}`);
-        }
-
-        const usage = result.data.usage;
-        if (usage) {
-          span.setAttribute('security_agent.input_tokens', usage.prompt_tokens);
-          span.setAttribute('security_agent.output_tokens', usage.completion_tokens);
-        }
-
-        if (usage && userId) {
-          const responseToolCalls = result.data.choices?.[0]?.message?.tool_calls ?? [];
-          const toolsUsed = responseToolCalls
-            .filter(tc => tc.type === 'function')
-            .map(tc => `function:${tc.function.name}`);
-
-          emitApiMetrics({
-            kiloUserId: userId,
-            organizationId,
-            isAnonymous: false,
-            isStreaming: false,
-            userByok: false,
-            mode: 'security-agent-extraction',
-            provider: 'anthropic',
-            requestedModel: model,
-            resolvedModel: model,
-            toolsAvailable: ['function:submit_analysis_extraction'],
-            toolsUsed,
-            ttfbMs: durationMs,
-            completeRequestMs: durationMs,
-            statusCode: 200,
-            tokens: {
-              inputTokens: usage.prompt_tokens,
-              outputTokens: usage.completion_tokens,
-              totalTokens: usage.total_tokens,
-            },
-          });
-        }
-
-        const choice = result.data.choices?.[0];
-        if (!choice) {
-          logError('No choice in response', { correlationId, findingId: finding.id });
-          span.setAttribute('security_agent.is_fallback', true);
-          return createFallbackExtraction(rawMarkdown, 'No response from LLM');
-        }
-
-        const message = choice.message;
-        const toolCall = message.tool_calls?.find(
-          candidate =>
-            candidate.type === 'function' &&
-            candidate.function.name === 'submit_analysis_extraction'
-        );
-        const toolArguments =
-          toolCall?.type === 'function' ? toolCall.function.arguments : undefined;
-        const structuredJson =
-          toolArguments ??
-          extractJsonContent(typeof message.content === 'string' ? message.content : null);
-
-        if (!structuredJson) {
-          logError('No structured result in response', {
-            correlationId,
-            findingId: finding.id,
-          });
-          span.setAttribute('security_agent.is_fallback', true);
-          return createFallbackExtraction(
-            rawMarkdown,
-            'LLM did not return a structured extraction result'
-          );
-        }
-
-        const parsed = parseExtractionResult(structuredJson, rawMarkdown);
-        if (!parsed) {
-          span.setAttribute('security_agent.is_fallback', true);
-          return createFallbackExtraction(rawMarkdown, 'Failed to parse extraction result');
-        }
-
-        log('Extraction complete', {
+  return runStructuredOutputAnalysis<SecurityFindingSandboxAnalysis>({
+    authToken,
+    version: EXTRACTION_SERVICE_VERSION,
+    userAgent: EXTRACTION_SERVICE_USER_AGENT,
+    organizationId,
+    model,
+    correlationId,
+    userId,
+    findingId: finding.id,
+    messages,
+    tool: SUBMIT_EXTRACTION_TOOL,
+    toolName: 'submit_analysis_extraction',
+    metricsMode: 'security-agent-extraction',
+    spanName: 'security-agent.extraction',
+    operation: 'extractSandboxAnalysis',
+    category: 'security-agent.extraction',
+    parse: structuredJson => parseExtractionResult(structuredJson, rawMarkdown),
+    createFallback: reason => createFallbackExtraction(rawMarkdown, reason),
+    logError,
+    noStructuredReason: 'LLM did not return a structured extraction result',
+    parseFailureReason: 'Failed to parse extraction result',
+    catchErrorLogMessage: 'Error during extraction',
+    catchFallbackBreadcrumb: 'Extraction fallback used',
+    handleApiError: ({ status, error, correlationId, findingId, span, fallback }) => {
+      logError('Extraction API error', {
+        correlationId,
+        findingId,
+        status,
+      });
+      captureException(new Error(`Extraction API error: ${status}`), {
+        tags: { operation: 'extractSandboxAnalysis' },
+        extra: {
+          findingId,
+          status,
+          error,
           correlationId,
-          findingId: finding.id,
+        },
+      });
+
+      span.setAttribute('security_agent.status', 'error');
+
+      addBreadcrumb({
+        category: 'security-agent.extraction',
+        message: 'Extraction fallback used',
+        level: 'warning',
+        data: { correlationId, findingId, isFallback: true },
+      });
+
+      return fallback(`API error: ${status}`);
+    },
+    onSuccess: (parsed, { correlationId, findingId, span }) => {
+      log('Extraction complete', {
+        correlationId,
+        findingId,
+        isExploitable: parsed.isExploitable,
+        usageLocationsCount: parsed.usageLocations.length,
+      });
+
+      span.setAttribute('security_agent.is_exploitable', String(parsed.isExploitable));
+      span.setAttribute('security_agent.suggested_action', parsed.suggestedAction);
+
+      addBreadcrumb({
+        category: 'security-agent.extraction',
+        message: `Extraction outcome: isExploitable=${parsed.isExploitable}`,
+        level: 'info',
+        data: {
+          correlationId,
+          findingId,
           isExploitable: parsed.isExploitable,
-          usageLocationsCount: parsed.usageLocations.length,
-        });
-
-        span.setAttribute('security_agent.status', 'success');
-        span.setAttribute('security_agent.is_exploitable', String(parsed.isExploitable));
-        span.setAttribute('security_agent.suggested_action', parsed.suggestedAction);
-        span.setAttribute('security_agent.is_fallback', false);
-
-        addBreadcrumb({
-          category: 'security-agent.extraction',
-          message: `Extraction outcome: isExploitable=${parsed.isExploitable}`,
-          level: 'info',
-          data: {
-            correlationId,
-            findingId: finding.id,
-            isExploitable: parsed.isExploitable,
-            suggestedAction: parsed.suggestedAction,
-            isFallback: false,
-          },
-        });
-
-        return parsed;
-      }
-    );
-
-    return extractionResult;
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    logError('Error during extraction', {
-      correlationId,
-      findingId: finding.id,
-      error: errorMessage,
-    });
-    captureException(error, {
-      tags: { operation: 'extractSandboxAnalysis' },
-      extra: { findingId: finding.id, correlationId },
-    });
-
-    addBreadcrumb({
-      category: 'security-agent.extraction',
-      message: 'Extraction fallback used',
-      level: 'warning',
-      data: { correlationId, findingId: finding.id, isFallback: true },
-    });
-
-    return createFallbackExtraction(rawMarkdown, errorMessage);
-  }
+          suggestedAction: parsed.suggestedAction,
+          isFallback: false,
+        },
+      });
+    },
+  });
 }

@@ -244,10 +244,21 @@ function decodedParameterValue(value: string): string {
 
 function splitTrailingPunctuation(value: string): [string, string] {
   let end = value.length;
+  let openers: Map<string, boolean> | undefined;
   while (end > 0 && TRAILING_PUNCTUATION.test(value[end - 1])) {
     const opener = CLOSING_BRACKET_OPENER[value[end - 1]];
-    if (opener !== undefined && value.lastIndexOf(opener, end - 2) !== -1) {
-      break;
+    if (opener !== undefined) {
+      let hasOpener = openers?.get(opener);
+      if (hasOpener === undefined) {
+        // The trimmed suffix holds only trailing punctuation, never an opener,
+        // so one scan of the whole value answers every iteration.
+        hasOpener = value.includes(opener);
+        openers ??= new Map();
+        openers.set(opener, hasOpener);
+      }
+      if (hasOpener) {
+        break;
+      }
     }
     end--;
   }

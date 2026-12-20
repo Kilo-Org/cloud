@@ -12,7 +12,7 @@ import type {
   CodeReviewFindingCategory,
   CodeReviewFindingSecurityClass,
 } from '@kilocode/db/schema-types';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -50,8 +50,20 @@ export async function finalizeCompletedCodeReviewWithAnalytics(input: {
   councilResult?: CodeReviewCouncilResult | null;
 }): Promise<FinalizeCompletedCodeReviewAnalyticsResult> {
   return db.transaction(async tx => {
+    // Lock the review first with explicit columns. The latest attempt and analytics
+    // result must be loaded in a separate statement after the lock: under READ
+    // COMMITTED, a joined SELECT that locks only the review would reuse its pre-lock
+    // snapshot for the joined attempt table after waiting on the lock.
     const [review] = await tx
-      .select()
+      .select({
+        id: cloud_agent_code_reviews.id,
+        ownedByOrganizationId: cloud_agent_code_reviews.owned_by_organization_id,
+        status: cloud_agent_code_reviews.status,
+        terminalReason: cloud_agent_code_reviews.terminal_reason,
+        sessionId: cloud_agent_code_reviews.session_id,
+        cliSessionId: cloud_agent_code_reviews.cli_session_id,
+        completedAt: cloud_agent_code_reviews.completed_at,
+      })
       .from(cloud_agent_code_reviews)
       .where(eq(cloud_agent_code_reviews.id, input.codeReviewId))
       .for('update')
@@ -61,62 +73,89 @@ export async function finalizeCompletedCodeReviewWithAnalytics(input: {
       return { outcome: 'stale' };
     }
 
-    const [attempt] = await tx
-      .select()
+    // Load the latest attempt and its analytics result in one joined SELECT after
+    // acquiring the review lock so it observes everything committed while waiting.
+    const [child] = await tx
+      .select({
+        attemptId: cloud_agent_code_review_attempts.id,
+        attemptStatus: cloud_agent_code_review_attempts.status,
+        attemptSessionId: cloud_agent_code_review_attempts.session_id,
+        attemptCliSessionId: cloud_agent_code_review_attempts.cli_session_id,
+        attemptExecutionId: cloud_agent_code_review_attempts.execution_id,
+        attemptCompletedAt: cloud_agent_code_review_attempts.completed_at,
+        attemptAnalyticsEnabledAtDispatch:
+          cloud_agent_code_review_attempts.analytics_enabled_at_dispatch,
+        resultId: code_review_analytics_results.id,
+        resultSourceAttemptId: code_review_analytics_results.source_attempt_id,
+        resultCaptureStatus: code_review_analytics_results.capture_status,
+      })
       .from(cloud_agent_code_review_attempts)
+      .leftJoin(
+        code_review_analytics_results,
+        eq(
+          code_review_analytics_results.code_review_id,
+          cloud_agent_code_review_attempts.code_review_id
+        )
+      )
       .where(eq(cloud_agent_code_review_attempts.code_review_id, review.id))
       .orderBy(desc(cloud_agent_code_review_attempts.attempt_number))
       .limit(1);
 
     if (
-      review.owned_by_organization_id === null ||
-      !attempt ||
-      (input.sourceAttemptId !== undefined && input.sourceAttemptId !== attempt.id) ||
+      review.ownedByOrganizationId === null ||
+      !child ||
+      (input.sourceAttemptId !== undefined && input.sourceAttemptId !== child.attemptId) ||
       (input.sessionId !== undefined &&
-        attempt.session_id !== null &&
-        attempt.session_id !== input.sessionId) ||
+        child.attemptSessionId !== null &&
+        child.attemptSessionId !== input.sessionId) ||
       (input.cliSessionId !== undefined &&
-        attempt.cli_session_id !== null &&
-        attempt.cli_session_id !== input.cliSessionId) ||
-      attempt.analytics_enabled_at_dispatch !== true
+        child.attemptCliSessionId !== null &&
+        child.attemptCliSessionId !== input.cliSessionId) ||
+      child.attemptAnalyticsEnabledAtDispatch !== true
     ) {
       return { outcome: 'stale' };
     }
 
+    const attemptId = child.attemptId;
     if (
       review.status === 'failed' ||
       review.status === 'cancelled' ||
-      review.terminal_reason === 'superseded' ||
-      attempt.status === 'failed' ||
-      attempt.status === 'cancelled'
+      review.terminalReason === 'superseded' ||
+      child.attemptStatus === 'failed' ||
+      child.attemptStatus === 'cancelled'
     ) {
       return {
         outcome: 'terminal',
         currentStatus: review.status,
-        terminalReason: review.terminal_reason,
+        terminalReason: review.terminalReason,
       };
     }
 
-    const [existingResult] = await tx
-      .select()
-      .from(code_review_analytics_results)
-      .where(eq(code_review_analytics_results.code_review_id, review.id))
-      .limit(1);
+    let existingResult =
+      child.resultId !== null &&
+      child.resultSourceAttemptId !== null &&
+      child.resultCaptureStatus !== null
+        ? {
+            id: child.resultId,
+            source_attempt_id: child.resultSourceAttemptId,
+            capture_status: child.resultCaptureStatus,
+          }
+        : null;
 
-    if (existingResult && existingResult.source_attempt_id !== attempt.id) {
+    if (existingResult && existingResult.source_attempt_id !== attemptId) {
       return { outcome: 'stale' };
     }
 
-    const finalizedAt = attempt.completed_at ?? input.completedAt.toISOString();
+    const finalizedAt = child.attemptCompletedAt ?? input.completedAt.toISOString();
     let analyticsChanged = false;
+    const manifest = input.capture.status === 'captured' ? input.capture.manifest : null;
 
     if (!existingResult) {
-      const manifest = input.capture.status === 'captured' ? input.capture.manifest : null;
       const [createdResult] = await tx
         .insert(code_review_analytics_results)
         .values({
           code_review_id: review.id,
-          source_attempt_id: attempt.id,
+          source_attempt_id: attemptId,
           capture_status: input.capture.status,
           schema_version: manifest?.schemaVersion ?? 1,
           taxonomy_version: manifest?.taxonomyVersion ?? 1,
@@ -126,30 +165,49 @@ export async function finalizeCompletedCodeReviewWithAnalytics(input: {
           classification_confidence: manifest?.change.confidence ?? null,
           finalized_at: finalizedAt,
         })
+        .onConflictDoNothing({ target: code_review_analytics_results.code_review_id })
         .returning({ id: code_review_analytics_results.id });
 
-      if (!createdResult) {
-        throw new Error('Failed to create Code Reviewer analytics result');
-      }
+      if (createdResult) {
+        if (manifest && manifest.findings.length > 0) {
+          await tx.insert(code_review_analytics_findings).values(
+            manifest.findings.map((finding, ordinal) => ({
+              analytics_result_id: createdResult.id,
+              ordinal,
+              severity: finding.severity,
+              category: finding.category,
+              security_class: finding.securityClass,
+            }))
+          );
+        }
+        analyticsChanged = true;
+      } else {
+        // A concurrent finalization inserted the result while this transaction waited
+        // on the review lock. Re-read it to decide between duplicate, repair, or stale.
+        const [conflicting] = await tx
+          .select({
+            id: code_review_analytics_results.id,
+            sourceAttemptId: code_review_analytics_results.source_attempt_id,
+            captureStatus: code_review_analytics_results.capture_status,
+          })
+          .from(code_review_analytics_results)
+          .where(eq(code_review_analytics_results.code_review_id, review.id))
+          .limit(1);
 
-      if (manifest && manifest.findings.length > 0) {
-        await tx.insert(code_review_analytics_findings).values(
-          manifest.findings.map((finding, ordinal) => ({
-            analytics_result_id: createdResult.id,
-            ordinal,
-            severity: finding.severity,
-            category: finding.category,
-            security_class: finding.securityClass,
-          }))
-        );
+        if (!conflicting || conflicting.sourceAttemptId !== attemptId) {
+          return { outcome: 'stale' };
+        }
+
+        existingResult = {
+          id: conflicting.id,
+          source_attempt_id: conflicting.sourceAttemptId,
+          capture_status: conflicting.captureStatus,
+        };
       }
-      analyticsChanged = true;
-    } else if (
-      existingResult.capture_status !== 'captured' &&
-      input.capture.status === 'captured'
-    ) {
-      const manifest = input.capture.manifest;
-      await tx
+    }
+
+    if (existingResult && existingResult.capture_status !== 'captured' && manifest) {
+      const [repairedResult] = await tx
         .update(code_review_analytics_results)
         .set({
           capture_status: 'captured',
@@ -161,46 +219,54 @@ export async function finalizeCompletedCodeReviewWithAnalytics(input: {
           classification_confidence: manifest.change.confidence,
           updated_at: new Date().toISOString(),
         })
-        .where(eq(code_review_analytics_results.id, existingResult.id));
+        .where(
+          and(
+            eq(code_review_analytics_results.id, existingResult.id),
+            ne(code_review_analytics_results.capture_status, 'captured')
+          )
+        )
+        .returning({ id: code_review_analytics_results.id });
 
-      await tx
-        .delete(code_review_analytics_findings)
-        .where(eq(code_review_analytics_findings.analytics_result_id, existingResult.id));
-      if (manifest.findings.length > 0) {
-        await tx.insert(code_review_analytics_findings).values(
-          manifest.findings.map((finding, ordinal) => ({
-            analytics_result_id: existingResult.id,
-            ordinal,
-            severity: finding.severity,
-            category: finding.category,
-            security_class: finding.securityClass,
-          }))
-        );
+      if (repairedResult) {
+        await tx
+          .delete(code_review_analytics_findings)
+          .where(eq(code_review_analytics_findings.analytics_result_id, existingResult.id));
+        if (manifest.findings.length > 0) {
+          await tx.insert(code_review_analytics_findings).values(
+            manifest.findings.map((finding, ordinal) => ({
+              analytics_result_id: existingResult.id,
+              ordinal,
+              severity: finding.severity,
+              category: finding.category,
+              security_class: finding.securityClass,
+            }))
+          );
+        }
+        analyticsChanged = true;
       }
-      analyticsChanged = true;
     }
 
-    const completedAt = attempt.completed_at ?? input.completedAt.toISOString();
+    const completedAt = child.attemptCompletedAt ?? input.completedAt.toISOString();
     await tx
       .update(cloud_agent_code_review_attempts)
       .set({
         status: 'completed',
-        session_id: attempt.session_id ?? input.sessionId ?? null,
-        cli_session_id: attempt.cli_session_id ?? input.cliSessionId ?? null,
-        execution_id: attempt.execution_id ?? input.executionId ?? null,
+        session_id: child.attemptSessionId ?? input.sessionId ?? null,
+        cli_session_id: child.attemptCliSessionId ?? input.cliSessionId ?? null,
+        execution_id: child.attemptExecutionId ?? input.executionId ?? null,
         completed_at: completedAt,
         updated_at: new Date().toISOString(),
       })
-      .where(eq(cloud_agent_code_review_attempts.id, attempt.id));
+      .where(eq(cloud_agent_code_review_attempts.id, attemptId));
 
     if (isNonTerminalCodeReviewStatus(review.status)) {
       const completed = await tx
         .update(cloud_agent_code_reviews)
         .set({
           status: 'completed',
-          session_id: review.session_id ?? input.sessionId ?? null,
-          cli_session_id: review.cli_session_id ?? input.cliSessionId ?? null,
-          completed_at: review.completed_at ?? completedAt,
+          session_id: review.sessionId ?? input.sessionId ?? null,
+          cli_session_id: review.cliSessionId ?? input.cliSessionId ?? null,
+          completed_at: review.completedAt ?? completedAt,
           // Persist council_result in the SAME transaction that claims completion (council
           // runs only; undefined for standard runs leaves the column untouched).
           ...(input.councilResult ? { council_result: input.councilResult } : {}),
@@ -226,7 +292,7 @@ export async function finalizeCompletedCodeReviewWithAnalytics(input: {
     return {
       outcome: 'terminal',
       currentStatus: review.status,
-      terminalReason: review.terminal_reason,
+      terminalReason: review.terminalReason,
     };
   });
 }

@@ -237,13 +237,14 @@ export async function readDeviceCode(
 }
 
 /**
- * What the approval page shows of the code's organization. Membership, the member's role for the
- * requested scopes, the organization's required SSO and, for `kilo-cli`'s permission-policy grant
- * only, the same strict authority `/authorize` checks decide whether the session may approve. A
- * failed authority read refuses through `selectedOrgSsoRequirement`, which the page answers as a
- * retryable failure.
+ * The organization eligibility predicate the approval page and the decision share: membership, the
+ * member's role for the requested scopes, the organization's required SSO satisfaction and, for
+ * `kilo-cli`'s permission-policy grant only, the same strict authority `/authorize` checks. The
+ * selected-organization SSO recovery is offered only for an eligible role and a requirement the
+ * selected-organization flow can satisfy. A failed authority read refuses through
+ * `selectedOrgSsoRequirement`, which the page answers as a retryable failure.
  */
-function organizationOf(
+export function organizationEligibility(
   code: { clientId: string; orgId: string; scopes: readonly string[] },
   authority: OrgAuthorityAnswer,
   session: { ssoConnectionId: string | null; ssoOrganizationId: string | null }
@@ -257,21 +258,37 @@ function organizationOf(
   const cli = isCliOrgPermissionPolicy(code.clientId, code.orgId, code.scopes)
     ? selectedCliOrgAuthority(authority)
     : null;
+  const cliValid = cli === null || (cli.kind !== 'not_member' && cli.kind !== 'invalid_sso');
   // The selected-organization flow completes only for one live connection with a verified
   // domain, whether or not the scope is the CLI permission policy.
   const recovery = selectedCliOrgAuthority(authority);
   return {
-    id: code.orgId,
-    name: authority.kind === 'member' ? authority.organization.name : null,
+    requirement,
     member,
-    roleDenied: member && !roleAllowed,
-    ssoRequired: requirement === 'required',
-    eligible:
-      roleAllowed && ssoSatisfied && cli?.kind !== 'not_member' && cli?.kind !== 'invalid_sso',
-    // The recovery is the selected-organization flow, which the same authority starts: only an
-    // eligible role and a requirement it can satisfy offer it.
+    roleAllowed,
+    ssoSatisfied,
+    cli,
+    eligible: roleAllowed && ssoSatisfied && cliValid,
     canStartSso:
       roleAllowed && requirement === 'required' && !ssoSatisfied && recovery.kind === 'required',
+  };
+}
+
+/** What the approval page shows of the code's organization. */
+function organizationOf(
+  code: { clientId: string; orgId: string; scopes: readonly string[] },
+  authority: OrgAuthorityAnswer,
+  session: { ssoConnectionId: string | null; ssoOrganizationId: string | null }
+) {
+  const eligibility = organizationEligibility(code, authority, session);
+  return {
+    id: code.orgId,
+    name: authority.kind === 'member' ? authority.organization.name : null,
+    member: eligibility.member,
+    roleDenied: eligibility.member && !eligibility.roleAllowed,
+    ssoRequired: eligibility.requirement === 'required',
+    eligible: eligibility.eligible,
+    canStartSso: eligibility.canStartSso,
   };
 }
 
@@ -491,21 +508,17 @@ export async function decideDeviceCode(
     // `/authorize` checks. A required SSO proof stays on the code so redemption and refresh
     // re-check the same organization; an optional policy stores none, so a session signed in to
     // another organization can never contaminate this grant.
-    const requirement = selectedOrgSsoRequirement(authority);
+    if (authority === null) throw new DeviceAuthorityPrefetchMissing(accountId, code.orgId, false);
+    const eligibility = organizationEligibility(
+      { clientId: code.clientId, orgId: code.orgId, scopes: code.scopes },
+      authority,
+      live
+    );
     const granted = await grantAuthority(tx, accountId, authority);
-    const cli = isCliOrgPermissionPolicy(code.clientId, code.orgId, code.scopes)
-      ? selectedCliOrgAuthority(authority)
-      : null;
-    if (
-      !granted.active ||
-      !browserSessionSatisfiesOrgSso(authority, live) ||
-      orgScopeRefusal(code.scopes, code.orgId, granted.role, utsScopeEntry) !== null ||
-      cli?.kind === 'not_member' ||
-      cli?.kind === 'invalid_sso'
-    ) {
+    if (!granted.active || !eligibility.eligible) {
       return 'org_denied';
     }
-    if (requirement === 'required') {
+    if (eligibility.requirement === 'required') {
       selectedSso = await selectedOrgSsoFromBrowser(
         tx,
         authority,
@@ -515,6 +528,7 @@ export async function decideDeviceCode(
         code.orgId
       );
       if (selectedSso === null) return 'org_denied';
+      const cli = eligibility.cli;
       if (
         cli?.kind === 'required' &&
         (selectedSso.connection !== cli.connection || selectedSso.organization !== cli.organization)

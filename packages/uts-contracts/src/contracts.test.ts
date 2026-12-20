@@ -20,6 +20,8 @@ import {
 } from '@kilocode/sts-contracts';
 import {
   BotKeyRecordSchema,
+  STS_SECRET_CRUD,
+  STS_SECRET_CRUD_APPROVE,
   UTS_SCOPE_PATTERN,
   UTS_SERVICE_NAME_PATTERN,
 } from '@kilocode/sts-contracts/service-names';
@@ -2678,6 +2680,29 @@ describe('the staff scope step-up policy', () => {
     expect(utsScopeEntry('internal-read-proxy:staff.manage')).toMatchObject({
       allowedClients: ['kilo-web'],
       requiresSession: true,
+      accountOnly: true,
+      stepUp: true,
+      privileged: true,
+      subjects: { kind: 'any_user' },
+    });
+  });
+
+  it('requires a passkey step-up and keeps secret-CRUD scopes account-only', () => {
+    expect(utsScopeEntry(STS_SECRET_CRUD.scope)).toMatchObject({
+      audience: 'sts',
+      allowedClients: ['kilo-web'],
+      requiresSession: true,
+      maxLifetimeSeconds: 300,
+      accountOnly: true,
+      stepUp: true,
+      privileged: true,
+      subjects: { kind: 'any_user' },
+    });
+    expect(utsScopeEntry(STS_SECRET_CRUD_APPROVE.scope)).toMatchObject({
+      audience: 'sts',
+      allowedClients: ['kilo-web'],
+      requiresSession: true,
+      maxLifetimeSeconds: 300,
       accountOnly: true,
       stepUp: true,
       privileged: true,

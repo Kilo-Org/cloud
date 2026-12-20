@@ -417,15 +417,21 @@ export async function handleEmailRequest(
       await logSignInOutcome(request, 'email', null, stored.outcome, methods.clientGeoHashKey);
       return refusalPage(stored.outcome, returnTo);
     }
-    const sent = await sendSignInEmail(methods.store, delivery.mailer, stored, {
-      issuer: endpoints.issuer,
-      email,
-      emailHash,
-      sendLimitHash,
-      linkToken,
-      code,
-      ...(recovery.kind === 'bound' ? { recovery: true } : {}),
-    });
+    const sent = await sendSignInEmail(
+      methods.store,
+      delivery.mailer,
+      stored,
+      {
+        issuer: endpoints.issuer,
+        email,
+        emailHash,
+        sendLimitHash,
+        linkToken,
+        code,
+        ...(recovery.kind === 'bound' ? { recovery: true } : {}),
+      },
+      methods.background
+    );
     if (sent !== 'sent') {
       console.error(
         JSON.stringify({

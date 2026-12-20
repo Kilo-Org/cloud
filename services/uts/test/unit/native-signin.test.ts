@@ -279,6 +279,7 @@ const unexpectedDecode: PlayDecode = async () => {
 function emailStartDeps(options: {
   attestation: AttestationService;
   startEmail?: (input: StartEmailInput) => Promise<StartEmailResult>;
+  settleEmailStart?: ProviderSignInStore['settleEmailStart'];
   mailer?: SignInMailer;
   /** The network's send count; allowed unless the test caps the network. */
   countNetworkStart?: () => Promise<EmailNetworkStartCount>;
@@ -301,6 +302,9 @@ function emailStartDeps(options: {
         withCode: true,
         expiresAt: new Date(Date.now() + 600_000),
       })),
+    ...(options.settleEmailStart === undefined
+      ? {}
+      : { settleEmailStart: options.settleEmailStart }),
   });
   const deps = nativeDeps({
     signIn,
@@ -530,6 +534,51 @@ describe('native email sign-in', () => {
       throw new Error('the mail carries no code');
     }
     expect(message.code).toMatch(/^\d{6}$/);
+  });
+
+  it('returns the response before settlement finishes and tracks it for background execution', async () => {
+    let settleStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      settleStarted = resolve;
+    });
+    let finishSettle!: () => void;
+    const settlement = new Promise<void>(resolve => {
+      finishSettle = resolve;
+    });
+    const { deps } = emailStartDeps({
+      attestation: { kind: 'unattested_development', store: exemptOnlyStore },
+      settleEmailStart: async () => {
+        settleStarted();
+        await settlement;
+      },
+    });
+    const tracked: Promise<unknown>[] = [];
+    deps.methods.background = work => {
+      tracked.push(work);
+    };
+    const challenge = await issueEmailChallenge(deps);
+    const pending = handleNativeSignInRequest(
+      jsonRequest(UTS_NATIVE_EMAIL_START_PATH, emailStartBody(challenge)),
+      UTS_NATIVE_EMAIL_START_PATH,
+      deps
+    );
+    let responded = false;
+    const response = pending.then(value => {
+      responded = true;
+      return value;
+    });
+    try {
+      await started;
+      for (let index = 0; index < 50; index++) await Promise.resolve();
+      expect(responded).toBe(true);
+      expect(tracked).toHaveLength(1);
+    } finally {
+      finishSettle();
+    }
+    const answer = await response;
+    expect(answer?.status).toBe(200);
+    expect(await answer?.json()).toMatchObject({ sent: true });
+    await tracked[0];
   });
 
   it('logs the mail failure reason without the recipient when native delivery fails', async () => {

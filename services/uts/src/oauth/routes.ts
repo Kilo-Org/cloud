@@ -339,6 +339,7 @@ export function oauthService(
         config,
         settings,
         store: methodStore,
+        background: work => ctx.waitUntil(session.track(work)),
         signupJa4,
         resolve,
         create,

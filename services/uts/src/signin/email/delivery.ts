@@ -55,7 +55,8 @@ export async function sendSignInEmail(
     linkToken: string;
     code: string;
     recovery?: true;
-  }
+  },
+  background?: (work: Promise<unknown>) => void
 ): Promise<MailResult> {
   const sent = await mailer({
     to: input.email,
@@ -66,7 +67,7 @@ export async function sendSignInEmail(
   });
   // Only a delivered start supersedes the code already in the inbox. If settlement fails,
   // both codes remain valid; do not fail a send the user already received.
-  await access(store =>
+  const settled = access(store =>
     store.settleEmailStart({
       emailHash: input.emailHash,
       sendLimitHash: input.sendLimitHash,
@@ -74,6 +75,8 @@ export async function sendSignInEmail(
       delivered: sent === 'sent',
     })
   ).catch(() => console.error(JSON.stringify({ event: 'uts.signin.mail_settle_failed' })));
+  if (background === undefined) await settled;
+  else background(settled);
   return sent;
 }
 

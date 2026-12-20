@@ -10,9 +10,11 @@ import { gatePasses } from '../../src/db/tables';
 import {
   completeSignIn,
   completeStepUp,
+  createStepUpChallengeForSession,
   readAssertion,
   registerPasskey,
   spendStepUpAssertion,
+  type LiveBrowserSession,
 } from '../../src/signin/passkey/store';
 
 const dialect = new PgDialect();
@@ -194,7 +196,7 @@ function liveSessionRow(overrides: Record<string, unknown> = {}) {
     id: SESSION_ID,
     accountId: ACCOUNT_ID,
     authTime: '2026-01-01T00:00:00.000Z',
-    amr: ['passkey'],
+    amr: ['passkey'] as LiveBrowserSession['amr'],
     email: 'operator@example.com',
     importedAt: null,
     ssoConnectionId: null,
@@ -825,6 +827,40 @@ function migrationClient(valid = false) {
   };
   return { client: { query } as unknown as pg.Client, queries, applied };
 }
+
+describe('account passkey loader', () => {
+  it('reads all account credentials once and excludes other relying parties from step-up', async () => {
+    const otherRow = {
+      credentialId: Buffer.alloc(16, 31),
+      transports: ['usb'],
+      backupEligible: false,
+      rpId: 'other.example',
+      userHandle: USER_HANDLE,
+    };
+    const { tx, statements } = fakeTx({
+      onSelect: statement => (statement.tables.includes('passkey_credentials') ? [otherRow] : []),
+    });
+    const live = { ...liveSessionRow(), hasHandle: true };
+    const result = await createStepUpChallengeForSession(tx, live, {
+      challengeHash: CHALLENGE_HASH,
+      rpId: 'app.kilo.ai',
+    });
+
+    expect(result).toMatchObject({ outcome: 'no_passkey', email: 'operator@example.com' });
+    const reads = selects(statements).filter(statement =>
+      statement.tables.includes('passkey_credentials')
+    );
+    expect(reads).toHaveLength(1);
+    expect(reads[0]?.keys).toEqual([
+      'credentialId',
+      'transports',
+      'backupEligible',
+      'rpId',
+      'userHandle',
+    ]);
+    expect(executes(statements)).toHaveLength(0);
+  });
+});
 
 describe('gate_passes open session action index', () => {
   it('declares the partial composite btree index on the Drizzle table', () => {

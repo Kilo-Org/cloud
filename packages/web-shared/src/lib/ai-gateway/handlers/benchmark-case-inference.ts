@@ -95,7 +95,7 @@ export function rebuildBenchmarkProxyRequest(
       ...(transportForwardedFor === null ? {} : { 'x-forwarded-for': transportForwardedFor }),
       ...(transportHost === null ? {} : { host: transportHost }),
     },
-    body: JSON.stringify(requestBody),
+    ...(requestBody === undefined ? {} : { body: JSON.stringify(requestBody) }),
   });
 }
 
@@ -229,13 +229,16 @@ export async function handleBenchmarkCaseInference(request: Request): Promise<Re
   // copied, so a caller header cannot influence it — the signed assignment is its only identity.
   const rebuilt = rebuildBenchmarkProxyRequest(
     api.data,
-    body.request,
+    undefined,
     request.headers.get('x-forwarded-for'),
     request.headers.get('host')
   );
 
   const benchmark: BenchmarkCaseContext = { assignment, state: { admitted: false } };
-  const response = await handleLlmProxyRequest(rebuilt, { benchmark });
+  const response = await handleLlmProxyRequest(rebuilt, {
+    benchmark,
+    parsedBody: body.request,
+  });
   return stampBenchmarkHeaders(response, assignment, benchmark.state.admitted);
 }
 

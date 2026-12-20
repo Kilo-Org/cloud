@@ -14,7 +14,7 @@ import { BRIEFING_SETTLEMENT_HEADER } from '@kilocode/web-shared/lib/agent-brief
 import { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import { sendUpstreamWithFailover } from '@kilocode/web-shared/lib/ai-gateway/providers/route-failover';
 import type { SendUpstreamAttemptResult } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-attempt';
-import { debugSaveProxyRequest } from '@kilocode/web-shared/lib/debugUtils';
+import { debugSaveProxyRequest, inStreamDebugMode } from '@kilocode/web-shared/lib/debugUtils';
 import { setTag, startInactiveSpan } from '@sentry/nextjs';
 import {
   isOrganizationBot,
@@ -87,6 +87,7 @@ import { extractRequestParts } from '@kilocode/web-shared/lib/ai-gateway/enkrypt
 import {
   createFailoverRequestCloner,
   parseLlmProxyPath,
+  parseLlmProxyRequestBody,
   parseLlmProxyRequest,
   readLlmProxyHeaders,
 } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy-request';
@@ -154,7 +155,7 @@ export function benchmarkTerminalNoChargeStatus(
 
 export async function handleLlmProxyRequest(
   request: NextRequest,
-  options?: { benchmark?: BenchmarkCaseContext }
+  options?: { benchmark?: BenchmarkCaseContext; parsedBody?: unknown }
 ): Promise<NextResponseType<unknown>> {
   const requestStartedAt = performance.now();
   // Bouncer and UTC pricing windows need wall time, not the monotonic latency clock above.
@@ -203,7 +204,6 @@ export async function handleLlmProxyRequest(
     if (accountRateLimited) return accountRateLimited;
   }
 
-  const requestBodyText = await request.text();
   // Free models also serve anonymous callers, so a missing credential resolves to
   // an anonymous caller here; paid models reject it once the model is known.
   // A benchmark request never mints or accepts a user token: its caller is the
@@ -217,8 +217,21 @@ export async function handleLlmProxyRequest(
   // Invalid requests return before anything awaits auth. Keep those paths from
   // surfacing auth failures as unhandled rejections.
   void callerPromise.catch(() => {});
-  debugSaveProxyRequest(requestBodyText);
-  const parsed = parseLlmProxyRequest(path, requestBodyText, rawIpAddress);
+  let requestBodyText: string | undefined;
+  let failoverRequestBody: { bodyText: string } | { parsedBody: NonNullable<unknown> | null };
+  let parsed: ReturnType<typeof parseLlmProxyRequest>;
+  if (options?.parsedBody !== undefined) {
+    const parsedBody = options.parsedBody;
+    failoverRequestBody = { parsedBody };
+    if (inStreamDebugMode) debugSaveProxyRequest(JSON.stringify(parsedBody));
+    parsed = parseLlmProxyRequestBody(path, parsedBody, rawIpAddress);
+  } else {
+    const bodyText = await request.text();
+    requestBodyText = bodyText;
+    failoverRequestBody = { bodyText };
+    debugSaveProxyRequest(bodyText);
+    parsed = parseLlmProxyRequest(path, bodyText, rawIpAddress);
+  }
   if (!parsed.ok) return parsed.response;
   const { request: requestBodyParsed, requestPrivacy, ipAddress } = parsed;
   const requestProvider = requestBodyParsed.body.provider;
@@ -690,7 +703,15 @@ export async function handleLlmProxyRequest(
       providerContext: route,
       request: requestBodyParsed,
       ...(effectiveFailoverRoutes.length > 0 && {
-        cloneRequest: createFailoverRequestCloner(path, requestBodyText, requestBodyParsed),
+        cloneRequest:
+          'bodyText' in failoverRequestBody
+            ? createFailoverRequestCloner(path, failoverRequestBody.bodyText, requestBodyParsed)
+            : createFailoverRequestCloner(
+                path,
+                undefined,
+                requestBodyParsed,
+                failoverRequestBody.parsedBody
+              ),
       }),
       requestedModel: effectiveModelIdLowerCased,
       fraudHeaders,

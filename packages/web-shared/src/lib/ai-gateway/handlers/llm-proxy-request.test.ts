@@ -2,6 +2,7 @@ import { describe, expect, test } from '@jest/globals';
 import {
   createFailoverRequestCloner,
   parseLlmProxyPath,
+  parseLlmProxyRequestBody,
   parseLlmProxyRequest,
   type LlmProxyPath,
 } from './llm-proxy-request';
@@ -212,6 +213,60 @@ describe('parseLlmProxyRequest for generate_content', () => {
   });
 });
 
+describe('parseLlmProxyRequestBody', () => {
+  test('normalizes an already-parsed body identically to the text parser', () => {
+    const path: LlmProxyPath = { kind: 'chat_completions' };
+    const body = {
+      model: '  openai/gpt-4o  ',
+      stream: 'yes',
+      messages: [{ role: 'user', content: 'hi' }],
+    };
+    const fromText = parseLlmProxyRequest(path, JSON.stringify(body), '127.0.0.1');
+    const fromBody = parseLlmProxyRequestBody(path, structuredClone(body), '127.0.0.1');
+
+    expect(fromText.ok && fromText.request.body).toEqual({
+      model: 'openai/gpt-4o',
+      stream: true,
+      stream_options: { include_usage: true },
+      messages: [{ role: 'user', content: 'hi' }],
+    });
+    expect(fromBody.ok && fromBody.request.body).toEqual(
+      fromText.ok ? fromText.request.body : undefined
+    );
+  });
+
+  test('applies generate_content normalization and validation', () => {
+    const path: LlmProxyPath = {
+      kind: 'generate_content',
+      model: 'opencode-go/gemini-4-argon',
+      stream: true,
+    };
+    const body = {
+      contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+      system_instruction: { parts: [{ text: 'sys' }] },
+    };
+    const fromText = parseLlmProxyRequest(path, JSON.stringify(body), '127.0.0.1');
+    const fromBody = parseLlmProxyRequestBody(path, structuredClone(body), '127.0.0.1');
+
+    expect(fromBody).toEqual(fromText);
+
+    const invalid = parseLlmProxyRequestBody(path, { contents: 'nope' }, '127.0.0.1');
+    if (invalid.ok) throw new Error('expected the request to be rejected');
+    expect(invalid.response.status).toBe(400);
+  });
+
+  test('rejects a missing client IP with the same response as the text parser', async () => {
+    const path: LlmProxyPath = { kind: 'responses' };
+    const body = { model: 'openai/gpt-4o', input: 'hi' };
+    const fromText = parseLlmProxyRequest(path, JSON.stringify(body), undefined);
+    const fromBody = parseLlmProxyRequestBody(path, body, undefined);
+
+    if (fromText.ok || fromBody.ok) throw new Error('expected the request to be rejected');
+    expect(fromBody.response.status).toBe(fromText.response.status);
+    await expect(fromBody.response.json()).resolves.toEqual(await fromText.response.json());
+  });
+});
+
 describe('createFailoverRequestCloner', () => {
   function accepted(path: LlmProxyPath, bodyText: string) {
     const result = parseLlmProxyRequest(path, bodyText, '127.0.0.1');
@@ -333,5 +388,38 @@ describe('createFailoverRequestCloner', () => {
       contents,
       generationConfig: { temperature: 0.2, thinkingConfig: { thinkingBudget: 0 } },
     });
+  });
+
+  test('snapshots an already-parsed body before the provider mutates it in place', () => {
+    const path: LlmProxyPath = { kind: 'chat_completions' };
+    const rawBody = {
+      model: '  kilo-auto/balanced  ',
+      stream: true,
+      messages: [{ role: 'user', content: 'hi' }],
+    };
+    const parsed = parseLlmProxyRequestBody(path, rawBody, '127.0.0.1');
+    if (!parsed.ok) throw new Error('expected the request to be accepted');
+    const request = parsed.request;
+    const body = mutableBody(request);
+    body.model = 'openai/gpt-4o';
+    body.provider = { only: ['openai'] };
+
+    const cloneRequest = createFailoverRequestCloner(path, undefined, request, rawBody);
+    // Provider transforms mutate the live request during the first upstream attempt.
+    body.messages = [{ role: 'user', content: 'mutated' }];
+
+    const expected = {
+      model: 'openai/gpt-4o',
+      stream: true,
+      stream_options: { include_usage: true },
+      provider: { only: ['openai'] },
+      messages: [{ role: 'user', content: 'hi' }],
+    };
+    const cloned = cloneRequest();
+    expect(cloned.body).toEqual(expected);
+
+    const clonedBody = cloned.body as unknown as { messages: unknown[] };
+    clonedBody.messages.push({ role: 'assistant', content: 'later' });
+    expect(cloneRequest().body).toEqual(expected);
   });
 });

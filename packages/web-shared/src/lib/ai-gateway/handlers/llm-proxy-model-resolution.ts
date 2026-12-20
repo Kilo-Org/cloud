@@ -154,7 +154,7 @@ export type AdmittedModelResolution = Exclude<ModelResolution, { kind: 'rejected
 
 type ModelResolutionContext = {
   request: ValidatedGatewayRequest;
-  requestBodyText: string;
+  requestBodyText?: string;
   autoDecisionToken: string | null;
   ipAddress: string;
   headers: LlmProxyRequestHeaders;
@@ -312,7 +312,9 @@ function decisionRequest(ctx: ModelResolutionContext, caller: RoutingCaller) {
     apiKind: ctx.request.kind,
     body: ctx.request.body,
     providerHints: ctx.providerHints,
-    bodyBytes: Buffer.byteLength(ctx.requestBodyText),
+    bodyBytes: Buffer.byteLength(
+      ctx.requestBodyText === undefined ? JSON.stringify(ctx.request.body) : ctx.requestBodyText
+    ),
     userId: caller.userId,
     organizationId: caller.organizationId,
     sessionId: ctx.headers.sessionId,

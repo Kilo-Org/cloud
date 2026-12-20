@@ -914,7 +914,10 @@ describe('the connection branch', () => {
   it('logs a structured error without request identifiers when a provider lookup fails', async () => {
     const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
     mockGetConnection.mockRejectedValue(
-      Object.assign(new Error('provider unavailable'), { status: 503, code: 'E_PROVIDER' })
+      Object.assign(new Error('provider unavailable for conn_abc123'), {
+        status: 503,
+        code: 'E_PROVIDER',
+      })
     );
 
     const { status, cache, body } = await callJson({
@@ -932,7 +935,7 @@ describe('the connection branch', () => {
     expect(logged).toEqual({
       event: 'uts.sso_resolve.error',
       kind: 'connection',
-      error: { name: 'Error', message: 'provider unavailable', status: 503, code: 'E_PROVIDER' },
+      error: { name: 'Error', status: 503, code: 'E_PROVIDER' },
     });
     expect(JSON.stringify(logged)).not.toContain('conn_abc123');
   });
@@ -965,7 +968,7 @@ describe('the route itself', () => {
     const domain = uniqueDomain();
     const querySpy = jest.spyOn(Client.prototype, 'query');
     querySpy.mockImplementationOnce(() => {
-      throw new Error('database unavailable');
+      throw Object.assign(new Error(`database unavailable for ${domain}`), { code: '57P01' });
     });
 
     const { status, cache, body } = await callJson({ kind: 'domain', domain });
@@ -982,7 +985,7 @@ describe('the route itself', () => {
     expect(logged).toEqual({
       event: 'uts.sso_resolve.error',
       kind: 'domain',
-      error: { name: 'Error', message: 'database unavailable' },
+      error: { name: 'Error', code: '57P01' },
     });
     expect(JSON.stringify(logged)).not.toContain(domain);
   });

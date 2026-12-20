@@ -45,11 +45,13 @@ function misconfigured(reason: UtsSsoMisconfiguredReason): UtsSsoResolveResponse
 }
 
 /**
- * The Postgres facts one answer is built from, read in ONE `REPEATABLE READ` snapshot: the
- * effective policy, the source organization's live name, and its organization-stream authority
- * version. `answered` is a verdict Postgres alone decides; the other two still need the live
- * WorkOS read, which runs after the transaction commits so a provider call never holds a
- * snapshot open. The version therefore fences exactly the policy snapshot, never a later one.
+ * The Postgres facts one answer is built from, read in ONE consistent Postgres snapshot (one
+ * primary `SELECT` for domain lookups, or one `REPEATABLE READ READ ONLY` transaction for
+ * organization lookups): the effective policy, the source organization's live name, and its
+ * organization-stream authority version. `answered` is a verdict Postgres alone decides; the other
+ * two still need the live WorkOS read, which runs after the Postgres read completes so a provider
+ * call never holds a snapshot open. The version therefore fences exactly the policy snapshot,
+ * never a later one.
  */
 type PolicySnapshot =
   | { kind: 'answered'; response: UtsSsoResolveResponse }
@@ -304,32 +306,40 @@ async function resolve(
   return resolveOrganization(input.appOrganizationId, undefined, includeAuthorityVersion);
 }
 
+const SAFE_ERROR_CODE = /^[A-Za-z0-9_.-]{1,64}$/;
+
 function errorDetails(error: unknown): {
   name: string;
-  message: string;
   status?: number;
   code?: string;
 } {
   const record =
     error !== null && typeof error === 'object' ? (error as Record<string, unknown>) : undefined;
-  const details: { name: string; message: string; status?: number; code?: string } = {
-    name:
-      error instanceof Error
-        ? error.name
-        : typeof record?.name === 'string'
-          ? record.name
-          : typeof error,
-    message:
-      error instanceof Error
-        ? error.message
-        : typeof record?.message === 'string'
-          ? record.message
-          : typeof error === 'string'
-            ? error
-            : 'Unknown error',
+  const rawName =
+    error instanceof Error
+      ? error.name
+      : typeof record?.name === 'string'
+        ? record.name
+        : typeof error;
+  const details: { name: string; status?: number; code?: string } = {
+    name: SAFE_ERROR_CODE.test(rawName) ? rawName : 'Error',
   };
-  if (typeof record?.status === 'number') details.status = record.status;
-  if (typeof record?.code === 'string') details.code = record.code;
+  if (typeof record?.status === 'number' && Number.isInteger(record.status)) {
+    details.status = record.status;
+  }
+  const cause =
+    record?.cause !== null && typeof record?.cause === 'object'
+      ? (record.cause as Record<string, unknown>)
+      : undefined;
+  const rawCode =
+    typeof record?.code === 'string'
+      ? record.code
+      : typeof cause?.code === 'string'
+        ? cause.code
+        : undefined;
+  if (rawCode !== undefined && SAFE_ERROR_CODE.test(rawCode)) {
+    details.code = rawCode;
+  }
   return details;
 }
 

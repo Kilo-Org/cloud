@@ -8,6 +8,7 @@ import type { SessionEventQueries } from './event-queries.js';
 import { ingestKiloSessionId } from '../../sandbox-session/control-plane-ingest.js';
 import type { SessionMetadata } from '../../persistence/session-metadata.js';
 import {
+  classifyWorktreeChangesEvent,
   createWorktreeChanges,
   worktreeChangesContext,
 } from '../../sandbox-session/worktree-changes.js';
@@ -36,15 +37,6 @@ export type SharedWorktreeChangesPeer = Pick<
   | 'refreshWorktreeChanges'
   | 'getWorktreeRecovery'
 >;
-
-const WORKTREE_CHANGE_EVENT_TYPES: ReadonlySet<string> = new Set([
-  'session.worktree.changed',
-  'session.turn.close',
-  'session.error',
-  'session.message.outcome',
-  'session.idle',
-  'session.status',
-]);
 
 export type ControlPlaneWorktreeChangesDeps = {
   storage: DurableObjectStorage;
@@ -223,7 +215,7 @@ export function createControlPlaneWorktreeChanges(deps: ControlPlaneWorktreeChan
      * (a different id) must never start a capture for this session.
      */
     onEvent(type: string, properties: Record<string, unknown>): void {
-      if (!WORKTREE_CHANGE_EVENT_TYPES.has(type)) return;
+      if (classifyWorktreeChangesEvent(type) === null) return;
       manager.onEvent(context(), ingestKiloSessionId(type, properties), type, properties);
     },
     /** A wrapper outcome has no session id of its own; it belongs to this route. */

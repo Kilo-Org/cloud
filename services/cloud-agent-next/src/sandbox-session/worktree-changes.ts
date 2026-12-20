@@ -94,6 +94,26 @@ type WorktreeChangesDependencies = {
 
 const idleStatusSchema = z.object({ status: z.object({ type: z.literal('idle') }) });
 
+export type WorktreeChangesEventKind = 'worktree-change' | 'terminal' | 'idle' | 'status';
+
+/** Classifies manager triggers so the Session DO prefilter and scheduling agree. */
+export function classifyWorktreeChangesEvent(type: string): WorktreeChangesEventKind | null {
+  switch (type) {
+    case WORKTREE_CHANGED_EVENT:
+      return 'worktree-change';
+    case 'session.turn.close':
+    case 'session.error':
+    case 'session.message.outcome':
+      return 'terminal';
+    case 'session.idle':
+      return 'idle';
+    case 'session.status':
+      return 'status';
+    default:
+      return null;
+  }
+}
+
 export function worktreeChangesContext(
   metadata: SessionMetadata,
   directory: string
@@ -562,21 +582,17 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
       type: string,
       properties: Record<string, unknown>
     ): void {
-      if (!context || eventKiloSessionId !== context.session.kiloSessionId) return;
-      if (type === WORKTREE_CHANGED_EVENT) {
+      const kind = classifyWorktreeChangesEvent(type);
+      if (!context || eventKiloSessionId !== context.session.kiloSessionId || kind === null) return;
+      if (kind === 'worktree-change') {
         schedule(context);
         return;
       }
-      const terminal =
-        type === 'session.turn.close' ||
-        type === 'session.error' ||
-        type === 'session.message.outcome';
       const interruptionSettled =
         pendingInterruption?.generation === generation &&
         sameContext(pendingInterruption.context, context) &&
-        (type === 'session.idle' ||
-          (type === 'session.status' && idleStatusSchema.safeParse(properties).success));
-      if (!terminal && !interruptionSettled) return;
+        (kind === 'idle' || (kind === 'status' && idleStatusSchema.safeParse(properties).success));
+      if (kind !== 'terminal' && !interruptionSettled) return;
       pendingInterruption = undefined;
       schedule(context);
     },

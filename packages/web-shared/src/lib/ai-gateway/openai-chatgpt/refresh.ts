@@ -25,6 +25,7 @@ import {
   type OpenAiChatGptSealingKey,
 } from './connection-encryption';
 import type { OpenAiChatGptConnection } from './types';
+import { invalidateOpenAiChatGptEligibilityCache } from '../connection-eligibility-cache';
 
 /*
  * Refreshes the delegated OpenAI access token for a "Sign in with ChatGPT"
@@ -417,33 +418,44 @@ async function resolveInsideLock(
   owner: OpenAiChatGptOwner,
   sealingKeySource: SealingKeySource,
   clientSecret: string
-): Promise<RefreshAttempt> {
+): Promise<{ attempt: RefreshAttempt; invalidateEligibilityCache: boolean }> {
   const row = await readOpenAiChatGptConnectionRow(tx, owner, { forUpdate: true });
-  if (!row || !row.is_enabled) return { kind: 'no_connection' };
+  if (!row || !row.is_enabled) {
+    return { attempt: { kind: 'no_connection' }, invalidateEligibilityCache: false };
+  }
 
   const read = await readOpenAiChatGptConnection(row);
   if (read.kind === 'unreadable') {
     logRefreshFailure(owner, KMS_UNAVAILABLE_ERROR_CODE);
-    return { kind: 'kms_unavailable' };
+    return { attempt: { kind: 'kms_unavailable' }, invalidateEligibilityCache: false };
   }
   const { connection } = read;
-  if (!connection || !row.encrypted_connection_envelope) return { kind: 'no_connection' };
+  if (!connection || !row.encrypted_connection_envelope) {
+    return { attempt: { kind: 'no_connection' }, invalidateEligibilityCache: false };
+  }
   // A sibling recorded a terminal failure after routing read the row. Like a row that vanished,
   // it lets a later candidate be tried; the next request reports the reconnect from its first read.
-  if (connection.status === 'error') return { kind: 'no_connection' };
+  if (connection.status === 'error') {
+    return { attempt: { kind: 'no_connection' }, invalidateEligibilityCache: false };
+  }
 
   if (isUsableWithoutRefresh(connection, nowSeconds())) {
     return {
-      kind: 'access_token',
-      accessToken: connection.access_token,
-      credentialKeyId: row.encrypted_connection_envelope.key_id,
+      attempt: {
+        kind: 'access_token',
+        accessToken: connection.access_token,
+        credentialKeyId: row.encrypted_connection_envelope.key_id,
+      },
+      invalidateEligibilityCache: false,
     };
   }
 
   // Usually already created before the lock was taken; a row the replica had not shown
   // yet creates it here, still before anything is sent to OpenAI.
   const sealingKey = await sealingKeySource();
-  if (!sealingKey) return { kind: 'kms_unavailable' };
+  if (!sealingKey) {
+    return { attempt: { kind: 'kms_unavailable' }, invalidateEligibilityCache: false };
+  }
 
   const attempt = await attemptRefresh(tx, owner, connection, sealingKey, clientSecret);
   if (attempt.kind === 'terminal') {
@@ -455,7 +467,10 @@ async function resolveInsideLock(
       sealingKey
     );
   }
-  return attempt;
+  return {
+    attempt,
+    invalidateEligibilityCache: attempt.kind === 'access_token' || attempt.kind === 'terminal',
+  };
 }
 
 async function resolveOpenAiChatGptAccessTokenUncached(
@@ -515,9 +530,10 @@ async function resolveOpenAiChatGptAccessTokenUncached(
     if (current && !(await sealingKeySource())) return { kind: 'kms_unavailable' };
 
     for (let attempt = 1; attempt <= OPENAI_CHATGPT_REFRESH_MAX_ATTEMPTS; attempt++) {
-      const decision = await db.transaction(tx =>
+      const { attempt: decision, invalidateEligibilityCache } = await db.transaction(tx =>
         resolveInsideLock(tx, owner, sealingKeySource, clientSecret)
       );
+      if (invalidateEligibilityCache) invalidateOpenAiChatGptEligibilityCache();
 
       // A terminal decision has already disabled the row inside that transaction.
       if (decision.kind !== 'retry') return decision;

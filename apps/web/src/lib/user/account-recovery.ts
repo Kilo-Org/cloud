@@ -12,6 +12,7 @@ import { getDeliveredEmailAddress, normalizeEmail } from '@kilocode/web-shared/l
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
+import { invalidateOpenAiChatGptEligibilityCache } from '@kilocode/web-shared/lib/ai-gateway/connection-eligibility-cache';
 import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { getPostgresErrorCode } from '@/lib/db-errors';
@@ -289,6 +290,8 @@ export async function resetAccountToMagicLink(
     : await withWebAuthorityWriter(tx => apply(tx, false));
 
   if (!outcome) return null;
+
+  invalidateOpenAiChatGptEligibilityCache();
 
   for (const sessionId of outcome.revokedSessionIds) {
     invalidateDeviceSession(sessionId);

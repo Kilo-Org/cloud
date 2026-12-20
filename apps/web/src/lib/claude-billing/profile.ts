@@ -11,6 +11,7 @@ import {
   insertClaudeBillingProfile,
   type ClaudeBillingOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
+import { invalidateClaudeBillingEligibilityCache } from '@kilocode/web-shared/lib/ai-gateway/connection-eligibility-cache';
 
 /** The state a connection row reports, which the card and the router share. */
 export type ClaudeBillingConnectionState =
@@ -50,7 +51,7 @@ export async function ensureClaudeBillingProfile(
 ): Promise<{ userProfileId: string; connectionVersion: string }> {
   const lockKey = claudeBillingOwnerKey(owner);
 
-  return await db.transaction(async tx => {
+  const profile = await db.transaction(async tx => {
     await tx.execute(
       sql`select pg_advisory_xact_lock(hashtext(${`claude_billing_profile:${lockKey}`}))`
     );
@@ -66,4 +67,6 @@ export async function ensureClaudeBillingProfile(
     const row = await insertClaudeBillingProfile(owner, userProfileId, createdBy, tx);
     return { userProfileId: row.user_profile_id, connectionVersion: row.updated_at };
   });
+  invalidateClaudeBillingEligibilityCache();
+  return profile;
 }

@@ -24,7 +24,12 @@ import {
   cleanupRemovedClaudeProfilesForUser,
   deleteUserClaudeProfiles,
   retireUnreferencedClaudeBillingPayer,
+  unlinkAndRemoveClaudeBillingGrant,
 } from './delete';
+import {
+  getCachedClaudeBillingServedModelIds,
+  invalidateClaudeBillingEligibilityCache,
+} from '@kilocode/web-shared/lib/ai-gateway/connection-eligibility-cache';
 
 afterEach(() => {
   jest.restoreAllMocks();
@@ -331,6 +336,24 @@ describe('Personal Claude profile erasure', () => {
         .from(claude_billing_connections)
         .where(eq(claude_billing_connections.id, removed.id))
     ).toEqual([]);
+  });
+
+  it('invalidates eligibility after removing a grant whose payer is still shared', async () => {
+    const user = await connectedUser();
+    const organization = await createTestOrganization('Claude shared grant removal', user.id, 0);
+    const personal = { kind: 'personal' as const, kiloUserId: user.id };
+    const shared = { kind: 'organization' as const, organizationId: organization.id };
+    await shareClaudeBillingConnection(personal, shared, user.id);
+    invalidateClaudeBillingEligibilityCache();
+    const cacheOwnerKey = `claude-delete-cache-${user.id}`;
+    const load = jest.fn(async () => new Set(['model']));
+    await getCachedClaudeBillingServedModelIds(cacheOwnerKey, ['model'], load);
+
+    await unlinkAndRemoveClaudeBillingGrant(personal);
+
+    await getCachedClaudeBillingServedModelIds(cacheOwnerKey, ['model'], load);
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(unlinkClaudeUserProfile).not.toHaveBeenCalled();
   });
 
   it('continues retiring remaining removed rows when one remote delete fails', async () => {

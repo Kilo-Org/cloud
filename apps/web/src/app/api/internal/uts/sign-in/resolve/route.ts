@@ -24,6 +24,7 @@ import {
   precomputeDeletionEmailHmac,
 } from '@/lib/user/deletion-queue/deletion-identity-fence';
 import { settleMirror, ssoRequiredForEmail } from '@/lib/auth/uts-signin-settle';
+import { invalidateOpenAiChatGptEligibilityCache } from '@kilocode/web-shared/lib/ai-gateway/connection-eligibility-cache';
 import {
   kilocode_users as users,
   organization_membership_removals,
@@ -923,6 +924,9 @@ async function reconcileWorkosSignIn(
     if (settled.outcome === 'refused') return settled;
     if (settled.outcome === 'retry') return retry;
     if (settled.linked) {
+      // `settleWorkosMethod` clears the personal OpenAI connection inside the
+      // settlement transaction, so invalidate only after that transaction committed.
+      invalidateOpenAiChatGptEligibilityCache();
       await releaseWorkosSettlement(settled.linked);
       await announceWorkosSettlement(
         { google_user_email: settled.linked.user.google_user_email, display_name: null },

@@ -47,6 +47,7 @@ import {
   probeAndMarkOpenAiChatGptEligibility,
   saveOpenAiChatGptConnectionInCallback,
 } from './chatgpt-connection';
+import { invalidateOpenAiChatGptEligibilityCache } from '@kilocode/web-shared/lib/ai-gateway/connection-eligibility-cache';
 import {
   clearStandaloneOpenAiConnectCookie,
   constantTimeStringEqual,
@@ -390,6 +391,7 @@ async function handleStandaloneOpenAiConnectCallbackInner(
       if (!(error instanceof OpenAiChatGptAuthorizationError)) {
         warnInSentry('Scoped ChatGPT connection could not be persisted');
       }
+      if (savedOrganizationConnection !== null) invalidateOpenAiChatGptEligibilityCache();
       await auditConnectFailure(
         request,
         'LINKING-FAILED',
@@ -400,6 +402,7 @@ async function handleStandaloneOpenAiConnectCallbackInner(
     }
     throw error;
   }
+  if (savedOrganizationConnection !== null) invalidateOpenAiChatGptEligibilityCache();
 
   if (!result.success) {
     const errorCode: AuthErrorType = result.error;

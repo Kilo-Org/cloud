@@ -33,6 +33,10 @@ import {
   setOpenAiChatGptConnectionEnabled,
   type OpenAiChatGptOwner,
 } from './store';
+import {
+  getCachedOpenAiChatGptByokModelIds,
+  invalidateOpenAiChatGptEligibilityCache,
+} from '../connection-eligibility-cache';
 import type { OpenAiChatGptConnection } from './types';
 
 type MockDb = {
@@ -590,5 +594,58 @@ describe('openai-chatgpt connection store', () => {
         `${TEST_USER_ID}:personal`
       );
     });
+  });
+
+  it('defers eligibility cache invalidation to the owner of a caller transaction', async () => {
+    invalidateOpenAiChatGptEligibilityCache();
+    const cacheOwnerKey = 'openai-tx-cache-owner';
+    const load = jest.fn(async () => new Set(['model']));
+    await getCachedOpenAiChatGptByokModelIds(cacheOwnerKey, ['model'], load);
+
+    const tx = {
+      delete: jest.fn(() => ({ where: jest.fn(() => Promise.resolve()) })),
+    };
+    await clearOpenAiChatGptConnection(
+      USER_OWNER,
+      tx as unknown as Parameters<typeof clearOpenAiChatGptConnection>[1]
+    );
+
+    await getCachedOpenAiChatGptByokModelIds(cacheOwnerKey, ['model'], load);
+    expect(load).toHaveBeenCalledTimes(1);
+
+    invalidateOpenAiChatGptEligibilityCache();
+    await getCachedOpenAiChatGptByokModelIds(cacheOwnerKey, ['model'], load);
+    expect(load).toHaveBeenCalledTimes(2);
+
+    await clearOpenAiChatGptConnection(USER_OWNER);
+    await getCachedOpenAiChatGptByokModelIds(cacheOwnerKey, ['model'], load);
+    expect(load).toHaveBeenCalledTimes(3);
+  });
+
+  it('defers save invalidation for a transaction executor and invalidates for the root executor', async () => {
+    invalidateOpenAiChatGptEligibilityCache();
+    const cacheOwnerKey = 'openai-save-cache-owner';
+    const load = jest.fn(async () => new Set(['model']));
+    await getCachedOpenAiChatGptByokModelIds(cacheOwnerKey, ['model'], load);
+
+    const tx = {
+      insert: jest.fn(() => ({
+        values: jest.fn(() => ({
+          onConflictDoUpdate: jest.fn(() => Promise.resolve(undefined)),
+        })),
+      })),
+    };
+    type SaveOptions = NonNullable<Parameters<typeof saveOpenAiChatGptConnection>[3]>;
+    await saveOpenAiChatGptConnection(USER_OWNER, buildConnection(), TEST_USER_ID, {
+      executor: tx as unknown as SaveOptions['executor'],
+    });
+    await getCachedOpenAiChatGptByokModelIds(cacheOwnerKey, ['model'], load);
+    expect(load).toHaveBeenCalledTimes(1);
+
+    await saveOpenAiChatGptConnection(USER_OWNER, buildConnection(), TEST_USER_ID, {
+      executor: mockDb as unknown as SaveOptions['executor'],
+    });
+    await getCachedOpenAiChatGptByokModelIds(cacheOwnerKey, ['model'], load);
+    expect(load).toHaveBeenCalledTimes(2);
   });
 });

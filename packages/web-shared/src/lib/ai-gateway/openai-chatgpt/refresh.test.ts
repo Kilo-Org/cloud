@@ -40,6 +40,10 @@ import {
   type OpenAiChatGptAccessTokenOutcome,
 } from './refresh';
 import { decryptOpenAiChatGptConnection, type OpenAiChatGptOwner } from './store';
+import {
+  getCachedOpenAiChatGptByokModelIds,
+  invalidateOpenAiChatGptEligibilityCache,
+} from '../connection-eligibility-cache';
 import { OpenAiChatGptConnectionSchema, type OpenAiChatGptConnection } from './types';
 
 type MockDb = {
@@ -1129,5 +1133,25 @@ describe('resolveOpenAiChatGptAccessToken', () => {
       expect(fetchMock).not.toHaveBeenCalled();
       expect(txUpdateSetCalls).toHaveLength(0);
     });
+  });
+
+  it('invalidates the eligibility cache after a refresh commit', async () => {
+    storedRow = encryptedRow(buildConnection());
+    fetchMock.mockResolvedValue(
+      jsonResponse({ access_token: 'new-access-token', expires_in: 3600 })
+    );
+    invalidateOpenAiChatGptEligibilityCache();
+    const cacheOwnerKey = 'refresh-invalidation-owner';
+    const load = jest.fn(async () => new Set(['model']));
+    await getCachedOpenAiChatGptByokModelIds(cacheOwnerKey, ['model'], load);
+
+    await expect(resolveOpenAiChatGptAccessToken(USER_OWNER)).resolves.toEqual({
+      kind: 'access_token',
+      accessToken: 'new-access-token',
+      credentialKeyId: expect.any(String),
+    });
+
+    await getCachedOpenAiChatGptByokModelIds(cacheOwnerKey, ['model'], load);
+    expect(load).toHaveBeenCalledTimes(2);
   });
 });

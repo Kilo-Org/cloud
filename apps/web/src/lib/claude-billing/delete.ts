@@ -18,6 +18,7 @@ import {
   type ClaudeBillingOwner,
   type UnreferencedClaudeBillingPayer,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
+import { invalidateClaudeBillingEligibilityCache } from '@kilocode/web-shared/lib/ai-gateway/connection-eligibility-cache';
 import { CLAUDE_API_BASE_URL } from '@kilocode/web-shared/lib/auth/claude/config';
 import { classifyHttpStatus } from '@/lib/user/deletion-queue/deletion-http';
 
@@ -102,6 +103,7 @@ export async function retireUnreferencedClaudeBillingPayer(
       )
     )
   );
+  invalidateClaudeBillingEligibilityCache();
 }
 
 export type ClaudeBillingRemoval = {
@@ -125,7 +127,7 @@ export async function unlinkAndRemoveClaudeBillingGrant(
   if (!operatorConfigured()) {
     return { unlink: NO_UNLINK, unreferencedPayer: await removeClaudeBillingGrant(owner) };
   }
-  return await withClaudeBillingPayerLock(owner, async tx => {
+  const removal = await withClaudeBillingPayerLock(owner, async tx => {
     const retiring = await findRetiringClaudeBillingPayer(owner, tx);
     const unlink = retiring
       ? await unlinkClaudeUserProfile(retiring.userProfileId, timeoutMs)
@@ -136,6 +138,10 @@ export async function unlinkAndRemoveClaudeBillingGrant(
     // `unlinked` and `missing` both leave nothing to end at Anthropic.
     return { unlink, unreferencedPayer: await removeClaudeBillingGrant(owner, tx) };
   });
+  // Even `NO_UNLINK` proceeds to removeClaudeBillingGrant inside the transaction, so every
+  // outcome invalidates once that transaction has committed.
+  invalidateClaudeBillingEligibilityCache();
+  return removal;
 }
 
 export async function cleanupRemovedClaudeProfilesForUser(
@@ -270,6 +276,8 @@ export async function deleteUserClaudeProfiles(userId: string): Promise<void> {
         .update(claude_billing_connections)
         .set({ status: 'billing_unavailable' })
         .where(eq(claude_billing_connections.id, row.id));
+      invalidateClaudeBillingEligibilityCache();
     }
   }
+  invalidateClaudeBillingEligibilityCache();
 }

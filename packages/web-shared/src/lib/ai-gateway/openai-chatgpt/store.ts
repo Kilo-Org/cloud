@@ -26,6 +26,15 @@ import { isChatGptUsageLimitCurrent, type ChatGptUsageLimit } from './usage-limi
 import { invalidateOpenAiChatGptEligibilityCache } from '../connection-eligibility-cache';
 
 /**
+ * A write through a caller transaction must invalidate only after that
+ * transaction commits, so the transaction owner calls the cache invalidation
+ * itself; a write on the primary is already committed when it returns.
+ */
+function invalidateOpenAiChatGptEligibilityIfRoot(fromDb: DrizzleConnection): void {
+  if (fromDb === db) invalidateOpenAiChatGptEligibilityCache();
+}
+
+/**
  * The clean usage-limit column state. A save, a reconnect, and a successful
  * delegated request each leave no recorded limit, so the three writes must
  * spell the same columns and nulls.
@@ -477,7 +486,7 @@ export async function writeOpenAiChatGptConnection(
     .update(openai_chatgpt_connections)
     .set(connectionWriteColumns(connection, sealingKey))
     .where(openAiChatGptOwnerWhere(owner));
-  invalidateOpenAiChatGptEligibilityCache();
+  invalidateOpenAiChatGptEligibilityIfRoot(fromDb);
 }
 
 /**
@@ -557,6 +566,8 @@ export async function saveOpenAiChatGptConnection(
       throw new OpenAiChatGptAuthorizationError();
     }
     await upsert(options.executor);
+    invalidateOpenAiChatGptEligibilityIfRoot(options.executor);
+    return { credentialKeyId: sealingKey.keyId };
   } else if (options.assertAuthorized) {
     const assertAuthorized = options.assertAuthorized;
     await db.transaction(async tx => {
@@ -568,7 +579,7 @@ export async function saveOpenAiChatGptConnection(
   } else {
     await upsert(db);
   }
-  invalidateOpenAiChatGptEligibilityCache();
+  invalidateOpenAiChatGptEligibilityIfRoot(db);
   return { credentialKeyId: sealingKey.keyId };
 }
 
@@ -577,7 +588,7 @@ export async function clearOpenAiChatGptConnection(
   executor: OpenAiChatGptDatabase = db
 ): Promise<void> {
   await executor.delete(openai_chatgpt_connections).where(openAiChatGptOwnerWhere(owner));
-  invalidateOpenAiChatGptEligibilityCache();
+  invalidateOpenAiChatGptEligibilityIfRoot(executor);
 }
 
 export type SetOpenAiChatGptConnectionEnabledResult = 'updated' | 'no_connection' | 'not_connected';
@@ -828,7 +839,7 @@ export async function markOpenAiChatGptConnectionErrored(
     .update(openai_chatgpt_connections)
     .set(sealOpenAiChatGptConnection(errored, sealingKey))
     .where(openAiChatGptOwnerWhere(owner));
-  invalidateOpenAiChatGptEligibilityCache();
+  invalidateOpenAiChatGptEligibilityIfRoot(fromDb);
 }
 
 /** A refusal by OpenAI of the account behind one stored credential. */

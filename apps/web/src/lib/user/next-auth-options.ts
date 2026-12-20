@@ -110,6 +110,7 @@ import {
   OPENAI_RESOURCE,
   isOpenAiTokenSharingGrant,
 } from '@kilocode/web-shared/lib/auth/openai/config';
+import { invalidateOpenAiChatGptEligibilityCache } from '@kilocode/web-shared/lib/ai-gateway/connection-eligibility-cache';
 import {
   createOpenAiChatGptConnectionSealingKey,
   OpenAiChatGptAuthorizationError,
@@ -2145,12 +2146,16 @@ const baseAuthOptions = {
             if (!(error instanceof OpenAiChatGptAuthorizationError)) {
               warnInSentry('Scoped ChatGPT connection could not be persisted');
             }
+            if (savedOrganizationConnection !== null) {
+              invalidateOpenAiChatGptEligibilityCache();
+            }
             return scopedOpenAi
               ? redirectUrlForCode('LINKING-FAILED')
               : openAiConnectRefusal(orgOpenAiConnect.organizationId, 'LINKING-FAILED');
           }
           throw error;
         }
+        if (savedOrganizationConnection !== null) invalidateOpenAiChatGptEligibilityCache();
 
         if (result.success === false) {
           if (

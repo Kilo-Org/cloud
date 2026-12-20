@@ -4,12 +4,17 @@ import { claude_billing_connections } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq, sql } from 'drizzle-orm';
 import {
+  activateClaudeBillingGrant,
   clearClaudeBillingRefusal,
   getClaudeBillingConnection,
   markClaudeBillingUnavailable,
   recordClaudeBillingRefusal,
 } from './store';
 import { claudeBillingRefusalCodeFor, isClaudeBillingConnectionDead } from './refusal';
+import {
+  getCachedClaudeBillingServedModelIds,
+  invalidateClaudeBillingEligibilityCache,
+} from '../connection-eligibility-cache';
 
 describe('Claude billing refusal transitions', () => {
   it('records spend limits without disabling the connection and clears them after success', async () => {
@@ -222,6 +227,38 @@ describe('Claude billing refusal transitions', () => {
 
     await clearClaudeBillingRefusal(profileId, connectedAt);
     expect(await lastRefusalCode()).toBeNull();
+  });
+
+  it('defers eligibility cache invalidation to the owner of a caller transaction', async () => {
+    const user = await insertTestUser();
+    const [row] = await db
+      .insert(claude_billing_connections)
+      .values({
+        kilo_user_id: user.id,
+        user_profile_id: `uprof_tx_cache_${user.id}`,
+        created_by: user.id,
+        status: 'pending',
+      })
+      .returning({ id: claude_billing_connections.id });
+    const owner = { kind: 'personal' as const, kiloUserId: user.id };
+    const cacheOwnerKey = `claude-tx-cache-${user.id}`;
+    const load = jest.fn(async () => new Set(['model']));
+    invalidateClaudeBillingEligibilityCache();
+    await getCachedClaudeBillingServedModelIds(cacheOwnerKey, ['model'], load);
+
+    await db.transaction(async tx => {
+      await activateClaudeBillingGrant(owner, row.id, user.id, tx);
+      await getCachedClaudeBillingServedModelIds(cacheOwnerKey, ['model'], load);
+      expect(load).toHaveBeenCalledTimes(1);
+    });
+
+    invalidateClaudeBillingEligibilityCache();
+    await getCachedClaudeBillingServedModelIds(cacheOwnerKey, ['model'], load);
+    expect(load).toHaveBeenCalledTimes(2);
+
+    await activateClaudeBillingGrant(owner, row.id, user.id);
+    await getCachedClaudeBillingServedModelIds(cacheOwnerKey, ['model'], load);
+    expect(load).toHaveBeenCalledTimes(3);
   });
 
   it('writes a refusal on the caller transaction and loses it when that transaction rolls back', async () => {

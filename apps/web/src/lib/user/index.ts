@@ -55,6 +55,10 @@ import {
 } from '@/lib/auth/sign-in-method-change-codes';
 import { removeUserClaudeBillingGrants } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import {
+  invalidateClaudeBillingEligibilityCache,
+  invalidateOpenAiChatGptEligibilityCache,
+} from '@kilocode/web-shared/lib/ai-gateway/connection-eligibility-cache';
+import {
   clearOpenAiChatGptConnection,
   openAiChatGptPersonalOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
@@ -1325,6 +1329,7 @@ export async function createOrUpdateUser(
         if (settled.outcome === 'unavailable') return failureResult('SIGNUP-UNAVAILABLE');
         if (settled.outcome === 'refused') return failureResult('BLOCKED');
         linkedUser = settled.user;
+        invalidateOpenAiChatGptEligibilityCache();
         await releaseWorkosSettlement(settled);
         if (isNewWorkosLink) await announceWorkosSettlement(args, settled);
       } else {
@@ -3450,6 +3455,8 @@ export async function softDeleteUser(userId: string) {
         return { value: undefined, effects };
       },
     });
+    invalidateClaudeBillingEligibilityCache();
+    invalidateOpenAiChatGptEligibilityCache();
     await releaseErasedDeviceSessions(userId, erasedDeviceSessionIds);
     return;
   }
@@ -3460,6 +3467,8 @@ export async function softDeleteUser(userId: string) {
       const erased = await anonymizeCloudUserData(tx, userId, true, hashOpenAiIdentity);
       return erased.deletedDeviceSessionIds;
     })) ?? erasedDeviceSessionIds;
+  invalidateClaudeBillingEligibilityCache();
+  invalidateOpenAiChatGptEligibilityCache();
   await releaseErasedDeviceSessions(userId, erasedDeviceSessionIds);
 }
 
@@ -4215,5 +4224,6 @@ export async function unlinkAuthProviderFromUser(
     removed = outcome.rows;
   }
 
+  if (provider === 'openai') invalidateOpenAiChatGptEligibilityCache();
   return successResult({ removedLinkCreatedAt: removed.map(row => row.created_at) });
 }

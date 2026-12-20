@@ -38,6 +38,10 @@ import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-re
 import { lookupWorkosConnection } from '@/lib/organizations/workos-authority';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
+import {
+  getCachedOpenAiChatGptByokModelIds,
+  invalidateOpenAiChatGptEligibilityCache,
+} from '@kilocode/web-shared/lib/ai-gateway/connection-eligibility-cache';
 import type * as AccountSnapshotModule from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import { POST } from './route';
 
@@ -1860,6 +1864,20 @@ it('links the live WorkOS identity onto the pre-SSO account that holds the prove
       },
     })
   );
+});
+
+it('invalidates cached OpenAI eligibility after a WorkOS settlement commits', async () => {
+  const input = await seedWorkosSignup();
+  const id = await seedDomainAccount(input, [{ provider: 'google', subject: randomUUID() }]);
+  invalidateOpenAiChatGptEligibilityCache();
+  const cacheOwnerKey = `workos-settlement-cache-${id}`;
+  const load = jest.fn(async () => new Set(['model']));
+  await getCachedOpenAiChatGptByokModelIds(cacheOwnerKey, ['model'], load);
+
+  expect(await (await call(input)).json()).toEqual({ outcome: 'retry' });
+
+  await getCachedOpenAiChatGptByokModelIds(cacheOwnerKey, ['model'], load);
+  expect(load).toHaveBeenCalledTimes(2);
 });
 
 it('replaces an already-mirrored method through the snapshot, not as a standalone removal', async () => {

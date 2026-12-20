@@ -19,6 +19,10 @@ import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { lockGitHubIdentityWrites } from '@kilocode/db/github-identity';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
+import {
+  invalidateClaudeBillingEligibilityCache,
+  invalidateOpenAiChatGptEligibilityCache,
+} from '@kilocode/web-shared/lib/ai-gateway/connection-eligibility-cache';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { anonymizeCloudUserData } from '@/lib/user';
 import { lockAccountErasure } from '@/lib/user/account-erasure-lock';
@@ -229,6 +233,8 @@ async function persistAnonymizeSuccessTx(params: {
   ): PersistTaskOutcomeResult => {
     const { deletedDeviceSessionIds, ...rest } = result;
     if (rest.kind === 'applied' && rest.anonymizedUserId) {
+      invalidateClaudeBillingEligibilityCache();
+      invalidateOpenAiChatGptEligibilityCache();
       for (const sessionId of deletedDeviceSessionIds ?? []) {
         invalidateDeviceSession(sessionId);
       }

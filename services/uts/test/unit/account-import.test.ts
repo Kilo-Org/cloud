@@ -15,6 +15,7 @@ import {
 } from '../../src/db/schema';
 import { abortedImport, importAccountRows } from '../../src/subjects/account-import';
 import type { ImportAuthority } from '../../src/subjects/account-import';
+import { identityRef } from '../../src/subjects/credential-authority';
 import type { OrgAuthority } from '../../src/sso-authority/ports';
 
 const dialect = new PgDialect();
@@ -23,24 +24,48 @@ const EMAIL = 'alice@example.test';
 const DOMAIN = 'example.test';
 const ORG = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const READY = { environment: 'development' };
+const OTHER_SUBJECT = '22222222-2222-4222-8222-222222222222';
+const PASSKEY_ID = Buffer.alloc(32, 1).toString('base64url');
+const PASSKEY_HEX = Buffer.from(PASSKEY_ID, 'base64url').toString('hex');
+const IDENTITY_REF_HEX = identityRef('github', 'provider-subject-1').toString('hex');
 
 type FixtureOptions = {
   existing?: boolean;
+  existingEmail?: string;
   held?: boolean;
   readiness?: unknown[][];
+  pending?: unknown[];
   known?: unknown[];
+  passkeys?: unknown[];
+  fences?: unknown[];
+  holder?: boolean;
+  tombstones?: unknown[];
 };
+
+type RecordedQuery = { sql: string; params: unknown[] };
+
+const compactSql = (value: string) => value.replace(/\s+/g, ' ').trim();
 
 /** A recording transaction whose select results are shaped per table. */
 function fixture(options: FixtureOptions = {}) {
   const locks: string[] = [];
   const events: string[] = [];
+  const captured: RecordedQuery[] = [];
   const readiness = [...(options.readiness ?? [])];
   let writes = 0;
+  let reads = 0;
+  let preWriteReads = 0;
+
+  const recordRead = (event?: string) => {
+    reads++;
+    if (writes === 0) preWriteReads++;
+    if (event !== undefined) events.push(event);
+  };
 
   const tx = {
     execute: async (query: SQL) => {
-      const { sql } = dialect.sqlToQuery(query);
+      const { sql: rawSql, params } = dialect.sqlToQuery(query);
+      const sql = compactSql(rawSql);
       if (sql.includes("'uts.subject:'")) {
         locks.push('subject');
         events.push('lock:subject');
@@ -54,6 +79,43 @@ function fixture(options: FixtureOptions = {}) {
       if (/^\s*(insert|update|delete)\b/i.test(sql)) {
         writes++;
         events.push('write');
+      } else if (sql.includes('AS "tombstones"')) {
+        recordRead();
+        captured.push({ sql, params: [...params] });
+        return {
+          rows: [
+            {
+              existing: options.existing ?? false,
+              email: options.existing ? (options.existingEmail ?? EMAIL) : null,
+              tombstones: options.tombstones ?? [],
+            },
+          ],
+          rowCount: 1,
+        };
+      } else if (sql.includes('AS "pending"') && sql.includes('AS "known"')) {
+        recordRead();
+        captured.push({ sql, params: [...params] });
+        const hasFences = sql.includes('AS "fences"');
+        const hasHolder = sql.includes('AS "holder"');
+        if (hasFences !== hasHolder) throw new Error('partial post-lock state query');
+        return {
+          rows: [
+            hasFences
+              ? {
+                  pending: options.pending ?? [],
+                  known: options.known ?? [],
+                  passkeys: options.passkeys ?? [],
+                  fences: options.fences ?? [],
+                  holder: options.holder ?? false,
+                }
+              : {
+                  pending: options.pending ?? [],
+                  known: options.known ?? [],
+                  passkeys: options.passkeys ?? [],
+                },
+          ],
+          rowCount: 1,
+        };
       }
       return { rows: [], rowCount: 0 };
     },
@@ -78,6 +140,7 @@ function fixture(options: FixtureOptions = {}) {
           onRejected?: (reason: unknown) => unknown
         ) {
           return (async () => {
+            recordRead(table === webAuthorityReadiness ? 'readiness' : undefined);
             if (table === accounts)
               return options.existing ? [{ id: SUBJECT, primaryEmail: EMAIL }] : [];
             if (table === subjectTombstones) return [];
@@ -86,10 +149,7 @@ function fixture(options: FixtureOptions = {}) {
             if (table === signInMethods) return options.known ?? [];
             if (table === passkeyCredentials) return [];
             if (table === credentialRemovalFences) return [];
-            if (table === webAuthorityReadiness) {
-              events.push('readiness');
-              return readiness.shift() ?? [READY];
-            }
+            if (table === webAuthorityReadiness) return readiness.shift() ?? [READY];
             return [];
           })().then(onFulfilled, onRejected);
         },
@@ -111,8 +171,26 @@ function fixture(options: FixtureOptions = {}) {
     tx,
     locks,
     events,
+    captured: () => captured,
+    reads: () => reads,
+    preWriteReads: () => preWriteReads,
     writes: () => writes,
     readinessQueries: () => events.filter(event => event === 'readiness').length,
+  };
+}
+
+function passkey() {
+  return {
+    credential_id: PASSKEY_ID,
+    public_key: 'AQID',
+    sign_count: 0,
+    transports: ['internal'],
+    backup_eligible: false,
+    backed_up: false,
+    aaguid: null,
+    name: 'Test passkey',
+    user_handle: Buffer.alloc(32, 2).toString('base64url'),
+    created_at: '2026-01-01T00:00:00Z',
   };
 }
 
@@ -184,19 +262,20 @@ const input = (req: AccountImportRequest, enforceSsoPolicy?: boolean) => ({
 
 describe('account import transaction locks and readiness queries', () => {
   it('acquires each advisory lock once and checks readiness only at entry and after writes for a bulk new import', async () => {
-    const { tx, locks, events, readinessQueries, writes } = fixture();
+    const { tx, locks, events, readinessQueries, preWriteReads, writes } = fixture();
 
     expect(await importAccountRows(tx, input(request()), true, notRequired)).toEqual({
       outcome: 'imported',
     });
     expect(locks).toEqual(['subject', 'sso_domain', 'primary_email']);
+    expect(preWriteReads()).toBe(4);
     expect(readinessQueries()).toBe(2);
     expect(writes()).toBeGreaterThan(0);
     expect(events.lastIndexOf('readiness')).toBeGreaterThan(events.lastIndexOf('write'));
   });
 
   it('acquires each advisory lock once and checks readiness only at entry for a bulk existing import', async () => {
-    const { tx, locks, readinessQueries } = fixture({
+    const { tx, locks, readinessQueries, preWriteReads } = fixture({
       existing: true,
       known: [{ subject: SUBJECT, provider: 'github', key: 'provider-subject-1', ref: null }],
     });
@@ -205,7 +284,120 @@ describe('account import transaction locks and readiness queries', () => {
       outcome: 'already_imported',
     });
     expect(locks).toEqual(['subject', 'sso_domain', 'primary_email']);
+    expect(preWriteReads()).toBe(4);
     expect(readinessQueries()).toBe(1);
+  });
+
+  it('matches stored identities and passkeys for an existing account from the consolidated check', async () => {
+    const { tx, locks } = fixture({
+      existing: true,
+      known: [{ subject: SUBJECT, provider: 'github', key: 'provider-subject-1', ref: null }],
+      passkeys: [{ accountId: SUBJECT, credentialId: PASSKEY_HEX }],
+    });
+
+    expect(
+      await importAccountRows(tx, input(request({ passkeys: [passkey()] })), false, notRequired)
+    ).toEqual({ outcome: 'already_imported' });
+    expect(locks).toEqual(['subject', 'sso_domain', 'primary_email']);
+  });
+
+  it.each([
+    [
+      'another subject pending move',
+      { pending: [{ subject: OTHER_SUBJECT, email: EMAIL, version: '1' }] },
+      { outcome: 'refused', error: 'email_taken' },
+    ],
+    [
+      'existing primary email holder',
+      { holder: true },
+      { outcome: 'refused', error: 'email_taken' },
+    ],
+    [
+      'newer pre-lock tombstone',
+      {
+        tombstones: [
+          { operation: 'revoke', reason: null, version: '2', createdAt: '2026-01-02T00:00:00Z' },
+        ],
+      },
+      { outcome: 'refused', error: 'stale' },
+    ],
+    [
+      'same-version removal fence',
+      {
+        fences: [{ version: '1', legacyClass: null, ref: IDENTITY_REF_HEX, effectiveRef: null }],
+      },
+      { outcome: 'refused', error: 'stale' },
+    ],
+    [
+      'same-version effective removal fence',
+      {
+        fences: [
+          {
+            version: '1',
+            legacyClass: null,
+            ref: '00'.repeat(32),
+            effectiveRef: IDENTITY_REF_HEX,
+          },
+        ],
+      },
+      { outcome: 'refused', error: 'stale' },
+    ],
+    [
+      'identity collision',
+      { known: [{ subject: OTHER_SUBJECT, provider: 'github', key: 'x', ref: null }] },
+      { outcome: 'refused', error: 'identity_taken' },
+    ],
+    [
+      'passkey collision',
+      { passkeys: [{ accountId: OTHER_SUBJECT, credentialId: PASSKEY_HEX }] },
+      { outcome: 'refused', error: 'passkey_taken' },
+    ],
+  ])('refuses a new import on %s', async (name, options, expected) => {
+    const { tx } = fixture(options as FixtureOptions);
+    const req = name === 'passkey collision' ? request({ passkeys: [passkey()] }) : request();
+
+    expect(await importAccountRows(tx, input(req), false, notRequired)).toEqual(expected);
+  });
+
+  it.each([
+    [
+      'newer removal fence',
+      { fences: [{ version: '2', legacyClass: null, ref: IDENTITY_REF_HEX, effectiveRef: null }] },
+      { outcome: 'refused', error: 'stale' },
+    ],
+    [
+      'same-version non-matching removal fence',
+      { fences: [{ version: '1', legacyClass: null, ref: '00'.repeat(32), effectiveRef: null }] },
+      { outcome: 'imported' },
+    ],
+    [
+      'older removal fence',
+      { fences: [{ version: '0', legacyClass: null, ref: IDENTITY_REF_HEX, effectiveRef: null }] },
+      { outcome: 'imported' },
+    ],
+  ])('handles a %s', async (_name, options, expected) => {
+    const { tx } = fixture(options as FixtureOptions);
+
+    expect(await importAccountRows(tx, input(request()), false, notRequired)).toEqual(expected);
+  });
+
+  it('refuses an account deleted tombstone after acquiring the locks', async () => {
+    const { tx, locks } = fixture({
+      tombstones: [
+        {
+          operation: 'unblock',
+          reason: 'account_deleted',
+          version: '1',
+          createdAt: '2026-01-02T00:00:00Z',
+        },
+      ],
+    });
+
+    expect(await importAccountRows(tx, input(request()), false, notRequired)).toEqual({
+      outcome: 'refused',
+      error: 'deleted',
+    });
+    expect(locks).toEqual(['subject', 'sso_domain', 'primary_email']);
   });
 
   it.each([true, false])(
@@ -213,12 +405,13 @@ describe('account import transaction locks and readiness queries', () => {
     async enforceSsoPolicy => {
       const req = enforceSsoPolicy ? ssoRequest() : request();
       const authority = enforceSsoPolicy ? requiredAuthority : notRequired;
-      const { tx, locks, readinessQueries } = fixture();
+      const { tx, locks, readinessQueries, preWriteReads } = fixture();
 
       expect(await importAccountRows(tx, input(req, enforceSsoPolicy), false, authority)).toEqual({
         outcome: 'imported',
       });
       expect(locks).toEqual(['subject', 'sso_domain', 'primary_email']);
+      expect(preWriteReads()).toBe(3);
       expect(readinessQueries()).toBe(0);
     }
   );
@@ -270,5 +463,258 @@ describe('account import transaction locks and readiness queries', () => {
     expect(abortedImport(thrown)).toEqual({ outcome: 'not_ready' });
     expect(readinessQueries()).toBe(2);
     expect(writes()).toBeGreaterThan(0);
+  });
+});
+
+describe('account import consolidated pre-write queries', () => {
+  const matchingKnown = [
+    { subject: SUBJECT, provider: 'github', key: 'provider-subject-1', ref: null },
+  ];
+
+  it('reads the subject account and its tombstones in one pre-lock CTE query', async () => {
+    const { tx, captured } = fixture({
+      tombstones: [
+        { operation: 'revoke', reason: null, version: '1', createdAt: '2026-01-02 00:00:00+00' },
+      ],
+    });
+
+    expect(await importAccountRows(tx, input(request()), false, notRequired)).toEqual({
+      outcome: 'imported',
+    });
+    const prelock = captured().filter(query => query.sql.includes('AS "tombstones"'));
+    expect(prelock).toHaveLength(1);
+    const [{ sql, params }] = prelock;
+    expect(sql).toContain('WITH subject_account AS');
+    expect(sql).toContain('FROM "uts"."accounts"');
+    expect(sql).toContain('WHERE "uts"."accounts"."id" = $1');
+    expect(sql).toContain('FROM "uts"."subject_tombstones"');
+    expect(sql).toContain('"uts"."subject_tombstones"."subject" = $2');
+    expect(sql).toContain('AND NOT EXISTS (SELECT 1 FROM subject_account)');
+    expect(sql).toContain(
+      'ORDER BY "uts"."subject_tombstones"."source_version" DESC, "uts"."subject_tombstones"."id" DESC'
+    );
+    expect(params).toEqual([SUBJECT, SUBJECT]);
+  });
+
+  it('reads every new-account post-lock check in one consolidated query', async () => {
+    const passkeyBytes = Buffer.from(PASSKEY_ID, 'base64url');
+    const { tx, captured } = fixture();
+
+    expect(
+      await importAccountRows(tx, input(request({ passkeys: [passkey()] })), false, notRequired)
+    ).toEqual({ outcome: 'imported' });
+    const postlock = captured().filter(query => query.sql.includes('AS "pending"'));
+    expect(postlock).toHaveLength(1);
+    const [{ sql, params }] = postlock;
+    expect(sql).toContain(
+      'FROM "uts"."pending_mailbox_moves" WHERE "uts"."pending_mailbox_moves"."subject" = $1 OR "uts"."pending_mailbox_moves"."primary_email" = $2'
+    );
+    expect(sql).toContain('FROM "uts"."sign_in_methods"');
+    expect(sql).toContain(
+      '("uts"."sign_in_methods"."provider" = $3 AND "uts"."sign_in_methods"."provider_subject" = $4)'
+    );
+    expect(sql).toContain('"uts"."passkey_credentials"."credential_id" = ANY($5::bytea[])');
+    expect(sql).toContain(
+      'FROM "uts"."credential_removal_fences" WHERE "uts"."credential_removal_fences"."subject" = $6'
+    );
+    expect(sql).toContain(
+      'SELECT 1 FROM "uts"."accounts" WHERE "uts"."accounts"."primary_email" = $7'
+    );
+    expect(params).toEqual([
+      SUBJECT,
+      EMAIL,
+      'github',
+      'provider-subject-1',
+      [passkeyBytes],
+      SUBJECT,
+      EMAIL,
+    ]);
+  });
+
+  it('reads only pending, identity and passkey checks for an existing account', async () => {
+    const passkeyBytes = Buffer.from(PASSKEY_ID, 'base64url');
+    const { tx, captured } = fixture({
+      existing: true,
+      known: matchingKnown,
+      passkeys: [{ accountId: SUBJECT, credentialId: PASSKEY_HEX }],
+    });
+
+    expect(
+      await importAccountRows(tx, input(request({ passkeys: [passkey()] })), false, notRequired)
+    ).toEqual({ outcome: 'already_imported' });
+    const postlock = captured().filter(query => query.sql.includes('AS "pending"'));
+    expect(postlock).toHaveLength(1);
+    const [{ sql, params }] = postlock;
+    expect(sql).not.toContain('credential_removal_fences');
+    expect(sql).not.toContain('AS "fences"');
+    expect(sql).not.toContain('AS "holder"');
+    expect(params).toEqual([SUBJECT, EMAIL, 'github', 'provider-subject-1', [passkeyBytes]]);
+  });
+
+  it.each([
+    [
+      'wrong primary email',
+      { existing: true, existingEmail: 'other@example.test', known: matchingKnown },
+      request(),
+      { outcome: 'refused', error: 'stale' },
+    ],
+    [
+      'missing identity',
+      { existing: true, known: [] },
+      request(),
+      { outcome: 'refused', error: 'stale' },
+    ],
+    [
+      'identity belonging to another account',
+      { existing: true, known: [{ ...matchingKnown[0], subject: OTHER_SUBJECT }] },
+      request(),
+      { outcome: 'refused', error: 'stale' },
+    ],
+    [
+      'identity with another provider subject',
+      { existing: true, known: [{ ...matchingKnown[0], key: 'other-subject' }] },
+      request(),
+      { outcome: 'refused', error: 'stale' },
+    ],
+    [
+      'legacy identity with another stored ref',
+      { existing: true, known: [{ ...matchingKnown[0], ref: '00'.repeat(32) }] },
+      request({
+        verified_identities: [
+          {
+            provider: 'github',
+            provider_subject: 'provider-subject-1',
+            legacy_provider_subject: 'legacy-subject',
+            verified_email: EMAIL,
+            workos_connection_id: null,
+            linked_at: '2026-01-01T00:00:00Z',
+          },
+        ],
+      }),
+      { outcome: 'refused', error: 'stale' },
+    ],
+    [
+      'legacy identity with its matching stored ref',
+      {
+        existing: true,
+        known: [
+          {
+            ...matchingKnown[0],
+            ref: identityRef('github', 'legacy-subject').toString('hex'),
+          },
+        ],
+      },
+      request({
+        verified_identities: [
+          {
+            provider: 'github',
+            provider_subject: 'provider-subject-1',
+            legacy_provider_subject: 'legacy-subject',
+            verified_email: EMAIL,
+            workos_connection_id: null,
+            linked_at: '2026-01-01T00:00:00Z',
+          },
+        ],
+      }),
+      { outcome: 'already_imported' },
+    ],
+    [
+      'missing passkey',
+      { existing: true, known: matchingKnown, passkeys: [] },
+      request({ passkeys: [passkey()] }),
+      { outcome: 'refused', error: 'stale' },
+    ],
+    [
+      'passkey stored on another account',
+      {
+        existing: true,
+        known: matchingKnown,
+        passkeys: [{ accountId: OTHER_SUBJECT, credentialId: PASSKEY_HEX }],
+      },
+      request({ passkeys: [passkey()] }),
+      { outcome: 'refused', error: 'stale' },
+    ],
+    [
+      'another stored passkey id',
+      {
+        existing: true,
+        known: matchingKnown,
+        passkeys: [{ accountId: SUBJECT, credentialId: '00'.repeat(32) }],
+      },
+      request({ passkeys: [passkey()] }),
+      { outcome: 'refused', error: 'stale' },
+    ],
+  ])(
+    'matches an existing account snapshot strictly on %s',
+    async (_name, options, req, expected) => {
+      const { tx } = fixture(options as FixtureOptions);
+
+      expect(await importAccountRows(tx, input(req), false, notRequired)).toEqual(expected);
+    }
+  );
+
+  it.each([
+    [
+      'own pending move with another email',
+      { pending: [{ subject: SUBJECT, email: 'other@example.test', version: '1' }] },
+      request(),
+      { outcome: 'refused', error: 'stale' },
+    ],
+    [
+      'own pending move with a newer version',
+      { pending: [{ subject: SUBJECT, email: EMAIL, version: '2' }] },
+      request(),
+      { outcome: 'refused', error: 'stale' },
+    ],
+    [
+      'own pending move with an email identity',
+      { pending: [{ subject: SUBJECT, email: EMAIL, version: '1' }] },
+      request({
+        verified_identities: [
+          {
+            provider: 'email',
+            provider_subject: 'email-subject',
+            verified_email: EMAIL,
+            workos_connection_id: null,
+            linked_at: '2026-01-01T00:00:00Z',
+          },
+        ],
+      }),
+      { outcome: 'refused', error: 'credential_recovery_required' },
+    ],
+    [
+      'own pending move without replacement credentials',
+      { pending: [{ subject: SUBJECT, email: EMAIL, version: '1' }] },
+      request({ verified_identities: [] }),
+      { outcome: 'refused', error: 'credential_recovery_required' },
+    ],
+    [
+      'own pending move with matching replacement credentials',
+      { pending: [{ subject: SUBJECT, email: EMAIL, version: '1' }] },
+      request(),
+      { outcome: 'imported' },
+    ],
+    [
+      'an absent account with a removal fence and no replacement method',
+      {
+        fences: [{ version: '0', legacyClass: null, ref: '00'.repeat(32), effectiveRef: null }],
+      },
+      request({ verified_identities: [] }),
+      { outcome: 'refused', error: 'credential_recovery_required' },
+    ],
+    [
+      'an equal-version tombstone',
+      {
+        tombstones: [
+          { operation: 'revoke', reason: null, version: '1', createdAt: '2026-01-02 00:00:00+00' },
+        ],
+      },
+      request(),
+      { outcome: 'imported' },
+    ],
+  ])('keeps refusal precedence for %s', async (_name, options, req, expected) => {
+    const { tx } = fixture(options as FixtureOptions);
+
+    expect(await importAccountRows(tx, input(req), false, notRequired)).toEqual(expected);
   });
 });

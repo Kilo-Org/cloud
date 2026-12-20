@@ -5,6 +5,7 @@ import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/worker-utils
 import { resolveSecurityAgentModels } from '../types.js';
 import {
   claimRowsForOwner,
+  discoverDueOwners,
   getSecurityFindingStatusById,
   getSecurityFindingsByIds,
   parseSecurityConfig,
@@ -137,6 +138,62 @@ describe('parseSecurityConfig', () => {
       analysisModel: 'legacy/model',
       remediationModel: 'legacy/model',
     });
+  });
+});
+
+describe('discoverDueOwners', () => {
+  const orgIdA = '00000000-0000-4000-8000-000000000001';
+  const orgIdB = '00000000-0000-4000-8000-000000000002';
+
+  it('returns no owners without querying when the limit is not positive', async () => {
+    const { db, execute } = createClaimDb([]);
+
+    await expect(discoverDueOwners(db, 0)).resolves.toEqual([]);
+    await expect(discoverDueOwners(db, -3)).resolves.toEqual([]);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('stops after org owners fill the limit and uses a recursive index scan', async () => {
+    const { db, execute } = createClaimDb([{ rows: [{ owner_id: orgIdA }, { owner_id: orgIdB }] }]);
+
+    await expect(discoverDueOwners(db, 2)).resolves.toEqual([
+      { type: 'org', id: orgIdA },
+      { type: 'org', id: orgIdB },
+    ]);
+
+    expect(execute).toHaveBeenCalledTimes(1);
+    const query = render(execute, 0);
+    expect(query.sql).toContain('WITH RECURSIVE due_org_owners');
+    expect(query.sql).toContain('ORDER BY q.owned_by_organization_id ASC');
+    expect(query.sql).toContain('NOT EXISTS');
+    expect(query.sql).toContain('blocked_until > now()');
+    expect(query.sql).toContain('owner_id::text');
+    expect(query.sql).not.toContain('SELECT DISTINCT');
+    expect(query.sql).not.toContain('LEFT JOIN');
+    expect(query.sql).not.toMatch(/owned_by_organization_id\s*=\s*[^\s]+\s*OR\b/i);
+    expect(query.params).toEqual([2, 2]);
+  });
+
+  it('queries users with the remaining limit and compares user ids as text', async () => {
+    const { db, execute } = createClaimDb([
+      { rows: [{ owner_id: orgIdA }] },
+      { rows: [{ owner_id: 'oauth-user-1' }, { owner_id: 'zeta-user' }] },
+    ]);
+
+    await expect(discoverDueOwners(db, 3)).resolves.toEqual([
+      { type: 'org', id: orgIdA },
+      { type: 'user', id: 'oauth-user-1' },
+      { type: 'user', id: 'zeta-user' },
+    ]);
+
+    expect(execute).toHaveBeenCalledTimes(2);
+    const userQuery = render(execute, 1);
+    expect(userQuery.sql).toContain('WITH RECURSIVE due_user_owners');
+    expect(userQuery.sql).toContain('ORDER BY q.owned_by_user_id ASC');
+    expect(userQuery.sql).toContain('NOT EXISTS');
+    expect(userQuery.sql).not.toContain('::uuid');
+    expect(userQuery.sql).not.toContain('SELECT DISTINCT');
+    expect(userQuery.params).toEqual([2, 2]);
   });
 });
 

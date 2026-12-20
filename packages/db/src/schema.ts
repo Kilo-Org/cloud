@@ -9950,6 +9950,19 @@ export const security_analysis_queue = pgTable(
         table.id
       )
       .where(sql`${table.queue_status} = 'queued'`),
+    index('idx_security_analysis_queue_due_owners_org')
+      .on(
+        table.owned_by_organization_id,
+        sql`coalesce(${table.next_retry_at}, '-infinity'::timestamptz)`
+      )
+      .where(
+        sql`${table.queue_status} = 'queued' AND ${table.owned_by_organization_id} IS NOT NULL`
+      )
+      .concurrently(),
+    index('idx_security_analysis_queue_due_owners_user')
+      .on(table.owned_by_user_id, sql`coalesce(${table.next_retry_at}, '-infinity'::timestamptz)`)
+      .where(sql`${table.queue_status} = 'queued' AND ${table.owned_by_user_id} IS NOT NULL`)
+      .concurrently(),
     index('idx_security_analysis_queue_in_flight_org')
       .on(table.owned_by_organization_id, table.queue_status, table.claimed_at, table.id)
       .where(sql`${table.queue_status} IN ('pending', 'running')`),

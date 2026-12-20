@@ -17,7 +17,7 @@ import type {
   ControlDiagnosticFields,
   ControlDiagnosticReporter,
 } from '../../../src/shared/control-diagnostics.js';
-import { isKiloServerProcess, readMemTotalBytes } from '../tool-cgroup.js';
+import { readMemTotalBytes } from '../tool-cgroup.js';
 
 export const CONTROL_WORKLOAD_CGROUP_ENV = 'CONTROL_WORKLOAD_CGROUP';
 export const CONTROL_WORKLOAD_RESERVE_MB_ENV = 'CONTROL_WORKLOAD_RESERVE_MB';
@@ -114,7 +114,13 @@ export type ControlWorkload = {
   failure?: WorkloadFailure;
 };
 
-export type WorkloadProcessEntry = { pid: number; ppid: number; argv: string[] };
+export type WorkloadProcessEntry = {
+  pid: number;
+  ppid: number;
+  argv: string[];
+  exe?: string;
+  startTime?: string;
+};
 
 export type WorkloadStats = {
   currentBytes?: number;
@@ -357,34 +363,32 @@ export function computeWorkloadBudget(input: {
   return { ok: true, containerLimitBytes: limit, aggregateMaxBytes, toolsMaxBytes, source };
 }
 
+const NO_SERVER_IDENTITIES: ReadonlySet<string> = new Set();
+
 export function classifyWorkloadMembers(
   members: Iterable<number>,
   table: Map<number, WorkloadProcessEntry>,
-  rootPid: number
+  rootPid: number,
+  serverIdentities: ReadonlySet<string> = NO_SERVER_IDENTITIES
 ): { serverPids: number[]; toolPids: number[] } {
   const memberSet = new Set(members);
-  const childrenByPpid = new Map<number, WorkloadProcessEntry[]>();
-  for (const entry of table.values()) {
-    const siblings = childrenByPpid.get(entry.ppid);
-    if (siblings) siblings.push(entry);
-    else childrenByPpid.set(entry.ppid, [entry]);
-  }
   const serverPids: number[] = [];
   const toolPids: number[] = [];
-  const reached = new Set<number>();
-  const queue = [rootPid];
-  for (let index = 0; index < queue.length; index += 1) {
-    for (const child of childrenByPpid.get(queue[index]) ?? []) {
-      if (!memberSet.has(child.pid) || reached.has(child.pid)) continue;
-      reached.add(child.pid);
-      (isKiloServerProcess(child.argv) ? serverPids : toolPids).push(child.pid);
-      queue.push(child.pid);
-    }
-  }
   for (const pid of memberSet) {
-    if (pid === rootPid || reached.has(pid)) continue;
-    toolPids.push(pid);
+    // The root is the process this scope spawned, so it always stays with the
+    // server. Only processes whose immutable identity was recorded as part of
+    // that server chain join it; executable paths and argv never qualify.
+    if (pid === rootPid) continue;
+    const entry = table.get(pid);
+    const server =
+      entry !== undefined &&
+      entry.startTime !== undefined &&
+      serverIdentities.has(`${entry.pid}:${entry.startTime}`);
+    if (server) serverPids.push(pid);
+    else toolPids.push(pid);
   }
+  serverPids.sort((left, right) => left - right);
+  toolPids.sort((left, right) => left - right);
   return { serverPids, toolPids };
 }
 

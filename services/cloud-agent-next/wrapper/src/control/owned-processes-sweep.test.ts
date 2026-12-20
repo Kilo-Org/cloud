@@ -6,8 +6,10 @@ import {
   fstatSync,
   mkdtempSync,
   openSync,
+  readFileSync,
   readdirSync,
   rmSync,
+  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -71,6 +73,14 @@ await mock.module('node:fs/promises', fsPromisesModule);
 const { createOwnedProcessScope } = await import('./owned-processes.js');
 
 const suite = process.platform === 'linux' ? describe : describe.skip;
+
+async function waitFor(condition: () => boolean, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error('Timed out waiting for condition');
+    await Bun.sleep(20);
+  }
+}
 
 suite('managed workload sweep diagnostics', () => {
   const roots: string[] = [];
@@ -198,4 +208,150 @@ suite('managed workload sweep diagnostics', () => {
       )
     ).toEqual([]);
   }, 10_000);
+
+  it('reconciles a recorded listener descendant into the server group after recording', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'owned-processes-listener-'));
+    roots.push(root);
+    const events: { event: string; fields: ControlDiagnosticFields }[] = [];
+    const parentFd = openSync(root, constants.O_RDONLY | constants.O_DIRECTORY);
+    descriptors.push(parentFd);
+    const parent = fstatSync(parentFd);
+    const placement = {
+      parentFd,
+      parentDev: parent.dev,
+      parentIno: parent.ino,
+      parentReference: root,
+      parentDirectory: root,
+      aggregateMaxBytes: 4 * 1024 ** 3,
+      toolsMaxBytes: 2 * 1024 ** 3,
+      appliedReadbackBytes: 4 * 1024 ** 3,
+      containerLimitBytes: 4 * 1024 ** 3,
+      limitSource: 'explicit' as const,
+      cpuWeight: 100,
+      cpuController: true,
+      sweepIntervalMs: 1_000,
+      report: (event: string, fields: ControlDiagnosticFields) => events.push({ event, fields }),
+    };
+    const listenerFile = path.join(root, 'listener.json');
+    const listenerScript = path.join(root, 'listener.ts');
+    const rootScript = path.join(root, 'root.ts');
+    writeFileSync(
+      listenerScript,
+      [
+        "import { writeFileSync } from 'node:fs';",
+        "const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('ok') });",
+        `writeFileSync(${JSON.stringify(listenerFile)}, JSON.stringify({ pid: process.pid, port: server.port }));`,
+        'setInterval(() => {}, 1000);',
+      ].join('\n')
+    );
+    writeFileSync(
+      rootScript,
+      [
+        `Bun.spawn([process.execPath, ${JSON.stringify(listenerScript)}], {`,
+        '  env: process.env,',
+        "  stdin: 'ignore',",
+        "  stdout: 'ignore',",
+        "  stderr: 'inherit',",
+        '});',
+        'setInterval(() => {}, 1000);',
+      ].join('\n')
+    );
+    seedCgroupDirectories = true;
+    const scope = createOwnedProcessScope(placement);
+    scopes.push(scope);
+    const child = scope.spawn(process.execPath, [rootScript], {
+      cwd: root,
+      env: { ...process.env },
+    });
+    children.push(child);
+    child.stdout.resume();
+    child.stderr.resume();
+    let listener: { pid: number; port: number } | undefined;
+    try {
+      await waitFor(() => {
+        try {
+          listener = JSON.parse(readFileSync(listenerFile, 'utf8')) as {
+            pid: number;
+            port: number;
+          };
+          return true;
+        } catch {
+          return false;
+        }
+      });
+      const groupName = readdirSync(root).find(name => name.startsWith('kilo-control-'));
+      expect(groupName).toBeDefined();
+      const groupDirectory = path.join(root, groupName ?? '');
+      writeFileSync(path.join(groupDirectory, 'tools', 'cgroup.procs'), `${listener?.pid ?? 0}\n`);
+
+      expect(scope.recordServerListener).toBeDefined();
+      await scope.recordServerListener?.(listener?.port ?? 0);
+
+      const serverMembers = readFileSync(
+        path.join(groupDirectory, 'server', 'cgroup.procs'),
+        'utf8'
+      ).split(/\s+/);
+      expect(serverMembers).toContain(String(listener?.pid));
+      expect(
+        events.some(
+          ({ fields }) =>
+            fields.phase === 'completed' &&
+            fields.workloadPhase === 'migration' &&
+            typeof fields.migratedCount === 'number' &&
+            fields.migratedCount > 0
+        )
+      ).toBe(true);
+    } finally {
+      if (listener !== undefined) {
+        try {
+          process.kill(listener.pid, 'SIGKILL');
+        } catch {
+          // The listener may already have exited.
+        }
+      }
+    }
+  }, 15_000);
+
+  it('reports a protection failure when listener recording finds no owner', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'owned-processes-unrecorded-'));
+    roots.push(root);
+    const events: { event: string; fields: ControlDiagnosticFields }[] = [];
+    const parentFd = openSync(root, constants.O_RDONLY | constants.O_DIRECTORY);
+    descriptors.push(parentFd);
+    const parent = fstatSync(parentFd);
+    const placement = {
+      parentFd,
+      parentDev: parent.dev,
+      parentIno: parent.ino,
+      parentReference: root,
+      parentDirectory: root,
+      aggregateMaxBytes: 4 * 1024 ** 3,
+      toolsMaxBytes: 2 * 1024 ** 3,
+      appliedReadbackBytes: 4 * 1024 ** 3,
+      containerLimitBytes: 4 * 1024 ** 3,
+      limitSource: 'explicit' as const,
+      cpuWeight: 100,
+      cpuController: true,
+      sweepIntervalMs: 1_000,
+      report: (event: string, fields: ControlDiagnosticFields) => events.push({ event, fields }),
+    };
+    seedCgroupDirectories = true;
+    const scope = createOwnedProcessScope(placement);
+    scopes.push(scope);
+    const child = scope.spawn('sleep', ['30'], {});
+    children.push(child);
+    child.stdout.resume();
+    child.stderr.resume();
+
+    await scope.recordServerListener?.(0);
+
+    expect(
+      events.some(
+        ({ fields }) =>
+          fields.phase === 'failed' &&
+          fields.workloadPhase === 'protection' &&
+          fields.workloadFailure === 'unavailable'
+      )
+    ).toBe(true);
+  });
 });

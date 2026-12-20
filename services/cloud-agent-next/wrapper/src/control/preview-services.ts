@@ -378,7 +378,9 @@ export async function scanPreviewServices(
     options.readlink ?? (path => readlink(path))
   );
   const kiloPids = new Set(
-    [...table.values()].filter(entry => isKiloServerProcess(entry.argv)).map(entry => entry.pid)
+    [...table.values()]
+      .filter(entry => isKiloServerProcess(entry.argv, entry.exe))
+      .map(entry => entry.pid)
   );
   const discoverable = listeners.filter(listener => {
     const owner = owners.get(listener.inode);

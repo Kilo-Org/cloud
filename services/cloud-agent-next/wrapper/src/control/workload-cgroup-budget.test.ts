@@ -4,12 +4,14 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
   applyManagedWorkloadLimits,
+  classifyWorkloadMembers,
   computeWorkloadBudget,
   CONTROL_WORKLOAD_CGROUP_ENV,
   CONTROL_WORKLOAD_LIMIT_MB_ENV,
   DEFAULT_CONTROL_RESERVE_BYTES,
   initializeControlWorkload,
   KILO_SERVER_MIN_BYTES,
+  type WorkloadProcessEntry,
 } from './workload-cgroup.js';
 
 const MiB = 1024 * 1024;
@@ -64,6 +66,110 @@ describe('computeWorkloadBudget', () => {
     expect(budget({ explicitLimitBytes: 3 * GiB })).toEqual({
       ok: false,
       failure: 'below_minimum',
+    });
+  });
+});
+
+describe('classifyWorkloadMembers', () => {
+  function table(entries: WorkloadProcessEntry[]): Map<number, WorkloadProcessEntry> {
+    return new Map(entries.map(entry => [entry.pid, entry]));
+  }
+
+  function members(): WorkloadProcessEntry[] {
+    return [
+      {
+        pid: 100,
+        ppid: 1,
+        argv: ['node', '/usr/local/bin/kilo', 'serve'],
+        exe: '/usr/bin/node',
+        startTime: '400',
+      },
+      {
+        pid: 101,
+        ppid: 100,
+        argv: ['/usr/local/lib/kilo/.kilo', 'serve'],
+        exe: '/usr/local/lib/kilo/.kilo',
+        startTime: '500',
+      },
+      {
+        pid: 102,
+        ppid: 101,
+        argv: ['/usr/local/bin/kilo2', 'serve'],
+        exe: '/usr/local/bin/kilo2',
+        startTime: '501',
+      },
+      {
+        pid: 103,
+        ppid: 100,
+        argv: ['/usr/local/bin/kilo', 'serve'],
+        exe: '/usr/local/bin/kilo',
+        startTime: '502',
+      },
+      { pid: 104, ppid: 100, argv: ['bash', '-c', 'true'], exe: '/usr/bin/bash', startTime: '503' },
+      {
+        pid: 105,
+        ppid: 104,
+        argv: ['/usr/local/bin/kilo', 'serve'],
+        exe: '/usr/local/bin/kilo',
+        startTime: '504',
+      },
+    ];
+  }
+
+  it('keeps every descendant as a tool when no child process identity is recorded', () => {
+    const entries = table(members());
+
+    const classified = classifyWorkloadMembers([100, 101, 102, 103, 104, 105], entries, 100);
+    expect(classified.serverPids).toEqual([]);
+    expect(classified.toolPids).toEqual([101, 102, 103, 104, 105]);
+  });
+
+  it('keeps matching-executable children with tools when the root executable is unlinked', () => {
+    const entries = table([
+      {
+        pid: 100,
+        ppid: 1,
+        argv: ['/usr/local/bin/kilo', 'serve'],
+        exe: '/usr/local/bin/kilo (deleted)',
+        startTime: '400',
+      },
+      {
+        pid: 101,
+        ppid: 100,
+        argv: ['/usr/local/bin/kilo', 'serve'],
+        exe: '/usr/local/bin/kilo',
+        startTime: '500',
+      },
+    ]);
+
+    expect(classifyWorkloadMembers([100, 101], entries, 100)).toEqual({
+      serverPids: [],
+      toolPids: [101],
+    });
+  });
+
+  it('joins only the child whose process identity was recorded as the server listener', () => {
+    const entries = table(members());
+
+    const classified = classifyWorkloadMembers(
+      [100, 101, 102, 103, 104, 105],
+      entries,
+      100,
+      new Set(['101:500'])
+    );
+    expect(classified.serverPids).toEqual([101]);
+    expect(classified.toolPids).toEqual([102, 103, 104, 105]);
+  });
+
+  it('does not match a recorded listener identity after the pid is reused', () => {
+    const entries = table([
+      { pid: 100, ppid: 1, argv: ['kilo', 'serve'], startTime: '400' },
+      { pid: 101, ppid: 100, argv: ['kilo', 'serve'], startTime: '900' },
+    ]);
+
+    expect(classifyWorkloadMembers([100, 101], entries, 100, new Set(['101:500']))).toEqual({
+      serverPids: [],
+      toolPids: [101],
     });
   });
 });

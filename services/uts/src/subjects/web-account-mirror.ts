@@ -46,6 +46,7 @@ import {
 } from './credential-authority';
 import { syncCredentialRemoval } from './credential-removal';
 import { rejectAuthorityEffect } from './held-effects';
+import { replayFeedEntries } from './operation-receipts';
 import { applySubjectOperation, revokeForMirrorNarrowing } from './revoke-store';
 
 export type MirrorImportRow =
@@ -278,7 +279,7 @@ export async function reconcileWebAccount(
       FeedEntriesSchema.safeParse(replay.feedEntries).data ??
       [])
     : [];
-  const replayFeedEntries = replay ? await verifiedFeedEntries(tx, replayCandidates) : [];
+  const replayVerified = replay ? await verifiedFeedEntries(tx, replayCandidates) : [];
   if (request.status !== 'deleted') await lockMirrorAuthority(tx, subject, request);
   const [account] = await tx
     .select({
@@ -336,7 +337,7 @@ export async function reconcileWebAccount(
     return { outcome: 'imported', feedEntries };
   };
   if (request.status === 'deleted') {
-    if (replay && !account) return { outcome: 'already_imported', feedEntries: replayFeedEntries };
+    if (replay && !account) return { outcome: 'already_imported', feedEntries: replayVerified };
     const result = await applySubjectOperation(
       tx,
       { ...operation, operation: 'revoke', reason: 'account_deleted' },
@@ -349,7 +350,7 @@ export async function reconcileWebAccount(
   if (account?.credentialRecoveryRequired)
     return {
       ...refuse('credential_recovery_required'),
-      ...(replay ? { feedEntries: replayFeedEntries } : {}),
+      ...(replay ? { feedEntries: replayVerified } : {}),
     };
   if (account && account.importedAt === null) return conflict;
   if (request.passkeys.length !== 0 && request.rp_id !== rpId) return conflict;
@@ -629,10 +630,7 @@ export async function reconcileWebAccount(
         : [{ id: row.id, name: desired.name, signCount: desired.signCount }];
     });
     await advancePasskeyCounters(tx, subject, rpId, replayKeys);
-    const feedEntries =
-      account.status === 'active'
-        ? replayFeedEntries.filter(entry => entry.kind !== 'blocked_account')
-        : replayFeedEntries;
+    const feedEntries = await replayFeedEntries(tx, subject, replayVerified, account.status);
     return { outcome: 'already_imported', feedEntries };
   }
 

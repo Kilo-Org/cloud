@@ -14,7 +14,6 @@ import {
   runtimeDelegations,
   sandboxGrants,
   sessionIngestRuntimeParents,
-  subjectOperations,
   thirdPartyConsents,
   thirdPartyGrantFamilies,
   workflowGrants,
@@ -34,7 +33,7 @@ import {
   restoreHeldAccount,
   settleAuthorityEffect,
 } from './held-effects';
-import { recordOperation, repeatedOperation } from './operation-receipts';
+import { recordOperation, replayCredentialOperation } from './operation-receipts';
 import { botKeyStopsAt, flagBotKeys, revokePatsDeferred } from './revoke-store';
 import type { MembershipRemovalInput, SyncRow } from './store';
 
@@ -92,16 +91,15 @@ export async function syncMembershipRemoval(
       await settleAuthorityEffect(tx, { subject, operationId, effectKind, hold: effect, result });
     return result;
   };
-  const repeated = await repeatedOperation(tx, operationId, operation, subject, version);
-  if (repeated !== null) {
-    const ops = subjectOperations;
-    const [receipt] = await tx
-      .select({ ref: ops.credentialTargetRef })
-      .from(ops)
-      .where(eq(ops.operationId, operationId));
-    if (!receipt?.ref?.equals(ref)) rejectAuthorityEffect('22023');
-    return settle({ outcome: 'already_applied', feedEntries: repeated });
-  }
+  const replay = await replayCredentialOperation(tx, operationId, operation, subject, version, {
+    effect,
+    effectKind,
+    ref,
+    filterBlocked: false,
+    settle: false,
+  });
+  if (replay !== null)
+    return settle({ outcome: 'already_applied', feedEntries: replay.feedEntries });
   const [account] = await lockAccount(tx, subject, 'update');
   if (!account) {
     await recordOperation(tx, operationId, operation, subject, version, [], {

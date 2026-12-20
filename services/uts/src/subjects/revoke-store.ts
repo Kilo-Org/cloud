@@ -39,7 +39,7 @@ import {
   restoreHeldAccount,
   settleAuthorityEffect,
 } from './held-effects';
-import { recordOperation, repeatedOperation } from './operation-receipts';
+import { recordOperation, repeatedOperation, replayFeedEntries } from './operation-receipts';
 import type { OperationInput, OperationRow } from './store';
 
 type Reason = NonNullable<typeof personalAccessTokens.$inferSelect.revokeReason>;
@@ -550,16 +550,10 @@ async function applyUnheld(
   if (repeated !== null) {
     if (reason === 'account_deleted')
       await tx.delete(credentialRemovalFences).where(eq(credentialRemovalFences.subject, subject));
-    let feedEntries = repeated;
-    if (repeated.some(entry => entry.kind === 'blocked_account')) {
-      // Do not republish a historical block entry after the account was later unblocked: once the
-      // feed's shorter unblock marker expires, replaying the old block would re-block an active
-      // account.
-      const [current] = await tx.select({ status: a.status }).from(a).where(target);
-      if (current?.status === 'active') {
-        feedEntries = repeated.filter(entry => entry.kind !== 'blocked_account');
-      }
-    }
+    // Do not republish a historical block entry after the account was later unblocked: once the
+    // feed's shorter unblock marker expires, replaying the old block would re-block an active
+    // account.
+    const feedEntries = await replayFeedEntries(tx, subject, repeated);
     return { outcome: 'already_applied', feedEntries };
   }
   const [account] = await tx

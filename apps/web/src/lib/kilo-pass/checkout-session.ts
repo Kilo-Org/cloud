@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { db, pool, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/state';
 import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
@@ -45,9 +45,20 @@ const PRODUCT_METADATA_KEYS = [
 ] as const;
 
 const ACTIVE_SUBSCRIPTION_MESSAGE = 'You already have an active Kilo Pass subscription.';
-const CHECKOUT_LOCK_TTL_MS = 120_000;
+// The tRPC route that serves checkout sets maxDuration = 800, so the lock must outlive it:
+// a run killed without releasing the lock frees it when the TTL ends.
+const CHECKOUT_LOCK_TTL_MS = 900_000;
 const CHECKOUT_LOCK_WAIT_TIMEOUT_MS = 30_000;
 const CHECKOUT_LOCK_RETRY_INTERVAL_MS = 50;
+
+const checkoutAdvisoryLockKey = (userId: string) => `kilo-pass:checkout:${userId}`;
+
+function checkoutLockTimeoutError(): TRPCError {
+  return new TRPCError({
+    code: 'BAD_REQUEST',
+    message: 'A Kilo Pass checkout is already in progress. Please try again.',
+  });
+}
 
 // Takes the lock, or confirms this request already holds it. The Upstash client retries a
 // request whose connection dropped, and a retry of a `SET NX` that was already applied
@@ -73,19 +84,37 @@ return 0
 
 const checkoutLockTails = new Map<string, Promise<void>>();
 
-async function withProcessCheckoutLock<T>(userId: string, run: () => Promise<T>): Promise<T> {
+async function withProcessCheckoutLock<T>(
+  userId: string,
+  deadline: number,
+  run: () => Promise<T>
+): Promise<T> {
   const previous = checkoutLockTails.get(userId);
   const gate = Promise.withResolvers<void>();
   const tail = (previous ?? Promise.resolve()).then(() => gate.promise);
   checkoutLockTails.set(userId, tail);
-  try {
-    await (previous ?? Promise.resolve());
-    return await run();
-  } finally {
-    gate.resolve();
+  void tail.then(() => {
     if (checkoutLockTails.get(userId) === tail) {
       checkoutLockTails.delete(userId);
     }
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    if (previous) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw checkoutLockTimeoutError();
+      const waited = await Promise.race([
+        previous.then(() => true),
+        new Promise<false>(resolve => {
+          timer = setTimeout(() => resolve(false), remaining);
+        }),
+      ]);
+      if (!waited) throw checkoutLockTimeoutError();
+    }
+    return await run();
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    gate.resolve();
   }
 }
 
@@ -93,15 +122,58 @@ function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-async function withRedisCheckoutLock<T>(userId: string, run: () => Promise<T>): Promise<T> {
+async function withDbCheckoutLock<T>(
+  userId: string,
+  deadline: number,
+  run: () => Promise<T>
+): Promise<T> {
+  const key = checkoutAdvisoryLockKey(userId);
+  const client = await pool.connect();
+  let acquired = false;
+  try {
+    for (;;) {
+      const result = await client.query<{ locked: boolean }>(
+        'SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS locked',
+        [key]
+      );
+      if (result.rows[0]?.locked) {
+        acquired = true;
+        break;
+      }
+      if (Date.now() >= deadline) throw checkoutLockTimeoutError();
+      await sleep(CHECKOUT_LOCK_RETRY_INTERVAL_MS);
+    }
+    return await run();
+  } finally {
+    let destroyConnection = false;
+    if (acquired) {
+      try {
+        await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [key]);
+      } catch {
+        // Returning a session with the lock still held would leak it; drop the connection.
+        destroyConnection = true;
+      }
+    }
+    if (destroyConnection) {
+      client.release(true);
+    } else {
+      client.release();
+    }
+  }
+}
+
+async function withRedisCheckoutLock<T>(
+  userId: string,
+  deadline: number,
+  run: (holdsDbLock: boolean) => Promise<T>
+): Promise<T> {
   const redis = await getRedisClient().catch(() => null);
-  if (!redis) return run();
+  if (!redis) return withDbCheckoutLock(userId, deadline, () => run(true));
 
   const key = kiloPassCheckoutLockRedisKey(userId);
   const token = randomUUID();
   let lockMayBeHeld = false;
   try {
-    const deadline = Date.now() + CHECKOUT_LOCK_WAIT_TIMEOUT_MS;
     for (;;) {
       let acquired: number;
       try {
@@ -109,24 +181,19 @@ async function withRedisCheckoutLock<T>(userId: string, run: () => Promise<T>): 
           await redis.eval(ACQUIRE_CHECKOUT_LOCK_SCRIPT, [key], [token, CHECKOUT_LOCK_TTL_MS])
         );
       } catch {
-        // The SET may have been applied before the failure, so keep the lock through `run`
-        // rather than releasing it while the work is still in flight.
+        // The SET may have been applied before the failure, so keep the token through `run`
+        // while the database advisory lock enforces mutual exclusion.
         lockMayBeHeld = true;
-        return await run();
+        return await withDbCheckoutLock(userId, deadline, () => run(true));
       }
       if (acquired === 1) {
         lockMayBeHeld = true;
         break;
       }
-      if (Date.now() >= deadline) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: 'A Kilo Pass checkout is already in progress. Please try again.',
-        });
-      }
+      if (Date.now() >= deadline) throw checkoutLockTimeoutError();
       await sleep(CHECKOUT_LOCK_RETRY_INTERVAL_MS);
     }
-    return await run();
+    return await run(false);
   } finally {
     if (lockMayBeHeld) {
       try {
@@ -189,15 +256,18 @@ function isActiveSubscriptionError(error: unknown): boolean {
 }
 
 async function createOrReuseKiloPassCheckoutSessionLocked(
-  params: CreateOrReuseKiloPassCheckoutSessionParams
+  params: CreateOrReuseKiloPassCheckoutSessionParams,
+  options: { holdsDbCheckoutLock: boolean }
 ): Promise<{ url: string | null }> {
   await assertNoActiveSubscription(db, params.userId);
 
   const commitSession = async (session: KiloPassCheckoutSessionForReport) => {
     await db.transaction(async tx => {
-      await tx.execute(
-        sql`SELECT pg_advisory_xact_lock(hashtextextended(${`kilo-pass:checkout:${params.userId}`}, 0))`
-      );
+      if (!options.holdsDbCheckoutLock) {
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock(hashtextextended(${checkoutAdvisoryLockKey(params.userId)}, 0))`
+        );
+      }
       await assertNoActiveSubscription(tx, params.userId);
       await params.onSession?.(tx, session);
     });
@@ -285,7 +355,12 @@ async function createOrReuseKiloPassCheckoutSessionLocked(
 export async function createOrReuseKiloPassCheckoutSession(
   params: CreateOrReuseKiloPassCheckoutSessionParams
 ): Promise<{ url: string | null }> {
-  return withProcessCheckoutLock(params.userId, () =>
-    withRedisCheckoutLock(params.userId, () => createOrReuseKiloPassCheckoutSessionLocked(params))
+  const deadline = Date.now() + CHECKOUT_LOCK_WAIT_TIMEOUT_MS;
+  return withProcessCheckoutLock(params.userId, deadline, () =>
+    withRedisCheckoutLock(params.userId, deadline, holdsDbCheckoutLock =>
+      createOrReuseKiloPassCheckoutSessionLocked(params, {
+        holdsDbCheckoutLock,
+      })
+    )
   );
 }

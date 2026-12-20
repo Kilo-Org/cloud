@@ -18,7 +18,7 @@ import { eq, inArray } from 'drizzle-orm';
 import type Stripe from 'stripe';
 
 import { enqueueChargeAttempted } from '@kilocode/web-shared/lib/bouncer/credit-events';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, pool } from '@kilocode/web-shared/lib/drizzle';
 import type * as CheckoutSession from '@/lib/kilo-pass/checkout-session';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
@@ -57,7 +57,8 @@ jest.mock('@kilocode/web-shared/lib/redis', () => {
       return holder === token ? 1 : 0;
     }),
   };
-  return { redisClient, getRedisClient: async () => redisClient };
+  const getRedisClient = jest.fn(async () => redisClient);
+  return { redisClient, getRedisClient };
 });
 
 type StripeClientMock = {
@@ -82,8 +83,13 @@ type RedisModuleMock = {
   redisClient: {
     eval: jest.Mock<(script: string, keys: string[], args: unknown[]) => Promise<unknown>>;
   };
+  getRedisClient: jest.Mock<() => Promise<unknown>>;
 };
 const redisMock = jest.requireMock<RedisModuleMock>('@kilocode/web-shared/lib/redis');
+
+beforeEach(() => {
+  redisMock.getRedisClient.mockImplementation(async () => redisMock.redisClient);
+});
 
 // SWC static imports do not see jest.mock replacements on the same module id, so the SUT is loaded
 // after the Stripe client mock is registered; otherwise the real client runs with a test key.
@@ -124,6 +130,36 @@ function outboxRowsFor(userId: string) {
     .select()
     .from(bouncer_credit_event_outbox)
     .where(eq(bouncer_credit_event_outbox.user_id, userId));
+}
+
+const checkoutLockKey = (userId: string) => `kilo-pass:checkout:${userId}`;
+
+async function tryAcquireAdvisoryLock(userId: string): Promise<{
+  acquired: boolean;
+  release: () => Promise<void>;
+}> {
+  const client = await pool.connect();
+  const key = checkoutLockKey(userId);
+  const result = await client.query<{ locked: boolean }>(
+    'SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS locked',
+    [key]
+  );
+  const acquired = result.rows[0]?.locked === true;
+  let released = false;
+  return {
+    acquired,
+    release: async () => {
+      if (released) return;
+      released = true;
+      try {
+        if (acquired) {
+          await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [key]);
+        }
+      } finally {
+        client.release();
+      }
+    },
+  };
 }
 
 describe('createOrReuseKiloPassCheckoutSession durable reporting', () => {
@@ -403,6 +439,191 @@ describe('createOrReuseKiloPassCheckoutSession durable reporting', () => {
     expect(createSessionCalls).toBe(1);
     expect(firstResult.url).toBe('https://checkout.stripe.test/cs_concurrent');
     expect(secondResult.url).toBe('https://checkout.stripe.test/cs_concurrent');
+    expect(mockListSessions).toHaveBeenCalledTimes(2);
+  });
+
+  it('sets the Redis checkout lock TTL above the tRPC route maxDuration', async () => {
+    const user = await insertOwner();
+    mockListSessions.mockResolvedValue({ data: [], has_more: false });
+
+    await createOrReuseKiloPassCheckoutSession({
+      userId: user.id,
+      stripeCustomerId: 'cus_test',
+      metadata: METADATA,
+      createSession: async () =>
+        stripeSession('cs_ttl', { metadata: { ...METADATA, kiloUserId: user.id } }),
+    });
+
+    const acquireCall = redisMock.redisClient.eval.mock.calls.find(([script]) =>
+      String(script).includes("'SET'")
+    );
+    // apps/web/src/app/api/trpc/[trpc]/route.ts exports maxDuration = 800.
+    expect(Number(acquireCall?.[2]?.[1])).toBeGreaterThan(800_000);
+  });
+
+  async function assertCheckoutWaitsForHeldDbLock(params: { userId: string; sessionId: string }) {
+    const holder = await tryAcquireAdvisoryLock(params.userId);
+    expect(holder.acquired).toBe(true);
+    mockListSessions.mockResolvedValue({ data: [], has_more: false });
+    const createSession = jest.fn<CreateSessionMock>(async () =>
+      stripeSession(params.sessionId, { metadata: { ...METADATA, kiloUserId: params.userId } })
+    );
+
+    try {
+      const checkout = createOrReuseKiloPassCheckoutSession({
+        userId: params.userId,
+        stripeCustomerId: 'cus_test',
+        metadata: { ...METADATA, kiloUserId: params.userId },
+        createSession,
+      });
+      const settledWhileHeld = await Promise.race([
+        checkout.then(
+          () => true,
+          () => true
+        ),
+        new Promise<false>(resolve => setTimeout(() => resolve(false), 150)),
+      ]);
+      expect(settledWhileHeld).toBe(false);
+      expect(mockListSessions).not.toHaveBeenCalled();
+      expect(createSession).not.toHaveBeenCalled();
+
+      await holder.release();
+      const result = await checkout;
+      expect(result.url).toBe(`https://checkout.stripe.test/${params.sessionId}`);
+      expect(createSession).toHaveBeenCalledTimes(1);
+
+      const probe = await tryAcquireAdvisoryLock(params.userId);
+      expect(probe.acquired).toBe(true);
+      await probe.release();
+    } finally {
+      await holder.release();
+    }
+  }
+
+  it('waits on the Postgres advisory lock fallback while Redis is unavailable', async () => {
+    const user = await insertOwner();
+    redisMock.getRedisClient.mockImplementationOnce(async () => {
+      throw new Error('redis unavailable');
+    });
+    await assertCheckoutWaitsForHeldDbLock({
+      userId: user.id,
+      sessionId: 'cs_db_lock_fallback_no_redis',
+    });
+  });
+
+  it('waits on the Postgres advisory lock fallback when redis.eval fails', async () => {
+    const user = await insertOwner();
+    const evalMock = redisMock.redisClient.eval;
+    const originalEval = evalMock.getMockImplementation();
+    evalMock.mockImplementation(async script => {
+      if (script.includes("redis.call('DEL'")) return 0;
+      throw new Error('redis acquire failed');
+    });
+    try {
+      await assertCheckoutWaitsForHeldDbLock({
+        userId: user.id,
+        sessionId: 'cs_db_lock_fallback_eval_error',
+      });
+    } finally {
+      if (originalEval) evalMock.mockImplementation(originalEval);
+    }
+  });
+
+  it('times out instead of running unlocked when the Postgres advisory lock stays held', async () => {
+    const user = await insertOwner();
+    redisMock.getRedisClient.mockImplementationOnce(async () => {
+      throw new Error('redis unavailable');
+    });
+    const holder = await tryAcquireAdvisoryLock(user.id);
+    expect(holder.acquired).toBe(true);
+    const createSession = jest.fn<CreateSessionMock>();
+    const baseNow = Date.now();
+    let nowCalls = 0;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => {
+      nowCalls++;
+      return nowCalls === 1 ? baseNow : baseNow + 60_000;
+    });
+    try {
+      await expect(
+        createOrReuseKiloPassCheckoutSession({
+          userId: user.id,
+          stripeCustomerId: 'cus_test',
+          metadata: { ...METADATA, kiloUserId: user.id },
+          createSession,
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'A Kilo Pass checkout is already in progress. Please try again.',
+      });
+      expect(mockListSessions).not.toHaveBeenCalled();
+      expect(createSession).not.toHaveBeenCalled();
+    } finally {
+      nowSpy.mockRestore();
+      await holder.release();
+    }
+  });
+
+  it('bounds a queued in-process checkout by the shared deadline without wedging later requests', async () => {
+    const user = await insertOwner();
+    mockListSessions.mockResolvedValue({ data: [], has_more: false });
+    const firstStarted = Promise.withResolvers<void>();
+    const releaseFirst = Promise.withResolvers<void>();
+    let createCalls = 0;
+    const createSession = jest.fn<CreateSessionMock>(async () => {
+      createCalls++;
+      const id = createCalls === 1 ? 'cs_in_process_first' : 'cs_in_process_later';
+      if (createCalls === 1) {
+        firstStarted.resolve();
+        await releaseFirst.promise;
+      }
+      return stripeSession(id, { metadata: { ...METADATA, kiloUserId: user.id } });
+    });
+
+    const first = createOrReuseKiloPassCheckoutSession({
+      userId: user.id,
+      stripeCustomerId: 'cus_test',
+      metadata: { ...METADATA, kiloUserId: user.id },
+      createSession,
+    });
+    await firstStarted.promise;
+
+    const baseNow = Date.now();
+    let nowCalls = 0;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => {
+      nowCalls++;
+      return nowCalls === 1 ? baseNow : baseNow + 60_000;
+    });
+    try {
+      await expect(
+        createOrReuseKiloPassCheckoutSession({
+          userId: user.id,
+          stripeCustomerId: 'cus_test',
+          metadata: { ...METADATA, kiloUserId: user.id },
+          createSession,
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'A Kilo Pass checkout is already in progress. Please try again.',
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
+
+    expect(createCalls).toBe(1);
+    expect(mockListSessions).toHaveBeenCalledTimes(1);
+
+    releaseFirst.resolve();
+    const firstResult = await first;
+    expect(firstResult.url).toBe('https://checkout.stripe.test/cs_in_process_first');
+
+    const laterResult = await createOrReuseKiloPassCheckoutSession({
+      userId: user.id,
+      stripeCustomerId: 'cus_test',
+      metadata: { ...METADATA, kiloUserId: user.id },
+      createSession,
+    });
+    expect(laterResult.url).toBe('https://checkout.stripe.test/cs_in_process_later');
+    expect(createCalls).toBe(2);
     expect(mockListSessions).toHaveBeenCalledTimes(2);
   });
 

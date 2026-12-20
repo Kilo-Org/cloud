@@ -22,6 +22,20 @@ import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/st
 import { dayjs } from '@kilocode/web-shared/lib/kilo-pass/dayjs';
 
 const MAX_RECONCILIATION_ATTEMPTS = 5;
+const RECONCILIATION_RETRY_BASE_DELAY_MS = 25;
+const RECONCILIATION_RETRY_MAX_DELAY_MS = 250;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function reconciliationRetryDelayMs(attempt: number): number {
+  const base = Math.min(
+    RECONCILIATION_RETRY_BASE_DELAY_MS * 2 ** (attempt - 1),
+    RECONCILIATION_RETRY_MAX_DELAY_MS
+  );
+  return base + Math.floor(Math.random() * base);
+}
 
 function isStripeResourceMissing(error: unknown): boolean {
   return (
@@ -39,13 +53,15 @@ function isStripeResourceMissing(error: unknown): boolean {
  */
 async function readSubscriptionRowVersion(
   connection: DrizzleConnection,
-  stripeSubscriptionId: string
+  stripeSubscriptionId: string,
+  options: { forUpdate?: boolean } = {}
 ): Promise<string | null> {
-  const [row] = await connection
+  const query = connection
     .select({ version: sql<string>`xmin::text` })
     .from(kilo_pass_subscriptions)
     .where(eq(kilo_pass_subscriptions.stripe_subscription_id, stripeSubscriptionId))
     .limit(1);
+  const [row] = options.forUpdate ? await query.for('update') : await query;
   return row?.version ?? null;
 }
 
@@ -105,7 +121,9 @@ export async function handleKiloPassSubscriptionEvent(params: {
         const lockKey = `kilo-pass:subscription:${eventSubscription.id}`;
         await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`);
 
-        const versionUnderLock = await readSubscriptionRowVersion(tx, eventSubscription.id);
+        const versionUnderLock = await readSubscriptionRowVersion(tx, eventSubscription.id, {
+          forUpdate: true,
+        });
         if (versionUnderLock !== versionBeforeRetrieve) return false;
 
         const metadata = getKiloPassSubscriptionMetadata(currentSubscription) ?? eventMetadata;
@@ -144,35 +162,54 @@ export async function handleKiloPassSubscriptionEvent(params: {
           cancel_at_period_end: currentSubscription.cancel_at_period_end,
         } satisfies Partial<typeof kilo_pass_subscriptions.$inferInsert>;
 
-        const upserted = await tx
-          .insert(kilo_pass_subscriptions)
-          .values({
-            ...baseValues,
-            payment_provider: KiloPassPaymentProvider.Stripe,
-            provider_subscription_id: eventSubscription.id,
-            stripe_subscription_id: eventSubscription.id,
-            started_at: dayjs.unix(currentSubscription.start_date).utc().toISOString(),
-            ended_at: endedAt,
-            current_streak_months: 0,
-          })
-          .onConflictDoUpdate({
-            target: kilo_pass_subscriptions.stripe_subscription_id,
-            set: {
+        // A reconciliation whose state is already stored changes nothing. Skipping the upsert
+        // avoids advancing xmin and invalidating concurrent reconciliations' versions.
+        const existingIsCurrent =
+          existing !== undefined &&
+          existing.kilo_user_id === kiloUserId &&
+          existing.tier === tier &&
+          existing.cadence === cadence &&
+          existing.status === stripeStatus &&
+          existing.cancel_at_period_end === currentSubscription.cancel_at_period_end &&
+          existing.ended_at === endedAt &&
+          existing.payment_provider === KiloPassPaymentProvider.Stripe &&
+          existing.provider_subscription_id === eventSubscription.id;
+
+        let row: { id: string; current_streak_months: number };
+        if (existingIsCurrent && existing) {
+          row = { id: existing.id, current_streak_months: existing.current_streak_months };
+        } else {
+          const upserted = await tx
+            .insert(kilo_pass_subscriptions)
+            .values({
               ...baseValues,
-              ended_at: endedAt,
-              ...(transitionedToEnded ? { current_streak_months: 0 } : {}),
               payment_provider: KiloPassPaymentProvider.Stripe,
               provider_subscription_id: eventSubscription.id,
-            },
-          })
-          .returning({
-            id: kilo_pass_subscriptions.id,
-            current_streak_months: kilo_pass_subscriptions.current_streak_months,
-          });
+              stripe_subscription_id: eventSubscription.id,
+              started_at: dayjs.unix(currentSubscription.start_date).utc().toISOString(),
+              ended_at: endedAt,
+              current_streak_months: 0,
+            })
+            .onConflictDoUpdate({
+              target: kilo_pass_subscriptions.stripe_subscription_id,
+              set: {
+                ...baseValues,
+                ended_at: endedAt,
+                ...(transitionedToEnded ? { current_streak_months: 0 } : {}),
+                payment_provider: KiloPassPaymentProvider.Stripe,
+                provider_subscription_id: eventSubscription.id,
+              },
+            })
+            .returning({
+              id: kilo_pass_subscriptions.id,
+              current_streak_months: kilo_pass_subscriptions.current_streak_months,
+            });
 
-        const row = upserted[0];
-        if (!row)
-          throw new Error(`Failed to reconcile Kilo Pass subscription ${eventSubscription.id}`);
+          const upsertedRow = upserted[0];
+          if (!upsertedRow)
+            throw new Error(`Failed to reconcile Kilo Pass subscription ${eventSubscription.id}`);
+          row = upsertedRow;
+        }
 
         const pauseCollection = currentSubscription.pause_collection;
         if (!isNowEnded && pauseCollection?.behavior) {
@@ -211,6 +248,9 @@ export async function handleKiloPassSubscriptionEvent(params: {
       });
 
       if (applied) return;
+      if (attempt < MAX_RECONCILIATION_ATTEMPTS) {
+        await sleep(reconciliationRetryDelayMs(attempt));
+      }
     }
     throw new KiloPassError(
       `Kilo Pass subscription reconciliation did not settle after ${MAX_RECONCILIATION_ATTEMPTS} attempts`,

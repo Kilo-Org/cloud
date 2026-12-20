@@ -215,6 +215,7 @@ vi.mock('@/components/ui/icons', () => ({
   GitCommit: 'GitCommit',
   GitMerge: 'GitMerge',
   MessageSquare: 'MessageSquare',
+  UserRound: 'UserRound',
 }));
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'https://app.kilo.ai' }));
 vi.mock('react-native', () => ({
@@ -334,6 +335,7 @@ describe('IntegrationsScreen', () => {
       'Slack',
       'GitLab',
       'Linear',
+      i18n.t('integrations.githubIdentity.title'),
     ]);
     expect(rowTitled(root, 'Slack').props.subtitle).toBe('Connected to Acme Slack');
     // The Connect action already says the row is not connected.
@@ -586,9 +588,15 @@ describe('IntegrationsScreen', () => {
     ];
     const root = mount().root;
 
-    // The personal scope belongs to the viewer, so every row offers its action
-    // and nothing needs explaining.
-    expect(findOne(root, 'RowMock').every(row => actionOf(row) != null)).toBe(true);
+    // The personal scope belongs to the viewer, so every provider row offers
+    // its action and nothing needs explaining; the GitHub identity row is a
+    // destination row with its own press.
+    const identityTitle = i18n.t('integrations.githubIdentity.title');
+    const rows = findOne(root, 'RowMock');
+    expect(
+      rows.filter(row => row.props.title !== identityTitle).every(row => actionOf(row) != null)
+    ).toBe(true);
+    expect(rows.some(row => row.props.title === identityTitle)).toBe(true);
     expect(sharedNotes(root)).toEqual([]);
     const header = findOne(root, 'ScreenHeaderMock')[0];
     expect(header?.props.title).toBe('Integrations');
@@ -663,6 +671,24 @@ describe('IntegrationsScreen', () => {
     const renderer = mount('org-unresolved');
     expect(findOne(renderer.root, 'OrganizationBoundaryMock')[0]?.props.title).toBe('Integrations');
     expect(findOne(renderer.root, 'RowMock')).toHaveLength(0);
+  });
+
+  it('shows the personal GitHub identity entry and opens its screen', () => {
+    const root = mount().root;
+    const row = rowTitled(root, i18n.t('integrations.githubIdentity.title'));
+
+    expect(row.props.subtitle).toBe(i18n.t('integrations.githubIdentity.entrySubtitle'));
+    press(row);
+    expect(calls.push).toHaveBeenCalledWith('/(app)/(tabs)/(3_profile)/github-identity');
+  });
+
+  it('hides the personal GitHub identity entry in the organization scope', () => {
+    const root = mount('org-1').root;
+    expect(
+      findOne(root, 'RowMock').some(
+        row => row.props.title === i18n.t('integrations.githubIdentity.title')
+      )
+    ).toBe(false);
   });
 });
 

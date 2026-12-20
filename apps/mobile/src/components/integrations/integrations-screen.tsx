@@ -13,7 +13,9 @@ import {
   SettingsTarget,
 } from '@/components/settings-search/settings-target';
 import { TabScreenScrollView } from '@/components/tab-screen';
+import { ConfigureRow } from '@/components/ui/configure-row';
 import { useConfirmDialog } from '@/components/ui/dialog';
+import { UserRound } from '@/components/ui/icons';
 import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { Section } from '@/components/ui/section';
@@ -40,7 +42,7 @@ import {
   integrationScope,
   providerLabelKey,
 } from '@/lib/integrations/provider-catalog';
-import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
+import { GITHUB_IDENTITY_HREF, PROFILE_TAB_HREF } from '@/lib/profile-navigation';
 import { type SettingsTargetProps } from '@/lib/settings-search/definitions';
 import { integrationProviderSetting } from '@/lib/settings-search/integration-provider-settings';
 import { isPermissionDeniedError, trpcErrorVariant } from '@/lib/trpc-error';
@@ -134,7 +136,12 @@ export function IntegrationsScreen({ organizationId, settingsTarget }: Integrati
   }
 
   if (statuses.isPending) {
-    return <IntegrationsSkeleton organizationName={organizationName} />;
+    return (
+      <IntegrationsSkeleton
+        organizationName={organizationName}
+        showGithubIdentity={scope === 'personal'}
+      />
+    );
   }
 
   // `data` survives a failed background refetch, so the loaded rows stay put
@@ -275,6 +282,18 @@ export function IntegrationsScreen({ organizationId, settingsTarget }: Integrati
               ))}
             </RowGroup>
           ) : null}
+          {scope === 'personal' ? (
+            <RowGroup leadingTile>
+              <ConfigureRow
+                icon={UserRound}
+                title={t('integrations.githubIdentity.title')}
+                subtitle={t('integrations.githubIdentity.entrySubtitle')}
+                onPress={() => {
+                  pushOnce(GITHUB_IDENTITY_HREF);
+                }}
+              />
+            </RowGroup>
+          ) : null}
         </Section>
       </SettingsSearchScrollView>
       {dialog}
@@ -283,7 +302,10 @@ export function IntegrationsScreen({ organizationId, settingsTarget }: Integrati
 }
 
 /** Loading placeholder at the loaded rows' size, so the swap moves nothing. */
-function IntegrationsSkeleton({ organizationName }: Readonly<{ organizationName?: string }>) {
+function IntegrationsSkeleton({
+  organizationName,
+  showGithubIdentity,
+}: Readonly<{ organizationName?: string; showGithubIdentity: boolean }>) {
   const { t } = useTranslation();
   return (
     <View className="flex-1 bg-background">
@@ -304,7 +326,7 @@ function IntegrationsSkeleton({ organizationName }: Readonly<{ organizationName?
             <Skeleton className="h-4 w-full rounded" />
             <Skeleton className="h-4 w-2/3 rounded" />
             <RowGroup leadingTile>
-              {Array.from({ length: 5 }, (_, index) => (
+              {Array.from({ length: showGithubIdentity ? 6 : 5 }, (_, index) => (
                 <RowSkeleton key={index} tile subtitle />
               ))}
             </RowGroup>

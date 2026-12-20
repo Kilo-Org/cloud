@@ -15,6 +15,12 @@ export const PROFILE_TAB_HREF = '/(app)/(tabs)/(3_profile)' as Href;
 export const CREDIT_HISTORY_HREF = '/(app)/(tabs)/(3_profile)/credit-history' as Href;
 
 /**
+ * The personal GitHub identity screen in the Profile tab's Stack: where a
+ * person inspects, connects, and disconnects their own GitHub identity.
+ */
+export const GITHUB_IDENTITY_HREF = '/(app)/(tabs)/(3_profile)/github-identity' as Href;
+
+/**
  * The Connected services screen in the Profile tab's Stack, where a person
  * connects the GitHub or GitLab account that lists repositories. The scope
  * rides as `org`, so an empty state opened in an organization's scope lands on

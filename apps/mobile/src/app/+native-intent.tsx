@@ -285,6 +285,16 @@ export function redirectSystemPath({
     if (personalInvoicesFixture) {
       return `/(app)/(tabs)/(3_profile)/personal-invoices-fixture?state=${personalInvoicesFixture[1]}`;
     }
+    // Dev-only personal GitHub identity states
+    // (`dev/github-identity-fixture/<state>` or `?state=<state>`).
+    const githubIdentityFixture =
+      /(?:^|\/)dev\/github-identity-fixture(?:\/(connected|empty|token-form|revoked|loading|error)|[?&]state=(connected|empty|token-form|revoked|loading|error))\/?(?:[?#].*)?$/.exec(
+        path
+      );
+    if (githubIdentityFixture) {
+      const state = githubIdentityFixture[1] ?? githubIdentityFixture[2] ?? 'connected';
+      return `/(auth)/github-identity-fixture?state=${state}`;
+    }
     // Dev-only invite sheet: it navigates itself, so this returns falsy.
     if (handleOrganizationInviteMemberFixturePath(path)) {
       return null;

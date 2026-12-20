@@ -279,6 +279,8 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   // kilo-api:organizations.integrations.write
   'discord.uninstallApp': KILO_API_UTS_SCOPES.organizationsIntegrationsWrite,
   'githubApps.connectUserAuthorization': KILO_API_UTS_SCOPES.organizationsIntegrationsWrite,
+  'githubApps.disconnectUserAuthorization': KILO_API_UTS_SCOPES.organizationsIntegrationsWrite,
+  'githubApps.provideUserToken': KILO_API_UTS_SCOPES.organizationsIntegrationsWrite,
   'githubApps.uninstallApp': KILO_API_UTS_SCOPES.organizationsIntegrationsWrite,
   'gitlab.disconnect': KILO_API_UTS_SCOPES.organizationsIntegrationsWrite,
   'linear.uninstallApp': KILO_API_UTS_SCOPES.organizationsIntegrationsWrite,

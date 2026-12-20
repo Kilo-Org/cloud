@@ -18,26 +18,39 @@ const DPOP_TYPE = 'dpop+jwt';
 const MAX_PROOF_LENGTH = 4096;
 
 const Base64Url32 = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+const Base64Url48 = z.string().regex(/^[A-Za-z0-9_-]{64}$/);
 const PRIVATE_JWK_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'k', 'oth'];
 
-/** The two key types the accepted algorithms use, public members only. */
-const PublicJwkSchema = z
-  .union([
-    z.looseObject({ kty: z.literal('OKP'), crv: z.literal('Ed25519'), x: Base64Url32 }),
+/** Each proof algorithm requires its own curve and fixed-width public key coordinates. */
+const HeaderSchema = z
+  .discriminatedUnion('alg', [
     z.looseObject({
-      kty: z.literal('EC'),
-      crv: z.literal('P-256'),
-      x: Base64Url32,
-      y: Base64Url32,
+      typ: z.literal(DPOP_TYPE),
+      alg: z.literal('EdDSA'),
+      jwk: z.looseObject({ kty: z.literal('OKP'), crv: z.literal('Ed25519'), x: Base64Url32 }),
+    }),
+    z.looseObject({
+      typ: z.literal(DPOP_TYPE),
+      alg: z.literal('ES256'),
+      jwk: z.looseObject({
+        kty: z.literal('EC'),
+        crv: z.literal('P-256'),
+        x: Base64Url32,
+        y: Base64Url32,
+      }),
+    }),
+    z.looseObject({
+      typ: z.literal(DPOP_TYPE),
+      alg: z.literal('ES384'),
+      jwk: z.looseObject({
+        kty: z.literal('EC'),
+        crv: z.literal('P-384'),
+        x: Base64Url48,
+        y: Base64Url48,
+      }),
     }),
   ])
-  .refine(jwk => PRIVATE_JWK_MEMBERS.every(member => !(member in jwk)), 'a private key');
-
-const HeaderSchema = z.looseObject({
-  typ: z.literal(DPOP_TYPE),
-  alg: z.enum(UTS_DPOP_ALGORITHMS),
-  jwk: PublicJwkSchema,
-});
+  .refine(({ jwk }) => PRIVATE_JWK_MEMBERS.every(member => !(member in jwk)), 'a private key');
 
 /** RFC 9449 asks for enough entropy and warns against large values; visible ASCII, 16 to 128. */
 const ClaimsSchema = z.looseObject({
@@ -101,8 +114,8 @@ function parseProofHtu(htu: string): string | null {
 
 /**
  * Verifies the request's `DPoP` header for `method` at `url` (the endpoint's URL on the issuer
- * origin, never the request's own host). One header value only, a public Ed25519 or P-256 key in
- * the header, a valid signature, the method and URL, and an `iat` within 60 seconds of now.
+ * origin, never the request's own host). One header value only, a public Ed25519, P-256 or P-384
+ * key in the header, a valid signature, the method and URL, and an `iat` within 60 seconds of now.
  * With `nonce` set, a proof's `nonce` claim must be a live server nonce; a proof without one
  * passes unless `nonce.strict`, so clients that never read `DPoP-Nonce` keep working.
  */

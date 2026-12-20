@@ -1,5 +1,9 @@
 import type { AttestationAccess } from '../../src/attest/store';
-import { type UtsScopeEntry, utsScopeEntry } from '@kilocode/uts-contracts';
+import {
+  type UTS_DPOP_ALGORITHMS,
+  type UtsScopeEntry,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { type JWK, SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import { IdentityStoreError } from '../../src/db/client';
@@ -18,13 +22,18 @@ import { config, env, noSignInMethods } from './test-env';
 export const TOKEN_URL = `${config.endpoints.issuer}/token`;
 export const INTROSPECT_URL = `${config.endpoints.issuer}/introspect`;
 
-export type DpopKey = { privateKey: CryptoKey; jwk: JWK; thumbprint: Buffer };
+export type DpopKey = {
+  alg: (typeof UTS_DPOP_ALGORITHMS)[number];
+  privateKey: CryptoKey;
+  jwk: JWK;
+  thumbprint: Buffer;
+};
 
-export async function dpopKey(): Promise<DpopKey> {
-  const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
+export async function dpopKey(alg: DpopKey['alg'] = 'EdDSA'): Promise<DpopKey> {
+  const { publicKey, privateKey } = await generateKeyPair(alg, { extractable: true });
   const jwk = await exportJWK(publicKey);
   const thumbprint = Buffer.from(await calculateJwkThumbprint(jwk, 'sha256'), 'base64url');
-  return { privateKey, jwk, thumbprint };
+  return { alg, privateKey, jwk, thumbprint };
 }
 
 export async function dpopProof(key: DpopKey, url = TOKEN_URL): Promise<string> {
@@ -34,7 +43,7 @@ export async function dpopProof(key: DpopKey, url = TOKEN_URL): Promise<string> 
     htu: url,
     iat: Math.floor(Date.now() / 1000),
   })
-    .setProtectedHeader({ alg: 'EdDSA', typ: 'dpop+jwt', jwk: key.jwk })
+    .setProtectedHeader({ alg: key.alg, typ: 'dpop+jwt', jwk: key.jwk })
     .sign(key.privateKey);
 }
 

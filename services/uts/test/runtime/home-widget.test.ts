@@ -294,8 +294,8 @@ describe('home-widget exchange: issue', () => {
 });
 
 describe('home-widget exchange: refresh and re-exchange', () => {
-  it('refreshes the widget grant with the ordinary refresh grant, for the widget scope only', async () => {
-    const key = await dpopKey();
+  it.each(['EdDSA', 'ES256', 'ES384'] as const)('refreshes a %s widget grant', async alg => {
+    const key = await dpopKey(alg);
     const widgetGrantId = crypto.randomUUID();
     const widgetToken = firstPartyRefreshToken(widgetGrantId, randomCredential());
     const grants = fakeGrants({
@@ -317,6 +317,7 @@ describe('home-widget exchange: refresh and re-exchange', () => {
     expect(body.refresh_token).toBeUndefined();
     const refresh = grants.calls[0].input as FirstPartyRefreshInput;
     expect(refresh.grantId).toBe(widgetGrantId);
+    expect(Buffer.from(refresh.proof.jkt)).toEqual(key.thumbprint);
     const verified = await verifyAt(
       body.access_token,
       KILO_API_AUDIENCE,

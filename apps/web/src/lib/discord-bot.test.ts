@@ -5,6 +5,7 @@ import {
   kilocode_users,
   platform_integrations,
   user_auth_provider,
+  type PlatformIntegration,
   type User,
 } from '@kilocode/db/schema';
 import type OpenAI from 'openai';
@@ -12,7 +13,15 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type { BotRunInput, BotRunResult } from '@/lib/bots/core/run-bot';
 import type { RunSessionInput, RunSessionResult } from '@/lib/cloud-agent-next/run-session';
 import type { DiscordBotMessageResult } from './discord-bot';
-import type { DiscordEventContext } from './discord-bot/discord-channel-context';
+import type {
+  DiscordConversationContext,
+  DiscordEventContext,
+} from './discord-bot/discord-channel-context';
+import type { Owner } from '@/lib/integrations/core/types';
+import type * as DiscordServiceModule from '@/lib/integrations/discord-service';
+import type * as DiscordAuthModule from '@/lib/discord/auth';
+import type * as GitHubRepositoryContextModule from '@/lib/slack-bot/github-repository-context';
+import type { GitHubRepositoryContext } from '@/lib/slack-bot/github-repository-context';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -33,14 +42,14 @@ const mockGetGitHubTokenForOrganization = jest.fn<() => Promise<string | undefin
 let mockDiscordContextForPrompt = '';
 const mockBotCloudAgentToken = jest.fn<(input: unknown) => Promise<string | null>>();
 const mockDiscordBotConsentUrl = jest.fn<(input: unknown) => Promise<string>>();
-type GetModelFn = typeof import('@/lib/integrations/discord-service').getModel;
-type GetDiscordBotAuthTokenFn = typeof import('@/lib/discord/auth').getDiscordBotAuthTokenForOwner;
-type GetGitHubRepositoryContextFn =
-  typeof import('@/lib/slack-bot/github-repository-context').getGitHubRepositoryContext;
-const mockGetModel = jest.fn<GetModelFn>();
-const mockGetDiscordBotAuthTokenForOwner = jest.fn<GetDiscordBotAuthTokenFn>();
-const mockGetGitHubRepositoryContext = jest.fn<GetGitHubRepositoryContextFn>();
-const mockGetDiscordConversationContext = jest.fn<() => Promise<unknown>>();
+const mockGetModel =
+  jest.fn<(owner: Owner, installation?: PlatformIntegration | null) => Promise<string | null>>();
+const mockGetDiscordBotAuthTokenForOwner =
+  jest.fn<(owner: Owner) => Promise<{ authToken: string; userId: string } | { error: string }>>();
+const mockGetGitHubRepositoryContext =
+  jest.fn<(owner: Owner, purpose?: 'workflow' | 'agent') => Promise<GitHubRepositoryContext>>();
+const mockGetDiscordConversationContext =
+  jest.fn<(context: DiscordEventContext) => Promise<DiscordConversationContext>>();
 
 // Factories delegate through lazy wrappers so the hoisted `jest.mock` calls do
 // not read the mock constants before this module initializes them.
@@ -49,40 +58,38 @@ jest.mock('@/lib/bots/core/run-bot', () => ({
 }));
 
 jest.mock('@/lib/discord-bot/discord-channel-context', () => ({
-  getDiscordConversationContext: () => mockGetDiscordConversationContext(),
+  getDiscordConversationContext: (context: DiscordEventContext) =>
+    mockGetDiscordConversationContext(context),
   formatDiscordConversationContextForPrompt: () => mockDiscordContextForPrompt,
 }));
 
 jest.mock('@/lib/integrations/discord-service', () => {
-  const actual = jest.requireActual<typeof import('@/lib/integrations/discord-service')>(
+  const actual = jest.requireActual<typeof DiscordServiceModule>(
     '@/lib/integrations/discord-service'
   );
   return {
     ...actual,
-    getModel: (owner: Parameters<GetModelFn>[0], installation?: Parameters<GetModelFn>[1]) =>
+    getModel: (owner: Owner, installation?: PlatformIntegration | null) =>
       mockGetModel(owner, installation),
   };
 });
 
 jest.mock('@/lib/discord/auth', () => {
-  const actual = jest.requireActual<typeof import('@/lib/discord/auth')>('@/lib/discord/auth');
+  const actual = jest.requireActual<typeof DiscordAuthModule>('@/lib/discord/auth');
   return {
     ...actual,
-    getDiscordBotAuthTokenForOwner: (owner: Parameters<GetDiscordBotAuthTokenFn>[0]) =>
-      mockGetDiscordBotAuthTokenForOwner(owner),
+    getDiscordBotAuthTokenForOwner: (owner: Owner) => mockGetDiscordBotAuthTokenForOwner(owner),
   };
 });
 
 jest.mock('@/lib/slack-bot/github-repository-context', () => {
-  const actual = jest.requireActual<typeof import('@/lib/slack-bot/github-repository-context')>(
+  const actual = jest.requireActual<typeof GitHubRepositoryContextModule>(
     '@/lib/slack-bot/github-repository-context'
   );
   return {
     ...actual,
-    getGitHubRepositoryContext: (
-      owner: Parameters<GetGitHubRepositoryContextFn>[0],
-      purpose?: Parameters<GetGitHubRepositoryContextFn>[1]
-    ) => mockGetGitHubRepositoryContext(owner, purpose),
+    getGitHubRepositoryContext: (owner: Owner, purpose?: 'workflow' | 'agent') =>
+      mockGetGitHubRepositoryContext(owner, purpose),
   };
 });
 
@@ -111,14 +118,13 @@ jest.mock('@/lib/discord-bot/discord-bot-consent', () => ({
   discordBotConsentUrl: (input: unknown) => mockDiscordBotConsentUrl(input),
 }));
 
-const actualDiscordService = jest.requireActual<
-  typeof import('@/lib/integrations/discord-service')
->('@/lib/integrations/discord-service');
-const actualDiscordAuth =
-  jest.requireActual<typeof import('@/lib/discord/auth')>('@/lib/discord/auth');
-const actualGitHubRepositoryContext = jest.requireActual<
-  typeof import('@/lib/slack-bot/github-repository-context')
->('@/lib/slack-bot/github-repository-context');
+const actualDiscordService = jest.requireActual<typeof DiscordServiceModule>(
+  '@/lib/integrations/discord-service'
+);
+const actualDiscordAuth = jest.requireActual<typeof DiscordAuthModule>('@/lib/discord/auth');
+const actualGitHubRepositoryContext = jest.requireActual<typeof GitHubRepositoryContextModule>(
+  '@/lib/slack-bot/github-repository-context'
+);
 
 const CONNECTED_REPOSITORY = 'kilo-test/connected-repo';
 const UNCONNECTED_REPOSITORY = 'kilo-test/unlisted-repo';
@@ -234,7 +240,11 @@ describe('processDiscordBotMessage session start authorization', () => {
     mockGetGitHubRepositoryContext.mockImplementation((owner, purpose) =>
       actualGitHubRepositoryContext.getGitHubRepositoryContext(owner, purpose)
     );
-    mockGetDiscordConversationContext.mockResolvedValue({});
+    mockGetDiscordConversationContext.mockResolvedValue({
+      channel: null,
+      recentMessages: [],
+      errors: [],
+    });
     mockRunBot.mockImplementation(async input => {
       if ((input.tools ?? []).length === 0) {
         return { response: 'Here is an answer.', toolCallsMade: [] };
@@ -644,79 +654,88 @@ describe('processDiscordBotMessage session start authorization', () => {
     expect(result.cloudAgentSessionId).toBeUndefined();
   });
 
-  it('starts the post-authorization lookups concurrently and reuses the loaded installation', async () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+      resolve = resolvePromise;
+      reject = rejectPromise;
+    });
+    return { promise, resolve, reject };
+  }
+
+  it('resolves model and auth before starting the post-authorization lookups concurrently', async () => {
     const discordUserId = nextSnowflake();
     await linkDiscordAccount(installationOwner.id, discordUserId);
 
-    type PendingLookup = {
-      label: string;
-      value: unknown;
-      resolve: (value: unknown) => void;
-      reject: (error: Error) => void;
-    };
-    const pending: PendingLookup[] = [];
-    let timeoutId: ReturnType<typeof setTimeout> | undefined;
-
-    function barrier<T>(label: string, value: T): Promise<T> {
-      return new Promise<T>((resolve, reject) => {
-        pending.push({
-          label,
-          value,
-          resolve: resolved => resolve(resolved as T),
-          reject,
-        });
-        if (pending.length === 4) {
-          if (timeoutId) clearTimeout(timeoutId);
-          for (const entry of pending) entry.resolve(entry.value);
-        } else if (!timeoutId) {
-          timeoutId = setTimeout(() => {
-            for (const entry of pending) {
-              entry.reject(
-                new Error(
-                  `Lookup ${entry.label} did not start concurrently (${pending.length} started)`
-                )
-              );
-            }
-          }, 100);
-        }
-      });
-    }
+    const modelStarted = deferred<void>();
+    const modelGate = deferred<string | null>();
+    const authStarted = deferred<void>();
+    const authGate = deferred<{ authToken: string; userId: string } | { error: string }>();
+    const conversationGate = deferred<{
+      channel: null;
+      recentMessages: never[];
+      errors: never[];
+    }>();
+    const repositoryGate = deferred<{ repositories: null }>();
+    const postAuthorizationLookupsStarted = deferred<void>();
+    let postAuthorizationLookupCount = 0;
 
     mockGetModel.mockImplementation((_owner, installation) => {
       expect(installation).toBeDefined();
-      return barrier('model', 'fake-deterministic');
+      modelStarted.resolve();
+      return modelGate.promise;
     });
-    mockGetDiscordBotAuthTokenForOwner.mockImplementation(() =>
-      barrier('auth', { authToken: 'token', userId: installationOwner.id })
-    );
-    mockGetDiscordConversationContext.mockImplementation(() =>
-      barrier('conversation', { channel: null, recentMessages: [], errors: [] })
-    );
-    mockGetGitHubRepositoryContext.mockImplementation(() =>
-      barrier('repository', { repositories: [] })
-    );
+    mockGetDiscordBotAuthTokenForOwner.mockImplementation(() => {
+      authStarted.resolve();
+      return authGate.promise;
+    });
+    mockGetDiscordConversationContext.mockImplementation(() => {
+      postAuthorizationLookupCount += 1;
+      if (postAuthorizationLookupCount === 2) postAuthorizationLookupsStarted.resolve();
+      return conversationGate.promise;
+    });
+    mockGetGitHubRepositoryContext.mockImplementation(() => {
+      postAuthorizationLookupCount += 1;
+      if (postAuthorizationLookupCount === 2) postAuthorizationLookupsStarted.resolve();
+      return repositoryGate.promise;
+    });
 
-    const result = await processDiscordBotMessage(
+    const pendingResult = processDiscordBotMessage(
       `Change something in ${CONNECTED_REPOSITORY}`,
       guildId,
       eventContext(discordUserId)
     );
 
-    expect(pending.map(entry => entry.label).sort()).toEqual([
-      'auth',
-      'conversation',
-      'model',
-      'repository',
-    ]);
+    await modelStarted.promise;
+    expect(mockGetDiscordBotAuthTokenForOwner).not.toHaveBeenCalled();
+    expect(mockGetDiscordConversationContext).not.toHaveBeenCalled();
+    expect(mockGetGitHubRepositoryContext).not.toHaveBeenCalled();
+
+    modelGate.resolve('fake-deterministic');
+
+    await authStarted.promise;
+    expect(mockGetDiscordConversationContext).not.toHaveBeenCalled();
+    expect(mockGetGitHubRepositoryContext).not.toHaveBeenCalled();
+
+    authGate.resolve({ authToken: 'token', userId: installationOwner.id });
+
+    await postAuthorizationLookupsStarted.promise;
+    expect(mockGetDiscordConversationContext).toHaveBeenCalledTimes(1);
+    expect(mockGetGitHubRepositoryContext).toHaveBeenCalledTimes(1);
+
+    conversationGate.resolve({ channel: null, recentMessages: [], errors: [] });
+    repositoryGate.resolve({ repositories: null });
+
+    const result = await pendingResult;
     expect(mockGetModel).toHaveBeenCalledWith(
       { type: 'user', id: installationOwner.id },
-      expect.anything()
+      result.installation
     );
-    expect(mockGetModel.mock.calls[0]?.[1]).toBe(result.installation);
     expect(result.response).toBe('The session finished.');
   });
 
-  it('reports a missing model ahead of an auth error without running the bot', async () => {
+  it('does not authenticate when no model is configured', async () => {
     const discordUserId = nextSnowflake();
     await linkDiscordAccount(installationOwner.id, discordUserId);
     mockGetModel.mockResolvedValue(null);
@@ -730,10 +749,13 @@ describe('processDiscordBotMessage session start authorization', () => {
 
     expect(result.error).toBe('No model configured');
     expect(result.response).toContain('No AI model is configured');
+    expect(mockGetDiscordBotAuthTokenForOwner).not.toHaveBeenCalled();
+    expect(mockGetDiscordConversationContext).not.toHaveBeenCalled();
+    expect(mockGetGitHubRepositoryContext).not.toHaveBeenCalled();
     expect(mockRunBot).not.toHaveBeenCalled();
   });
 
-  it('reports an auth error without running the bot', async () => {
+  it('does not load post-authorization context when auth fails', async () => {
     const discordUserId = nextSnowflake();
     await linkDiscordAccount(installationOwner.id, discordUserId);
     mockGetDiscordBotAuthTokenForOwner.mockResolvedValue({ error: 'auth failed' });
@@ -746,6 +768,8 @@ describe('processDiscordBotMessage session start authorization', () => {
 
     expect(result.error).toBe('auth failed');
     expect(result.response).toBe('Error: auth failed');
+    expect(mockGetDiscordConversationContext).not.toHaveBeenCalled();
+    expect(mockGetGitHubRepositoryContext).not.toHaveBeenCalled();
     expect(mockRunBot).not.toHaveBeenCalled();
   });
 });

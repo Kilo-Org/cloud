@@ -3,7 +3,7 @@ import 'server-only';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { addDays } from 'date-fns';
-import { and, eq, inArray, isNotNull, ne, notInArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, notInArray, sql } from 'drizzle-orm';
 import pLimit from 'p-limit';
 
 import type { CodingPlanInventoryCredentialEnvelope } from '@kilocode/db/schema-types';
@@ -23,15 +23,16 @@ import {
   sealCodingPlanInventoryCredential,
 } from '@/lib/coding-plans/inventory-credential-encryption';
 import {
+  type InventoryCredentialValidator,
+  prepareCredentialReplacement,
+} from '@/lib/coding-plans/credential-replacement-preflight';
+import {
   getCodingPlanValidationResult,
-  type CodingPlanCredentialValidationInput,
-  type CodingPlanCredentialValidationResult,
   validateCodingPlanCredential,
 } from '@/lib/coding-plans/inventory-validation';
 import {
   getCodingPlanPrice,
   isCodingPlanDisabledForNewSignups,
-  isCodingPlanId,
   type CodingPlanId,
 } from '@/lib/coding-plans/pricing';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
@@ -832,10 +833,6 @@ export async function reassignSubscriptionCredential(
   }
 }
 
-type InventoryCredentialValidator = (
-  input: CodingPlanCredentialValidationInput
-) => Promise<CodingPlanCredentialValidationResult | boolean>;
-
 type InventoryUploadOptions = {
   validateCredential?: InventoryCredentialValidator;
 };
@@ -1241,87 +1238,14 @@ export async function replaceInventoryCredential(
   adminUserId: string,
   options: InventoryReplacementOptions = {}
 ): Promise<void> {
-  const fingerprintKey = await readServerSecret('BYOK_ENCRYPTION_KEY');
-  if (!fingerprintKey) {
-    throw inventoryReplacementError('BYOK encryption is not configured');
-  }
-
-  const [credential] = await db
-    .select({
-      planId: coding_plan_key_inventory.plan_id,
-      providerId: coding_plan_key_inventory.provider_id,
-      upstreamPlanId: coding_plan_key_inventory.upstream_plan_id,
-      upstreamUsageId: coding_plan_key_inventory.upstream_usage_id,
-      credentialFingerprint: coding_plan_key_inventory.credential_fingerprint,
-      status: coding_plan_key_inventory.status,
-    })
-    .from(coding_plan_key_inventory)
-    .where(
-      and(
-        eq(coding_plan_key_inventory.id, inventoryKeyId),
-        inArray(coding_plan_key_inventory.status, ['available', 'assigned'])
-      )
-    )
-    .limit(1);
-  if (!credential) {
-    throw inventoryReplacementError('Credential is not eligible for replacement.');
-  }
-  if (!isCodingPlanId(credential.planId)) {
-    throw inventoryReplacementError('Credential has an unsupported Coding Plan ID.');
-  }
-  const plan = getCodingPlanPrice(credential.planId);
-  if (!plan || plan.providerId !== credential.providerId) {
-    throw inventoryReplacementError('Credential has an unsupported Coding Plan provider.');
-  }
-  const normalizedApiKey = apiKey.trim();
-  if (!normalizedApiKey) {
-    throw inventoryReplacementError(`A replacement ${plan.providerName} API key is required.`);
-  }
-  const replacementFingerprint = codingPlanCredentialFingerprint(fingerprintKey, normalizedApiKey);
-  if (replacementFingerprint === credential.credentialFingerprint) {
-    throw inventoryReplacementError(
-      `Replacement ${plan.providerName} credential must be different from the current credential.`
-    );
-  }
-
-  const [duplicateCredential] = await db
-    .select({ id: coding_plan_key_inventory.id })
-    .from(coding_plan_key_inventory)
-    .where(
-      and(
-        eq(coding_plan_key_inventory.credential_fingerprint, replacementFingerprint),
-        ne(coding_plan_key_inventory.id, inventoryKeyId)
-      )
-    )
-    .limit(1);
-  if (duplicateCredential) {
-    throw inventoryReplacementError(
-      `Replacement ${plan.providerName} credential is already present in inventory.`
-    );
-  }
-
-  const validateCredential = options.validateCredential ?? validateCodingPlanCredential;
-  const validationResult = getCodingPlanValidationResult(
-    await validateCredential({
-      apiKey: normalizedApiKey,
-      planId: credential.planId,
-      providerId: plan.providerId,
-      upstreamPlanId: credential.upstreamPlanId,
-    })
-  );
-  if (
-    !validationResult.valid ||
-    (plan.providerId === 'byteplus-coding' && !validationResult.upstreamUsageId)
-  ) {
-    throw inventoryReplacementError(
-      `Replacement ${plan.providerName} credential failed validation. Confirm plan access and supported model behavior, then try again.`
-    );
-  }
-
-  const nextUpstreamUsageId =
-    plan.providerId === 'byteplus-coding'
-      ? validationResult.upstreamUsageId
-      : credential.upstreamUsageId;
+  const { credential, normalizedApiKey, replacementFingerprint, nextUpstreamUsageId } =
+    await prepareCredentialReplacement({
+      inventoryKeyId,
+      apiKey,
+      allowedStatuses: ['available', 'assigned'],
+      error: inventoryReplacementError,
+      validateCredential: options.validateCredential,
+    });
 
   // Each installed key binds its data key to its own row id. The requests carry no
   // plaintext, so they are issued before the transaction to keep the network calls from

@@ -1,6 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Validator, type Schema } from '@cfworker/json-schema';
 import { SignJWT } from 'jose';
+import type * as ZodModule from 'zod';
+
+const zodCounters = vi.hoisted(() => ({ toJSONSchema: 0 }));
+
+vi.mock('zod', async importOriginal => {
+  const actual = await importOriginal<typeof ZodModule>();
+  const original = actual.z;
+  const z = new Proxy(original, {
+    get(target, property) {
+      if (property === 'toJSONSchema') {
+        return (...args: Parameters<typeof original.toJSONSchema>) => {
+          zodCounters.toJSONSchema += 1;
+          return original.toJSONSchema(...args);
+        };
+      }
+      return Reflect.get(target, property, target);
+    },
+  });
+  return { ...actual, z };
+});
 import {
   CloudAgentAuthoritySchema,
   cloudAgentAuthorityInputSchema,
@@ -70,7 +90,10 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date(now * 1000));
 });
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 describe('scoped folder authority', () => {
   const worktreeId = 'worktree_33333333-3333-4333-8333-333333333333';
@@ -1218,6 +1241,67 @@ describe('organization binding parity', () => {
       }
     }
   );
+});
+
+describe('precomputed cloud agent authority contracts', () => {
+  const setupScope: CloudAgentAuthority = {
+    ...scope,
+    environmentSetup: {
+      runId: '66666666-6666-4666-8666-666666666666',
+      environmentId: '77777777-7777-4777-8777-777777777777',
+    },
+  };
+
+  it('reuses precomputed schemas instead of rebuilding them on hot paths', () => {
+    const schemaBuilds = zodCounters.toJSONSchema;
+    expect(cloudAgentAuthorityProcedures(scope)).toContain('cloudAgentNext.prepareSession');
+    validateCloudAgentAuthorityRequest(scope, 'cloudAgentNext.prepareSession', launch);
+    validateCloudAgentAuthorityRequest(scope, 'models.list', {});
+    validateCloudAgentAuthorityRequest(scope, 'cloudEnvironments.list', {
+      repository: { platform: 'github', fullName: 'acme/repo' },
+    });
+    cloudAgentAuthorityInputSchema(scope, 'models.list');
+    cloudAgentAuthorityInputSchema(scope, 'cloudEnvironments.list');
+    cloudAgentAuthorityInputSchema(scope, 'cloudAgentNext.prepareSession');
+    cloudAgentAuthorityInputSchema(scope, 'cloudAgentNext.getSession');
+    cloudAgentAuthorityInputSchema(scope, 'workspaceFolders.moveWorktree');
+    cloudAgentAuthorityInputSchema(setupScope, 'cloudEnvironments.setupRuns.agent.updateDraft');
+    expect(zodCounters.toJSONSchema).toBe(schemaBuilds);
+  });
+
+  it('returns isolated procedure lists and advertised schemas', () => {
+    const procedures = cloudAgentAuthorityProcedures(scope);
+    procedures.push('cloudAgentNext.injected');
+    expect(cloudAgentAuthorityProcedures(scope)).not.toContain('cloudAgentNext.injected');
+
+    const organizationAuthority = { ...scope, organizationId };
+    const schema = cloudAgentAuthorityInputSchema(
+      organizationAuthority,
+      'workspaceFolders.moveWorktree'
+    );
+    const properties = schema.properties as Record<string, Record<string, unknown>>;
+    properties.organizationId.const = 'tampered';
+    expect(
+      cloudAgentAuthorityInputSchema(organizationAuthority, 'workspaceFolders.moveWorktree')
+    ).toMatchObject({ properties: { organizationId: { const: organizationId } } });
+  });
+
+  it('rejects mismatched organization and environment setup run bindings', () => {
+    expect(() =>
+      validateCloudAgentAuthorityRequest(
+        { ...scope, organizationId },
+        'organizations.cloudAgentNext.prepareSession',
+        { ...launch, organizationId: '33333333-3333-4333-8333-333333333333' }
+      )
+    ).toThrow('Cloud Agent launch exceeds its authority');
+    expect(() =>
+      validateCloudAgentAuthorityRequest(
+        setupScope,
+        'cloudEnvironments.setupRuns.agent.updateDraft',
+        { runId: '88888888-8888-4888-8888-888888888888', expectedRevision: 1 }
+      )
+    ).toThrow();
+  });
 });
 
 describe('environment setup advertised input', () => {

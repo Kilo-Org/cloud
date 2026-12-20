@@ -33,6 +33,28 @@ export function revokeSigningKeyInput(
   return { kid, reason };
 }
 
+export type SigningKeyPageAccess = 'error' | 'loading' | 'denied' | 'ready';
+
+export function signingKeyPageAccess(permissions: {
+  isError: boolean;
+  isPermissionResolved: boolean;
+  isSuperadmin: boolean;
+}): SigningKeyPageAccess {
+  if (permissions.isError) return 'error';
+  if (!permissions.isPermissionResolved) return 'loading';
+  if (!permissions.isSuperadmin) return 'denied';
+  return 'ready';
+}
+
+export function canSubmitSigningKeyRevoke(state: {
+  isSuperadmin: boolean;
+  isPending: boolean;
+  stepUpRequired: boolean;
+  reauthRequired: boolean;
+}): boolean {
+  return state.isSuperadmin && !state.isPending && !state.stepUpRequired && !state.reauthRequired;
+}
+
 export default function AdminSigningKeysPage() {
   const trpc = useTRPC();
   const permissions = useAdminPermissions();
@@ -81,7 +103,42 @@ export default function AdminSigningKeysPage() {
     revoke.mutate(input);
   }
 
-  if (permissions.isPermissionResolved && !permissions.isSuperadmin) {
+  const access = signingKeyPageAccess(permissions);
+
+  if (access === 'error') {
+    return (
+      <div className="p-6 max-w-4xl space-y-4">
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <ShieldAlert className="h-5 w-5 text-destructive" />
+              Could not verify admin permissions
+            </CardTitle>
+            <CardDescription>The permission check request failed.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <Button variant="outline" size="sm" onClick={() => void permissions.refetch()}>
+              Retry
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  if (access === 'loading') {
+    return (
+      <div className="p-6 max-w-4xl space-y-4">
+        <Card>
+          <CardContent className="text-muted-foreground py-8 text-center text-sm">
+            Checking admin permissions...
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  if (access === 'denied') {
     return (
       <div className="p-6 max-w-4xl space-y-4">
         <Card>
@@ -100,7 +157,12 @@ export default function AdminSigningKeysPage() {
   }
 
   const isStepUpError = stepUpRequired || reauthRequired;
-  const canSubmit = permissions.isSuperadmin && !revoke.isPending && !reauthRequired;
+  const canSubmit = canSubmitSigningKeyRevoke({
+    isSuperadmin: permissions.isSuperadmin,
+    isPending: revoke.isPending,
+    stepUpRequired,
+    reauthRequired,
+  });
 
   return (
     <AdminPage

@@ -9,7 +9,7 @@ jest.mock('@/components/admin/step-up/StepUpSignInAgainButton', () => ({
 }));
 jest.mock('sonner', () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 
-import { revokeSigningKeyInput } from './page';
+import { canSubmitSigningKeyRevoke, revokeSigningKeyInput, signingKeyPageAccess } from './page';
 
 const KID = `uts-token-03-${'A'.repeat(43)}`;
 
@@ -31,5 +31,36 @@ describe('revokeSigningKeyInput', () => {
     ] as const) {
       expect(revokeSigningKeyInput(kid, reason)).toBeNull();
     }
+  });
+});
+
+describe('signingKeyPageAccess', () => {
+  it('surfaces a permission check failure as an error state distinct from loading', () => {
+    expect(
+      signingKeyPageAccess({ isError: true, isPermissionResolved: false, isSuperadmin: false })
+    ).toBe('error');
+    expect(
+      signingKeyPageAccess({ isError: false, isPermissionResolved: false, isSuperadmin: false })
+    ).toBe('loading');
+    expect(
+      signingKeyPageAccess({ isError: false, isPermissionResolved: true, isSuperadmin: false })
+    ).toBe('denied');
+    expect(
+      signingKeyPageAccess({ isError: false, isPermissionResolved: true, isSuperadmin: true })
+    ).toBe('ready');
+  });
+});
+
+describe('canSubmitSigningKeyRevoke', () => {
+  it('blocks submission while step-up or re-authentication is required', () => {
+    const base = {
+      isSuperadmin: true,
+      isPending: false,
+      stepUpRequired: false,
+      reauthRequired: false,
+    };
+    expect(canSubmitSigningKeyRevoke(base)).toBe(true);
+    expect(canSubmitSigningKeyRevoke({ ...base, stepUpRequired: true })).toBe(false);
+    expect(canSubmitSigningKeyRevoke({ ...base, reauthRequired: true })).toBe(false);
   });
 });

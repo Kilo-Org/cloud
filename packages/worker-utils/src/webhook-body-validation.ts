@@ -258,6 +258,21 @@ const storedSchemaCache = new Map<string, StoredSchemaCacheEntry>();
 const MAX_CACHE_KEY_NODES = 2048;
 const MAX_CACHE_KEY_DEPTH = 32;
 
+// JSON.stringify calls a `toJSON` method when one exists anywhere on the value. Inspect property
+// descriptors instead of reading it, so a schema accessor is never invoked while keying the cache
+// and any accessor is treated conservatively as potentially callable.
+function mayHaveCallableToJSON(value: object): boolean {
+  if (!('toJSON' in value)) return false;
+  for (let current: object | null = value; current !== null;) {
+    const descriptor = Object.getOwnPropertyDescriptor(current, 'toJSON');
+    if (descriptor !== undefined) {
+      return !('value' in descriptor) || typeof descriptor.value === 'function';
+    }
+    current = Reflect.getPrototypeOf(current);
+  }
+  return false;
+}
+
 function strictJsonValueKey(
   value: unknown,
   active: Set<object>,
@@ -272,7 +287,7 @@ function strictJsonValueKey(
   const object = value as Record<string, unknown>;
   if (active.has(object)) return null;
   if (Array.isArray(value)) {
-    if (typeof object.toJSON === 'function') return null;
+    if (mayHaveCallableToJSON(value)) return null;
     active.add(object);
     try {
       const keys = Object.keys(value);
@@ -295,7 +310,7 @@ function strictJsonValueKey(
   }
   const prototype: unknown = Object.getPrototypeOf(value);
   if (prototype !== Object.prototype && prototype !== null) return null; // boxed primitives, etc.
-  if (typeof object.toJSON === 'function') return null;
+  if (mayHaveCallableToJSON(value)) return null;
   if (
     Object.getOwnPropertySymbols(value).some(sym =>
       Object.prototype.propertyIsEnumerable.call(value, sym)

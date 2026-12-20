@@ -393,6 +393,36 @@ describe('schema cache and in-place payload normalization', () => {
     expect(() => parseStoredWebhookBodySchema({ type: 'made-up' })).toThrow();
   });
 
+  it('expires cached stored schemas after the TTL', () => {
+    vi.useFakeTimers();
+    const stored = { type: 'string' };
+    const first = parseStoredWebhookBodySchema(stored);
+    expect(parseStoredWebhookBodySchema(stored)).toBe(first);
+    vi.advanceTimersByTime(24 * 60 * 60 * 1000);
+    expect(parseStoredWebhookBodySchema(stored)).not.toBe(first);
+  });
+
+  it('bounds the stored schema cache with LRU eviction', () => {
+    const storedFor = (index: number) => ({ type: 'string', title: `stored-${index}` });
+    const parsed: unknown[] = [];
+    for (let index = 0; index < 64; index++) {
+      parsed.push(parseStoredWebhookBodySchema(storedFor(index)));
+    }
+    const refreshed = parseStoredWebhookBodySchema(storedFor(0));
+    expect(refreshed).toBe(parsed[0]);
+    parseStoredWebhookBodySchema(storedFor(64));
+    expect(parseStoredWebhookBodySchema(storedFor(0))).toBe(refreshed);
+    expect(parseStoredWebhookBodySchema(storedFor(1))).not.toBe(parsed[1]);
+  });
+
+  it('invalidates cached stored schemas explicitly', () => {
+    const stored = { type: 'string' };
+    const first = parseStoredWebhookBodySchema(stored);
+    expect(parseStoredWebhookBodySchema(stored)).toBe(first);
+    invalidateWebhookBodySchemaCache();
+    expect(parseStoredWebhookBodySchema(stored)).not.toBe(first);
+  });
+
   it('does not let invalid schema values collide with cached valid entries', () => {
     parseStoredWebhookBodySchema({ type: 'string' });
     parseStoredWebhookBodySchema({ const: null });
@@ -419,6 +449,52 @@ describe('schema cache and in-place payload normalization', () => {
     setPrototypeOf.mockClear();
     expect(validateWebhookBody(valid, '"ok"')).toEqual({ valid: true });
     expect(setPrototypeOf).not.toHaveBeenCalled();
+  });
+
+  it('never invokes schema toJSON accessors while computing cache keys', () => {
+    let reads = 0;
+    const schema: Record<string, unknown> = { type: 'string' };
+    Object.defineProperty(schema, 'toJSON', {
+      get() {
+        reads++;
+        return undefined;
+      },
+    });
+    expect(validateWebhookBody(schema, '"ok"')).toEqual({ valid: true });
+    expect(validateWebhookBody(schema, '"ok"')).toEqual({ valid: true });
+
+    const enumSchema: Record<string, unknown> = { type: 'string', enum: ['ok'] };
+    Object.defineProperty(enumSchema['enum'], 'toJSON', {
+      get() {
+        reads++;
+        return undefined;
+      },
+    });
+    expect(validateWebhookBody(enumSchema, '"ok"')).toEqual({ valid: true });
+    expect(reads).toBe(0);
+  });
+
+  it('does not reuse cached validators for schemas with non-enumerable toJSON', () => {
+    const setPrototypeOf = vi.spyOn(Object, 'setPrototypeOf');
+
+    expect(validateWebhookBody({ type: 'string' }, '"ok"')).toEqual({ valid: true });
+    const objectWithToJSON = { type: 'string' };
+    Object.defineProperty(objectWithToJSON, 'toJSON', { value: () => objectWithToJSON });
+    setPrototypeOf.mockClear();
+    expect(validateWebhookBody(objectWithToJSON, '"ok"')).toEqual({ valid: true });
+    expect(setPrototypeOf).toHaveBeenCalled();
+
+    invalidateWebhookBodySchemaCache();
+    expect(validateWebhookBody({ type: 'string', enum: ['ok'] }, '"ok"')).toEqual({
+      valid: true,
+    });
+    const enumWithToJSON: unknown[] = ['ok'];
+    Object.defineProperty(enumWithToJSON, 'toJSON', { value: () => ['other'] });
+    setPrototypeOf.mockClear();
+    expect(validateWebhookBody({ type: 'string', enum: enumWithToJSON }, '"ok"')).toEqual({
+      valid: true,
+    });
+    expect(setPrototypeOf).toHaveBeenCalled();
   });
 
   it('does not mutate caller-supplied schema objects', () => {

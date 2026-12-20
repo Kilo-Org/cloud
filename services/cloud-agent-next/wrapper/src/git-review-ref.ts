@@ -6,7 +6,12 @@ import type {
 import { redactSecrets } from './redact-output.js';
 import { type ExecResult, type ProcessOptions, type ProcessOutputStream } from './utils.js';
 import { type WrapperBootstrapError, workspaceBootstrapError } from './bootstrap-error.js';
-import { gitFailureDetail, gitOperationError, type GitRouteClass } from './git-errors.js';
+import {
+  gitFailureDetail,
+  gitOperationError,
+  isMissingRemoteRef,
+  type GitRouteClass,
+} from './git-errors.js';
 
 const LONG_GIT_COMMAND_INACTIVITY_TIMEOUT_MS = 120_000;
 const LONG_GIT_COMMAND_HARD_TIMEOUT_MS = 300_000;
@@ -26,8 +31,6 @@ const FULL_COMMIT_SHA_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 const GITHUB_PULL_REF_PATTERN = /^refs\/pull\/\d+\/head$/;
 const GITLAB_MR_REF_PATTERN = /^refs\/merge-requests\/\d+\/head$/;
-const MISSING_REMOTE_REF_PATTERN =
-  /(?:couldn['’]t|could not|cannot|can't|unable to) find remote ref|remote ref .*?(?:not found|does not exist)/i;
 
 type GitRunner = (args: string[], opts?: ProcessOptions) => Promise<ExecResult>;
 
@@ -259,10 +262,6 @@ async function probeReviewCheckout(
 
 function monotonicMs(): number {
   return performance.now();
-}
-
-function isMissingRemoteRef(result: ExecResult): boolean {
-  return MISSING_REMOTE_REF_PATTERN.test(result.stderr);
 }
 
 function missingReviewRefError(

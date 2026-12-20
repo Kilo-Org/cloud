@@ -4,6 +4,7 @@ import {
   GIT_FAILURE_PROVENANCE_MAX_LENGTH,
   formatGitFailureProvenance,
   gitOperationError,
+  isMissingRemoteRef,
 } from './git-errors.js';
 import type { ExecResult } from './utils.js';
 
@@ -408,6 +409,31 @@ describe('gitOperationError provenance', () => {
 
     expect(error.gitFailure).toContain(` termination=${expected}`);
     expect(error.gitFailure).not.toContain('unrelated classification output');
+  });
+
+  it.each([
+    ["fatal: couldn't find remote ref feature", 128],
+    ['fatal: could not find remote ref feature', 128],
+    ['fatal: cannot find remote ref feature', 128],
+    ["fatal: can't find remote ref feature", 128],
+    ['fatal: unable to find remote ref feature', 128],
+    ['fatal: no such remote ref refs/heads/feature', 128],
+    ['fatal: remote ref refs/heads/feature not found', 128],
+    ['fatal: remote ref refs/heads/feature does not exist', 128],
+    ["error: couldn't find remote ref refs/pull/1/head", 1],
+  ])('treats a missing remote ref refusal as missing: %s', (output, exitCode) => {
+    expect(isMissingRemoteRef({ stdout: '', stderr: output, exitCode })).toBe(true);
+    expect(isMissingRemoteRef({ stdout: output, stderr: '', exitCode })).toBe(true);
+  });
+
+  it.each([
+    '',
+    'fatal: Authentication failed for https://github.com/acme/private-repo.git/',
+    'error: RPC failed; curl 56 Recv failure: Connection was reset',
+    'fatal: the remote end hung up unexpectedly',
+  ])('does not classify an unrelated fetch failure as a missing remote ref: %s', output => {
+    expect(isMissingRemoteRef({ stdout: output, stderr: '', exitCode: 128 })).toBe(false);
+    expect(isMissingRemoteRef({ stdout: '', stderr: output, exitCode: 128 })).toBe(false);
   });
 
   it('bounds every allowlisted field combination', () => {

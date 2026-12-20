@@ -667,6 +667,14 @@ const restEntries: PrivilegedInventoryEntry[] = [
     target: 'organization',
   },
   {
+    id: 'rest.kiloclaw',
+    surface: 'rest',
+    route: '/api/kiloclaw*',
+    read: 'support_read',
+    write: 'support_write',
+    target: 'organization',
+  },
+  {
     id: 'rest.internal',
     surface: 'rest',
     route: '/api/internal*',

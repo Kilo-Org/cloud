@@ -23,7 +23,6 @@ export type KiloClawSecretSealer = {
   channel(field: string, value: string): Promise<AnyEncryptedEnvelope>;
   /** An `encryptedSecrets` entry, keyed by container env var name. */
   envVar(envVarName: string, value: string): Promise<AnyEncryptedEnvelope>;
-  googleTarball(value: string): Promise<AnyEncryptedEnvelope>;
 };
 
 /**
@@ -81,14 +80,8 @@ export function kiloClawSecretSealer(
   kms: WebKmsEnvelopeSealer | undefined = createWebKmsEnvelopeSealer('kiloclaw-env')
 ): KiloClawSecretSealer {
   if (!kms) {
-    const legacy = async (value: string): Promise<AnyEncryptedEnvelope> => {
-      if (!AGENT_ENV_VARS_PUBLIC_KEY) {
-        throw new Error('AGENT_ENV_VARS_PUBLIC_KEY not configured');
-      }
-      return encryptWithPublicKey(value, Buffer.from(AGENT_ENV_VARS_PUBLIC_KEY, 'base64'));
-    };
-    const namedLegacy = (_name: string, value: string) => legacy(value);
-    return { channel: namedLegacy, envVar: namedLegacy, googleTarball: legacy };
+    const legacy = async (_name: string, value: string) => sealLegacySecret(value);
+    return { channel: legacy, envVar: legacy };
   }
   let sandbox: Promise<string> | undefined;
   const sandboxId = () => (sandbox ??= authoritativeSandboxId(target, status));
@@ -97,6 +90,23 @@ export function kiloClawSecretSealer(
       kms.seal(value, buildKiloClawChannelSecretAad(await sandboxId(), field)),
     envVar: async (envVarName, value) =>
       kms.seal(value, aadForEncryptedSecret(await sandboxId(), envVarName)),
-    googleTarball: async value => kms.seal(value, buildKiloClawGoogleTarballAad(await sandboxId())),
   };
+}
+
+function sealLegacySecret(value: string) {
+  if (!AGENT_ENV_VARS_PUBLIC_KEY) throw new Error('AGENT_ENV_VARS_PUBLIC_KEY not configured');
+  return encryptWithPublicKey(value, Buffer.from(AGENT_ENV_VARS_PUBLIC_KEY, 'base64'));
+}
+
+export async function sealGoogleTarball(
+  value: string,
+  target: KiloClawSecretTarget,
+  status: KiloClawStatusReader
+) {
+  const sandboxId = await authoritativeSandboxId(target, status);
+  const kms = createWebKmsEnvelopeSealer('kiloclaw-env');
+  const envelope = kms
+    ? await kms.seal(value, buildKiloClawGoogleTarballAad(sandboxId))
+    : sealLegacySecret(value);
+  return { envelope, sandboxId };
 }

@@ -1372,22 +1372,20 @@ export const organizationKiloclawRouter = createTRPCRouter({
 
   getGoogleSetupCommand: organizationMemberProcedure.query(async ({ ctx, input }) => {
     const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
-    const token = await generateApiToken(
-      ctx.user,
-      { deviceSessionId: ctx.deviceSessionId, organizationId: input.organizationId },
-      { expiresIn: TOKEN_EXPIRY.oneHour }
-    );
+    const token = await generateApiToken(ctx.user, undefined, { expiresIn: TOKEN_EXPIRY.oneHour });
     const isDev = process.env.NODE_ENV === 'development';
     const imageTag = isDev ? ':dev' : ':latest';
     const workerFlag = isDev ? ' --worker-url=http://localhost:8795' : '';
-    const appFlag = isDev ? ' --app-url=http://localhost:3000' : '';
-    const gmailPushFlag = isDev ? ' --gmail-push-worker-url=${GMAIL_PUSH_WORKER_URL}' : '';
+    const gmailPushFlag =
+      isDev && process.env.GMAIL_PUSH_WORKER_URL
+        ? ` --gmail-push-worker-url=${process.env.GMAIL_PUSH_WORKER_URL}`
+        : '';
     // Pass instance ID so the container stores credentials on the org instance,
     // not the personal one. Requires google-setup container support for --instance-id.
     const instanceFlag = ` --instance-id=${instance.id}`;
     const imageUrl = `ghcr.io/kilo-org/google-setup${imageTag}`;
     return {
-      command: `docker pull ${imageUrl} && docker run -it --network host ${imageUrl} --token="${token}"${workerFlag}${appFlag}${gmailPushFlag}${instanceFlag}`,
+      command: `docker pull ${imageUrl} && docker run -it --network host ${imageUrl} --token="${token}"${workerFlag}${gmailPushFlag}${instanceFlag}`,
     };
   }),
 

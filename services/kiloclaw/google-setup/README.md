@@ -69,6 +69,10 @@ docker run -it --network host ghcr.io/kilo-org/google-setup \
 
 The image is hosted on GitHub Container Registry at `ghcr.io/kilo-org/google-setup`.
 
+Publish the Web-sealed setup image as `:v2` after the Web upload route and Worker
+write guard are deployed. Leave `:latest` on the legacy image until Web switches
+both generated setup commands to `:v2`, scoped tokens, and the deployment's app URL.
+
 ### Prerequisites
 
 - Docker with buildx support
@@ -88,7 +92,7 @@ docker buildx create --use --name multiarch
 
 # 4. Build and push (amd64 + arm64)
 docker buildx build --platform linux/amd64,linux/arm64 \
-  -t ghcr.io/kilo-org/google-setup:latest \
+  -t ghcr.io/kilo-org/google-setup:v2 \
   --push \
   kiloclaw/google-setup/
 ```
@@ -97,7 +101,7 @@ docker buildx build --platform linux/amd64,linux/arm64 \
 
 ```bash
 docker buildx build --platform linux/amd64,linux/arm64 \
-  -t ghcr.io/kilo-org/google-setup:latest \
+  -t ghcr.io/kilo-org/google-setup:v2 \
   -t ghcr.io/kilo-org/google-setup:v2.0.0 \
   --push \
   kiloclaw/google-setup/

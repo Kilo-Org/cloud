@@ -267,6 +267,25 @@ async function signWorkflowKiloToken(options: {
   return jwt.sign(payload, await readNextAuthSecret(), { algorithm: jwtSigningAlgorithm });
 }
 
+export const KILOCLAW_GOOGLE_SETUP_AUDIENCE = 'kiloclaw-google-setup';
+
+export function generateKiloClawGoogleSetupToken(
+  user: User,
+  target: { instanceId: string; organizationId?: string; deviceSessionId?: string }
+): Promise<string> {
+  return signWorkflowKiloToken({
+    user,
+    pepper: {
+      value: user.api_token_pepper,
+      message: 'Google setup requires a current user pepper',
+    },
+    audience: KILOCLAW_GOOGLE_SETUP_AUDIENCE,
+    expiresIn: TOKEN_EXPIRY.oneHour,
+    tokenPurpose: 'delegated-workload',
+    extra: target,
+  });
+}
+
 export async function generateCloudAgentWorkflowToken(
   user: User,
   options: {

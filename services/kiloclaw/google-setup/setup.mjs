@@ -15,6 +15,7 @@
 
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
+import { stripVTControlCharacters } from 'node:util';
 import { ask, runCommand, runCommandOutput, GCP_APIS } from './shared.mjs';
 
 const args = process.argv.slice(2);
@@ -22,8 +23,10 @@ const tokenArg = args.find(a => a.startsWith('--token='));
 const token = tokenArg?.substring(tokenArg.indexOf('=') + 1);
 
 const appUrlArg = args.find(a => a.startsWith('--app-url='));
-const appUrl =
-  appUrlArg?.slice('--app-url='.length) ?? process.env.KILO_APP_URL ?? 'https://app.kilo.ai';
+const configuredAppUrl = appUrlArg?.slice('--app-url='.length) ?? process.env.KILO_APP_URL;
+const defaultAppOrigin = 'https://app.kilo.ai';
+const appUrl = configuredAppUrl ?? defaultAppOrigin;
+const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 const workerUrlArg = args.find(a => a.startsWith('--worker-url='));
 const workerUrl = workerUrlArg
@@ -70,8 +73,14 @@ if (!token) {
 // Validate worker URL scheme — reject non-HTTPS except for localhost dev.
 try {
   const parsed = new URL(workerUrl);
-  const isLocalhost = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
-  if (parsed.protocol !== 'https:' && !isLocalhost) {
+  const isLocalhost = loopbackHosts.has(parsed.hostname);
+  if (isLocalhost && configuredAppUrl === undefined) {
+    console.error(
+      'Error: local --worker-url requires --app-url=<local-web-origin> (or KILO_APP_URL) so the development token is not sent to production.'
+    );
+    process.exit(1);
+  }
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLocalhost)) {
     console.error(
       `Error: --worker-url must use HTTPS (got ${parsed.protocol}). HTTP is only allowed for localhost.`
     );
@@ -85,18 +94,29 @@ try {
   process.exit(1);
 }
 
-let googleCredentialsUrl;
+let app;
 try {
-  googleCredentialsUrl = new URL('/api/kiloclaw/google-credentials', appUrl);
-  const { protocol, hostname, username, password } = googleCredentialsUrl;
-  const isLoopback = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
-  if ((protocol !== 'https:' && !(protocol === 'http:' && isLoopback)) || username || password) {
-    throw new Error('Invalid app origin');
-  }
+  app = new URL(appUrl);
 } catch {
+  console.error('Error: malformed --app-url or KILO_APP_URL.');
+  process.exit(1);
+}
+if (app.username || app.password) {
+  console.error('Error: --app-url must not contain credentials.');
+  process.exit(1);
+}
+if (app.protocol !== 'https:' && !(app.protocol === 'http:' && loopbackHosts.has(app.hostname))) {
   console.error('Error: --app-url must use HTTPS. HTTP is only allowed for localhost.');
   process.exit(1);
 }
+if (app.pathname !== '/' || app.search || app.hash || app.href !== `${app.origin}/`) {
+  console.error('Error: --app-url must be an origin with no path, query, or fragment.');
+  process.exit(1);
+}
+if (app.origin !== defaultAppOrigin) {
+  console.warn(`Warning: using non-default app URL: ${app.origin}`);
+}
+const googleCredentialsUrl = new URL('/api/kiloclaw/google-credentials', app);
 
 const authHeaders = { authorization: `Bearer ${token}` };
 
@@ -688,9 +708,15 @@ if (pushUserId && pushSetupOk) {
 
 // After gmail watch start so watch state is included in the tarball
 console.log('\nCreating config tarball...');
-const tarballBuffer = execFileSync('tar', ['czf', '-', '-C', `${gogHome}/.config`, 'gogcli'], {
-  maxBuffer: 1024 * 1024,
-});
+let tarballBuffer;
+try {
+  tarballBuffer = execFileSync('tar', ['czf', '-', '-C', `${gogHome}/.config`, 'gogcli'], {
+    maxBuffer: 36_000,
+  });
+} catch {
+  console.error('Could not create a Google config archive within the 36,000-byte upload limit.');
+  process.exit(1);
+}
 const tarballBase64 = tarballBuffer.toString('base64');
 
 console.log(`Config tarball size: ${tarballBuffer.length} bytes`);
@@ -710,12 +736,41 @@ const postRes = await fetch(googleCredentialsUrl, {
 });
 
 if (!postRes.ok) {
+  let message = '';
+  if (postRes.body) {
+    const reader = postRes.body.getReader();
+    const decoder = new TextDecoder();
+    let remaining = 2048;
+    try {
+      while (remaining > 0) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        message += decoder.decode(value.subarray(0, remaining), { stream: true });
+        remaining -= value.length;
+      }
+      message += decoder.decode();
+      try {
+        const result = JSON.parse(message);
+        message = typeof result?.error === 'string' ? result.error : '';
+      } catch {
+        // A non-JSON response still has a useful text preview.
+      }
+    } catch {
+      message = '';
+    } finally {
+      await reader.cancel().catch(() => undefined);
+    }
+  }
+  const detail = Array.from(stripVTControlCharacters(message).slice(0, 256), char =>
+    char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127 ? ' ' : char
+  )
+    .join('')
+    .trim();
+  console.error(
+    `Failed to store credentials (HTTP ${postRes.status})${detail ? `: ${detail}` : '.'}`
+  );
   if (postRes.status === 401) {
-    console.error(
-      'Your session token expired or was revoked. Copy a fresh token and run setup again.'
-    );
-  } else {
-    console.error(`Failed to store credentials (HTTP ${postRes.status}).`);
+    console.error('Copy a fresh setup token and run setup again.');
   }
   process.exit(1);
 }
@@ -728,7 +783,7 @@ console.log('  Your bot can now use Gmail, Calendar, Drive, Docs, Sheets, and mo
 console.log('');
 console.log('  Next steps:');
 console.log('  1. Redeploy your kiloclaw instance to activate Google services');
-console.log('     Go to: https://app.kilo.ai/claw/settings');
+console.log(`     Go to: ${app.origin}/claw/settings`);
 if (pushSetupOk) {
   console.log('  2. Gmail push notifications have been enabled automatically.');
 } else {

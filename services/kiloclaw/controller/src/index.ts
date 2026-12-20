@@ -539,9 +539,9 @@ export async function startController(env: NodeJS.ProcessEnv = process.env): Pro
   }
 
   try {
-    await writeGogCredentials(env as Record<string, string | undefined>);
-  } catch (err) {
-    console.error('[gog] Failed to write credentials:', err);
+    writeGogCredentials(env as Record<string, string | undefined>);
+  } catch {
+    console.error('[gog] Failed to install config archive');
   }
 
   try {

@@ -1,14 +1,9 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-
-function mockDeps() {
-  return {
-    mkdirSync: vi.fn(),
-    writeFileSync: vi.fn(),
-    unlinkSync: vi.fn(),
-    rmSync: vi.fn(),
-    execFileSync: vi.fn(),
-  };
-}
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { isGogArchivePath, writeGogCredentials } from './gog-credentials';
 
 function mockPatchDeps(fileContent?: string) {
   return {
@@ -18,136 +13,93 @@ function mockPatchDeps(fileContent?: string) {
   };
 }
 
-// A tiny valid .tar.gz base64 — content doesn't matter for unit tests since execSync is mocked
-const FAKE_TARBALL_BASE64 = Buffer.from('fake-tarball-data').toString('base64');
-
 describe('writeGogCredentials', () => {
-  let writeGogCredentials: typeof import('./gog-credentials').writeGogCredentials;
-  let sanitizeAccountForPath: typeof import('./gog-credentials').sanitizeAccountForPath;
-  let patchGogHistoryId: typeof import('./gog-credentials').patchGogHistoryId;
+  let root: string;
+  let source: string;
+  let configDir: string;
 
-  beforeEach(async () => {
-    vi.resetModules();
-    const mod = await import('./gog-credentials');
-    writeGogCredentials = mod.writeGogCredentials;
-    sanitizeAccountForPath = mod.sanitizeAccountForPath;
-    patchGogHistoryId = mod.patchGogHistoryId;
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'gog-credentials-'));
+    source = path.join(root, 'source');
+    configDir = path.join(root, 'config', 'gogcli');
+    fs.mkdirSync(path.join(source, 'gogcli'), { recursive: true });
+    fs.writeFileSync(path.join(source, 'gogcli', 'credentials.json'), '{}');
+    fs.mkdirSync(configDir, { recursive: true });
+    fs.writeFileSync(path.join(configDir, 'old-state.json'), 'old');
   });
 
-  it('extracts tarball and sets env vars when KILOCLAW_GOG_CONFIG_TARBALL is set', async () => {
-    const deps = mockDeps();
-    const dir = '/root/.config/gogcli';
-    const env: Record<string, string | undefined> = {
-      KILOCLAW_GOG_CONFIG_TARBALL: FAKE_TARBALL_BASE64,
-      KILOCLAW_GOOGLE_ACCOUNT_EMAIL: 'user@gmail.com',
+  afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  function archiveEnv(...entries: string[]) {
+    return {
+      KILOCLAW_GOG_CONFIG_TARBALL: execFileSync('tar', [
+        'czf',
+        '-',
+        '-C',
+        source,
+        ...entries,
+      ]).toString('base64'),
+      KILOCLAW_GOOGLE_ACCOUNT_EMAIL: 'user@example.test',
     };
-    const result = await writeGogCredentials(env, dir, deps);
+  }
 
-    expect(result).toBe(true);
-    // Should remove stale config before extracting
-    expect(deps.rmSync).toHaveBeenCalledWith(dir, { recursive: true, force: true });
-    expect(deps.mkdirSync).toHaveBeenCalledWith('/root/.config', { recursive: true });
-
-    // Should write temp tarball file
-    expect(deps.writeFileSync).toHaveBeenCalledWith(
-      '/root/.config/gogcli-config.tar.gz',
-      Buffer.from(FAKE_TARBALL_BASE64, 'base64')
-    );
-
-    expect(deps.execFileSync).toHaveBeenCalledWith('tar', [
-      'xzf',
-      '/root/.config/gogcli-config.tar.gz',
-      '-C',
-      '/root/.config',
-    ]);
-
-    // Should clean up temp tarball
-    expect(deps.unlinkSync).toHaveBeenCalledWith('/root/.config/gogcli-config.tar.gz');
-
-    // Should set gog env vars
-    expect(env.GOG_KEYRING_BACKEND).toBe('file');
-    expect(env.GOG_KEYRING_PASSWORD).toBe('kiloclaw');
-    expect(env.GOG_ACCOUNT).toBe('user@gmail.com');
-  });
-
-  it('works without KILOCLAW_GOOGLE_ACCOUNT_EMAIL', async () => {
-    const deps = mockDeps();
+  it('replaces only the gog config and patches watch state after extracting', () => {
+    const statePath = 'state/gmail-watch/user_example_test.json';
+    fs.mkdirSync(path.join(source, 'gogcli', path.dirname(statePath)), { recursive: true });
+    fs.writeFileSync(path.join(source, 'gogcli', statePath), '{"historyId":"1"}');
+    const siblingPath = path.join(path.dirname(configDir), 'sibling');
+    fs.writeFileSync(siblingPath, 'unchanged');
     const env: Record<string, string | undefined> = {
-      KILOCLAW_GOG_CONFIG_TARBALL: FAKE_TARBALL_BASE64,
-    };
-    const result = await writeGogCredentials(env, '/root/.config/gogcli', deps);
-
-    expect(result).toBe(true);
-    expect(env.GOG_KEYRING_BACKEND).toBe('file');
-    expect(env.GOG_KEYRING_PASSWORD).toBe('kiloclaw');
-    expect(env.GOG_ACCOUNT).toBeUndefined();
-  });
-
-  it('returns false and cleans up when tarball env var is absent', async () => {
-    const deps = mockDeps();
-    const dir = '/root/.config/gogcli';
-    const result = await writeGogCredentials({}, dir, deps);
-
-    expect(result).toBe(false);
-    expect(deps.rmSync).toHaveBeenCalledWith(dir, { recursive: true, force: true });
-    expect(deps.mkdirSync).not.toHaveBeenCalled();
-  });
-
-  it('clears gog env vars when tarball env var is absent', async () => {
-    const deps = mockDeps();
-    const env: Record<string, string | undefined> = {
-      GOG_KEYRING_BACKEND: 'file',
-      GOG_KEYRING_PASSWORD: 'kiloclaw',
-      GOG_ACCOUNT: 'user@gmail.com',
-    };
-    await writeGogCredentials(env, '/root/.config/gogcli', deps);
-
-    expect(env.GOG_KEYRING_BACKEND).toBeUndefined();
-    expect(env.GOG_KEYRING_PASSWORD).toBeUndefined();
-    expect(env.GOG_ACCOUNT).toBeUndefined();
-  });
-
-  it('removes existing config dir before extracting new tarball', async () => {
-    const deps = mockDeps();
-    const callOrder: string[] = [];
-    deps.rmSync.mockImplementation(() => callOrder.push('rmSync'));
-    deps.mkdirSync.mockImplementation(() => callOrder.push('mkdirSync'));
-    deps.execFileSync.mockImplementation(() => callOrder.push('execFileSync'));
-
-    const env: Record<string, string | undefined> = {
-      KILOCLAW_GOG_CONFIG_TARBALL: FAKE_TARBALL_BASE64,
-    };
-    await writeGogCredentials(env, '/root/.config/gogcli', deps);
-
-    expect(callOrder).toEqual(['rmSync', 'mkdirSync', 'execFileSync']);
-  });
-
-  it('cleans up temp tarball even if extraction fails', async () => {
-    const deps = mockDeps();
-    deps.execFileSync.mockImplementation(() => {
-      throw new Error('tar failed');
-    });
-
-    const env: Record<string, string | undefined> = {
-      KILOCLAW_GOG_CONFIG_TARBALL: FAKE_TARBALL_BASE64,
-    };
-
-    await expect(writeGogCredentials(env, '/root/.config/gogcli', deps)).rejects.toThrow(
-      'tar failed'
-    );
-    expect(deps.unlinkSync).toHaveBeenCalledWith('/root/.config/gogcli-config.tar.gz');
-  });
-
-  it('calls patchGogHistoryId when KILOCLAW_GMAIL_LAST_HISTORY_ID is set', async () => {
-    const deps = mockDeps();
-    const env: Record<string, string | undefined> = {
-      KILOCLAW_GOG_CONFIG_TARBALL: FAKE_TARBALL_BASE64,
-      KILOCLAW_GOOGLE_ACCOUNT_EMAIL: 'user@gmail.com',
+      ...archiveEnv('gogcli'),
       KILOCLAW_GMAIL_LAST_HISTORY_ID: '12345',
     };
 
-    // Best-effort: the state file won't exist in unit tests, so this should not throw
-    await expect(writeGogCredentials(env, '/root/.config/gogcli', deps)).resolves.toBe(true);
+    expect(writeGogCredentials(env, configDir)).toBe(true);
+    expect(fs.readdirSync(configDir).sort()).toEqual(['credentials.json', 'state']);
+    expect(fs.readFileSync(path.join(configDir, statePath), 'utf8')).toContain('12345');
+    expect(fs.readFileSync(siblingPath, 'utf8')).toBe('unchanged');
+    expect(env.GOG_KEYRING_BACKEND).toBe('file');
+    expect(env.GOG_KEYRING_PASSWORD).toBe('kiloclaw');
+    expect(env.GOG_ACCOUNT).toBe('user@example.test');
+  });
+
+  it('removes stale config and clears the gog environment when disconnected', () => {
+    const env = {
+      GOG_KEYRING_BACKEND: 'file',
+      GOG_KEYRING_PASSWORD: 'kiloclaw',
+      GOG_ACCOUNT: 'user@example.test',
+    };
+    expect(writeGogCredentials(env, configDir)).toBe(false);
+    expect(fs.existsSync(configDir)).toBe(false);
+    expect(env).toEqual({});
+  });
+
+  it.each(['/gogcli/file', 'gogcli/../sibling', 'gogcli-other/file'])(
+    'rejects archive path %s before extraction',
+    entry => {
+      expect(isGogArchivePath(entry)).toBe(false);
+    }
+  );
+
+  it('rejects sibling files and preserves the existing config', () => {
+    fs.writeFileSync(path.join(source, 'sibling'), 'outside gog config');
+    const env = archiveEnv('gogcli', 'sibling');
+    expect(() => writeGogCredentials(env, configDir)).toThrow('Invalid gog archive paths');
+    expect(fs.readdirSync(path.dirname(configDir))).toEqual(['gogcli']);
+    expect(fs.readFileSync(path.join(configDir, 'old-state.json'), 'utf8')).toBe('old');
+  });
+
+  it.each(['symlink', 'hardlink'])('rejects a %s in the archive', type => {
+    const file = path.join(source, 'gogcli', 'credentials.json');
+    const link = path.join(source, 'gogcli', 'alias');
+    if (type === 'symlink') fs.symlinkSync('credentials.json', link);
+    else fs.linkSync(file, link);
+
+    expect(() => writeGogCredentials(archiveEnv('gogcli'), configDir)).toThrow(
+      'Unsupported gog config entry type'
+    );
+    expect(fs.readdirSync(path.dirname(configDir))).toEqual(['gogcli']);
+    expect(fs.readdirSync(configDir)).toEqual(['old-state.json']);
   });
 });
 

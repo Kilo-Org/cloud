@@ -53,20 +53,10 @@ const envVarNameSchema = z
   .refine(s => !s.startsWith('KILOCLAW_'), 'Uses reserved prefix (KILOCLAW_*)')
   .refine(s => !RESERVED_ENV_VAR_NAMES.includes(s), 'Uses a reserved platform env var name');
 
-// Web accepts 1.5M Base64 characters of plaintext, which expands again when sealed.
-const MAX_GOOGLE_TARBALL_CIPHERTEXT_CHARS = 2_000_000;
-const GoogleTarballEnvelopeSchema = z.union([
-  LegacyRsaEnvelopeSchema.extend({
-    // The legacy encoding combines a 16-byte IV and 16-byte tag with the ciphertext.
-    encryptedData: z.string().max(MAX_GOOGLE_TARBALL_CIPHERTEXT_CHARS + 4 * Math.ceil(32 / 3)),
-  }),
-  gcpKmsEnvelopeSchema.extend({
-    ciphertext: gcpKmsEnvelopeSchema.shape.ciphertext.max(MAX_GOOGLE_TARBALL_CIPHERTEXT_CHARS),
-  }),
-]);
+export const GOOGLE_CREDENTIALS_TARGET_CHANGED = 'Google credentials target sandbox changed';
 
 export const GoogleCredentialsSchema = z.object({
-  gogConfigTarball: GoogleTarballEnvelopeSchema, // base64 tar.gz of ~/.config/gogcli/
+  gogConfigTarball: EncryptedEnvelopeSchema, // base64 tar.gz of ~/.config/gogcli/
   email: z.string().optional(), // for display ("Connected as user@...")
   gmailPushOidcEmail: z.string().optional(), // SA email for OIDC push validation
 });

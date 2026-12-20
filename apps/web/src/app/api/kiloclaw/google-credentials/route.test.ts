@@ -1,14 +1,18 @@
-import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
 import { device_sessions, kiloclaw_instances, organization_memberships } from '@kilocode/db/schema';
 import { classifyEnvelope, type GcpKmsEnvelope } from '@kilocode/encryption';
 import { buildKiloClawGoogleTarballAad } from '@kilocode/kiloclaw-secret-catalog';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
+import {
+  generateApiToken,
+  generateKiloClawGoogleSetupToken,
+  TOKEN_EXPIRY,
+} from '@/lib/auth/kilo-token-signing';
 import { createWebKmsEnvelopeSealer, type WebKmsEnvelopeSealer } from '@/lib/gcp/kms-envelope';
 import type { KiloClawStatusReader } from '@/lib/kiloclaw/encryption';
-import type { KiloClawInternalClient } from '@/lib/kiloclaw/kiloclaw-internal-client';
+import { KiloClawApiError, type KiloClawInternalClient } from '@/lib/kiloclaw/kiloclaw-internal-client';
 import * as handlers from './route';
 
 jest.mock('@/lib/gcp/kms-envelope', () => ({ createWebKmsEnvelopeSealer: jest.fn() }));
@@ -18,6 +22,9 @@ const mockUpdate = jest.fn<KiloClawInternalClient['updateGoogleCredentials']>();
 const mockSeal = jest.fn<WebKmsEnvelopeSealer['seal']>();
 
 jest.mock('@/lib/kiloclaw/kiloclaw-internal-client', () => ({
+  KiloClawApiError: jest.requireActual<typeof import('@/lib/kiloclaw/kiloclaw-internal-client')>(
+    '@/lib/kiloclaw/kiloclaw-internal-client'
+  ).KiloClawApiError,
   KiloClawInternalClient: class {
     getStatus(...args: Parameters<typeof mockGetStatus>) {
       return mockGetStatus(...args);
@@ -56,7 +63,9 @@ let ownerId: string;
 let memberId: string;
 let ownerToken: string;
 let memberToken: string;
-let scopedToken: string;
+let orgMemberToken: string;
+let orgAdminToken: string;
+let runtimeToken: string;
 let revokedToken: string;
 
 beforeAll(async () => {
@@ -93,11 +102,21 @@ beforeAll(async () => {
     revoked_at: new Date().toISOString(),
     revoked_reason: 'logout',
   });
-  const expiry = { expiresIn: TOKEN_EXPIRY.oneHour };
-  ownerToken = await generateApiToken(owner, undefined, expiry);
-  memberToken = await generateApiToken(member, undefined, expiry);
-  scopedToken = await generateApiToken(owner, { organizationId: organization.id }, expiry);
-  revokedToken = await generateApiToken(owner, { deviceSessionId }, expiry);
+  ownerToken = await generateKiloClawGoogleSetupToken(owner, { instanceId: personalId });
+  memberToken = await generateKiloClawGoogleSetupToken(member, { instanceId: legacyPersonalId });
+  orgMemberToken = await generateKiloClawGoogleSetupToken(member, {
+    organizationId: organization.id,
+    instanceId: orgInstanceId,
+  });
+  orgAdminToken = await generateKiloClawGoogleSetupToken(owner, {
+    organizationId: organization.id,
+    instanceId: orgInstanceId,
+  });
+  runtimeToken = await generateApiToken(owner, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
+  revokedToken = await generateKiloClawGoogleSetupToken(owner, {
+    instanceId: personalId,
+    deviceSessionId,
+  });
 });
 
 beforeEach(() => {
@@ -145,6 +164,7 @@ async function expectSealedUpload(
   expect(mockUpdate).toHaveBeenCalledWith(
     target.userId,
     {
+      expectedSandboxId: target.sandboxId,
       googleCredentials: {
         gogConfigTarball: envelope,
         email: payload.email,
@@ -160,23 +180,29 @@ describe('/api/kiloclaw/google-credentials', () => {
     for (const token of [undefined, 'not-a-token', revokedToken]) {
       expectResponse(await handlers.POST(post(undefined, token)), 401);
     }
-    const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 60 * 60 * 1000);
+    jest.useFakeTimers({ now: Date.now() + 2 * 60 * 60 * 1000 });
     try {
       expectResponse(await handlers.POST(post(undefined, ownerToken)), 401);
     } finally {
-      clock.mockRestore();
+      jest.useRealTimers();
     }
     expectNoWrite();
   });
 
+  it('rejects a 30-day runtime API key for both preflight and upload', async () => {
+    const headers = { authorization: `Bearer ${runtimeToken}` };
+    expectResponse(await handlers.GET(new Request(endpoint, { headers })), 401);
+    expectResponse(await handlers.POST(post(undefined, runtimeToken)), 401);
+    expectNoWrite();
+  });
+
   it('refuses a JWT with stale account pepper', async () => {
-    const stale = await generateApiToken(
+    const stale = await generateKiloClawGoogleSetupToken(
       {
         ...(await insertTestUser({ api_token_pepper: 'current-pepper' })),
         api_token_pepper: 'old-pepper',
       },
-      undefined,
-      { expiresIn: TOKEN_EXPIRY.oneHour }
+      { instanceId: personalId }
     );
     expectResponse(await handlers.POST(post(undefined, stale)), 401);
     expectNoWrite();
@@ -193,14 +219,25 @@ describe('/api/kiloclaw/google-credentials', () => {
     expectNoWrite();
   });
 
-  it('refuses unauthorized personal and org instances, out-of-scope targets, and missing instances', async () => {
+  it('refuses personal or organization targets outside the signed setup scope', async () => {
     const uploadTo = (instanceId: string, token: string) =>
       handlers.POST(post(JSON.stringify({ ...payload, instanceId }), token));
     expectResponse(await uploadTo(personalId, memberToken), 403);
-    expectResponse(await uploadTo(otherOrgInstanceId, memberToken), 403);
-    expectResponse(await uploadTo(personalId, scopedToken), 403);
-    expectResponse(await handlers.POST(post(undefined, scopedToken)), 403);
-    expectResponse(await uploadTo(crypto.randomUUID(), ownerToken), 404);
+    expectResponse(await uploadTo(otherOrgInstanceId, orgMemberToken), 403);
+    expectResponse(await uploadTo(personalId, orgMemberToken), 403);
+    expectResponse(await handlers.POST(post(undefined, orgMemberToken)), 403);
+    expectNoWrite();
+  });
+
+  it('refuses a scoped command after its active instance no longer exists', async () => {
+    const target = crypto.randomUUID();
+    const stale = await generateKiloClawGoogleSetupToken(await insertTestUser(), {
+      instanceId: target,
+    });
+    expectResponse(
+      await handlers.POST(post(JSON.stringify({ ...payload, instanceId: target }), stale)),
+      404
+    );
     expectNoWrite();
   });
 
@@ -223,16 +260,18 @@ describe('/api/kiloclaw/google-credentials', () => {
     expect(mockGetStatus).toHaveBeenCalledWith(memberId, legacyPersonalId);
   });
 
-  it('uses the owner identity for an organization admin targeting a member instance', async () => {
-    await expectSealedUpload(scopedToken, orgInstanceId, {
-      userId: memberId,
-      instanceId: orgInstanceId,
-      sandboxId: orgSandbox,
-    });
+  it('refuses an organization owner targeting another member with a matching token', async () => {
+    expectResponse(
+      await handlers.POST(
+        post(JSON.stringify({ ...payload, instanceId: orgInstanceId }), orgAdminToken)
+      ),
+      403
+    );
+    expectNoWrite();
   });
 
   it('lets an organization member upload to their own instance', async () => {
-    await expectSealedUpload(memberToken, orgInstanceId, {
+    await expectSealedUpload(orgMemberToken, orgInstanceId, {
       userId: memberId,
       instanceId: orgInstanceId,
       sandboxId: orgSandbox,
@@ -254,12 +293,19 @@ describe('/api/kiloclaw/google-credentials', () => {
     expect(mockUpdate).not.toHaveBeenCalled();
   });
 
+  it.each([400, 404, 409])('forwards Worker HTTP %s without its response payload', async status => {
+    mockUpdate.mockRejectedValue(new KiloClawApiError(status, 'private response details'));
+    const response = await handlers.POST(post(undefined, ownerToken));
+    expectResponse(response, status);
+    expect(await response.text()).not.toContain('private response details');
+  });
+
   it('does not report success when the worker does not confirm the write', async () => {
     mockUpdate.mockResolvedValue({ googleConnected: false });
     expectResponse(await handlers.POST(post(undefined, ownerToken)), 502);
   });
 
-  it('uses legacy RSA outside production without fetching the legacy sandbox', async () => {
+  it('uses legacy RSA outside production with the same live sandbox write guard', async () => {
     jest.mocked(createWebKmsEnvelopeSealer).mockReturnValue(undefined);
     const { gogConfigTarballBase64, email } = payload;
     const body = JSON.stringify({ gogConfigTarballBase64, email });
@@ -269,13 +315,14 @@ describe('/api/kiloclaw/google-credentials', () => {
     expect(update?.[2]).toBe(legacyPersonalId);
     expect(classifyEnvelope(update?.[1].googleCredentials.gogConfigTarball)).toBe('legacy-rsa');
     expect(update?.[1].googleCredentials).not.toHaveProperty('gmailPushOidcEmail');
-    expect(mockGetStatus).not.toHaveBeenCalled();
+    expect(update?.[1].expectedSandboxId).toBe(legacySandbox);
+    expect(mockGetStatus).toHaveBeenCalledWith(memberId, legacyPersonalId);
   });
 
   it('bounds requests with no Content-Length before any seal or worker request', async () => {
-    const oversized = post(`${JSON.stringify(payload)}${' '.repeat(2 * 1024 * 1024)}`, ownerToken);
+    const oversized = post(`${JSON.stringify(payload)}${' '.repeat(128 * 1024)}`, ownerToken);
     expect(oversized.headers.get('content-length')).toBeNull();
-    expectResponse(await handlers.POST(oversized), 400);
+    expectResponse(await handlers.POST(oversized), 413);
     expectNoWrite();
   });
 
@@ -287,7 +334,7 @@ describe('/api/kiloclaw/google-credentials', () => {
       () =>
         JSON.stringify({
           ...payload,
-          gogConfigTarballBase64: 'A'.repeat(1_500_004),
+          gogConfigTarballBase64: 'A'.repeat(48_004),
         }),
     ],
     ['invalid email', () => JSON.stringify({ ...payload, email: 'not-an-email' })],

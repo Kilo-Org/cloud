@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { EncryptedEnvelopeSchema, GoogleCredentialsSchema } from './instance-config';
 
-const byteLengthOfCliTarball = 1024 * 1024;
+const byteLengthOfCliTarball = 36_000;
 const base64Length = (bytes: number) => 4 * Math.ceil(bytes / 3);
 
 const envelopeBuilders = [
@@ -30,14 +30,14 @@ const envelopeBuilders = [
 ];
 
 describe.each(envelopeBuilders)('$scheme gog config envelope', ({ envelope }) => {
-  it('accepts a CLI-sized tarball only in the Google credentials slot', () => {
+  it('accepts an archive at the CLI upload limit', () => {
     const gogConfigTarball = envelope(base64Length(byteLengthOfCliTarball));
     expect(GoogleCredentialsSchema.safeParse({ gogConfigTarball }).success).toBe(true);
-    expect(EncryptedEnvelopeSchema.safeParse(gogConfigTarball).success).toBe(false);
   });
 
-  it('rejects ciphertext larger than the maximum supported Google upload', () => {
-    const gogConfigTarball = envelope(1_500_004);
+  it('rejects ciphertext larger than the envelope limit', () => {
+    const gogConfigTarball = envelope(49_156);
     expect(GoogleCredentialsSchema.safeParse({ gogConfigTarball }).success).toBe(false);
+    expect(EncryptedEnvelopeSchema.safeParse(gogConfigTarball).success).toBe(false);
   });
 });

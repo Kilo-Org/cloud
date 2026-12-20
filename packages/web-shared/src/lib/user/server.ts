@@ -140,6 +140,7 @@ import {
   isKiloCredentialExchangeEligible,
   verifyKiloTokenForPolicy,
   type KiloCredentialExchangeEligibilityPolicy,
+  type KiloResourceAudiencePolicy,
   type KiloTokenPolicyClaims,
 } from '@kilocode/worker-utils/kilo-token-policy';
 import { waitUntil } from '@vercel/functions';
@@ -1654,19 +1655,58 @@ export async function getBrowserSignInOrRedirect(
   };
 }
 
-async function verifyKiloApiBearer(requestHeaders: Headers) {
+async function verifyKiloApiBearer(
+  requestHeaders: Headers,
+  policy: KiloResourceAudiencePolicy = { audience: KILO_API_AUDIENCE, mode: 'allow-legacy' }
+) {
   const token = extractBearerToken(requestHeaders.get('authorization'));
   if (!token) return null;
   const secret = await readKiloBearerSecret(token);
   if (!secret) return null;
   try {
-    return await verifyKiloTokenForPolicy(token, secret, {
-      audience: KILO_API_AUDIENCE,
-      mode: 'allow-legacy',
-    });
+    return await verifyKiloTokenForPolicy(token, secret, policy);
   } catch {
     return null;
   }
+}
+
+export async function getUserFromInstanceSetupBearer(requestHeaders: Headers, audience: string) {
+  const auth = await verifyKiloApiBearer(requestHeaders, { audience, mode: 'required' });
+  if (!auth) return null;
+  const { userId, claims } = auth;
+  const { instanceId, organizationId, deviceSessionId } = claims;
+  if (
+    claims.aud !== audience ||
+    claims.tokenPurpose !== 'delegated-workload' ||
+    claims.credentialExchange !== false ||
+    claims.env !== process.env.NODE_ENV ||
+    instanceId === undefined
+  ) {
+    return null;
+  }
+  const user = await findUserById(userId, db);
+  if (!user || user.is_bot || !isKiloUserCredentialPepperCurrent(claims, user.api_token_pepper)) {
+    return null;
+  }
+  const result = await validateUserAuthorization({
+    kiloUserId: userId,
+    user,
+    opts: { adminOnly: false },
+  });
+  if (!result.user) return { authFailedResponse: result.authFailedResponse };
+  if (deviceSessionId !== undefined) {
+    const session = await checkDeviceSession(deviceSessionId, userId, {
+      read: 'primary',
+      refusal: 'plain',
+    });
+    if (!session.accepted) return null;
+  }
+  return {
+    authFailedResponse: null,
+    user,
+    instanceId: instanceId.toLowerCase(),
+    organizationId: organizationId?.toLowerCase() ?? null,
+  };
 }
 
 export async function getUserFromBearerForCredentialExchange(

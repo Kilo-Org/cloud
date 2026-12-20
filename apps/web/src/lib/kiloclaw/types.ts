@@ -741,6 +741,7 @@ export type MorningBriefingReadResponse = {
 
 /** Input to POST /api/platform/google-credentials */
 export type GoogleCredentialsInput = {
+  expectedSandboxId: string;
   googleCredentials: {
     gogConfigTarball: AnyEncryptedEnvelope;
     email?: string;

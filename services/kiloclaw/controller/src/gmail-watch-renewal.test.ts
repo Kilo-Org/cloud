@@ -17,6 +17,25 @@ describe('gmail-watch-renewal', () => {
     vi.useRealTimers();
   });
 
+  it('logs outcomes without the account or child-process error details', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const email = 'user@example.test';
+    const spawn = vi
+      .fn<() => Promise<void>>()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error(`gog --account ${email}`));
+    try {
+      startWatchRenewal(email, spawn);
+      await vi.advanceTimersByTimeAsync(60 * 60 * 1000 + 24 * 60 * 60 * 1000);
+      expect(log.mock.calls).toEqual([['[gmail-watch-renewal] Renewed watch']]);
+      expect(error.mock.calls).toEqual([['[gmail-watch-renewal] Watch renewal command failed']]);
+    } finally {
+      log.mockRestore();
+      error.mockRestore();
+    }
+  });
+
   it('does not spawn immediately on start', () => {
     const spawn = vi.fn();
     startWatchRenewal('user@gmail.com', spawn);

@@ -5,7 +5,8 @@
  * Requires:
  *   1. Local Postgres running (postgres://postgres:postgres@localhost:5432/postgres)
  *   2. kiloclaw worker running locally (pnpm start → localhost:8795)
- *   3. Docker running
+ *   3. Kilo Web running locally against the same DB and worker
+ *   4. Docker running
  *
  * The test:
  *   1. Creates a temporary user in the DB
@@ -45,6 +46,7 @@ function loadDevVars() {
 const devVars = loadDevVars();
 
 const WORKER_URL = process.env.WORKER_URL ?? 'http://localhost:8795';
+const APP_URL = process.env.KILO_APP_URL ?? 'http://localhost:3000';
 const INTERNAL_SECRET =
   process.env.INTERNAL_SECRET ?? devVars.INTERNAL_API_SECRET ?? 'dev-internal-secret';
 const NEXTAUTH_SECRET =
@@ -195,13 +197,26 @@ if (statusBefore?.googleConnected !== false) {
 }
 green('googleConnected=false (baseline)');
 
+const instanceId = sql(
+  `SELECT id FROM kiloclaw_instances WHERE user_id = '${USER_ID}' AND organization_id IS NULL AND destroyed_at IS NULL ORDER BY created_at LIMIT 1`
+);
+if (!instanceId) {
+  red('No active registry instance for setup token');
+  cleanup();
+  process.exit(1);
+}
+
 const jwt = await new SignJWT({
   kiloUserId: USER_ID,
   apiTokenPepper: null,
   version: 3,
   env: 'development',
+  instanceId,
+  tokenPurpose: 'delegated-workload',
+  credentialExchange: false,
 })
   .setProtectedHeader({ alg: 'HS256' })
+  .setAudience('kiloclaw-google-setup')
   .setExpirationTime('30m')
   .setIssuedAt()
   .sign(new TextEncoder().encode(NEXTAUTH_SECRET));
@@ -231,6 +246,8 @@ const dockerArgs = [
   DOCKER_IMAGE,
   `--token=${jwt}`,
   `--worker-url=${DOCKER_WORKER_URL}`,
+  `--app-url=${APP_URL}`,
+  `--instance-id=${instanceId}`,
 ];
 
 const exitCode = await new Promise(resolve => {

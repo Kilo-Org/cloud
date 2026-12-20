@@ -402,6 +402,38 @@ describe('drainPendingSpendAlertDeliveries', () => {
     expect((await readDelivery(id))?.status).toBe('pending');
   });
 
+  it('marks a retryable failure terminal at the attempt cap instead of requeuing forever', async () => {
+    const belowCapId = await insertDelivery({ channel: 'email', attempt_count: 10 });
+    const atCapId = await insertDelivery({ channel: 'email', attempt_count: 11 });
+    const { deps } = recordingDeps({
+      sendEmail: async () => {
+        throw new Error('mailgun transport failed');
+      },
+    });
+
+    const summary = await drainPendingSpendAlertDeliveries(db, deps, { limit: 10 });
+
+    expect(summary.failed).toContainEqual({
+      deliveryId: atCapId,
+      channel: 'email',
+      error: 'spend_alert_email_delivery_failed',
+    });
+    expect(summary.failed).toContainEqual({
+      deliveryId: belowCapId,
+      channel: 'email',
+      error: 'spend_alert_email_delivery_failed',
+    });
+
+    const atCap = await readDelivery(atCapId);
+    expect(atCap?.status).toBe('failed');
+    expect(atCap?.attempt_count).toBe(12);
+    expect(atCap?.last_error_redacted).toBe('spend_alert_email_delivery_failed');
+
+    const belowCap = await readDelivery(belowCapId);
+    expect(belowCap?.status).toBe('pending');
+    expect(belowCap?.attempt_count).toBe(11);
+  });
+
   it('does not mark a row with no recipients sent', async () => {
     const id = await insertDelivery({ channel: 'email', recipients: { userIds: [], emails: [] } });
     const { deps, emails } = recordingDeps();

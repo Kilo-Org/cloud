@@ -5,7 +5,6 @@ import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers
 import { createCachedFetch } from '@kilocode/web-shared/lib/cached-fetch';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { untilAborted } from '@kilocode/web-shared/lib/until-aborted';
-import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { desc, sql } from 'drizzle-orm';
 import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 
@@ -25,22 +24,16 @@ async function readTrainingRestrictions() {
 
 const getRestrictedOpenRouterModels = createCachedFetch<ReadonlySet<string> | null>(
   async () => {
-    try {
-      // Bound both attempts together so a stalled replica cannot block every OpenRouter request.
-      const deadline = AbortSignal.timeout(POLICY_REFRESH_TIMEOUT_MS);
-      const restrictions = await untilAborted(
-        readTrainingRestrictions().catch(() => {
-          deadline.throwIfAborted();
-          return readTrainingRestrictions();
-        }),
-        deadline
-      );
-      return new Set(restrictions.map(({ id }) => id.toLowerCase()));
-    } catch {
-      // Returning null instead of throwing prevents the cache from reusing a stale allow decision.
-      warnExceptInTest('OpenRouter training policy unavailable; denying data collection');
-      return null;
-    }
+    // Bound both attempts together so a stalled replica cannot block every OpenRouter request.
+    const deadline = AbortSignal.timeout(POLICY_REFRESH_TIMEOUT_MS);
+    const restrictions = await untilAborted(
+      readTrainingRestrictions().catch(() => {
+        deadline.throwIfAborted();
+        return readTrainingRestrictions();
+      }),
+      deadline
+    );
+    return new Set(restrictions.map(({ id }) => id.toLowerCase()));
   },
   TRAINING_POLICY_TTL_MS,
   null,

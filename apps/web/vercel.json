@@ -238,7 +238,7 @@
       "requestMethod": "GET"
     },
     "usage-partition-maintenance": {
-      "schedule": "0 0 1 * *",
+      "schedule": "0 3 * * *",
       "path": "/api/cron/usage-partition-maintenance",
       "requestMethod": "GET"
     },

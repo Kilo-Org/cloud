@@ -16,8 +16,9 @@ export const maxDuration = 300;
 
 const RETENTION_DAYS = 30;
 const BATCH_SIZE = 2_500;
-// Preserves the previous 50,000 rows per hourly run ceiling.
-const MAX_BATCHES_PER_RUN = 20;
+// Caps each hourly run at 100,000 rows (2.4M/day), above the ~1.34M/day
+// expiration rate so the cleanup does not fall behind.
+const MAX_BATCHES_PER_RUN = 40;
 // The route allows 300 s. No batch starts after this budget, and each batch's
 // statements are bounded by what is left of it.
 const TIME_BUDGET_MS = 120_000;
@@ -117,28 +118,41 @@ export async function GET(request: Request) {
     }
 
     const deletedOptInCount = await deleteExpiredRequestLoggingOptIns();
-    emitScheduledJobEvent(
-      buildScheduledJobSuccessEvent(run, {
-        deleted_api_request_log_count: deletedApiRequestLogCount,
-        deleted_request_logging_opt_in_count: deletedOptInCount,
-        deleted_count: deletedApiRequestLogCount,
-        batch_size: BATCH_SIZE,
-        batches_run: batchesRun,
-        has_more: hasMore,
-        timed_out: timedOut,
-      })
-    );
+    const timedOutWithoutDeletions = timedOut && deletedApiRequestLogCount === 0;
+    if (timedOutWithoutDeletions) {
+      emitScheduledJobEvent(
+        buildScheduledJobFailureEvent(
+          run,
+          new Error('cleanup_api_request_log_timed_out_without_deletions')
+        )
+      );
+    } else {
+      emitScheduledJobEvent(
+        buildScheduledJobSuccessEvent(run, {
+          deleted_api_request_log_count: deletedApiRequestLogCount,
+          deleted_request_logging_opt_in_count: deletedOptInCount,
+          deleted_count: deletedApiRequestLogCount,
+          batch_size: BATCH_SIZE,
+          batches_run: batchesRun,
+          has_more: hasMore,
+          timed_out: timedOut,
+        })
+      );
+    }
 
-    return NextResponse.json({
-      deletedCount: deletedApiRequestLogCount,
-      deletedOptInCount,
-      batchSize: BATCH_SIZE,
-      batchesRun,
-      hasMore,
-      timedOut,
-      cutoffDate,
-      timestamp: new Date().toISOString(),
-    });
+    return NextResponse.json(
+      {
+        deletedCount: deletedApiRequestLogCount,
+        deletedOptInCount,
+        batchSize: BATCH_SIZE,
+        batchesRun,
+        hasMore,
+        timedOut,
+        cutoffDate,
+        timestamp: new Date().toISOString(),
+      },
+      { status: timedOutWithoutDeletions ? 500 : 200 }
+    );
   } catch (error) {
     emitScheduledJobEvent(buildScheduledJobFailureEvent(run, error));
     throw error;

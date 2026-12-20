@@ -24,7 +24,7 @@ import { GET, maxDuration } from './route';
 const mockEmitScheduledJobEvent = jest.mocked(emitScheduledJobEvent);
 
 const BATCH_SIZE = 2_500;
-const MAX_BATCHES_PER_RUN = 20;
+const MAX_BATCHES_PER_RUN = 40;
 const TIME_BUDGET_MS = 120_000;
 
 function daysAgo(days: number): string {
@@ -350,22 +350,17 @@ describe('GET /api/cron/cleanup-api-request-log', () => {
       try {
         const response = await GET(makeRequest({ authorization: 'Bearer cron-secret' }));
 
-        expect(response.status).toBe(200);
+        expect(response.status).toBe(500);
         const body = await response.json();
         expect(body.deletedCount).toBe(0);
         expect(body.deletedOptInCount).toBe(1);
         expect(body.batchesRun).toBe(1);
         expect(body.hasMore).toBe(true);
         expect(body.timedOut).toBe(true);
-        expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith(
-          expect.objectContaining({
-            outcome: 'succeeded',
-            deleted_api_request_log_count: 0,
-            deleted_request_logging_opt_in_count: 1,
-            has_more: true,
-            timed_out: true,
-          })
-        );
+        expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith({
+          outcome: 'failed',
+          exception_name: 'Error',
+        });
       } finally {
         transaction.mockRestore();
       }

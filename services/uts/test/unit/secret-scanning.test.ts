@@ -100,7 +100,7 @@ vi.mock('../../src/revocation/store', async importOriginal => {
       const ids = typeof idOrIds === 'string' ? [idOrIds] : [...idOrIds];
       return ids
         .map(id => storeTest.revocations.get(`${kind}:${id}`))
-        .filter((entry): entry is FeedEntry => entry !== undefined);
+        .filter((entry): entry is FeedEntry => entry !== undefined && entry.expiresAt > Date.now());
     },
   };
 });
@@ -183,8 +183,8 @@ async function executeStoreStatement(query: unknown): Promise<{ rows: unknown[] 
         kind,
         id,
         revokedBefore: null,
-        revokedAt: 1_700_000_000_000,
-        expiresAt: 1_700_000_900_000,
+        revokedAt: Date.now(),
+        expiresAt: Date.now() + 900_000,
       };
       storeTest.revocations.set(key, entry);
       rows.push({
@@ -953,8 +953,8 @@ describe('the identity-store leak revocation batcher', () => {
       kind: 'pat',
       id: already.id,
       revokedBefore: null,
-      revokedAt: 1_700_000_000_000,
-      expiresAt: 1_700_000_900_000,
+      revokedAt: Date.now(),
+      expiresAt: Date.now() + 900_000,
     });
     const activeLeak = testLeak('pat', activeHash, 'ref-active', 'content');
     const leaks: Leak[] = [

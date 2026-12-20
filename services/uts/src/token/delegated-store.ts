@@ -27,7 +27,8 @@ import {
 import type { DelegatedExchangeInput, DelegatedExchangeResult } from '../grants/store';
 import {
   familyOrgAuthorityIsCurrent,
-  selectedOrgMcpGrantIsCurrent,
+  readSelectedOrgMcpGrant,
+  type SelectedOrgMcpGrantState,
 } from '../grants/third-party-refresh';
 import { roleAllowsScopes } from '../grants/refresh-queries';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
@@ -188,20 +189,28 @@ export async function exchangeDelegated(
   // MCP pending-interactions gate and the org-authority refusal set `refusal` here instead
   // of returning early around it.
   let refusal: 'invalid_grant' | 'invalid_scope' | undefined;
-  const mcpGateRefused =
-    scope === KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE &&
-    (clientKind !== 'third_party' ||
+  let mcpGate: SelectedOrgMcpGrantState | null = null;
+  let mcpGateRefused = false;
+  if (scope === KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE) {
+    if (
+      clientKind !== 'third_party' ||
       actor !== 'kilo-mcp' ||
-      subjectScope !== KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE ||
-      !(await selectedOrgMcpGrantIsCurrent(
+      subjectScope !== KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE
+    ) {
+      mcpGateRefused = true;
+    } else {
+      mcpGate = await readSelectedOrgMcpGrant(
         tx,
         authority,
         accountId,
         grantId,
         input.clientId,
         input.orgId,
-        { lock: 'update' }
-      )));
+        { lock: 'update', checkAuthorityHold: true }
+      );
+      mcpGateRefused = mcpGate === null;
+    }
+  }
   if (mcpGateRefused) refusal = 'invalid_grant';
   let grantState: DelegatedGrantState | undefined;
   if (!mcpGateRefused) {
@@ -217,9 +226,21 @@ export async function exchangeDelegated(
         systemCode: undefined,
       });
     }
-    grantState = await (clientKind === 'third_party'
-      ? thirdParty(tx, input, authority)
-      : firstParty(tx, input, authority));
+    grantState = mcpGate
+      ? {
+          live: true,
+          held: true,
+          consented: true,
+          amr: mcpGate.amr,
+          browserSessionId: mcpGate.browserSessionId,
+          connection: mcpGate.connection,
+          organization: mcpGate.organization,
+          authorityHeld: mcpGate.authorityHeld,
+          versionFenced: mcpGate.versionFenced,
+        }
+      : await (clientKind === 'third_party'
+          ? thirdParty(tx, input, authority)
+          : firstParty(tx, input, authority));
     if (input.orgId !== null && grantState?.live) {
       // Every organization-bound exchange re-checks the organization's live authority: a membership
       // refuses the exchange for every client, not only the extension. A pre-read that found no
@@ -239,7 +260,10 @@ export async function exchangeDelegated(
                 organization: grantState.organization,
               },
               authority,
-              { versionFenceChecked: true }
+              {
+                versionFenceChecked: true,
+                ...(mcpGate ? { lockedBrowserSession: mcpGate.lockedBrowserSession } : {}),
+              }
             )
           : selectedOrgAuthorityIsCurrent(authority, grantState) &&
             (!isCliOrgPermissionPolicy(input.clientId, input.orgId, grantState.scopes ?? []) ||

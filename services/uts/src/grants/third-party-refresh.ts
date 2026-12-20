@@ -5,7 +5,9 @@ import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import {
   accounts,
+  authorityHolds,
   refreshGrants,
+  subjectOperations,
   thirdPartyClients,
   thirdPartyConsents,
   thirdPartyGrantFamilies,
@@ -20,6 +22,7 @@ import {
   authorityAnswerFenced,
   authorityForBoundRow,
   browserSessionSatisfiesOrgSsoById,
+  browserSessionSatisfiesOrgSsoLocked,
   orgAuthorityRole,
   orgAuthorityUnavailable,
   selectedOrgAuthorityIsCurrent,
@@ -43,17 +46,39 @@ import type {
   ThirdPartyRefreshResult,
 } from './store';
 
-export async function selectedOrgMcpGrantIsCurrent(
+export type SelectedOrgMcpGrantState = {
+  amr: readonly string[];
+  browserSessionId: string | null;
+  connection: string | null;
+  organization: string | null;
+  authorityHeld: boolean;
+  versionFenced: boolean;
+  /** The browser-session SSO proof the gate already share-locked and verified. */
+  lockedBrowserSession: {
+    ssoConnectionId: string | null;
+    ssoOrganizationId: string | null;
+  };
+};
+
+/**
+ * Reads the organization-pending MCP grant under its family lock and verifies its browser-session
+ * SSO proof. Returns the verified state so a caller that must also decide the exchange can reuse
+ * the locked family and browser proof instead of re-reading them. Returns null when the grant is
+ * not current.
+ */
+export async function readSelectedOrgMcpGrant(
   tx: UtsDb,
   authority: OrgAuthorityAnswer | null,
   accountId: string,
   grantId: string,
   clientId: string,
   orgId: string | null,
-  options?: { lock?: 'share' | 'update' }
-): Promise<boolean> {
-  if (orgId === null) return false;
-  if (await authorityAnswerFenced(tx, accountId, authority)) return false;
+  options?: { lock?: 'share' | 'update'; checkAuthorityHold?: boolean }
+): Promise<SelectedOrgMcpGrantState | null> {
+  if (orgId === null) return null;
+  if (await authorityAnswerFenced(tx, accountId, authority)) return null;
+  const authorityVersion =
+    authority === null || authority.kind === 'unavailable' ? undefined : authority.authorityVersion;
   const family = alias(thirdPartyGrantFamilies, 'family');
   const client = alias(thirdPartyClients, 'client');
   const consent = thirdPartyConsents;
@@ -79,6 +104,21 @@ export async function selectedOrgMcpGrantIsCurrent(
       organization: family.selectedSsoOrganization,
       activation: consent.selectedSsoActivation,
       authTime: sql<string>`date_trunc('milliseconds', ${family.authTime})::text`,
+      amr: family.amr,
+      authorityHeld: options?.checkAuthorityHold
+        ? sql<boolean>`exists (
+            select 1 from ${authorityHolds}
+            where ${authorityHolds.subject} = ${accountId} and ${authorityHolds.state} = 'prepared'
+          )`
+        : sql<boolean>`false`,
+      versionFenced:
+        options?.checkAuthorityHold && authorityVersion !== undefined
+          ? sql<boolean>`exists (
+              select 1 from ${subjectOperations}
+              where ${subjectOperations.target} = ${accountId}
+                and ${subjectOperations.sourceVersion} > ${String(authorityVersion)}::bigint
+            )`
+          : sql<boolean>`false`,
     })
     .from(family)
     .innerJoin(clientSource, eq(clientSource.clientId, family.clientId))
@@ -106,7 +146,7 @@ export async function selectedOrgMcpGrantIsCurrent(
   const [source] = await (options?.lock === 'update'
     ? sourceQuery.for('update', { of: [family] })
     : sourceQuery.for('share', { of: [family, client] }));
-  if (!source || source.browserId === null) return false;
+  if (!source || source.browserId === null) return null;
   const browser = await selectedOrgSsoFromBrowser(
     tx,
     authority,
@@ -115,11 +155,39 @@ export async function selectedOrgMcpGrantIsCurrent(
     source.authTime,
     orgId
   );
+  if (
+    browser === null ||
+    browser.connection !== source.connection ||
+    browser.organization !== source.organization ||
+    browser.activation !== source.activation
+  )
+    return null;
+  return {
+    amr: source.amr,
+    browserSessionId: source.browserId,
+    connection: source.connection,
+    organization: source.organization,
+    authorityHeld: source.authorityHeld,
+    versionFenced: source.versionFenced,
+    lockedBrowserSession: {
+      ssoConnectionId: browser.connection,
+      ssoOrganizationId: browser.organization,
+    },
+  };
+}
+
+export async function selectedOrgMcpGrantIsCurrent(
+  tx: UtsDb,
+  authority: OrgAuthorityAnswer | null,
+  accountId: string,
+  grantId: string,
+  clientId: string,
+  orgId: string | null,
+  options?: { lock?: 'share' | 'update' }
+): Promise<boolean> {
   return (
-    browser !== null &&
-    browser.connection === source.connection &&
-    browser.organization === source.organization &&
-    browser.activation === source.activation
+    (await readSelectedOrgMcpGrant(tx, authority, accountId, grantId, clientId, orgId, options)) !==
+    null
   );
 }
 
@@ -161,7 +229,13 @@ export async function familyOrgAuthorityIsCurrent(
     organization: string | null;
   },
   authority: OrgAuthorityAnswer | null,
-  options?: { versionFenceChecked?: boolean }
+  options?: {
+    versionFenceChecked?: boolean;
+    lockedBrowserSession?: {
+      ssoConnectionId: string | null;
+      ssoOrganizationId: string | null;
+    };
+  }
 ): Promise<boolean> {
   if (family.orgId === null) return true;
   if (
@@ -173,14 +247,15 @@ export async function familyOrgAuthorityIsCurrent(
     const requirement = selectedOrgSsoRequirement(authority);
     if (requirement === 'not_member') return false;
     if (requirement !== 'required') return true;
-    return family.browserSessionId !== null
-      ? await browserSessionSatisfiesOrgSsoById(
-          tx,
-          authority,
-          family.browserSessionId,
-          family.accountId
-        )
-      : false;
+    if (family.browserSessionId === null) return false;
+    if (options?.lockedBrowserSession !== undefined)
+      return browserSessionSatisfiesOrgSsoLocked(authority, options.lockedBrowserSession);
+    return browserSessionSatisfiesOrgSsoById(
+      tx,
+      authority,
+      family.browserSessionId,
+      family.accountId
+    );
   }
   return selectedOrgAuthorityIsCurrent(authority, {
     connection: family.connection,

@@ -140,18 +140,12 @@ export async function endAllWebSessions(tx: UtsDb, input: HandleInput): Promise<
   }
   const rows = await tx
     .select({ id: browserSessions.id })
-    .from(revocations)
-    .innerJoin(
-      browserSessions,
-      sql`${browserSessions.id} = CASE
-        WHEN ${revocations.kind} = 'session' AND ${revocations.subjectId} ~ ${UUID_TEXT}
-        THEN ${revocations.subjectId}::uuid END`
-    )
+    .from(browserSessions)
     .where(
       and(
-        eq(revocations.kind, 'session'),
-        eq(revocations.revokedAt, revokedAt),
         eq(browserSessions.accountId, named.accountId),
+        eq(browserSessions.status, 'revoked'),
+        eq(browserSessions.revokedAt, revokedAt),
         eq(browserSessions.revokeReason, revokeReason)
       )
     );
@@ -300,17 +294,40 @@ export async function endBrowserSessionsOf(
   return rows + (await endSubjectSessionGrants(tx, subject, reason, true, feedMode, feedOut));
 }
 
-/** A canonical lowercase or uppercase UUID text, so the guarded cast can never fail. */
-const UUID_TEXT = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$';
-
 /**
  * The drizzle query behind `liveBrowserSessionFeedEntries`, exported so the plan test can prove
- * both primary-key probes. It starts from unexpired `uts.revocations` rows and guards the UUID
- * cast on `subject_id`, so the planner can probe `browser_sessions_pkey` and `refresh_grants_pkey`
- * instead of scanning either table as `id::text = …` forced.
+ * the partial-index lookups. It starts from the subject's revoked browser sessions and `kilo-web`
+ * grants, so the planner probes their account indexes instead of scanning unexpired
+ * `uts.revocations` rows and casting `subject_id` with a per-row correlated probe. It references
+ * only columns readable by both `uts_app` and `uts_import` on the session and grant tables.
  */
 export function liveBrowserSessionFeedEntriesQuery(tx: UtsDb, subject: string) {
+  const targets = tx.$with('targets').as(
+    tx
+      .select({
+        targetKind: sql<string>`'session'::uts.revocation_kind`.as('target_kind'),
+        targetSubjectId: sql<string>`${browserSessions.id}::text`.as('target_subject_id'),
+      })
+      .from(browserSessions)
+      .where(and(eq(browserSessions.accountId, subject), eq(browserSessions.status, 'revoked')))
+      .unionAll(
+        tx
+          .select({
+            targetKind: sql<string>`'grant'::uts.revocation_kind`.as('target_kind'),
+            targetSubjectId: sql<string>`${refreshGrants.id}::text`.as('target_subject_id'),
+          })
+          .from(refreshGrants)
+          .where(
+            and(
+              eq(refreshGrants.accountId, subject),
+              eq(refreshGrants.clientId, KILO_WEB_CLIENT_ID),
+              eq(refreshGrants.status, 'revoked')
+            )
+          )
+      )
+  );
   return tx
+    .with(targets)
     .select({
       kind: revocations.kind,
       id: revocations.subjectId,
@@ -318,28 +335,15 @@ export function liveBrowserSessionFeedEntriesQuery(tx: UtsDb, subject: string) {
       revoked_at: sql`floor(extract(epoch FROM ${revocations.revokedAt}) * 1000)::float8`,
       expires_at: sql`floor(extract(epoch FROM ${revocations.feedExpiresAt}) * 1000)::float8`,
     })
-    .from(revocations)
-    .where(
+    .from(targets)
+    .innerJoin(
+      revocations,
       and(
-        gt(revocations.feedExpiresAt, sql`now()`),
-        or(
-          and(
-            eq(revocations.kind, 'session'),
-            sql`EXISTS (SELECT 1 FROM ${browserSessions} bs WHERE bs.id = CASE
-              WHEN ${revocations.kind} = 'session' AND ${revocations.subjectId} ~ ${UUID_TEXT}
-              THEN ${revocations.subjectId}::uuid END
-              AND bs.account_id = ${subject} AND bs.status = 'revoked')`
-          ),
-          and(
-            eq(revocations.kind, 'grant'),
-            sql`EXISTS (SELECT 1 FROM ${refreshGrants} rg WHERE rg.id = CASE
-              WHEN ${revocations.kind} = 'grant' AND ${revocations.subjectId} ~ ${UUID_TEXT}
-              THEN ${revocations.subjectId}::uuid END
-              AND rg.account_id = ${subject} AND rg.client_id = ${KILO_WEB_CLIENT_ID} AND rg.status = 'revoked')`
-          )
-        )
+        eq(revocations.kind, targets.targetKind),
+        eq(revocations.subjectId, targets.targetSubjectId)
       )
     )
+    .where(gt(revocations.feedExpiresAt, sql`now()`))
     .orderBy(revocations.id);
 }
 

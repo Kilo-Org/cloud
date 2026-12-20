@@ -822,6 +822,9 @@ export const refreshGrants = uts.table(
     index('refresh_grants_account_revoked_idx')
       .using('btree', table.accountId, table.revokedAt.desc().nullsFirst())
       .where(sql`(revoked_at IS NOT NULL)`),
+    index('refresh_grants_account_revoked_status_idx')
+      .using('btree', table.accountId, table.revokedAt)
+      .where(sql`(status = 'revoked'::uts.grant_status)`),
     index('refresh_grants_device_session_idx').using('btree', table.deviceSessionId),
     uniqueIndex('refresh_grants_live_widget_key')
       .using('btree', table.parentGrantId)
@@ -2103,6 +2106,9 @@ export const browserSessions = uts.table(
     index('browser_sessions_account_idx')
       .using('btree', table.accountId)
       .where(sql`(status = 'active'::uts.session_status)`),
+    index('browser_sessions_account_revoked_idx')
+      .using('btree', table.accountId, table.revokedAt)
+      .where(sql`(status = 'revoked'::uts.session_status)`),
     index('browser_sessions_provider_sid_idx')
       .using('btree', table.providerIssuer, table.providerClientId, table.providerSid)
       .where(sql`((status = 'active'::uts.session_status) AND (provider_sid IS NOT NULL))`),

@@ -988,6 +988,13 @@
       "when": 1797632000000,
       "tag": "0140_email_codes_email_hash_purpose_created_idx",
       "breakpoints": true
+    },
+    {
+      "idx": 141,
+      "version": "7",
+      "when": 1797632400000,
+      "tag": "0141_revoked_session_and_grant_account_indexes",
+      "breakpoints": true
     }
   ]
 }

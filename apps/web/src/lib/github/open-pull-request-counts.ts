@@ -299,6 +299,58 @@ const PULL_REQUEST_REVIEW_SCHEMA = z.object({
 
 const PULL_REQUEST_REVIEWS_RESPONSE_SCHEMA = z.array(PULL_REQUEST_REVIEW_SCHEMA);
 
+const GRAPHQL_PAGE_INFO_SCHEMA = z.object({
+  hasNextPage: z.boolean(),
+});
+
+const GRAPHQL_ACTOR_SCHEMA = z
+  .object({
+    login: z.string().min(1),
+  })
+  .nullable();
+
+const GRAPHQL_ISSUE_COMMENTS_SCHEMA = z.object({
+  pageInfo: GRAPHQL_PAGE_INFO_SCHEMA,
+  nodes: z.array(z.object({ author: GRAPHQL_ACTOR_SCHEMA })),
+});
+
+const GRAPHQL_PULL_REQUEST_REVIEWS_SCHEMA = z.object({
+  pageInfo: GRAPHQL_PAGE_INFO_SCHEMA,
+  nodes: z.array(
+    z.object({
+      state: z.string().min(1),
+      author: GRAPHQL_ACTOR_SCHEMA,
+    })
+  ),
+});
+
+const GRAPHQL_REVIEW_THREADS_SCHEMA = z.object({
+  pageInfo: GRAPHQL_PAGE_INFO_SCHEMA,
+  nodes: z.array(
+    z.object({
+      comments: z.object({
+        pageInfo: GRAPHQL_PAGE_INFO_SCHEMA,
+        nodes: z.array(z.object({ author: GRAPHQL_ACTOR_SCHEMA })),
+      }),
+    })
+  ),
+});
+
+const GRAPHQL_PULL_REQUEST_INTERACTIONS_SCHEMA = z.object({
+  comments: GRAPHQL_ISSUE_COMMENTS_SCHEMA,
+  reviews: GRAPHQL_PULL_REQUEST_REVIEWS_SCHEMA,
+  reviewThreads: GRAPHQL_REVIEW_THREADS_SCHEMA,
+});
+
+const GRAPHQL_PULL_REQUEST_INTERACTIONS_RESPONSE_SCHEMA = z.object({
+  data: z
+    .object({
+      repository: z.record(z.string(), GRAPHQL_PULL_REQUEST_INTERACTIONS_SCHEMA.nullable()),
+    })
+    .nullable(),
+  errors: z.array(z.unknown()).optional(),
+});
+
 const CLOSED_PULL_REQUEST_ITEM_SCHEMA = z.object({
   number: z.number().int().nonnegative(),
   title: z.string(),
@@ -347,7 +399,17 @@ type PullRequestTeamInteraction = {
 const DEFAULT_TTL_MS = 2 * 60_000;
 const ORG_MEMBERS_TTL_MS = 30 * 60_000;
 const TEAM_COMMENTED_TTL_MS = 10 * 60_000;
+const TEAM_COMMENTED_CACHE_MAX_ENTRIES = 500;
+const PULL_REQUEST_INTERACTION_GRAPHQL_BATCH_SIZE = 25;
+const INTERACTION_REST_PAGE_SIZE = 100;
+// GitHub charges GraphQL potential-node cost from every requested `first`, even when
+// connections come back empty. Keep the nested review-thread connections small so one
+// batch of aliases stays bounded instead of reserving ~25 * (300 + 100 * 100) nodes.
+// 10 threads x 10 comments matches one 100-comment REST page before falling back.
+const INTERACTION_REVIEW_THREADS_PAGE_SIZE = 10;
+const INTERACTION_REVIEW_THREAD_COMMENTS_PAGE_SIZE = 10;
 const teamCommentedCache = new Map<string, CacheEntry<PullRequestTeamInteraction>>();
+const teamCommentedInFlight = new Map<string, Promise<PullRequestTeamInteraction>>();
 
 function isBotGithubUser(user: GithubUserLite): boolean {
   return user.type === 'Bot';
@@ -523,14 +585,16 @@ async function mapWithConcurrencyLimit<T, R>(
   mapper: (item: T) => Promise<R>
 ): Promise<R[]> {
   const results: R[] = [];
+  const normalizedLimit = Number.isNaN(limit) ? 1 : Math.max(1, Math.floor(limit));
+  const workerCount = Math.min(normalizedLimit, items.length);
   let index = 0;
 
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+  const workers = Array.from({ length: workerCount }, async () => {
     for (;;) {
       const currentIndex = index;
       index += 1;
       const item = items[currentIndex];
-      if (!item) return;
+      if (item === undefined) return;
       results[currentIndex] = await mapper(item);
     }
   });
@@ -539,9 +603,9 @@ async function mapWithConcurrencyLimit<T, R>(
   return results;
 }
 
-async function anyOrgMemberInLogins(org: string, logins: readonly string[]): Promise<boolean> {
+function anyOrgMemberInLogins(orgMembers: ReadonlySet<string>, logins: readonly string[]): boolean {
   for (const login of logins) {
-    if (await isOrgMember(org, login)) return true;
+    if (orgMembers.has(login.toLowerCase())) return true;
   }
   return false;
 }
@@ -632,29 +696,171 @@ async function listPullRequestReviewApproverLoginsForPullRequest(options: {
   return { reviews, totalReviews: json.length };
 }
 
-async function getPullRequestReviewStatusAndTeamReviewed(options: {
-  repo: RepoRef;
-  org: string;
+type PullRequestInteractionGraphqlData = {
+  issueCommentLogins: string[];
+  issueCommentsHasNextPage: boolean;
+  reviews: Array<{ state: string; userLogin: string }>;
+  reviewsHasNextPage: boolean;
+  reviewCommentLogins: string[];
+  reviewCommentsHasNextPage: boolean;
+};
+
+type PendingTeamInteraction = {
+  cacheKey: string;
   prNumber: number;
-  maxPullRequestReviewPages: number;
-}): Promise<{ reviewStatus: PullRequestReviewStatus; teamReviewed: boolean }> {
-  const perPage = 100;
+  promise: Promise<PullRequestTeamInteraction>;
+  resolve: (value: PullRequestTeamInteraction) => void;
+  reject: (error: unknown) => void;
+};
 
-  const latestStateByLowerLogin = new Map<string, string>();
+function makeInteractionCacheKey(repoId: string, prNumber: number): string {
+  return `${repoId}:${prNumber}`;
+}
 
-  for (let page = 1; page <= options.maxPullRequestReviewPages; page += 1) {
-    const { reviews, totalReviews } = await listPullRequestReviewApproverLoginsForPullRequest({
-      repo: options.repo,
-      prNumber: options.prNumber,
-      page,
-      perPage,
-    });
+function setTeamInteractionCache(cacheKey: string, value: PullRequestTeamInteraction): void {
+  if (teamCommentedCache.has(cacheKey)) {
+    teamCommentedCache.delete(cacheKey);
+  }
+  teamCommentedCache.set(cacheKey, { value, expiresAtMs: Date.now() + TEAM_COMMENTED_TTL_MS });
+  while (teamCommentedCache.size > TEAM_COMMENTED_CACHE_MAX_ENTRIES) {
+    const oldestKey = teamCommentedCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    teamCommentedCache.delete(oldestKey);
+  }
+}
 
-    for (const review of reviews) {
-      latestStateByLowerLogin.set(review.userLogin.toLowerCase(), review.state);
+export function invalidatePullRequestInteractionCache(options?: {
+  repoId?: string;
+  prNumber?: number;
+}): void {
+  if (!options || (options.repoId === undefined && options.prNumber === undefined)) {
+    teamCommentedCache.clear();
+    return;
+  }
+  for (const key of [...teamCommentedCache.keys()]) {
+    if (options.repoId !== undefined && !key.startsWith(`${options.repoId}:`)) continue;
+    if (options.prNumber !== undefined && !key.endsWith(`:${options.prNumber}`)) continue;
+    teamCommentedCache.delete(key);
+  }
+}
+
+function isClassifiedReviewState(state: string): boolean {
+  return state === 'APPROVED' || state === 'CHANGES_REQUESTED' || state === 'COMMENTED';
+}
+
+function toPullRequestInteractionGraphqlData(
+  pullRequest: z.infer<typeof GRAPHQL_PULL_REQUEST_INTERACTIONS_SCHEMA>
+): PullRequestInteractionGraphqlData {
+  const issueCommentLogins: string[] = [];
+  for (const node of pullRequest.comments.nodes) {
+    const login = node.author?.login;
+    if (login) issueCommentLogins.push(login);
+  }
+
+  const reviews: Array<{ state: string; userLogin: string }> = [];
+  for (const node of pullRequest.reviews.nodes) {
+    if (!isClassifiedReviewState(node.state)) continue;
+    const userLogin = node.author?.login;
+    if (userLogin) reviews.push({ state: node.state, userLogin });
+  }
+
+  const reviewCommentLogins: string[] = [];
+  let reviewCommentsHasNextPage = pullRequest.reviewThreads.pageInfo.hasNextPage;
+  for (const thread of pullRequest.reviewThreads.nodes) {
+    if (thread.comments.pageInfo.hasNextPage) reviewCommentsHasNextPage = true;
+    for (const node of thread.comments.nodes) {
+      const login = node.author?.login;
+      if (login) reviewCommentLogins.push(login);
     }
+  }
 
-    if (totalReviews < perPage) break;
+  return {
+    issueCommentLogins,
+    issueCommentsHasNextPage: pullRequest.comments.pageInfo.hasNextPage,
+    reviews,
+    reviewsHasNextPage: pullRequest.reviews.pageInfo.hasNextPage,
+    reviewCommentLogins,
+    reviewCommentsHasNextPage,
+  };
+}
+
+async function fetchPullRequestInteractionsViaGraphql(options: {
+  repo: RepoRef;
+  prNumbers: readonly number[];
+}): Promise<Map<number, PullRequestInteractionGraphqlData>> {
+  const aliases = options.prNumbers.map((prNumber, index) => ({
+    alias: `pr${index}`,
+    prNumber,
+  }));
+  const pullRequestFields = aliases
+    .map(
+      ({ alias, prNumber }) => `${alias}: pullRequest(number: ${prNumber}) {
+        comments(first: ${INTERACTION_REST_PAGE_SIZE}) {
+          pageInfo { hasNextPage }
+          nodes { author { login } }
+        }
+        reviews(first: ${INTERACTION_REST_PAGE_SIZE}) {
+          pageInfo { hasNextPage }
+          nodes { state author { login } }
+        }
+        reviewThreads(first: ${INTERACTION_REVIEW_THREADS_PAGE_SIZE}) {
+          pageInfo { hasNextPage }
+          nodes {
+            comments(first: ${INTERACTION_REVIEW_THREAD_COMMENTS_PAGE_SIZE}) {
+              pageInfo { hasNextPage }
+              nodes { author { login } }
+            }
+          }
+        }
+      }`
+    )
+    .join('\n');
+
+  const query = `query OpenPullRequestInteractions($owner: String!, $name: String!) {
+    repository(owner: $owner, name: $name) {
+      ${pullRequestFields}
+    }
+  }`;
+
+  const response = await githubRequest('https://api.github.com/graphql', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      query,
+      variables: { owner: options.repo.owner, name: options.repo.name },
+    }),
+  });
+  const parsed = await readGitHubAdminJson(
+    response,
+    GRAPHQL_PULL_REQUEST_INTERACTIONS_RESPONSE_SCHEMA,
+    'load pull request interactions'
+  );
+  if (parsed.errors && parsed.errors.length > 0) {
+    throw new Error('GitHub load pull request interactions returned an invalid response');
+  }
+  const repository = parsed.data?.repository;
+  if (!repository) {
+    throw new Error('GitHub load pull request interactions returned an invalid response');
+  }
+
+  const results = new Map<number, PullRequestInteractionGraphqlData>();
+  for (const { alias, prNumber } of aliases) {
+    const pullRequest = repository[alias];
+    if (!pullRequest) {
+      throw new Error('GitHub load pull request interactions returned an invalid response');
+    }
+    results.set(prNumber, toPullRequestInteractionGraphqlData(pullRequest));
+  }
+  return results;
+}
+
+function classifyPullRequestReviewState(options: {
+  reviews: ReadonlyArray<{ state: string; userLogin: string }>;
+  orgMembers: ReadonlySet<string>;
+}): { reviewStatus: PullRequestReviewStatus; teamReviewed: boolean } {
+  const latestStateByLowerLogin = new Map<string, string>();
+  for (const review of options.reviews) {
+    latestStateByLowerLogin.set(review.userLogin.toLowerCase(), review.state);
   }
 
   if (latestStateByLowerLogin.size === 0) {
@@ -662,9 +868,9 @@ async function getPullRequestReviewStatusAndTeamReviewed(options: {
   }
 
   const latestStates = [...latestStateByLowerLogin.values()];
-  const allLogins = [...latestStateByLowerLogin.keys()];
-
-  const teamReviewed = await anyOrgMemberInLogins(options.org, allLogins);
+  const teamReviewed = anyOrgMemberInLogins(options.orgMembers, [
+    ...latestStateByLowerLogin.keys(),
+  ]);
 
   if (latestStates.includes('CHANGES_REQUESTED')) {
     return { reviewStatus: 'changes_requested', teamReviewed };
@@ -674,10 +880,8 @@ async function getPullRequestReviewStatusAndTeamReviewed(options: {
     .filter(([, state]) => state === 'APPROVED')
     .map(([lowerLogin]) => lowerLogin);
 
-  if (approvedLogins.length > 0) {
-    if (await anyOrgMemberInLogins(options.org, approvedLogins)) {
-      return { reviewStatus: 'approved', teamReviewed };
-    }
+  if (approvedLogins.length > 0 && anyOrgMemberInLogins(options.orgMembers, approvedLogins)) {
+    return { reviewStatus: 'approved', teamReviewed };
   }
 
   if (latestStates.includes('COMMENTED')) {
@@ -687,76 +891,193 @@ async function getPullRequestReviewStatusAndTeamReviewed(options: {
   return { reviewStatus: 'no_reviews', teamReviewed };
 }
 
-async function hasOrgMemberCommentedOnPullRequest(options: {
+async function resolvePullRequestInteraction(options: {
   repo: RepoRef;
-  repoId: string;
-  org: string;
+  orgMembers: ReadonlySet<string>;
   prNumber: number;
+  raw: PullRequestInteractionGraphqlData;
   maxIssueCommentPages: number;
   maxReviewCommentPages: number;
   maxPullRequestReviewPages: number;
 }): Promise<PullRequestTeamInteraction> {
-  const cacheKey = `${options.repoId}:${options.prNumber}`;
-  const now = Date.now();
-  const cached = teamCommentedCache.get(cacheKey);
-  if (cached && cached.expiresAtMs > now) {
-    return cached.value;
-  }
-
-  const perPage = 100;
-
-  for (let page = 1; page <= options.maxIssueCommentPages; page += 1) {
-    const logins = await listIssueCommentAuthorLoginsForPullRequest({
-      repo: options.repo,
-      prNumber: options.prNumber,
-      page,
-      perPage,
-    });
-    if (await anyOrgMemberInLogins(options.org, logins)) {
-      const { reviewStatus } = await getPullRequestReviewStatusAndTeamReviewed({
+  let issueCommentLogins = options.raw.issueCommentLogins;
+  if (options.raw.issueCommentsHasNextPage) {
+    issueCommentLogins = [];
+    for (let page = 1; page <= options.maxIssueCommentPages; page += 1) {
+      const logins = await listIssueCommentAuthorLoginsForPullRequest({
         repo: options.repo,
-        org: options.org,
         prNumber: options.prNumber,
-        maxPullRequestReviewPages: options.maxPullRequestReviewPages,
+        page,
+        perPage: INTERACTION_REST_PAGE_SIZE,
       });
-      const value: PullRequestTeamInteraction = { teamCommented: true, reviewStatus };
-      teamCommentedCache.set(cacheKey, { value, expiresAtMs: now + TEAM_COMMENTED_TTL_MS });
-      return value;
+      issueCommentLogins.push(...logins);
+      if (logins.length < INTERACTION_REST_PAGE_SIZE) break;
     }
-    if (logins.length < perPage) break;
+  }
+  const teamCommentedByIssueComment = anyOrgMemberInLogins(options.orgMembers, issueCommentLogins);
+
+  let reviews = options.raw.reviews;
+  if (options.raw.reviewsHasNextPage) {
+    reviews = [];
+    for (let page = 1; page <= options.maxPullRequestReviewPages; page += 1) {
+      const result = await listPullRequestReviewApproverLoginsForPullRequest({
+        repo: options.repo,
+        prNumber: options.prNumber,
+        page,
+        perPage: INTERACTION_REST_PAGE_SIZE,
+      });
+      reviews.push(...result.reviews);
+      if (result.totalReviews < INTERACTION_REST_PAGE_SIZE) break;
+    }
   }
 
-  const { reviewStatus, teamReviewed } = await getPullRequestReviewStatusAndTeamReviewed({
-    repo: options.repo,
-    org: options.org,
-    prNumber: options.prNumber,
-    maxPullRequestReviewPages: options.maxPullRequestReviewPages,
+  const { reviewStatus, teamReviewed } = classifyPullRequestReviewState({
+    reviews,
+    orgMembers: options.orgMembers,
   });
 
-  if (teamReviewed) {
-    const value: PullRequestTeamInteraction = { teamCommented: true, reviewStatus };
-    teamCommentedCache.set(cacheKey, { value, expiresAtMs: now + TEAM_COMMENTED_TTL_MS });
-    return value;
+  if (teamCommentedByIssueComment || teamReviewed) {
+    return { teamCommented: true, reviewStatus };
   }
 
-  for (let page = 1; page <= options.maxReviewCommentPages; page += 1) {
-    const logins = await listReviewCommentAuthorLoginsForPullRequest({
-      repo: options.repo,
-      prNumber: options.prNumber,
-      page,
-      perPage,
-    });
-    if (await anyOrgMemberInLogins(options.org, logins)) {
-      const value: PullRequestTeamInteraction = { teamCommented: true, reviewStatus };
-      teamCommentedCache.set(cacheKey, { value, expiresAtMs: now + TEAM_COMMENTED_TTL_MS });
-      return value;
+  let reviewCommentLogins = options.raw.reviewCommentLogins;
+  if (options.raw.reviewCommentsHasNextPage) {
+    reviewCommentLogins = [];
+    for (let page = 1; page <= options.maxReviewCommentPages; page += 1) {
+      const logins = await listReviewCommentAuthorLoginsForPullRequest({
+        repo: options.repo,
+        prNumber: options.prNumber,
+        page,
+        perPage: INTERACTION_REST_PAGE_SIZE,
+      });
+      reviewCommentLogins.push(...logins);
+      if (logins.length < INTERACTION_REST_PAGE_SIZE) break;
     }
-    if (logins.length < perPage) break;
   }
 
-  const value: PullRequestTeamInteraction = { teamCommented: false, reviewStatus };
-  teamCommentedCache.set(cacheKey, { value, expiresAtMs: now + TEAM_COMMENTED_TTL_MS });
-  return value;
+  return {
+    teamCommented: anyOrgMemberInLogins(options.orgMembers, reviewCommentLogins),
+    reviewStatus,
+  };
+}
+
+async function getTeamInteractionsForPullRequests(options: {
+  repo: RepoRef;
+  repoId: string;
+  orgMembers: ReadonlySet<string>;
+  prNumbers: readonly number[];
+  commentConcurrency: number;
+  maxIssueCommentPages: number;
+  maxReviewCommentPages: number;
+  maxPullRequestReviewPages: number;
+}): Promise<Map<number, PullRequestTeamInteraction>> {
+  const promiseByKey = new Map<string, Promise<PullRequestTeamInteraction>>();
+  const pending: PendingTeamInteraction[] = [];
+  const now = Date.now();
+
+  for (const prNumber of new Set(options.prNumbers)) {
+    const cacheKey = makeInteractionCacheKey(options.repoId, prNumber);
+    const cached = teamCommentedCache.get(cacheKey);
+    if (cached && cached.expiresAtMs > now) {
+      promiseByKey.set(cacheKey, Promise.resolve(cached.value));
+      continue;
+    }
+    const inFlight = teamCommentedInFlight.get(cacheKey);
+    if (inFlight) {
+      promiseByKey.set(cacheKey, inFlight);
+      continue;
+    }
+    let resolve!: (value: PullRequestTeamInteraction) => void;
+    let reject!: (error: unknown) => void;
+    const promise = new Promise<PullRequestTeamInteraction>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    void promise.catch(() => undefined);
+    teamCommentedInFlight.set(cacheKey, promise);
+    promiseByKey.set(cacheKey, promise);
+    pending.push({ cacheKey, prNumber, promise, resolve, reject });
+  }
+
+  const chunks: PendingTeamInteraction[][] = [];
+  for (
+    let start = 0;
+    start < pending.length;
+    start += PULL_REQUEST_INTERACTION_GRAPHQL_BATCH_SIZE
+  ) {
+    chunks.push(pending.slice(start, start + PULL_REQUEST_INTERACTION_GRAPHQL_BATCH_SIZE));
+  }
+
+  const pendingWithRaw: Array<{
+    item: PendingTeamInteraction;
+    raw: PullRequestInteractionGraphqlData;
+  }> = [];
+
+  await mapWithConcurrencyLimit(chunks, options.commentConcurrency, async chunk => {
+    try {
+      const rawByPr = await fetchPullRequestInteractionsViaGraphql({
+        repo: options.repo,
+        prNumbers: chunk.map(item => item.prNumber),
+      });
+      for (const item of chunk) {
+        const raw = rawByPr.get(item.prNumber);
+        if (!raw) {
+          if (teamCommentedInFlight.get(item.cacheKey) === item.promise) {
+            teamCommentedInFlight.delete(item.cacheKey);
+          }
+          item.reject(
+            new Error('GitHub load pull request interactions returned an invalid response')
+          );
+          continue;
+        }
+        pendingWithRaw.push({ item, raw });
+      }
+    } catch (error) {
+      for (const item of chunk) {
+        if (teamCommentedInFlight.get(item.cacheKey) === item.promise) {
+          teamCommentedInFlight.delete(item.cacheKey);
+        }
+        item.reject(error);
+      }
+    }
+  });
+
+  await mapWithConcurrencyLimit(
+    pendingWithRaw,
+    options.commentConcurrency,
+    async ({ item, raw }) => {
+      try {
+        const value = await resolvePullRequestInteraction({
+          repo: options.repo,
+          orgMembers: options.orgMembers,
+          prNumber: item.prNumber,
+          raw,
+          maxIssueCommentPages: options.maxIssueCommentPages,
+          maxReviewCommentPages: options.maxReviewCommentPages,
+          maxPullRequestReviewPages: options.maxPullRequestReviewPages,
+        });
+        setTeamInteractionCache(item.cacheKey, value);
+        if (teamCommentedInFlight.get(item.cacheKey) === item.promise) {
+          teamCommentedInFlight.delete(item.cacheKey);
+        }
+        item.resolve(value);
+      } catch (error) {
+        if (teamCommentedInFlight.get(item.cacheKey) === item.promise) {
+          teamCommentedInFlight.delete(item.cacheKey);
+        }
+        item.reject(error);
+      }
+    }
+  );
+
+  const interactions = new Map<number, PullRequestTeamInteraction>();
+  for (const prNumber of options.prNumbers) {
+    const cacheKey = makeInteractionCacheKey(options.repoId, prNumber);
+    const promise = promiseByKey.get(cacheKey);
+    if (!promise) continue;
+    interactions.set(prNumber, await promise);
+  }
+  return interactions;
 }
 
 export async function getKilocodeRepoOpenPullRequestCounts(options?: {
@@ -917,34 +1238,28 @@ async function getOpenPullRequestsSummaryForRepo(
       };
     });
 
-    const teamInteractionResults = await mapWithConcurrencyLimit<
-      ExternalOpenPullRequest,
-      PullRequestTeamInteraction
-    >(externalListBase, options.commentConcurrency, async pr => {
-      return hasOrgMemberCommentedOnPullRequest({
-        repo,
-        repoId,
-        org: ORG,
-        prNumber: pr.number,
-        maxIssueCommentPages: options.maxIssueCommentPages,
-        maxReviewCommentPages: options.maxReviewCommentPages,
-        maxPullRequestReviewPages: options.maxPullRequestReviewPages,
-      });
+    const teamInteractions = await getTeamInteractionsForPullRequests({
+      repo,
+      repoId,
+      orgMembers,
+      prNumbers: externalListBase.map(pr => pr.number),
+      commentConcurrency: options.commentConcurrency,
+      maxIssueCommentPages: options.maxIssueCommentPages,
+      maxReviewCommentPages: options.maxReviewCommentPages,
+      maxPullRequestReviewPages: options.maxPullRequestReviewPages,
     });
 
-    const externalOpenPullRequestsList: ExternalOpenPullRequest[] = externalListBase.map(
-      (pr, idx) => {
-        const interaction = teamInteractionResults[idx];
-        if (!interaction) {
-          return { ...pr, teamCommented: false, reviewStatus: 'no_reviews' as const };
-        }
-        return {
-          ...pr,
-          teamCommented: interaction.teamCommented,
-          reviewStatus: interaction.reviewStatus,
-        };
+    const externalOpenPullRequestsList: ExternalOpenPullRequest[] = externalListBase.map(pr => {
+      const interaction = teamInteractions.get(pr.number);
+      if (!interaction) {
+        return { ...pr, teamCommented: false, reviewStatus: 'no_reviews' as const };
       }
-    );
+      return {
+        ...pr,
+        teamCommented: interaction.teamCommented,
+        reviewStatus: interaction.reviewStatus,
+      };
+    });
 
     const value: OpenPullRequestsSummary = {
       totalOpenPullRequests: prsWithAuthors.length,

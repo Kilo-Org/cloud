@@ -181,6 +181,18 @@ export type {
 export { SessionMetricsParamsSchema, TerminationReasons } from './session-metrics-schema.js';
 export type { SessionMetricsParams, SessionMetricsParamsInput } from './session-metrics-schema.js';
 
+export {
+  API_METRICS_INGEST_PATH,
+  ProviderNameSchema,
+  ApiMetricsTokensSchema,
+  ApiMetricsParamsSchema,
+} from './api-metrics-schema.js';
+export type {
+  ApiMetricsTokens,
+  ApiMetricsParams,
+  ApiMetricsParamsInput,
+} from './api-metrics-schema.js';
+
 export { isValidInstanceId, sandboxIdFromInstanceId } from './instance-id.js';
 
 export { redactSensitiveHeaders } from './redact-headers.js';

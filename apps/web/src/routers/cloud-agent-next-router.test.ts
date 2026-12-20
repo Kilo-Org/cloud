@@ -1,7 +1,5 @@
 import { describe, expect, it, jest, beforeAll, beforeEach, afterAll } from '@jest/globals';
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
-import jwt from 'jsonwebtoken';
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { SessionReadUnavailableError } from '@kilocode/web-shared/lib/trpc/session-read-unavailable';
 import { CLOUD_AGENT_SELF_TARGET_REFUSAL_MESSAGE } from '@kilocode/web-shared/lib/trpc/cloud-agent-self-target';
 import {
@@ -51,7 +49,6 @@ import { TRPCError } from '@trpc/server';
 import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
 import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import type { verifyUserOwnsSessionV2ByCloudAgentId } from '@/lib/cloud-agent/session-ownership';
-import type * as StreamTicketModule from '@/lib/cloud-agent/stream-ticket';
 import type * as PreviewOpenUrlModule from '@/lib/cloud-agent/preview-open-url';
 import type * as UtsEntryTicketModule from '@/lib/cloud-agent/uts-entry-ticket';
 import type { releaseRefusedSend } from '@/lib/cloud-agent-next/release-refused-send';
@@ -205,7 +202,7 @@ const mockVerifyUserOwnsSessionV2ByCloudAgentId =
 const mockVerifyUserOwnsPreviewWorktree =
   jest.fn<typeof PreviewWorktreeAccess.verifyUserOwnsPreviewWorktree>();
 const mockReleaseRefusedSend = jest.fn<typeof releaseRefusedSend>(async () => {});
-const mockSignPreviewTicket = jest.fn<typeof StreamTicketModule.signPreviewTicket>();
+const mockIssuePreviewOpen = jest.fn<typeof PreviewOpenUrlModule.issuePreviewOpen>();
 const mockMintTerminalTicket = jest.fn<typeof UtsEntryTicketModule.mintTerminalTicket>();
 const mockGetBalanceForUser = jest.fn<(user: User) => Promise<{ balance: number }>>();
 const mockFetchGitHubRepositoriesForUser = jest.fn<
@@ -319,33 +316,13 @@ jest.mock('@/lib/cloud-agent-next/preview-worktree-access', () => ({
   verifyUserOwnsPreviewWorktree: mockVerifyUserOwnsPreviewWorktree,
 }));
 
-jest.mock('@/lib/cloud-agent/stream-ticket', () => {
-  const actual = jest.requireActual<typeof StreamTicketModule>('@/lib/cloud-agent/stream-ticket');
-  mockSignPreviewTicket.mockImplementation(actual.signPreviewTicket);
-  return { ...actual, signPreviewTicket: mockSignPreviewTicket };
-});
-
-// The router tests assert ownership checks and the signed ticket claims; the UTS browser
-// admission inside `issuePreviewOpen` is covered by its own suites, so here it mints through
-// the signed-ticket helper the assertions verify.
+// The router tests assert ownership checks and the forwarded preview entry; the UTS browser
+// admission inside `issuePreviewOpen` is covered by its own suites.
 jest.mock('@/lib/cloud-agent/preview-open-url', () => {
   const actual = jest.requireActual<typeof PreviewOpenUrlModule>(
     '@/lib/cloud-agent/preview-open-url'
   );
-  const streamTicket = jest.requireActual<typeof StreamTicketModule>(
-    '@/lib/cloud-agent/stream-ticket'
-  );
-  mockSignPreviewTicket.mockImplementation(streamTicket.signPreviewTicket);
-  return {
-    ...actual,
-    issuePreviewOpen: async (
-      entry: Parameters<typeof actual.issuePreviewOpen>[0],
-      path?: string
-    ) => {
-      const { ticket, expiresAt } = await mockSignPreviewTicket(entry);
-      return { url: actual.buildPreviewOpenUrl(ticket, path), expiresAt };
-    },
-  };
+  return { ...actual, issuePreviewOpen: mockIssuePreviewOpen };
 });
 
 jest.mock('@/lib/cloud-agent/uts-entry-ticket', () => {
@@ -3334,19 +3311,17 @@ describe('cloudAgentNextRouter.createWorktreeChat', () => {
 describe('cloudAgentNextRouter.createPreview', () => {
   const cloudAgentSessionId = 'workspace_12345678-1234-4234-9234-123456789abc';
   const user = { id: 'oauth/preview-owner', is_admin: false } as User;
-  const previousWsUrl = process.env.NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL;
+  const previewEntry = {
+    url: 'https://worker.example.test/preview/open?ticket=ticket',
+    expiresAt: 2_000_000_000,
+  };
 
   beforeEach(() => {
     jest.clearAllMocks();
-    process.env.NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL = 'wss://worker.example.com';
+    mockIssuePreviewOpen.mockResolvedValue(previewEntry);
   });
 
-  afterAll(() => {
-    if (previousWsUrl === undefined) delete process.env.NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL;
-    else process.env.NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL = previousWsUrl;
-  });
-
-  it('mints a 60s entry ticket for an owned session and links to the Worker open hop', async () => {
+  it('issues a preview entry for an owned session', async () => {
     mockVerifyUserOwnsSessionV2ByCloudAgentId.mockResolvedValue({
       kiloSessionId: 'ses_12345678901234567890123456',
     });
@@ -3359,42 +3334,19 @@ describe('cloudAgentNextRouter.createPreview', () => {
       user.id,
       cloudAgentSessionId
     );
-    expect(mockSignPreviewTicket).toHaveBeenCalledWith({
-      userId: user.id,
-      cloudAgentSessionId,
-      port: 5173,
-    });
-
-    const url = new URL(result.url);
-    expect(url.origin).toBe('https://worker.example.com');
-    expect(url.pathname).toBe('/preview/open');
-
-    const ticket = url.searchParams.get('ticket') ?? '';
-    const decoded = jwt.verify(ticket, getEnvVariable('NEXTAUTH_SECRET'), {
-      algorithms: ['HS256'],
-      audience: 'cloud-agent-preview',
-    }) as jwt.JwtPayload & {
-      purpose?: string;
-      userId?: string;
-      cloudAgentSessionId?: string;
-      organizationId?: string;
-      port?: number;
-    };
-    expect(decoded.purpose).toBe('preview');
-    expect(decoded.userId).toBe(user.id);
-    expect(decoded.cloudAgentSessionId).toBe(cloudAgentSessionId);
-    expect(decoded.port).toBe(5173);
-    expect(decoded.organizationId).toBeUndefined();
-    expect(decoded.exp! - decoded.iat!).toBe(60);
-    expect(result.expiresAt).toBe(decoded.exp);
+    expect(mockIssuePreviewOpen).toHaveBeenCalledWith(
+      { userId: user.id, cloudAgentSessionId, port: 5173 },
+      undefined
+    );
+    expect(result).toEqual(previewEntry);
   });
 
-  it('mints a worktree ticket after verifying the caller owns the worktree', async () => {
+  it('issues a worktree entry after verifying the caller owns the worktree', async () => {
     const worktreeId = 'worktree_12345678-1234-4234-9234-123456789abc';
     mockVerifyUserOwnsPreviewWorktree.mockResolvedValue(true);
     const caller = createCaller({ user });
 
-    const result = await caller.createPreview({ worktreeId, port: 5173 });
+    await caller.createPreview({ worktreeId, port: 5173 });
 
     expect(mockVerifyUserOwnsPreviewWorktree).toHaveBeenCalledWith(
       expect.anything(),
@@ -3402,22 +3354,13 @@ describe('cloudAgentNextRouter.createPreview', () => {
       worktreeId
     );
     expect(mockVerifyUserOwnsSessionV2ByCloudAgentId).not.toHaveBeenCalled();
-    expect(mockSignPreviewTicket).toHaveBeenCalledWith({
-      userId: user.id,
-      worktreeId,
-      port: 5173,
-    });
-
-    const ticket = new URL(result.url).searchParams.get('ticket') ?? '';
-    const decoded = jwt.verify(ticket, getEnvVariable('NEXTAUTH_SECRET'), {
-      algorithms: ['HS256'],
-      audience: 'cloud-agent-preview',
-    }) as jwt.JwtPayload & { worktreeId?: string; cloudAgentSessionId?: string };
-    expect(decoded.worktreeId).toBe(worktreeId);
-    expect(decoded.cloudAgentSessionId).toBeUndefined();
+    expect(mockIssuePreviewOpen).toHaveBeenCalledWith(
+      { userId: user.id, worktreeId, port: 5173 },
+      undefined
+    );
   });
 
-  it('does not mint a ticket for a worktree the caller does not own', async () => {
+  it('does not issue an entry for a worktree the caller does not own', async () => {
     const worktreeId = 'worktree_12345678-1234-4234-9234-123456789abc';
     mockVerifyUserOwnsPreviewWorktree.mockResolvedValue(false);
     const caller = createCaller({ user });
@@ -3425,35 +3368,26 @@ describe('cloudAgentNextRouter.createPreview', () => {
     await expect(caller.createPreview({ worktreeId, port: 5173 })).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
-    expect(mockSignPreviewTicket).not.toHaveBeenCalled();
+    expect(mockIssuePreviewOpen).not.toHaveBeenCalled();
     expect(mockVerifyUserOwnsSessionV2ByCloudAgentId).not.toHaveBeenCalled();
   });
 
-  it('keeps a local ws worker origin and its port', async () => {
-    process.env.NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL = 'ws://localhost:8794';
+  it('passes the requested path to issuePreviewOpen', async () => {
     mockVerifyUserOwnsSessionV2ByCloudAgentId.mockResolvedValue({
       kiloSessionId: 'ses_12345678901234567890123456',
     });
     const caller = createCaller({ user });
 
-    const result = await caller.createPreview({ cloudAgentSessionId, port: 5173 });
-
-    expect(new URL(result.url).origin).toBe('http://localhost:8794');
-  });
-
-  it('passes the requested path to the Worker open hop', async () => {
-    mockVerifyUserOwnsSessionV2ByCloudAgentId.mockResolvedValue({
-      kiloSessionId: 'ses_12345678901234567890123456',
-    });
-    const caller = createCaller({ user });
-
-    const result = await caller.createPreview({
+    await caller.createPreview({
       cloudAgentSessionId,
       port: 5173,
       path: '/app page?q=a&b=c#top',
     });
 
-    expect(new URL(result.url).searchParams.get('path')).toBe('/app page?q=a&b=c#top');
+    expect(mockIssuePreviewOpen).toHaveBeenCalledWith(
+      { userId: user.id, cloudAgentSessionId, port: 5173 },
+      '/app page?q=a&b=c#top'
+    );
   });
 
   it('rejects a path that does not start with /', async () => {
@@ -3462,40 +3396,27 @@ describe('cloudAgentNextRouter.createPreview', () => {
     await expect(
       caller.createPreview({ cloudAgentSessionId, port: 5173, path: 'https://evil.example/' })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-    expect(mockSignPreviewTicket).not.toHaveBeenCalled();
+    expect(mockIssuePreviewOpen).not.toHaveBeenCalled();
   });
 
-  it('does not mint a ticket for a session the caller does not own', async () => {
+  it('does not issue an entry for a session the caller does not own', async () => {
     mockVerifyUserOwnsSessionV2ByCloudAgentId.mockResolvedValue(null);
     const caller = createCaller({ user });
 
     await expect(caller.createPreview({ cloudAgentSessionId, port: 5173 })).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
-    expect(mockSignPreviewTicket).not.toHaveBeenCalled();
+    expect(mockIssuePreviewOpen).not.toHaveBeenCalled();
   });
 
-  it('fails specifically when the Worker URL is unset', async () => {
-    process.env.NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL = '';
-    mockVerifyUserOwnsSessionV2ByCloudAgentId.mockResolvedValue({
-      kiloSessionId: 'ses_12345678901234567890123456',
-    });
-    const caller = createCaller({ user });
-
-    await expect(caller.createPreview({ cloudAgentSessionId, port: 5173 })).rejects.toMatchObject({
-      code: 'PRECONDITION_FAILED',
-      message: 'Preview is not configured',
-    });
-  });
-
-  it('rejects an out-of-range port before ownership or ticket minting', async () => {
+  it('rejects an out-of-range port before ownership or entry issuance', async () => {
     const caller = createCaller({ user });
 
     await expect(caller.createPreview({ cloudAgentSessionId, port: 80 })).rejects.toMatchObject({
       code: 'BAD_REQUEST',
     });
     expect(mockVerifyUserOwnsSessionV2ByCloudAgentId).not.toHaveBeenCalled();
-    expect(mockSignPreviewTicket).not.toHaveBeenCalled();
+    expect(mockIssuePreviewOpen).not.toHaveBeenCalled();
   });
 });
 

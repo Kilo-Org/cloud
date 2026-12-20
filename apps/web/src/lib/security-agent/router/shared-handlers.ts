@@ -174,7 +174,11 @@ type SecurityAgentDeps<TExtra = {}> = {
   resolveOwner: (ctx: TRPCContext, input: TExtra) => Owner;
   resolveSecurityOwner: (ctx: TRPCContext, input: TExtra) => SecurityReviewOwner;
   resolveResourceId: (ctx: TRPCContext, input: TExtra) => string;
-  verifyFindingOwnership: (finding: SecurityFinding, ctx: TRPCContext, input: TExtra) => boolean;
+  verifyFindingOwnership: (
+    finding: Pick<SecurityFinding, 'owned_by_user_id' | 'owned_by_organization_id'>,
+    ctx: TRPCContext,
+    input: TExtra
+  ) => boolean;
   getIntegration: (ctx: TRPCContext, input: TExtra) => Promise<Integration>;
   getStatusIntegration?: (ctx: TRPCContext, input: TExtra) => Promise<Integration>;
   trackingExtras: (ctx: TRPCContext, input: TExtra) => { organizationId?: string };
@@ -854,11 +858,12 @@ async function settleSecurityLedgerForTerminalCommand(params: {
 // only heavy field no list UI reads. The detail procedure `getFinding` still
 // returns it. The web detail dialog is fed from the list
 // and reads `analysis` and `remediationSummary` (including `latestAttempt`),
-// so both stay fully intact. The decorator needs the full row, so the SQL
-// select stays untouched and the response nulls `raw_data` after decoration.
+// so both stay fully intact. The list SQL projects only `raw_data.updated_at`
+// for remediation freshness checks, and the response nulls `raw_data` after
+// decoration.
 
 function toFindingListItem(
-  finding: SecurityFindingWithRemediation
+  finding: Omit<SecurityFindingWithRemediation, 'raw_data'> & { raw_data: unknown }
 ): SecurityFindingWithRemediation {
   return { ...finding, raw_data: null };
 }

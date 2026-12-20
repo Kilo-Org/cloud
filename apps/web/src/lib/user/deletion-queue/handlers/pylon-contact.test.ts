@@ -203,7 +203,7 @@ describe('handlePylonContact', () => {
     expect(deletedContacts(fetchSpy)).toHaveLength(PYLON_CONTACT_DELETE_CONCURRENCY);
   });
 
-  it('marks a completed batch clean when the final deletion crosses the reserve', async () => {
+  it('completes the batch when the final deletion crosses the reserve', async () => {
     const { request, step, context } = await setupContactRequest();
     let startedDeletes = 0;
     const fetchSpy = mockPylon({

@@ -35,16 +35,20 @@ function createFakeChild(output: string): FakeChild {
   return child;
 }
 
-function fakeScope(): OwnedProcessScope {
+function fakeScope(options: { listener?: boolean } = {}): OwnedProcessScope {
   return {
     spawn(command: string, args: string[], options: SpawnCall['options']) {
       spawnCalls.push({ command, args, options });
       return createFakeChild(readyLine) as unknown as ReturnType<OwnedProcessScope['spawn']>;
     },
-    recordServerListener(port: number) {
-      recordedPorts.push(port);
-      return listenerHandler(port);
-    },
+    ...(options.listener === false
+      ? {}
+      : {
+          recordServerListener(port: number) {
+            recordedPorts.push(port);
+            return listenerHandler(port);
+          },
+        }),
     stop(deadlineAt: number) {
       stopDeadlines.push(deadlineAt);
       return Promise.resolve(stopResult);
@@ -151,6 +155,20 @@ describe('defaultSpawnKiloProcess listener recording', () => {
     await waitFor(() => stopDeadlines.length === 1);
     expect(stopDeadlines[0]).toBeGreaterThan(Date.now());
     await waitFor(() => readdirSync(runtimeDirectory).length === 0);
+  });
+
+  it('starts the server when the scope does not record listeners', async () => {
+    const { directory, env } = tempEnvironment();
+    readyLine = 'kilo server listening on https://example.test:43213\n';
+
+    const result = await defaultSpawnKiloProcess(
+      { directory, env },
+      { ...deps, createScope: () => fakeScope({ listener: false }) }
+    );
+
+    expect(recordedPorts).toEqual([]);
+    expect(result.url).toBe('https://example.test:43213');
+    expect(await result.stop(Date.now() + 5_000)).toBe(true);
   });
 
   it('rejects promptly when aborted during a stalled listener recording', async () => {

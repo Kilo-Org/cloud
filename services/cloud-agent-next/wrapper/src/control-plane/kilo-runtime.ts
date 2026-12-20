@@ -381,10 +381,9 @@ export async function defaultSpawnKiloProcess(
     if (proc.pid === undefined) throw new Error('Kilo server has no pid');
     input.signal?.throwIfAborted();
     const port = kiloServerPort({ url });
-    const recordListener = processes.recordServerListener;
-    if (port !== undefined && recordListener !== undefined) {
+    if (port !== undefined) {
       await awaitUntilAborted(
-        () => recordListener.call(processes, port, input.signal),
+        () => processes.recordServerListener?.(port, input.signal) ?? Promise.resolve(),
         input.signal
       );
     }

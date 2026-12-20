@@ -12,6 +12,7 @@ import type { Env } from '../types.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import {
   projectPublicStructuredPaths,
+  PUBLIC_STRUCTURED_PATH_KEYS,
   publicCloudAgentDirectory,
 } from './public-sdk-projection.js';
 
@@ -30,7 +31,7 @@ const MAX_NATIVE_STATUSES = 1_000;
  * Keys that name a private workspace location. They are dropped rather than
  * rewritten: no public response should point at a sandbox path it cannot use.
  */
-const PRIVATE_PATH_KEYS = new Set(['path', 'cwd', 'root', 'directory', 'worktree']);
+const PRIVATE_PATH_KEYS = PUBLIC_STRUCTURED_PATH_KEYS;
 
 const todoSchema = z
   .object({

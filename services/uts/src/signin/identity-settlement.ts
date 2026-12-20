@@ -169,7 +169,7 @@ async function signInAccount(
     case 'email_code':
     case 'email_link': {
       const hash = subject.kind === 'email_code' ? subject.emailHash : subject.linkHash;
-      const [row] = await db
+      const latest = db
         .select({ email: emailCodes.email })
         .from(emailCodes)
         .where(
@@ -182,8 +182,14 @@ async function signInAccount(
           )
         )
         .orderBy(sql`${emailCodes.createdAt} desc`)
-        .limit(1);
-      return row?.email == null ? null : await ofMethod('email', row.email);
+        .limit(1)
+        .as('latest_email_code');
+      const [row] = await db
+        .select({ id: accounts.id, email: accounts.primaryEmail })
+        .from(latest)
+        .innerJoin(m, and(eq(m.provider, 'email'), eq(m.providerSubject, latest.email)))
+        .innerJoin(accounts, eq(accounts.id, m.accountId));
+      return row ?? null;
     }
     case 'passkey': {
       const [row] = await db

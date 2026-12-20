@@ -25,16 +25,13 @@ import { byocOwnerFields, enrolledByocOwner, type ByocOwner } from '../byoc/owne
 import { ByocAwsProviderError, fetchAwsByocConnection } from '../byoc/aws-credential-resolver.js';
 import type { Env } from '../types.js';
 import { V1Failure, forbidden, invalid } from './errors.js';
+import type { RecordedBillingAdmission } from '../shared/recorded-billing-admission.js';
 
 /** The policy admission a fresh managed compute lookup returned, before it is recorded. */
 export type FreshBillingAdmission = { policy: ComputeBillingPolicy; admitted: true };
 
 /** The admitted billing generation a workspace lease recorded for its current allocation. */
-export type RecordedWorkspaceBillingAdmission = {
-  admitted: true;
-  policy?: ComputeBillingPolicy;
-  billingGeneration: string;
-};
+export type RecordedWorkspaceBillingAdmission = RecordedBillingAdmission;
 
 /** The caller of one `/v1` request, after both auth ports agree on it. */
 export type V1Principal = { userId: string; orgId: string | null };

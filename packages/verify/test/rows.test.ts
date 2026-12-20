@@ -103,31 +103,42 @@ describe('bearer scope inspection', () => {
   });
 });
 
-it.each(['sts', 'uts'] as const)('verifies mixed %s keys without algorithm fallback', async issuer => {
-  const prefix = issuer === 'uts' ? UTS_TOKEN_KID : '';
-  const classical = h[issuer];
-  const modern = await createIssuer(classical.issuer, prefix, 'ML-DSA-87');
-  const claims = issuer === 'uts' ? utsClaims() : stsClaims();
-  if (issuer === 'uts') {
-    h.feed.signer = await createIssuer(UTS_ISSUER, UTS_FEED_KID, 'ML-DSA-87');
-    h.utsJwks.keys.push(modern.jwk, h.feed.signer.jwk);
-  } else {
-    h.stsJwks.keys.push(modern.jwk);
+it.each(['sts', 'uts'] as const)(
+  'verifies mixed %s keys without algorithm fallback',
+  async issuer => {
+    const prefix = issuer === 'uts' ? UTS_TOKEN_KID : '';
+    const classical = h[issuer];
+    const modern = await createIssuer(classical.issuer, prefix, 'ML-DSA-87');
+    const claims = issuer === 'uts' ? utsClaims() : stsClaims();
+    if (issuer === 'uts') {
+      h.feed.signer = await createIssuer(UTS_ISSUER, UTS_FEED_KID, 'ML-DSA-87');
+      h.utsJwks.keys.push(modern.jwk, h.feed.signer.jwk);
+    } else {
+      h.stsJwks.keys.push(modern.jwk);
+    }
+    const verify = (token: string) =>
+      h.verifier.verify(bearer(token), { issuer, scope: SCOPE }, h.ctx);
+    for (const [key, other] of [
+      [classical, modern],
+      [modern, classical],
+    ] as const) {
+      const token = await sign(key, claims);
+      if (issuer === 'uts') expect(classifyBearerFamily(token)).toBe('uts');
+      check(await verify(token), OK);
+      const wrong = await createIssuer(
+        classical.issuer,
+        prefix,
+        key === modern ? 'ML-DSA-87' : 'EdDSA'
+      );
+      check(await verify(await sign(wrong, claims, { kid: key.kid })), invalid('signature'));
+      check(await verify(await sign(key, claims, { kid: other.kid })), invalid('signature'));
+      const changed = Buffer.from(JSON.stringify({ ...claims, jti: crypto.randomUUID() })).toString(
+        'base64url'
+      );
+      check(await verify(token.replace(/\.[^.]+\./, `.${changed}.`)), invalid('signature'));
+    }
   }
-  const verify = (token: string) => h.verifier.verify(bearer(token), { issuer, scope: SCOPE }, h.ctx);
-  for (const [key, other] of [[classical, modern], [modern, classical]] as const) {
-    const token = await sign(key, claims);
-    if (issuer === 'uts') expect(classifyBearerFamily(token)).toBe('uts');
-    check(await verify(token), OK);
-    const wrong = await createIssuer(classical.issuer, prefix, key === modern ? 'ML-DSA-87' : 'EdDSA');
-    check(await verify(await sign(wrong, claims, { kid: key.kid })), invalid('signature'));
-    check(await verify(await sign(key, claims, { kid: other.kid })), invalid('signature'));
-    const changed = Buffer.from(JSON.stringify({ ...claims, jti: crypto.randomUUID() })).toString(
-      'base64url'
-    );
-    check(await verify(token.replace(/\.[^.]+\./, `.${changed}.`)), invalid('signature'));
-  }
-});
+);
 
 describe('row 1: allowed algorithm and a kid', () => {
   table([

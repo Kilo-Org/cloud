@@ -84,7 +84,11 @@ export async function signCompact(
   const encode = (value: unknown) => base64url.encode(JSON.stringify(value));
   const encoded = `${encode(header)}.${encode(payload)}`;
   const signature = new Uint8Array(
-    await crypto.subtle.sign(privateKey.algorithm.name, privateKey, new TextEncoder().encode(encoded))
+    await crypto.subtle.sign(
+      privateKey.algorithm.name,
+      privateKey,
+      new TextEncoder().encode(encoded)
+    )
   );
   return `${encoded}.${base64url.encode(signature)}`;
 }

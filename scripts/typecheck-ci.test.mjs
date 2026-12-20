@@ -789,19 +789,27 @@ test('the required mobile test check passes skips and rejects failures', t => {
   }
 });
 
-test('the required test result denies a missing ACL check or invalid dependency results', () => {
+test('the required test result denies a missing ACL or PQC guard check or invalid dependency results', () => {
   const step = ciJobs.test.steps.find(step => step.name === 'Check test results');
-  const aggregate = (acl, results) =>
+  const aggregate = (acl, pqc, results) =>
     spawnSync('bash', ['-c', step.run], {
-      env: { ...process.env, BROWSER_ACL_RESULT: acl, RESULTS: results },
+      env: {
+        ...process.env,
+        BROWSER_ACL_RESULT: acl,
+        PQC_CRYPTO_GUARD_RESULT: pqc,
+        RESULTS: results,
+      },
     }).status;
 
-  assert.equal(aggregate('success', '["success","skipped"]'), 0);
+  assert.equal(aggregate('success', 'success', '["success","skipped"]'), 0);
   for (const acl of ['skipped', 'failure', 'cancelled', '']) {
-    assert.notEqual(aggregate(acl, '["success","skipped"]'), 0, `ACL result ${acl}`);
+    assert.notEqual(aggregate(acl, 'success', '["success","skipped"]'), 0, `ACL result ${acl}`);
+  }
+  for (const pqc of ['skipped', 'failure', 'cancelled', '']) {
+    assert.notEqual(aggregate('success', pqc, '["success","skipped"]'), 0, `PQC result ${pqc}`);
   }
   for (const results of ['["failure"]', '["cancelled"]', '["unknown"]', '{}', '[]', 'bad JSON']) {
-    assert.notEqual(aggregate('success', results), 0, `dependency results ${results}`);
+    assert.notEqual(aggregate('success', 'success', results), 0, `dependency results ${results}`);
   }
 });
 

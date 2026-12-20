@@ -78,10 +78,7 @@ describe('CNSA 2.0 SHA-512 + ML-DSA-87 release/SBOM attestation', () => {
     assert.equal(envelope.algorithm, ATTESTATION_ALGORITHM);
     assert.equal(envelope.digestAlgorithm, ATTESTATION_DIGEST_ALGORITHM);
     assert.equal(envelope.domain, ATTESTATION_DOMAIN);
-    assert.equal(
-      Buffer.from(envelope.signatureBase64, 'base64').length,
-      ML_DSA_87_SIGNATURE_BYTES
-    );
+    assert.equal(Buffer.from(envelope.signatureBase64, 'base64').length, ML_DSA_87_SIGNATURE_BYTES);
 
     const valid = verifyAttestationEnvelope(envelope, artifactBytes, publicKey, {
       expectedArtifactName: 'runtime-linux-arm64.tar.zst',
@@ -146,7 +143,7 @@ describe('CNSA 2.0 SHA-512 + ML-DSA-87 release/SBOM attestation', () => {
       const digestOut = execFileSync(process.execPath, [CLI_PATH, 'digest', artifactFile], {
         encoding: 'utf8',
       });
-      assert.match(digestOut, /^[0-9a-f]{128}  cloud-sbom\.cyclonedx\.json\n$/);
+      assert.match(digestOut, /^[0-9a-f]{128} {2}cloud-sbom\.cyclonedx\.json\n$/);
 
       execFileSync(process.execPath, [
         CLI_PATH,

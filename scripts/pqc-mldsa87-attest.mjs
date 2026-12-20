@@ -52,7 +52,11 @@ export function buildAttestationPayload(input) {
     throw new TypeError('Attestation payload input must be an object');
   }
   const { artifactName, sha512, subjectSha, createdAt, kmsKeyVersion } = input;
-  if (typeof artifactName !== 'string' || artifactName.length === 0 || artifactName.includes('\n')) {
+  if (
+    typeof artifactName !== 'string' ||
+    artifactName.length === 0 ||
+    artifactName.includes('\n')
+  ) {
     throw new TypeError('artifactName must be a non-empty single-line string');
   }
   if (typeof sha512 !== 'string' || !HEX_SHA512_RE.test(sha512)) {

@@ -3,10 +3,11 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import {
-  awsEc2ImageIdRegex as IMAGE_ID,
-  awsS3BucketNameRegex as BUCKET,
-} from '../../../../packages/worker-utils/src/aws-patterns.ts';
+
+// The BYOC image release jobs check out only this script and the template, so this script cannot
+// import workspace packages. Keep these in sync with packages/worker-utils/src/aws-patterns.ts.
+const IMAGE_ID = /^ami-(?:[a-f0-9]{8}|[a-f0-9]{17})$/;
+const BUCKET = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
 
 /**
  * The customer CloudFormation template for one release image, and the `AWS_EC2_BYOC_RELEASE`

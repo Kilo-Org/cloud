@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -60,6 +60,36 @@ test('refuses a malformed image ID, bucket or template', () => {
     () => renderRelease(JSON.stringify(template), { imageId, bucket }),
     /declare version 2 in metadata and outputs/
   );
+});
+
+test('runs standalone with only the script and template checked out', () => {
+  const root = mkdtempSync(join(tmpdir(), 'release-template-standalone-'));
+  try {
+    const script = join(root, 'release-template.mjs');
+    const template = join(root, 'template.ec2.json');
+    copyFileSync(fileURLToPath(new URL('./release-template.mjs', import.meta.url)), script);
+    copyFileSync(templatePath, template);
+    const printed = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [
+          script,
+          '--template',
+          template,
+          '--image',
+          imageId,
+          '--bucket',
+          bucket,
+          '--out',
+          join(root, 'out.json'),
+        ],
+        { encoding: 'utf8' }
+      )
+    );
+    assert.equal(printed.manifest.imageId, imageId);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('the command writes the rendered template and prints the release fields', () => {

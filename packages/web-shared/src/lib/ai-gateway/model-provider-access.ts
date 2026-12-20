@@ -15,6 +15,10 @@ import {
   type EffectiveModelDecision,
   type EffectiveOrganizationModelPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
+import type { ProviderLookup } from '@kilocode/web-shared/lib/model-allow.server';
+
+/** Shares a per-model policy decision lookup across concurrent checks. */
+export type ModelDecisionLookup = (modelId: string) => Promise<EffectiveModelDecision>;
 
 export type ModelProviderAccess = {
   /** The member's decision for the model, or undefined outside an organization policy. */
@@ -60,10 +64,26 @@ export async function resolveModelProviderAccess(params: {
   settings: OrganizationSettings | undefined;
   requestProvider: OpenRouterProviderConfig | undefined;
   effectivePrivacy: ReturnType<typeof getEffectiveProviderPrivacy>;
+  /** A shared decision lookup, so concurrent denial branches evaluate each model once. */
+  getDecision?: ModelDecisionLookup;
+  /** The request's batched provider slug lookup. */
+  providerLookup?: ProviderLookup;
 }): Promise<ModelProviderAccess> {
-  const { model, groupPolicy, settings, requestProvider, effectivePrivacy } = params;
+  const {
+    model,
+    groupPolicy,
+    settings,
+    requestProvider,
+    effectivePrivacy,
+    getDecision,
+    providerLookup,
+  } = params;
   const groupDecision = groupPolicy
-    ? await getEffectiveModelDecision(groupPolicy, model)
+    ? getDecision
+      ? await getDecision(model)
+      : providerLookup
+        ? await getEffectiveModelDecision(groupPolicy, model, providerLookup)
+        : await getEffectiveModelDecision(groupPolicy, model)
     : undefined;
   // An `organization_provider` denial means no allowed provider serves the model.
   const allowedProviders = groupDecision

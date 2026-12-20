@@ -65,6 +65,39 @@ describe('resolveModelProviderAccess', () => {
     expect(getEffectiveModelDecision).toHaveBeenCalledWith(policy, MODEL);
   });
 
+  it('uses a shared decision lookup instead of evaluating the policy again', async () => {
+    const getDecision = jest.fn(async (_modelId: string) => ({ allowed: true }));
+
+    await expect(access({ getDecision })).resolves.toMatchObject({
+      groupDecision: { allowed: true },
+    });
+    expect(getDecision).toHaveBeenCalledWith(MODEL);
+    expect(getEffectiveModelDecision).not.toHaveBeenCalled();
+  });
+
+  it('forwards a batched provider lookup to the policy decision', async () => {
+    const providerLookup = jest.fn(async () => new Set(['openai']));
+
+    await access({ providerLookup });
+
+    expect(getEffectiveModelDecision).toHaveBeenCalledWith(policy, MODEL, providerLookup);
+  });
+
+  it('does not resolve a decision without a policy even when lookups are supplied', async () => {
+    const getDecision = jest.fn(async (_modelId: string) => ({ allowed: true }));
+    const providerLookup = jest.fn(async (_modelId: string) => new Set(['openai']));
+
+    await expect(access({ groupPolicy: null, getDecision, providerLookup })).resolves.toEqual({
+      groupDecision: undefined,
+      allowedProviders: undefined,
+      effectiveProviderConfig: undefined,
+      providerPreferencesExhausted: false,
+    });
+    expect(getDecision).not.toHaveBeenCalled();
+    expect(providerLookup).not.toHaveBeenCalled();
+    expect(getEffectiveModelDecision).not.toHaveBeenCalled();
+  });
+
   it('allows no provider for a model the policy denies', async () => {
     decide({ allowed: false, denialSource: 'organization_model' });
 

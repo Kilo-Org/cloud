@@ -10,10 +10,13 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { isAutoSmallFreeModel } from '@kilocode/web-shared/lib/ai-gateway/auto-small-free-model';
 import {
+  enabledStoredByokKeys,
   getModelGatewayUserByokProviders,
   getModelInferenceUserByokProviders,
   isGatewayUserByokEligibleModel,
   type ByokKeyState,
+  type EnabledByokProvider,
+  type StoredByokKeys,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { createByokRouteRank } from '@kilocode/web-shared/lib/ai-gateway/byok/route-order';
 import {
@@ -334,6 +337,131 @@ export function isKeyPlanStep(step: RoutePlanStep): step is KeyPlanStep {
   return (
     step.route === 'direct-byok' || step.route === 'vercel-byok' || step.route === 'gateway-byok'
   );
+}
+
+/** The request-scoped facts about an owner's keys that a catalog key check needs. */
+export type PreparedByokKeys = {
+  /** Every stored key, enabled or not, in stored order. */
+  storedKeys: readonly ByokKeyState[];
+  /** The owner's enabled keys, in stored order. */
+  keys: EnabledByokProvider[];
+  /** Enabled direct-BYOK keys with the provider that serves them. */
+  directByokKeys: Array<{ key: EnabledByokProvider; provider: DirectByokProvider }>;
+  /** Enabled inference key provider ids. */
+  inferenceProviderIds: ReadonlySet<UserByokProviderId>;
+  /** Enabled whole-gateway key provider ids. */
+  gatewayProviderIds: ReadonlySet<GatewayUserByokProviderId>;
+};
+
+/** Filters and categorizes an owner's stored keys once per request. */
+export function prepareByokKeys(stored: StoredByokKeys): PreparedByokKeys {
+  const keys = enabledStoredByokKeys(stored);
+  const directByokKeys: PreparedByokKeys['directByokKeys'] = [];
+  const inferenceProviderIds = new Set<UserByokProviderId>();
+  const gatewayProviderIds = new Set<GatewayUserByokProviderId>();
+  for (const key of keys) {
+    const provider = directByokProviderForKey(key);
+    if (provider) {
+      directByokKeys.push({ key, provider });
+    } else if (isGatewayUserByokProviderId(key.providerId)) {
+      gatewayProviderIds.add(key.providerId);
+    } else {
+      inferenceProviderIds.add(key.providerId);
+    }
+  }
+  return {
+    storedKeys: stored.keys,
+    keys,
+    directByokKeys,
+    inferenceProviderIds,
+    gatewayProviderIds,
+  };
+}
+
+export type CatalogKeyServingInputs = Omit<RoutePlanInputs, 'loadKeys'> & {
+  /** Count a catalog-mode key that serves the model over another API kind, as a CLI decision does. */
+  allowUnsupportedApiKind?: boolean;
+};
+
+/**
+ * Whether any enabled key of `prepared` serves a catalog model, using only the key kinds the owner
+ * has and without ranking routes or assembling the kilo/ChatGPT steps.
+ */
+export async function hasServingCatalogKey(
+  prepared: PreparedByokKeys,
+  inputs: CatalogKeyServingInputs
+): Promise<boolean> {
+  if (prepared.keys.length === 0) return false;
+  const { requestedModel, apiKind, allowUnsupportedApiKind = false } = inputs;
+  let allowedProviders: Promise<ReadonlySet<string> | undefined> | undefined;
+  const getAllowedProviders = () => (allowedProviders ??= inputs.getAllowedProviders());
+  const allowedGatewayRouted = async (providerIds: UserByokProviderId[]) => {
+    if (providerIds.length === 0) return [];
+    const allowed = await getAllowedProviders();
+    return providerIds.filter(providerId => isVercelUserByokProviderAllowed(providerId, allowed));
+  };
+
+  if (prepared.directByokKeys.length > 0) {
+    const providersById = new Map<string, DirectByokProvider>();
+    for (const { provider } of prepared.directByokKeys) {
+      if (!providersById.has(provider.id)) providersById.set(provider.id, provider);
+    }
+    const catalogModels = await findDirectByokCatalogModels(requestedModel, [
+      ...providersById.values(),
+    ]);
+    for (const catalogModel of catalogModels) {
+      const servingKey = prepared.directByokKeys.some(
+        ({ key, provider }) =>
+          provider.id === catalogModel.provider.id &&
+          servesModelInCatalogMode(key, catalogModel.provider, catalogModel.model)
+      );
+      if (!servingKey) continue;
+      if (
+        !(await inputs.isDirectByokProviderAllowed(
+          getDirectByokPolicyTarget(catalogModel.provider)
+        ))
+      ) {
+        continue;
+      }
+      if (
+        getDirectByokModelChatApis(catalogModel.provider, catalogModel.model).includes(apiKind) ||
+        allowUnsupportedApiKind
+      ) {
+        return true;
+      }
+    }
+  }
+
+  if (!isAutoSmallFreeModel(requestedModel)) {
+    if (prepared.inferenceProviderIds.size > 0) {
+      const modelProviders = await getModelInferenceUserByokProviders(requestedModel);
+      const matching = modelProviders.filter(providerId =>
+        prepared.inferenceProviderIds.has(providerId)
+      );
+      const serving = await allowedGatewayRouted(matching);
+      const ignored = (providerId: UserByokProviderId) =>
+        inputs.requestIgnoredProviders.has(getVercelProviderIdForUserByok(providerId));
+      if (serving.some(providerId => !ignored(providerId))) return true;
+      // A request-ignored Vercel provider key is the last-resort `ignored-key-fallback` route,
+      // which still serves the model when no other key serves.
+      if (serving.some(ignored)) return true;
+    }
+
+    if (prepared.gatewayProviderIds.size > 0) {
+      const modelProviders = await getModelGatewayUserByokProviders(requestedModel);
+      const matching = modelProviders.filter(providerId =>
+        prepared.gatewayProviderIds.has(providerId)
+      );
+      for (const providerId of await allowedGatewayRouted(matching)) {
+        if (providerId !== 'vercel-ai-gateway') return true;
+        if (await canRouteToVercel(requestedModel, await inputs.getRoutingProviderConfig())) {
+          return true;
+        }
+      }
+    }
+  }
+
+  return false;
 }
 
 /**

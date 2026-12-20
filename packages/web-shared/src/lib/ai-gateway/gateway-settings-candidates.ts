@@ -1,9 +1,6 @@
 import { isVirtualAutoModelId } from '@kilocode/auto-routing-contracts';
 import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
-import {
-  enabledStoredByokKeys,
-  type StoredByokKeys,
-} from '@kilocode/web-shared/lib/ai-gateway/byok';
+import type { StoredByokKeys } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import {
   claudeBillingLinkTakesRequests,
   resolveClaudeBillingModel,
@@ -14,8 +11,10 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
 import {
   resolveModelProviderAccess,
+  type ModelDecisionLookup,
   type ModelProviderAccess,
 } from '@kilocode/web-shared/lib/ai-gateway/model-provider-access';
+import type { ProviderLookup } from '@kilocode/web-shared/lib/model-allow.server';
 import type { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import { withIgnoredProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
 import { getByokOnlyProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config';
@@ -24,8 +23,9 @@ import { getRequestIgnoredVercelProviderIds } from '@kilocode/web-shared/lib/ai-
 import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
   classifyRequestedModel,
-  isKeyPlanStep,
-  planRoutes,
+  hasServingCatalogKey,
+  prepareByokKeys,
+  type PreparedByokKeys,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/route-plan';
 import type { GatewayChatApiKind } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import {
@@ -63,6 +63,8 @@ export type GatewaySettingsRouting = {
    * no key, ChatGPT connection or Claude link.
    */
   loadStoredByokKeys: (() => Promise<StoredByokKeys>) | null;
+  /** Shares per-candidate policy decisions across concurrent denial branches. */
+  policyMemo?: { getDecision: ModelDecisionLookup };
 };
 
 /** The routing a single candidate's check needs: the caller matters only to its connections. */
@@ -88,7 +90,11 @@ async function kiloRouteServes(
  * `kiloRouteServes`), or else one of the caller's keys, which the settings exempt (see
  * `getGatewaySettingsRefusal`).
  */
-async function isCatalogModelServable(routing: CandidateRouting, model: string): Promise<boolean> {
+async function isCatalogModelServable(
+  routing: CandidateRouting,
+  model: string,
+  checkCatalogKey: CatalogKeyChecker
+): Promise<boolean> {
   const { policy } = routing;
   const access = await resolveModelProviderAccess({
     model,
@@ -96,6 +102,7 @@ async function isCatalogModelServable(routing: CandidateRouting, model: string):
     settings: routing.settings,
     requestProvider: routing.requestProvider,
     effectivePrivacy: routing.effectivePrivacy,
+    getDecision: routing.policyMemo?.getDecision,
   });
   if (access.providerPreferencesExhausted) return false;
   const routingConfig = access.effectiveProviderConfig ?? routing.requestProvider;
@@ -108,7 +115,60 @@ async function isCatalogModelServable(routing: CandidateRouting, model: string):
   ) {
     return true;
   }
-  return catalogKeyServes(routing, model, access);
+  return checkCatalogKey(model, access);
+}
+
+export type CatalogKeyChecker = ((
+  model: string,
+  access: ModelProviderAccess
+) => Promise<boolean>) & {
+  /** The enabled keys prepared for this request, loaded on first use. */
+  getPreparedKeys: () => Promise<PreparedByokKeys | null>;
+};
+
+/**
+ * Checks catalog key serving for many candidates against one prepared key list. The keys are read
+ * and prepared lazily on the first check that needs them, and only the key kinds the owner has are
+ * looked up.
+ */
+export function createCatalogKeyChecker(
+  routing: Pick<
+    GatewaySettingsRouting,
+    'policy' | 'apiKind' | 'loadStoredByokKeys' | 'requestProvider'
+  >,
+  options: { providerLookup?: ProviderLookup } = {}
+): CatalogKeyChecker {
+  const { policy, apiKind, loadStoredByokKeys, requestProvider } = routing;
+  const requestIgnoredProviders = getRequestIgnoredVercelProviderIds(requestProvider);
+  let prepared: Promise<PreparedByokKeys | null> | undefined;
+  const getPreparedKeys = () =>
+    (prepared ??= loadStoredByokKeys
+      ? loadStoredByokKeys().then(prepareByokKeys)
+      : Promise.resolve(null));
+  const check = async (model: string, access: ModelProviderAccess): Promise<boolean> => {
+    if (!loadStoredByokKeys) return false;
+    const keys = await getPreparedKeys();
+    if (!keys || keys.keys.length === 0) return false;
+    return hasServingCatalogKey(keys, {
+      requestedModel: model,
+      apiKind: apiKind ?? 'chat_completions',
+      allowUnsupportedApiKind: apiKind === null,
+      // As in `resolveProviderAndPolicy`: provider allow-lists cannot name a private provider.
+      isDirectByokProviderAllowed: async target => {
+        if (target.kind !== 'provider') {
+          return !access.groupDecision || allowsInferenceProviderUserByok(access.groupDecision);
+        }
+        if (!policy) return true;
+        return options.providerLookup
+          ? isModelAllowedForProviderKey(policy, model, target.providerSlug, options.providerLookup)
+          : isModelAllowedForProviderKey(policy, model, target.providerSlug);
+      },
+      getAllowedProviders: async () => access.allowedProviders,
+      getRoutingProviderConfig: async () => access.effectiveProviderConfig ?? requestProvider,
+      requestIgnoredProviders,
+    });
+  };
+  return Object.assign(check, { getPreparedKeys });
 }
 
 /** Check the caller's own routes without applying restrictions on Kilo-paid providers. */
@@ -118,30 +178,10 @@ export async function catalogKeyServes(
     'policy' | 'apiKind' | 'loadStoredByokKeys' | 'requestProvider'
   >,
   model: string,
-  access: ModelProviderAccess
+  access: ModelProviderAccess,
+  providerLookup?: ProviderLookup
 ): Promise<boolean> {
-  const { policy, loadStoredByokKeys } = routing;
-  if (!loadStoredByokKeys) return false;
-  const plan = await planRoutes({
-    requestedModel: model,
-    apiKind: routing.apiKind ?? 'chat_completions',
-    loadKeys: async () => (await loadStoredByokKeys()).keys,
-    // As in `resolveProviderAndPolicy`: provider allow-lists cannot name a private provider.
-    isDirectByokProviderAllowed: async target =>
-      target.kind === 'provider'
-        ? !policy || (await isModelAllowedForProviderKey(policy, model, target.providerSlug))
-        : !access.groupDecision || allowsInferenceProviderUserByok(access.groupDecision),
-    getAllowedProviders: async () => access.allowedProviders,
-    getRoutingProviderConfig: async () => access.effectiveProviderConfig ?? routing.requestProvider,
-    requestIgnoredProviders: getRequestIgnoredVercelProviderIds(routing.requestProvider),
-  });
-  // Without the request's API, a key that serves the model over any API counts.
-  return plan.some(
-    step =>
-      isKeyPlanStep(step) &&
-      (step.decision === 'serves' ||
-        (routing.apiKind === null && step.decision === 'unsupported-api-kind'))
-  );
+  return createCatalogKeyChecker(routing, { providerLookup })(model, access);
 }
 
 /**
@@ -150,11 +190,17 @@ export async function catalogKeyServes(
  * provider model id the caller's key serves is the caller's own route, and with no usable key it
  * fails whatever the settings, so only a catalog-mode key's rewrite to a catalog id matters.
  */
-async function isCandidateServable(routing: CandidateRouting, modelId: string): Promise<boolean> {
+async function isCandidateServable(
+  routing: CandidateRouting,
+  modelId: string,
+  checkCatalogKey: CatalogKeyChecker
+): Promise<boolean> {
   const { loadStoredByokKeys } = routing;
   const requested = await classifyRequestedModel(
     modelId,
-    loadStoredByokKeys ? async () => (await loadStoredByokKeys()).keys : null
+    loadStoredByokKeys
+      ? async () => (await checkCatalogKey.getPreparedKeys())?.storedKeys ?? []
+      : null
   );
   // A private provider id the caller's organization cannot serve fails whatever the settings.
   if (requested.kind === 'unavailable-private-model') return true;
@@ -165,14 +211,14 @@ async function isCandidateServable(routing: CandidateRouting, modelId: string): 
     );
   }
   if (requested.kind === 'direct-byok-model' && routing.loadStoredByokKeys) {
-    const enabledKeys = enabledStoredByokKeys(await routing.loadStoredByokKeys());
+    const enabledKeys = (await checkCatalogKey.getPreparedKeys())?.keys ?? [];
     if (enabledKeys.some(key => key.providerId === requested.provider.id)) {
       const resolved = await createDirectByokReferenceResolver(enabledKeys)(modelId);
       if (resolved === null || resolved === modelId) return true;
-      return isCatalogModelServable(routing, resolved);
+      return isCatalogModelServable(routing, resolved, checkCatalogKey);
     }
   }
-  return isCatalogModelServable(routing, modelId);
+  return isCatalogModelServable(routing, modelId, checkCatalogKey);
 }
 
 /**
@@ -186,8 +232,9 @@ export async function gatewaySettingsIneligibleCandidates(
   candidateIds: ReadonlyArray<string>
 ): Promise<string[]> {
   const candidates = [...new Set(candidateIds.filter(id => !isVirtualAutoModelId(id)))];
+  const checkCatalogKey = createCatalogKeyChecker(routing);
   const servable = await Promise.all(
-    candidates.map(modelId => isCandidateServable(routing, modelId))
+    candidates.map(modelId => isCandidateServable(routing, modelId, checkCatalogKey))
   );
   const ineligible = candidates.filter((_modelId, index) => !servable[index]);
   if (ineligible.length === 0 || !routing.loadStoredByokKeys) return ineligible;
@@ -206,8 +253,9 @@ export async function kiloRouteIneligibleCandidates(
 ): Promise<string[]> {
   const candidates = [...new Set(candidateIds.filter(id => !isVirtualAutoModelId(id)))];
   const kiloRouting: CandidateRouting = { ...routing, loadStoredByokKeys: null };
+  const checkCatalogKey = createCatalogKeyChecker(kiloRouting);
   const servable = await Promise.all(
-    candidates.map(modelId => isCandidateServable(kiloRouting, modelId))
+    candidates.map(modelId => isCandidateServable(kiloRouting, modelId, checkCatalogKey))
   );
   return candidates.filter((_modelId, index) => !servable[index]);
 }

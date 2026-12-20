@@ -465,7 +465,7 @@ export async function deniedAutoRoutingModelIdsForMember(
             memo,
           })
         : [],
-      routeDeniedCandidatesForMember(request, policy, uniqueServedIds, loadStoredByokKeys),
+      routeDeniedCandidatesForMember(request, policy, uniqueServedIds, loadStoredByokKeys, memo),
       getConfiguredUnavailableModelIdSet(),
     ]);
   const deniedByUnavailable = uniqueServedIds.filter(id => configuredUnavailable.has(id));
@@ -482,7 +482,8 @@ async function routeDeniedCandidatesForMember(
   request: GatewayDeniedModelsRequest,
   policy: EffectiveOrganizationModelPolicy | null,
   candidateIds: ReadonlyArray<string>,
-  loadStoredByokKeys: () => Promise<StoredByokKeys>
+  loadStoredByokKeys: () => Promise<StoredByokKeys>,
+  memo?: PolicyEvaluationMemo
 ): Promise<string[]> {
   const { organizationId, userId, apiKind } = request;
   const effectivePrivacy = getEffectiveProviderPrivacy(undefined, policy?.dataCollection);
@@ -498,6 +499,7 @@ async function routeDeniedCandidatesForMember(
         effectivePrivacy,
         caller: { userId, organizationId: organizationId ?? undefined, botId },
         loadStoredByokKeys,
+        ...(memo && { policyMemo: memo }),
       },
       async () => candidateIds
     );
@@ -527,6 +529,7 @@ async function routeDeniedCandidatesForMember(
             : Promise.resolve(false)),
       caller: { userId, organizationId, ...(botId && { botId }) },
       loadStoredByokKeys,
+      ...(memo && { policyMemo: memo }),
     },
     // An alias runs as its pin or stored target, which are candidates of their own.
     candidateIds.filter(id => !isLatestAliasId(id))

@@ -551,6 +551,21 @@ async function logMicrodollarUsageWithTransport(
       });
       return recordUsageDirectly(core, metadata, usageContext, bouncerUsageEvent);
     }
+    if (
+      outcome.kind === 'unavailable' &&
+      (outcome.reason === 'http_401' ||
+        outcome.reason === 'http_403' ||
+        outcome.reason === 'http_503')
+    ) {
+      // The queue confirmed it rejected the event, so no speculative delivery is in flight.
+      console.warn('usage accounting queue rejected publication; falling back to direct write', {
+        usageId: core.id,
+        execution_region: getVercelExecutionRegion(),
+        reason: outcome.reason,
+        fallback: 'direct',
+      });
+      return recordUsageDirectly(core, metadata, usageContext, bouncerUsageEvent);
+    }
     console.error('usage accounting publication failed', {
       usageId: core.id,
       execution_region: getVercelExecutionRegion(),
@@ -588,15 +603,17 @@ async function recordUsageDirectly(
 }
 
 /**
- * Direct (unselected or safe before-send fallback) usage write dispatch.
+ * Direct (unselected or definitive-rejection fallback) usage write dispatch.
  *
  * Selected usage normally goes through `enqueueUsage` and the configured queue
  * transport; the production Cloudflare consumer then calls the existing
  * Frankfurt `/api/internal/usage/record` writer. This path is for unselected
- * accounting, plus the pre-publication fallbacks where nothing was sent:
+ * accounting, plus the safe fallbacks where the event was not enqueued:
  * missing/unparseable publisher configuration, failed lifetime registration,
- * and `not_sent` (no STS token before any request was launched). It is not
- * used after any publication attempt, because the event may already be queued.
+ * `not_sent` (no STS token before any request was launched), and definitive
+ * HTTP rejections (`http_401`, `http_403`, `http_503`). Ambiguous failures
+ * (timeouts, request failures, other statuses) never fall back here, because
+ * the event may already be queued.
  *
  * SFO instances hand this write to Frankfurt through
  * `recordUsageInPrimaryRegion`; Frankfurt instances write locally.

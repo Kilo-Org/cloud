@@ -12,7 +12,9 @@ import { lockAccount } from '../subjects/authority-locks';
 import {
   assertAuthorityFence,
   authorityForBoundRow,
+  effectiveSessionSso,
   orgAuthorityRole,
+  originalConnectionLive,
   selectedOrgAuthorityIsCurrent,
 } from '../subjects/selected-sso';
 import { base64url } from '../token/credentials';
@@ -96,6 +98,14 @@ export async function exchangeWidget(
     })
   )
     return { outcome: parent.orgId === null ? 'org_denied' : 'invalid_grant' };
+  if (
+    parent.orgId !== null &&
+    !originalConnectionLive(effectiveSessionSso(personal.sessionSso, authority), {
+      connection: parent.selectedSsoConnection,
+      organization: parent.selectedSsoOrganization,
+    })
+  )
+    return { outcome: 'invalid_grant' };
   // A prepared hold that began on an active account masks it as blocked while the removal is in
   // flight. The hold clears on its own, so the exchange answers a retryable 503 instead of the
   // terminal refusal that would make the app latch a widget-grant refusal. A hold that began

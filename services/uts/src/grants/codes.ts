@@ -32,7 +32,9 @@ import {
   authorityForBoundRow,
   browserSessionSatisfiesOrgSsoLocked,
   cliOrgAuthorityIsCurrent,
+  effectiveSessionSso,
   isCliOrgPermissionPolicy,
+  originalConnectionLive,
   selectedCliOrgAuthority,
   selectedOrgAuthorityIsCurrent,
   selectedOrgSsoFromBrowser,
@@ -130,8 +132,7 @@ export async function issueCode(
     if (!session) return { outcome: 'access_denied' };
     browserSession = session;
     sessionAuthTimeMatches = session.authTimeMatches;
-    if (orgId === null && sessionAuthTimeMatches)
-      personalProof = personalSsoFromBrowser(session, sessionSso);
+    if (sessionAuthTimeMatches) personalProof = personalSsoFromBrowser(session, sessionSso);
   }
   const mcp = scopes.includes(MCP_SCOPE);
   const mobile = orgId !== null && scopes.includes(MOBILE_SCOPE);
@@ -495,6 +496,14 @@ export async function exchangeCode(
   )
     return { outcome: 'invalid_grant', feedEntries: [] };
   authorityForBoundRow(code.orgId, authority);
+  if (
+    code.orgId !== null &&
+    !originalConnectionLive(effectiveSessionSso(personal.sessionSso, authority), {
+      connection: code.selectedSsoConnection,
+      organization: code.selectedSsoOrganization,
+    })
+  )
+    return { outcome: 'invalid_grant', feedEntries: [] };
   if (
     binding.kind === 'third_party' &&
     code.orgId !== null &&

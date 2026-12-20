@@ -10,9 +10,12 @@ import { consumeProof, roleAllowsScopes } from '../grants/refresh-queries';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
   authorityForBoundRow,
+  effectiveSessionSso,
   lockSelectedOrgAuthority,
   orgAuthorityRole,
+  originalConnectionLive,
   selectedOrgAuthorityIsCurrent,
+  selectedOrgSsoRequirement,
 } from '../subjects/selected-sso';
 import type {
   IssueTicketInput,
@@ -103,7 +106,7 @@ async function issue(
   };
   if (
     !scoped &&
-    ((grant.orgId !== null && grant.selectedSsoActivation !== null) ||
+    ((grant.orgId !== null && selectedOrgSsoRequirement(authority) === 'required') ||
       grant.allowedScopes.includes('kilo-api:cloud-agent.pending-interactions.read'))
   ) {
     return { outcome: 'invalid_grant' };
@@ -150,7 +153,9 @@ async function issue(
     }
     if (
       !selectedOrgAuthorityIsCurrent(authority, proof) ||
-      !roleAllowsScopes([scoped.scope], orgAuthorityRole(authority))
+      !roleAllowsScopes([scoped.scope], orgAuthorityRole(authority)) ||
+      (grant.orgId !== null &&
+        !originalConnectionLive(effectiveSessionSso(personal.sessionSso, authority), proof))
     )
       return { outcome: 'org_denied' };
   } else {
@@ -158,6 +163,11 @@ async function issue(
       authorityForBoundRow(grant.orgId, authority);
       await lockSelectedOrgAuthority(tx, grant.accountId, authority);
       if (!selectedOrgAuthorityIsCurrent(authority, proof)) return { outcome: 'invalid_grant' };
+      if (
+        grant.orgId !== null &&
+        !originalConnectionLive(effectiveSessionSso(personal.sessionSso, authority), proof)
+      )
+        return { outcome: 'invalid_grant' };
     } else {
       // Personal ticket: the grant/account snapshot above is unlocked, so run the subject-wide
       // prepared-hold fence (shared subject lock) before the insert, as redeem does.

@@ -557,6 +557,41 @@ describe('the home-widget exchange in an organization', () => {
     });
   });
 
+  it('revokes an optional-SSO organization widget once its approving connection is inactive', async () => {
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    authorityFixture.member(accountId, orgId, 'member');
+    authorityFixture.policy(orgId, 'optional');
+    authorityFixture.domain(orgId, `${orgId.slice(0, 8)}.example.test`);
+    const connection = authorityFixture.connection(orgId, {
+      workosConnectionId: `conn_${randomUUID()}`,
+      workosOrganizationId: `org_${randomUUID()}`,
+    });
+    const parent = await appGrant({ accountId, orgId });
+    await owner.query(
+      `UPDATE uts.refresh_grants
+       SET selected_sso_connection = $2, selected_sso_organization = $3,
+         selected_sso_activation = $4
+       WHERE id = $1`,
+      [
+        parent.grantId,
+        connection.workosConnectionId,
+        connection.workosOrganizationId,
+        connection.selectedSsoActivation,
+      ]
+    );
+    expect((await issuedWidget(parent)).result.orgId).toBe(orgId);
+    authorityFixture.connectionStatus(connection.workosConnectionId, 'inactive');
+    expect(
+      await grants.exchangeHomeWidget(
+        widgetExchange(parent, {
+          widgetGrantId: randomUUID(),
+          widgetTokenHash: sha256(refreshToken()),
+        }).input
+      )
+    ).toEqual({ outcome: 'invalid_grant' });
+  });
+
   it('B3-C6: carries the SSO organization of a personal app grant onto a widget minted for an organization', async () => {
     const parent = await appGrant();
     const ssoOrganization = `org_${randomUUID()}`;

@@ -135,9 +135,7 @@ export function identityStoreTickets(
     if (!presented.keyMatches) return { authority: null, personal: noPersonalGrantSso };
     const [authority, personal] = await Promise.all([
       resolveOrgAuthorityOrNull(ports, presented.accountId, presented.orgId ?? requestedOrgId),
-      presented.orgId === null
-        ? resolvePersonalGrantSso(ports, presented, mode)
-        : noPersonalGrantSso,
+      resolvePersonalGrantSso(ports, presented, mode),
     ]);
     return { authority, personal };
   }

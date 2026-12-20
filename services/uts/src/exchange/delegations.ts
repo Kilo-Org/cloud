@@ -23,14 +23,10 @@ import type { DelegatedExchangeInput, DelegatedExchangeResult } from '../grants/
 import { grantFeedExpiry, type FeedEntry } from '../revocation/entries';
 import { liveFeedEntries } from '../revocation/store';
 import { grantBinding, runtimeDelegationBinding, type OrgBinding } from '../sso-authority/prefetch';
-import {
-  resolveOrgAuthorityOrNull,
-  ssoAuthorityForConnection,
-  type AuthorityPorts,
-} from '../sso-authority/ports';
+import { resolveOrgAuthorityOrNull, type AuthorityPorts } from '../sso-authority/ports';
 import type { UtsSecrets } from '../secrets';
 import { lockSubjectShared } from '../subjects/authority-locks';
-import { assertAuthorityFence } from '../subjects/selected-sso';
+import { assertAuthorityFence, effectiveSessionSso } from '../subjects/selected-sso';
 import { exchangeDelegated } from '../token/delegated-store';
 
 import { lockRuntimePepper } from './bot-runtime-authority';
@@ -89,18 +85,17 @@ export function runtimeDelegations(
 ): RuntimeDelegations {
   const personalMode = options.personalDomainSsoMode ?? 'observe';
   const prefetchedAuthority = async (binding: OrgBinding | null) => {
-    const personal = await resolvePersonalGrantSso(ports, binding, personalMode);
-    const [authority, sessionSso] = await Promise.all([
+    const [personal, authority] = await Promise.all([
+      resolvePersonalGrantSso(ports, binding, personalMode),
       binding === null
         ? Promise.resolve(null)
         : resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId),
-      binding === null || binding.orgId === null
-        ? Promise.resolve(personal.sessionSso ?? null)
-        : binding.ssoConnectionId == null
-          ? Promise.resolve(null)
-          : ssoAuthorityForConnection(ports.sso, binding.ssoConnectionId),
     ]);
-    return { personal, authority, sessionSso };
+    return {
+      personal,
+      authority,
+      sessionSso: effectiveSessionSso(personal.sessionSso, authority),
+    };
   };
 
   const withStore = <Result>(work: (store: IdentityStore) => Promise<Result>) =>

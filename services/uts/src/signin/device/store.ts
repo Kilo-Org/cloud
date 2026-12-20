@@ -22,6 +22,7 @@ import { type GrantConsentResult, declaresDeviceGrant } from '../../third-party/
 import type { OrgAuthority, OrgAuthorityAnswer } from '../../sso-authority/ports';
 import {
   browserSessionSatisfiesOrgSso,
+  effectiveSessionSso,
   isCliOrgPermissionPolicy,
   orgAuthorityIsMember,
   orgAuthorityRole,
@@ -153,31 +154,13 @@ export async function readDeviceEntrySession(
   };
 }
 
-function effectiveDeviceSessionSso(
-  sessionSso: OrgAuthority | null | undefined,
-  authority: OrgAuthorityAnswer | null
-): OrgAuthority | null | undefined {
-  if (sessionSso === undefined || sessionSso === null || sessionSso.kind === 'ok')
-    return sessionSso;
-  // An organization-resolved authority proves a live connection even when the org holds no
-  // verified domain (for non-CLI scopes where IdP-initiated domain routing is not required).
-  if (
-    sessionSso.kind !== 'unavailable' &&
-    authority?.kind === 'member' &&
-    authority.sso.kind === 'ok'
-  ) {
-    return authority.sso;
-  }
-  return sessionSso;
-}
-
 export async function readDeviceCode(
   tx: UtsDb,
   entry: UserCodeEntry,
   authority: OrgAuthorityAnswer | null,
   sessionSso?: OrgAuthority | null
 ): Promise<DeviceCodeRead> {
-  const effectiveSso = effectiveDeviceSessionSso(sessionSso, authority);
+  const effectiveSso = effectiveSessionSso(sessionSso, authority);
   const live = await liveBrowserSession(tx, entry.sessionTokenHash, effectiveSso);
   if (!live) return { outcome: 'no_session' };
   const result = await checkUserCode(tx, live.accountId, entry.clientIp, async () =>
@@ -303,7 +286,7 @@ export async function decideDeviceCode(
   // The page names the row it rendered: the hash alone would decide a newer row that reused the
   // same short code after this one expired or was cleaned up.
   const expected = and(pendingUserCode(userCodeHash), eq(c.id, input.deviceCodeId));
-  const effectiveSso = effectiveDeviceSessionSso(sessionSso, authority);
+  const effectiveSso = effectiveSessionSso(sessionSso, authority);
   const initial = await liveBrowserSession(tx, sessionTokenHash, effectiveSso);
   if (!initial) return 'no_session';
   await lockAccount(tx, initial.accountId);
@@ -505,9 +488,9 @@ export async function decideDeviceCode(
     // A first-party code may name the organization its grant acts in (`org`). Approving it
     // proves the live membership, the member's role for the requested scopes, the organization's
     // required SSO and, for `kilo-cli`'s permission-policy grant only, the same strict authority
-    // `/authorize` checks. A required SSO proof stays on the code so redemption and refresh
-    // re-check the same organization; an optional policy stores none, so a session signed in to
-    // another organization can never contaminate this grant.
+    // `/authorize` checks. An SSO-authenticated session binds its live WorkOS proof to the code
+    // even under an optional or off policy, so a later disabled connection revokes the grant; a
+    // proof naming another organization still never satisfies a required policy later enabled.
     if (authority === null) throw new DeviceAuthorityPrefetchMissing(accountId, code.orgId, false);
     const eligibility = organizationEligibility(
       { clientId: code.clientId, orgId: code.orgId, scopes: code.scopes },
@@ -518,15 +501,15 @@ export async function decideDeviceCode(
     if (!granted.active || !eligibility.eligible) {
       return 'org_denied';
     }
+    selectedSso = await selectedOrgSsoFromBrowser(
+      tx,
+      authority,
+      live.id,
+      accountId,
+      new Date(live.authTime).toISOString(),
+      code.orgId
+    );
     if (eligibility.requirement === 'required') {
-      selectedSso = await selectedOrgSsoFromBrowser(
-        tx,
-        authority,
-        live.id,
-        accountId,
-        new Date(live.authTime).toISOString(),
-        code.orgId
-      );
       if (selectedSso === null) return 'org_denied';
       const cli = eligibility.cli;
       if (

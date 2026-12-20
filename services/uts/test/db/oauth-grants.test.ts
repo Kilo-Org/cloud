@@ -3226,6 +3226,150 @@ describe('kilo-cli silent org mint on refreshFirstParty', () => {
     authorityFixture.connectionStatus(connectionId, 'inactive');
     expect((await attempt()).outcome).toBe('invalid_grant');
   });
+
+  it('revokes an optional-SSO organization grant refresh and introspection once its approving connection is inactive', async () => {
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    const connectionId = `conn_${randomUUID()}`;
+    const workosOrg = `org_${randomUUID()}`;
+    const browserSessionId = randomUUID();
+    const authTime = new Date();
+    authorityFixture.member(accountId, orgId, 'member');
+    authorityFixture.policy(orgId, 'optional');
+    authorityFixture.domain(orgId, `${randomUUID()}.example`);
+    const connection = authorityFixture.connection(orgId, {
+      workosConnectionId: connectionId,
+      workosOrganizationId: workosOrg,
+    });
+    await owner.query(
+      `INSERT INTO uts.browser_sessions
+         (id, account_id, token_hash, auth_time, amr, idle_expires_at, expires_at,
+          sso_connection_id, sso_organization_id, selected_sso_activation)
+       VALUES ($1, $2, $3, $4, '{sso}', now() + interval '1 day', now() + interval '2 days',
+         $5, $6, $7)`,
+      [
+        browserSessionId,
+        accountId,
+        randomBytes(32),
+        authTime,
+        connection.workosConnectionId,
+        connection.workosOrganizationId,
+        connection.selectedSsoActivation,
+      ]
+    );
+    const code = await issueFirstPartyCode(
+      accountId,
+      { browserSessionId, orgId, authTime, amr: ['sso'] },
+      ['kilo-api:profile.read']
+    );
+    const exchanged = exchangeInput(code);
+    expect(await grants.exchangeCode(exchanged)).toMatchObject({ outcome: 'issued', orgId });
+    const stored = await owner.query<{ selected_sso_connection: string | null }>(
+      'SELECT selected_sso_connection FROM uts.refresh_grants WHERE id = $1',
+      [exchanged.grantId]
+    );
+    expect(stored.rows).toEqual([{ selected_sso_connection: connectionId }]);
+    const refresh = () =>
+      grants.refreshFirstParty({
+        environment,
+        tokenHash: sha256(exchanged.refreshToken),
+        grantId: exchanged.grantId,
+        clientId: 'kilo-cli',
+        proof: proofOf(code.jkt),
+        scopes: null,
+        resources: null,
+      });
+    const introspect = () =>
+      grants.introspect({
+        tokenHash: sha256(exchanged.refreshToken),
+        clientId: 'kilo-cli',
+        proof: proofOf(code.jkt),
+      });
+    expect(await refresh()).toMatchObject({ outcome: 'issued', orgId });
+    expect(await introspect()).toMatchObject({ outcome: 'active', kind: 'first_party' });
+    authorityFixture.connectionStatus(connectionId, 'inactive');
+    expect(await refresh()).toMatchObject({ outcome: 'invalid_grant' });
+    expect(await introspect()).toEqual({ outcome: 'inactive' });
+  });
+
+  it('revokes an optional-SSO organization third-party family once its approving connection is inactive', async () => {
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    const connectionId = `conn_${randomUUID()}`;
+    const workosOrg = `org_${randomUUID()}`;
+    authorityFixture.member(accountId, orgId, 'member');
+    authorityFixture.policy(orgId, 'optional');
+    authorityFixture.domain(orgId, `${randomUUID()}.example`);
+    const connection = authorityFixture.connection(orgId, {
+      workosConnectionId: connectionId,
+      workosOrganizationId: workosOrg,
+    });
+    const { clientId, consentId } = await thirdPartyConsent(accountId, '{kilo-api:profile.read}');
+    await owner.query('UPDATE uts.third_party_consents SET org_id = $2 WHERE id = $1', [
+      consentId,
+      orgId,
+    ]);
+    const authTime = new Date();
+    const session = await owner.query<{ id: string }>(
+      `INSERT INTO uts.browser_sessions
+         (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at,
+          sso_connection_id, sso_organization_id, selected_sso_activation)
+       VALUES ($1, $2, $3, '{sso}', now() + interval '1 day', now() + interval '2 days', $4, $5, $6)
+       RETURNING id`,
+      [
+        accountId,
+        sha256(token()),
+        authTime,
+        connection.workosConnectionId,
+        connection.workosOrganizationId,
+        connection.selectedSsoActivation,
+      ]
+    );
+    const code = token();
+    const challenge = sha256(token()).toString('base64url');
+    expect(
+      await grants.issueCode({
+        environment,
+        codeHash: sha256(code),
+        client: { kind: 'third_party', clientId, consentId },
+        accountId,
+        browserSessionId: session.rows[0].id,
+        redirectUri: 'https://client.example.com/callback',
+        audiences: ['kilo-api'],
+        scopes: ['kilo-api:profile.read'],
+        orgId,
+        codeChallenge: challenge,
+        authTime,
+        amr: ['sso'],
+      })
+    ).toEqual({ outcome: 'issued', orgRole: 'member' });
+    const familyId = randomUUID();
+    const refreshToken = token();
+    expect(
+      await grants.exchangeCode({
+        environment,
+        codeHash: sha256(code),
+        clientId,
+        redirectUri: 'https://client.example.com/callback',
+        codeChallenge: challenge,
+        binding: { kind: 'third_party' },
+        grantId: familyId,
+        refreshTokenHash: sha256(refreshToken),
+        scopes: null,
+        resources: null,
+      })
+    ).toMatchObject({ outcome: 'issued' });
+    const stored = await owner.query<{ selected_sso_connection: string | null }>(
+      'SELECT selected_sso_connection FROM uts.third_party_grant_families WHERE id = $1',
+      [familyId]
+    );
+    expect(stored.rows).toEqual([{ selected_sso_connection: connectionId }]);
+    authorityFixture.connectionStatus(connectionId, 'inactive');
+    expect(await refreshThirdParty(clientId, refreshToken).result).toEqual({
+      outcome: 'invalid_grant',
+      feedEntries: [],
+    });
+  });
 });
 
 describe('single-use jti ledger', () => {

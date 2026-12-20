@@ -10,6 +10,7 @@ import type { IdentityStore } from '../db/client';
 import type { clientKind } from '../db/tables';
 import type { DpopProof } from '../oauth/dpop';
 import type { FeedEntry } from '../revocation/entries';
+import { effectiveSessionSso } from '../subjects/selected-sso';
 import {
   browserSessionConnectionById,
   codeBinding,
@@ -350,22 +351,24 @@ export function identityStoreGrants(
   return {
     async issueCode(input) {
       const { accountId, orgId, browserSessionId, scopes } = input;
-      if (orgId === null && browserSessionId !== null) {
-        const session = await store.drizzle(db =>
-          browserSessionConnectionById(db, browserSessionId)
-        );
-        const sessionSso =
-          session?.connection == null || session.organization === null
-            ? null
-            : await ssoAuthorityForConnection(ports.sso, session.connection);
-        return store.transaction(tx => issueCode(tx, input, null, sessionSso));
-      }
-      // A scope that carries the selected organization's proof asks Web for that authority even
-      // where the policy is optional, so the code stores a proof the exchange re-checks.
-      const authority = await resolveOrgAuthorityOrNull(ports, accountId, orgId, {
-        requireSsoAuthority: requiresSelectedOrgProof(scopes),
-      });
-      return store.transaction(tx => issueCode(tx, input, authority, null));
+      const [session, authority] = await Promise.all([
+        browserSessionId === null
+          ? Promise.resolve(null)
+          : store.drizzle(db => browserSessionConnectionById(db, browserSessionId)),
+        // A scope that carries the selected organization's proof asks Web for that authority
+        // even where the policy is optional, so the code stores a proof the exchange re-checks.
+        orgId === null
+          ? Promise.resolve(null)
+          : resolveOrgAuthorityOrNull(ports, accountId, orgId, {
+              requireSsoAuthority: requiresSelectedOrgProof(scopes),
+            }),
+      ]);
+      const connectionSso =
+        session?.connection == null || session.organization === null
+          ? null
+          : await ssoAuthorityForConnection(ports.sso, session.connection);
+      const sessionSso = effectiveSessionSso(connectionSso, authority) ?? null;
+      return store.transaction(tx => issueCode(tx, input, authority, sessionSso));
     },
     async exchangeCode(input) {
       const binding = await store.drizzle(db => codeBinding(db, input.codeHash));
@@ -423,17 +426,11 @@ export function identityStoreGrants(
           ? thirdPartyFamilyBinding(db, input.grantId)
           : grantBinding(db, input.grantId)
       );
-      const personal = await personalSsoOf(binding);
-      const [authority, sessionSso] = await Promise.all([
+      const [personal, authority] = await Promise.all([
+        personalSsoOf(binding),
         authorityOf(binding),
-        // A personal binding already resolved its original connection inside `personal`; an
-        // organization-bound one still needs it for the delegated original-connection check.
-        binding === null || binding.orgId === null
-          ? Promise.resolve(personal.sessionSso ?? null)
-          : binding.ssoConnectionId == null
-            ? Promise.resolve(null)
-            : ssoAuthorityForConnection(ports.sso, binding.ssoConnectionId),
       ]);
+      const sessionSso = effectiveSessionSso(personal.sessionSso, authority);
       return store.transaction(tx => exchangeDelegated(tx, input, authority, sessionSso, personal));
     },
 

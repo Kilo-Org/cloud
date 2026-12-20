@@ -16,9 +16,11 @@ import { tryLockSubjectShared } from '../subjects/authority-locks';
 import {
   authorityForBoundRow,
   cliOrgAuthorityIsCurrent,
+  effectiveSessionSso,
   isCliOrgPermissionPolicy,
   orgAuthorityRole,
   orgAuthorityUnavailable,
+  originalConnectionLive,
   selectedCliOrgAuthority,
   selectedOrgAuthorityIsCurrent,
   storedOrgAuthority,
@@ -199,6 +201,13 @@ export async function refreshFirstParty(
     if (grant.orgId !== null) {
       authorityState = grantAuthorityState(grant, authority);
       if (!(authorityState.cliPolicy ? authorityState.cliCurrent : authorityState.storedAllowed))
+        return { outcome: 'invalid_grant' };
+      if (
+        !originalConnectionLive(effectiveSessionSso(personal.sessionSso, authority), {
+          connection: grant.selectedSsoConnection,
+          organization: grant.selectedSsoOrganization,
+        })
+      )
         return { outcome: 'invalid_grant' };
     }
   }
@@ -444,6 +453,13 @@ export async function introspectRefresh(
   if (grant.orgId !== null) {
     authorityState = grantAuthorityState(grant, authority);
     if (!(authorityState.cliPolicy ? authorityState.cliCurrent : authorityState.storedAllowed))
+      return { outcome: 'inactive' };
+    if (
+      !originalConnectionLive(effectiveSessionSso(personal.sessionSso, authority), {
+        connection: grant.selectedSsoConnection,
+        organization: grant.selectedSsoOrganization,
+      })
+    )
       return { outcome: 'inactive' };
   }
   if (!grant.grantLive) return { outcome: 'inactive' };

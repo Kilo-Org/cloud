@@ -1312,9 +1312,13 @@ async function deviceCode(
   return { code, userCodeHash, deviceCodeId };
 }
 
+let ownNetworkIndex = randomBytes(2).readUInt16BE(0);
+
 /** An address on a client network of its own, an IPv4 /24 no other test uses. */
 function ownNetwork(): (host: number) => string {
-  const [first, second] = randomBytes(2);
+  const value = (ownNetworkIndex = (ownNetworkIndex + 1) % 0x10000);
+  const first = value >> 8;
+  const second = value & 0xff;
   return host => `10.${first}.${second}.${host}`;
 }
 
@@ -2932,7 +2936,7 @@ describe('device grant with an organization', () => {
     expect(minted.rows).toEqual([{ count: 0 }]);
   });
 
-  it('stores no SSO proof from another organization on an open organization', async () => {
+  it('records another organization SSO proof on an open organization without satisfying required SSO', async () => {
     const accountId = await insertAccount(owner);
     const orgA = randomUUID();
     const orgB = randomUUID();
@@ -2990,22 +2994,40 @@ describe('device grant with an organization', () => {
     );
     expect(stored.rows).toEqual([
       {
-        selected_sso_connection: null,
-        selected_sso_organization: null,
-        selected_sso_activation: null,
+        selected_sso_connection: connectionB.workosConnectionId,
+        selected_sso_organization: connectionB.workosOrganizationId,
+        selected_sso_activation: connectionB.selectedSsoActivation,
       },
     ]);
     const grantId = randomUUID();
-    expect(
-      await signIn.exchangeDeviceCode(
-        exchangeInput(code, { proof: proofOf(randomBytes(32)), grantId })
-      )
-    ).toMatchObject({ outcome: 'issued', orgId: orgA });
+    const jkt = randomBytes(32);
+    const exchange = exchangeInput(code, { proof: proofOf(jkt), grantId });
+    expect(await signIn.exchangeDeviceCode(exchange)).toMatchObject({
+      outcome: 'issued',
+      orgId: orgA,
+    });
     const grant = await owner.query<{ selected_sso_connection: string | null }>(
       'SELECT selected_sso_connection FROM uts.refresh_grants WHERE id = $1',
       [grantId]
     );
-    expect(grant.rows).toEqual([{ selected_sso_connection: null }]);
+    expect(grant.rows).toEqual([{ selected_sso_connection: connectionB.workosConnectionId }]);
+    const refresh = () =>
+      grants.refreshFirstParty({
+        environment,
+        clientId: 'kilo-cli',
+        tokenHash: exchange.refreshTokenHash,
+        grantId,
+        proof: proofOf(jkt),
+        scopes: null,
+        resources: null,
+      });
+    // A proof from another organization never satisfies this organization's required SSO policy.
+    authorityFixture.policy(orgA, 'required');
+    expect(await refresh()).toMatchObject({ outcome: 'invalid_grant' });
+    // Returning to an open policy leaves the approving connection revocation still enforced.
+    authorityFixture.policy(orgA, 'optional');
+    authorityFixture.connectionStatus(connectionB.workosConnectionId, 'inactive');
+    expect(await refresh()).toMatchObject({ outcome: 'invalid_grant' });
   });
 
   it('accepts any live connection for a non-CLI organization scope', async () => {
@@ -3482,6 +3504,49 @@ describe('one-time tickets', () => {
     ).toEqual({
       outcome: 'unknown',
     });
+  });
+
+  it('enforces the approving WorkOS connection on optional-SSO organization tickets', async () => {
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    authorityFixture.member(accountId, orgId, 'member');
+    authorityFixture.policy(orgId, 'optional');
+    authorityFixture.domain(orgId, `${orgId.slice(0, 8)}.example.test`);
+    const connection = authorityFixture.connection(orgId, {
+      workosConnectionId: `conn_${randomUUID()}`,
+      workosOrganizationId: `org_${randomUUID()}`,
+    });
+    const grant = await firstPartyGrant(accountId, ['gateway:models.read'], orgId);
+    await owner.query(
+      `UPDATE uts.refresh_grants
+       SET selected_sso_connection = $2, selected_sso_organization = $3,
+         selected_sso_activation = $4
+       WHERE id = $1`,
+      [
+        grant.grantId,
+        connection.workosConnectionId,
+        connection.workosOrganizationId,
+        connection.selectedSsoActivation,
+      ]
+    );
+    const issue = () =>
+      tickets.issue({
+        environment,
+        tokenHash: sha256(grant.refreshToken),
+        grantId: grant.grantId,
+        clientId: 'kilo-cli',
+        proof: proofOf(grant.jkt),
+        ticketHash: sha256(token()),
+        purpose: 'stream',
+        audience: 'gateway',
+        resource: null,
+      });
+    expect((await issue()).outcome).toBe('issued');
+    authorityFixture.policy(orgId, 'required');
+    expect(await issue()).toEqual({ outcome: 'invalid_grant' });
+    authorityFixture.policy(orgId, 'optional');
+    authorityFixture.connectionStatus(connection.workosConnectionId, 'inactive');
+    expect(await issue()).toEqual({ outcome: 'invalid_grant' });
   });
 
   it('mint a mapped audience ticket only from a grant holding its scope, under the organization rule', async () => {

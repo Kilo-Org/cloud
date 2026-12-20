@@ -43,7 +43,9 @@ import { lockSubjectShared, tryLockSubjectShared } from '../../subjects/authorit
 import {
   browserSessionSatisfiesOrgSsoById,
   cliOrgAuthorityIsCurrent,
+  effectiveSessionSso,
   isCliOrgPermissionPolicy,
+  originalConnectionLive,
   selectedOrgAuthorityIsCurrent,
   selectedOrgSsoFromBrowser,
   selectedOrgSsoRequirement,
@@ -148,7 +150,8 @@ export class DeviceAuthorityPrefetchMissing extends Error {
   constructor(
     readonly accountId: string,
     readonly orgId: string | null,
-    readonly requireSsoAuthority: boolean
+    readonly requireSsoAuthority: boolean,
+    readonly ssoConnectionId: string | null = null
   ) {
     super('the device grant authority was not prefetched');
   }
@@ -450,7 +453,13 @@ export async function exchangeDeviceCode(
   if (orgId !== null) {
     // The approval committed after the authority pre-read: roll back and resolve it again, so an
     // organization-bound code is never redeemed as a personal grant.
-    if (authority === null) throw new DeviceAuthorityPrefetchMissing(accountId, orgId, false);
+    if (authority === null)
+      throw new DeviceAuthorityPrefetchMissing(
+        accountId,
+        orgId,
+        false,
+        stored.selectedSsoConnection
+      );
     const granted = await grantAuthority(tx, accountId, authority);
     if (!granted.active) return { outcome: 'invalid_grant', feedEntries: [] };
     orgRole = granted.role;
@@ -470,6 +479,8 @@ export async function exchangeDeviceCode(
       ? cliOrgAuthorityIsCurrent(authority, orgProof)
       : selectedOrgAuthorityIsCurrent(authority, orgProof);
     if (!current) return { outcome: 'invalid_grant', feedEntries: [] };
+    if (!originalConnectionLive(effectiveSessionSso(personal.sessionSso, authority), orgProof))
+      return { outcome: 'invalid_grant', feedEntries: [] };
   }
   if (
     orgId === null &&
@@ -629,7 +640,11 @@ async function exchangeThirdPartyDeviceCode(
     // outside a transaction that is waiting on the quota lock, without changing the
     // issuance-lock-before-family-lock order the locked select below keeps.
     const [pending] = await tx
-      .select({ orgId: thirdPartyGrantFamilies.orgId, scopes: thirdPartyGrantFamilies.scopes })
+      .select({
+        orgId: thirdPartyGrantFamilies.orgId,
+        scopes: thirdPartyGrantFamilies.scopes,
+        ssoConnectionId: thirdPartyGrantFamilies.selectedSsoConnection,
+      })
       .from(thirdPartyGrantFamilies)
       .where(and(eq(thirdPartyGrantFamilies.id, id), eq(thirdPartyGrantFamilies.status, 'active')));
     if (pending !== undefined) {
@@ -637,7 +652,8 @@ async function exchangeThirdPartyDeviceCode(
       throw new DeviceAuthorityPrefetchMissing(
         accountId,
         orgId,
-        orgId !== null && pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)
+        orgId !== null && pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE),
+        pending.ssoConnectionId
       );
     }
   }
@@ -689,7 +705,8 @@ async function exchangeThirdPartyDeviceCode(
     throw new DeviceAuthorityPrefetchMissing(
       accountId,
       orgId,
-      family.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)
+      family.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE),
+      family.connection
     );
   }
   if (family.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)) {
@@ -731,6 +748,13 @@ async function exchangeThirdPartyDeviceCode(
     ) {
       return { outcome: 'invalid_grant', feedEntries: [] };
     }
+    if (
+      !originalConnectionLive(effectiveSessionSso(personal.sessionSso, authority), {
+        connection: family.connection,
+        organization: family.organization,
+      })
+    )
+      return { outcome: 'invalid_grant', feedEntries: [] };
   }
   if (
     orgId === null &&

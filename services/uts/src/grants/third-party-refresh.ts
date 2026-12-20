@@ -21,8 +21,10 @@ import {
   authorityAnswerFenced,
   authorityForBoundRow,
   browserSessionSatisfiesOrgSsoById,
+  effectiveSessionSso,
   orgAuthorityRole,
   orgAuthorityUnavailable,
+  originalConnectionLive,
   selectedOrgAuthorityIsCurrent,
   selectedOrgSsoFromBrowser,
   selectedOrgSsoFromLockedBrowserSession,
@@ -304,6 +306,14 @@ export async function refreshThirdParty(
     return { outcome: 'invalid_grant', feedEntries: [] };
   authorityForBoundRow(grant.orgId, authority);
   if (!(await familyOrgAuthorityIsCurrent(tx, grant, authority, { versionFenceChecked: true })))
+    return { outcome: 'invalid_grant', feedEntries: [] };
+  if (
+    grant.orgId !== null &&
+    !originalConnectionLive(effectiveSessionSso(personal.sessionSso, authority), {
+      connection: grant.connection,
+      organization: grant.organization,
+    })
+  )
     return { outcome: 'invalid_grant', feedEntries: [] };
   // A personal family has no organization authority to re-check, so its stored SSO proof and
   // its primary-email domain are checked here instead (src/grants/personal-sso.ts).

@@ -437,6 +437,27 @@ export function originalConnectionLive(
 }
 
 /**
+ * The live authority a session's stored WorkOS connection must name, preferring an
+ * organization-resolved authority when the connection read could not resolve one. An unavailable
+ * read stays unavailable so the caller fails retryably instead of falling back.
+ */
+export function effectiveSessionSso(
+  sessionSso: OrgAuthority | null | undefined,
+  authority: OrgAuthorityAnswer | null
+): OrgAuthority | null | undefined {
+  if (sessionSso === undefined || sessionSso === null || sessionSso.kind === 'ok')
+    return sessionSso;
+  if (
+    sessionSso.kind !== 'unavailable' &&
+    authority?.kind === 'member' &&
+    authority.sso.kind === 'ok'
+  ) {
+    return authority.sso;
+  }
+  return sessionSso;
+}
+
+/**
  * Whether a live browser session admits the account to the selected organization. A membership
  * that no longer holds admits nobody; an organization that does not require SSO admits the member
  * on the caller's membership check alone; a required one admits only a session whose SSO proof

@@ -68,8 +68,8 @@ export type PersonalGrantFlow =
  * proof against its connections (`proofMatches`). A binding that found no grant answers an
  * unavailable domain and marks the pre-read missing, so a grant the transaction then finds cannot
  * pass unchecked under `enforce` and the device exchange re-reads its binding once. An
- * organization-bound binding needs no personal answers: both stay `null` (resolved-absent), and
- * its own organization authority governs instead.
+ * organization-bound binding resolves only its original connection's authority (its own
+ * organization authority governs membership and SSO policy), and its domain answer stays `null`.
  */
 export async function resolvePersonalGrantSso(
   ports: Pick<AuthorityPorts, 'sso'>,
@@ -84,7 +84,16 @@ export async function resolvePersonalGrantSso(
       bindingMissing: true,
     };
   }
-  if (binding.orgId !== null) return { mode, sessionSso: null, domainSso: null };
+  if (binding.orgId !== null) {
+    return {
+      mode,
+      sessionSso:
+        binding.ssoConnectionId == null
+          ? null
+          : await ssoAuthorityForConnection(ports.sso, binding.ssoConnectionId),
+      domainSso: null,
+    };
+  }
   const connectionId = binding.ssoConnectionId ?? null;
   const [sessionSso, domainSso]: [OrgAuthority | null, OrgAuthority | null] = await Promise.all([
     connectionId === null

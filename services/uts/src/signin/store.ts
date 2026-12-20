@@ -610,6 +610,16 @@ export function identityStoreSignIn(
     domainSso: undefined,
     bindingMissing: true,
   };
+  const personalForConnection = async (connection: string | null): Promise<PersonalGrantSso> => {
+    if (freshSso === null)
+      return { mode: personalMode, sessionSso: undefined, domainSso: undefined };
+    return {
+      mode: personalMode,
+      sessionSso:
+        connection === null ? null : await ssoAuthorityForConnection(freshSso, connection),
+      domainSso: null,
+    };
+  };
   /** The live membership of the session's account, read before the statement's transaction. */
   const authorityFor = async (
     accountId: string | null,
@@ -952,7 +962,8 @@ export function identityStoreSignIn(
             error.orgId,
             error.requireSsoAuthority
           );
-          return await store.transaction(tx => exchangeDeviceCode(tx, input, authority));
+          const personal = await personalForConnection(error.ssoConnectionId);
+          return await store.transaction(tx => exchangeDeviceCode(tx, input, authority, personal));
         }
         const retryBinding = await store.drizzle(db =>
           deviceFamilyBinding(db, input.deviceCodeHash, input.clientId)

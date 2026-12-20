@@ -293,6 +293,7 @@ describe('CodingPlansListView', () => {
     expect(empty.props.title).toBe(i18n.t('codingPlans.emptyTitle'));
     expect(empty.props.description).toBe(i18n.t('codingPlans.emptyDescription'));
     expect(texts(renderer)).toContain(i18n.t('codingPlans.staleRefresh'));
+    expect(renderer.root.findAllByType('RefreshProgress')).toHaveLength(1);
     const retry = renderer.root.findByType('Button');
     expect(retry.props.accessibilityLabel).toBe(i18n.t('common.retry'));
     act(() => {

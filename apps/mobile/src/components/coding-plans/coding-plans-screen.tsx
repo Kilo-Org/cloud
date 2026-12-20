@@ -187,20 +187,23 @@ export function CodingPlansListView({
     );
   } else if (state.kind === 'empty') {
     body = state.stale ? (
-      <TabScreenScrollView
-        className="flex-1"
-        contentContainerClassName={SCREEN_BODY_CLASS}
-        showsVerticalScrollIndicator={false}
-        refreshControl={refreshControl}
-      >
-        {staleNotice}
-        <EmptyState
-          placement="top"
-          icon={Code}
-          title={t('codingPlans.emptyTitle')}
-          description={t('codingPlans.emptyDescription')}
-        />
-      </TabScreenScrollView>
+      <>
+        <RefreshProgress refreshControl={refreshControl} />
+        <TabScreenScrollView
+          className="flex-1"
+          contentContainerClassName={SCREEN_BODY_CLASS}
+          showsVerticalScrollIndicator={false}
+          refreshControl={refreshControl}
+        >
+          {staleNotice}
+          <EmptyState
+            placement="top"
+            icon={Code}
+            title={t('codingPlans.emptyTitle')}
+            description={t('codingPlans.emptyDescription')}
+          />
+        </TabScreenScrollView>
+      </>
     ) : (
       <EmptyState
         icon={Code}

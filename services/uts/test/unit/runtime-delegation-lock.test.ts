@@ -212,6 +212,16 @@ describe('runtime delegation subject locking', () => {
     expect(fenceIndex).toBeGreaterThan(lockIndex);
   });
 
+  it('renew rejects a fenced subject before reading the lease', async () => {
+    const { queries, store: fake } = database({ fenced: true });
+    await expect(store().renew(renewInput(), fake)).rejects.toMatchObject({
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+    expect(queries.some(isFence)).toBe(true);
+    expect(queries.some(isLeaseSelect)).toBe(false);
+  });
+
   it('renew locks the lease subject when it differs from the bound subject', async () => {
     const { queries, store: fake } = database({
       bindingAccountId: SUBJECT,

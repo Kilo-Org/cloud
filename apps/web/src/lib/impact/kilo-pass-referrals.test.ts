@@ -1248,6 +1248,82 @@ describe('Kilo Pass Impact referral conversions', () => {
     expect(new Date(reward?.applied_at ?? '').toISOString()).toBe('2026-02-01T00:00:00.000Z');
   });
 
+  test('adverse Stripe payment resolves mixed rewards with one conditional update', async () => {
+    const { invoiceId, conversionId, rewardIds } =
+      await seedKiloPassReferralRewardsForAdversePayment({
+        statuses: [ImpactReferralRewardStatus.Pending, ImpactReferralRewardStatus.Applied],
+      });
+
+    const originalTransaction = db.transaction.bind(db);
+    let rewardUpdateCount = 0;
+    const transactionSpy = jest.spyOn(db, 'transaction').mockImplementationOnce(async run => {
+      return originalTransaction(tx =>
+        run(
+          new Proxy(tx, {
+            get(target, prop) {
+              if (prop === 'update') {
+                return (...args: Parameters<typeof target.update>) => {
+                  rewardUpdateCount += 1;
+                  return target.update(...args);
+                };
+              }
+              const value = Reflect.get(target, prop, target);
+              return typeof value === 'function' ? value.bind(target) : value;
+            },
+          })
+        )
+      );
+    });
+
+    try {
+      const summary = await markPersonalKiloPassReferralPaymentAdverse({
+        sourcePaymentId: invoiceId,
+        reason: 'chargeback',
+        occurredAt: new Date('2026-01-12T00:00:00.000Z'),
+      });
+
+      expect(rewardUpdateCount).toBe(1);
+      expect(summary).toEqual({
+        conversionId,
+        canceledRewards: 1,
+        reviewRequiredRewards: 1,
+      });
+
+      const rewards = await db
+        .select()
+        .from(impact_referral_rewards)
+        .where(eq(impact_referral_rewards.conversion_id, conversionId));
+      expect(
+        rewards.map(reward => ({
+          id: reward.id,
+          status: reward.status,
+          reviewReason: reward.review_reason,
+          reversedAt: new Date(reward.reversed_at ?? '').toISOString(),
+          appliedAt: reward.applied_at ? new Date(reward.applied_at).toISOString() : null,
+        }))
+      ).toEqual(
+        expect.arrayContaining([
+          {
+            id: rewardIds[0],
+            status: ImpactReferralRewardStatus.Canceled,
+            reviewReason: 'referral_payment_chargeback',
+            reversedAt: '2026-01-12T00:00:00.000Z',
+            appliedAt: null,
+          },
+          {
+            id: rewardIds[1],
+            status: ImpactReferralRewardStatus.ReviewRequired,
+            reviewReason: 'referral_payment_chargeback',
+            reversedAt: '2026-01-12T00:00:00.000Z',
+            appliedAt: '2026-02-01T00:00:00.000Z',
+          },
+        ])
+      );
+    } finally {
+      transactionSpy.mockRestore();
+    }
+  });
+
   test('adverse Stripe dispute reports applied referral rewards with identifiers only', async () => {
     const { invoiceId, conversionId, rewardIds } =
       await seedKiloPassReferralRewardsForAdversePayment({
@@ -1358,5 +1434,53 @@ describe('Kilo Pass Impact referral conversions', () => {
         .from(impact_referral_rewards)
         .where(eq(impact_referral_rewards.conversion_id, disposition.conversionId ?? ''))
     ).toHaveLength(0);
+  });
+
+  test('annual invoices skip prior subscription and deleted-user lookups', async () => {
+    const referrer = await insertTestUser({ created_at: '2025-12-01T00:00:00.000Z' });
+    const referee = await insertTestUser({ created_at: '2026-01-02T00:00:00.000Z' });
+    const referralCode = await insertParticipant(referrer.id);
+    await insertTouch({ userId: referee.id, type: 'referral', referralCode });
+    const subscriptionId = await insertKiloPassSubscription({
+      userId: referee.id,
+      cadence: KiloPassCadence.Yearly,
+    });
+
+    const originalTransaction = db.transaction.bind(db);
+    let selectCount = 0;
+    const transactionSpy = jest.spyOn(db, 'transaction').mockImplementationOnce(async run => {
+      return originalTransaction(tx =>
+        run(
+          new Proxy(tx, {
+            get(target, prop) {
+              if (prop === 'select') {
+                return (...args: Parameters<typeof target.select>) => {
+                  selectCount += 1;
+                  return target.select(...args);
+                };
+              }
+              const value = Reflect.get(target, prop, target);
+              return typeof value === 'function' ? value.bind(target) : value;
+            },
+          })
+        )
+      );
+    });
+
+    try {
+      const disposition = await processInvoice({
+        refereeId: referee.id,
+        subscriptionId,
+        cadence: KiloPassCadence.Yearly,
+        amount: 588,
+      });
+
+      expect(disposition.disqualificationReason).toBe(
+        'referral_non_monthly_kilo_pass_subscription'
+      );
+      expect(selectCount).toBe(3);
+    } finally {
+      transactionSpy.mockRestore();
+    }
   });
 });

@@ -445,7 +445,7 @@ describe('runSecurityNotificationSweep', () => {
     expect(sql).toMatch(/security_finding_notifications\.next_attempt_at <= now\(\)/);
     expect(sql).toMatch(/"security_findings"\."owned_by_user_id"\s*=\s*ANY\(/i);
     expect(sql).not.toMatch(/IS NOT NULL/);
-    expect(params).toContain('user-1');
+    expect(params).toContainEqual(['user-1']);
     expect(params).not.toContain('org-malformed');
     expect(params).not.toContain('org-disabled');
     expect(params).not.toContain('user-disabled');

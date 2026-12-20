@@ -32,7 +32,8 @@ export const ACTIVE_SESSION_CACHE_TTL_MS = 5_000;
 const activeSessionsSchema = z.record(z.string(), z.object({ type: z.literal('running') }));
 
 type ActiveSessionInfo = { id: string; directory: string };
-type CachedActiveSession = { value: ActiveSessionInfo | null; expiresAt: number };
+type ExpiringEntry = { expiresAt: number };
+type CachedActiveSession = ExpiringEntry & { value: ActiveSessionInfo | null };
 type ActiveSessionLookup = {
   id: string;
   promise: Promise<ActiveSessionInfo | null>;
@@ -97,10 +98,31 @@ export function createKilo2Reads(
   );
   const lookupTimeoutMs = options.lookupTimeoutMs ?? KILO2_REQUEST_TIMEOUT_MS;
   const activeSessionCache = new Map<string, CachedActiveSession>();
+  const activeSessionFailures = new Map<string, ExpiringEntry>();
   const activeSessionLookups = new Map<string, ActiveSessionLookup>();
 
   async function session(id: string, signal?: AbortSignal) {
     return kilo2SessionSchema.parse(await api.data(kilo2SessionPath(id), { signal }));
+  }
+  function pruneExpiredEntries<V extends ExpiringEntry>(cache: Map<string, V>, current: number) {
+    for (const [key, entry] of cache) {
+      if (entry.expiresAt <= current) cache.delete(key);
+    }
+  }
+  function writeBoundedEntry<V extends ExpiringEntry>(
+    cache: Map<string, V>,
+    id: string,
+    entry: V,
+    current: number
+  ) {
+    pruneExpiredEntries(cache, current);
+    cache.delete(id);
+    while (cache.size >= cacheMaxEntries) {
+      const oldest = cache.keys().next().value;
+      if (oldest === undefined) break;
+      cache.delete(oldest);
+    }
+    cache.set(id, entry);
   }
   function readActiveSessionCache(id: string): CachedActiveSession | undefined {
     const entry = activeSessionCache.get(id);
@@ -111,21 +133,28 @@ export function createKilo2Reads(
   }
   function writeActiveSessionCache(id: string, value: ActiveSessionInfo | null) {
     const current = now();
-    for (const [key, entry] of activeSessionCache) {
-      if (entry.expiresAt <= current) activeSessionCache.delete(key);
-    }
-    activeSessionCache.delete(id);
-    while (activeSessionCache.size >= cacheMaxEntries) {
-      const oldest = activeSessionCache.keys().next().value;
-      if (oldest === undefined) break;
-      activeSessionCache.delete(oldest);
-    }
-    activeSessionCache.set(id, { value, expiresAt: current + cacheTtlMs });
+    activeSessionFailures.delete(id);
+    writeBoundedEntry(activeSessionCache, id, { value, expiresAt: current + cacheTtlMs }, current);
   }
-  function pruneActiveSessionCache(active: Record<string, unknown>) {
-    for (const id of activeSessionCache.keys()) {
-      if (!Object.hasOwn(active, id)) activeSessionCache.delete(id);
+  function hasActiveSessionFailure(id: string): boolean {
+    const entry = activeSessionFailures.get(id);
+    if (!entry) return false;
+    if (entry.expiresAt > now()) return true;
+    activeSessionFailures.delete(id);
+    return false;
+  }
+  function writeActiveSessionFailure(id: string) {
+    const current = now();
+    writeBoundedEntry(activeSessionFailures, id, { expiresAt: current + cacheTtlMs }, current);
+  }
+  function pruneInactiveSessions<V>(cache: Map<string, V>, active: Record<string, unknown>) {
+    for (const id of cache.keys()) {
+      if (!Object.hasOwn(active, id)) cache.delete(id);
     }
+  }
+  function pruneActiveSessionCaches(active: Record<string, unknown>) {
+    pruneInactiveSessions(activeSessionCache, active);
+    pruneInactiveSessions(activeSessionFailures, active);
   }
   function startActiveSessionLookup(id: string): ActiveSessionLookup {
     const controller = new AbortController();
@@ -306,9 +335,12 @@ export function createKilo2Reads(
     async getSessionStatuses(directory = defaultDirectory, signal?: AbortSignal) {
       const active = activeSessionsSchema.parse(await api.data('/api/session/active', { signal }));
       const activeIds = Object.keys(active);
-      pruneActiveSessionCache(active);
+      pruneActiveSessionCaches(active);
       if (activeIds.length === 0) return {};
-      if (activeIds.length <= MAX_DIRECT_ACTIVE_SESSION_LOOKUPS) {
+      if (
+        activeIds.length <= MAX_DIRECT_ACTIVE_SESSION_LOOKUPS &&
+        !activeIds.some(id => hasActiveSessionFailure(id))
+      ) {
         let fallbackToDirectoryListing = false;
         const lookupController = new AbortController();
         const abortFromCaller = (): void => lookupController.abort(signal?.reason);
@@ -326,6 +358,7 @@ export function createKilo2Reads(
                 if (signal?.aborted) throw error;
                 if (fallbackToDirectoryListing || lookupSignal.aborted) return null;
                 fallbackToDirectoryListing = true;
+                writeActiveSessionFailure(id);
                 lookupController.abort(error);
                 return null;
               }

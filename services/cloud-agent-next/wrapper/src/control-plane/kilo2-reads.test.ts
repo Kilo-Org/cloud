@@ -216,6 +216,98 @@ describe('createKilo2Reads', () => {
     ]);
   });
 
+  it('reuses recent active lookup failures across directory status reads until the cache TTL expires', async () => {
+    const requests: RecordedRequest[] = [];
+    let current = 1_000;
+    let failLookup = true;
+    const sessionInfo = {
+      id: 'ses_a',
+      location: { directory: '/workspace' },
+      time: { created: 1, updated: 2 },
+    };
+    const api = {
+      async request(path: string, options?: { signal?: AbortSignal }) {
+        requests.push({ path, signal: options?.signal });
+        return {
+          data: path.endsWith('directory=%2Fworkspace') ? [sessionInfo] : [],
+          cursor: {},
+        };
+      },
+      async data(path: string, options?: { signal?: AbortSignal }) {
+        requests.push({ path, signal: options?.signal });
+        if (path === '/api/session/active') return { ses_a: { type: 'running' } };
+        if (failLookup) throw new Kilo2HttpError(500, path);
+        return sessionInfo;
+      },
+    } as unknown as Kilo2Api;
+    const { reads } = createKilo2Reads(api, '/workspace', {
+      now: () => current,
+      cacheTtlMs: 100,
+    });
+    const detailRequests = () =>
+      requests.filter(request => request.path === '/api/session/ses_a').length;
+    const listRequests = () =>
+      requests.filter(request => request.path.startsWith('/api/session?')).length;
+
+    expect(await reads.getSessionStatuses('/workspace')).toEqual({ ses_a: { type: 'busy' } });
+    expect(detailRequests()).toBe(1);
+    expect(listRequests()).toBe(1);
+
+    current = 1_099;
+    expect(await reads.getSessionStatuses('/other')).toEqual({});
+    expect(detailRequests()).toBe(1);
+    expect(listRequests()).toBe(2);
+
+    current = 1_100;
+    failLookup = false;
+    expect(await reads.getSessionStatuses('/workspace')).toEqual({ ses_a: { type: 'busy' } });
+    expect(detailRequests()).toBe(2);
+    expect(listRequests()).toBe(2);
+  });
+
+  it('clears active lookup failure state when the session stops being active', async () => {
+    const requests: RecordedRequest[] = [];
+    let active: Record<string, { type: 'running' }> = { ses_a: { type: 'running' } };
+    let failLookup = true;
+    const sessionInfo = {
+      id: 'ses_a',
+      location: { directory: '/workspace' },
+      time: { created: 1, updated: 2 },
+    };
+    const api = {
+      async request(path: string, options?: { signal?: AbortSignal }) {
+        requests.push({ path, signal: options?.signal });
+        return {
+          data: path.endsWith('directory=%2Fworkspace') ? [sessionInfo] : [],
+          cursor: {},
+        };
+      },
+      async data(path: string, options?: { signal?: AbortSignal }) {
+        requests.push({ path, signal: options?.signal });
+        if (path === '/api/session/active') return active;
+        if (failLookup) throw new Kilo2HttpError(500, path);
+        return sessionInfo;
+      },
+    } as unknown as Kilo2Api;
+    const { reads } = createKilo2Reads(api, '/workspace', {
+      now: () => 0,
+      cacheTtlMs: 100,
+    });
+    const detailRequests = () =>
+      requests.filter(request => request.path === '/api/session/ses_a').length;
+
+    expect(await reads.getSessionStatuses('/workspace')).toEqual({ ses_a: { type: 'busy' } });
+    expect(detailRequests()).toBe(1);
+
+    active = {};
+    expect(await reads.getSessionStatuses('/workspace')).toEqual({});
+
+    active = { ses_a: { type: 'running' } };
+    failLookup = false;
+    expect(await reads.getSessionStatuses('/workspace')).toEqual({ ses_a: { type: 'busy' } });
+    expect(detailRequests()).toBe(2);
+  });
+
   it('falls back to directory pagination for large active sets', async () => {
     const requests: RecordedRequest[] = [];
     const active = Object.fromEntries(
@@ -351,6 +443,7 @@ describe('createKilo2Reads', () => {
     const controller = new AbortController();
     const firstStarted = Promise.withResolvers<void>();
     const releaseFirst = Promise.withResolvers<void>();
+    const lookupSignals: Array<AbortSignal | undefined> = [];
     let sessionFetches = 0;
     const api = {
       async request(path: string, options?: { signal?: AbortSignal }) {
@@ -361,6 +454,7 @@ describe('createKilo2Reads', () => {
         requests.push({ path, signal: options?.signal });
         if (path === '/api/session/active') return { ses_a: { type: 'running' } };
         sessionFetches += 1;
+        lookupSignals.push(options?.signal);
         if (sessionFetches === 1) {
           firstStarted.resolve();
           await releaseFirst.promise;
@@ -386,6 +480,8 @@ describe('createKilo2Reads', () => {
     }
     expect(firstError).toBeInstanceOf(Error);
     expect((firstError as Error).message).toBe('caller cancelled');
+    expect(lookupSignals).toHaveLength(1);
+    expect(lookupSignals[0]?.aborted).toBe(true);
 
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -404,12 +500,67 @@ describe('createKilo2Reads', () => {
     expect(sessionFetches).toBe(2);
   });
 
+  it('keeps a shared active lookup alive when one waiter aborts', async () => {
+    const requests: RecordedRequest[] = [];
+    const gate = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    let sessionFetches = 0;
+    let lookupSignal: AbortSignal | undefined;
+    const api = {
+      async request(path: string, options?: { signal?: AbortSignal }) {
+        requests.push({ path, signal: options?.signal });
+        return { data: [], cursor: {} };
+      },
+      async data(path: string, options?: { signal?: AbortSignal }) {
+        requests.push({ path, signal: options?.signal });
+        if (path === '/api/session/active') return { ses_a: { type: 'running' } };
+        sessionFetches += 1;
+        lookupSignal = options?.signal;
+        started.resolve();
+        await gate.promise;
+        return {
+          id: 'ses_a',
+          location: { directory: '/workspace' },
+          time: { created: 1, updated: 2 },
+        };
+      },
+    } as unknown as Kilo2Api;
+    const { reads } = createKilo2Reads(api, '/workspace');
+    const aborted = new AbortController();
+    const first = reads.getSessionStatuses('/workspace', aborted.signal);
+    const second = reads.getSessionStatuses('/workspace', new AbortController().signal);
+
+    await started.promise;
+    await new Promise(resolve => setTimeout(resolve, 0));
+    aborted.abort(new Error('first waiter cancelled'));
+
+    let firstError: unknown;
+    try {
+      await first;
+    } catch (error) {
+      firstError = error;
+    }
+    expect(firstError).toBeInstanceOf(Error);
+    expect((firstError as Error).message).toBe('first waiter cancelled');
+    expect(sessionFetches).toBe(1);
+    expect(lookupSignal?.aborted).toBe(false);
+
+    gate.resolve();
+    expect(await second).toEqual({ ses_a: { type: 'busy' } });
+    expect(sessionFetches).toBe(1);
+    expect(lookupSignal?.aborted).toBe(false);
+    expect(requests.filter(request => request.path.startsWith('/api/session/ses_'))).toHaveLength(
+      1
+    );
+  });
+
   it('cancels remaining active lookups once fallback to the directory list is required', async () => {
     const requests: RecordedRequest[] = [];
     const active = Object.fromEntries(
       Array.from({ length: 12 }, (_, index) => [`ses_${index}`, { type: 'running' }])
     );
     const started: string[] = [];
+    const lookupSignals = new Map<string, AbortSignal | undefined>();
     const api = {
       async request(path: string, options?: { signal?: AbortSignal }) {
         requests.push({ path, signal: options?.signal });
@@ -429,6 +580,7 @@ describe('createKilo2Reads', () => {
         if (path === '/api/session/active') return active;
         const id = path.slice('/api/session/'.length);
         started.push(id);
+        lookupSignals.set(id, options?.signal);
         if (id === 'ses_0') throw new Kilo2HttpError(500, path);
         const signal = options?.signal;
         await new Promise<void>(resolve => {
@@ -461,6 +613,11 @@ describe('createKilo2Reads', () => {
     expect(statuses).toEqual({ ses_0: { type: 'busy' } });
     expect(started).toHaveLength(8);
     expect(started).not.toContain('ses_8');
+    const inFlight = started.filter(id => id !== 'ses_0');
+    expect(inFlight).toHaveLength(7);
+    for (const id of inFlight) {
+      expect(lookupSignals.get(id)?.aborted).toBe(true);
+    }
     expect(requests.at(-1)?.path).toBe('/api/session?limit=100&directory=%2Fworkspace');
   });
 

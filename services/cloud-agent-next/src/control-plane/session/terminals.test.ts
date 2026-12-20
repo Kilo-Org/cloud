@@ -291,14 +291,14 @@ describe('V2 control-plane terminals projection', () => {
     const { terminals, request } = fixture();
     request.mockResolvedValueOnce({
       ok: false,
-      error: { code: 'not_ready', message: 'Wrapper is not connected', retryable: true },
+      error: { code: 'not_ready', message: 'Wrapper disconnected', retryable: true },
     });
 
     await expect(
       terminals.create({ operationId: 'abababab-abab-4bab-8bab-abababababab' })
     ).resolves.toEqual({
       success: false,
-      error: 'Wrapper is not connected',
+      error: 'Wrapper disconnected',
       errorCode: 'TERMINAL_UNAVAILABLE',
       retryable: true,
     });

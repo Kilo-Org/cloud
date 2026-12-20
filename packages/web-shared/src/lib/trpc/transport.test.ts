@@ -240,6 +240,26 @@ describe('trpcErrorFormatter unconfirmed message send data', () => {
     });
   });
 
+  test('keeps an unconfirmed refusal consistent with an explicit error cause', () => {
+    const error = new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: UNCONFIRMED_MESSAGE_SEND_MESSAGE,
+      cause: { error: 'TERMINAL_UNAVAILABLE', retryable: true },
+    });
+
+    const result = trpcErrorFormatter({ shape: shapeFor(error), error } as never);
+
+    expect(result.data).toMatchObject({
+      retryable: false,
+      clientError: {
+        code: 'SERVICE_UNAVAILABLE',
+        message: UNCONFIRMED_MESSAGE_SEND_MESSAGE,
+        retryable: false,
+      },
+    });
+    expect(result.data).not.toHaveProperty('error');
+  });
+
   test('leaves an ordinary 503 without the retryable projection', () => {
     const error = new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'busy' });
 

@@ -222,6 +222,9 @@ export const trpcErrorFormatter: TRPCErrorFormatter<unknown, KiloTrpcErrorShape>
   const billingFailure = parseCustomerBillingFailure({ data: error.cause });
   const supportAccessReason = readSupportAccessReason(error.cause);
   const explicitError = parseExplicitErrorCause(error.cause);
+  const unconfirmedRefusal =
+    isUnconfirmedInitialAdmission(error.code, error.message) ||
+    isUnconfirmedMessageSend(error.code, error.message);
 
   return {
     ...shape,
@@ -252,7 +255,7 @@ export const trpcErrorFormatter: TRPCErrorFormatter<unknown, KiloTrpcErrorShape>
           : undefined,
       ...(billingFailure ? { billingFailure } : {}),
       ...(supportAccessReason ? { supportAccessReason } : {}),
-      ...(explicitError
+      ...(explicitError && !unconfirmedRefusal
         ? {
             error: explicitError.error,
             retryable: explicitError.retryable,
@@ -263,16 +266,10 @@ export const trpcErrorFormatter: TRPCErrorFormatter<unknown, KiloTrpcErrorShape>
             },
           }
         : {}),
-      ...(isUnconfirmedInitialAdmission(error.code, error.message)
+      // Both refusals are not safe to retry (a resend mints a new message id),
+      // so keep the distinct refusal and its matching clientError.
+      ...(unconfirmedRefusal
         ? {
-            retryable: false,
-            clientError: { code: error.code, message: error.message, retryable: false },
-          }
-        : {}),
-      ...(isUnconfirmedMessageSend(error.code, error.message)
-        ? {
-            // A resend mints a new message id on this path, so the same request
-            // is not safe to retry. Keep the distinct refusal, not a retry.
             retryable: false,
             clientError: { code: error.code, message: error.message, retryable: false },
           }

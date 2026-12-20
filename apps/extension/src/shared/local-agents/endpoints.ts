@@ -1,7 +1,7 @@
 /* eslint-disable typescript-eslint/consistent-type-definitions -- AGENTS.md prefers type over interface */
 import { z } from 'zod';
 import { createSerialAsyncChain } from '../serial-async-chain';
-import { isUsableStoredEndpoint } from './pairing';
+import { isUsableStoredEndpoint, localAgentStoredEndpointSchema } from './pairing';
 import type { LocalAgentStoredEndpoint } from './pairing';
 import type { LocalAgentStorageArea } from './storage';
 
@@ -22,11 +22,8 @@ export const LOCAL_AGENT_ENDPOINTS_STORAGE_KEY = 'local:kiloLocalAgentEndpoints'
 export const LOCAL_AGENT_ENDPOINT_STALE_MS = 24 * 60 * 60 * 1000;
 export const LOCAL_AGENT_ENDPOINT_REFRESH_MS = 60 * 60 * 1000;
 
-const storedEndpointSchema = z.object({
-  hubId: z.uuid(),
-  key: z.string().min(1),
+export const storedEndpointSchema = localAgentStoredEndpointSchema.extend({
   lastConnectedAt: z.number().optional(),
-  ws: z.string().min(1),
 });
 
 const storedEndpointsSchema = z

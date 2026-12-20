@@ -386,6 +386,56 @@ it('holds a claimed copy until its pending session end settles', async () => {
   await db.delete(drainState).where(eq(drainState.singleton, true));
 });
 
+test('settleUtsImport readmits a refused signaled claim and returns null for a stale claim', async () => {
+  const id = `single-settle-${randomUUID().slice(0, 8)}`;
+  await seedTestUser({ id, google_user_email: `${id}@gmail.com` });
+  await db.insert(copyOutbox).values({
+    subject_key: id,
+    user_id: id,
+    status: 'pending',
+    source_version: 10,
+  });
+
+  const lease = await acquireUtsImportDrain();
+  if (!lease) throw new Error('Expected to own the import lease');
+  try {
+    const [claim] = await claimUtsImportBatch(lease, { mode: 'canary', userId: id }, 1);
+    if (!claim) throw new Error('Expected to claim the copy');
+    await db
+      .update(copyOutbox)
+      .set({ signaled_during_claim: true })
+      .where(eq(copyOutbox.subject_key, id));
+
+    await expect(
+      settleUtsImport(lease, claim, { status: 'refused', reason: 'unsupported_provider' }, 0)
+    ).resolves.toBe('pending');
+    const admitted = await db.query.uts_account_import_outbox.findFirst({
+      where: eq(copyOutbox.subject_key, id),
+    });
+    expect(admitted).toMatchObject({
+      status: 'pending',
+      attempts: 0,
+      signaled_during_claim: false,
+      claim_id: null,
+      source_version: 10,
+    });
+
+    await expect(
+      settleUtsImport(
+        lease,
+        { ...claim, claimId: randomUUID() },
+        { status: 'completed', reason: 'imported', version: 15 },
+        0
+      )
+    ).resolves.toBeNull();
+  } finally {
+    await releaseUtsImportDrain(lease);
+    await db.delete(copyOutbox).where(eq(copyOutbox.subject_key, id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, id));
+    await db.delete(drainState).where(eq(drainState.singleton, true));
+  }
+});
+
 test('settleUtsImportBatch settles completed, deleted, pending, refused-readmit, stale-version, and claim-fenced rows in one statement', async () => {
   const prefix = `batch-settle-${randomUUID().slice(0, 8)}`;
   const ids = Array.from({ length: 6 }, (_, i) => `${prefix}-${i}`);

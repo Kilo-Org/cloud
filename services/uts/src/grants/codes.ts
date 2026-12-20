@@ -25,6 +25,7 @@ import {
 } from '../db/schema';
 import { recordDeviceSignIn } from '../notices/sign-in';
 import { feedEntriesOfTransaction } from '../revocation/store';
+import type { OrgBinding } from '../sso-authority/prefetch';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import { lockSubjectShared } from '../subjects/authority-locks';
 import {
@@ -309,38 +310,42 @@ export async function exchangeCode(
   tx: UtsDb,
   input: ExchangeCodeInput,
   authority: OrgAuthorityAnswer | null,
-  personal: PersonalGrantSso = noPersonalGrantSso
+  personal: PersonalGrantSso = noPersonalGrantSso,
+  prefetched?: Pick<OrgBinding, 'accountId' | 'orgId'> | null
 ): Promise<ExchangeResult> {
   const { binding, codeHash, clientId, grantId, refreshTokenHash } = input;
   const key = sql`${authorizationCodes.codeHash} = ${codeHash}`;
-  const [identified] = await tx
-    .select({
-      accountId: authorizationCodes.accountId,
-      authTime: authorizationCodes.authTime,
-      orgId: authorizationCodes.orgId,
-    })
-    .from(authorizationCodes)
-    .where(key);
-  if (!identified) return { outcome: 'invalid_grant', feedEntries: [] };
+  let accountId: string;
+  let orgId: string | null;
+  if (prefetched !== undefined && prefetched !== null) {
+    accountId = prefetched.accountId;
+    orgId = prefetched.orgId;
+  } else {
+    const [identified] = await tx
+      .select({
+        accountId: authorizationCodes.accountId,
+        orgId: authorizationCodes.orgId,
+      })
+      .from(authorizationCodes)
+      .where(key);
+    if (!identified) return { outcome: 'invalid_grant', feedEntries: [] };
+    accountId = identified.accountId;
+    orgId = identified.orgId;
+  }
   // The reset holds the exclusive subject lock and sweeps issued codes; this statement takes the
   // shared half first, so a code whose approval predates the reset cannot redeem after it and
   // cannot be swept while it redeems.
-  await lockSubjectShared(tx, identified.accountId);
-  if (
-    !(await subjectIsUnrevoked(tx, identified.accountId, sql`${identified.authTime}::timestamptz`))
-  )
-    return { outcome: 'invalid_grant', feedEntries: [] };
+  await lockSubjectShared(tx, accountId);
   const [row] = await tx
     .select({
       code: authorizationCodes,
       fresh: sql<boolean>`${gt(authorizationCodes.expiresAt, sql`now()`)}`,
     })
     .from(authorizationCodes)
-    .where(key)
-    .for(
-      'update',
-      binding.kind === 'first_party' && identified.orgId !== null ? { noWait: true } : undefined
-    );
+    .where(
+      and(key, subjectNotRevoked(tx, authorizationCodes.accountId, authorizationCodes.authTime))
+    )
+    .for('update', binding.kind === 'first_party' && orgId !== null ? { noWait: true } : undefined);
   if (!row) return { outcome: 'invalid_grant', feedEntries: [] };
   const { code, fresh } = row;
   // Reuse detection runs before the authority checks: a consumed code replayed after the org's

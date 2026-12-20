@@ -123,8 +123,10 @@ type CodingPlansListViewProps = Readonly<{
 /**
  * The presentational Coding Plans subscription list. It renders the loading
  * skeletons, the empty state without any purchase path, the connectivity- and
- * retry-aware error state, and the grouped live/ended subscription rows. No
- * purchase, checkout, or external billing action is offered here.
+ * retry-aware error state, and the grouped live/ended subscription rows. A
+ * failed refresh over either the empty state or the rows keeps that content
+ * and shows the stale notice with Retry above it. No purchase, checkout, or
+ * external billing action is offered here.
  */
 export function CodingPlansListView({
   state,
@@ -137,6 +139,26 @@ export function CodingPlansListView({
 }: CodingPlansListViewProps) {
   const { t } = useTranslation();
   const refreshControl = <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />;
+  const staleNotice =
+    (state.kind === 'empty' || state.kind === 'rows') && state.stale ? (
+      <View className="flex-row items-center justify-between gap-3">
+        <Text variant="caption" className="min-w-0 flex-1">
+          {t('codingPlans.staleRefresh')}
+        </Text>
+        {isPermanentError ? null : (
+          <Button
+            size="sm"
+            variant="outline"
+            className={STATE_ACTION_CLASS}
+            onPress={onRetry}
+            loading={isRetrying}
+            accessibilityLabel={t('common.retry')}
+          >
+            <Text>{t('common.retry')}</Text>
+          </Button>
+        )}
+      </View>
+    ) : null;
 
   let body: ReactNode = null;
   if (state.kind === 'loading') {
@@ -164,7 +186,22 @@ export function CodingPlansListView({
       />
     );
   } else if (state.kind === 'empty') {
-    body = (
+    body = state.stale ? (
+      <TabScreenScrollView
+        className="flex-1"
+        contentContainerClassName={SCREEN_BODY_CLASS}
+        showsVerticalScrollIndicator={false}
+        refreshControl={refreshControl}
+      >
+        {staleNotice}
+        <EmptyState
+          placement="top"
+          icon={Code}
+          title={t('codingPlans.emptyTitle')}
+          description={t('codingPlans.emptyDescription')}
+        />
+      </TabScreenScrollView>
+    ) : (
       <EmptyState
         icon={Code}
         title={t('codingPlans.emptyTitle')}
@@ -182,25 +219,7 @@ export function CodingPlansListView({
           showsVerticalScrollIndicator={false}
           refreshControl={refreshControl}
         >
-          {state.stale ? (
-            <View className="flex-row items-center justify-between gap-3">
-              <Text variant="caption" className="min-w-0 flex-1">
-                {t('codingPlans.staleRefresh')}
-              </Text>
-              {isPermanentError ? null : (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className={STATE_ACTION_CLASS}
-                  onPress={onRetry}
-                  loading={isRetrying}
-                  accessibilityLabel={t('common.retry')}
-                >
-                  <Text>{t('common.retry')}</Text>
-                </Button>
-              )}
-            </View>
-          ) : null}
+          {staleNotice}
           {state.live.length > 0 ? (
             <Section label={t('codingPlans.sectionLive')}>
               <RowGroup leadingTile>

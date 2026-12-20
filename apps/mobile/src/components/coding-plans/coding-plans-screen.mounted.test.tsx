@@ -148,7 +148,7 @@ describe('CodingPlansListView', () => {
   });
 
   it('renders the empty state without a purchase action', async () => {
-    const { renderer, unmount } = await renderView({ state: { kind: 'empty' } });
+    const { renderer, unmount } = await renderView({ state: { kind: 'empty', stale: false } });
 
     const empty = renderer.root.findByType('EmptyState');
     expect(empty.props.title).toBe(i18n.t('codingPlans.emptyTitle'));
@@ -281,6 +281,24 @@ describe('CodingPlansListView', () => {
     // The list is read-only: no purchase, checkout, or external billing path.
     expect(renderer.root.findAllByType('Button')).toHaveLength(0);
     expect(rendered.join(' ')).not.toMatch(/buy|purchase|checkout|manage on web|external/i);
+    unmount();
+  });
+
+  it('shows a stale notice and Retry above an empty list after a failed refresh', async () => {
+    const state = deriveCodingPlansListState({ isPending: false, isError: true, data: [] });
+    const onRetry = vi.fn<() => void>();
+    const { renderer, unmount } = await renderView({ state, onRetry });
+
+    const empty = renderer.root.findByType('EmptyState');
+    expect(empty.props.title).toBe(i18n.t('codingPlans.emptyTitle'));
+    expect(empty.props.description).toBe(i18n.t('codingPlans.emptyDescription'));
+    expect(texts(renderer)).toContain(i18n.t('codingPlans.staleRefresh'));
+    const retry = renderer.root.findByType('Button');
+    expect(retry.props.accessibilityLabel).toBe(i18n.t('common.retry'));
+    act(() => {
+      (retry.props.onPress as () => void)();
+    });
+    expect(onRetry).toHaveBeenCalledTimes(1);
     unmount();
   });
 

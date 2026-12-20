@@ -155,7 +155,7 @@ export function partitionCodingPlanSubscriptions(
 export type CodingPlansListState =
   | { readonly kind: 'loading' }
   | { readonly kind: 'error' }
-  | { readonly kind: 'empty' }
+  | { readonly kind: 'empty'; readonly stale: boolean }
   | {
       readonly kind: 'rows';
       readonly live: readonly CodingPlanSubscription[];
@@ -165,8 +165,9 @@ export type CodingPlansListState =
 
 /**
  * Derive the list's visible state from the read. A failed background refetch
- * keeps the rows already on screen and marks them stale; only a failure with
- * no settled payload replaces the screen with the error state.
+ * keeps the rows or the empty state already on screen and marks them stale;
+ * only a failure with no settled payload replaces the screen with the error
+ * state.
  */
 export function deriveCodingPlansListState({
   isPending,
@@ -184,7 +185,7 @@ export function deriveCodingPlansListState({
     return { kind: 'error' };
   }
   if (data.length === 0) {
-    return { kind: 'empty' };
+    return { kind: 'empty', stale: isError };
   }
   const { live, ended } = partitionCodingPlanSubscriptions(data);
   return { kind: 'rows', live, ended, stale: isError };

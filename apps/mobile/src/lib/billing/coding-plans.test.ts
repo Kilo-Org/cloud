@@ -174,6 +174,7 @@ describe('deriveCodingPlansListState', () => {
     ).toEqual({ kind: 'error' });
     expect(deriveCodingPlansListState({ isPending: false, isError: false, data: [] })).toEqual({
       kind: 'empty',
+      stale: false,
     });
 
     const active = subscription({ id: 'sub-active' });
@@ -189,6 +190,13 @@ describe('deriveCodingPlansListState', () => {
       live: [active],
       ended: [ended],
       stale: false,
+    });
+  });
+
+  it('marks an empty list stale when a background refetch fails', () => {
+    expect(deriveCodingPlansListState({ isPending: false, isError: true, data: [] })).toEqual({
+      kind: 'empty',
+      stale: true,
     });
   });
 

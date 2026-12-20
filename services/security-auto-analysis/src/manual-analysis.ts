@@ -10,12 +10,11 @@ import {
 import {
   security_audit_log,
   security_analysis_owner_state,
-  security_analysis_queue,
   security_findings,
 } from '@kilocode/db/schema';
 import { SecurityAuditLogAction } from '@kilocode/db/schema-types';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
-import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   ensureManualAnalysisQueueRow,
@@ -342,30 +341,41 @@ export async function processManualAnalysisStart(params: {
 
       // Inflight = findings already pending/running plus scheduled queue
       // claims that reserve a slot while the finding status is still null.
-      // Distinct by finding so a counted finding cannot add a second slot.
-      const [inflight] = await tx
-        .select({ total: sql<number>`count(distinct ${security_findings.id})` })
-        .from(security_findings)
-        .leftJoin(
-          security_analysis_queue,
-          eq(security_analysis_queue.finding_id, security_findings.id)
-        )
-        .where(
-          and(
-            owner.type === 'org'
-              ? eq(security_findings.owned_by_organization_id, owner.id)
-              : eq(security_findings.owned_by_user_id, owner.id),
-            or(
-              inArray(security_findings.analysis_status, ['pending', 'running']),
-              and(
-                isNull(security_findings.analysis_status),
-                inArray(security_analysis_queue.queue_status, ['pending', 'running'])
-              )
-            ),
-            ne(security_findings.id, params.command.findingId)
+      // Split into two disjoint index-friendly arms so Postgres can use the
+      // partial in-flight indexes on both tables instead of scanning every
+      // owner finding and joining each one. Arm 1 requires
+      // `analysis_status IN ('pending', 'running')`; arm 2 requires
+      // `analysis_status IS NULL` and a unique queue row per finding, so the
+      // arms cannot overlap and count(*) matches the distinct finding count.
+      const ownerFindingMatch =
+        owner.type === 'org'
+          ? sql`f.owned_by_organization_id = ${owner.id}::uuid`
+          : sql`f.owned_by_user_id = ${owner.id}`;
+      const ownerQueueMatch =
+        owner.type === 'org'
+          ? sql`q.owned_by_organization_id = ${owner.id}::uuid`
+          : sql`q.owned_by_user_id = ${owner.id}`;
+      const inflight = await tx.execute<{ total: number | string | null }>(sql`
+        SELECT (
+          (
+            SELECT count(*)::int
+            FROM security_findings f
+            WHERE ${ownerFindingMatch}
+              AND f.analysis_status IN ('pending', 'running')
+              AND f.id <> ${params.command.findingId}::uuid
+          ) + (
+            SELECT count(*)::int
+            FROM security_analysis_queue q
+            INNER JOIN security_findings f ON f.id = q.finding_id
+            WHERE ${ownerQueueMatch}
+              AND ${ownerFindingMatch}
+              AND f.analysis_status IS NULL
+              AND q.queue_status IN ('pending', 'running')
+              AND q.finding_id <> ${params.command.findingId}::uuid
           )
-        );
-      if ((inflight?.total ?? 0) >= SECURITY_ANALYSIS_OWNER_CAP) {
+        ) AS total
+      `);
+      if (Number(inflight.rows[0]?.total ?? 0) >= SECURITY_ANALYSIS_OWNER_CAP) {
         return { kind: 'owner_cap' } as const;
       }
       const leased = await tryAcquireAnalysisStartLease(tx, params.command.findingId);

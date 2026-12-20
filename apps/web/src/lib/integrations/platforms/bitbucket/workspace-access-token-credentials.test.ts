@@ -4,6 +4,7 @@ import { decryptKeyedEnvelope } from '@kilocode/encryption';
 import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_SCHEME,
   BitbucketWorkspaceAccessTokenCredentialRowSchema,
+  buildBitbucketOrganizationCredentialLockKey,
   buildBitbucketWorkspaceAccessTokenAad,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -18,9 +19,10 @@ import {
   platform_access_token_credentials,
   platform_integrations,
 } from '@kilocode/db/schema';
-import { and, eq, isNotNull } from 'drizzle-orm';
+import { and, eq, isNotNull, sql } from 'drizzle-orm';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import type * as OrganizationAuditLogsModule from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 import {
   connectBitbucketWorkspaceAccessToken,
@@ -42,6 +44,11 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-audit-logs', () =
   );
   return { ...actual, createAuditLog: jest.fn(actual.createAuditLog) };
 });
+
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/utils.server'),
+  logExceptInTest: jest.fn(),
+}));
 
 const actualCreateAuditLog = jest.requireActual<typeof OrganizationAuditLogsModule>(
   '@kilocode/web-shared/lib/organizations/organization-audit-logs'
@@ -153,6 +160,36 @@ function mockSuccessfulProviderValidation(
     });
 }
 
+async function assertCredentialLocksAvailable(organizationId: string, userId: string) {
+  await db.transaction(async tx => {
+    await tx.execute(sql`SET LOCAL lock_timeout = '1000ms'`);
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${buildBitbucketOrganizationCredentialLockKey(organizationId)}, 0))`
+    );
+    const [actor] = await tx
+      .select({ id: kilocode_users.id })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, userId))
+      .for('update');
+    const [organization] = await tx
+      .select({ id: organizations.id })
+      .from(organizations)
+      .where(eq(organizations.id, organizationId))
+      .for('update');
+    const [membership] = await tx
+      .select({ id: organization_memberships.id })
+      .from(organization_memberships)
+      .where(
+        and(
+          eq(organization_memberships.organization_id, organizationId),
+          eq(organization_memberships.kilo_user_id, userId)
+        )
+      )
+      .for('update');
+    if (!actor || !organization || !membership) throw new Error('Expected authorization rows');
+  });
+}
+
 describe('Bitbucket Workspace Access Token credentials', () => {
   beforeEach(() => {
     mockCreateAuditLog.mockImplementation(actualCreateAuditLog);
@@ -208,6 +245,191 @@ describe('Bitbucket Workspace Access Token credentials', () => {
     });
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(createWorkflowGrant).not.toHaveBeenCalled();
+  });
+
+  it('fences a retired grant when disconnect re-verification fails on membership lock contention', async () => {
+    const actor = await insertTestUser();
+    const organization = await createTestOrganization(
+      'Retired Grant Fence Organization',
+      actor.id,
+      0
+    );
+    const grantId = crypto.randomUUID();
+    mockSuccessfulProviderValidation();
+    const connected = await connectBitbucketWorkspaceAccessToken({
+      organizationId: organization.id,
+      actorUserId: actor.id,
+      accessToken: ACCESS_TOKEN,
+      createWorkflowGrant: async () => grantId,
+    });
+    const holder = await db.$client.connect();
+    const retireWorkflowGrant = jest.fn(async () => {
+      await holder.query(
+        `SELECT pg_advisory_xact_lock(hashtextextended($1::text || ':' || $2::text, 0))`,
+        [organization.id, actor.id]
+      );
+    });
+    try {
+      await holder.query('BEGIN');
+      await expect(
+        disconnectBitbucketWorkspaceAccessToken({
+          organizationId: organization.id,
+          actorUserId: actor.id,
+          integrationId: connected.integrationId,
+          authority: 'member',
+          retireWorkflowGrant,
+        })
+      ).rejects.toMatchObject({ code: 'credential_conflict' });
+      expect(retireWorkflowGrant).toHaveBeenCalledTimes(1);
+      expect(retireWorkflowGrant).toHaveBeenCalledWith(grantId);
+      const [row] = await db
+        .select({ metadata: platform_integrations.metadata })
+        .from(platform_integrations)
+        .where(eq(platform_integrations.id, connected.integrationId));
+      expect(row?.metadata).toMatchObject({
+        displayName: 'Acme Workspace',
+        disconnecting: true,
+        workflowGrantSubjectId: null,
+      });
+      expect(row?.metadata).not.toHaveProperty('workflowGrantId');
+      await expect(getBitbucketWorkspaceAccessTokenStatus(organization.id)).resolves.toMatchObject({
+        status: 'reconnect_required',
+        recoveryAction: 'disconnect_and_connect',
+      });
+
+      await holder.query('ROLLBACK');
+      await expect(
+        disconnectBitbucketWorkspaceAccessToken({
+          organizationId: organization.id,
+          actorUserId: actor.id,
+          integrationId: connected.integrationId,
+          authority: 'member',
+          retireWorkflowGrant,
+        })
+      ).resolves.toEqual({ integrationId: connected.integrationId });
+      expect(retireWorkflowGrant).toHaveBeenCalledTimes(1);
+      await expect(getBitbucketWorkspaceAccessTokenStatus(organization.id)).resolves.toMatchObject({
+        status: 'not_connected',
+      });
+    } finally {
+      await holder.query('ROLLBACK').catch(() => undefined);
+      holder.release();
+    }
+  });
+
+  it('logs a failed compensation fence and still rethrows the re-verification error', async () => {
+    const actor = await insertTestUser();
+    const organization = await createTestOrganization('Fence Failure Organization', actor.id, 0);
+    const grantId = crypto.randomUUID();
+    mockSuccessfulProviderValidation();
+    const connected = await connectBitbucketWorkspaceAccessToken({
+      organizationId: organization.id,
+      actorUserId: actor.id,
+      accessToken: ACCESS_TOKEN,
+      createWorkflowGrant: async () => grantId,
+    });
+    const holder = await db.$client.connect();
+    const retireWorkflowGrant = jest.fn(async () => {
+      await holder.query(
+        `SELECT pg_advisory_xact_lock(hashtextextended($1::text || ':' || $2::text, 0))`,
+        [organization.id, actor.id]
+      );
+    });
+    const fenceError = new Error('fence update unavailable');
+    const updateSpy = jest.spyOn(db, 'update').mockImplementationOnce(
+      () =>
+        ({
+          set: () => ({
+            where: () => ({
+              returning: async () => {
+                throw fenceError;
+              },
+            }),
+          }),
+        }) as never
+    );
+    const logSpy = jest.mocked(logExceptInTest);
+    logSpy.mockClear();
+    try {
+      await holder.query('BEGIN');
+      await expect(
+        disconnectBitbucketWorkspaceAccessToken({
+          organizationId: organization.id,
+          actorUserId: actor.id,
+          integrationId: connected.integrationId,
+          authority: 'member',
+          retireWorkflowGrant,
+        })
+      ).rejects.toMatchObject({ code: 'credential_conflict' });
+      expect(retireWorkflowGrant).toHaveBeenCalledTimes(1);
+      expect(updateSpy).toHaveBeenCalledTimes(1);
+      expect(logSpy).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'bitbucket_workspace.disconnect_fence_failed',
+          resourceId: connected.integrationId,
+          error: fenceError.message,
+        })
+      );
+      const [row] = await db
+        .select({ metadata: platform_integrations.metadata })
+        .from(platform_integrations)
+        .where(eq(platform_integrations.id, connected.integrationId));
+      expect(row?.metadata).toMatchObject({ workflowGrantId: grantId });
+      expect(row?.metadata).not.toHaveProperty('disconnecting');
+    } finally {
+      await holder.query('ROLLBACK').catch(() => undefined);
+      holder.release();
+    }
+  });
+
+  it('mints connect and rotation grants and retires disconnect grants without holding credential locks', async () => {
+    const actor = await insertTestUser();
+    const organization = await createTestOrganization('Lock-free Grants Organization', actor.id, 0);
+    const connectGrantId = crypto.randomUUID();
+    mockSuccessfulProviderValidation();
+    let connectMintSawUnlocked = false;
+    const connected = await connectBitbucketWorkspaceAccessToken({
+      organizationId: organization.id,
+      actorUserId: actor.id,
+      accessToken: ACCESS_TOKEN,
+      createWorkflowGrant: async () => {
+        await assertCredentialLocksAvailable(organization.id, actor.id);
+        connectMintSawUnlocked = true;
+        return connectGrantId;
+      },
+    });
+    expect(connectMintSawUnlocked).toBe(true);
+
+    mockSuccessfulProviderValidation();
+    const rotateGrantId = crypto.randomUUID();
+    let rotateMintSawUnlocked = false;
+    const rotated = await rotateBitbucketWorkspaceAccessToken({
+      organizationId: organization.id,
+      actorUserId: actor.id,
+      integrationId: connected.integrationId,
+      accessToken: ACCESS_TOKEN,
+      createWorkflowGrant: async () => {
+        await assertCredentialLocksAvailable(organization.id, actor.id);
+        rotateMintSawUnlocked = true;
+        return rotateGrantId;
+      },
+    });
+    expect(rotateMintSawUnlocked).toBe(true);
+    expect(rotated.credentialVersion).toBe(2);
+
+    let retireSawUnlocked = false;
+    await disconnectBitbucketWorkspaceAccessToken({
+      organizationId: organization.id,
+      actorUserId: actor.id,
+      integrationId: connected.integrationId,
+      authority: 'member',
+      retireWorkflowGrant: async grantId => {
+        expect(grantId).toBe(rotateGrantId);
+        await assertCredentialLocksAvailable(organization.id, actor.id);
+        retireSawUnlocked = true;
+      },
+    });
+    expect(retireSawUnlocked).toBe(true);
   });
 
   it('atomically connects an organization workspace with encrypted credentials, initialized cache, and audit', async () => {
@@ -469,6 +691,39 @@ describe('Bitbucket Workspace Access Token credentials', () => {
         .from(platform_integrations)
         .where(eq(platform_integrations.owned_by_organization_id, organization.id))
     ).resolves.toEqual([]);
+  });
+
+  it('reports a rotation as not connected when the integration is deleted during validation', async () => {
+    const actor = await insertTestUser();
+    const organization = await createTestOrganization('Deleted Rotation Organization', actor.id, 0);
+    mockSuccessfulProviderValidation();
+    const connected = await connectBitbucketWorkspaceAccessToken({
+      organizationId: organization.id,
+      actorUserId: actor.id,
+      accessToken: ACCESS_TOKEN,
+    });
+    const createWorkflowGrant = jest.fn();
+    mockSuccessfulProviderValidation({
+      beforeRepositoriesResponse: async () => {
+        await disconnectBitbucketWorkspaceAccessToken({
+          organizationId: organization.id,
+          actorUserId: actor.id,
+          integrationId: connected.integrationId,
+          authority: 'member',
+        });
+      },
+    });
+
+    await expect(
+      rotateBitbucketWorkspaceAccessToken({
+        organizationId: organization.id,
+        actorUserId: actor.id,
+        integrationId: connected.integrationId,
+        accessToken: 'ATCT-deleted-integration-secret',
+        createWorkflowGrant,
+      })
+    ).rejects.toMatchObject({ code: 'not_connected' });
+    expect(createWorkflowGrant).not.toHaveBeenCalled();
   });
 
   it('does not let a stale initial connect overwrite a newer Workspace Access Token integration', async () => {

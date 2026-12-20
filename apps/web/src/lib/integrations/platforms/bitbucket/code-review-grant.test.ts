@@ -698,6 +698,81 @@ it.each(['disable', 'disconnect'] as const)(
   }
 );
 
+it('revokes a Code Reviewer grant bound during a retirement whose re-verification fails', async () => {
+  const { manager, organization, workspace } = await setup();
+  const workspaceGrantId = crypto.randomUUID();
+  await db
+    .update(platform_integrations)
+    .set({
+      metadata: {
+        displayName: 'Acme',
+        workflowGrantId: workspaceGrantId,
+        workflowGrantSubjectId: manager.id,
+      },
+    })
+    .where(eq(platform_integrations.id, workspace.integrationId));
+
+  const holder = await db.$client.connect();
+  const codeReviewGrantId = crypto.randomUUID();
+  const retireWorkflowGrant = jest.fn(async () => {
+    await holder.query(
+      `SELECT pg_advisory_xact_lock(hashtextextended($1::text || ':' || $2::text, 0))`,
+      [organization.id, manager.id]
+    );
+    await db.insert(bitbucket_code_review_grants).values({
+      grant_id: codeReviewGrantId,
+      organization_id: organization.id,
+      platform_integration_id: workspace.integrationId,
+      workspace_uuid: workspace.workspaceUuid,
+      kilo_user_id: manager.id,
+    });
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'bitbucket',
+      created_by: manager.id,
+      is_enabled: true,
+    });
+  });
+  try {
+    await holder.query('BEGIN');
+    await expect(
+      disconnectBitbucketWorkspaceAccessToken({
+        organizationId: organization.id,
+        actorUserId: manager.id,
+        integrationId: workspace.integrationId,
+        authority: 'member',
+        retireWorkflowGrant,
+      })
+    ).rejects.toMatchObject({ code: 'credential_conflict' });
+    expect(retireWorkflowGrant).toHaveBeenCalledTimes(1);
+    expect(mockEndGrant).toHaveBeenCalledTimes(1);
+    expect(mockEndGrant).toHaveBeenCalledWith(codeReviewGrantId, organization.id);
+
+    const [grant] = await db
+      .select({ revokedAt: bitbucket_code_review_grants.revoked_at })
+      .from(bitbucket_code_review_grants)
+      .where(eq(bitbucket_code_review_grants.grant_id, codeReviewGrantId));
+    expect(grant?.revokedAt).toEqual(expect.any(String));
+    await expect(
+      resolveBitbucketCodeReviewGrant({ organizationId: organization.id, workspace })
+    ).resolves.toEqual({ kind: 'revoked' });
+
+    const [row] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, workspace.integrationId));
+    expect(row?.metadata).toMatchObject({
+      disconnecting: true,
+      workflowGrantSubjectId: null,
+    });
+    expect(row?.metadata).not.toHaveProperty('workflowGrantId');
+  } finally {
+    await holder.query('ROLLBACK').catch(() => undefined);
+    holder.release();
+  }
+});
+
 describe('resolveBitbucketCodeReviewGrant', () => {
   const repositoryUuid = 'c3f4c0f2-8c0b-4f7e-9d8f-2a6e1e0b5d11';
   const repository = { repositoryUuid, repositoryFullName: 'acme/widgets' };

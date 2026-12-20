@@ -19,6 +19,7 @@ import {
 } from './executor';
 import { PROBE_TEMPLATES, probeTemplate } from './request';
 import { probeFamily } from './family';
+import dynamicHeaders from '../../scripts/probe-dynamic-headers.json';
 
 const probeCase = getProbeCases()[0]!;
 
@@ -983,6 +984,29 @@ describe('runCancellableProbeCase', () => {
       expect(sent).toHaveLength(1);
       const forwarded = JSON.parse(await sent[0]!.clone().text());
       expect(forwarded.endpoint).toBe(entry.endpoint);
+    }
+  });
+
+  it('replaces or omits every per-run header the templates leave empty', () => {
+    const transportHeaders = new Set(['host', 'connection', 'content-length', 'accept-encoding']);
+    const values = {
+      kiloToken: 'user-token',
+      orgId: 'org-1',
+      sessionId: 'ses_test',
+      machineId: 'machine-1',
+    };
+    for (const template of Object.values(PROBE_TEMPLATES.families)) {
+      if (template === undefined) continue;
+      const headers = probeHeaders(template, values);
+      for (const [name, value] of Object.entries(template.headers)) {
+        if (value !== '') continue;
+        if (transportHeaders.has(name)) {
+          expect(headers).not.toHaveProperty(name);
+          continue;
+        }
+        expect(dynamicHeaders).toHaveProperty(name);
+        expect(headers[name]).toBeTruthy();
+      }
     }
   });
 

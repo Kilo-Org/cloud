@@ -5,6 +5,7 @@
 
 import { appendFileSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { fileURLToPath } from 'node:url';
 
 const port = Number(process.env.PORT ?? 8787);
 const log = process.env.LOG ?? '/tmp/probe-capture/gateway.jsonl';
@@ -33,15 +34,11 @@ function logRequest(req, body, status) {
   );
 }
 
-// Dynamic header values are replaced so no session or machine id reaches the fixture.
+// Per-run header values are replaced so no session or machine id reaches the fixture. The
+// per-run header names come from the same definition the probe executor uses.
+const dynamicHeadersFile = fileURLToPath(new URL('./probe-dynamic-headers.json', import.meta.url));
 const DYNAMIC_HEADERS = new Set([
-  'authorization',
-  'x-api-key',
-  'x-kilocode-organizationid',
-  'x-session-id',
-  'x-session-affinity',
-  'x-kilocode-taskid',
-  'x-kilocode-machineid',
+  ...Object.keys(JSON.parse(readFileSync(dynamicHeadersFile, 'utf8'))),
   'host',
   'connection',
   'content-length',

@@ -15,6 +15,7 @@ import {
   readOrganizationEntitlementClassification,
   requireActiveSubscriptionOrTrial,
 } from '@kilocode/web-shared/lib/organizations/trial-middleware';
+import { clearOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import {
   isCouncilEntitledForOrganization,
   isCouncilEntitledForOwner,
@@ -82,6 +83,7 @@ function createCountingDb() {
 
 beforeEach(async () => {
   await cleanupDbForTest();
+  clearOrganizationEntitlementCache();
   jest.clearAllMocks();
   mockIsLocalCodeReviewDevelopmentEnabled.mockReturnValue(false);
 });
@@ -288,6 +290,20 @@ describe('single-query lookup', () => {
         true
       );
       expect(counting.getSelectCount()).toBe(1);
+    }
+  });
+
+  it('caches repeated council entitlement lookups in one SELECT', async () => {
+    const organizationId = await createOrganization();
+    await insertSeatPurchase(organizationId, 'active');
+
+    const selectSpy = jest.spyOn(db, 'select');
+    try {
+      await expect(isCouncilEntitledForOrganization(organizationId)).resolves.toBe(true);
+      await expect(isCouncilEntitledForOrganization(organizationId)).resolves.toBe(true);
+      expect(selectSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      selectSpy.mockRestore();
     }
   });
 });

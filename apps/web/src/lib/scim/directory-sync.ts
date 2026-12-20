@@ -49,6 +49,7 @@ import {
   markOrganizationAsDeleted,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import { and, eq, inArray, isNotNull, isNull, ne, type SQL } from 'drizzle-orm';
 
 import { getWorkOsClient } from '@/lib/workos';
@@ -2207,6 +2208,7 @@ async function retireDirectoryOrganization(
   });
   if (result?.deleted) {
     for (const organizationId of retiringOrganizationIds) {
+      invalidateOrganizationEntitlementCache(organizationId);
       await disconnectLeavingFamilyReviewLinks({
         organizationId,
         previousRootOrganizationId: result.id,

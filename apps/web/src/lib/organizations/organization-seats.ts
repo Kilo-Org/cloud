@@ -48,6 +48,7 @@ import { OrganizationPlanSchema } from '@kilocode/web-shared/lib/organizations/o
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { isSeatLineItem } from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
 import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/organization-groups';
+import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 
 const sentryError = sentryLogger('organization_seats', 'error');
 
@@ -459,6 +460,8 @@ async function handleSubscriptionEventInternal(
       .set({ seat_count: maxSeatsForSubPeriod })
       .where(eq(organizations.id, meta.organizationId));
   });
+
+  invalidateOrganizationEntitlementCache(meta.organizationId);
 
   if (isCreation) {
     handleSubscriptionCreatedNonEssential(meta);

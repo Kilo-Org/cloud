@@ -82,6 +82,7 @@ import {
   billingOrganizationJoin,
   latestBillingOrganizationSeatPurchaseStatus,
 } from '@kilocode/db/organization-entitlement';
+import { invalidateOrganizationEntitlementCache } from './organization-entitlement-cache';
 
 /** An invitation is live while it is unaccepted and unexpired. */
 function liveInvitationCondition(organizationId: string) {
@@ -1776,7 +1777,10 @@ export async function mutateOrganizationSettings(
     return settings;
   };
 
-  return txn ? run(txn) : db.transaction(run);
+  if (txn) return run(txn);
+  const settings = await db.transaction(run);
+  invalidateOrganizationEntitlementCache(organizationId);
+  return settings;
 }
 
 // Atomically update the recommendations-digest flag inside the settings JSONB
@@ -1799,6 +1803,7 @@ export async function setOrganizationRecommendationsDigestEnabled(
     .where(eq(organizations.id, organizationId))
     .returning({ settings: organizations.settings });
 
+  invalidateOrganizationEntitlementCache(organizationId);
   return row?.settings ?? {};
 }
 
@@ -1870,5 +1875,7 @@ export async function markOrganizationAsDeleted(
     return members.map(member => member.id);
   };
   if (txn) return execute(txn);
-  return withWebAuthorityWriter(execute);
+  const affectedUserIds = await withWebAuthorityWriter(execute);
+  invalidateOrganizationEntitlementCache(organizationId);
+  return affectedUserIds;
 }

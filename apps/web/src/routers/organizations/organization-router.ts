@@ -104,6 +104,7 @@ import { organizationGuardrailsRouter } from '@/routers/organizations/organizati
 import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { createChildOrganization } from '@/lib/organizations/organization-hierarchy';
 import { readOrganizationEntitlementClassification } from '@kilocode/web-shared/lib/organizations/trial-middleware';
+import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import { getOrganizationTrialEndDate } from '@kilocode/web-shared/lib/organizations/trial-utils';
 import { runAfterResponse } from '@/lib/after-response';
 import {
@@ -658,6 +659,7 @@ export const organizationsRouter = createTRPCRouter({
           .set({ plan: opts.input.plan })
           .where(eq(organizations.id, opts.input.organizationId));
       });
+      invalidateOrganizationEntitlementCache(opts.input.organizationId);
       return {
         organization: {
           id: opts.input.organizationId,
@@ -682,6 +684,7 @@ export const organizationsRouter = createTRPCRouter({
         .update(organizations)
         .set({ require_seats: opts.input.seatsRequired })
         .where(eq(organizations.id, opts.input.organizationId));
+      invalidateOrganizationEntitlementCache(opts.input.organizationId);
       return {
         organization: {
           id: opts.input.organizationId,

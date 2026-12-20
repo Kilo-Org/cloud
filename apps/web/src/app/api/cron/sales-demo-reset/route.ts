@@ -6,6 +6,7 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users, organizations } from '@kilocode/db/schema';
 import { restoreSalesDemoOrganization } from '@/lib/organizations/sales-demo';
+import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 
 export async function GET(request: Request) {
   const refusal = await cronAuthorizationRefusal(request);
@@ -47,6 +48,7 @@ export async function GET(request: Request) {
           txn: tx,
         });
       });
+      invalidateOrganizationEntitlementCache(org.id);
       reset++;
     } catch (error) {
       failed++;

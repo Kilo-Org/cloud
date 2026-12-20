@@ -57,6 +57,7 @@ import {
   mutateOrganizationSettings,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { OrganizationRoleSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
+import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import { hasVisibleText } from '@kilocode/app-shared/text';
 import {
   getOrCreateStripeCustomerIdForOrganization,
@@ -534,6 +535,8 @@ export const organizationAdminRouter = createTRPCRouter({
         throw error;
       }
 
+      invalidateOrganizationEntitlementCache(input.organizationId);
+
       if (leftFamily) {
         await disconnectLeavingFamilyReviewLinks(leftFamily);
       }
@@ -813,6 +816,7 @@ export const organizationAdminRouter = createTRPCRouter({
         .update(organizations)
         .set({ free_trial_end_at })
         .where(eq(organizations.id, organizationId));
+      invalidateOrganizationEntitlementCache(organizationId);
 
       await recordAdminAction(ctx, {
         action: 'organization.free_trial_end.set',
@@ -855,6 +859,7 @@ export const organizationAdminRouter = createTRPCRouter({
 
         return organization.previous;
       });
+      invalidateOrganizationEntitlementCache(organizationId);
 
       await recordAdminAction(ctx, {
         action: 'organization.trial_messaging.set',
@@ -898,6 +903,7 @@ export const organizationAdminRouter = createTRPCRouter({
 
         return organization.previous;
       });
+      invalidateOrganizationEntitlementCache(organizationId);
 
       await recordAdminAction(ctx, {
         action: 'organization.github_egress.set',
@@ -1770,6 +1776,7 @@ export const organizationAdminRouter = createTRPCRouter({
           await assertOrganizationHierarchyChangeAllowed(tx, organizationId, currentParentId);
           affectedUserIds = await markOrganizationAsDeleted(organizationId, tx);
         });
+        invalidateOrganizationEntitlementCache(organizationId);
         await disconnectLeavingFamilyReviewLinks({
           organizationId,
           previousRootOrganizationId: deletedParentId ?? organizationId,

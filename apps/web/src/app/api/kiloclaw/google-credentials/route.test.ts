@@ -279,7 +279,7 @@ describe('/api/kiloclaw/google-credentials', () => {
     expectNoWrite();
   });
 
-  it.each([
+  it.each<readonly [string, () => string]>([
     ['malformed JSON', () => '{'],
     ['invalid Base64', () => JSON.stringify({ ...payload, gogConfigTarballBase64: 'no!' })],
     [
@@ -294,7 +294,7 @@ describe('/api/kiloclaw/google-credentials', () => {
     ['invalid push email', () => JSON.stringify({ ...payload, gmailPushOidcEmail: 'not-an-email' })],
     ['invalid instance ID', () => JSON.stringify({ ...payload, instanceId: 'not-a-uuid' })],
     ['unknown field', () => JSON.stringify({ ...payload, userId: ownerId })],
-  ] as const)('rejects %s before any seal or worker request', async (_label, body) => {
+  ])('rejects %s before any seal or worker request', async (_label, body) => {
     expectResponse(await handlers.POST(post(body(), ownerToken)), 400);
     expectNoWrite();
   });

@@ -24,7 +24,7 @@ import {
   generateOpenRouterUpstreamSafetyIdentifier,
   generateVercelDownstreamSafetyIdentifier,
 } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
-import { internalBotAccountIssue } from './eligibility';
+import { internalBotAccountIssue, type InternalBotAccountIssue } from './eligibility';
 
 /**
  * Read a bot user by id. The `is_bot` filter is part of the identity: a row
@@ -322,6 +322,16 @@ export class InternalBotUnusableError extends Error {
   }
 }
 
+const INTERNAL_BOT_ACCOUNT_ISSUE_MESSAGES: Record<
+  InternalBotAccountIssue,
+  (userId: string) => string
+> = {
+  'not-an-internal-bot-id': userId => `User ${userId} exists but is not a bot`,
+  'not-a-bot': userId => `User ${userId} exists but is not a bot`,
+  blocked: userId => `Bot user ${userId} is blocked`,
+  'missing-api-token-pepper': userId => `Bot user ${userId} has no API token pepper`,
+};
+
 /**
  * Get or create an internal bot user (`bot-internal-<slug>`) and make it a
  * `member` of the organization. Safe to call repeatedly and concurrently: an
@@ -355,14 +365,8 @@ export async function ensureInternalBotUser(input: {
       throw new InternalBotUnusableError(`User ${id} exists but is not a bot`);
     }
     const accountIssue = internalBotAccountIssue(user);
-    if (accountIssue === 'not-an-internal-bot-id' || accountIssue === 'not-a-bot') {
-      throw new InternalBotUnusableError(`User ${id} exists but is not a bot`);
-    }
-    if (accountIssue === 'blocked') {
-      throw new InternalBotUnusableError(`Bot user ${id} is blocked`);
-    }
-    if (accountIssue === 'missing-api-token-pepper') {
-      throw new InternalBotUnusableError(`Bot user ${id} has no API token pepper`);
+    if (accountIssue !== null) {
+      throw new InternalBotUnusableError(INTERNAL_BOT_ACCOUNT_ISSUE_MESSAGES[accountIssue](id));
     }
     if (user.is_admin || user.is_super_admin) {
       throw new InternalBotUnusableError(`Bot user ${id} is staff`);

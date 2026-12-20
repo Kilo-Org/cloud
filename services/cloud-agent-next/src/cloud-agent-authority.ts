@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
+import * as contracts from '@kilocode/session-ingest-contracts';
 import {
   CloudAgentAuthoritySchema,
   cloudAgentAuthorityProcedure,
@@ -35,9 +35,7 @@ export const CLOUD_AGENT_PARENT_AUTHORITY_DENIED = 'Cloud Agent parent authority
 
 export { CLOUD_AGENT_MCP_URL };
 
-const WORKTREE_ID_PREFIX = 'worktree_';
-const WORKSPACE_SESSION_ID_PREFIX = 'workspace_';
-export const workspaceSessionIdSchema = z.templateLiteral([WORKSPACE_SESSION_ID_PREFIX, z.uuid()]);
+export const workspaceSessionIdSchema = contracts.cloudAgentSessionIdSchema;
 
 /** The workspace a route or chat belongs to, as the Sandbox DO sees it. */
 export type WorkspaceMcpBinding = {
@@ -58,10 +56,9 @@ export function workspaceSessionIdForScope(
   scopeId: string | null | undefined,
   sessionId: string
 ): string | undefined {
-  if (scopeId === null || scopeId === undefined || !scopeId.startsWith(WORKTREE_ID_PREFIX)) {
-    return sessionId;
-  }
-  return workspaceAnchorSessionId(scopeId);
+  return scopeId?.startsWith(contracts.WORKTREE_ID_PREFIX)
+    ? workspaceAnchorSessionId(scopeId)
+    : sessionId;
 }
 
 export function workspaceSessionIdForMetadata(metadata: SessionMetadata): string | undefined {
@@ -106,7 +103,7 @@ export const WorkspaceAuthorityRecordSchema = z
   .object({
     version: z.literal(1),
     workspaceSessionId: workspaceSessionIdSchema,
-    worktreeId: cloudAgentWorktreeIdSchema.nullable(),
+    worktreeId: contracts.cloudAgentWorktreeIdSchema.nullable(),
     ownerId: z.string().min(1),
     organizationId: z.string().min(1).nullable(),
     createdOnPlatform: z.string().optional(),
@@ -150,7 +147,7 @@ export const WorkspaceIdentityRecordSchema = z
   .object({
     version: z.literal(1),
     workspaceSessionId: workspaceSessionIdSchema,
-    worktreeId: cloudAgentWorktreeIdSchema.nullable(),
+    worktreeId: contracts.cloudAgentWorktreeIdSchema.nullable(),
     ownerId: z.string().min(1),
     organizationId: z.string().min(1).nullable(),
     establishedAt: z.number().int().nonnegative(),
@@ -172,7 +169,7 @@ export const workspacePrincipalSchema = z
   .object({
     ownerId: z.string().min(1),
     organizationId: z.string().min(1).nullable(),
-    worktreeId: cloudAgentWorktreeIdSchema,
+    worktreeId: contracts.cloudAgentWorktreeIdSchema,
   })
   .strict();
 
@@ -396,10 +393,7 @@ export function deriveWorkspaceRuntimeAuthorization(
   resourceId: string,
   now: number
 ): RuntimeAuthorization {
-  if (
-    !resourceId.startsWith(WORKSPACE_SESSION_ID_PREFIX) ||
-    resourceId === record.workspaceSessionId
-  ) {
+  if (!contracts.isControlPlaneSessionId(resourceId) || resourceId === record.workspaceSessionId) {
     throw new Error('Cloud Agent delegation requires an independent workspace session');
   }
   return RuntimeAuthorizationSchema.parse({
@@ -428,7 +422,7 @@ const workerPreparationMetadataSchema = z
       .string()
       .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i)
       .optional(),
-    parentWorktreeId: cloudAgentWorktreeIdSchema.optional(),
+    parentWorktreeId: contracts.cloudAgentWorktreeIdSchema.optional(),
   })
   .passthrough();
 

@@ -61,6 +61,8 @@ import type { OperationLedgerRow } from '@kilocode/db/schema';
 import {
   cloudAgentWorktreeProvider,
   cloudAgentWorktreeIdSchema,
+  WORKTREE_ID_PREFIX as WORKTREE_PREFIX,
+  CONTROL_PLANE_SESSION_PREFIX as SESSION_PREFIX,
   type CloudAgentWorktreeId,
   type CreateSessionForCloudAgentParams,
   type CreateSessionForCloudAgentResult,
@@ -973,14 +975,13 @@ async function recordParentChildSession(
   }
 }
 
+const worktreeIdOf = (id: string) => `${WORKTREE_PREFIX}${id.slice(SESSION_PREFIX.length)}`;
 function recordedChildWorktreeId(
   row: OperationLedgerRow,
   cloudAgentSessionId: string
 ): CloudAgentWorktreeId | undefined {
   if (row.canonical_result?.[SESSION_CREATE_WORKTREE_ENABLED_KEY] !== true) return undefined;
-  const parsed = cloudAgentWorktreeIdSchema.safeParse(
-    `worktree_${cloudAgentSessionId.slice('workspace_'.length)}`
-  );
+  const parsed = cloudAgentWorktreeIdSchema.safeParse(worktreeIdOf(cloudAgentSessionId));
   return parsed.success ? parsed.data : undefined;
 }
 
@@ -1370,7 +1371,7 @@ async function allocateNewSession(
     rethrowAllocationFailure(ledger, 'sandbox', error);
   }
   const worktreeId = ledger?.worktreeEnabled
-    ? cloudAgentWorktreeIdSchema.parse(`worktree_${cloudAgentSessionId.slice('workspace_'.length)}`)
+    ? cloudAgentWorktreeIdSchema.parse(worktreeIdOf(cloudAgentSessionId))
     : undefined;
   const generatedBranch = `kilo/${await generateBranchSlugFromSeed(worktreeId ?? cloudAgentSessionId)}`;
   const runtimeAuthorization =
@@ -1728,9 +1729,7 @@ async function rebuildRecordedSessionAllocation(
 
   let worktreeId: CloudAgentWorktreeId | undefined;
   if (worktreeCreate) {
-    const parsed = cloudAgentWorktreeIdSchema.safeParse(
-      `worktree_${cloudAgentSessionId.slice('workspace_'.length)}`
-    );
+    const parsed = cloudAgentWorktreeIdSchema.safeParse(worktreeIdOf(cloudAgentSessionId));
     if (!parsed.success) {
       throw creationInProgressError();
     }

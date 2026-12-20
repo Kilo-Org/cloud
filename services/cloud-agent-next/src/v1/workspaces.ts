@@ -11,8 +11,10 @@ import { mergeExplicitProfileConfiguration } from '@kilocode/cloud-agent-profile
 import { parseGitLabCloneUrl } from '@kilocode/worker-utils/gitlab-url';
 import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
 import {
-  cloudAgentWorktreeIdSchema,
+  cloudAgentWorktreeIdSchema as WorktreeIdSchema,
   cloudAgentWorktreeLocationSchema,
+  CONTROL_PLANE_SESSION_PREFIX as SESSION_PREFIX,
+  WORKTREE_ID_PREFIX as WT,
   workspaceAnchorSessionId,
 } from '@kilocode/session-ingest-contracts';
 import {
@@ -74,15 +76,12 @@ const CREATE_TIMEOUT_MS = 25_000;
 
 /** The public id of a sandbox is its worktree UUID; the prefixes stay internal. */
 export function publicSandboxId(worktreeId: string): string {
-  return worktreeId.startsWith('worktree_') ? worktreeId.slice('worktree_'.length) : worktreeId;
+  return worktreeId.startsWith(WT) ? worktreeId.slice(WT.length) : worktreeId;
 }
 
 function worktreeIdOf(id: string): string | null {
-  if (id.startsWith('worktree_')) {
-    return cloudAgentWorktreeIdSchema.safeParse(id).success ? id : null;
-  }
-  const prefixed = `worktree_${id.replace(/^sbx_/, '')}`;
-  return cloudAgentWorktreeIdSchema.safeParse(prefixed).success ? prefixed : null;
+  const candidate = id.startsWith(WT) ? id : `${WT}${id.replace(/^sbx_/, '')}`;
+  return WorktreeIdSchema.safeParse(candidate).success ? candidate : null;
 }
 
 export function sandboxIdForWorktree(worktreeId: string) {
@@ -359,7 +358,7 @@ function preparePlanFor(input: {
   specRevision: number;
   repositoryPolicy?: WorkspaceSpecPayload['repositoryPolicy'];
 }): { spec: SandboxPrepareSpec; credentials: SandboxPrepareCredentials } {
-  const sessionId = `workspace_${input.worktreeId.slice('worktree_'.length)}` as const;
+  const sessionId = `${SESSION_PREFIX}${input.worktreeId.slice(WT.length)}` as const;
   const layers = input.layers;
   const [launch] = layers.repositories;
   const spec: SandboxPrepareSpec = {
@@ -513,9 +512,7 @@ export async function createSandbox(
     );
   }
   const isolated = input.repositoryPolicy === 'isolated-read-only';
-  const worktreeId = cloudAgentWorktreeIdSchema.parse(
-    `worktree_${input.sandboxId ?? crypto.randomUUID()}`
-  );
+  const worktreeId = WorktreeIdSchema.parse(`${WT}${input.sandboxId ?? crypto.randomUUID()}`);
   const sandboxId = await sandboxIdForWorktree(worktreeId);
   const owner = auth.principal;
   const control = getV1WorkspaceControl(env, sandboxId);
@@ -986,7 +983,7 @@ export async function listSandboxes(
   options: { limit: number; cursor?: string }
 ): Promise<SandboxPage> {
   const db = getPgDb(env);
-  const cursorWorktreeId = options.cursor === undefined ? undefined : `worktree_${options.cursor}`;
+  const cursorWorktreeId = options.cursor === undefined ? undefined : `${WT}${options.cursor}`;
   const owner = sandboxOwnerScope(auth.principal);
   const [cursor] =
     cursorWorktreeId === undefined
@@ -1125,7 +1122,7 @@ async function rebuiltWake(
   workspace: NonNullable<SandboxHandle['runtime']>['workspace'],
   pinnedSpec: WorkspaceSpecPayload
 ): Promise<Awaited<ReturnType<SandboxHandle['control']['wakeWorkspaceSandbox']>>> {
-  const worktreeId = cloudAgentWorktreeIdSchema.parse(handle.row.worktreeId);
+  const worktreeId = WorktreeIdSchema.parse(handle.row.worktreeId);
   const layers = await withTimeout(
     resolveSandboxLayers(sandboxLayerDeps(env, auth), {
       worktreeId,
@@ -1215,7 +1212,7 @@ export async function deleteSandbox(env: Env, auth: V1Auth, handle: SandboxHandl
   try {
     await deleteWorktreeResources(
       {
-        worktreeId: cloudAgentWorktreeIdSchema.parse(handle.row.worktreeId),
+        worktreeId: WorktreeIdSchema.parse(handle.row.worktreeId),
         ...(auth.principal.orgId === null ? {} : { kilocodeOrganizationId: auth.principal.orgId }),
       },
       {

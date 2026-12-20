@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import { isControlPlaneSessionId } from '@kilocode/session-ingest-contracts';
 import { parseWorkspaceSessionCallbackTarget } from '@kilocode/worker-utils/cloud-agent-authority';
 import {
   CHILD_SESSION_CALLBACK_VERSION,
@@ -76,7 +77,8 @@ export async function resolveCallbackChildLineage(
     !child ||
     child.identity.userId !== userId ||
     child.identity.sessionId !== childSessionId ||
-    !workspaceSessionId?.startsWith('workspace_') ||
+    !workspaceSessionId ||
+    !isControlPlaneSessionId(workspaceSessionId) ||
     workspaceSessionId === child.identity.sessionId
   ) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Child session lineage unavailable' });
@@ -128,7 +130,7 @@ export async function deliverWorkspaceSessionCallback(
     targetSessionId === null ||
     !source?.userId ||
     !isCanonicalMessageId(source.messageId) ||
-    !job.payload.cloudAgentSessionId.startsWith('workspace_') ||
+    !isControlPlaneSessionId(job.payload.cloudAgentSessionId) ||
     (!interaction && job.payload.sessionId !== job.payload.cloudAgentSessionId)
   ) {
     return { type: 'failed', error: 'Invalid workspace session callback' };

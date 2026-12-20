@@ -334,13 +334,6 @@ export async function ensureImpactAdvocateParticipantProfile(params: {
       RETURNING id, registration_state, opaque_referral_identifier
     )
     SELECT id, registration_state, opaque_referral_identifier FROM upserted
-    UNION ALL
-    SELECT id, registration_state, opaque_referral_identifier
-    FROM impact_advocate_participants
-    WHERE program_key = ${programKey}
-      AND user_id = ${params.user.id}
-      AND NOT EXISTS (SELECT 1 FROM upserted)
-    LIMIT 1
   `);
 
   const participant = rows[0];
@@ -348,8 +341,10 @@ export async function ensureImpactAdvocateParticipantProfile(params: {
     return participant;
   }
 
-  // A concurrent first insert can commit after this statement's snapshot was
-  // taken; read it back so the caller still receives a usable participant.
+  // The upsert returns no row when the profile is unchanged, and only the
+  // data-modifying CTE's RETURNING observes concurrent commits; a plain SELECT
+  // in the same statement would still read the pre-commit snapshot. Re-read in
+  // a separate statement so lifecycle fields reflect the latest committed row.
   const fallback = await database.query.impact_advocate_participants.findFirst({
     where: and(
       eq(impact_advocate_participants.program_key, programKey),
@@ -702,6 +697,173 @@ function claimedRowTimestamp(value: string | Date): number {
   return value instanceof Date ? value.getTime() : new Date(value).getTime();
 }
 
+async function updateRegistrationAttemptCompletions(
+  database: DatabaseClient,
+  completions: RegistrationAttemptCompletion[]
+): Promise<void> {
+  if (completions.length === 0) return;
+  const attemptValues = completions.map(
+    completion => sql`(
+      ${completion.row.id}::uuid,
+      ${completion.attemptDeliveryState}::text,
+      ${completion.attemptCount}::int,
+      ${completion.nextRetryAt}::timestamptz,
+      ${completion.completedAt}::timestamptz,
+      ${completion.responseStatusCode}::int,
+      ${JSON.stringify(completion.responsePayload)}::jsonb
+    )`
+  );
+  await database.execute(sql`
+    UPDATE impact_advocate_registration_attempts AS attempt
+    SET delivery_state = v.delivery_state,
+        attempt_count = v.attempt_count,
+        next_retry_at = v.next_retry_at,
+        claimed_at = v.claimed_at,
+        response_status_code = v.response_status_code,
+        response_payload = v.response_payload,
+        updated_at = now()
+    FROM (
+      VALUES ${sql.join(attemptValues, sql`, `)}
+    ) AS v(
+      id,
+      delivery_state,
+      attempt_count,
+      next_retry_at,
+      claimed_at,
+      response_status_code,
+      response_payload
+    )
+    WHERE attempt.id = v.id
+  `);
+}
+
+async function updateRegistrationParticipantCompletions(
+  database: DatabaseClient,
+  participantUpdates: RegistrationParticipantCompletion[]
+): Promise<void> {
+  if (participantUpdates.length === 0) return;
+  const participantValues = participantUpdates.map(
+    update => sql`(
+      ${update.id}::uuid,
+      ${update.registrationState}::text,
+      ${update.registeredAt}::timestamptz,
+      ${update.lastRegistrationAttemptAt}::timestamptz,
+      ${update.lastErrorCode}::text,
+      ${update.lastErrorMessage}::text,
+      ${update.opaqueReferralIdentifier}::text
+    )`
+  );
+  await database.execute(sql`
+    UPDATE impact_advocate_participants AS participant
+    SET registration_state = v.registration_state,
+        registered_at = COALESCE(v.registered_at, participant.registered_at),
+        last_registration_attempt_at = v.last_registration_attempt_at,
+        last_error_code = v.last_error_code,
+        last_error_message = v.last_error_message,
+        opaque_referral_identifier = CASE
+          WHEN v.opaque_referral_identifier IS NULL THEN participant.opaque_referral_identifier
+          WHEN EXISTS (
+            SELECT 1
+            FROM impact_advocate_participants AS holder
+            WHERE holder.program_key = participant.program_key
+              AND holder.opaque_referral_identifier = v.opaque_referral_identifier
+              AND holder.id <> participant.id
+          ) THEN participant.opaque_referral_identifier
+          ELSE v.opaque_referral_identifier
+        END,
+        updated_at = now()
+    FROM (
+      VALUES ${sql.join(participantValues, sql`, `)}
+    ) AS v(
+      id,
+      registration_state,
+      registered_at,
+      last_registration_attempt_at,
+      last_error_code,
+      last_error_message,
+      opaque_referral_identifier
+    )
+    WHERE participant.id = v.id
+  `);
+}
+
+async function persistSingleRegistrationCompletion(
+  completion: RegistrationAttemptCompletion,
+  participantUpdate: RegistrationParticipantCompletion | undefined
+): Promise<void> {
+  const persist = async (update: RegistrationParticipantCompletion | undefined) => {
+    await db.transaction(async tx => {
+      await updateRegistrationAttemptCompletions(tx, [completion]);
+      if (update) {
+        await updateRegistrationParticipantCompletions(tx, [update]);
+      }
+    });
+  };
+
+  try {
+    await persist(participantUpdate);
+  } catch (error) {
+    if (participantUpdate?.opaqueReferralIdentifier) {
+      console.error(
+        '[impact-referral] Failed to persist Impact Advocate registration completion; retrying without referral code',
+        {
+          attemptId: completion.row.id,
+          participantId: completion.row.participant_id,
+          error: error instanceof Error ? error.message : String(error),
+        }
+      );
+      try {
+        await persist({ ...participantUpdate, opaqueReferralIdentifier: null });
+      } catch (retryError) {
+        console.error(
+          '[impact-referral] Failed to persist Impact Advocate registration completion after code retry',
+          {
+            attemptId: completion.row.id,
+            participantId: completion.row.participant_id,
+            error: retryError instanceof Error ? retryError.message : String(retryError),
+          }
+        );
+      }
+      return;
+    }
+    console.error('[impact-referral] Failed to persist Impact Advocate registration completion', {
+      attemptId: completion.row.id,
+      participantId: completion.row.participant_id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+async function persistRegistrationCompletionRows(params: {
+  completions: RegistrationAttemptCompletion[];
+  participantUpdates: Map<string, RegistrationParticipantCompletion>;
+}): Promise<void> {
+  if (params.completions.length === 0) return;
+
+  try {
+    await db.transaction(async tx => {
+      await updateRegistrationAttemptCompletions(tx, params.completions);
+      await updateRegistrationParticipantCompletions(tx, [...params.participantUpdates.values()]);
+    });
+    return;
+  } catch (error) {
+    console.error(
+      '[impact-referral] Failed to persist Impact Advocate registration completion batch; retrying rows individually',
+      {
+        batchSize: params.completions.length,
+        error: error instanceof Error ? error.message : String(error),
+      }
+    );
+  }
+
+  for (const completion of params.completions) {
+    await persistSingleRegistrationCompletion(
+      completion,
+      params.participantUpdates.get(completion.row.participant_id)
+    );
+  }
+}
+
 export async function dispatchQueuedImpactAdvocateRegistrationAttempts(params?: {
   limit?: number;
 }): Promise<ImpactAdvocateRegistrationDispatchSummary> {
@@ -791,9 +953,21 @@ export async function dispatchQueuedImpactAdvocateRegistrationAttempts(params?: 
         attemptCount: row.attempt_count,
       });
 
-      const result = await sendImpactAdvocateRegisterParticipantPayload(payload, {
-        programKey: row.participant_program_key,
-      });
+      let result: ImpactAdvocateDispatchResult;
+      try {
+        result = await sendImpactAdvocateRegisterParticipantPayload(payload, {
+          programKey: row.participant_program_key,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        logImpactReferralDebug('Impact Advocate participant registration dispatch threw', {
+          attemptId: row.id,
+          participantId: row.participant_id,
+          userId: row.participant_user_id,
+          error: message,
+        });
+        result = { ok: false, failureKind: 'network', error: message };
+      }
 
       logImpactReferralDebug('Impact Advocate participant registration dispatch result', {
         attemptId: row.id,
@@ -1029,78 +1203,7 @@ export async function dispatchQueuedImpactAdvocateRegistrationAttempts(params?: 
   }
 
   if (completions.length > 0) {
-    await db.transaction(async tx => {
-      const attemptValues = completions.map(
-        completion => sql`(
-        ${completion.row.id}::uuid,
-        ${completion.attemptDeliveryState}::text,
-        ${completion.attemptCount}::int,
-        ${completion.nextRetryAt}::timestamptz,
-        ${completion.completedAt}::timestamptz,
-        ${completion.responseStatusCode}::int,
-        ${JSON.stringify(completion.responsePayload)}::jsonb
-      )`
-      );
-      await tx.execute(sql`
-        UPDATE impact_advocate_registration_attempts AS attempt
-        SET delivery_state = v.delivery_state,
-            attempt_count = v.attempt_count,
-            next_retry_at = v.next_retry_at,
-            claimed_at = v.claimed_at,
-            response_status_code = v.response_status_code,
-            response_payload = v.response_payload,
-            updated_at = now()
-        FROM (
-          VALUES ${sql.join(attemptValues, sql`, `)}
-        ) AS v(
-          id,
-          delivery_state,
-          attempt_count,
-          next_retry_at,
-          claimed_at,
-          response_status_code,
-          response_payload
-        )
-        WHERE attempt.id = v.id
-      `);
-
-      const participantValues = [...participantUpdates.values()].map(
-        update => sql`(
-        ${update.id}::uuid,
-        ${update.registrationState}::text,
-        ${update.registeredAt}::timestamptz,
-        ${update.lastRegistrationAttemptAt}::timestamptz,
-        ${update.lastErrorCode}::text,
-        ${update.lastErrorMessage}::text,
-        ${update.opaqueReferralIdentifier}::text
-      )`
-      );
-      await tx.execute(sql`
-        UPDATE impact_advocate_participants AS participant
-        SET registration_state = v.registration_state,
-            registered_at = COALESCE(v.registered_at, participant.registered_at),
-            last_registration_attempt_at = v.last_registration_attempt_at,
-            last_error_code = v.last_error_code,
-            last_error_message = v.last_error_message,
-            opaque_referral_identifier = COALESCE(
-              v.opaque_referral_identifier,
-              participant.opaque_referral_identifier
-            ),
-            updated_at = now()
-        FROM (
-          VALUES ${sql.join(participantValues, sql`, `)}
-        ) AS v(
-          id,
-          registration_state,
-          registered_at,
-          last_registration_attempt_at,
-          last_error_code,
-          last_error_message,
-          opaque_referral_identifier
-        )
-        WHERE participant.id = v.id
-      `);
-    });
+    await persistRegistrationCompletionRows({ completions, participantUpdates });
   }
 
   return summary;

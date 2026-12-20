@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals
 import { eq, sql } from 'drizzle-orm';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   impact_advocate_participants,
@@ -11,6 +12,41 @@ import {
   impact_attribution_touches,
   kilocode_users,
 } from '@kilocode/db/schema';
+
+function buildReferralTouch(opaqueTrackingValue: string) {
+  return {
+    opaqueTrackingValue,
+    trackingValueLength: opaqueTrackingValue.length,
+    isTrackingValueAccepted: true,
+    rsCode: null,
+    rsShareMedium: null,
+    rsEngagementMedium: null,
+    landingPath: '/get-started',
+    utmSource: null,
+    utmMedium: null,
+    utmCampaign: null,
+    utmTerm: null,
+    utmContent: null,
+    touchedAt: new Date('2026-04-23T00:00:00.000Z'),
+    expiresAt: new Date('2026-05-23T00:00:00.000Z'),
+  };
+}
+
+async function waitForBlockedQuery(pattern: string): Promise<void> {
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    const { rows } = await db.execute<{ waiting: number }>(sql`
+      SELECT count(*)::int AS waiting
+      FROM pg_stat_activity
+      WHERE datname = current_database()
+        AND wait_event_type = 'Lock'
+        AND query ILIKE ${`%${pattern}%`}
+    `);
+    if (Number(rows[0]?.waiting ?? 0) > 0) return;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  throw new Error(`Timed out waiting for blocked query matching ${pattern}`);
+}
 
 describe('impact referral participant registration dispatch', () => {
   beforeEach(() => {
@@ -760,6 +796,212 @@ describe('impact referral participant registration dispatch', () => {
       expect(incumbentParticipant?.opaque_referral_identifier).toBe('COLLIDING_CODE');
     }
   );
+
+  it('reads fresh participant state when an unchanged profile upsert skips', async () => {
+    const user = await insertTestUser({
+      google_user_email: 'profile-race@example.com',
+      normalized_email: 'profile-race@example.com',
+    });
+
+    const { ensureImpactAdvocateParticipantProfile } = await import('@/lib/impact/referral');
+    const participant = await ensureImpactAdvocateParticipantProfile({
+      user,
+      locale: 'en-US',
+      countryCode: 'US',
+    });
+
+    const updateStarted = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+
+    const holderTransaction = db.transaction(async tx => {
+      await tx
+        .update(impact_advocate_participants)
+        .set({
+          registration_state: 'registered',
+          opaque_referral_identifier: 'CONCURRENTLY_REGISTERED_CODE',
+        })
+        .where(eq(impact_advocate_participants.id, participant.id));
+      updateStarted.resolve();
+      await release.promise;
+    });
+    await updateStarted.promise;
+
+    try {
+      const ensurePromise = ensureImpactAdvocateParticipantProfile({
+        user,
+        locale: 'en-US',
+        countryCode: 'US',
+      });
+      await waitForBlockedQuery('INSERT INTO impact_advocate_participants');
+      release.resolve();
+      await holderTransaction;
+      const result = await ensurePromise;
+
+      expect(result).toEqual({
+        id: participant.id,
+        registration_state: 'registered',
+        opaque_referral_identifier: 'CONCURRENTLY_REGISTERED_CODE',
+      });
+    } finally {
+      release.resolve();
+      await holderTransaction.catch(() => undefined);
+    }
+  });
+
+  it('persists retryable completions for all attempts when secret resolution fails', async () => {
+    const fetchMock = jest.fn<typeof fetch>();
+    global.fetch = fetchMock;
+
+    const {
+      dispatchQueuedImpactAdvocateRegistrationAttempts,
+      queueImpactAdvocateParticipantRegistration,
+    } = await import('@/lib/impact/referral');
+
+    for (let index = 0; index < 3; index++) {
+      const email = `secret-failure-${index}@example.com`;
+      const user = await insertTestUser({ google_user_email: email, normalized_email: email });
+      await queueImpactAdvocateParticipantRegistration({
+        user,
+        referralTouch: buildReferralTouch(`sq-cookie-secret-${index}`),
+      });
+    }
+
+    const previousSecretRead = globalThis.__kilocodeServerSecretRead;
+    installServerSecretRead(async () => {
+      throw new Error('secret store unavailable');
+    });
+    try {
+      const summary = await dispatchQueuedImpactAdvocateRegistrationAttempts();
+      expect(summary).toEqual({
+        claimed: 3,
+        delivered: 0,
+        retried: 3,
+        failed: 0,
+      });
+    } finally {
+      globalThis.__kilocodeServerSecretRead = previousSecretRead;
+    }
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    const attempts = await db.select().from(impact_advocate_registration_attempts);
+    expect(attempts).toHaveLength(3);
+    expect(
+      attempts.every(
+        attempt =>
+          attempt.delivery_state === 'failed' &&
+          attempt.attempt_count === 1 &&
+          attempt.next_retry_at !== null
+      )
+    ).toBe(true);
+    const participants = await db.select().from(impact_advocate_participants);
+    expect(participants.every(participant => participant.registration_state === 'retrying')).toBe(
+      true
+    );
+  });
+
+  it('persists the batch when one referral code write collides concurrently', async () => {
+    const incumbent = await insertTestUser({
+      google_user_email: 'incumbent-race@example.com',
+      normalized_email: 'incumbent-race@example.com',
+    });
+    const [incumbentParticipant] = await db
+      .insert(impact_advocate_participants)
+      .values({
+        program_key: 'kilo_pass',
+        user_id: incumbent.id,
+        advocate_id: incumbent.google_user_email,
+        advocate_account_id: incumbent.google_user_email,
+        registration_state: 'pending',
+      })
+      .returning();
+
+    const conflictingUser = await insertTestUser({
+      google_user_email: 'batch-conflict@example.com',
+      normalized_email: 'batch-conflict@example.com',
+    });
+    const otherUser = await insertTestUser({
+      google_user_email: 'batch-other@example.com',
+      normalized_email: 'batch-other@example.com',
+    });
+    const fetchMock = jest.fn<typeof fetch>().mockImplementation(async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as { email: string };
+      const code =
+        body.email === 'batch-conflict@example.com'
+          ? 'CONCURRENT_COLLISION_CODE'
+          : 'OTHER_BATCH_CODE';
+      return new Response(JSON.stringify({ referralCodes: { '52766': code } }), { status: 200 });
+    });
+    global.fetch = fetchMock;
+
+    const {
+      dispatchQueuedImpactAdvocateRegistrationAttempts,
+      queueImpactAdvocateParticipantRegistration,
+    } = await import('@/lib/impact/referral');
+    await queueImpactAdvocateParticipantRegistration({
+      user: conflictingUser,
+      referralTouch: buildReferralTouch('sq-cookie-conflict'),
+    });
+    await queueImpactAdvocateParticipantRegistration({
+      user: otherUser,
+      referralTouch: buildReferralTouch('sq-cookie-other-batch'),
+    });
+
+    const holderReady = Promise.withResolvers<void>();
+    const holderRelease = Promise.withResolvers<void>();
+    const holderTransaction = db.transaction(async tx => {
+      await tx
+        .update(impact_advocate_participants)
+        .set({ opaque_referral_identifier: 'CONCURRENT_COLLISION_CODE' })
+        .where(eq(impact_advocate_participants.id, incumbentParticipant.id));
+      holderReady.resolve();
+      await holderRelease.promise;
+    });
+    await holderReady.promise;
+
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const dispatchPromise = dispatchQueuedImpactAdvocateRegistrationAttempts();
+      await waitForBlockedQuery('UPDATE impact_advocate_participants AS participant');
+      holderRelease.resolve();
+      await holderTransaction;
+      const summary = await dispatchPromise;
+      expect(summary).toEqual({
+        claimed: 2,
+        delivered: 2,
+        retried: 0,
+        failed: 0,
+      });
+    } finally {
+      consoleErrorSpy.mockRestore();
+      holderRelease.resolve();
+      await holderTransaction.catch(() => undefined);
+    }
+
+    const attempts = await db.select().from(impact_advocate_registration_attempts);
+    expect(attempts).toHaveLength(2);
+    expect(
+      attempts.every(
+        attempt => attempt.delivery_state === 'succeeded' && attempt.attempt_count === 1
+      )
+    ).toBe(true);
+
+    const conflictingParticipant = await db.query.impact_advocate_participants.findFirst({
+      where: eq(impact_advocate_participants.user_id, conflictingUser.id),
+    });
+    expect(conflictingParticipant?.registration_state).toBe('registered');
+    expect(conflictingParticipant?.opaque_referral_identifier).toBeNull();
+
+    const otherParticipant = await db.query.impact_advocate_participants.findFirst({
+      where: eq(impact_advocate_participants.user_id, otherUser.id),
+    });
+    expect(otherParticipant?.registration_state).toBe('registered');
+    expect(otherParticipant?.opaque_referral_identifier).toBe('OTHER_BATCH_CODE');
+
+    const incumbentAfter = await db.query.impact_advocate_participants.findFirst({
+      where: eq(impact_advocate_participants.id, incumbentParticipant.id),
+    });
+    expect(incumbentAfter?.opaque_referral_identifier).toBe('CONCURRENT_COLLISION_CODE');
+  });
 
   describe('queueImpactAdvocateSelfRegistration', () => {
     it('queues an Upsert User attempt with empty cookies and persists the SaaSquatch code on dispatch', async () => {

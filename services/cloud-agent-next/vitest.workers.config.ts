@@ -1,6 +1,6 @@
-import { createRequire } from 'node:module';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { defineConfig } from 'vitest/config';
+import { fixPgCjsDependencies } from '../uts/test/pg-cjs-dependencies';
 import { FAKE_DOWNLOADED_RUNTIME_ENV } from './test/integration/helpers/fake-runtime-env.js';
 
 /**
@@ -48,18 +48,7 @@ const GIT_COMMIT_SIGNER_STUB = `
 // Use cloudflare:test utilities: env, runInDurableObject, createMessageBatch, etc.
 export default defineConfig({
   plugins: [
-    {
-      name: 'fix-pg-cjs-dependencies',
-      enforce: 'pre',
-      resolveId(source: string, importer?: string) {
-        if (importer === undefined) return undefined;
-        if (source === 'pg-protocol') {
-          return createRequire(importer).resolve('pg-protocol/dist/index.js');
-        }
-        if (source === 'pg-pool') return createRequire(importer).resolve(source);
-        return undefined;
-      },
-    },
+    fixPgCjsDependencies(),
     cloudflareTest({
       wrangler: {
         // Use the test-specific wrangler config with only the Durable Objects

@@ -1,40 +1,9 @@
-import { createRequire } from 'node:module';
 import { availableParallelism } from 'node:os';
-import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { defineConfig } from 'vitest/config';
+import { fixPgCjsDependencies } from './test/pg-cjs-dependencies';
 import { NODE_RUNTIME_TEST_FILES, WORKERS_UNIT_TEST_FILES } from './test/vitest-suites';
-
-/**
- * Load the CommonJS builds of `pg-protocol`, `pg-pool` and `pg-cloudflare`, which the OAuth
- * endpoints and the feed backfill reach through `pg`.
- *
- * - `pg-protocol` and `pg-pool`: their ESM entry points are `.js` files in packages without
- *   `"type": "module"`, which the Workers pool parses as CommonJS (as in services/session-sync).
- * - `pg-cloudflare`: `pg` requires it when it opens a socket. The pool resolves that require to the
- *   package's `workerd` import entry, an ES module without a default export, and a CommonJS require
- *   of it gives `undefined`, so no `pg` client could connect. The package's `exports` hides its
- *   CommonJS build, so the path comes from the package directory.
- */
-function fixPgCjsDependencies() {
-  return {
-    name: 'fix-pg-cjs-dependencies',
-    enforce: 'pre' as const,
-    resolveId(source: string, importer?: string) {
-      if (importer === undefined) return undefined;
-      if (source === 'pg-protocol') {
-        return createRequire(importer).resolve('pg-protocol/dist/index.js');
-      }
-      if (source === 'pg-pool') return createRequire(importer).resolve(source);
-      if (source === 'pg-cloudflare') {
-        const manifest = createRequire(importer).resolve('pg-cloudflare/package.json');
-        return join(dirname(manifest), 'dist/index.js');
-      }
-      return undefined;
-    },
-  };
-}
 
 export default defineConfig({
   resolve: {

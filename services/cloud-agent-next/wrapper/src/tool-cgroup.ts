@@ -119,14 +119,24 @@ export type ListenerIdentityOptions = {
   check?: () => void;
 };
 
+export type ListenerOwnership = {
+  identities: string[];
+  rootOwnsListener: boolean;
+  ambiguous: boolean;
+};
+
 /**
- * Returns `<pid>:<startTime>` identities of descendants of `rootPid` holding a
- * listening socket for `port`. Callers record these while the runtime starts,
- * so later membership decisions rely on process identity rather than argv or
- * executable paths.
+ * Inspects descendants of `rootPid` holding a listening socket for `port`.
+ * Callers record descendant identities while the runtime starts, so later
+ * membership decisions rely on process identity rather than argv or executable
+ * paths. A root-owned listener needs no descendant identity because the root
+ * already belongs to the server group.
  */
-export async function readListenerIdentities(input: ListenerIdentityOptions): Promise<string[]> {
-  if (!input.table.has(input.rootPid)) return [];
+export async function readListenerOwnership(
+  input: ListenerIdentityOptions
+): Promise<ListenerOwnership> {
+  const none: ListenerOwnership = { identities: [], rootOwnsListener: false, ambiguous: false };
+  if (!input.table.has(input.rootPid)) return none;
   const descendants = new Set<number>([input.rootPid]);
   let expanded = true;
   while (expanded) {
@@ -138,38 +148,49 @@ export async function readListenerIdentities(input: ListenerIdentityOptions): Pr
     }
   }
   const inodes = await readListeningSocketInodes(input.procRoot, input.port);
-  if (inodes.size === 0) return [];
+  if (inodes.size === 0) return none;
   const readDirectory = input.readDirectory ?? (directory => readdir(directory));
   const readLink = input.readLink ?? (file => readlink(file));
-  const identities: string[] = [];
-  for (const pid of [...descendants].sort((left, right) => left - right)) {
-    if (pid === input.rootPid) continue;
-    const entry = input.table.get(pid);
-    if (entry?.startTime === undefined) continue;
+  const holdsListener = async (pid: number): Promise<boolean> => {
     let descriptors: string[];
     try {
       descriptors = await readDirectory(join(input.procRoot, String(pid), 'fd'));
     } catch {
       input.check?.();
-      continue;
+      return false;
     }
     for (const descriptor of descriptors) {
       input.check?.();
       try {
         const target = await readLink(join(input.procRoot, String(pid), 'fd', descriptor));
         const match = /^socket:\[(\d+)\]$/.exec(target);
-        if (match && inodes.has(Number(match[1]))) {
-          identities.push(`${pid}:${entry.startTime}`);
-          if (identities.length > 1) return [];
-          break;
-        }
+        if (match && inodes.has(Number(match[1]))) return true;
       } catch {
         input.check?.();
         // The descriptor closed while scanning.
       }
     }
+    return false;
+  };
+  const rootOwnsListener = await holdsListener(input.rootPid);
+  const identities: string[] = [];
+  for (const pid of [...descendants].sort((left, right) => left - right)) {
+    if (pid === input.rootPid) continue;
+    const entry = input.table.get(pid);
+    if (entry?.startTime === undefined) continue;
+    if (!(await holdsListener(pid))) continue;
+    identities.push(`${pid}:${entry.startTime}`);
+    if (identities.length > 1) return { identities: [], rootOwnsListener, ambiguous: true };
   }
-  return identities;
+  return { identities, rootOwnsListener, ambiguous: false };
+}
+
+/**
+ * Returns `<pid>:<startTime>` identities of descendants of `rootPid` holding a
+ * listening socket for `port`.
+ */
+export async function readListenerIdentities(input: ListenerIdentityOptions): Promise<string[]> {
+  return (await readListenerOwnership(input)).identities;
 }
 
 /** Basenames of the real kilo server entrypoint (script or re-exec shim). */

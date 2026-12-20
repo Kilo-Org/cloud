@@ -287,6 +287,34 @@ export function cleanupFailedKiloStartup(
     });
 }
 
+async function awaitUntilAborted<T>(
+  start: () => Promise<T>,
+  signal: AbortSignal | undefined
+): Promise<T> {
+  signal?.throwIfAborted();
+  const promise = start();
+  if (signal === undefined) return promise;
+  let onAbort: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        onAbort = () => {
+          try {
+            signal.throwIfAborted();
+          } catch (error) {
+            reject(error);
+          }
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        if (signal.aborted) onAbort();
+      }),
+    ]);
+  } finally {
+    if (onAbort !== undefined) signal.removeEventListener('abort', onAbort);
+  }
+}
+
 export type KiloProcessSpawnDeps = {
   harness?: ReturnType<typeof runtimeHarness>;
   createScope?: typeof createOwnedProcessScope;
@@ -351,8 +379,15 @@ export async function defaultSpawnKiloProcess(
     });
     proc.stdout.resume();
     if (proc.pid === undefined) throw new Error('Kilo server has no pid');
+    input.signal?.throwIfAborted();
     const port = kiloServerPort({ url });
-    if (port !== undefined) await processes.recordServerListener?.(port);
+    const recordListener = processes.recordServerListener;
+    if (port !== undefined && recordListener !== undefined) {
+      await awaitUntilAborted(
+        () => recordListener.call(processes, port, input.signal),
+        input.signal
+      );
+    }
     input.signal?.throwIfAborted();
     const pid = proc.pid;
     return {

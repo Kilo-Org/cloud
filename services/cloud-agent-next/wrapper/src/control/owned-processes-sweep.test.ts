@@ -311,4 +311,47 @@ suite('managed workload sweep diagnostics', () => {
       }
     }
   }, 15_000);
+
+  it('reports a protection failure when listener recording finds no owner', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'owned-processes-unrecorded-'));
+    roots.push(root);
+    const events: { event: string; fields: ControlDiagnosticFields }[] = [];
+    const parentFd = openSync(root, constants.O_RDONLY | constants.O_DIRECTORY);
+    descriptors.push(parentFd);
+    const parent = fstatSync(parentFd);
+    const placement = {
+      parentFd,
+      parentDev: parent.dev,
+      parentIno: parent.ino,
+      parentReference: root,
+      parentDirectory: root,
+      aggregateMaxBytes: 4 * 1024 ** 3,
+      toolsMaxBytes: 2 * 1024 ** 3,
+      appliedReadbackBytes: 4 * 1024 ** 3,
+      containerLimitBytes: 4 * 1024 ** 3,
+      limitSource: 'explicit' as const,
+      cpuWeight: 100,
+      cpuController: true,
+      sweepIntervalMs: 1_000,
+      report: (event: string, fields: ControlDiagnosticFields) => events.push({ event, fields }),
+    };
+    seedCgroupDirectories = true;
+    const scope = createOwnedProcessScope(placement);
+    scopes.push(scope);
+    const child = scope.spawn('sleep', ['30'], {});
+    children.push(child);
+    child.stdout.resume();
+    child.stderr.resume();
+
+    await scope.recordServerListener?.(0);
+
+    expect(
+      events.some(
+        ({ fields }) =>
+          fields.phase === 'failed' &&
+          fields.workloadPhase === 'protection' &&
+          fields.workloadFailure === 'unavailable'
+      )
+    ).toBe(true);
+  });
 });

@@ -152,4 +152,32 @@ describe('defaultSpawnKiloProcess listener recording', () => {
     expect(stopDeadlines[0]).toBeGreaterThan(Date.now());
     await waitFor(() => readdirSync(runtimeDirectory).length === 0);
   });
+
+  it('rejects promptly when aborted during a stalled listener recording', async () => {
+    const { directory, runtimeDirectory, env } = tempEnvironment();
+    readyLine = 'kilo server listening on https://example.test:43212\n';
+    const controller = new AbortController();
+    listenerHandler = () => new Promise<void>(() => undefined);
+
+    const spawning = defaultSpawnKiloProcess(
+      {
+        directory,
+        env,
+        signal: controller.signal,
+      },
+      deps
+    );
+    await waitFor(() => recordedPorts.length === 1);
+    controller.abort();
+
+    let caught: unknown;
+    try {
+      await spawning;
+    } catch (error) {
+      caught = error;
+    }
+    expect((caught as { name?: string } | undefined)?.name).toBe('AbortError');
+    await waitFor(() => stopDeadlines.length === 1);
+    await waitFor(() => readdirSync(runtimeDirectory).length === 0);
+  });
 });

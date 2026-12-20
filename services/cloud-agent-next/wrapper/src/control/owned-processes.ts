@@ -23,7 +23,7 @@ import path from 'node:path';
 import { Writable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import type * as BunFFI from 'bun:ffi';
-import { pidStillMatches, readListenerIdentities, readProcessEntries } from '../tool-cgroup.js';
+import { pidStillMatches, readListenerOwnership, readProcessEntries } from '../tool-cgroup.js';
 import { nativeControlPlaneLogsEnabled } from '../../../src/shared/control-diagnostics.js';
 import { releaseGate, spawnGated } from './gated-spawn.js';
 
@@ -84,7 +84,7 @@ export type OwnedProcessScope = {
    * Records the descendant process listening on the runtime's port as part of
    * the server chain, keyed by its immutable process identity.
    */
-  recordServerListener?(port: number): Promise<void>;
+  recordServerListener?(port: number, signal?: AbortSignal): Promise<void>;
   verify(deadlineAt?: number): Promise<boolean>;
   stop(deadlineAt: number): Promise<boolean>;
   /**
@@ -917,6 +917,7 @@ export function createOwnedProcessScope(
   let workloadSnapshot: WorkloadSnapshot | undefined;
   const children = new Set<OwnedChild>();
   const serverIdentities = new Set<string>();
+  let pendingListenerPort: number | undefined;
   const preSpawnIdentities = new Set<string>();
   let preSpawnCaptured = false;
   let subreaperAcquired = false;
@@ -949,6 +950,41 @@ export function createOwnedProcessScope(
     }
   };
 
+  const recordServerIdentities = (identities: readonly string[]): boolean => {
+    let added = false;
+    for (const identity of identities) {
+      if (serverIdentities.has(identity)) continue;
+      serverIdentities.add(identity);
+      added = true;
+    }
+    return added;
+  };
+
+  const reportListenerUnrecorded = (): void => {
+    if (!group) return;
+    workloadReporter?.emit(path.basename(group.directory), {
+      phase: 'failed',
+      workloadPhase: 'protection',
+      workloadFailure: 'unavailable',
+    });
+  };
+
+  const discoverServerListener = (
+    port: number,
+    rootPid: number,
+    table: ReadonlyMap<number, WorkloadProcessEntry>,
+    deadline: Deadline
+  ) =>
+    readListenerOwnership({
+      procRoot: '/proc',
+      port,
+      rootPid,
+      table,
+      readDirectory: directory => deadline.wait(() => readdir(directory)),
+      readLink: file => deadline.wait(() => readlink(file)),
+      check: () => deadline.check(),
+    });
+
   const runManagedSweep = async (): Promise<void> => {
     const managed = group?.managed;
     if (!managed || !group || removed || stopped) return;
@@ -980,6 +1016,27 @@ export function createOwnedProcessScope(
           table,
           rootPid: root,
         });
+        if (pendingListenerPort !== undefined) {
+          try {
+            const discovery = await discoverServerListener(
+              pendingListenerPort,
+              root,
+              reconciled.table,
+              deadline
+            );
+            if (discovery.identities.length > 0) {
+              recordServerIdentities(discovery.identities);
+              pendingListenerPort = undefined;
+            } else if (discovery.rootOwnsListener) {
+              pendingListenerPort = undefined;
+            } else {
+              reportListenerUnrecorded();
+            }
+          } catch (error) {
+            reportListenerUnrecorded();
+            throw error;
+          }
+        }
         ({ serverPids, toolPids } = classifyWorkloadMembers(
           reconciled.pids,
           reconciled.table,
@@ -1178,35 +1235,46 @@ export function createOwnedProcessScope(
     sweepTimer.unref?.();
   };
 
-  const recordServerListener = async (port: number): Promise<void> => {
+  const recordServerListener = async (port: number, signal?: AbortSignal): Promise<void> => {
     if (process.platform !== 'linux' || !group || removed || stopped || sealed) return;
+    if (signal?.aborted) signal.throwIfAborted();
+    pendingListenerPort = port;
     const deadline = createDeadline(Date.now() + OBSERVATION_TIMEOUT_MS);
     observations.add(deadline);
+    const onAbort = (): void => deadline.shorten(Date.now());
+    signal?.addEventListener('abort', onAbort, { once: true });
+    let identitiesRecorded = false;
     try {
       const rootPid = [...children].find(live)?.process.pid;
-      if (rootPid === undefined) return;
+      if (rootPid === undefined) {
+        reportListenerUnrecorded();
+        return;
+      }
       const snapshot = await snapshotCgroup(group, deadline);
       const table = await readProcessEntries('/proc', [...snapshot.pids, rootPid]);
-      if (!table.has(rootPid)) return;
-      const identities = await readListenerIdentities({
-        procRoot: '/proc',
-        port,
-        rootPid,
-        table,
-        readDirectory: directory => deadline.wait(() => readdir(directory)),
-        readLink: file => deadline.wait(() => readlink(file)),
-        check: () => deadline.check(),
-      });
-      let added = false;
-      for (const identity of identities) {
-        if (serverIdentities.has(identity)) continue;
-        serverIdentities.add(identity);
-        added = true;
+      if (!table.has(rootPid)) {
+        reportListenerUnrecorded();
+        return;
       }
-      if (added && !removed && !stopped && !sealed) await sweepManaged();
+      const discovery = await discoverServerListener(port, rootPid, table, deadline);
+      if (discovery.identities.length > 0) {
+        const added = recordServerIdentities(discovery.identities);
+        pendingListenerPort = undefined;
+        identitiesRecorded = true;
+        if (added && !removed && !stopped && !sealed) {
+          await deadline.wait(() => sweepManaged());
+        }
+      } else if (discovery.rootOwnsListener) {
+        pendingListenerPort = undefined;
+        identitiesRecorded = true;
+      } else {
+        reportListenerUnrecorded();
+      }
     } catch {
-      // Port ownership is best-effort; unmatched descendants remain with tools.
+      signal?.throwIfAborted();
+      if (!identitiesRecorded) reportListenerUnrecorded();
     } finally {
+      signal?.removeEventListener('abort', onAbort);
       observations.delete(deadline);
       deadline.close();
     }
@@ -1528,7 +1596,7 @@ export function createOwnedProcessScope(
     },
     run: operation => current.run(scope, operation),
     observesOccupancy: occupancyObservable,
-    recordServerListener: port => recordServerListener(port),
+    recordServerListener: (port, signal) => recordServerListener(port, signal),
     latestSnapshot: () => workloadSnapshot,
     dispose() {
       sealed = true;

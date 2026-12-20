@@ -7,6 +7,7 @@ import {
   isTrustedKiloServerExe,
   pidStillMatches,
   readListenerIdentities,
+  readListenerOwnership,
   readListeningSocketInodes,
   readMemTotalBytes,
   readProcessEntries,
@@ -311,6 +312,11 @@ describe('readListenerIdentities', () => {
     const table = await readProcessEntries(procRoot, [100, 200]);
 
     expect(await readListenerIdentities({ procRoot, port: 5000, rootPid: 100, table })).toEqual([]);
+    expect(await readListenerOwnership({ procRoot, port: 5000, rootPid: 100, table })).toEqual({
+      identities: [],
+      rootOwnsListener: true,
+      ambiguous: false,
+    });
   });
 
   it('leaves the server chain unset when two descendants hold the listener socket', async () => {
@@ -345,6 +351,11 @@ describe('readListenerIdentities', () => {
     const table = await readProcessEntries(procRoot, [100, 101, 102]);
 
     expect(await readListenerIdentities({ procRoot, port: 5000, rootPid: 100, table })).toEqual([]);
+    expect(await readListenerOwnership({ procRoot, port: 5000, rootPid: 100, table })).toEqual({
+      identities: [],
+      rootOwnsListener: false,
+      ambiguous: true,
+    });
   });
 });
 

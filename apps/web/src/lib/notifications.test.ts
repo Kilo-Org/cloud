@@ -1,11 +1,11 @@
 import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
 import { captureException } from '@sentry/nextjs';
-import { eq, inArray, type SQL } from 'drizzle-orm';
-import { PgDialect } from 'drizzle-orm/pg-core';
+import { eq, inArray } from 'drizzle-orm';
 import { kilocode_users, maintenance_windows, usage_daily, type User } from '@kilocode/db/schema';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { insertUsageDaily, type UsageDailyFixture } from '@/tests/helpers/usage-daily.helper';
+import { invalidateAutocompleteNovemberUsageCache } from './autocomplete-november-usage';
 import { generateUserNotifications, passesLegacyExtensionGate } from './notifications';
 
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
@@ -43,41 +43,34 @@ describe('autocomplete removal notification', () => {
     });
   }
 
-  // The usage existence check runs in its own `readDb` transaction; tell it apart from other
-  // readers by its selected column, and record the statements it runs before the select.
+  // The usage existence check queries `readDb` directly; tell it apart from other readers by its
+  // selected column and record how many times it runs.
   const isUsageSelect = (fields: unknown) =>
     typeof fields === 'object' &&
     fields !== null &&
     'day' in fields &&
     fields.day === usage_daily.day;
 
-  const pgDialect = new PgDialect();
-
-  type UsageQuerySpy = { selects: unknown[]; statements: string[] };
+  type UsageQuerySpy = { selects: unknown[]; transactions: number };
 
   function spyOnUsageSelect(failWith?: Error): UsageQuerySpy {
-    const spy: UsageQuerySpy = { selects: [], statements: [] };
-    const original = readDb.transaction.bind(readDb);
+    const spy: UsageQuerySpy = { selects: [], transactions: 0 };
+    const originalSelect = readDb.select.bind(readDb);
+    const originalTransaction = readDb.transaction.bind(readDb);
+    jest.spyOn(readDb, 'select').mockImplementation(((fields?: unknown) => {
+      if (isUsageSelect(fields)) {
+        spy.selects.push(fields);
+        if (failWith) throw failWith;
+      }
+      return originalSelect(fields as Parameters<typeof readDb.select>[0]);
+    }) as typeof readDb.select);
     jest.spyOn(readDb, 'transaction').mockImplementation(((
       run: Parameters<typeof readDb.transaction>[0],
       config?: Parameters<typeof readDb.transaction>[1]
-    ) =>
-      original(async tx => {
-        const execute = tx.execute.bind(tx);
-        const select = tx.select.bind(tx) as (fields?: unknown) => unknown;
-        tx.execute = ((query: Parameters<typeof tx.execute>[0]) => {
-          spy.statements.push(pgDialect.sqlToQuery(query as SQL).sql);
-          return execute(query);
-        }) as typeof tx.execute;
-        tx.select = ((fields?: unknown) => {
-          if (isUsageSelect(fields)) {
-            spy.selects.push(fields);
-            if (failWith) throw failWith;
-          }
-          return select(fields);
-        }) as typeof tx.select;
-        return run(tx);
-      }, config)) as typeof readDb.transaction);
+    ) => {
+      spy.transactions += 1;
+      return originalTransaction(run, config);
+    }) as typeof readDb.transaction);
     return spy;
   }
 
@@ -111,6 +104,7 @@ describe('autocomplete removal notification', () => {
   });
 
   afterEach(async () => {
+    for (const id of userNumericIds) invalidateAutocompleteNovemberUsageCache(id);
     jest.useRealTimers();
     jest.restoreAllMocks();
     await db.delete(usage_daily).where(inArray(usage_daily.user_numeric_id, userNumericIds));
@@ -136,14 +130,15 @@ describe('autocomplete removal notification', () => {
     await expect(notificationIds()).resolves.toContain(NOTIFICATION_ID);
   });
 
-  test('bounds the usage query with a 5 second statement timeout', async () => {
+  test('queries usage directly through readDb.select and caches repeated polls', async () => {
     await insertUsage();
     const spy = spyOnUsageSelect();
 
     await expect(notificationIds()).resolves.toContain(NOTIFICATION_ID);
+    await expect(notificationIds()).resolves.toContain(NOTIFICATION_ID);
 
     expect(spy.selects).toHaveLength(1);
-    expect(spy.statements[0]).toBe("SET LOCAL statement_timeout = '5s'");
+    expect(spy.transactions).toBe(0);
   });
 
   test('hides the notification when there is no usage', async () => {
@@ -171,10 +166,12 @@ describe('autocomplete removal notification', () => {
   });
 
   test('returns no notification and does not throw when the database fails', async () => {
-    spyOnUsageSelect(new Error('db down'));
+    const spy = spyOnUsageSelect(new Error('db down'));
 
     await expect(notificationIds()).resolves.not.toContain(NOTIFICATION_ID);
+    await expect(notificationIds()).resolves.not.toContain(NOTIFICATION_ID);
 
+    expect(spy.selects).toHaveLength(2);
     expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
       tags: { source: 'autocomplete_removed_notification' },
     });

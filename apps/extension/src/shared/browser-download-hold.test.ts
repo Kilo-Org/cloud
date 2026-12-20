@@ -21,6 +21,7 @@ import type {
 } from './browser-download-hold';
 import { DOWNLOAD_HOLD_STATE_KEY, startDownloadHold } from './browser-download-hold-host';
 import { installDownloadHoldOnGrant } from './browser-download-hold-listener';
+import { readState } from './browser-download-hold-record';
 
 const page = 'https://app.example/reports';
 
@@ -1023,6 +1024,63 @@ describe('the recorded state', () => {
       secondHold.drain('session-1').map(report => `${String(report.kept)}:${report.filename}`)
     ).toEqual(['false:other.pdf']);
     expect(secondHold.drain('session-1')).toEqual([]);
+  });
+
+  it('preserves optional step, target, and report fields in a JSON-serialized record', async () => {
+    const storedStep = {
+      ...step,
+      boundOrigin: 'https://pay.example',
+      element: 'button#download',
+    };
+    // `JSON.stringify` mirrors `storage.session`: optional `undefined` step and url keys are omitted.
+    const persisted = JSON.parse(
+      JSON.stringify({
+        'session-1': {
+          need: {
+            expiresAt: 123,
+            kind: 'armed',
+            session: 'session-1',
+            step: storedStep,
+            tabId: 7,
+            target: {
+              kind: 'url',
+              page: 'https://app.example/reports',
+              url: 'https://app.example/reports/q4.pdf',
+            },
+          },
+          owed: [
+            {
+              filename: 'q4.pdf',
+              kept: false,
+              since: 5,
+              step: storedStep,
+              tabId: 7,
+            },
+          ],
+          tabs: [{ page, session: 'session-1', step: storedStep, tabId: 7 }],
+        },
+      })
+    ) as unknown;
+    const restored = await readState(makeStorage({ initial: persisted }));
+    const record = restored['session-1'];
+
+    expect(record?.need).toMatchObject({
+      kind: 'armed',
+      step: {
+        boundOrigin: 'https://pay.example',
+        element: 'button#download',
+      },
+      target: { kind: 'url', page: 'https://app.example/reports' },
+    });
+    expect(record?.owed[0]).toMatchObject({
+      filename: 'q4.pdf',
+      kept: false,
+      step: { boundOrigin: 'https://pay.example', element: 'button#download' },
+      tabId: 7,
+    });
+    expect(record?.owed[0]?.url).toBeUndefined();
+    expect(record?.tabs[0]?.step?.boundOrigin).toBe('https://pay.example');
+    expect(record?.tabs[0]?.step?.element).toBe('button#download');
   });
 
   it('keeps the origin a step approval is bound to across a worker restart', async () => {

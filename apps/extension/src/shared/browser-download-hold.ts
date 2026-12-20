@@ -28,31 +28,45 @@
  *   {@link ATTRIBUTION_WAIT_MS} for an announcement, then pass if none came.
  * - A referrer naming no agent tab: another page's download. Pass.
  */
+import { z } from 'zod';
 
-/** The step a download belongs to: the exact binding a step token is issued against. */
-export interface DownloadStep {
-  readonly argumentHash: string;
-  /** How a report names the step: `click on 'Download report'`, `navigation to https://…`. */
-  readonly description: string;
-  /** The element the gate classified this step on, when it classified one: an approval for its file binds it too. */
-  readonly element?: string | undefined;
-  /** The noun a report tells the model to repeat: `click`, `navigation`. */
-  readonly noun: string;
-  /**
-   * The origin a refusal names for this step: the origin of the call that ran it, which is what the
-   * model's next call is judged against.
-   */
-  readonly origin: string;
+/** A schema's optional key that the runtime type always carries, as `T | undefined`. */
+type RequiredUndefined<T, K extends keyof T> = T extends unknown
+  ? Omit<T, K> & {
+      readonly [P in K]-?: Exclude<T[P], undefined> | undefined;
+    }
+  : never;
+
+/**
+ * The step a download belongs to: the exact binding a step token is issued against.
+ *
+ * This schema is the single source of truth for both the runtime step and its `storage.session` record.
+ */
+export const downloadStepSchema = z.object({
+  argumentHash: z.string(),
   /**
    * The origin the gate bound this step's approval under: the sensitive element's or focused field's
    * own frame origin when the gate classified one. A file approval issued for this step binds it, so
    * the retry carries the binding the gate recomputes.
    */
-  readonly boundOrigin?: string | undefined;
-  readonly session: string;
-  readonly tabId: number;
-  readonly toolName: string;
-}
+  boundOrigin: z.string().optional(),
+  /** How a report names the step: `click on 'Download report'`, `navigation to https://…`. */
+  description: z.string(),
+  /** The element the gate classified this step on, when it classified one: an approval for its file binds it too. */
+  element: z.string().optional(),
+  /** The noun a report tells the model to repeat: `click`, `navigation`. */
+  noun: z.string(),
+  /**
+   * The origin a refusal names for this step: the origin of the call that ran it, which is what the
+   * model's next call is judged against.
+   */
+  origin: z.string(),
+  session: z.string(),
+  tabId: z.number(),
+  toolName: z.string(),
+});
+
+export type DownloadStep = Readonly<z.infer<typeof downloadStepSchema>>;
 
 /** The browser announced a download on an agent tab, before its item existed. */
 export interface DownloadHoldAnnouncement {
@@ -79,18 +93,22 @@ export interface DownloadHoldItem {
   readonly url?: string;
 }
 
-/** One download a session still owes the model an answer for. */
-export interface DownloadHoldReport {
-  readonly filename: string;
+/** One download a session still owes the model an answer for: the runtime shape and its record schema. */
+export const downloadHoldReportSchema = z.object({
+  filename: z.string(),
   /** The browser may have saved it: a refusal must never read as "nothing was written". */
-  readonly kept: boolean;
+  kept: z.boolean(),
   /** When the hold decided it, so a call can tell its own refusal from an earlier call's. */
-  readonly since: number;
-  readonly step: DownloadStep | undefined;
-  readonly tabId: number;
+  since: z.number(),
+  step: downloadStepSchema.optional(),
+  tabId: z.number(),
   /** The url the browser named it by, so the approval the report asks for names the same file. */
-  readonly url: string | undefined;
-}
+  url: z.string().optional(),
+});
+
+export type DownloadHoldReport = Readonly<
+  RequiredUndefined<z.infer<typeof downloadHoldReportSchema>, 'step' | 'url'>
+>;
 
 /**
  * What an approval buys. The approval covers one file alone, so a second
@@ -101,39 +119,41 @@ export interface DownloadHoldReport {
  * human approved. Every other scheme (`blob:`, `data:`) gets a fresh url per
  * click, so it is identified by its scheme and file name.
  */
-export type DownloadTarget =
-  | {
-      readonly kind: 'scheme';
-      readonly name?: string | undefined;
-      readonly scheme: string;
-    }
-  | { readonly kind: 'url'; readonly page?: string | undefined; readonly url: string }
+export const downloadTargetSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('scheme'), name: z.string().optional(), scheme: z.string() }),
+  z.object({ kind: z.literal('url'), page: z.string().optional(), url: z.string() }),
   /** One url alone, never its page: a refusal whose own file is unknown arms only the file the browser named. */
-  | { readonly kind: 'exact'; readonly url: string };
+  z.object({ kind: z.literal('exact'), url: z.string() }),
+]);
+
+export type DownloadTarget = Readonly<z.infer<typeof downloadTargetSchema>>;
 
 /**
  * A session's approval. `armed` while its token lives — a human may take a
  * minute to answer — and `spent` once the one file it bought has landed, which
  * is what refuses a second file from the same gesture.
  */
-export type ApprovalNeed =
-  | {
-      readonly expiresAt: number;
-      readonly kind: 'armed';
-      readonly session: string;
-      readonly step: DownloadStep | undefined;
-      readonly tabId: number;
-      readonly target: DownloadTarget;
-    }
-  | {
-      readonly filename: string;
-      readonly itemId: number;
-      readonly kind: 'spent';
-      readonly session: string;
-      readonly step: DownloadStep | undefined;
-      readonly tabId: number;
-      readonly target: DownloadTarget;
-    };
+export const approvalNeedSchema = z.discriminatedUnion('kind', [
+  z.object({
+    expiresAt: z.number(),
+    kind: z.literal('armed'),
+    session: z.string(),
+    step: downloadStepSchema.optional(),
+    tabId: z.number(),
+    target: downloadTargetSchema,
+  }),
+  z.object({
+    filename: z.string(),
+    itemId: z.number(),
+    kind: z.literal('spent'),
+    session: z.string(),
+    step: downloadStepSchema.optional(),
+    tabId: z.number(),
+    target: downloadTargetSchema,
+  }),
+]);
+
+export type ApprovalNeed = Readonly<RequiredUndefined<z.infer<typeof approvalNeedSchema>, 'step'>>;
 
 /** Why the hold cannot prove a file is gone: the report then says it may have been saved. */
 export type EscapedReason = 'cancel-failed' | 'complete' | 'unobserved';
@@ -198,15 +218,19 @@ export type TrackedDownload =
 /** What the listener answers Chrome: `suggest` exactly once, and whether the answer is deferred. */
 export type SuggestFilename = (override?: { readonly filename?: string }) => void;
 
-/** One agent tab the hold may attribute a download to. */
-export interface DownloadHoldTab {
+/** One agent tab the hold may attribute a download to: the runtime shape and its record schema. */
+export const downloadHoldTabSchema = z.object({
   /** The page it is on, for the referrer comparison. */
-  readonly page: string;
-  readonly session: string;
+  page: z.string(),
+  session: z.string(),
   /** The download-capable step that last ran on it: what a refusal names and its token binds. */
-  readonly step: DownloadStep | undefined;
-  readonly tabId: number;
-}
+  step: downloadStepSchema.optional(),
+  tabId: z.number(),
+});
+
+export type DownloadHoldTab = Readonly<
+  RequiredUndefined<z.infer<typeof downloadHoldTabSchema>, 'step'>
+>;
 
 /**
  * What a call has seen of a download, as one state rather than a pair of flags.

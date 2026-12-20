@@ -628,7 +628,7 @@ describe('completed assistant turn drain', () => {
     h.completion.dispose();
   });
 
-  it('overlaps branch observation with auto-commit preparation and condense', async () => {
+  it('overlaps branch observation with auto-commit preparation and starts condense after acceptance', async () => {
     const branchGate = Promise.withResolvers<void>();
     const commitGate = Promise.withResolvers<void>();
     const condenseGate = Promise.withResolvers<void>();
@@ -661,12 +661,13 @@ describe('completed assistant turn drain', () => {
     });
     h.completion.request('runtime');
     await settle();
-    expect(started).toEqual(['branch', 'prepare', 'condense']);
+    expect(started).toEqual(['branch', 'prepare']);
     expect(h.outcomes).toEqual([]);
     branchGate.resolve();
     await settle();
     expect(started).toHaveLength(4);
     expect(started).toContain('commit');
+    expect(started).toContain('condense');
     commitGate.resolve();
     await settle();
     expect(h.observedBranches).toEqual([]);
@@ -678,7 +679,7 @@ describe('completed assistant turn drain', () => {
     h.completion.dispose();
   });
 
-  it('starts a condense-only turn before branch observation settles', async () => {
+  it('starts a condense-only turn only after branch observation accepts it', async () => {
     const branchGate = Promise.withResolvers<void>();
     const condenseGate = Promise.withResolvers<void>();
     const started: string[] = [];
@@ -701,19 +702,21 @@ describe('completed assistant turn drain', () => {
     });
     h.completion.request('runtime');
     await settle();
-    expect(started).toEqual(['branch', 'condense']);
-    condenseGate.resolve();
+    expect(started).toEqual(['branch']);
+    expect(h.timers.filter(timer => timer.ms === DEFAULT_CONDENSE_TIMEOUT_MS)).toEqual([]);
+    branchGate.resolve();
     await settle();
+    expect(started).toEqual(['branch', 'condense']);
     expect(h.observedBranches).toEqual([]);
     expect(h.outcomes).toEqual([]);
-    branchGate.resolve();
+    condenseGate.resolve();
     await settle();
     expect(h.observedBranches).toEqual([{ branch: 'feature/condense-only' }]);
     expect(h.outcomes).toEqual([{ status: 'completed' }]);
     h.completion.dispose();
   });
 
-  it('closes condense work and its timeout when condense settles before branch observation', async () => {
+  it('closes condense work and its timeout when condense settles', async () => {
     const branchGate = Promise.withResolvers<void>();
     const condenseGate = Promise.withResolvers<void>();
     let condenseSignal: AbortSignal | undefined;
@@ -735,6 +738,12 @@ describe('completed assistant turn drain', () => {
     });
     h.completion.request('runtime');
     await settle();
+    expect(condenseSignal).toBeUndefined();
+    expect(h.completion.hasPendingWork()).toBe(false);
+
+    branchGate.resolve();
+    await settle();
+    expect(condenseSignal).toBeDefined();
     expect(h.completion.hasPendingWork()).toBe(true);
     expect(
       h.timers.filter(timer => timer.ms === DEFAULT_CONDENSE_TIMEOUT_MS && !timer.cancelled)
@@ -747,10 +756,6 @@ describe('completed assistant turn drain', () => {
     expect(
       h.timers.filter(timer => timer.ms === DEFAULT_CONDENSE_TIMEOUT_MS && !timer.cancelled)
     ).toEqual([]);
-    expect(h.warnings).toEqual([]);
-
-    branchGate.resolve();
-    await settle();
     expect(h.warnings).toEqual([]);
     expect(h.observedBranches).toEqual([{ branch: 'feature/condense-first' }]);
     expect(h.outcomes).toEqual([{ status: 'completed' }]);
@@ -944,7 +949,7 @@ describe('completed assistant turn drain', () => {
     h.completion.dispose();
   });
 
-  it('aborts concurrent optional steps when the client retires during branch observation', async () => {
+  it('aborts auto-commit preparation without starting condense when the client retires during branch observation', async () => {
     const branchGate = Promise.withResolvers<void>();
     let retired = false;
     let commits = 0;
@@ -975,12 +980,12 @@ describe('completed assistant turn drain', () => {
     });
     h.completion.request('runtime');
     await settle();
-    expect(condenseSignal).toBeDefined();
+    expect(condenseSignal).toBeUndefined();
     retired = true;
     branchGate.resolve();
     await settle();
     expect(commitSignal?.aborted).toBe(true);
-    expect(condenseSignal?.aborted).toBe(true);
+    expect(condenseSignal).toBeUndefined();
     expect(commits).toBe(0);
     expect(h.observedBranches).toEqual([{ branch: 'feature/retired-during-read' }]);
     expect(h.outcomes).toEqual([{ status: 'completed' }]);
@@ -1020,7 +1025,7 @@ describe('completed assistant turn drain', () => {
     branchGate.resolve();
     await settle();
     expect(commits).toBe(0);
-    expect(condenseSignal?.aborted).toBe(true);
+    expect(condenseSignal).toBeUndefined();
     expect(h.observedBranches).toEqual([{ branch: 'feature/retired-during-commit' }]);
     expect(h.outcomes).toEqual([{ status: 'completed' }]);
     h.completion.dispose();
@@ -1220,7 +1225,7 @@ describe('completed assistant turn drain', () => {
     h.completion.dispose();
   });
 
-  it('aborts condense immediately and suppresses timeout warning when invalidated before branch observation settles', async () => {
+  it('does not start condense or warn when invalidated before branch observation settles', async () => {
     const branchGate = Promise.withResolvers<void>();
     let condenseSignal: AbortSignal | undefined;
     const h = fixture(async () => true, undefined, {
@@ -1241,15 +1246,12 @@ describe('completed assistant turn drain', () => {
     });
     h.completion.request('runtime');
     await settle();
-    expect(condenseSignal?.aborted).toBe(false);
+    expect(condenseSignal).toBeUndefined();
 
     h.completion.invalidate();
     await settle();
-    expect(condenseSignal?.aborted).toBe(true);
-
-    h.fire(DEFAULT_CONDENSE_TIMEOUT_MS);
-    await settle();
-    expect(h.warnings).toEqual([]);
+    expect(condenseSignal).toBeUndefined();
+    expect(h.timers.filter(timer => timer.ms === DEFAULT_CONDENSE_TIMEOUT_MS)).toEqual([]);
 
     branchGate.resolve();
     await settle();

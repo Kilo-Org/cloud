@@ -3513,8 +3513,9 @@ describe('branch observation', () => {
     ]);
   });
 
-  it('reports a failed auto-commit completion when timeout aborts preparation after branch acceptance', async () => {
+  it('closes published auto-commit progress when timeout aborts preparation without a follow-up', async () => {
     const read = Promise.withResolvers<string>();
+    const late = Promise.withResolvers<{ success: boolean; skipped: boolean }>();
     const h = createHarness({
       readCurrentBranch: async () => read.promise,
       runAutoCommit: async options => {
@@ -3530,7 +3531,8 @@ describe('branch observation', () => {
           }
           options.signal?.addEventListener('abort', () => resolve(), { once: true });
         });
-        return { success: true, skipped: true };
+        // A git child abort resolves after the turn has already settled.
+        return late.promise;
       },
     });
     h.registerRoute(routeSpec());
@@ -3545,11 +3547,17 @@ describe('branch observation', () => {
       1
     );
 
-    h.manager.submit(SESSION_ID, promptPayload('m2'));
-    await settle();
     h.fireTimeout(DEFAULT_CONDENSE_TIMEOUT_MS);
     await settle();
 
+    const completedIndex = h.frames.findIndex(
+      frame =>
+        frame.type === 'session.events' &&
+        frame.events.some(event => event.type === 'autocommit_completed')
+    );
+    const outcomeIndex = h.frames.findIndex(frame => frame.type === 'session.outcome');
+    expect(completedIndex).toBeGreaterThanOrEqual(0);
+    expect(outcomeIndex).toBeGreaterThan(completedIndex);
     const completed = eventFrames(h.frames).filter(event => event.type === 'autocommit_completed');
     expect(completed).toMatchObject([
       {
@@ -3562,7 +3570,15 @@ describe('branch observation', () => {
       },
     ]);
     expect(completed.some(event => event.properties?.skipped === true)).toBe(false);
-    expect(outcomeFrames(h.frames)).toEqual([]);
+    expect(outcomeFrames(h.frames)).toMatchObject([
+      { status: 'completed', lastMessageId: 'm1' },
+    ]);
+
+    late.resolve({ success: true, skipped: true });
+    await settle();
+    expect(
+      eventFrames(h.frames).filter(event => event.type === 'autocommit_completed')
+    ).toHaveLength(1);
   });
 
   it('does not abort an already-authorized root or condense when a follow-up arrives before a sibling root authorizes', async () => {
@@ -6482,7 +6498,7 @@ describe('turn route identity', () => {
     expect(eventFrames(h.frames).filter(event => event.type === 'question.asked')).toHaveLength(1);
   });
 
-  it('aborts concurrent optional steps when the client retires during branch observation', async () => {
+  it('aborts auto-commit preparation without starting condense when the client retires during branch observation', async () => {
     const read = Promise.withResolvers<string>();
     let commits = 0;
     let condenseSignal: AbortSignal | undefined;
@@ -6508,12 +6524,12 @@ describe('turn route identity', () => {
     await settle();
     h.manager.observeKiloEvent(completedKiloTurn());
     await settle();
-    expect(condenseSignal).toBeDefined();
+    expect(condenseSignal).toBeUndefined();
     h.retireClient(spec);
     read.resolve('feature/retired');
     await settle();
     expect(commits).toBe(0);
-    expect(condenseSignal?.aborted).toBe(true);
+    expect(condenseSignal).toBeUndefined();
     expect(outcomeFrames(h.frames)).toMatchObject([
       { status: 'completed', lastMessageId: 'm1', branch: 'feature/retired' },
     ]);
@@ -7450,6 +7466,50 @@ describe('completion ownership and transport bounds', () => {
       }
     }
   );
+
+  it('does not start condense before branch acceptance and suppresses its aborted warning', async () => {
+    const read = Promise.withResolvers<string>();
+    let condenseSignal: AbortSignal | undefined;
+    const h = createHarness({
+      readCurrentBranch: async () => read.promise,
+      runCondense: async options => {
+        condenseSignal = options.signal;
+        await new Promise<void>(resolve => {
+          if (options.signal?.aborted) {
+            resolve();
+            return;
+          }
+          options.signal?.addEventListener('abort', () => resolve(), { once: true });
+        });
+        return { success: false, wasAborted: false, error: 'Condense aborted' };
+      },
+    });
+    h.registerRoute(routeSpec());
+    h.manager.submit(
+      SESSION_ID,
+      promptPayload('m1', { finalization: { condenseOnComplete: true } })
+    );
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(condenseSignal).toBeUndefined();
+
+    read.resolve('feature/ready');
+    await settle();
+    expect(condenseSignal).toBeDefined();
+    expect(condenseSignal?.aborted).toBe(false);
+
+    h.fireTimeout(DEFAULT_CONDENSE_TIMEOUT_MS);
+    await settle();
+
+    const errors = eventFrames(h.frames)
+      .filter(event => event.type === 'error')
+      .map(event => event.properties?.error);
+    expect(errors).toEqual(['finalization timed out']);
+    expect(outcomeFrames(h.frames)).toMatchObject([
+      { status: 'completed', lastMessageId: 'm1', branch: 'feature/ready' },
+    ]);
+  });
 
   it('runs optional steps together and finalizes a follow-up after old auto-commit settles', async () => {
     const commit = Promise.withResolvers<{ success: boolean }>();

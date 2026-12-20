@@ -592,12 +592,12 @@ export function createTurnCompletion(input: CompletionInput) {
             )
           );
         };
-        // The branch observation accepts or rejects every optional step. Optional
-        // work starts immediately, so invalidation while the branch read is still
-        // pending discards every speculative step (auto-commit preparation and
-        // condense). Once the branch read settles, this listener is removed so
-        // already-accepted condense or authorized roots are not aborted by a later
-        // follow-up.
+        // The branch observation accepts or rejects every optional step. Auto-commit
+        // preparation starts immediately as read-only speculation, so invalidation
+        // while the branch read is still pending discards it. Condense mutates the
+        // session and starts only once the branch read accepts the completion. Once
+        // the branch read settles, this listener is removed so already-accepted
+        // condense or authorized roots are not aborted by a later follow-up.
         const onRequestAbort = () => {
           discard(new Error('Completion superseded'));
         };
@@ -634,9 +634,6 @@ export function createTurnCompletion(input: CompletionInput) {
             branchGate.promise
           );
         }
-        if (condense) {
-          track(signal => input.condense(request.client, signal), branchGate.promise);
-        }
         let observed: { branch: string; repoFullName?: string } | undefined;
         let branchError: unknown;
         try {
@@ -655,6 +652,10 @@ export function createTurnCompletion(input: CompletionInput) {
         branchGate.resolve(proceed);
         if (!proceed) {
           discard(branchError instanceof Error ? branchError : new Error('Completion superseded'));
+        } else if (condense) {
+          // Condense writes session state (model/instructions and the compaction
+          // itself), so it must not run speculatively before branch acceptance.
+          track(signal => input.condense(request.client, signal), branchGate.promise);
         }
         if (tasks.length > 0) {
           await Promise.race([Promise.all(tasks).then(() => undefined), timeout.promise]);

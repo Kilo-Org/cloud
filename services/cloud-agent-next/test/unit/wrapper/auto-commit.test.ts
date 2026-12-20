@@ -1892,7 +1892,14 @@ describe('runAutoCommit', () => {
     expect(
       mockGit.mock.calls.some(([args]) => ['add', 'commit', 'push'].includes(String(args[0])))
     ).toBe(false);
-    expect(events.some(event => event.streamEventType === 'autocommit_completed')).toBe(false);
+    expect(events.map(event => event.streamEventType)).toEqual([
+      'autocommit_started',
+      'autocommit_completed',
+    ]);
+    expect(events[1]).toMatchObject({
+      streamEventType: 'autocommit_completed',
+      data: { success: true, skipped: true, message: 'Auto-commit skipped' },
+    });
   });
 
   it('reports a failure event when preparation is aborted before commit authorization', async () => {

@@ -663,6 +663,11 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       const proceed = await opts.beforeCommit(signal);
       if (!proceed) {
         logToFile('auto-commit: skipped - commit authorization was withdrawn');
+        emitCompleted(
+          onEvent,
+          { success: true, message: 'Auto-commit skipped', skipped: true },
+          messageId
+        );
         return { success: true, skipped: true };
       }
       signal?.throwIfAborted();

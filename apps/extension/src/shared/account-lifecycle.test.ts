@@ -58,6 +58,7 @@ describe('marker writes', () => {
       'local:kiloAccountCleanup': '{"grant":null,"reason":"absent"}',
     });
     await expect(
+      // eslint-disable-next-line typescript/no-unsafe-type-assertion -- exercises the runtime guard for a reason outside CleanupReason
       markCleanup(storage, { grant: 'grant-1', reason: 'unknown' as never })
     ).rejects.toThrow(/intent/u);
     await expect(storage.getItem('local:kiloAccountCleanup')).resolves.toBe(
@@ -67,14 +68,14 @@ describe('marker writes', () => {
 
   it('strips extra properties when writing markers', async () => {
     const grantId = crypto.randomUUID();
-    const grant = { grantId, subject: 'subject-1', extra: true } as const;
+    const grant = { extra: true, grantId, subject: 'subject-1' } as const;
     const ownerStorage = memoryStorage();
     await claimGrant(ownerStorage, grant);
     await expect(ownerStorage.getItem('local:kiloAccountOwner')).resolves.toBe(
       JSON.stringify({ grantId, subject: 'subject-1' })
     );
 
-    const intent = { grant: 'grant-1', reason: 'absent', extra: true } as const;
+    const intent = { extra: true, grant: 'grant-1', reason: 'absent' } as const;
     const cleanupStorage = memoryStorage();
     await markCleanup(cleanupStorage, intent);
     await expect(cleanupStorage.getItem('local:kiloAccountCleanup')).resolves.toBe(
@@ -83,19 +84,22 @@ describe('marker writes', () => {
   });
 });
 
+const cleanupReasons = ['absent', 'expired', 'signout', 'switch'] as const;
+const cleanupIntents = cleanupReasons.flatMap(reason => [
+  { grant: null, reason },
+  { grant: 'grant-1', reason, subject: null },
+  { grant: 'grant-1', reason, subject: 'subject-1' },
+]);
+
 describe('cleanup intent round-trips', () => {
   it('round-trips every reason and optional subject shape', async () => {
-    for (const reason of ['absent', 'expired', 'signout', 'switch'] as const) {
-      for (const intent of [
-        { grant: null, reason },
-        { grant: 'grant-1', reason, subject: null },
-        { grant: 'grant-1', reason, subject: 'subject-1' },
-      ]) {
+    await Promise.all(
+      cleanupIntents.map(async intent => {
         const storage = memoryStorage();
         await markCleanup(storage, intent);
         await expect(readPendingCleanup(storage)).resolves.toStrictEqual(intent);
-      }
-    }
+      })
+    );
   });
 });
 

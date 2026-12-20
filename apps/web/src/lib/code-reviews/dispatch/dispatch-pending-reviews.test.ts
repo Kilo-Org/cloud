@@ -2804,7 +2804,7 @@ describe('tryDispatchPendingReviews', () => {
     ]);
   });
 
-  it('records the confirmed manual dispatch failure once when the attempt write fails', async () => {
+  it('keeps the parent review and attempt queued when the refusal transaction rolls back', async () => {
     const timestamp = minutesAgo(1);
     const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
     await setTestUserBalance(DEFAULT_TIER_BALANCE_MICRODOLLARS);
@@ -2845,10 +2845,20 @@ describe('tryDispatchPendingReviews', () => {
       await db.execute(sql`DROP FUNCTION IF EXISTS test_reject_attempt_failure()`);
     }
 
+    // The refusal transaction rolled back both tables, and the batch handler
+    // did not retry a separate failure write. The queued claim stays in place
+    // for stale-queued recovery.
     expect(await getStoredReview(review.id)).toMatchObject({
-      status: 'failed',
-      dispatchReservationId: null,
+      status: 'queued',
+      dispatchReservationId: expect.any(String),
+      terminalReason: null,
     });
+    const [attempt] = await db
+      .select()
+      .from(cloud_agent_code_review_attempts)
+      .where(eq(cloud_agent_code_review_attempts.code_review_id, review.id));
+    expect(attempt?.status).not.toBe('failed');
+    expect(attempt?.terminal_reason).toBeNull();
     expect(captureException).toHaveBeenCalledWith(
       expect.objectContaining({
         cause: expect.objectContaining({ message: 'attempt write rejected by test trigger' }),

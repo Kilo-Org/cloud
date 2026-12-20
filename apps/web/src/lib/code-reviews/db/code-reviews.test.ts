@@ -16,7 +16,7 @@ import {
   organizations,
   platform_integrations,
 } from '@kilocode/db/schema';
-import { and, eq, getTableColumns, inArray } from 'drizzle-orm';
+import { and, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type { User } from '@kilocode/db/schema';
 import type { CodeReviewCouncilResult, ManualCodeReviewConfig } from '@kilocode/db/schema-types';
@@ -3853,6 +3853,13 @@ describe('code review status writes', () => {
     return stored;
   }
 
+  async function readAttempts(reviewId: string) {
+    return db
+      .select()
+      .from(cloud_agent_code_review_attempts)
+      .where(eq(cloud_agent_code_review_attempts.code_review_id, reviewId));
+  }
+
   it('maps every optional field to its column and stamps started_at for a running review', async () => {
     const reviewId = await insertReview();
 
@@ -3931,6 +3938,196 @@ describe('code review status writes', () => {
 
     const unchanged = await readReview(reviewId);
     expect(unchanged.status).toBe('completed');
+  });
+
+  it('closes non-terminal attempts with the parent terminal status and preserves historical attempts', async () => {
+    const reviewId = await insertReview({ status: 'running' });
+    const historical = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'completed',
+      errorMessage: 'historical attempt',
+      terminalReason: 'timeout',
+    });
+    const active = await createCodeReviewAttempt({ codeReviewId: reviewId, status: 'running' });
+
+    await expect(
+      updateCodeReviewStatusIfNonTerminal(reviewId, 'failed', {
+        errorMessage: 'gateway refused',
+        terminalReason: 'upstream_error',
+      })
+    ).resolves.toBe(true);
+
+    expect((await readReview(reviewId)).status).toBe('failed');
+    const attempts = await readAttempts(reviewId);
+    const storedHistorical = attempts.find(attempt => attempt.id === historical.id);
+    expect(storedHistorical).toMatchObject({
+      status: 'completed',
+      terminal_reason: 'timeout',
+      error_message: 'historical attempt',
+    });
+    const storedActive = attempts.find(attempt => attempt.id === active.id);
+    expect(storedActive).toMatchObject({
+      status: 'failed',
+      terminal_reason: 'upstream_error',
+      error_message: 'gateway refused',
+    });
+    expect(storedActive?.completed_at).not.toBeNull();
+  });
+
+  it('rolls back the parent status write when terminalizing attempts fails', async () => {
+    const reviewId = await insertReview({ status: 'running' });
+    const attempt = await createCodeReviewAttempt({ codeReviewId: reviewId, status: 'running' });
+
+    try {
+      await db.execute(sql`
+        CREATE FUNCTION test_reject_attempt_terminalization() RETURNS trigger AS $$
+        BEGIN
+          RAISE EXCEPTION 'attempt terminalization rejected by test trigger';
+        END;
+        $$ LANGUAGE plpgsql
+      `);
+      await db.execute(sql`
+        CREATE TRIGGER test_reject_attempt_terminalization
+        BEFORE UPDATE ON cloud_agent_code_review_attempts
+        FOR EACH ROW WHEN (NEW.status IN ('completed', 'failed', 'cancelled'))
+        EXECUTE FUNCTION test_reject_attempt_terminalization()
+      `);
+
+      await expect(
+        updateCodeReviewStatusIfNonTerminal(reviewId, 'failed', { errorMessage: 'boom' })
+      ).rejects.toMatchObject({
+        cause: expect.objectContaining({
+          message: expect.stringContaining('attempt terminalization rejected by test trigger'),
+        }),
+      });
+    } finally {
+      await db.execute(sql`
+        DROP TRIGGER IF EXISTS test_reject_attempt_terminalization
+        ON cloud_agent_code_review_attempts
+      `);
+      await db.execute(sql`DROP FUNCTION IF EXISTS test_reject_attempt_terminalization()`);
+    }
+
+    expect((await readReview(reviewId)).status).toBe('running');
+    const storedAttempt = (await readAttempts(reviewId)).find(row => row.id === attempt.id);
+    expect(storedAttempt).toMatchObject({ status: 'running', terminal_reason: null });
+  });
+
+  it('terminalizes attempts in the same transaction as failReservedQueuedReview', async () => {
+    const reservationId = crypto.randomUUID();
+    const reviewId = await insertReview({
+      status: 'queued',
+      dispatch_reservation_id: reservationId,
+    });
+    const attempt = await createCodeReviewAttempt({ codeReviewId: reviewId, status: 'running' });
+
+    await expect(
+      failReservedQueuedReview(reviewId, reservationId, 'worker refused', 'upstream_error')
+    ).resolves.toBe(true);
+
+    expect(await readReview(reviewId)).toMatchObject({
+      status: 'failed',
+      dispatch_reservation_id: null,
+      terminal_reason: 'upstream_error',
+    });
+    const storedAttempt = (await readAttempts(reviewId)).find(row => row.id === attempt.id);
+    expect(storedAttempt).toMatchObject({
+      status: 'failed',
+      terminal_reason: 'upstream_error',
+      error_message: 'worker refused',
+    });
+  });
+
+  it('leaves parent and attempts untouched when failReservedQueuedReview loses the reservation CAS', async () => {
+    const reviewId = await insertReview({
+      status: 'queued',
+      dispatch_reservation_id: crypto.randomUUID(),
+    });
+    const attempt = await createCodeReviewAttempt({ codeReviewId: reviewId, status: 'running' });
+
+    await expect(
+      failReservedQueuedReview(reviewId, crypto.randomUUID(), 'worker refused', 'upstream_error')
+    ).resolves.toBe(false);
+
+    expect((await readReview(reviewId)).status).toBe('queued');
+    const storedAttempt = (await readAttempts(reviewId)).find(row => row.id === attempt.id);
+    expect(storedAttempt).toMatchObject({ status: 'running', terminal_reason: null });
+  });
+
+  it('inserts a failed attempt atomically when ensureAttempt has no non-terminal attempt', async () => {
+    const reservationId = crypto.randomUUID();
+    const reviewId = await insertReview({
+      status: 'queued',
+      dispatch_reservation_id: reservationId,
+    });
+    const historical = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'completed',
+      terminalReason: 'timeout',
+    });
+
+    await expect(
+      failReservedQueuedReview(reviewId, reservationId, 'out of credits', 'billing', {
+        ensureAttempt: true,
+      })
+    ).resolves.toBe(true);
+
+    const attempts = await readAttempts(reviewId);
+    expect(attempts.find(row => row.id === historical.id)?.status).toBe('completed');
+    const failedAttempts = attempts.filter(row => row.status === 'failed');
+    expect(failedAttempts).toHaveLength(1);
+    expect(failedAttempts[0]).toMatchObject({
+      attempt_number: historical.attempt_number + 1,
+      terminal_reason: 'billing',
+      error_message: 'out of credits',
+    });
+  });
+
+  it('rolls back failReservedQueuedReview when the attempt write fails', async () => {
+    const reservationId = crypto.randomUUID();
+    const reviewId = await insertReview({
+      status: 'queued',
+      dispatch_reservation_id: reservationId,
+    });
+    const attempt = await createCodeReviewAttempt({ codeReviewId: reviewId, status: 'running' });
+
+    try {
+      await db.execute(sql`
+        CREATE FUNCTION test_reject_fail_reserved_attempt() RETURNS trigger AS $$
+        BEGIN
+          RAISE EXCEPTION 'attempt write rejected by test trigger';
+        END;
+        $$ LANGUAGE plpgsql
+      `);
+      await db.execute(sql`
+        CREATE TRIGGER test_reject_fail_reserved_attempt
+        BEFORE UPDATE ON cloud_agent_code_review_attempts
+        FOR EACH ROW WHEN (NEW.status = 'failed')
+        EXECUTE FUNCTION test_reject_fail_reserved_attempt()
+      `);
+
+      await expect(
+        failReservedQueuedReview(reviewId, reservationId, 'worker refused', 'upstream_error')
+      ).rejects.toMatchObject({
+        cause: expect.objectContaining({
+          message: expect.stringContaining('attempt write rejected by test trigger'),
+        }),
+      });
+    } finally {
+      await db.execute(sql`
+        DROP TRIGGER IF EXISTS test_reject_fail_reserved_attempt
+        ON cloud_agent_code_review_attempts
+      `);
+      await db.execute(sql`DROP FUNCTION IF EXISTS test_reject_fail_reserved_attempt()`);
+    }
+
+    expect(await readReview(reviewId)).toMatchObject({
+      status: 'queued',
+      dispatch_reservation_id: reservationId,
+      terminal_reason: null,
+    });
+    const storedAttempt = (await readAttempts(reviewId)).find(row => row.id === attempt.id);
+    expect(storedAttempt).toMatchObject({ status: 'running', terminal_reason: null });
   });
 });
 

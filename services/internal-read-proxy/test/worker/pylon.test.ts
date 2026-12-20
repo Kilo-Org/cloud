@@ -599,10 +599,18 @@ describe('Pylon read routes (kwf-scanner workload)', () => {
     const url = upstreamUrl(fetchUpstream);
     expect(url.href).toBe('https://api.usepylon.com/issues/29604');
     expect(fetchUpstream.mock.calls[0]?.[1]?.method).toBe('GET');
+
+    const uuidRes = await proxy.post(PATHS.pylonIssuesGet, { issueId: ISSUE_UUID });
+    expect(uuidRes.status).toBe(200);
+    expect(InternalReadProxyPylonResultSchema.safeParse(uuidRes.body).success).toBe(true);
+    expect(upstreamUrl(fetchUpstream, 1).href).toBe(`https://api.usepylon.com/issues/${ISSUE_UUID}`);
+
     const events = await queryAudit(proxy.jti);
     expect(events.map(e => e.data.attributes.requestPreview)).toEqual([
       'issues.get issueId=29604',
       'issues.get issueId=29604',
+      `issues.get issueId=${ISSUE_UUID}`,
+      `issues.get issueId=${ISSUE_UUID}`,
     ]);
   });
 

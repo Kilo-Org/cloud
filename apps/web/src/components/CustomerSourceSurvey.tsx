@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { useMutation } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -17,6 +17,9 @@ const CREDITS_PATH = /^\/credits(?:\/|$)/;
 // The usage page renders data cards edge to edge; a floating survey would cover
 // the breakdown cards and hide their empty/error states.
 const USAGE_PATH = /^\/usage(?:\/|$)/;
+// The BYOK page keeps keys, connections, and fallback controls in content cards;
+// a floating survey would cover their copy, badges, and primary actions.
+const BYOK_PATH = /^(?:\/byok|\/organizations\/[0-9a-f-]{36}\/byok)(?:\/|$)/;
 
 export function shouldShowCustomerSourceSurvey(
   customerSource: string | null | undefined,
@@ -26,16 +29,25 @@ export function shouldShowCustomerSourceSurvey(
     customerSource === null &&
     !ORGANIZATION_WELCOME_PATH.test(pathname) &&
     !CREDITS_PATH.test(pathname) &&
-    !USAGE_PATH.test(pathname)
+    !USAGE_PATH.test(pathname) &&
+    !BYOK_PATH.test(pathname)
   );
 }
 
 export function CustomerSourceSurvey() {
   const [source, setSource] = useState('');
   const [dismissed, setDismissed] = useState(false);
+  const [isMounted, setIsMounted] = useState(false);
   const pathname = usePathname();
   const { data: user } = useUser();
   const trpc = useTRPC();
+
+  // The pathname can differ between the server and the browser behind a
+  // rewrite or proxy, so decide whether to show the overlay after mount to
+  // avoid a hydration mismatch on the route-excluded pages.
+  useEffect(() => {
+    setIsMounted(true);
+  }, []);
 
   const submitSource = useMutation(
     trpc.user.submitCustomerSource.mutationOptions({
@@ -49,7 +61,7 @@ export function CustomerSourceSurvey() {
     })
   );
 
-  if (dismissed || !shouldShowCustomerSourceSurvey(user?.customer_source, pathname)) {
+  if (dismissed || !isMounted || !shouldShowCustomerSourceSurvey(user?.customer_source, pathname)) {
     return null;
   }
 

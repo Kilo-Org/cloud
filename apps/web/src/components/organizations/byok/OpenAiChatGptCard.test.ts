@@ -174,6 +174,16 @@ describe('OpenAiChatGptCard disconnected state', () => {
     expect(html.match(/Sign in with ChatGPT/g)).toHaveLength(1);
     expect(html).not.toContain('Disconnect');
   });
+
+  it('uses the outline variant for card actions so the page keeps one primary action', () => {
+    for (const state of STATES) {
+      const buttons = [...state.html.matchAll(/<button([^>]*)>/g)];
+      for (const [, attrs] of buttons) {
+        if (attrs.includes('role="switch"')) continue;
+        expect(attrs).not.toContain('bg-primary');
+      }
+    }
+  });
 });
 
 describe('OpenAiChatGptCard connected state', () => {
@@ -187,7 +197,7 @@ describe('OpenAiChatGptCard connected state', () => {
 
     expect(html).toContain('Connected');
     expect(html).toContain('Connected as user@example.com');
-    expect(html).toContain(new Date(CONNECTED_AT).toLocaleDateString());
+    expect(html).toContain('Connected on 9/16/2026');
     expect(html.match(/Disconnect/g)).toHaveLength(1);
     expect(html).not.toContain(CONNECT_LABEL);
   });

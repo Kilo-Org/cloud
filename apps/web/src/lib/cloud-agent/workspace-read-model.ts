@@ -19,12 +19,14 @@ import {
 } from './workspace-activity';
 import { DEFAULT_WORKSPACE_ORDER, type WorkspaceOrder } from './workspace-folders';
 import {
+  createWorkspaceReadContext,
   hydrateWorkspaceSummaries,
   readWorkspaceDirectory,
   readWorkspaceStackDirectory,
   readWorkspaceChatPage,
   type WorkspaceDirectoryRow,
   type WorkspaceStackDirectoryRow,
+  type WorkspaceReadContext,
   type WorkspaceReadScope,
 } from './workspace-read-model-queries';
 
@@ -215,12 +217,17 @@ function workspaceComparator(order: WorkspaceOrder) {
   };
 }
 
-async function hydrateWorkspaces(scope: WorkspaceReadScope, rows: ClassifiedWorkspace[]) {
+async function hydrateWorkspaces(
+  scope: WorkspaceReadScope,
+  rows: ClassifiedWorkspace[],
+  context: WorkspaceReadContext
+) {
   const hydration = new Map(
     (
       await hydrateWorkspaceSummaries(
         scope,
-        rows.map(row => row.worktreeId)
+        rows.map(row => row.worktreeId),
+        context
       )
     ).map(row => [row.worktreeId, row])
   );
@@ -300,8 +307,9 @@ export async function listWorkspaceSummaries(
   }
 ) {
   const search = normalizeWorkspaceSearch(input.search);
+  const context = createWorkspaceReadContext();
   const [rows, folders, workspaceOrder] = await Promise.all([
-    readWorkspaceDirectory(scope, { ...input, search }),
+    readWorkspaceDirectory(scope, { ...input, search }, context),
     readWorkspaceFolders(scope),
     resolveWorkspaceOrder(scope.userId, input.sortMode),
   ]);
@@ -322,7 +330,7 @@ export async function listWorkspaceSummaries(
         .sort((a, b) => compare(a.root, b.root))
         .flatMap(group => [group.root, ...group.layers]);
   return {
-    workspaces: await hydrateWorkspaces(scope, selected),
+    workspaces: await hydrateWorkspaces(scope, selected, context),
     workspaceOrder,
     destinationTotals: visible.totals,
     truncated: !search && visible.groups.length < groups.length,
@@ -341,8 +349,9 @@ export async function readWorkspaceSummaries(
   }
 ) {
   if (input.worktreeIds.length === 0) return { workspaces: [] };
+  const context = createWorkspaceReadContext();
   const [directory, folders] = await Promise.all([
-    readWorkspaceStackDirectory(scope, input.worktreeIds, input),
+    readWorkspaceStackDirectory(scope, input.worktreeIds, input, context),
     readWorkspaceFolders(scope),
   ]);
   const requested = new Set(input.worktreeIds);
@@ -355,12 +364,16 @@ export async function readWorkspaceSummaries(
         : []
     );
   if (directoryIds.length === 0) return { workspaces: [] };
-  const rows = await readWorkspaceDirectory(scope, {
-    directoryIds,
-    createdOnPlatform: input.createdOnPlatform,
-    gitUrl: input.gitUrl,
-    search: normalizeWorkspaceSearch(input.search),
-  });
+  const rows = await readWorkspaceDirectory(
+    scope,
+    {
+      directoryIds,
+      createdOnPlatform: input.createdOnPlatform,
+      gitUrl: input.gitUrl,
+      search: normalizeWorkspaceSearch(input.search),
+    },
+    context
+  );
   const groups = classifyWorkspaces(rows, folders);
   const selected = groups.flatMap(group => {
     const members = [group.root, ...group.layers];
@@ -369,5 +382,5 @@ export async function readWorkspaceSummaries(
       input.includeAncestors ? members : members.filter(row => requested.has(row.worktreeId))
     ).filter(row => row.searchMatch);
   });
-  return { workspaces: await hydrateWorkspaces(scope, selected) };
+  return { workspaces: await hydrateWorkspaces(scope, selected, context) };
 }

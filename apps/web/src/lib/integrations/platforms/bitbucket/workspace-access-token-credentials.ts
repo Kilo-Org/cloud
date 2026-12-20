@@ -275,6 +275,11 @@ async function writeAudit(input: {
   });
 }
 
+function bitbucketWorkspaceDisconnectFenceMetadata() {
+  // The subject tombstone prevents a legacy HTTP release from treating this as unenrolled.
+  return sql`(COALESCE(${platform_integrations.metadata}, '{}'::jsonb) - ${BITBUCKET_WORKSPACE_GRANT_ID_KEY}::text) || jsonb_build_object(${BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY}::text, NULL::text, ${BITBUCKET_WORKSPACE_DISCONNECTING_KEY}::text, true)`;
+}
+
 async function applyBitbucketWorkspaceDisconnectFence(
   tx: DrizzleTransaction,
   integrationId: string,
@@ -282,14 +287,37 @@ async function applyBitbucketWorkspaceDisconnectFence(
 ): Promise<void> {
   await tx
     .update(platform_integrations)
-    .set({
-      // The subject tombstone prevents a legacy HTTP release from treating this as unenrolled.
-      metadata: sql`(COALESCE(${platform_integrations.metadata}, '{}'::jsonb) - ${BITBUCKET_WORKSPACE_GRANT_ID_KEY}::text) || jsonb_build_object(${BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY}::text, NULL::text, ${BITBUCKET_WORKSPACE_DISCONNECTING_KEY}::text, true)`,
-    })
+    .set({ metadata: bitbucketWorkspaceDisconnectFenceMetadata() })
     .where(
       and(
         eq(platform_integrations.id, integrationId),
         eq(platform_integrations.owned_by_organization_id, organizationId)
+      )
+    );
+}
+
+/**
+ * Records that the bound grant is already revoked after a retirement whose re-verification failed.
+ * The conditional update never overwrites a newer binding written by a concurrent rotation.
+ */
+async function fenceRetiredBitbucketWorkspaceGrant(input: {
+  integrationId: string;
+  organizationId: string;
+  grantId: string;
+}): Promise<void> {
+  await db
+    .update(platform_integrations)
+    .set({ metadata: bitbucketWorkspaceDisconnectFenceMetadata() })
+    .where(
+      and(
+        eq(platform_integrations.id, input.integrationId),
+        eq(platform_integrations.owned_by_organization_id, input.organizationId),
+        eq(platform_integrations.platform, BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM),
+        eq(
+          platform_integrations.integration_type,
+          BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
+        ),
+        sql`${platform_integrations.metadata}->>${BITBUCKET_WORKSPACE_GRANT_ID_KEY}::text = ${input.grantId}`
       )
     );
 }
@@ -342,55 +370,67 @@ export async function disconnectBitbucketWorkspaceAccessToken(
       if (input.retireWorkflowGrant) await input.retireWorkflowGrant(grantId);
       else await retireBitbucketWorkspaceAccessTokenGrant(grantId, organizationId);
 
-      const nextGrantId = await db.transaction(async tx => {
-        await requireOrganizationManager(tx, organizationId, input.actorUserId, input.authority);
-        await acquireOrganizationCredentialLock(tx, organizationId);
-        const [integration] = await tx
-          .select({ metadata: platform_integrations.metadata })
-          .from(platform_integrations)
-          .where(
-            and(
-              eq(platform_integrations.id, input.integrationId),
-              eq(platform_integrations.owned_by_organization_id, organizationId),
-              eq(platform_integrations.platform, BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM),
-              eq(
-                platform_integrations.integration_type,
-                BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
+      let nextGrantId: string | undefined;
+      try {
+        nextGrantId = await db.transaction(async tx => {
+          await requireOrganizationManager(tx, organizationId, input.actorUserId, input.authority);
+          await acquireOrganizationCredentialLock(tx, organizationId);
+          const [integration] = await tx
+            .select({ metadata: platform_integrations.metadata })
+            .from(platform_integrations)
+            .where(
+              and(
+                eq(platform_integrations.id, input.integrationId),
+                eq(platform_integrations.owned_by_organization_id, organizationId),
+                eq(platform_integrations.platform, BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM),
+                eq(
+                  platform_integrations.integration_type,
+                  BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
+                )
               )
             )
-          )
-          .for('update');
-        if (!integration) {
-          throw new BitbucketWorkspaceAccessTokenCredentialError('not_connected');
-        }
-        const metadata = integration.metadata;
-        const boundGrantId = z
-          .uuid()
-          .safeParse(
-            typeof metadata === 'object' &&
-              metadata !== null &&
-              BITBUCKET_WORKSPACE_GRANT_ID_KEY in metadata
-              ? metadata[BITBUCKET_WORKSPACE_GRANT_ID_KEY]
-              : undefined
-          ).data;
-        if (boundGrantId !== undefined && boundGrantId !== grantId) {
-          // A concurrent rotation bound a new grant while retirement ran: end that grant too.
-          return boundGrantId;
-        }
-        if (boundGrantId === undefined) {
-          const alreadyFenced = z.object({
-            disconnecting: z.literal(true),
-            workflowGrantId: z.undefined().optional(),
-            workflowGrantSubjectId: z.null(),
-          });
-          if (!alreadyFenced.safeParse(metadata).success) {
-            throw new BitbucketWorkspaceAccessTokenCredentialError('credential_conflict');
+            .for('update');
+          if (!integration) {
+            throw new BitbucketWorkspaceAccessTokenCredentialError('not_connected');
           }
+          const metadata = integration.metadata;
+          const boundGrantId = z
+            .uuid()
+            .safeParse(
+              typeof metadata === 'object' &&
+                metadata !== null &&
+                BITBUCKET_WORKSPACE_GRANT_ID_KEY in metadata
+                ? metadata[BITBUCKET_WORKSPACE_GRANT_ID_KEY]
+                : undefined
+            ).data;
+          if (boundGrantId !== undefined && boundGrantId !== grantId) {
+            // A concurrent rotation bound a new grant while retirement ran: end that grant too.
+            return boundGrantId;
+          }
+          if (boundGrantId === undefined) {
+            const alreadyFenced = z.object({
+              disconnecting: z.literal(true),
+              workflowGrantId: z.undefined().optional(),
+              workflowGrantSubjectId: z.null(),
+            });
+            if (!alreadyFenced.safeParse(metadata).success) {
+              throw new BitbucketWorkspaceAccessTokenCredentialError('credential_conflict');
+            }
+            return undefined;
+          }
+          await applyBitbucketWorkspaceDisconnectFence(tx, input.integrationId, organizationId);
           return undefined;
-        }
-        await applyBitbucketWorkspaceDisconnectFence(tx, input.integrationId, organizationId);
-        return undefined;
-      });
+        });
+      } catch (error) {
+        // Retirement already succeeded, so do not leave the row looking usable with a revoked
+        // grant when the re-verification fails (for example on membership lock contention).
+        await fenceRetiredBitbucketWorkspaceGrant({
+          integrationId: input.integrationId,
+          organizationId,
+          grantId,
+        }).catch(() => undefined);
+        throw error;
+      }
       if (nextGrantId === undefined) {
         fenced = true;
         break;
@@ -568,8 +608,10 @@ export async function rotateBitbucketWorkspaceAccessToken(
           )
         )
       );
+    if (!stillCurrent) {
+      throw new BitbucketWorkspaceAccessTokenCredentialError('not_connected');
+    }
     if (
-      !stillCurrent ||
       !stillCurrent.workspaceUuid ||
       !stillCurrent.workspaceSlug ||
       hasForgeGrantMetadataKey(stillCurrent.metadata, BITBUCKET_WORKSPACE_DISCONNECTING_KEY) ||

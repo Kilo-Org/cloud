@@ -27,6 +27,7 @@ import { disconnectBitbucketWorkspaceAccessToken } from './bitbucket/workspace-a
 import {
   enrollBitbucketCodeReviewGrant,
   enrollUnenrolledBitbucketCodeReviewGrant,
+  revokeBitbucketCodeReviewGrants,
 } from './bitbucket/code-review-grant';
 import {
   BITBUCKET_AUTO_ENROLL_ORPHANS_KEY,
@@ -1129,7 +1130,7 @@ describe('Bitbucket disconnect fencing', () => {
   });
 });
 
-describe('Bitbucket Code Reviewer enrollment serialization', () => {
+describe('Bitbucket Code Reviewer enrollment during disconnect', () => {
   it('refuses both Code Reviewer bind paths once disconnect has fenced the integration', async () => {
     const { manager, organizationId, workspaceUuid, integrationId, configId } =
       await codeReviewFixture();
@@ -1177,6 +1178,74 @@ describe('Bitbucket Code Reviewer enrollment serialization', () => {
       await disconnect;
     }
   });
+
+  it.each(['interactive', 'background'] as const)(
+    'revokes a %s enrollment bound while disconnect retires the workspace grant',
+    async path => {
+      const { manager, organizationId, workspaceUuid, integrationId, configId } =
+        await codeReviewFixture();
+      await db
+        .update(platform_integrations)
+        .set({ metadata: { displayName: 'Acme', workflowGrantId: randomUUID() } })
+        .where(eq(platform_integrations.id, integrationId));
+      const retiring = Promise.withResolvers<void>();
+      const allowRetirement = Promise.withResolvers<void>();
+      const retireWorkflowGrant = jestGlobals.fn<(grantId: string) => Promise<void>>(async () => {
+        retiring.resolve();
+        await allowRetirement.promise;
+      });
+      const minted = randomUUID();
+      mockCreateGrant.mockResolvedValue({ kind: 'created', grantId: minted });
+      let revokedRows: { grantId: string; revokedAt: string | null }[] = [];
+      const beforeDisconnect = jestGlobals.fn<() => Promise<void>>(async () => {
+        await revokeBitbucketCodeReviewGrants(organizationId, integrationId);
+        revokedRows = await db
+          .select({
+            grantId: bitbucket_code_review_grants.grant_id,
+            revokedAt: bitbucket_code_review_grants.revoked_at,
+          })
+          .from(bitbucket_code_review_grants)
+          .where(eq(bitbucket_code_review_grants.platform_integration_id, integrationId));
+      });
+      const disconnect = disconnectBitbucketWorkspaceAccessToken({
+        organizationId,
+        integrationId,
+        actorUserId: manager.id,
+        authority: 'member',
+        retireWorkflowGrant,
+        beforeDisconnect,
+      });
+      await retiring.promise;
+      try {
+        const enrollment =
+          path === 'interactive'
+            ? await enrollBitbucketCodeReviewGrant({
+                headers: headers(),
+                userId: manager.id,
+                organizationId,
+                workspace: { integrationId, workspaceUuid, workspaceSlug: 'acme' },
+                keepLive: false,
+              })
+            : await enrollUnenrolledBitbucketCodeReviewGrant({
+                organizationId,
+                configId,
+                integrationId,
+                workspaceUuid,
+                userId: manager.id,
+                grantId: minted,
+              });
+        expect(enrollment).toEqual(path === 'interactive' ? { kind: 'enrolled' } : 'enrolled');
+        expect(mockEndCodeReviewGrant).not.toHaveBeenCalled();
+      } finally {
+        allowRetirement.resolve();
+        await disconnect;
+      }
+      expect(beforeDisconnect).toHaveBeenCalledTimes(1);
+      expect(revokedRows).toEqual([{ grantId: minted, revokedAt: expect.any(String) }]);
+      expect(mockEndCodeReviewGrant).toHaveBeenCalledTimes(1);
+      expect(mockEndCodeReviewGrant).toHaveBeenCalledWith(minted, organizationId);
+    }
+  );
 
   it('replaces a live auto-enrolled grant and revokes the old grant after the commit', async () => {
     const { manager, organizationId, workspaceUuid, integrationId } = await codeReviewFixture();

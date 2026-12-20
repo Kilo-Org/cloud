@@ -904,4 +904,23 @@ describe('GET /api/openrouter/models', () => {
     expect(mockedPublishEnkryptModels).toHaveBeenCalledTimes(2);
     stringifySpy.mockRestore();
   });
+
+  test('returns passthrough catalog immediately without failing on rejected auxiliary personal reads', async () => {
+    const passthrough = { data: { unexpected: true } };
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: 'user-id' },
+      organizationId: null,
+      authFailedResponse: null,
+    } as never);
+    mockedGetEnhancedOpenRouterModels.mockResolvedValue(passthrough as never);
+    mockedGetEnabledByokProviders.mockRejectedValue(new Error('byok db down'));
+    mockedPrepareOpenAiChatGptByokEligibility.mockReturnValue(new Promise(() => undefined));
+    mockedPrepareClaudeBillingByokEligibility.mockReturnValue(new Promise(() => undefined));
+
+    const res = await handleModelsRequest(request());
+
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual(passthrough);
+    expect(mockedPublishEnkryptModels).not.toHaveBeenCalled();
+  });
 });

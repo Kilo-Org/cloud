@@ -114,15 +114,20 @@ export async function preparePersonalModelList(params: {
     kiloUserId: user.id,
   });
 
-  const [data, byok, customRoutersResult, chatGptEligibility, claudeEligibility] =
-    await Promise.all([
-      catalogPromise,
-      byokPromise,
-      customRoutersPromise,
-      chatGptPromise,
-      claudePromise,
-    ]);
+  const auxPromise = Promise.all([
+    byokPromise,
+    customRoutersPromise,
+    chatGptPromise,
+    claudePromise,
+  ]);
+  // Prevent unhandled rejections if `catalogPromise` rejects or returns a
+  // passthrough payload before `auxPromise` is awaited.
+  void auxPromise.catch(() => undefined);
+
+  const data = await catalogPromise;
   if (!Array.isArray(data.data)) return { kind: 'passthrough', response: data };
+
+  const [byok, customRoutersResult, chatGptEligibility, claudeEligibility] = await auxPromise;
 
   const customRouters = customRoutersResult.routers;
   const providerIds = byok.keys.map(key => key.providerId);

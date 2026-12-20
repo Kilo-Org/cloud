@@ -324,11 +324,16 @@ const taggedWriterPoolConfig = {
 const replicaPoolConfig = { ...sharedPoolConfig, application_name: `${appName}-replica` };
 
 // Session-level advisory locks held across the Stripe calls of a checkout would otherwise
-// occupy primary-pool connections: ten slow checkouts could exhaust the pool before their
-// own queries and commit transactions ran. This auxiliary pool keeps those connections off
-// the primary pool; it opens connections only while a checkout runs and closes idle ones.
+// occupy primary-pool connections: slow checkouts could exhaust the pool before their own
+// queries and commit transactions ran. This auxiliary pool keeps those connections off the
+// primary pool; it opens connections only while a checkout runs and closes idle ones.
+// Checkout is a low-concurrency path, so the pool is capped at two connections like the
+// tagged-writer pool: the aggregate across ~2,200 Vercel instances must stay within
+// Supabase's ~500 connection ceiling, and additional concurrent checkouts queue for a
+// connection (up to `POSTGRES_CONNECT_TIMEOUT`) instead of multiplying that envelope.
 const checkoutLockPoolConfig = {
   ...sharedPoolConfig,
+  max: 2,
   application_name: `${appName}-checkout-lock`,
 };
 

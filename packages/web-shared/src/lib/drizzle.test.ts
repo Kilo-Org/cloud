@@ -48,6 +48,8 @@ describe('drizzle', () => {
     it('uses a dedicated checkout-lock pool with its own application name', async () => {
       expect(checkoutLockPool).not.toBe(pool);
       expect(checkoutLockPool.options.application_name).toBe('kilocode-web-checkout-lock');
+      // Bounded auxiliary pool: the primary pool keeps its own connection envelope.
+      expect(checkoutLockPool.options.max).toBe(2);
       const client = await checkoutLockPool.connect();
       try {
         const res = await client.query("SELECT current_setting('application_name') AS name");

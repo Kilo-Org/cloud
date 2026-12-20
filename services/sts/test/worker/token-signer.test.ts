@@ -460,7 +460,7 @@ describe('token signer', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     TokenSignerDO.maxUnrelayedRows = 1;
     expect((await signer().mint(signRequest())).status).toBe('signed');
-    await runInDurableObject(signer(), async (instance, state) => {
+    const backoffAlarm = await runInDurableObject(signer(), async (instance, state) => {
       const relaySpy = vi
         .spyOn(AuditLog.prototype, 'relay')
         .mockRejectedValueOnce(new Error('queue down'));
@@ -472,16 +472,37 @@ describe('token signer', () => {
       });
       try {
         await instance.alarm();
-        const backoffAlarm = await state.storage.getAlarm();
-        expect(backoffAlarm).not.toBeNull();
-        expect(backoffAlarm! - Date.now()).toBeGreaterThanOrEqual(50_000);
+        const alarm = await state.storage.getAlarm();
+        expect(alarm).not.toBeNull();
+        expect(alarm! - Date.now()).toBeGreaterThanOrEqual(50_000);
 
+        expect(await instance.mint(signRequest())).toEqual({ status: 'unavailable' });
+        expect(pending.length).toBeGreaterThan(0);
+        await Promise.all(pending);
+        expect(await state.storage.getAlarm()).toBe(alarm);
+        return alarm!;
+      } finally {
+        relaySpy.mockRestore();
+        waitUntilSpy.mockRestore();
+      }
+    });
+    // Backoff must also survive a DO restart (eviction/deploy) before another ceiling refusal.
+    await runInDurableObject(signer(), (_instance, state) => state.abort('test restart')).catch(
+      () => undefined
+    );
+    await runInDurableObject(signer(), async (instance, state) => {
+      const pending: Promise<unknown>[] = [];
+      const origWaitUntil = state.waitUntil.bind(state);
+      const waitUntilSpy = vi.spyOn(state, 'waitUntil').mockImplementation(promise => {
+        pending.push(promise);
+        origWaitUntil(promise);
+      });
+      try {
         expect(await instance.mint(signRequest())).toEqual({ status: 'unavailable' });
         expect(pending.length).toBeGreaterThan(0);
         await Promise.all(pending);
         expect(await state.storage.getAlarm()).toBe(backoffAlarm);
       } finally {
-        relaySpy.mockRestore();
         waitUntilSpy.mockRestore();
       }
     });

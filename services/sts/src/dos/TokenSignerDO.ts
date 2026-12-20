@@ -64,6 +64,8 @@ import { getTokenKeySetStub, getTokenSignerId, tokenSignerObjectName } from './s
 const KEY_RING_NAME = 'token-key-ring';
 /** Pruned-key tombstones live apart from the ring value, whose shape a rollback must still parse. */
 const KEY_TOMBSTONES_NAME = 'token-key-tombstones';
+/** Persisted relay retry backoff deadline so DO eviction/restart does not shorten failure backoff. */
+const RELAY_NEXT_AT_KEY = 'audit-relay-next-at';
 
 /** What STS asks the signer for, after its policy check allowed every listed token. */
 export type TokenSignRequest = {
@@ -183,15 +185,23 @@ export class TokenSignerDO extends DurableObject<Env> {
       this.#ring = ring;
     }
     this.#tombstones = readStoredTombstones(ctx.storage.kv.get(KEY_TOMBSTONES_NAME));
+    const storedRetryAt = ctx.storage.kv.get<number>(RELAY_NEXT_AT_KEY);
+    if (typeof storedRetryAt === 'number' && Number.isFinite(storedRetryAt)) {
+      this.#relayRetryAt = storedRetryAt;
+    }
     void ctx.blockConcurrencyWhile(async () => {
       await ensureSchemaVersion(ctx.storage, migrations.journal.entries.length, () =>
         migrate(drizzle(ctx.storage, { schema }), migrations)
       );
       const unrelayed = this.#audit.unrelayedCount();
       if (unrelayed > 0) {
-        const delay = unrelayed >= TokenSignerDO.maxUnrelayedRows ? 1_000 : RELAY_DELAY_MS;
+        const now = Date.now();
+        const base = now + (unrelayed >= TokenSignerDO.maxUnrelayedRows ? 1_000 : RELAY_DELAY_MS);
+        const activeRetry = this.#activeRelayRetryAt(now);
         try {
-          await this.#alarm.scheduleAt(Date.now() + delay);
+          await this.#alarm.scheduleAt(
+            activeRetry !== undefined ? Math.max(base, activeRetry) : base
+          );
         } catch (error) {
           console.warn('sts: relay alarm could not be set', { reason: errorName(error) });
         }
@@ -365,10 +375,8 @@ export class TokenSignerDO extends DurableObject<Env> {
       await this.#advanceIfDue();
       try {
         await this.#audit.relay(this.#stream);
-        this.#relayRetryAt = 0;
       } catch (error) {
         relayFailed = true;
-        this.#relayRetryAt = Date.now() + RELAY_RETRY_MS;
         console.warn('sts: token audit relay failed; rows stay for the next alarm', {
           reason: errorName(error),
         });
@@ -377,7 +385,16 @@ export class TokenSignerDO extends DurableObject<Env> {
     } finally {
       this.#servicingAlarm = false;
     }
-    await this.#scheduleAlarm(Date.now(), relayFailed, true);
+    const endNow = Date.now();
+    if (relayFailed) {
+      const retryAt = endNow + RELAY_RETRY_MS;
+      this.#relayRetryAt = retryAt;
+      this.ctx.storage.kv.put(RELAY_NEXT_AT_KEY, retryAt);
+    } else if (this.#relayRetryAt !== 0) {
+      this.#relayRetryAt = 0;
+      this.ctx.storage.kv.delete(RELAY_NEXT_AT_KEY);
+    }
+    await this.#scheduleAlarm(endNow, relayFailed, true);
   }
 
   #currentKey(): TokenKey {
@@ -500,6 +517,12 @@ export class TokenSignerDO extends DurableObject<Env> {
     this.#startKeySetNotification();
   }
 
+  #activeRelayRetryAt(now: number): number | undefined {
+    return this.#relayRetryAt > now && this.#relayRetryAt <= now + RELAY_RETRY_MS
+      ? this.#relayRetryAt
+      : undefined;
+  }
+
   /** Sets the relay alarm unless one is already due sooner or a relay retry backoff is active. */
   async #scheduleRelay(urgent = false): Promise<void> {
     // The running alarm will check the audit rows and choose the next wake with its relay result.
@@ -507,8 +530,9 @@ export class TokenSignerDO extends DurableObject<Env> {
     try {
       const now = Date.now();
       const target = now + (urgent ? 1_000 : RELAY_DELAY_MS);
+      const activeRetry = this.#activeRelayRetryAt(now);
       await this.#alarm.scheduleAt(
-        this.#relayRetryAt > now ? Math.max(target, this.#relayRetryAt) : target
+        activeRetry !== undefined ? Math.max(target, activeRetry) : target
       );
     } catch (error) {
       // The row is committed; the next mint or alarm relays it.
@@ -524,7 +548,12 @@ export class TokenSignerDO extends DurableObject<Env> {
    */
   async #scheduleAlarm(now: number, relayFailed: boolean, fromAlarm = false): Promise<void> {
     const ring = this.#ring;
-    const auditAt = this.#audit.nextAlarmAt(now, relayFailed);
+    const rawAuditAt = this.#audit.nextAlarmAt(now, relayFailed);
+    const activeRetry = relayFailed ? undefined : this.#activeRelayRetryAt(now);
+    const auditAt =
+      rawAuditAt !== null && activeRetry !== undefined
+        ? Math.max(rawAuditAt, activeRetry)
+        : rawAuditAt;
     const target = keyRingDueAt(ring, this.#config.revokedTokenKids, now, this.#tombstones);
     const at = Math.max(auditAt === null ? target : Math.min(target, auditAt), now + 1_000);
     if (fromAlarm) await this.#alarm.replaceAt(at);

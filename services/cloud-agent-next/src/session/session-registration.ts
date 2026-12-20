@@ -2823,17 +2823,24 @@ async function assertCreateIntentUnchanged(
     input.parentCloudAgentSessionId === ctx.cloudAgentAuthority.parentSessionId;
   // Deployed organization-scoped credentials used personal-default precedence.
   const orgScopedLegacy = isOrganizationScopedCredential(ctx);
-  if (scopedChild || orgScopedLegacy) {
+  // A scoped child can also carry an organization-scoped credential, so both
+  // pre-change resolutions must be compared.
+  const legacyOrigins: Array<string | undefined> = [];
+  if (scopedChild) legacyOrigins.push('cloud-agent');
+  if (orgScopedLegacy && !legacyOrigins.includes(input.options?.createdOnPlatform)) {
+    legacyOrigins.push(input.options?.createdOnPlatform);
+  }
+  for (const createdOnPlatform of legacyOrigins) {
     const legacyInput = await resolveEffectiveSessionConfiguration(
       { env: ctx.env, userId: ctx.userId },
       {
         ...input,
-        ...(scopedChild ? { options: { ...input.options, createdOnPlatform: 'cloud-agent' } } : {}),
+        ...(createdOnPlatform !== undefined || input.options !== undefined
+          ? { options: { ...input.options, createdOnPlatform } }
+          : {}),
         profile: { id: input.profile?.id, overrides: input.profile?.overrides },
       },
-      profileResolutionPolicyForSessionCreateOrigin(
-        scopedChild ? 'cloud-agent' : input.options?.createdOnPlatform
-      )
+      profileResolutionPolicyForSessionCreateOrigin(createdOnPlatform)
     );
     const legacyFingerprint = await sessionCreateIntentFingerprint(
       legacyInput,

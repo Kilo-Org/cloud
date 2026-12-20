@@ -11,7 +11,10 @@ import {
   bitbucketReviewTargetSchema,
   type BitbucketReviewTarget,
 } from '../../src/shared/bitbucket-review-target.js';
-import { isBitbucketCodeReviewSummaryBody } from '../../src/shared/bitbucket-review-summary.js';
+import {
+  BITBUCKET_SUMMARY_HEADING,
+  isBitbucketCodeReviewSummaryBody,
+} from '../../src/shared/bitbucket-review-summary.js';
 
 type FetchFunction = (url: string, init: RequestInit) => Promise<Response>;
 type DebugLogger = (event: string, fields?: Record<string, unknown>) => void;
@@ -1297,7 +1300,7 @@ async function updateComment(
   stdin: ReadableStream<Uint8Array>
 ): Promise<unknown> {
   const inputBody = await readCommentInput(stdin, parseUpdateInput, UPDATE_COMMENT_INPUT_HINT);
-  if (!inputBody.trimStart().startsWith('## Code Review Summary')) {
+  if (!inputBody.trimStart().startsWith(BITBUCKET_SUMMARY_HEADING)) {
     throw new CliError('summary_body_required', undefined, UPDATE_COMMENT_BODY_HINT);
   }
   const requestBody = serializeRequestBody({ content: { raw: inputBody } });

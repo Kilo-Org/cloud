@@ -118,6 +118,11 @@ export type {
   BitbucketWorkspaceWorkflowGrantMetadata,
 } from './bitbucket-workspace-access-token.js';
 export {
+  BITBUCKET_LEGACY_SUMMARY_MARKER,
+  BITBUCKET_SUMMARY_HEADING,
+  isBitbucketCodeReviewSummaryBody,
+} from './bitbucket-review-summary.js';
+export {
   GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
   GITLAB_OAUTH_CREDENTIAL_ENVELOPE_VERSION,
   GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME,

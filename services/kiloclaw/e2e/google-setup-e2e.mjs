@@ -176,39 +176,39 @@ void fetch(`${WORKER_URL}/api/platform/provision`, {
 }).catch(() => {});
 green('Provision request fired');
 
-let doReachable = false;
+let instanceId = '';
+let statusBefore = null;
 for (let i = 0; i < 60; i++) {
-  const { status } = await internalGet(`/api/platform/status?userId=${USER_ID}`);
-  if (status !== 404) {
-    doReachable = true;
-    break;
+  if (!instanceId) {
+    instanceId = sql(
+      `SELECT id FROM kiloclaw_instances WHERE user_id = '${USER_ID}' AND organization_id IS NULL AND destroyed_at IS NULL ORDER BY created_at LIMIT 1`
+    );
+  }
+  if (instanceId) {
+    const res = await internalGet(
+      `/api/platform/status?userId=${USER_ID}&instanceId=${encodeURIComponent(instanceId)}`
+    );
+    if (res.status === 200 && res.json?.sandboxId) {
+      statusBefore = res.json;
+      break;
+    }
   }
   await new Promise(r => setTimeout(r, 1000));
 }
 provisionController.abort();
-if (!doReachable) {
-  red('Instance DO never became reachable after 60s');
+if (!instanceId || !statusBefore) {
+  red('Active registry instance and DO status never became ready after 60s');
   cleanup();
   process.exit(1);
 }
-green('Instance DO reachable');
+green('Instance registry row and DO reachable');
 
-const { json: statusBefore } = await internalGet(`/api/platform/status?userId=${USER_ID}`);
-if (statusBefore?.googleConnected !== false) {
-  red('Expected googleConnected=false before test, got: ' + statusBefore?.googleConnected);
+if (statusBefore.googleConnected !== false) {
+  red('Expected googleConnected=false before test, got: ' + statusBefore.googleConnected);
   cleanup();
   process.exit(1);
 }
 green('googleConnected=false (baseline)');
-
-const instanceId = sql(
-  `SELECT id FROM kiloclaw_instances WHERE user_id = '${USER_ID}' AND organization_id IS NULL AND destroyed_at IS NULL ORDER BY created_at LIMIT 1`
-);
-if (!instanceId) {
-  red('No active registry instance for setup token');
-  cleanup();
-  process.exit(1);
-}
 
 const jwt = await new SignJWT({
   kiloUserId: USER_ID,

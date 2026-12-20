@@ -401,8 +401,8 @@ if (pushSetupOk) {
 console.log('');
 console.log('  Share this command with org members:');
 console.log('');
-console.log('  docker pull ghcr.io/kilo-org/google-setup:latest');
-console.log('  docker run -it --network host ghcr.io/kilo-org/google-setup \\');
+console.log('  docker pull ghcr.io/kilo-org/google-setup:v2');
+console.log('  docker run -it --network host ghcr.io/kilo-org/google-setup:v2 \\');
 console.log('    --token=<THEIR_TOKEN> \\');
 console.log(`    --client-id="${clientId}" \\`);
 console.log(`    --client-secret="${clientSecret}" \\`);

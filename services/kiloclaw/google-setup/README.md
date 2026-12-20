@@ -70,8 +70,11 @@ docker run -it --network host ghcr.io/kilo-org/google-setup \
 The image is hosted on GitHub Container Registry at `ghcr.io/kilo-org/google-setup`.
 
 Publish the Web-sealed setup image as `:v2` after the Web upload route and Worker
-write guard are deployed. Leave `:latest` on the legacy image until Web switches
-both generated setup commands to `:v2`, scoped tokens, and the deployment's app URL.
+write guard are deployed, then enable `KILOCLAW_GOOGLE_SETUP_KMS_CUTOVER=1` on
+`apps/web` to switch generated setup commands atomically to `:v2`, scoped
+`kiloclaw-google-setup` tokens, and the deployment's `APP_URL`. Development
+(`NODE_ENV=development`) already uses `:dev` with the scoped token and `APP_URL`.
+Leave `:latest` on the legacy image until the cutover is complete.
 
 ### Prerequisites
 

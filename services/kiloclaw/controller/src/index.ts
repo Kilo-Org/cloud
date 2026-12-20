@@ -538,14 +538,17 @@ export async function startController(env: NodeJS.ProcessEnv = process.env): Pro
     clearComposioCliEnv(env as Record<string, string | undefined>);
   }
 
+  let gogInstallFailed = false;
   try {
     writeGogCredentials(env as Record<string, string | undefined>);
   } catch {
+    gogInstallFailed = true;
     console.error('[gog] Failed to install config archive');
   }
 
-  try {
-    const migrationResult = await migrateLegacyGoogleCredentialsToBroker({
+  if (!gogInstallFailed) {
+    try {
+      const migrationResult = await migrateLegacyGoogleCredentialsToBroker({
       apiKey: env.KILOCODE_API_KEY ?? '',
       gatewayToken: config.expectedToken,
       sandboxId: env.KILOCLAW_SANDBOX_ID ?? '',
@@ -578,7 +581,8 @@ export async function startController(env: NodeJS.ProcessEnv = process.env): Pro
     legacyGoogleMigration.reason = 'migration_exception';
     process.env.KILOCLAW_GOOGLE_LEGACY_MIGRATION_FAILED = '1';
     process.env.KILOCLAW_GOOGLE_LEGACY_MIGRATION_REASON = 'migration_exception';
-    console.error('[gog] Legacy Google migration failed:', err);
+      console.error('[gog] Legacy Google migration failed:', err);
+    }
   }
 
   try {
@@ -594,7 +598,7 @@ export async function startController(env: NodeJS.ProcessEnv = process.env): Pro
   try {
     await supervisor.start();
     pc.start();
-    if (gmailWatchSupervisor && googleAccountEmail) {
+    if (!gogInstallFailed && gmailWatchSupervisor && googleAccountEmail) {
       await gmailWatchSupervisor.start();
       startWatchRenewal(googleAccountEmail);
       console.log('[controller] Gmail watch process started');

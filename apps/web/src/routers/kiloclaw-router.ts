@@ -9,7 +9,11 @@ import {
   createTRPCRouter,
   UpstreamApiError,
 } from '@kilocode/web-shared/lib/trpc/init';
-import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
+import {
+  generateApiToken,
+  generateKiloClawGoogleSetupToken,
+  TOKEN_EXPIRY,
+} from '@/lib/auth/kilo-token-signing';
 import { KiloClawInternalClient, KiloClawApiError } from '@/lib/kiloclaw/kiloclaw-internal-client';
 import {
   AgentIdSchema,
@@ -4135,26 +4139,34 @@ export const kiloclawRouter = createTRPCRouter({
   }),
 
   getGoogleSetupCommand: clawAccessProcedure.query(async ({ ctx }) => {
-    const token = await generateApiToken(
-      ctx.user,
-      { deviceSessionId: ctx.deviceSessionId },
-      { expiresIn: TOKEN_EXPIRY.oneHour }
-    );
     const isDev = process.env.NODE_ENV === 'development';
-    const imageTag = isDev ? ':dev' : ':latest';
+    const instance = await getActiveInstance(ctx.user.id);
+    const useKmsSetup =
+      instance !== null && (isDev || process.env.KILOCLAW_GOOGLE_SETUP_KMS_CUTOVER === '1');
+    const token = useKmsSetup
+      ? await generateKiloClawGoogleSetupToken(ctx.user, {
+          deviceSessionId: ctx.deviceSessionId,
+          instanceId: instance.id,
+        })
+      : await generateApiToken(
+          ctx.user,
+          { deviceSessionId: ctx.deviceSessionId },
+          { expiresIn: TOKEN_EXPIRY.oneHour }
+        );
+    const imageTag = useKmsSetup ? (isDev ? ':dev' : ':v2') : ':latest';
     const workerFlag = isDev
       ? ` --worker-url=${process.env.KILOCLAW_API_URL ?? 'http://localhost:8795'}`
       : '';
+    const appFlag = useKmsSetup && APP_URL !== 'https://app.kilo.ai' ? ` --app-url=${APP_URL}` : '';
     const gmailPushFlag =
       isDev && process.env.GMAIL_PUSH_WORKER_URL
         ? ` --gmail-push-worker-url=${process.env.GMAIL_PUSH_WORKER_URL}`
         : '';
-    const instance = await getActiveInstance(ctx.user.id);
-    const iid = workerInstanceId(instance);
+    const iid = useKmsSetup ? instance.id : workerInstanceId(instance);
     const instanceFlag = iid ? ` --instance-id=${iid}` : '';
     const imageUrl = `ghcr.io/kilo-org/google-setup${imageTag}`;
     return {
-      command: `docker pull ${imageUrl} ; docker run -it --network host ${imageUrl} --token="${token}"${instanceFlag}${workerFlag}${gmailPushFlag}`,
+      command: `docker pull ${imageUrl} ; docker run -it --network host ${imageUrl} --token="${token}"${instanceFlag}${workerFlag}${appFlag}${gmailPushFlag}`,
     };
   }),
 

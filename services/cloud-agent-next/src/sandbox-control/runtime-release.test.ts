@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import { renderRuntimeBootstrap } from './runtime-bootstrap.js';
+import { RUNTIME_BUN_PATH } from '../shared/runtime-distribution.js';
 import {
   RUNTIME_DESCRIPTOR_MAX_BYTES,
   serializeRuntimeRelease,
@@ -149,6 +150,9 @@ describe('runtime release descriptor', () => {
     expect(script).toContain('diag=$preflight_out');
     expect(script).not.toContain('.setup.diagnostic');
     expect(script).toContain('stage=install');
+    expect(script).toContain('spawnSync(C.bunPath,');
+    expect(script).not.toContain("spawnSync('/usr/local/bin/bun'");
+    expect(script).toContain(`"bunPath":${JSON.stringify(RUNTIME_BUN_PATH)}`);
     for (const argument of command.argv)
       expect(new TextEncoder().encode(argument).byteLength).toBeLessThan(128 * 1024);
     const syntax = spawnSync('/bin/sh', ['-n'], { input: script, encoding: 'utf8' });

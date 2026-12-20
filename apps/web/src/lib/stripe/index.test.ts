@@ -5141,6 +5141,11 @@ describe('handleUpdateSeatCount organization Kilo Pass service fee', () => {
     jest.spyOn(client.invoices, 'pay').mockResolvedValue({
       ...draftInvoice(),
       status: 'paid',
+      parent: {
+        type: 'subscription_details',
+        quote_details: null,
+        subscription_details: { subscription: subscriptionId },
+      },
     } as never);
 
     await handleUpdateSeatCount(subscriptionId, 10, 5, {
@@ -5199,7 +5204,7 @@ describe('handleUpdateSeatCount organization Kilo Pass service fee', () => {
       chargedFeeMinor: 150,
       outcome: 'charged',
     });
-    expect(retrieve).toHaveBeenCalled();
+    expect(retrieve).toHaveBeenCalledTimes(1);
     expect(finalize).toHaveBeenCalled();
   });
 

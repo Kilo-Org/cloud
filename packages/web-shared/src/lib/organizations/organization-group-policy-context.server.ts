@@ -65,6 +65,17 @@ export async function getOrganizationGroupPolicyContext(params: {
       throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
     }
   }
+  // Open the same repeatable-read, read-only transaction the multi-query
+  // version used. The single statement below is the snapshot, but keeping the
+  // transaction preserves the isolation/flush semantics callers (and the
+  // replica-lag tests that swap `readDb.select`) relied on: a fresh snapshot
+  // on `fromDb`, rather than whatever client `select` happens to resolve to.
+  if (!params.tx) {
+    return await (params.fromDb ?? db).transaction(
+      async tx => await getOrganizationGroupPolicyContext({ ...params, tx }),
+      { isolationLevel: 'repeatable read', accessMode: 'read only' }
+    );
+  }
 
   const memberSubject = params.subject.type === 'member' ? params.subject : null;
   const organizationCondition = params.organization

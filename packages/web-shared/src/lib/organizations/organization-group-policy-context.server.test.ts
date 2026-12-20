@@ -55,6 +55,15 @@ function useRows(client: MockClient, rows: readonly Record<string, unknown>[]) {
   return query;
 }
 
+function useTransactionRows(client: MockClient, rows: readonly Record<string, unknown>[]) {
+  const tx = { select: jest.fn(), transaction: jest.fn() } as unknown as MockClient;
+  const query = useRows(tx, rows);
+  client.transaction.mockImplementation(
+    async (callback: (txClient: unknown) => Promise<unknown>) => await callback(tx)
+  );
+  return { tx, query };
+}
+
 async function expectTrpcError(promise: Promise<unknown>, code: string, message: string) {
   await expect(promise).rejects.toMatchObject({ code, message });
 }
@@ -64,8 +73,8 @@ describe('getOrganizationGroupPolicyContext', () => {
     jest.clearAllMocks();
   });
 
-  it('reads the whole context in one snapshot query on the primary database', async () => {
-    const query = useRows(primary, [
+  it('reads the whole context in one snapshot query in a primary repeatable-read transaction', async () => {
+    const { tx, query } = useTransactionRows(primary, [
       snapshot(),
       snapshot({
         groupId: '00000000-0000-0000-0000-000000000003',
@@ -78,10 +87,15 @@ describe('getOrganizationGroupPolicyContext', () => {
       subject: { type: 'member', kiloUserId: userId },
     });
 
-    expect(primary.select).toHaveBeenCalledTimes(1);
+    expect(primary.transaction).toHaveBeenCalledTimes(1);
+    expect(primary.transaction).toHaveBeenCalledWith(expect.any(Function), {
+      isolationLevel: 'repeatable read',
+      accessMode: 'read only',
+    });
+    expect(tx.select).toHaveBeenCalledTimes(1);
+    expect(primary.select).not.toHaveBeenCalled();
     expect(query.from).toHaveBeenCalledTimes(1);
     expect(query.leftJoin).toHaveBeenCalledTimes(5);
-    expect(primary.transaction).not.toHaveBeenCalled();
     expect(replica.select).not.toHaveBeenCalled();
     expect(replica.transaction).not.toHaveBeenCalled();
     expect(context).toEqual({
@@ -123,7 +137,9 @@ describe('getOrganizationGroupPolicyContext', () => {
   });
 
   it('uses fromDb when no transaction is provided', async () => {
-    useRows(replica, [snapshot({ membershipUserId: null, groupId: null })]);
+    const { tx } = useTransactionRows(replica, [
+      snapshot({ membershipUserId: null, groupId: null }),
+    ]);
 
     await getOrganizationGroupPolicyContext({
       organizationId,
@@ -131,12 +147,15 @@ describe('getOrganizationGroupPolicyContext', () => {
       fromDb: replica as never,
     });
 
-    expect(replica.select).toHaveBeenCalledTimes(1);
+    expect(replica.transaction).toHaveBeenCalledTimes(1);
+    expect(tx.select).toHaveBeenCalledTimes(1);
+    expect(replica.select).not.toHaveBeenCalled();
     expect(primary.select).not.toHaveBeenCalled();
+    expect(primary.transaction).not.toHaveBeenCalled();
   });
 
   it('returns canonical defaults and no groups without a settings row', async () => {
-    useRows(primary, [
+    useTransactionRows(primary, [
       snapshot({
         settings: null,
         membershipUserId: null,
@@ -156,7 +175,9 @@ describe('getOrganizationGroupPolicyContext', () => {
   });
 
   it('allows an authorized non-member to read organization-level policy without groups', async () => {
-    useRows(primary, [snapshot({ membershipUserId: null, groupId: null, groupPolicies: null })]);
+    useTransactionRows(primary, [
+      snapshot({ membershipUserId: null, groupId: null, groupPolicies: null }),
+    ]);
 
     const context = await getOrganizationGroupPolicyContext({
       organizationId,
@@ -169,7 +190,7 @@ describe('getOrganizationGroupPolicyContext', () => {
   });
 
   it('rejects a non-member without allowNonMember', async () => {
-    useRows(primary, [snapshot({ membershipUserId: null, groupId: null })]);
+    useTransactionRows(primary, [snapshot({ membershipUserId: null, groupId: null })]);
 
     await expectTrpcError(
       getOrganizationGroupPolicyContext({
@@ -182,7 +203,7 @@ describe('getOrganizationGroupPolicyContext', () => {
   });
 
   it('fails closed when the organization is missing or soft-deleted', async () => {
-    useRows(primary, [snapshot({ organization: null, membershipUserId: null })]);
+    useTransactionRows(primary, [snapshot({ organization: null, membershipUserId: null })]);
 
     await expectTrpcError(
       getOrganizationGroupPolicyContext({
@@ -215,6 +236,8 @@ describe('getOrganizationGroupPolicyContext', () => {
     );
 
     expect(primary.select).not.toHaveBeenCalled();
+    expect(primary.transaction).not.toHaveBeenCalled();
     expect(replica.select).not.toHaveBeenCalled();
+    expect(replica.transaction).not.toHaveBeenCalled();
   });
 });

@@ -48,13 +48,26 @@ const membership = vi.hoisted(() => ({
 
 const router = vi.hoisted(() => ({ back: vi.fn(), push: vi.fn(), replace: vi.fn() }));
 const openExternal = vi.hoisted(() => vi.fn());
+const guardrails = vi.hoisted(() => ({
+  data: null as Record<string, unknown> | null,
+  isError: false,
+  isFetching: false,
+  isPending: false,
+}));
 
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
+  isMoneyRole: () => true,
   useOrgBoundary: () => boundary,
   useOrgWithMembers: () => membership,
 }));
 vi.mock('@/lib/hooks/use-org-settings-queries', () => ({
-  useOrgGuardrails: () => ({ isPending: false, isError: false, data: null }),
+  useOrgGuardrails: () => ({
+    data: guardrails.data,
+    isError: guardrails.isError,
+    isFetching: guardrails.isFetching,
+    isPending: guardrails.isPending,
+    refetch: vi.fn(),
+  }),
   useSaveOrgGuardrails: () => ({ mutateAsync: vi.fn() }),
 }));
 vi.mock('expo-router', () => ({ useRouter: () => router }));
@@ -105,8 +118,14 @@ vi.mock('@/components/organization/organization-boundary', () => ({
 vi.mock('@/components/organization/permission-denied', () => ({
   PermissionDenied: 'PermissionDenied',
 }));
+vi.mock('@/components/organization/guardrails-form', () => ({
+  GuardrailsForm: 'GuardrailsForm',
+}));
 vi.mock('@/components/organization/guardrails-input-section', () => ({
   InputGuardrailsSection: 'InputGuardrailsSection',
+}));
+vi.mock('@/components/organization/mcp-skill-guardrails-section', () => ({
+  McpSkillGuardrailsSection: 'McpSkillGuardrailsSection',
 }));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
 vi.mock('@/components/screen-header', () => ({
@@ -155,6 +174,10 @@ beforeEach(() => {
   boundary.isResolving = false;
   membership.data = null;
   membership.isError = false;
+  guardrails.data = null;
+  guardrails.isError = false;
+  guardrails.isFetching = false;
+  guardrails.isPending = false;
   openExternal.mockReset();
 });
 
@@ -227,6 +250,28 @@ describe('OrganizationGuardrailsScreen not-enabled state', () => {
     expect(
       renderer.root.findAll(node => String(node.type) === 'OrganizationBoundary')
     ).toHaveLength(1);
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+});
+
+describe('OrganizationGuardrailsScreen MCP guardrails', () => {
+  it('renders the MCP and skill guardrails section for an enabled organization', async () => {
+    membership.data = { settings: { kilo_encrypt: true } };
+    guardrails.data = {};
+
+    const { renderer } = await renderWithProviders(createElement(OrganizationGuardrailsScreen));
+    await waitFor(
+      () =>
+        renderer.root.findAll(node => String(node.type) === 'McpSkillGuardrailsSection').length ===
+        1
+    );
+    const section = renderer.root.find(node => String(node.type) === 'McpSkillGuardrailsSection');
+
+    expect(section.props.organizationId).toBe('org-1');
+    expect(renderer.root.findAll(node => String(node.type) === 'GuardrailsForm')).toHaveLength(1);
 
     act(() => {
       renderer.unmount();

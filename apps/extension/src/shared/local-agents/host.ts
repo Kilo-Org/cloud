@@ -1,6 +1,6 @@
 /* eslint-disable import/max-dependencies, max-lines, typescript-eslint/consistent-type-definitions -- One coordinator owns the settings watch, pairing watcher, transports, registry, and status; splitting it would spread a single state machine across modules. AGENTS.md prefers type over interface. */
-import { z } from 'zod';
 import { storage as extensionStorage } from '#imports';
+import { isTrustedExtensionSender } from '../extension-sender';
 import { createSerialAsyncChain } from '../serial-async-chain';
 import {
   LOCAL_AGENTS_WATCHDOG_ALARM,
@@ -140,20 +140,6 @@ export type LocalAgentGlobalScope = {
   tabGroups?: unknown;
   tabs?: LocalAgentTabsApi;
   webRequest?: unknown;
-};
-
-const senderSchema = z.object({ id: z.string().optional(), url: z.string().optional() });
-
-const isTrustedPanelSender = (sender: unknown, runtimeId: string | undefined): boolean => {
-  const parsed = senderSchema.safeParse(sender);
-
-  if (!parsed.success || runtimeId === undefined || parsed.data.id !== runtimeId) {
-    return false;
-  }
-
-  const url = parsed.data.url ?? '';
-
-  return url.startsWith('chrome-extension://') || url.startsWith('moz-extension://');
 };
 
 /** Enough of an unexpected error's own text to say what failed, without a page's worth of it. */
@@ -1020,7 +1006,7 @@ export const startLocalAgentsHost = (
   });
 
   runtime?.onMessage?.addListener((message, sender, sendResponse) => {
-    if (!isTrustedPanelSender(sender, runtime?.id)) {
+    if (!isTrustedExtensionSender(sender, runtime?.id)) {
       return;
     }
 

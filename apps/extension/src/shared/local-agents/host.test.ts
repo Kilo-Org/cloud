@@ -976,7 +976,46 @@ describe('local agents host over a loopback endpoint', () => {
 
     expect(returned).toBeUndefined();
     expect(sendResponse).not.toHaveBeenCalled();
+
+    const originSendResponse = vi.fn();
+    const originReturned = harness.listeners.message?.(
+      { kind: 'stop_all', type: LOCAL_AGENTS_COMMAND_MESSAGE },
+      { id: EXTENSION_ID, origin: 'https://evil.example' },
+      originSendResponse
+    );
+
+    expect(originReturned).toBeUndefined();
+    expect(originSendResponse).not.toHaveBeenCalled();
     host.stop();
+  });
+
+  it('accepts panel commands from Chrome and Firefox extension-page senders identified by origin or url', async () => {
+    const senders = [
+      { origin: `chrome-extension://${EXTENSION_ID}/sidepanel.html`, id: EXTENSION_ID },
+      { id: EXTENSION_ID, url: `chrome-extension://${EXTENSION_ID}/sidepanel.html` },
+      { origin: `moz-extension://${EXTENSION_ID}/sidepanel.html`, id: EXTENSION_ID },
+      { id: EXTENSION_ID, url: `moz-extension://${EXTENSION_ID}/sidepanel.html` },
+    ];
+
+    for (const sender of senders) {
+      const harness = createHarness();
+      harness.storage.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: false });
+      const host = startHost(harness);
+      await host.ready;
+
+      const sendResponse = vi.fn();
+      const returned = harness.listeners.message?.(
+        { kind: 'stop_all', type: LOCAL_AGENTS_COMMAND_MESSAGE },
+        sender,
+        sendResponse
+      );
+
+      expect(returned).toBe(true);
+      await vi.waitFor(() => {
+        expect(sendResponse).toHaveBeenCalledWith({ ok: true });
+      });
+      host.stop();
+    }
   });
 
   it('reports the native host as missing until a CLI installs it', async () => {

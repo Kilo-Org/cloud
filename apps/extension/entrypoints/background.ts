@@ -1,6 +1,5 @@
 /* eslint-disable import/max-dependencies, max-lines */
 import { storage } from '#imports';
-import { z } from 'zod';
 import { buildPendingMemoryDraft } from '@/src/shared/agent-memories';
 import { savePendingAgentMemoryDraft } from '@/src/shared/agent-memories-storage';
 import { startDownloadHold } from '@/src/shared/browser-download-hold-host';
@@ -15,6 +14,7 @@ import {
   createStorageSessionLeasePersistence,
   createTabLeaseRegistry,
 } from '@/src/shared/browser-tab-leases';
+import { isTrustedExtensionSender } from '@/src/shared/extension-sender';
 import { createRuntimeBrowserBridge } from '@/src/shared/local-agents/browser-bridge';
 import { readLocalAgentsHostApis, startLocalAgentsHost } from '@/src/shared/local-agents/host';
 import {
@@ -101,44 +101,6 @@ const profileDownloadHold = startDownloadHold({
   // `storage` is the whole area multiplexer; the record's key selects `session:`.
   sessionStorage: () => storage,
 });
-
-/*
- * Trust boundary for the eval/debugger message path. Today only the extension's own pages (the
- * side panel) can reach this listener — there is no externally_connectable and no content script.
- * Accept only same-extension senders whose origin is an extension page, so adding a content script
- * later can't silently widen access to the dangerous eval path: a content script shares the
- * extension `id` but reports the host page's web origin, while an extension page reports an
- * extension-scheme origin (`chrome-extension://` on Chrome, `moz-extension://` on Firefox).
- */
-const extensionSchemeSchema = z
-  .string()
-  .refine(value => value.startsWith('chrome-extension://') || value.startsWith('moz-extension://'));
-
-const isExtensionScheme = (value: unknown): boolean =>
-  extensionSchemeSchema.safeParse(value).success;
-
-const extensionSenderSchema = z.object({
-  id: z.string().optional(),
-  origin: z.unknown().optional(),
-  url: z.unknown().optional(),
-});
-
-const isTrustedExtensionSender = (sender: unknown, runtimeId: string | undefined): boolean => {
-  if (runtimeId === undefined) {
-    return false;
-  }
-
-  const parsed = extensionSenderSchema.safeParse(sender);
-
-  if (!parsed.success) {
-    return false;
-  }
-
-  const { id, origin, url } = parsed.data;
-
-  // Same-extension is already pinned by `id === runtimeId`, so origin only separates an extension page from a content script.
-  return id === runtimeId && (isExtensionScheme(origin) || isExtensionScheme(url));
-};
 
 /*
  * One browser runtime per tabs API — in the browser, the one `chrome.tabs`

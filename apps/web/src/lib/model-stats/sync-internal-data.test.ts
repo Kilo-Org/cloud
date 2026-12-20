@@ -90,7 +90,7 @@ describe('syncInternalUsageStats with PostgreSQL', () => {
     expect(new Date(stored.updatedAt).getTime()).toBeGreaterThan(new Date(oldUpdatedAt).getTime());
   });
 
-  it('handles prototype-related PostHog keys without pollution or crashing', async () => {
+  it('handles reserved and unrecognized PostHog keys without corrupting shared state', async () => {
     await insertTestModelStats({ openrouterId, updatedAt: oldUpdatedAt, chartData: {} });
 
     mockPosthogQuery.mockImplementation(async name => {
@@ -146,5 +146,39 @@ describe('syncInternalUsageStats with PostgreSQL', () => {
       code: 2,
       lastUpdated: expect.any(String),
     });
+  });
+
+  it('persists token totals for models only seen under unlisted modes', async () => {
+    await insertTestModelStats({ openrouterId, updatedAt: oldUpdatedAt, chartData: {} });
+
+    mockPosthogQuery.mockImplementation(async name => {
+      if (name === 'sync-model-stats-internal') {
+        return {
+          status: 'ok',
+          body: {
+            results: [['plan', 1, normalizedName, 75]],
+          },
+        };
+      }
+      if (name === 'sync-model-stats-weekly-tokens') {
+        return {
+          status: 'ok',
+          body: {
+            results: [],
+          },
+        };
+      }
+      throw new Error(`Unexpected PostHog query: ${name}`);
+    });
+
+    await syncInternalUsageStats();
+
+    const [stored] = await db
+      .select()
+      .from(modelStats)
+      .where(eq(modelStats.openrouterId, openrouterId));
+    if (!stored) throw new Error('Expected stored model stats');
+    const chartData = stored.chartData as unknown as Record<string, unknown>;
+    expect(chartData).toEqual({ last7DaysTokens: 75 });
   });
 });

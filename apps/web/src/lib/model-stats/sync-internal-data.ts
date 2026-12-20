@@ -113,14 +113,16 @@ limit 100000
 
   console.log(`[sync-internal-data] Processed rankings for ${modelRankings.size} unique models`);
 
-  // Build the chart data updates object
+  // Build the chart data updates object for every model with a token total,
+  // including models that only appear under modes without a ranking slot.
   const lastUpdated = new Date().toISOString();
   const chartDataUpdates = new Map<string, ChartDataUpdate>();
 
-  for (const [normalizedModelName, rankings] of modelRankings) {
+  for (const [normalizedModelName, last7DaysTokens] of modelTokens) {
+    const rankings = modelRankings.get(normalizedModelName);
     chartDataUpdates.set(normalizedModelName, {
-      modeRankings: { ...rankings, lastUpdated },
-      last7DaysTokens: modelTokens.get(normalizedModelName) ?? 0,
+      ...(rankings ? { modeRankings: { ...rankings, lastUpdated } } : {}),
+      last7DaysTokens,
     });
   }
 

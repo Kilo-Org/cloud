@@ -1,4 +1,5 @@
-import { useQuery, type UseQueryResult } from '@tanstack/react-query';
+import { useEffect, useRef } from 'react';
+import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { useUtsBrowserStatus } from '@/components/auth/uts-browser-status-context';
 import type { ClientUser } from '@/lib/user/client-user';
 
@@ -56,6 +57,7 @@ async function fetchUser(init?: RequestInit): Promise<ClientUser | null> {
 
 export function useUser(viewerAttempt?: string | null) {
   const uts = useUtsBrowserStatus();
+  const queryClient = useQueryClient();
   const explicit = viewerAttempt !== undefined;
   // A bare useUser() inside UtsSessionProvider follows the provider's browser session
   // instead of owning a separate ['user'] cache entry. External callers (including the
@@ -65,6 +67,10 @@ export function useUser(viewerAttempt?: string | null) {
   // While the session check has not settled, a bare UTS caller may still read the
   // SSR seed from ['user'] without ever fetching it. Once retired, the seed is ignored.
   const seedReadOnly = active && attempt === null;
+  const identityReset = active ? (uts.identityReset ?? 0) : 0;
+  const viewerRetained = active ? (uts.viewerRetained ?? true) : true;
+  const utsStatus = uts?.status;
+  const retainedViewer = useRef<{ user: ClientUser; identityReset: number } | null>(null);
 
   const query = useQuery({
     queryKey:
@@ -77,19 +83,69 @@ export function useUser(viewerAttempt?: string | null) {
         : fetchUser({ signal: context.signal, cache: 'no-store' }),
   });
 
-  if (!active) return query;
+  const querySettled = attempt !== null && !query.isPending && query.fetchStatus !== 'fetching';
 
-  if (attempt !== null) {
-    return query;
-  }
+  useEffect(() => {
+    if (!active || utsStatus !== 'authenticated' || !viewerRetained) {
+      retainedViewer.current = null;
+      return;
+    }
+    if (retainedViewer.current !== null && retainedViewer.current.identityReset !== identityReset) {
+      retainedViewer.current = null;
+    }
+    if (attempt === null) return;
+    if (query.data !== undefined) {
+      retainedViewer.current = query.data === null ? null : { user: query.data, identityReset };
+    } else if (querySettled) {
+      retainedViewer.current = null;
+    }
+  }, [active, attempt, identityReset, query.data, querySettled, utsStatus, viewerRetained]);
+
+  if (!active) return query;
 
   if (uts.status === 'unauthenticated') {
     return withDerivedState(query, { status: 'success', data: null });
   }
 
-  const seedVisible = uts.checkSettled === false && uts.seedRetired !== true;
-  if (seedVisible && query.data !== undefined) {
+  // The seed stays visible while the first signed-in session check settles and until the
+  // viewer read it triggers answers; once retired, only resolved viewer data or the
+  // unauthenticated result above can surface.
+  const seedVisible =
+    uts.seedRetired !== true &&
+    (uts.checkSettled === false || (uts.status === 'authenticated' && viewerRetained));
+  const seedData = seedVisible ? queryClient.getQueryData<ClientUser | null>(['user']) : undefined;
+  const retained =
+    uts.status === 'authenticated' &&
+    viewerRetained &&
+    retainedViewer.current !== null &&
+    retainedViewer.current.identityReset === identityReset
+      ? retainedViewer.current.user
+      : undefined;
+
+  if (attempt !== null) {
+    if (query.data !== undefined) {
+      return query;
+    }
+    // A fresh viewer attempt replaces its query entry, and a session revalidation clears the
+    // attempt while the check is in flight. Both are non-sign-out transitions: keep the last
+    // resolved identity (or the still-visible SSR seed) instead of flashing a loading state.
+    if (query.isPending || query.fetchStatus === 'fetching') {
+      if (retained !== undefined) {
+        return withDerivedState(query, { status: 'success', data: retained });
+      }
+      if (seedData !== undefined) {
+        return withDerivedState(query, { status: 'success', data: seedData });
+      }
+    }
     return query;
+  }
+
+  if (retained !== undefined) {
+    return withDerivedState(query, { status: 'success', data: retained });
+  }
+
+  if (seedVisible && seedData !== undefined) {
+    return withDerivedState(query, { status: 'success', data: seedData });
   }
 
   return withDerivedState(query, { status: 'pending', data: undefined });

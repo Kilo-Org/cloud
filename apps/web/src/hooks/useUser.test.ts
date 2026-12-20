@@ -49,6 +49,8 @@ function activeStatus(overrides: Partial<UtsBrowserStatus> = {}): UtsBrowserStat
     viewerAttempt: null,
     checkSettled: false,
     seedRetired: false,
+    viewerRetained: true,
+    identityReset: 0,
     ...overrides,
   };
 }
@@ -131,7 +133,7 @@ describe('useUser', () => {
     dom = undefined;
   });
 
-  function answerWith(response: () => Response) {
+  function answerWith(response: () => Response | Promise<Response>) {
     requests = [];
     mockFetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       requests.push({ input, init });
@@ -176,14 +178,18 @@ describe('useUser', () => {
     if (options.seed !== undefined) queryClient.setQueryData(['user'], options.seed);
     client = queryClient;
     root = createRoot(dom.container);
-    const probeElement = createElement(Probe, { attempt: options.attempt });
-    const content =
-      status === null
-        ? probeElement
-        : createElement(UtsBrowserStatusContext.Provider, { value: status }, probeElement);
-    await act(async () => {
-      root?.render(createElement(QueryClientProvider, { client: queryClient }, content));
-    });
+    const renderStatus = async (nextStatus: UtsBrowserStatus | null) => {
+      const probeElement = createElement(Probe, { attempt: options.attempt });
+      const content =
+        nextStatus === null
+          ? probeElement
+          : createElement(UtsBrowserStatusContext.Provider, { value: nextStatus }, probeElement);
+      await act(async () => {
+        root?.render(createElement(QueryClientProvider, { client: queryClient }, content));
+      });
+    };
+    await renderStatus(status);
+    return renderStatus;
   }
 
   test('bare useUser inside UTS shares the session-scoped viewer query and ignores the SSR seed', async () => {
@@ -306,6 +312,225 @@ describe('useUser', () => {
       text: 'none',
     });
     expect(requests).toHaveLength(0);
+  });
+
+  test('keeps the SSR seed visible while the first signed-in viewer read is pending', async () => {
+    dom = installDom();
+    const viewerRead = Promise.withResolvers<Response>();
+    answerWith(() => viewerRead.promise);
+    await render(
+      activeStatus({
+        status: 'authenticated',
+        viewerAttempt: 'attempt-1',
+        checkSettled: true,
+        seedRetired: false,
+      }),
+      { seed: seedUser }
+    );
+
+    expect(probe()).toMatchObject({
+      state: 'user',
+      loading: 'false',
+      status: 'success',
+      text: 'seed@example.com',
+    });
+    expect(requests).toHaveLength(1);
+
+    await act(async () => {
+      viewerRead.resolve(Response.json(viewerUser));
+      await jest.advanceTimersByTimeAsync(5);
+    });
+    await settle(() => probe().text === 'viewer@example.com', 'the viewer answer');
+    expect(probe()).toMatchObject({ state: 'user', loading: 'false' });
+  });
+
+  test('retains the resolved viewer across revalidation and clears on an identity reset', async () => {
+    dom = installDom();
+    const secondRead = Promise.withResolvers<Response>();
+    let reads = 0;
+    requests = [];
+    mockFetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      requests.push({ input, init });
+      reads += 1;
+      return reads === 1 ? Response.json(viewerUser) : secondRead.promise;
+    });
+    const update = await render(
+      activeStatus({
+        status: 'authenticated',
+        viewerAttempt: 'attempt-1',
+        checkSettled: true,
+        seedRetired: true,
+      })
+    );
+    await settle(() => probe().text === 'viewer@example.com', 'the first viewer answer');
+
+    await update(
+      activeStatus({
+        status: 'authenticated',
+        viewerAttempt: null,
+        checkSettled: true,
+        seedRetired: true,
+      })
+    );
+    expect(probe()).toMatchObject({
+      state: 'user',
+      loading: 'false',
+      text: 'viewer@example.com',
+    });
+
+    await update(
+      activeStatus({
+        status: 'authenticated',
+        viewerAttempt: 'attempt-2',
+        checkSettled: true,
+        seedRetired: true,
+      })
+    );
+    expect(probe()).toMatchObject({
+      state: 'user',
+      loading: 'false',
+      text: 'viewer@example.com',
+    });
+    expect(requests).toHaveLength(2);
+
+    await update(
+      activeStatus({
+        status: 'authenticated',
+        viewerAttempt: null,
+        checkSettled: true,
+        seedRetired: true,
+        identityReset: 1,
+      })
+    );
+    expect(probe()).toMatchObject({ state: 'undefined', loading: 'true', text: 'none' });
+  });
+
+  test('withholds viewer data when a stale check answers without signaling signed_in', async () => {
+    dom = installDom();
+    answerWith(() => Response.json(viewerUser));
+    const update = await render(
+      activeStatus({
+        status: 'authenticated',
+        viewerAttempt: 'attempt-1',
+        checkSettled: true,
+        seedRetired: true,
+      })
+    );
+    await settle(() => probe().text === 'viewer@example.com', 'the viewer answer');
+
+    await update(
+      activeStatus({
+        status: 'authenticated',
+        viewerAttempt: null,
+        checkSettled: true,
+        seedRetired: true,
+        viewerRetained: false,
+      })
+    );
+    expect(probe()).toMatchObject({
+      state: 'undefined',
+      loading: 'true',
+      status: 'pending',
+      text: 'none',
+    });
+
+    await update(
+      activeStatus({
+        status: 'authenticated',
+        viewerAttempt: null,
+        checkSettled: true,
+        seedRetired: true,
+        viewerRetained: true,
+      })
+    );
+    expect(probe()).toMatchObject({ state: 'undefined', loading: 'true', text: 'none' });
+  });
+
+  test('withholds the SSR seed once a stale check answers without signaling signed_in', async () => {
+    dom = installDom();
+    answerWith(() => Response.json(viewerUser));
+    await render(
+      activeStatus({
+        status: 'authenticated',
+        viewerAttempt: null,
+        checkSettled: true,
+        seedRetired: false,
+        viewerRetained: false,
+      }),
+      { seed: seedUser }
+    );
+
+    expect(probe()).toMatchObject({ state: 'undefined', loading: 'true', text: 'none' });
+    expect(requests).toHaveLength(0);
+  });
+
+  test('clears the retained viewer when a viewer attempt settles in error', async () => {
+    dom = installDom();
+    let reads = 0;
+    let failViewer = false;
+    const nextRead = Promise.withResolvers<Response>();
+    requests = [];
+    mockFetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      requests.push({ input, init });
+      reads += 1;
+      if (reads === 1) return Response.json(viewerUser);
+      if (failViewer) return new Response('{}', { status: 500 });
+      return nextRead.promise;
+    });
+    const update = await render(
+      activeStatus({
+        status: 'authenticated',
+        viewerAttempt: 'attempt-1',
+        checkSettled: true,
+        seedRetired: true,
+      })
+    );
+    await settle(() => probe().text === 'viewer@example.com', 'the first viewer answer');
+
+    failViewer = true;
+    await update(
+      activeStatus({
+        status: 'authenticated',
+        viewerAttempt: 'attempt-2',
+        checkSettled: true,
+        seedRetired: true,
+      })
+    );
+    expect(probe()).toMatchObject({ state: 'user', text: 'viewer@example.com' });
+    // The query retries a failed read before settling as an error.
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(10_000);
+    });
+    await settle(() => probe().status === 'error', 'the failed viewer attempt');
+    failViewer = false;
+    const readsAfterError = reads;
+
+    await update(
+      activeStatus({
+        status: 'authenticated',
+        viewerAttempt: null,
+        checkSettled: true,
+        seedRetired: true,
+      })
+    );
+    expect(probe()).toMatchObject({ state: 'undefined', loading: 'true', text: 'none' });
+
+    await update(
+      activeStatus({
+        status: 'authenticated',
+        viewerAttempt: 'attempt-3',
+        checkSettled: true,
+        seedRetired: true,
+      })
+    );
+    await settle(() => reads === readsAfterError + 1, 'the fresh viewer request');
+    expect(probe()).toMatchObject({ state: 'undefined', loading: 'true', text: 'none' });
+
+    await act(async () => {
+      nextRead.resolve(Response.json({ ...viewerUser, google_user_email: 'fresh@example.com' }));
+      await jest.advanceTimersByTimeAsync(5);
+    });
+    await settle(() => probe().text === 'fresh@example.com', 'the fresh viewer answer');
   });
 
   test('outside UtsSessionProvider the legacy bare [user] query still fetches and caches', async () => {

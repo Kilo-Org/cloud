@@ -226,7 +226,11 @@ describe('UtsSessionProvider revalidation', () => {
     throw new Error(`Did not reach ${what}`);
   }
 
-  async function render(legacy?: SessionContextValue, extra?: React.ReactNode) {
+  async function render(
+    legacy?: SessionContextValue,
+    extra?: React.ReactNode,
+    seed?: { id: string; google_user_name: string; google_user_email: string }
+  ) {
     if (!dom) throw new Error('Install the DOM before mounting');
     // A static import would evaluate `react-dom/client` before the linkedom globals above
     // exist, so the DOM must be installed first and the module loaded here.
@@ -236,6 +240,7 @@ describe('UtsSessionProvider revalidation', () => {
       // `staleTime: 60 * 1000`. `UtsSessionProvider` sets none of its own.
       defaultOptions: { queries: { staleTime: 60 * 1000 } },
     });
+    if (seed !== undefined) queryClient.setQueryData(['user'], seed);
     client = queryClient;
     root = createRoot(dom.container);
     const content = extra
@@ -259,8 +264,8 @@ describe('UtsSessionProvider revalidation', () => {
     });
   }
 
-  async function mount() {
-    await render();
+  async function mount(extra?: React.ReactNode) {
+    await render(undefined, extra);
     await settle(() => probe().status === 'authenticated', 'the first session answer');
     await settle(() => probe().text === 'person@example.com', 'the first viewer answer');
   }
@@ -309,13 +314,107 @@ describe('UtsSessionProvider revalidation', () => {
     expect(requested).toEqual([SESSION_PATH, SESSION_PATH]);
   });
 
+  test('a seeded page stays visible until the signed-in viewer read answers', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    const viewerRead = Promise.withResolvers<Response>();
+    answerInOrder(signedInAnswer);
+    readViewer = () => viewerRead.promise;
+    await render(undefined, createElement(UserProbe), {
+      id: 'seed-id',
+      google_user_name: 'Seed',
+      google_user_email: 'seed@example.com',
+    });
+    await settle(() => probe().status === 'authenticated', 'the signed-in session answer');
+
+    expect(userProbe()).toMatchObject({
+      state: 'user',
+      loading: 'false',
+      text: 'seed@example.com',
+    });
+    expect(client?.getQueryData(['user'])).toMatchObject({ id: 'seed-id' });
+
+    await act(async () => {
+      viewerRead.resolve(viewerAnswer());
+      await jest.advanceTimersByTimeAsync(25);
+    });
+    await settle(() => userProbe().text === 'person@example.com', 'the viewer answer');
+    expect(userProbe()).toMatchObject({ state: 'user', loading: 'false' });
+  });
+
+  test('retains the resolved viewer while a stale check and the next viewer read are in flight', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    const staleCheck = Promise.withResolvers<Response>();
+    const nextViewer = Promise.withResolvers<Response>();
+    let viewerReads = 0;
+    answerInOrder(signedInAnswer, () => staleCheck.promise);
+    readViewer = () => {
+      viewerReads += 1;
+      return viewerReads === 1 ? viewerAnswer() : nextViewer.promise;
+    };
+    await mount(createElement(UserProbe));
+    expect(probe()).toEqual({ status: 'authenticated', text: 'person@example.com' });
+    expect(userProbe()).toMatchObject({
+      state: 'user',
+      loading: 'false',
+      text: 'person@example.com',
+    });
+
+    await act(async () => {
+      jest.advanceTimersByTime(61_000);
+    });
+    await act(async () => {
+      focusManager.setFocused(false);
+    });
+    await act(async () => {
+      focusManager.setFocused(true);
+    });
+    await settle(() => requested.length === 2, 'the stale focus refetch');
+    expect(probe()).toEqual({ status: 'authenticated', text: 'person@example.com' });
+    expect(userProbe()).toMatchObject({
+      state: 'user',
+      loading: 'false',
+      text: 'person@example.com',
+    });
+
+    await act(async () => {
+      staleCheck.resolve(signedInAnswer());
+      await jest.advanceTimersByTimeAsync(5);
+    });
+    await settle(() => viewerReads === 2, 'the next viewer request');
+    expect(probe()).toEqual({ status: 'authenticated', text: 'person@example.com' });
+    expect(userProbe()).toMatchObject({
+      state: 'user',
+      loading: 'false',
+      text: 'person@example.com',
+    });
+
+    await act(async () => {
+      nextViewer.resolve(viewerAnswer('next@example.com'));
+      await jest.advanceTimersByTimeAsync(25);
+    });
+    await settle(() => probe().text === 'next@example.com', 'the next viewer answer');
+    expect(probe()).toEqual({ status: 'authenticated', text: 'next@example.com' });
+    expect(userProbe()).toMatchObject({
+      state: 'user',
+      loading: 'false',
+      text: 'next@example.com',
+    });
+  });
+
   test('a fresh focus does not fetch; a stale focus keeps status but withholds viewer data on 503', async () => {
     jest.useFakeTimers({ now: START });
     dom = installDom();
     answerInOrder(signedInAnswer, unavailableAnswer);
-    await mount();
+    await mount(createElement(UserProbe));
 
     expect(probe()).toEqual({ status: 'authenticated', text: 'person@example.com' });
+    expect(userProbe()).toMatchObject({
+      state: 'user',
+      loading: 'false',
+      text: 'person@example.com',
+    });
     expect(requested).toEqual([SESSION_PATH]);
     expect(dom.document.querySelector('[role="status"]')).toBeNull();
 
@@ -334,6 +433,11 @@ describe('UtsSessionProvider revalidation', () => {
     });
     expect(requested).toEqual([SESSION_PATH]);
     expect(dom.document.querySelector('[role="status"]')).toBeNull();
+    expect(userProbe()).toMatchObject({
+      state: 'user',
+      loading: 'false',
+      text: 'person@example.com',
+    });
 
     // Past freshness the same real focus path fetches again without declaring a sign-out.
     await act(async () => {
@@ -359,6 +463,7 @@ describe('UtsSessionProvider revalidation', () => {
     );
     expect(banner?.querySelector('button')?.textContent).toBe('Try again');
     expect(probe()).toEqual({ status: 'authenticated', text: 'no identity' });
+    expect(userProbe()).toMatchObject({ state: 'undefined', loading: 'true', text: 'no user' });
   });
 
   test('a real visibilitychange dispatched on window refetches once past freshness', async () => {

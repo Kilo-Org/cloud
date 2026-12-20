@@ -11,6 +11,14 @@ export type UtsBrowserStatus = {
   checkSettled: boolean;
   /** Whether the SSR-seeded `['user']` fallback has been retired for this page. */
   seedRetired: boolean;
+  /**
+   * Whether the last resolved viewer identity may stay visible across a non-sign-out
+   * transition. False once a non-`signed_in` check has answered, even while `status` stays
+   * `authenticated`.
+   */
+  viewerRetained?: boolean;
+  /** Bumped when the provider discards cached identity, such as on a peer sign-out. */
+  identityReset?: number;
 };
 
 export const UtsBrowserStatusContext = createContext<UtsBrowserStatus | null>(null);

@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type PropsWithChildren,
 } from 'react';
@@ -215,6 +216,8 @@ export function UtsSessionProvider({
     refetchInterval: query => retryDelayMs(query.state.data?.check),
   });
   const [seedRetired, setSeedRetired] = useState(false);
+  const [identityReset, setIdentityReset] = useState(0);
+  const lastViewerUserRef = useRef<ClientUser | undefined>(undefined);
 
   const retireSeededUser = useCallback(() => {
     setSeedRetired(true);
@@ -238,6 +241,8 @@ export function UtsSessionProvider({
       // The SSR seed and bare ['user'] fallback must not survive a peer sign-out: retire the
       // seed so bare useUser() consumers stop surfacing it before the new session check settles.
       retireSeededUser();
+      lastViewerUserRef.current = undefined;
+      setIdentityReset(reset => reset + 1);
       // Clear the active viewer query as well; the refetched session check below decides whether
       // a viewer attempt exists again, and its new attempt key cannot accept the old reply.
       void queryClient.cancelQueries({ queryKey: ['user', 'browser-session'] });
@@ -259,14 +264,36 @@ export function UtsSessionProvider({
   const viewerAttempt =
     check?.kind === 'signed_in' && fetchStatus === 'idle' ? (data?.attempt ?? null) : null;
   const viewer = useUser(enabled ? viewerAttempt : null);
-  const viewerUser = enabled && viewerAttempt !== null ? viewer.data : undefined;
+  const viewerPending =
+    viewerAttempt !== null && (viewer.isPending || viewer.fetchStatus === 'fetching');
   const viewerSettled =
     enabled && viewerAttempt !== null && !viewer.isPending && viewer.fetchStatus !== 'fetching';
+  const resolvedViewerUser =
+    enabled && viewerAttempt !== null && !viewerPending ? (viewer.data ?? undefined) : undefined;
+  const retainedViewerUser =
+    enabled && check?.kind === 'signed_in' && (viewerAttempt === null || viewerPending)
+      ? lastViewerUserRef.current
+      : undefined;
+  const viewerUser = resolvedViewerUser ?? retainedViewerUser;
 
   useEffect(() => {
-    if (data === undefined && !viewerSettled) return;
+    if (!enabled || signedIn === null || (check !== undefined && check.kind !== 'signed_in')) {
+      lastViewerUserRef.current = undefined;
+      return;
+    }
+    if (viewerAttempt === null) return;
+    if (viewer.data !== undefined) {
+      lastViewerUserRef.current = viewer.data ?? undefined;
+    } else if (viewerSettled) {
+      lastViewerUserRef.current = undefined;
+    }
+  }, [enabled, signedIn, check, viewer.data, viewerAttempt, viewerSettled]);
+
+  useEffect(() => {
+    if (!enabled || data === undefined) return;
+    if (data.check.kind === 'signed_in' && !viewerSettled) return;
     retireSeededUser();
-  }, [data, viewerSettled, retireSeededUser]);
+  }, [enabled, data, viewerSettled, retireSeededUser]);
 
   const value: UtsBrowserStatus = {
     status:
@@ -280,6 +307,8 @@ export function UtsSessionProvider({
     viewerAttempt,
     checkSettled: data !== undefined,
     seedRetired,
+    viewerRetained: check?.kind === 'signed_in',
+    identityReset,
   };
   // One stable value per outcome, so identity consumers re-render only when it changes.
   const viewerState = useMemo<BrowserViewerState>(

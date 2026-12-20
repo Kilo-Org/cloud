@@ -1,4 +1,3 @@
-import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify/limits';
 import type {
   FeedReaderBinding,
   FeedReaderBootstrap,
@@ -36,6 +35,7 @@ import { callWithFeedRpcProof, timedRpcCall } from './rpc';
  * (`FEED_OBJECT_TIMEOUT_MS` in `./revocation`), since the read runs one primary-store lookup,
  * never a second object. A result that lands later is only disposed.
  */
+const MAX_AUTHORIZATION_LENGTH = 16_384;
 export const WIDGET_READ_GUARD_MS = 2_000;
 
 /**

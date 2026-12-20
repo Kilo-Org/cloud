@@ -9,7 +9,6 @@ import {
   type UtsEnvironment,
   type UtsPatLookupResult,
 } from '@kilocode/uts-contracts';
-import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify/limits';
 import type { PatLookupTarget } from '../db/lookups';
 import { readBoundedText } from '../request-body';
 import { jsonResponse } from '../responses';
@@ -20,6 +19,8 @@ import {
   type ServiceTokenVerifier,
 } from '../subjects/service-tokens';
 import { patRecordIsLive, patTouchFailure } from './last-used';
+
+const MAX_AUTHORIZATION_LENGTH = 16_384;
 
 export const INFERENCE_TARGET = {
   audience: KILO_GATEWAY_AUDIENCE,

@@ -10,10 +10,19 @@ export type FeedMode = 'credential' | 'conservative';
 
 export async function recordThirdPartyFamilyRevocations(
   tx: UtsDb,
-  ids: readonly string[]
+  ids: readonly string[],
+  feedOut?: string[]
 ): Promise<void> {
   if (ids.length === 0) return;
   const family = thirdPartyGrantFamilies;
+  if (feedOut) {
+    const { rows } = await tx.execute<{ id: string }>(sql`
+      SELECT ${family.id}::text AS id
+      FROM ${family}
+      WHERE ${family.id} = ANY(${sql.param(ids)}::uuid[]) AND ${thirdPartyFamilyFeedEligible(tx)}`);
+    for (const row of rows) feedOut.push(row.id);
+    return;
+  }
   await tx.execute(sql`INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
     SELECT 'third_party_family', ${family.id}::text, ${grantFeedExpiry}
     FROM ${family}
@@ -33,7 +42,8 @@ export async function revokeFirstPartyGrants(
   tx: UtsDb,
   matches: SQL,
   reason: RevokeReason,
-  feedMode: FeedMode = 'credential'
+  feedMode: FeedMode = 'credential',
+  feedOut?: string[]
 ): Promise<FirstPartyGrantRevocation[]> {
   const g = refreshGrants;
   const d = deviceSessions;
@@ -148,7 +158,8 @@ export async function revokeFirstPartyGrants(
     `);
     feed = live.map(row => row.id);
   }
-  if (feed.length !== 0) {
+  if (feedOut) feedOut.push(...feed);
+  else if (feed.length !== 0) {
     await tx.execute(sql`
       INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
       SELECT 'grant', id, ${grantFeedExpiry}
@@ -167,7 +178,8 @@ export async function revokeThirdPartyFamilies(
   tx: UtsDb,
   matches: SQL,
   reason: RevokeReason,
-  feedMode: FeedMode = 'credential'
+  feedMode: FeedMode = 'credential',
+  feedOut?: string[]
 ) {
   const family = thirdPartyGrantFamilies;
   const locked = tx
@@ -184,7 +196,9 @@ export async function revokeThirdPartyFamilies(
   const ids = ended.map(row => row.id);
   if (feedMode === 'credential') {
     // Update first so an in-flight redemption that held a family lock is visible to this read.
-    await recordThirdPartyFamilyRevocations(tx, ids);
+    await recordThirdPartyFamilyRevocations(tx, ids, feedOut);
+  } else if (feedOut) {
+    feedOut.push(...ids);
   } else if (ids.length > 0) {
     await tx.execute(sql`INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
       SELECT 'third_party_family', id, ${grantFeedExpiry}

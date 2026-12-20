@@ -1,7 +1,9 @@
 import { reasonAllowed, UTS_BOT_KEY_FLAGGED_GRACE_HOURS } from '@kilocode/uts-contracts';
-import { and, eq, gt, inArray, isNull, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { writeAuditEvent, writeAuditEvents } from '../audit/write';
 import {
+  endBrowserSessionGrants,
+  endBrowserSessionRows,
   endBrowserSessionsOf,
   endDeviceGrantsOf,
   liveBrowserSessionFeedEntries,
@@ -27,7 +29,7 @@ import {
   thirdPartyGrantFamilies,
 } from '../db/schema';
 import { type FeedMode, revokeThirdPartyFamilies } from '../grants/end';
-import type { FeedEntry } from '../revocation/entries';
+import { grantFeedExpiry, type FeedEntry } from '../revocation/entries';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { base64url } from '../token/credentials';
 import { lockSubject } from './authority-locks';
@@ -384,6 +386,79 @@ export async function revokeEverything(
   },
   feedMode: FeedMode = 'credential'
 ) {
+  const { environment, auditPats, botKeyReason = reason } = context;
+  // Feed writes acquire the singleton `uts.revocation_feed_meta` row lock through the revocations
+  // triggers. Collect the explicit feed entries here and write them only after every other
+  // mutation and audit in this transaction has run, keeping that global lock short-lived.
+  const grantFeedIds: string[] = [];
+  const thirdPartyFeedIds: string[] = [];
+  const patIds: string[] = [];
+
+  const browserSessionGrants = await endBrowserSessionGrants(
+    tx,
+    subject,
+    reason,
+    feedMode,
+    grantFeedIds
+  );
+  const devices = await endDeviceGrantsOf(tx, subject, reason, feedMode, 'all', grantFeedIds);
+  const thirdPartyFamilies = (
+    await revokeThirdPartyFamilies(
+      tx,
+      eq(thirdPartyGrantFamilies.accountId, subject),
+      reason,
+      feedMode,
+      thirdPartyFeedIds
+    )
+  ).length;
+  patIds.push(
+    ...(await revokePatsDeferred(tx, subject, reason, auditPats ? environment : undefined))
+  );
+  const pats = patIds.length;
+  const flaggedBotKeys = await flagBotKeys(tx, subject, environment, botKeyReason);
+  const policies = await revokeCiTrustPolicies(tx, subject);
+  const c = authorizationCodes;
+  const removed = await tx.delete(c).where(and(eq(c.accountId, subject), eq(c.status, 'issued')));
+  const signInCodes =
+    context.consumeEmailCodes === false ? 0 : await consumeSignInEmailCodes(tx, subject);
+  const consent = thirdPartyConsents;
+  const activeConsents = and(eq(consent.accountId, subject), eq(consent.status, 'active'));
+  // Erasure cascades to consents. Updating them first queues a deferred check whose family
+  // lookup needs columns the restricted mirror role cannot read.
+  const consents =
+    reason === 'account_deleted'
+      ? await tx.$count(consent, activeConsents)
+      : (await tx.update(consent).set({ status: 'revoked', revokedAt: now }).where(activeConsents))
+          .rowCount;
+
+  // Deferred revocation-feed writes: explicit entries first, then the statements whose triggers
+  // publish entries for browser sessions and sandbox grants, and finally the subject row and
+  // account cutoff.
+  const feedParts: SQL[] = [];
+  if (grantFeedIds.length !== 0)
+    feedParts.push(sql`
+      SELECT 'grant'::uts.revocation_kind, id, ${grantFeedExpiry}
+      FROM unnest(${sql.param(grantFeedIds)}::text[]) AS ids(id)`);
+  if (thirdPartyFeedIds.length !== 0)
+    feedParts.push(sql`
+      SELECT 'third_party_family'::uts.revocation_kind, id, ${grantFeedExpiry}
+      FROM unnest(${sql.param(thirdPartyFeedIds)}::text[]) AS ids(id)`);
+  if (patIds.length !== 0)
+    feedParts.push(sql`
+      SELECT 'pat'::uts.revocation_kind, id, now() + interval '15 minutes'
+      FROM unnest(${sql.param(patIds)}::text[]) AS ids(id)`);
+  if (feedParts.length !== 0)
+    await tx.execute(sql`
+      INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
+      ${sql.join(feedParts, sql` UNION ALL `)}
+      ON CONFLICT (kind, subject_id) DO NOTHING
+    `);
+  const browserSessions = (await endBrowserSessionRows(tx, subject, reason)) + browserSessionGrants;
+  const s = sandboxGrants;
+  const sandboxes = await tx
+    .update(s)
+    .set({ status: 'ended', endedAt: now })
+    .where(and(eq(s.accountId, subject), eq(s.status, 'active')));
   const r = revocations;
   // The deferred account fence guard compares every accounts update of this transaction with the
   // final subject row, so a second revocation in the same transaction keeps the first cutoff.
@@ -403,38 +478,6 @@ export async function revokeEverything(
     .update(accounts)
     .set({ revokedBefore: cutoff, updatedAt: now })
     .where(eq(accounts.id, subject));
-  const browserSessions = await endBrowserSessionsOf(tx, subject, reason, feedMode);
-  const devices = await endDeviceGrantsOf(tx, subject, reason, feedMode, 'all');
-  const thirdPartyFamilies = (
-    await revokeThirdPartyFamilies(
-      tx,
-      eq(thirdPartyGrantFamilies.accountId, subject),
-      reason,
-      feedMode
-    )
-  ).length;
-  const { environment, auditPats, botKeyReason = reason } = context;
-  const pats = await revokePats(tx, subject, reason, auditPats ? environment : undefined);
-  const flaggedBotKeys = await flagBotKeys(tx, subject, environment, botKeyReason);
-  const policies = await revokeCiTrustPolicies(tx, subject);
-  const s = sandboxGrants;
-  const sandboxes = await tx
-    .update(s)
-    .set({ status: 'ended', endedAt: now })
-    .where(and(eq(s.accountId, subject), eq(s.status, 'active')));
-  const c = authorizationCodes;
-  const removed = await tx.delete(c).where(and(eq(c.accountId, subject), eq(c.status, 'issued')));
-  const signInCodes =
-    context.consumeEmailCodes === false ? 0 : await consumeSignInEmailCodes(tx, subject);
-  const consent = thirdPartyConsents;
-  const activeConsents = and(eq(consent.accountId, subject), eq(consent.status, 'active'));
-  // Erasure cascades to consents. Updating them first queues a deferred check whose family
-  // lookup needs columns the restricted mirror role cannot read.
-  const consents =
-    reason === 'account_deleted'
-      ? await tx.$count(consent, activeConsents)
-      : (await tx.update(consent).set({ status: 'revoked', revokedAt: now }).where(activeConsents))
-          .rowCount;
   return {
     browserSessions,
     ...devices,

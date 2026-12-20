@@ -114,7 +114,8 @@ it('auto-responds to static viewer keepalive pings without waking the Durable Ob
     const stateWithAutoResponse = state as unknown as {
       getWebSocketAutoResponse?: () => { request: string; response: string } | null;
     };
-    return stateWithAutoResponse.getWebSocketAutoResponse?.() ?? null;
+    const pair = stateWithAutoResponse.getWebSocketAutoResponse?.() ?? null;
+    return pair ? { request: pair.request, response: pair.response } : null;
   });
   expect(autoResponse).not.toBeNull();
   expect(autoResponse?.request).toBe(VIEWER_PING_FRAME);

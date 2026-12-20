@@ -16,7 +16,7 @@ import {
 } from '@kilocode/web-shared/lib/bouncer/outbox-dispatch';
 import { db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { bouncer_usage_event_outbox } from '@kilocode/db/schema';
+import { bouncer_usage_event_outbox, kilocode_users } from '@kilocode/db/schema';
 import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
 
 jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
@@ -32,27 +32,6 @@ jest.mock('@sentry/nextjs', () => ({
 const mockDeliver = jest.mocked(deliverUsageEventWireBody);
 
 type CapturedQuery = { text: string; params: unknown[] };
-
-function capturePoolQueries() {
-  const queries: CapturedQuery[] = [];
-  const original = pool.query.bind(pool);
-  const spy = jest.spyOn(pool, 'query').mockImplementation(((...args: unknown[]) => {
-    const [config, values] = args;
-    let text = '';
-    let params: unknown[] = [];
-    if (typeof config === 'string') {
-      text = config;
-      if (Array.isArray(values)) params = values;
-    } else {
-      const queryConfig = config as { text?: string; values?: unknown[] } | undefined;
-      text = queryConfig?.text ?? '';
-      params = Array.isArray(values) ? values : (queryConfig?.values ?? []);
-    }
-    queries.push({ text, params });
-    return (original as unknown as (...a: unknown[]) => unknown)(...args);
-  }) as unknown as typeof pool.query);
-  return { queries, restore: () => spy.mockRestore() };
-}
 
 async function insertPending(userId: string, requestId: string = randomUUID()) {
   await db.insert(bouncer_usage_event_outbox).values({
@@ -149,27 +128,33 @@ describe('bouncer usage-event outbox delivery', () => {
     expect((await rowFor(requestId))?.status).toBe('delivered');
   });
 
-  it('batches owner blocked-state lookups across a claimed batch', async () => {
-    for (let index = 0; index < 10; index += 1) {
-      await insertPending(`owner-batch-${index}`, `req-owner-batch-${index}`);
-    }
-    mockDeliver.mockResolvedValue({ delivered: true, status: 204 });
+  it('rechecks each row owner before dispatch so a mid-batch soft delete suppresses the send', async () => {
+    const firstUser = await insertTestUser();
+    const laterUser = await insertTestUser();
+    await insertPending(firstUser.id, 'req-fresh-owner-first');
+    await insertPending(laterUser.id, 'req-fresh-owner-later');
 
-    const capture = capturePoolQueries();
-    let summary: Awaited<ReturnType<typeof dispatchQueuedBouncerUsageEvents>>;
-    try {
-      summary = await dispatchQueuedBouncerUsageEvents({ limit: 10 });
-    } finally {
-      capture.restore();
-    }
+    mockDeliver
+      .mockImplementationOnce(async body => {
+        const otherUser = body.requestId === 'req-fresh-owner-first' ? laterUser : firstUser;
+        await db
+          .update(kilocode_users)
+          .set({ blocked_reason: createSoftDeletedBlockedReason() })
+          .where(eq(kilocode_users.id, otherUser.id));
+        return { delivered: true, status: 204 };
+      })
+      .mockResolvedValue({ delivered: true, status: 204 });
 
-    expect(summary.delivered).toBe(10);
-    const ownerQueries = capture.queries.filter(query =>
-      query.text.includes('from "kilocode_users"')
-    );
-    expect(ownerQueries).toHaveLength(1);
-    expect(ownerQueries[0]?.text).toContain(' in (');
-    expect(ownerQueries[0]?.params).toHaveLength(10);
+    const summary = await dispatchQueuedBouncerUsageEvents({ limit: 10 });
+
+    expect(summary.delivered).toBe(1);
+    expect(summary.failed).toBe(1);
+    expect(mockDeliver).toHaveBeenCalledTimes(1);
+    const remaining = (
+      await Promise.all([rowFor('req-fresh-owner-first'), rowFor('req-fresh-owner-later')])
+    ).filter(row => row !== undefined);
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]?.status).toBe('delivered');
   });
 
   it('drops soft-deleted owners while delivering active and absent owners', async () => {
@@ -191,7 +176,7 @@ describe('bouncer usage-event outbox delivery', () => {
     expect((await rowFor('req-absent-owner'))?.status).toBe('delivered');
   });
 
-  it('skips the owner prefetch when the budget is exhausted before dispatching a claimed batch', async () => {
+  it('skips owner lookups when the budget is exhausted before dispatching a claimed batch', async () => {
     for (let index = 0; index < 3; index += 1) {
       await insertPending(`owner-budget-${index}`, `req-owner-budget-${index}`);
     }

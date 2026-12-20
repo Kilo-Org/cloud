@@ -191,18 +191,14 @@ export async function dispatchDurableOutboxPass<Row extends OutboxRow, Body>(
         stoppedPayers,
       });
     } else {
-      const first = claimed[0];
-      if (first && Date.now() - startedAt >= budgetMs) {
-        logWarning(`Bouncer ${eventName} outbox pass hit its budget`, logFields(first, 'cron'));
-        break;
-      }
-      const ownerBlockedReasons = await prefetchOwnerBlockedReasons(claimed);
+      // Sequential dispatch cannot share an owner snapshot: each row is deferred until the
+      // previous send finishes, so it must recheck its owner right before dispatching.
       for (const row of claimed) {
         if (Date.now() - startedAt >= budgetMs) {
           logWarning(`Bouncer ${eventName} outbox pass hit its budget`, logFields(row, 'cron'));
           break;
         }
-        counts[await dispatchDurableOutboxRow(row, 'cron', config, ownerBlockedReasons)] += 1;
+        counts[await dispatchDurableOutboxRow(row, 'cron', config)] += 1;
       }
     }
   }

@@ -8,8 +8,10 @@ import {
   getImpactAdvocateProgramId,
   isImpactAdvocateConfigured,
   sendImpactAdvocateRegisterParticipantPayload,
+  type ImpactAdvocateDispatchResult,
   type ImpactAdvocateRegisterParticipantPayload,
 } from '@/lib/impact/advocate';
+import { getUniqueViolationConstraint } from '@/lib/db-errors';
 import { logImpactReferralDebug } from '@/lib/impact/debug';
 import {
   redactLandingPathForLogs,
@@ -31,7 +33,7 @@ import {
   ImpactAttributionTouchType,
   ImpactReferralProduct,
 } from '@kilocode/db/schema-types';
-import { and, asc, eq, lte, ne, or, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 
 type DatabaseClient = typeof db | DrizzleTransaction;
 
@@ -48,6 +50,8 @@ export type ImpactAdvocateRegistrationDispatchSummary = {
 };
 
 const IMPACT_ADVOCATE_REGISTRATION_CLAIM_STALE_MS = 15 * 60 * 1000;
+const IMPACT_ADVOCATE_REFERRAL_CODE_UNIQUE_CONSTRAINT =
+  'UQ_impact_advocate_participants_program_referral_identifier';
 
 function getDatabaseClient(database?: DatabaseClient): DatabaseClient {
   return database ?? db;
@@ -256,63 +260,111 @@ export async function ensureImpactAdvocateParticipantProfile(params: {
   locale?: string | null;
   countryCode?: string | null;
   opaqueReferralIdentifier?: string | null;
-}): Promise<{ id: string }> {
+}): Promise<{
+  id: string;
+  registration_state: ImpactAdvocateRegistrationState;
+  opaque_referral_identifier: string | null;
+}> {
   const database = getDatabaseClient(params.database);
   const programKey = params.programKey ?? ImpactAdvocateProgramKey.KiloPass;
-
   const isConfigured = isImpactAdvocateConfigured({ programKey });
+  const email = params.user.google_user_email;
+  const locale = params.locale ?? null;
+  const countryCode = params.countryCode ?? null;
+  const opaqueReferralIdentifier = params.opaqueReferralIdentifier ?? null;
 
-  const [insertedParticipant] = await database
-    .insert(impact_advocate_participants)
-    .values({
-      program_key: programKey,
-      user_id: params.user.id,
-      advocate_id: params.user.google_user_email,
-      advocate_account_id: params.user.google_user_email,
-      opaque_referral_identifier: params.opaqueReferralIdentifier ?? null,
-      contact_email: params.user.google_user_email,
-      locale: params.locale ?? null,
-      country_code: params.countryCode ?? null,
-      registration_state: isConfigured
-        ? ImpactAdvocateRegistrationState.Pending
-        : ImpactAdvocateRegistrationState.Failed,
-      last_error_code: isConfigured ? null : 'missing_configuration',
-      last_error_message: isConfigured ? null : 'Impact Advocate configuration is incomplete',
-    })
-    .onConflictDoNothing({
-      target: [impact_advocate_participants.program_key, impact_advocate_participants.user_id],
-    })
-    .returning({ id: impact_advocate_participants.id });
+  // Single conditional upsert: insert a new participant, or update only the
+  // tracked profile columns when they actually changed. Registration state and
+  // error fields belong to the registration lifecycle and are never rewritten
+  // here; an omitted opaque_referral_identifier keeps the stored one.
+  const { rows } = await database.execute<{
+    id: string;
+    registration_state: ImpactAdvocateRegistrationState;
+    opaque_referral_identifier: string | null;
+  }>(sql`
+    WITH upserted AS (
+      INSERT INTO impact_advocate_participants (
+        program_key,
+        user_id,
+        advocate_id,
+        advocate_account_id,
+        opaque_referral_identifier,
+        contact_email,
+        locale,
+        country_code,
+        registration_state,
+        last_error_code,
+        last_error_message
+      ) VALUES (
+        ${programKey},
+        ${params.user.id},
+        ${email},
+        ${email},
+        ${opaqueReferralIdentifier},
+        ${email},
+        ${locale},
+        ${countryCode},
+        ${
+          isConfigured
+            ? ImpactAdvocateRegistrationState.Pending
+            : ImpactAdvocateRegistrationState.Failed
+        },
+        ${isConfigured ? null : 'missing_configuration'},
+        ${isConfigured ? null : 'Impact Advocate configuration is incomplete'}
+      )
+      ON CONFLICT (program_key, user_id) DO UPDATE SET
+        advocate_id = EXCLUDED.advocate_id,
+        advocate_account_id = EXCLUDED.advocate_account_id,
+        contact_email = EXCLUDED.contact_email,
+        locale = EXCLUDED.locale,
+        country_code = EXCLUDED.country_code,
+        opaque_referral_identifier = COALESCE(
+          EXCLUDED.opaque_referral_identifier,
+          impact_advocate_participants.opaque_referral_identifier
+        ),
+        updated_at = now()
+      WHERE
+        impact_advocate_participants.advocate_id IS DISTINCT FROM EXCLUDED.advocate_id
+        OR impact_advocate_participants.advocate_account_id IS DISTINCT FROM EXCLUDED.advocate_account_id
+        OR impact_advocate_participants.contact_email IS DISTINCT FROM EXCLUDED.contact_email
+        OR impact_advocate_participants.locale IS DISTINCT FROM EXCLUDED.locale
+        OR impact_advocate_participants.country_code IS DISTINCT FROM EXCLUDED.country_code
+        OR (
+          EXCLUDED.opaque_referral_identifier IS NOT NULL
+          AND impact_advocate_participants.opaque_referral_identifier
+            IS DISTINCT FROM EXCLUDED.opaque_referral_identifier
+        )
+      RETURNING id, registration_state, opaque_referral_identifier
+    )
+    SELECT id, registration_state, opaque_referral_identifier FROM upserted
+  `);
 
-  const participant =
-    insertedParticipant ??
-    (await database.query.impact_advocate_participants.findFirst({
-      where: and(
-        eq(impact_advocate_participants.program_key, programKey),
-        eq(impact_advocate_participants.user_id, params.user.id)
-      ),
-      columns: { id: true },
-    }));
+  const participant = rows[0];
+  if (participant) {
+    return participant;
+  }
 
-  if (!participant) {
+  // The upsert returns no row when the profile is unchanged, and only the
+  // data-modifying CTE's RETURNING observes concurrent commits; a plain SELECT
+  // in the same statement would still read the pre-commit snapshot. Re-read in
+  // a separate statement so lifecycle fields reflect the latest committed row.
+  const fallback = await database.query.impact_advocate_participants.findFirst({
+    where: and(
+      eq(impact_advocate_participants.program_key, programKey),
+      eq(impact_advocate_participants.user_id, params.user.id)
+    ),
+    columns: {
+      id: true,
+      registration_state: true,
+      opaque_referral_identifier: true,
+    },
+  });
+
+  if (!fallback) {
     throw new Error(`Impact Advocate participant missing for user ${params.user.id}`);
   }
 
-  await database
-    .update(impact_advocate_participants)
-    .set({
-      advocate_id: params.user.google_user_email,
-      advocate_account_id: params.user.google_user_email,
-      contact_email: params.user.google_user_email,
-      locale: params.locale ?? null,
-      country_code: params.countryCode ?? null,
-      ...(params.opaqueReferralIdentifier
-        ? { opaque_referral_identifier: params.opaqueReferralIdentifier }
-        : {}),
-    })
-    .where(eq(impact_advocate_participants.id, participant.id));
-
-  return { id: participant.id };
+  return fallback;
 }
 
 export async function queueImpactAdvocateParticipantRegistration(params: {
@@ -430,7 +482,7 @@ export async function queueImpactAdvocateParticipantRegistration(params: {
  * side. See spec rules 11 and 51.
  *
  * Idempotent: deduped by user id, so repeated `/claw/refer` visits don't
- * stack attempts. The dispatcher (dispatchImpactAdvocateRegistrationAttemptById)
+ * stack attempts. The dispatcher (dispatchQueuedImpactAdvocateRegistrationAttempts)
  * extracts the SaaSquatch code from the response and writes it to
  * `participants.opaque_referral_identifier` exactly the same way as for
  * referee registrations.
@@ -470,13 +522,9 @@ export async function queueImpactAdvocateSelfRegistration(params: {
     countryCode: params.countryCode,
   });
 
-  const existing = await database.query.impact_advocate_participants.findFirst({
-    where: eq(impact_advocate_participants.id, participant.id),
-    columns: { registration_state: true, opaque_referral_identifier: true },
-  });
   if (
-    existing?.registration_state === ImpactAdvocateRegistrationState.Registered &&
-    existing.opaque_referral_identifier?.trim()
+    participant.registration_state === ImpactAdvocateRegistrationState.Registered &&
+    participant.opaque_referral_identifier?.trim()
   ) {
     logImpactReferralDebug(
       'Skipped Impact Advocate self-registration; participant already registered with code',
@@ -584,209 +632,242 @@ function nextRegistrationRetryAt(attemptCount: number): string {
   return new Date(Date.now() + registrationBackoffDelayMs(attemptCount)).toISOString();
 }
 
-async function dispatchImpactAdvocateRegistrationAttemptById(
-  attemptId: string
-): Promise<'delivered' | 'retried' | 'failed'> {
-  const attempt = await db.query.impact_advocate_registration_attempts.findFirst({
-    where: eq(impact_advocate_registration_attempts.id, attemptId),
-  });
-  if (!attempt) {
-    return 'failed';
-  }
+const IMPACT_ADVOCATE_REGISTRATION_DISPATCH_CONCURRENCY = 10;
 
-  const participant = await db.query.impact_advocate_participants.findFirst({
-    where: eq(impact_advocate_participants.id, attempt.participant_id),
-  });
-  if (!participant) {
-    return 'failed';
-  }
+type ClaimedImpactAdvocateRegistrationAttempt = {
+  id: string;
+  participant_id: string;
+  request_payload: Record<string, unknown> | null;
+  response_status_code: number | null;
+  attempt_count: number;
+  participant_program_key: ImpactAdvocateProgramKey;
+  participant_user_id: string;
+  created_at: string | Date;
+};
 
-  const payload = attempt.request_payload;
-  if (!isImpactAdvocateRegisterParticipantPayload(payload)) {
-    const failedAt = new Date().toISOString();
+type RegistrationAttemptCompletion = {
+  row: ClaimedImpactAdvocateRegistrationAttempt;
+  outcome: 'delivered' | 'retried' | 'failed';
+  attemptDeliveryState: ImpactAdvocateAttemptDeliveryState;
+  attemptCount: number;
+  completedAt: string;
+  nextRetryAt: string | null;
+  responseStatusCode: number | null;
+  responsePayload: Record<string, unknown>;
+  participantRegistrationState: ImpactAdvocateRegistrationState;
+  participantRegisteredAt: string | null;
+  participantLastErrorCode: string | null;
+  participantLastErrorMessage: string | null;
+  participantOpaqueReferralIdentifier: string | null;
+  advocateCode: string | null;
+  programId: string | null;
+};
+
+type RegistrationParticipantCompletion = {
+  id: string;
+  registrationState: ImpactAdvocateRegistrationState;
+  registeredAt: string | null;
+  lastRegistrationAttemptAt: string;
+  lastErrorCode: string | null;
+  lastErrorMessage: string | null;
+  opaqueReferralIdentifier: string | null;
+};
+
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const run = async () => {
+    while (true) {
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= items.length) return;
+      const item = items[index];
+      if (item === undefined) return;
+      results[index] = await worker(item);
+    }
+  };
+  const runnerCount = Math.min(Math.max(concurrency, 1), items.length);
+  await Promise.all(Array.from({ length: runnerCount }, () => run()));
+  return results;
+}
+
+function claimedRowTimestamp(value: string | Date): number {
+  return value instanceof Date ? value.getTime() : new Date(value).getTime();
+}
+
+async function updateRegistrationAttemptCompletions(
+  database: DatabaseClient,
+  completions: RegistrationAttemptCompletion[]
+): Promise<void> {
+  if (completions.length === 0) return;
+  const attemptValues = completions.map(
+    completion => sql`(
+      ${completion.row.id}::uuid,
+      ${completion.attemptDeliveryState}::text,
+      ${completion.attemptCount}::int,
+      ${completion.nextRetryAt}::timestamptz,
+      ${completion.completedAt}::timestamptz,
+      ${completion.responseStatusCode}::int,
+      ${JSON.stringify(completion.responsePayload)}::jsonb
+    )`
+  );
+  await database.execute(sql`
+    UPDATE impact_advocate_registration_attempts AS attempt
+    SET delivery_state = v.delivery_state,
+        attempt_count = v.attempt_count,
+        next_retry_at = v.next_retry_at,
+        claimed_at = v.claimed_at,
+        response_status_code = v.response_status_code,
+        response_payload = v.response_payload,
+        updated_at = now()
+    FROM (
+      VALUES ${sql.join(attemptValues, sql`, `)}
+    ) AS v(
+      id,
+      delivery_state,
+      attempt_count,
+      next_retry_at,
+      claimed_at,
+      response_status_code,
+      response_payload
+    )
+    WHERE attempt.id = v.id
+  `);
+}
+
+async function updateRegistrationParticipantCompletions(
+  database: DatabaseClient,
+  participantUpdates: RegistrationParticipantCompletion[]
+): Promise<void> {
+  if (participantUpdates.length === 0) return;
+  const participantValues = participantUpdates.map(
+    update => sql`(
+      ${update.id}::uuid,
+      ${update.registrationState}::text,
+      ${update.registeredAt}::timestamptz,
+      ${update.lastRegistrationAttemptAt}::timestamptz,
+      ${update.lastErrorCode}::text,
+      ${update.lastErrorMessage}::text,
+      ${update.opaqueReferralIdentifier}::text
+    )`
+  );
+  await database.execute(sql`
+    UPDATE impact_advocate_participants AS participant
+    SET registration_state = v.registration_state,
+        registered_at = COALESCE(v.registered_at, participant.registered_at),
+        last_registration_attempt_at = v.last_registration_attempt_at,
+        last_error_code = v.last_error_code,
+        last_error_message = v.last_error_message,
+        opaque_referral_identifier = CASE
+          WHEN v.opaque_referral_identifier IS NULL THEN participant.opaque_referral_identifier
+          WHEN EXISTS (
+            SELECT 1
+            FROM impact_advocate_participants AS holder
+            WHERE holder.program_key = participant.program_key
+              AND holder.opaque_referral_identifier = v.opaque_referral_identifier
+              AND holder.id <> participant.id
+          ) THEN participant.opaque_referral_identifier
+          ELSE v.opaque_referral_identifier
+        END,
+        updated_at = now()
+    FROM (
+      VALUES ${sql.join(participantValues, sql`, `)}
+    ) AS v(
+      id,
+      registration_state,
+      registered_at,
+      last_registration_attempt_at,
+      last_error_code,
+      last_error_message,
+      opaque_referral_identifier
+    )
+    WHERE participant.id = v.id
+  `);
+}
+
+async function persistSingleRegistrationCompletion(
+  completion: RegistrationAttemptCompletion,
+  participantUpdate: RegistrationParticipantCompletion | undefined
+): Promise<void> {
+  const persist = async (update: RegistrationParticipantCompletion | undefined) => {
     await db.transaction(async tx => {
-      await tx
-        .update(impact_advocate_registration_attempts)
-        .set({
-          delivery_state: ImpactAdvocateAttemptDeliveryState.Failed,
-          attempt_count: attempt.attempt_count + 1,
-          next_retry_at: null,
-          claimed_at: failedAt,
-          response_payload: {
-            error: 'missing_request_payload',
-          } satisfies Record<string, unknown>,
-        })
-        .where(eq(impact_advocate_registration_attempts.id, attempt.id));
-
-      await tx
-        .update(impact_advocate_participants)
-        .set({
-          registration_state: ImpactAdvocateRegistrationState.Failed,
-          last_error_code: 'missing_request_payload',
-          last_error_message: 'Impact Advocate registration attempt is missing request_payload',
-          last_registration_attempt_at: failedAt,
-        })
-        .where(eq(impact_advocate_participants.id, participant.id));
+      await updateRegistrationAttemptCompletions(tx, [completion]);
+      if (update) {
+        await updateRegistrationParticipantCompletions(tx, [update]);
+      }
     });
-    return 'failed';
-  }
+  };
 
-  const sendingAt = new Date().toISOString();
-  await db
-    .update(impact_advocate_registration_attempts)
-    .set({
-      delivery_state: ImpactAdvocateAttemptDeliveryState.Sending,
-      claimed_at: sendingAt,
-    })
-    .where(eq(impact_advocate_registration_attempts.id, attempt.id));
-
-  logImpactReferralDebug('Dispatching Impact Advocate participant registration attempt', {
-    attemptId: attempt.id,
-    participantId: participant.id,
-    userId: participant.user_id,
-    attemptCount: attempt.attempt_count,
-  });
-
-  const result = await sendImpactAdvocateRegisterParticipantPayload(payload, {
-    programKey: participant.program_key,
-  });
-  const attemptCount = attempt.attempt_count + 1;
-  const completedAt = new Date().toISOString();
-
-  logImpactReferralDebug('Impact Advocate participant registration dispatch result', {
-    attemptId: attempt.id,
-    participantId: participant.id,
-    userId: participant.user_id,
-    ok: result.ok,
-    failureKind: result.ok ? null : result.failureKind,
-    statusCode: result.statusCode ?? null,
-  });
-
-  if (result.ok) {
-    // Pull the SaaSquatch-generated referral code out of the response so the
-    // participant becomes discoverable as an Advocate. Without this, every
-    // future referee touch carrying this user's rsCode would resolve
-    // referrerUserId=null and the rewards lifecycle would silently undercount
-    // attribution on the Kilo side. The unique constraint on
-    // opaque_referral_identifier means we have to pre-check for a collision
-    // (vanishingly unlikely — SaaSquatch issues unique codes per tenant — but
-    // a violation here would otherwise roll back the whole success transaction
-    // and put us in a retry loop).
-    const programId = getImpactAdvocateProgramId({ programKey: participant.program_key });
-    const advocateCode = programId
-      ? extractAdvocateReferralCodeFromUpsertResponse(result.responseBody, programId)
-      : null;
-
-    let advocateCodeToPersist: string | null = null;
-    if (advocateCode) {
-      const conflicting = await db.query.impact_advocate_participants.findFirst({
-        where: and(
-          eq(impact_advocate_participants.program_key, participant.program_key),
-          eq(impact_advocate_participants.opaque_referral_identifier, advocateCode),
-          ne(impact_advocate_participants.id, participant.id)
-        ),
-        columns: { id: true, user_id: true },
-      });
-      if (conflicting) {
-        logImpactReferralDebug(
-          'Skipped persisting Impact Advocate referral code due to existing holder',
+  try {
+    await persist(participantUpdate);
+  } catch (error) {
+    if (
+      participantUpdate?.opaqueReferralIdentifier &&
+      getUniqueViolationConstraint(error) === IMPACT_ADVOCATE_REFERRAL_CODE_UNIQUE_CONSTRAINT
+    ) {
+      console.error(
+        '[impact-referral] Failed to persist Impact Advocate registration completion; retrying without referral code',
+        {
+          attemptId: completion.row.id,
+          participantId: completion.row.participant_id,
+          error: error instanceof Error ? error.message : String(error),
+        }
+      );
+      try {
+        await persist({ ...participantUpdate, opaqueReferralIdentifier: null });
+      } catch (retryError) {
+        console.error(
+          '[impact-referral] Failed to persist Impact Advocate registration completion after code retry',
           {
-            participantId: participant.id,
-            conflictingParticipantId: conflicting.id,
-            conflictingUserId: conflicting.user_id,
-            programId,
+            attemptId: completion.row.id,
+            participantId: completion.row.participant_id,
+            error: retryError instanceof Error ? retryError.message : String(retryError),
           }
         );
-      } else {
-        advocateCodeToPersist = advocateCode;
       }
+      return;
     }
-
-    logImpactReferralDebug('Parsed Impact Advocate referral code from upsert response', {
-      attemptId: attempt.id,
-      participantId: participant.id,
-      userId: participant.user_id,
-      programId,
-      advocateCodePresent: Boolean(advocateCode),
-      advocateCodePersisted: Boolean(advocateCodeToPersist),
+    console.error('[impact-referral] Failed to persist Impact Advocate registration completion', {
+      attemptId: completion.row.id,
+      participantId: completion.row.participant_id,
+      error: error instanceof Error ? error.message : String(error),
     });
+  }
+}
 
+async function persistRegistrationCompletionRows(params: {
+  completions: RegistrationAttemptCompletion[];
+  participantUpdates: Map<string, RegistrationParticipantCompletion>;
+}): Promise<void> {
+  if (params.completions.length === 0) return;
+
+  try {
     await db.transaction(async tx => {
-      await tx
-        .update(impact_advocate_registration_attempts)
-        .set({
-          delivery_state: ImpactAdvocateAttemptDeliveryState.Succeeded,
-          attempt_count: attemptCount,
-          next_retry_at: null,
-          claimed_at: completedAt,
-          response_status_code: result.statusCode ?? null,
-          response_payload: {
-            responseBody: result.responseBody ?? null,
-          } satisfies Record<string, unknown>,
-        })
-        .where(eq(impact_advocate_registration_attempts.id, attempt.id));
-
-      await tx
-        .update(impact_advocate_participants)
-        .set({
-          registration_state: ImpactAdvocateRegistrationState.Registered,
-          registered_at: completedAt,
-          last_registration_attempt_at: completedAt,
-          last_error_code: null,
-          last_error_message: null,
-          ...(advocateCodeToPersist ? { opaque_referral_identifier: advocateCodeToPersist } : {}),
-        })
-        .where(eq(impact_advocate_participants.id, participant.id));
+      await updateRegistrationAttemptCompletions(tx, params.completions);
+      await updateRegistrationParticipantCompletions(tx, [...params.participantUpdates.values()]);
     });
-    return 'delivered';
+    return;
+  } catch (error) {
+    console.error(
+      '[impact-referral] Failed to persist Impact Advocate registration completion batch; retrying rows individually',
+      {
+        batchSize: params.completions.length,
+        error: error instanceof Error ? error.message : String(error),
+      }
+    );
   }
 
-  const isTerminalFailure = result.failureKind === 'http_4xx';
-  if (isTerminalFailure) {
-    console.error('[impact-referral] Impact Advocate participant registration failed permanently', {
-      attemptId: attempt.id,
-      participantId: participant.id,
-      userId: participant.user_id,
-      statusCode: result.statusCode ?? null,
-      failureKind: result.failureKind,
-    });
+  for (const completion of params.completions) {
+    await persistSingleRegistrationCompletion(
+      completion,
+      params.participantUpdates.get(completion.row.participant_id)
+    );
   }
-
-  await db.transaction(async tx => {
-    await tx
-      .update(impact_advocate_registration_attempts)
-      .set({
-        delivery_state: ImpactAdvocateAttemptDeliveryState.Failed,
-        attempt_count: attemptCount,
-        next_retry_at: isTerminalFailure ? null : nextRegistrationRetryAt(attemptCount),
-        claimed_at: completedAt,
-        response_status_code: result.statusCode ?? null,
-        response_payload: {
-          failureKind: result.failureKind,
-          responseBody: result.responseBody ?? null,
-          error: result.error ?? null,
-        } satisfies Record<string, unknown>,
-      })
-      .where(eq(impact_advocate_registration_attempts.id, attempt.id));
-
-    await tx
-      .update(impact_advocate_participants)
-      .set({
-        registration_state: isTerminalFailure
-          ? ImpactAdvocateRegistrationState.Failed
-          : ImpactAdvocateRegistrationState.Retrying,
-        last_registration_attempt_at: completedAt,
-        last_error_code: isTerminalFailure ? 'http_4xx' : result.failureKind,
-        last_error_message:
-          result.error ??
-          (result.statusCode
-            ? `Impact Advocate registration failed with status ${result.statusCode}`
-            : 'Impact Advocate registration failed'),
-      })
-      .where(eq(impact_advocate_participants.id, participant.id));
-  });
-
-  return isTerminalFailure ? 'failed' : 'retried';
 }
 
 export async function dispatchQueuedImpactAdvocateRegistrationAttempts(params?: {
@@ -796,69 +877,339 @@ export async function dispatchQueuedImpactAdvocateRegistrationAttempts(params?: 
   const now = Date.now();
   const nowIso = new Date(now).toISOString();
   const staleClaimedAt = new Date(now - IMPACT_ADVOCATE_REGISTRATION_CLAIM_STALE_MS).toISOString();
-  const rows = await db
-    .select({ id: impact_advocate_registration_attempts.id })
-    .from(impact_advocate_registration_attempts)
-    .innerJoin(
-      impact_advocate_participants,
-      eq(impact_advocate_participants.id, impact_advocate_registration_attempts.participant_id)
-    )
-    .where(
-      or(
-        eq(
-          impact_advocate_registration_attempts.delivery_state,
-          ImpactAdvocateAttemptDeliveryState.Queued
-        ),
-        and(
-          eq(
-            impact_advocate_participants.registration_state,
-            ImpactAdvocateRegistrationState.Retrying
-          ),
-          eq(
-            impact_advocate_registration_attempts.delivery_state,
-            ImpactAdvocateAttemptDeliveryState.Failed
-          ),
-          or(
-            sql`${impact_advocate_registration_attempts.next_retry_at} IS NULL`,
-            lte(impact_advocate_registration_attempts.next_retry_at, nowIso)
+
+  // Atomically claim eligible attempts and return everything the dispatcher
+  // needs in one statement. FOR UPDATE SKIP LOCKED keeps concurrent dispatchers
+  // from claiming the same rows.
+  const { rows: rawClaimedRows } = await db.execute<ClaimedImpactAdvocateRegistrationAttempt>(sql`
+    UPDATE impact_advocate_registration_attempts AS attempt
+    SET delivery_state = ${ImpactAdvocateAttemptDeliveryState.Sending},
+        claimed_at = ${nowIso},
+        updated_at = now()
+    FROM (
+      SELECT
+        candidate.id,
+        candidate.created_at,
+        participant.program_key AS participant_program_key,
+        participant.user_id AS participant_user_id
+      FROM impact_advocate_registration_attempts AS candidate
+      INNER JOIN impact_advocate_participants AS participant
+        ON participant.id = candidate.participant_id
+      WHERE
+        candidate.delivery_state = ${ImpactAdvocateAttemptDeliveryState.Queued}
+        OR (
+          participant.registration_state = ${ImpactAdvocateRegistrationState.Retrying}
+          AND candidate.delivery_state = ${ImpactAdvocateAttemptDeliveryState.Failed}
+          AND (
+            candidate.next_retry_at IS NULL
+            OR candidate.next_retry_at <= ${nowIso}
           )
-        ),
-        and(
-          eq(
-            impact_advocate_registration_attempts.delivery_state,
-            ImpactAdvocateAttemptDeliveryState.Sending
-          ),
-          lte(impact_advocate_registration_attempts.claimed_at, staleClaimedAt)
         )
-      )
-    )
-    .orderBy(
-      asc(impact_advocate_registration_attempts.created_at),
-      asc(impact_advocate_registration_attempts.id)
-    )
-    .limit(limit);
+        OR (
+          candidate.delivery_state = ${ImpactAdvocateAttemptDeliveryState.Sending}
+          AND candidate.claimed_at <= ${staleClaimedAt}
+        )
+      ORDER BY candidate.created_at ASC, candidate.id ASC
+      LIMIT ${limit}
+      FOR UPDATE OF candidate SKIP LOCKED
+    ) AS claimed
+    WHERE attempt.id = claimed.id
+    RETURNING
+      attempt.id,
+      attempt.participant_id,
+      attempt.request_payload,
+      attempt.response_status_code,
+      attempt.attempt_count,
+      attempt.created_at,
+      claimed.participant_program_key,
+      claimed.participant_user_id
+  `);
+
+  const claimedRows = [...rawClaimedRows].sort((left, right) => {
+    const leftTime = claimedRowTimestamp(left.created_at);
+    const rightTime = claimedRowTimestamp(right.created_at);
+    if (leftTime !== rightTime) return leftTime - rightTime;
+    return left.id.localeCompare(right.id);
+  });
+
+  logImpactReferralDebug('Claimed queued Impact Advocate participant registration attempts', {
+    claimed: claimedRows.length,
+    limit,
+  });
+
+  const sendable: Array<{
+    row: ClaimedImpactAdvocateRegistrationAttempt;
+    payload: ImpactAdvocateRegisterParticipantPayload;
+  }> = [];
+  for (const row of claimedRows) {
+    const payload = row.request_payload;
+    if (isImpactAdvocateRegisterParticipantPayload(payload)) {
+      sendable.push({ row, payload });
+    }
+  }
+
+  const sendResults = await mapWithConcurrency(
+    sendable,
+    IMPACT_ADVOCATE_REGISTRATION_DISPATCH_CONCURRENCY,
+    async ({ row, payload }) => {
+      logImpactReferralDebug('Dispatching Impact Advocate participant registration attempt', {
+        attemptId: row.id,
+        participantId: row.participant_id,
+        userId: row.participant_user_id,
+        attemptCount: row.attempt_count,
+      });
+
+      let result: ImpactAdvocateDispatchResult;
+      try {
+        result = await sendImpactAdvocateRegisterParticipantPayload(payload, {
+          programKey: row.participant_program_key,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        logImpactReferralDebug('Impact Advocate participant registration dispatch threw', {
+          attemptId: row.id,
+          participantId: row.participant_id,
+          userId: row.participant_user_id,
+          error: message,
+        });
+        result = { ok: false, failureKind: 'network', error: message };
+      }
+
+      logImpactReferralDebug('Impact Advocate participant registration dispatch result', {
+        attemptId: row.id,
+        participantId: row.participant_id,
+        userId: row.participant_user_id,
+        ok: result.ok,
+        failureKind: result.ok ? null : result.failureKind,
+        statusCode: result.statusCode ?? null,
+      });
+
+      return result;
+    }
+  );
+
+  const sendResultsByAttemptId = new Map<string, ImpactAdvocateDispatchResult>();
+  for (let index = 0; index < sendable.length; index++) {
+    const item = sendable[index];
+    const result = sendResults[index];
+    if (item && result) {
+      sendResultsByAttemptId.set(item.row.id, result);
+    }
+  }
+
+  const completions: RegistrationAttemptCompletion[] = [];
+  for (const row of claimedRows) {
+    const result = sendResultsByAttemptId.get(row.id);
+    if (!result) {
+      const failedAt = new Date().toISOString();
+      completions.push({
+        row,
+        outcome: 'failed',
+        attemptDeliveryState: ImpactAdvocateAttemptDeliveryState.Failed,
+        attemptCount: row.attempt_count + 1,
+        completedAt: failedAt,
+        nextRetryAt: null,
+        responseStatusCode: row.response_status_code,
+        responsePayload: { error: 'missing_request_payload' },
+        participantRegistrationState: ImpactAdvocateRegistrationState.Failed,
+        participantRegisteredAt: null,
+        participantLastErrorCode: 'missing_request_payload',
+        participantLastErrorMessage:
+          'Impact Advocate registration attempt is missing request_payload',
+        participantOpaqueReferralIdentifier: null,
+        advocateCode: null,
+        programId: null,
+      });
+      continue;
+    }
+
+    const attemptCount = row.attempt_count + 1;
+    const completedAt = new Date().toISOString();
+
+    if (result.ok) {
+      const programId = getImpactAdvocateProgramId({
+        programKey: row.participant_program_key,
+      });
+      const advocateCode = programId
+        ? extractAdvocateReferralCodeFromUpsertResponse(result.responseBody, programId)
+        : null;
+      completions.push({
+        row,
+        outcome: 'delivered',
+        attemptDeliveryState: ImpactAdvocateAttemptDeliveryState.Succeeded,
+        attemptCount,
+        completedAt,
+        nextRetryAt: null,
+        responseStatusCode: result.statusCode ?? null,
+        responsePayload: {
+          responseBody: result.responseBody ?? null,
+        },
+        participantRegistrationState: ImpactAdvocateRegistrationState.Registered,
+        participantRegisteredAt: completedAt,
+        participantLastErrorCode: null,
+        participantLastErrorMessage: null,
+        participantOpaqueReferralIdentifier: null,
+        advocateCode,
+        programId,
+      });
+      continue;
+    }
+
+    const isTerminalFailure = result.failureKind === 'http_4xx';
+    if (isTerminalFailure) {
+      console.error(
+        '[impact-referral] Impact Advocate participant registration failed permanently',
+        {
+          attemptId: row.id,
+          participantId: row.participant_id,
+          userId: row.participant_user_id,
+          statusCode: result.statusCode ?? null,
+          failureKind: result.failureKind,
+        }
+      );
+    }
+
+    completions.push({
+      row,
+      outcome: isTerminalFailure ? 'failed' : 'retried',
+      attemptDeliveryState: ImpactAdvocateAttemptDeliveryState.Failed,
+      attemptCount,
+      completedAt,
+      nextRetryAt: isTerminalFailure ? null : nextRegistrationRetryAt(attemptCount),
+      responseStatusCode: result.statusCode ?? null,
+      responsePayload: {
+        failureKind: result.failureKind,
+        responseBody: result.responseBody ?? null,
+        error: result.error ?? null,
+      },
+      participantRegistrationState: isTerminalFailure
+        ? ImpactAdvocateRegistrationState.Failed
+        : ImpactAdvocateRegistrationState.Retrying,
+      participantRegisteredAt: null,
+      participantLastErrorCode: isTerminalFailure ? 'http_4xx' : result.failureKind,
+      participantLastErrorMessage:
+        result.error ??
+        (result.statusCode
+          ? `Impact Advocate registration failed with status ${result.statusCode}`
+          : 'Impact Advocate registration failed'),
+      participantOpaqueReferralIdentifier: null,
+      advocateCode: null,
+      programId: null,
+    });
+  }
+
+  // Pull the SaaSquatch-generated referral codes out of successful responses.
+  // A single batched lookup detects collisions with rows already holding a
+  // code; intra-batch collisions are resolved deterministically in claim order.
+  const codePairKey = (programKey: string, code: string) => `${programKey}\u0000${code}`;
+  const codePairs = new Map<
+    string,
+    { programKey: ImpactAdvocateProgramKey; advocateCode: string }
+  >();
+  for (const completion of completions) {
+    if (completion.outcome !== 'delivered' || !completion.advocateCode) continue;
+    const programKey = completion.row.participant_program_key;
+    codePairs.set(codePairKey(programKey, completion.advocateCode), {
+      programKey,
+      advocateCode: completion.advocateCode,
+    });
+  }
+
+  const existingCodeHolders = new Map<string, { id: string; user_id: string }>();
+  if (codePairs.size > 0) {
+    const pairs = [...codePairs.values()];
+    const { rows: holders } = await db.execute<{
+      id: string;
+      user_id: string;
+      program_key: ImpactAdvocateProgramKey;
+      opaque_referral_identifier: string;
+    }>(sql`
+      SELECT id, user_id, program_key, opaque_referral_identifier
+      FROM impact_advocate_participants
+      WHERE (program_key, opaque_referral_identifier) IN (${sql.join(
+        pairs.map(pair => sql`(${pair.programKey}, ${pair.advocateCode})`),
+        sql`, `
+      )})
+    `);
+    for (const holder of holders) {
+      existingCodeHolders.set(codePairKey(holder.program_key, holder.opaque_referral_identifier), {
+        id: holder.id,
+        user_id: holder.user_id,
+      });
+    }
+  }
+
+  const claimedCodes = new Set<string>();
+  for (const completion of completions) {
+    if (completion.outcome !== 'delivered') continue;
+    let advocateCodePersisted = false;
+    const advocateCode = completion.advocateCode;
+    if (advocateCode) {
+      const key = codePairKey(completion.row.participant_program_key, advocateCode);
+      const holder = existingCodeHolders.get(key);
+      const otherHolder = holder && holder.id !== completion.row.participant_id ? holder : null;
+      if (otherHolder || claimedCodes.has(key)) {
+        logImpactReferralDebug(
+          'Skipped persisting Impact Advocate referral code due to existing holder',
+          {
+            participantId: completion.row.participant_id,
+            conflictingParticipantId: otherHolder?.id ?? null,
+            conflictingUserId: otherHolder?.user_id ?? null,
+            programId: completion.programId,
+          }
+        );
+      } else {
+        completion.participantOpaqueReferralIdentifier = advocateCode;
+        claimedCodes.add(key);
+        advocateCodePersisted = true;
+      }
+    }
+
+    logImpactReferralDebug('Parsed Impact Advocate referral code from upsert response', {
+      attemptId: completion.row.id,
+      participantId: completion.row.participant_id,
+      userId: completion.row.participant_user_id,
+      programId: completion.programId,
+      advocateCodePresent: Boolean(advocateCode),
+      advocateCodePersisted,
+    });
+  }
 
   const summary: ImpactAdvocateRegistrationDispatchSummary = {
-    claimed: rows.length,
+    claimed: claimedRows.length,
     delivered: 0,
     retried: 0,
     failed: 0,
   };
-
-  logImpactReferralDebug('Claimed queued Impact Advocate participant registration attempts', {
-    claimed: summary.claimed,
-    limit,
-  });
-
-  for (const row of rows) {
-    const outcome = await dispatchImpactAdvocateRegistrationAttemptById(row.id);
-    if (outcome === 'delivered') {
-      summary.delivered++;
-    } else if (outcome === 'retried') {
-      summary.retried++;
+  const participantUpdates = new Map<string, RegistrationParticipantCompletion>();
+  for (const completion of completions) {
+    if (completion.outcome === 'delivered') {
+      summary.delivered += 1;
+    } else if (completion.outcome === 'retried') {
+      summary.retried += 1;
     } else {
-      summary.failed++;
+      summary.failed += 1;
     }
+    // Deterministic batch order: the last attempt wins the participant state,
+    // while success-only fields from earlier attempts in the batch are kept.
+    const participantId = completion.row.participant_id;
+    const previous = participantUpdates.get(participantId);
+    participantUpdates.set(participantId, {
+      id: participantId,
+      registrationState: completion.participantRegistrationState,
+      registeredAt: completion.participantRegisteredAt ?? previous?.registeredAt ?? null,
+      lastRegistrationAttemptAt: completion.completedAt,
+      lastErrorCode: completion.participantLastErrorCode,
+      lastErrorMessage: completion.participantLastErrorMessage,
+      opaqueReferralIdentifier:
+        completion.participantOpaqueReferralIdentifier ??
+        previous?.opaqueReferralIdentifier ??
+        null,
+    });
+  }
+
+  if (completions.length > 0) {
+    await persistRegistrationCompletionRows({ completions, participantUpdates });
   }
 
   return summary;

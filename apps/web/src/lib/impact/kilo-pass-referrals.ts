@@ -8,7 +8,6 @@ import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import { IMPACT_ACTION_TRACKER_IDS, buildSalePayload, hashEmailForImpact } from '@/lib/impact';
 import { resolveWinningAttributionTouch } from '@/lib/impact/referral-attribution';
 import {
-  dispatchImpactConversionReportById,
   getRewardBearingReferralConfigurationState,
   logRewardBearingReferralConfigurationFailure,
   queueImpactAdvocateRewardRedemption,
@@ -461,7 +460,6 @@ export async function processPersonalKiloPassStripePaidConversion(params: {
     welcomePromoEligibilityReason: params.welcomePromoEligibilityReason ?? null,
   });
 
-  let impactReportId: string | null = null;
   const disposition = await db.transaction(async tx => {
     // Serialize concurrent deliveries of the same payment. Stripe retries
     // webhooks concurrently, and without this lock two deliveries can both miss
@@ -479,20 +477,6 @@ export async function processPersonalKiloPassStripePaidConversion(params: {
     });
 
     if (existingConversion) {
-      const existingReport = await tx.query.impact_conversion_reports.findFirst({
-        where: eq(impact_conversion_reports.conversion_id, existingConversion.id),
-        columns: { id: true, state: true },
-      });
-      const reportIsRetryable =
-        existingReport?.state === ImpactConversionReportState.Queued ||
-        existingReport?.state === ImpactConversionReportState.Retrying;
-      impactReportId =
-        existingConversion.qualified &&
-        existingConversion.winning_touch_type === ImpactReferralWinningTouchType.Referral &&
-        reportIsRetryable
-          ? (existingReport?.id ?? null)
-          : null;
-
       return {
         shouldEnqueueAffiliateSale: shouldPreserveAffiliateSale(
           existingConversion.winning_touch_type
@@ -931,7 +915,7 @@ export async function processPersonalKiloPassStripePaidConversion(params: {
       trackingId: null,
     });
 
-    const [report] = await tx
+    await tx
       .insert(impact_conversion_reports)
       .values({
         conversion_id: conversion.id,
@@ -941,16 +925,7 @@ export async function processPersonalKiloPassStripePaidConversion(params: {
         state: ImpactConversionReportState.Queued,
         request_payload: payload satisfies Record<string, unknown>,
       })
-      .onConflictDoNothing({ target: [impact_conversion_reports.dedupe_key] })
-      .returning({ id: impact_conversion_reports.id });
-
-    const existingReport =
-      report ??
-      (await tx.query.impact_conversion_reports.findFirst({
-        where: eq(impact_conversion_reports.dedupe_key, referralSaleDedupeKey),
-        columns: { id: true },
-      }));
-    impactReportId = existingReport?.id ?? null;
+      .onConflictDoNothing({ target: [impact_conversion_reports.dedupe_key] });
 
     return {
       shouldEnqueueAffiliateSale: false,
@@ -967,12 +942,7 @@ export async function processPersonalKiloPassStripePaidConversion(params: {
     winningTouchType: disposition.winningTouchType,
     conversionId: disposition.conversionId,
     disqualificationReason: disposition.disqualificationReason,
-    impactReportId,
   });
-
-  if (impactReportId) {
-    await dispatchImpactConversionReportById(impactReportId);
-  }
 
   return disposition;
 }

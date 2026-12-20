@@ -26,6 +26,14 @@ import { sealedOpenAiChatGptConnectionColumns } from '@kilocode/web-shared/tests
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { createPendingLink } from '@/lib/auth/pending-link';
+import {
+  openAiChatGptOwnerKey,
+  openAiChatGptPersonalOwner,
+} from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
+import {
+  getOpenAiChatGptCatalogEligibility,
+  invalidateOpenAiChatGptCatalogEligibility,
+} from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/catalog-eligibility-cache';
 import { RecoveryMailboxOwnedElsewhereError, resetAccountToMagicLink } from './account-recovery';
 
 // The real hold reserves, re-plans and commits against the database; only the UTS round trip is a
@@ -557,4 +565,35 @@ it('revokes delegated grants and derived passkey proofs', async () => {
     .from(passkey_management_authorizations)
     .where(eq(passkey_management_authorizations.kilo_user_id, user.id));
   expect(authorizations).toEqual([]);
+});
+
+it('invalidates cached personal catalog eligibility only after the reset commits', async () => {
+  const user = await insertTestUser();
+  const ownerKey = openAiChatGptOwnerKey(openAiChatGptPersonalOwner(user.id));
+  const load = jest.fn(async () => true);
+  invalidateOpenAiChatGptCatalogEligibility(ownerKey);
+  await expect(getOpenAiChatGptCatalogEligibility(ownerKey, load)).resolves.toBe(true);
+  expect(load).toHaveBeenCalledTimes(1);
+
+  await expect(resetAccountToMagicLink(user.id)).resolves.not.toBeNull();
+
+  await expect(getOpenAiChatGptCatalogEligibility(ownerKey, load)).resolves.toBe(true);
+  expect(load).toHaveBeenCalledTimes(2);
+});
+
+it('keeps cached personal catalog eligibility when the reset rolls back', async () => {
+  const { user, mailbox } = await insertRecoverableAccount({ withEmailMethod: false });
+  const other = await insertTestUser();
+  await insertEmailMethod(other.id, mailbox);
+  const ownerKey = openAiChatGptOwnerKey(openAiChatGptPersonalOwner(user.id));
+  const load = jest.fn(async () => true);
+  invalidateOpenAiChatGptCatalogEligibility(ownerKey);
+  await expect(getOpenAiChatGptCatalogEligibility(ownerKey, load)).resolves.toBe(true);
+
+  await expect(resetAccountToMagicLink(user.id)).rejects.toBeInstanceOf(
+    RecoveryMailboxOwnedElsewhereError
+  );
+
+  await expect(getOpenAiChatGptCatalogEligibility(ownerKey, load)).resolves.toBe(true);
+  expect(load).toHaveBeenCalledTimes(1);
 });

@@ -14,7 +14,7 @@ import type {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { resolveOpenAiChatGptAccessToken } from './refresh';
-import { openAiChatGptConnectorGone } from './connector';
+import { openAiChatGptConnectorGone, openAiChatGptSharedConnectorGone } from './connector';
 import {
   openAiChatGptOwnerKey,
   openAiChatGptSharedServicesOwner,
@@ -28,6 +28,7 @@ import {
 import { isOpenAiModelServed, lookupOpenAiModelSupport } from './served-models';
 import { OPENAI_CHATGPT_PROVIDER_ID } from './provider-id';
 import { OPENAI_CHATGPT_API_URL, readOpenAiChatGptPartnerKey } from './upstream';
+import { getOpenAiChatGptCatalogEligibility } from './catalog-eligibility-cache';
 
 /**
  * Routing for the delegated "Sign in with ChatGPT" connection. When a person
@@ -294,7 +295,8 @@ function logSharedConnectorGone(organizationId: string, connectorId: string): vo
  */
 async function readServableStoredConnection(
   owner: OpenAiChatGptOwner,
-  onSharedConnectorGone?: (organizationId: string, connectorId: string) => void
+  onSharedConnectorGone?: (organizationId: string, connectorId: string) => void,
+  options: { checkSharedConnector?: boolean } = {}
 ): Promise<
   | OpenAiChatGptStoredConnection
   | OpenAiChatGptStoredConnectionUnreadable
@@ -324,7 +326,11 @@ async function readServableStoredConnection(
     if (!isUsableStoredConnection(stored)) return { kind: 'not-connected' };
   }
 
-  if (owner.scope === 'shared_services' && (await openAiChatGptConnectorGone(stored))) {
+  if (
+    options.checkSharedConnector !== false &&
+    owner.scope === 'shared_services' &&
+    (await openAiChatGptConnectorGone(stored))
+  ) {
     onSharedConnectorGone?.(owner.organizationId, stored.createdBy);
     return { kind: 'connector-gone' };
   }
@@ -370,6 +376,28 @@ async function eligibleUpstreamModelForOwner(
 }
 
 /**
+ * Whether the owner has a servable ChatGPT connection, for catalog tagging. Cached per owner key
+ * for a short time; a transient KMS unreadable outcome returns null and is never cached.
+ */
+async function getOrLoadOpenAiChatGptCatalogEligibility(
+  owner: OpenAiChatGptOwner
+): Promise<boolean | null> {
+  const eligible = await getOpenAiChatGptCatalogEligibility(
+    openAiChatGptOwnerKey(owner),
+    async () => {
+      const stored = await readServableStoredConnection(owner, undefined, {
+        checkSharedConnector: false,
+      });
+      if (!stored) return false;
+      if ('kind' in stored) return stored.kind === 'unreadable' ? null : false;
+      return true;
+    }
+  );
+  if (eligible !== true || owner.scope !== 'shared_services') return eligible;
+  return (await openAiChatGptSharedConnectorGone(owner)) ? false : true;
+}
+
+/**
  * The catalog model ids an enabled ChatGPT connection can serve, for the models
  * list's BYOK tag. Returns null when the usable connection is not there, so the
  * caller leaves the list untouched: a person with no usable connection, or an
@@ -387,9 +415,9 @@ export async function getOpenAiChatGptByokModelIds(
 
   // An unreadable connection fails every request it takes, so it tags nothing: automatic routing
   // reads these ids as servable and must not pick a model only that connection serves.
-  const stored = await readServableStoredConnection(owner);
+  const eligible = await getOrLoadOpenAiChatGptCatalogEligibility(owner);
   // A connection that cannot serve tags nothing, like a missing one.
-  if (!stored || 'kind' in stored) return null;
+  if (eligible !== true) return null;
 
   const tagged = await Promise.all(
     candidateModelIds.map(async modelId => {

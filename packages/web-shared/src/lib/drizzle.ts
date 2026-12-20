@@ -24,6 +24,7 @@ import { sql as drizzleSql } from 'drizzle-orm';
 import { attachDatabasePool } from '@vercel/functions';
 import { parseIPv6 } from '@kilocode/web-shared/lib/cloudflare-ip';
 import { firstForwardedHop } from '@kilocode/web-shared/lib/http/forwarded-hop';
+import { installDrizzleTransactionCommitHooks } from '@kilocode/web-shared/lib/drizzle-transaction-hooks';
 export const { Client, Pool } = pg;
 const { VERCEL_REGION, NODE_ENV } = process.env;
 
@@ -401,24 +402,28 @@ function environmentDatabases(postgresUrl: string): Databases {
     logger: queryLogger,
     onPoolError: POOL_ERROR_LISTENERS.primary,
   });
+  installDrizzleTransactionCommitHooks(primary.db);
   const taggedWriter = createDrizzleClient({
     connectionString: postgresUrl,
     poolConfig: taggedWriterPoolConfig,
     logger: queryLogger,
     onPoolError: POOL_ERROR_LISTENERS['tagged-writer'],
   });
+  installDrizzleTransactionCommitHooks(taggedWriter.db);
 
   const replicaUrls = getReplicaUrls(postgresUrl);
   const usesSeparateReplica = replicaUrls[0] !== postgresUrl;
   const replicas = usesSeparateReplica
-    ? replicaUrls.map(connectionString =>
-        createDrizzleClient({
+    ? replicaUrls.map(connectionString => {
+        const replica = createDrizzleClient({
           connectionString,
           poolConfig: replicaPoolConfig,
           logger: queryLogger,
           onPoolError: POOL_ERROR_LISTENERS.replica,
-        })
-      )
+        });
+        installDrizzleTransactionCommitHooks(replica.db);
+        return replica;
+      })
     : [primary];
   const replicaPools = usesSeparateReplica ? replicas.map(replica => replica.pool) : [];
   const pools = [primary.pool, taggedWriter.pool, ...replicaPools];
@@ -523,7 +528,7 @@ function lazyDatabase(
       return method.bind(source);
     },
   });
-  const db = drizzle(pool, { schema, logger: queryLogger });
+  const db = installDrizzleTransactionCommitHooks(drizzle(pool, { schema, logger: queryLogger }));
   return { pool, db, ready, built: () => built };
 }
 

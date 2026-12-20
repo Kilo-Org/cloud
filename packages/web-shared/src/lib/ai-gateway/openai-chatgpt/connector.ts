@@ -1,7 +1,12 @@
 import 'server-only';
+import { openai_chatgpt_connections } from '@kilocode/db/schema';
 import { readDb, type db } from '@kilocode/web-shared/lib/drizzle';
 import { resolveConnectionConnector } from '@kilocode/web-shared/lib/ai-gateway/connector';
-import type { OpenAiChatGptStoredConnection } from './store';
+import {
+  openAiChatGptOwnerWhere,
+  type OpenAiChatGptOwner,
+  type OpenAiChatGptStoredConnection,
+} from './store';
 
 /**
  * Whether the person recorded as an organization's shared-services ChatGPT
@@ -18,4 +23,21 @@ export async function openAiChatGptConnectorGone(
   const createdBy = stored.createdBy.trim();
   if (!createdBy) return false;
   return (await resolveConnectionConnector(createdBy, fromDb)).kind === 'gone';
+}
+
+/**
+ * Resolves the shared connection's connector live from the current row, without decrypting its
+ * payload, so catalog tagging observes a connector that became gone or usable without a row write.
+ */
+export async function openAiChatGptSharedConnectorGone(
+  owner: Extract<OpenAiChatGptOwner, { scope: 'shared_services' }>,
+  fromDb: typeof db = readDb
+): Promise<boolean> {
+  const [row] = await fromDb
+    .select({ created_by: openai_chatgpt_connections.created_by })
+    .from(openai_chatgpt_connections)
+    .where(openAiChatGptOwnerWhere(owner))
+    .limit(1);
+  if (!row) return false;
+  return await openAiChatGptConnectorGone({ createdBy: row.created_by }, fromDb);
 }

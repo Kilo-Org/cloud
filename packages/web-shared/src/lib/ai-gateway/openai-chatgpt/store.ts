@@ -23,6 +23,11 @@ import {
 export type { OpenAiChatGptSealingKey } from './connection-encryption';
 import type { OpenAiChatGptConnection } from './types';
 import { isChatGptUsageLimitCurrent, type ChatGptUsageLimit } from './usage-limit';
+import { invalidateOpenAiChatGptCatalogEligibility } from './catalog-eligibility-cache';
+import {
+  afterDrizzleTransactionCommit,
+  isRegisteredDrizzleTransaction,
+} from '@kilocode/web-shared/lib/drizzle-transaction-hooks';
 
 /**
  * The clean usage-limit column state. A save, a reconnect, and a successful
@@ -443,6 +448,20 @@ async function getStoredConnection(
   return storedConnectionOf(row, await decryptOpenAiChatGptConnection(row));
 }
 
+function invalidateCatalogEligibilityForExecutor(
+  executor: OpenAiChatGptDatabase,
+  owner: OpenAiChatGptOwner
+): void {
+  const ownerKey = openAiChatGptOwnerKey(owner);
+  if (isRegisteredDrizzleTransaction(executor)) {
+    afterDrizzleTransactionCommit(executor, () => {
+      invalidateOpenAiChatGptCatalogEligibility(ownerKey);
+    });
+    return;
+  }
+  invalidateOpenAiChatGptCatalogEligibility(ownerKey);
+}
+
 function storedConnectionOf(
   row: {
     is_enabled: boolean;
@@ -476,6 +495,7 @@ export async function writeOpenAiChatGptConnection(
     .update(openai_chatgpt_connections)
     .set(connectionWriteColumns(connection, sealingKey))
     .where(openAiChatGptOwnerWhere(owner));
+  invalidateCatalogEligibilityForExecutor(fromDb, owner);
 }
 
 /**
@@ -566,6 +586,7 @@ export async function saveOpenAiChatGptConnection(
   } else {
     await upsert(db);
   }
+  invalidateCatalogEligibilityForExecutor(options.executor ?? db, owner);
   return { credentialKeyId: sealingKey.keyId };
 }
 
@@ -574,6 +595,7 @@ export async function clearOpenAiChatGptConnection(
   executor: OpenAiChatGptDatabase = db
 ): Promise<void> {
   await executor.delete(openai_chatgpt_connections).where(openAiChatGptOwnerWhere(owner));
+  invalidateCatalogEligibilityForExecutor(executor, owner);
 }
 
 export type SetOpenAiChatGptConnectionEnabledResult = 'updated' | 'no_connection' | 'not_connected';
@@ -598,10 +620,11 @@ export async function setOpenAiChatGptConnectionEnabled(
       .set({ is_enabled: false })
       .where(openAiChatGptOwnerWhere(owner))
       .returning({ id: openai_chatgpt_connections.id });
+    if (rows.length > 0) invalidateCatalogEligibilityForExecutor(db, owner);
     return rows.length > 0 ? 'updated' : 'no_connection';
   }
 
-  return await db.transaction(async tx => {
+  const result = await db.transaction(async tx => {
     const row = await readOpenAiChatGptConnectionRow(tx, owner, { forUpdate: true });
     if (!row) return 'no_connection';
     const connection = await decryptOpenAiChatGptConnection(row);
@@ -612,6 +635,8 @@ export async function setOpenAiChatGptConnectionEnabled(
       .where(openAiChatGptOwnerWhere(owner));
     return 'updated';
   });
+  if (result === 'updated') invalidateCatalogEligibilityForExecutor(db, owner);
+  return result;
 }
 
 /**
@@ -819,6 +844,7 @@ export async function markOpenAiChatGptConnectionErrored(
     .update(openai_chatgpt_connections)
     .set(sealOpenAiChatGptConnection(errored, sealingKey))
     .where(openAiChatGptOwnerWhere(owner));
+  invalidateCatalogEligibilityForExecutor(fromDb, owner);
 }
 
 /** A refusal by OpenAI of the account behind one stored credential. */
@@ -870,11 +896,13 @@ export async function markOpenAiChatGptNotEligible(
     const storedKeyId = row.encrypted_connection_envelope?.key_id ?? null;
     if (refusal.credentialKeyId !== null && storedKeyId !== refusal.credentialKeyId) return;
 
-    const clearRefusedCredential = () =>
-      tx
+    const clearRefusedCredential = async () => {
+      await tx
         .update(openai_chatgpt_connections)
         .set({ encrypted_connection_envelope: null })
         .where(openAiChatGptOwnerWhere(owner));
+      invalidateCatalogEligibilityForExecutor(tx, owner);
+    };
 
     // The key id already names the refused credential, and without a data key the refusal
     // cannot be sealed, so the credential is cleared either way: decrypting it would only hold the

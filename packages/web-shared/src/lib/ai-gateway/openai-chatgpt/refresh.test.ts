@@ -39,8 +39,20 @@ import {
   resolveOpenAiChatGptAccessToken,
   type OpenAiChatGptAccessTokenOutcome,
 } from './refresh';
-import { decryptOpenAiChatGptConnection, type OpenAiChatGptOwner } from './store';
+import {
+  decryptOpenAiChatGptConnection,
+  openAiChatGptOwnerKey,
+  type OpenAiChatGptOwner,
+} from './store';
 import { OpenAiChatGptConnectionSchema, type OpenAiChatGptConnection } from './types';
+import {
+  getOpenAiChatGptCatalogEligibility,
+  invalidateOpenAiChatGptCatalogEligibility,
+} from './catalog-eligibility-cache';
+import {
+  completeDrizzleTransaction,
+  registerDrizzleTransaction,
+} from '@kilocode/web-shared/lib/drizzle-transaction-hooks';
 
 type MockDb = {
   select: jest.Mock;
@@ -174,9 +186,20 @@ describe('resolveOpenAiChatGptAccessToken', () => {
     })),
   });
 
+  const createMockTransaction = () => ({
+    select: jest.fn(txSelectChain),
+    update: jest.fn(() => ({
+      set: jest.fn((values: Record<string, unknown>) => {
+        txUpdateSetCalls.push(values);
+        return { where: jest.fn(() => Promise.resolve(undefined)) };
+      }),
+    })),
+  });
+
   beforeEach(() => {
     storedRow = null;
     replicaOverride = undefined;
+    invalidateOpenAiChatGptCatalogEligibility();
     txUpdateSetCalls.length = 0;
     markUpdateSetCalls.length = 0;
     fetchMock.mockReset();
@@ -197,17 +220,18 @@ describe('resolveOpenAiChatGptAccessToken', () => {
     }));
 
     mockDb.transaction.mockReset();
-    mockDb.transaction.mockImplementation(async (callback: (tx: unknown) => unknown) =>
-      callback({
-        select: jest.fn(txSelectChain),
-        update: jest.fn(() => ({
-          set: jest.fn((values: Record<string, unknown>) => {
-            txUpdateSetCalls.push(values);
-            return { where: jest.fn(() => Promise.resolve(undefined)) };
-          }),
-        })),
-      })
-    );
+    mockDb.transaction.mockImplementation(async (callback: (tx: unknown) => unknown) => {
+      const transaction = createMockTransaction();
+      registerDrizzleTransaction(transaction);
+      try {
+        const result = await callback(transaction);
+        completeDrizzleTransaction(transaction, true);
+        return result;
+      } catch (error) {
+        completeDrizzleTransaction(transaction, false);
+        throw error;
+      }
+    });
   });
 
   afterEach(() => jest.restoreAllMocks());
@@ -423,6 +447,132 @@ describe('resolveOpenAiChatGptAccessToken', () => {
     expect(persisted.status).toBe('connected');
     expect(persisted.expires_at).toBeGreaterThan(nowSeconds() + 3000);
     expect(txUpdateSetCalls[0].is_enabled).toBe(true);
+  });
+
+  it('invalidates cached catalog eligibility only after a refresh rotation commits', async () => {
+    storedRow = encryptedRow(buildConnection());
+    fetchMock.mockResolvedValue(
+      jsonResponse({ access_token: 'new-access-token', expires_in: 3600 })
+    );
+    const ownerKey = openAiChatGptOwnerKey(USER_OWNER);
+    const load = jest.fn(async () => true);
+    await expect(getOpenAiChatGptCatalogEligibility(ownerKey, load)).resolves.toBe(true);
+    expect(load).toHaveBeenCalledTimes(1);
+
+    let releaseCommit!: () => void;
+    const commitGate = new Promise<void>(resolve => {
+      releaseCommit = resolve;
+    });
+    let transactionReachedCommit!: () => void;
+    const atCommit = new Promise<void>(resolve => {
+      transactionReachedCommit = resolve;
+    });
+    const transaction = createMockTransaction();
+    mockDb.transaction.mockImplementationOnce(async (callback: (tx: unknown) => unknown) => {
+      registerDrizzleTransaction(transaction);
+      try {
+        const result = await callback(transaction);
+        transactionReachedCommit();
+        await commitGate;
+        completeDrizzleTransaction(transaction, true);
+        return result;
+      } catch (error) {
+        completeDrizzleTransaction(transaction, false);
+        throw error;
+      }
+    });
+
+    const refresh = resolveOpenAiChatGptAccessToken(USER_OWNER);
+    await atCommit;
+    await expect(getOpenAiChatGptCatalogEligibility(ownerKey, load)).resolves.toBe(true);
+    expect(load).toHaveBeenCalledTimes(1);
+
+    releaseCommit();
+    await expect(refresh).resolves.toEqual({
+      kind: 'access_token',
+      accessToken: 'new-access-token',
+      credentialKeyId: expect.any(String),
+    });
+    await expect(getOpenAiChatGptCatalogEligibility(ownerKey, load)).resolves.toBe(true);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates cached catalog eligibility only after a terminal refresh commits', async () => {
+    storedRow = encryptedRow(buildConnection());
+    fetchMock.mockResolvedValue(jsonResponse({ error: 'invalid_grant' }, 400));
+    const ownerKey = openAiChatGptOwnerKey(USER_OWNER);
+    const load = jest.fn(async () => true);
+    await expect(getOpenAiChatGptCatalogEligibility(ownerKey, load)).resolves.toBe(true);
+    expect(load).toHaveBeenCalledTimes(1);
+
+    let releaseCommit!: () => void;
+    const commitGate = new Promise<void>(resolve => {
+      releaseCommit = resolve;
+    });
+    let transactionReachedCommit!: () => void;
+    const atCommit = new Promise<void>(resolve => {
+      transactionReachedCommit = resolve;
+    });
+    const transaction = createMockTransaction();
+    mockDb.transaction.mockImplementationOnce(async (callback: (tx: unknown) => unknown) => {
+      registerDrizzleTransaction(transaction);
+      try {
+        const result = await callback(transaction);
+        transactionReachedCommit();
+        await commitGate;
+        completeDrizzleTransaction(transaction, true);
+        return result;
+      } catch (error) {
+        completeDrizzleTransaction(transaction, false);
+        throw error;
+      }
+    });
+
+    const refresh = resolveOpenAiChatGptAccessToken(USER_OWNER);
+    await atCommit;
+    await expect(getOpenAiChatGptCatalogEligibility(ownerKey, load)).resolves.toBe(true);
+    expect(load).toHaveBeenCalledTimes(1);
+
+    releaseCommit();
+    await expect(refresh).resolves.toEqual({ kind: 'terminal' });
+    await expect(getOpenAiChatGptCatalogEligibility(ownerKey, load)).resolves.toBe(true);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps cached catalog eligibility when the refresh transaction rolls back', async () => {
+    storedRow = encryptedRow(buildConnection());
+    fetchMock.mockResolvedValue(
+      jsonResponse({ access_token: 'new-access-token', expires_in: 3600 })
+    );
+    const ownerKey = openAiChatGptOwnerKey(USER_OWNER);
+    const load = jest.fn(async () => true);
+    await expect(getOpenAiChatGptCatalogEligibility(ownerKey, load)).resolves.toBe(true);
+    expect(load).toHaveBeenCalledTimes(1);
+
+    const transaction = createMockTransaction();
+    mockDb.transaction.mockImplementationOnce(async (callback: (tx: unknown) => unknown) => {
+      registerDrizzleTransaction(transaction);
+      try {
+        await callback(transaction);
+        completeDrizzleTransaction(transaction, false);
+        throw new Error('transaction rolled back');
+      } catch (error) {
+        completeDrizzleTransaction(transaction, false);
+        throw error;
+      }
+    });
+
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(resolveOpenAiChatGptAccessToken(USER_OWNER)).resolves.toEqual({
+        kind: 'failed',
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    await expect(getOpenAiChatGptCatalogEligibility(ownerKey, load)).resolves.toBe(true);
+    expect(load).toHaveBeenCalledTimes(1);
   });
 
   it('does not access the legacy client secret when selected by STS', async () => {

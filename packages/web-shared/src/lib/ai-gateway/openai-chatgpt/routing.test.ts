@@ -16,6 +16,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector', () => ({
   openAiChatGptConnectorGone: jest.fn(),
+  openAiChatGptSharedConnectorGone: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/served-models', () => ({
   isOpenAiModelServed: jest.fn().mockResolvedValue(true),
@@ -62,7 +63,10 @@ import {
   readOpenAiChatGptConnectionState,
   readOpenAiChatGptStoredConnection,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
-import { openAiChatGptConnectorGone } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector';
+import {
+  openAiChatGptConnectorGone,
+  openAiChatGptSharedConnectorGone,
+} from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector';
 import {
   isOpenAiModelServed,
   lookupOpenAiModelSupport,
@@ -89,6 +93,13 @@ import type { OpenAiChatGptConnection } from './types';
 import type { OpenAiChatGptOwner, OpenAiChatGptStoredConnection } from './store';
 import { OPENAI_CHATGPT_API_URL } from './upstream';
 import { resetReportWindowsForTest } from '@kilocode/web-shared/lib/ai-gateway/report-window';
+import {
+  getOpenAiChatGptCatalogEligibility,
+  invalidateOpenAiChatGptCatalogEligibility,
+  OPENAI_CHATGPT_CATALOG_ELIGIBILITY_CACHE_MAX_ENTRIES,
+  OPENAI_CHATGPT_CATALOG_ELIGIBILITY_CACHE_MAX_IN_FLIGHT,
+  OPENAI_CHATGPT_CATALOG_ELIGIBILITY_CACHE_TTL_MS,
+} from './catalog-eligibility-cache';
 
 const PARTNER_KEY = 'partner-project-key';
 const DELEGATED_TOKEN = 'delegated-access-token';
@@ -209,10 +220,12 @@ async function transformResponsesRequest(
 beforeEach(() => {
   jest.mocked(logExceptInTest).mockClear();
   resetReportWindowsForTest();
+  invalidateOpenAiChatGptCatalogEligibility();
   process.env.OPENAI_CHATGPT_API_KEY = PARTNER_KEY;
   jest.mocked(readOpenAiChatGptConnectionState).mockReset().mockResolvedValue('enabled');
   jest.mocked(readOpenAiChatGptStoredConnection).mockReset().mockResolvedValue(storedConnection());
   jest.mocked(openAiChatGptConnectorGone).mockReset().mockResolvedValue(false);
+  jest.mocked(openAiChatGptSharedConnectorGone).mockReset().mockResolvedValue(false);
   jest.mocked(resolveOpenAiChatGptAccessToken).mockReset().mockResolvedValue({
     kind: 'access_token',
     accessToken: DELEGATED_TOKEN,
@@ -286,6 +299,198 @@ describe('getOpenAiChatGptByokModelIds', () => {
       new Set()
     );
     expect(isOpenAiModelServed).not.toHaveBeenCalled();
+  });
+
+  it('reuses cached eligibility for repeated catalog requests', async () => {
+    await expect(getOpenAiChatGptByokModelIds(USER_OWNER, ['openai/gpt-5-nano'])).resolves.toEqual(
+      new Set(['openai/gpt-5-nano'])
+    );
+    await expect(getOpenAiChatGptByokModelIds(USER_OWNER, ['openai/gpt-5-nano'])).resolves.toEqual(
+      new Set(['openai/gpt-5-nano'])
+    );
+    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-evaluates the shared connector without invalidating cached connection eligibility', async () => {
+    const sharedOwner: OpenAiChatGptOwner = { organizationId: ORG_ID, scope: 'shared_services' };
+    await expect(getOpenAiChatGptByokModelIds(sharedOwner, ['openai/gpt-5-nano'])).resolves.toEqual(
+      new Set(['openai/gpt-5-nano'])
+    );
+    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(1);
+    expect(openAiChatGptSharedConnectorGone).toHaveBeenCalledTimes(1);
+
+    jest.mocked(openAiChatGptSharedConnectorGone).mockResolvedValue(true);
+    await expect(
+      getOpenAiChatGptByokModelIds(sharedOwner, ['openai/gpt-5-nano'])
+    ).resolves.toBeNull();
+    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(1);
+    expect(openAiChatGptSharedConnectorGone).toHaveBeenCalledTimes(2);
+
+    jest.mocked(openAiChatGptSharedConnectorGone).mockResolvedValue(false);
+    await expect(getOpenAiChatGptByokModelIds(sharedOwner, ['openai/gpt-5-nano'])).resolves.toEqual(
+      new Set(['openai/gpt-5-nano'])
+    );
+    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(1);
+    expect(openAiChatGptSharedConnectorGone).toHaveBeenCalledTimes(3);
+  });
+
+  it('caches the absence of a servable connection', async () => {
+    jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue(null);
+    await expect(
+      getOpenAiChatGptByokModelIds(USER_OWNER, ['openai/gpt-5-nano'])
+    ).resolves.toBeNull();
+    await expect(
+      getOpenAiChatGptByokModelIds(USER_OWNER, ['openai/gpt-5-nano'])
+    ).resolves.toBeNull();
+    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(1);
+  });
+
+  it('never caches a transient unreadable connection', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue({
+        kind: 'unreadable',
+        causeName: 'Error',
+        createdBy: CONNECTOR_ID,
+      });
+      await expect(
+        getOpenAiChatGptByokModelIds(USER_OWNER, ['openai/gpt-5-nano'])
+      ).resolves.toBeNull();
+      await expect(
+        getOpenAiChatGptByokModelIds(USER_OWNER, ['openai/gpt-5-nano'])
+      ).resolves.toBeNull();
+      expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(2);
+
+      jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue(storedConnection());
+      await expect(
+        getOpenAiChatGptByokModelIds(USER_OWNER, ['openai/gpt-5-nano'])
+      ).resolves.toEqual(new Set(['openai/gpt-5-nano']));
+      expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(3);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('deduplicates concurrent eligibility loads for the same owner', async () => {
+    let releaseRead!: () => void;
+    const readGate = new Promise<void>(resolve => {
+      releaseRead = resolve;
+    });
+    let readStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      readStarted = resolve;
+    });
+    jest.mocked(readOpenAiChatGptStoredConnection).mockImplementation(async () => {
+      readStarted();
+      await readGate;
+      return storedConnection();
+    });
+
+    const first = getOpenAiChatGptByokModelIds(USER_OWNER, ['openai/gpt-5-nano']);
+    const second = getOpenAiChatGptByokModelIds(USER_OWNER, ['openai/gpt-5-nano']);
+    await started;
+    await Promise.resolve();
+    releaseRead();
+
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      new Set(['openai/gpt-5-nano']),
+      new Set(['openai/gpt-5-nano']),
+    ]);
+    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(1);
+  });
+
+  it('reloads eligibility after the cache TTL expires', async () => {
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1_000);
+    try {
+      await getOpenAiChatGptByokModelIds(USER_OWNER, []);
+      await getOpenAiChatGptByokModelIds(USER_OWNER, []);
+      expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(1);
+
+      now.mockReturnValue(1_000 + OPENAI_CHATGPT_CATALOG_ELIGIBILITY_CACHE_TTL_MS + 1);
+      await getOpenAiChatGptByokModelIds(USER_OWNER, []);
+      expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(2);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('evicts the least recently used owner past the cache bound', async () => {
+    const totalEntries = OPENAI_CHATGPT_CATALOG_ELIGIBILITY_CACHE_MAX_ENTRIES + 1;
+    for (let index = 0; index < totalEntries; index += 1) {
+      await getOpenAiChatGptByokModelIds({ kiloUserId: `user-${index}`, organizationId: null }, []);
+    }
+    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(totalEntries);
+
+    await getOpenAiChatGptByokModelIds({ kiloUserId: 'user-0', organizationId: null }, []);
+    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(totalEntries + 1);
+  });
+
+  it('does not cache an in-flight load that finishes after invalidation', async () => {
+    let releaseRead!: () => void;
+    const readGate = new Promise<void>(resolve => {
+      releaseRead = resolve;
+    });
+    let readStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      readStarted = resolve;
+    });
+    jest.mocked(readOpenAiChatGptStoredConnection).mockImplementation(async () => {
+      readStarted();
+      await readGate;
+      return storedConnection();
+    });
+
+    const first = getOpenAiChatGptByokModelIds(USER_OWNER, []);
+    await started;
+    invalidateOpenAiChatGptCatalogEligibility();
+    releaseRead();
+    await expect(first).resolves.toEqual(new Set());
+
+    jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue(storedConnection());
+    await getOpenAiChatGptByokModelIds(USER_OWNER, []);
+    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(2);
+  });
+
+  it('bounds unresolved eligibility loads and ignores evicted loads when caching', async () => {
+    const totalLoads = OPENAI_CHATGPT_CATALOG_ELIGIBILITY_CACHE_MAX_IN_FLIGHT + 1;
+    const resolvers = new Map<string, (eligible: boolean) => void>();
+    const startLoad = (key: string) =>
+      getOpenAiChatGptCatalogEligibility(
+        key,
+        () =>
+          new Promise<boolean>(resolve => {
+            resolvers.set(key, resolve);
+          })
+      );
+
+    const oldOwnerPromise = startLoad('owner-0');
+    const oldOwnerResolve = resolvers.get('owner-0');
+    if (!oldOwnerResolve) throw new Error('missing resolver for evicted owner');
+    const otherPromises: Promise<boolean | null>[] = [];
+    for (let index = 1; index < totalLoads; index += 1) {
+      otherPromises.push(startLoad(`owner-${index}`));
+    }
+
+    const replacementPromise = startLoad('owner-0');
+    expect(replacementPromise).not.toBe(oldOwnerPromise);
+    const replacementResolve = resolvers.get('owner-0');
+    if (!replacementResolve) throw new Error('missing resolver for replacement load');
+
+    replacementResolve(true);
+    await expect(replacementPromise).resolves.toBe(true);
+    oldOwnerResolve(false);
+    await expect(oldOwnerPromise).resolves.toBe(false);
+
+    for (let index = 1; index < totalLoads; index += 1) {
+      const resolve = resolvers.get(`owner-${index}`);
+      if (!resolve) throw new Error(`missing resolver for owner-${index}`);
+      resolve(true);
+    }
+    await Promise.all(otherPromises);
+
+    const reload = jest.fn(async () => false);
+    await expect(getOpenAiChatGptCatalogEligibility('owner-0', reload)).resolves.toBe(true);
+    expect(reload).not.toHaveBeenCalled();
   });
 });
 

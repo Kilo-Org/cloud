@@ -23,17 +23,31 @@ import {
 import { sealedOpenAiChatGptConnectionColumns } from '@kilocode/web-shared/tests/helpers/openai-chatgpt-connection.helper';
 import {
   clearOpenAiChatGptConnection,
+  createOpenAiChatGptConnectionSealingKey,
   getOpenAiChatGptConnection,
   getOpenAiChatGptStoredConnection,
+  markOpenAiChatGptConnectionErrored,
+  markOpenAiChatGptNotEligible,
   OpenAiChatGptAuthorizationError,
   openAiChatGptOwnerKey,
   openAiChatGptPersonalOwner,
   readOpenAiChatGptStoredConnection,
   saveOpenAiChatGptConnection,
   setOpenAiChatGptConnectionEnabled,
+  writeOpenAiChatGptConnection,
   type OpenAiChatGptOwner,
 } from './store';
 import type { OpenAiChatGptConnection } from './types';
+import {
+  getOpenAiChatGptCatalogEligibility,
+  invalidateOpenAiChatGptCatalogEligibility,
+} from './catalog-eligibility-cache';
+import {
+  afterDrizzleTransactionCommit,
+  completeDrizzleTransaction,
+  installDrizzleTransactionCommitHooks,
+  registerDrizzleTransaction,
+} from '@kilocode/web-shared/lib/drizzle-transaction-hooks';
 
 type MockDb = {
   select: jest.Mock;
@@ -109,6 +123,14 @@ describe('openai-chatgpt connection store', () => {
   let rows: StoredRow[] = [];
   let activeOwner: OpenAiChatGptOwner = USER_OWNER;
 
+  function beginMockTransaction() {
+    registerDrizzleTransaction(mockDb);
+    return {
+      commit: () => completeDrizzleTransaction(mockDb, true),
+      rollback: () => completeDrizzleTransaction(mockDb, false),
+    };
+  }
+
   function matchesActiveOwner(row: StoredRow): boolean {
     return (
       row.kilo_user_id === activeOwner.kiloUserId &&
@@ -121,6 +143,7 @@ describe('openai-chatgpt connection store', () => {
   beforeEach(() => {
     rows = [];
     activeOwner = USER_OWNER;
+    invalidateOpenAiChatGptCatalogEligibility();
 
     mockDb.select.mockReset();
     mockDb.select.mockImplementation(() => ({
@@ -166,9 +189,17 @@ describe('openai-chatgpt connection store', () => {
     }));
 
     mockDb.transaction.mockReset();
-    mockDb.transaction.mockImplementation(
-      async (callback: (tx: MockDb) => Promise<unknown>) => await callback(mockDb)
-    );
+    mockDb.transaction.mockImplementation(async (callback: (tx: MockDb) => Promise<unknown>) => {
+      const transaction = beginMockTransaction();
+      try {
+        const result = await callback(mockDb);
+        transaction.commit();
+        return result;
+      } catch (error) {
+        transaction.rollback();
+        throw error;
+      }
+    });
 
     mockDb.delete.mockReset();
     mockDb.delete.mockImplementation(() => ({
@@ -396,6 +427,373 @@ describe('openai-chatgpt connection store', () => {
     expect(stored?.error_message).toBeUndefined();
     expect(stored?.error_at).toBeUndefined();
     expect(rows[0].is_enabled).toBe(true);
+  });
+
+  it('invalidates cached catalog eligibility on connection mutations', async () => {
+    const ownerKey = openAiChatGptOwnerKey(USER_OWNER);
+    const load = jest.fn(async () => true);
+    const eligibility = () => getOpenAiChatGptCatalogEligibility(ownerKey, load);
+
+    await expect(eligibility()).resolves.toBe(true);
+    await expect(eligibility()).resolves.toBe(true);
+    expect(load).toHaveBeenCalledTimes(1);
+
+    await saveOpenAiChatGptConnection(USER_OWNER, buildConnection(), TEST_USER_ID);
+    await expect(eligibility()).resolves.toBe(true);
+    expect(load).toHaveBeenCalledTimes(2);
+
+    await setOpenAiChatGptConnectionEnabled(USER_OWNER, false);
+    await expect(eligibility()).resolves.toBe(true);
+    expect(load).toHaveBeenCalledTimes(3);
+
+    await clearOpenAiChatGptConnection(USER_OWNER);
+    await expect(eligibility()).resolves.toBe(true);
+    expect(load).toHaveBeenCalledTimes(4);
+  });
+
+  it('invalidates cached catalog eligibility on direct payload writes', async () => {
+    const ownerKey = openAiChatGptOwnerKey(USER_OWNER);
+    const load = jest.fn(async () => true);
+    const eligibility = () => getOpenAiChatGptCatalogEligibility(ownerKey, load);
+
+    await expect(eligibility()).resolves.toBe(true);
+    expect(load).toHaveBeenCalledTimes(1);
+
+    const sealingKey = await createOpenAiChatGptConnectionSealingKey(USER_OWNER, TEST_USER_ID);
+    await writeOpenAiChatGptConnection(
+      db,
+      USER_OWNER,
+      buildConnection({ access_token: 'rotated-token' }),
+      sealingKey
+    );
+    await expect(eligibility()).resolves.toBe(true);
+    expect(load).toHaveBeenCalledTimes(2);
+
+    await markOpenAiChatGptConnectionErrored(
+      db,
+      USER_OWNER,
+      buildConnection({ access_token: 'rotated-token' }),
+      'expired',
+      sealingKey
+    );
+    await expect(eligibility()).resolves.toBe(true);
+    expect(load).toHaveBeenCalledTimes(3);
+  });
+
+  it('invalidates cached catalog eligibility on a sealed refusal', async () => {
+    await saveOpenAiChatGptConnection(USER_OWNER, buildConnection(), TEST_USER_ID);
+    const credentialKeyId = rows[0].encrypted_connection_envelope?.key_id ?? null;
+    const ownerKey = openAiChatGptOwnerKey(USER_OWNER);
+    const load = jest.fn(async () => true);
+    const eligibility = () => getOpenAiChatGptCatalogEligibility(ownerKey, load);
+
+    await expect(eligibility()).resolves.toBe(true);
+    expect(load).toHaveBeenCalledTimes(1);
+
+    await markOpenAiChatGptNotEligible(USER_OWNER, {
+      accessToken: 'access-token-1',
+      credentialKeyId,
+      message: 'not eligible',
+    });
+
+    await expect(eligibility()).resolves.toBe(true);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates cached catalog eligibility when a refusal clears the credential', async () => {
+    await saveOpenAiChatGptConnection(USER_OWNER, buildConnection(), TEST_USER_ID);
+    const credentialKeyId = rows[0].encrypted_connection_envelope?.key_id ?? null;
+    kms.fail('/data-key');
+    const ownerKey = openAiChatGptOwnerKey(USER_OWNER);
+    const load = jest.fn(async () => true);
+    const eligibility = () => getOpenAiChatGptCatalogEligibility(ownerKey, load);
+
+    await expect(eligibility()).resolves.toBe(true);
+    expect(load).toHaveBeenCalledTimes(1);
+
+    await markOpenAiChatGptNotEligible(USER_OWNER, {
+      accessToken: 'access-token-1',
+      credentialKeyId,
+      message: 'not eligible',
+    });
+
+    expect(rows[0].encrypted_connection_envelope).toBeNull();
+    await expect(eligibility()).resolves.toBe(true);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it('waits for the refusal transaction to commit before invalidating cache', async () => {
+    await saveOpenAiChatGptConnection(USER_OWNER, buildConnection(), TEST_USER_ID);
+    const credentialKeyId = rows[0].encrypted_connection_envelope?.key_id ?? null;
+    const ownerKey = openAiChatGptOwnerKey(USER_OWNER);
+    const load = jest.fn(async () => true);
+    const eligibility = () => getOpenAiChatGptCatalogEligibility(ownerKey, load);
+
+    await expect(eligibility()).resolves.toBe(true);
+    let releaseCommit!: () => void;
+    const commitGate = new Promise<void>(resolve => {
+      releaseCommit = resolve;
+    });
+    let transactionReachedCommit!: () => void;
+    const atCommit = new Promise<void>(resolve => {
+      transactionReachedCommit = resolve;
+    });
+    mockDb.transaction.mockImplementationOnce(
+      async (callback: (tx: MockDb) => Promise<unknown>) => {
+        const transaction = beginMockTransaction();
+        try {
+          const result = await callback(mockDb);
+          transactionReachedCommit();
+          await commitGate;
+          transaction.commit();
+          return result;
+        } catch (error) {
+          transaction.rollback();
+          throw error;
+        }
+      }
+    );
+
+    const refusal = markOpenAiChatGptNotEligible(USER_OWNER, {
+      accessToken: 'access-token-1',
+      credentialKeyId,
+      message: 'not eligible',
+    });
+    await atCommit;
+
+    await expect(eligibility()).resolves.toBe(true);
+    expect(load).toHaveBeenCalledTimes(1);
+
+    releaseCommit();
+    await refusal;
+    await expect(eligibility()).resolves.toBe(true);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps cached catalog eligibility when the refusal transaction rolls back', async () => {
+    await saveOpenAiChatGptConnection(USER_OWNER, buildConnection(), TEST_USER_ID);
+    const credentialKeyId = rows[0].encrypted_connection_envelope?.key_id ?? null;
+    const ownerKey = openAiChatGptOwnerKey(USER_OWNER);
+    const load = jest.fn(async () => true);
+    const eligibility = () => getOpenAiChatGptCatalogEligibility(ownerKey, load);
+
+    await expect(eligibility()).resolves.toBe(true);
+    mockDb.transaction.mockImplementationOnce(
+      async (callback: (tx: MockDb) => Promise<unknown>) => {
+        const transaction = beginMockTransaction();
+        try {
+          await callback(mockDb);
+          throw new Error('transaction rolled back');
+        } catch (error) {
+          transaction.rollback();
+          throw error;
+        }
+      }
+    );
+
+    await expect(
+      markOpenAiChatGptNotEligible(USER_OWNER, {
+        accessToken: 'access-token-1',
+        credentialKeyId,
+        message: 'not eligible',
+      })
+    ).rejects.toThrow('transaction rolled back');
+
+    await expect(eligibility()).resolves.toBe(true);
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for a transactional clear to commit before invalidating cache', async () => {
+    await saveOpenAiChatGptConnection(USER_OWNER, buildConnection(), TEST_USER_ID);
+    const ownerKey = openAiChatGptOwnerKey(USER_OWNER);
+    const load = jest.fn(async () => true);
+    const eligibility = () => getOpenAiChatGptCatalogEligibility(ownerKey, load);
+
+    await expect(eligibility()).resolves.toBe(true);
+    expect(load).toHaveBeenCalledTimes(1);
+
+    let releaseCommit!: () => void;
+    const commitGate = new Promise<void>(resolve => {
+      releaseCommit = resolve;
+    });
+    let transactionReachedCommit!: () => void;
+    const atCommit = new Promise<void>(resolve => {
+      transactionReachedCommit = resolve;
+    });
+    mockDb.transaction.mockImplementationOnce(
+      async (callback: (tx: MockDb) => Promise<unknown>) => {
+        const transaction = beginMockTransaction();
+        try {
+          const result = await callback(mockDb);
+          transactionReachedCommit();
+          await commitGate;
+          transaction.commit();
+          return result;
+        } catch (error) {
+          transaction.rollback();
+          throw error;
+        }
+      }
+    );
+
+    const clearing = db.transaction(async tx => {
+      await clearOpenAiChatGptConnection(USER_OWNER, tx);
+    });
+    await atCommit;
+
+    await expect(eligibility()).resolves.toBe(true);
+    expect(load).toHaveBeenCalledTimes(1);
+
+    releaseCommit();
+    await clearing;
+    await expect(eligibility()).resolves.toBe(true);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps cached positive eligibility when a transactional clear rolls back', async () => {
+    await saveOpenAiChatGptConnection(USER_OWNER, buildConnection(), TEST_USER_ID);
+    const ownerKey = openAiChatGptOwnerKey(USER_OWNER);
+    const load = jest.fn(async () => true);
+    const eligibility = () => getOpenAiChatGptCatalogEligibility(ownerKey, load);
+
+    await expect(eligibility()).resolves.toBe(true);
+    mockDb.transaction.mockImplementationOnce(
+      async (callback: (tx: MockDb) => Promise<unknown>) => {
+        const transaction = beginMockTransaction();
+        try {
+          await callback(mockDb);
+          throw new Error('transaction rolled back');
+        } catch (error) {
+          transaction.rollback();
+          throw error;
+        }
+      }
+    );
+
+    await expect(
+      db.transaction(async tx => {
+        await clearOpenAiChatGptConnection(USER_OWNER, tx);
+      })
+    ).rejects.toThrow('transaction rolled back');
+
+    await expect(eligibility()).resolves.toBe(true);
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it('defers transactional save, write, and error invalidations until commit', async () => {
+    const ownerKey = openAiChatGptOwnerKey(USER_OWNER);
+    let value = false;
+    const load = jest.fn(async () => value);
+    const eligibility = () => getOpenAiChatGptCatalogEligibility(ownerKey, load);
+
+    await expect(eligibility()).resolves.toBe(false);
+    expect(load).toHaveBeenCalledTimes(1);
+
+    const connection = buildConnection();
+    const sealingKey = await createOpenAiChatGptConnectionSealingKey(USER_OWNER, TEST_USER_ID);
+    let releaseCommit!: () => void;
+    const commitGate = new Promise<void>(resolve => {
+      releaseCommit = resolve;
+    });
+    let transactionReachedCommit!: () => void;
+    const atCommit = new Promise<void>(resolve => {
+      transactionReachedCommit = resolve;
+    });
+    mockDb.transaction.mockImplementationOnce(
+      async (callback: (tx: MockDb) => Promise<unknown>) => {
+        const transaction = beginMockTransaction();
+        try {
+          const result = await callback(mockDb);
+          transactionReachedCommit();
+          await commitGate;
+          transaction.commit();
+          return result;
+        } catch (error) {
+          transaction.rollback();
+          throw error;
+        }
+      }
+    );
+
+    const writing = db.transaction(async tx => {
+      await saveOpenAiChatGptConnection(USER_OWNER, connection, TEST_USER_ID, {
+        executor: tx,
+        sealingKey,
+      });
+      await writeOpenAiChatGptConnection(tx, USER_OWNER, connection, sealingKey);
+      await markOpenAiChatGptConnectionErrored(tx, USER_OWNER, connection, 'expired', sealingKey);
+    });
+    await atCommit;
+
+    await expect(eligibility()).resolves.toBe(false);
+    expect(load).toHaveBeenCalledTimes(1);
+
+    releaseCommit();
+    await writing;
+    value = true;
+    await expect(eligibility()).resolves.toBe(true);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps cached negative eligibility when a transactional save rolls back', async () => {
+    const ownerKey = openAiChatGptOwnerKey(USER_OWNER);
+    const load = jest.fn(async () => false);
+    const eligibility = () => getOpenAiChatGptCatalogEligibility(ownerKey, load);
+    const sealingKey = await createOpenAiChatGptConnectionSealingKey(USER_OWNER, TEST_USER_ID);
+
+    await expect(eligibility()).resolves.toBe(false);
+    mockDb.transaction.mockImplementationOnce(
+      async (callback: (tx: MockDb) => Promise<unknown>) => {
+        const transaction = beginMockTransaction();
+        try {
+          await callback(mockDb);
+          throw new Error('transaction rolled back');
+        } catch (error) {
+          transaction.rollback();
+          throw error;
+        }
+      }
+    );
+
+    await expect(
+      db.transaction(async tx => {
+        await saveOpenAiChatGptConnection(USER_OWNER, buildConnection(), TEST_USER_ID, {
+          executor: tx,
+          sealingKey,
+        });
+      })
+    ).rejects.toThrow('transaction rolled back');
+
+    await expect(eligibility()).resolves.toBe(false);
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs transaction hooks after commit and drops them on rollback', async () => {
+    const events: string[] = [];
+    const connection = installDrizzleTransactionCommitHooks({
+      transaction: async (callback: (transaction: object) => Promise<unknown>) => {
+        const result = await callback({ rollback: () => {} });
+        events.push('commit');
+        return result;
+      },
+    });
+    await connection.transaction(async transaction => {
+      afterDrizzleTransactionCommit(transaction, () => events.push('hook'));
+    });
+    expect(events).toEqual(['commit', 'hook']);
+
+    const rolledBack = installDrizzleTransactionCommitHooks({
+      transaction: async (callback: (transaction: object) => Promise<unknown>) => {
+        await callback({ rollback: () => {} });
+        throw new Error('transaction rolled back');
+      },
+    });
+    await expect(
+      rolledBack.transaction(async transaction => {
+        afterDrizzleTransactionCommit(transaction, () => events.push('stale-hook'));
+      })
+    ).rejects.toThrow('transaction rolled back');
+    expect(events).toEqual(['commit', 'hook']);
   });
 
   it('clearOpenAiChatGptConnection deletes only the account row', async () => {

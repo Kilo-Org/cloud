@@ -488,30 +488,33 @@ async function writeAuthEvent(
   const failureReason =
     entry.outcome === 'failure' ? auditCode(entry.failureReason, 'failureReason') : null;
   const stored = isStoredEntry(entry, failureReason, rateLimited);
-  const row = stored
-    ? {
-        action: entry.action,
-        outcome: entry.outcome,
-        user_id: requestedUserId,
-        method,
-        failure_reason: failureReason,
-        subject_email_hash: await subjectEmailHash(entry.email),
-        metadata: entry.metadata ?? null,
-      }
-    : null;
+  // Snapshot the entry before the callback runs so caller mutations after
+  // return cannot alter the deferred audit record.
+  const action = entry.action;
+  const outcome = entry.outcome;
+  const email = entry.email;
+  const metadata = entry.metadata ?? null;
 
   await runAfterResponse(async () => {
     let auditLogId: string | null = null;
-    if (row) {
+    if (stored) {
       try {
-        const inserted = await insertAuthAuditRow(row);
+        const inserted = await insertAuthAuditRow({
+          action,
+          outcome,
+          user_id: requestedUserId,
+          method,
+          failure_reason: failureReason,
+          subject_email_hash: await subjectEmailHash(email),
+          metadata,
+        });
         auditLogId = inserted.id;
         // The insert may have anonymized the subject after account deletion.
         userId = inserted.userId;
       } catch (error) {
         captureException(error, {
           tags: { operation: 'auth_audit_insert' },
-          extra: { action: entry.action },
+          extra: { action },
         });
         // The insert never established the account's post-deletion state (a
         // deletion may hold the subject row past the audit deadline), and an
@@ -524,8 +527,8 @@ async function writeAuthEvent(
     try {
       currentSink({
         event: 'auth_action',
-        action: entry.action,
-        outcome: entry.outcome,
+        action,
+        outcome,
         userId,
         method,
         failureReason,

@@ -84,6 +84,23 @@ describe('MetricCard KPI typography and states', () => {
     expect(html).toContain('aria-pressed="true"');
     expect(html).toContain('focus-visible:ring-ring');
     expect(html).toContain('bg-surface-selected');
+    expect(html).toContain('hover:bg-surface-selected');
+    expect(html).not.toContain('hover:bg-surface-hover');
+    expect(html).toContain('text-foreground');
+    expect(html).not.toContain('text-muted-foreground');
+  });
+
+  it('uses the hover surface only on unselected clickable cards', () => {
+    const html = renderToStaticMarkup(
+      createElement(MetricCard, {
+        title: 'Cost',
+        value: '$1.00',
+        onClick: () => {},
+      })
+    );
+
     expect(html).toContain('hover:bg-surface-hover');
+    expect(html).not.toContain('bg-surface-selected');
+    expect(html).toContain('text-muted-foreground');
   });
 });

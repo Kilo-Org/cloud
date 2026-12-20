@@ -45,7 +45,8 @@ export function MetricCard({
       className={cn(
         'relative overflow-hidden transition-colors duration-200 motion-reduce:transition-none',
         clickable && [
-          'cursor-pointer hover:bg-surface-hover pointer-coarse:min-h-11',
+          'cursor-pointer pointer-coarse:min-h-11',
+          selected ? 'hover:bg-surface-selected' : 'hover:bg-surface-hover',
           'focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none',
         ],
         selected ? 'bg-surface-selected ring-2 ring-link' : '',
@@ -65,8 +66,20 @@ export function MetricCard({
         />
       )}
       <CardHeader className="relative z-[1] flex flex-row items-center gap-2 space-y-0 px-4 pt-3 pb-1">
-        {IconComponent && <IconComponent className="text-muted-foreground size-4 shrink-0" />}
-        <CardTitle className="text-muted-foreground text-sm font-medium whitespace-nowrap">
+        {IconComponent && (
+          <IconComponent
+            className={cn(
+              'size-4 shrink-0',
+              selected ? 'text-foreground' : 'text-muted-foreground'
+            )}
+          />
+        )}
+        <CardTitle
+          className={cn(
+            'text-muted-foreground text-sm font-medium whitespace-nowrap',
+            selected && 'text-foreground'
+          )}
+        >
           {title}
         </CardTitle>
       </CardHeader>
@@ -82,7 +95,14 @@ export function MetricCard({
             not only while loading or when there is a subtext: a card that ends
             up with no subtext would otherwise drop this line the moment its
             data lands and move everything below it. */}
-        <div className="text-muted-foreground mt-1 min-h-4 text-xs tabular-nums">{subtext}</div>
+        <div
+          className={cn(
+            'text-muted-foreground mt-1 min-h-4 text-xs tabular-nums',
+            selected && 'text-foreground'
+          )}
+        >
+          {subtext}
+        </div>
       </CardContent>
     </Card>
   );

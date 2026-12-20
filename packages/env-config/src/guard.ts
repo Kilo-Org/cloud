@@ -22,8 +22,8 @@ export type SecretGuardViolation = {
 };
 
 /**
- * Key suffixes that ALWAYS signify a secret and can never appear in the non-secret manifest,
- * even when combined with a public prefix such as `NEXT_PUBLIC_`.
+ * Key suffixes reserved for secrets, even with a public prefix such as `NEXT_PUBLIC_`.
+ * The legacy BYOC signing variable is accepted only with an annotated KMS key ARN.
  */
 const HARD_SECRET_KEY_SUFFIXES = [
   '_SECRET',
@@ -49,6 +49,9 @@ const HARD_SECRET_KEY_SUFFIXES = [
 
 /** Key suffixes that are often secrets, unless explicitly public (`NEXT_PUBLIC_*`, `allowPublicName`, etc.). */
 const AMBIGUOUS_KEY_SUFFIXES = ['_API_KEY', '_TOKEN', '_CREDENTIAL', '_CREDENTIALS'] as const;
+
+const KMS_KEY_ARN =
+  /^arn:aws:kms:[a-z]{2}(?:-[a-z]+)+-\d:\d{12}:key\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
 const KNOWN_PUBLIC_KEY_PREFIXES = ['NEXT_PUBLIC_', 'EXPO_PUBLIC_', 'VITE_'] as const;
 
@@ -306,6 +309,7 @@ function checkKeyName(
   namesToCheck: readonly string[],
   sourceFile: string,
   allowPublicName: string | undefined,
+  productionValue: string | undefined,
   visibility: RepoVisibility,
   stsSecretNames: ReadonlySet<string>,
   violations: SecretGuardViolation[]
@@ -335,8 +339,13 @@ function checkKeyName(
       return;
     }
 
-    // Hard secret suffixes are ALWAYS checked BEFORE public prefixes (e.g. NEXT_PUBLIC_FOO_SECRET is refused).
-    if (!KNOWN_PUBLIC_KEY_SUFFIXES.some(suffix => name.endsWith(suffix))) {
+    const isProxySigningKeyArn =
+      name === 'PROXY_SIGNING_KEY' &&
+      allowPublicName !== undefined &&
+      productionValue !== undefined &&
+      KMS_KEY_ARN.test(productionValue);
+    // Check hard secret suffixes before public prefixes (e.g. NEXT_PUBLIC_FOO_SECRET is refused).
+    if (!isProxySigningKeyArn && !KNOWN_PUBLIC_KEY_SUFFIXES.some(suffix => name.endsWith(suffix))) {
       const hardMatch = HARD_SECRET_KEY_SUFFIXES.find(suffix => name.endsWith(suffix));
       if (hardMatch !== undefined) {
         violations.push({
@@ -425,6 +434,7 @@ function checkResolvedVar(
     keysToCheck,
     item.sourceFile,
     item.allowPublicName,
+    env === 'production' && !item.json ? item.value : undefined,
     visibility,
     stsSecretNames,
     violations
@@ -479,6 +489,7 @@ function checkCatalogEntry(
     [...allKeys],
     entry.sourceFile,
     entry.allowPublicName,
+    entry.dev === undefined && !entry.json ? entry.production : undefined,
     visibility,
     stsSecretNames,
     violations

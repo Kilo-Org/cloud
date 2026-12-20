@@ -149,7 +149,7 @@ describe('policy secrets match the reader that serves them', () => {
 
   it.each([
     ['cloudflare-security-sync', []],
-    ['container-usage-meter', ['CONTAINER_BILLING_CLOUD_AGENT_USER_IDS']],
+    ['container-usage-meter', []],
   ])('limits %s to its explicit bundle grants', (workload, names) => {
     const entry = policies.find(candidate => candidate.policy.workload === workload);
     if (entry === undefined) throw new Error(`no shipped policy for ${workload}`);

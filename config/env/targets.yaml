@@ -14,6 +14,10 @@ targets:
     kind: github-env
     repository: Kilo-Org/cloud
     environment: byoc-image-publication
+  github-env:byoc-proxy-production:
+    kind: github-env
+    repository: Kilo-Org/cloud
+    environment: byoc-proxy-production
   vercel:kilocode-app:
     kind: vercel
     projectName: kilocode-app

@@ -2729,9 +2729,7 @@
     "identity": {
       "kind": "worker-binding"
     },
-    "secrets": [
-      "CONTAINER_BILLING_CLOUD_AGENT_USER_IDS"
-    ],
+    "secrets": [],
     "scopes": [
       "web:compute-balance-alert.send"
     ]

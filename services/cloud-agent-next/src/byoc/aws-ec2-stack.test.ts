@@ -3,9 +3,12 @@ import type { AwsStack } from '@kilocode/worker-utils/aws-cloudformation';
 import { AWS_EC2_TIER_SUPPORT_OUTPUT } from '@kilocode/worker-utils/aws-ec2';
 import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import {
+  AWS_EC2_STACK_PARAMETER_METADATA,
+  AWS_EC2_STACK_PARAMETERS,
   assertAwsEc2Stack,
   awsEc2StackSupportsTiers,
   awsEc2TierSupport,
+  parseAwsEc2StackConfiguration,
   readAwsEc2StackForTiers,
   resolveAwsEc2Stack,
   validateAwsEc2Stack,
@@ -46,6 +49,52 @@ function stack(outputs: Record<string, string>): AwsStack {
     },
   };
 }
+
+describe('AWS EC2 stack contract catalogs', () => {
+  it('defines one metadata entry per CloudFormation parameter', () => {
+    expect(Object.keys(AWS_EC2_STACK_PARAMETER_METADATA).sort()).toEqual(
+      Object.values(AWS_EC2_STACK_PARAMETERS).sort()
+    );
+  });
+
+  it('preserves every Quick-Create parameter during Change Set updates', () => {
+    for (const [name, metadata] of Object.entries(AWS_EC2_STACK_PARAMETER_METADATA)) {
+      if (metadata.quickCreate !== 'never')
+        expect(metadata.preserveOnUpdate, name).not.toBe('never');
+    }
+  });
+
+  it('maps canonical stack outputs and pinned output drift', () => {
+    const base = {
+      region: config.region,
+      roleArn: config.roleArn,
+      externalId: config.externalId,
+      stackId: config.stackId,
+      installation: config.installation,
+    };
+    const pins = {
+      artifactBucket: config.bucket,
+      privateSubnetId: config.subnetId,
+      hostSecurityGroupId: config.securityGroupId,
+      launchTemplateId: config.launchTemplateId,
+    };
+    const resolved = parseAwsEc2StackConfiguration({ stack: stack({}), base, pins });
+    expect(resolved.ok).toBe(true);
+    if (!resolved.ok) return;
+    expect(resolved.configuration.bucket).toBe(config.bucket);
+    expect(resolved.configuration.launchTemplateId).toBe(config.launchTemplateId);
+    expect(resolved.configuration.launchTemplateVersion).toBe(config.launchTemplateVersion);
+
+    const drifted = parseAwsEc2StackConfiguration({
+      stack: stack({ ArtifactBucket: 'other-bucket' }),
+      base,
+      pins,
+    });
+    expect(drifted.ok).toBe(false);
+    if (drifted.ok) return;
+    expect(drifted.failures).toContain('pinned_output_mismatch');
+  });
+});
 
 describe('AWS EC2 sandbox stack contract', () => {
   it('accepts a stack created before sandbox size tiers and reports one size', () => {

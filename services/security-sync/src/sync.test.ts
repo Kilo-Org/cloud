@@ -1461,8 +1461,8 @@ describe('Worker GitHub auth-invalid sync', () => {
       remainingRepoCount: 0,
     });
     expect(upsertQueries).toHaveLength(1);
-    expect(upsertQueries[0]).toContain('"number":3');
-    expect(upsertQueries[0]).not.toMatch(/"number":(?:1|2)\b/);
+    expect(upsertQueries[0]).toContain('AND source_id = 3');
+    expect(upsertQueries[0]).not.toMatch(/AND source_id = (?:1|2)\b/);
   });
 
   it('resumes the partially processed repository before other remaining repositories', async () => {

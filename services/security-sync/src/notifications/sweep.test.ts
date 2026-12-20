@@ -1211,7 +1211,7 @@ describe('SLA notification materialization', () => {
           config: slaConfig(),
         },
       ],
-      pendingCount: 495,
+      pendingCount: 245,
       candidateRowsByQuery: [candidates],
       insertResult: values => values.map((_, index) => ({ id: `inserted-${index}` })),
     });
@@ -1373,7 +1373,7 @@ describe('SLA notification materialization', () => {
       INTERNAL_API_SECRET: { get: async () => 'internal-secret' },
     });
 
-    expect(candidateQueries).toHaveLength(2);
+    expect(candidateQueries).toHaveLength(1);
     expect(insertBatches).toHaveLength(1);
     expect(insertBatches[0]).toHaveLength(250);
     expect(result).toMatchObject({

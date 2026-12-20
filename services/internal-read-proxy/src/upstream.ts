@@ -6,6 +6,7 @@ import {
 } from '@kilocode/secrets-client';
 import { readBoundedBody as readSharedBoundedBody } from '@kilocode/worker-utils';
 import {
+  INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN,
   INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS,
   type InternalReadProxyServiceError,
 } from '@kilocode/sts-contracts';
@@ -274,10 +275,8 @@ const IP = '[ip]';
 type PatternTier = { guard: (text: string) => boolean; pattern: RegExp; replacement: string };
 const SECRET_HINT_RE = /token|secret|password|passwd|key|authorization|cookie|credential|session/i;
 // Canonical credential-prefix matcher shared by query guards and audit scrubbers.
-const CREDENTIAL_PREFIX_RE =
-  /kilo_irp_|kilo_pat_|kilo_bot_|xaat-|xapt-|sntry[su]_|phx_|postgres(?:ql)?:\/\//i;
 export function hasCredentialPrefix(text: string): boolean {
-  return CREDENTIAL_PREFIX_RE.test(text);
+  return INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN.test(text);
 }
 const JSON_SECRET_KEY =
   '[A-Za-z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|authorization|cookie|credential|session[_-]?id)[A-Za-z0-9_.-]*';

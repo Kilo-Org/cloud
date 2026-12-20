@@ -639,21 +639,42 @@ async function collectCreditNoteAllocations(params: {
     return { allocation: { productMinor: 0, feeMinor: 0 }, complete: false };
   }
 
-  const creditNotes = await listInvoiceCreditNotes(
-    params.invoiceId,
-    params.stripe,
-    params.currentCreditNote
-  );
-  const invoiceLines = await listInvoiceLines(params.invoiceId, params.stripe);
+  const { invoiceId, stripe } = params;
+  const creditNotesPromise = listInvoiceCreditNotes(invoiceId, stripe, params.currentCreditNote);
+  const currentActive =
+    params.currentCreditNote !== undefined && params.currentCreditNote.status !== 'void';
+  const invoiceLinesPromise = currentActive ? listInvoiceLines(invoiceId, stripe) : undefined;
+  invoiceLinesPromise?.catch(() => {});
+
+  const creditNotes = await creditNotesPromise;
+
+  const activeCreditNotes = creditNotes.items.filter(creditNote => creditNote.status !== 'void');
+  if (activeCreditNotes.length === 0) {
+    if (!invoiceLinesPromise) {
+      return {
+        allocation: { productMinor: 0, feeMinor: 0 },
+        complete: creditNotes.complete && Boolean(stripe?.invoices),
+      };
+    }
+    const invoiceLines = await invoiceLinesPromise;
+    return {
+      allocation: { productMinor: 0, feeMinor: 0 },
+      complete: creditNotes.complete && invoiceLines.complete,
+    };
+  }
+
+  const invoiceLinesRequest = invoiceLinesPromise ?? listInvoiceLines(invoiceId, stripe);
+  const [invoiceLines, ...creditNoteLines] = await Promise.all([
+    invoiceLinesRequest,
+    ...activeCreditNotes.map(creditNote => listCreditNoteLines(creditNote, stripe)),
+  ]);
   const invoiceLinesById = new Map(invoiceLines.items.map(line => [line.id, line]));
 
   let productMinor = 0;
   let feeMinor = 0;
   let complete = creditNotes.complete && invoiceLines.complete;
 
-  for (const creditNote of creditNotes.items) {
-    if (creditNote.status === 'void') continue;
-    const lines = await listCreditNoteLines(creditNote, params.stripe);
+  for (const lines of creditNoteLines) {
     if (!lines.complete) complete = false;
     for (const line of lines.items) {
       const classified = classifyCreditNoteLine(line, params.assessment, invoiceLinesById);

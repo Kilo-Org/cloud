@@ -599,7 +599,9 @@ describe('workflow save card reject-A then approve-B settles', () => {
     // Click Reject on A.
     fireEvent.click(getByText('Reject'));
 
-    expect(settleA).toHaveBeenCalledWith({ status: 'rejected' });
+    await waitFor(() => {
+      expect(settleA).toHaveBeenCalledWith({ status: 'rejected' });
+    });
     // eslint-disable-next-line vitest/prefer-called-once, vitest/prefer-called-times -- conflicting rules
     expect(settleA).toHaveBeenCalledTimes(1);
 
@@ -684,6 +686,9 @@ describe('workflow save card A error clears on B draft', () => {
     expect(settleA).toHaveBeenCalledWith(
       expect.objectContaining({ status: 'failed', reason: 'Save failed' })
     );
+    // Failed settlement clears the active approval but keeps the card open for retry.
+    expect(store.get(pendingApprovalAtom)).toBeUndefined();
+    expect(getByText('Approve and save')).toBeDefined();
 
     // Set atom B. The useEffect detects new draft key and resets saveError.
     store.set(pendingApprovalAtom, {
@@ -845,6 +850,57 @@ describe('workflow save card persisted draft recovery', () => {
     expect(getByText('Script')).toBeDefined();
     expect(queryByText(/^@@ /)).toBeNull();
     expect(container.querySelector('[aria-label="Script changes"]')).toBeNull();
+  });
+
+  it('dismisses on rejection without re-reading a stored draft', async () => {
+    store.set(pendingApprovalAtom, {
+      draft: draft(),
+      kind: 'workflow',
+      settle: vi.fn(),
+    });
+    mockLoadPendingWorkflowDraft.mockResolvedValue(draft());
+
+    const { getByText, queryByText } = render(createElement(PendingWorkflowSaveCard), {
+      wrapper: createWrapper(store),
+    });
+
+    await waitFor(() => {
+      expect(getByText('Approve and save')).toBeDefined();
+    });
+
+    fireEvent.click(getByText('Reject'));
+
+    await waitFor(() => {
+      expect(queryByText('Approve and save')).toBeNull();
+    });
+    expect(store.get(pendingApprovalAtom)).toBeUndefined();
+    expect(mockLoadPendingWorkflowDraft).not.toHaveBeenCalled();
+  });
+
+  it('dismisses on external abort without re-reading a stored draft', async () => {
+    store.set(pendingApprovalAtom, {
+      draft: draft(),
+      kind: 'workflow',
+      settle: vi.fn(),
+    });
+    mockLoadPendingWorkflowDraft.mockResolvedValue(draft());
+
+    const { getByText, queryByText } = render(createElement(PendingWorkflowSaveCard), {
+      wrapper: createWrapper(store),
+    });
+
+    await waitFor(() => {
+      expect(getByText('Approve and save')).toBeDefined();
+    });
+
+    act(() => {
+      store.set(pendingApprovalAtom, undefined);
+    });
+
+    await waitFor(() => {
+      expect(queryByText('Approve and save')).toBeNull();
+    });
+    expect(mockLoadPendingWorkflowDraft).not.toHaveBeenCalled();
   });
 });
 
@@ -1080,7 +1136,9 @@ describe('memory save card reject', () => {
 
     fireEvent.click(getByText('Cancel'));
 
-    expect(settle).toHaveBeenCalledWith({ status: 'rejected' });
+    await waitFor(() => {
+      expect(settle).toHaveBeenCalledWith({ status: 'rejected' });
+    });
     // eslint-disable-next-line vitest/prefer-called-once, vitest/prefer-called-times -- conflicting rules
     expect(settle).toHaveBeenCalledTimes(1);
     expect(store.get(pendingApprovalAtom)).toBeUndefined();

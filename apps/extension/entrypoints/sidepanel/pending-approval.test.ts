@@ -7,7 +7,9 @@ import type { PendingAgentWorkflowDraft } from '@/src/shared/agent-workflows';
 import {
   pendingApprovalAtom,
   pendingLockAtom,
+  pendingLifecycleAtom,
   applyApprovalDecision,
+  decidePendingApproval,
   isStoreFullApprovalOutcome,
   isStoreFullError,
   requestApproval,
@@ -1215,5 +1217,222 @@ describe(settlePendingApproval, () => {
     settlePendingApproval(atomStore, 'memory', { status: 'rejected' });
 
     expect(atomStore.get(pendingApprovalAtom)).toBeUndefined();
+  });
+});
+
+describe('pending approval lifecycle', () => {
+  beforeEach(() => {
+    clearAtom();
+  });
+
+  afterEach(() => {
+    clearAtom();
+  });
+
+  it('derives the approval entry and lock from the canonical lifecycle atom', () => {
+    const atomStore = createStore();
+    const entry = { draft: memoryDraft(), kind: 'memory' as const, settle: vi.fn() };
+
+    atomStore.set(pendingApprovalAtom, entry);
+    expect(atomStore.get(pendingApprovalAtom)).toBe(entry);
+    expect(atomStore.get(pendingLockAtom)).toBe(true);
+    expect(atomStore.get(pendingLifecycleAtom)).toStrictEqual({ entry, phase: 'pending' });
+
+    atomStore.set(pendingApprovalAtom, undefined);
+    expect(atomStore.get(pendingApprovalAtom)).toBeUndefined();
+    expect(atomStore.get(pendingLockAtom)).toBe(false);
+
+    atomStore.set(pendingLockAtom, true);
+    expect(atomStore.get(pendingLifecycleAtom)).toStrictEqual({ phase: 'locked' });
+    expect(atomStore.get(pendingApprovalAtom)).toBeUndefined();
+
+    atomStore.set(pendingLockAtom, false);
+    expect(atomStore.get(pendingLifecycleAtom)).toStrictEqual({ phase: 'idle' });
+  });
+
+  it('keeps lifecycle settling while decidePendingApproval awaits draft cleanup', async () => {
+    const gate = Promise.withResolvers<void>();
+    let removeCalls = 0;
+    const storage = createStorage();
+    storage.removeItem = async (key: string) => {
+      removeCalls += 1;
+      await gate.promise;
+      storage.values.delete(key);
+    };
+
+    const controller = new AbortController();
+    const approval = requestApproval(storage, 'memory', memoryDraft(), controller.signal);
+    const atomStore = getDefaultStore();
+    const entry = await vi.waitUntil(() => atomStore.get(pendingApprovalAtom));
+    expect(entry).toBeDefined();
+
+    const decision = decidePendingApproval(atomStore, storage, 'memory', memoryDraft(), false);
+
+    expect(atomStore.get(pendingLifecycleAtom).phase).toBe('settling');
+    expect(atomStore.get(pendingApprovalAtom)).toBeDefined();
+    expect(atomStore.get(pendingLockAtom)).toBe(true);
+
+    let concurrentResolved = false;
+    const concurrent = decidePendingApproval(
+      atomStore,
+      storage,
+      'memory',
+      memoryDraft(),
+      true
+    ).then(outcome => {
+      concurrentResolved = true;
+      return outcome;
+    });
+    await Promise.resolve();
+    expect(concurrentResolved).toBe(false);
+    expect(removeCalls).toBe(1);
+
+    gate.resolve();
+    await expect(concurrent).resolves.toStrictEqual({ status: 'aborted' });
+    await expect(decision).resolves.toStrictEqual({ status: 'rejected' });
+    await expect(approval).resolves.toStrictEqual({ status: 'rejected' });
+    expect(removeCalls).toBe(1);
+    expect(atomStore.get(pendingLifecycleAtom)).toStrictEqual({ phase: 'idle' });
+    expect(atomStore.get(pendingLockAtom)).toBe(false);
+    expect(atomStore.get(pendingApprovalAtom)).toBeUndefined();
+  });
+
+  it('abort claims settling and blocks a concurrent approve until cleanup completes', async () => {
+    const gate = Promise.withResolvers<void>();
+    const storage = createStorage();
+    storage.removeItem = async (key: string) => {
+      await gate.promise;
+      storage.values.delete(key);
+    };
+
+    const controller = new AbortController();
+    const approval = requestApproval(storage, 'memory', memoryDraft(), controller.signal);
+    const atomStore = getDefaultStore();
+    const entry = await vi.waitUntil(() => atomStore.get(pendingApprovalAtom));
+    expect(entry).toBeDefined();
+
+    controller.abort();
+
+    expect(atomStore.get(pendingLifecycleAtom).phase).toBe('settling');
+    expect(atomStore.get(pendingApprovalAtom)).toBeDefined();
+    expect(atomStore.get(pendingLockAtom)).toBe(true);
+
+    let concurrentResolved = false;
+    const concurrent = decidePendingApproval(
+      atomStore,
+      storage,
+      'memory',
+      memoryDraft(),
+      true
+    ).then(outcome => {
+      concurrentResolved = true;
+      return outcome;
+    });
+    await Promise.resolve();
+    expect(concurrentResolved).toBe(false);
+    expect(storage.values.has('local:kiloAgentMemories')).toBe(false);
+    expect(atomStore.get(pendingApprovalAtom)).toBeDefined();
+
+    gate.resolve();
+    await expect(concurrent).resolves.toStrictEqual({ status: 'aborted' });
+    await expect(approval).resolves.toStrictEqual({ status: 'aborted' });
+    expect(atomStore.get(pendingApprovalAtom)).toBeUndefined();
+    expect(atomStore.get(pendingLockAtom)).toBe(false);
+    expect(storage.values.has('local:kiloPendingAgentMemoryDraft')).toBe(false);
+  });
+
+  it('decidePendingApproval claiming settling first ignores a concurrent abort', async () => {
+    const gate = Promise.withResolvers<void>();
+    const storage = createStorage();
+    const setItem = storage.setItem.bind(storage);
+    storage.setItem = async (key: string, value: unknown) => {
+      if (key === 'local:kiloAgentMemories') {
+        await gate.promise;
+      }
+      await setItem(key, value);
+    };
+
+    const controller = new AbortController();
+    const approval = requestApproval(storage, 'memory', memoryDraft(), controller.signal);
+    const atomStore = getDefaultStore();
+    const entry = await vi.waitUntil(() => atomStore.get(pendingApprovalAtom));
+    expect(entry).toBeDefined();
+
+    const decision = decidePendingApproval(atomStore, storage, 'memory', memoryDraft(), true);
+    expect(atomStore.get(pendingLifecycleAtom).phase).toBe('settling');
+
+    controller.abort();
+    expect(atomStore.get(pendingLifecycleAtom).phase).toBe('settling');
+
+    gate.resolve();
+    const outcome = await decision;
+    expect(outcome.status).toBe('approved');
+    await expect(approval).resolves.toMatchObject({ status: 'approved' });
+    await expect(approval).resolves.toMatchObject({ autoApproved: false });
+    expect(atomStore.get(pendingLifecycleAtom)).toStrictEqual({ phase: 'idle' });
+    expect(storage.values.has('local:kiloPendingAgentMemoryDraft')).toBe(false);
+    const memories = storage.values.get('local:kiloAgentMemories') as Record<string, unknown>[];
+    expect(memories).toHaveLength(1);
+  });
+
+  it('abort during a non-auto-approve settings read does not persist the draft', async () => {
+    const storage = createStorage();
+    const controller = new AbortController();
+    const { promise: settingsRead, resolve: resolveSettings } = Promise.withResolvers<unknown>();
+    const getItem = storage.getItem.bind(storage);
+    let firstRead = true;
+    storage.getItem = (key: string) => {
+      if (firstRead) {
+        firstRead = false;
+        return settingsRead;
+      }
+      return getItem(key);
+    };
+
+    const approval = requestApproval(storage, 'workflow', workflowDraft(), controller.signal);
+    controller.abort();
+    resolveSettings({ ...DEFAULT_WORKFLOW_SETTINGS, autoApproveWorkflowChanges: false });
+
+    await expect(approval).resolves.toStrictEqual({ status: 'aborted' });
+    expect(storage.values.has('local:kiloPendingWorkflowSave')).toBe(false);
+    expect(getDefaultStore().get(pendingApprovalAtom)).toBeUndefined();
+    expect(getDefaultStore().get(pendingLockAtom)).toBe(false);
+  });
+
+  it('applies a different-kind decision directly while another kind is settling', async () => {
+    const gate = Promise.withResolvers<void>();
+    const storage = createStorage();
+    storage.values.set('local:kiloPendingWorkflowSave', workflowDraft());
+    const removeItem = storage.removeItem.bind(storage);
+    storage.removeItem = async (key: string) => {
+      if (key === 'local:kiloPendingAgentMemoryDraft') {
+        await gate.promise;
+      }
+      await removeItem(key);
+    };
+
+    const controller = new AbortController();
+    const approval = requestApproval(storage, 'memory', memoryDraft(), controller.signal);
+    const atomStore = getDefaultStore();
+    const entry = await vi.waitUntil(() => atomStore.get(pendingApprovalAtom));
+    expect(entry).toBeDefined();
+
+    controller.abort();
+    expect(atomStore.get(pendingLifecycleAtom).phase).toBe('settling');
+
+    const workflowOutcome = await decidePendingApproval(
+      atomStore,
+      storage,
+      'workflow',
+      workflowDraft(),
+      false
+    );
+    expect(workflowOutcome).toStrictEqual({ status: 'rejected' });
+    expect(storage.values.has('local:kiloPendingWorkflowSave')).toBe(false);
+    expect(atomStore.get(pendingLifecycleAtom).phase).toBe('settling');
+
+    gate.resolve();
+    await expect(approval).resolves.toStrictEqual({ status: 'aborted' });
+    expect(atomStore.get(pendingLifecycleAtom)).toStrictEqual({ phase: 'idle' });
   });
 });

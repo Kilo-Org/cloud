@@ -5,9 +5,9 @@ import type { JSX } from 'react';
 import { MAX_MEMORY_NOTE_LENGTH } from '@/src/shared/agent-memories';
 import type { PendingAgentMemoryDraft } from '@/src/shared/agent-memories';
 import {
-  applyApprovalDecision,
+  decidePendingApproval,
   isStoreFullApprovalOutcome,
-  settlePendingApproval,
+  pendingApprovalAtom,
 } from './pending-approval';
 import {
   buildDraftSelectionPreview,
@@ -86,15 +86,17 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
   }, [pendingDraft, showsDraftForm]);
 
   const handleCancel = (): void => {
-    settlePendingApproval(store, 'memory', { status: 'rejected' });
-    // ApplyApprovalDecision for reject clears the draft.
-    if (pendingDraft !== undefined) {
-      void applyApprovalDecision(storage, 'memory', pendingDraft, false);
-    }
     setSaveError(undefined);
     setNote('');
     setIsSelectionExpanded(false);
-    reload();
+    const activeEntry = store.get(pendingApprovalAtom);
+    const draft = pendingDraft ?? (activeEntry?.kind === 'memory' ? activeEntry.draft : undefined);
+    void (async () => {
+      if (draft !== undefined) {
+        await decidePendingApproval(store, storage, 'memory', draft, false);
+      }
+      reload();
+    })();
   };
 
   useEscapeKey(!settingsDialogOpen && view.kind !== 'hidden', handleCancel, dismissLayer.card);
@@ -117,20 +119,22 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
         note: trimmedNote.length > 0 ? trimmedNote : undefined,
       };
 
-      const outcome = await applyApprovalDecision(storage, 'memory', finalDraft, true);
+      const outcome = await decidePendingApproval(store, storage, 'memory', finalDraft, true);
 
       if (outcome.status === 'approved') {
-        settlePendingApproval(store, 'memory', outcome);
         setSaveError(undefined);
         setNote('');
         reload();
         return;
       }
 
+      if (outcome.status === 'aborted') {
+        // Abort settlement already owns draft cleanup; do not surface a save error.
+        return;
+      }
+
       if (outcome.status === 'failed') {
         // The draft stays in storage, but the tool caller needs the failure.
-        settlePendingApproval(store, 'memory', outcome);
-
         // Store-full capacity is derived from the canonical memories after reload.
         if (isStoreFullApprovalOutcome(outcome)) {
           setSaveError(undefined);

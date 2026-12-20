@@ -55,32 +55,112 @@ export type PendingApprovalEntry =
       settle: (outcome: ApprovalOutcome) => void;
     };
 
-export const pendingApprovalAtom = atom<PendingApprovalEntry | undefined>();
+export type PendingLifecycle =
+  | { phase: 'idle' }
+  | { phase: 'locked' }
+  | { phase: 'pending'; entry: PendingApprovalEntry }
+  | { phase: 'settling'; entry: PendingApprovalEntry };
 
-// Synchronous single-flight lock set before persisting, cleared on settle or persist failure.
-const pendingLockAtom = atom<boolean>(false);
-export { pendingLockAtom };
+const idleLifecycle: PendingLifecycle = { phase: 'idle' };
+
+// Canonical lifecycle state. The approval entry and single-flight lock are both
+// derived from it so they can never drift apart.
+export const pendingLifecycleAtom = atom<PendingLifecycle>(idleLifecycle);
+
+export const pendingApprovalAtom = atom<
+  PendingApprovalEntry | undefined,
+  [PendingApprovalEntry | undefined],
+  void
+>(
+  get => {
+    const lifecycle = get(pendingLifecycleAtom);
+    return lifecycle.phase === 'pending' || lifecycle.phase === 'settling'
+      ? lifecycle.entry
+      : undefined;
+  },
+  (get, set, entry) => {
+    if (entry === undefined) {
+      set(pendingLifecycleAtom, idleLifecycle);
+      return;
+    }
+    const lifecycle = get(pendingLifecycleAtom);
+    if (
+      (lifecycle.phase === 'pending' || lifecycle.phase === 'settling') &&
+      lifecycle.entry === entry
+    ) {
+      return;
+    }
+    set(pendingLifecycleAtom, { entry, phase: 'pending' });
+  }
+);
+
+export const pendingLockAtom = atom<boolean, [boolean], void>(
+  get => get(pendingLifecycleAtom).phase !== 'idle',
+  (get, set, locked) => {
+    const lifecycle = get(pendingLifecycleAtom);
+    if (locked) {
+      if (lifecycle.phase === 'idle') {
+        set(pendingLifecycleAtom, { phase: 'locked' });
+      }
+      return;
+    }
+    if (lifecycle.phase === 'locked') {
+      set(pendingLifecycleAtom, idleLifecycle);
+    }
+  }
+);
 
 type ApprovalStore = ReturnType<typeof getDefaultStore>;
+type EntryFinalizer = (outcome: ApprovalOutcome) => void;
+
+const entryFinalizers = new WeakMap<PendingApprovalEntry, EntryFinalizer>();
+// In-flight settlements keyed by entry so concurrent decisions for the same
+// kind can await draft cleanup before reading storage again.
+const entrySettlements = new WeakMap<PendingApprovalEntry, Promise<ApprovalOutcome | void>>();
+
+const clearLifecycleForEntry = (store: ApprovalStore, entry: PendingApprovalEntry): void => {
+  const lifecycle = store.get(pendingLifecycleAtom);
+  if (
+    (lifecycle.phase === 'pending' || lifecycle.phase === 'settling') &&
+    lifecycle.entry === entry
+  ) {
+    store.set(pendingLifecycleAtom, idleLifecycle);
+  }
+};
+
+const finalizeEntry = (
+  store: ApprovalStore,
+  entry: PendingApprovalEntry,
+  outcome: ApprovalOutcome
+): void => {
+  const finalize = entryFinalizers.get(entry);
+  if (finalize === undefined) {
+    clearLifecycleForEntry(store, entry);
+    entry.settle(outcome);
+    return;
+  }
+  finalize(outcome);
+};
 
 /**
  * Settle the pending approval for `kind`, if one is pending.
  *
- * Clears the atom before invoking `entry.settle`, so repeated calls are no-ops
- * and at-most-once settlement holds by construction. Entries of the other kind
- * and an absent entry are left untouched.
+ * Clears the lifecycle atom before invoking `entry.settle`, so repeated calls
+ * are no-ops and at-most-once settlement holds by construction. Entries of the
+ * other kind and an absent entry are left untouched.
  */
 export const settlePendingApproval = (
   store: ApprovalStore,
   kind: ApprovalKind,
   outcome: ApprovalOutcome
 ): void => {
-  const entry = store.get(pendingApprovalAtom);
-  if (entry === undefined || entry.kind !== kind) {
+  const lifecycle = store.get(pendingLifecycleAtom);
+  if (lifecycle.phase !== 'pending' || lifecycle.entry.kind !== kind) {
     return;
   }
-  store.set(pendingApprovalAtom, undefined);
-  entry.settle(outcome);
+  const entry = lifecycle.entry;
+  store.set(pendingLifecycleAtom, idleLifecycle);
+  finalizeEntry(store, entry, outcome);
 };
 
 /* Unified storage area that satisfies the memory, memory-settings, and
@@ -116,11 +196,6 @@ const clearDraft = async (storage: UnifiedStorage, kind: ApprovalKind): Promise<
     return;
   }
   await clearPendingWorkflowDraft(storage);
-};
-
-const clearDraftBestEffort = (storage: UnifiedStorage, kind: ApprovalKind): void => {
-  // eslint-disable-next-line promise/prefer-await-to-then -- abort settlement is first-wins and draft cleanup must not reject unhandled
-  void clearDraft(storage, kind).catch(() => {});
 };
 
 /**
@@ -225,6 +300,72 @@ export const applyApprovalDecision = async (
   }
 };
 
+export interface PendingDecisionOptions {
+  readonly onOutcome?: (outcome: ApprovalOutcome) => void;
+}
+
+/**
+ * Apply a card approve/reject decision against the active approval.
+ *
+ * Claims the pending entry (phase -> settling) before awaiting persistence and
+ * draft cleanup, so an abort or concurrent decision cannot interleave. If an
+ * abort already claimed settlement, returns aborted without touching storage.
+ * Without an active in-memory entry (the reload path), applies the decision
+ * directly.
+ */
+// eslint-disable-next-line max-params -- The decision contract needs store, storage, kind, draft, and decision.
+export const decidePendingApproval = async (
+  store: ApprovalStore,
+  storage: UnifiedStorage,
+  kind: ApprovalKind,
+  draft: ApprovalDraft,
+  approved: boolean,
+  options?: PendingDecisionOptions
+): Promise<ApprovalOutcome> => {
+  const applyDecision = async (): Promise<ApprovalOutcome> => {
+    try {
+      return await applyApprovalDecision(storage, kind, draft, approved);
+    } catch (error) {
+      return {
+        reason: error instanceof Error ? error.message : `Failed to save ${kind}.`,
+        status: 'failed',
+      };
+    }
+  };
+
+  const lifecycle = store.get(pendingLifecycleAtom);
+  if (lifecycle.phase === 'settling' && lifecycle.entry.kind === kind) {
+    // Another settlement for this kind already owns draft cleanup. Wait for it
+    // to finish so callers do not reload storage mid-cleanup and resurrect it.
+    try {
+      await entrySettlements.get(lifecycle.entry);
+    } catch {
+      // The owning settlement already applied its outcome; report aborted.
+    }
+    return { status: 'aborted' };
+  }
+  if (lifecycle.phase !== 'pending' || lifecycle.entry.kind !== kind) {
+    const outcome = await applyDecision();
+    options?.onOutcome?.(outcome);
+    return outcome;
+  }
+
+  const entry = lifecycle.entry;
+  store.set(pendingLifecycleAtom, { entry, phase: 'settling' });
+  const settlement = (async (): Promise<ApprovalOutcome> => {
+    const outcome = await applyDecision();
+    try {
+      options?.onOutcome?.(outcome);
+    } finally {
+      entrySettlements.delete(entry);
+      finalizeEntry(store, entry, outcome);
+    }
+    return outcome;
+  })();
+  entrySettlements.set(entry, settlement);
+  return settlement;
+};
+
 /**
  * Request user approval for a save. Persists the draft to storage FIRST, then sets the atom,
  * and returns a Promise that settles exactly once (first-wins).
@@ -251,10 +392,16 @@ export const requestApproval = async (
 ): Promise<ApprovalOutcome> => {
   const atomStore = getDefaultStore();
 
-  if (atomStore.get(pendingLockAtom)) {
+  if (atomStore.get(pendingLifecycleAtom).phase !== 'idle') {
     return { reason: 'Another approval is already pending.', status: 'failed' };
   }
-  atomStore.set(pendingLockAtom, true);
+  atomStore.set(pendingLifecycleAtom, { phase: 'locked' });
+
+  const releaseLock = (): void => {
+    if (atomStore.get(pendingLifecycleAtom).phase === 'locked') {
+      atomStore.set(pendingLifecycleAtom, idleLifecycle);
+    }
+  };
 
   let autoApprove = false;
   try {
@@ -269,6 +416,11 @@ export const requestApproval = async (
     // A failed settings read must not block the save.
     // Auto-approve cannot be verified, so fall through to the approval card.
     autoApprove = false;
+  }
+
+  if (signal.aborted) {
+    releaseLock();
+    return { status: 'aborted' };
   }
 
   if (autoApprove) {
@@ -287,70 +439,95 @@ export const requestApproval = async (
         status: 'failed',
       };
     } finally {
-      atomStore.set(pendingLockAtom, false);
+      releaseLock();
     }
   }
 
   try {
     await persistDraft(storage, kind, draft);
   } catch (error) {
-    atomStore.set(pendingLockAtom, false);
+    releaseLock();
     return {
       reason: error instanceof Error ? error.message : 'Failed to persist draft.',
       status: 'failed',
     };
   }
 
+  if (signal.aborted) {
+    // Aborted after persisting: clean up the draft without publishing an entry
+    // that subscribers would only see as already-aborted.
+    try {
+      await clearDraft(storage, kind);
+    } catch {
+      // Best-effort draft cleanup on abort must not reject settlement.
+    }
+    releaseLock();
+    return { status: 'aborted' };
+  }
+
   // eslint-disable-next-line promise/avoid-new -- intentional promise for first-wins abort handling
   return new Promise<ApprovalOutcome>(resolve => {
     let settled = false;
+    let entry!: PendingApprovalEntry;
+    function onAbort(): void {
+      void abortSettlement();
+    }
 
-    const settle = (outcome: ApprovalOutcome): void => {
+    const finalize = (outcome: ApprovalOutcome): void => {
       if (settled) {
         return;
       }
       settled = true;
-      atomStore.set(pendingApprovalAtom, undefined);
-      atomStore.set(pendingLockAtom, false);
+      signal.removeEventListener('abort', onAbort);
+      entrySettlements.delete(entry);
+      clearLifecycleForEntry(atomStore, entry);
       resolve(outcome);
     };
 
-    if (signal.aborted) {
-      settle({ status: 'aborted' });
-      clearDraftBestEffort(storage, kind);
-      return;
-    }
-
-    const onAbort = (): void => {
-      settle({ status: 'aborted' });
-      clearDraftBestEffort(storage, kind);
+    const entrySettle = (outcome: ApprovalOutcome): void => {
+      if (settled) {
+        return;
+      }
+      const lifecycle = atomStore.get(pendingLifecycleAtom);
+      if (lifecycle.phase !== 'pending' || lifecycle.entry !== entry) {
+        return;
+      }
+      finalize(outcome);
     };
 
-    signal.addEventListener('abort', onAbort, { once: true });
+    const abortSettlement = (): Promise<void> => {
+      const lifecycle = atomStore.get(pendingLifecycleAtom);
+      if (lifecycle.phase !== 'pending' || lifecycle.entry !== entry) {
+        return Promise.resolve();
+      }
+      atomStore.set(pendingLifecycleAtom, { entry, phase: 'settling' });
+      const settlement = (async () => {
+        try {
+          await clearDraft(storage, kind);
+        } catch {
+          // Best-effort draft cleanup on abort must not reject settlement.
+        }
+        finalize({ status: 'aborted' });
+      })();
+      entrySettlements.set(entry, settlement);
+      return settlement;
+    };
 
     // Branch on kind so TypeScript can narrow the discriminated union.
     if (kind === 'memory' && isMemoryDraft(draft)) {
       const memoryDraft = draft;
-      atomStore.set(pendingApprovalAtom, {
-        draft: memoryDraft,
-        kind: 'memory',
-        settle: finalOutcome => {
-          signal.removeEventListener('abort', onAbort);
-          settle(finalOutcome);
-        },
-      });
+      entry = { draft: memoryDraft, kind: 'memory', settle: entrySettle };
     } else if (kind === 'workflow' && isWorkflowDraft(draft)) {
       const workflowDraft = draft;
-      atomStore.set(pendingApprovalAtom, {
-        draft: workflowDraft,
-        kind: 'workflow',
-        settle: finalOutcome => {
-          signal.removeEventListener('abort', onAbort);
-          settle(finalOutcome);
-        },
-      });
+      entry = { draft: workflowDraft, kind: 'workflow', settle: entrySettle };
     } else {
-      settle({ reason: 'Approval draft does not match its kind.', status: 'failed' });
+      releaseLock();
+      resolve({ reason: 'Approval draft does not match its kind.', status: 'failed' });
+      return;
     }
+
+    entryFinalizers.set(entry, finalize);
+    atomStore.set(pendingLifecycleAtom, { entry, phase: 'pending' });
+    signal.addEventListener('abort', onAbort, { once: true });
   });
 };

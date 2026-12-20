@@ -753,30 +753,10 @@ export async function handleEmailRequest(
   await logSignInOutcome(request, 'email_link', null, result.outcome, methods.clientGeoHashKey);
   if (result.outcome === 'confirm_other_browser') {
     // Re-render the confirmation page here, where the user already is, instead of sending
-    // them back to reopen the email. The stored row still names the address; without it
-    // (expired between the two reads) the old message is the only honest answer.
-    let read;
-    try {
-      read = await methods.store(store => store.readEmailLink(linkHash));
-    } catch (error) {
-      return unavailablePage(
-        classifyFailure(error, 'email_link') === 'retryable',
-        null,
-        null,
-        appSignInHref(environment)
-      );
-    }
-    if (read === null) {
-      return messagePage(
-        'Sign in to Kilo',
-        'This sign-in link was requested in another browser. Open the link from the email again to confirm.',
-        409,
-        appSignInHref(environment)
-      );
-    }
+    // them back to reopen the email. The completion outcome carries the locked row's address.
     return linkConfirmPage(
       token,
-      read.email,
+      result.email,
       clientReturnOrigin(plainReturnPath(result.returnTo), environment)
     );
   }

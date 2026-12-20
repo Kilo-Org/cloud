@@ -7,6 +7,8 @@ import {
 } from '../db/client';
 import { type PatLookupTarget, lookupBotKey, lookupPat } from '../db/lookups';
 import type { Env } from '../env';
+import { type SsoAuthority, ssoAuthorityForConnection } from '../sso-authority/ports';
+import { originalConnectionLive } from '../subjects/selected-sso';
 import { hashOfHex } from './format';
 
 /**
@@ -35,6 +37,7 @@ export type PatRow = {
   scopes?: readonly string[];
   orgId: string | null;
   ssoOrg?: string | null;
+  ssoConnectionId?: string | null;
   expiresAt: Date;
 };
 
@@ -258,6 +261,7 @@ export function identityStorePatLookup(
           scopes: row.scopes,
           orgId: row.org_id,
           ssoOrg: row.sso_organization_id,
+          ssoConnectionId: row.sso_connection_id,
           expiresAt: row.expires_at,
         };
   });
@@ -469,16 +473,45 @@ export function patTargetKey(target: PatLookupTarget): string {
   return `${target.audience}:${target.scope ?? ''}:${[...(target.scopes ?? [])].sort().join(',')}`;
 }
 
-/** The answer for `hash`, the lowercase-hex SHA-256 of the whole PAT. */
+/**
+ * The answer for `hash`, the lowercase-hex SHA-256 of the whole PAT. When a PAT was minted under
+ * a WorkOS SSO connection and an SSO authority port is supplied, the connection must still be
+ * live; a disabled, deleted, misconfigured, or rotated connection answers `not_found`, and an
+ * authority read that cannot answer fails closed as retryable.
+ */
 export async function lookupPatHash(
   hash: string,
   store: PatLookupStore,
   inFlightCap: number,
   limiter: LookupLimiter = ISOLATE_LIMITER,
   now: number = Date.now(),
-  targetKey?: string
+  targetKey?: string,
+  ssoAuthority?: SsoAuthority
 ): Promise<UtsPatLookupResult> {
-  const answer = await lookupHash('pat_lookup', hash, store, inFlightCap, limiter, now, targetKey);
+  const checkedStore: PatLookupStore =
+    ssoAuthority === undefined
+      ? store
+      : async (hashBytes, deadlineMs) => {
+          const row = await store(hashBytes, deadlineMs);
+          const connection = row?.ssoConnectionId ?? null;
+          if (row === null || connection === null) return row;
+          const sessionSso = await ssoAuthorityForConnection(ssoAuthority, connection);
+          return originalConnectionLive(sessionSso, {
+            connection,
+            organization: row.ssoOrg ?? null,
+          })
+            ? row
+            : null;
+        };
+  const answer = await lookupHash(
+    'pat_lookup',
+    hash,
+    checkedStore,
+    inFlightCap,
+    limiter,
+    now,
+    targetKey
+  );
   if (answer.status !== 'row') return answer;
   const { row } = answer;
   const scopes = row.scopes !== undefined && row.scopes.length > 0 ? [...row.scopes] : [row.scope];

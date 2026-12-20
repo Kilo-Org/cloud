@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { UtsBotKeyLookupResult, UtsPatLookupResult } from '@kilocode/uts-contracts';
+import type {
+  UtsBotKeyLookupResult,
+  UtsPatLookupResult,
+  UtsSsoResolveResponse,
+} from '@kilocode/uts-contracts';
 import type * as PgModule from 'pg';
 import type * as DbClientModule from '../../src/db/client';
+import type { SsoAuthority } from '../../src/sso-authority/ports';
 import {
   MAX_LOOKUP_CHAINS,
   PAT_LOOKUP_DEADLINE_MS,
@@ -135,6 +140,32 @@ function botKeyRow(botKeyId = crypto.randomUUID()): BotKeyRow {
     audience: 'kilo-gateway',
     scope: 'kilo-gateway:inference',
     validUntil: new Date(Date.now() + 86_400_000),
+  };
+}
+
+const SSO_ORGANIZATION = 'org_workos_pat';
+const SSO_CONNECTION = 'conn_workos_pat';
+
+function liveSso(connection = SSO_CONNECTION): UtsSsoResolveResponse {
+  return {
+    outcome: 'ok',
+    appOrganizationId: '00000000-0000-4000-8000-000000000001',
+    orgName: 'Org',
+    workosOrganizationId: SSO_ORGANIZATION,
+    workosConnectionIds: [connection],
+    workosConnectionId: connection,
+    verifiedDomains: [],
+    enforcement: 'required',
+  };
+}
+
+function ssoPatRow(overrides: Partial<PatRow> = {}): PatRow {
+  return {
+    ...patRow('pat-sso'),
+    orgId: crypto.randomUUID(),
+    ssoOrg: SSO_ORGANIZATION,
+    ssoConnectionId: SSO_CONNECTION,
+    ...overrides,
   };
 }
 
@@ -862,5 +893,62 @@ describe('the credential hash lookup', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('requires the original WorkOS connection of an org-bound PAT to be live', async () => {
+    const row = ssoPatRow();
+    let response: UtsSsoResolveResponse = liveSso();
+    const calls: unknown[] = [];
+    const sso: SsoAuthority = async input => {
+      calls.push(input);
+      return response;
+    };
+    const lookup = () =>
+      lookupPatHash(HASH, async () => row, 4, lookupLimiter(), Date.now(), 'target', sso);
+
+    expect((await lookup()).status).toBe('found');
+    expect(calls).toEqual([{ kind: 'connection', workosConnectionId: SSO_CONNECTION }]);
+
+    response = liveSso('conn_rotated');
+    expect(await lookup()).toEqual({ status: 'not_found' });
+    response = { outcome: 'not_found' };
+    expect(await lookup()).toEqual({ status: 'not_found' });
+    response = { outcome: 'misconfigured', reason: 'multiple_connections' };
+    expect(await lookup()).toEqual({ status: 'not_found' });
+  });
+
+  it('fails closed as unavailable when the SSO authority cannot answer', async () => {
+    const row = ssoPatRow();
+    const retry: SsoAuthority = async () => ({ outcome: 'retry' });
+    const throws: SsoAuthority = async () => {
+      throw new Error('authority down');
+    };
+    for (const sso of [retry, throws]) {
+      expect(
+        await lookupPatHash(HASH, async () => row, 4, lookupLimiter(), Date.now(), 'target', sso)
+      ).toEqual({ status: 'unavailable', retryAfterSeconds: 2 });
+    }
+  });
+
+  it('skips the SSO authority for personal and non-SSO org PATs', async () => {
+    let calls = 0;
+    const sso: SsoAuthority = async () => {
+      calls += 1;
+      return liveSso();
+    };
+    const personal = patRow();
+    const nonSsoOrg = {
+      ...patRow(),
+      orgId: crypto.randomUUID(),
+      ssoOrg: null,
+      ssoConnectionId: null,
+    };
+    for (const row of [personal, nonSsoOrg]) {
+      expect(
+        (await lookupPatHash(HASH, async () => row, 4, lookupLimiter(), Date.now(), 'target', sso))
+          .status
+      ).toBe('found');
+    }
+    expect(calls).toBe(0);
   });
 });

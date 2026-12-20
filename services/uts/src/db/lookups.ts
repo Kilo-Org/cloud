@@ -18,6 +18,7 @@ export const PatLookupRowSchema = z.strictObject({
   scopes: z.array(z.string()).min(1),
   org_id: z.uuid().nullable(),
   sso_organization_id: z.string().nullable(),
+  sso_connection_id: z.string().nullable(),
   expires_at: z.date(),
 });
 
@@ -60,12 +61,12 @@ export async function lookupPat(
   const row = await store.maybeOne(
     allowed === null
       ? {
-          text: `SELECT * FROM uts.lookup_pat_v2($1)
+          text: `SELECT * FROM uts.lookup_pat_v3($1)
                  WHERE audience = split_part(scope, ':', 1)`,
           values: [hash],
         }
       : {
-          text: `SELECT * FROM uts.lookup_pat_v2($1)
+          text: `SELECT * FROM uts.lookup_pat_v3($1)
                  WHERE audience = split_part(scope, ':', 1)
                    AND scopes && $2::text[]
                    AND expires_at >= date_trunc('second', statement_timestamp()) + interval '1 second'`,

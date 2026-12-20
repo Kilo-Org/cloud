@@ -841,7 +841,8 @@ async function handleMintRequest(
               ? sandboxPatLookupLimiter
               : gatewayPatLookupLimiter,
             undefined,
-            targetKey
+            targetKey,
+            memoizedAuthorityPorts(env, ctx, config, options).sso
           )
       ),
       touch: patLastUsedTouch(env, ctx),

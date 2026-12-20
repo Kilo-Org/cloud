@@ -1899,6 +1899,7 @@ describe('multi-scope PATs and WorkOS SSO provenance', () => {
       scopes: ['kilo-gateway:inference'],
       org_id: ssoOrgId,
       sso_organization_id: 'org_workos_pat_1',
+      sso_connection_id: 'conn_workos_pat_1',
     });
 
     // Lookup via cloud-agent-next target sees ONLY sandbox scopes + sso_organization_id.
@@ -1911,6 +1912,7 @@ describe('multi-scope PATs and WorkOS SSO provenance', () => {
       scopes: ['cloud-agent-next:sandboxes.v1.config', 'cloud-agent-next:sandboxes.v1.use'],
       org_id: ssoOrgId,
       sso_organization_id: 'org_workos_pat_1',
+      sso_connection_id: 'conn_workos_pat_1',
     });
 
     // 2. Same SSO browser session minting a PAT for a DIFFERENT non-SSO org must NOT stamp Org A's WorkOS ID.
@@ -1925,6 +1927,7 @@ describe('multi-scope PATs and WorkOS SSO provenance', () => {
       pat_id: nonSso.id,
       org_id: nonSsoOrgId,
       sso_organization_id: null,
+      sso_connection_id: null,
     });
     // And cloud-agent-next target cannot resolve an inference-only PAT.
     expect(await lookupPat(patStore, sha256(nonSso.token), SANDBOX_V1_PAT_TARGET)).toBeNull();

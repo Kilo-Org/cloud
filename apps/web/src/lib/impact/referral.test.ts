@@ -32,6 +32,12 @@ function buildReferralTouch(opaqueTrackingValue: string) {
   };
 }
 
+function buildWrappedDatabaseError(fields: { code: string; constraint?: string }): Error {
+  return new Error('query failed', {
+    cause: Object.assign(new Error('database error'), fields),
+  });
+}
+
 async function waitForBlockedQuery(pattern: string): Promise<void> {
   const deadline = Date.now() + 5000;
   while (Date.now() < deadline) {
@@ -1001,6 +1007,125 @@ describe('impact referral participant registration dispatch', () => {
       where: eq(impact_advocate_participants.id, incumbentParticipant.id),
     });
     expect(incumbentAfter?.opaque_referral_identifier).toBe('CONCURRENT_COLLISION_CODE');
+  });
+
+  it.each([
+    ['transient deadlock', { code: '40P01' }],
+    ['unrelated unique violation', { code: '23505', constraint: 'some_other_unique_index' }],
+  ] as const)('does not retry without the referral code after %s', async (_label, errorFields) => {
+    const user = await insertTestUser({
+      google_user_email: 'persist-transient@example.com',
+      normalized_email: 'persist-transient@example.com',
+    });
+    const fetchMock = jest.fn<typeof fetch>().mockResolvedValue(
+      new Response(JSON.stringify({ referralCodes: { '52766': 'KEEP_THIS_CODE' } }), {
+        status: 200,
+      })
+    );
+    global.fetch = fetchMock;
+
+    const { db: dispatchDb } = await import('@kilocode/web-shared/lib/drizzle');
+    const originalTransaction = dispatchDb.transaction.bind(dispatchDb);
+    let transactionCalls = 0;
+    const transactionSpy = jest
+      .spyOn(dispatchDb, 'transaction')
+      .mockImplementation(async callback => {
+        transactionCalls += 1;
+        if (transactionCalls <= 2) {
+          throw buildWrappedDatabaseError(errorFields);
+        }
+        return originalTransaction(callback);
+      });
+
+    const {
+      dispatchQueuedImpactAdvocateRegistrationAttempts,
+      queueImpactAdvocateParticipantRegistration,
+    } = await import('@/lib/impact/referral');
+    await queueImpactAdvocateParticipantRegistration({
+      user,
+      referralTouch: buildReferralTouch('sq-cookie-transient'),
+    });
+
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await dispatchQueuedImpactAdvocateRegistrationAttempts();
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+
+    expect(transactionSpy).toHaveBeenCalledTimes(2);
+
+    const participant = await db.query.impact_advocate_participants.findFirst({
+      where: eq(impact_advocate_participants.user_id, user.id),
+    });
+    expect(participant?.registration_state).toBe('pending');
+    expect(participant?.opaque_referral_identifier).toBeNull();
+    const [attempt] = await db
+      .select()
+      .from(impact_advocate_registration_attempts)
+      .where(eq(impact_advocate_registration_attempts.participant_id, participant?.id ?? ''));
+    expect(attempt?.delivery_state).toBe('sending');
+    expect(attempt?.attempt_count).toBe(0);
+  });
+
+  it('retries without the referral code only for the referral code unique constraint', async () => {
+    const user = await insertTestUser({
+      google_user_email: 'persist-code-conflict@example.com',
+      normalized_email: 'persist-code-conflict@example.com',
+    });
+    const fetchMock = jest.fn<typeof fetch>().mockResolvedValue(
+      new Response(JSON.stringify({ referralCodes: { '52766': 'CONFLICTING_CODE' } }), {
+        status: 200,
+      })
+    );
+    global.fetch = fetchMock;
+
+    const { db: dispatchDb } = await import('@kilocode/web-shared/lib/drizzle');
+    const originalTransaction = dispatchDb.transaction.bind(dispatchDb);
+    let transactionCalls = 0;
+    const transactionSpy = jest
+      .spyOn(dispatchDb, 'transaction')
+      .mockImplementation(async callback => {
+        transactionCalls += 1;
+        if (transactionCalls <= 2) {
+          throw buildWrappedDatabaseError({
+            code: '23505',
+            constraint: 'UQ_impact_advocate_participants_program_referral_identifier',
+          });
+        }
+        return originalTransaction(callback);
+      });
+
+    const {
+      dispatchQueuedImpactAdvocateRegistrationAttempts,
+      queueImpactAdvocateParticipantRegistration,
+    } = await import('@/lib/impact/referral');
+    await queueImpactAdvocateParticipantRegistration({
+      user,
+      referralTouch: buildReferralTouch('sq-cookie-code-conflict'),
+    });
+
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const summary = await dispatchQueuedImpactAdvocateRegistrationAttempts();
+      expect(summary).toEqual({ claimed: 1, delivered: 1, retried: 0, failed: 0 });
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+
+    expect(transactionSpy).toHaveBeenCalledTimes(3);
+
+    const participant = await db.query.impact_advocate_participants.findFirst({
+      where: eq(impact_advocate_participants.user_id, user.id),
+    });
+    expect(participant?.registration_state).toBe('registered');
+    expect(participant?.opaque_referral_identifier).toBeNull();
+    const [attempt] = await db
+      .select()
+      .from(impact_advocate_registration_attempts)
+      .where(eq(impact_advocate_registration_attempts.participant_id, participant?.id ?? ''));
+    expect(attempt?.delivery_state).toBe('succeeded');
+    expect(attempt?.attempt_count).toBe(1);
   });
 
   describe('queueImpactAdvocateSelfRegistration', () => {

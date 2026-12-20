@@ -11,6 +11,7 @@ import {
   type ImpactAdvocateDispatchResult,
   type ImpactAdvocateRegisterParticipantPayload,
 } from '@/lib/impact/advocate';
+import { getUniqueViolationConstraint } from '@/lib/db-errors';
 import { logImpactReferralDebug } from '@/lib/impact/debug';
 import {
   redactLandingPathForLogs,
@@ -49,6 +50,8 @@ export type ImpactAdvocateRegistrationDispatchSummary = {
 };
 
 const IMPACT_ADVOCATE_REGISTRATION_CLAIM_STALE_MS = 15 * 60 * 1000;
+const IMPACT_ADVOCATE_REFERRAL_CODE_UNIQUE_CONSTRAINT =
+  'UQ_impact_advocate_participants_program_referral_identifier';
 
 function getDatabaseClient(database?: DatabaseClient): DatabaseClient {
   return database ?? db;
@@ -803,7 +806,10 @@ async function persistSingleRegistrationCompletion(
   try {
     await persist(participantUpdate);
   } catch (error) {
-    if (participantUpdate?.opaqueReferralIdentifier) {
+    if (
+      participantUpdate?.opaqueReferralIdentifier &&
+      getUniqueViolationConstraint(error) === IMPACT_ADVOCATE_REFERRAL_CODE_UNIQUE_CONSTRAINT
+    ) {
       console.error(
         '[impact-referral] Failed to persist Impact Advocate registration completion; retrying without referral code',
         {

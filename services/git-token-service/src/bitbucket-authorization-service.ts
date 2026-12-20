@@ -14,7 +14,11 @@ import {
 import { and, eq, exists, isNull, sql } from 'drizzle-orm';
 import { availableAccountCondition } from './account-availability.js';
 import { decryptGitTokenKmsEnvelope, prepareGitTokenKmsSeals } from './kms-envelope.js';
-import { readDevRsaPrivateKey, readGitTokenServiceSecret, type DevRsaPrivateKeyEnv } from './secrets';
+import {
+  readDevRsaPrivateKey,
+  readGitTokenServiceSecret,
+  type DevRsaPrivateKeyEnv,
+} from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
 import {
@@ -24,8 +28,7 @@ import {
 } from './lib/oauth-refresh-lease.js';
 
 const BITBUCKET_PLATFORM = 'bitbucket';
-const BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME =
-  'bitbucket-oauth-credential-rsa-aes-256-gcm';
+const BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME = 'bitbucket-oauth-credential-rsa-aes-256-gcm';
 export const BITBUCKET_API_MINIMUM_VALIDITY_MS = 5 * 60 * 1000;
 export const BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS = 55 * 60 * 1000;
 

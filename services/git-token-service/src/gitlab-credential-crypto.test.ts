@@ -141,7 +141,11 @@ describe('GitLabCredentialCrypto envelope reads', () => {
     const keys = keyConfiguration();
     const kms = fakeKmsBinding();
     const { sts, reads } = forbiddenSts();
-    const crypto = new GitLabCredentialCrypto({ ...keys.env, ...stsEnv(sts), KMS_GCP: kms.binding });
+    const crypto = new GitLabCredentialCrypto({
+      ...keys.env,
+      ...stsEnv(sts),
+      KMS_GCP: kms.binding,
+    });
 
     for (const legacyScheme of [
       GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,

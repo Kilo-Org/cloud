@@ -861,7 +861,8 @@ describe('BitbucketAuthorizationService KMS credentials', () => {
       kmsService({
         KMS_GCP: kms.binding,
         STS: sts,
-        BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(privateKeyPem).toString('base64'),
+        BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY:
+          Buffer.from(privateKeyPem).toString('base64'),
       }).getAuthorization({ userId: 'user-1' })
     ).resolves.toEqual({ status: 'reconnect_required' });
     expect(providerFetch).not.toHaveBeenCalled();

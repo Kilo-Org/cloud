@@ -36,7 +36,9 @@ export function fakeKmsBinding() {
       const url = String(input instanceof Request ? input.url : input);
       calls.push({ url, authorization: new Headers(init?.headers).get('authorization') });
       const failure =
-        failed.operation === undefined || url.endsWith(`:${failed.operation}`) ? failed.value : null;
+        failed.operation === undefined || url.endsWith(`:${failed.operation}`)
+          ? failed.value
+          : null;
       if (typeof failure === 'number') {
         return Response.json(
           { error: { code: failure, message: 'synthetic failure' } },

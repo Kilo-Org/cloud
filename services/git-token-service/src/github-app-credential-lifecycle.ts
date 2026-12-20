@@ -13,7 +13,11 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { KmsSigningEnv } from './github-commit-signing-kms.js';
 import { decryptGitTokenKmsEnvelope, prepareGitTokenKmsSeals } from './kms-envelope.js';
-import { readDevRsaPrivateKey, readGitTokenServiceSecret, type DevRsaPrivateKeyEnv } from './secrets';
+import {
+  readDevRsaPrivateKey,
+  readGitTokenServiceSecret,
+  type DevRsaPrivateKeyEnv,
+} from './secrets';
 import { isPersonalCommitSigningEnabledForUser } from './github-personal-commit-signing.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {

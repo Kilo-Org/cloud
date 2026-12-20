@@ -322,7 +322,10 @@ describe('network secret admission', () => {
       admitNetworkSecretCredential(
         fixture.alias,
         fixture.deps,
-        cloudAgentEnvelopeKeys({ AGENT_ENV_VARS_PRIVATE_KEY: otherPrivateKeyPem }, 'cloud-agent-env'),
+        cloudAgentEnvelopeKeys(
+          { AGENT_ENV_VARS_PRIVATE_KEY: otherPrivateKeyPem },
+          'cloud-agent-env'
+        ),
         [],
         'https://api.example.com/'
       )

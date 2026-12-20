@@ -20,7 +20,11 @@ import {
   type LegacyRsaEnvelope,
 } from './schemas/instance-config';
 import { buildEnvVars } from './gateway/env';
-import { createMockEnv, fakeKmsBinding, sealKiloClawTestEnvelope as kmsEncrypt } from './test-utils';
+import {
+  createMockEnv,
+  fakeKmsBinding,
+  sealKiloClawTestEnvelope as kmsEncrypt,
+} from './test-utils';
 
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
 

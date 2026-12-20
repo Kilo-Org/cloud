@@ -241,10 +241,6 @@
     "codeArrivalHint": "Hvis denne e-postadressen kan brukes til innlogging, kommer koden innen ett minutt.",
     "verifyCode": "Bekreft kode",
     "resendCode": "Send koden på nytt",
-    "termsPrefix": "Ved å fortsette godtar du våre ",
-    "termsInSentence": "Tjenestevilkår",
-    "termsConnector": " og ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Flere innloggingsalternativer",
     "passkeyCancelled": "Pålogging med passnøkkel ble avbrutt. Prøv igjen.",
     "passkeyNotFound": "Det er ikke lagret noen passnøkkel for denne enheten. Logg inn med Apple, Google eller e-posten din i stedet.",
@@ -257,7 +253,8 @@
     "codeSent": "Kode sendt",
     "pleaseEnterEmail": "Skriv inn e-postadressen din.",
     "signInCodeField": "Innloggingskode",
-    "or": "eller"
+    "or": "eller",
+    "termsLeadIn": "Ved å fortsette godtar du:"
   },
   "pendingLink": {
     "description": "En konto bruker allerede {{email}}. Logg inn med en av metodene for kontoen for å legge til {{provider}}.",

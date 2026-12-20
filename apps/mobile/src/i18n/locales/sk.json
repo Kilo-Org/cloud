@@ -243,10 +243,6 @@
     "codeArrivalHint": "Ak táto adresa spĺňa podmienky, kód príde do minúty.",
     "verifyCode": "Overiť kód",
     "resendCode": "Odoslať kód znova",
-    "termsPrefix": "Pokračovaním súhlasíte s našimi ",
-    "termsInSentence": "Podmienkami poskytovania služieb",
-    "termsConnector": " a ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Ďalšie možnosti prihlásenia",
     "passkeyCancelled": "Prihlásenie prístupovým kľúčom bolo zrušené. Skúste to znova.",
     "passkeyNotFound": "Pre toto zariadenie nie je uložený žiadny prístupový kľúč. Prihláste sa namiesto toho cez Apple, Google alebo svojím e-mailom.",
@@ -259,7 +255,8 @@
     "codeSent": "Kód odoslaný",
     "pleaseEnterEmail": "Zadajte svoju e-mailovú adresu.",
     "signInCodeField": "Prihlasovací kód",
-    "or": "alebo"
+    "or": "alebo",
+    "termsLeadIn": "Pokračovaním súhlasíte s:"
   },
   "pendingLink": {
     "description": "E-mail {{email}} už používa iný účet. Ak chcete pridať {{provider}}, prihláste sa jedným z jeho spôsobov prihlásenia.",

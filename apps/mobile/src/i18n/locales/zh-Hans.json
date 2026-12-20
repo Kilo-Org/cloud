@@ -240,10 +240,6 @@
     "codeArrivalHint": "如果此邮箱地址符合条件，你将在一分钟内收到验证码。",
     "verifyCode": "验证",
     "resendCode": "重新发送验证码",
-    "termsPrefix": "继续即表示你同意我们的",
-    "termsInSentence": "服务条款",
-    "termsConnector": "和",
-    "termsSuffix": "。",
     "moreSignInOptions": "更多登录方式",
     "passkeyCancelled": "通行密钥登录已取消。请重试。",
     "passkeyNotFound": "此设备未保存通行密钥。请改用 Apple、Google 或电子邮件登录。",
@@ -256,7 +252,8 @@
     "codeSent": "验证码已发送",
     "signInCodeField": "登录验证码",
     "pleaseEnterEmail": "请输入邮箱地址。",
-    "or": "或"
+    "or": "或",
+    "termsLeadIn": "继续即表示你同意："
   },
   "pendingLink": {
     "description": "已有账户在使用 {{email}}。请使用该账户的任一登录方式登录，以添加 {{provider}}。",

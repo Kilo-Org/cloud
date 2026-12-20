@@ -241,10 +241,6 @@
     "codeArrivalHint": "Haddii cinwaankani u qalmo, koodhku wuxuu ku imanayaa daqiiqad gudaheed.",
     "verifyCode": "Xaqiiji koodhka",
     "resendCode": "Dib u dir koodhka",
-    "termsPrefix": "Markaad sii waddo, waxaad oggolaanaysaa ",
-    "termsInSentence": "Shuruudaha adeegga",
-    "termsConnector": " iyo ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Xulashooyin soo galis oo dheeri ah",
     "passkeyCancelled": "Gelitaanka furaha gelitaanka waa la joojiyay. Fadlan isku day mar kale.",
     "passkeyNotFound": "Ma jiro furaha gelitaanka la kaydiyay oo loogu talagalay qalabkan. Taa beddelkeeda ku soo gal Apple, Google ama iimaylkaaga.",
@@ -257,7 +253,8 @@
     "codeSent": "Koodhka waa la diray",
     "pleaseEnterEmail": "Fadlan geli cinwaankaaga iimaylka.",
     "signInCodeField": "Koodhka soo galista",
-    "or": "ama"
+    "or": "ama",
+    "termsLeadIn": "Markaad sii waddo, waxaad oggolaanaysaa:"
   },
   "pendingLink": {
     "description": "Akoon ayaa horey u isticmaalaya {{email}}. Ku soo gal mid ka mid ah hababkiisa si aad ugu darto {{provider}}.",

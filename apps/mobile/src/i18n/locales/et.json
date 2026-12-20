@@ -241,10 +241,6 @@
     "codeArrivalHint": "Kui see aadress vastab tingimustele, saabub kood minuti jooksul.",
     "verifyCode": "Kinnita kood",
     "resendCode": "Saada kood uuesti",
-    "termsPrefix": "Jätkates kehtivad sulle meie ",
-    "termsInSentence": "Teenusetingimused",
-    "termsConnector": " ja ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Rohkem sisselogimisvalikuid",
     "passkeyCancelled": "Pääsuvõtmega sisselogimine tühistati. Proovi uuesti.",
     "passkeyNotFound": "Selle seadme jaoks ei ole salvestatud ühtegi pääsuvõtit. Logi selle asemel sisse Apple'i, Google'i või oma e-postiga.",
@@ -257,7 +253,8 @@
     "codeSent": "Kood saadetud",
     "pleaseEnterEmail": "Sisesta oma e-posti aadress.",
     "signInCodeField": "Sisselogimiskood",
-    "or": "või"
+    "or": "või",
+    "termsLeadIn": "Jätkates nõustud järgmisega:"
   },
   "pendingLink": {
     "description": "Aadressi {{email}} kasutab juba üks konto. {{provider}} lisamiseks logi sisse mõne selle konto meetodiga.",

@@ -241,10 +241,6 @@
     "codeArrivalHint": "Nëse kjo adresë plotëson kushtet, kodi mbërrin brenda një minute.",
     "verifyCode": "Verifiko kodin",
     "resendCode": "Ridërgo kodin",
-    "termsPrefix": "Duke vazhduar, pajtohesh me ",
-    "termsInSentence": "Kushtet e shërbimit",
-    "termsConnector": " dhe ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Më shumë opsione hyrjeje",
     "passkeyCancelled": "Hyrja me çelës hyrjeje u anulua. Provo përsëri.",
     "passkeyNotFound": "Nuk ka asnjë çelës hyrjeje të ruajtur për këtë pajisje. Hyr në vend të kësaj me Apple, Google ose emailin tënd.",
@@ -257,7 +253,8 @@
     "codeSent": "Kodi u dërgua",
     "pleaseEnterEmail": "Shkruaj adresën tënde të emailit.",
     "signInCodeField": "Kodi i hyrjes",
-    "or": "ose"
+    "or": "ose",
+    "termsLeadIn": "Duke vazhduar, pajtohesh me:"
   },
   "pendingLink": {
     "description": "Një llogari e përdor tashmë {{email}}. Hyr me një nga metodat e saj për të shtuar {{provider}}.",

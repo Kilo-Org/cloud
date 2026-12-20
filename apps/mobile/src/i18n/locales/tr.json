@@ -241,10 +241,6 @@
     "codeArrivalHint": "Bu adres uygunsa kod bir dakika içinde gelir.",
     "verifyCode": "Kodu doğrula",
     "resendCode": "Kodu yeniden gönder",
-    "termsPrefix": "Devam ederek şunları kabul etmiş olursun: ",
-    "termsInSentence": "Hizmet koşulları",
-    "termsConnector": " ve ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Daha fazla oturum açma seçeneği",
     "passkeyCancelled": "Geçiş anahtarı ile oturum açma iptal edildi. Lütfen tekrar deneyin.",
     "passkeyNotFound": "Bu cihaz için kayıtlı bir geçiş anahtarı yok. Bunun yerine Apple, Google veya e-postanızla oturum açın.",
@@ -257,7 +253,8 @@
     "codeSent": "Kod gönderildi",
     "signInCodeField": "Oturum açma kodu",
     "pleaseEnterEmail": "Lütfen e-posta adresini gir.",
-    "or": "veya"
+    "or": "veya",
+    "termsLeadIn": "Devam ederek şunları kabul etmiş olursun:"
   },
   "pendingLink": {
     "description": "{{email}} adresini zaten bir hesap kullanıyor. {{provider}} eklemek için bu hesabın yöntemlerinden biriyle oturum aç.",

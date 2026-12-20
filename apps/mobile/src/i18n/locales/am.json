@@ -241,10 +241,6 @@
     "codeArrivalHint": "ይህ አድራሻ መስፈርቶቹን የሚያሟላ ከሆነ፣ ኮዱ በአንድ ደቂቃ ውስጥ ይደርሳል።",
     "verifyCode": "ኮዱን ያረጋግጡ",
     "resendCode": "ኮዱን እንደገና ይላኩ",
-    "termsPrefix": "ሲቀጥሉ የሚከተሉትን ይቀበላሉ፦ ",
-    "termsInSentence": "የአገልግሎት ውሎች",
-    "termsConnector": " እና ",
-    "termsSuffix": "።",
     "moreSignInOptions": "ተጨማሪ የመግቢያ አማራጮች",
     "passkeyCancelled": "በፓስኪ መግባት ተሰርዟል። እባክዎ እንደገና ይሞክሩ።",
     "passkeyNotFound": "ለዚህ መሣሪያ ምንም ፓስኪ አልተቀመጠም። በምትኩ በApple፣ በGoogle ወይም በኢሜይልዎ ይግቡ።",
@@ -257,7 +253,8 @@
     "codeSent": "ኮድ ተልኳል",
     "pleaseEnterEmail": "እባክዎ የኢሜይል አድራሻዎን ያስገቡ።",
     "signInCodeField": "የመግቢያ ኮድ",
-    "or": "ወይም"
+    "or": "ወይም",
+    "termsLeadIn": "ሲቀጥሉ የሚከተሉትን ይቀበላሉ፦"
   },
   "pendingLink": {
     "description": "{{email}} ቀድሞውኑ በአንድ መለያ ጥቅም ላይ ውሏል። {{provider}}ን ለማከል ከመለያው የመግቢያ ዘዴዎች በአንዱ ይግቡ።",

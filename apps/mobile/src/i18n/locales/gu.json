@@ -241,10 +241,6 @@
     "codeArrivalHint": "જો આ સરનામું પાત્ર હશે, તો એક મિનિટમાં કોડ મળશે.",
     "verifyCode": "કોડ ચકાસો",
     "resendCode": "કોડ ફરી મોકલો",
-    "termsPrefix": "આગળ વધીને તમે અમારી ",
-    "termsInSentence": "સેવાની શરતો",
-    "termsConnector": " અને ",
-    "termsSuffix": "ને સ્વીકારો છો.",
     "moreSignInOptions": "સાઇન ઇન માટેના વધુ વિકલ્પો",
     "passkeyCancelled": "પાસકી વડે સાઇન ઇન રદ થયું. કૃપા કરીને ફરી પ્રયત્ન કરો.",
     "passkeyNotFound": "આ ઉપકરણ માટે કોઈ પાસકી સાચવેલી નથી. તેના બદલે Apple, Google અથવા તમારા ઇમેઇલથી સાઇન ઇન કરો.",
@@ -257,7 +253,8 @@
     "codeSent": "કોડ મોકલાયો",
     "pleaseEnterEmail": "કૃપા કરીને તમારું ઇમેઇલ સરનામું દાખલ કરો.",
     "signInCodeField": "સાઇન ઇન માટેનો કોડ",
-    "or": "અથવા"
+    "or": "અથવા",
+    "termsLeadIn": "આગળ વધીને, તમે આને સ્વીકારો છો:"
   },
   "pendingLink": {
     "description": "{{email}} નો ઉપયોગ પહેલેથી એક એકાઉન્ટ કરે છે. {{provider}} ઉમેરવા માટે તેની કોઈ એક પદ્ધતિથી સાઇન ઇન કરો.",

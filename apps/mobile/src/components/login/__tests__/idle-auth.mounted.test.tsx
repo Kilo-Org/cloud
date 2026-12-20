@@ -221,8 +221,8 @@ function legalCaption(root: I): I {
 }
 
 /**
- * The consent sentence: one Text node whose localized parts the catalog owns,
- * so doubled spaces or punctuation drift show up here without measuring pixels.
+ * The consent lead-in: one Text node whose copy the catalog owns, so doubled
+ * spaces or punctuation drift show up here without measuring pixels.
  */
 function legalSentence(root: I): string {
   return String(legalCaption(root).props.children);
@@ -884,6 +884,28 @@ describe('IdleAuth email continue copy', () => {
     expect(texts(renderer.root)).toContain('Privacy Policy');
   });
 
+  it('names each legal document once, only on its own link', async () => {
+    const start = vi.fn<StartFn>();
+    const renderer = await mountIdleAuth(start);
+
+    const caption = legalSentence(renderer.root);
+    expect(caption).toBe('By continuing, you agree to:');
+    expect(caption).not.toContain('Terms of Service');
+    expect(caption).not.toContain('Privacy Policy');
+    expect(linkPressables(renderer.root).map(link => link.props.accessibilityLabel)).toEqual([
+      'Terms of Service',
+      'Privacy Policy',
+    ]);
+
+    const shown = texts(renderer.root);
+    expect(shown.filter(text => text === 'Terms of Service')).toHaveLength(1);
+    expect(shown.filter(text => text === 'Privacy Policy')).toHaveLength(1);
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
   it('offers each legal link as its own full-size pressable target', async () => {
     const start = vi.fn<StartFn>();
     const renderer = await mountIdleAuth(start);
@@ -922,10 +944,8 @@ describe('IdleAuth email continue copy', () => {
       expect(labels).toEqual([link.props.accessibilityLabel]);
     }
 
-    // The caption still carries the complete sentence in one flow.
-    expect(legalSentence(renderer.root)).toBe(
-      'By continuing you agree to our Terms of Service and Privacy Policy.'
-    );
+    // The caption is a lead-in only; the document names live on the links.
+    expect(legalSentence(renderer.root)).toBe('By continuing, you agree to:');
 
     act(() => {
       renderer.unmount();
@@ -956,16 +976,14 @@ describe('IdleAuth email continue copy', () => {
     });
   });
 
-  it('renders the sentence in one caption and exposes both links directly in order', async () => {
+  it('renders the lead-in in one caption and exposes both links directly in order', async () => {
     const start = vi.fn<StartFn>();
     const renderer = await mountIdleAuth(start);
 
     const caption = legalCaption(renderer.root);
     expect(caption.props.variant).toBe('muted');
     expect(String(caption.props.className)).toBe('text-center');
-    expect(caption.props.children).toBe(
-      'By continuing you agree to our Terms of Service and Privacy Policy.'
-    );
+    expect(caption.props.children).toBe('By continuing, you agree to:');
 
     // No hidden wrapper and no custom accessibility actions: the caption reads
     // as a paragraph and each link is its own focusable control in reading
@@ -1202,15 +1220,13 @@ describe('IdleAuth layout repairs', () => {
     });
   });
 
-  it('renders the legal sentence with single word spaces and no extra link padding', async () => {
+  it('renders the legal lead-in with single word spaces and no extra link padding', async () => {
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
 
-    // The whole line reads as plain prose: one space between words, the period
-    // tight against "Privacy Policy". The links' own px-1 padding widened every
-    // boundary it touched.
-    expect(legalSentence(renderer.root)).toBe(
-      'By continuing you agree to our Terms of Service and Privacy Policy.'
-    );
+    // The line reads as plain prose and names no document the links below
+    // already name. The links' own px-1 padding widened every boundary it
+    // touched.
+    expect(legalSentence(renderer.root)).toBe('By continuing, you agree to:');
     for (const link of linkPressables(renderer.root)) {
       expect(String(link.props.className)).not.toMatch(/(?:^|\s)px-/);
       expect(String(link.props.className)).toContain(LEGAL_LINK_BOX_CLASS);
@@ -1223,51 +1239,40 @@ describe('IdleAuth layout repairs', () => {
   });
 
   it.each([
-    ['zh-Hans', '服务条款', '继续即表示你同意我们的服务条款和隐私政策。'],
-    ['zh-Hant', '服務條款', '繼續即表示你同意我們的服務條款和隱私權政策。'],
-    ['ja', '利用規約', '続行すると、利用規約およびプライバシーポリシーに同意したことになります。'],
-    [
-      'th',
-      'ข้อกำหนดในการให้บริการ',
-      'การดำเนินการต่อแสดงว่าคุณยอมรับข้อกำหนดในการให้บริการและนโยบายความเป็นส่วนตัว.',
-    ],
-    ['lo', 'ຂໍ້ກຳນົດການໃຫ້ບໍລິການ', 'ການສືບຕໍ່ໝາຍຄວາມວ່າທ່ານຍອມຮັບຂໍ້ກຳນົດການໃຫ້ບໍລິການແລະນະໂຍບາຍຄວາມເປັນສ່ວນຕົວ.'],
-    ['km', 'លក្ខខណ្ឌសេវាកម្ម', 'តាមរយៈការបន្ត អ្នកយល់ព្រមតាមលក្ខខណ្ឌសេវាកម្មនិងគោលការណ៍ឯកជនភាព។'],
-    [
-      'my',
-      'ဝန်ဆောင်မှု စည်းကမ်းချက်များ',
-      'ဆက်လုပ်ခြင်းဖြင့် သင်သည် ကျွန်ုပ်တို့၏ဝန်ဆောင်မှု စည်းကမ်းချက်များနှင့်ကိုယ်ရေးအချက်အလက် မူဝါဒကို သဘောတူလက်ခံပါသည်။',
-    ],
-  ])(
-    'abuts the %s legal sentence, the connector and the spoken label to the words',
-    async (language, terms, expected) => {
-      await act(async () => {
-        await i18n.changeLanguage(language);
+    ['zh-Hans', '服务条款'],
+    ['zh-Hant', '服務條款'],
+    ['ja', '利用規約'],
+    ['th', 'ข้อกำหนดในการให้บริการ'],
+    ['lo', 'ຂໍ້ກຳນົດການໃຫ້ບໍລິການ'],
+    ['km', 'លក្ខខណ្ឌសេវាកម្ម'],
+    ['my', 'ဝန်ဆောင်မှု စည်းကမ်းချက်များ'],
+  ])('renders a non-duplicated %s legal lead-in above the two links', async (language, terms) => {
+    await act(async () => {
+      await i18n.changeLanguage(language);
+    });
+    try {
+      const renderer = await mountIdleAuth(vi.fn<StartFn>());
+
+      // The catalog owns the lead-in's whole flow, and neither document name
+      // appears in it: the reader sees each name once, on its own link.
+      const leadIn = legalSentence(renderer.root);
+      expect(leadIn).toBe(i18n.t('login.termsLeadIn'));
+      expect(leadIn).not.toContain(terms);
+      expect(leadIn).not.toContain(i18n.t('common.privacyPolicy'));
+      expect(linkPressables(renderer.root).map(link => link.props.accessibilityLabel)).toEqual([
+        i18n.t('common.termsOfService'),
+        i18n.t('common.privacyPolicy'),
+      ]);
+
+      act(() => {
+        renderer.unmount();
       });
-      try {
-        const renderer = await mountIdleAuth(vi.fn<StartFn>());
-
-        // Chinese separates no words with spaces, so the catalog carries
-        // neither a separator before the terms phrase nor spaces around the
-        // conjunction: the single caption and each link label keep the
-        // unspaced sentence.
-        expect(legalSentence(renderer.root)).toBe(expected);
-        expect(legalSentence(renderer.root)).toContain(terms);
-        expect(linkPressables(renderer.root).map(link => link.props.accessibilityLabel)).toEqual([
-          i18n.t('common.termsOfService'),
-          i18n.t('common.privacyPolicy'),
-        ]);
-
-        act(() => {
-          renderer.unmount();
-        });
-      } finally {
-        await act(async () => {
-          await i18n.changeLanguage('en');
-        });
-      }
+    } finally {
+      await act(async () => {
+        await i18n.changeLanguage('en');
+      });
     }
-  );
+  });
 
   it('sizes each legal link as a full 48dp control in the flow without negative margins', async () => {
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
@@ -1319,16 +1324,17 @@ describe('IdleAuth layout repairs', () => {
     });
   });
 
-  it('renders the Arabic RTL consent sentence as one caption above the two Arabic links', async () => {
+  it('renders the Arabic RTL consent lead-in as one caption above the two Arabic links', async () => {
     await act(async () => {
       await i18n.changeLanguage('ar');
     });
     try {
       const renderer = await mountIdleAuth(vi.fn<StartFn>());
 
-      expect(legalSentence(renderer.root)).toBe(
-        'بالمتابعة، توافق على شروط الخدمة وسياسة الخصوصية.'
-      );
+      const leadIn = legalSentence(renderer.root);
+      expect(leadIn).toBe(i18n.t('login.termsLeadIn'));
+      expect(leadIn).not.toContain('شروط الخدمة');
+      expect(leadIn).not.toContain('سياسة الخصوصية');
       const caption = legalCaption(renderer.root);
       expect(caption.props.variant).toBe('muted');
       expect(String(caption.props.className)).toContain('text-center');

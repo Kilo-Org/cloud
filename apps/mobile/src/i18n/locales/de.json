@@ -241,10 +241,6 @@
     "codeArrivalHint": "Wenn diese E-Mail-Adresse zur Anmeldung berechtigt ist, erhältst du den Code innerhalb einer Minute.",
     "verifyCode": "Code bestätigen",
     "resendCode": "Code erneut senden",
-    "termsPrefix": "Wenn du fortfährst, akzeptierst du unsere ",
-    "termsInSentence": "Nutzungsbedingungen",
-    "termsConnector": " und ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Weitere Anmeldeoptionen",
     "passkeyCancelled": "Passkey-Anmeldung wurde abgebrochen. Bitte versuche es erneut.",
     "passkeyNotFound": "Für dieses Gerät ist kein Passkey gespeichert. Melde dich stattdessen mit Apple, Google oder deiner E-Mail-Adresse an.",
@@ -257,7 +253,8 @@
     "codeSent": "Code gesendet",
     "signInCodeField": "Anmeldecode",
     "pleaseEnterEmail": "Bitte gib deine E-Mail-Adresse ein.",
-    "or": "oder"
+    "or": "oder",
+    "termsLeadIn": "Wenn du fortfährst, akzeptierst du:"
   },
   "pendingLink": {
     "description": "Es gibt bereits ein Konto mit {{email}}. Melde dich mit einer seiner Methoden an, um {{provider}} hinzuzufügen.",

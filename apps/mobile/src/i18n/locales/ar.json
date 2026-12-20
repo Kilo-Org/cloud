@@ -245,10 +245,6 @@
     "codeArrivalHint": "إذا كان هذا العنوان مؤهلًا لتسجيل الدخول، فسيصل الرمز خلال دقيقة.",
     "verifyCode": "التحقق من الرمز",
     "resendCode": "إعادة إرسال الرمز",
-    "termsPrefix": "بالمتابعة، توافق على ",
-    "termsInSentence": "شروط الخدمة",
-    "termsConnector": " و",
-    "termsSuffix": ".",
     "moreSignInOptions": "المزيد من خيارات تسجيل الدخول",
     "passkeyCancelled": "تم إلغاء تسجيل الدخول بمفتاح المرور. حاول مرة أخرى.",
     "passkeyNotFound": "لا يوجد مفتاح مرور محفوظ لهذا الجهاز. سجّل الدخول عبر Apple أو Google أو بريدك الإلكتروني بدلاً من ذلك.",
@@ -261,7 +257,8 @@
     "codeSent": "تم إرسال الرمز",
     "signInCodeField": "رمز تسجيل الدخول",
     "pleaseEnterEmail": "أدخل عنوان بريدك الإلكتروني.",
-    "or": "أو"
+    "or": "أو",
+    "termsLeadIn": "بالمتابعة، توافق على:"
   },
   "pendingLink": {
     "description": "يوجد حساب يستخدم {{email}} بالفعل. سجّل الدخول بإحدى طرقه لإضافة {{provider}}.",

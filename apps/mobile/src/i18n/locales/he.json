@@ -242,10 +242,6 @@
     "codeArrivalHint": "אם כתובת הדוא״ל עומדת בתנאים, הקוד יגיע תוך דקה.",
     "verifyCode": "אימות הקוד",
     "resendCode": "שליחת הקוד שוב",
-    "termsPrefix": "המשך השימוש מהווה הסכמה למסמכים הבאים: ",
-    "termsInSentence": "תנאי השירות",
-    "termsConnector": " וכן ",
-    "termsSuffix": ".",
     "moreSignInOptions": "אפשרויות כניסה נוספות",
     "passkeyCancelled": "הכניסה באמצעות מפתח גישה בוטלה. נסו שוב.",
     "passkeyNotFound": "לא נשמר מפתח גישה עבור המכשיר הזה. היכנסו במקום זאת עם Apple, Google או האימייל שלכם.",
@@ -258,7 +254,8 @@
     "codeSent": "הקוד נשלח",
     "signInCodeField": "קוד כניסה",
     "pleaseEnterEmail": "הזן את כתובת הדוא״ל שלך.",
-    "or": "או"
+    "or": "או",
+    "termsLeadIn": "המשך השימוש מהווה הסכמה ל:"
   },
   "pendingLink": {
     "description": "כבר קיים חשבון שמשתמש בכתובת {{email}}. כדי להוסיף את {{provider}}, יש להיכנס באחת משיטות הכניסה שלו.",

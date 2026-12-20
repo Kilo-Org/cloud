@@ -104,17 +104,6 @@ export function IdleAuth({
   const openLegalDocument = (document: LegalDocument) => {
     router.push({ pathname: '/(auth)/legal/[document]', params: { document } });
   };
-  // The consent caption: the translated parts joined the way the sentence
-  // reads, so the catalog owns every space. `termsPrefix` ends with whatever
-  // separator the locale puts before the terms phrase — a space where words are
-  // space-separated, nothing in Chinese — `termsConnector` carries the
-  // conjunction with its own spacing, and the suffix is the sentence's final
-  // punctuation. The caption keeps the locale's consent form
-  // (`termsInSentence`), while the Terms control below names the document's own
-  // title (`common.termsOfService`).
-  const legalSentence =
-    `${t('login.termsPrefix')}${t('login.termsInSentence')}${t('login.termsConnector')}` +
-    `${t('common.privacyPolicy')}${t('login.termsSuffix')}`;
   const [view, setView] = useState<'main' | 'otp'>('main');
   /**
    * The code step's last verify refusal. A refusal without the dead-end tag is retryable, so
@@ -561,11 +550,12 @@ export function IdleAuth({
           controls and scrolling clear of the form on compact screens and when
           the keyboard is open. */}
       <View className="gap-1">
-        {/* The consent sentence is one naturally wrapping paragraph: a single
-            `Text` lets the platform lay out LTR, RTL, and unspaced scripts in
-            one flow, with the catalog carrying every space and punctuation. */}
+        {/* A concise consent lead-in sits above the two standalone legal links,
+            so the document names appear once, on the controls that open them.
+            One `Text` lets the platform lay out LTR, RTL, and unspaced scripts
+            in one flow, with the catalog owning the whole line. */}
         <Text variant="muted" className="text-center">
-          {legalSentence}
+          {t('login.termsLeadIn')}
         </Text>
         {/* The two legal documents are controls of their own below the caption,
             never words split across a flex row. Each link carries the shared

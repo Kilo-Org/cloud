@@ -241,10 +241,6 @@
     "codeArrivalHint": "Om adressen uppfyller kraven kommer koden inom en minut.",
     "verifyCode": "Verifiera kod",
     "resendCode": "Skicka koden igen",
-    "termsPrefix": "Genom att fortsätta godkänner du våra ",
-    "termsInSentence": "Användarvillkor",
-    "termsConnector": " och ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Fler inloggningsalternativ",
     "passkeyCancelled": "Inloggning med passnyckel avbröts. Försök igen.",
     "passkeyNotFound": "Ingen passnyckel är sparad för den här enheten. Logga in med Apple, Google eller din e-post i stället.",
@@ -257,7 +253,8 @@
     "codeSent": "Kod skickad",
     "pleaseEnterEmail": "Ange din e-postadress.",
     "signInCodeField": "Inloggningskod",
-    "or": "eller"
+    "or": "eller",
+    "termsLeadIn": "Genom att fortsätta godkänner du:"
   },
   "pendingLink": {
     "description": "Det finns redan ett konto som använder {{email}}. Logga in med någon av dess metoder för att lägga till {{provider}}.",

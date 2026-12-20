@@ -241,10 +241,6 @@
     "codeArrivalHint": "Uma leli kheli lifaneleka, ikhodi izofika kungakapheli umzuzu.",
     "verifyCode": "Qinisekisa ikhodi",
     "resendCode": "Thumela ikhodi futhi",
-    "termsPrefix": "Ngokuqhubeka, wamukela lokhu okulandelayo kwethu: ",
-    "termsInSentence": "Imigomo yesevisi",
-    "termsConnector": " kanye ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Ezinye izinketho zokungena",
     "passkeyCancelled": "Ukungena ngokhiye wokungena kukhanseliwe. Zama futhi.",
     "passkeyNotFound": "Akukho khiye lokungena eligciniwe lale divayisi. Ngena nge-Apple, i-Google noma nge-imeyili yakho esikhundleni salokho.",
@@ -257,7 +253,8 @@
     "codeSent": "Ikhodi ithunyelwe",
     "pleaseEnterEmail": "Sicela ufake ikheli lakho le-imeyili.",
     "signInCodeField": "Ikhodi yokungena",
-    "or": "noma"
+    "or": "noma",
+    "termsLeadIn": "Ngokuqhubeka, uyavuma kulokhu okulandelayo:"
   },
   "pendingLink": {
     "description": "I-akhawunti isivele isebenzisa i-{{email}}. Ngena ngenye yezindlela zayo ukuze wengeze i-{{provider}}.",

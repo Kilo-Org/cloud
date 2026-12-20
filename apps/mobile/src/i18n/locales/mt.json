@@ -244,10 +244,6 @@
     "codeArrivalHint": "Jekk dan l-indirizz ikun eliġibbli, il-kodiċi jasal fi żmien minuta.",
     "verifyCode": "Ivverifika l-kodiċi",
     "resendCode": "Erġa' ibgħat il-kodiċi",
-    "termsPrefix": "Billi tkompli, taċċetta d-dokumenti tagħna: ",
-    "termsInSentence": "Termini tas-servizz",
-    "termsConnector": " u ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Aktar għażliet ta' dħul",
     "passkeyCancelled": "Il-login b'ċavetta tal-aċċess ġie kkanċellat. Erġa' pprova.",
     "passkeyNotFound": "L-ebda ċavetta tal-aċċess mhi salvata għal dan l-apparat. Idħol minflok b'Apple, Google jew bl-email tiegħek.",
@@ -260,7 +256,8 @@
     "codeSent": "Kodiċi mibgħut",
     "pleaseEnterEmail": "Jekk jogħġbok daħħal l-indirizz tal-email tiegħek.",
     "signInCodeField": "Kodiċi tad-dħul",
-    "or": "jew"
+    "or": "jew",
+    "termsLeadIn": "Billi tkompli, taċċetta dan li ġej:"
   },
   "pendingLink": {
     "description": "Diġà hemm kont li juża {{email}}. Idħol b'wieħed mill-metodi tiegħu biex iżżid {{provider}}.",

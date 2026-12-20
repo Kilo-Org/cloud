@@ -240,10 +240,6 @@
     "codeArrivalHint": "如果此電子郵件地址符合資格，驗證碼會在一分鐘內送達。",
     "verifyCode": "驗證",
     "resendCode": "重新傳送驗證碼",
-    "termsPrefix": "繼續即表示你同意我們的",
-    "termsInSentence": "服務條款",
-    "termsConnector": "和",
-    "termsSuffix": "。",
     "moreSignInOptions": "更多登入選項",
     "passkeyCancelled": "通行密鑰登入已取消。請重試。",
     "passkeyNotFound": "此裝置未儲存通行密鑰。請改用 Apple、Google 或電子郵件登入。",
@@ -256,7 +252,8 @@
     "codeSent": "驗證碼已傳送",
     "signInCodeField": "登入驗證碼",
     "pleaseEnterEmail": "請輸入你的電子郵件地址。",
-    "or": "或"
+    "or": "或",
+    "termsLeadIn": "繼續即表示你同意："
   },
   "pendingLink": {
     "description": "已有帳戶使用 {{email}}。請使用該帳戶的其中一種方式登入，以新增 {{provider}}。",

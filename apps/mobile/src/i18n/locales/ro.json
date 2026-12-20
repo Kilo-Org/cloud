@@ -242,10 +242,6 @@
     "codeArrivalHint": "Dacă această adresă este eligibilă, codul ajunge într-un minut.",
     "verifyCode": "Verifică codul",
     "resendCode": "Retrimite codul",
-    "termsPrefix": "Dacă continui, accepți ",
-    "termsInSentence": "Termenii de serviciu",
-    "termsConnector": " și ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Mai multe opțiuni de autentificare",
     "passkeyCancelled": "Autentificarea cu cheie de acces a fost anulată. Încearcă din nou.",
     "passkeyNotFound": "Nu există nicio cheie de acces salvată pentru acest dispozitiv. Autentifică-te în schimb cu Apple, Google sau e-mailul tău.",
@@ -258,7 +254,8 @@
     "codeSent": "Cod trimis",
     "pleaseEnterEmail": "Introdu adresa ta de e-mail.",
     "signInCodeField": "Cod de autentificare",
-    "or": "sau"
+    "or": "sau",
+    "termsLeadIn": "Dacă continui, accepți:"
   },
   "pendingLink": {
     "description": "Există deja un cont care folosește {{email}}. Autentifică-te cu una dintre metodele lui pentru a adăuga {{provider}}.",

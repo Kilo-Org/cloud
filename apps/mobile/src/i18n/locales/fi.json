@@ -241,10 +241,6 @@
     "codeArrivalHint": "Jos osoitteella voi kirjautua, koodi saapuu minuutin kuluessa.",
     "verifyCode": "Vahvista koodi",
     "resendCode": "Lähetä koodi uudelleen",
-    "termsPrefix": "Jatkamalla hyväksyt ",
-    "termsInSentence": "Palveluehdot",
-    "termsConnector": " ja ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Lisää kirjautumisvaihtoehtoja",
     "passkeyCancelled": "Pääsyavaimella kirjautuminen peruutettiin. Yritä uudelleen.",
     "passkeyNotFound": "Tälle laitteelle ei ole tallennettu yhtään pääsyavainta. Kirjaudu sen sijaan Applella, Googlella tai sähköpostillasi.",
@@ -257,7 +253,8 @@
     "codeSent": "Koodi lähetetty",
     "pleaseEnterEmail": "Anna sähköpostiosoitteesi.",
     "signInCodeField": "Kirjautumiskoodi",
-    "or": "tai"
+    "or": "tai",
+    "termsLeadIn": "Jatkamalla hyväksyt:"
   },
   "pendingLink": {
     "description": "Sähköpostiosoite {{email}} on jo käytössä toisella tilillä. Lisää {{provider}} kirjautumalla jollakin sen kirjautumistavoista.",

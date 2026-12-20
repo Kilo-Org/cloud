@@ -241,10 +241,6 @@
     "codeArrivalHint": "As hierdie adres kwalifiseer, kom die kode binne 'n minuut aan.",
     "verifyCode": "Verifieer kode",
     "resendCode": "Stuur kode weer",
-    "termsPrefix": "Deur voort te gaan, aanvaar jy ons ",
-    "termsInSentence": "Diensvoorwaardes",
-    "termsConnector": " en ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Meer aanmeldopsies",
     "passkeyCancelled": "Passkey-aanmelding is gekanselleer. Probeer asseblief weer.",
     "passkeyNotFound": "Geen passkey is vir hierdie toestel gestoor nie. Meld eerder aan met Apple, Google of jou e-pos.",
@@ -257,7 +253,8 @@
     "codeSent": "Kode gestuur",
     "pleaseEnterEmail": "Voer asseblief jou e-posadres in.",
     "signInCodeField": "Aanmeldkode",
-    "or": "of"
+    "or": "of",
+    "termsLeadIn": "Deur voort te gaan, stem jy in tot:"
   },
   "pendingLink": {
     "description": "'n Rekening gebruik reeds {{email}}. Meld aan met een van sy metodes om {{provider}} by te voeg.",

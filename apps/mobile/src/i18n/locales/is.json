@@ -241,10 +241,6 @@
     "codeArrivalHint": "Ef hægt er að nota þetta netfang kemur kóðinn innan mínútu.",
     "verifyCode": "Staðfesta kóða",
     "resendCode": "Senda kóða aftur",
-    "termsPrefix": "Með því að halda áfram samþykkir þú ",
-    "termsInSentence": "Þjónustuskilmála",
-    "termsConnector": " og ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Fleiri innskráningarmöguleikar",
     "passkeyCancelled": "Hætt var við innskráningu með aðgangslykli. Reyndu aftur.",
     "passkeyNotFound": "Enginn aðgangslykill er vistaður fyrir þetta tæki. Skráðu þig í staðinn inn með Apple, Google eða tölvupóstinum þínum.",
@@ -257,7 +253,8 @@
     "codeSent": "Kóði sendur",
     "pleaseEnterEmail": "Sláðu inn netfangið þitt.",
     "signInCodeField": "Innskráningarkóði",
-    "or": "eða"
+    "or": "eða",
+    "termsLeadIn": "Með því að halda áfram samþykkir þú:"
   },
   "pendingLink": {
     "description": "Reikningur notar nú þegar {{email}}. Skráðu þig inn með einni af aðferðum hans til að bæta {{provider}} við.",

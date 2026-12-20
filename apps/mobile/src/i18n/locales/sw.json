@@ -241,10 +241,6 @@
     "codeArrivalHint": "Ikiwa anwani hii inastahiki, msimbo utafika ndani ya dakika moja.",
     "verifyCode": "Thibitisha msimbo",
     "resendCode": "Tuma msimbo tena",
-    "termsPrefix": "Kwa kuendelea unakubali ",
-    "termsInSentence": "Masharti ya Huduma",
-    "termsConnector": " na ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Machaguo zaidi ya kuingia",
     "passkeyCancelled": "Kuingia kwa ufunguo wa kuingia kumesitishwa. Jaribu tena.",
     "passkeyNotFound": "Hakuna ufunguo wa kuingia uliohifadhiwa kwa kifaa hiki. Badala yake, ingia kwa Apple, Google au barua pepe yako.",
@@ -257,7 +253,8 @@
     "codeSent": "Msimbo umetumwa",
     "pleaseEnterEmail": "Tafadhali ingiza anwani yako ya barua pepe.",
     "signInCodeField": "Msimbo wa kuingia",
-    "or": "au"
+    "or": "au",
+    "termsLeadIn": "Kwa kuendelea, unakubali:"
   },
   "pendingLink": {
     "description": "Akaunti tayari inatumia {{email}}. Ingia kwa mojawapo ya njia zake za kuingia ili kuongeza {{provider}}.",

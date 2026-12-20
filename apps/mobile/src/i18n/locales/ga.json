@@ -244,10 +244,6 @@
     "codeArrivalHint": "Má tá an seoladh seo incháilithe, tiocfaidh an cód laistigh de nóiméad.",
     "verifyCode": "Fíoraigh an cód",
     "resendCode": "Seol an cód arís",
-    "termsPrefix": "Trí leanúint ar aghaidh, aontaíonn tú lenár ",
-    "termsInSentence": "Téarmaí seirbhíse",
-    "termsConnector": " agus ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Tuilleadh roghanna sínithe isteach",
     "passkeyCancelled": "Cuireadh an síniú isteach le heochair rochtana ar ceal. Bain triail eile as.",
     "passkeyNotFound": "Níl aon eochair rochtana sábháilte don ghléas seo. Sínigh isteach le Apple, Google nó do ríomhphost ina ionad.",
@@ -260,7 +256,8 @@
     "codeSent": "Seoladh an cód",
     "pleaseEnterEmail": "Cuir isteach do sheoladh ríomhphoist le do thoil.",
     "signInCodeField": "Cód sínithe isteach",
-    "or": "nó"
+    "or": "nó",
+    "termsLeadIn": "Trí leanúint ar aghaidh, aontaíonn tú leis an méid seo a leanas:"
   },
   "pendingLink": {
     "description": "Tá {{email}} in úsáid ag cuntas cheana. Sínigh isteach le ceann dá mhodhanna chun {{provider}} a chur leis.",

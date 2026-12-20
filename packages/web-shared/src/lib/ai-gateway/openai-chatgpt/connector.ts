@@ -28,6 +28,7 @@ export async function openAiChatGptConnectorGone(
 /**
  * Resolves the shared connection's connector live from the current row, without decrypting its
  * payload, so catalog tagging observes a connector that became gone or usable without a row write.
+ * A missing row means the connection was deleted or cascaded away, so it is gone too.
  */
 export async function openAiChatGptSharedConnectorGone(
   owner: Extract<OpenAiChatGptOwner, { scope: 'shared_services' }>,
@@ -38,6 +39,6 @@ export async function openAiChatGptSharedConnectorGone(
     .from(openai_chatgpt_connections)
     .where(openAiChatGptOwnerWhere(owner))
     .limit(1);
-  if (!row) return false;
+  if (!row) return true;
   return await openAiChatGptConnectorGone({ createdBy: row.created_by }, fromDb);
 }

@@ -6,8 +6,9 @@
  *
  * Entries are keyed by `openAiChatGptOwnerKey(owner)` and bounded by both a short TTL and a
  * maximum entry count with LRU eviction. Concurrent loads for one owner share a single in-flight
- * promise. A write invalidates the owner's entry and bumps the generation, so a load that started
- * before the write cannot repopulate stale eligibility.
+ * promise. A write invalidates the owner's entry and drops its in-flight promise, so a load that
+ * started before the write cannot repopulate stale eligibility. Invalidation is per owner, so
+ * writes for one owner never prevent another owner's in-flight load from being cached.
  */
 
 export const OPENAI_CHATGPT_CATALOG_ELIGIBILITY_CACHE_TTL_MS = 30_000;
@@ -22,14 +23,12 @@ type CachedEligibility = {
 
 const eligibilityCache = new Map<string, CachedEligibility>();
 const eligibilityInFlight = new Map<string, Promise<boolean | null>>();
-let cacheGeneration = 0;
 
 /**
- * Drops cached eligibility for one owner key, or every owner when omitted, and bumps the cache
- * generation so in-flight loads started before this call cannot repopulate the cache.
+ * Drops cached eligibility for one owner key, or every owner when omitted, and forgets any
+ * in-flight load for the invalidated key(s), so those loads cannot repopulate the cache.
  */
 export function invalidateOpenAiChatGptCatalogEligibility(ownerKey?: string): void {
-  cacheGeneration += 1;
   if (ownerKey === undefined) {
     eligibilityCache.clear();
     eligibilityInFlight.clear();
@@ -63,14 +62,11 @@ export async function getOpenAiChatGptCatalogEligibility(
   const inFlight = eligibilityInFlight.get(ownerKey);
   if (inFlight) return inFlight;
 
-  const startGeneration = cacheGeneration;
   const pending = load()
     .then(eligible => {
-      if (
-        eligible !== null &&
-        startGeneration === cacheGeneration &&
-        eligibilityInFlight.get(ownerKey) === pending
-      ) {
+      // Invalidation removes this owner's in-flight entry, and an evicted load is replaced by
+      // its successor, so only the current load may cache its result.
+      if (eligible !== null && eligibilityInFlight.get(ownerKey) === pending) {
         eligibilityCache.delete(ownerKey);
         eligibilityCache.set(ownerKey, {
           eligible,

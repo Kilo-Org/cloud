@@ -11,7 +11,7 @@ import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { useFakeByokKmsForSuite } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
-import { openAiChatGptConnectorGone } from './connector';
+import { openAiChatGptConnectorGone, openAiChatGptSharedConnectorGone } from './connector';
 import {
   clearOpenAiChatGptConnection,
   clearOpenAiChatGptUsageLimit,
@@ -167,6 +167,39 @@ describe('openai-chatgpt shared-services connection (real database)', () => {
     // can refresh it: the row reads as gone so routing skips it and the status
     // card asks an organization owner or admin to reconnect.
     await expect(openAiChatGptConnectorGone(stored)).resolves.toBe(true);
+  });
+
+  it('reports the shared connector gone when it is missing, deleted, or its row is gone', async () => {
+    const connectorOrganization = await createTestOrganization(
+      `Shared connector ${randomUUID()}`,
+      owner.id,
+      0
+    );
+    const shared = {
+      organizationId: connectorOrganization.id,
+      scope: 'shared_services' as const,
+    };
+
+    // No row yet: the shared connection is gone.
+    await expect(openAiChatGptSharedConnectorGone(shared)).resolves.toBe(true);
+
+    const connector = await insertTestUser({
+      google_user_email: `shared-connector-${randomUUID()}@example.com`,
+    });
+    await saveOpenAiChatGptConnection(
+      shared,
+      connection('live-connector@example.com'),
+      connector.id
+    );
+    await expect(openAiChatGptSharedConnectorGone(shared)).resolves.toBe(false);
+
+    // The row survives its connector, but the connector is gone.
+    await deleteAccount(connector.id);
+    await expect(openAiChatGptSharedConnectorGone(shared)).resolves.toBe(true);
+
+    // A deleted row is gone as well.
+    await clearOpenAiChatGptConnection(shared);
+    await expect(openAiChatGptSharedConnectorGone(shared)).resolves.toBe(true);
   });
 
   it('records a plan limit on the shared row only', async () => {

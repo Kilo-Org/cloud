@@ -60,6 +60,7 @@ import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { applyProviderSpecificLogic } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
 import { resolveOpenAiChatGptAccessToken } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/refresh';
 import {
+  openAiChatGptOwnerKey,
   readOpenAiChatGptConnectionState,
   readOpenAiChatGptStoredConnection,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
@@ -267,11 +268,13 @@ describe('getOpenAiChatGptByokModelIds', () => {
     await expect(
       getOpenAiChatGptByokModelIds(USER_OWNER, ['openai/gpt-5-nano'])
     ).resolves.toBeNull();
+    invalidateOpenAiChatGptCatalogEligibility(openAiChatGptOwnerKey(USER_OWNER));
 
     jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue({ kind: 'disabled' });
     await expect(
       getOpenAiChatGptByokModelIds(USER_OWNER, ['openai/gpt-5-nano'])
     ).resolves.toBeNull();
+    invalidateOpenAiChatGptCatalogEligibility(openAiChatGptOwnerKey(USER_OWNER));
 
     jest
       .mocked(readOpenAiChatGptStoredConnection)
@@ -281,6 +284,7 @@ describe('getOpenAiChatGptByokModelIds', () => {
     await expect(
       getOpenAiChatGptByokModelIds(USER_OWNER, ['openai/gpt-5-nano'])
     ).resolves.toBeNull();
+    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(3);
   });
 
   it('returns null without the deployment partner key', async () => {
@@ -415,14 +419,26 @@ describe('getOpenAiChatGptByokModelIds', () => {
   });
 
   it('evicts the least recently used owner past the cache bound', async () => {
-    const totalEntries = OPENAI_CHATGPT_CATALOG_ELIGIBILITY_CACHE_MAX_ENTRIES + 1;
-    for (let index = 0; index < totalEntries; index += 1) {
-      await getOpenAiChatGptByokModelIds({ kiloUserId: `user-${index}`, organizationId: null }, []);
+    const maxEntries = OPENAI_CHATGPT_CATALOG_ELIGIBILITY_CACHE_MAX_ENTRIES;
+    const owner = (index: number) => ({ kiloUserId: `user-${index}`, organizationId: null });
+    for (let index = 0; index < maxEntries; index += 1) {
+      await getOpenAiChatGptByokModelIds(owner(index), []);
     }
-    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(totalEntries);
+    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(maxEntries);
 
-    await getOpenAiChatGptByokModelIds({ kiloUserId: 'user-0', organizationId: null }, []);
-    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(totalEntries + 1);
+    // Touch the oldest entry so it becomes the most recently used.
+    await getOpenAiChatGptByokModelIds(owner(0), []);
+    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(maxEntries);
+
+    // Overflowing the cache evicts user-1, not the recently touched user-0.
+    await getOpenAiChatGptByokModelIds(owner(maxEntries), []);
+    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(maxEntries + 1);
+
+    await getOpenAiChatGptByokModelIds(owner(0), []);
+    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(maxEntries + 1);
+
+    await getOpenAiChatGptByokModelIds(owner(1), []);
+    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(maxEntries + 2);
   });
 
   it('does not cache an in-flight load that finishes after invalidation', async () => {
@@ -449,6 +465,32 @@ describe('getOpenAiChatGptByokModelIds', () => {
     jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue(storedConnection());
     await getOpenAiChatGptByokModelIds(USER_OWNER, []);
     expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps caching another owner when one owner is invalidated mid-load', async () => {
+    const otherOwner: OpenAiChatGptOwner = { kiloUserId: 'user-other', organizationId: null };
+    let releaseRead!: () => void;
+    const readGate = new Promise<void>(resolve => {
+      releaseRead = resolve;
+    });
+    let readStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      readStarted = resolve;
+    });
+    jest.mocked(readOpenAiChatGptStoredConnection).mockImplementationOnce(async () => {
+      readStarted();
+      await readGate;
+      return storedConnection();
+    });
+
+    const first = getOpenAiChatGptByokModelIds(otherOwner, []);
+    await started;
+    invalidateOpenAiChatGptCatalogEligibility(openAiChatGptOwnerKey(USER_OWNER));
+    releaseRead();
+    await expect(first).resolves.toEqual(new Set());
+
+    await getOpenAiChatGptByokModelIds(otherOwner, []);
+    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(1);
   });
 
   it('bounds unresolved eligibility loads and ignores evicted loads when caching', async () => {

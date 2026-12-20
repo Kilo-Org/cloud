@@ -1,3 +1,4 @@
+import { billingSubjectSchema } from '@kilocode/container-usage';
 import { and, eq, ne } from 'drizzle-orm';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
@@ -29,13 +30,6 @@ export const WORKSPACE_HARNESS_KILO2 = 'kilo2';
 
 export const WORKSPACE_IDLE_TIMEOUT_MIN_MS = 60_000;
 export const WORKSPACE_IDLE_TIMEOUT_MAX_MS = 1_800_000;
-
-const workspacePayerSchema = z
-  .object({
-    type: z.enum(['user', 'org']),
-    id: z.string().min(1).max(128),
-  })
-  .strict();
 
 const workspaceOwnerSchema = z
   .object({
@@ -88,7 +82,7 @@ export const workspaceSpecPayloadSchema = z
     provider: z.enum(STORED_SANDBOX_PROVIDERS),
     providerBinding: z.unknown(),
     allocation: z.string().min(1).max(128),
-    payer: workspacePayerSchema,
+    payer: billingSubjectSchema,
     /** The exact input that establishes the provider pin on first launch. */
     placement: workspacePlacementSchema,
     repositories: z.array(workspaceRepositorySchema).max(100).default([]),

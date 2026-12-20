@@ -69,6 +69,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/
 import { DrizzleQueryError, eq } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import { createPatString } from '@kilocode/verify';
+import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify/limits';
 import {
   KILO_API_MCP_CALL_SCOPE,
   mcpInvokeTenantForTarget,
@@ -972,9 +973,9 @@ describe('UTS bearer admission', () => {
     expect(result.utsRefusal).toEqual({ error: 'invalid_token' });
   });
 
-  test('an Authorization header over 8 KB gets 401', async () => {
+  test('an Authorization header over the verifier limit gets 401', async () => {
     const user = await insertTestUser();
-    bearer(await utsToken({ sub: user.id, padding: 'x'.repeat(9_000) }));
+    bearer(await utsToken({ sub: user.id, padding: 'x'.repeat(MAX_AUTHORIZATION_LENGTH) }));
 
     const result = await getUserFromAuth(ROUTE);
 

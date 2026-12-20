@@ -44,7 +44,7 @@ export function bearerChallenge(metadataUrl: string | null, insufficientScope?: 
 /**
  * The family a bearer belongs to, read from its shape before any verification, so each credential
  * reaches exactly one verifier: a `kilo_pat_` PAT, a `kilo_bot_` org bot key, or a compact JWS
- * whose header names `EdDSA` and `typ: at+jwt` is UTS; every other bearer is legacy, which verifies
+ * whose header names EdDSA or ML-DSA-87 and `typ: at+jwt` is UTS; every other bearer is legacy, which verifies
  * HS256 only. A failure in one family never retries in the other.
  */
 export function userBearerFamily(

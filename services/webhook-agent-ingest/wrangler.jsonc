@@ -10,7 +10,7 @@
   // at the microtask checkpoint, which keeps a caught verification failure from surfacing as an
   // unhandled rejection (panva/jose#892), is the default from 2026-03-03; workerd refuses the old
   // flag there. `env.dev` inherits the date and flags.
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
   "workers_dev": true,
   "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
   "dev": {

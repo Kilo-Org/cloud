@@ -5,6 +5,7 @@ import {
   UTS_JWKS_OLDEST_READ_AT_HEADER,
   UTS_TOKEN_KID_PREFIX as CanonicalUtsTokenKidPrefix,
 } from '@kilocode/sts-contracts';
+import { exportJWK, generateKeyPair } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   JWKS_FETCH_TIMEOUT_MS,
@@ -77,6 +78,71 @@ async function verifyWith(issuer: Issuer): Promise<VerifyResult> {
 }
 
 const verify = () => verifyWith(h.sts);
+
+it('verifies EdDSA from a mixed set when the runtime cannot import ML-DSA-87', async () => {
+  const modern = await createIssuer(STS_ISSUER, '', 'ML-DSA-87');
+  h.stsJwks.keys.unshift(modern.jwk);
+  const imports = vi.spyOn(crypto.subtle, 'importKey');
+  try {
+    imports.mockRejectedValueOnce(new DOMException('unsupported algorithm', 'NotSupportedError'));
+    expect(await verify()).toMatchObject({ ok: true });
+    expect(imports.mock.calls[0]?.[2]).toBe('ML-DSA-87');
+    expect(await verifyWith(modern)).toMatchObject({
+      ok: false,
+      status: 503,
+      error: 'temporarily_unavailable',
+      reason: 'jwks_unavailable',
+    });
+    expect(await verify()).toMatchObject({ ok: true });
+  } finally {
+    imports.mockRestore();
+  }
+});
+
+it('treats a wholly unsupported STS key set as unavailable for every kid', async () => {
+  const modern = await createIssuer(STS_ISSUER, '', 'ML-DSA-87');
+  h.stsJwks.keys = [modern.jwk];
+  const imports = vi.spyOn(crypto.subtle, 'importKey');
+  try {
+    imports.mockRejectedValueOnce(new DOMException('unsupported algorithm', 'NotSupportedError'));
+    const unavailable = { ok: false, status: 503, reason: 'jwks_unavailable' };
+    expect(await verifyWith(modern)).toMatchObject(unavailable);
+    expect(await verify()).toMatchObject(unavailable);
+  } finally {
+    imports.mockRestore();
+  }
+});
+
+it('propagates malformed AKP and unsupported Ed25519 import errors', async () => {
+  const modern = await createIssuer(STS_ISSUER, '', 'ML-DSA-87');
+  const imports = vi.spyOn(crypto.subtle, 'importKey');
+  try {
+    const malformed = new DOMException('invalid key', 'DataError');
+    imports.mockRejectedValueOnce(malformed);
+    await expect(importKeySet({ keys: [modern.jwk] }, 'sts')).rejects.toBe(malformed);
+    const unsupported = new DOMException('unsupported algorithm', 'NotSupportedError');
+    imports.mockRejectedValueOnce(unsupported);
+    await expect(importKeySet({ keys: [h.sts.jwk] }, 'sts')).rejects.toBe(unsupported);
+  } finally {
+    imports.mockRestore();
+  }
+});
+
+it('skips mismatched algorithm metadata and private AKP material', async () => {
+  const modern = await generateKeyPair('ML-DSA-87', { extractable: true });
+  const classical = await generateKeyPair('EdDSA', { extractable: true });
+  const akp = await exportJWK(modern.publicKey);
+  const okp = await exportJWK(classical.publicKey);
+  const keys = [
+    { ...akp, kid: 'wrong-akp', alg: 'EdDSA' },
+    { ...okp, kid: 'wrong-okp', alg: 'ML-DSA-87' },
+    { ...akp, kid: 'unspecified', alg: undefined },
+    { ...(await exportJWK(modern.privateKey)), kid: 'private' },
+    { ...akp, kid: 'valid', alg: 'ML-DSA-87' },
+  ];
+  const imported = await importKeySet({ keys }, 'sts');
+  expect([...imported.tokenKeys.keys()]).toEqual(['valid']);
+});
 
 describe('foreign STS issuer key set', () => {
   it('refuses a foreign-iss token without fetching another key set', async () => {

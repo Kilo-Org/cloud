@@ -4,7 +4,11 @@
   "name": "git-token-service",
   "main": "src/index.ts",
   "compatibility_date": "2025-09-15",
-  "compatibility_flags": ["nodejs_compat", "enhanced_error_serialization"],
+  "compatibility_flags": [
+    "nodejs_compat",
+    "enhanced_error_serialization",
+    "webcrypto_modern_algorithms",
+  ],
   "workers_dev": false,
   "preview_urls": false,
   "logpush": true,

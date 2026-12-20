@@ -3,7 +3,11 @@
   "name": "cloud-agent-e2e-workers-test",
   "main": "src/e2e-entry.ts",
   "compatibility_date": "2026-10-01",
-  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "compatibility_flags": [
+    "nodejs_compat",
+    "global_fetch_strictly_public",
+    "webcrypto_modern_algorithms",
+  ],
   "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
   "vars": {
     // The e2e entry skips its Cloudflare Access check only in development; the

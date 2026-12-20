@@ -24,14 +24,14 @@ const PROOF = {
 const WEB = { audience: 'web', scope: 'web:sts.canary' };
 const INGEST = { audience: 'usage-ingest', scope: 'usage-ingest:sts.canary' };
 
-function issued(request: MintRequest): MintResult {
+function issued(request: MintRequest, token = 'header.payload.signature'): MintResult {
   return {
     status: 'ok',
     tokens: request.tokens.map(({ audience, scope }) => ({
       status: 'issued',
       audience,
       scope,
-      token: 'header.payload.signature',
+      token,
       jti: 'jti-1',
       expiresAt: Math.floor(Date.now() / 1000) + 300,
     })),
@@ -68,6 +68,25 @@ afterEach(() => {
 });
 
 describe('createWorkerServiceTokens', () => {
+  it.each(['EdDSA', 'ML-DSA-87'])('preserves the full %s JWS through mint and cache', async alg => {
+    // The client transports opaque tokens. The receiver must get the exact signed bytes.
+    const algorithm = alg === 'EdDSA' ? 'Ed25519' : alg;
+    const pair = await crypto.subtle.generateKey(algorithm, false, ['sign', 'verify']);
+    if (!('privateKey' in pair)) throw new Error('expected a signing key pair');
+    const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+    const header = encode({ alg, kid: 'test', typ: 'at+jwt' });
+    const payload = encode({ aud: WEB.audience, scope: WEB.scope });
+    const input = Buffer.from(`${header}.${payload}`);
+    const signature = await crypto.subtle.sign(algorithm, pair.privateKey, input);
+    const token = `${header}.${payload}.${Buffer.from(signature).toString('base64url')}`;
+    const tokens = createWorkerServiceTokens(
+      { mintTokens: async request => issued(request, token) },
+      PROOF
+    );
+    expect(await settle(tokens.get(WEB))).toBe(token);
+    expect(await tokens.get(WEB)).toBe(token);
+  });
+
   it('mints through the binding and disposes the RPC result', async () => {
     const dispose = vi.fn();
     const mintTokens = vi.fn(async (request: MintRequest) => ({

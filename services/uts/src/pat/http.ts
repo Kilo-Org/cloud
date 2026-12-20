@@ -20,6 +20,8 @@ import {
 } from '../subjects/service-tokens';
 import { patRecordIsLive, patTouchFailure } from './last-used';
 
+const MAX_AUTHORIZATION_LENGTH = 16_384;
+
 export const INFERENCE_TARGET = {
   audience: KILO_GATEWAY_AUDIENCE,
   scope: KILO_GATEWAY_INFERENCE_SCOPE,
@@ -36,7 +38,6 @@ export const SANDBOX_V1_PAT_TARGET = {
 const SANDBOX_V1_WORKLOAD = UTS_SANDBOX_WORKLOAD;
 
 const MAX_BODY_BYTES = 128;
-const MAX_AUTHORIZATION_LENGTH = 8192;
 // Leave time for the response before the verifier's own five-second lookup deadline.
 const DEADLINE_MS = 4500;
 

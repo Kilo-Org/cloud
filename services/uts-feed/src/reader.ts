@@ -35,6 +35,7 @@ import { callWithFeedRpcProof, timedRpcCall } from './rpc';
  * (`FEED_OBJECT_TIMEOUT_MS` in `./revocation`), since the read runs one primary-store lookup,
  * never a second object. A result that lands later is only disposed.
  */
+const MAX_AUTHORIZATION_LENGTH = 16_384;
 export const WIDGET_READ_GUARD_MS = 2_000;
 
 /**
@@ -148,7 +149,10 @@ function askedHeldListHash(options: unknown): string | undefined {
   return HeldListHashOptionsSchema.safeParse(options).data?.heldListHash;
 }
 
-const AuthTokenSchema = z.string().min(1).max(8192);
+const AuthTokenSchema = z
+  .string()
+  .min(1)
+  .max(MAX_AUTHORIZATION_LENGTH - 'Bearer '.length);
 
 const REFUSED = { status: 'refused' } as const;
 

@@ -9,6 +9,15 @@ import { z } from 'zod';
 export const UTS_SERVICE_NAME_PATTERN = /^[a-z][a-z0-9-]{0,62}$/;
 export const UTS_SCOPE_PATTERN = /^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/;
 
+/** RFC 9964 public key. ML-DSA-87 has a 2592-byte public key (3456 base64url characters). */
+export const MlDsa87PublicJwkSchema = z.strictObject({
+  kty: z.literal('AKP'),
+  alg: z.literal('ML-DSA-87'),
+  pub: z.string().regex(/^[A-Za-z0-9_-]{3456}$/),
+  kid: z.string().min(1),
+  use: z.literal('sig'),
+});
+
 /** Design 5.7: UTS signs in 16 signer objects, each with its own keys. */
 export const UTS_SIGNER_COUNT = 16;
 

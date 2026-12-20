@@ -33,8 +33,10 @@ describe('decodeBase64UrlJsonSegment', () => {
 });
 
 describe('isUtsProtectedHeader', () => {
-  it('matches only EdDSA at+jwt headers', () => {
+  it('matches supported at+jwt headers', () => {
     expect(isUtsProtectedHeader(UTS_HEADER)).toBe(true);
+    expect(isUtsProtectedHeader({ alg: 'ML-DSA-87', typ: 'at+jwt' })).toBe(true);
+    expect(isUtsProtectedHeader({ alg: 'ML-DSA-87', typ: 'JWT' })).toBe(false);
     expect(isUtsProtectedHeader(LEGACY_HEADER)).toBe(false);
     expect(isUtsProtectedHeader({ alg: 'EdDSA' })).toBe(false);
     expect(isUtsProtectedHeader({ typ: 'at+jwt' })).toBe(false);

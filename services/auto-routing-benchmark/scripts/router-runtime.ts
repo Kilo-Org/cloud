@@ -54,7 +54,7 @@ const ISOLATION_VIOLATION_HEADER = 'x-benchmark-isolation-violations';
 // Must match services/auto-routing/wrangler.jsonc so the bundle runs under the production
 // compatibility settings.
 const COMPATIBILITY_DATE = '2026-05-15';
-const COMPATIBILITY_FLAGS = ['nodejs_compat'];
+const COMPATIBILITY_FLAGS = ['nodejs_compat', 'webcrypto_modern_algorithms'];
 
 const CLASSIFIER_URL = 'https://openrouter.ai/api/v1/systemone';
 const CLASSIFIER_PATH = '/api/v1/systemone';

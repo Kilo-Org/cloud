@@ -176,8 +176,8 @@ export async function hasEnabledUserByokForModel({
       if (await canRoutePreloadedModelToVercel(context, modelId, normalizedAllowedProviders)) {
         return true;
       }
-    } else {
-      const only = withoutVirtualProvider([...allowedProviders!]);
+    } else if (allowedProviders) {
+      const only = withoutVirtualProvider([...allowedProviders]);
       if (await canRouteToVercel(modelId, { only })) return true;
     }
   }

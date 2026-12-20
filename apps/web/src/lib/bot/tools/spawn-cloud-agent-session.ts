@@ -230,12 +230,6 @@ export default async function spawnCloudAgentSession(
     ]);
 
     const gitLabProjectErrorResponse = (error: unknown) => {
-      if (error instanceof GitLabInstanceUrlError) {
-        return {
-          response:
-            "Error: The GitLab connection for this integration has an invalid instance URL. Update the integration's GitLab connection in Kilo Code settings.",
-        };
-      }
       captureException(error, {
         tags: { component: 'kilo-bot', op: 'spawn-cloud-agent-session-gitlab-project' },
         extra: { botRequestId, ownerType: owner.type },
@@ -246,6 +240,15 @@ export default async function spawnCloudAgentSession(
     };
 
     if (!instanceUrlResult.ok) {
+      if (
+        instanceUrlResult.error instanceof GitLabInstanceUrlError &&
+        !instanceUrlResult.error.transient
+      ) {
+        return {
+          response:
+            "Error: The GitLab connection for this integration has an invalid instance URL. Update the integration's GitLab connection in Kilo Code settings.",
+        };
+      }
       return gitLabProjectErrorResponse(instanceUrlResult.error);
     }
     if (!validationResult.ok) {

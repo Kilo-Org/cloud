@@ -15,6 +15,7 @@ import type { authorizeGitHubRepository as AuthorizeGitHubRepository } from '@/l
 import type SpawnCloudAgentSession from './spawn-cloud-agent-session';
 import { INSUFFICIENT_CREDITS_RESPONSE } from '@/lib/cloud-agent-next/run-session';
 import { PLATFORM } from '@/lib/integrations/core/constants';
+import { GitLabInstanceUrlError } from '@/lib/integrations/platforms/gitlab/instance-url';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
@@ -120,8 +121,10 @@ jest.mock('@/lib/bot-users/bot-user-service', () => ({
   getBotUserId: jest.fn(),
 }));
 
+const mockCaptureException = jest.fn();
+
 jest.mock('@sentry/nextjs', () => ({
-  captureException: jest.fn(),
+  captureException: mockCaptureException,
 }));
 
 const userIntegration = {
@@ -682,6 +685,7 @@ describe('spawnCloudAgentSession delegation', () => {
       response:
         "Error: The GitLab connection for this integration has an invalid instance URL. Update the integration's GitLab connection in Kilo Code settings.",
     });
+    expect(mockCaptureException).not.toHaveBeenCalled();
     expect(mockLoadGitLabIntegrationForUser).not.toHaveBeenCalled();
     expect(mockPrepareSession).not.toHaveBeenCalled();
   });
@@ -801,6 +805,41 @@ describe('spawnCloudAgentSession delegation', () => {
     );
     expect(mockPrepareSession).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [
+      'transient',
+      new GitLabInstanceUrlError('GitLab instance URL host could not be resolved.', {
+        transient: true,
+      }),
+    ],
+    [
+      'permanent',
+      new GitLabInstanceUrlError('Invalid URL protocol. GitLab instance URLs must use https.'),
+    ],
+  ] as const)(
+    'returns the retry reply and reports the error when personal GitLab validation fails with a %s instance URL error',
+    async (_kind, error) => {
+      mockValidateGitLabRepoAccessForIntegration.mockRejectedValue(error);
+
+      await expect(
+        spawnCloudAgentSession(
+          { gitlabProject: 'group/repo', prompt: 'Use the files', mode: 'code' },
+          'model',
+          userIntegration,
+          'auth-token',
+          'request-gitlab-user-url-error'
+        )
+      ).resolves.toEqual({
+        response: 'Error: Could not verify access to that GitLab project. Please try again.',
+      });
+      expect(mockCaptureException).toHaveBeenCalledWith(error, {
+        tags: { component: 'kilo-bot', op: 'spawn-cloud-agent-session-gitlab-project' },
+        extra: { botRequestId: 'request-gitlab-user-url-error', ownerType: 'user' },
+      });
+      expect(mockPrepareSession).not.toHaveBeenCalled();
+    }
+  );
 
   it('loads the owner GitLab connection once and reuses it across URL, validation, and token resolution', async () => {
     const validation = deferred<boolean>();

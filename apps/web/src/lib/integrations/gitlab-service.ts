@@ -848,6 +848,11 @@ export async function settleStoredProjectTokens(
         scrubbed += 1;
         invalidateGitLabProjectTokenValidationCache(integration.id, projectId);
       } else if (outcome.outcome === 'retained') {
+        // A retained row can still keep the same credential id and version
+        // after its token was revoked on GitLab (for example, a later handle
+        // in the same project failed), so cached validation must not outlive
+        // the attempt either.
+        invalidateGitLabProjectTokenValidationCache(integration.id, projectId);
         retainedReasons.set(projectId, outcome.reason);
         if (outcome.retryable) retryProjectIds.add(projectId);
       }

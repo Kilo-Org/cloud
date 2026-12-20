@@ -15,6 +15,9 @@ const mockGitLabForgeBearer =
   jest.fn<(...args: unknown[]) => Promise<ForgeGrantModule.GitLabForgeGrantBearer>>();
 const mockGetStoredProjectCredential =
   jest.fn<(...args: unknown[]) => Promise<StoredProjectCredential | null>>();
+const mockListProjectIdsWithStoredTokens = jest.fn<(...args: unknown[]) => Promise<string[]>>();
+const mockRemoveStoredProjectAccessToken =
+  jest.fn<(...args: unknown[]) => Promise<ProjectTokenHandlesModule.StoredProjectTokenRemoval>>();
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
 
@@ -37,9 +40,14 @@ jest.mock('@/lib/integrations/platforms/gitlab/project-token-handles', () => ({
     '@/lib/integrations/platforms/gitlab/project-token-handles'
   ),
   getStoredProjectCredential: (...args: unknown[]) => mockGetStoredProjectCredential(...args),
+  listProjectIdsWithStoredTokens: (...args: unknown[]) =>
+    mockListProjectIdsWithStoredTokens(...args),
+  removeStoredProjectAccessToken: (...args: unknown[]) =>
+    mockRemoveStoredProjectAccessToken(...args),
 }));
 
 let getOrCreateProjectAccessToken: typeof GitLabService.getOrCreateProjectAccessToken;
+let settleStoredProjectTokens: typeof GitLabService.settleStoredProjectTokens;
 let clearGitLabProjectTokenValidationCache: typeof GitLabService.clearGitLabProjectTokenValidationCache;
 let readGitLabProjectTokenValidationCache: typeof GitLabService.readGitLabProjectTokenValidationCache;
 let writeGitLabProjectTokenValidationCache: typeof GitLabService.writeGitLabProjectTokenValidationCache;
@@ -50,6 +58,7 @@ let GITLAB_PROJECT_TOKEN_VALIDATION_CACHE_TTL_MS: typeof GitLabService.GITLAB_PR
 beforeAll(async () => {
   ({
     getOrCreateProjectAccessToken,
+    settleStoredProjectTokens,
     clearGitLabProjectTokenValidationCache,
     readGitLabProjectTokenValidationCache,
     writeGitLabProjectTokenValidationCache,
@@ -109,6 +118,8 @@ describe('GitLab project token validation cache', () => {
     });
     mockValidateProjectAccessToken.mockResolvedValue({ status: 'valid' });
     mockGetStoredProjectCredential.mockResolvedValue(storedCredential);
+    mockListProjectIdsWithStoredTokens.mockResolvedValue(['42']);
+    mockRemoveStoredProjectAccessToken.mockResolvedValue({ outcome: 'removed' });
   });
 
   it('reuses a confirmed valid probe outcome on healthy runtime reads', async () => {
@@ -179,6 +190,23 @@ describe('GitLab project token validation cache', () => {
 
     expect(readGitLabProjectTokenValidationCache(oldest, now)).toBe(true);
     expect(readGitLabProjectTokenValidationCache({ ...cacheKey, projectId: '1' }, now)).toBe(false);
+  });
+
+  it('invalidates a cached outcome when settlement retains the project handles', async () => {
+    const now = 1_000_000;
+    writeGitLabProjectTokenValidationCache(cacheKey, now);
+    mockRemoveStoredProjectAccessToken.mockImplementationOnce(async () => {
+      // A concurrent runtime read repopulates the cache while the revocation
+      // is in flight, before this outcome keeps the stored row.
+      writeGitLabProjectTokenValidationCache(cacheKey, now);
+      return { outcome: 'retained', retryable: false, reason: 'provider_rejected' };
+    });
+
+    await expect(settleStoredProjectTokens(integration, 'glpat-fixture00')).resolves.toMatchObject({
+      retained: 1,
+      blocking: [{ projectId: '42', reason: 'provider_rejected' }],
+    });
+    expect(readGitLabProjectTokenValidationCache(cacheKey, now)).toBe(false);
   });
 
   it('invalidates cached outcomes per integration and project', () => {

@@ -1179,19 +1179,22 @@ describe('kiloclawRouter getGoogleSetupCommand', () => {
   it.each([
     ['bare runtime bearer token', undefined],
     ['device-session bearer token', '11111111-1111-4111-8111-111111111111'],
-  ])('rejects %s from minting setup tokens without a browser session', async (_label, deviceSessionId) => {
-    await cleanupDbForTest();
-    const user = await insertTestUser({ api_token_pepper: 'setup-runtime-reject-pepper' });
-    const instanceId = await createActivePersonalInstance(user.id);
-    await db.insert(kiloclaw_subscriptions).values({
-      user_id: user.id,
-      instance_id: instanceId,
-      plan: 'trial',
-      status: 'trialing',
-      trial_ends_at: new Date(Date.now() + 86400000).toISOString(),
-    });
-    await expect(
-      createCaller({ user, authViaToken: true, deviceSessionId }).getGoogleSetupCommand()
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-  });
+  ])(
+    'rejects %s from minting setup tokens without a browser session',
+    async (_label, deviceSessionId) => {
+      await cleanupDbForTest();
+      const user = await insertTestUser({ api_token_pepper: 'setup-runtime-reject-pepper' });
+      const instanceId = await createActivePersonalInstance(user.id);
+      await db.insert(kiloclaw_subscriptions).values({
+        user_id: user.id,
+        instance_id: instanceId,
+        plan: 'trial',
+        status: 'trialing',
+        trial_ends_at: new Date(Date.now() + 86400000).toISOString(),
+      });
+      await expect(
+        createCaller({ user, authViaToken: true, deviceSessionId }).getGoogleSetupCommand()
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    }
+  );
 });

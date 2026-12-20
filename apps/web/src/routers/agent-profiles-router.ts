@@ -7,7 +7,6 @@ import {
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
-import { networkSecretPolicySchema } from '@kilocode/worker-utils/network-secrets';
 import * as profileService from '@kilocode/cloud-agent-profile';
 import * as profileVarsService from '@kilocode/cloud-agent-profile';
 import * as profileCommandsService from '@kilocode/cloud-agent-profile';
@@ -29,15 +28,19 @@ import {
 import { AgentConfigSchema } from '@kilocode/db/schema-types';
 import {
   combinedProfilesResultSchema,
+  createProfileBodySchema,
   profileAgentResponseSchema as ProfileAgentResponseSchema,
   profileCommandResponseSchema as ProfileCommandResponseSchema,
+  profileCommandsInputSchema,
   profileInstructionResponseSchema as ProfileInstructionResponseSchema,
   profileKiloCommandResponseSchema as ProfileKiloCommandResponseSchema,
   profileMcpServerResponseSchema as ProfileMcpServerResponseSchema,
   profileResponseSchema as ProfileResponseSchema,
   profileSkillResponseSchema as ProfileSkillResponseSchema,
   profileSummarySchema as ProfileSummarySchema,
+  profileVarInputSchema,
   profileVarResponseSchema as ProfileVarResponseSchema,
+  updateProfileBodySchema,
   type ProfileOwner,
 } from '@kilocode/cloud-agent-profile';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -72,37 +75,6 @@ async function ensureOrganizationManageAccess(
 // Input schemas
 const ProfileIdSchema = z.object({
   profileId: z.uuid(),
-});
-
-const ProfileNameSchema = z.object({
-  name: z.string().min(1).max(100),
-  description: z.string().max(500).optional(),
-});
-
-const VarSchema = z.object({
-  key: z.string().min(1).max(256),
-  value: z.string().max(10000),
-  isSecret: z.boolean(),
-  networkSecret: networkSecretPolicySchema.optional(),
-});
-
-// The service drops whitespace-only rows before it writes and then applies the
-// cap to what is left, so a stored list can always be re-sent unchanged. The
-// schema counts that same list: the outer bound leaves room for the stored rows
-// an older write could leave behind (at most the cap) plus the one row an edit
-// appends, and the list cap is then checked on what would survive the drop.
-const CommandsSchema = z.object({
-  commands: z
-    .array(z.string().max(profileCommandsService.MAX_PROFILE_COMMAND_LENGTH))
-    .max(profileCommandsService.MAX_PROFILE_COMMANDS + 1)
-    .refine(
-      commands =>
-        commands.filter(command => command.trim().length > 0).length <=
-        profileCommandsService.MAX_PROFILE_COMMANDS,
-      {
-        message: `Profiles are limited to ${profileCommandsService.MAX_PROFILE_COMMANDS} setup commands`,
-      }
-    ),
 });
 
 const ImportFieldChangeSchema = z.object({
@@ -421,14 +393,7 @@ export const agentProfilesRouter = createTRPCRouter({
    */
   create: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
-    .input(
-      ProfileNameSchema.extend({
-        organizationId: z.uuid().optional(),
-        vars: z.array(VarSchema).max(profileVarsService.MAX_PROFILE_VARS).optional(),
-        commands: CommandsSchema.shape.commands.optional(),
-        setAsDefault: z.boolean().optional(),
-      })
-    )
+    .input(createProfileBodySchema.extend({ organizationId: z.uuid().optional() }))
     .output(z.object({ id: z.uuid() }))
     .mutation(async ({ ctx, input }) => {
       const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
@@ -471,10 +436,9 @@ export const agentProfilesRouter = createTRPCRouter({
   update: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
-      ProfileIdSchema.extend({
+      updateProfileBodySchema.extend({
+        profileId: z.uuid(),
         organizationId: z.uuid().optional(),
-        name: z.string().min(1).max(100).optional(),
-        description: z.string().max(500).optional(),
       })
     )
     .output(z.object({ success: z.boolean() }))
@@ -551,7 +515,7 @@ export const agentProfilesRouter = createTRPCRouter({
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
-      }).merge(VarSchema)
+      }).merge(profileVarInputSchema)
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
@@ -595,7 +559,8 @@ export const agentProfilesRouter = createTRPCRouter({
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
-      }).merge(CommandsSchema)
+        commands: profileCommandsInputSchema,
+      })
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {

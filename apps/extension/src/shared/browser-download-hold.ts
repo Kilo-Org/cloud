@@ -30,10 +30,10 @@
  */
 import { z } from 'zod';
 
-/** A schema's optional key that the runtime type always carries, as `T | undefined`. */
-type RequiredUndefined<T, K extends keyof T> = T extends unknown
-  ? Omit<T, K> & {
-      readonly [P in K]-?: Exclude<T[P], undefined> | undefined;
+/** A schema's optional key that the runtime type always carries, as `Value | undefined`. */
+type RequiredUndefined<Shape, Key extends keyof Shape> = Shape extends unknown
+  ? Omit<Shape, Key> & {
+      readonly [Prop in Key]-?: Exclude<Shape[Prop], undefined> | undefined;
     }
   : never;
 

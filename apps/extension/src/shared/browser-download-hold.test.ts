@@ -1033,34 +1033,33 @@ describe('the recorded state', () => {
       element: 'button#download',
     };
     // `JSON.stringify` mirrors `storage.session`: optional `undefined` step and url keys are omitted.
-    const persisted = JSON.parse(
-      JSON.stringify({
-        'session-1': {
-          need: {
-            expiresAt: 123,
-            kind: 'armed',
-            session: 'session-1',
+    const serialized = JSON.stringify({
+      'session-1': {
+        need: {
+          expiresAt: 123,
+          kind: 'armed',
+          session: 'session-1',
+          step: storedStep,
+          tabId: 7,
+          target: {
+            kind: 'url',
+            page: 'https://app.example/reports',
+            url: 'https://app.example/reports/q4.pdf',
+          },
+        },
+        owed: [
+          {
+            filename: 'q4.pdf',
+            kept: false,
+            since: 5,
             step: storedStep,
             tabId: 7,
-            target: {
-              kind: 'url',
-              page: 'https://app.example/reports',
-              url: 'https://app.example/reports/q4.pdf',
-            },
           },
-          owed: [
-            {
-              filename: 'q4.pdf',
-              kept: false,
-              since: 5,
-              step: storedStep,
-              tabId: 7,
-            },
-          ],
-          tabs: [{ page, session: 'session-1', step: storedStep, tabId: 7 }],
-        },
-      })
-    ) as unknown;
+        ],
+        tabs: [{ page, session: 'session-1', step: storedStep, tabId: 7 }],
+      },
+    });
+    const persisted = JSON.parse(serialized) as unknown;
     const restored = await readState(makeStorage({ initial: persisted }));
     const record = restored['session-1'];
 

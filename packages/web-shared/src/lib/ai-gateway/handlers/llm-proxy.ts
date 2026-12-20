@@ -340,24 +340,25 @@ export async function handleLlmProxyRequest(
   // Like the bouncer decide, the guardrail scan overlaps routing work. Its blocking detectors are
   // awaited just before the upstream call; log-only detectors are never awaited. Parts are
   // extracted inside the promise so an extraction failure rejects the guardrail, failing closed.
-  const enkryptGuardrail = startEnkryptInputGuardrail(
-    Promise.resolve(enkryptAdmission.inputGuardrail).then(
-      inputGuardrail =>
-        inputGuardrail && {
-          ...inputGuardrail,
-          sessionId: headers.sessionId,
-          microdollarUsageId: usageId,
-          requestedModel: requestedModelLowerCased,
-          projectId,
-          // From the verified assignment only: no header can claim benchmark provenance.
-          benchmarkCase: Boolean(benchmark),
-          apiKind: requestBodyParsed.kind,
-          clientRequestId: headers.clientRequestId,
-          parts: extractRequestParts(requestBodyParsed),
-        }
-    ),
-    request.signal
-  );
+  const enkryptInput = enkryptAdmission.inputGuardrail;
+  const enkryptGuardrail =
+    enkryptInput === null
+      ? null
+      : startEnkryptInputGuardrail(
+          Promise.resolve(enkryptInput).then(() => ({
+            ...enkryptInput,
+            sessionId: headers.sessionId,
+            microdollarUsageId: usageId,
+            requestedModel: requestedModelLowerCased,
+            projectId,
+            // From the verified assignment only: no header can claim benchmark provenance.
+            benchmarkCase: Boolean(benchmark),
+            apiKind: requestBodyParsed.kind,
+            clientRequestId: headers.clientRequestId,
+            parts: extractRequestParts(requestBodyParsed),
+          })),
+          request.signal
+        );
 
   const logClientDisconnect = () => {
     // The request signal is forwarded to the upstream fetch and to the response
@@ -536,7 +537,9 @@ export async function handleLlmProxyRequest(
     headers.vercelRequestId,
     getMaxTokens(requestBodyParsed)
   );
-  providerMetadataCapture?.captureEnkryptReport(() => enkryptGuardrail.report());
+  if (enkryptGuardrail) {
+    providerMetadataCapture?.captureEnkryptReport(() => enkryptGuardrail.report());
+  }
   const providerPolicy = await resolveProviderAndPolicy({
     request: requestBodyParsed,
     model: effectiveModelIdLowerCased,
@@ -643,9 +646,13 @@ export async function handleLlmProxyRequest(
     session_id: usageContext.session_id,
     vercel_request_id: headers.vercelRequestId,
     request: requestBodyParsed,
-    enkrypt: (captureResponse?: boolean) => enkryptGuardrail.requestLogs(captureResponse),
+    ...(enkryptGuardrail
+      ? { enkrypt: (captureResponse?: boolean) => enkryptGuardrail.requestLogs(captureResponse) }
+      : {}),
   };
-  const guardrailVerdict = await enkryptGuardrail.awaitVerdict();
+  const guardrailVerdict = enkryptGuardrail
+    ? await enkryptGuardrail.awaitVerdict()
+    : ({ action: 'skip' } as const);
   const guardrailRejection = enkryptGuardrailRejectionResponse(
     requestBodyParsed.kind,
     guardrailVerdict

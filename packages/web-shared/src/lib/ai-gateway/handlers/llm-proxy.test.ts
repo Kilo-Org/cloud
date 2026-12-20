@@ -179,6 +179,8 @@ import {
 import { ENKRYPT_MAX_SCAN_CHARACTERS } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detect';
 import { ENKRYPT_SLICE_OVERLAP_CHARACTERS } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/scan-chunks';
 import { recordEnkryptUsage } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage';
+import { startEnkryptInputGuardrail } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/input-guardrail';
+import type * as InputGuardrailModule from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/input-guardrail';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
 import {
   apiRequestLogBlobKey,
@@ -430,6 +432,15 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage', () => (
   ),
   recordEnkryptUsage: jest.fn(async () => undefined),
 }));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/input-guardrail', () => {
+  const actual = jest.requireActual<typeof InputGuardrailModule>(
+    '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/input-guardrail'
+  );
+  return {
+    ...actual,
+    startEnkryptInputGuardrail: jest.fn(actual.startEnkryptInputGuardrail),
+  };
+});
 const mockRedisValues = new Map<string, string>();
 jest.mock('@kilocode/web-shared/lib/redis', () => {
   const client = {
@@ -10667,6 +10678,18 @@ describe('Enkrypt input guardrail', () => {
     expect(response.status).toBe(200);
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not start a guardrail or attach Enkrypt logging when no input guardrail applies', async () => {
+    setOrganization({ enkrypt: { input_guardrail: { enabled: false } } });
+    fetchSpy.mockImplementation(async () => Response.json({}));
+
+    const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+
+    expect(response.status).toBe(200);
+    expect(startEnkryptInputGuardrail).not.toHaveBeenCalled();
+    expect(mockedRewriteModelResponse).toHaveBeenCalledTimes(1);
+    expect(mockedRewriteModelResponse.mock.calls[0]?.[0].logging).not.toHaveProperty('enkrypt');
   });
 
   it('makes no Enkrypt call when Kilo admins have not granted kilo_encrypt', async () => {

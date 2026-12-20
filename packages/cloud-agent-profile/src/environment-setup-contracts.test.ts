@@ -1,11 +1,20 @@
 import { describe, expect, it } from 'vitest';
+import * as dbSchema from '@kilocode/db/schema';
+import * as dbSchemaTypes from '@kilocode/db/schema-types';
 import {
+  ENVIRONMENT_SETUP_RUN_STATUSES,
+  ENVIRONMENT_SETUP_RUN_STATUS_METADATA,
+  OPEN_SETUP_RUN_STATUSES,
+  TERMINAL_SETUP_RUN_STATUSES,
   effectiveEgressAllowlist,
   evaluateCompletionGate,
   isAgentWritableSetupRunStatus,
   isHighPrivilegeSecretKey,
   isOpenSetupRunStatus,
+  isResumableSetupRunStatus,
   isRestrictedEgress,
+  isStaleDraftSetupRunStatus,
+  isTerminalSetupRunStatus,
   mergeRequiredHosts,
   pendingRequestCount,
   type EnvironmentSetupCompletionGateInput,
@@ -64,6 +73,39 @@ describe('environment setup run statuses', () => {
     expect(isAgentWritableSetupRunStatus('verifying')).toBe(true);
     expect(isAgentWritableSetupRunStatus('failed')).toBe(false);
     expect(isAgentWritableSetupRunStatus('starting')).toBe(false);
+  });
+
+  it('partitions every status into open or terminal classifications', () => {
+    expect([...OPEN_SETUP_RUN_STATUSES, ...TERMINAL_SETUP_RUN_STATUSES].sort()).toEqual(
+      [...ENVIRONMENT_SETUP_RUN_STATUSES].sort()
+    );
+    expect(
+      OPEN_SETUP_RUN_STATUSES.filter(status => TERMINAL_SETUP_RUN_STATUSES.includes(status))
+    ).toEqual([]);
+    for (const status of ENVIRONMENT_SETUP_RUN_STATUSES) {
+      const metadata = ENVIRONMENT_SETUP_RUN_STATUS_METADATA[status];
+      expect(isOpenSetupRunStatus(status)).toBe(metadata.lifecycle === 'open');
+      expect(isTerminalSetupRunStatus(status)).toBe(metadata.lifecycle === 'terminal');
+      expect(isOpenSetupRunStatus(status)).toBe(!isTerminalSetupRunStatus(status));
+      expect(isAgentWritableSetupRunStatus(status)).toBe(metadata.agentWritable);
+      expect(isResumableSetupRunStatus(status)).toBe(metadata.resumable);
+      expect(isStaleDraftSetupRunStatus(status)).toBe(metadata.staleDraftEligible);
+    }
+  });
+
+  it('keeps reference identity across package entrypoints', () => {
+    expect(dbSchema.ENVIRONMENT_SETUP_RUN_STATUSES).toBe(ENVIRONMENT_SETUP_RUN_STATUSES);
+    expect(dbSchemaTypes.ENVIRONMENT_SETUP_RUN_STATUSES).toBe(ENVIRONMENT_SETUP_RUN_STATUSES);
+    expect(dbSchema.ENVIRONMENT_SETUP_RUN_STATUS_METADATA).toBe(
+      ENVIRONMENT_SETUP_RUN_STATUS_METADATA
+    );
+    expect(dbSchemaTypes.ENVIRONMENT_SETUP_RUN_STATUS_METADATA).toBe(
+      ENVIRONMENT_SETUP_RUN_STATUS_METADATA
+    );
+    expect(dbSchema.OPEN_SETUP_RUN_STATUSES).toBe(OPEN_SETUP_RUN_STATUSES);
+    expect(dbSchemaTypes.OPEN_SETUP_RUN_STATUSES).toBe(OPEN_SETUP_RUN_STATUSES);
+    expect(dbSchema.isOpenSetupRunStatus).toBe(isOpenSetupRunStatus);
+    expect(dbSchemaTypes.isOpenSetupRunStatus).toBe(isOpenSetupRunStatus);
   });
 });
 

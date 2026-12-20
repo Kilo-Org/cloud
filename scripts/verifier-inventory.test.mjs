@@ -469,7 +469,11 @@ const EXCEPTIONS = {
   'packages/worker-utils/src/git-token-assertion.ts': {
     reason: 'The shared proof format signs in Web and verifies only at the Git Token receiver.',
     signals: { 'helper-call': 1, primitive: 1, 'auth-library-import': 1 },
-    pins: ['export async function verifyGitUserAssertion(', "algorithms: ['EdDSA']"],
+    pins: [
+      'export async function verifyGitUserAssertion(',
+      'key?.alg !== alg',
+      'algorithms: [key.alg]',
+    ],
   },
   'packages/worker-utils/src/export-dispatch-target.ts': {
     reason:

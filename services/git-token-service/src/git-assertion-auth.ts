@@ -21,6 +21,7 @@ import {
   sha256GitRequestBody,
   verifyGitUserAssertion,
   type GitAssertionActor,
+  type GitAssertionVerifyingKeys,
   type GitTokenRoute,
 } from '@kilocode/worker-utils/git-token-assertion';
 import {
@@ -229,9 +230,9 @@ export function gitServiceResourceMetadata(env: GitAssertionEnv): Response | nul
   return gitServiceReceiver.stsProtectedResourceMetadata(env);
 }
 
-let verifyingKeys: { source: string; keys: Promise<ReadonlyMap<string, CryptoKey>> } | undefined;
+let verifyingKeys: { source: string; keys: Promise<GitAssertionVerifyingKeys> } | undefined;
 
-function keysFrom(source: string): Promise<ReadonlyMap<string, CryptoKey>> {
+function keysFrom(source: string): Promise<GitAssertionVerifyingKeys> {
   if (verifyingKeys?.source !== source) {
     verifyingKeys = { source, keys: readGitAssertionVerifyingKeys(source) };
   }

@@ -69,27 +69,27 @@ const SESSION_ID = '4f1c3a52-8f0e-4d7e-9c4b-2a1e6b5d7c90';
 const SUBJECT = 'app-user-42';
 const REDIRECT = 'http://localhost:3000/api/auth/uts/callback';
 
-type WebKey = { privateKey: CryptoKey; kid: string; jwks: string; jwk: Record<string, string> };
-
-async function webKey(kidPrefix = 'kilo-web-'): Promise<WebKey> {
-  const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
-  const { x } = await exportJWK(publicKey);
-  if (x === undefined) throw new Error('no public key');
-  const kid = `${kidPrefix}${await calculateJwkThumbprint({ kty: 'OKP', crv: 'Ed25519', x })}`;
-  const jwk = { kty: 'OKP', crv: 'Ed25519', alg: 'EdDSA', use: 'sig', kid, x };
-  return { privateKey, kid, jwks: JSON.stringify({ keys: [jwk] }), jwk };
+async function webKey(alg: 'EdDSA' | 'ES384' | 'ES256') {
+  const { publicKey, privateKey } = await generateKeyPair(alg, { extractable: true });
+  const exported = await exportJWK(publicKey);
+  const thumbprint = await calculateJwkThumbprint(exported);
+  const kid = `kilo-web-${thumbprint}`;
+  const jwk = { ...exported, alg, use: 'sig', kid };
+  return { privateKey, kid, jwks: JSON.stringify({ keys: [jwk] }), jwk, thumbprint };
 }
 
-const KEY = await webKey();
-const OTHER_KEY = await webKey();
+const KEY = await webKey('EdDSA');
+const OTHER_KEY = await webKey('EdDSA');
+const EC_KEY = await webKey('ES384');
+const ROTATING_JWKS = JSON.stringify({ keys: [KEY.jwk, EC_KEY.jwk] });
 
 async function signed(
-  key: WebKey,
+  key: typeof KEY,
   claims: JWTPayload,
   header: { typ?: string; kid?: string } = {}
 ): Promise<string> {
   return await new SignJWT(claims)
-    .setProtectedHeader({ alg: 'EdDSA', kid: header.kid ?? key.kid, ...header })
+    .setProtectedHeader({ alg: key.jwk.alg, kid: header.kid ?? key.kid, ...header })
     .sign(key.privateKey);
 }
 
@@ -305,6 +305,52 @@ describe('kilo-web client authentication', () => {
         }),
       },
     ]);
+  });
+
+  it('rejects an invalid rotation key even alongside a valid legacy key', async () => {
+    const p256 = await webKey('ES256');
+    const invalidPoint = { ...EC_KEY.jwk, x: 'A'.repeat(64), y: 'A'.repeat(64) };
+    for (const jwk of [
+      p256.jwk,
+      { ...p256.jwk, alg: 'ES384' },
+      { ...EC_KEY.jwk, alg: 'EdDSA' },
+      { ...OTHER_KEY.jwk, alg: 'ES384' },
+      { ...EC_KEY.jwk, d: (await exportJWK(EC_KEY.privateKey)).d },
+      { ...OTHER_KEY.jwk, d: (await exportJWK(OTHER_KEY.privateKey)).d },
+      { ...EC_KEY.jwk, x: 'A'.repeat(63) },
+      { ...EC_KEY.jwk, y: `${'A'.repeat(63)}=` },
+      { ...invalidPoint, kid: `kilo-web-${await calculateJwkThumbprint(invalidPoint)}` },
+    ]) {
+      const keys = await webClientKeys({
+        KILO_WEB_CLIENT_JWKS: JSON.stringify({ keys: [KEY.jwk, jwk] }),
+      });
+      expect(keys.status).toBe('misconfigured');
+    }
+  });
+
+  it('refuses cross-algorithm kids and tampered ES384 signatures before any statement', async () => {
+    const sessions = fakeSessions();
+    const web = webDeps(sessions, {
+      keys: () => webClientKeys({ KILO_WEB_CLIENT_JWKS: ROTATING_JWKS }),
+    });
+    const typ = 'client-authentication+jwt';
+    const valid = await clientAssertion(ISSUER, {}, EC_KEY);
+    for (const assertion of [
+      await clientAssertion(ISSUER, {}, EC_KEY, { typ, kid: KEY.kid }),
+      await clientAssertion(ISSUER, {}, KEY, { typ, kid: EC_KEY.kid }),
+      valid.slice(0, -1) + (valid.endsWith('A') ? 'B' : 'A'),
+    ]) {
+      const response = await call(
+        formRequest('/token', {
+          ...exchangeFields,
+          client_assertion_type: UTS_CLIENT_ASSERTION_TYPE,
+          client_assertion: assertion,
+        }),
+        web
+      );
+      expect(await errorOf(response)).toBe('invalid_client');
+    }
+    expect(sessions.calls).toEqual([]);
   });
 
   it('answers 503 with Retry-After while the key set is unset or invalid, before any statement', async () => {
@@ -594,7 +640,8 @@ describe('kilo-web client authentication', () => {
 });
 
 describe('kilo-web code exchange', () => {
-  it('answers the session and its handle, with tokens whose sid is the session id', async () => {
+  it('returns the same session and handle across an EdDSA to ES384 assertion rotation', async () => {
+    const keys = () => webClientKeys({ KILO_WEB_CLIENT_JWKS: ROTATING_JWKS });
     const code = randomCredential();
     const verifier = randomCredential();
     const issuedAt = now() * 1000;
@@ -613,7 +660,7 @@ describe('kilo-web code exchange', () => {
     };
     const first = await call(
       formRequest('/token', { ...fields, ...(await assertionFields(ISSUER)) }),
-      webDeps(sessions, { now: () => issuedAt + 1_200 })
+      webDeps(sessions, { keys, now: () => issuedAt + 1_200 })
     );
     expect(first.status).toBe(200);
     expect(first.headers.get('Cache-Control')).toBe('no-store');
@@ -640,10 +687,13 @@ describe('kilo-web code exchange', () => {
     const retry = BrowserSessionGrantSchema.parse(
       await (
         await call(
-          formRequest('/token', { ...fields, ...(await assertionFields(ISSUER)) }),
-          webDeps(sessions)
+          formRequest('/token', { ...fields, ...(await assertionFields(ISSUER, {}, EC_KEY)) }),
+          webDeps(sessions, { keys })
         )
       ).json()
+    );
+    expect(sessions.calls.map(call => call.input)).toMatchObject(
+      [KEY, EC_KEY].map(key => ({ assertion: { jkt: Buffer.from(key.thumbprint, 'base64url') } }))
     );
     expect(retry.session_handle).toBe(body.session_handle);
     expect(retry.access_token).not.toBe(body.access_token);
@@ -1843,7 +1893,7 @@ describe('authorization-server metadata for kilo-web', () => {
 
     const ready = metadata({}, true);
     expect(ready.token_endpoint_auth_methods_supported).toEqual(['none', 'private_key_jwt']);
-    expect(ready).toMatchObject({ token_endpoint_auth_signing_alg_values_supported: ['EdDSA'] });
+    expect(ready.token_endpoint_auth_signing_alg_values_supported).toEqual(['EdDSA', 'ES384']);
     expect(ready.grant_types_supported).toContain(
       'urn:ietf:params:oauth:grant-type:token-exchange'
     );

@@ -1,6 +1,13 @@
 import { ManagerJwksSchema } from '@kilocode/sts-contracts';
 import { createExecutionContext, runInDurableObject } from 'cloudflare:test';
-import { createLocalJWKSet, decodeProtectedHeader, jwtVerify } from 'jose';
+import {
+  createLocalJWKSet,
+  decodeProtectedHeader,
+  exportJWK,
+  generateKeyPair,
+  jwtVerify,
+  SignJWT,
+} from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { getManagerAuthStub } from '../../src/dos/stubs';
@@ -213,6 +220,31 @@ describe('manager login key', () => {
     expect(payload.aud).toBe(`https://eu.infisical.com/identities/${identityId}`);
     expect((payload.exp ?? 0) - (payload.iat ?? 0)).toBe(120);
     expect(z.uuid().safeParse(payload.jti).success).toBe(true);
+  });
+
+  it('reads a mixed manager JWKS without changing the Infisical signing key', async () => {
+    const login = await signManagerLoginJwt(env, config);
+    if (login.status !== 'signed') throw new Error('not signed');
+    const current = ManagerJwksSchema.parse(await (await fetchKeySet()).json());
+    expect(current.keys.map(key => key.alg)).toEqual(['ES256']);
+    const pair = await generateKeyPair('ES384', { extractable: true });
+    const next = { ...(await exportJWK(pair.publicKey)), alg: 'ES384', kid: 'next', use: 'sig' };
+    const mixed = ManagerJwksSchema.parse({ keys: [...current.keys, next] });
+    const keys = createLocalJWKSet(mixed);
+    const token = await new SignJWT({})
+      .setProtectedHeader({ alg: next.alg, kid: next.kid })
+      .sign(pair.privateKey);
+    expect((await jwtVerify(login.jwt, keys)).protectedHeader.alg).toBe('ES256');
+    expect((await jwtVerify(token, keys)).protectedHeader.kid).toBe(next.kid);
+    for (const jwk of [
+      { ...next, alg: 'ES256' },
+      { ...next, crv: 'P-256' },
+      { ...next, d: (await exportJWK(pair.privateKey)).d },
+      { ...next, x: 'A'.repeat(63) },
+      { ...next, y: 'A'.repeat(65) },
+    ]) {
+      expect(ManagerJwksSchema.safeParse({ keys: [jwk] }).success).toBe(false);
+    }
   });
 
   it('keeps the same key across logins and serves it from the isolate copy', async () => {

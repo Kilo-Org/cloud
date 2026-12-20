@@ -34,7 +34,7 @@ import {
   grantAuthority,
   selectTokenScopes,
 } from '../../grants/refresh-queries';
-import type { OrgAuthorityAnswer } from '../../sso-authority/ports';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../../sso-authority/ports';
 import { createThirdPartyRefresh } from '../../grants/third-party-family';
 import { recordDeviceSignIn } from '../../notices/sign-in';
 import { feedEntriesOfTransaction } from '../../revocation/store';
@@ -44,6 +44,7 @@ import {
   browserSessionSatisfiesOrgSsoById,
   cliOrgAuthorityIsCurrent,
   isCliOrgPermissionPolicy,
+  originalConnectionLive,
   selectedOrgAuthorityIsCurrent,
   selectedOrgSsoFromBrowser,
   selectedOrgSsoRequirement,
@@ -148,17 +149,37 @@ export class DeviceAuthorityPrefetchMissing extends Error {
   constructor(
     readonly accountId: string,
     readonly orgId: string | null,
-    readonly requireSsoAuthority: boolean
+    readonly requireSsoAuthority: boolean,
+    readonly ssoConnectionId: string | null = null
   ) {
     super('the device grant authority was not prefetched');
   }
+}
+
+export function effectiveDeviceSessionSso(
+  sessionSso: OrgAuthority | null | undefined,
+  authority: OrgAuthorityAnswer | null
+): OrgAuthority | null | undefined {
+  if (sessionSso === undefined || sessionSso === null || sessionSso.kind === 'ok')
+    return sessionSso;
+  // An organization-resolved authority proves a live connection even when the org holds no
+  // verified domain (for non-CLI scopes where IdP-initiated domain routing is not required).
+  if (
+    sessionSso.kind !== 'unavailable' &&
+    authority?.kind === 'member' &&
+    authority.sso.kind === 'ok'
+  ) {
+    return authority.sso;
+  }
+  return sessionSso;
 }
 
 export async function exchangeDeviceCode(
   tx: UtsDb,
   input: DeviceExchangeInput,
   authority: OrgAuthorityAnswer | null,
-  personal: PersonalGrantSso = noPersonalGrantSso
+  personal: PersonalGrantSso = noPersonalGrantSso,
+  sessionSso?: OrgAuthority | null
 ): Promise<DeviceExchangeResult> {
   const { environment, deviceCodeHash, clientId, firstParty, refreshTokenHash } = input;
   requireInputs(environment, deviceCodeHash, clientId, refreshTokenHash);
@@ -391,7 +412,8 @@ export async function exchangeDeviceCode(
       stored.gatePassId,
       retry,
       authority,
-      personal
+      personal,
+      sessionSso
     );
   }
   const { clientClass, device, grantId, proof } = firstParty;
@@ -451,7 +473,13 @@ export async function exchangeDeviceCode(
   if (orgId !== null) {
     // The approval committed after the authority pre-read: roll back and resolve it again, so an
     // organization-bound code is never redeemed as a personal grant.
-    if (authority === null) throw new DeviceAuthorityPrefetchMissing(accountId, orgId, false);
+    if (authority === null)
+      throw new DeviceAuthorityPrefetchMissing(
+        accountId,
+        orgId,
+        false,
+        stored.selectedSsoConnection
+      );
     const granted = await grantAuthority(tx, accountId, authority);
     if (!granted.active) return { outcome: 'invalid_grant', feedEntries: [] };
     orgRole = granted.role;
@@ -463,6 +491,8 @@ export async function exchangeDeviceCode(
       connection: stored.selectedSsoConnection,
       organization: stored.selectedSsoOrganization,
     };
+    if (!originalConnectionLive(effectiveDeviceSessionSso(sessionSso, authority), orgProof))
+      return { outcome: 'invalid_grant', feedEntries: [] };
     if (selectedOrgSsoRequirement(authority) === 'not_member')
       return { outcome: 'invalid_grant', feedEntries: [] };
     // A CLI permission-policy grant keeps the strict single-connection predicate `/authorize`
@@ -597,7 +627,8 @@ async function exchangeThirdPartyDeviceCode(
   gatePassId: string | null,
   reused: boolean,
   authority: OrgAuthorityAnswer | null,
-  personal: PersonalGrantSso = noPersonalGrantSso
+  personal: PersonalGrantSso = noPersonalGrantSso,
+  sessionSso?: OrgAuthority | null
 ): Promise<DeviceExchangeResult> {
   const { environment, clientId, refreshTokenHash } = input;
   if (reused) {
@@ -636,7 +667,11 @@ async function exchangeThirdPartyDeviceCode(
     // outside a transaction that is waiting on the quota lock, without changing the
     // issuance-lock-before-family-lock order the locked select below keeps.
     const [pending] = await tx
-      .select({ orgId: thirdPartyGrantFamilies.orgId, scopes: thirdPartyGrantFamilies.scopes })
+      .select({
+        orgId: thirdPartyGrantFamilies.orgId,
+        scopes: thirdPartyGrantFamilies.scopes,
+        selectedSsoConnection: thirdPartyGrantFamilies.selectedSsoConnection,
+      })
       .from(thirdPartyGrantFamilies)
       .where(and(eq(thirdPartyGrantFamilies.id, id), eq(thirdPartyGrantFamilies.status, 'active')));
     if (pending !== undefined) {
@@ -644,7 +679,8 @@ async function exchangeThirdPartyDeviceCode(
       throw new DeviceAuthorityPrefetchMissing(
         accountId,
         orgId,
-        orgId !== null && pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)
+        orgId !== null && pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE),
+        orgId !== null ? pending.selectedSsoConnection : null
       );
     }
   }
@@ -696,7 +732,8 @@ async function exchangeThirdPartyDeviceCode(
     throw new DeviceAuthorityPrefetchMissing(
       accountId,
       orgId,
-      family.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)
+      family.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE),
+      family.connection
     );
   }
   if (family.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)) {
@@ -724,6 +761,14 @@ async function exchangeThirdPartyDeviceCode(
     // The authorization-code contract stores the activation on the code; a device family carries
     // the browser session that approved it instead, so re-check that same session's SSO proof
     // against the organization's current connection (the join is activation-bound).
+    if (
+      !originalConnectionLive(effectiveDeviceSessionSso(sessionSso, authority), {
+        connection: family.connection,
+        organization: family.organization,
+      })
+    ) {
+      return { outcome: 'invalid_grant', feedEntries: [] };
+    }
     const requirement = selectedOrgSsoRequirement(authority);
     if (
       requirement === 'not_member' ||

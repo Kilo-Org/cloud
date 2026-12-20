@@ -500,6 +500,9 @@ export const gatePasses = uts.table(
     index('gate_passes_open_session_action_idx')
       .using('btree', table.browserSessionId, table.accountId, table.action, table.passedAt)
       .where(sql`((status = 'open'::uts.gate_pass_status) AND (browser_session_id IS NOT NULL))`),
+    index('gate_passes_device_session_idx')
+      .using('btree', table.deviceSessionId)
+      .where(sql`(device_session_id IS NOT NULL)`),
     foreignKey({
       columns: [table.accountId],
       foreignColumns: [accounts.id],
@@ -571,6 +574,10 @@ export const stepUps = uts.table(
     index('step_ups_browser_session_idx')
       .using('btree', table.browserSessionId)
       .where(sql`(browser_session_id IS NOT NULL)`),
+    index('step_ups_device_session_idx')
+      .using('btree', table.deviceSessionId)
+      .where(sql`(device_session_id IS NOT NULL)`),
+    index('step_ups_passkey_credential_idx').using('btree', table.passkeyCredentialId),
     index('step_ups_expires_idx').using('btree', table.expiresAt),
     foreignKey({
       columns: [table.browserSessionId],
@@ -2266,6 +2273,9 @@ export const signIns = uts.table(
     index('sign_ins_browser_session_idx')
       .using('btree', table.browserSessionId)
       .where(sql`(browser_session_id IS NOT NULL)`),
+    index('sign_ins_device_session_idx')
+      .using('btree', table.deviceSessionId)
+      .where(sql`(device_session_id IS NOT NULL)`),
     index('sign_ins_notice_idx')
       .using('btree', table.noticeId)
       .where(sql`(notice_id IS NOT NULL)`),

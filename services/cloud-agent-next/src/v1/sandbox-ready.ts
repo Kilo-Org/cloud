@@ -1,5 +1,5 @@
 import type { Env } from '../types.js';
-import { CONTROL_REFUSAL_STATUS } from '../shared/control-refusal-status.js';
+import { controlRefusalStatus } from '../shared/control-refusal-status.js';
 import type { V1Auth } from './auth.js';
 import { assertWorkspaceEntitled } from './admission.js';
 import { V1Failure, invalid, notFound } from './errors.js';
@@ -99,7 +99,7 @@ export function controlError(
     return new V1Failure(413, 'payload_too_large', error.message);
   }
   if (error.code === 'not_found') return notFound(error.message);
-  const status = CONTROL_REFUSAL_STATUS[error.code];
+  const status = controlRefusalStatus(error.code);
   if (status !== undefined) {
     return new V1Failure(status, error.code, error.message, { retryable: error.retryable });
   }

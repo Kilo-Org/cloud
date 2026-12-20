@@ -9,7 +9,7 @@ import { getPgDb } from '../db/pg.js';
 import { hashToSandboxId } from '../sandbox-id.js';
 import { getV1WorkspaceControl } from './workspace-peer.js';
 import { V1Failure } from './errors.js';
-import { CONTROL_REFUSAL_STATUS } from '../shared/control-refusal-status.js';
+import { CONTROL_REFUSAL_STATUS, controlRefusalStatus } from '../shared/control-refusal-status.js';
 import {
   assertWorkspaceEntitled,
   loadWorkspaceDeletionForOwner,
@@ -488,6 +488,20 @@ describe('controlError refusal status mapping', () => {
     for (const code of ['workspace_not_ready', 'capacity']) {
       const failure = controlError({ code, message: 'refused', retryable: false });
       expect(failure.status).toBe(CONTROL_REFUSAL_STATUS[code]);
+    }
+  });
+
+  it('does not resolve inherited Object.prototype keys as refusal statuses', () => {
+    for (const code of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+      expect(controlRefusalStatus(code)).toBeUndefined();
+      expect(controlError({ code, message: 'refused', retryable: false })).toMatchObject({
+        status: 400,
+        code,
+      });
+      expect(controlError({ code, message: 'later', retryable: true })).toMatchObject({
+        status: 503,
+        code,
+      });
     }
   });
 

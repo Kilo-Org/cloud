@@ -12,3 +12,11 @@ export const CONTROL_REFUSAL_STATUS: Readonly<Record<string, number>> = {
   capacity: 429,
   invalid_path: 400,
 };
+
+/**
+ * Looks up the HTTP status for a refusal code without matching inherited `Object.prototype`
+ * members such as `constructor` or `toString`.
+ */
+export function controlRefusalStatus(code: string): number | undefined {
+  return Object.hasOwn(CONTROL_REFUSAL_STATUS, code) ? CONTROL_REFUSAL_STATUS[code] : undefined;
+}

@@ -33,10 +33,7 @@ import {
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { canonicalGitLabCloneUrl } from '@kilocode/worker-utils/git-url';
 import { getSandboxSelectionCapabilities } from '../sandbox-selection.js';
-import {
-  environmentActorAccess,
-  type EnvironmentActorAccess,
-} from '../environment-build/access.js';
+import { environmentActorAccess } from '../environment-build/access.js';
 import { awsAccountAccess } from '../byoc/aws-account-access.js';
 import {
   fetchAwsByocConnection,
@@ -50,6 +47,7 @@ import type { Env } from '../types.js';
 import type { V1Auth } from './auth.js';
 import {
   agentSecretEncryptionForWrite,
+  isTrpcNotFound,
   isUuid,
   mapConfigServiceFailure,
   uniqueViolation,
@@ -115,12 +113,20 @@ export async function requireEnvironmentAccess(
   environmentId: string,
   required: 'read' | 'manage'
 ): Promise<EnvironmentReference> {
-  const reference = await requireEnvironmentReference(env, auth, environmentId);
-  const access: EnvironmentActorAccess = await environmentActorAccess(
-    getPgDb(env),
-    reference.owner,
-    auth.principal.userId
-  );
+  if (!isUuid(environmentId)) throw notFound('No such environment');
+  const owner = environmentOwner(auth);
+  if (owner.type === 'user') {
+    return await requireEnvironmentReference(env, auth, environmentId);
+  }
+  // The environment read and membership lookup are independent. Each client owns a max-1
+  // pool, so giving each its own client keeps them concurrent.
+  const [reference, access] = await Promise.all([
+    readEnvironmentReference(getPgDb(env), environmentId),
+    environmentActorAccess(getPgDb(env), owner, auth.principal.userId),
+  ]);
+  if (reference === null || !sameOwner(reference.owner, owner)) {
+    throw notFound('No such environment');
+  }
   if (access === 'none') throw notFound('No such environment');
   if (required === 'manage' && access !== 'manage') {
     throw forbidden(
@@ -203,6 +209,12 @@ async function repositoryEntries(
   return await Promise.all(
     selections.map(selection => repositoryEntry(selection, ownerGitLabInstanceUrl))
   );
+}
+
+/** `getEnvironment` checks ownership and reports another owner's environment as missing. */
+function mapEnvironmentReadFailure(error: unknown): never {
+  if (isTrpcNotFound(error)) throw notFound('No such environment');
+  mapConfigServiceFailure(error);
 }
 
 function referencePlatforms(reference: EnvironmentReference): RepositoryPlatform[] {
@@ -420,16 +432,19 @@ export const environmentHandlers = {
     }
     try {
       const database = getPgDb(c.env);
-      // A lost acknowledgement leaves the claimed id behind; the same request recovers it.
-      const existing = await readEnvironmentReference(database, claim.resourceId);
-      if (existing !== null && sameOwner(existing.owner, owner)) {
-        const createdBody = { id: existing.environmentId };
-        await claim.complete({
-          status: 201,
-          body: createdBody,
-          resourceId: existing.environmentId,
-        });
-        return json(createdBody, 201, { location: `/v1/environments/${existing.environmentId}` });
+      if (!claim.isNew) {
+        // A lost acknowledgement or takeover leaves the claimed id behind; only a claim that
+        // admitted this request may have already created the row. A generated UUID cannot.
+        const existing = await readEnvironmentReference(database, claim.resourceId);
+        if (existing !== null && sameOwner(existing.owner, owner)) {
+          const createdBody = { id: existing.environmentId };
+          await claim.complete({
+            status: 201,
+            body: createdBody,
+            resourceId: existing.environmentId,
+          });
+          return json(createdBody, 201, { location: `/v1/environments/${existing.environmentId}` });
+        }
       }
       const selections = body.repositories ?? (body.repository ? [body.repository] : []);
       if (body.repositories !== undefined) {
@@ -495,10 +510,36 @@ export const environmentHandlers = {
 
   'GET /v1/environments/:id': async (c, auth) => {
     const id = c.req.param('id') ?? '';
-    await requireEnvironmentAccess(c.env, auth, id, 'read');
-    const environment = await getEnvironment(getPgDb(c.env), id, environmentOwner(auth)).catch(
-      mapConfigServiceFailure
-    );
+    if (!isUuid(id)) throw notFound('No such environment');
+    const owner = environmentOwner(auth);
+    let environment: Awaited<ReturnType<typeof getEnvironment>>;
+    if (owner.type === 'organization') {
+      // getEnvironment checks ownership itself, so membership runs alongside it.
+      // Each client owns a max-1 pool, so sharing one would serialize the reads.
+      const [accessResult, environmentResult] = await Promise.all([
+        environmentActorAccess(
+          getPgDb(c.env),
+          { type: 'organization', id: owner.id },
+          auth.principal.userId
+        ).then(
+          value => ({ ok: true as const, value }),
+          (error: unknown) => ({ ok: false as const, error })
+        ),
+        getEnvironment(getPgDb(c.env), id, owner).then(
+          value => ({ ok: true as const, value }),
+          (error: unknown) => ({ ok: false as const, error })
+        ),
+      ]);
+      if (!accessResult.ok) throw accessResult.error;
+      if (accessResult.value === 'none') throw notFound('No such environment');
+      if (!environmentResult.ok) mapEnvironmentReadFailure(environmentResult.error);
+      environment = environmentResult.value;
+    } else {
+      environment = await getEnvironment(getPgDb(c.env), id, owner).catch(
+        mapEnvironmentReadFailure
+      );
+    }
+    if (environment.isDraft) throw notFound('No such environment');
     return json(environmentResponseSchema.parse(environment));
   },
 

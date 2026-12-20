@@ -2405,6 +2405,90 @@ describe('legacy Kilo token organization SSO enforcement', () => {
     expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
   });
 
+  type CredentialMarkers = Pick<
+    LegacySuccess,
+    'tokenPurpose' | 'internalApiUse' | 'tokenSource' | 'runtimeAdmissionSource'
+  >;
+  it.each<[string, CredentialMarkers]>([
+    [
+      'an internal-service automation token',
+      {
+        tokenPurpose: 'internal-service',
+        runtimeAdmissionSource: 'automation',
+        internalApiUse: true,
+      },
+    ],
+    ['an internal-service token without bot identity', { tokenPurpose: 'internal-service' }],
+    [
+      'an internal-service token marked as a user runtime admission',
+      { tokenPurpose: 'internal-service', runtimeAdmissionSource: 'user' },
+    ],
+    ['a delegated-workload token', { tokenPurpose: 'delegated-workload' }],
+    [
+      'a delegated-workload token marked as a user runtime admission',
+      { tokenPurpose: 'delegated-workload', runtimeAdmissionSource: 'user' },
+    ],
+    ['an internal API token', { internalApiUse: true }],
+    ['an automation runtime admission token', { runtimeAdmissionSource: 'automation' }],
+    ['a legacy service token source', { tokenSource: 'cloud-agent' }],
+    ['an automation workflow token source', { tokenSource: 'webhook-trigger' }],
+  ])('keeps %s exempt from interactive SSO policy checks', async (_name, credential) => {
+    const { response, observedSso } = await requestLegacy({
+      success: true,
+      userId: 'service',
+      token: 'service-token',
+      organizationId: organization,
+      ...credential,
+    });
+
+    expect(response.status).toBe(200);
+    expect(observedSso).toBeUndefined();
+    expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, CredentialMarkers]>([
+    [
+      'a legacy credential marked as a user runtime admission',
+      { tokenSource: 'cloud-agent', runtimeAdmissionSource: 'user' },
+    ],
+    ['a legacy credential with an unrecognized service token source', { tokenSource: 'unknown' }],
+  ])('enforces SSO for %s', async (_name, credential) => {
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const { response } = await requestLegacy({
+      success: true,
+      userId: 'user-1',
+      token: 'user-token',
+      organizationId: organization,
+      ...credential,
+    });
+
+    expect(response.status).toBe(403);
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: undefined,
+      tokenOrganizationId: organization,
+    });
+  });
+
+  it('enforces SSO for a human-api credential with a service token source', async () => {
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const { response } = await requestLegacy({
+      success: true,
+      userId: 'user-1',
+      token: 'human-token',
+      organizationId: organization,
+      tokenPurpose: 'human-api',
+      tokenSource: 'cloud-agent',
+    });
+
+    expect(response.status).toBe(403);
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: undefined,
+      tokenOrganizationId: organization,
+    });
+  });
+
   it('keeps Cloud Agent authority credentials exempt from SSO policy checks', async () => {
     const cloudAgentAuthority = {
       version: 1 as const,

@@ -257,6 +257,24 @@ describe('organization-scoped handlers enforce live SSO', () => {
     expect(handlerMocks.validateBalanceOnly).not.toHaveBeenCalled();
   });
 
+  it('refuses an analysis credit admission non-member before any SSO policy read', async () => {
+    handlerMocks.getPgDb.mockReturnValue(membershipDb([]).db);
+    const caller = router({ getAnalysisCreditAdmission }).createCaller(
+      trpcContext({ KILOCODE_BACKEND_BASE_URL: 'https://backend.test' } as Env)
+    );
+
+    await expect(
+      withInteractiveSessionSso({ amr: undefined }, () =>
+        caller.getAnalysisCreditAdmission({ organizationId })
+      )
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'You do not have access to this organization',
+    });
+    expect(handlerMocks.admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+    expect(handlerMocks.validateBalanceOnly).not.toHaveBeenCalled();
+  });
+
   it('enforces SSO for organization-hosted workspace profiles after membership', async () => {
     handlerMocks.admitsInteractiveOrganizationCredential.mockResolvedValue(false);
     const caller = router({ listHostedWorkspaceProfiles }).createCaller(trpcContext({} as Env));

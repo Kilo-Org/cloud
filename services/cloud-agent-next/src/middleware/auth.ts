@@ -409,6 +409,43 @@ function interactiveSessionSso(
   };
 }
 
+/**
+ * Token sources minted by a service or automation workflow rather than an interactive user
+ * client. A legacy credential that names one of these carries its own admission and does not
+ * follow the organization's live SSO policy.
+ */
+const nonInteractiveLegacyTokenSources: ReadonlySet<string> = new Set([
+  'cloud-agent',
+  'webhook-trigger',
+  'code-review',
+  'security-agent',
+  'kilo-bot',
+  'mcp-catalog',
+  'internal-bot',
+  'discord-bot',
+]);
+
+/**
+ * Whether a verified legacy Kilo credential represents an interactive user rather than a
+ * service, automation or delegated workload. Only those credentials follow the organization's
+ * live SSO policy; every other credential carries its own admission.
+ */
+function isInteractiveLegacyCredential(
+  result: Extract<Awaited<ReturnType<typeof validateKiloToken>>, { success: true }>
+): boolean {
+  if (result.botId !== undefined || result.cloudAgentAuthority !== undefined) return false;
+  if (result.internalApiUse === true) return false;
+  if (result.tokenPurpose !== undefined) {
+    return result.tokenPurpose === 'human-api' || result.tokenPurpose === 'device-access';
+  }
+  if (result.runtimeAdmissionSource === 'automation') return false;
+  if (result.runtimeAdmissionSource === 'user') return true;
+  if (result.tokenSource !== undefined) {
+    return !nonInteractiveLegacyTokenSources.has(result.tokenSource);
+  }
+  return true;
+}
+
 export const authMiddleware = createMiddleware<HonoContext>(
   async (c: Context<HonoContext>, next: Next) => {
     const authHeader = c.req.header('authorization');
@@ -1032,8 +1069,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
       return buildTrpcErrorResponse(403, 'Cloud Agent authority only permits scoped procedures');
     }
 
-    const interactiveLegacyCredential =
-      result.botId === undefined && result.cloudAgentAuthority === undefined;
+    const interactiveLegacyCredential = isInteractiveLegacyCredential(result);
     if (interactiveLegacyCredential && result.organizationId !== undefined) {
       let admitted: boolean;
       try {

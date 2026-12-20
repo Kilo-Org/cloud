@@ -4,12 +4,13 @@ import { analysisCreditAdmissionResultSchema } from '@kilocode/worker-utils/clou
 import { authorizeBotSession, botGrantDenied } from '../../bot-work-grant.js';
 import { validateBalanceOnly } from '../../balance-validation.js';
 import { protectedProcedure } from '../auth.js';
+import { getPgDb } from '../../db/pg.js';
 import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.js';
 import {
   canonicalOrganizationUuidSchema,
   sameOrganizationId,
 } from '../../shared/organization-id.js';
-import { requireInteractiveSessionSso } from '../../interactive-session-sso.js';
+import { assertOrganizationMembership } from './organization-membership.js';
 
 export { analysisCreditAdmissionResultSchema };
 
@@ -63,7 +64,9 @@ export const getAnalysisCreditAdmission = protectedProcedure
       }
     }
     assertHostedTenant(effectiveHostedTenant(ctx), input.organizationId);
-    await requireInteractiveSessionSso(ctx.env, input.organizationId);
+    if (input.organizationId !== undefined) {
+      await assertOrganizationMembership(getPgDb(ctx.env), ctx.userId, input.organizationId);
+    }
     const balance = await validateBalanceOnly(
       ctx.authToken,
       input.organizationId,

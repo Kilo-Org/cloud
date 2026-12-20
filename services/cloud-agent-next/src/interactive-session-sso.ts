@@ -142,3 +142,45 @@ export async function requireInteractiveSessionSso(
     }
   }
 }
+
+/**
+ * Keeps the items whose organization the request's interactive credential may act for. An item
+ * with no organization is personal and stays; an organization whose live policy refuses the
+ * credential is omitted; an unavailable policy read still refuses the whole request.
+ */
+export async function filterInteractiveSessionSso<T>(
+  source: Pick<Env, 'HYPERDRIVE'> | InteractiveSsoPolicyDb,
+  items: T[],
+  organizationIdOf: (item: T) => string | null | undefined
+): Promise<T[]> {
+  if (interactiveSso.getStore() === undefined || items.length === 0) return items;
+  const canonicalOrganizationIds = items.map(item => {
+    const organizationId = organizationIdOf(item);
+    return organizationId === null || organizationId === undefined
+      ? null
+      : organizationId.toLowerCase();
+  });
+  const organizationIds = [
+    ...new Set(canonicalOrganizationIds.filter((id): id is string => id !== null)),
+  ];
+  if (organizationIds.length === 0) return items;
+
+  const refused = new Set<string>();
+  const results = await Promise.allSettled(
+    organizationIds.map(organizationId => requireInteractiveSessionSso(source, organizationId))
+  );
+  for (const [index, result] of results.entries()) {
+    if (result.status === 'fulfilled') continue;
+    if (result.reason instanceof TRPCError && result.reason.code === 'FORBIDDEN') {
+      const organizationId = organizationIds[index];
+      if (organizationId !== undefined) refused.add(organizationId);
+      continue;
+    }
+    throw result.reason;
+  }
+  if (refused.size === 0) return items;
+  return items.filter((_, index) => {
+    const organizationId = canonicalOrganizationIds[index];
+    return organizationId === null || organizationId === undefined || !refused.has(organizationId);
+  });
+}

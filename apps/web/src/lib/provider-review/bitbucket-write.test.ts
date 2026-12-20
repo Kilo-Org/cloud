@@ -15,6 +15,31 @@ import { BITBUCKET_STALE_HEAD_REASON, BitbucketReviewError } from './bitbucket-a
 
 const mockGetBitbucketWorkspaceAccessTokenStatus = jest.fn();
 const mockReadCachedRepositories = jest.fn();
+let mockRejectInlineWithNullRemaining = 0;
+
+jest.mock('./bitbucket-read', () => {
+  const actual = jest.requireActual('./bitbucket-read') as {
+    requestBitbucketJson: (
+      access: unknown,
+      path: string,
+      request?: { method?: string }
+    ) => Promise<unknown>;
+  };
+  return {
+    ...actual,
+    requestBitbucketJson: (access: unknown, path: string, request?: { method?: string }) => {
+      if (
+        mockRejectInlineWithNullRemaining > 0 &&
+        path.endsWith('/comments') &&
+        request?.method === 'POST'
+      ) {
+        mockRejectInlineWithNullRemaining -= 1;
+        if (mockRejectInlineWithNullRemaining === 0) return Promise.reject(null);
+      }
+      return actual.requestBitbucketJson(access, path, request);
+    },
+  };
+});
 
 jest.mock('@/lib/integrations/platforms/bitbucket/workspace-access-token-repository-cache', () => ({
   getBitbucketWorkspaceAccessTokenStatus: (...args: unknown[]) =>
@@ -129,6 +154,7 @@ async function drainTasks(): Promise<void> {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockRejectInlineWithNullRemaining = 0;
   mockGetBitbucketWorkspaceAccessTokenStatus.mockResolvedValue({
     status: 'connected',
     integrationId: 'intg_1',
@@ -690,9 +716,20 @@ describe('submitReview', () => {
         body: `inline ${index}`,
       })),
     });
+    let settled = false;
+    void review.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      }
+    );
 
     await waitUntil(() => started === 6);
     await drainTasks();
+    expect(settled).toBe(false);
+    expect(started).toBe(6);
     for (const release of releases) release();
     const error = await captureRejection(review);
 
@@ -702,6 +739,36 @@ describe('submitReview', () => {
     expect(error.message).toBe(
       'Bitbucket applied part of this review before the request failed. Check the pull request before retrying.'
     );
+  });
+
+  it('tracks a null inline rejection as a failure instead of treating it as no error', async () => {
+    mockRejectInlineWithNullRemaining = 2;
+
+    const error = await captureRejection(
+      submitReview({
+        owner: ORG_OWNER,
+        workspace: 'acme',
+        repoSlug: 'repo',
+        prId: 12,
+        event: 'approve',
+        comments: Array.from({ length: 3 }, (_, index) => ({
+          path: 'a.ts',
+          side: 'RIGHT' as const,
+          line: index + 1,
+          body: `inline ${index}`,
+        })),
+      })
+    );
+
+    expect(mockRejectInlineWithNullRemaining).toBe(0);
+    expect(error.kind).toBe('retryable');
+    expect(error.message).toBe(
+      'Bitbucket applied part of this review before the request failed. Check the pull request before retrying.'
+    );
+    const participantsWrite = bitbucketCalls().find(call =>
+      call.url.pathname.includes('/participants/')
+    );
+    expect(participantsWrite).toBeUndefined();
   });
 
   it('a retryable mid-batch rejection after a committed comment keeps the partial-apply reason', async () => {

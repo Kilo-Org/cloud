@@ -241,9 +241,10 @@ export async function submitReview(
 
     if (comments.length > 1) {
       let nextIndex = 1;
-      let firstInlineError: unknown = null;
+      let inlineFailed = false;
+      let firstInlineError: unknown;
       const postInlineBatch = async (): Promise<void> => {
-        while (firstInlineError === null) {
+        while (!inlineFailed) {
           const index = nextIndex;
           nextIndex += 1;
           if (index >= comments.length) return;
@@ -253,15 +254,19 @@ export async function submitReview(
           } catch (error) {
             // Stop scheduling new comments, but keep awaiting the requests
             // already in flight so any committed comment is observed before
-            // deciding whether the failure is a partial apply.
-            if (firstInlineError === null) firstInlineError = error;
+            // deciding whether the failure is a partial apply. Use a boolean
+            // sentinel so any rejection value, including null, is tracked.
+            if (!inlineFailed) {
+              inlineFailed = true;
+              firstInlineError = error;
+            }
             return;
           }
         }
       };
       const workers = Math.min(SUBMIT_REVIEW_INLINE_CONCURRENCY, comments.length - 1);
       await Promise.all(Array.from({ length: workers }, () => postInlineBatch()));
-      if (firstInlineError !== null) throw firstInlineError;
+      if (inlineFailed) throw firstInlineError;
     }
 
     const accountId = await ownAccountId(access);

@@ -719,6 +719,7 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
     subject: string;
     audience: string;
     now: number;
+    ttlSeconds?: number;
   }) {
     const input = `${jsonToBase64Url({
       alg: 'ES256',
@@ -729,7 +730,7 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
       sub: params.subject,
       aud: params.audience,
       iat: params.now,
-      exp: params.now + 300,
+      exp: params.now + (params.ttlSeconds ?? 300),
     })}`;
     const sig = await crypto.subtle.sign(
       { name: 'ECDSA', hash: 'SHA-256' },
@@ -810,8 +811,20 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
       subject: 'repo:acme/app:main',
       audience: audienceA,
       now,
+      ttlSeconds: 3600,
     });
-    const { fetcher, getCalls } = fetcherForJwks(issuer, () => [publicJwk]);
+    let clockOffset = 0;
+    const realNow = Date.now;
+    vi.spyOn(Date, 'now').mockImplementation(() => realNow() + clockOffset);
+    // Expire the module-level JWKS cache while the first fetch is in flight so only the
+    // request-scoped jwksByIssuer memo can serve the second audience without a refetch.
+    const { fetcher, getCalls } = fetcherForJwks(
+      issuer,
+      () => [publicJwk],
+      () => {
+        clockOffset = 6 * 60 * 1000;
+      }
+    );
     const verifySpy = vi.spyOn(crypto.subtle, 'verify');
 
     const result = await mintForTrustPolicies({
@@ -831,6 +844,42 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
 
     expect(result).toMatchObject({ ok: true, policyId: 'pol-aud-right' });
     expect(verifySpy).toHaveBeenCalledTimes(2);
+    expect(getCalls()).toBe(2);
+  });
+
+  it('memoizes a non-refreshable verification failure across policies sharing an issuer and audience', async () => {
+    clearOidcJwksCache();
+    const issuer = 'https://oidc-expired.example.com';
+    const { keyPair, publicJwk } = await generateSigningKey('k1');
+    const now = Math.floor(Date.now() / 1000) - 3600;
+    const token = await signJwt({
+      keyPair,
+      kid: 'k1',
+      issuer,
+      subject: 'repo:acme/app:main',
+      audience: utsIssuer,
+      now,
+    });
+    const { fetcher, getCalls } = fetcherForJwks(issuer, () => [publicJwk]);
+    const verifySpy = vi.spyOn(crypto.subtle, 'verify');
+
+    const result = await mintForTrustPolicies({
+      store: fakeMintStore(),
+      utsIssuer,
+      token,
+      serviceAccountId: botUserId,
+      policies: [
+        makePolicy({ id: 'pol-exp-1', issuer, subjectPattern: 'repo:other/*' }),
+        makePolicy({ id: 'pol-exp-2', issuer }),
+      ],
+      verify: { requireIat: true },
+      signInferenceToken: async () => 'minted-jwt',
+      isServiceAccountActive: async () => 'active',
+      fetchImpl: fetcher,
+    });
+
+    expect(result).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
+    expect(verifySpy).toHaveBeenCalledTimes(1);
     expect(getCalls()).toBe(2);
   });
 

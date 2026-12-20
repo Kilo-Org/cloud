@@ -52,6 +52,7 @@ import {
   CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES,
   CLOUD_AGENT_ATTACHMENT_RELAXED_CONTENT_TYPE_REGEX,
   CLOUD_AGENT_ATTACHMENT_RELAXED_FILENAME_REGEX,
+  isCloudAgentAttachmentActiveMimeType,
 } from '@/lib/cloud-agent/constants';
 import { PREVIEW_PORT_MAX, PREVIEW_PORT_MIN } from '@cloud-agent-shared/preview-port';
 import { previewTargetSchema, type PreviewTarget } from '@cloud-agent-shared/preview-target';
@@ -159,6 +160,14 @@ export const cloudAgentGetAttachmentUploadUrlSchema = z
       .optional(),
   })
   .superRefine((data, ctx) => {
+    if (isCloudAgentAttachmentActiveMimeType(data.contentType)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['contentType'],
+        message: 'contentType is not allowed for attachments',
+      });
+      return;
+    }
     if (data.extension) {
       if (!CLOUD_AGENT_ATTACHMENT_RELAXED_CONTENT_TYPE_REGEX.test(data.contentType)) {
         ctx.addIssue({

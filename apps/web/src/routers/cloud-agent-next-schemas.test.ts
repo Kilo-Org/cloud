@@ -472,6 +472,61 @@ describe('cloudAgentGetAttachmentUploadUrlSchema', () => {
     expect(result.success).toBe(true);
   });
 
+  it('accepts safe text, image, and binary relaxed content types when extension is provided', () => {
+    for (const [contentType, extension] of [
+      ['application/octet-stream', 'bin'],
+      ['text/plain', 'txt'],
+      ['image/heic', 'heic'],
+      ['application/pdf', 'pdf'],
+    ] as const) {
+      const result = cloudAgentGetAttachmentUploadUrlSchema.safeParse({
+        messageUuid: MESSAGE_UUID,
+        attachmentId: ATTACHMENT_ID,
+        contentType,
+        contentLength: 4096,
+        extension,
+      });
+      expect(result.success).toBe(true);
+    }
+  });
+
+  it.each([
+    'text/html',
+    'text/htm',
+    'application/html',
+    'image/svg+xml',
+    'image/svg',
+    'text/xml',
+    'application/xml',
+    'application/xhtml+xml',
+    'application/xslt+xml',
+    'text/xsl',
+    'text/javascript',
+    'application/javascript',
+    'application/x-javascript',
+    'text/ecmascript',
+    'application/ecmascript',
+    'multipart/related',
+    'message/rfc822',
+    'application/x-shockwave-flash',
+    'text/cache-manifest',
+    'TEXT/HTML',
+    'Text/HTML; charset=utf-8',
+    'Image/SVG+XML;charset=UTF-8',
+  ])('rejects active contentType %s even when extension is provided', contentType => {
+    const result = cloudAgentGetAttachmentUploadUrlSchema.safeParse({
+      messageUuid: MESSAGE_UUID,
+      attachmentId: ATTACHMENT_ID,
+      contentType,
+      contentLength: 4096,
+      extension: 'kilo',
+    });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues.some(issue => issue.path[0] === 'contentType')).toBe(true);
+    }
+  });
+
   it('rejects a malformed contentType even when extension is provided', () => {
     const result = cloudAgentGetAttachmentUploadUrlSchema.safeParse({
       messageUuid: MESSAGE_UUID,

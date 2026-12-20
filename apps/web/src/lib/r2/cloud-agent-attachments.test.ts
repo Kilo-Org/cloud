@@ -121,6 +121,28 @@ describe('cloud-agent attachment upload URL signing', () => {
     });
     expect(mockGetSignedUrl).not.toHaveBeenCalled();
   });
+
+  it.each([
+    'text/html',
+    'Text/HTML; charset=utf-8',
+    'image/svg+xml',
+    'application/xhtml+xml',
+    'application/javascript',
+  ])('rejects active contentType %s before admitting or signing', async contentType => {
+    await expect(
+      generateCloudAgentAttachmentUploadUrl({
+        userId: 'user-1',
+        messageUuid: MESSAGE_UUID,
+        attachmentId: ATTACHMENT_ID,
+        contentType,
+        contentLength: 42,
+        extension: 'html',
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    expect(mockGetSignedUrl).not.toHaveBeenCalled();
+  });
 });
 
 describe('cloud-agent attachment download URL signing', () => {
@@ -143,10 +165,47 @@ describe('cloud-agent attachment download URL signing', () => {
     expect(command.input).toMatchObject({
       Bucket: 'attachment-bucket',
       Key: `user-1/cloud-agent/${MESSAGE_UUID}/${ATTACHMENT_ID}.kilo`,
+      ResponseContentDisposition: `attachment; filename="${ATTACHMENT_ID}.kilo"`,
+      ResponseContentType: 'application/octet-stream',
     });
     expect(command.name).toBe('GetObjectCommand');
     expect(result.key).toBe(`user-1/cloud-agent/${MESSAGE_UUID}/${ATTACHMENT_ID}.kilo`);
   });
+
+  it.each([
+    ['png', 'image/png'],
+    ['jpg', 'image/jpeg'],
+    ['jpeg', 'image/jpeg'],
+    ['webp', 'image/webp'],
+    ['gif', 'image/gif'],
+    ['pdf', 'application/pdf'],
+    ['txt', 'text/plain'],
+    ['md', 'text/plain'],
+    ['csv', 'text/plain'],
+    ['html', 'application/octet-stream'],
+    ['htm', 'application/octet-stream'],
+    ['xhtml', 'application/octet-stream'],
+    ['svg', 'application/octet-stream'],
+    ['xml', 'application/octet-stream'],
+    ['js', 'application/octet-stream'],
+    ['unknown', 'application/octet-stream'],
+  ] as const)(
+    'forces attachment disposition and safe contentType for .%s downloads',
+    async (extension, expectedContentType) => {
+      const filename = `${ATTACHMENT_ID}.${extension}`;
+      await generateCloudAgentAttachmentDownloadUrl({
+        userId: 'user-1',
+        messageUuid: MESSAGE_UUID,
+        filename,
+      });
+
+      const command = mockGetSignedUrl.mock.calls[0]?.[1] as {
+        input: Record<string, unknown>;
+      };
+      expect(command.input.ResponseContentDisposition).toBe(`attachment; filename="${filename}"`);
+      expect(command.input.ResponseContentType).toBe(expectedContentType);
+    }
+  );
 
   it('rejects a deny-listed extension in the filename before signing', async () => {
     await expect(

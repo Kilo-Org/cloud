@@ -98,6 +98,47 @@ export const CLOUD_AGENT_ATTACHMENT_RELAXED_CONTENT_TYPE_REGEX = /^[\w.+-]+\/[\w
 export const CLOUD_AGENT_ATTACHMENT_MAX_CONTENT_TYPE_LENGTH = 128;
 
 /**
+ * MIME types that browsers can execute or interpret as active content. These
+ * are never accepted on attachment uploads (presigned PUT or schema) and are
+ * never served back as a download Content-Type. Comparison is
+ * case-insensitive and ignores MIME parameters.
+ */
+export const CLOUD_AGENT_ATTACHMENT_ACTIVE_MIME_TYPES = new Set<string>([
+  'text/html',
+  'text/htm',
+  'application/html',
+  'image/svg+xml',
+  'image/svg',
+  'text/xml',
+  'application/xml',
+  'text/xsl',
+  'text/javascript',
+  'application/javascript',
+  'application/x-javascript',
+  'text/ecmascript',
+  'application/ecmascript',
+  'multipart/related',
+  'message/rfc822',
+  'application/x-shockwave-flash',
+  'text/cache-manifest',
+]);
+
+/**
+ * Whether a caller-supplied MIME type is active browser-executable content.
+ * Normalizes case and strips MIME parameters, and treats any XML-suffixed
+ * subtype (for example `application/xhtml+xml`, `application/xslt+xml`) as
+ * active.
+ */
+export function isCloudAgentAttachmentActiveMimeType(contentType: string): boolean {
+  const normalized = (contentType.split(';', 1)[0] ?? '').trim().toLowerCase();
+  if (!normalized) return false;
+  const slash = normalized.indexOf('/');
+  if (slash === -1) return false;
+  const subtype = normalized.slice(slash + 1);
+  return CLOUD_AGENT_ATTACHMENT_ACTIVE_MIME_TYPES.has(normalized) || subtype.endsWith('+xml');
+}
+
+/**
  * Server-stored filename regex. The UUID prefix is preserved so the
  * presign/download helpers can derive the R2 key from caller-supplied
  * metadata alone. The suffix is the union of the legacy 9-extension allow-list

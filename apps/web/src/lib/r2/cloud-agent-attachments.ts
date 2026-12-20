@@ -6,6 +6,7 @@ import {
   CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS,
   CLOUD_AGENT_ATTACHMENT_MIME_TO_EXTENSION,
   CLOUD_AGENT_ATTACHMENT_PRESIGNED_URL_EXPIRY_SECONDS,
+  isCloudAgentAttachmentActiveMimeType,
   normalizeAttachmentExtension,
   type CloudAgentAttachmentAllowedType,
 } from '@/lib/cloud-agent/constants';
@@ -42,6 +43,12 @@ export async function generateCloudAgentAttachmentUploadUrl({
   contentLength,
   extension,
 }: GenerateCloudAgentAttachmentUploadUrlParams): Promise<GenerateCloudAgentAttachmentUploadUrlResult> {
+  if (isCloudAgentAttachmentActiveMimeType(contentType)) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: 'Attachment contentType is not allowed',
+    });
+  }
   const suffix = extension
     ? (() => {
         const normalized = normalizeAttachmentExtension(extension);
@@ -95,6 +102,33 @@ export async function generateCloudAgentAttachmentUploadUrl({
   };
 }
 
+/**
+ * Safe Content-Type for a download response, derived solely from the
+ * validated filename extension. Anything that browsers could execute is
+ * collapsed to `application/octet-stream`.
+ */
+function getDownloadMimeForExtension(extension: string): string {
+  switch (extension) {
+    case 'png':
+      return 'image/png';
+    case 'jpg':
+    case 'jpeg':
+      return 'image/jpeg';
+    case 'webp':
+      return 'image/webp';
+    case 'gif':
+      return 'image/gif';
+    case 'pdf':
+      return 'application/pdf';
+    case 'txt':
+    case 'md':
+    case 'csv':
+      return 'text/plain';
+    default:
+      return 'application/octet-stream';
+  }
+}
+
 export type GenerateCloudAgentAttachmentDownloadUrlParams = {
   userId: string;
   messageUuid: string;
@@ -123,10 +157,13 @@ export async function generateCloudAgentAttachmentDownloadUrl({
   // parsed value, but we re-validate here as a defense in depth.
   const parsed = cloudAgentRelaxedAttachmentFilenameSchema.parse(filename);
   const key = `${userId}/cloud-agent/${messageUuid}/${parsed}`;
+  const extension = parsed.slice(parsed.lastIndexOf('.') + 1).toLowerCase();
 
   const command = new GetObjectCommand({
     Bucket: r2CloudAgentAttachmentsBucketName,
     Key: key,
+    ResponseContentDisposition: `attachment; filename="${parsed}"`,
+    ResponseContentType: getDownloadMimeForExtension(extension),
   });
 
   const signedUrl = await getSignedUrl(await getR2Client(), command, {

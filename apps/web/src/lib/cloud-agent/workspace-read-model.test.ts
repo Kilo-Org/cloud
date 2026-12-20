@@ -10,6 +10,7 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { eq, inArray, sql } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SessionSummary } from '@kilocode/worker-utils/session-sync-internal-contract';
 import type { WorktreeSessionManifestEntry } from '@kilocode/session-ingest-contracts';
 import type { HostedSummaryRead } from './session-sync-summaries';
@@ -49,6 +50,9 @@ import type {
   readWorkspaceChatPage as ReadWorkspaceChatPage,
   readWorkspaceDirectory as ReadWorkspaceDirectory,
   readWorkspaceStackDirectory as ReadWorkspaceStackDirectory,
+  workspaceDirectoryQuery as WorkspaceDirectoryQuery,
+  workspaceStackDirectoryQuery as WorkspaceStackDirectoryQuery,
+  workspaceSummaryHydrationQuery as WorkspaceSummaryHydrationQuery,
 } from './workspace-read-model-queries';
 import type {
   listWorkspaceSummaries as ListWorkspaceSummaries,
@@ -62,6 +66,9 @@ let readWorkspaceChatPage: typeof ReadWorkspaceChatPage;
 let hydrateWorkspaceSummaries: typeof HydrateWorkspaceSummaries;
 let listWorkspaceSummaries: typeof ListWorkspaceSummaries;
 let readWorkspaceSummaries: typeof ReadWorkspaceSummaries;
+let workspaceDirectoryQuery: typeof WorkspaceDirectoryQuery;
+let workspaceStackDirectoryQuery: typeof WorkspaceStackDirectoryQuery;
+let workspaceSummaryHydrationQuery: typeof WorkspaceSummaryHydrationQuery;
 
 const USER_ID = 'oauth/github|manifest-read-model';
 const GIT_URL = 'https://github.com/manifest-tests/repository';
@@ -84,6 +91,10 @@ let user: User;
 
 function at(offset: number): string {
   return new Date(NOW - offset).toISOString();
+}
+
+function fixtureSessionId(label: string, index: number): string {
+  return `ses_${label}_${String(index).padStart(25 - label.length, '0')}`;
 }
 
 function atMicros(offset: number, micros: number): string {
@@ -218,6 +229,9 @@ beforeAll(async () => {
     readWorkspaceStackDirectory,
     readWorkspaceChatPage,
     hydrateWorkspaceSummaries,
+    workspaceDirectoryQuery,
+    workspaceStackDirectoryQuery,
+    workspaceSummaryHydrationQuery,
   } = await import('./workspace-read-model-queries'));
   ({ listWorkspaceSummaries, readWorkspaceSummaries } = await import('./workspace-read-model'));
 });
@@ -413,6 +427,129 @@ describe('manifest workspace directory', () => {
       pr_number: 7,
       pr_base_ref: 'feature/base',
     });
+  });
+
+  it('includes a same-repository child whose PR base is the requested workspace branch', async () => {
+    const childWorktree = 'worktree_66666666-6666-4666-8666-666666666666';
+    const childSession = fixtureSessionId('prchild', 0);
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: childWorktree,
+      kilo_user_id: USER_ID,
+      git_url: GIT_URL,
+      git_branch: 'feature/child',
+      created_at: at(DAY),
+      session_manifest: [
+        {
+          sessionId: childSession,
+          cloudAgentSessionId: 'workspace_66666666-6666-4666-8666-666666666666',
+          createdAt: at(DAY),
+        },
+      ],
+    });
+    await db.insert(github_branch_pull_requests).values({
+      git_url: GIT_URL,
+      git_branch: 'feature/child',
+      owned_by_user_id: USER_ID,
+      owned_by_organization_id: null,
+      pr_url: `${GIT_URL}/pull/9`,
+      pr_number: 9,
+      pr_state: 'open',
+      pr_title: 'Child workspace',
+      pr_base_ref: BRANCH,
+      pr_last_synced_at: at(60_000),
+    });
+    mockGetSummaries.mockImplementation(async (_scope, ids) => ({
+      ok: true,
+      value: ids.flatMap(id => {
+        const found = summaries.get(id);
+        if (found) return [found];
+        if (id !== childSession) return [];
+        return [
+          summary(id, 'workspace_66666666-6666-4666-8666-666666666666', {
+            title: 'Child chat',
+            createdAt: NOW - DAY,
+            updatedAt: NOW - DAY,
+            lastActivityAt: NOW - DAY,
+          }),
+        ];
+      }),
+    }));
+
+    const stack = await readWorkspaceStackDirectory(scope, [WORKTREE], {});
+    expect(stack.map(row => row.worktreeId)).toContain(childWorktree);
+    const summariesResult = await readWorkspaceSummaries(scope, {
+      worktreeIds: [WORKTREE],
+      includeAncestors: true,
+    });
+    expect(summariesResult.workspaces.map(workspace => workspace.worktreeId).sort()).toEqual(
+      [WORKTREE, childWorktree].sort()
+    );
+  });
+
+  it('includes a same-repository workspace linked only by a shared PR stack number', async () => {
+    const siblingWorktree = 'worktree_77777777-7777-4777-8777-777777777777';
+    const siblingSession = fixtureSessionId('prsibling', 0);
+    await db
+      .update(github_branch_pull_requests)
+      .set({ stack_number: 4, stack_position: 1, stack_size: 2 })
+      .where(eq(github_branch_pull_requests.pr_number, 7));
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: siblingWorktree,
+      kilo_user_id: USER_ID,
+      git_url: GIT_URL,
+      git_branch: 'feature/sibling',
+      created_at: at(DAY),
+      session_manifest: [
+        {
+          sessionId: siblingSession,
+          cloudAgentSessionId: 'workspace_77777777-7777-4777-8777-777777777777',
+          createdAt: at(DAY),
+        },
+      ],
+    });
+    await db.insert(github_branch_pull_requests).values({
+      git_url: GIT_URL,
+      git_branch: 'feature/sibling',
+      owned_by_user_id: USER_ID,
+      owned_by_organization_id: null,
+      pr_url: `${GIT_URL}/pull/10`,
+      pr_number: 10,
+      pr_state: 'open',
+      pr_title: 'Sibling workspace',
+      stack_number: 4,
+      stack_position: 2,
+      stack_size: 2,
+      pr_last_synced_at: at(60_000),
+    });
+    mockGetSummaries.mockImplementation(async (_scope, ids) => ({
+      ok: true,
+      value: ids.flatMap(id => {
+        const found = summaries.get(id);
+        if (found) return [found];
+        if (id !== siblingSession) return [];
+        return [
+          summary(id, 'workspace_77777777-7777-4777-8777-777777777777', {
+            title: 'Sibling chat',
+            createdAt: NOW - DAY,
+            updatedAt: NOW - DAY,
+            lastActivityAt: NOW - DAY,
+          }),
+        ];
+      }),
+    }));
+
+    const stack = await readWorkspaceStackDirectory(scope, [WORKTREE], {});
+    expect(stack.map(row => row.worktreeId)).toContain(siblingWorktree);
+    const summariesResult = await readWorkspaceSummaries(scope, {
+      worktreeIds: [WORKTREE],
+      includeAncestors: true,
+    });
+    expect(summariesResult.workspaces.map(workspace => workspace.worktreeId).sort()).toEqual(
+      [WORKTREE, siblingWorktree].sort()
+    );
+    expect(summariesResult.workspaces.every(workspace => workspace.stackRootId === WORKTREE)).toBe(
+      true
+    );
   });
 
   it('keeps a registered chat visible while its summary is pending', async () => {
@@ -907,6 +1044,339 @@ describe('manifest tab paging', () => {
       tabState: 'open',
     });
     expect(page.chats.map(chat => chat.sessionId)).toEqual([SESSION_LEGACY]);
+  });
+});
+
+describe('workspace read model SQL projections', () => {
+  it('selects only narrow scalar columns in legacy workspace CTEs', () => {
+    const dialect = new PgDialect();
+    const directorySql = dialect.sqlToQuery(
+      workspaceDirectoryQuery(scope, { search: 'needle' }) as never
+    ).sql;
+    const stackSql = dialect.sqlToQuery(
+      workspaceStackDirectoryQuery(scope, [WORKTREE], {}) as never
+    ).sql;
+    const hydrationSql = dialect.sqlToQuery(
+      workspaceSummaryHydrationQuery(scope, [WORKTREE]) as never
+    ).sql;
+
+    for (const text of [directorySql, stackSql, hydrationSql]) {
+      expect(text).not.toMatch(/SELECT\s+\*/i);
+      for (const column of [
+        'session_manifest',
+        'runtime_locations',
+        'deletion_manifest',
+        'deleted_session_ids',
+      ]) {
+        expect(text).not.toContain(column);
+      }
+    }
+    expect(directorySql).not.toContain('closed_session_ids');
+    expect(directorySql).not.toContain('tab_order');
+    expect(stackSql).not.toContain('closed_session_ids');
+    expect(stackSql).not.toContain('tab_order');
+    expect(hydrationSql).toContain('closed_session_ids');
+    expect(hydrationSql).toContain('tab_order');
+  });
+
+  it('filters manifest workspaces by normalized gitUrl before hydrating summaries', async () => {
+    const otherWorktree = 'worktree_66666666-6666-4666-8666-666666666666';
+    const otherSession = 'ses_66666666666666666666666666';
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: otherWorktree,
+      kilo_user_id: USER_ID,
+      git_url: 'https://github.com/manifest-tests/other',
+      git_branch: 'feature/other',
+      created_at: at(DAY),
+      session_manifest: [
+        {
+          sessionId: otherSession,
+          cloudAgentSessionId: 'workspace_66666666-6666-4666-8666-666666666666',
+          createdAt: at(DAY),
+        },
+      ],
+    });
+    mockGetSummaries.mockClear();
+
+    const rows = await readWorkspaceDirectory(scope, { gitUrl: `${GIT_URL}.git` });
+    expect(rows.map(row => row.worktreeId).sort()).toEqual([LEGACY_WORKTREE, WORKTREE].sort());
+    const requestedIds = mockGetSummaries.mock.calls.flatMap(call => call[1]);
+    expect(requestedIds).toContain(SESSION_1);
+    expect(requestedIds).not.toContain(otherSession);
+  });
+
+  it('ranks sidebar visibility by hydrated manifest activity past the registry timestamp', async () => {
+    const extraIds = Array.from({ length: 51 }, (_, index) => fixtureSessionId('stale', index));
+    await db.insert(cloud_agent_worktrees).values(
+      Array.from({ length: 51 }, (_, index) => ({
+        worktree_id: `worktree_stale_${index}`,
+        kilo_user_id: USER_ID,
+        git_url: `https://github.com/manifest-tests/stale-${index}`,
+        git_branch: `feature/stale-${index}`,
+        created_at: at(DAY + index * 60_000),
+        last_activity_at: at(DAY + index * 60_000),
+        session_manifest: [
+          {
+            sessionId: extraIds[index]!,
+            cloudAgentSessionId: `workspace_stale_${index}`,
+            createdAt: at(DAY + index * 60_000),
+          },
+        ],
+      }))
+    );
+    const targetSession = extraIds[50]!;
+    mockGetSummaries.mockImplementation(async (_scope, ids) => ({
+      ok: true,
+      value: ids.flatMap(id => {
+        if (id === targetSession) {
+          return [
+            summary(id, 'workspace_stale_50', {
+              title: 'Stale registry target',
+              createdAt: NOW - DAY - 50 * 60_000,
+              updatedAt: NOW - 1_000,
+              lastActivityAt: NOW - 1_000,
+            }),
+          ];
+        }
+        const found = summaries.get(id);
+        return found === undefined ? [] : [found];
+      }),
+    }));
+
+    const result = await listWorkspaceSummaries(scope, { limit: 100 });
+    expect(result.workspaces).toHaveLength(50);
+    expect(result.destinationTotals.ungrouped).toBe(53);
+    expect(result.truncated).toBe(true);
+    expect(result.workspaces.map(workspace => workspace.worktreeId)).toContain('worktree_stale_50');
+  });
+
+  it('does not stop activity-ordered search before a hydrated recent workspace', async () => {
+    const searchIds = Array.from({ length: 12 }, (_, index) => fixtureSessionId('act', index));
+    await db.insert(cloud_agent_worktrees).values(
+      Array.from({ length: 12 }, (_, index) => ({
+        worktree_id: `worktree_act_${index}`,
+        kilo_user_id: USER_ID,
+        git_url: `https://github.com/manifest-tests/act-${index}`,
+        git_branch: `feature/act-${index}`,
+        created_at: at(DAY + index * 60_000),
+        last_activity_at: at(DAY + index * 60_000),
+        session_manifest: [
+          {
+            sessionId: searchIds[index]!,
+            cloudAgentSessionId: `workspace_act_${index}`,
+            createdAt: at(DAY + index * 60_000),
+          },
+        ],
+      }))
+    );
+    mockGetSummaries.mockImplementation(async (_scope, ids) => ({
+      ok: true,
+      value: ids.flatMap(id => {
+        const found = summaries.get(id);
+        if (found) return [found];
+        if (id.startsWith('ses_act_')) {
+          const index = Number(id.slice('ses_act_'.length));
+          return [
+            summary(id, `workspace_act_${index}`, {
+              title: `chat act ${index}`,
+              createdAt: NOW - DAY - index * 60_000,
+              updatedAt: NOW - DAY - index * 60_000,
+              lastActivityAt: index === 11 ? NOW - 1_000 : NOW - DAY - index * 60_000,
+            }),
+          ];
+        }
+        return [];
+      }),
+    }));
+
+    const result = await listWorkspaceSummaries(scope, {
+      search: 'chat',
+      limit: 2,
+      sortMode: 'activity',
+    });
+    expect(result.workspaces.map(workspace => workspace.worktreeId)).toEqual([
+      'worktree_act_11',
+      WORKTREE,
+    ]);
+    expect(result.nextCursor).toBe(2);
+    expect(mockGetSummaries).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a manifest workspace out of the legacy family rows when its checkout is unfiltered', async () => {
+    const repo = 'https://github.com/manifest-tests/null-checkout';
+    const legacyWorktree = 'worktree_nullfam_legacy';
+    const manifestWorktree = 'worktree_nullfam_manifest';
+    const manifestSession = fixtureSessionId('nullfam', 0);
+    const legacySession = fixtureSessionId('nullfam', 1);
+    await db.insert(cloud_agent_worktrees).values([
+      {
+        worktree_id: legacyWorktree,
+        kilo_user_id: USER_ID,
+        git_url: repo,
+        git_branch: 'feature/legacybase',
+        created_at: at(DAY),
+        last_activity_at: at(DAY),
+      },
+      {
+        worktree_id: manifestWorktree,
+        kilo_user_id: USER_ID,
+        git_url: null,
+        git_branch: 'feature/legacybase',
+        created_at: at(2 * DAY),
+        last_activity_at: at(2 * DAY),
+        session_manifest: [
+          {
+            sessionId: manifestSession,
+            cloudAgentSessionId: 'workspace_nullfam_manifest',
+            createdAt: at(2 * DAY),
+          },
+        ],
+      },
+    ]);
+    await db.insert(github_branch_pull_requests).values({
+      git_url: repo,
+      git_branch: 'feature/child',
+      owned_by_user_id: USER_ID,
+      pr_url: `${repo}/pull/1`,
+      pr_number: 1,
+      pr_state: 'open',
+      pr_title: 'Null checkout child',
+      pr_base_ref: 'feature/legacybase',
+    });
+    await db.insert(cli_sessions_v2).values([
+      {
+        session_id: legacySession,
+        kilo_user_id: USER_ID,
+        version: 2,
+        title: 'chat legacy nullfam',
+        cloud_agent_session_id: 'workspace_nullfam_legacy',
+        cloud_agent_worktree_id: legacyWorktree,
+        created_on_platform: 'cloud-agent-web',
+        created_at: at(DAY),
+        updated_at: at(DAY),
+        last_activity_at: at(DAY),
+      },
+      {
+        session_id: manifestSession,
+        kilo_user_id: USER_ID,
+        version: 2,
+        title: 'chat manifest nullfam',
+        cloud_agent_session_id: 'workspace_nullfam_manifest',
+        cloud_agent_worktree_id: manifestWorktree,
+        git_url: repo,
+        git_branch: 'feature/legacybase',
+        created_on_platform: 'cloud-agent-web',
+        created_at: at(2 * DAY),
+        updated_at: at(2 * DAY),
+        last_activity_at: at(2 * DAY),
+      },
+    ]);
+
+    const result = await listWorkspaceSummaries(scope, {
+      search: 'chat',
+      gitUrl: repo,
+      limit: 100,
+    });
+    expect(result.workspaces.map(workspace => workspace.worktreeId)).toEqual([legacyWorktree]);
+    expect(result.destinationTotals).toEqual({ ungrouped: 1 });
+  });
+
+  it('hydrates search candidates in ordered batches until the page is filled', async () => {
+    await db.insert(cloud_agent_worktrees).values(
+      Array.from({ length: 30 }, (_, index) => ({
+        worktree_id: `worktree_search_${index}`,
+        kilo_user_id: USER_ID,
+        git_url: `https://github.com/manifest-tests/search-${index}`,
+        git_branch: `feature/search-${index}`,
+        created_at: at(DAY + index * 60_000),
+        session_manifest: [
+          {
+            sessionId: fixtureSessionId('search', index),
+            cloudAgentSessionId: `workspace_search_${index}`,
+            createdAt: at(DAY + index * 60_000),
+          },
+        ],
+      }))
+    );
+    mockGetSummaries.mockImplementation(async (_scope, ids) => ({
+      ok: true,
+      value: ids.flatMap(id => {
+        const found = summaries.get(id);
+        if (found) return [found];
+        if (id.startsWith('ses_search_')) {
+          const index = Number(id.slice('ses_search_'.length));
+          return [
+            summary(id, `workspace_search_${index}`, {
+              title: `Needle chat ${index}`,
+              createdAt: NOW - DAY - index * 60_000,
+              updatedAt: NOW - DAY - index * 60_000,
+              lastActivityAt: NOW - DAY - index * 60_000,
+            }),
+          ];
+        }
+        return [];
+      }),
+    }));
+
+    const result = await listWorkspaceSummaries(scope, { search: 'needle', limit: 5 });
+    expect(result.workspaces.map(workspace => workspace.worktreeId)).toEqual([
+      'worktree_search_0',
+      'worktree_search_1',
+      'worktree_search_2',
+      'worktree_search_3',
+      'worktree_search_4',
+    ]);
+    expect(result.nextCursor).toBe(5);
+    const requestedSearchIds = mockGetSummaries.mock.calls
+      .flatMap(call => call[1])
+      .filter(id => id.startsWith('ses_search_'));
+    expect(new Set(requestedSearchIds).size).toBe(6);
+  });
+
+  it('continues across search batches so a later matching workspace is not missed', async () => {
+    const matchingIndexes = new Set([1, 10, 19]);
+    await db.insert(cloud_agent_worktrees).values(
+      Array.from({ length: 20 }, (_, index) => ({
+        worktree_id: `worktree_sparse_${index}`,
+        kilo_user_id: USER_ID,
+        git_url: `https://github.com/manifest-tests/sparse-${index}`,
+        git_branch: `feature/sparse-${index}`,
+        created_at: at(DAY + index * 60_000),
+        session_manifest: [
+          {
+            sessionId: fixtureSessionId('sparse', index),
+            cloudAgentSessionId: `workspace_sparse_${index}`,
+            createdAt: at(DAY + index * 60_000),
+          },
+        ],
+      }))
+    );
+    mockGetSummaries.mockImplementation(async (_scope, ids) => ({
+      ok: true,
+      value: ids.flatMap(id => {
+        const found = summaries.get(id);
+        if (found) return [found];
+        if (id.startsWith('ses_sparse_')) {
+          const index = Number(id.slice('ses_sparse_'.length));
+          return [
+            summary(id, `workspace_sparse_${index}`, {
+              title: matchingIndexes.has(index) ? `Needle sparse ${index}` : `Unrelated ${index}`,
+              createdAt: NOW - DAY - index * 60_000,
+              updatedAt: NOW - DAY - index * 60_000,
+              lastActivityAt: NOW - DAY - index * 60_000,
+            }),
+          ];
+        }
+        return [];
+      }),
+    }));
+
+    const result = await listWorkspaceSummaries(scope, { search: 'needle', limit: 2 });
+    expect(result.workspaces.map(workspace => workspace.worktreeId)).toEqual([
+      'worktree_sparse_1',
+      'worktree_sparse_10',
+    ]);
+    expect(result.nextCursor).toBe(2);
   });
 });
 

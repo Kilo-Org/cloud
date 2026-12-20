@@ -111,7 +111,7 @@ describe('positive STS verification cache', () => {
     expect(subtleVerifyCount()).toBe(2);
   });
 
-  it('never caches failures or UTS tokens', async () => {
+  it('never caches failures and keeps the UTS cache separate', async () => {
     const wrongScope = await sign(h.sts, stsClaims({ scope: OTHER_SCOPE }));
     expect(await verifyToken(wrongScope)).toMatchObject({ ok: false, reason: 'scope_mismatch' });
     expect(await verifyToken(wrongScope)).toMatchObject({ ok: false, reason: 'scope_mismatch' });
@@ -123,7 +123,11 @@ describe('positive STS verification cache', () => {
     expect(await verifyUts()).toMatchObject({ ok: true });
     const afterFirstUts = subtleVerifyCount();
     expect(await verifyUts()).toMatchObject({ ok: true });
-    expect(subtleVerifyCount()).toBe(afterFirstUts + 1);
+    // The UTS verification has its own positive cache: a hit repeats no Ed25519 check.
+    expect(subtleVerifyCount()).toBe(afterFirstUts);
+    clearStsCache();
+    expect(await verifyUts()).toMatchObject({ ok: true });
+    expect(subtleVerifyCount()).toBe(afterFirstUts);
   });
 
   it('evicts the least recently used entry past the bounded capacity', async () => {

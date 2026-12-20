@@ -9,6 +9,18 @@ import {
 import type { MCPServerConfig } from './persistence/types.js';
 import type { MCPSecretValue } from './router/schemas.js';
 import { sessionAttachMcpServersSchema } from './shared/sandbox-control-protocol.js';
+import {
+  MAX_MCP_COMMAND_ARGS,
+  MAX_MCP_COMMAND_ARG_LENGTH,
+  MAX_MCP_ENV_OR_HEADER_KEY_LENGTH,
+  MAX_MCP_REMOTE_URL_LENGTH,
+  MAX_MCP_SECRET_VALUE_LENGTH,
+  MAX_MCP_SERVER_NAME_LENGTH,
+  MAX_MCP_TIMEOUT_MS,
+  MCP_ENTRY_COUNT_MESSAGE,
+  MCP_SERIALIZED_SIZE_MESSAGE,
+  MCP_SERVER_COUNT_MESSAGE,
+} from './shared/prepare-session-limits.js';
 import { decryptWithPrivateKey } from './utils/encryption.js';
 import { forEachWithConcurrency, openStoredEnvelope, type EnvelopeKeys } from './kms-envelope.js';
 
@@ -66,10 +78,6 @@ export class McpAttachValidationError extends Error {
 }
 
 const INVALID_MCP_PAYLOAD = 'Invalid session.attach payload';
-const MCP_SERVER_COUNT_MESSAGE = 'A session can have at most 20 MCP servers';
-const MCP_ENTRY_COUNT_MESSAGE =
-  'An MCP server can have at most 50 environment variables or headers';
-const MCP_SERIALIZED_SIZE_MESSAGE = 'Serialized MCP configuration exceeds the 80 KiB limit';
 export const MAX_MCP_VALIDATION_MESSAGE_LENGTH = 512;
 
 type ValidationIssue = {
@@ -112,35 +120,39 @@ export function sessionAttachMcpValidationReason(
       issue.path.length === 2 &&
       (issue.code === 'too_small' || issue.code === 'too_big' || issue.code === 'invalid_key')
     ) {
-      return 'MCP server names must be between 1 and 100 characters';
+      return `MCP server names must be between 1 and ${MAX_MCP_SERVER_NAME_LENGTH} characters`;
     }
 
     if (field === 'timeout') {
-      return 'MCP server timeout must be a positive integer no greater than 3600000 ms';
+      return `MCP server timeout must be a positive integer no greater than ${MAX_MCP_TIMEOUT_MS} ms`;
     }
 
     if (field === 'command' && (issue.code === 'too_small' || issue.code === 'too_big')) {
       return issue.path.length === 3
-        ? 'MCP server commands must contain between 1 and 50 arguments'
-        : 'MCP server command arguments must not exceed 8192 characters';
+        ? `MCP server commands must contain between 1 and ${MAX_MCP_COMMAND_ARGS} arguments`
+        : `MCP server command arguments must not exceed ${MAX_MCP_COMMAND_ARG_LENGTH} characters`;
     }
 
     if (field === 'url' && issue.code === 'too_big')
-      return 'MCP server URLs must not exceed 4096 characters';
+      return `MCP server URLs must not exceed ${MAX_MCP_REMOTE_URL_LENGTH} characters`;
 
     if (field !== 'headers' && field !== 'environment') continue;
     if (issue.path.length === 3 && issue.message === MCP_ENTRY_COUNT_MESSAGE)
       return MCP_ENTRY_COUNT_MESSAGE;
 
     const maximum = issueMaximum(issue);
-    if (issue.code === 'invalid_key' || maximum === 256 || issue.code === 'too_small')
+    if (
+      issue.code === 'invalid_key' ||
+      maximum === MAX_MCP_ENV_OR_HEADER_KEY_LENGTH ||
+      issue.code === 'too_small'
+    )
       return field === 'headers'
-        ? 'MCP server header names must be between 1 and 256 characters'
-        : 'MCP server environment variable names must be between 1 and 256 characters';
-    if (maximum === 8192)
+        ? `MCP server header names must be between 1 and ${MAX_MCP_ENV_OR_HEADER_KEY_LENGTH} characters`
+        : `MCP server environment variable names must be between 1 and ${MAX_MCP_ENV_OR_HEADER_KEY_LENGTH} characters`;
+    if (maximum === MAX_MCP_SECRET_VALUE_LENGTH)
       return field === 'headers'
-        ? 'MCP server header values must not exceed 8192 characters'
-        : 'MCP server environment variable values must not exceed 8192 characters';
+        ? `MCP server header values must not exceed ${MAX_MCP_SECRET_VALUE_LENGTH} characters`
+        : `MCP server environment variable values must not exceed ${MAX_MCP_SECRET_VALUE_LENGTH} characters`;
   }
 }
 

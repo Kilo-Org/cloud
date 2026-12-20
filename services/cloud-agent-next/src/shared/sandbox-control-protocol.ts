@@ -10,6 +10,10 @@ import {
   MAX_MCP_SECRET_VALUE_LENGTH,
   MAX_MCP_SERVERS,
   MAX_MCP_SERVER_NAME_LENGTH,
+  MAX_MCP_TIMEOUT_MS,
+  MCP_ENTRY_COUNT_MESSAGE,
+  MCP_SERIALIZED_SIZE_MESSAGE,
+  MCP_SERVER_COUNT_MESSAGE,
 } from './prepare-session-limits.js';
 import {
   findReservedEnvVarName,
@@ -126,7 +130,7 @@ const sessionAttachMcpValueSchema = z.string().max(MAX_MCP_SECRET_VALUE_LENGTH);
 const sessionAttachMcpValuesSchema = z
   .record(z.string().min(1).max(MAX_MCP_ENV_OR_HEADER_KEY_LENGTH), sessionAttachMcpValueSchema)
   .refine(values => Object.keys(values).length <= MAX_MCP_ENV_OR_HEADERS_PER_SERVER, {
-    message: `An MCP server can have at most ${MAX_MCP_ENV_OR_HEADERS_PER_SERVER} environment variables or headers`,
+    message: MCP_ENTRY_COUNT_MESSAGE,
   });
 const sessionAttachMcpServerSchema = z.discriminatedUnion('type', [
   z
@@ -135,7 +139,7 @@ const sessionAttachMcpServerSchema = z.discriminatedUnion('type', [
       command: z.array(z.string().max(MAX_MCP_COMMAND_ARG_LENGTH)).min(1).max(MAX_MCP_COMMAND_ARGS),
       environment: sessionAttachMcpValuesSchema.optional(),
       enabled: z.boolean().optional(),
-      timeout: z.number().int().positive().max(3_600_000).optional(),
+      timeout: z.number().int().positive().max(MAX_MCP_TIMEOUT_MS).optional(),
     })
     .strict(),
   z
@@ -144,19 +148,19 @@ const sessionAttachMcpServerSchema = z.discriminatedUnion('type', [
       url: z.string().url().max(MAX_MCP_REMOTE_URL_LENGTH),
       headers: sessionAttachMcpValuesSchema.optional(),
       enabled: z.boolean().optional(),
-      timeout: z.number().int().positive().max(3_600_000).optional(),
+      timeout: z.number().int().positive().max(MAX_MCP_TIMEOUT_MS).optional(),
     })
     .strict(),
 ]);
 export const sessionAttachMcpServersSchema = z
   .record(z.string().min(1).max(MAX_MCP_SERVER_NAME_LENGTH), sessionAttachMcpServerSchema)
   .refine(servers => Object.keys(servers).length <= MAX_MCP_SERVERS, {
-    message: `A session can have at most ${MAX_MCP_SERVERS} MCP servers`,
+    message: MCP_SERVER_COUNT_MESSAGE,
   })
   .refine(
     servers =>
       new TextEncoder().encode(JSON.stringify(servers)).byteLength <= MAX_MCP_PLAINTEXT_BYTES,
-    { message: 'Serialized MCP configuration exceeds the 80 KiB limit' }
+    { message: MCP_SERIALIZED_SIZE_MESSAGE }
   );
 
 /**

@@ -17,6 +17,7 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { sealedInventoryColumns } from '@/tests/helpers/coding-plan-inventory.helper';
 import { getBalanceForUser } from '@kilocode/web-shared/lib/user/balance';
+import { reconcileCreditExpirationsInTransaction } from '@kilocode/db/credit-expiration';
 import {
   byok_api_keys,
   coding_plan_key_inventory,
@@ -29,6 +30,15 @@ import {
 jest.mock('@kilocode/web-shared/lib/autoTopUp', () => ({
   maybePerformAutoTopUp: jest.fn(async () => undefined),
 }));
+jest.mock('@kilocode/db/credit-expiration', () => {
+  const actual = jest.requireActual('@kilocode/db/credit-expiration');
+  return {
+    ...actual,
+    reconcileCreditExpirationsInTransaction: jest.fn((...args: unknown[]) =>
+      actual.reconcileCreditExpirationsInTransaction(...args)
+    ),
+  };
+});
 const MAX_PLAN_ID = 'minimax-token-plan-max';
 const ADMIN_USER_ID = 'admin-user-id';
 const BYTEPLUS_PLAN_ID = 'byteplus-coding-plan-team-lite';
@@ -124,6 +134,7 @@ useFakeByokKms();
 
 afterEach(async () => {
   jest.mocked(maybePerformAutoTopUp).mockClear();
+  jest.mocked(reconcileCreditExpirationsInTransaction).mockClear();
   await db.delete(coding_plan_terms);
   await db.delete(coding_plan_subscriptions);
   await db.delete(byok_api_keys);
@@ -133,6 +144,60 @@ afterEach(async () => {
 });
 
 describe('Coding Plan billing lifecycle cron', () => {
+  it('processes due renewals for distinct users concurrently', async () => {
+    const first = await createSubscription(COST_MICRODOLLARS * 2);
+    const second = await createSubscription(COST_MICRODOLLARS * 2);
+    let activeTransactions = 0;
+    let peakActiveTransactions = 0;
+    const originalTransaction = db.transaction.bind(db);
+    const wrappedDatabase = new Proxy(db, {
+      get(target, property, receiver) {
+        if (property === 'transaction') {
+          return async (...args: Parameters<typeof originalTransaction>) => {
+            activeTransactions++;
+            peakActiveTransactions = Math.max(peakActiveTransactions, activeTransactions);
+            try {
+              await new Promise(resolve => setTimeout(resolve, 25));
+              return await originalTransaction(...args);
+            } finally {
+              activeTransactions--;
+            }
+          };
+        }
+        const value = Reflect.get(target, property, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+
+    const summary = await runCodingPlanBillingLifecycleCron(wrappedDatabase);
+
+    expect(summary.renewals).toBe(2);
+    expect(peakActiveTransactions).toBeGreaterThanOrEqual(2);
+    const renewed = await db
+      .select({ id: coding_plan_subscriptions.id })
+      .from(coding_plan_subscriptions)
+      .where(eq(coding_plan_subscriptions.status, 'active'));
+    expect(renewed.map(row => row.id).sort()).toEqual(
+      [first.subscriptionId, second.subscriptionId].sort()
+    );
+  });
+
+  it('checks credit expirations only when due during renewal', async () => {
+    const { user, subscriptionId } = await createSubscription(COST_MICRODOLLARS * 2);
+    jest.mocked(reconcileCreditExpirationsInTransaction).mockClear();
+
+    await expect(
+      processCodingPlanRenewal(db, subscriptionId, user.id, new Date().toISOString())
+    ).resolves.toBe('renewed');
+
+    expect(reconcileCreditExpirationsInTransaction).toHaveBeenCalledWith(
+      { type: 'user', id: user.id },
+      expect.anything(),
+      expect.any(Date),
+      { onlyIfDue: true }
+    );
+  });
+
   it('renews atomically with a charged term and retains assigned access', async () => {
     const { subscriptionId } = await createSubscription(COST_MICRODOLLARS * 2);
 

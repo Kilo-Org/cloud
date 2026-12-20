@@ -364,7 +364,7 @@ aws ec2 release-address --region us-east-1 --allocation-id eipalloc-0123456789ab
     --region us-east-1 \
     --stack-name github-egress \
     --template-body file://services/github-egress/deploy/aws/template.egress.json \
-    --use-previous-template false \
+    --no-use-previous-template \
     --capabilities CAPABILITY_IAM \
     --parameters \
       ParameterKey=AmiId,UsePreviousValue=true \

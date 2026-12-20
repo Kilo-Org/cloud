@@ -22,6 +22,7 @@ import {
 } from '../../src/notices/store';
 import { readSecurityView } from '../../src/notices/security-view';
 import { recordBrowserSignIn, recordDeviceSignIn } from '../../src/notices/sign-in';
+import { openBrowserSession } from '../../src/signin/identity-settlement';
 import {
   TestDatabase,
   insertAccount,
@@ -418,6 +419,35 @@ describe('sign-in recording and new-device-and-network detection', () => {
       city: BERLIN.city ?? null,
     });
     expect(await signIns(accountId)).toHaveLength(50);
+  });
+
+  it('prunes browser sign-ins as the app login at the 50-row cap', async () => {
+    const { accountId, home } = await accountWithBaseline();
+    for (let index = 0; index < 49; index += 1) await deviceSignIn(owner, accountId, home, BERLIN);
+    expect(await signIns(accountId)).toHaveLength(50);
+    const session = await openBrowserSession(
+      createUtsDb(app),
+      {
+        environment: 'development',
+        network: {
+          userAgent: 'Mozilla/5.0 (Macintosh) Firefox/140.0',
+          clientIp: BERLIN.ip,
+          asn: BERLIN.asn,
+          country: BERLIN.country ?? null,
+          city: BERLIN.city ?? null,
+        },
+        sessionTokenHash: randomHash(),
+      },
+      accountId,
+      'email_code',
+      {}
+    );
+    expect(
+      await owner.query('SELECT 1 FROM uts.browser_sessions WHERE id = $1', [session.id])
+    ).toMatchObject({ rowCount: 1 });
+    const rows = await signIns(accountId);
+    expect(rows).toHaveLength(50);
+    expect(rows.at(-1)?.session_kind).toBe('browser');
   });
 
   it('does not let the app login backdate a sign-in record', async () => {

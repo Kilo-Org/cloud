@@ -88,6 +88,36 @@ function fakeDb(
   return { db: createUtsDb(client as unknown as pg.Client), queries };
 }
 
+/**
+ * Extracts one CTE body by balanced parentheses, so an assertion about a gate cannot match a
+ * later CTE's gate instead.
+ */
+function cteBody(text: string, name: string): string {
+  const match = new RegExp(`\\b${name}\\s+as\\s*\\(`, 'i').exec(text);
+  expect(match).not.toBeNull();
+  const start = match!.index + match![0].length;
+  let depth = 0;
+  for (let index = start; index < text.length; index += 1) {
+    const char = text[index];
+    if (char === "'") {
+      index += 1;
+      while (index < text.length) {
+        if (text[index] === "'") {
+          if (text[index + 1] !== "'") break;
+          index += 1;
+        }
+        index += 1;
+      }
+    } else if (char === '(') {
+      depth += 1;
+    } else if (char === ')') {
+      if (depth === 0) return text.slice(start, index);
+      depth -= 1;
+    }
+  }
+  throw new Error(`unterminated CTE ${name}`);
+}
+
 const sessionInput: {
   environment: 'development' | 'production';
   network: typeof NETWORK;
@@ -99,13 +129,13 @@ const sessionInput: {
 };
 
 describe('openBrowserSession', () => {
-  it('creates the session and its history, pruning, and audit in one statement', async () => {
+  it('creates the session, history, and audit, then prunes in a separate statement', async () => {
     const { db, queries } = fakeDb();
 
     const session = await openBrowserSession(db, sessionInput, ACCOUNT, 'email_code', {});
 
     expect(session.id).toBe(SESSION);
-    expect(queries).toHaveLength(1);
+    expect(queries).toHaveLength(2);
     const create = queries[0].text;
     expect(create).toMatch(/with inserted_session as/i);
     expect(create).toMatch(/insert into\s+(?:"uts"\.)?"browser_sessions"/i);
@@ -117,9 +147,9 @@ describe('openBrowserSession', () => {
     expect(create).toMatch(/known_network as/i);
     expect(create).toMatch(/new_notice as/i);
     expect(create).toMatch(/inserted_sign_in as/i);
-    expect(create).toMatch(/pruned_sign_ins as/i);
     expect(create).toMatch(/inserted_audit as/i);
-    expect(create).toMatch(/offset 49/i);
+    expect(create).not.toMatch(/pruned_sign_ins/i);
+    expect(create).not.toMatch(/delete from/i);
     expect(create).toMatch(/jsonb_set\([^)]*'\{data,attributes,sessionId\}'/i);
     expect(queries.some(query => /subject_cutoff/i.test(query.text))).toBe(false);
     expect(
@@ -128,6 +158,9 @@ describe('openBrowserSession', () => {
           /^\s*select\b/i.test(query.text) && /from\s+(?:"uts"\.)?"accounts"/i.test(query.text)
       )
     ).toBe(false);
+    expect(queries[1].text).toMatch(/delete from\s+(?:"uts"\.)?"sign_ins"/i);
+    expect(queries[1].text).toMatch(/order by signed_in_at desc, id desc offset 50/i);
+    expect(queries[1].values).toContain(ACCOUNT);
   });
 
   it('gates every data-modifying CTE on inserted_session when the account is revoked', async () => {
@@ -140,13 +173,11 @@ describe('openBrowserSession', () => {
     const create = queries[0].text;
     expect(create).toMatch(/insert into\s+(?:"uts"\.)?"browser_sessions"/i);
     expect(create).toMatch(/not exists/i);
-    expect(create).toMatch(/known_network as \([\s\S]*?cross join inserted_session/i);
-    expect(create).toMatch(/new_notice as \([\s\S]*?exists \(select 1 from inserted_session\)/i);
-    expect(create).toMatch(/inserted_sign_in as \([\s\S]*?cross join inserted_session/i);
-    expect(create).toMatch(
-      /pruned_sign_ins as \([\s\S]*?exists \(select 1 from inserted_session\)/i
-    );
-    expect(create).toMatch(/inserted_audit as \([\s\S]*?from inserted_session/i);
+    expect(cteBody(create, 'known_network')).toMatch(/cross join inserted_session/i);
+    expect(cteBody(create, 'new_notice')).toMatch(/exists \(select 1 from inserted_session\)/i);
+    expect(cteBody(create, 'inserted_sign_in')).toMatch(/cross join inserted_session/i);
+    expect(cteBody(create, 'inserted_audit')).toMatch(/from inserted_session/i);
+    expect(create).not.toMatch(/pruned_sign_ins/i);
     expect(create).not.toMatch(/touched_method/i);
   });
 });
@@ -175,7 +206,7 @@ describe('signInWithMethod', () => {
 
     await expect(settle(db)).resolves.toMatchObject({ outcome: 'signed_in' });
 
-    expect(queries).toHaveLength(2);
+    expect(queries).toHaveLength(3);
     const locked = queries[0];
     expect(locked.text).toMatch(/for no key update/i);
     expect(locked.text).toMatch(
@@ -192,14 +223,13 @@ describe('signInWithMethod', () => {
 
     await expect(settle(db)).resolves.toMatchObject({ outcome: 'signed_in' });
 
-    expect(queries).toHaveLength(2);
+    expect(queries).toHaveLength(3);
     const settledQuery = queries[1];
     expect(settledQuery.text).toMatch(/touched_method as/i);
-    expect(settledQuery.text).toMatch(/update\s+(?:"uts"\.)?"sign_in_methods"/i);
-    expect(settledQuery.text).toMatch(/set "last_used_at" = now\(\)/i);
-    expect(settledQuery.text).toMatch(
-      /touched_method as \([\s\S]*?exists \(select 1 from inserted_session\)/i
-    );
+    const touchedMethod = cteBody(settledQuery.text, 'touched_method');
+    expect(touchedMethod).toMatch(/update\s+(?:"uts"\.)?"sign_in_methods"/i);
+    expect(touchedMethod).toMatch(/set "last_used_at" = now\(\)/i);
+    expect(touchedMethod).toMatch(/exists \(select 1 from inserted_session\)/i);
     expect(settledQuery.values).toContain(METHOD);
     expect(queries.some(query => /^\s*update\b/i.test(query.text))).toBe(false);
   });

@@ -98,6 +98,15 @@ async function recordSignIn(tx: UtsDb, input: SignIn): Promise<void> {
     )
     SELECT 1 FROM inserted_sign_in
   `);
+  await pruneSignIns(tx, accountId);
+}
+
+/**
+ * Deletes sign-ins of `accountId` beyond its newest 50. Runs as its own statement after the
+ * inserting statement: `sign_ins_guard_retention` evaluates against the statement snapshot, so it
+ * must see the newly inserted row to allow pruning the oldest one at the cap.
+ */
+export async function pruneSignIns(tx: UtsDb, accountId: string): Promise<void> {
   await tx.execute(sql`
     DELETE FROM ${signIns} WHERE id IN (
       SELECT id FROM ${signIns} WHERE account_id = ${accountId}
@@ -128,8 +137,8 @@ export type BrowserSignInHistory = Pick<
 /**
  * Composable CTE definitions recording a browser sign-in into the statement that inserts the
  * `inserted_session` browser session. Every write is gated on `inserted_session`, so a session
- * the insert refused performs no history, notice, or network writes. Pruning keeps the pre-
- * statement snapshot's first 49 sign-ins, which together with the new sign-in retains at most 50.
+ * the insert refused performs no history, notice, or network writes. Callers prune sign-ins in a
+ * separate statement afterwards (`pruneSignIns`), so the retention trigger sees the new row.
  */
 export function browserSignInHistoryCtes(input: BrowserSignInHistory): SQL {
   const { accountId, userAgent, clientIp, asn, country, city } = input;
@@ -193,16 +202,6 @@ export function browserSignInHistoryCtes(input: BrowserSignInHistory): SQL {
         true, network_new.fresh, (SELECT id FROM new_notice)
       FROM network_new
       CROSS JOIN inserted_session
-      RETURNING 1
-    ),
-    pruned_sign_ins AS (
-      DELETE FROM ${signIns}
-      WHERE account_id = ${accountId}
-        AND EXISTS (SELECT 1 FROM inserted_session)
-        AND id IN (
-          SELECT id FROM ${signIns} WHERE account_id = ${accountId}
-          ORDER BY signed_in_at DESC, id DESC OFFSET 49
-        )
       RETURNING 1
     )`;
 }

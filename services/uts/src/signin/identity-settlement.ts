@@ -12,7 +12,7 @@ import {
   signInPendingSignups,
 } from '../db/schema';
 import { auditInsertRow } from '../audit/write';
-import { browserSignInHistoryCtes } from '../notices/sign-in';
+import { browserSignInHistoryCtes, pruneSignIns } from '../notices/sign-in';
 import type { OrgAuthority, SsoAuthority } from '../sso-authority/ports';
 import { proofMatches, ssoAuthorityForDomain } from '../sso-authority/ports';
 import { mailboxDomain } from '../subjects/credential-authority';
@@ -351,6 +351,7 @@ export async function openBrowserSession(
     select id, auth_time from inserted_session
   `);
   if (rows[0] === undefined) throw authorityUnavailable();
+  await pruneSignIns(tx, accountId);
   return { id: rows[0].id, authTime: new Date(rows[0].auth_time) };
 }
 

@@ -71,6 +71,7 @@ pnpm --filter github-app-relay typecheck
 pnpm --filter github-app-relay lint
 pnpm --filter github-app-relay test
 pnpm --filter github-app-relay build   # dist/server.mjs, the one file the host runs
+bash services/github-app-relay/test/caddy.sh  # Linux amd64, requires network and jq
 ```
 
 ## Deploy
@@ -78,9 +79,16 @@ pnpm --filter github-app-relay build   # dist/server.mjs, the one file the host 
 The host is the e2-micro VM `github-relay` in project `kilocode`, zone `us-central1-a`, with
 reserved regional static IP `136.119.16.41` (`migration-proxy-github-relay`, `us-central1`,
 Premium tier) on the Kilo-Org GitHub IP allow list. Debian 12, no service account, Shielded VM,
-OS Login. Caddy terminates TLS on 443 via Let's Encrypt TLS-ALPN-01; the relay listens on
+OS Login. Caddy serves TLS 1.3 on 443 with X25519MLKEM768 or P-384 key exchange and two-year
+HSTS including subdomains. It obtains a P-384 certificate via Let's Encrypt TLS-ALPN-01 in a
+separate store, preserving the previous certificate for rollback. The relay listens on
 `127.0.0.1:8080` under systemd `github-app-relay.service` with `DynamicUser`. The host holds no
 secret.
+
+Set instance metadata `startup-script` to `deploy/startup.sh` on provisioning and whenever the
+pins change. Deploy also installs the SHA-512-verified upstream Caddy binary on existing hosts
+before validation. It restarts Caddy when the binary or configuration changes. Allow time for
+certificate issuance on the first deploy.
 
 1. **DNS.** `github-app-relay.kiloapps.io A 136.119.16.41` (DNS-only / grey cloud) in the
    `kiloapps.io` Cloudflare zone so Caddy terminates TLS directly. The legacy

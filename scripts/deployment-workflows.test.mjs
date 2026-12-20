@@ -7150,6 +7150,7 @@ test('services/github-app-relay/deploy/deploy.sh verifies artifacts, retires leg
     mkdirSync(join(relayDir, 'deploy'), { recursive: true });
     writeFileSync(join(relayDir, 'dist', 'server.mjs'), 'console.log("relay");\n');
     writeFileSync(join(relayDir, 'deploy', 'Caddyfile'), 'github-app-relay.kiloapps.io {}\n');
+    writeFileSync(join(relayDir, 'deploy', 'startup.sh'), '[[ $1 == --prepare-caddy ]]\n');
     writeFileSync(
       join(relayDir, 'deploy', 'github-app-relay.service'),
       '[Unit]\nDescription=relay\n'
@@ -7247,6 +7248,7 @@ test('services/github-app-relay/deploy/deploy.sh preserves legacy github-relay.s
     mkdirSync(join(relayDir, 'deploy'), { recursive: true });
     writeFileSync(join(relayDir, 'dist', 'server.mjs'), 'console.log("app-relay-v1");\n');
     writeFileSync(join(relayDir, 'deploy', 'Caddyfile'), 'github-app-relay.kiloapps.io {}\n');
+    writeFileSync(join(relayDir, 'deploy', 'startup.sh'), '[[ $1 == --prepare-caddy ]]\n');
     writeFileSync(
       join(relayDir, 'deploy', 'github-app-relay.service'),
       '[Unit]\nDescription=github-app-relay\n'
@@ -7283,6 +7285,7 @@ set -euo pipefail
 cmd="$1"; shift
 case "$cmd" in
   daemon-reload) exit 0 ;;
+  show) echo 0 ;;
   is-active)
     [[ "$1" == "--quiet" ]] && shift
     test -f "$VM_STATE_DIR/active-$1"

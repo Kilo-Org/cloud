@@ -128,7 +128,8 @@ SERVER_FILE="$RELAY_DIR/dist/server.mjs"
 CADDY_FILE="$RELAY_DIR/deploy/Caddyfile"
 UNIT_FILE="$RELAY_DIR/deploy/github-app-relay.service"
 
-for artifact in "$SERVER_FILE" "$CADDY_FILE" "$UNIT_FILE"; do
+STARTUP_FILE="$RELAY_DIR/deploy/startup.sh"
+for artifact in "$SERVER_FILE" "$CADDY_FILE" "$UNIT_FILE" "$STARTUP_FILE"; do
   if [[ ! -s "$artifact" ]]; then
     echo "::error::Missing or empty deploy artifact: $artifact" >&2
     exit 1
@@ -151,6 +152,7 @@ SUMS="$(
   hash_file "$SERVER_FILE" "server.mjs"
   hash_file "$CADDY_FILE" "Caddyfile"
   hash_file "$UNIT_FILE" "github-app-relay.service"
+  hash_file "$STARTUP_FILE" "startup.sh"
 )"
 
 echo "Deploy artifact SHA-256 checksums:"
@@ -164,6 +166,7 @@ gcloud_scp \
   "$SERVER_FILE" \
   "$CADDY_FILE" \
   "$UNIT_FILE" \
+  "$STARTUP_FILE" \
   "${RELAY_GCP_INSTANCE}:${REMOTE_STAGE}/"
 
 REMOTE_APPLY_SCRIPT=$(cat <<EOF
@@ -185,8 +188,14 @@ trap cleanup_stage EXIT
 cd "\$STAGE_DIR"
 sha256sum --check --strict -
 
-if command -v caddy >/dev/null 2>&1; then
-  caddy validate --config Caddyfile --adapter caddyfile >/dev/null
+sudo bash startup.sh --prepare-caddy
+caddy validate --config Caddyfile --adapter caddyfile >/dev/null
+
+# Reload cannot replace a running binary or evict the previous leaf from memory.
+caddy_action=reload
+pid="\$(systemctl show -p MainPID --value caddy)"
+if ! sudo test "/proc/\$pid/exe" -ef /usr/local/bin/caddy || ! cmp -s Caddyfile "\$CADDY_DIR/Caddyfile"; then
+  caddy_action=restart
 fi
 
 sudo install -d -m 0755 "\$OPT_DIR"
@@ -238,7 +247,7 @@ rollback() {
     sudo mv -f "\${SYSTEMD_DIR}/github-app-relay.service.rollback" "\${SYSTEMD_DIR}/github-app-relay.service"
     sudo systemctl daemon-reload || true
     sudo systemctl restart github-app-relay || true
-    sudo systemctl reload caddy || sudo systemctl restart caddy || true
+    sudo systemctl restart caddy || true
     if check_loopback_health github-app-relay; then
       echo "Rollback succeeded: previous github-app-relay is healthy on 127.0.0.1:8080/healthz." >&2
     else
@@ -251,7 +260,7 @@ rollback() {
     sudo mv -f "\${LEGACY_UNIT}.rollback" "\$LEGACY_UNIT"
     sudo systemctl daemon-reload || true
     sudo systemctl enable --now github-relay || true
-    sudo systemctl reload caddy || sudo systemctl restart caddy || true
+    sudo systemctl restart caddy || true
     if check_loopback_health github-relay; then
       echo "Cutover rollback succeeded: legacy github-relay restored on 127.0.0.1:8080/healthz." >&2
     else
@@ -275,7 +284,7 @@ if ! {
   (if sudo test -f "\$LEGACY_UNIT"; then sudo systemctl disable --now github-relay; fi) &&
   sudo systemctl enable github-app-relay &&
   sudo systemctl restart github-app-relay &&
-  (sudo systemctl reload caddy || sudo systemctl restart caddy) &&
+  sudo systemctl "\$caddy_action" caddy &&
   check_loopback_health github-app-relay
 }; then
   rollback
@@ -323,7 +332,7 @@ else
   echo "::error::No previous artifact or legacy unit found to roll back to." >&2
   exit 1
 fi
-sudo systemctl reload caddy || sudo systemctl restart caddy
+sudo systemctl restart caddy
 for attempt in \$(seq 1 "\$ATTEMPTS"); do
   body="\$(curl -fsS --max-time 3 http://127.0.0.1:8080/healthz 2>/dev/null || true)"
   if [[ "\$body" == "ok" ]] && sudo systemctl is-active --quiet "\$target_unit"; then
@@ -362,8 +371,8 @@ EOF
 echo "Checking external HTTPS health (${RELAY_HEALTH_URL}) and refusal (${RELAY_REFUSAL_URL})..."
 external_ok=false
 for attempt in $(seq 1 "$RELAY_EXTERNAL_HEALTH_ATTEMPTS"); do
-  health_body="$("$CURL_BIN" -fsS --max-time 10 "$RELAY_HEALTH_URL" 2>/dev/null || true)"
-  refusal_code="$("$CURL_BIN" -sS --max-time 10 -o /dev/null -w '%{http_code}' "$RELAY_REFUSAL_URL" 2>/dev/null || true)"
+  health_body="$("$CURL_BIN" -fsS --tlsv1.3 --max-time 10 "$RELAY_HEALTH_URL" 2>/dev/null || true)"
+  refusal_code="$("$CURL_BIN" -sS --tlsv1.3 --max-time 10 -o /dev/null -w '%{http_code}' "$RELAY_REFUSAL_URL" 2>/dev/null || true)"
   if [[ "$health_body" == "ok" && "$refusal_code" == "403" ]]; then
     external_ok=true
     break

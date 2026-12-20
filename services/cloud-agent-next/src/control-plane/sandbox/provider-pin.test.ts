@@ -78,3 +78,35 @@ describe('isolated repository provider pin', () => {
     await expect(readProviderPin(db, sandboxId)).rejects.toThrow('invalid or unsupported');
   });
 });
+
+describe('egress provider pin eligibility', () => {
+  it.each([
+    { egressMode: 'allowlist' as const, egressAllowlist: ['example.com'] },
+    { egressAudit: true },
+  ])('accepts a legacy isolated egress pin and re-validates it on read: %j', async policy => {
+    const pin = pinFromInput({ sandboxId, env }, { provider: 'cloudflare-containers', ...policy });
+    vi.mocked(readProviderPinJson).mockResolvedValueOnce(JSON.stringify(pin));
+    await expect(readProviderPin(db, sandboxId)).resolves.toMatchObject(pin);
+  });
+
+  it.each([
+    {
+      sandboxId: `sbx-${'a'.repeat(48)}`,
+      input: { sandboxKind: 'code-review' as const, egressAudit: true },
+    },
+    {
+      sandboxId: `usr-${'b'.repeat(48)}`,
+      input: { egressMode: 'allowlist' as const, egressAllowlist: ['example.com'] },
+    },
+    {
+      sandboxId,
+      input: {
+        provider: 'cloudflare' as const,
+        egressMode: 'allowlist' as const,
+        egressAllowlist: ['example.com'],
+      },
+    },
+  ])('rejects an egress request on a non-isolated placement: %j', ({ sandboxId: key, input }) => {
+    expect(() => pinFromInput({ sandboxId: key, env }, input)).toThrow('invalid or unsupported');
+  });
+});

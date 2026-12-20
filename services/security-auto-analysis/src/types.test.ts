@@ -1,9 +1,51 @@
 import { describe, expect, it } from 'vitest';
 import {
+  AUTO_ANALYSIS_FAILURE_CODES,
+  AutoAnalysisFailureCodeSchema,
   AutoAnalysisOwnerMessageSchema,
   DEFAULT_SECURITY_AGENT_CONFIG,
   resolveSecurityAgentModels,
 } from './types.js';
+import type { SecurityFindingAnalysis } from './types.js';
+
+describe('AutoAnalysisFailureCodeSchema', () => {
+  const expectedCodes = [
+    'NETWORK_TIMEOUT',
+    'UPSTREAM_5XX',
+    'TEMP_TOKEN_FAILURE',
+    'START_CALL_AMBIGUOUS',
+    'REQUEUE_TEMPORARY_PRECONDITION',
+    'ACTOR_RESOLUTION_FAILED',
+    'GITHUB_TOKEN_UNAVAILABLE',
+    'INVALID_CONFIG',
+    'MISSING_OWNERSHIP',
+    'PERMISSION_DENIED_PERMANENT',
+    'UNSUPPORTED_SEVERITY',
+    'INSUFFICIENT_CREDITS',
+    'STATE_GUARD_REJECTED',
+    'SKIPPED_ALREADY_IN_PROGRESS',
+    'SKIPPED_NO_LONGER_ELIGIBLE',
+    'REOPEN_LOOP_GUARD',
+    'RUN_LOST',
+  ];
+
+  it('accepts the shared ordered failure codes and rejects unknown codes', () => {
+    expect([...AUTO_ANALYSIS_FAILURE_CODES]).toEqual(expectedCodes);
+    expect(AutoAnalysisFailureCodeSchema.options).toEqual(expectedCodes);
+    for (const code of expectedCodes) {
+      expect(AutoAnalysisFailureCodeSchema.parse(code)).toBe(code);
+    }
+    expect(AutoAnalysisFailureCodeSchema.safeParse('UNKNOWN_CODE').success).toBe(false);
+  });
+
+  it('keeps the stored analysis contract compatible with the shared JSONB type', () => {
+    const analysis: SecurityFindingAnalysis = {
+      analyzedAt: '2026-02-26T00:00:00.000Z',
+      manualTriageCommandId: 'cmd_123',
+    };
+    expect(analysis.manualTriageCommandId).toBe('cmd_123');
+  });
+});
 
 describe('AutoAnalysisOwnerMessageSchema', () => {
   it('accepts valid owner messages', () => {

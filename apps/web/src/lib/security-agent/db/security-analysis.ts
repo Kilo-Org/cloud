@@ -13,6 +13,7 @@ import {
   SecurityAuditLogAction,
   SecurityFindingAuditSourceContext,
 } from '@kilocode/db/schema-types';
+import type { AutoAnalysisFailureCode } from '@kilocode/db/schema-types';
 import {
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
   deriveSecurityFindingAuditEventKey,
@@ -48,6 +49,7 @@ import {
   SECURITY_ANALYSIS_OWNER_CAP,
 } from '../core/constants';
 
+export type { AutoAnalysisFailureCode };
 export { AUTO_ANALYSIS_MAX_ATTEMPTS, AUTO_ANALYSIS_OWNER_CAP, SECURITY_ANALYSIS_OWNER_CAP };
 
 type Owner = { type: 'org'; id: string } | { type: 'user'; id: string };
@@ -87,25 +89,6 @@ function toAuditFinding(finding: SecurityFinding): SecurityFindingAuditEventFind
 }
 
 export type AutoAnalysisQueueStatus = 'queued' | 'pending' | 'running' | 'failed' | 'completed';
-
-export type AutoAnalysisFailureCode =
-  | 'NETWORK_TIMEOUT'
-  | 'UPSTREAM_5XX'
-  | 'TEMP_TOKEN_FAILURE'
-  | 'SKIPPED_NO_LONGER_ELIGIBLE'
-  | 'REOPEN_LOOP_GUARD'
-  | 'SKIPPED_ALREADY_IN_PROGRESS'
-  | 'ACTOR_RESOLUTION_FAILED'
-  | 'GITHUB_TOKEN_UNAVAILABLE'
-  | 'INVALID_CONFIG'
-  | 'MISSING_OWNERSHIP'
-  | 'PERMISSION_DENIED_PERMANENT'
-  | 'UNSUPPORTED_SEVERITY'
-  | 'STATE_GUARD_REJECTED'
-  | 'REQUEUE_TEMPORARY_PRECONDITION'
-  | 'INSUFFICIENT_CREDITS'
-  | 'START_CALL_AMBIGUOUS'
-  | 'RUN_LOST';
 
 const severityRankBySeverity = {
   critical: 0,

@@ -3044,6 +3044,34 @@ export type DependabotAlertRaw = {
   url: string;
 };
 
+/**
+ * Failure codes accepted by the `security_analysis_queue.failure_code` check
+ * constraint and reported by the auto-analysis worker. This tuple is the
+ * single source of truth for the worker schema, the web contract, and the
+ * database constraint.
+ */
+export const AUTO_ANALYSIS_FAILURE_CODES = [
+  'NETWORK_TIMEOUT',
+  'UPSTREAM_5XX',
+  'TEMP_TOKEN_FAILURE',
+  'START_CALL_AMBIGUOUS',
+  'REQUEUE_TEMPORARY_PRECONDITION',
+  'ACTOR_RESOLUTION_FAILED',
+  'GITHUB_TOKEN_UNAVAILABLE',
+  'INVALID_CONFIG',
+  'MISSING_OWNERSHIP',
+  'PERMISSION_DENIED_PERMANENT',
+  'UNSUPPORTED_SEVERITY',
+  'INSUFFICIENT_CREDITS',
+  'STATE_GUARD_REJECTED',
+  'SKIPPED_ALREADY_IN_PROGRESS',
+  'SKIPPED_NO_LONGER_ELIGIBLE',
+  'REOPEN_LOOP_GUARD',
+  'RUN_LOST',
+] as const;
+
+export type AutoAnalysisFailureCode = (typeof AUTO_ANALYSIS_FAILURE_CODES)[number];
+
 export type SecurityFindingTriage = {
   needsSandboxAnalysis: boolean;
   needsSandboxReasoning: string;

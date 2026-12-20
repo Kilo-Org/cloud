@@ -71,6 +71,7 @@ import type { CloudAgentFailureResponsibility } from '@kilocode/app-shared/cloud
 
 export type { CloudAgentFailureResponsibility };
 import {
+  AUTO_ANALYSIS_FAILURE_CODES,
   KiloPassTier,
   KiloPassCadence,
   KiloPassPaymentProvider,
@@ -9946,23 +9947,10 @@ export const security_analysis_queue = pgTable(
     check(
       'security_analysis_queue_failure_code_check',
       sql`${table.failure_code} IS NULL OR ${table.failure_code} IN (
-        'NETWORK_TIMEOUT',
-        'UPSTREAM_5XX',
-        'TEMP_TOKEN_FAILURE',
-        'START_CALL_AMBIGUOUS',
-        'REQUEUE_TEMPORARY_PRECONDITION',
-        'ACTOR_RESOLUTION_FAILED',
-        'GITHUB_TOKEN_UNAVAILABLE',
-        'INVALID_CONFIG',
-        'MISSING_OWNERSHIP',
-        'PERMISSION_DENIED_PERMANENT',
-        'UNSUPPORTED_SEVERITY',
-        'INSUFFICIENT_CREDITS',
-        'STATE_GUARD_REJECTED',
-        'SKIPPED_ALREADY_IN_PROGRESS',
-        'SKIPPED_NO_LONGER_ELIGIBLE',
-        'REOPEN_LOOP_GUARD',
-        'RUN_LOST'
+        ${sql.join(
+          AUTO_ANALYSIS_FAILURE_CODES.map(code => sql.raw(`'${code}'`)),
+          sql.raw(`,\n        `)
+        )}
       )`
     ),
     index('idx_security_analysis_queue_claim_path_org')

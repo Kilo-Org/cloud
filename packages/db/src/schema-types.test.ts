@@ -13,6 +13,8 @@ import {
   ENKRYPT_GUARDRAIL_DIRECTIONS as USAGE_CONTRACT_ENKRYPT_GUARDRAIL_DIRECTIONS,
 } from '@kilocode/usage-contracts';
 import { describe, expect, it, test } from '@jest/globals';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect, getTableConfig } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import {
   BYOK_PRIVATE_PROVIDER_REASONING_ENABLING_FORMATS,
@@ -25,6 +27,7 @@ import {
   CustomLlmPublicIdSchema,
   ModelPricingSchema,
   MAX_MODEL_PRICING_TIERS,
+  AUTO_ANALYSIS_FAILURE_CODES,
   ENKRYPT_DETECTOR_IDS,
   ENKRYPT_GUARDRAIL_DECISIONS,
   ENKRYPT_GUARDRAIL_DIRECTIONS,
@@ -45,6 +48,7 @@ import {
   normalizeOrganizationBrowserOrigin,
 } from './schema-types';
 import type { GatewayModel } from './schema-types';
+import { security_analysis_queue } from './schema';
 
 describe('CodeReviewCouncilConfigSchema', () => {
   const specialist = (id: string) => ({
@@ -1625,5 +1629,41 @@ describe('Enkrypt guardrail contracts', () => {
 describe('organization role contract', () => {
   it('re-exports the canonical role list by reference', () => {
     expect(ORGANIZATION_ROLES).toBe(APP_SHARED_ORGANIZATION_ROLES);
+  });
+});
+
+const EXPECTED_AUTO_ANALYSIS_FAILURE_CODES = [
+  'NETWORK_TIMEOUT',
+  'UPSTREAM_5XX',
+  'TEMP_TOKEN_FAILURE',
+  'START_CALL_AMBIGUOUS',
+  'REQUEUE_TEMPORARY_PRECONDITION',
+  'ACTOR_RESOLUTION_FAILED',
+  'GITHUB_TOKEN_UNAVAILABLE',
+  'INVALID_CONFIG',
+  'MISSING_OWNERSHIP',
+  'PERMISSION_DENIED_PERMANENT',
+  'UNSUPPORTED_SEVERITY',
+  'INSUFFICIENT_CREDITS',
+  'STATE_GUARD_REJECTED',
+  'SKIPPED_ALREADY_IN_PROGRESS',
+  'SKIPPED_NO_LONGER_ELIGIBLE',
+  'REOPEN_LOOP_GUARD',
+  'RUN_LOST',
+];
+
+describe('AutoAnalysisFailureCode contract', () => {
+  it('exposes the ordered failure codes accepted by the queue', () => {
+    expect([...AUTO_ANALYSIS_FAILURE_CODES]).toEqual(EXPECTED_AUTO_ANALYSIS_FAILURE_CODES);
+  });
+
+  it('matches the security_analysis_queue failure_code check constraint', () => {
+    const check = getTableConfig(security_analysis_queue).checks.find(
+      candidate => candidate.name === 'security_analysis_queue_failure_code_check'
+    );
+    expect(check).toBeDefined();
+    const checkSql = new PgDialect().sqlToQuery(check!.value as SQL).sql;
+    const codes = [...checkSql.matchAll(/'([A-Z0-9_]+)'/g)].map(match => match[1]);
+    expect(codes).toEqual(EXPECTED_AUTO_ANALYSIS_FAILURE_CODES);
   });
 });

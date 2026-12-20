@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- the persisted-event migration table is one cohesive unit; splitting it would scatter the union's cases. */
 import { storage } from '#imports';
 import { useQuery } from '@tanstack/react-query';
+import { useSetAtom } from 'jotai';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import {
@@ -21,6 +22,7 @@ import {
   conversationItemStoreKey,
   scopedStoreKey,
 } from '@/src/shared/account-scope';
+import { conversationStoreAtom } from './agent-chat-atoms';
 import { toPersistedConversationEvents } from '@/src/shared/agent-conversation-persistence';
 import type { AgentConversationEvent } from '@/src/shared/agent-conversation';
 import { normalizeStoredConversations } from '@/src/shared/agent-conversation-tabs';
@@ -889,6 +891,7 @@ export const useStoredAgentConversations = (): readonly [
   const isLoadedRef = useRef(false);
   const pendingPersistRef = useRef(false);
   const pendingTransientRef = useRef(false);
+  const setConversationStoreAtom = useSetAtom(conversationStoreAtom);
 
   const enqueueWrite = useCallback((snapshot: StoredAgentConversationStore): void => {
     if (!isLoadedRef.current) {
@@ -924,8 +927,9 @@ export const useStoredAgentConversations = (): readonly [
         pendingTransientRef.current = true;
       }
       setStoreState(next);
+      setConversationStoreAtom(next);
     },
-    []
+    [setConversationStoreAtom]
   );
 
   const setStore = useCallback<Dispatch<SetStateAction<StoredAgentConversationStore>>>(
@@ -968,10 +972,22 @@ export const useStoredAgentConversations = (): readonly [
       storeRef.current = loadedStore.store;
       pendingPersistRef.current = true;
       setStoreState(loadedStore.store);
+      setConversationStoreAtom(loadedStore.store);
       isLoadedRef.current = true;
       setIsLoaded(true);
     }
-  }, [isSuccess, loadedStore]);
+  }, [isSuccess, loadedStore, setConversationStoreAtom]);
+
+  useEffect(() => {
+    // Re-publish the loaded store after a StrictMode remount or provider swap so
+    // derived readers never observe a cleared atom while the hook stays loaded.
+    if (isLoadedRef.current) {
+      setConversationStoreAtom(storeRef.current);
+    }
+    return () => {
+      setConversationStoreAtom(undefined);
+    };
+  }, [setConversationStoreAtom]);
 
   useEffect(() => {
     if (!isLoaded) {

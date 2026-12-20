@@ -3,6 +3,7 @@
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render, waitFor } from '@testing-library/react';
+import { getDefaultStore } from 'jotai';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 interface StoredItem {
@@ -21,6 +22,8 @@ const storageMocks = vi.hoisted(() => ({
 
 vi.mock('#imports', () => ({ storage: storageMocks }));
 
+import { conversationStoreAtom } from './agent-chat-atoms';
+import { activeConversationIdAtom, conversationModeAtom } from './settings-dialog-state';
 import { setAccountScope } from '@/src/shared/account-scope';
 import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
 import { storedConversationIndexSchema } from './agent-conversation-schemas';
@@ -49,13 +52,14 @@ const itemKey = (id: string, account: string | null = null): string =>
 
 let storedValues = new Map<string, unknown>();
 
-const storedConversationStore = {
+const storedConversationStore: StoredAgentConversationStore = {
   activeConversationId: 'stored',
   conversations: [
     {
       events: [{ id: 'event-1', role: 'user', text: 'hi', type: 'message' }],
       id: 'stored',
       title: 'Stored',
+      updatedAt: '2026-01-01T00:00:00.000Z',
     },
   ],
   openConversationIds: ['stored'],
@@ -908,5 +912,63 @@ describe('useStoredAgentConversations persistence', () => {
     expect(removedKeys()).toContain(itemKey('conversation-2'));
     expect(storedValues.has(itemKey('conversation-2'))).toBe(false);
     expect(storedValues.has(itemKey('conversation-51'))).toBe(true);
+  });
+
+  it('publishes the canonical store atom and clears it on unmount', async () => {
+    seedPartitionedStore(storedConversationStore);
+    const atomStore = getDefaultStore();
+
+    const view = renderHook();
+    await waitForInitialSync();
+
+    expect(atomStore.get(conversationStoreAtom)).toStrictEqual(hook![0]);
+    view.unmount();
+    expect(atomStore.get(conversationStoreAtom)).toBeUndefined();
+  });
+
+  it('updates the canonical and derived atoms synchronously on conversation and mode switches', async () => {
+    seedPartitionedStore({
+      activeConversationId: 'first',
+      conversations: [
+        {
+          events: [],
+          id: 'first',
+          mode: 'dangerous',
+          title: 'First',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+        {
+          events: [],
+          id: 'second',
+          mode: 'safe',
+          title: 'Second',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['first', 'second'],
+    });
+    const atomStore = getDefaultStore();
+
+    renderHook();
+    await waitForInitialSync();
+
+    expect(atomStore.get(activeConversationIdAtom)).toBe('first');
+    expect(atomStore.get(conversationModeAtom)).toBe('dangerous');
+
+    act(() => {
+      hook![1](previous => ({ ...previous, activeConversationId: 'second' }));
+    });
+
+    expect(atomStore.get(conversationStoreAtom)?.activeConversationId).toBe('second');
+    expect(atomStore.get(activeConversationIdAtom)).toBe('second');
+    expect(atomStore.get(conversationModeAtom)).toBe('safe');
+
+    act(() => {
+      hook![1](previous =>
+        updateStoredConversationSettings(previous, 'second', { mode: 'dangerous' })
+      );
+    });
+
+    expect(atomStore.get(conversationModeAtom)).toBe('dangerous');
   });
 });

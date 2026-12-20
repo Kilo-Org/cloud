@@ -157,10 +157,17 @@ describe('readFirstPageStreamStateRows', () => {
     expect(reader.getPreparationAttempts).toHaveBeenCalledTimes(1);
   });
 
+  it('projects an omitted watermark field to null', async () => {
+    const { latestEventId: _omit, ...withoutWatermark } = watermarkSession;
+    await expect(
+      readFirstPageStreamStateRows(readerWith(withoutWatermark), sessionId, user.id)
+    ).resolves.toEqual({ watermarkEventId: null, preparationAttempts: attempts });
+  });
+
   it.each([
     ['another owner', { userId: 'some-other-user' }],
     ['another session', { sessionId: `workspace_${randomUUID()}` }],
-    ['a missing watermark field', { latestEventId: 'not-a-number' }],
+    ['an invalid watermark field', { latestEventId: 'not-a-number' }],
   ])('rejects a session for %s as unavailable', async (_case, overrides) => {
     const reader = readerWith({ ...watermarkSession, ...overrides });
     await expect(readFirstPageStreamStateRows(reader, sessionId, user.id)).rejects.toMatchObject({

@@ -777,6 +777,7 @@ export function isPinnedKwfDepsBumpIdentity(
     identity.jobWorkflowRefs.length === 1 &&
     identity.jobWorkflowRefs[0] === KWF_DEPS_BUMP_WORKFLOW_REF &&
     identity.directWorkflow === true &&
+    identity.requireRefProtected === true &&
     identity.events.length > 0 &&
     identity.events.every(event =>
       (KWF_DEPS_BUMP_ALLOWED_EVENTS as readonly string[]).includes(event)

@@ -2703,12 +2703,10 @@ dynamic:
 
     GithubAppTokenDO.policyIndexOverride = syntheticOverride('ci-kwf-deps-bump', depsGrant);
     const installed = fake();
-    const minted = await mintAs(
-      'ci-kwf-deps-bump',
-      depsGrant,
-      ['Kilo-Org/kilo-workflow'],
-      { contents: 'write', pull_requests: 'write' }
-    );
+    const minted = await mintAs('ci-kwf-deps-bump', depsGrant, ['Kilo-Org/kilo-workflow'], {
+      contents: 'write',
+      pull_requests: 'write',
+    });
     expect(minted.status).toBe('minted');
     const lookup = installed.calls.find(call => call.method === 'GET');
     expect(decodeJwt(lookup?.authorization?.slice('Bearer '.length) ?? '')).toMatchObject({
@@ -2740,10 +2738,7 @@ dynamic:
         ...depsGrant,
         permissions: { contents: 'write', pull_requests: 'write', [name]: 'write' },
       };
-      GithubAppTokenDO.policyIndexOverride = syntheticOverride(
-        'ci-kwf-deps-bump',
-        extraPermGrant
-      );
+      GithubAppTokenDO.policyIndexOverride = syntheticOverride('ci-kwf-deps-bump', extraPermGrant);
       expect(
         await mintAs('ci-kwf-deps-bump', extraPermGrant, ['Kilo-Org/kilo-workflow'], {
           contents: 'write',

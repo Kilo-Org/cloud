@@ -873,9 +873,10 @@ ${permissions}
     expect(problems(depsPolicy('ci-other'))).toContain(
       `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the kwf-publisher gcp-oidc workload`
     );
-    expect(
-      problems(depsPolicy('ci-kwf-deps-bump', 'kwf-deps-bump', '[Kilo-Org/cloud]'))
-    ).toContain(
+    expect(problems(depsPolicy().replace('  requireRefProtected: true\n', ''))).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the kwf-publisher gcp-oidc workload`
+    );
+    expect(problems(depsPolicy('ci-kwf-deps-bump', 'kwf-deps-bump', '[Kilo-Org/cloud]'))).toContain(
       `dynamic ${GITHUB_APP_TOKEN_GRANT}: ci-kwf-deps-bump is limited to Kilo-Org/kilo-workflow`
     );
     for (const name of ['workflows', 'issues']) {

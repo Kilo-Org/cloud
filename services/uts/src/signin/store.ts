@@ -31,6 +31,7 @@ import {
   type IdentityStore,
   type IdentityStoreRun,
   type IdentityStoreSession,
+  type UtsDb,
   type WaitUntil,
   withIdentityStore,
 } from '../db/client';
@@ -603,6 +604,12 @@ export function identityStoreSignIn(
           domainSso: undefined,
         } satisfies PersonalGrantSso)
       : resolvePersonalGrantSso({ sso: freshSso }, binding, personalMode);
+  const unresolvedPersonal: PersonalGrantSso = {
+    mode: personalMode,
+    sessionSso: undefined,
+    domainSso: undefined,
+    bindingMissing: true,
+  };
   /** The live membership of the session's account, read before the statement's transaction. */
   const authorityFor = async (
     accountId: string | null,
@@ -745,16 +752,18 @@ export function identityStoreSignIn(
         selectedOrganization?.organizationId ?? null,
         selectedOrganization?.requireSso
       );
-      return store.transaction(tx =>
-        readIssuerBrowserSession(tx, sessionTokenHash, selectedOrganization, authority, {
+      const read = (db: UtsDb) =>
+        readIssuerBrowserSession(db, sessionTokenHash, selectedOrganization, authority, {
           renew: options?.renew,
           sessionSso,
-        })
-      );
+        });
+      // A selected organization read takes assertAuthorityFence's transaction-scoped advisory
+      // lock, so it keeps the explicit transaction to hold that lock across the read.
+      return selectedOrganization === undefined ? store.drizzle(read) : store.transaction(read);
     },
     cliOrgPreflight: async (sessionTokenHash, orgId, options) => {
       const [authority, sessionSso] = await sessionAuthorities(sessionTokenHash, orgId);
-      return store.transaction(async tx => {
+      return store.drizzle(async tx => {
         const session = await readIssuerBrowserSession(tx, sessionTokenHash, undefined, null, {
           // A cross-site GET /authorize preflight is a passive read: it renews only when the
           // caller proved a same-origin POST.
@@ -804,8 +813,8 @@ export function identityStoreSignIn(
         input.ceremony === 'sign_in' ? undefined : await sessionSsoFor(input.sessionTokenHash);
       return store.transaction(tx => createChallenge(tx, input, sessionSso));
     },
-    createEmailChallenge: input => store.transaction(tx => createEmailChallenge(tx, input)),
-    consumeEmailChallenge: input => store.transaction(tx => consumeEmailChallenge(tx, input)),
+    createEmailChallenge: input => store.drizzle(tx => createEmailChallenge(tx, input)),
+    consumeEmailChallenge: input => store.drizzle(tx => consumeEmailChallenge(tx, input)),
     countEmailNetworkStart: clientIp => store.drizzle(db => countEmailNetworkStart(db, clientIp)),
     countEmailStartAttestationAttempt: clientIp =>
       store.drizzle(db => countEmailStartAttestationAttempt(db, clientIp)),
@@ -835,7 +844,7 @@ export function identityStoreSignIn(
     },
     readSecretCrudConfirmation: async input => {
       const sessionSso = await sessionSsoFor(input.sessionTokenHash);
-      return store.transaction(tx => readSecretCrudConfirmation(tx, input, sessionSso));
+      return store.drizzle(tx => readSecretCrudConfirmation(tx, input, sessionSso));
     },
     completeSecretCrudConfirmation: async input => {
       const sessionSso = await sessionSsoFor(input.sessionTokenHash);
@@ -853,9 +862,7 @@ export function identityStoreSignIn(
     createDeviceCode: input => store.transaction(tx => createDeviceCode(tx, input)),
     readDeviceEntrySession: async (sessionTokenHash, rpId) => {
       const sessionSso = await sessionSsoFor(sessionTokenHash);
-      return store.transaction(tx =>
-        readDeviceEntrySession(tx, sessionTokenHash, rpId, sessionSso)
-      );
+      return store.drizzle(tx => readDeviceEntrySession(tx, sessionTokenHash, rpId, sessionSso));
     },
     readDeviceCode: async entry => {
       // A live page needs the code's organization; a terminal lookup (no session, expired,
@@ -869,36 +876,57 @@ export function identityStoreSignIn(
       }
       // The session's stored connection authority is independent of the code target read, so
       // resolve both together when an active session exists.
-      const [target, sessionSso] = await Promise.all([
-        store.drizzle(db => deviceCodeAuthorityTarget(db, entry)),
+      const [authority, sessionSso] = await Promise.all([
+        store
+          .drizzle(db => deviceCodeAuthorityTarget(db, entry))
+          .then(target => (target === null ? null : authorityFor(target.accountId, target.orgId))),
         sessionSsoInSlot(entry.sessionTokenHash, sessionSlot, sessionTarget),
       ]);
-      let authority = target === null ? null : await authorityFor(target.accountId, target.orgId);
       try {
         return await store.transaction(tx => readDeviceCode(tx, entry, authority, sessionSso));
       } catch (error) {
         if (!(error instanceof DeviceAuthorityPrefetchMissing)) throw error;
-        authority = await authorityFor(error.accountId, error.orgId);
-        return store.transaction(tx => readDeviceCode(tx, entry, authority, sessionSso));
+        const retryAuthority = await authorityFor(error.accountId, error.orgId);
+        return store.transaction(tx => readDeviceCode(tx, entry, retryAuthority, sessionSso));
       }
     },
     decideDeviceCode: async input => {
       // A denial reads no organization authority. An approval reads it only for a pending code
       // this session may still act on: the first-party code's own organization, or the one a
       // third-party page selected, so a caller-chosen org id never drives a Web read by itself.
-      const target = input.approve
-        ? await store.drizzle(db => deviceCodeAuthorityTarget(db, input))
-        : null;
-      const orgId =
-        target === null
-          ? null
-          : input.thirdParty !== undefined
-            ? input.thirdParty.orgId
-            : target.orgId;
-      const requireSso =
-        input.thirdParty?.consent.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) === true;
-      let authority = await authorityFor(target?.accountId ?? null, orgId, requireSso);
-      const sessionSso = await sessionSsoFor(input.sessionTokenHash);
+      let authority: OrgAuthorityAnswer | null = null;
+      let sessionSso: OrgAuthority | null | undefined;
+      if (!input.approve) {
+        sessionSso = await sessionSsoFor(input.sessionTokenHash);
+      } else {
+        // `deviceCodeAuthorityTarget` inner-joins an active browser session, so reuse the
+        // request-scoped session target: an absent session skips both the code target read and
+        // the outside authority lookup.
+        const sessionSlot = sessionSsoSlot(input.sessionTokenHash);
+        const sessionTarget = await sessionTargetInSlot(input.sessionTokenHash, sessionSlot);
+        if (sessionTarget === null) {
+          sessionSso = await sessionSsoInSlot(input.sessionTokenHash, sessionSlot, null);
+        } else {
+          const requireSso =
+            input.thirdParty?.consent.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) === true;
+          [authority, sessionSso] = await Promise.all([
+            store
+              .drizzle(db => deviceCodeAuthorityTarget(db, input))
+              .then(target =>
+                authorityFor(
+                  target?.accountId ?? null,
+                  target === null
+                    ? null
+                    : input.thirdParty !== undefined
+                      ? input.thirdParty.orgId
+                      : target.orgId,
+                  requireSso
+                )
+              ),
+            sessionSsoInSlot(input.sessionTokenHash, sessionSlot, sessionTarget),
+          ]);
+        }
+      }
       try {
         return await store.transaction(tx => decideDeviceCode(tx, input, authority, sessionSso));
       } catch (error) {
@@ -908,29 +936,29 @@ export function identityStoreSignIn(
       }
     },
     exchangeDeviceCode: async input => {
-      // An approval that commits after the pre-read can add an organization or SSO proof.
-      // Resolve the new binding once, outside the rolled-back transaction.
-      const binding = await store.drizzle(db =>
-        deviceFamilyBinding(db, input.deviceCodeHash, input.clientId)
-      );
-      let [authority, personal] = await Promise.all([
-        binding === null
-          ? Promise.resolve<OrgAuthorityAnswer | null>(null)
-          : authorityFor(binding.accountId, binding.orgId, binding.requireSsoAuthority),
-        personalSsoOf(binding),
-      ]);
+      // Most RFC 8628 polls are pending, denied, expired or replayed and need no authority.
+      // An approved redemption that commits an organization or SSO proof raises
+      // DeviceAuthorityPrefetchMissing from the rolled-back transaction; only then resolve
+      // authority outside a transaction and retry once.
       try {
-        return await store.transaction(tx => exchangeDeviceCode(tx, input, authority, personal));
+        return await store.transaction(tx =>
+          exchangeDeviceCode(tx, input, null, unresolvedPersonal)
+        );
       } catch (error) {
         if (!(error instanceof DeviceAuthorityPrefetchMissing)) throw error;
+        if (error.orgId !== null) {
+          const authority = await authorityFor(
+            error.accountId,
+            error.orgId,
+            error.requireSsoAuthority
+          );
+          return await store.transaction(tx => exchangeDeviceCode(tx, input, authority));
+        }
         const retryBinding = await store.drizzle(db =>
           deviceFamilyBinding(db, input.deviceCodeHash, input.clientId)
         );
-        [authority, personal] = await Promise.all([
-          authorityFor(error.accountId, error.orgId, error.requireSsoAuthority),
-          personalSsoOf(retryBinding),
-        ]);
-        return await store.transaction(tx => exchangeDeviceCode(tx, input, authority, personal));
+        const personal = await personalSsoOf(retryBinding);
+        return await store.transaction(tx => exchangeDeviceCode(tx, input, null, personal));
       }
     },
   };

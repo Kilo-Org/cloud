@@ -44,6 +44,7 @@ import {
   loadAgentWorkflows,
   loadPendingWorkflowDraft,
 } from '@/src/shared/agent-workflows-storage';
+import { MAX_MEMORY_COUNT } from '@/src/shared/agent-memories';
 import type { AgentMemory, PendingAgentMemoryDraft } from '@/src/shared/agent-memories';
 import { addAgentMemory, clearPendingAgentMemoryDraft } from '@/src/shared/agent-memories-storage';
 import { useAgentMemories } from './use-agent-memories';
@@ -852,6 +853,14 @@ describe('memory save card full outcome for store-full reason', () => {
   const reload = vi.fn();
   const settle = vi.fn();
   const memDraft = memoryDraft();
+  const fullMemories = (): AgentMemory[] =>
+    Array.from({ length: MAX_MEMORY_COUNT }, (_unused, index) => ({
+      createdAt: index,
+      id: `mem-${index}`,
+      pageTitle: 'Test Page',
+      pageUrl: 'https://example.com/page',
+      text: 'Stored text',
+    }));
 
   beforeEach(() => {
     cleanup();
@@ -860,7 +869,7 @@ describe('memory save card full outcome for store-full reason', () => {
     mockUseAgentMemories.mockReturnValue({
       isLoaded: true,
       loadError: false,
-      memories: emptyMemories,
+      memories: fullMemories(),
       pendingDraft: memDraft,
       reload,
     });
@@ -900,10 +909,46 @@ describe('memory save card full outcome for store-full reason', () => {
 
     // Full view shows Manage memories, not Retry.
     expect(getByText('Manage memories')).toBeDefined();
+    expect(reload).toHaveBeenCalledWith();
 
     expect(settle).toHaveBeenCalledWith(
       expect.objectContaining({ reason: 'Memory store is full.', status: 'failed' })
     );
+  });
+
+  it('clears the full view when memories drop below max while the same draft stays open', async () => {
+    const storeFullError = new Error('Memory store is full.');
+    storeFullError.name = 'AgentMemoryStoreFullError';
+    mockAddAgentMemory.mockRejectedValue(storeFullError);
+
+    const { getByText, queryByText, rerender } = render(createElement(PendingMemorySaveCard), {
+      wrapper: createWrapper(store),
+    });
+
+    await waitFor(() => {
+      expect(getByText('Save memory')).toBeDefined();
+    });
+
+    fireEvent.click(getByText('Save memory'));
+
+    await waitFor(() => {
+      expect(getByText('Memory is full. Delete memories to save new ones.')).toBeDefined();
+    });
+
+    // The same draft remains open; canonical memories are deleted below capacity.
+    mockUseAgentMemories.mockReturnValue({
+      isLoaded: true,
+      loadError: false,
+      memories: [],
+      pendingDraft: memDraft,
+      reload,
+    });
+    rerender(createElement(PendingMemorySaveCard));
+
+    await waitFor(() => {
+      expect(queryByText('Memory is full. Delete memories to save new ones.')).toBeNull();
+    });
+    expect(getByText('Save memory')).toBeDefined();
   });
 });
 

@@ -91,14 +91,12 @@ export const deriveSaveCardState = ({
   memories,
   pendingDraft,
   saveError,
-  fullOutcome,
 }: {
   isLoaded: boolean;
   loadError: boolean;
   memories: readonly AgentMemory[];
   pendingDraft: PendingAgentMemoryDraft | undefined;
   saveError: string | undefined;
-  fullOutcome: boolean;
 }): SaveCardView => {
   if (!isLoaded) {
     return { kind: 'hidden' };
@@ -113,10 +111,6 @@ export const deriveSaveCardState = ({
   }
 
   if (!loadError && pendingDraft !== undefined && memories.length >= MAX_MEMORY_COUNT) {
-    return { kind: 'full' };
-  }
-
-  if (!loadError && pendingDraft !== undefined && fullOutcome) {
     return { kind: 'full' };
   }
 

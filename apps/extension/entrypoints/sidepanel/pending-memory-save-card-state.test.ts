@@ -28,7 +28,6 @@ const memory = (overrides: Partial<AgentMemory> = {}): AgentMemory => ({
 });
 
 const baseInput = {
-  fullOutcome: false,
   isLoaded: true,
   loadError: false,
   memories: [] as AgentMemory[],
@@ -96,16 +95,14 @@ describe('save card state machine', () => {
     ).toStrictEqual({ kind: 'full' });
   });
 
-  it('shows full from actual outcome when count is below max', () => {
-    // Memories count below max, but the persist layer reported full.
+  it('derives capacity solely from memories and returns to draft below max', () => {
     expect(
       deriveSaveCardState({
         ...baseInput,
-        fullOutcome: true,
-        memories: [],
+        memories: fullMemories().slice(1),
         pendingDraft: draft(),
       })
-    ).toStrictEqual({ kind: 'full' });
+    ).toStrictEqual({ kind: 'draft' });
   });
 
   it('does not show full while loadError is set even if count is max', () => {

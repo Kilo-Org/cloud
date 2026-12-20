@@ -27,7 +27,10 @@ it('resolves child history lineage in a single scoped recursive query', async ()
   const [{ sql: query, params }] = statements;
   expect(query).toContain('WITH RECURSIVE lineage AS');
   expect(query.match(/"cloud_agent_session_scope_id" =/g)).toHaveLength(2);
+  expect(query).toContain('parent."cloud_agent_session_scope_id" IS NULL');
   expect(query.match(/organization_id IS NOT DISTINCT FROM/g)).toHaveLength(2);
+  expect(query).toContain('AND parent.kilo_user_id =');
+  expect(query).toContain('WHERE lineage.scoped');
   expect(query).toContain('lineage.depth < 64');
   expect(query).toContain('NOT (parent.session_id = ANY(lineage.path))');
   expect(params).toEqual([
@@ -35,9 +38,9 @@ it('resolves child history lineage in a single scoped recursive query', async ()
     'org_history',
     'workspace_history',
     'ses_child',
+    'workspace_history',
     'oauth/history-user',
     'org_history',
-    'workspace_history',
     'ses_root',
     'ses_root',
   ]);

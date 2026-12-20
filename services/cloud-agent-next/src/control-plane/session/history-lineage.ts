@@ -107,7 +107,9 @@ function checkRowFromResult(result: unknown): {
  * Checks whether a session ID is an owned descendant of the registered root within the same
  * user, organization, and Cloud Agent session scope, or whether a non-owned row exists for it.
  * A single scoped recursive query keeps the check bounded and authoritative: a foreign or
- * out-of-scope row is never treated as an unregistered session.
+ * out-of-scope row is never treated as an unregistered session. Legacy intermediate rows may
+ * carry no session scope while their descendants inherit the member root scope, so only the
+ * queried row must match the scope exactly.
  */
 export async function checkOwnedHistoryLineage(input: {
   env: Pick<Env, 'HYPERDRIVE'>;
@@ -140,17 +142,20 @@ export async function checkOwnedHistoryLineage(input: {
         parent.session_id,
         parent.parent_session_id,
         lineage.scoped
-          AND parent.kilo_user_id = ${input.userId}
-          AND parent.organization_id IS NOT DISTINCT FROM ${organizationId}
-          AND parent."cloud_agent_session_scope_id" = ${input.sessionId}
-          AND parent.parent_session_id IS NOT NULL
-          AND parent.parent_session_id <> '',
+          AND (parent."cloud_agent_session_scope_id" IS NULL
+            OR parent."cloud_agent_session_scope_id" = ${input.sessionId}),
         lineage.depth + 1,
         lineage.path || parent.session_id
       FROM ${cli_sessions_v2} AS parent
-      JOIN lineage ON parent.session_id = lineage.parent_session_id
-      WHERE lineage.depth < 64
+      JOIN lineage
+        ON parent.session_id = lineage.parent_session_id
+        AND parent.kilo_user_id = ${input.userId}
+        AND parent.organization_id IS NOT DISTINCT FROM ${organizationId}
+      WHERE lineage.scoped
+        AND lineage.depth < 64
         AND lineage.parent_session_id <> ${input.rootKiloSessionId}
+        AND parent.parent_session_id IS NOT NULL
+        AND parent.parent_session_id <> ''
         AND NOT (parent.session_id = ANY(lineage.path))
     )
     SELECT

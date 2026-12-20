@@ -221,6 +221,65 @@ describe('workspace DO history and mutation cursors', () => {
     expect(await stub.hasSessionSyncDescendant(kiloSessionId, selfParent)).toBe(false);
   });
 
+  it('fills a missing stored parent from a live session creation', async () => {
+    const { stub, sessionId, kiloSessionId } = await fixture();
+    const child = nativeId();
+    await runInDurableObject(stub, (_instance, state) => {
+      const queries = createSessionEventQueries(drizzle(state.storage), state.storage);
+      const stored = persistSessionEvent({
+        sessionId,
+        queries,
+        partText: bufferFor(queries),
+        rootKiloSessionId: kiloSessionId,
+        seed: true,
+        event: { type: 'session.updated', properties: { info: snapshot(child) } },
+      });
+      expect(stored).not.toBeNull();
+      expect(
+        readNativeEventPayload(queries.findByEntityId(`session/${child}`)?.payload ?? '')
+          ?.properties.info
+      ).not.toHaveProperty('parentID');
+    });
+    expect(await stub.hasSessionSyncDescendant(kiloSessionId, child)).toBe(false);
+    await publish(stub, 'session.created', {
+      info: { ...snapshot(child), parentID: kiloSessionId },
+    });
+    expect(await stub.hasSessionSyncDescendant(kiloSessionId, child)).toBe(true);
+    expect((await stub.getSessionMessagesPage({ kiloSessionId: child }))?.info).toMatchObject({
+      id: child,
+      parentID: kiloSessionId,
+    });
+  });
+
+  it('keeps live session parent lineage consistent with the stored event', async () => {
+    const { stub, kiloSessionId } = await fixture();
+    const child = nativeId();
+    const other = nativeId();
+    await publish(stub, 'session.created', {
+      info: { ...snapshot(child), parentID: kiloSessionId },
+    });
+    await runInDurableObject(stub, async instance => {
+      const broadcast = vi.spyOn(instance, 'broadcast');
+      await instance.onEvents({
+        events: [
+          {
+            type: 'session.updated',
+            properties: { info: { ...snapshot(child), parentID: other } },
+          },
+          {
+            type: 'session.updated',
+            properties: { info: { ...snapshot(kiloSessionId), parentID: other } },
+          },
+        ],
+      });
+      const infos = broadcast.mock.calls.map(
+        ([event]) => readNativeEventPayload(event.payload)?.properties.info
+      );
+      expect(infos[0]).toMatchObject({ id: child, parentID: kiloSessionId });
+      expect(infos[1]).not.toHaveProperty('parentID');
+    });
+  });
+
   it('denies stored SQLite lineage that conflicts with a foreign Postgres row', async () => {
     const { stub, kiloSessionId } = await fixture();
     const child = nativeId();

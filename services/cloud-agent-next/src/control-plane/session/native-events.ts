@@ -80,7 +80,7 @@ export function persistSessionEvent(input: {
   if (input.event.type !== 'message.part.delta') input.partText.flush();
   const { queries, seed = false } = input;
   let type = input.event.type;
-  const liveProperties = publicEventProperties(input.event);
+  let liveProperties = publicEventProperties(input.event);
   let properties = liveProperties;
   let entityId: string | undefined;
   let unique = seed;
@@ -206,7 +206,7 @@ export function persistSessionEvent(input: {
       const priorParentID = priorInfo.success ? priorInfo.data.parentID : undefined;
       if (typeof priorParentID === 'string' && priorParentID.length > 0) {
         info.parentID = priorParentID;
-      } else {
+      } else if (seed || type !== 'session.created') {
         delete info.parentID;
       }
     }
@@ -217,6 +217,7 @@ export function persistSessionEvent(input: {
       delete info.parentID;
     }
     properties = { ...properties, info };
+    liveProperties = properties;
   } else if (type === 'session.status') {
     const parsed = z
       .object({ sessionID: z.string(), status: z.object({ type: z.string() }).passthrough() })

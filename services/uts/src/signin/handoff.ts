@@ -99,6 +99,9 @@ async function idpChoice(
     let authority: OrgAuthority | null = null;
     let card: SsoConnectionCard | undefined;
     if (deps.methods.ssoAuthorityOf) {
+      // The authority lookup leaves the Worker for STS: end any held identity-store connection
+      // before it instead of pinning a pooled socket across the external read.
+      deps.releaseStore?.();
       authority = await deps.methods.ssoAuthorityOf(connectionId);
       if (authority !== null) card = ssoConnectionCardOf(connectionId, authority);
     }
@@ -460,7 +463,10 @@ async function signInInteraction(
  * only with its client assertion, so its request never shows the confirm page.
  */
 export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): AuthorizationHandoff {
-  return async (request, pending) => {
+  const handoff = async (
+    request: Request,
+    pending: PendingAuthorization
+  ): Promise<HandoffResult> => {
     if (
       pending.orgHint !== null &&
       isCliOrgPermissionPolicy(pending.client.clientId, pending.orgHint, pending.scopes)
@@ -737,4 +743,10 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     if (decisions.length !== 0) return { status: 'denied' };
     return { status: 'approved', approval };
   };
+  // Only a GET may reuse the request's connection across the session read and the optional
+  // JA4 cookie bind; a POST reads its body and keeps dedicated connections.
+  return (request, pending) =>
+    request.method === 'GET' && deps.withStoreScope !== undefined
+      ? deps.withStoreScope(() => handoff(request, pending))
+      : handoff(request, pending);
 }

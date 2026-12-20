@@ -6,15 +6,24 @@ import {
 } from '@kilocode/uts-contracts';
 import pg from 'pg';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { IdentityStore, type WaitUntil } from '../../src/db/client';
-import type { UtsConfig } from '../../src/env';
-import type * as Credentials from '../../src/token/credentials';
+import { createIdentityStoreSession, IdentityStore, type WaitUntil } from '../../src/db/client';
+import { readConfig, type Env, type UtsConfig } from '../../src/env';
+import type { PendingAuthorization } from '../../src/oauth/authorize';
+import type { SignInDeps } from '../../src/signin/deps';
+import type { SignInMethods } from '../../src/signin/flows';
+import { signInHandoff } from '../../src/signin/handoff';
+import { readSignInConfig } from '../../src/signin/providers/config';
+import type { ProviderSignInStore } from '../../src/signin/providers/store';
+import { SESSION_COOKIE } from '../../src/signin/session';
+import type { SignInAccess, SignInStore } from '../../src/signin/store';
 import {
   signupJa4Access,
   signupJa4CookieName,
   signupJa4ForProof,
   signupJa4HashOfReturn,
 } from '../../src/signin/signup/ja4';
+import type * as Credentials from '../../src/token/credentials';
+import { signInInput } from '../secrets-support';
 
 const sha256Delay = vi.hoisted(() => ({ millis: 0 }));
 
@@ -39,6 +48,7 @@ type RecordedQuery = { text: string; values: readonly unknown[]; arrayRowMode: b
 
 let queries: RecordedQuery[] = [];
 let ends = 0;
+let connects = 0;
 let onQuery: ((query: RecordedQuery) => Promise<void> | void) | undefined;
 let onConnect: (() => Promise<void> | void) | undefined;
 
@@ -60,10 +70,12 @@ function collector(): { context: WaitUntil; promises: Promise<unknown>[] } {
 beforeEach(() => {
   queries = [];
   ends = 0;
+  connects = 0;
   onQuery = undefined;
   onConnect = undefined;
   sha256Delay.millis = 0;
   vi.spyOn(pg.Client.prototype, 'connect').mockImplementation(async function (this: pg.Client) {
+    connects += 1;
     if (onConnect !== undefined) await onConnect();
   });
   vi.spyOn(pg.Client.prototype, 'end').mockImplementation(async function (this: pg.Client) {
@@ -268,6 +280,77 @@ describe('signupJa4Access socket deadlines', () => {
     onQuery = undefined;
     await expect(access.register(TX_HASH, 'fake_ja4')).resolves.toBeUndefined();
     expect(ends).toBe(2);
+  });
+
+  it('reuses one pg.Client connection between session read and JA4 bind on GET /authorize', async () => {
+    const { context, promises } = collector();
+    const config = readConfig({
+      UTS_ENVIRONMENT: 'production',
+      DO_JURISDICTION: 'eu',
+      PAT_LOOKUP_CONNECTIONS: '10',
+      WEBAUTHN_RP_ID: 'app.kilo.ai',
+      WEBAUTHN_ORIGINS: 'https://app.kilo.ai',
+    } as unknown as Env);
+    const settings = readSignInConfig(
+      signInInput({
+        SIGNIN_WORKOS_CLIENT_ID: 'client_workos',
+        SIGNIN_WORKOS_API_KEY: 'sk_test',
+        SIGNIN_EMAIL_HASH_KEY: 'A'.repeat(43),
+      }),
+      config
+    );
+    const webClient = firstPartyClient(KILO_WEB_CLIENT_ID);
+    if (webClient?.kind !== 'confidential_web') throw new Error('missing Web client');
+    const callback = webClient.redirectUris.production[0];
+    const session = createIdentityStoreSession(CONNECTION_STRING, context);
+    const signIn: SignInAccess = work =>
+      session.access(() => work({ readSession: async () => null } as unknown as SignInStore));
+    const signupJa4 = signupJa4Access(CONNECTION_STRING, context, session);
+    const methods: SignInMethods = {
+      config,
+      settings,
+      store: work => work({} as ProviderSignInStore),
+      signupJa4,
+      email: { status: 'off' },
+    };
+    const deps: SignInDeps = {
+      config,
+      signIn,
+      methods,
+      withStoreScope: work => session.scope(work),
+      releaseStore: () => session.release(),
+    };
+    const returnTo = `${UTS_AUTHORIZE_PATH}?${new URLSearchParams({
+      client_id: KILO_WEB_CLIENT_ID,
+      redirect_uri: callback,
+      code_challenge_method: 'S256',
+      state: 'A'.repeat(43),
+      code_challenge: 'B'.repeat(43),
+    }).toString()}`;
+    const request = new Request(new URL(returnTo, config.endpoints.issuer), {
+      headers: {
+        Cookie: `${SESSION_COOKIE}=${'C'.repeat(43)}`,
+        'CF-Connecting-IP': '203.0.113.77',
+      },
+    });
+    const pending: PendingAuthorization = {
+      client: { kind: 'confidential_web', clientId: KILO_WEB_CLIENT_ID, name: 'Kilo Web' },
+      redirectUri: callback,
+      orgHint: null,
+      scopes: ['openid'],
+      audiences: ['kilo-api'],
+    };
+
+    const result = await signInHandoff(deps, null)(request, pending);
+    await Promise.all(promises);
+
+    expect(result.status).toBe('interaction');
+    expect(connects).toBe(1);
+    expect(ends).toBe(1);
+    expect(queries.filter(query => query.text.startsWith('BEGIN'))).toHaveLength(1);
+    expect(queries.filter(query => query.text.startsWith('BEGIN'))[0]?.text).toContain(
+      "SET LOCAL statement_timeout = '250ms'"
+    );
   });
 
   it('leaves the outer signal budget after setup, connect, and operation deadlines', async () => {

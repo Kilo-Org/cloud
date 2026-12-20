@@ -5,7 +5,13 @@ import {
   firstPartyClient,
 } from '@kilocode/uts-contracts';
 import { and, eq, gt, isNull, sql } from 'drizzle-orm';
-import { type UtsDb, type WaitUntil, withIdentityStore } from '../../db/client';
+import {
+  type IdentityStore,
+  type IdentityStoreSession,
+  type UtsDb,
+  type WaitUntil,
+  withIdentityStore,
+} from '../../db/client';
 import { signInSignupJa4 } from '../../db/schema';
 import type { UtsConfig } from '../../env';
 import { paramsOf } from '../../oauth/params';
@@ -161,21 +167,26 @@ export type SignupJa4BrowserAccess = {
   read(txHash: Uint8Array, binderHash: Uint8Array): Promise<string | undefined>;
 };
 
-export function signupJa4Access(connectionString: string, context: WaitUntil) {
+export function signupJa4Access(
+  connectionString: string,
+  context: WaitUntil,
+  session?: IdentityStoreSession
+) {
   // Keep connection acquisition (200ms) and Postgres statement execution (250ms) strictly inside
   // the 700ms UI deadline so slow queries abort in Postgres rather than committing after the
   // caller moves on, and never pin a primary Hyperdrive connection.
-  const run = <T>(work: (db: UtsDb) => Promise<T>) =>
-    withIdentityStore(
-      connectionString,
-      context,
-      store => store.transaction(work, { statementTimeoutMillis: SIGNAL_STATEMENT_TIMEOUT_MS }),
-      {
-        connectionTimeoutMillis: SIGNAL_CONNECT_TIMEOUT_MS,
-        connectDeadlineMillis: SIGNAL_CONNECT_DEADLINE_MS,
-        operationDeadlineMillis: SIGNAL_OPERATION_DEADLINE_MS,
-      }
-    );
+  const options = {
+    connectionTimeoutMillis: SIGNAL_CONNECT_TIMEOUT_MS,
+    connectDeadlineMillis: SIGNAL_CONNECT_DEADLINE_MS,
+    operationDeadlineMillis: SIGNAL_OPERATION_DEADLINE_MS,
+  };
+  const run = <T>(work: (db: UtsDb) => Promise<T>) => {
+    const bound = (store: IdentityStore) =>
+      store.transaction(work, { statementTimeoutMillis: SIGNAL_STATEMENT_TIMEOUT_MS });
+    return session === undefined
+      ? withIdentityStore(connectionString, context, bound, options)
+      : session.access(bound, options);
+  };
   return {
     register: async (txHash: Uint8Array, ja4: string) => {
       if (inFlightRegistrations >= MAX_IN_FLIGHT_REGISTRATIONS) {

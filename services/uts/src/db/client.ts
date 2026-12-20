@@ -424,9 +424,17 @@ export async function withIdentityStore<Result>(
   }
 }
 
+/** Per-call connect and operation deadline overrides for one identity-store operation. */
+export type IdentityStoreAccessOptions = {
+  connectionTimeoutMillis?: number;
+  connectDeadlineMillis?: number;
+  operationDeadlineMillis?: number;
+};
+
 /** Runs `work` with an identity-store connection: standalone, or a session's held one. */
 export type IdentityStoreRun = <Result>(
-  work: (store: IdentityStore) => Promise<Result>
+  work: (store: IdentityStore) => Promise<Result>,
+  options?: IdentityStoreAccessOptions
 ) => Promise<Result>;
 
 /** A request's identity-store reuse scope: sequential operations share one pg.Client inside it. */
@@ -489,23 +497,30 @@ export function createIdentityStoreSession(
   const reuseActive = (): boolean => activeScopes > 0 || trackedWork > 0;
 
   const access: IdentityStoreRun = async <Result>(
-    work: (store: IdentityStore) => Promise<Result>
+    work: (store: IdentityStore) => Promise<Result>,
+    accessOptions?: IdentityStoreAccessOptions
   ): Promise<Result> => {
+    const mergedOptions = accessOptions === undefined ? options : { ...options, ...accessOptions };
     if (!reuseActive() || busy > 0) {
-      return await withIdentityStore(connectionString, context, work, options);
+      return await withIdentityStore(connectionString, context, work, mergedOptions);
     }
+    const {
+      connectDeadlineMillis: callConnectDeadline = CONNECT_DEADLINE_MS,
+      operationDeadlineMillis: callOperationDeadline = OPERATION_DEADLINE_MS,
+      ...callClientOptions
+    } = mergedOptions;
     busy++;
     try {
       if (held === null) {
         const client = await connectClient(
           connectionString,
           context,
-          clientOptions,
-          connectDeadlineMillis
+          callClientOptions,
+          callConnectDeadline
         );
         held = { client, store: new IdentityStore(client) };
       }
-      return await runOperation(held.store, work, operationDeadlineMillis);
+      return await runOperation(held.store, work, callOperationDeadline);
     } catch (error) {
       // A thrown statement, timeout or connection failure may leave the socket unusable.
       endHeld();

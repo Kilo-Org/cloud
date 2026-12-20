@@ -159,9 +159,10 @@ function isSyntheticPart(part: unknown): boolean {
 }
 
 /**
- * The placeholder text-part id used by synthetic user messages. Authoritative
- * `message.part.updated` reconciliation drops the synthetic placeholder by this
- * convention, so optimistic send and queued synthesis must share it.
+ * The placeholder text-part id used by synthetic user messages. Optimistic
+ * send and queued synthesis share it so they produce the same part; the
+ * `synthetic: true` flag, not this id suffix, drives reconciliation when a
+ * non-synthetic part of the same type arrives.
  */
 export function syntheticUserTextPartId(messageId: string): string {
   return `${messageId}-text`;

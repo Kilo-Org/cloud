@@ -642,9 +642,13 @@ export function reconcileSandboxProcesses(
   return { adopted, lost, exited };
 }
 
-/** Chunks keep every bound IN list well below DO SQLite's bound-parameter limit. */
+/**
+ * Chunks keep every statement under DO SQLite's 100 bound-parameter limit. Drizzle expands
+ * every table column in a multi-row insert, binding defaults per row, so inserts use five rows
+ * even though the omitted columns are mostly nulls.
+ */
 const RECONCILE_UPDATE_CHUNK_SIZE = 50;
-const RECONCILE_INSERT_CHUNK_SIZE = 20;
+const RECONCILE_INSERT_CHUNK_SIZE = 5;
 
 function chunks<T>(items: readonly T[], size: number): T[][] {
   const result: T[][] = [];

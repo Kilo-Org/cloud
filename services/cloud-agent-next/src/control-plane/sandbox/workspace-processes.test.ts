@@ -527,6 +527,30 @@ describe('sandbox process query projections and pruning', () => {
     expect(readSandboxProcess(db, 'adopt-1')?.status).toBe('running');
   });
 
+  it('chunks adopted process inserts under the DO bound-parameter limit', async () => {
+    const { db, statements } = await sqliteFixture();
+    const now = 10_000_000;
+    reconcileSandboxProcesses(db, [], now);
+    statements.length = 0;
+    const adoptedPids = Array.from({ length: 64 }, (_, index) => `adopt-${index}`);
+
+    const reconciliation = reconcileSandboxProcesses(
+      db,
+      adoptedPids.map(processId => ({ processId, status: 'running' as const })),
+      now + 1_000,
+      'alloc-1'
+    );
+
+    expect(reconciliation.adopted).toEqual(adoptedPids);
+    const writes = statements.filter(statement =>
+      /^\s*(update|insert|delete)\b/i.test(statement.sql)
+    );
+    expect(writes.length).toBeGreaterThan(1);
+    for (const statement of writes) expect(statement.params.length).toBeLessThanOrEqual(100);
+    const running = liveSandboxProcessPidsForAllocation(db, 'alloc-1');
+    expect(running.sort()).toEqual([...adoptedPids].sort());
+  });
+
   it('performs no writes or transactions for unchanged heartbeats', async () => {
     const { db, statements, transactions, addProcess } = await sqliteFixture();
     const now = 10_000_000;

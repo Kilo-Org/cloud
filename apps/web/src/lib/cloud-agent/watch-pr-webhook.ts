@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { and, eq, inArray, ne, or } from 'drizzle-orm';
+import { and, eq, inArray, ne, or, sql } from 'drizzle-orm';
 import {
   cloud_agent_pr_watch_activity,
   cloud_agent_pr_watches,
@@ -18,8 +18,24 @@ import {
   projectWatchPrEvent,
   watchPrEventMatches,
   watchPrProjectionSchema,
+  type WatchPrEvent,
 } from './watch-pr-events';
 import { replayWatchPrCiEvents, retainWatchPrCiEvent } from './watch-pr-ci-inbox';
+
+function eventTargetsWatch(
+  watch: Pick<
+    typeof cloud_agent_pr_watches.$inferSelect,
+    'pr_number' | 'head_ref' | 'base_ref' | 'head_sha'
+  >,
+  event: WatchPrEvent
+) {
+  if (event.kind === 'pull_request' || event.kind === 'feedback')
+    return watch.pr_number === event.prNumber;
+  if (event.kind === 'push') return watch.head_ref === event.ref || watch.base_ref === event.ref;
+  if (event.kind === 'check' && event.prNumbers.length > 0)
+    return watch.head_sha === event.sha || event.prNumbers.includes(watch.pr_number);
+  return watch.head_sha === event.sha;
+}
 
 export async function observeWatchPrWebhook(input: {
   eventType: string;
@@ -29,9 +45,7 @@ export async function observeWatchPrWebhook(input: {
 }): Promise<void> {
   const event = normalizeWatchPrEvent(input.eventType, input.payload);
   if (!event) return;
-  if (event.kind === 'check' || event.kind === 'status') {
-    await retainWatchPrCiEvent({ event, deliveryId: input.deliveryId, appType: input.appType });
-  }
+  const isCiEvent = event.kind === 'check' || event.kind === 'status';
   const target =
     event.kind === 'pull_request' || event.kind === 'feedback'
       ? eq(cloud_agent_pr_watches.pr_number, event.prNumber)
@@ -65,11 +79,11 @@ export async function observeWatchPrWebhook(input: {
         eq(cloud_agent_pr_watches.github_app_type, input.appType),
         eq(cloud_agent_pr_watches.repository_id, event.repositoryId),
         ne(cloud_agent_pr_watches.status, 'finished'),
-        target
+        isCiEvent ? or(target, sql`${cloud_agent_pr_watches.expires_at} > now()`) : target
       )
     );
 
-  for (const candidate of candidates) {
+  const eligible = candidates.filter(candidate => {
     const { watch } = candidate;
     const ownerMatches = watch.organization_id
       ? candidate.organizationId === watch.organization_id && candidate.userId === null
@@ -78,7 +92,24 @@ export async function observeWatchPrWebhook(input: {
       candidate.repositoryAccess === 'all' ||
       (candidate.repositoryAccess === 'selected' &&
         candidate.repositories?.some(repo => String(repo.id) === event.repositoryId));
-    if (!ownerMatches || !repositoryAllowed) continue;
+    return ownerMatches && repositoryAllowed;
+  });
+
+  // CI receipts are only replayable for repositories with an active watch:
+  // replay ignores receipts older than the watch's creation timestamp. Expired
+  // watches are only finished lazily when targeted, so don't keep retaining
+  // receipts for a repository whose watches have all expired.
+  const now = Date.now();
+  const hasUnexpiredWatch = eligible.some(
+    candidate => new Date(candidate.watch.expires_at).getTime() > now
+  );
+  if (isCiEvent && hasUnexpiredWatch) {
+    await retainWatchPrCiEvent({ event, deliveryId: input.deliveryId, appType: input.appType });
+  }
+
+  for (const candidate of eligible) {
+    const { watch } = candidate;
+    if (!eventTargetsWatch(watch, event)) continue;
     try {
       await assertGitHubInstallationRuntimeAuthorized(
         event.installationId,

@@ -36,10 +36,11 @@ Implemented:
   Expiry is enforced on event admission and lifecycle access; no expiry scheduler
   or recurring GitHub observation job is introduced in this milestone.
 
-The Redis CI inbox retains only successfully written check/status receipts, at
-most 100 per installation/app-type/repository/head-SHA key and at most 24 hours
-old. Replay filters out receipts received before watch creation and matches the
-current head SHA. It runs only when an admitted PR/push event or explicit lifecycle recheck
+The Redis CI inbox retains only successfully written check/status receipts for
+repositories with an active unexpired watch, at most 100 per
+installation/app-type/repository/head-SHA key and at most 24 hours old. Replay
+filters out receipts received before watch creation and matches the current head
+SHA. It runs only when an admitted PR/push event or explicit lifecycle recheck
 changes the watched head SHA, not on a same-head recheck or a periodic retry.
 It cannot recover failed Redis writes, evicted/expired receipts, or PR, push, and
 feedback events. Those events can remain missing after a Watch PR failure is

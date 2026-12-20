@@ -23,7 +23,8 @@ import {
   ssoAuthorityForConnection,
 } from '../sso-authority/ports';
 import { accountSessionTarget } from '../sso-authority/prefetch';
-import { readBotKeys, readPats, validateOrgSession } from './credential-reads';
+import { originalConnectionLive } from '../subjects/selected-sso';
+import { readBotKeys, readPatsWithProof, validateOrgSession } from './credential-reads';
 import { createBotKey, createPat, keepBotKey, revokeBotKey, revokePat } from './credential-writes';
 
 /**
@@ -345,22 +346,35 @@ async function sessionSsoOf(
 export function identityStoreAccount(store: IdentityStore, ports: AccountPorts): AccountStore {
   return {
     async createPat(input) {
-      const sessionSso = await sessionSsoOf(store, ports, input);
-      if (input.orgId === null)
+      if (input.orgId === null) {
+        const sessionSso = await sessionSsoOf(store, ports, input);
         return store.transaction(tx => createPat(tx, input, null, sessionSso));
-      const admission = await patAdmission(ports, input.accountId, input.orgId);
+      }
+      const [admission, ssoResult] = await Promise.all([
+        patAdmission(ports, input.accountId, input.orgId),
+        settle(sessionSsoOf(store, ports, input)),
+      ]);
       if (admission.kind !== 'allowed') return { outcome: admission.kind };
+      const sessionSso = unwrapSettled(ssoResult);
       return store.transaction(tx =>
         createPat(tx, input, admission.sso, sessionSso, admission.authorityVersion)
       );
     },
 
     async listPats(session) {
-      const sessionSso = await sessionSsoOf(store, ports, session);
-      const row = await store.drizzle(db => readPats(db, session, sessionSso));
-      return row === undefined
-        ? { outcome: 'invalid_session' }
-        : { outcome: 'listed', pats: PatListSchema.parse(row.pats) };
+      const row = await store.drizzle(db => readPatsWithProof(db, session));
+      if (row === undefined) return { outcome: 'invalid_session' };
+      if (row.selectedSsoConnection !== null) {
+        const sessionSso = await ssoAuthorityForConnection(ports.sso, row.selectedSsoConnection);
+        if (
+          !originalConnectionLive(sessionSso, {
+            connection: row.selectedSsoConnection,
+            organization: row.selectedSsoOrganization,
+          })
+        )
+          return { outcome: 'invalid_session' };
+      }
+      return { outcome: 'listed', pats: PatListSchema.parse(row.pats) };
     },
 
     async revokePat(input) {

@@ -516,3 +516,290 @@ describe('OIDC policy session validation', () => {
     ).toBe('invalid_session');
   });
 });
+
+describe('PAT account store preflight and listing', () => {
+  const ORG = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  const SESSION = { accountId: ACCOUNT, grantId: GRANT, kid: 'kid_1', orgId: null };
+  const CREATE_INPUT = {
+    ...SESSION,
+    environment: 'production' as const,
+    name: 'ci',
+    tokenHash: new Uint8Array([1, 2, 3]),
+    lastFour: '1234',
+    scope: 'kilo:read',
+    orgId: ORG,
+    lifetimeDays: 30,
+  };
+
+  function selectBuilder(fields: Record<string, unknown> | undefined, rows: () => Row[]) {
+    const builder = {
+      _fields: fields,
+      from() {
+        return builder;
+      },
+      innerJoin() {
+        return builder;
+      },
+      where() {
+        return builder;
+      },
+      limit() {
+        return builder;
+      },
+      unionAll() {
+        return builder;
+      },
+      then(onFulfilled?: (value: Row[]) => unknown, onRejected?: (reason: unknown) => unknown) {
+        return Promise.resolve(rows()).then(onFulfilled, onRejected);
+      },
+    };
+    return builder;
+  }
+
+  function listPatsHarness(options: { rows: Row[]; targetRows?: Row[]; ssoResponse: unknown }) {
+    const calls = { queries: 0, executes: 0, sso: 0, ssoInputs: [] as unknown[] };
+    const fakeDb = {
+      select(fields?: Record<string, unknown>) {
+        return selectBuilder(fields, () => {
+          if (fields && 'pats' in fields) {
+            calls.queries++;
+            return options.rows;
+          }
+          return [];
+        });
+      },
+      execute() {
+        calls.executes++;
+        return Promise.resolve({ rows: options.targetRows ?? [] });
+      },
+      $with() {
+        return {
+          as(query: { _fields?: Record<string, unknown> }) {
+            const cte: Record<string, unknown> = {};
+            for (const key of Object.keys(query._fields ?? {})) cte[key] = { key };
+            return cte;
+          },
+        };
+      },
+      with() {
+        return {
+          select(fields?: Record<string, unknown>) {
+            return selectBuilder(fields, () => {
+              calls.queries++;
+              return options.rows;
+            });
+          },
+        };
+      },
+    } as unknown as UtsDb;
+    const store = {
+      drizzle<Result>(work: (db: UtsDb) => PromiseLike<Result>) {
+        return Promise.resolve(work(fakeDb));
+      },
+      transaction() {
+        throw new Error('unexpected transaction');
+      },
+    } as unknown as IdentityStore;
+    const ports = {
+      orgs: async () => ({ outcome: 'retry' as const }),
+      sso: async (input: unknown) => {
+        calls.sso++;
+        calls.ssoInputs.push(input);
+        return options.ssoResponse;
+      },
+    } as unknown as Parameters<typeof identityStoreAccount>[1];
+    return { account: identityStoreAccount(store, ports), calls };
+  }
+
+  it('dispatches org admission and session SSO concurrently and ignores SSO failure on denial', async () => {
+    let releaseExecute!: () => void;
+    const executeGate = new Promise<void>(resolve => {
+      releaseExecute = resolve;
+    });
+    let orgsStarted = false;
+    let executeStarted = false;
+    let transactions = 0;
+    const fakeDb = {
+      execute: async () => {
+        executeStarted = true;
+        await executeGate;
+        throw new Error('sso unavailable');
+      },
+    } as unknown as UtsDb;
+    const store = {
+      drizzle<Result>(work: (db: UtsDb) => PromiseLike<Result>) {
+        return Promise.resolve(work(fakeDb));
+      },
+      transaction<Result>(work: (db: UtsDb) => PromiseLike<Result>) {
+        transactions++;
+        return Promise.resolve(work(fakeDb));
+      },
+    } as unknown as IdentityStore;
+    const ports = {
+      orgs: async () => {
+        orgsStarted = true;
+        return { outcome: 'not_found' as const };
+      },
+      sso: async () => ({ outcome: 'not_found' as const }),
+    } as unknown as Parameters<typeof identityStoreAccount>[1];
+    const account = identityStoreAccount(store, ports);
+
+    const pending = account.createPat(CREATE_INPUT);
+
+    expect(orgsStarted).toBe(true);
+    expect(executeStarted).toBe(true);
+    releaseExecute();
+    await expect(pending).resolves.toEqual({ outcome: 'org_denied' });
+    expect(transactions).toBe(0);
+  });
+
+  it('propagates session SSO failure for allowed org admission', async () => {
+    let transactions = 0;
+    const fakeDb = {
+      execute: async () => {
+        throw new Error('sso down');
+      },
+    } as unknown as UtsDb;
+    const store = {
+      drizzle<Result>(work: (db: UtsDb) => PromiseLike<Result>) {
+        return Promise.resolve(work(fakeDb));
+      },
+      transaction<Result>(work: (db: UtsDb) => PromiseLike<Result>) {
+        transactions++;
+        return Promise.resolve(work(fakeDb));
+      },
+    } as unknown as IdentityStore;
+    const ports = {
+      orgs: async () => ({
+        outcome: 'ok' as const,
+        organizations: [
+          { id: ORG, name: 'Org', role: 'owner' as const, ssoEnforcement: 'off' as const },
+        ],
+      }),
+      sso: async () => ({ outcome: 'not_found' as const }),
+    } as unknown as Parameters<typeof identityStoreAccount>[1];
+    const account = identityStoreAccount(store, ports);
+
+    await expect(account.createPat(CREATE_INPUT)).rejects.toThrow('sso down');
+    expect(transactions).toBe(0);
+  });
+
+  it('skips org admission for personal PAT creation', async () => {
+    let orgsCalled = false;
+    const fakeDb = {
+      execute: async () => {
+        throw new Error('sso down');
+      },
+    } as unknown as UtsDb;
+    const store = {
+      drizzle<Result>(work: (db: UtsDb) => PromiseLike<Result>) {
+        return Promise.resolve(work(fakeDb));
+      },
+      transaction() {
+        throw new Error('unexpected transaction');
+      },
+    } as unknown as IdentityStore;
+    const ports = {
+      orgs: async () => {
+        orgsCalled = true;
+        return { outcome: 'not_found' as const };
+      },
+      sso: async () => ({ outcome: 'not_found' as const }),
+    } as unknown as Parameters<typeof identityStoreAccount>[1];
+    const account = identityStoreAccount(store, ports);
+
+    await expect(account.createPat({ ...CREATE_INPUT, orgId: null })).rejects.toThrow('sso down');
+    expect(orgsCalled).toBe(false);
+  });
+
+  it('lists a dead session with one query and no session-target or SSO read', async () => {
+    const fake = listPatsHarness({
+      rows: [],
+      targetRows: [{ connection: 'conn_1', organization: 'org_1' }],
+      ssoResponse: { outcome: 'not_found' },
+    });
+
+    const result = await fake.account.listPats(SESSION);
+
+    expect(result).toEqual({ outcome: 'invalid_session' });
+    expect(fake.calls.queries).toBe(1);
+    expect(fake.calls.executes).toBe(0);
+    expect(fake.calls.sso).toBe(0);
+  });
+
+  it('lists a session without a bound SSO connection without calling SSO', async () => {
+    const fake = listPatsHarness({
+      rows: [{ selectedSsoConnection: null, selectedSsoOrganization: null, pats: [] }],
+      targetRows: [{ connection: 'conn_1', organization: 'org_1' }],
+      ssoResponse: { outcome: 'not_found' },
+    });
+
+    const result = await fake.account.listPats(SESSION);
+
+    expect(result).toEqual({ outcome: 'listed', pats: [] });
+    expect(fake.calls.queries).toBe(1);
+    expect(fake.calls.executes).toBe(0);
+    expect(fake.calls.sso).toBe(0);
+  });
+
+  it('validates the bound connection authority for a live SSO session', async () => {
+    const fake = listPatsHarness({
+      rows: [{ selectedSsoConnection: 'conn_1', selectedSsoOrganization: 'org_1', pats: [] }],
+      targetRows: [{ connection: 'conn_1', organization: 'org_1' }],
+      ssoResponse: {
+        outcome: 'ok',
+        appOrganizationId: 'app_org',
+        orgName: 'Org',
+        workosOrganizationId: 'org_1',
+        workosConnectionIds: ['conn_1'],
+        workosConnectionId: 'conn_1',
+        verifiedDomains: [],
+        enforcement: 'required',
+      },
+    });
+
+    const result = await fake.account.listPats(SESSION);
+
+    expect(result).toEqual({ outcome: 'listed', pats: [] });
+    expect(fake.calls.queries).toBe(1);
+    expect(fake.calls.executes).toBe(0);
+    expect(fake.calls.sso).toBe(1);
+    expect(fake.calls.ssoInputs).toEqual([{ kind: 'connection', workosConnectionId: 'conn_1' }]);
+  });
+
+  it('refuses a live SSO session whose connection no longer matches', async () => {
+    const fake = listPatsHarness({
+      rows: [{ selectedSsoConnection: 'conn_1', selectedSsoOrganization: 'org_1', pats: [] }],
+      ssoResponse: {
+        outcome: 'ok',
+        appOrganizationId: 'app_org',
+        orgName: 'Org',
+        workosOrganizationId: 'org_1',
+        workosConnectionIds: ['conn_other'],
+        workosConnectionId: 'conn_other',
+        verifiedDomains: [],
+        enforcement: 'required',
+      },
+    });
+
+    await expect(fake.account.listPats(SESSION)).resolves.toEqual({ outcome: 'invalid_session' });
+  });
+
+  it('refuses a live SSO session whose connection authority is absent', async () => {
+    const fake = listPatsHarness({
+      rows: [{ selectedSsoConnection: 'conn_1', selectedSsoOrganization: 'org_1', pats: [] }],
+      ssoResponse: { outcome: 'not_found' },
+    });
+
+    await expect(fake.account.listPats(SESSION)).resolves.toEqual({ outcome: 'invalid_session' });
+  });
+
+  it('throws retryable failure for a live SSO session when authority is unavailable', async () => {
+    const fake = listPatsHarness({
+      rows: [{ selectedSsoConnection: 'conn_1', selectedSsoOrganization: 'org_1', pats: [] }],
+      ssoResponse: { outcome: 'retry' },
+    });
+
+    await expect(fake.account.listPats(SESSION)).rejects.toThrow();
+  });
+});

@@ -70,6 +70,56 @@ function createMemoryAssessmentStore(): ServiceFeeAssessmentStore {
   return store;
 }
 
+function createObservedAssessmentStore() {
+  const base = createMemoryAssessmentStore();
+  const counts = { transact: 0, find: 0, insert: 0, update: 0 };
+  const events: string[] = [];
+  let failNextUpdate = false;
+  const store: ServiceFeeAssessmentStore = {
+    async transact(fn) {
+      counts.transact++;
+      events.push('transact:start');
+      try {
+        return await fn(store);
+      } finally {
+        events.push('transact:end');
+      }
+    },
+    async findByAssessmentKey(assessmentKey) {
+      counts.find++;
+      return base.findByAssessmentKey(assessmentKey);
+    },
+    async insert(record) {
+      counts.insert++;
+      return base.insert(record);
+    },
+    async update(assessmentKey, patch) {
+      counts.update++;
+      if (failNextUpdate) {
+        failNextUpdate = false;
+        throw new Error('update failed');
+      }
+      events.push('update');
+      return base.update(assessmentKey, patch);
+    },
+  };
+  return {
+    store,
+    counts,
+    events,
+    resetCounts() {
+      counts.transact = 0;
+      counts.find = 0;
+      counts.insert = 0;
+      counts.update = 0;
+      events.length = 0;
+    },
+    failUpdateOnce() {
+      failNextUpdate = true;
+    },
+  };
+}
+
 const ACTIVATION = new Date(SERVICE_FEE_ACTIVATION_UNIX_SECONDS * 1000);
 const BEFORE_ACTIVATION = new Date((SERVICE_FEE_ACTIVATION_UNIX_SECONDS - 1) * 1000);
 const NEAR_BEFORE = new Date((SERVICE_FEE_ACTIVATION_UNIX_SECONDS - 30) * 1000);
@@ -1160,6 +1210,310 @@ describe('trusted principal settlement', () => {
       })
     ).rejects.toThrow(/principal mismatch/);
     expect(ServiceFeeAssessmentConflictError).toBeDefined();
+  });
+});
+
+describe('top-up settlement work boundaries', () => {
+  test('pending top-up with a trusted fee line settles in one transaction, one read, and one update', async () => {
+    const observed = createObservedAssessmentStore();
+    const sendAlert = jest.fn(async () => undefined);
+    const decision = await prepareServiceFeeAssessmentDecision({
+      assessmentKey: 'checkout:atomic-trusted',
+      flow: 'personal_top_up',
+      currency: 'usd',
+      eligibilityCreatedAt: ACTIVATION,
+      eligibleSubtotalMinor: 10_000,
+      kiloUserId: 'user_1',
+      stripeCustomerId: 'cus_1',
+    });
+    await upsertServiceFeeAssessment({
+      store: observed.store,
+      decision,
+      stripeIds: {
+        stripeCustomerId: 'cus_1',
+        stripeCheckoutFeeLineItemId: 'li_fee_atomic',
+        stripeFeePriceId: 'price_fee_atomic',
+      },
+    });
+    observed.resetCounts();
+
+    const result = await settleTrustedTopUpCharge({
+      charge: {
+        id: 'ch_atomic',
+        amount: 10_500,
+        created: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+        customer: 'cus_1',
+      },
+      paymentIntent: {
+        id: 'pi_atomic',
+        metadata: {
+          serviceFeeAssessmentKey: decision.assessmentKey,
+          serviceFeePrincipalMinor: '10000',
+        },
+        customer: 'cus_1',
+      },
+      kiloUserId: 'user_1',
+      deps: deps(observed.store, { sendAlert }),
+    });
+
+    expect(result).toMatchObject({
+      shouldCredit: true,
+      principalMinor: 10_000,
+      chargedFeeMinor: 500,
+      grossPaidMinor: 10_500,
+    });
+    expect(result.assessment).toMatchObject({
+      outcome: 'charged',
+      chargedFeeMinor: 500,
+      settledProductMinor: 10_000,
+      settledAt: ACTIVATION.toISOString(),
+    });
+    expect(observed.counts).toEqual({ transact: 1, find: 1, insert: 0, update: 1 });
+    expect(sendAlert).not.toHaveBeenCalled();
+  });
+
+  test('pending missed settlement updates once and alerts only after commit', async () => {
+    const observed = createObservedAssessmentStore();
+    const prepared = await prepareTopUpCheckoutFee({
+      flow: 'personal_top_up',
+      principalMinor: 10_000,
+      kiloUserId: 'user_1',
+      deps: deps(observed.store, { resolveTaxInput: async () => approvedTax() }),
+    });
+    await upsertServiceFeeAssessment({
+      store: observed.store,
+      decision: prepared.decision,
+      stripeIds: { stripeCustomerId: 'cus_1' },
+    });
+    observed.resetCounts();
+    const sendAlert: NonNullable<ServiceFeeCheckoutDependencies['sendAlert']> = jest.fn(
+      async () => {
+        observed.events.push('alert');
+      }
+    );
+
+    const result = await settleTrustedTopUpCharge({
+      charge: {
+        id: 'ch_atomic_missed',
+        amount: 10_500,
+        created: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+        customer: 'cus_1',
+      },
+      paymentIntent: {
+        id: 'pi_atomic_missed',
+        metadata: {
+          serviceFeeAssessmentKey: prepared.assessmentKey,
+          serviceFeePrincipalMinor: '10000',
+        },
+        customer: 'cus_1',
+      },
+      kiloUserId: 'user_1',
+      deps: deps(observed.store, { sendAlert }),
+    });
+
+    expect(result.assessment).toMatchObject({
+      outcome: 'missed',
+      chargedFeeMinor: 0,
+      failureCode: 'fee_application_failed',
+      settledProductMinor: 10_000,
+      settledAt: ACTIVATION.toISOString(),
+    });
+    expect(observed.counts).toEqual({ transact: 1, find: 1, insert: 0, update: 1 });
+    expect(observed.events).toEqual(['transact:start', 'update', 'transact:end', 'alert']);
+    expect(sendAlert).toHaveBeenCalledWith(
+      expect.objectContaining({ failureCode: 'fee_application_failed' })
+    );
+  });
+
+  test('already-settled top-up replay performs one read and zero updates', async () => {
+    const observed = createObservedAssessmentStore();
+    const decision = await prepareServiceFeeAssessmentDecision({
+      assessmentKey: 'checkout:atomic-replay',
+      flow: 'personal_top_up',
+      currency: 'usd',
+      eligibilityCreatedAt: ACTIVATION,
+      eligibleSubtotalMinor: 10_000,
+      kiloUserId: 'user_1',
+      stripeCustomerId: 'cus_1',
+    });
+    await upsertServiceFeeAssessment({
+      store: observed.store,
+      decision,
+      stripeIds: {
+        stripeCustomerId: 'cus_1',
+        stripeCheckoutFeeLineItemId: 'li_fee_replay',
+      },
+    });
+    const charge = {
+      id: 'ch_replay',
+      amount: 10_500,
+      created: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+      customer: 'cus_1',
+    };
+    const paymentIntent = {
+      id: 'pi_replay',
+      metadata: {
+        serviceFeeAssessmentKey: decision.assessmentKey,
+        serviceFeePrincipalMinor: '10000',
+      },
+      customer: 'cus_1',
+    };
+    const first = await settleTrustedTopUpCharge({
+      charge,
+      paymentIntent,
+      kiloUserId: 'user_1',
+      deps: deps(observed.store),
+    });
+    observed.resetCounts();
+
+    const second = await settleTrustedTopUpCharge({
+      charge,
+      paymentIntent,
+      kiloUserId: 'user_1',
+      deps: deps(observed.store),
+    });
+
+    expect(second.assessment).toMatchObject({
+      settledAt: first.assessment?.settledAt,
+      chargedFeeMinor: 500,
+      stripeChargeId: 'ch_replay',
+      stripePaymentIntentId: 'pi_replay',
+    });
+    expect(observed.counts).toEqual({ transact: 1, find: 1, insert: 0, update: 0 });
+  });
+
+  test('auto-top-up invoice settlement uses one transaction, one read, and one update', async () => {
+    const observed = createObservedAssessmentStore();
+    const prepared = await prepareAutoTopUpInvoiceFee({
+      flow: 'personal_auto_top_up',
+      invoiceId: 'in_atomic',
+      principalMinor: 5_000,
+      kiloUserId: 'user_1',
+      stripeCustomerId: 'cus_1',
+      deps: deps(observed.store, { resolveTaxInput: async () => approvedTax() }),
+    });
+    await attachPreparedAutoTopUpInvoiceFee({
+      prepared,
+      deps: deps(observed.store, { createInvoiceItem: async () => ({ id: 'ii_atomic' }) }),
+    });
+    observed.resetCounts();
+
+    const result = await settleTrustedAutoTopUpInvoice({
+      invoice: {
+        id: 'in_atomic',
+        amount_paid: 5_250,
+        created: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+        metadata: {
+          type: 'auto-topup',
+          serviceFeeAssessmentKey: prepared.assessmentKey,
+          serviceFeePrincipalMinor: '5000',
+        },
+        status_transitions: {
+          finalized_at: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+          marked_uncollectible_at: null,
+          paid_at: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+          voided_at: null,
+        },
+        customer: 'cus_1',
+      },
+      chargeId: 'ch_in_atomic',
+      kiloUserId: 'user_1',
+      flow: 'personal_auto_top_up',
+      deps: deps(observed.store),
+    });
+
+    expect(result).toMatchObject({
+      shouldCredit: true,
+      principalMinor: 5_000,
+      chargedFeeMinor: 250,
+      grossPaidMinor: 5_250,
+    });
+    expect(observed.counts).toEqual({ transact: 1, find: 1, insert: 0, update: 1 });
+  });
+
+  test('validation and update failures do not update or send missed alerts', async () => {
+    const observed = createObservedAssessmentStore();
+    const sendAlert = jest.fn(async () => undefined);
+    const decision = await prepareServiceFeeAssessmentDecision({
+      assessmentKey: 'checkout:atomic-conflict',
+      flow: 'personal_top_up',
+      currency: 'usd',
+      eligibilityCreatedAt: ACTIVATION,
+      eligibleSubtotalMinor: 10_000,
+      kiloUserId: 'user_1',
+      stripeCustomerId: 'cus_1',
+    });
+    await upsertServiceFeeAssessment({
+      store: observed.store,
+      decision,
+      stripeIds: {
+        stripeCustomerId: 'cus_1',
+        stripeCheckoutFeeLineItemId: 'li_fee_conflict',
+      },
+    });
+    observed.resetCounts();
+
+    await expect(
+      settleTrustedTopUpCharge({
+        charge: {
+          id: 'ch_atomic_conflict',
+          amount: 10_500,
+          created: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+          customer: 'cus_1',
+        },
+        paymentIntent: {
+          id: 'pi_atomic_conflict',
+          metadata: {
+            serviceFeeAssessmentKey: decision.assessmentKey,
+            serviceFeePrincipalMinor: '9999',
+          },
+          customer: 'cus_1',
+        },
+        kiloUserId: 'user_1',
+        deps: deps(observed.store, { sendAlert }),
+      })
+    ).rejects.toThrow(/principal mismatch/);
+    expect(observed.counts).toEqual({ transact: 1, find: 1, insert: 0, update: 0 });
+    expect(sendAlert).not.toHaveBeenCalled();
+
+    const missedObserved = createObservedAssessmentStore();
+    const missedPrepared = await prepareTopUpCheckoutFee({
+      flow: 'personal_top_up',
+      principalMinor: 10_000,
+      kiloUserId: 'user_1',
+      deps: deps(missedObserved.store, { resolveTaxInput: async () => approvedTax() }),
+    });
+    await upsertServiceFeeAssessment({
+      store: missedObserved.store,
+      decision: missedPrepared.decision,
+      stripeIds: { stripeCustomerId: 'cus_1' },
+    });
+    missedObserved.resetCounts();
+    missedObserved.failUpdateOnce();
+    const missedAlert = jest.fn(async () => undefined);
+
+    await expect(
+      settleTrustedTopUpCharge({
+        charge: {
+          id: 'ch_atomic_update_fail',
+          amount: 10_500,
+          created: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+          customer: 'cus_1',
+        },
+        paymentIntent: {
+          id: 'pi_atomic_update_fail',
+          metadata: {
+            serviceFeeAssessmentKey: missedPrepared.assessmentKey,
+            serviceFeePrincipalMinor: '10000',
+          },
+          customer: 'cus_1',
+        },
+        kiloUserId: 'user_1',
+        deps: deps(missedObserved.store, { sendAlert: missedAlert }),
+      })
+    ).rejects.toThrow('update failed');
+    expect(missedObserved.counts).toEqual({ transact: 1, find: 1, insert: 0, update: 1 });
+    expect(missedAlert).not.toHaveBeenCalled();
   });
 });
 

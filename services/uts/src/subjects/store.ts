@@ -15,7 +15,12 @@ import {
   type WebMirrorImportRequest,
   type WorkosRelinkRequest,
 } from '@kilocode/uts-contracts';
-import { IdentityStoreError, type IdentityStore, type UtsDb } from '../db/client';
+import {
+  IdentityStoreError,
+  type IdentityStore,
+  SHARED_OPERATION_DEADLINE_MS,
+  type UtsDb,
+} from '../db/client';
 import type { FeedEntry } from '../revocation/entries';
 import type { ImportContinuity } from './import-continuity';
 import type { OrgAuthority, SsoAuthority } from '../sso-authority/ports';
@@ -191,6 +196,12 @@ export type SubjectAuthorityPorts = { sso?: SsoAuthority | null };
 
 const MIRROR_READINESS_EXPIRED = Symbol('Web authority readiness expired during copy');
 
+/**
+ * A batch runs every operation in one transaction over a shared connection, so its server-side
+ * transaction bound stays behind the connection's operation deadline.
+ */
+const BATCH_TRANSACTION_TIMEOUT_MS = SHARED_OPERATION_DEADLINE_MS + 5_000;
+
 /** Every subject statement over one identity-store connection. */
 export function identityStoreSubjects(
   store: IdentityStore,
@@ -212,21 +223,24 @@ export function identityStoreSubjects(
       }),
     applyOperations: inputs => {
       if (inputs.length === 0) return Promise.resolve([]);
-      return store.transaction(async tx => {
-        const subjects = [...new Set(inputs.map(input => input.subject))].sort();
-        for (const subject of subjects) await lockSubject(tx, subject);
-        const claimedFeedEntries = new Set<string>();
-        const rows: OperationRow[] = [];
-        for (const input of inputs) {
-          const result = await applySubjectOperation(tx, input, 'credential', {
-            subjectLocked: true,
-            claimedFeedEntries,
-          });
-          await afterOperation(tx, input, result);
-          rows.push(result);
-        }
-        return rows;
-      });
+      return store.transaction(
+        async tx => {
+          const subjects = [...new Set(inputs.map(input => input.subject))].sort();
+          for (const subject of subjects) await lockSubject(tx, subject);
+          const claimedFeedEntries = new Set<string>();
+          const rows: OperationRow[] = [];
+          for (const input of inputs) {
+            const result = await applySubjectOperation(tx, input, 'credential', {
+              subjectLocked: true,
+              claimedFeedEntries,
+            });
+            await afterOperation(tx, input, result);
+            rows.push(result);
+          }
+          return rows;
+        },
+        { transactionTimeoutMillis: BATCH_TRANSACTION_TIMEOUT_MS }
+      );
     },
     async reconcileWebAccount(request, environment, rpId) {
       // The bulk writer admits the same providers as the guided bulk import: refuse an

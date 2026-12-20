@@ -167,6 +167,36 @@ describe('IdentityStore transaction statement timeout', () => {
     expect(recorded[3]).toBe('COMMIT');
   });
 
+  it('batches a custom transaction timeout into BEGIN and rejects invalid values', async () => {
+    const recorded: string[] = [];
+    const client = {
+      query: async (arg: unknown) => {
+        const text = typeof arg === 'string' ? arg : (arg as { text: string }).text;
+        recorded.push(text);
+        return {
+          rows: [],
+          fields: [],
+          rowCount: 0,
+          command: text === 'COMMIT' ? 'COMMIT' : 'BEGIN',
+        };
+      },
+    };
+    const store = new IdentityStore(client as unknown as pg.Client);
+
+    for (const invalid of [0, -1, 1.5, Number.NaN, 2_147_483_648]) {
+      await expect(
+        store.transaction(async () => undefined, { transactionTimeoutMillis: invalid })
+      ).rejects.toBeInstanceOf(RangeError);
+    }
+    expect(recorded).toEqual([]);
+
+    await store.transaction(async () => undefined, { transactionTimeoutMillis: 35_000 });
+    expect(recorded).toHaveLength(2);
+    expect(recorded[0]).toContain("SET LOCAL transaction_timeout = '35000ms'");
+    expect(recorded[0].startsWith('BEGIN;')).toBe(true);
+    expect(recorded[1]).toBe('COMMIT');
+  });
+
   it('rejects invalid statement timeouts before querying or making the store unusable', async () => {
     let queryCount = 0;
     const client = {

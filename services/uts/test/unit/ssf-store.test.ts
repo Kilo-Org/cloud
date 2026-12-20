@@ -48,6 +48,7 @@ const pgState = vi.hoisted(() => ({
   receipts: [] as Receipt[],
   revocations: [] as RevocationRow[],
   knownAccounts: [] as string[],
+  failQuery: null as string | null,
   txCount: 0,
   currentTx: 0,
   grantSeq: 0,
@@ -59,6 +60,7 @@ const pgState = vi.hoisted(() => ({
     this.receipts.length = 0;
     this.revocations.length = 0;
     this.knownAccounts.length = 0;
+    this.failQuery = null;
     this.txCount = 0;
     this.currentTx = 0;
     this.grantSeq = 0;
@@ -111,6 +113,11 @@ vi.mock('pg', async importOriginal => {
       }
       if (/^\s*rollback\b/.test(lower)) {
         return { rows: [], fields: [], command: 'ROLLBACK', rowCount: 0, oid: 0 };
+      }
+      if (pgState.failQuery !== null && lower.includes(pgState.failQuery)) {
+        throw Object.assign(new actual.default.DatabaseError('simulated failure', 0, 'error'), {
+          code: '40001',
+        });
       }
       const reply = respond({ clientId: this.#id, text, values: params });
       const rows = arrayMode
@@ -310,6 +317,8 @@ describe('SSF identity-store batching', () => {
     expect(pgState.clients).toHaveLength(1);
     expect(pgState.queries.every(query => query.clientId === 1)).toBe(true);
     expect(pgState.txCount).toBe(1);
+    const begin = pgState.queries.find(query => /^\s*begin\b/i.test(query.text));
+    expect(begin?.text).toContain("SET LOCAL transaction_timeout = '35000ms'");
 
     const locks = pgState.queries
       .filter(query => query.text.toLowerCase().includes('pg_advisory_xact_lock'))
@@ -350,4 +359,31 @@ describe('SSF identity-store batching', () => {
     expect(pgState.receipts).toEqual([]);
     expect(published.flat()).toEqual([]);
   });
+
+  it.each([
+    ['lookup', '"sign_in_methods"'],
+    ['batch', 'pg_advisory_xact_lock'],
+  ])(
+    'ends the held client and answers 503 when the %s fails retryably',
+    async (_stage, endpoint) => {
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      pgState.knownAccounts = ['acct-a'];
+      pgState.failQuery = endpoint;
+      const { context, promises } = waitUntilCollector();
+      const published: FeedEntry[][] = [];
+      const deps = makeDeps(context, published);
+
+      const response = await handleSsfEvents(post(await signSet()), deps);
+      await drain(promises);
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe('2');
+      expect(published).toEqual([]);
+      expect(pgState.clients).toEqual([{ id: 1, ended: true }]);
+      expect(pgState.events).toContain('end:1');
+      expect(errors).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'uts.ssf.store_failed', failure: 'retryable', sqlState: '40001' })
+      );
+    }
+  );
 });

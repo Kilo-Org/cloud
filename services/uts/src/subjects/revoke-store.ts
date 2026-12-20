@@ -64,6 +64,18 @@ const emailAmr = sql`ARRAY['email_link', 'email_code']::uts.auth_method[]`;
 
 const feedEntryKey = (entry: FeedEntry) => `${entry.kind}\0${entry.id}`;
 
+/** Returns only the entries a batch has not already claimed, and claims them. */
+function claimFeedEntries(entries: readonly FeedEntry[], claimed: Set<string>): FeedEntry[] {
+  const fresh: FeedEntry[] = [];
+  for (const entry of entries) {
+    const key = feedEntryKey(entry);
+    if (claimed.has(key)) continue;
+    claimed.add(key);
+    fresh.push(entry);
+  }
+  return fresh;
+}
+
 export function emailProvenPass(gatePassId: SQLWrapper) {
   return sql<boolean>`EXISTS (
     SELECT 1 FROM ${gatePasses} AS gp
@@ -563,7 +575,7 @@ async function applyUnheld(
         feedEntries = repeated.filter(entry => entry.kind !== 'blocked_account');
       }
     }
-    return { outcome: 'already_applied', feedEntries };
+    return { outcome: 'already_applied', feedEntries: claimFeedEntries(feedEntries, claimed) };
   }
   const [account] = await tx
     .select({
@@ -716,9 +728,7 @@ async function applyUnheld(
       .set({ statusVersion: version })
       .where(and(target, sql`${a.statusVersion} < ${version}::bigint`));
   }
-  const feedEntries = (await feedEntriesOfTransaction(tx)).filter(
-    entry => !claimed.has(feedEntryKey(entry))
-  );
+  const feedEntries = claimFeedEntries(await feedEntriesOfTransaction(tx), claimed);
   if (operation === 'end-browser-sessions') {
     const seen = new Set(feedEntries.map(feedEntryKey));
     for (const entry of await liveBrowserSessionFeedEntries(tx, subject)) {
@@ -726,10 +736,10 @@ async function applyUnheld(
       if (!claimed.has(key) && !seen.has(key)) {
         feedEntries.push(entry);
         seen.add(key);
+        claimed.add(key);
       }
     }
   }
-  for (const entry of feedEntries) claimed.add(feedEntryKey(entry));
   if (reason === 'account_deleted') {
     await tx.execute(tombstone);
     await tx.delete(a).where(target);
@@ -778,7 +788,13 @@ export async function applySubjectOperation(
           error:
             effect.error === 'account_deleted' ? 'account_deleted' : 'credential_recovery_required',
         }
-      : { outcome: effect.outcome, feedEntries: effect.feedEntries };
+      : {
+          outcome: effect.outcome,
+          feedEntries: claimFeedEntries(
+            effect.feedEntries,
+            options.claimedFeedEntries ?? new Set()
+          ),
+        };
   if (effect.kind === 'held') await restoreHeldAccount(tx, subject, effect.intentId);
   const result = await applyUnheld(
     tx,

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BOOTSTRAP_FETCH_TIMEOUT_MS, createBootstrap } from '../src/bootstrap';
-import { POLL_MS, liveness, newCallScope, sleep, startOwned } from '../src/flight';
+import { MAX_POLL_MS, POLL_MS, liveness, newCallScope, sleep, startOwned } from '../src/flight';
 import {
   JWKS_FETCH_TIMEOUT_MS,
   JWKS_RETRY_MS,
@@ -508,6 +508,76 @@ describe('flight sleep cleanup', () => {
     expect(setSpy.mock.calls.map(callArgs => callArgs[1])).toEqual([POLL_MS]);
     await vi.advanceTimersByTimeAsync(POLL_MS);
     await sleeping;
+    expectNoTimersLeft();
+  });
+
+  /** Starts one `sleep` and advances the fake clock by the delay it scheduled. */
+  async function pollOnce(
+    setSpy: { mock: { calls: readonly unknown[][] } },
+    scope: ReturnType<typeof newCallScope>,
+    deadline: number
+  ): Promise<number> {
+    const pending = sleep(scope, deadline);
+    const delay = Number(setSpy.mock.calls[setSpy.mock.calls.length - 1]?.[1] ?? -1);
+    await vi.advanceTimersByTimeAsync(delay);
+    await pending;
+    return delay;
+  }
+
+  it('backs off exponentially up to MAX_POLL_MS for consecutive polls of the same deadline', async () => {
+    fakeAllTimers();
+    const scope = newCallScope();
+    const deadline = Date.now() + 1_000;
+    const setSpy = vi.spyOn(globalThis, 'setTimeout');
+    const delays: number[] = [];
+    for (let i = 0; i < 7; i++) delays.push(await pollOnce(setSpy, scope, deadline));
+    expect(delays).toEqual([
+      POLL_MS,
+      POLL_MS * 2,
+      POLL_MS * 4,
+      POLL_MS * 8,
+      POLL_MS * 16,
+      MAX_POLL_MS,
+      MAX_POLL_MS,
+    ]);
+    expectNoTimersLeft();
+  });
+
+  it('resets the poll interval when the deadline changes', async () => {
+    fakeAllTimers();
+    const scope = newCallScope();
+    const now = Date.now();
+    const setSpy = vi.spyOn(globalThis, 'setTimeout');
+    const first = await pollOnce(setSpy, scope, now + 1_000);
+    const second = await pollOnce(setSpy, scope, now + 1_000);
+    const reset = await pollOnce(setSpy, scope, now + 2_000);
+    expect([first, second, reset]).toEqual([POLL_MS, POLL_MS * 2, POLL_MS]);
+    expectNoTimersLeft();
+  });
+
+  it('returns immediately without a timer when the deadline has passed', async () => {
+    fakeAllTimers();
+    const scope = newCallScope();
+    const setSpy = vi.spyOn(globalThis, 'setTimeout');
+    await sleep(scope, Date.now());
+    await sleep(scope, Date.now() - 100);
+    expect(setSpy).not.toHaveBeenCalled();
+    expectNoTimersLeft();
+  });
+
+  it('bounds the number of polls over a slow dependency wait', async () => {
+    fakeAllTimers();
+    const scope = newCallScope();
+    const setSpy = vi.spyOn(globalThis, 'setTimeout');
+    const deadline = Date.now() + 400;
+    let polls = 0;
+    while (Date.now() < deadline) {
+      await pollOnce(setSpy, scope, deadline);
+      polls++;
+    }
+    expect(polls).toBeGreaterThan(0);
+    expect(polls).toBeLessThan(15);
+    expect(setSpy.mock.calls.length).toBe(polls);
     expectNoTimersLeft();
   });
 });

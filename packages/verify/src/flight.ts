@@ -19,8 +19,11 @@
 
 export type WaitUntil = (promise: Promise<unknown>) => void;
 
-/** How often a request waiting on another request's call looks at the shared state again. */
+/** How long a request waiting on another request's call first waits before looking at shared state. */
 export const POLL_MS = 5;
+
+/** Longest between polls of shared state while waiting on the same deadline. */
+export const MAX_POLL_MS = 100;
 
 /** Longest a request's `waitUntil` keeps an unanswered call alive after the request returns. */
 export const KEEP_ALIVE_MS = 30_000;
@@ -91,7 +94,12 @@ type Owned = {
 };
 
 /** The calls one `verify` started. Never shared between requests; `id` names it in shared state. */
-export type CallScope = { readonly id: number; readonly owned: Owned[] };
+export type CallScope = {
+  readonly id: number;
+  readonly owned: Owned[];
+  /** Current poll interval and the deadline it applies to; request-local plain data. */
+  poll?: { deadline: number; interval: number };
+};
 
 let nextScopeId = 1;
 
@@ -145,8 +153,16 @@ export function startOwned(
  * request's own calls wakes it at once. Its timer is cleared or has fired before it returns.
  */
 export async function sleep(scope: CallScope, deadline: number): Promise<void> {
+  const now = Date.now();
+  if (deadline <= now) return;
+  const previous = scope.poll;
+  const interval =
+    previous && previous.deadline === deadline
+      ? Math.min(MAX_POLL_MS, previous.interval * 2)
+      : POLL_MS;
+  scope.poll = { deadline, interval };
   const timer = Promise.withResolvers<void>();
-  const handle = setTimeout(timer.resolve, Math.max(0, Math.min(POLL_MS, deadline - Date.now())));
+  const handle = setTimeout(timer.resolve, Math.min(interval, deadline - now));
   for (const own of scope.owned) own.wake = timer.resolve;
   await timer.promise;
   clearTimeout(handle);

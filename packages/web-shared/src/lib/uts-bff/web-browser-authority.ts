@@ -1160,31 +1160,39 @@ export function browserReservationIsLive(authority: BrowserAuthority): boolean {
   );
 }
 
-function claimableReservation(action: BrowserAuthorityAction, protectRotatedEndAll = true) {
-  return or(
-    isNull(web_browser_authorities.reservation_hash),
-    and(
-      lte(web_browser_authorities.reservation_expires_at, sql`now()`),
-      // A sign-out everywhere that already rotated the pepper has not been confirmed by UTS, so
-      // only another end-all may continue it; a plain end would erase it. Outside production Web
-      // has no subject-end grant, so callers may opt out to let a this-browser sign-out finish.
-      action === 'end'
-        ? protectRotatedEndAll
-          ? eq(web_browser_authorities.reservation_rotated, false)
-          : undefined
-        : or(
-            eq(web_browser_authorities.reservation_action, 'issue'),
-            action === 'end_all'
-              ? eq(web_browser_authorities.reservation_action, 'end_all')
-              : // An expired end-all that never rotated the pepper changed nothing; a sign-in may
-                // take it over, while a rotated one stays reserved for its UTS confirmation.
-                and(
-                  eq(web_browser_authorities.reservation_action, 'end_all'),
-                  eq(web_browser_authorities.reservation_rotated, false)
-                )
-          )
+/**
+ * The single reservation-claimability rule shared by the Drizzle query-builder paths and the raw
+ * continuation-claim CTEs: an idle reservation, or an expired one the effective action may take
+ * over. A sign-out everywhere that already rotated the pepper has not been confirmed by UTS, so
+ * only another end-all may continue it; a plain end would erase it. Outside production Web has no
+ * subject-end grant, so callers may opt out to let a this-browser sign-out finish. An expired
+ * end-all that never rotated the pepper changed nothing; a sign-in may take it over, while a
+ * rotated one stays reserved for its UTS confirmation.
+ */
+function claimableReservationSql(
+  effectiveAction: SQL,
+  protectRotatedEndAll: boolean,
+  authority: SQL = sql`web_browser_authorities`
+): SQL {
+  const column = (name: string) => sql`${authority}.${sql.identifier(name)}`;
+  return sql`(${column('reservation_hash')} IS NULL OR (
+    ${column('reservation_expires_at')} <= now() AND (
+      CASE ${effectiveAction}
+        WHEN 'end' THEN ${
+          protectRotatedEndAll ? sql`${column('reservation_rotated')} = ${false}` : sql`true`
+        }
+        WHEN 'end_all' THEN (${column('reservation_action')} = 'issue'
+          OR ${column('reservation_action')} = 'end_all')
+        WHEN 'issue' THEN (${column('reservation_action')} = 'issue'
+          OR (${column('reservation_action')} = 'end_all' AND NOT ${column('reservation_rotated')}))
+        ELSE false
+      END
     )
-  );
+  ))`;
+}
+
+function claimableReservation(action: BrowserAuthorityAction, protectRotatedEndAll = true): SQL {
+  return claimableReservationSql(sql`${action}`, protectRotatedEndAll);
 }
 
 const idleReservation = {
@@ -1413,41 +1421,32 @@ export async function consumeOpenAiConnectIntent(
 }
 
 /**
- * The reservation-claimability predicate over the locked authority row `a`, for the effective
- * action expression `effectiveAction` — the exact {@link claimableReservation} branches:
- * an idle reservation, or an expired one the action may take over.
- */
-function claimableReservationSql(effectiveAction: SQL, protectRotatedEndAll: boolean) {
-  return sql`(a.reservation_hash IS NULL OR (
-    a.reservation_expires_at <= now() AND (
-      CASE ${effectiveAction}
-        WHEN 'end' THEN ${protectRotatedEndAll ? sql`NOT a.reservation_rotated` : sql`true`}
-        WHEN 'end_all' THEN (a.reservation_action = 'issue' OR a.reservation_action = 'end_all')
-        WHEN 'issue' THEN (a.reservation_action = 'issue'
-          OR (a.reservation_action = 'end_all' AND NOT a.reservation_rotated))
-        ELSE false
-      END
-    )
-  ))`;
-}
-
-/**
- * Consumes a `sign_out` continuation and reserves its authority in one autocommit statement,
- * deriving the reservation action from the claimed row's own `facts` (`end`/`end_all`).
+ * Consumes a claimed continuation kind and reserves its authority in one autocommit statement.
  * `locked_auth` locks the authority row `FOR NO KEY UPDATE` under the live-binding fence first;
- * `claimed` deletes the continuation `USING locked_auth` only when `facts` names a sign-out scope
- * and the locked row's reservation is claimable for it, so a failed claim deletes nothing;
- * `updated` then writes the reservation `FROM claimed`.
+ * `claimed` deletes the continuation `USING locked_auth` only when `fence` and the shared
+ * claimability predicate allow it, so a failed claim deletes nothing; `updated` then writes the
+ * reservation derived from `updateAction` `FROM claimed`.
  */
-async function consumeSignOutContinuationCte(
-  proof: string,
-  expected: BrowserAuthority,
-  operation: string,
-  protectRotatedEndAll: boolean
-): Promise<BrowserContinuation | undefined> {
-  const claimedAction = sql`(c.facts #>> '{}')`;
-  const updatedAction = sql`(claimed.facts #>> '{}')`;
-  const userFence = expected.user_id !== null ? sql`c.user_id = ${expected.user_id}` : sql`true`;
+async function consumeContinuationCte(options: {
+  proof: string;
+  expected: BrowserAuthority;
+  operation: string;
+  kind: BrowserContinuation['kind'];
+  protectRotatedEndAll: boolean;
+  fence: SQL;
+  claimAction: SQL;
+  updateAction: SQL;
+}): Promise<BrowserContinuation | undefined> {
+  const {
+    proof,
+    expected,
+    operation,
+    kind,
+    protectRotatedEndAll,
+    fence,
+    claimAction,
+    updateAction,
+  } = options;
   const result = await db.execute(sql`
     WITH locked_auth AS (
       SELECT a.binding_hash, a.generation, a.reservation_hash, a.reservation_action,
@@ -1463,81 +1462,19 @@ async function consumeSignOutContinuationCte(
       WHERE c.proof_hash = ${hash(proof)}
         AND c.binding_hash = a.binding_hash
         AND c.generation = a.generation
-        AND c.kind = 'sign_out'
+        AND c.kind = ${kind}
         AND c.expires_at > now()
-        AND ${userFence}
-        AND (c.facts #>> '{}') IN ('end', 'end_all')
-        AND ${claimableReservationSql(claimedAction, protectRotatedEndAll)}
+        AND ${fence}
+        AND ${claimableReservationSql(claimAction, protectRotatedEndAll, sql`a`)}
       RETURNING c.proof_hash, c.binding_hash, c.generation, c.kind, c.user_id,
         c.captcha_guid, c.facts, c.expires_at
     ), updated AS (
       UPDATE web_browser_authorities auth
       SET reservation_hash = ${hash(operation)},
-        reservation_action = ${updatedAction},
-        reservation_rotated = CASE WHEN ${updatedAction} = 'end_all'
+        reservation_action = ${updateAction},
+        reservation_rotated = CASE WHEN ${updateAction} = 'end_all'
           THEN (a.reservation_action IS NOT DISTINCT FROM 'end_all' AND a.reservation_rotated)
           ELSE false END,
-        reservation_expires_at = claimed.expires_at
-      FROM claimed, locked_auth a
-      WHERE auth.binding_hash = a.binding_hash
-        AND auth.generation = a.generation
-        AND auth.binding_expires_at > now()
-      RETURNING auth.generation
-    )
-    SELECT claimed.proof_hash, claimed.binding_hash, claimed.generation, claimed.kind,
-      claimed.user_id, claimed.captcha_guid, claimed.facts, claimed.expires_at
-    FROM claimed JOIN updated ON true
-  `);
-  const [claimed] = z.array(continuationRowSchema).parse(result.rows);
-  return claimed;
-}
-
-/**
- * Consumes a `uts_start` continuation and reserves its authority for an `issue` in one
- * autocommit statement. `locked_auth` takes the authority row lock `FOR NO KEY UPDATE` before
- * the continuation delete, preserving the user → authority → continuation lock order; the
- * delete is scoped by the optional declarative subject fence (`facts IS NULL` and matching
- * `user_id`) and the claimability predicate, so a refused claim deletes nothing.
- */
-async function consumeUtsStartContinuationCte(
-  proof: string,
-  expected: BrowserAuthority,
-  operation: string,
-  userId: string | null | undefined,
-  protectRotatedEndAll: boolean
-): Promise<BrowserContinuation | undefined> {
-  const scopeFence =
-    userId === undefined
-      ? sql`true`
-      : userId === null
-        ? sql`c.facts IS NULL AND c.user_id IS NULL`
-        : sql`c.facts IS NULL AND c.user_id = ${userId}`;
-  const result = await db.execute(sql`
-    WITH locked_auth AS (
-      SELECT a.binding_hash, a.generation, a.reservation_hash, a.reservation_action,
-        a.reservation_rotated, a.reservation_expires_at
-      FROM web_browser_authorities a
-      WHERE a.binding_hash = ${expected.binding_hash}
-        AND a.generation = ${expected.generation}::uuid
-        AND a.binding_expires_at > now()
-      FOR NO KEY UPDATE
-    ), claimed AS (
-      DELETE FROM web_browser_continuations c
-      USING locked_auth a
-      WHERE c.proof_hash = ${hash(proof)}
-        AND c.binding_hash = a.binding_hash
-        AND c.generation = a.generation
-        AND c.kind = 'uts_start'
-        AND c.expires_at > now()
-        AND ${scopeFence}
-        AND ${claimableReservationSql(sql`'issue'`, protectRotatedEndAll)}
-      RETURNING c.proof_hash, c.binding_hash, c.generation, c.kind, c.user_id,
-        c.captcha_guid, c.facts, c.expires_at
-    ), updated AS (
-      UPDATE web_browser_authorities auth
-      SET reservation_hash = ${hash(operation)},
-        reservation_action = 'issue',
-        reservation_rotated = false,
         reservation_expires_at = claimed.expires_at
       FROM claimed, locked_auth a
       WHERE auth.binding_hash = a.binding_hash
@@ -1569,25 +1506,39 @@ export async function consumeBrowserContinuation(
     if (kind !== 'sign_out' || typeof operation !== 'string' || replaceOperation !== undefined) {
       throw new Error('sign_out_facts requires kind=sign_out with a string operation');
     }
-    return consumeSignOutContinuationCte(proof, expected, operation, protectRotatedEndAll);
+    const userFence = expected.user_id !== null ? sql`c.user_id = ${expected.user_id}` : sql`true`;
+    return consumeContinuationCte({
+      proof,
+      expected,
+      operation,
+      kind: 'sign_out',
+      protectRotatedEndAll,
+      fence: sql`${userFence} AND (c.facts #>> '{}') IN ('end', 'end_all')`,
+      claimAction: sql`(c.facts #>> '{}')`,
+      updateAction: sql`(claimed.facts #>> '{}')`,
+    });
   }
   if (kind === 'uts_start' && action === 'issue' && replaceOperation === undefined) {
-    if (typeof operation === 'string') {
-      return consumeUtsStartContinuationCte(
+    const claim = (claimedOperation: string, fence: SQL) =>
+      consumeContinuationCte({
         proof,
         expected,
-        operation,
-        undefined,
-        protectRotatedEndAll
-      );
+        operation: claimedOperation,
+        kind: 'uts_start',
+        protectRotatedEndAll,
+        fence,
+        claimAction: sql`'issue'`,
+        updateAction: sql`'issue'`,
+      });
+    if (typeof operation === 'string') {
+      return claim(operation, sql`true`);
     }
     if (!('onClaim' in operation)) {
-      return consumeUtsStartContinuationCte(
-        proof,
-        expected,
+      return claim(
         operation.operation,
-        operation.userId,
-        protectRotatedEndAll
+        operation.userId === null
+          ? sql`c.facts IS NULL AND c.user_id IS NULL`
+          : sql`c.facts IS NULL AND c.user_id = ${operation.userId}`
       );
     }
   }

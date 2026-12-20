@@ -669,7 +669,125 @@ describe('web account mirror batching', () => {
     expect(receipts).toBeDefined();
     expect(receipts!.sql).not.toContain('request_digest');
     expect(receipts!.sql).toMatch(/from unnest\(/i);
-    expect(receipts!.params.filter(value => value === true)).toHaveLength(1);
+    expect(
+      receipts!.params.find(
+        value =>
+          Array.isArray(value) &&
+          value.length === 3 &&
+          value.every(item => typeof item === 'boolean')
+      )
+    ).toEqual([false, false, true]);
+  });
+
+  it('keeps audit recoveryRequired on the removal that quarantines and receipts recovery once reached', async () => {
+    const orgId = '11111111-1111-4111-8111-111111111111';
+    const workos = methodRow({
+      provider: 'workos',
+      providerSubject: 'workos-first',
+      workosConnectionId: 'conn_first',
+    });
+    const openai = methodRow({
+      provider: 'openai',
+      providerSubject: 'openai-second',
+    });
+    const { tx, statements } = fixture({
+      methods: [workos, openai],
+      deletedMethods: [
+        {
+          id: workos.id,
+          provider: workos.provider,
+          providerSubject: workos.providerSubject,
+          legacyCredentialRef: workos.legacyCredentialRef,
+        },
+        {
+          id: openai.id,
+          provider: openai.provider,
+          providerSubject: openai.providerSubject,
+          legacyCredentialRef: openai.legacyCredentialRef,
+        },
+      ],
+    });
+
+    const result = await syncMirrorCredentialRemovals(tx, {
+      environment: 'development',
+      actor: 'system:web',
+      subject: SUBJECT,
+      sourceVersion: 200,
+      account: { email: EMAIL, imported: true, recovery: false },
+      requirement: { kind: 'required', orgId, workosOrganizationId: 'org_ext' },
+      unmirrored: new Map([
+        [
+          'conn_first',
+          {
+            kind: 'ok' as const,
+            appOrganizationId: orgId,
+            workosOrganizationId: 'org_ext',
+            verifiedDomains: new Set(['example.test']),
+          },
+        ],
+      ]),
+      feedMode: 'conservative',
+      methods: [
+        {
+          provider: 'workos',
+          providerSubject: 'workos-first',
+          legacyCredentialRef: workos.legacyCredentialRef as Buffer,
+        },
+        {
+          provider: 'openai',
+          providerSubject: 'openai-second',
+          legacyCredentialRef: openai.legacyCredentialRef as Buffer,
+        },
+      ],
+      passkeys: [],
+    });
+
+    expect(result.recovery).toBe(true);
+    const removalAudit = statements.find(
+      statement =>
+        statement.kind === 'execute' &&
+        statement.sql.includes('audit_events') &&
+        JSON.stringify(statement.params).includes('credential_removal.synced')
+    );
+    const auditAttributes = removalAudit!.params
+      .filter(
+        (value): value is string =>
+          typeof value === 'string' && value.includes('strongestClassLost')
+      )
+      .map(payload => JSON.parse(payload) as Record<string, unknown>);
+    expect(
+      auditAttributes.map(({ method, removed, recoveryRequired, strongestClassLost }) => ({
+        method,
+        removed,
+        recoveryRequired,
+        strongestClassLost,
+      }))
+    ).toEqual([
+      {
+        method: 'workos',
+        removed: true,
+        recoveryRequired: true,
+        strongestClassLost: 'sso',
+      },
+      {
+        method: 'openai',
+        removed: true,
+        recoveryRequired: false,
+        strongestClassLost: null,
+      },
+    ]);
+
+    const receipts = statements.find(
+      statement => statement.kind === 'execute' && statement.sql.includes('subject_operations')
+    );
+    expect(
+      receipts!.params.find(
+        value =>
+          Array.isArray(value) &&
+          value.length === 2 &&
+          value.every(item => typeof item === 'boolean')
+      )
+    ).toEqual([true, true]);
   });
 
   it('attributes overlapping aliases and fences each removal target/effective pair', async () => {

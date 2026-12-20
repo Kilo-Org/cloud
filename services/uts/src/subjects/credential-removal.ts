@@ -302,7 +302,11 @@ export type MirrorCredentialRemovalInput = {
   deferReceipts?: boolean;
 };
 
-export type MirrorCredentialRemovalReceipt = { operationId: string; ref: Buffer };
+export type MirrorCredentialRemovalReceipt = {
+  operationId: string;
+  ref: Buffer;
+  recoveryRequired?: boolean;
+};
 
 export type MirrorCredentialRemovalResult = {
   recovery: boolean;
@@ -441,6 +445,7 @@ export async function syncMirrorCredentialRemovals(
     effectiveRef: Buffer | null;
     legacyClass: string | null;
     removed: boolean;
+    recoveryRequired: boolean;
   }[] = [];
   for (const [index, row] of input.methods.entries()) {
     let effectiveRef: Buffer | null = null;
@@ -458,6 +463,7 @@ export async function syncMirrorCredentialRemovals(
       effectiveRef,
       legacyClass: input.account ? null : row.provider === 'workos' ? 'sso' : null,
       removed,
+      recoveryRequired: false,
     });
   }
   for (const [index, passkey] of input.passkeys.entries()) {
@@ -468,6 +474,7 @@ export async function syncMirrorCredentialRemovals(
       effectiveRef: null,
       legacyClass: input.account ? null : 'passkey',
       removed: passkeyDeletes[index] ?? false,
+      recoveryRequired: false,
     });
   }
 
@@ -566,6 +573,7 @@ export async function syncMirrorCredentialRemovals(
         recoveryReached = true;
       }
     }
+    removal.recoveryRequired = recoveryReached;
     if (!removal.removed && !localQuarantine && input.account) continue;
     auditEntries.push({ removal, quarantine: localQuarantine, strongestClassLost });
   }
@@ -633,7 +641,11 @@ export async function syncMirrorCredentialRemovals(
     return {
       recovery: recoveryRequired,
       feedEntries: undefined,
-      receipts: removals.map(({ operationId, ref }) => ({ operationId, ref })),
+      receipts: removals.map(({ operationId, ref, recoveryRequired }) => ({
+        operationId,
+        ref,
+        recoveryRequired,
+      })),
     };
   }
   const feedEntries = await feedEntriesOfTransaction(tx);

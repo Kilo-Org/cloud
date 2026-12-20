@@ -71,10 +71,9 @@ export async function recordOperation(
 
 /**
  * Records mirror credential-removal receipts in one fixed-bind statement regardless of how many
- * credentials were removed. The shared feed entries and batch-final recovery outcome are passed
- * once instead of per receipt: mirror reconciliation mints fresh operation ids that are never
- * replayed, so the receipt ledger only records that the batch ran and what it left behind. The
- * request digest column is omitted for import-role compatibility.
+ * credentials were removed. The shared feed entries are passed once, while each receipt keeps the
+ * recovery outcome the equivalent sequential removal would have recorded. The request digest
+ * column is omitted for import-role compatibility.
  */
 export async function recordCredentialRemovalOperations(
   tx: UtsDb,
@@ -84,7 +83,7 @@ export async function recordCredentialRemovalOperations(
     sourceVersion: number;
     feedEntries: readonly FeedEntry[];
     recoveryRequired: boolean;
-    removals: readonly { operationId: string; ref: Buffer }[];
+    removals: readonly { operationId: string; ref: Buffer; recoveryRequired?: boolean }[];
   }
 ): Promise<void> {
   if (input.removals.length === 0) return;
@@ -94,10 +93,11 @@ export async function recordCredentialRemovalOperations(
       expires_at, credential_target_ref, credential_recovery_required)
     SELECT incoming.operation_id, ${input.operation}, ${input.target}, ${input.sourceVersion},
       ${feedEntries}::jsonb, now() + interval '7 days',
-      decode(incoming.credential_target_ref, 'hex'), ${input.recoveryRequired}
+      decode(incoming.credential_target_ref, 'hex'), incoming.recovery_required
     FROM unnest(
       ${sql.param(input.removals.map(row => row.operationId))}::uuid[],
-      ${sql.param(input.removals.map(row => row.ref.toString('hex')))}::text[]
-    ) AS incoming (operation_id, credential_target_ref)
+      ${sql.param(input.removals.map(row => row.ref.toString('hex')))}::text[],
+      ${sql.param(input.removals.map(row => row.recoveryRequired ?? input.recoveryRequired))}::boolean[]
+    ) AS incoming (operation_id, credential_target_ref, recovery_required)
   `);
 }

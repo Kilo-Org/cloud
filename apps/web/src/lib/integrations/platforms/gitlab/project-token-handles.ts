@@ -618,6 +618,11 @@ export function describeProjectTokenReplacementBlocker(
  * a stored row that is absent or differs on its id, version, or token id is
  * reported as retained without a provider call or any write, and the same
  * answer replaces the replacement error of a conditional delete.
+ *
+ * A caller that already read the current stored credential (or null when it
+ * stored none) passes it as `options.storedCredential`, and the removal uses
+ * that snapshot instead of reading the row again. A snapshot does not change
+ * settlement, revocation, or deletion semantics.
  */
 export async function removeStoredProjectAccessToken(
   integration: Pick<PlatformIntegration, 'id' | 'metadata'>,
@@ -626,10 +631,14 @@ export async function removeStoredProjectAccessToken(
     userToken: string;
     signal?: AbortSignal;
     expectedCredential?: StoredProjectCredential;
+    storedCredential?: StoredProjectCredential | null;
   }
 ): Promise<StoredProjectTokenRemoval> {
   const projectIdStr = requireGitLabProjectId(projectId);
-  const storedCredential = await getStoredProjectCredential(integration.id, projectIdStr);
+  const storedCredential =
+    options.storedCredential !== undefined
+      ? options.storedCredential
+      : await getStoredProjectCredential(integration.id, projectIdStr);
   const expectedCredential = options.expectedCredential;
   if (
     expectedCredential !== undefined &&
@@ -832,17 +841,18 @@ export async function retireProjectCredentialsForReplacedAccount(input: {
   let retired = 0;
   let retained = 0;
   for (const projectId of projectIds) {
-    const storedCredential = await getStoredProjectCredential(
-      input.integration.id,
-      projectId
-    ).catch(error => {
+    let storedCredential: StoredProjectCredential | null;
+    try {
+      storedCredential = await getStoredProjectCredential(input.integration.id, projectId);
+    } catch (error) {
       logExceptInTest('[retireProjectCredentialsForReplacedAccount] Stored credential unreadable', {
         integrationId: input.integration.id,
         projectId,
         error: error instanceof Error ? error.message : String(error),
       });
-      return null;
-    });
+      retained += 1;
+      continue;
+    }
     if (
       storedCredential !== null &&
       storedCredential.authorizedAccountId === input.currentAccountId &&
@@ -853,6 +863,7 @@ export async function retireProjectCredentialsForReplacedAccount(input: {
 
     const outcome = await removeStoredProjectAccessToken(input.integration, projectId, {
       userToken: input.userToken,
+      storedCredential,
     }).catch(error => {
       logExceptInTest(
         '[retireProjectCredentialsForReplacedAccount] Row changed during retirement',

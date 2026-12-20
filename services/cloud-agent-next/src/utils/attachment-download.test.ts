@@ -70,6 +70,22 @@ describe('buildPresignedAttachments', () => {
     ).rejects.toThrow('Invalid attachment message UUID');
   });
 
+  it('rejects non-RFC UUID hex message paths', async () => {
+    await expect(
+      buildPresignedAttachments(
+        createR2Client(),
+        'attachments',
+        'session',
+        'user-123',
+        'cloud-agent',
+        {
+          path: '123e4567-e89b-12d3-c456-426614174000',
+          files: ['123e4567-e89b-12d3-a456-426614174001.pdf'],
+        }
+      )
+    ).rejects.toThrow('Invalid attachment message UUID');
+  });
+
   it('rejects filenames with non-alphanumeric extensions outside the relaxed shape', async () => {
     await expect(
       buildPresignedAttachments(

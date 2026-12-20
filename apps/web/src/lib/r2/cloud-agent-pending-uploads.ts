@@ -12,6 +12,7 @@ import {
   CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT,
 } from '@/lib/cloud-agent/constants';
 import { cloud_agent_pending_uploads } from '@kilocode/db/schema';
+import { buildAttachmentObjectKey } from '@kilocode/worker-utils/cloud-agent-attachments';
 
 const CLOUD_AGENT_PENDING_UPLOAD_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -499,7 +500,13 @@ export function attachmentObjectKeys(
   kiloUserId: string,
   attachments: DispatchAttachments
 ): string[] {
-  return attachments.files.map(file => `${kiloUserId}/cloud-agent/${attachments.path}/${file}`);
+  return attachments.files.map(file =>
+    buildAttachmentObjectKey({
+      userId: kiloUserId,
+      messageUuid: attachments.path,
+      filename: file,
+    })
+  );
 }
 
 /**

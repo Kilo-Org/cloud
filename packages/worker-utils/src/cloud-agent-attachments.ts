@@ -31,3 +31,23 @@ export const AttachmentsSchema = z.object({
   path: z.uuid(),
   files: z.array(attachmentFilenameSchema).min(1).max(5),
 });
+
+export type AttachmentService = 'app-builder' | 'cloud-agent';
+
+export type AttachmentObjectKeyInput = {
+  userId: string;
+  messageUuid: string;
+  filename: string;
+  /** Defaults to 'cloud-agent'. */
+  service?: AttachmentService;
+};
+
+/** Formats the one canonical R2 key for a Cloud Agent attachment object. */
+export function buildAttachmentObjectKey({
+  userId,
+  messageUuid,
+  filename,
+  service = 'cloud-agent',
+}: AttachmentObjectKeyInput): string {
+  return `${userId}/${service}/${messageUuid}/${filename}`;
+}

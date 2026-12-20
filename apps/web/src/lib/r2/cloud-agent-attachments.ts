@@ -11,6 +11,7 @@ import {
 } from '@/lib/cloud-agent/constants';
 import { cloudAgentRelaxedAttachmentFilenameSchema } from '@/routers/cloud-agent-next-schemas';
 import { getR2Client, r2CloudAgentAttachmentsBucketName } from '@kilocode/web-shared/lib/r2/client';
+import { buildAttachmentObjectKey } from '@kilocode/worker-utils/cloud-agent-attachments';
 import { admitPendingUpload } from '@/lib/r2/cloud-agent-pending-uploads';
 
 export type GenerateCloudAgentAttachmentUploadUrlParams = {
@@ -54,7 +55,6 @@ export async function generateCloudAgentAttachmentUploadUrl({
         return normalized;
       })()
     : CLOUD_AGENT_ATTACHMENT_MIME_TO_EXTENSION[contentType as CloudAgentAttachmentAllowedType];
-  const keyPrefix = `${userId}/cloud-agent/${messageUuid}`;
 
   // Admit into the pending-upload ledger before signing. Compatibility: old
   // clients presigned with no ledger; remove this admit call only when every
@@ -64,8 +64,16 @@ export async function generateCloudAgentAttachmentUploadUrl({
     kiloUserId: userId,
     messageUuid,
     attachmentId,
-    objectKey: `${keyPrefix}/${attachmentId}.${suffix}`,
-    freshObjectKey: `${keyPrefix}/${randomUUID()}.${suffix}`,
+    objectKey: buildAttachmentObjectKey({
+      userId,
+      messageUuid,
+      filename: `${attachmentId}.${suffix}`,
+    }),
+    freshObjectKey: buildAttachmentObjectKey({
+      userId,
+      messageUuid,
+      filename: `${randomUUID()}.${suffix}`,
+    }),
     byteSize: contentLength,
   });
 
@@ -122,7 +130,7 @@ export async function generateCloudAgentAttachmentDownloadUrl({
   // The schema throws on violation; the caller is responsible for passing a
   // parsed value, but we re-validate here as a defense in depth.
   const parsed = cloudAgentRelaxedAttachmentFilenameSchema.parse(filename);
-  const key = `${userId}/cloud-agent/${messageUuid}/${parsed}`;
+  const key = buildAttachmentObjectKey({ userId, messageUuid, filename: parsed });
 
   const command = new GetObjectCommand({
     Bucket: r2CloudAgentAttachmentsBucketName,

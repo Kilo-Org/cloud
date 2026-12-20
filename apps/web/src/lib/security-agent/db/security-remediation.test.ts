@@ -1,6 +1,11 @@
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { security_remediation_attempts, security_remediations } from '@kilocode/db/schema';
-import type { SecurityRemediationFinding } from '@kilocode/worker-utils/security-remediation-policy';
+import {
+  computeSecurityRemediationAnalysisFingerprint,
+  type SecurityRemediationFinding,
+} from '@kilocode/worker-utils/security-remediation-policy';
 import type { SecurityAgentConfig } from '../core/types';
 import type * as remediationDbModule from './security-remediation';
 
@@ -16,12 +21,16 @@ let getLatestRemediationSummaries: typeof remediationDbModule.getLatestRemediati
 let getRemediationAttemptHistory: typeof remediationDbModule.getRemediationAttemptHistory;
 let decorateFindingsWithRemediation: typeof remediationDbModule.decorateFindingsWithRemediation;
 
-function createSelectChain(rows: unknown[]) {
+function createSelectChain(rows: unknown[], onGroupBy?: (...args: unknown[]) => void) {
   const chain = {
     from: () => chain,
     leftJoin: () => chain,
     where: () => chain,
     orderBy: () => chain,
+    groupBy: (...args: unknown[]) => {
+      onGroupBy?.(...args);
+      return chain;
+    },
     then: (onFulfilled: (value: unknown) => unknown, onRejected?: (reason: unknown) => unknown) =>
       Promise.resolve(rows).then(onFulfilled, onRejected),
   };
@@ -40,6 +49,7 @@ function createDeferredSelectChain() {
     leftJoin: () => chain,
     where: () => chain,
     orderBy: () => chain,
+    groupBy: () => chain,
     then: (onFulfilled: (value: unknown) => unknown, onRejected?: (reason: unknown) => unknown) =>
       promise.then(onFulfilled, onRejected),
   };
@@ -76,6 +86,29 @@ function makeFinding(id = 'finding-1'): SecurityRemediationFinding {
     analysis_completed_at: null,
     analysis: null,
   };
+}
+
+function makeAnalyzableFinding(id = 'finding-1'): SecurityRemediationFinding {
+  return {
+    ...makeFinding(id),
+    raw_data: { updated_at: '2026-01-01T00:00:00.000Z' },
+    patched_version: '1.0.1',
+    analysis_status: 'completed',
+    analysis_completed_at: '2026-01-02T00:00:00.000Z',
+    analysis: {
+      sandboxAnalysis: {
+        isExploitable: true,
+        suggestedAction: 'open_pr',
+        suggestedFix: 'Upgrade lodash',
+      },
+    },
+  };
+}
+
+const dialect = new PgDialect();
+
+function compileSql(fragment: SQL) {
+  return dialect.sqlToQuery(fragment);
 }
 
 const config = {
@@ -320,6 +353,125 @@ describe('getRemediationAttemptHistory', () => {
       createdAt: '2026-01-01T00:00:00.000Z',
       updatedAt: '2026-01-01T00:02:00.000Z',
     });
+  });
+});
+
+describe('getRemediationBlockStates', () => {
+  it('aggregates block-state flags in SQL grouped by finding and maps the result', async () => {
+    const finding = makeAnalyzableFinding();
+    const groupByCalls: unknown[][] = [];
+    mockSelect
+      .mockImplementationOnce(() => createSelectChain([]))
+      .mockImplementationOnce(() =>
+        createSelectChain(
+          [
+            {
+              findingId: 'finding-1',
+              hasActiveAttempt: false,
+              hasPrOpened: false,
+              hasAutomaticTerminalForFingerprint: false,
+              hasRetryableTerminalForFinding: true,
+            },
+          ],
+          (...args) => groupByCalls.push(args)
+        )
+      );
+
+    const decorated = await decorateFindingsWithRemediation({
+      findings: [finding],
+      config,
+      isAgentEnabled: true,
+      repoFullNamesInScope: ['kilo/repo'],
+    });
+
+    const selection = mockSelect.mock.calls[1]?.[0] as Record<string, SQL>;
+    expect(Object.keys(selection).sort()).toEqual([
+      'findingId',
+      'hasActiveAttempt',
+      'hasAutomaticTerminalForFingerprint',
+      'hasPrOpened',
+      'hasRetryableTerminalForFinding',
+    ]);
+    expect(groupByCalls).toHaveLength(1);
+    expect(groupByCalls[0]).toEqual([security_remediation_attempts.finding_id]);
+
+    expect(compileSql(selection.hasActiveAttempt!).sql).toContain('coalesce(bool_or(');
+    expect(compileSql(selection.hasPrOpened!).sql).toContain('coalesce(bool_or(');
+    expect(compileSql(selection.hasAutomaticTerminalForFingerprint!).sql).toContain(
+      'coalesce(bool_or('
+    );
+    expect(compileSql(selection.hasRetryableTerminalForFinding!).sql).toContain(
+      'coalesce(bool_or('
+    );
+    expect(compileSql(selection.hasRetryableTerminalForFinding!).params).toEqual(
+      expect.arrayContaining(['failed', 'blocked', 'no_changes_needed', 'cancelled'])
+    );
+
+    expect(decorated[0]?.remediationCapability).toMatchObject({
+      canStart: false,
+      startReason: 'eligible',
+      canRetry: true,
+      retryReason: 'eligible',
+    });
+  });
+
+  it('matches automatic terminal attempts only against each finding fingerprint', async () => {
+    const findingA = makeAnalyzableFinding('finding-a');
+    const findingB = makeAnalyzableFinding('finding-b');
+    const findingWithoutFingerprint = makeFinding('finding-c');
+    const fingerprintA = computeSecurityRemediationAnalysisFingerprint(findingA);
+    const fingerprintB = computeSecurityRemediationAnalysisFingerprint(findingB);
+    expect(fingerprintA).toBeTruthy();
+    expect(fingerprintB).toBeTruthy();
+    expect(computeSecurityRemediationAnalysisFingerprint(findingWithoutFingerprint)).toBeNull();
+
+    mockSelect
+      .mockImplementationOnce(() => createSelectChain([]))
+      .mockImplementationOnce(() => createSelectChain([]));
+
+    await decorateFindingsWithRemediation({
+      findings: [findingA, findingB, findingWithoutFingerprint],
+      config,
+      isAgentEnabled: false,
+      repoFullNamesInScope: [],
+    });
+
+    const selection = mockSelect.mock.calls[1]?.[0] as Record<string, SQL>;
+    const compiled = compileSql(selection.hasAutomaticTerminalForFingerprint!);
+    expect(compiled.sql).toContain('bool_or(');
+    expect(compiled.sql).toContain('"finding_id" =');
+    expect(compiled.sql).toContain('"analysis_fingerprint" =');
+    expect(compiled.params).toEqual([
+      'finding-a',
+      fingerprintA,
+      'finding-b',
+      fingerprintB,
+      'queued',
+      'launching',
+      'running',
+      'pr_opened',
+      'blocked',
+      'no_changes_needed',
+    ]);
+  });
+
+  it('uses a false predicate without invalid SQL when no finding has a fingerprint', async () => {
+    mockSelect
+      .mockImplementationOnce(() => createSelectChain([]))
+      .mockImplementationOnce(() => createSelectChain([]));
+
+    await decorateFindingsWithRemediation({
+      findings: [makeFinding('finding-a'), makeFinding('finding-b')],
+      config,
+      isAgentEnabled: false,
+      repoFullNamesInScope: [],
+    });
+
+    const selection = mockSelect.mock.calls[1]?.[0] as Record<string, SQL>;
+    const compiled = compileSql(selection.hasAutomaticTerminalForFingerprint!);
+    expect(compiled.sql).toMatch(/bool_or\(false\)/);
+    expect(compiled.sql).not.toContain('analysis_fingerprint');
+    expect(compiled.params).toEqual([]);
   });
 });
 

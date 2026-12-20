@@ -5,7 +5,7 @@ import {
   type SecurityFinding,
   type SecurityRemediationAttempt,
 } from '@kilocode/db/schema';
-import { desc, eq, inArray } from 'drizzle-orm';
+import { desc, eq, inArray, sql } from 'drizzle-orm';
 import {
   computeSecurityRemediationAnalysisFingerprint,
   decideSecurityRemediationEligibility,
@@ -238,6 +238,28 @@ export async function getRemediationAttemptHistory(
   });
 }
 
+function attemptStatusInPredicate(statuses: readonly string[]) {
+  return sql`${security_remediation_attempts.status} in (${sql.join(
+    statuses.map(status => sql`${status}`),
+    sql`, `
+  )})`;
+}
+
+function buildAutomaticTerminalPredicate(
+  fingerprintEntries: Array<{ findingId: string; fingerprint: string }>
+) {
+  if (fingerprintEntries.length === 0) return sql`false`;
+  const fingerprintMatches = fingerprintEntries.map(
+    ({ findingId, fingerprint }) =>
+      sql`(${security_remediation_attempts.finding_id} = ${findingId} AND ${security_remediation_attempts.analysis_fingerprint} = ${fingerprint})`
+  );
+  const fingerprintPredicate =
+    fingerprintMatches.length === 1
+      ? fingerprintMatches[0]!
+      : sql`(${sql.join(fingerprintMatches, sql` OR `)})`;
+  return sql`${fingerprintPredicate} AND ${attemptStatusInPredicate(AUTOMATIC_DEDUPE_STATUSES)}`;
+}
+
 async function getRemediationBlockStates<T extends SecurityRemediationFinding>(
   findings: T[]
 ): Promise<Map<string, RemediationBlockState>> {
@@ -255,42 +277,31 @@ async function getRemediationBlockStates<T extends SecurityRemediationFinding>(
   );
   if (findingIds.length === 0) return empty;
 
-  const fingerprints = new Map(
-    findings.map(finding => [
-      finding.id,
-      computeSecurityRemediationAnalysisFingerprint(finding) ?? null,
-    ])
-  );
+  const fingerprintEntries = findings.flatMap(finding => {
+    const fingerprint = computeSecurityRemediationAnalysisFingerprint(finding);
+    return fingerprint ? [{ findingId: finding.id, fingerprint }] : [];
+  });
+  const automaticTerminalPredicate = buildAutomaticTerminalPredicate(fingerprintEntries);
 
-  const attempts = await db
+  const rows = await db
     .select({
       findingId: security_remediation_attempts.finding_id,
-      status: security_remediation_attempts.status,
-      analysisFingerprint: security_remediation_attempts.analysis_fingerprint,
+      hasActiveAttempt: sql<boolean>`coalesce(bool_or(${attemptStatusInPredicate(ACTIVE_ATTEMPT_STATUSES)}), false)`,
+      hasPrOpened: sql<boolean>`coalesce(bool_or(${security_remediation_attempts.status} = 'pr_opened'), false)`,
+      hasAutomaticTerminalForFingerprint: sql<boolean>`coalesce(bool_or(${automaticTerminalPredicate}), false)`,
+      hasRetryableTerminalForFinding: sql<boolean>`coalesce(bool_or(${attemptStatusInPredicate(RETRYABLE_TERMINAL_STATUSES)}), false)`,
     })
     .from(security_remediation_attempts)
-    .where(inArray(security_remediation_attempts.finding_id, findingIds));
+    .where(inArray(security_remediation_attempts.finding_id, findingIds))
+    .groupBy(security_remediation_attempts.finding_id);
 
-  for (const attempt of attempts) {
-    const state = empty.get(attempt.findingId);
+  for (const row of rows) {
+    const state = empty.get(row.findingId);
     if (!state) continue;
-    const fingerprint = fingerprints.get(attempt.findingId);
-    if ((ACTIVE_ATTEMPT_STATUSES as readonly string[]).includes(attempt.status)) {
-      state.hasActiveAttempt = true;
-    }
-    if (attempt.status === 'pr_opened') {
-      state.hasPrOpened = true;
-    }
-    if (
-      fingerprint &&
-      attempt.analysisFingerprint === fingerprint &&
-      (AUTOMATIC_DEDUPE_STATUSES as readonly string[]).includes(attempt.status)
-    ) {
-      state.hasAutomaticTerminalForFingerprint = true;
-    }
-    if ((RETRYABLE_TERMINAL_STATUSES as readonly string[]).includes(attempt.status)) {
-      state.hasRetryableTerminalForFinding = true;
-    }
+    state.hasActiveAttempt = Boolean(row.hasActiveAttempt);
+    state.hasPrOpened = Boolean(row.hasPrOpened);
+    state.hasAutomaticTerminalForFingerprint = Boolean(row.hasAutomaticTerminalForFingerprint);
+    state.hasRetryableTerminalForFinding = Boolean(row.hasRetryableTerminalForFinding);
   }
 
   return empty;

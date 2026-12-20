@@ -364,26 +364,26 @@ describe('stripReviewSummaryHistory', () => {
   });
 
   it('leaves repeated unclosed start markers unchanged in linear time', () => {
-    const unclosed = `body\n${`${REVIEW_SUMMARY_HISTORY_START}\n`.repeat(20_000)}tail`;
+    const unclosed = `body\n${`${REVIEW_SUMMARY_HISTORY_START}\n`.repeat(60_000)}tail`;
     const startedAt = Date.now();
 
     const result = stripReviewSummaryHistory(unclosed);
 
-    expect(Date.now() - startedAt).toBeLessThan(1_000);
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
     expect(result).toBe(unclosed);
   });
 
   it('leaves repeated unclosed start markers unchanged in linear time with an earlier inline end marker', () => {
     const unclosed = [
       `body mentions ${REVIEW_SUMMARY_HISTORY_END} inline`,
-      `${REVIEW_SUMMARY_HISTORY_START}\n`.repeat(20_000),
+      `${REVIEW_SUMMARY_HISTORY_START}\n`.repeat(60_000),
       'tail',
     ].join('\n');
     const startedAt = Date.now();
 
     const result = stripReviewSummaryHistory(unclosed);
 
-    expect(Date.now() - startedAt).toBeLessThan(1_000);
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
     expect(result).toBe(unclosed);
   });
 });

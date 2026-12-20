@@ -1,7 +1,10 @@
 import {
   brokerProofFromEnv,
+  GIT_TOKEN_RPC_METHODS,
+  GIT_TOKEN_RPC_SCOPES,
   STS_GIT_TOKEN_SERVICE_RPC_CLOUD_AGENT,
   STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ,
+  type GitTokenRpcMethod,
   type MintRequest,
 } from '@kilocode/sts-contracts';
 import { describe, expect, it, vi } from 'vitest';
@@ -128,6 +131,22 @@ describe('gitTokenRpcAuth', () => {
     await expect(
       gitTokenRpcAuth(env, 'tokens.read', undefined, brokerProof(env))
     ).resolves.toBeUndefined();
+  });
+
+  it('resolves every RPC method name to its canonical route scope', async () => {
+    const methods = Object.keys(GIT_TOKEN_RPC_METHODS) as GitTokenRpcMethod[];
+    expect(methods).toHaveLength(17);
+    for (const method of methods) {
+      const STS = issuingSts();
+      const env = { STS, STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY };
+      const expected = GIT_TOKEN_RPC_SCOPES[GIT_TOKEN_RPC_METHODS[method].route];
+
+      await expect(gitTokenRpcAuth(env, method, undefined, brokerProof(env))).resolves.toBe(MINTED);
+      expect(STS.mintTokens).toHaveBeenCalledExactlyOnceWith(
+        { tokens: [expected] },
+        expect.any(String)
+      );
+    }
   });
 });
 

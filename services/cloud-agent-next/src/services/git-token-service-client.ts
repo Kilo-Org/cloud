@@ -153,7 +153,7 @@ export async function resolveGitHubTokenForRepo(
         },
       };
     }
-    const auth = await gitTokenRpcAuth(env, 'tokens.read', ctx);
+    const auth = await gitTokenRpcAuth(env, 'getTokenForRepo', ctx);
     const result = await (auth === undefined
       ? env.GIT_TOKEN_SERVICE.getTokenForRepo(params)
       : env.GIT_TOKEN_SERVICE.getTokenForRepo(params, auth));
@@ -320,7 +320,7 @@ export async function resolveCloudAgentGitHubAuthForRepo(
   }
 
   try {
-    const auth = await gitTokenRpcAuth(env, 'cloud-agent', ctx);
+    const auth = await gitTokenRpcAuth(env, 'getCloudAgentAuthForRepo', ctx);
     const result = await (auth === undefined
       ? env.GIT_TOKEN_SERVICE.getCloudAgentAuthForRepo(params)
       : env.GIT_TOKEN_SERVICE.getCloudAgentAuthForRepo(params, auth));
@@ -393,7 +393,7 @@ export async function authorizeCloudAgentGitHubRepo(
     };
   }
   try {
-    const auth = await gitTokenRpcAuth(env, 'cloud-agent', ctx);
+    const auth = await gitTokenRpcAuth(env, 'authorizeCloudAgentGitHubRepo', ctx);
     const response = await (auth === undefined
       ? env.GIT_TOKEN_SERVICE.authorizeCloudAgentGitHubRepo(params)
       : env.GIT_TOKEN_SERVICE.authorizeCloudAgentGitHubRepo(params, auth));
@@ -468,7 +468,7 @@ export async function issueCloudAgentGitHubSessionCapability(
         },
       };
     }
-    const auth = await gitTokenRpcAuth(env, 'cloud-agent', ctx);
+    const auth = await gitTokenRpcAuth(env, 'issueGitHubSessionCapability', ctx);
     const result = await (auth === undefined
       ? env.GIT_TOKEN_SERVICE.issueGitHubSessionCapability(params)
       : env.GIT_TOKEN_SERVICE.issueGitHubSessionCapability(params, auth));
@@ -629,7 +629,7 @@ export async function resolveManagedBitbucketToken(
       logger.warn('Bitbucket git-token-service binding is not configured');
       return { success: false, reason: 'service_not_configured' };
     }
-    const auth = await gitTokenRpcAuth(env, 'cloud-agent', ctx);
+    const auth = await gitTokenRpcAuth(env, 'getBitbucketToken', ctx);
     const result = await (auth === undefined
       ? env.GIT_TOKEN_SERVICE.getBitbucketToken(params)
       : env.GIT_TOKEN_SERVICE.getBitbucketToken(params, auth));
@@ -674,7 +674,7 @@ export async function issueCloudAgentBitbucketSessionCapability(
     return { success: false, reason: 'service_not_configured' };
   }
   try {
-    const auth = await gitTokenRpcAuth(env, 'cloud-agent', ctx);
+    const auth = await gitTokenRpcAuth(env, 'issueBitbucketSessionCapability', ctx);
     const result = await (auth === undefined
       ? env.GIT_TOKEN_SERVICE.issueBitbucketSessionCapability(params)
       : env.GIT_TOKEN_SERVICE.issueBitbucketSessionCapability(params, auth));
@@ -705,7 +705,7 @@ export async function issueCloudAgentGitLabSessionCapability(
   }
 
   try {
-    const auth = await gitTokenRpcAuth(env, 'cloud-agent', ctx);
+    const auth = await gitTokenRpcAuth(env, 'issueGitLabSessionCapability', ctx);
     const result = await (auth === undefined
       ? env.GIT_TOKEN_SERVICE.issueGitLabSessionCapability(params)
       : env.GIT_TOKEN_SERVICE.issueGitLabSessionCapability(params, auth));
@@ -751,7 +751,7 @@ export async function resolveManagedGitLabToken(
     if (!env.GIT_TOKEN_SERVICE) {
       return { success: false, reason: 'service_not_configured' };
     }
-    const auth = await gitTokenRpcAuth(env, 'cloud-agent', ctx);
+    const auth = await gitTokenRpcAuth(env, 'getGitLabToken', ctx);
     const result = await (auth === undefined
       ? env.GIT_TOKEN_SERVICE.getGitLabToken(params)
       : env.GIT_TOKEN_SERVICE.getGitLabToken(params, auth));

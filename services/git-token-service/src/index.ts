@@ -28,9 +28,11 @@ import { timingSafeEqual } from '@kilocode/encryption';
 import { factoryRepositories } from './factory-repositories.js';
 import { RESOURCE_METADATA_PATH } from '@kilocode/worker-uts-auth';
 import {
+  GIT_TOKEN_RPC_METHODS,
+  GIT_TOKEN_RPC_SCOPES,
   STS_GIT_TOKEN_SERVICE_AUDIENCE,
-  STS_GIT_TOKEN_SERVICE_RPC_CLOUD_AGENT,
-  STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ,
+  type GitTokenRpcMethod,
+  type GitTokenRpcRoute,
 } from '@kilocode/sts-contracts';
 import {
   createInternalRpcReceiver,
@@ -800,15 +802,17 @@ const gitTokenRpcReceiver = createInternalRpcReceiver({
   receiver: 'git-token-service',
   audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
 });
-const RPC_TOKENS_READ_ROUTE: InternalRpcRouteContract = {
-  label: 'rpc.tokens.read',
-  scope: STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ.scope,
-  workloads: ['cloud-agent-next', 'security-auto-analysis', 'cloudflare-security-sync'],
-};
-const RPC_CLOUD_AGENT_ROUTE: InternalRpcRouteContract = {
-  label: 'rpc.cloud-agent',
-  scope: STS_GIT_TOKEN_SERVICE_RPC_CLOUD_AGENT.scope,
-  workloads: ['cloud-agent-next'],
+const RPC_ROUTES: Record<GitTokenRpcRoute, InternalRpcRouteContract> = {
+  'tokens.read': {
+    label: 'rpc.tokens.read',
+    scope: GIT_TOKEN_RPC_SCOPES['tokens.read'].scope,
+    workloads: ['cloud-agent-next', 'security-auto-analysis', 'cloudflare-security-sync'],
+  },
+  'cloud-agent': {
+    label: 'rpc.cloud-agent',
+    scope: GIT_TOKEN_RPC_SCOPES['cloud-agent'].scope,
+    workloads: ['cloud-agent-next'],
+  },
 };
 const gitTokenRpcPropsSchema = z.object({ caller: z.string().min(1) });
 
@@ -840,7 +844,8 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     this.githubUserAuthorizationService = new GitHubUserAuthorizationService(env, ctx);
   }
 
-  async #admitRpc(auth: unknown, route: InternalRpcRouteContract) {
+  async #admitRpc(auth: unknown, method: GitTokenRpcMethod) {
+    const route = RPC_ROUTES[GIT_TOKEN_RPC_METHODS[method].route];
     const { data } = gitTokenRpcPropsSchema.safeParse(this.secretsCtx.props);
     const admission = await gitTokenRpcReceiver.admit(auth, this.env, route, {
       waitUntil: promise => this.ctx.waitUntil(promise),
@@ -979,7 +984,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     params: GetTokenForRepoParams,
     auth?: unknown
   ): Promise<GetTokenForRepoResult> {
-    const status = await this.#admitRpc(auth, RPC_TOKENS_READ_ROUTE);
+    const status = await this.#admitRpc(auth, 'getTokenForRepo');
     if (status !== 'admitted') {
       return {
         success: false,
@@ -1043,7 +1048,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
         'getTokenForRepositoryId',
         { repositoryId: params.repositoryId, permissionScope: 'repository' },
         async () => {
-          const status = await this.#admitRpc(auth, RPC_TOKENS_READ_ROUTE);
+          const status = await this.#admitRpc(auth, 'getTokenForRepositoryId');
           if (status !== 'admitted') {
             return {
               success: false,
@@ -1090,7 +1095,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     params: GetCloudAgentAuthForRepoParams,
     auth?: unknown
   ): Promise<GitHubRepositoryAuthorizationResult> {
-    const status = await this.#admitRpc(auth, RPC_CLOUD_AGENT_ROUTE);
+    const status = await this.#admitRpc(auth, 'authorizeCloudAgentGitHubRepo');
     if (status !== 'admitted') {
       return {
         success: false,
@@ -1119,7 +1124,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     params: ListHostedWorkspaceGitHubRepositoriesParams,
     auth?: unknown
   ): Promise<ListHostedWorkspaceGitHubRepositoriesResult> {
-    const status = await this.#admitRpc(auth, RPC_CLOUD_AGENT_ROUTE);
+    const status = await this.#admitRpc(auth, 'listHostedWorkspaceGitHubRepositories');
     if (status !== 'admitted') {
       return {
         success: false,
@@ -1135,7 +1140,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     params: ResolveHostedWorkspaceGitHubRepositoriesParams,
     auth?: unknown
   ): Promise<ResolveHostedWorkspaceGitHubRepositoriesResult> {
-    const status = await this.#admitRpc(auth, RPC_CLOUD_AGENT_ROUTE);
+    const status = await this.#admitRpc(auth, 'resolveHostedWorkspaceGitHubRepositories');
     if (status !== 'admitted') {
       return {
         success: false,
@@ -1151,7 +1156,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     params: GetCloudAgentAuthForRepoParams,
     auth?: unknown
   ): Promise<GetCloudAgentAuthForRepoResult> {
-    const status = await this.#admitRpc(auth, RPC_CLOUD_AGENT_ROUTE);
+    const status = await this.#admitRpc(auth, 'getCloudAgentAuthForRepo');
     if (status !== 'admitted') {
       return {
         success: false,
@@ -1411,7 +1416,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
         'issueGitHubSessionCapability',
         { ...(params.repositoryId === undefined ? {} : { repositoryId: params.repositoryId }) },
         async () => {
-          const status = await this.#admitRpc(rpcAuth, RPC_CLOUD_AGENT_ROUTE);
+          const status = await this.#admitRpc(rpcAuth, 'issueGitHubSessionCapability');
           if (status !== 'admitted') {
             return {
               success: false,
@@ -1626,7 +1631,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
         'redeemGitHubSessionCapability',
         { permissionScope: 'session_capability' },
         async () => {
-          const status = await this.#admitRpc(rpcAuth, RPC_CLOUD_AGENT_ROUTE);
+          const status = await this.#admitRpc(rpcAuth, 'redeemGitHubSessionCapability');
           if (status !== 'admitted') {
             return {
               success: false,
@@ -1985,7 +1990,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
   ): Promise<string> {
     return guardRpc('getToken', () =>
       receiptedOperation('getToken', { installationId }, async () => {
-        const status = await this.#admitRpc(auth, RPC_TOKENS_READ_ROUTE);
+        const status = await this.#admitRpc(auth, 'getToken');
         if (status === 'unavailable') {
           throw new Error('Git token RPC authentication unavailable');
         }
@@ -2019,7 +2024,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     repositoryId: number,
     auth?: unknown
   ): Promise<string> {
-    const status = await this.#admitRpc(auth, RPC_TOKENS_READ_ROUTE);
+    const status = await this.#admitRpc(auth, 'getRepositoryToken');
     if (status === 'unavailable') {
       throw new Error('Git token RPC authentication unavailable');
     }
@@ -2045,7 +2050,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     params: GetTokenForIntegrationParams,
     auth?: unknown
   ): Promise<{ success: true; token: string } | { success: false; reason: 'unavailable' }> {
-    if ((await this.#admitRpc(auth, RPC_TOKENS_READ_ROUTE)) !== 'admitted') {
+    if ((await this.#admitRpc(auth, 'getTokenForIntegration')) !== 'admitted') {
       return { success: false, reason: 'unavailable' };
     }
     return guardRpc('getTokenForIntegration', async () => {
@@ -2074,7 +2079,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     params: GetGitLabTokenParams,
     auth?: unknown
   ): Promise<GetGitLabTokenResult> {
-    const status = await this.#admitRpc(auth, RPC_CLOUD_AGENT_ROUTE);
+    const status = await this.#admitRpc(auth, 'getGitLabToken');
     if (status !== 'admitted') {
       return {
         success: false,
@@ -2093,7 +2098,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     params: GetBitbucketTokenParams,
     auth?: unknown
   ): Promise<GetBitbucketTokenResult> {
-    const status = await this.#admitRpc(auth, RPC_CLOUD_AGENT_ROUTE);
+    const status = await this.#admitRpc(auth, 'getBitbucketToken');
     if (status !== 'admitted') {
       return {
         success: false,
@@ -2111,7 +2116,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     params: IssueBitbucketSessionCapabilityParams,
     auth?: unknown
   ): Promise<IssueBitbucketSessionCapabilityResult> {
-    const status = await this.#admitRpc(auth, RPC_CLOUD_AGENT_ROUTE);
+    const status = await this.#admitRpc(auth, 'issueBitbucketSessionCapability');
     if (status !== 'admitted') {
       return {
         success: false,
@@ -2170,7 +2175,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     params: RedeemBitbucketSessionCapabilityParams,
     auth?: unknown
   ): Promise<RedeemBitbucketSessionCapabilityResult> {
-    const status = await this.#admitRpc(auth, RPC_CLOUD_AGENT_ROUTE);
+    const status = await this.#admitRpc(auth, 'redeemBitbucketSessionCapability');
     if (status !== 'admitted') {
       return {
         success: false,
@@ -2256,7 +2261,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     params: IssueGitLabSessionCapabilityParams,
     auth?: unknown
   ): Promise<IssueGitLabSessionCapabilityResult> {
-    const status = await this.#admitRpc(auth, RPC_CLOUD_AGENT_ROUTE);
+    const status = await this.#admitRpc(auth, 'issueGitLabSessionCapability');
     if (status !== 'admitted') {
       return {
         success: false,
@@ -2330,7 +2335,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     params: RedeemGitLabSessionCapabilityParams,
     auth?: unknown
   ): Promise<RedeemGitLabSessionCapabilityResult> {
-    const status = await this.#admitRpc(auth, RPC_CLOUD_AGENT_ROUTE);
+    const status = await this.#admitRpc(auth, 'redeemGitLabSessionCapability');
     if (status !== 'admitted') {
       return {
         success: false,

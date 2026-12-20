@@ -19,6 +19,7 @@ import {
   type CustomRouterEntry,
   type CustomRouterEntryStatus,
   type CustomRouterServingPin,
+  type CustomRouterStatusBatchItem,
   type CustomRouterStatusResponse,
   type CustomRoutingTableResponse,
   type GatewayCustomRouterEntry,
@@ -203,11 +204,20 @@ export async function resolveCustomRouterEntries(
   entries: readonly CustomRouterEntry[],
   clientEvalEntryKeys: readonly string[],
   source: CatalogSource,
-  profiles: { db: D1Database; router: AutoRouter }
+  profiles: { db: D1Database; router: AutoRouter },
+  options: {
+    /** A catalog already loaded for a status batch; `null` means no catalog is needed. */
+    catalog?: ModelCatalog | null;
+    /** Linked ready pairs already loaded for a status batch. */
+    readyLinkedPairs?: ReadonlySet<string>;
+  } = {}
 ): Promise<{ resolved: ResolvedCustomRouterEntry[]; catalog: ModelCatalog | null }> {
-  const catalog = entries.some(entry => entry.kind === 'gateway')
-    ? await fetchBenchmarkModelCatalog(source.catalogEnv, source.fetchImpl)
-    : null;
+  const catalog =
+    options.catalog !== undefined
+      ? options.catalog
+      : entries.some(entry => entry.kind === 'gateway')
+        ? await fetchBenchmarkModelCatalog(source.catalogEnv, source.fetchImpl)
+        : null;
   const clientEval = new Set(clientEvalEntryKeys);
   const isClientEntry = (entry: CustomRouterEntry) =>
     entry.kind === 'client' || clientEval.has(customRouterEntryKey(entry));
@@ -220,9 +230,10 @@ export async function resolveCustomRouterEntries(
     ),
   ];
   const readyLinkedPairs =
-    measuredAsModels.length > 0
+    options.readyLinkedPairs ??
+    (measuredAsModels.length > 0
       ? await loadReadyLinkedPairs(profiles.db, profiles.router, measuredAsModels)
-      : new Set<string>();
+      : new Set<string>());
   const resolved = await Promise.all(
     entries.map(async (entry): Promise<ResolvedCustomRouterEntry> => {
       const servingPin = entry.kind === 'gateway' ? (entry.servingPin ?? null) : null;
@@ -470,7 +481,7 @@ async function loadCustomRouterMeasurements(
       : null);
   const resolved = resolution.resolved;
   const loadClientRows =
-    context.clientEvalEntryKeys.length === 0 || clientRollups === 'skip'
+    clientRollups === 'skip' || !resolved.some(entry => entry.measuredBy === 'client')
       ? Promise.resolve<ClientProfileRow[]>([])
       : clientRollups === 'materialize'
         ? materializeOwnerClientProfiles(db, context, context.baseRouter)
@@ -906,14 +917,8 @@ export async function lookupCustomRouterStatuses(
   context: CustomRouterBenchmarkContext,
   source: CatalogSource & { now?: Date }
 ): Promise<CustomRouterStatusResponse> {
-  const { current, resolved, clientRows, ...loaded } = await loadCustomRouterMeasurements(
-    db,
-    config,
-    context,
-    source,
-    'overlay'
-  );
-  const platformRows = loaded.platformRows;
+  const { current, resolved, clientRows, catalog, platformRows } =
+    await loadCustomRouterMeasurements(db, config, context, source, 'overlay');
   // Read-only: the cutover and this owner's live paid requests fence inert pending rows out of
   // the platform status predicates below. Neither read writes.
   const [cutoverAt, paidRequestedPairs, legacy] = await Promise.all([
@@ -934,6 +939,43 @@ export async function lookupCustomRouterStatuses(
         .map(item => item.entry.model)
     ),
   ]);
+  return statusResponseFromMeasurements(context, {
+    current,
+    resolved,
+    catalog,
+    platformRows,
+    clientRows,
+    cutoverAt,
+    paidRequestedPairs,
+    legacy,
+  });
+}
+
+type CustomRouterStatusMeasurements = {
+  current: CurrentProfileContext;
+  resolved: readonly ResolvedCustomRouterEntry[];
+  catalog: ModelCatalog | null;
+  platformRows: ReadonlyMap<string, ProfileRow[]>;
+  clientRows: ReadonlyMap<string, ClientProfileRow[]>;
+  cutoverAt: string | null;
+  paidRequestedPairs: ReadonlySet<string>;
+  legacy: ReadonlyMap<string, { target: string | null; ambiguous: boolean }>;
+};
+
+function statusResponseFromMeasurements(
+  context: CustomRouterBenchmarkContext,
+  measurements: CustomRouterStatusMeasurements
+): CustomRouterStatusResponse {
+  const {
+    current,
+    resolved,
+    catalog,
+    platformRows,
+    clientRows,
+    cutoverAt,
+    paidRequestedPairs,
+    legacy,
+  } = measurements;
   // Informational only: an unpinned alias reports what the old owner snapshot recorded, when it
   // names exactly one target. A pinned entry has authoritative data and reports none.
   const provenanceFor = (item: ResolvedCustomRouterEntry) => {
@@ -957,7 +999,7 @@ export async function lookupCustomRouterStatuses(
               ? measurementStatus(
                   platformRows.get(benchmarkPairKey(linked)) ?? [],
                   row =>
-                    isCurrentLinkedProfile(row, current, linked, loaded.catalog) &&
+                    isCurrentLinkedProfile(row, current, linked, catalog) &&
                     platformRowIsQueueWork(row, cutoverAt, paidRequestedPairs),
                   platformMeasuredAt
                 )
@@ -1041,6 +1083,165 @@ export async function lookupCustomRouterStatuses(
       };
     }),
   };
+}
+
+/**
+ * Batch variant of {@link lookupCustomRouterStatuses}: positionally aligned with `requests`,
+ * sharing benchmark config, catalog, cutover, profile and owner reads across the batch. An
+ * unconfigured base router fails only its own items, leaving the rest unaffected.
+ */
+export async function lookupCustomRouterStatusesBatch(
+  db: D1Database,
+  requests: readonly CustomRouterBenchmarkContext[],
+  configs: ReadonlyMap<AutoRouter, BenchmarkConfig>,
+  source: CatalogSource & { now?: Date }
+): Promise<CustomRouterStatusBatchItem[]> {
+  if (requests.length === 0) return [];
+  const results: (CustomRouterStatusBatchItem | undefined)[] = new Array(requests.length);
+  const active: {
+    index: number;
+    context: CustomRouterBenchmarkContext;
+    config: BenchmarkConfig;
+  }[] = [];
+  requests.forEach((context, index) => {
+    const config = configs.get(context.baseRouter);
+    if (!config) {
+      results[index] = {
+        ok: false,
+        error: `benchmark config not set for the ${context.baseRouter} router`,
+      };
+      return;
+    }
+    active.push({ index, context, config });
+  });
+  if (active.length === 0) return results as CustomRouterStatusBatchItem[];
+
+  const needsCatalog = active.some(({ context }) =>
+    context.entries.some(entry => entry.kind === 'gateway' || entry.measuredAs)
+  );
+  const [catalog, cutoverAt] = await Promise.all([
+    needsCatalog ? fetchBenchmarkModelCatalog(source.catalogEnv, source.fetchImpl) : null,
+    readBenchmarkCutover(db),
+  ]);
+
+  const byBaseRouter = new Map<AutoRouter, typeof active>();
+  for (const item of active) {
+    const list = byBaseRouter.get(item.context.baseRouter);
+    if (list) list.push(item);
+    else byBaseRouter.set(item.context.baseRouter, [item]);
+  }
+
+  for (const [baseRouter, items] of byBaseRouter) {
+    const current = currentProfileContextFromConfig(items[0]!.config);
+    // One linked-pair read per unique base router across every measuredAs model in the batch.
+    const measuredAsModels = new Set<string>();
+    for (const { context } of items) {
+      const clientEval = new Set(context.clientEvalEntryKeys);
+      for (const entry of context.entries) {
+        if (
+          (entry.kind === 'client' || clientEval.has(customRouterEntryKey(entry))) &&
+          entry.measuredAs
+        ) {
+          measuredAsModels.add(entry.measuredAs);
+        }
+      }
+    }
+    const readyLinkedPairs = await loadReadyLinkedPairs(db, baseRouter, [...measuredAsModels]);
+
+    type ResolvedItem = {
+      index: number;
+      context: CustomRouterBenchmarkContext;
+      resolved: ResolvedCustomRouterEntry[];
+    };
+    const resolvedItems: ResolvedItem[] = [];
+    for (const item of items) {
+      try {
+        const { resolved } = await resolveCustomRouterEntries(
+          item.context.entries,
+          item.context.clientEvalEntryKeys,
+          source,
+          { db, router: baseRouter },
+          { catalog, readyLinkedPairs }
+        );
+        resolvedItems.push({ index: item.index, context: item.context, resolved });
+      } catch (error) {
+        results[item.index] = {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+    }
+    if (resolvedItems.length === 0) continue;
+
+    // One platform-profile read per unique base router across every resolved pair in the batch.
+    const allPairs = resolvedItems.flatMap(item => platformPairs(item.resolved));
+    const platformRows = groupPlatformRows(await loadProfileRowsForPairs(db, baseRouter, allPairs));
+
+    type OwnerGroup = { ownerType: 'user' | 'org'; ownerId: string; items: ResolvedItem[] };
+    const owners = new Map<string, OwnerGroup>();
+    for (const item of resolvedItems) {
+      const key = `${item.context.ownerType}\u0000${item.context.ownerId}`;
+      const group = owners.get(key);
+      if (group) group.items.push(item);
+      else
+        owners.set(key, {
+          ownerType: item.context.ownerType,
+          ownerId: item.context.ownerId,
+          items: [item],
+        });
+    }
+
+    for (const group of owners.values()) {
+      const representative = group.items[0]!;
+      const needClientRows = group.items.some(item =>
+        item.resolved.some(entry => entry.measuredBy === 'client')
+      );
+      const [clientRows, paidRequestedPairs, legacy] = await Promise.all([
+        needClientRows
+          ? listOwnerClientProfilesWithRollups(db, representative.context, baseRouter).then(
+              groupClientProfilesByPair
+            )
+          : Promise.resolve(new Map<string, ClientProfileRow[]>()),
+        listPaidRequestedPairs(db, {
+          ownerType: group.ownerType,
+          ownerId: group.ownerId,
+          router: baseRouter,
+          engineIdentity: current.engineIdentity,
+          models: [
+            ...new Set(
+              group.items.flatMap(item => platformPairs(item.resolved).map(pair => pair.model))
+            ),
+          ],
+        }),
+        readLegacyServingTargets(
+          db,
+          representative.context,
+          baseRouter,
+          group.items.flatMap(item =>
+            item.resolved
+              .filter(entry => entry.measuredBy === 'platform' && entry.servingPin === null)
+              .map(entry => entry.entry.model)
+          )
+        ),
+      ]);
+      for (const item of group.items) {
+        results[item.index] = {
+          ok: true,
+          ...statusResponseFromMeasurements(item.context, {
+            current,
+            resolved: item.resolved,
+            catalog,
+            platformRows,
+            clientRows,
+            cutoverAt,
+            paidRequestedPairs,
+            legacy,
+          }),
+        };
+      }
+    }
+  }
+  return results as CustomRouterStatusBatchItem[];
 }
 
 /**

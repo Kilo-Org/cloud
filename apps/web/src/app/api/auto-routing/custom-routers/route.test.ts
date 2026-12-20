@@ -62,6 +62,7 @@ jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@kilocode/web-shared/lib/organizations/trial-middleware');
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client', () => ({
   getCustomRouterStatus: jest.fn(),
+  getCustomRouterStatusesBatch: jest.fn(),
   getPlatformMeasurements: jest.fn(),
   getPaidBenchmarkProgress: jest.fn(),
   lookupCustomRouterBlockedModels: jest.fn(),

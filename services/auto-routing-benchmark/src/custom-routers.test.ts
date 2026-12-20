@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { stsBinding } from './test-support/sts-bundle';
 import {
+  CUSTOM_ROUTER_STATUS_BATCH_PATH,
   CUSTOM_ROUTER_STATUS_PATH,
   PLATFORM_MEASUREMENTS_PATH,
   PlatformMeasurementsResponseSchema,
@@ -20,6 +21,7 @@ import {
   invalidateCustomRouterCatalogCache,
   lookupCustomRouterBlockers,
   lookupCustomRouterStatuses,
+  lookupCustomRouterStatusesBatch,
   resolveCustomRouterEntries,
 } from './custom-routers';
 import { DECIDER_CASES } from './datasets/decider-cases';
@@ -1340,6 +1342,97 @@ describe('custom router tables and statuses (real SQLite)', () => {
       models: [{ model: 'vendor/gw', variants: [null] }],
     });
   });
+
+  it('answers batch statuses positionally with the same entries as single lookups', async () => {
+    clientProfile({ id: 'current', accuracy: 0.9, updatedAt: '2026-10-10' });
+    platformProfile({ engine: ENGINE, status: 'ready', runId: 'run-gw' });
+    const configs = new Map<BenchmarkConfig['router'], BenchmarkConfig>([['efficient', CONFIG]]);
+    const results = await lookupCustomRouterStatusesBatch(
+      db,
+      [withGateway, clientOnly],
+      configs,
+      source
+    );
+
+    expect(results).toEqual([
+      { ok: true, ...(await lookupCustomRouterStatuses(db, CONFIG, withGateway, source)) },
+      { ok: true, ...(await lookupCustomRouterStatuses(db, CONFIG, clientOnly, source)) },
+    ]);
+  });
+
+  it('reads client profiles in a batch for kind:client entries even with no client eval keys', async () => {
+    clientProfile({ id: 'current', accuracy: 0.9, updatedAt: '2026-10-10' });
+    const noKeys: CustomRouterBenchmarkContext = { ...clientOnly, clientEvalEntryKeys: [] };
+    const configs = new Map<BenchmarkConfig['router'], BenchmarkConfig>([['efficient', CONFIG]]);
+    const results = await lookupCustomRouterStatusesBatch(db, [noKeys], configs, source);
+    const single = await lookupCustomRouterStatuses(db, CONFIG, noKeys, source);
+
+    expect(results).toEqual([{ ok: true, ...single }]);
+    expect(results[0]).toMatchObject({
+      ok: true,
+      entries: [
+        {
+          variants: [
+            {
+              status: 'ready',
+              availability: 'ready',
+            },
+          ],
+        },
+      ],
+    });
+  });
+
+  it('deduplicates batch status reads across requests for the same router and owner', async () => {
+    platformProfile({ engine: ENGINE, status: 'ready', runId: 'run-gw' });
+    const queries: string[] = [];
+    const capture = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (sql: string) => {
+            queries.push(sql);
+            return target.prepare(sql);
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    const configs = new Map<BenchmarkConfig['router'], BenchmarkConfig>([['efficient', CONFIG]]);
+
+    const results = await lookupCustomRouterStatusesBatch(
+      capture,
+      [withGateway, withGateway],
+      configs,
+      source
+    );
+
+    expect(results.every(result => result.ok)).toBe(true);
+    expect(queries.filter(query => /benchmark_profiles/i.test(query))).toHaveLength(1);
+    expect(queries.filter(query => /benchmark_cutover/i.test(query))).toHaveLength(1);
+    expect(queries.filter(query => /benchmark_subscriptions/i.test(query))).toHaveLength(1);
+    expect(queries.filter(query => /paid_benchmark_requests/i.test(query))).toHaveLength(1);
+  });
+
+  it('fails only the unconfigured router item in a batch', async () => {
+    const configs = new Map<BenchmarkConfig['router'], BenchmarkConfig>([['efficient', CONFIG]]);
+    const frontierContext: CustomRouterBenchmarkContext = {
+      ...clientOnly,
+      baseRouter: 'frontier',
+    };
+    const results = await lookupCustomRouterStatusesBatch(
+      db,
+      [clientOnly, frontierContext],
+      configs,
+      source
+    );
+
+    expect(results[0]).toMatchObject({ ok: true });
+    expect(results[1]).toEqual({
+      ok: false,
+      error: 'benchmark config not set for the frontier router',
+    });
+  });
 });
 
 describe('observed serving pin (real SQLite)', () => {
@@ -2007,6 +2100,52 @@ describe('inert pending rows are not queue work (real migrated SQLite)', () => {
       status: 'missing',
       availability: 'unbenchmarked',
     });
+  });
+
+  it('serves the batch status API route through the same fence', async () => {
+    markCutover();
+    await saveBenchmarkConfig(db, CONFIG, 'test');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockImplementation(async () =>
+        Response.json({
+          data: [{ id: 'vendor/gw', pricing: { prompt: '0.000001', completion: '0.000002' } }],
+        })
+      )
+    );
+    const env = {
+      ...STS_ENV,
+      BENCH_DB: db,
+      INTERNAL_API_SECRET_PROD: { get: async () => 'test-secret' },
+      STS: stsBinding({ INTERNAL_API_SECRET: 'test-secret' }),
+      KILO_WEB_API_BASE_URL: 'https://app.test',
+    } as unknown as Env;
+    const response = await app.request(
+      `https://bench.test${CUSTOM_ROUTER_STATUS_BATCH_PATH}`,
+      {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${await stsBearer('POST', CUSTOM_ROUTER_STATUS_BATCH_PATH)}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          requests: [statusContext, { ...statusContext, baseRouter: 'frontier' }],
+        }),
+      },
+      env
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      results: (
+        | { ok: true; entries: { variants: { status: string }[] }[] }
+        | { ok: false; error: string }
+      )[];
+    };
+    expect(body.results[0]).toMatchObject({
+      ok: true,
+      entries: [{ variants: [{ status: 'missing' }] }],
+    });
+    expect(body.results[1]).toMatchObject({ ok: false });
   });
 });
 

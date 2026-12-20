@@ -1023,6 +1023,9 @@ export type RegisterClientEntryRequest = z.infer<typeof RegisterClientEntryReque
 
 export const CUSTOM_ROUTER_TABLE_PATH = '/admin/custom-router-table';
 export const CUSTOM_ROUTER_STATUS_PATH = '/admin/custom-router-status';
+export const CUSTOM_ROUTER_STATUS_BATCH_PATH = '/admin/custom-router-status-batch';
+/** Bounds the number of router contexts one status batch request may carry. */
+export const MAX_CUSTOM_ROUTER_STATUS_BATCH_SIZE = 20;
 // POST with a CustomRouterBenchmarkContext; answers a cheap readiness fingerprint. It reads one
 // indexed profile read per entry, never builds a table, and lets the serving Worker notice a newly
 // ready measurement without waiting for the table cache to expire. It is not the table's own
@@ -1149,6 +1152,25 @@ export const CustomRouterStatusResponseSchema = z.object({
   ),
 });
 export type CustomRouterStatusResponse = z.infer<typeof CustomRouterStatusResponseSchema>;
+
+export const CustomRouterStatusBatchRequestSchema = z.object({
+  requests: z
+    .array(CustomRouterBenchmarkContextSchema)
+    .min(1)
+    .max(MAX_CUSTOM_ROUTER_STATUS_BATCH_SIZE),
+});
+export type CustomRouterStatusBatchRequest = z.infer<typeof CustomRouterStatusBatchRequestSchema>;
+
+export const CustomRouterStatusBatchItemSchema = z.discriminatedUnion('ok', [
+  CustomRouterStatusResponseSchema.extend({ ok: z.literal(true) }),
+  z.object({ ok: z.literal(false), error: z.string() }),
+]);
+export type CustomRouterStatusBatchItem = z.infer<typeof CustomRouterStatusBatchItemSchema>;
+
+export const CustomRouterStatusBatchResponseSchema = z.object({
+  results: z.array(CustomRouterStatusBatchItemSchema),
+});
+export type CustomRouterStatusBatchResponse = z.infer<typeof CustomRouterStatusBatchResponseSchema>;
 
 export const InternalClientEvalPlanRequestSchema = ClientEvalPlanRequestSchema.extend(
   customRouterBenchmarkContextShape

@@ -49,6 +49,13 @@ function extractPid(condition: unknown): string | undefined {
   return undefined;
 }
 
+function planDetails(rows: unknown[]): string[] {
+  return rows.map(row => {
+    const detail = (row as { detail?: unknown }).detail;
+    return typeof detail === 'string' ? detail : '';
+  });
+}
+
 async function sqliteFixture() {
   const sqlite = new DatabaseSync(':memory:');
   onTestFinished(() => sqlite.close());
@@ -203,13 +210,11 @@ describe('pending process signals', () => {
     const plan = sqlite
       .prepare(`EXPLAIN QUERY PLAN ${query!.sql}`)
       .all(...(query!.params as SQLInputValue[]));
-    const details = plan.map(row => {
-      const detail = (row as { detail?: unknown }).detail;
-      return typeof detail === 'string' ? detail : '';
-    });
+    const details = planDetails(plan);
     expect(details.some(detail => detail.includes('sandbox_processes_status_ended_at_idx'))).toBe(
       true
     );
+    expect(details.some(detail => /^SEARCH sandbox_processes\b/i.test(detail))).toBe(true);
     expect(details.some(detail => /^SCAN sandbox_processes\b/i.test(detail))).toBe(false);
   });
 
@@ -250,10 +255,11 @@ describe('pending process signals', () => {
       'alloc-1'
     );
     expect(reconciliation.exited).toEqual(['reconcile-exit']);
-    expect(reconciliation.lost).toContain('reconcile-lost');
+    expect(reconciliation.lost).toEqual(['reconcile-lost']);
     for (const pid of ['reconcile-exit', 'reconcile-lost']) {
       const record = readSandboxProcess(db, pid);
       expect(record).toMatchObject({
+        endedAt: now,
         pendingSignal: null,
         pendingSignalExpiresAt: null,
         pendingSignalRequestId: null,
@@ -269,9 +275,10 @@ describe('pending process signals', () => {
       pendingSignalRequestId: 'request-abandoned',
       updatedAt: now,
     });
-    expect(abandonSandboxProcesses(db, now)).toContain('abandoned');
+    expect(abandonSandboxProcesses(db, now)).toEqual(['abandoned']);
     expect(readSandboxProcess(db, 'abandoned')).toMatchObject({
       status: 'lost',
+      endedAt: now,
       pendingSignal: null,
       pendingSignalExpiresAt: null,
       pendingSignalRequestId: null,
@@ -424,6 +431,23 @@ describe('pending process signals', () => {
     expect(processes.nextWorkspaceProcessSignalAt()).toBeNull();
 
     addProcess({
+      pid: 'no-signal',
+      status: 'running',
+      pendingSignal: null,
+      pendingSignalExpiresAt: 1,
+      pendingSignalRequestId: null,
+    });
+    expect(processes.nextWorkspaceProcessSignalAt()).toBeNull();
+
+    addProcess({
+      pid: 'starting-sooner',
+      status: 'starting',
+      pendingSignal: 'TERM',
+      pendingSignalExpiresAt: 1,
+      pendingSignalRequestId: 'request-starting',
+    });
+
+    addProcess({
       pid: 'null-expiry',
       status: 'running',
       pendingSignal: 'TERM',
@@ -519,13 +543,14 @@ describe('sandbox process query projections and pruning', () => {
     expect(query!.sql).not.toMatch(/argv_json/i);
     expect(query!.sql).toMatch(/limit/i);
     expect(/limit\s+1\b/i.test(query!.sql) || query!.params.some(param => param === 1)).toBe(true);
-    const plan = sqlite
-      .prepare(`EXPLAIN QUERY PLAN ${query!.sql}`)
-      .all(...(query!.params as SQLInputValue[]))
-      .map(row => String((row as { detail?: unknown }).detail ?? ''));
+    const plan = planDetails(
+      sqlite.prepare(`EXPLAIN QUERY PLAN ${query!.sql}`).all(...(query!.params as SQLInputValue[]))
+    );
     expect(
       plan.some(detail => detail.includes('COVERING INDEX sandbox_processes_status_ended_at_idx'))
     ).toBe(true);
+    expect(plan.some(detail => /^SEARCH sandbox_processes\b/i.test(detail))).toBe(true);
+    expect(plan.some(detail => /\bSCAN sandbox_processes\b/i.test(detail))).toBe(false);
     expect(plan.some(detail => /\bUSING (?!COVERING )INDEX\b/i.test(detail))).toBe(false);
 
     statements.length = 0;
@@ -536,24 +561,45 @@ describe('sandbox process query projections and pruning', () => {
     expect(countQuery).toBeDefined();
     expect(countQuery!.sql).toMatch(/count\s*\(/i);
     expect(countQuery!.sql).not.toMatch(/argv_json/i);
-    const countPlan = sqlite
-      .prepare(`EXPLAIN QUERY PLAN ${countQuery!.sql}`)
-      .all(...(countQuery!.params as SQLInputValue[]))
-      .map(row => String((row as { detail?: unknown }).detail ?? ''));
+    const countPlan = planDetails(
+      sqlite
+        .prepare(`EXPLAIN QUERY PLAN ${countQuery!.sql}`)
+        .all(...(countQuery!.params as SQLInputValue[]))
+    );
     expect(
       countPlan.some(detail =>
         detail.includes('COVERING INDEX sandbox_processes_status_ended_at_idx')
       )
     ).toBe(true);
+    expect(countPlan.some(detail => /^SEARCH sandbox_processes\b/i.test(detail))).toBe(true);
+    expect(countPlan.some(detail => /\bSCAN sandbox_processes\b/i.test(detail))).toBe(false);
     expect(countPlan.some(detail => /\bUSING (?!COVERING )INDEX\b/i.test(detail))).toBe(false);
 
+    addProcess({ pid: 'live-current', status: 'running', allocationGeneration: 'alloc-1' });
+    addProcess({ pid: 'live-other', status: 'running', allocationGeneration: 'alloc-2' });
     statements.length = 0;
-    expect(liveSandboxProcessPids(db, 'alloc-1')).toEqual(['live-starting']);
+    expect(liveSandboxProcessPids(db, 'alloc-1').sort()).toEqual(['live-current', 'live-starting']);
+    expect(liveSandboxProcessPids(db).sort()).toEqual([
+      'live-current',
+      'live-other',
+      'live-starting',
+    ]);
     const pidsQuery = statements.find(
       statement => /^\s*select\b/i.test(statement.sql) && /sandbox_processes/i.test(statement.sql)
     );
     expect(pidsQuery).toBeDefined();
     expect(pidsQuery!.sql).not.toMatch(/argv_json/i);
+    const pidsPlan = planDetails(
+      sqlite
+        .prepare(`EXPLAIN QUERY PLAN ${pidsQuery!.sql}`)
+        .all(...(pidsQuery!.params as SQLInputValue[]))
+    );
+    expect(pidsPlan.some(detail => detail.includes('sandbox_processes_status_ended_at_idx'))).toBe(
+      true
+    );
+    expect(pidsPlan.some(detail => /^SEARCH sandbox_processes\b/i.test(detail))).toBe(true);
+    expect(pidsPlan.some(detail => /\bSCAN sandbox_processes\b/i.test(detail))).toBe(false);
+    expect(countLiveSandboxProcesses(db)).toBe(3);
   });
 
   it('batches reconciliation mutations in one transaction and skips no-op transactions', async () => {
@@ -571,6 +617,7 @@ describe('sandbox process query projections and pruning', () => {
       pid: 'lost-to-running',
       status: 'lost',
       allocationGeneration: 'alloc-1',
+      endedAt: now - 5_000,
       updatedAt: now,
     });
     addProcess({
@@ -621,7 +668,7 @@ describe('sandbox process query projections and pruning', () => {
     );
 
     expect([...result.exited].sort()).toEqual(['exit-1', 'exit-2']);
-    expect(result.lost).toEqual(expect.arrayContaining(['stale-running', 'lost-1', 'lost-2']));
+    expect([...result.lost].sort()).toEqual(['lost-1', 'lost-2', 'stale-running']);
     expect([...result.adopted].sort()).toEqual(['adopt-1', 'adopt-2']);
     expect(transactions.count).toBe(1);
     expect(
@@ -646,10 +693,16 @@ describe('sandbox process query projections and pruning', () => {
     expect(readSandboxProcess(db, 'lost-to-running')).toMatchObject({
       status: 'running',
       startedAt: 1,
+      endedAt: null,
     });
-    expect(readSandboxProcess(db, 'stale-running')?.status).toBe('lost');
-    expect(readSandboxProcess(db, 'exit-1')?.status).toBe('exited');
+    for (const pid of ['exit-1', 'exit-2']) {
+      expect(readSandboxProcess(db, pid)).toMatchObject({ status: 'exited', endedAt: now });
+    }
+    for (const pid of ['lost-1', 'lost-2', 'stale-running']) {
+      expect(readSandboxProcess(db, pid)).toMatchObject({ status: 'lost', endedAt: now });
+    }
     expect(readSandboxProcess(db, 'adopt-1')?.status).toBe('running');
+    expect(readSandboxProcess(db, 'adopt-2')?.status).toBe('running');
 
     statements.length = 0;
     transactions.count = 0;
@@ -658,6 +711,7 @@ describe('sandbox process query projections and pruning', () => {
       [
         { processId: 'starting-to-running', status: 'running' },
         { processId: 'lost-to-running', status: 'running' },
+        { processId: 'exit-1', status: 'exited' },
         { processId: 'adopt-1', status: 'running' },
         { processId: 'adopt-2', status: 'running' },
       ],
@@ -665,10 +719,92 @@ describe('sandbox process query projections and pruning', () => {
       'alloc-1'
     );
     expect(noop).toEqual({ adopted: [], lost: [], exited: [] });
+    expect(readSandboxProcess(db, 'exit-1')?.endedAt).toBe(now);
     expect(transactions.count).toBe(0);
     expect(
       statements.filter(statement => /^\s*(update|insert|delete)\b/i.test(statement.sql))
     ).toHaveLength(0);
+  });
+
+  it('skips redundant pid lookup queries when live inventory exceeds one select chunk', async () => {
+    const { db, statements, addProcess, transactions } = await sqliteFixture();
+    const now = 10_000_000;
+    reconcileSandboxProcesses(db, [], now);
+
+    const liveInventory: Array<{ processId: string; status: 'running' | 'exited' }> = [];
+    for (let index = 0; index < 40; index += 1) {
+      addProcess({
+        pid: `live-${index}`,
+        status: 'running',
+        allocationGeneration: 'alloc-1',
+        updatedAt: now,
+      });
+      liveInventory.push({ processId: `live-${index}`, status: 'running' });
+    }
+
+    statements.length = 0;
+    transactions.count = 0;
+    const steady = reconcileSandboxProcesses(db, liveInventory, now + 1_000, 'alloc-1');
+
+    expect(steady).toEqual({ adopted: [], lost: [], exited: [] });
+    expect(transactions.count).toBe(0);
+    const steadySelects = statements.filter(
+      statement => /^\s*select\b/i.test(statement.sql) && /sandbox_processes/i.test(statement.sql)
+    );
+    expect(steadySelects).toHaveLength(1);
+    expect(steadySelects[0]!.params.length).toBeLessThanOrEqual(32);
+
+    addProcess({
+      pid: 'revived-late',
+      status: 'lost',
+      allocationGeneration: 'alloc-1',
+      endedAt: now - 5_000,
+      updatedAt: now,
+    });
+    addProcess({
+      pid: 'already-exited',
+      status: 'exited',
+      allocationGeneration: 'alloc-1',
+      endedAt: now - 5_000,
+      updatedAt: now,
+    });
+
+    statements.length = 0;
+    transactions.count = 0;
+    const mixed = reconcileSandboxProcesses(
+      db,
+      [
+        ...liveInventory,
+        { processId: 'revived-late', status: 'running' },
+        { processId: 'already-exited', status: 'running' },
+        { processId: 'adopt-late', status: 'running' },
+      ],
+      now + 2_000,
+      'alloc-1'
+    );
+
+    expect(mixed).toEqual({ adopted: ['adopt-late'], lost: [], exited: [] });
+    expect(transactions.count).toBe(1);
+    const mixedSelects = statements.filter(
+      statement => /^\s*select\b/i.test(statement.sql) && /sandbox_processes/i.test(statement.sql)
+    );
+    expect(mixedSelects).toHaveLength(2);
+    expect(mixedSelects[1]!.params).toEqual(['revived-late', 'already-exited', 'adopt-late']);
+    for (const statement of statements) {
+      expect(statement.params.length).toBeLessThanOrEqual(32);
+    }
+    expect(readSandboxProcess(db, 'revived-late')).toMatchObject({
+      status: 'running',
+      endedAt: null,
+    });
+    expect(readSandboxProcess(db, 'already-exited')).toMatchObject({
+      status: 'exited',
+      endedAt: now - 5_000,
+    });
+    expect(readSandboxProcess(db, 'adopt-late')).toMatchObject({
+      status: 'running',
+      endedAt: null,
+    });
   });
 
   it('chunks reconciliation statements under the Durable Object 32-parameter limit', async () => {
@@ -701,17 +837,25 @@ describe('sandbox process query projections and pruning', () => {
       });
       inventory.push({ processId: `adopt-${index}`, status: 'running' });
     }
+    addProcess({
+      pid: 'revived-late',
+      status: 'lost',
+      allocationGeneration: 'alloc-1',
+      endedAt: now - 1,
+      updatedAt: now,
+    });
+    inventory.push({ processId: 'revived-late', status: 'running' });
 
     statements.length = 0;
     transactions.count = 0;
     const result = reconcileSandboxProcesses(db, inventory, now, 'alloc-1');
 
     expect(transactions.count).toBe(1);
-    expect(result).toEqual({
-      adopted: Array.from({ length: count }, (_, index) => `adopt-${index}`),
-      lost: Array.from({ length: count }, (_, index) => `lost-${index}`),
-      exited: Array.from({ length: count }, (_, index) => `exit-${index}`),
-    });
+    const expected = (prefix: string) =>
+      Array.from({ length: count }, (_, index) => `${prefix}-${index}`).sort();
+    expect([...result.adopted].sort()).toEqual(expected('adopt'));
+    expect([...result.lost].sort()).toEqual(expected('lost'));
+    expect([...result.exited].sort()).toEqual(expected('exit'));
     expect(statements.length).toBeGreaterThan(5);
     for (const statement of statements) {
       expect(statement.params.length).toBeLessThanOrEqual(32);
@@ -720,28 +864,38 @@ describe('sandbox process query projections and pruning', () => {
     expect(readSandboxProcess(db, 'exit-39')?.status).toBe('exited');
     expect(readSandboxProcess(db, 'lost-39')?.status).toBe('lost');
     expect(readSandboxProcess(db, 'adopt-39')?.status).toBe('running');
+    expect(readSandboxProcess(db, 'revived-late')).toMatchObject({
+      status: 'running',
+      endedAt: null,
+    });
   });
 
   it('throttles terminal pruning during reconciliation but prunes on start classification', async () => {
-    const { db, addProcess } = await sqliteFixture();
+    const { db, addProcess, transactions } = await sqliteFixture();
     const now = 10_000_000;
     const retention = 24 * 60 * 60_000;
     const expires = 5 * 60_000;
 
     addProcess({ pid: 'expired-1', status: 'exited', endedAt: now - retention - 1 });
     addProcess({ pid: 'expired-2', status: 'lost', endedAt: now - retention - 1 });
+    transactions.count = 0;
     reconcileSandboxProcesses(db, [], now);
+    expect(transactions.count).toBe(1);
     expect(readSandboxProcess(db, 'expired-1')).toBeNull();
 
     // A second reconciliation inside the interval leaves terminal rows untouched.
     addProcess({ pid: 'expired-3', status: 'exited', endedAt: now - retention - 1 });
     addProcess({ pid: 'expired-4', status: 'lost', endedAt: now - retention - 1 });
+    transactions.count = 0;
     reconcileSandboxProcesses(db, [], now + 1_000);
+    expect(transactions.count).toBe(0);
     expect(readSandboxProcess(db, 'expired-3')).not.toBeNull();
     expect(readSandboxProcess(db, 'expired-4')).not.toBeNull();
 
     // Once the interval elapses, reconciliation prunes again.
+    transactions.count = 0;
     reconcileSandboxProcesses(db, [], now + expires);
+    expect(transactions.count).toBe(1);
     expect(readSandboxProcess(db, 'expired-3')).toBeNull();
     expect(readSandboxProcess(db, 'expired-4')).toBeNull();
 

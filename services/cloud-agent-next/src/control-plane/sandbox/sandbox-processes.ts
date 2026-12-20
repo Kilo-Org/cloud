@@ -508,7 +508,6 @@ export function reconcileSandboxProcesses(
     }
   >();
   const reportedPids = [...reported.keys()];
-  const knownChunks = chunkStrings(reportedPids, RECONCILE_SELECT_CHUNK_SIZE);
   const selectKnown = (condition: SQL) => {
     for (const row of db
       .select({
@@ -528,13 +527,24 @@ export function reconcileSandboxProcesses(
       });
     }
   };
-  if (knownChunks.length === 0) {
+  if (reportedPids.length === 0) {
     selectKnown(live);
   } else {
-    knownChunks.forEach((chunk, index) => {
-      const pidCondition = inArray(sandboxProcessesTable.pid, chunk);
-      selectKnown(index === 0 ? or(live, pidCondition)! : pidCondition);
-    });
+    const firstChunk =
+      reportedPids.length <= RECONCILE_SELECT_CHUNK_SIZE
+        ? reportedPids
+        : reportedPids.slice(0, RECONCILE_SELECT_CHUNK_SIZE);
+    selectKnown(or(live, inArray(sandboxProcessesTable.pid, firstChunk)) ?? live);
+    if (reportedPids.length > RECONCILE_SELECT_CHUNK_SIZE) {
+      const remainingPids: string[] = [];
+      for (let index = RECONCILE_SELECT_CHUNK_SIZE; index < reportedPids.length; index += 1) {
+        const pid = reportedPids[index];
+        if (!known.has(pid)) remainingPids.push(pid);
+      }
+      for (const chunk of chunkStrings(remainingPids, RECONCILE_SELECT_CHUNK_SIZE)) {
+        selectKnown(inArray(sandboxProcessesTable.pid, chunk));
+      }
+    }
   }
   const adopted: string[] = [];
   const lost: string[] = [];

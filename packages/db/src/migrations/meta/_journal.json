@@ -3816,6 +3816,13 @@
       "when": 1797732919507,
       "tag": "0544_operation_ledgers_hosted_delete_due_index",
       "breakpoints": true
+    },
+    {
+      "idx": 545,
+      "version": "7",
+      "when": 1797809993559,
+      "tag": "0545_normalize_spend_alert_scope_keys",
+      "breakpoints": true
     }
   ]
 }

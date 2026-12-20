@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type { PlatformIntegration } from '@kilocode/db/schema';
+import { BITBUCKET_MAX_REPOSITORY_ITEMS } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import type { verifyBitbucketReviewSummaryForCompletion as VerifyBitbucketReviewSummaryForCompletion } from './bitbucket-publication';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -262,5 +263,163 @@ describe('verifyBitbucketReviewSummaryForCompletion', () => {
       })
     ).resolves.toEqual({ kind: 'unknown', reason });
     expect(mockFetchSummary).not.toHaveBeenCalled();
+  });
+
+  it('stays unknown when the review has no provider repository id', async () => {
+    await expect(
+      verifyBitbucketReviewSummaryForCompletion({
+        review: { ...review, provider_repository_id: null },
+        integration: integration(),
+        attemptStartedAt,
+      })
+    ).resolves.toEqual({ kind: 'unknown', reason: 'repository_unavailable' });
+    expect(mockGetUnblockedBotUserForOrg).not.toHaveBeenCalled();
+    expect(mockFetchSummary).not.toHaveBeenCalled();
+  });
+
+  it('rejects a repository cache that exceeds the configured ceiling', async () => {
+    const repositories = Array.from({ length: BITBUCKET_MAX_REPOSITORY_ITEMS + 1 }, () => ({
+      id: '99999999-9999-4999-8999-999999999999',
+      name: 'cache',
+      full_name: 'acme/cache',
+      private: true,
+    }));
+    repositories[0] = {
+      id: repositoryUuid,
+      name: 'widgets',
+      full_name: 'acme/widgets',
+      private: true,
+    };
+
+    await expect(
+      verifyBitbucketReviewSummaryForCompletion({
+        review,
+        integration: integration({ repositories }),
+        attemptStartedAt,
+      })
+    ).resolves.toEqual({ kind: 'unknown', reason: 'repository_unavailable' });
+    expect(mockGetUnblockedBotUserForOrg).not.toHaveBeenCalled();
+    expect(mockFetchSummary).not.toHaveBeenCalled();
+  });
+
+  it('rejects a non-array repository cache', async () => {
+    await expect(
+      verifyBitbucketReviewSummaryForCompletion({
+        review,
+        integration: integration({
+          repositories: {
+            [repositoryUuid]: 'acme/widgets',
+          } as unknown as PlatformIntegration['repositories'],
+        }),
+        attemptStartedAt,
+      })
+    ).resolves.toEqual({ kind: 'unknown', reason: 'repository_unavailable' });
+    expect(mockGetUnblockedBotUserForOrg).not.toHaveBeenCalled();
+    expect(mockFetchSummary).not.toHaveBeenCalled();
+  });
+
+  it('rejects a matched repository entry that fails schema validation', async () => {
+    await expect(
+      verifyBitbucketReviewSummaryForCompletion({
+        review: { ...review, provider_repository_id: 'not-a-uuid' },
+        integration: integration({
+          repositories: [
+            { id: 'not-a-uuid', name: 'widgets', full_name: 'acme/widgets', private: true },
+          ],
+        }),
+        attemptStartedAt,
+      })
+    ).resolves.toEqual({ kind: 'unknown', reason: 'repository_unavailable' });
+    expect(mockGetUnblockedBotUserForOrg).not.toHaveBeenCalled();
+    expect(mockFetchSummary).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: 'a repository in another workspace', fullName: 'other/widgets' },
+    { name: 'a repository name with an extra path segment', fullName: 'acme/widgets/extra' },
+  ])('stays unknown for $name', async ({ fullName }) => {
+    await expect(
+      verifyBitbucketReviewSummaryForCompletion({
+        review: { ...review, repo_full_name: fullName },
+        integration: integration({
+          repositories: [
+            { id: repositoryUuid, name: 'widgets', full_name: fullName, private: true },
+          ],
+        }),
+        attemptStartedAt,
+      })
+    ).resolves.toEqual({ kind: 'unknown', reason: 'repository_unavailable' });
+    expect(mockGetUnblockedBotUserForOrg).not.toHaveBeenCalled();
+    expect(mockFetchSummary).not.toHaveBeenCalled();
+  });
+
+  it('resolves the target repository alongside malformed unrelated cache entries', async () => {
+    await expect(
+      verifyBitbucketReviewSummaryForCompletion({
+        review,
+        integration: integration({
+          repositories: [
+            null,
+            'not-a-repository',
+            { id: 42, full_name: null },
+            { id: '99999999-9999-4999-8999-999999999999', full_name: 'acme/other' },
+            { id: repositoryUuid, name: 'widgets', full_name: 'acme/widgets', private: true },
+            { broken: true },
+          ] as unknown as PlatformIntegration['repositories'],
+        }),
+        attemptStartedAt,
+      })
+    ).resolves.toEqual({ kind: 'missing' });
+    expect(mockFetchSummary).toHaveBeenCalled();
+  });
+
+  it('does not parse or copy unrelated entries and stops scanning after the match', async () => {
+    let unrelatedFullNameReads = 0;
+    let trailingReads = 0;
+    const unrelated = {
+      id: '99999999-9999-4999-8999-999999999999',
+      name: 'other',
+      private: false,
+    };
+    Object.defineProperty(unrelated, 'full_name', {
+      enumerable: true,
+      get() {
+        unrelatedFullNameReads += 1;
+        return 'acme/other';
+      },
+    });
+    const trailing = { name: 'trailing', private: false };
+    Object.defineProperty(trailing, 'id', {
+      enumerable: true,
+      get() {
+        trailingReads += 1;
+        return repositoryUuid;
+      },
+    });
+    Object.defineProperty(trailing, 'full_name', {
+      enumerable: true,
+      get() {
+        trailingReads += 1;
+        return 'acme/widgets';
+      },
+    });
+
+    await expect(
+      verifyBitbucketReviewSummaryForCompletion({
+        review,
+        integration: integration({
+          repositories: [
+            unrelated,
+            { id: repositoryUuid, name: 'widgets', full_name: 'acme/widgets', private: true },
+            trailing,
+          ] as unknown as PlatformIntegration['repositories'],
+        }),
+        attemptStartedAt,
+      })
+    ).resolves.toEqual({ kind: 'missing' });
+
+    expect(unrelatedFullNameReads).toBe(0);
+    expect(trailingReads).toBe(0);
+    expect(mockFetchSummary).toHaveBeenCalled();
   });
 });

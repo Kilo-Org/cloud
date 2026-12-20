@@ -97,17 +97,20 @@ function repositoryIdentity(
   const providerRepositoryId = review.provider_repository_id;
   if (!providerRepositoryId) return null;
 
-  const repositories = z
-    .array(CachedRepositorySchema)
-    .max(BITBUCKET_MAX_REPOSITORY_ITEMS)
-    .safeParse(integration.repositories);
-  if (!repositories.success) return null;
+  const repositories: unknown = integration.repositories;
+  if (!Array.isArray(repositories)) return null;
+  if (repositories.length > BITBUCKET_MAX_REPOSITORY_ITEMS) return null;
 
-  const repository = repositories.data.find(
-    candidate =>
-      candidate.id === providerRepositoryId && candidate.full_name === review.repo_full_name
-  );
-  if (!repository) return null;
+  const matched = repositories.find((candidate: unknown) => {
+    if (candidate === null || typeof candidate !== 'object') return false;
+    const entry = candidate as Record<string, unknown>;
+    return entry.id === providerRepositoryId && entry.full_name === review.repo_full_name;
+  });
+  if (!matched) return null;
+
+  const parsed = CachedRepositorySchema.safeParse(matched);
+  if (!parsed.success) return null;
+  const repository = parsed.data;
 
   const [workspaceSlug, repositorySlug, extraSegment] = repository.full_name.split('/');
   if (

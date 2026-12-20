@@ -128,7 +128,7 @@
     "@workos-inc/node": "catalog:",
     "ai": "7.0.29",
     "archiver": "7.0.1",
-    "asn1js": "3.0.6",
+    "asn1js": "4.1.0",
     "aws4fetch": "catalog:",
     "cbor2": "2.3.0",
     "chat": "4.36.0",

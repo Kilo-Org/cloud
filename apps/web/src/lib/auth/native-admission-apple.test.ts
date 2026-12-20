@@ -759,6 +759,15 @@ describe('parseAppleAttestNonceExtension', () => {
     ).toBeNull();
   });
 
+  test('returns null for a non-DER long-form length encoding', () => {
+    const nonce = Buffer.alloc(32, 0xab);
+    const octet = Buffer.concat([Buffer.from([0x04, nonce.length]), nonce]);
+    const tagged = Buffer.concat([Buffer.from([0xa1, octet.length]), octet]);
+    // Same structure with the outer SEQUENCE length in non-minimal long form.
+    const seq = Buffer.concat([Buffer.from([0x30, 0x81, tagged.length]), tagged]);
+    expect(parseAppleAttestNonceExtension(seq)).toBeNull();
+  });
+
   test('returns null for a truncated length', () => {
     // The outer SEQUENCE claims more bytes than the buffer holds.
     expect(

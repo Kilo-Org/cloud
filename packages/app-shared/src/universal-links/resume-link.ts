@@ -12,7 +12,7 @@
  * identical on iOS, Android and web.
  */
 
-import { parseKiloWebPath, resolveIncomingUrl } from './routes';
+import { parseKiloWebUrl, resolveIncomingUrlFromParsed } from './routes';
 
 /** Query parameter that carries the anchor message id. */
 export const SESSION_RESUME_ANCHOR_PARAM = 'at';
@@ -57,10 +57,12 @@ export function sessionResumeUrl({ sessionId, anchorMessageId }: SessionResumeTa
  * host or scheme. The session id and the anchor are each decoded once.
  */
 export function readSessionResume(raw: string): SessionResumeRef | null {
-  const webPath = parseKiloWebPath(raw);
-  if (webPath === null || !webPath.startsWith(SESSION_PATH_PREFIX)) {
+  const parsed = parseKiloWebUrl(raw);
+  if (parsed === null || !parsed.webPath.startsWith(SESSION_PATH_PREFIX)) {
     return null;
   }
+
+  const webPath = parsed.webPath;
 
   const encodedId = webPath.slice(SESSION_PATH_PREFIX.length);
   // Exactly one segment: `/cloud/sessions` (the list) and `/cloud/sessions/a/b`
@@ -74,21 +76,22 @@ export function readSessionResume(raw: string): SessionResumeRef | null {
     return null;
   }
 
-  return { sessionId, anchorMessageId: readAnchorParam(raw) };
+  return { sessionId, anchorMessageId: readAnchorParam(parsed.query) };
 }
 
 /**
  * Raw URL → app href plus the anchor, so a caller navigates to
- * `href?at=<anchor>`. A thin wrapper: `resolveIncomingUrl` itself stays the
- * pinned translator.
+ * `href?at=<anchor>`. Uses the same path translation and URL parse as
+ * `resolveIncomingUrl`.
  */
 export function resolveIncomingResume(raw: string): IncomingResume | null {
-  const href = resolveIncomingUrl(raw);
+  const parsed = parseKiloWebUrl(raw);
+  const href = resolveIncomingUrlFromParsed(parsed);
   if (href === null) {
     return null;
   }
 
-  return { href, anchorMessageId: readAnchorParam(raw) };
+  return { href, anchorMessageId: readAnchorParam(parsed?.query ?? null) };
 }
 
 /**
@@ -108,33 +111,16 @@ export function anchorPosition(
   return index < 0 ? null : index;
 }
 
-/** Query value of `at` in `raw`, decoded once; null when missing or unusable. */
-function readAnchorParam(raw: string): string | null {
-  if (typeof raw !== 'string' || raw.length === 0) {
+/**
+ * Query value of `at` in a parsed query string, decoded once; null when missing
+ * or unusable.
+ */
+function readAnchorParam(query: string | null): string | null {
+  if (query === null || query.length === 0) {
     return null;
   }
 
-  const schemeEnd = raw.indexOf('://');
-  if (schemeEnd <= 0) {
-    return null;
-  }
-
-  const afterScheme = raw.slice(schemeEnd + 3);
-  const queryStart = afterScheme.indexOf('?');
-  if (queryStart < 0) {
-    return null;
-  }
-
-  const hash = afterScheme.indexOf('#');
-  // A fragment before the query owns everything after it: a `?` inside the
-  // fragment is fragment text, not a query parameter.
-  if (hash >= 0 && hash < queryStart) {
-    return null;
-  }
-
-  const queryEnd = hash > queryStart ? hash : afterScheme.length;
-
-  for (const pair of afterScheme.slice(queryStart + 1, queryEnd).split('&')) {
+  for (const pair of query.split('&')) {
     if (pair.length === 0) {
       continue;
     }

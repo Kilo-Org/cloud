@@ -26,6 +26,7 @@ import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
+import { isServiceAccountUserId } from '@kilocode/uts-contracts';
 import {
   RUNTIME_PROXY_ATTESTATION_HEADER,
   verifyRuntimeProxyAttestation,
@@ -253,7 +254,7 @@ async function getGatewayUtsAccount(
     const validOrgId =
       organizationId !== undefined && ORGANIZATION_ID.safeParse(organizationId).success;
     const saAccessPromise =
-      subject.startsWith('bot-sa-') && validOrgId && interactiveSso === undefined
+      isServiceAccountUserId(subject) && validOrgId && interactiveSso === undefined
         ? readServiceAccountAccess(subject, organizationId)
         : null;
     const [user, saAccess] = await Promise.all([findUserById(subject, readDb), saAccessPromise]);
@@ -326,7 +327,7 @@ async function getGatewayUtsAccount(
         return refuse({ status: 403, error: 'org_mismatch', reason: 'organization_membership' });
       }
     }
-    if (user.is_bot && subject.startsWith('bot-sa-') && saAccess === null) {
+    if (user.is_bot && isServiceAccountUserId(subject) && saAccess === null) {
       if (organizationId === undefined) {
         return refuse({
           status: 403,

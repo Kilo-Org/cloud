@@ -23,6 +23,7 @@ import {
   acrOfAmr,
   audienceOfScope,
   isGuardedMcpTarget,
+  isServiceAccountUserId,
   resourceOriginOf,
   utsExchangeRules,
 } from '@kilocode/uts-contracts';
@@ -365,7 +366,7 @@ export async function handleTokenExchange(
   }
   const isWorkloadOidcMcpSubject =
     claims.client_id === WORKLOAD_OIDC_CLIENT_ID &&
-    claims.sub.startsWith('bot-sa-') &&
+    isServiceAccountUserId(claims.sub) &&
     claims.org !== undefined &&
     deadline === undefined &&
     deps.workloadOidcExchange !== undefined &&

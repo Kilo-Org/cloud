@@ -163,6 +163,24 @@ import {
 import { UTS_ACCESS_TOKEN_TYPE_URN } from './exchange';
 import { BotTokenRequestSchema } from './bot-token';
 import {
+  BOT_EMAIL_DOMAIN,
+  INTERNAL_BOT_PAYER_ORGANIZATION_ID,
+  INTERNAL_BOT_SLUG_PATTERN,
+  INTERNAL_BOT_USER_ID_PATTERN,
+  INTERNAL_BOT_USER_ID_PREFIX,
+  InternalBotUserIdSchema,
+  SERVICE_ACCOUNT_EMAIL_DOMAIN,
+  SERVICE_ACCOUNT_USER_ID_PATTERN,
+  SERVICE_ACCOUNT_USER_ID_PREFIX,
+  ServiceAccountUserIdSchema,
+  UTS_BOT_ACCOUNT_PATTERN,
+  internalBotUserEmail,
+  internalBotUserId,
+  isServiceAccountUserId,
+  serviceAccountEmail,
+  serviceAccountUserId,
+} from './index';
+import {
   HomeWidgetGrantResponseSchema,
   UTS_HOME_WIDGET_GRANTS_PER_HOUR,
   UTS_REFRESH_TOKEN_TYPE_URN,
@@ -2508,6 +2526,86 @@ describe('the grant liveness contract', () => {
       { live: [], held: Array(UTS_GRANTS_LIVE_MAX_PAIRS + 1).fill(pair) },
     ]) {
       expect(GrantsLiveHeldAnswerSchema.safeParse(body).success).toBe(false);
+    }
+  });
+});
+
+describe('the canonical bot identity contract', () => {
+  const SERVICE_ACCOUNT_UUID = '0196e3a2-7b40-7c1a-9f11-4c28f091f2a1';
+
+  it('derives service account ids and emails from the shared contract', () => {
+    const userId = serviceAccountUserId(SERVICE_ACCOUNT_UUID);
+    expect(userId).toBe(`${SERVICE_ACCOUNT_USER_ID_PREFIX}${SERVICE_ACCOUNT_UUID}`);
+    expect(userId).toBe(`bot-sa-${SERVICE_ACCOUNT_UUID}`);
+    expect(serviceAccountEmail(SERVICE_ACCOUNT_UUID)).toBe(
+      `sa-${SERVICE_ACCOUNT_UUID}@${SERVICE_ACCOUNT_EMAIL_DOMAIN}`
+    );
+    expect(SERVICE_ACCOUNT_EMAIL_DOMAIN).toBe(BOT_EMAIL_DOMAIN);
+    expect(BOT_EMAIL_DOMAIN).toBe('kilocode.internal');
+  });
+
+  it('enforces the canonical lowercase UUID service account id everywhere', () => {
+    const valid = `bot-sa-${SERVICE_ACCOUNT_UUID}`;
+    expect(SERVICE_ACCOUNT_USER_ID_PATTERN.source).toBe(
+      '^bot-sa-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    );
+    expect(isServiceAccountUserId(valid)).toBe(true);
+    expect(ServiceAccountUserIdSchema.parse(valid)).toBe(valid);
+    for (const malformed of [
+      'bot-sa-not-a-uuid',
+      'bot-sa-11111111-1111-4111-8111-11111111111',
+      'bot-sa-11111111-1111-4111-8111-1111111111111',
+      `bot-sa-${SERVICE_ACCOUNT_UUID.toUpperCase()}`,
+      `bot-internal-${SERVICE_ACCOUNT_UUID}`,
+      'oauth/google-12345',
+    ]) {
+      expect(isServiceAccountUserId(malformed)).toBe(false);
+      expect(ServiceAccountUserIdSchema.safeParse(malformed).success).toBe(false);
+    }
+  });
+
+  it('derives internal bot ids, emails and patterns from one identity contract', () => {
+    expect(INTERNAL_BOT_USER_ID_PREFIX).toBe('bot-internal-');
+    expect(INTERNAL_BOT_PAYER_ORGANIZATION_ID).toBe(KILO_CI_BOT_PAYER_ORGANIZATION_ID);
+    expect(internalBotUserId('deploy-bot')).toBe('bot-internal-deploy-bot');
+    expect(internalBotUserEmail('deploy-bot')).toBe('deploy-bot-internal-bot@kilocode.internal');
+    expect(INTERNAL_BOT_SLUG_PATTERN.test('deploy-bot')).toBe(true);
+    expect(INTERNAL_BOT_SLUG_PATTERN.test('-bad')).toBe(false);
+    const userId = internalBotUserId('deploy-bot');
+    expect(INTERNAL_BOT_USER_ID_PATTERN.test(userId)).toBe(true);
+    expect(InternalBotUserIdSchema.parse(userId)).toBe(userId);
+    expect(InternalBotUserIdSchema.safeParse('bot-internal-').success).toBe(false);
+    expect(InternalBotUserIdSchema.safeParse('bot-internal--bad').success).toBe(false);
+  });
+
+  it('accepts internal, webhook and CI bot accounts through the canonical pattern', () => {
+    for (const account of [
+      internalBotUserId('deploy-bot'),
+      `bot-webhook-${SERVICE_ACCOUNT_UUID}`,
+      `bot-ci-${SERVICE_ACCOUNT_UUID}`,
+    ]) {
+      expect(UTS_BOT_ACCOUNT_PATTERN.test(account)).toBe(true);
+      expect(
+        BotTokenRequestSchema.safeParse({
+          account,
+          audience: KILO_GATEWAY_AUDIENCE,
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        }).success
+      ).toBe(true);
+    }
+    for (const account of [
+      'bot-internal-',
+      'bot-webhook-not-a-uuid',
+      `bot-sa-${SERVICE_ACCOUNT_UUID}`,
+    ]) {
+      expect(UTS_BOT_ACCOUNT_PATTERN.test(account)).toBe(false);
+      expect(
+        BotTokenRequestSchema.safeParse({
+          account,
+          audience: KILO_GATEWAY_AUDIENCE,
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        }).success
+      ).toBe(false);
     }
   });
 });

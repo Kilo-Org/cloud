@@ -1,10 +1,15 @@
+import {
+  INTERNAL_BOT_PAYER_ORGANIZATION_ID,
+  internalBotUserEmail,
+  internalBotUserId,
+} from './bot-identities';
 import { UTS_ACCESS_TOKEN_LIFETIME_SECONDS } from './token';
 
 /** Design 5.3: the longest lifetime a CI bot token may carry: 1 hour, for the bench jobs. */
 export const UTS_CI_TOKEN_MAX_LIFETIME_SECONDS = 3600;
 
 /** The one fixed payer organization of every per-job Gateway CI bot: the Kilo organization. */
-export const KILO_CI_BOT_PAYER_ORGANIZATION_ID = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
+export const KILO_CI_BOT_PAYER_ORGANIZATION_ID = INTERNAL_BOT_PAYER_ORGANIZATION_ID;
 
 function ciBot<Slug extends string, Lifetime extends number>(
   slug: Slug,
@@ -12,8 +17,8 @@ function ciBot<Slug extends string, Lifetime extends number>(
 ) {
   return {
     slug,
-    accountId: `bot-internal-${slug}`,
-    email: `${slug}-internal-bot@kilocode.internal`,
+    accountId: internalBotUserId(slug),
+    email: internalBotUserEmail(slug),
     lifetimeSeconds,
   } as const;
 }

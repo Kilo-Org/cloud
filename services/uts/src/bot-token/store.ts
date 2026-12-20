@@ -3,6 +3,7 @@ import {
   INTERNAL_BOT_ORGANIZATION_ROLES,
   isGatewayCiBotAccountId,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+  UTS_BOT_ACCOUNT_PATTERN,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
@@ -51,9 +52,7 @@ function botTokenStore(orgs: OrgsDirectory, runTransaction: RunBotTokenTransacti
         input.lifetimeSeconds < 60 ||
         input.lifetimeSeconds > 3600 ||
         !/^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/.test(input.scope) ||
-        !/^(?:bot-internal-[a-z0-9][a-z0-9-]{0,40}|bot-(?:webhook|ci)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.test(
-          input.accountId
-        ) ||
+        !UTS_BOT_ACCOUNT_PATTERN.test(input.accountId) ||
         !/^[a-z][a-z0-9-]{0,62}$/.test(input.workload)
       )
         throw new IdentityStoreError('permanent', {

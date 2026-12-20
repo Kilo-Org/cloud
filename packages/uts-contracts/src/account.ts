@@ -1,5 +1,6 @@
 import { BotKeyRecordSchema } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
+import { ServiceAccountUserIdSchema } from './bot-identities';
 import { UtsAudienceSchema, UtsScopeSchema } from './token';
 
 /**
@@ -112,10 +113,7 @@ export const CreateBotKeyRequestSchema = z.strictObject({
   name: CredentialNameSchema,
   scope: UtsScopeSchema,
   expires_in_days: LifetimeDaysSchema.optional(),
-  bot_user_id: z
-    .string()
-    .regex(/^bot-sa-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
-    .optional(),
+  bot_user_id: ServiceAccountUserIdSchema.optional(),
 });
 
 const BotKeyFieldsSchema = z.strictObject({

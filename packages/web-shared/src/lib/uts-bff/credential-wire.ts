@@ -2,6 +2,7 @@ import {
   CreatedPatSchema,
   KILO_GATEWAY_INFERENCE_SCOPE,
   SANDBOX_V1_SCOPES,
+  ServiceAccountUserIdSchema,
   UTS_CREDENTIAL_MAX_LIFETIME_DAYS,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -34,10 +35,7 @@ export const CreateCredentialSchema = z.strictObject({
   scope: z.enum(CREDENTIAL_SCOPE_OPTIONS).optional(),
   scopes: z.array(z.enum(CREDENTIAL_SCOPE_OPTIONS)).min(1).optional(),
   org: z.uuid().optional(),
-  bot_user_id: z
-    .string()
-    .regex(/^bot-sa-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
-    .optional(),
+  bot_user_id: ServiceAccountUserIdSchema.optional(),
 });
 
 export const CredentialSecretSchema = z.strictObject({ token: CreatedPatSchema.shape.token });

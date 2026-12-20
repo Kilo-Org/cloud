@@ -5,6 +5,7 @@ export * from './acr';
 export * from './attestation';
 export * from './authorization-details';
 export * from './automation-runtime';
+export * from './bot-identities';
 export * from './bot-token';
 export * from './browser-sessions';
 export * from './ci';

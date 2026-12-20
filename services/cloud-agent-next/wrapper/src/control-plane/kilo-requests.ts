@@ -16,7 +16,7 @@ import {
 } from '../../../src/shared/worktree-changes-wire.js';
 import { collectWorktreeSnapshot } from '../control/worktree-changes.js';
 import { WorktreeFileCaptureError } from '../control/worktree-file-capture.js';
-import { runDirectoryOperation } from '../control/worktree-operations.js';
+import { runDirectoryOperation, WorktreeDeletingError } from '../control/worktree-operations.js';
 import { captureRootSnapshots, snapshotFileDiffs } from './root-changes.js';
 import { hasEnvironmentRoots, type RouteRoot } from './workspace-roots.js';
 
@@ -194,7 +194,7 @@ export function createControlPlaneKiloRequests(deps: ControlPlaneKiloRequestsDep
         );
         return;
       }
-      if (messageOf(error) === 'worktree_deleting') {
+      if (error instanceof WorktreeDeletingError) {
         deps.emit(fail(requestId, 'not_ready', 'Session directory is not attached', false));
         return;
       }

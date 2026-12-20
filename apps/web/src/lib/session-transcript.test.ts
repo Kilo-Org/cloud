@@ -636,9 +636,13 @@ describe('readSessionTranscriptForDisplay', () => {
 
 describe('Session Sync upstream deadline', () => {
   const encoder = new TextEncoder();
+  // Captured before the describe installs fake timers: WebCrypto signing settles
+  // through a real event-loop turn, so the flush below must yield to the real
+  // loop as well as to drained microtasks.
+  const realSetTimeout = setTimeout;
 
   beforeEach(() => {
-    jest.useFakeTimers();
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
   });
 
   afterEach(() => {
@@ -676,10 +680,12 @@ describe('Session Sync upstream deadline', () => {
   }
 
   async function flushMicrotasks() {
-    // WebCrypto signing settles on the event loop rather than in a microtask,
-    // and advancing by zero yields to it without moving the fake clock.
+    // WebCrypto signing settles on the event loop rather than in a microtask.
+    // Yield to the real loop (without moving the fake clock) so signing cannot
+    // race the deadline assertions below.
     for (let index = 0; index < 10; index += 1) {
       for (let microtask = 0; microtask < 10; microtask += 1) await Promise.resolve();
+      await new Promise<void>(resolve => realSetTimeout(resolve, 0));
       await jest.advanceTimersByTimeAsync(0);
     }
   }
@@ -825,6 +831,71 @@ describe('Session Sync upstream deadline', () => {
     expect(outcome.error).toBeInstanceOf(ServiceFetchTimeoutError);
     expect(cancel).toHaveBeenCalled();
     expect(calls).toBe(3);
+  });
+
+  function mockStalledSiblingAfterBlobError(code: string, status: number) {
+    const firstHash = 'a'.repeat(64);
+    const secondHash = 'b'.repeat(64);
+    const state = { version: 1, sessionID: session.sessionId, revision, position };
+    fetchMock.mockImplementation(async input => {
+      const url = String(input);
+      if (url === `https://sync.test${path}`) {
+        return Response.json({ ...state, deleted: false });
+      }
+      if (url.startsWith(`https://sync.test${path}/entities?`)) {
+        return Response.json({
+          ...state,
+          next: null,
+          entities: [
+            {
+              kind: 'message',
+              id: 'msg_before_stall',
+              revision,
+              blob: { hash: firstHash, bytes: 2 },
+            },
+            {
+              kind: 'message',
+              id: 'msg_after_stall',
+              revision,
+              blob: { hash: secondHash, bytes: 2 },
+            },
+          ],
+        });
+      }
+      if (url === `https://sync.test${path}/blobs/${firstHash}`) {
+        return Response.json({ error: { code } }, { status });
+      }
+      return new Promise<Response>(() => undefined);
+    });
+  }
+
+  it('keeps a deleted session tombstone past a stalled sibling read', async () => {
+    const readSession = { ...session, cloudAgentSessionId: `workspace_${'a'.repeat(36)}` };
+    mockStalledSiblingAfterBlobError('session_deleted', 410);
+
+    const outcome = track(readSessionTranscriptForDisplay(readSession));
+    await flushMicrotasks();
+    await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+    await flushMicrotasks();
+
+    expect(outcome.settled).toBe(true);
+    expect(outcome.error).toBeUndefined();
+    expect(outcome.value).toMatchObject({ messages: [], source: 'empty', failures: [] });
+    expect(fetchCloudAgentSessionHistory).not.toHaveBeenCalled();
+    expect(fetchSessionMessagesPage).not.toHaveBeenCalled();
+  });
+
+  it('preserves a coded sync error recorded before a sibling stalls to the deadline', async () => {
+    mockStalledSiblingAfterBlobError('blob_forbidden', 403);
+
+    const outcome = track(fetchSessionTranscript(session));
+    await flushMicrotasks();
+    await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+    await flushMicrotasks();
+
+    expect(outcome.settled).toBe(true);
+    expect(outcome.error).toMatchObject({ code: 'blob_forbidden' });
+    expect(outcome.error).not.toBeInstanceOf(ServiceFetchTimeoutError);
   });
 
   it('fails over from a stalled Session Sync read to the Cloud Agent mirror', async () => {

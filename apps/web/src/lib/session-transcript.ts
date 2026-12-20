@@ -57,6 +57,30 @@ export type SessionTranscript =
 
 const syncErrorSchema = z.object({ error: z.object({ code: z.string() }) });
 
+/**
+ * Whether a failed sync read was the deadline abort itself rather than an
+ * upstream outcome that was already recorded when a sibling read held the
+ * snapshot open until the deadline. Coded sync errors keep their identity, so
+ * `session_deleted` still answers its tombstone and other codes are not
+ * misreported as timeouts.
+ */
+function isDeadlineAbortError(error: unknown, deadlineError: ServiceFetchTimeoutError): boolean {
+  if (error === deadlineError || isServiceFetchTimeoutError(error)) return true;
+  if (typeof error !== 'object' || error === null) return false;
+  if ('name' in error && error.name === 'AbortError') return true;
+  if (
+    'cause' in error &&
+    typeof error.cause === 'object' &&
+    error.cause !== null &&
+    'name' in error.cause &&
+    error.cause.name === 'AbortError'
+  ) {
+    return true;
+  }
+  if ('code' in error && error.code !== undefined) return false;
+  return 'message' in error && error.message === 'Native snapshot read canceled';
+}
+
 async function fetchSyncedTranscript({ sessionId, userId, organizationId }: TranscriptSession) {
   const deadlineController = new AbortController();
   const deadlineError = new ServiceFetchTimeoutError(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
@@ -153,7 +177,9 @@ async function fetchSyncedTranscript({ sessionId, userId, organizationId }: Tran
       }
     );
   } catch (error) {
-    if (deadlineSignal.aborted) throw deadlineError;
+    if (deadlineSignal.aborted && isDeadlineAbortError(error, deadlineError)) {
+      throw deadlineError;
+    }
     throw error;
   } finally {
     clearTimeout(timer);

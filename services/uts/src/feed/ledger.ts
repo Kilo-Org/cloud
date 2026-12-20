@@ -1,13 +1,16 @@
 import { FEED_SHARD_COUNT, FeedListHashSchema } from '@kilocode/uts-contracts';
 import {
-  dropExpired,
+  emitList,
+  entryKey,
   FEED_MAX_ENTRIES,
   mergeEntry,
+  mergeListFields,
   mergeSerializedShards,
-  serializeList,
-  serializeShards,
+  serializeFields,
+  shardIndexOf,
   type FeedEntries,
   type FeedEntry,
+  type ListFields,
   type SerializedList,
 } from '../revocation/entries';
 import type { FeedEntriesRead } from '../revocation/store';
@@ -121,6 +124,8 @@ type Claim = {
   rev: number;
 };
 
+const EMPTY_SHARD = serializeFields([]);
+
 /**
  * One feed object's entries, lists and head, as plain data (design 5.6). The object holds no entry
  * in storage: the identity store is the record, and a new ledger signs no head before its first
@@ -137,8 +142,19 @@ type Claim = {
  */
 export class FeedLedger {
   readonly #entries: FeedEntries = new Map();
-  #list: SerializedList = serializeList([]);
-  #shards: readonly SerializedList[] = serializeShards([]);
+  readonly #buckets: readonly Set<FeedEntry>[] = Array.from(
+    { length: FEED_SHARD_COUNT },
+    () => new Set<FeedEntry>()
+  );
+  #shardFields: readonly ListFields[] = Array.from(
+    { length: FEED_SHARD_COUNT },
+    () => EMPTY_SHARD.fields
+  );
+  #list: SerializedList = EMPTY_SHARD.list;
+  #shards: readonly SerializedList[] = Array.from(
+    { length: FEED_SHARD_COUNT },
+    () => EMPTY_SHARD.list
+  );
   #oldLists: OldList[] = [];
   #head: SignedHead | null = null;
   #claim: Claim | null = null;
@@ -154,10 +170,24 @@ export class FeedLedger {
   /** Adds live entries; returns whether the list changed. */
   take(entries: readonly FeedEntry[], now: number): boolean {
     let changed = false;
+    const dirty = new Array<boolean>(FEED_SHARD_COUNT).fill(false);
     for (const entry of entries) {
-      if (entry.expiresAt > now && mergeEntry(this.#entries, entry)) changed = true;
+      if (entry.expiresAt <= now) continue;
+      const key = entryKey(entry);
+      const before = this.#entries.get(key);
+      const blockKey =
+        entry.kind === 'unblocked_account'
+          ? entryKey({ kind: 'blocked_account', id: entry.id })
+          : null;
+      const beforeBlock = blockKey === null ? undefined : this.#entries.get(blockKey);
+      if (!mergeEntry(this.#entries, entry)) continue;
+      changed = true;
+      this.#syncShardEntry(before, this.#entries.get(key), dirty);
+      if (blockKey !== null) {
+        this.#syncShardEntry(beforeBlock, this.#entries.get(blockKey), dirty);
+      }
     }
-    return changed && this.#rebuildList(now);
+    return changed && this.#rebuildList(now, dirty);
   }
 
   /**
@@ -168,7 +198,15 @@ export class FeedLedger {
     this.#oldLists = this.#oldLists.filter(old => now - old.replacedAt < FEED_LIST_KEEP_MS);
     if (now - this.#lastExpiryAt < FEED_EXPIRY_INTERVAL_MS) return false;
     this.#lastExpiryAt = now;
-    return dropExpired(this.#entries, now) && this.#rebuildList(now);
+    let dropped = false;
+    const dirty = new Array<boolean>(FEED_SHARD_COUNT).fill(false);
+    for (const [key, entry] of this.#entries) {
+      if (entry.expiresAt > now) continue;
+      this.#entries.delete(key);
+      dropped = true;
+      this.#syncShardEntry(entry, undefined, dirty);
+    }
+    return dropped && this.#rebuildList(now, dirty);
   }
 
   /**
@@ -340,23 +378,50 @@ export class FeedLedger {
     }
   }
 
-  #rebuildList(now: number): boolean {
-    const list = serializeList(this.#entries.values());
-    if (list.hash === this.#list.hash) return false;
-    const shards = serializeShards(this.#entries.values(), FEED_SHARD_COUNT);
-    // The shards must union to exactly the whole list they are signed beside: refuse a rebuild
-    // whose shard union disagrees with the whole hash rather than serve an inconsistent head.
-    if (mergeSerializedShards(shards).hash !== list.hash) {
-      throw new Error('shard union does not match the whole list hash');
+  /** Moves one entry between the held map and its shard bucket, marking the shard dirty. */
+  #syncShardEntry(
+    before: FeedEntry | undefined,
+    after: FeedEntry | undefined,
+    dirty: boolean[]
+  ): void {
+    if (before === after) return;
+    const reference = before ?? after;
+    if (reference === undefined) return;
+    const index = shardIndexOf(reference, FEED_SHARD_COUNT);
+    if (before !== undefined) this.#buckets[index]?.delete(before);
+    if (after !== undefined) this.#buckets[index]?.add(after);
+    dirty[index] = true;
+  }
+
+  #rebuildList(now: number, dirty: readonly boolean[]): boolean {
+    let shardsChanged = 0;
+    let nextShards: SerializedList[] | null = null;
+    let nextShardFields: ListFields[] | null = null;
+    for (let index = 0; index < FEED_SHARD_COUNT; index += 1) {
+      if (!dirty[index]) continue;
+      const bucket = this.#buckets[index];
+      if (bucket === undefined) continue;
+      const { fields, list } = serializeFields(bucket);
+      if (nextShards === null || nextShardFields === null) {
+        nextShards = [...this.#shards];
+        nextShardFields = [...this.#shardFields];
+      }
+      if (list.hash !== this.#shards[index]?.hash) shardsChanged += 1;
+      nextShards[index] = list;
+      nextShardFields[index] = fields;
     }
+    if (nextShards === null || nextShardFields === null) return false;
+    // The cached sorted shard fields merge directly into the canonical whole list; no shard text
+    // is reparsed and no per-entry schema validation runs on a rebuild.
+    const list = emitList(mergeListFields(nextShardFields));
+    if (shardsChanged === 0 && list.hash === this.#list.hash) return false;
     const replaced: OldList = { shards: this.#shards, listHash: this.#list.hash, replacedAt: now };
     this.#oldLists = [replaced, ...this.#oldLists];
     this.#pruneOldLists();
     this.#list = list;
-    this.#shardsChanged += shards.filter(
-      (shard, index) => shard.hash !== this.#shards[index]?.hash
-    ).length;
-    this.#shards = shards;
+    this.#shardsChanged += shardsChanged;
+    this.#shards = nextShards;
+    this.#shardFields = nextShardFields;
     return true;
   }
 }

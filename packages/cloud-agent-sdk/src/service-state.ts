@@ -16,6 +16,7 @@ import { sessionLiveCut } from '@kilocode/session-ingest-contracts';
 import type { ServiceEvent } from './normalizer';
 import type { SessionSnapshotFailure } from './snapshot-page';
 import { removePendingRequest, upsertByRequestId } from './pending-requests';
+import { statusMessageFor } from './status-copy';
 import { isPreparationCancellation } from './preparation-attempts';
 import { PREPARATION_OUTPUT_TAIL_MAX_BYTES } from './limits';
 import {
@@ -371,18 +372,20 @@ function createServiceState(initialConfig: ServiceStateConfig): ServiceState {
         completed = false;
         status = { type: 'interrupted' };
         break;
-      case 'error':
+      case 'error': {
         terminated = true;
         disconnectedSource = null;
         completed = false;
-        status = { type: 'error', message: 'Session terminated', code: 'session-terminated' };
+        const stopMessage = statusMessageFor('session-terminated');
+        status = { type: 'error', message: stopMessage, code: 'session-terminated' };
         // A transport that already reported a typed transcript-read failure
         // sends this stop to end its loading state. Re-reporting the generic
         // stop message would replace the failure's machine kind with none, so
         // the typed failure rides through instead.
         if (event.failure) config.onError?.(event.failure.message, event.failure);
-        else config.onError?.('Session terminated');
+        else config.onError?.(stopMessage);
         break;
+      }
       case 'disconnected':
         // Clear CLI pending-message state unconditionally — including when the
         // last turn had `completed === true`. Only `cli-live-transport.ts`
@@ -416,7 +419,7 @@ function createServiceState(initialConfig: ServiceStateConfig): ServiceState {
           status = { type: 'disconnected', code: 'connection-lost' };
           if (!transportExhausted) {
             transportExhausted = true;
-            config.onError?.('Connection lost. Please retry in a moment.');
+            config.onError?.(statusMessageFor('connection-lost'));
           }
           break;
         }
@@ -843,7 +846,7 @@ function createServiceState(initialConfig: ServiceStateConfig): ServiceState {
     status = {
       type: 'autocommit',
       step: 'started',
-      message: event.message ?? 'Committing…',
+      message: event.message ?? statusMessageFor('committing'),
       ...(event.message === undefined ? { code: 'committing' } : {}),
     };
     notify();
@@ -886,7 +889,7 @@ function createServiceState(initialConfig: ServiceStateConfig): ServiceState {
       const parts = [shortHash, bounded?.subject].filter(
         (part): part is string => part !== undefined && part.length > 0
       );
-      const base = parts.length === 0 ? 'Committed' : parts.join(' · ');
+      const base = parts.length === 0 ? statusMessageFor('committed') : parts.join(' · ');
       status = {
         type: 'autocommit',
         step: 'completed',
@@ -898,7 +901,7 @@ function createServiceState(initialConfig: ServiceStateConfig): ServiceState {
       status = {
         type: 'autocommit',
         step: 'failed',
-        message: event.message ?? 'Commit failed',
+        message: event.message ?? statusMessageFor('commit-failed'),
         ...(event.message === undefined ? { code: 'commit-failed' } : {}),
       };
     }

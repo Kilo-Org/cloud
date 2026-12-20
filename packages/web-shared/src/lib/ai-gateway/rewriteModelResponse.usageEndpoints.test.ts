@@ -8,7 +8,7 @@ import {
 } from './rewriteModelResponse.usageEndpoints';
 import type { ResponseUsageContext } from './rewriteModelResponse.shared';
 import type { MicrodollarUsageContext } from './processUsage.types';
-import { parseJson, type ReadResponseBody } from './processUsage.shared';
+import { parseJson, readResponseText, type ReadResponseBody } from './processUsage.shared';
 
 const context = {
   requested_model: 'openai/text-embedding-3-small',
@@ -615,6 +615,34 @@ describe('rewriteBilledResponse_UsageEndpoint', () => {
 
     expect(rewritten.status).toBe(200);
     await expect(rewritten.text()).resolves.toBe('');
+  });
+
+  test('answers a body over the read limit with a controlled upstream error', async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('12345'));
+        controller.close();
+      },
+    });
+    const body = readResponseText(stream, undefined, 4).then(read => ({
+      text: read.text,
+      json: parseJson(read.text),
+    }));
+    const rewritten = await rewriteBilledResponse_UsageEndpoint({
+      responseIds,
+      response: new Response(null, { headers: { 'content-type': 'application/json' } }),
+      body,
+      billed: Promise.resolve(null),
+      usageContext: context,
+      vercelRequestId: 'fra1::abc',
+    });
+
+    expect(rewritten.status).toBe(502);
+    await expect(rewritten.json()).resolves.toEqual({
+      error: 'The upstream response was too large to process. (request id: fra1::abc)',
+      error_type: 'upstream_error',
+      message: 'The upstream response was too large to process. (request id: fra1::abc)',
+    });
   });
 
   test('answers a timeout while reading the body with a 503 naming the request', async () => {

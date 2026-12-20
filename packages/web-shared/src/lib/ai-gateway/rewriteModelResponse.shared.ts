@@ -188,7 +188,8 @@ export function rewriteResponseMetadata(value: ResponseMetadata, context: Respon
 }
 
 type ResponseReadError = {
-  errorType: 'timeout' | 'upstream_disconnect';
+  errorType: 'timeout' | 'upstream_disconnect' | 'upstream_error';
+  status: number;
   /** Already carries the request id suffix when one is available. */
   message: string;
 };
@@ -207,6 +208,7 @@ function getResponseReadError(
   if (error.name === 'ResponseAborted' || upstreamBodyTermination === 'disconnect') {
     return {
       errorType: 'upstream_disconnect',
+      status: 503,
       message: withRequestId(
         'The upstream response was interrupted while streaming. The provider may have disconnected or the request may have timed out.' +
           getReasoningEffortTimeoutSuggestion(reasoningEffort),
@@ -220,6 +222,7 @@ function getResponseReadError(
   if (error instanceof UpstreamTimeoutError) {
     return {
       errorType: 'timeout',
+      status: 503,
       message: withRequestId(
         `The response reached the gateway's ${Math.round(error.limitMs / 1000)}-second duration limit and was stopped before it finished.` +
           getReasoningEffortTimeoutSuggestion(reasoningEffort),
@@ -231,11 +234,20 @@ function getResponseReadError(
   if (error.name === 'TimeoutError' || upstreamBodyTermination === 'timeout') {
     return {
       errorType: 'timeout',
+      status: 503,
       message: withRequestId(
         'The upstream provider timed out while sending the response.' +
           getReasoningEffortTimeoutSuggestion(reasoningEffort),
         vercelRequestId
       ),
+    };
+  }
+
+  if (error.name === 'UsageResponseBodyTooLargeError') {
+    return {
+      errorType: 'upstream_error',
+      status: 502,
+      message: withRequestId('The upstream response was too large to process.', vercelRequestId),
     };
   }
 
@@ -269,8 +281,8 @@ export async function readResponseText(
 }
 
 /**
- * The response for a body read that failed because the upstream disconnected or timed out, or
- * null for any other read error.
+ * The response for a body read that failed because the upstream disconnected, timed out, or
+ * exceeded the read limit, or null for any other read error.
  */
 export function responseReadErrorResponse(
   error: unknown,
@@ -286,7 +298,7 @@ export function responseReadErrorResponse(
       error_type: responseReadError.errorType,
       message: responseReadError.message,
     },
-    { status: 503, headers }
+    { status: responseReadError.status, headers }
   );
 }
 

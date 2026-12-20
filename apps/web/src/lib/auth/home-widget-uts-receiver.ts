@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { kilocode_users } from '@kilocode/db/schema';
+import { kilocode_users, type User } from '@kilocode/db/schema';
 import {
   KILO_API_HOME_WIDGET_SCOPE,
   KILO_MOBILE_CLIENT_ID,
@@ -16,8 +16,17 @@ import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizati
 import {
   resolveEffectiveOrganizationSsoPolicy,
   resolveSsoAuthorityForDomain,
+  type SsoDomainAuthority,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  ssoAuthorityForUser,
+  ssoClaimsJoinCondition,
+  ssoClaimsLateral,
+  userEmailDomain,
+} from '@kilocode/web-shared/lib/uts-bff/user-sso-authority';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
+import { isGmailDomain } from '@kilocode/web-shared/lib/auth/constants';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { checkDomainSignInEligibility } from './email-signin-eligibility';
 import {
   kiloApiBearerFamily,
@@ -43,6 +52,43 @@ export type HomeWidgetPrincipal = {
 // UTS sign-in grants derive v8 IDs from codes; only the widget exchange creates
 // v4 grants that sign a direct kilo-mobile token for this scope.
 const WidgetGrantIdSchema = z.uuidv4();
+
+type WidgetUtsUser = Pick<User, 'blocked_at' | 'blocked_reason' | 'google_user_email'>;
+
+/**
+ * The personal widget's live account state and domain SSO authority in one primary SELECT,
+ * matching the native token paths. A lateral read carries the claims for the account's domain;
+ * when its SQL match cannot be proven equal to the JS-normalized domain `ssoAuthorityForUser`
+ * answers undefined, so sign-in eligibility resolves the authority live and a refusal resolves it
+ * only if the proof needs it.
+ */
+async function loadWidgetUtsUser(
+  userId: string
+): Promise<{ user: WidgetUtsUser; ssoAuthority: SsoDomainAuthority | undefined } | null> {
+  const ssoClaims = ssoClaimsLateral(db);
+  const [row] = await db
+    .select({
+      blocked_at: kilocode_users.blocked_at,
+      blocked_reason: kilocode_users.blocked_reason,
+      google_user_email: kilocode_users.google_user_email,
+      ssoClaims: ssoClaims.claims,
+      ssoDomain: userEmailDomain,
+    })
+    .from(kilocode_users)
+    .leftJoinLateral(ssoClaims, ssoClaimsJoinCondition)
+    .where(eq(kilocode_users.id, userId))
+    .limit(1);
+  if (row === undefined) return null;
+  const user: WidgetUtsUser = {
+    blocked_at: row.blocked_at,
+    blocked_reason: row.blocked_reason,
+    google_user_email: row.google_user_email,
+  };
+  return {
+    user,
+    ssoAuthority: ssoAuthorityForUser(user, row.ssoClaims, row.ssoDomain),
+  };
+}
 
 /** Only this read and push-registration receiver takes the scope. A UTS refusal never selects legacy. */
 export async function authenticateUtsHomeWidget(
@@ -95,13 +141,6 @@ export async function authenticateUtsHomeWidget(
   }
 
   const { subject: userId, org: organizationId } = result.caller;
-  const user = await db.query.kilocode_users.findFirst({
-    columns: { blocked_at: true, blocked_reason: true, google_user_email: true },
-    where: eq(kilocode_users.id, userId),
-  });
-  if (!user || isBlockedAccount(user)) {
-    throw new TRPCError({ code: 'UNAUTHORIZED' });
-  }
   const proof = interactiveSsoProof({
     amr: parsed.data.amr,
     workosOrganizationId: parsed.data.sso_org,
@@ -111,27 +150,58 @@ export async function authenticateUtsHomeWidget(
     // The grant carries the organization the member picked at sign-in. Read it through the same
     // effective-membership rule UTS uses to offer that organization, so a role inherited from a
     // live parent accepts exactly where the picker offered it, and a lost role still denies.
-    const memberships = await loadEffectiveMembershipRows(userId, organizationId);
+    // The user, membership, and SSO policy reads are independent, so overlap them.
+    const [user, memberships, sso] = await Promise.all([
+      db.query.kilocode_users.findFirst({
+        columns: { blocked_at: true, blocked_reason: true, google_user_email: true },
+        where: eq(kilocode_users.id, userId),
+      }),
+      loadEffectiveMembershipRows(userId, organizationId),
+      resolveEffectiveOrganizationSsoPolicy(organizationId.toLowerCase()),
+    ]);
+    if (!user || isBlockedAccount(user)) {
+      throw new TRPCError({ code: 'UNAUTHORIZED' });
+    }
     if (memberships.length === 0) throw new TRPCError({ code: 'UNAUTHORIZED' });
-    const sso = await resolveEffectiveOrganizationSsoPolicy(organizationId.toLowerCase());
     if (!admitsSsoPolicy(sso, proof)) throw new TRPCError({ code: 'UNAUTHORIZED' });
   } else {
     // A personal widget still answers to the account domain's sign-in policy:
     // a domain that became SSO-required refuses a non-SSO personal token, and
     // an SSO token that carries `sso_org` must name that domain's WorkOS organization.
+    // The user row and its domain authority share one primary read, so the common
+    // path adds no serial resolver round trip in front of sign-in eligibility.
+    const loaded = await loadWidgetUtsUser(userId);
+    if (!loaded || isBlockedAccount(loaded.user)) {
+      throw new TRPCError({ code: 'UNAUTHORIZED' });
+    }
+    const { user, ssoAuthority } = loaded;
     const eligibility = await checkDomainSignInEligibility(user.google_user_email, {
       knownExistingUser: { google_user_email: user.google_user_email },
+      ...(ssoAuthority !== undefined ? { preloadedSsoAuthority: ssoAuthority } : {}),
     });
     if (!eligibility.ok) {
       if (eligibility.status === 503) {
         throw new TRPCError({ code: 'SERVICE_UNAVAILABLE' });
       }
-      const domain = getLowerDomainFromEmail(user.google_user_email);
-      const authority = domain ? await resolveSsoAuthorityForDomain(domain) : null;
+      let authority = ssoAuthority;
+      if (
+        eligibility.status === 403 &&
+        eligibility.errorCode === 'SSO_ERROR' &&
+        authority === undefined
+      ) {
+        // The folded read could not prove the domain authority; resolve it only on
+        // this refusal branch so a resolver failure cannot mask a blacklist refusal.
+        const domain = getLowerDomainFromEmail(user.google_user_email);
+        const normalizedDomain = domain !== null ? normalizeSsoDomain(domain) : null;
+        if (normalizedDomain !== null && !isGmailDomain(normalizedDomain)) {
+          authority = await resolveSsoAuthorityForDomain(normalizedDomain);
+        }
+      }
       const ssoProven =
         eligibility.status === 403 &&
         eligibility.errorCode === 'SSO_ERROR' &&
-        authority?.status === 'required' &&
+        authority !== undefined &&
+        authority.status === 'required' &&
         authority.workosOrganizationId !== null &&
         eligibility.ssoOrganizationId === authority.workosOrganizationId &&
         admitsSsoPolicy(authority, proof);

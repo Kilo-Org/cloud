@@ -51,7 +51,7 @@ function retainedHandleKey(handle: RetainedProjectTokenHandle): string {
   return `${handle.tokenId}\u0000${handle.instanceUrl}`;
 }
 
-function readRetainedProjectTokenHandleRecord(
+export function readRetainedProjectTokenHandleRecord(
   metadata: unknown
 ): Record<string, RetainedProjectTokenHandle[]> {
   const parsed = GitLabUnrevokedProjectTokenIdsSchema.safeParse(metadata);

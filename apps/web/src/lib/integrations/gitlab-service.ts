@@ -99,8 +99,8 @@ import {
   listProjectIdsWithStoredTokens,
   loadStoredProjectTokenSnapshot,
   PROJECT_TOKEN_SETTLEMENT_BUDGET_MS,
+  readRetainedProjectTokenHandleRecord,
   readStoredInstanceUrl,
-  readUnrevokedProjectTokenHandles,
   removeStoredProjectAccessToken,
   requireGitLabProjectId,
   retainUnrevokedProjectTokenId,
@@ -765,12 +765,13 @@ export async function settleStoredProjectTokens(
     }
     const droppable = selectUnrevokableProjectTokenEntries(integration, snapshot);
     if (droppable.length > 0) {
+      const retainedHandles = readRetainedProjectTokenHandleRecord(integration.metadata);
       try {
         await dropUnrevokableProjectTokenEntries(integration.id, droppable);
         for (const projectId of droppable) {
           // Dropping the legacy entry removes its plaintext secret, but a
           // retained handle still blocks an instance change until revoked.
-          if (readUnrevokedProjectTokenHandles(integration.metadata, projectId).length === 0) {
+          if ((retainedHandles[projectId] ?? []).length === 0) {
             noCredentialOutstanding.delete(projectId);
           }
           noCredentialScrubbed += 1;

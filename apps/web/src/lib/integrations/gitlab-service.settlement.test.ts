@@ -250,6 +250,96 @@ describe('settleStoredProjectTokens without a resolved credential', () => {
     });
   });
 
+  it('keeps blocking projects whose retained handle survives the credential-free drop', async () => {
+    mockDbState.metadata = {
+      gitlab_instance_url: instanceUrl,
+      project_tokens: {
+        '21': { token: 'legacy-no-id-21' },
+        '22': { token: 'legacy-no-id-22' },
+        '23': { token: 'legacy-no-id-23' },
+      },
+      unrevoked_project_token_ids: {
+        '21': [{ tokenId: 701, instanceUrl }],
+        '23': [{ tokenId: 703, instanceUrl }],
+      },
+    };
+    const integration = integrationWith(mockDbState.metadata);
+
+    const result = await settleStoredProjectTokens(integration, undefined, {
+      missingCredentialReason: 'credential_unresolved',
+    });
+
+    expect(result?.scrubbed).toBe(3);
+    expect(result?.retained).toBe(2);
+    expect(result?.unattempted).toBe(2);
+    expect(result?.blocking).toEqual(
+      expect.arrayContaining([
+        { projectId: '21', reason: 'credential_unresolved' },
+        { projectId: '23', reason: 'credential_unresolved' },
+      ])
+    );
+    expect(result?.blocking).toHaveLength(2);
+    expect(mockDbState.metadata).toEqual({
+      gitlab_instance_url: instanceUrl,
+      project_tokens: {},
+      unrevoked_project_token_ids: {
+        '21': [{ tokenId: 701, instanceUrl }],
+        '23': [{ tokenId: 703, instanceUrl }],
+      },
+    });
+  });
+
+  it('reads retained handles once for every project in the credential-free drop', async () => {
+    async function settleWithRetainedHandles(projectIds: readonly string[]) {
+      const projectTokens = Object.fromEntries(
+        projectIds.map(projectId => [projectId, { token: `legacy-no-id-${projectId}` }])
+      );
+      const retainedHandles = Object.fromEntries(
+        projectIds.map((projectId, index) => [projectId, [{ tokenId: 700 + index, instanceUrl }]])
+      );
+      mockDbState.metadata = {
+        gitlab_instance_url: instanceUrl,
+        project_tokens: projectTokens,
+        unrevoked_project_token_ids: retainedHandles,
+      };
+      mockDbState.credentialRows = [];
+      mockDbState.transactions = 0;
+      mockDbState.metadataUpdates = 0;
+      let retainedHandleReads = 0;
+      const integration = {
+        id: integrationId,
+        metadata: {
+          gitlab_instance_url: instanceUrl,
+          project_tokens: projectTokens,
+          get unrevoked_project_token_ids() {
+            retainedHandleReads += 1;
+            return retainedHandles;
+          },
+        },
+      } as Pick<PlatformIntegration, 'id' | 'metadata'>;
+
+      const result = await settleStoredProjectTokens(integration, undefined);
+      return { result, retainedHandleReads };
+    }
+
+    const single = await settleWithRetainedHandles(['21']);
+    const several = await settleWithRetainedHandles(['21', '22', '23']);
+
+    // The retained handles are parsed for the whole drop, not once per project.
+    expect(several.retainedHandleReads).toBe(single.retainedHandleReads);
+    expect(several.result?.scrubbed).toBe(3);
+    expect(several.result?.retained).toBe(3);
+    expect(mockDbState.metadata).toEqual({
+      gitlab_instance_url: instanceUrl,
+      project_tokens: {},
+      unrevoked_project_token_ids: {
+        '21': [{ tokenId: 700, instanceUrl }],
+        '22': [{ tokenId: 701, instanceUrl }],
+        '23': [{ tokenId: 702, instanceUrl }],
+      },
+    });
+  });
+
   it('invalidates the validation cache for a settled project', async () => {
     mockDbState.metadata = {
       gitlab_instance_url: instanceUrl,

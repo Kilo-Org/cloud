@@ -705,8 +705,8 @@ o11y finds each queue by exact name on each run (`DEAD_LETTER_QUEUE_NAMES` in
 API, using its existing `O11Y_CF_CONTAINERS_API_TOKEN` with Queues Read. Each DLQ
 has its own alert state and cooldown, and a failed lookup of one does not skip the
 other. Tests in this service and usage-ingest fail if any watched name drifts
-from `dead_letter_queue` in `services/*/wrangler.jsonc`, or if a production DLQ
-is added without being watched. On an EU/global routing rollback, change the
+from `dead_letter_queue` in `services/*/wrangler.jsonc`, or if an unconsumed
+production DLQ is added without being watched. On an EU/global routing rollback, change the
 shared DLQ in both places; the tagged pair stays in EU, so
 `ENKRYPT_DEAD_LETTER_QUEUE_NAME` stays unchanged.
 

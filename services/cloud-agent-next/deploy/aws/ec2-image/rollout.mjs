@@ -1,12 +1,17 @@
-import { createHash, verify } from 'node:crypto';
-import { canonicalProxyReleasePayload } from './sign-proxy-release.mjs';
+import { createHash } from 'node:crypto';
+import {
+  canonicalProxyReleasePayload,
+  MAX_PROXY_RELEASE_BYTES,
+  parseProxyReleaseManifest,
+  verifyProxyReleaseSignature,
+} from '../../../../sandbox-egress/src/proxy-release-contract.ts';
 
 export function requireRelease(ok, reason) {
   if (!ok) throw new Error(reason);
 }
 
 export function digest(bytes) {
-  requireRelease(bytes.length > 0 && bytes.length <= 16 * 1024 * 1024, 'artifact size');
+  requireRelease(bytes.length > 0 && bytes.length <= MAX_PROXY_RELEASE_BYTES, 'artifact size');
   return createHash('sha256').update(bytes).digest('hex');
 }
 
@@ -29,33 +34,19 @@ async function publish(io, bytes, unsigned, checkArtifact) {
 }
 
 function validate(io, raw) {
-  const m = JSON.parse(raw);
+  let m;
+  try {
+    m = parseProxyReleaseManifest(JSON.parse(raw));
+  } catch {
+    requireRelease(false, 'untrusted manifest');
+  }
   requireRelease(
-    Object.keys(m).sort().join() === 'format,keyId,sha256,signature,url,version' &&
-      m.format === 1 &&
-      typeof m.version === 'string' &&
-      m.version !== 'baked' &&
-      /^[A-Za-z0-9._-]{1,64}$/.test(m.version) &&
-      typeof m.sha256 === 'string' &&
-      /^[a-f0-9]{64}$/.test(m.sha256) &&
-      typeof m.url === 'string' &&
+    m.version !== 'baked' &&
       (m.url === io.url(m.sha256) ||
-        (io.baselineOrigin &&
-          new URL(m.url).origin === io.baselineOrigin &&
-          new URL(m.url).protocol === 'https:' &&
-          !new URL(m.url).username &&
-          !new URL(m.url).password)) &&
-      typeof m.keyId === 'string' &&
-      /^[A-Za-z0-9._-]{1,64}$/.test(m.keyId) &&
+        (io.baselineOrigin && new URL(m.url).origin === io.baselineOrigin)) &&
       Object.hasOwn(io.keys, m.keyId) &&
-      typeof m.signature === 'string' &&
       /^[A-Za-z0-9+/]{86}==$/.test(m.signature) &&
-      verify(
-        null,
-        canonicalProxyReleasePayload(m),
-        io.keys[m.keyId],
-        Buffer.from(m.signature, 'base64')
-      ),
+      verifyProxyReleaseSignature(m, io.keys),
     'untrusted manifest'
   );
   return m;

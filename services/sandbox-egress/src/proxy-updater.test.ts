@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   canonicalProxyReleasePayload,
+  MAX_PROXY_RELEASE_BYTES,
   runProxyUpdate,
   verifyProxyReleaseSignature,
   type ProxyReleaseManifest,
@@ -54,6 +55,10 @@ describe('Ed25519-signed SSM proxy updater', () => {
   it('verifies valid Ed25519 signatures and rejects tampered fields or unknown keys', () => {
     const bytes = Buffer.from('console.log("proxy v1");\n');
     const manifest = makeSignedManifest(bytes);
+    expect(MAX_PROXY_RELEASE_BYTES).toBe(16 * 1024 * 1024);
+    expect(canonicalProxyReleasePayload(manifest).toString('utf8')).toBe(
+      `kilo-proxy-release-v1\n${manifest.version}\n${manifest.url}\n${manifest.sha256}\n${manifest.keyId}\n`
+    );
     expect(verifyProxyReleaseSignature(manifest, keys)).toBe(true);
     expect(
       verifyProxyReleaseSignature({ ...manifest, url: 'https://evil.example/proxy.mjs' }, keys)

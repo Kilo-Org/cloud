@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { test } from 'node:test';
+import {
+  MAX_PROXY_RELEASE_BYTES,
+  parseProxyReleaseManifest,
+} from '../../../../sandbox-egress/src/proxy-release-contract.ts';
 import { canonicalProxyReleasePayload, signProxyRelease } from './sign-proxy-release.mjs';
 import { digest, release } from './rollout.mjs';
 
@@ -85,6 +89,30 @@ function fixture(matching = []) {
   };
 }
 
+test('shared release contract bounds artifact size and parses manifest shape', () => {
+  assert.equal(MAX_PROXY_RELEASE_BYTES, 16 * 1024 * 1024);
+  assert.throws(() => digest(Buffer.alloc(0)), /artifact size/);
+  assert.throws(() => digest(Buffer.allocUnsafe(MAX_PROXY_RELEASE_BYTES + 1)), /artifact size/);
+  const good = {
+    format: 1,
+    version: '2026.12.08-1',
+    url: 'https://example.com/proxy/stack-proxy.mjs',
+    sha256: 'a'.repeat(64),
+    keyId: 'prod-2026-01',
+    signature: 'c2ln',
+  };
+  assert.deepEqual(parseProxyReleaseManifest(good), good);
+  assert.throws(() => parseProxyReleaseManifest({ ...good, extra: true }));
+  assert.throws(() => parseProxyReleaseManifest({ ...good, format: 2 }));
+  assert.throws(() => parseProxyReleaseManifest({ ...good, version: 'bad version' }));
+  assert.throws(() => parseProxyReleaseManifest({ ...good, sha256: 'not-a-digest' }));
+  assert.throws(() => parseProxyReleaseManifest({ ...good, url: 'http://example.com/proxy' }));
+  const withCredentials = ['https://', 'u', ':', 'p', '@example.com/proxy'].join('');
+  assert.throws(() => parseProxyReleaseManifest({ ...good, url: withCredentials }));
+  assert.throws(() => parseProxyReleaseManifest({ ...good, keyId: 'bad key' }));
+  assert.throws(() => parseProxyReleaseManifest({ ...good, signature: '' }));
+});
+
 test('reuses verified artifact checks for identical sha256 and url within one release', async () => {
   const { io, request } = fixture();
   const checks = new Map();
@@ -114,7 +142,7 @@ test('mixed rollout verifies the uploaded artifact even when preflight checked i
     signature: io.sign(canonicalProxyReleasePayload(manifest)),
   });
   const put = io.upload;
-  io.upload = (sha, bytes) => put(sha, Buffer.from('corrupt upload'));
+  io.upload = sha => put(sha, Buffer.from('corrupt upload'));
   await assert.rejects(release(io, request));
   assert.deepEqual(writes, []);
 });

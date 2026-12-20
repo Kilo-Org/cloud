@@ -1027,10 +1027,13 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
       deps.clientCredentialsGrant !== undefined &&
       !(requestedClientId.status === 'present' && requestedClientId.value === KILO_WEB_CLIENT_ID);
     // A client assertion is `kilo-web`'s for all other grants: it never falls back to a public
-    // client's handling.
+    // client's handling. Requests without assertion parameters skip the lookup entirely.
+    const hasClientAssertion =
+      form.params.all('client_assertion').length > 0 ||
+      form.params.all('client_assertion_type').length > 0;
     const web =
       mixed ??
-      (isWorkloadClientCredentials
+      (isWorkloadClientCredentials || !hasClientAssertion
         ? null
         : await deps.webClient(request, grantType.value, form.params));
     const publicClient =

@@ -101,7 +101,8 @@ export class UtsLoginRotationDO extends DurableObject<Env> {
           seal: (login, password) => vault.seal(login, password),
           open: (login, sealed) => vault.open(login, sealed),
         },
-        settings.timing
+        settings.timing,
+        stored
       );
     } finally {
       this.#running = false;

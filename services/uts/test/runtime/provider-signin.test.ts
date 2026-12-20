@@ -1781,11 +1781,16 @@ describe('SSO routes', () => {
         amr: ['oauth'] as const,
       },
     };
+    let renewalReads = 0;
     const { methods, calls } = methodsWith({
       startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
       readFlow: async () => renewalFlow,
       ssoAuthorityOf: async () => authority,
       completeFlow: async () => completed,
+      readRenewalSession: async () => {
+        renewalReads += 1;
+        return null;
+      },
     });
     const sso = methods.settings.sso;
     if (sso.status !== 'on') throw new Error('expected SSO on');
@@ -1852,6 +1857,8 @@ describe('SSO routes', () => {
     expect(calls.find(call => call.method === 'completeFlow')?.input).toMatchObject({
       currentSessionTokenHash: await sha256(session),
     });
+    // A successful renewal needs no error page, so it never reads the renewal session.
+    expect(renewalReads).toBe(0);
   });
 
   it('offers the session-bound sign-out when a device renewal is refused or cancelled', async () => {

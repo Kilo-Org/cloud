@@ -17,7 +17,7 @@ import {
 import { writeAuditEvent } from '../audit/write';
 import { type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
 import { accounts } from '../db/schema';
-import { lockAccount, lockSubject } from '../subjects/authority-locks';
+import { lockSubject } from '../subjects/authority-locks';
 import { windowRetryAfter } from '../windows';
 import { botAccountRevoked } from './revocation';
 
@@ -153,11 +153,11 @@ async function provisionBot(tx: UtsDb, accountId: string, primaryEmail: string) 
     on conflict do nothing returning id
   `);
   const accountCreated = created !== undefined;
-  await lockAccount(tx, accountId, 'update');
   const [account] = await tx
     .select({ status: accounts.status, email: accounts.primaryEmail })
     .from(accounts)
-    .where(eq(accounts.id, accountId));
+    .where(eq(accounts.id, accountId))
+    .for('update');
   if (account?.status !== 'active' || account.email !== primaryEmail) {
     return { ensured: false, accountCreated, membershipCreated: false };
   }

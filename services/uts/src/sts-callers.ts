@@ -208,44 +208,61 @@ const KEY_SET_RETRY_SECONDS = 30;
 /** verify's `Retry-After`: whole seconds, at least 1. */
 const RetryAfterSchema = z.coerce.number().int().positive();
 
-/** One verifier per isolate and environment, so its key-set cache serves every request. */
-let held: { key: string; verifier: Verifier<false> } | null = null;
+type StsVerifierLane = 'exchange' | 'internal' | 'operator';
 
-function verifierFor(config: UtsConfig, jwks: (issuer: string) => JwksSource): Verifier<false> {
-  const environment = config.environment;
-  const issuer = STS_ISSUERS[environment];
-  const key = `${environment}|${issuer}`;
-  if (held?.key !== key) {
-    held = {
-      key,
-      verifier: createVerifier({
-        audience: UTS_ACCOUNT_AUDIENCE,
-        environment,
-        resourceMetadataUrl: `${config.endpoints.issuer}/.well-known/oauth-protected-resource`,
-        sts: {
-          issuer,
-          jwks: jwks(issuer),
-          scopeRegistry: { [UTS_ACCOUNT_AUDIENCE]: { scopes: UTS_STS_SCOPES } },
-        },
-      }),
-    };
-  }
-  return held.verifier;
+/** Break-glass writes get their own trust lane so S2S traffic cannot starve them. */
+function laneForScope(scope: string): StsVerifierLane {
+  return scope === UTS_KEYS_REVOKE_KID_SCOPE || scope === UTS_RECOVERY_CLEAR_SCOPE
+    ? 'operator'
+    : 'internal';
 }
 
-/** Drops the isolate's verifier; tests only. */
+/**
+ * One verifier per isolate, environment, issuer, and trust lane. Each lane gets its own wrapped
+ * `JwksSource`, because verify shares key-set caches by source identity.
+ */
+const held = new Map<string, Verifier<false>>();
+
+function verifierFor(
+  config: UtsConfig,
+  jwks: (issuer: string) => JwksSource,
+  lane: StsVerifierLane
+): Verifier<false> {
+  const environment = config.environment;
+  const issuer = STS_ISSUERS[environment];
+  const key = `${lane}|${environment}|${issuer}`;
+  let verifier = held.get(key);
+  if (verifier === undefined) {
+    const source = jwks(issuer);
+    verifier = createVerifier({
+      audience: UTS_ACCOUNT_AUDIENCE,
+      environment,
+      resourceMetadataUrl: `${config.endpoints.issuer}/.well-known/oauth-protected-resource`,
+      sts: {
+        issuer,
+        jwks: signal => source(signal),
+        scopeRegistry: { [UTS_ACCOUNT_AUDIENCE]: { scopes: UTS_STS_SCOPES } },
+      },
+    });
+    held.set(key, verifier);
+  }
+  return verifier;
+}
+
+/** Drops the isolate's verifiers; tests only. */
 export function resetStsCallerVerifier(): void {
-  held = null;
+  held.clear();
 }
 
 async function verifyBearer(
   config: UtsConfig,
   ctx: WaitUntil,
   jwks: (issuer: string) => JwksSource,
+  lane: StsVerifierLane,
   authorization: string,
   scope: string
 ) {
-  return await verifierFor(config, jwks).verify(
+  return await verifierFor(config, jwks, lane).verify(
     authorization,
     { issuer: 'sts', scope },
     { waitUntil: promise => ctx.waitUntil(promise) }
@@ -291,7 +308,14 @@ export function deployedStsCallers(
     ): ServiceTokenVerifier =>
     async (authorization, scope) => {
       if (authorization === null) return { status: 'missing' };
-      const result = await verifyBearer(config, ctx, jwks, authorization, scope);
+      const result = await verifyBearer(
+        config,
+        ctx,
+        jwks,
+        laneForScope(scope),
+        authorization,
+        scope
+      );
       if (!result.ok) {
         if (isUnavailable(result)) {
           return { status: 'unavailable', retryAfterSeconds: retryAfterOf(result) };
@@ -334,6 +358,7 @@ export function deployedStsCallers(
               config,
               ctx,
               jwks,
+              'exchange',
               `Bearer ${token}`,
               UTS_TOKEN_EXCHANGE_STS_SCOPE
             );

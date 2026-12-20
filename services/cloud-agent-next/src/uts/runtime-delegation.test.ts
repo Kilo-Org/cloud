@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { MintBinding } from '@kilocode/service-token-client';
+import type * as RuntimeAuthorizationContract from '@kilocode/worker-utils/runtime-authorization-contract';
 import { UTS_ENDPOINTS, resourceOriginOf } from '@kilocode/uts-contracts';
 import {
   createRuntimeDelegation,
@@ -46,6 +47,25 @@ describe('runtime delegation deadline', () => {
         1_000_000
       )
     ).toBe(1_000_000 / 1000 + 600);
+  });
+
+  it('caps the deadline at the issuer maximum when the Worker ceiling drifts higher', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/worker-utils/runtime-authorization-contract', async importOriginal => {
+      const actual = (await importOriginal()) as typeof RuntimeAuthorizationContract;
+      return {
+        ...actual,
+        runtimeAuthorizationMaximumLifetimeMs: () => 48 * 60 * 60 * 1000,
+      };
+    });
+    try {
+      const { runtimeDelegationDeadlineSeconds: deadline } =
+        await import('./runtime-delegation.js');
+      expect(deadline({}, 1_000_000)).toBe(1_000_000 / 1000 + 24 * 3600);
+    } finally {
+      vi.doUnmock('@kilocode/worker-utils/runtime-authorization-contract');
+      vi.resetModules();
+    }
   });
 
   it('ignores the override outside development', () => {

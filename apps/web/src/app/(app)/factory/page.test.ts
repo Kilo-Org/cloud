@@ -59,14 +59,14 @@ describe('FactoryPage', () => {
     );
   });
 
-  it('does not bypass a denied Factory grant for a Cloud admin', async () => {
+  it('does not bypass a denied Factory permission for a Cloud admin', async () => {
     mockGetFactoryAccess.mockResolvedValue('denied');
     const { default: FactoryPage } = await import('./page');
 
     await expect(FactoryPage()).rejects.toThrow('Not found');
   });
 
-  it('does not check the grant for a non-browser credential', async () => {
+  it('does not check the permission for a non-browser credential', async () => {
     mockGetUserFromAuth.mockResolvedValue({
       user,
       credential: 'human_bearer',

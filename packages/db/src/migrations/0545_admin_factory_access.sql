@@ -1,0 +1,2 @@
+ALTER TABLE "kilocode_users" ADD COLUMN "can_access_factory" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+ALTER TABLE "kilocode_users" ADD CONSTRAINT "kilocode_users_can_access_factory_requires_admin_check" CHECK (NOT "kilocode_users"."can_access_factory" OR "kilocode_users"."is_admin");

@@ -16,6 +16,7 @@ import {
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
+  userCanAccessFactory,
   userCanExportApiRequestLogs,
   userCanUseInternalReadProxy,
   userCanViewSessions,
@@ -448,6 +449,7 @@ const SetAdminPermissionsSchema = z.object({
       canManageCredits: z.boolean().optional(),
       canExportApiRequestLogs: z.boolean().optional(),
       canUseInternalReadProxy: z.boolean().optional(),
+      canAccessFactory: z.boolean().optional(),
     })
     .refine(
       permissions => Object.values(permissions).some(value => value !== undefined),
@@ -472,6 +474,7 @@ const platformAdminUserColumns = {
   can_manage_credits: kilocode_users.can_manage_credits,
   can_export_api_request_logs: kilocode_users.can_export_api_request_logs,
   can_use_internal_read_proxy: kilocode_users.can_use_internal_read_proxy,
+  can_access_factory: kilocode_users.can_access_factory,
   is_admin: kilocode_users.is_admin,
 };
 
@@ -492,6 +495,7 @@ function toPlatformAdminUser(user: typeof kilocode_users.$inferSelect): Platform
     can_manage_credits: user.can_manage_credits,
     can_export_api_request_logs: user.can_export_api_request_logs,
     can_use_internal_read_proxy: user.can_use_internal_read_proxy,
+    can_access_factory: user.can_access_factory,
     is_admin: user.is_admin,
   };
 }
@@ -611,6 +615,7 @@ function adminRoleSnapshot(user: User) {
     canManageCredits: user.can_manage_credits,
     canExportApiRequestLogs: user.can_export_api_request_logs,
     canUseInternalReadProxy: user.can_use_internal_read_proxy,
+    canAccessFactory: user.can_access_factory,
   };
 }
 
@@ -718,6 +723,7 @@ export const adminRouter = createTRPCRouter({
       canManageCredits: userCanManageCredits(ctx.user),
       canExportApiRequestLogs: userCanExportApiRequestLogs(ctx.user),
       canUseInternalReadProxy: userCanUseInternalReadProxy(ctx.user),
+      canAccessFactory: userCanAccessFactory(ctx.user),
     };
   }),
   lookupSafetyIdentifier: adminProcedure
@@ -2514,6 +2520,7 @@ export const adminRouter = createTRPCRouter({
                       can_manage_credits: false,
                       can_export_api_request_logs: false,
                       can_use_internal_read_proxy: false,
+                      can_access_factory: false,
                       web_session_pepper: crypto.randomUUID(),
                       api_token_pepper: crypto.randomUUID(),
                     }
@@ -2704,6 +2711,10 @@ export const adminRouter = createTRPCRouter({
               input.permissions.canUseInternalReadProxy !== target.can_use_internal_read_proxy && {
                 can_use_internal_read_proxy: input.permissions.canUseInternalReadProxy,
               }),
+            ...(input.permissions.canAccessFactory !== undefined &&
+              input.permissions.canAccessFactory !== target.can_access_factory && {
+                can_access_factory: input.permissions.canAccessFactory,
+              }),
           };
 
           if (Object.keys(changes).length === 0) {
@@ -2808,6 +2819,8 @@ export const adminRouter = createTRPCRouter({
               (changes.can_use_internal_read_proxy
                 ? 'Granted internal read proxy access.'
                 : 'Revoked internal read proxy access.'),
+            changes.can_access_factory !== undefined &&
+              (changes.can_access_factory ? 'Granted Factory access.' : 'Revoked Factory access.'),
           ].filter((note): note is string => typeof note === 'string');
 
           await tx.insert(user_admin_notes).values(

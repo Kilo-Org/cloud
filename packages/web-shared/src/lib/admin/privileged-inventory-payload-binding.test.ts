@@ -44,6 +44,17 @@ describe('step-up payload binding', () => {
     expect(escalated).not.toBe(grant);
     expect(permissions?.kind).toBe('user');
 
+    const factory = (canAccessFactory: boolean) =>
+      permissions?.id({ userId: 'user-1', permissions: { canAccessFactory } });
+    expect(factory(true)).toContain('user-1/permissions/');
+    expect(factory(false)).not.toBe(factory(true));
+    expect(
+      permissions?.id({
+        userId: 'user-1',
+        permissions: { canManageCredits: true, isSuperadmin: false, canAccessFactory: true },
+      })
+    ).not.toBe(grant);
+
     const access = derivedTargetForAdminProcedure('admin.users.setPlatformAdminAccess');
     expect(access?.id({ userId: 'user-1', isAdmin: true })).not.toBe(
       access?.id({ userId: 'user-1', isAdmin: false })

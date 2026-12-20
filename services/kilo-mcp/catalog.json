@@ -19233,13 +19233,13 @@
   "factory.uiAccess": {
     "path": "factory.uiAccess",
     "kind": "query",
-    "summary": "Check whether an enrolled browser account can open Factory. API tokens cannot use Factory navigation.",
+    "summary": "Check whether the signed-in platform admin has Factory access and can open Factory. API tokens cannot use Factory navigation.",
     "inputSchema": {},
     "tags": [
       "factory",
       "uiaccess"
     ],
-    "searchBlob": "factory.uiAccess Check whether an enrolled browser account can open Factory. API tokens cannot use Factory navigation. factory uiaccess"
+    "searchBlob": "factory.uiAccess Check whether the signed-in platform admin has Factory access and can open Factory. API tokens cannot use Factory navigation. factory uiaccess"
   },
   "feedback.submit": {
     "path": "feedback.submit",

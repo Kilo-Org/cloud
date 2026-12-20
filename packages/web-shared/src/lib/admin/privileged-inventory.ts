@@ -911,6 +911,7 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
       { snippet: 'return user.is_admin&&user.can_view_sessions;', use: 'guard' },
       { snippet: 'return user.is_admin&&user.can_export_api_request_logs;', use: 'guard' },
       { snippet: 'return user.is_admin&&user.can_use_internal_read_proxy;', use: 'guard' },
+      { snippet: 'return user.is_admin&&user.can_access_factory;', use: 'guard' },
     ],
   },
   {
@@ -1099,7 +1100,7 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
       { snippet: 'if(input.isAdmin)', use: 'target_metadata' },
       {
         snippet:
-          'input.isAdmin?{is_admin:true,web_session_pepper:crypto.randomUUID(),api_token_pepper:crypto.randomUUID()}:{is_admin:false,is_super_admin:false,can_view_sessions:false,can_manage_credits:false,can_export_api_request_logs:false,can_use_internal_read_proxy:false,web_session_pepper:crypto.randomUUID(),api_token_pepper:crypto.randomUUID()}',
+          'input.isAdmin?{is_admin:true,web_session_pepper:crypto.randomUUID(),api_token_pepper:crypto.randomUUID()}:{is_admin:false,is_super_admin:false,can_view_sessions:false,can_manage_credits:false,can_export_api_request_logs:false,can_use_internal_read_proxy:false,can_access_factory:false,web_session_pepper:crypto.randomUUID(),api_token_pepper:crypto.randomUUID()}',
         use: 'target_metadata',
       },
       { snippet: 'if(!input.isAdmin)', use: 'target_metadata' },
@@ -1659,6 +1660,7 @@ const ADMIN_PERMISSION_KEYS = [
   'canManageCredits',
   'canExportApiRequestLogs',
   'canUseInternalReadProxy',
+  'canAccessFactory',
 ] as const;
 
 /**

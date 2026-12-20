@@ -603,6 +603,7 @@ export const kilocode_users = pgTable(
     can_view_sessions: boolean().default(false).notNull(),
     can_manage_credits: boolean().default(false).notNull(),
     can_export_api_request_logs: boolean().default(false).notNull(),
+    can_access_factory: boolean().default(false).notNull(),
     can_export_org_usage: boolean().default(false).notNull(),
     can_use_internal_read_proxy: boolean().default(false).notNull(),
     internal_read_proxy_generation: integer().default(1).notNull(),
@@ -739,6 +740,10 @@ export const kilocode_users = pgTable(
     check(
       'kilocode_users_can_export_api_request_logs_requires_admin_check',
       sql`NOT ${table.can_export_api_request_logs} OR ${table.is_admin}`
+    ),
+    check(
+      'kilocode_users_can_access_factory_requires_admin_check',
+      sql`NOT ${table.can_access_factory} OR ${table.is_admin}`
     ),
     uniqueIndex('UQ_kilocode_users_openrouter_upstream_safety_identifier')
       .on(table.openrouter_upstream_safety_identifier)

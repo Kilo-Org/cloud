@@ -5,10 +5,10 @@ import { Pool } from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 
-const migrationTag = '0187_modern_colonel_america';
+const migrationTags = ['0187_modern_colonel_america', '0545_admin_factory_access'];
 
 describe('admin permissions migration', () => {
-  it('backfills only admins that matched the previous grant-authority predicate', async () => {
+  it('backfills only eligible Superadmins and leaves Factory off for every account', async () => {
     const baseUrl = new URL(process.env.POSTGRES_URL ?? '');
     if (!['localhost', '127.0.0.1'].includes(baseUrl.hostname)) {
       throw new Error('Migration test requires the local Docker PostgreSQL instance');
@@ -34,13 +34,13 @@ describe('admin permissions migration', () => {
     try {
       await adminPool.query(`CREATE DATABASE "${databaseName}"`);
       await cp(migrationsSource, previousMigrations, { recursive: true });
-      await unlink(path.join(previousMigrations, `${migrationTag}.sql`));
+      for (const tag of migrationTags) await unlink(path.join(previousMigrations, `${tag}.sql`));
 
       const journalPath = path.join(previousMigrations, 'meta', '_journal.json');
       const journal = JSON.parse(await readFile(journalPath, 'utf8')) as {
         entries: Array<{ tag: string }>;
       };
-      journal.entries = journal.entries.filter(entry => entry.tag !== migrationTag);
+      journal.entries = journal.entries.filter(entry => !migrationTags.includes(entry.tag));
       await writeFile(journalPath, JSON.stringify(journal, null, 2));
 
       testPool = new Pool({ connectionString: databaseUrl.toString() });
@@ -68,11 +68,14 @@ describe('admin permissions migration', () => {
           ('ordinary-user', 'ordinary@kilocode.ai', 'Ordinary User', '', 'cus_ordinary', 'kilocode.ai', false, NULL)`
       );
 
-      const migrationSql = await readFile(
-        path.join(migrationsSource, `${migrationTag}.sql`),
-        'utf8'
+      for (const tag of migrationTags) {
+        await testPool.query(await readFile(path.join(migrationsSource, `${tag}.sql`), 'utf8'));
+      }
+
+      const unexpectedAccess = await testPool.query(
+        'SELECT id FROM kilocode_users WHERE can_access_factory IS DISTINCT FROM false'
       );
-      await testPool.query(migrationSql);
+      expect(unexpectedAccess.rows).toEqual([]);
 
       const migrated = await testPool.query<{
         id: string;
@@ -103,13 +106,16 @@ describe('admin permissions migration', () => {
       const inserted = await testPool.query<{
         is_super_admin: boolean;
         can_view_sessions: boolean;
+        can_access_factory: boolean;
       }>(
         `INSERT INTO kilocode_users
           (id, google_user_email, google_user_name, google_user_image_url, stripe_customer_id, is_admin)
          VALUES ('future-admin', 'future-admin@example.com', 'Future Admin', '', 'cus_future', true)
-         RETURNING is_super_admin, can_view_sessions`
+         RETURNING is_super_admin, can_view_sessions, can_access_factory`
       );
-      expect(inserted.rows).toEqual([{ is_super_admin: false, can_view_sessions: false }]);
+      expect(inserted.rows).toEqual([
+        { is_super_admin: false, can_view_sessions: false, can_access_factory: false },
+      ]);
     } finally {
       await testPool?.end();
       await adminPool.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);

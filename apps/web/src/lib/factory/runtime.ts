@@ -1,11 +1,13 @@
 import 'server-only';
 
 import { attachDatabasePool } from '@vercel/functions';
+import { sql } from 'drizzle-orm';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { canCurrentUserAccessFactory } from '@/lib/admin/admin-permissions';
 import { factoryBlobStore } from './blob';
 import { openFactoryDatabase, type FactoryDatabase } from './database';
-import { hasFactoryGrant } from './grants';
 import { readFactoryInstructions } from './instructions';
+import { instructionVersions } from './schema';
 
 function factoryEnabled() {
   return (
@@ -55,11 +57,13 @@ export async function getFactoryAccess(
 ): Promise<'allowed' | 'denied' | 'unavailable'> {
   if (!factoryEnabled()) return 'denied';
   try {
-    if (!(await withFactoryDatabase(db => hasFactoryGrant(db, userId)))) return 'denied';
+    if (!(await canCurrentUserAccessFactory(userId))) return 'denied';
+    // Check runtime connectivity and read privileges without fetching any instruction data.
+    await withFactoryDatabase(db => db.execute(sql`select 1 from ${instructionVersions} limit 0`));
     await factoryBlobStore();
     return 'allowed';
   } catch {
-    console.warn('Factory access check could not verify storage configuration');
+    console.warn('Factory access check unavailable');
     return 'unavailable';
   }
 }

@@ -1,4 +1,5 @@
 import { GET, HEAD } from '@/app/.well-known/security.txt/route';
+import { SECURITY_EMAIL } from '@kilocode/app-shared/support';
 
 const REQUIRED_FIELDS = [
   'Contact',
@@ -55,7 +56,7 @@ describe('/.well-known/security.txt', () => {
 
     const contacts = fields.get('Contact') ?? [];
     expect(contacts[0]).toBe('https://github.com/Kilo-Org/cloud/security/advisories/new');
-    expect(contacts[1]).toBe('mailto:support@kilo.ai');
+    expect(contacts[1]).toBe(`mailto:${SECURITY_EMAIL}`);
     for (const uri of contacts) {
       expect(uri).toMatch(/^(https:\/\/|mailto:)/);
     }
@@ -70,8 +71,9 @@ describe('/.well-known/security.txt', () => {
     const expires = Date.parse(expiresRaw);
     expect(Number.isNaN(expires)).toBe(false);
     const now = Date.now();
+    const oneMonth = 30 * 24 * 60 * 60 * 1000;
     const oneYear = 365 * 24 * 60 * 60 * 1000;
-    expect(expires).toBeGreaterThan(now);
+    expect(expires).toBeGreaterThan(now + oneMonth);
     expect(expires).toBeLessThanOrEqual(now + oneYear);
   });
 });

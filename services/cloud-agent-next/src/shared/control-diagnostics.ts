@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { cloudAgentSandboxIdSchema } from '@kilocode/session-ingest-contracts';
 import {
   controlPlaneFailureReasonSchema,
   controlPlanePreparationStepSchema,
@@ -147,7 +148,7 @@ export const terminalExecutionPhases = [
   'abort_failed',
 ] as const;
 
-export const controlLogSandboxIdSchema = z.string().regex(/^[A-Za-z0-9._:-]{1,256}$/);
+export const controlLogSandboxIdSchema = cloudAgentSandboxIdSchema;
 export const controlLogAllocationIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 export const controlLogWrapperIdSchema = z.string().uuid();
 const identifier = z.string().regex(/^[A-Za-z0-9_:-]{1,128}$/);

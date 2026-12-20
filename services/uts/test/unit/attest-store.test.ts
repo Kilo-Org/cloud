@@ -1,7 +1,12 @@
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
-import { reservePlayDecode, settleCodeAttestation } from '../../src/attest/statements';
+import {
+  PlayDecodeBudgetExhausted,
+  claimPlayCodeAttestation,
+  reservePlayDecode,
+  settleCodeAttestation,
+} from '../../src/attest/statements';
 import { identityStoreAttestations, type ClaimInput } from '../../src/attest/store';
 import { IdentityStoreError, type IdentityStore, type UtsDb } from '../../src/db/client';
 
@@ -443,5 +448,169 @@ describe('identityStoreAttestations', () => {
     const { calls, store } = fakeStore({ error });
     await expect(identityStoreAttestations(store).claim(claimInput())).rejects.toBe(error);
     expect(calls).toEqual(['transaction', 'statement']);
+  });
+});
+
+describe('claimPlayAttestation', () => {
+  function playStore(responses: (() => Promise<unknown> | unknown)[]) {
+    const calls: string[] = [];
+    const statements: string[] = [];
+    const parameters: unknown[][] = [];
+    const db = {
+      execute: async (query: SQL) => {
+        const compiled = dialect.sqlToQuery(query);
+        calls.push('statement');
+        statements.push(compiled.sql);
+        parameters.push(compiled.params);
+        const next = responses.shift();
+        if (next === undefined) throw new Error('unexpected statement');
+        return await next();
+      },
+    } as unknown as UtsDb;
+    const store = {
+      transaction: async <Result>(work: (tx: UtsDb) => Promise<Result>): Promise<Result> => {
+        calls.push('transaction');
+        try {
+          const result = await work(db);
+          calls.push('commit');
+          return result;
+        } catch (error) {
+          calls.push('rollback');
+          throw error;
+        }
+      },
+      drizzle: async () => {
+        calls.push('drizzle');
+        throw new Error('unexpected drizzle');
+      },
+    } as unknown as IdentityStore;
+    return { calls, statements, parameters, store };
+  }
+
+  const claimedRow = () => ({
+    rowCount: 1,
+    rows: [
+      {
+        outcome: 'claimed',
+        recheck: false,
+        accountId: ACCOUNT,
+        publicKey: null,
+        signCount: null,
+      },
+    ],
+  });
+
+  it('commits the claim and decode reservation in one transaction', async () => {
+    const { calls, statements, parameters, store } = playStore([
+      claimedRow,
+      () => ({ rowCount: 1, rows: [{ reserved: 3 }] }),
+    ]);
+    await expect(
+      identityStoreAttestations(store).claimPlayAttestation(claimInput(), '198.51.100.10')
+    ).resolves.toEqual({ outcome: 'claimed', accountId: ACCOUNT, storedKey: null });
+    expect(calls).toEqual(['transaction', 'statement', 'statement', 'commit']);
+    expect(statements[0]).toMatch(/insert into "uts"\."code_attestations"/i);
+    expect(statements[1]).toMatch(/play_decode_budget/i);
+    expect(statements[1]).toMatch(/network:.*set_masklen/i);
+    expect(parameters[1]).toContain('198.51.100.10');
+    expect(parameters[1]).toContain(24);
+  });
+
+  it('rolls back the claim and answers budget_exhausted when the decode budget is spent', async () => {
+    const { calls, statements, store } = playStore([
+      claimedRow,
+      () => ({ rowCount: 1, rows: [{ reserved: 0 }] }),
+    ]);
+    await expect(
+      identityStoreAttestations(store).claimPlayAttestation(claimInput())
+    ).resolves.toEqual({ outcome: 'budget_exhausted' });
+    expect(calls).toEqual(['transaction', 'statement', 'statement', 'rollback']);
+    expect(statements).toHaveLength(2);
+  });
+
+  it('rolls back the claim and answers budget_exhausted on a partial first-insert race', async () => {
+    const error = new IdentityStoreError('permanent', {
+      sqlState: '22012',
+      constraint: undefined,
+      table: undefined,
+      systemCode: undefined,
+    });
+    const { calls, store } = playStore([
+      claimedRow,
+      () => {
+        throw error;
+      },
+    ]);
+    await expect(
+      identityStoreAttestations(store).claimPlayAttestation(claimInput())
+    ).resolves.toEqual({ outcome: 'budget_exhausted' });
+    expect(calls).toEqual(['transaction', 'statement', 'statement', 'rollback']);
+  });
+
+  it('rolls back and propagates other reservation errors without a compensating release', async () => {
+    const error = new IdentityStoreError('retryable', {
+      sqlState: '40001',
+      constraint: undefined,
+      table: undefined,
+      systemCode: undefined,
+    });
+    const { calls, store } = playStore([
+      claimedRow,
+      () => {
+        throw error;
+      },
+    ]);
+    await expect(identityStoreAttestations(store).claimPlayAttestation(claimInput())).rejects.toBe(
+      error
+    );
+    expect(calls).toEqual(['transaction', 'statement', 'statement', 'rollback']);
+  });
+
+  it('returns a non-claimed outcome without reserving a decode', async () => {
+    const { calls, statements, store } = playStore([
+      () => ({
+        rowCount: 1,
+        rows: [
+          {
+            outcome: 'attested',
+            recheck: false,
+            accountId: null,
+            publicKey: null,
+            signCount: null,
+          },
+        ],
+      }),
+    ]);
+    await expect(
+      identityStoreAttestations(store).claimPlayAttestation(claimInput())
+    ).resolves.toEqual({ outcome: 'attested' });
+    expect(calls).toEqual(['transaction', 'statement', 'commit']);
+    expect(statements).toHaveLength(1);
+  });
+
+  it('throws the rollback sentinel from the statement layer when the budget is spent', async () => {
+    const db = {
+      execute: async (query: SQL) => {
+        const text = dialect.sqlToQuery(query).sql;
+        if (text.includes('with locked_code')) {
+          return {
+            rowCount: 1,
+            rows: [
+              {
+                outcome: 'claimed',
+                recheck: false,
+                accountId: ACCOUNT,
+                publicKey: null,
+                signCount: null,
+              },
+            ],
+          };
+        }
+        return { rowCount: 1, rows: [{ reserved: 0 }] };
+      },
+    } as unknown as UtsDb;
+    await expect(claimPlayCodeAttestation(db, claimInput())).rejects.toBeInstanceOf(
+      PlayDecodeBudgetExhausted
+    );
   });
 });

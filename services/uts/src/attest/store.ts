@@ -10,8 +10,10 @@ import {
 import { countEmailStartPlayDecode } from '../signin/rate-store';
 
 import {
+  PlayDecodeBudgetExhausted,
   advanceAppAttestKey,
   claimCodeAttestation,
+  claimPlayCodeAttestation,
   readAppAttestKey,
   registerAppAttestKey,
   reservePlayDecode,
@@ -47,6 +49,8 @@ export type ClaimResult =
         | 'invalid_grant';
     };
 
+export type ClaimPlayResult = ClaimResult | { outcome: 'budget_exhausted' };
+
 export type SettleInput = {
   environment: UtsEnvironment;
   codeHash: Uint8Array;
@@ -64,6 +68,13 @@ export type AppAttestKey = { publicKey: Uint8Array; signCount: number };
 
 export type AttestationStore = {
   claim(input: ClaimInput): Promise<ClaimResult>;
+  /**
+   * Claims one Play Integrity code exchange and reserves its decode against the account's, its
+   * client network's and the whole exchange's daily budgets in one bounded transaction. The
+   * claim and reservation commit together; a spent budget rolls the claim back and answers
+   * `budget_exhausted`.
+   */
+  claimPlayAttestation(input: ClaimInput, clientIp?: string | null): Promise<ClaimPlayResult>;
   settle(input: SettleInput): Promise<SettleOutcome>;
   /**
    * Reserves one Play Integrity decode of a claimed code exchange against its account's, its
@@ -107,6 +118,14 @@ const ExemptRowSchema = z.object({ outcome: z.literal('exempt') });
 export function identityStoreAttestations(store: IdentityStore): AttestationStore {
   return {
     claim: input => store.transaction(tx => claimCodeAttestation(tx, input)),
+    claimPlayAttestation: async (input, clientIp) => {
+      try {
+        return await store.transaction(tx => claimPlayCodeAttestation(tx, input, clientIp));
+      } catch (error) {
+        if (error instanceof PlayDecodeBudgetExhausted) return { outcome: 'budget_exhausted' };
+        throw error;
+      }
+    },
     settle: input =>
       input.result.kind === 'released'
         ? store.drizzle(db => settleCodeAttestation(db, input))

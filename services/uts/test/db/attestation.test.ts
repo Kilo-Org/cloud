@@ -671,6 +671,55 @@ describe('the Play decode budget of the code exchange (B3-29)', () => {
     ]);
   });
 
+  it('claims and reserves one Play exchange decode in one transaction, rolling the claim back when spent', async () => {
+    await owner.query(`DELETE FROM uts.play_decode_budget WHERE scope = 'project'`);
+    const fixture = await mobileCode();
+    const input = (): ClaimInput => ({
+      codeHash: fixture.codeHash,
+      clientId: 'kilo-mobile',
+      redirectUri: REDIRECT,
+      codeChallenge: fixture.challenge,
+      dpopJkt: fixture.jkt,
+      claimId: randomUUID(),
+      proof: { type: 'play_integrity', keyId: null },
+    });
+    expect(await attestations.claimPlayAttestation(input())).toEqual({
+      outcome: 'claimed',
+      accountId: fixture.accountId,
+      storedKey: null,
+    });
+    expect(await budgetRows(fixture.accountId)).toEqual([
+      { scope: 'account', key: fixture.accountId, decodes: 1, today: true },
+      { scope: 'project', key: 'exchange', decodes: 1, today: true },
+    ]);
+
+    const second = await mobileCode();
+    await setDecodes('project', 'exchange', 5000);
+    try {
+      expect(
+        await attestations.claimPlayAttestation({
+          codeHash: second.codeHash,
+          clientId: 'kilo-mobile',
+          redirectUri: REDIRECT,
+          codeChallenge: second.challenge,
+          dpopJkt: second.jkt,
+          claimId: randomUUID(),
+          proof: { type: 'play_integrity', keyId: null },
+        })
+      ).toEqual({ outcome: 'budget_exhausted' });
+      expect(await claim(second, { type: 'play_integrity', keyId: null })).toEqual({
+        outcome: 'claimed',
+        accountId: second.accountId,
+        storedKey: null,
+      });
+      expect(await budgetRows(second.accountId)).toEqual([
+        { scope: 'project', key: 'exchange', decodes: 5000, today: true },
+      ]);
+    } finally {
+      await owner.query(`DELETE FROM uts.play_decode_budget WHERE scope = 'project'`);
+    }
+  });
+
   it('B3-C3: caps one network at 20 exchange decodes a day across accounts, rolling back the account count', async () => {
     await owner.query(`DELETE FROM uts.play_decode_budget WHERE scope = 'project'`);
     const network = '198.51.100.9';

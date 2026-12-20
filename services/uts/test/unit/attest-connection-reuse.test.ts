@@ -20,6 +20,7 @@ import type {
   AttestationAccess,
   AttestationStore,
   ClaimInput,
+  ClaimPlayResult,
   ClaimResult,
   SettleInput,
   SettleOutcome,
@@ -84,6 +85,10 @@ async function probe(store: IdentityStore, label: string): Promise<void> {
 
 type Handlers = {
   claim?: (input: ClaimInput) => ClaimResult;
+  claimPlayAttestation?: (
+    input: ClaimInput,
+    clientIp?: string | null
+  ) => ClaimPlayResult | Promise<ClaimPlayResult>;
   settle?: (input: SettleInput) => SettleOutcome;
   reservePlayDecode?: (accountId: string, clientIp?: string | null) => boolean | Promise<boolean>;
   appAttestKey?: (keyId: Uint8Array) => AppAttestKey | null;
@@ -112,6 +117,12 @@ function harness(handlers: Handlers): {
         claim: async input => {
           await probe(identityStore, 'claim');
           return handlers.claim === undefined ? unexpected('claim') : handlers.claim(input);
+        },
+        claimPlayAttestation: async (input, clientIp) => {
+          await probe(identityStore, 'claimPlayAttestation');
+          return handlers.claimPlayAttestation === undefined
+            ? unexpected('claimPlayAttestation')
+            : await handlers.claimPlayAttestation(input, clientIp);
         },
         settle: async input => {
           await probe(identityStore, 'settle');
@@ -482,8 +493,11 @@ describe('attestation identity-store connection reuse', () => {
       };
     };
     const { session, access, promises } = harness({
-      claim: () => ({ outcome: 'claimed', accountId: ALLOWED_ACCOUNT, storedKey: null }),
-      reservePlayDecode: () => true,
+      claimPlayAttestation: () => ({
+        outcome: 'claimed',
+        accountId: ALLOWED_ACCOUNT,
+        storedKey: null,
+      }),
       settle: () => 'attested',
     });
     const deps = gateFor(access, session, settingsFor(null), decode);

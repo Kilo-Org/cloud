@@ -264,6 +264,40 @@ export async function claimCodeAttestation(tx: UtsDb, input: ClaimInput): Promis
   }
 }
 
+/**
+ * Thrown inside the claim transaction when the Play decode budget cannot be reserved, so the
+ * bounded transaction rolls back the code claim instead of committing it.
+ */
+export class PlayDecodeBudgetExhausted extends Error {
+  override name = 'PlayDecodeBudgetExhausted';
+  constructor() {
+    super('the daily Play decode budget is exhausted');
+  }
+}
+
+/**
+ * Claims one Play Integrity code exchange and reserves its decode in one bounded transaction:
+ * a non-claimed outcome reserves nothing, and a spent budget or a partial first-insert-of-day
+ * race rolls the claim back so it is never committed.
+ */
+export async function claimPlayCodeAttestation(
+  tx: UtsDb,
+  input: ClaimInput,
+  clientIp?: string | null
+): Promise<ClaimResult> {
+  const claimed = await claimCodeAttestation(tx, input);
+  if (claimed.outcome !== 'claimed') return claimed;
+  let reserved: boolean;
+  try {
+    reserved = await reservePlayDecode(tx, claimed.accountId, clientIp);
+  } catch (error) {
+    if (statementFailure(error)?.sqlState === '22012') throw new PlayDecodeBudgetExhausted();
+    throw error;
+  }
+  if (!reserved) throw new PlayDecodeBudgetExhausted();
+  return claimed;
+}
+
 export async function settleCodeAttestation(tx: UtsDb, input: SettleInput): Promise<SettleOutcome> {
   const { result } = input;
   requireInputs(input.environment, input.codeHash, input.claimId);
@@ -392,9 +426,9 @@ async function countPlayDecode(
  * order (the shared project row first, then the account rows), so a concurrent reservation that
  * does not see a just-committed row in its snapshot still cannot acquire the account row before
  * the project row and deadlock. A first-insert-of-day race that updates only some of the three
- * rows raises SQLSTATE 22012, rolling the partial write back. Only an autocommit caller
- * (store.drizzle) translates that rollback to false; inside an explicit transaction it propagates,
- * so the transaction aborts rather than swallowing it.
+ * rows raises SQLSTATE 22012, rolling the partial write back. An autocommit caller
+ * (store.drizzle) translates that rollback to false; inside an explicit transaction it propagates
+ * to `claimPlayCodeAttestation`, which rolls the claim transaction back as budget exhausted.
  */
 export async function reservePlayDecode(
   tx: UtsDb,

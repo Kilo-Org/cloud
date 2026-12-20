@@ -396,4 +396,35 @@ describe('useOrgGrant active lifecycle', () => {
       expect(latest?.grant).toStrictEqual({ grantId: 'grant-org-1', subject: 'subject-1' });
     });
   });
+
+  it('ignores a reconciliation read that started before authorization completed and later fails', async () => {
+    render(<Probe active organizationId="org-1" />);
+    await waitFor(() => {
+      expect(latest?.state).toBe('missing');
+    });
+
+    const authorization = Promise.withResolvers<UtsOrgSessionStatus>();
+    state.authorize = () => authorization.promise;
+    act(() => {
+      latest?.onAuthorize();
+    });
+    await flush();
+
+    const read = Promise.withResolvers<StoreRecord | undefined>();
+    state.readSession = () => read.promise;
+    await change();
+    await flush();
+    expect(latest?.state).toBe('authorizing');
+
+    authorization.resolve(signedIn('org-1', 'grant-org-1'));
+    await waitFor(() => {
+      expect(latest?.state).toBe('ready');
+      expect(latest?.grant).toStrictEqual({ grantId: 'grant-org-1', subject: 'subject-1' });
+    });
+
+    read.reject(new Error('idb unavailable'));
+    await flush();
+    expect(latest?.state).toBe('ready');
+    expect(latest?.grant).toStrictEqual({ grantId: 'grant-org-1', subject: 'subject-1' });
+  });
 });

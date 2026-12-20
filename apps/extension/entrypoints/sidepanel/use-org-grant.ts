@@ -220,6 +220,7 @@ export const useOrgGrant = (
     }
     checkedKey.current = identityKey;
     operation.current?.abort();
+    reconcileVersion.current++;
     const capture = new AbortController();
     operation.current = capture;
     operationKind.current = 'authorize';
@@ -249,6 +250,7 @@ export const useOrgGrant = (
         if (capture.signal.aborted) {
           return;
         }
+        reconcileVersion.current++;
         if (operation.current === capture) {
           operation.current = null;
           operationKind.current = null;
@@ -270,6 +272,7 @@ export const useOrgGrant = (
         });
       } catch {
         if (!capture.signal.aborted) {
+          reconcileVersion.current++;
           if (operation.current === capture) {
             operation.current = null;
             operationKind.current = null;

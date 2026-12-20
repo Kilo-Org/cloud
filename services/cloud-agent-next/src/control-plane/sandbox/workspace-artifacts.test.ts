@@ -391,7 +391,7 @@ describe('workspace artifact orphan queries', () => {
   });
 
   it('short-circuits committed quota rejections before listing KV or querying orphans', async () => {
-    const { index, sqlite, counters, statements, insertArtifact } = await sqliteFixture();
+    const { index, counters, statements, insertArtifact } = await sqliteFixture();
     for (let position = 0; position < 10; position += 1) {
       insertArtifact({
         path: `bulk/${position}.bin`,

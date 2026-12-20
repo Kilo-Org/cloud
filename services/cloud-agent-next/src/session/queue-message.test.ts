@@ -44,6 +44,7 @@ import {
   type QueueMessageInput,
 } from './queue-message.js';
 import { preflightExistingPromptModel, preflightSessionRuntime } from './model-preflight.js';
+import { RETRYABLE_RESULT_CODES } from '../shared/retryable-result-codes.js';
 
 const metadata = {
   metadataSchemaVersion: 2,
@@ -462,6 +463,17 @@ describe('throwAdmissionError', () => {
       cause: { error: 'SANDBOX_CONNECT_FAILED', retryable: true },
     });
   });
+
+  it.each(RETRYABLE_RESULT_CODES.map(code => [code] as const))(
+    'maps canonical retryable code %s to a retryable SERVICE_UNAVAILABLE',
+    code => {
+      expect(capture({ success: false, code, error: 'transient' })).toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'transient',
+        cause: { error: code, retryable: true },
+      });
+    }
+  );
 });
 
 describe('preflightRuntimeAuthorizationRecovery', () => {

@@ -22,7 +22,9 @@ test('reports every new occurrence, including createHmac, non-PQ ALB, EC agree/s
     KeyGenParameterSpec.Builder(e, PURPOSE_AGREE_KEY).setKeySize(256).build()
     KeyGenParameterSpec.Builder(f, PURPOSE_AGREE_KEY).setKeySize(384).build()
     KeyGenParameterSpec.Builder(g, PURPOSE_SIGN).setSignaturePaddings(SIGNATURE_PADDING_RSA_PSS).setKeySize(2048).build()
-    KeyGenParameterSpec.Builder(h, PURPOSE_SIGN).setSignaturePaddings(SIGNATURE_PADDING_RSA_PSS).setKeySize(3072).build()`;
+    KeyGenParameterSpec.Builder(h, PURPOSE_SIGN).setSignaturePaddings(SIGNATURE_PADDING_RSA_PSS).setKeySize(3072).build()
+    KeyGenParameterSpec.Builder(i, PURPOSE_SIGN).setAlgorithmParameterSpec(RSAKeyGenParameterSpec(2048, F4)).build()
+    KeyGenParameterSpec.Builder(j, PURPOSE_SIGN).setAlgorithmParameterSpec(RSAKeyGenParameterSpec(3072, F4)).build()`;
   assert.deepEqual(violations([['new.ts', source]], ['PQC-031 MD5 new.ts']), [
     'Unwaived MD5 new.ts:1',
     'Unwaived SHA-1 new.ts:2',
@@ -34,6 +36,7 @@ test('reports every new occurrence, including createHmac, non-PQ ALB, EC agree/s
     'Unwaived key-size new.ts:11',
     'Unwaived key-size new.ts:13',
     'Unwaived key-size new.ts:15',
+    'Unwaived key-size new.ts:17',
   ]);
 });
 

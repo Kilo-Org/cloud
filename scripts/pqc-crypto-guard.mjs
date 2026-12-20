@@ -58,7 +58,7 @@ export function violations(files, waivers = baseline) {
         if (name === 'key-size') {
           const [chain] = source
             .slice(match.index + match[0].length)
-            .split(/\.\s*build\s*\(|KeyGenParameterSpec|;/, 1);
+            .split(/\.\s*build\s*\(|\bKeyGenParameterSpec\b|;/, 1);
           if (isCompliantKeyGenChain(chain)) continue;
         }
         const key = `${name} ${path}`;

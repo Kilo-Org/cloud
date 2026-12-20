@@ -6,8 +6,10 @@ import {
   loadLocalAgentEndpoints,
   pruneLocalAgentEndpoints,
   saveLocalAgentEndpoint,
+  storedEndpointSchema,
   touchLocalAgentEndpoint,
 } from './endpoints';
+import { localAgentStoredEndpointSchema } from './pairing';
 import type { LocalAgentStorageArea } from './storage';
 
 const HUB_A = '6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f';
@@ -170,5 +172,57 @@ describe('endpoint storage', () => {
     await expect(loadLocalAgentEndpoints(storage)).resolves.toStrictEqual([
       { hubId: HUB_A, key: KEY, lastConnectedAt: 99, ws: WS_A },
     ]);
+  });
+
+  it('derives the stored schema from the canonical endpoint schema', () => {
+    expect(storedEndpointSchema.shape.hubId).toBe(localAgentStoredEndpointSchema.shape.hubId);
+    expect(storedEndpointSchema.shape.key).toBe(localAgentStoredEndpointSchema.shape.key);
+    expect(storedEndpointSchema.shape.ws).toBe(localAgentStoredEndpointSchema.shape.ws);
+  });
+
+  it('validates persisted endpoints with the canonical schema and strips unknown fields', () => {
+    expect(
+      storedEndpointSchema.parse({
+        hubId: HUB_A,
+        key: KEY,
+        ws: WS_A,
+        extra: 'dropped',
+      })
+    ).toStrictEqual({ hubId: HUB_A, key: KEY, ws: WS_A });
+    expect(
+      storedEndpointSchema.parse({ hubId: HUB_A, key: KEY, lastConnectedAt: 10, ws: WS_A })
+    ).toStrictEqual({ hubId: HUB_A, key: KEY, lastConnectedAt: 10, ws: WS_A });
+
+    expect(storedEndpointSchema.safeParse({ hubId: 'nope', key: KEY, ws: WS_A }).success).toBe(
+      false
+    );
+    expect(storedEndpointSchema.safeParse({ hubId: HUB_A, key: '', ws: WS_A }).success).toBe(false);
+    expect(storedEndpointSchema.safeParse({ hubId: HUB_A, key: KEY, ws: '' }).success).toBe(false);
+    expect(
+      storedEndpointSchema.safeParse({ hubId: HUB_A, key: KEY, lastConnectedAt: 'now', ws: WS_A })
+        .success
+    ).toBe(false);
+  });
+
+  it('strips unknown keys on load and rejects a payload with malformed entries', async () => {
+    const valid = createStorage();
+    valid.items.set(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY, {
+      endpoints: [{ hubId: HUB_A, key: KEY, ws: WS_A, extra: 'dropped' }],
+    });
+
+    await expect(loadLocalAgentEndpoints(valid)).resolves.toStrictEqual([
+      { hubId: HUB_A, key: KEY, ws: WS_A },
+    ]);
+
+    for (const malformed of [
+      { hubId: 'nope', key: KEY, ws: WS_B },
+      { hubId: HUB_B, key: '', ws: WS_B },
+      { hubId: HUB_B, key: KEY, lastConnectedAt: 'now', ws: WS_B },
+    ]) {
+      const storage = createStorage();
+      storage.items.set(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY, { endpoints: [malformed] });
+
+      await expect(loadLocalAgentEndpoints(storage)).resolves.toStrictEqual([]);
+    }
   });
 });

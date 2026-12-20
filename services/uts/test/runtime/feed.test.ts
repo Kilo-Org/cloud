@@ -355,7 +355,9 @@ describe('feed objects', () => {
       const getAlarmSpy = vi.spyOn(state.storage, 'getAlarm').mockResolvedValueOnce(stalePast);
       const setAlarmSpy = vi.spyOn(state.storage, 'setAlarm').mockResolvedValue(undefined);
       try {
-        expect(await instance.publish([grantEntry()], fixtureRpcAuth('feed', 'publish', 1))).toEqual({
+        expect(
+          await instance.publish([grantEntry()], fixtureRpcAuth('feed', 'publish', 1))
+        ).toEqual({
           status: 'stored',
           vouching: false,
         });

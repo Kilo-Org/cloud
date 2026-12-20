@@ -3142,8 +3142,8 @@ describe('bundle delivered key index (B2-M01)', () => {
   it('revalidates cold-isolate rows once across oversized batch splits and honors maxBatches', async () => {
     const stub = getBundleStub(env, config, 'o11y');
     await runInDurableObject(stub, async (_instance, state) => {
-      // Seed 60 rows whose combined JSON exceeds 1 MiB so `relayAudit` must binary-split the batch.
-      const bigPadding = 'x'.repeat(20_000);
+      // Seed 60 rows (~21 KB each, >1 MiB combined) so `relayAudit` must binary-split the batch.
+      const wideSecrets = Array.from({ length: 100 }, (_, k) => `KEY_${k}_${'x'.repeat(200)}:1`);
       const now = Date.now();
       for (let i = 0; i < 60; i += 1) {
         const event = JSON.stringify({
@@ -3158,7 +3158,7 @@ describe('bundle delivered key index (B2-M01)', () => {
             activityId: 2,
             outcome: 'success',
             actor: { kind: 'workload', id: 'o11y' },
-            attributes: { padding: bigPadding },
+            attributes: { secrets: wideSecrets },
           },
         });
         state.storage.sql.exec(
@@ -3181,6 +3181,32 @@ describe('bundle delivered key index (B2-M01)', () => {
         // Binary splitting sent multiple queue messages, yet every row was schema-parsed exactly once.
         expect(sent.length).toBeGreaterThan(1);
         expect(parseSpy).toHaveBeenCalledTimes(60);
+
+        // Seed 505 small rows and verify `maxBatches: 1` caps the run to one 500-row batch.
+        for (let i = 0; i < 505; i += 1) {
+          const small = JSON.stringify({
+            specversion: '1.0',
+            id: crypto.randomUUID(),
+            source: 'kilo:sts:development',
+            type: 'ai.kilo.sts.bundle.delivered',
+            time: new Date(now + 100 + i).toISOString(),
+            datacontenttype: 'application/json',
+            data: {
+              classUid: 6003,
+              activityId: 2,
+              outcome: 'success',
+              actor: { kind: 'workload', id: 'o11y' },
+              attributes: {},
+            },
+          });
+          state.storage.sql.exec(
+            'INSERT INTO audit_event (event, created_at) VALUES (?, ?)',
+            small,
+            now + 100 + i
+          );
+        }
+        expect(await log.relay('sts:development:bundle:o11y', { maxBatches: 1 })).toBe(500);
+        expect(log.unrelayedCount()).toBe(5);
       } finally {
         parseSpy.mockRestore();
       }

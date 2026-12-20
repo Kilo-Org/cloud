@@ -1415,9 +1415,7 @@ export class BundleDO extends DurableObject<Env> {
     // delay/backoff fence should defer future relay attempts.
     const relayAt =
       relaySkippedUntil ??
-      (hasUnrelayed
-        ? now + (relayFailed ? RELAY_RETRY_MS : BUNDLE_RELAY_DRAIN_DELAY_MS)
-        : null);
+      (hasUnrelayed ? now + (relayFailed ? RELAY_RETRY_MS : BUNDLE_RELAY_DRAIN_DELAY_MS) : null);
     const auditPruneAt = !hasUnrelayed ? this.#audit.nextAlarmAt(now, relayFailed) : null;
     const counterPruneAt = counters ? Math.max(now + 1_000, this.#audit.nextPruneAt()) : null;
     // A bounded prune with work left ticks again in a second; that maintenance tick must never

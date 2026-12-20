@@ -15,7 +15,9 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import census_panel
 import modern_panel
+import study
 
 PATCH_LINES = [
     "def leaked_alpha_function_name(argument_one, argument_two):",
@@ -385,6 +387,73 @@ class HostSideContainerAudit(unittest.TestCase):
                 self.audit(container, task)
             self.assertFalse(container.export_called)
             self.assertFalse(container.get_archive_called)
+
+
+class CensusPanelEvidenceValidation(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.out = self.root / "out"
+        base_fields = {"repo": "owner/repo", "base_commit": "abc123", "problem_statement": "fixture", "created_at": "2026-01-01", "image": "fixture/image", "family": "owner/repo"}
+        self.tasks = [{"instance_id": f"fixture__task-{index}", **base_fields} for index in range(2)]
+        self.hashes = {"census_panel.py": "driver-hash"}
+        self.manifest = {"implementation_hashes": self.hashes, "inputs": {"preregistration_sha256": "prereg", "panel_amendment_sha256": "amend"}}
+        self.cfg = {"target_tasks": len(self.tasks), "schema": "census-panel-v1", "dataset": "dataset", "dataset_revision": "rev", "harness_revision": "harness", "seed": 1, "limitations": []}
+        self.progress = {"records": {}}
+        self.panel = {"tasks": [{"instance_id": task["instance_id"], "fixture_sha256": study.digest(task)} for task in self.tasks]}
+        self.validate_calls = []
+        self.candidate_calls = 0
+        for task in self.tasks:
+            study.save(self.out / "licenses" / f"{task['instance_id']}.json", {"instance_id": task["instance_id"]})
+            study.save(self.out / "images" / f"{task['instance_id']}.json", {"digest": "sha256:" + "a" * 64, "id": "image-id"})
+            study.save(self.out / "readiness-tasks" / f"{task['instance_id']}.json", {"ready": True, "fixture_sha256": study.digest(task), "implementation_hashes": self.hashes, "candidates_sha256": study.digest(self.manifest), "evidence": {"task": task["instance_id"]}})
+
+    def fake_check_candidates(self, out):
+        self.candidate_calls += 1
+        return self.manifest, self.cfg, self.tasks
+
+    def fake_load_progress(self, out, manifest, cfg, *args, **kwargs):
+        return self.progress
+
+    def fake_select_ready(self, manifest, records, cfg):
+        return {"complete": True, "instance_ids": [task["instance_id"] for task in self.tasks], "families": []}
+
+    def fake_validate(self, out, task, cfg, **kwargs):
+        self.validate_calls.append((task["instance_id"], kwargs))
+        return {"task": task["instance_id"]}
+
+    def expected_evidence(self, task):
+        path = self.out / "readiness-tasks" / f"{task['instance_id']}.json"
+        return {"task": task["instance_id"], str(path.relative_to(self.out.resolve())): census_panel.file_hash(path)}
+
+    def test_check_panel_validates_candidates_once_and_passes_hashes(self):
+        frozen = {"panel_sha256": study.digest(self.panel), "candidates_sha256": study.digest(self.manifest), "readiness_progress_sha256": study.digest(self.progress), "implementation_hashes": self.hashes, "task_evidence": {task["instance_id"]: self.expected_evidence(task) for task in self.tasks}, **self.manifest["inputs"]}
+        study.save(self.out / "panel.json", self.panel)
+        study.save(self.out / "panel-freeze.json", frozen)
+        study.save(self.out / "evaluator" / "tasks.json", self.tasks)
+        study.save(self.out / "licenses.json", [{"instance_id": task["instance_id"]} for task in self.tasks])
+        with mock.patch.object(census_panel, "check_candidates", side_effect=self.fake_check_candidates), mock.patch.object(census_panel, "load_progress", side_effect=self.fake_load_progress), mock.patch.object(census_panel, "select_ready", side_effect=self.fake_select_ready), mock.patch.object(census_panel, "validate_task_evidence", side_effect=self.fake_validate):
+            panel, tasks = census_panel.check_panel(self.out)
+        self.assertEqual((panel, tasks), (self.panel, self.tasks))
+        self.assertEqual(self.candidate_calls, 1)
+        self.assertEqual([call[0] for call in self.validate_calls], [task["instance_id"] for task in self.tasks])
+        for _, kwargs in self.validate_calls:
+            self.assertEqual(kwargs, {"hashes": self.hashes})
+
+    def test_task_evidence_standalone_still_validates_candidates(self):
+        with mock.patch.object(census_panel, "check_candidates", side_effect=self.fake_check_candidates), mock.patch.object(census_panel, "validate_task_evidence", side_effect=self.fake_validate):
+            evidence = census_panel.task_evidence(self.out, self.tasks[0])
+        self.assertEqual(evidence, self.expected_evidence(self.tasks[0]))
+        self.assertEqual(self.candidate_calls, 1)
+        self.assertEqual(self.validate_calls, [(self.tasks[0]["instance_id"], {"hashes": self.hashes})])
+
+    def test_task_evidence_reuses_prevalidated_context(self):
+        with mock.patch.object(census_panel, "check_candidates", side_effect=self.fake_check_candidates), mock.patch.object(census_panel, "validate_task_evidence", side_effect=self.fake_validate):
+            evidence = census_panel.task_evidence(self.out, self.tasks[0], manifest=self.manifest, cfg=self.cfg, hashes=self.hashes)
+        self.assertEqual(evidence, self.expected_evidence(self.tasks[0]))
+        self.assertEqual(self.candidate_calls, 0)
+        self.assertEqual(self.validate_calls, [(self.tasks[0]["instance_id"], {"hashes": self.hashes})])
 
 
 if __name__ == "__main__":

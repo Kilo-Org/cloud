@@ -15,6 +15,11 @@ import {
   UTS_AUTOMATION_RUNTIME_ADMISSION_SCOPE,
   UTS_BOT_RUNTIME_ISSUE_PATH,
   UTS_BOT_RUNTIME_ISSUE_SCOPE,
+  BOT_WORK_GRANT_AUDIENCE,
+  BotRuntimePurposeSchema,
+  isBotSessionScope,
+  parseBotSessionScope,
+  UtsInstallationTargetSchema,
   type AutomationRepository,
   type AutomationRuntimeSource,
   DISCORD_RUN_STREAM_PATHS,
@@ -47,20 +52,12 @@ import {
   revokeRuntimeDelegation,
 } from './uts/runtime-delegation.js';
 
-const workerAudience = 'cloud-agent-next';
-const platformScopes = {
-  slack: { platform: 'slack', purpose: 'slack-bot' },
-  'github-bot': { platform: 'github', purpose: 'github-bot' },
-  discord: { platform: 'discord', purpose: 'discord-bot' },
-} as const;
-const scopePattern =
-  /^cloud-agent-next:(slack|github-bot|discord)\.(session\.launch|session\.continue)$/;
-const platformScope = z.enum(['slack', 'github-bot', 'discord']);
+const workerAudience = BOT_WORK_GRANT_AUDIENCE;
 const grantClaims = z.object({
   workflow_grant: z.literal(true),
   workflow_root: z.undefined().optional(),
   client_id: z.literal('kilo-web'),
-  target: z.templateLiteral(['installation:', z.uuid()]),
+  target: UtsInstallationTargetSchema,
   act: z.strictObject({ sub: z.literal('web') }),
   req: z.literal('web'),
   sid: z.uuid(),
@@ -72,7 +69,7 @@ const grantBindingSchema = z.strictObject({
   subject: z.string().min(1),
   target: grantClaims.shape.target,
   organizationId: z.uuid().nullable(),
-  purpose: z.enum(['slack-bot', 'github-bot', 'discord-bot']),
+  purpose: BotRuntimePurposeSchema,
 });
 type InstallationGrantBinding = z.infer<typeof grantBindingSchema>;
 export type BotGrantBinding = InstallationGrantBinding | AutomationRuntimeSource;
@@ -129,7 +126,7 @@ function verifierFor(env: Env, audience: string): Verifier<false> {
           aud === KILO_GATEWAY_AUDIENCE
             ? scope === KILO_GATEWAY_INFERENCE_SCOPE
             : aud === workerAudience &&
-              (scopePattern.test(scope) || automationExecutionScope(scope) !== null);
+              (isBotSessionScope(scope) || automationExecutionScope(scope) !== null);
         return known ? { requiresSession: true, patEligible: false } : null;
       },
     },
@@ -195,9 +192,8 @@ export async function verifyBotWorkGrant(
 ): Promise<BotWorkGrant> {
   // An unverified scope only selects the exact verifier policy.
   const scope = readScope(token);
-  const match = scopePattern.exec(scope);
-  const platformClaim = platformScope.safeParse(match?.[1]);
-  if (!platformClaim.success || match?.[2] !== operation) throw botGrantDenied();
+  const parsedScope = parseBotSessionScope(scope);
+  if (parsedScope === null || parsedScope.operation !== operation) throw botGrantDenied();
   const claims = await verifyLaunchClaims(env, token, scope, ctx);
   const launch =
     operation === 'session.launch'
@@ -207,7 +203,7 @@ export async function verifyBotWorkGrant(
   const parsed = grantClaims.safeParse(claims);
   if (!parsed.success) throw botGrantDenied();
   const { sub, sid, org, target } = parsed.data;
-  const { platform, purpose } = platformScopes[platformClaim.data];
+  const { platform, purpose } = parsedScope;
   return {
     ...(launch && {
       launch: {

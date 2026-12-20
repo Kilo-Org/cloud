@@ -1,5 +1,4 @@
-import { constants } from 'fs';
-import { lstat, mkdir, mkdtemp, open, readlink, realpath, rm, writeFile } from 'fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { basename, dirname, join } from 'path';
 import {
@@ -30,13 +29,14 @@ import {
   WorktreeFileCaptureError,
   decodeWorktreeUtf8,
   fileOmissionReason,
+  inspectWorktreeEntry,
   inspectWorktreeFile,
   isBinary,
   lineCount,
   readWorktreeFile,
-  sameFile,
   verifyWorktreeFile,
   withStableWorktreeFile,
+  withStableWorktreeSymlink,
   type FileOmissionReason,
   type WorktreeFileState,
 } from './worktree-file-capture.js';
@@ -152,11 +152,7 @@ async function readUntracked(
   captured?: Map<string, CapturedUntrackedFile>
 ): Promise<WorktreeChangesFile> {
   checkDeadline();
-  const fullPath = join(directory, path);
-  if ((await realpath(dirname(fullPath))) !== dirname(fullPath)) {
-    throw new WorktreeFileCaptureError('unsupported');
-  }
-  const before = await lstat(fullPath);
+  const entry = await inspectWorktreeEntry(directory, path);
   const file: WorktreeChangesFile = {
     path,
     status: 'added',
@@ -167,63 +163,61 @@ async function readUntracked(
     countsComplete: false,
   };
 
-  if (before.isSymbolicLink()) {
-    const target = await readlink(fullPath, { encoding: 'buffer' });
-    budget.remaining -= target.length;
-    if (budget.remaining < 0 || !sameFile(before, await lstat(fullPath))) {
-      throw new Error(CAPTURE_FAILED);
-    }
-    checkDeadline();
-    return { ...file, additions: lineCount(target), countsComplete: true };
-  }
-  if (!before.isFile()) throw new WorktreeFileCaptureError('unsupported');
-  const state = captured ? await inspectWorktreeFile(directory, path) : undefined;
-
-  const handle = await open(
-    fullPath,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
-  );
-  try {
-    if (!sameFile(before, await handle.stat())) throw new Error(CAPTURE_FAILED);
-    const sampleBytes = Math.min(before.size, BINARY_SAMPLE_BYTES);
-    const complete =
-      before.size <= MAX_UNTRACKED_FILE_BYTES &&
-      before.size <= budget.remaining - reservedSampleBytes;
-    const bytes = Buffer.alloc(complete ? before.size : sampleBytes);
-
-    async function readUntil(start: number, end: number): Promise<void> {
-      let offset = start;
-      while (offset < end) {
+  if (entry.kind === 'symlink') {
+    const additions = await withStableWorktreeSymlink(
+      entry.state,
+      checkDeadline,
+      target => {
+        budget.remaining -= target.length;
+        if (budget.remaining < 0) throw new Error(CAPTURE_FAILED);
         checkDeadline();
-        if (end - offset > budget.remaining) throw new Error(CAPTURE_FAILED);
-        const { bytesRead } = await handle.read(bytes, offset, end - offset, offset);
-        if (bytesRead === 0) throw new Error(CAPTURE_FAILED);
-        budget.remaining -= bytesRead;
-        offset += bytesRead;
-      }
-    }
-
-    await readUntil(0, sampleBytes);
-    file.binary = isBinary(bytes.subarray(0, sampleBytes));
-    if (!file.binary && complete) {
-      await readUntil(sampleBytes, bytes.length);
-      file.additions = lineCount(bytes);
-      file.countsComplete = true;
-    }
-    if (!sameFile(before, await handle.stat()) || !sameFile(before, await lstat(fullPath))) {
-      throw new Error(CAPTURE_FAILED);
-    }
-    if (state) {
-      await verifyWorktreeFile(state);
-      if (complete && !file.binary && bytes.length <= MAX_WORKTREE_FILE_BYTES) {
-        captured?.set(path, { bytes, state });
-      }
-    }
-    checkDeadline();
-    return file;
-  } finally {
-    await handle.close();
+        return lineCount(target);
+      },
+      { preVerified: true }
+    );
+    return { ...file, additions, countsComplete: true };
   }
+  const state = entry.state;
+  const before = state.stat;
+  if (!before?.isFile()) throw new WorktreeFileCaptureError('unsupported');
+  const bytes = await withStableWorktreeFile(
+    state,
+    checkDeadline,
+    async handle => {
+      const sampleBytes = Math.min(before.size, BINARY_SAMPLE_BYTES);
+      const complete =
+        before.size <= MAX_UNTRACKED_FILE_BYTES &&
+        before.size <= budget.remaining - reservedSampleBytes;
+      const bytes = Buffer.alloc(complete ? before.size : sampleBytes);
+
+      async function readUntil(start: number, end: number): Promise<void> {
+        let offset = start;
+        while (offset < end) {
+          checkDeadline();
+          if (end - offset > budget.remaining) throw new Error(CAPTURE_FAILED);
+          const { bytesRead } = await handle.read(bytes, offset, end - offset, offset);
+          if (bytesRead === 0) throw new Error(CAPTURE_FAILED);
+          budget.remaining -= bytesRead;
+          offset += bytesRead;
+        }
+      }
+
+      await readUntil(0, sampleBytes);
+      file.binary = isBinary(bytes.subarray(0, sampleBytes));
+      if (!file.binary && complete) {
+        await readUntil(sampleBytes, bytes.length);
+        file.additions = lineCount(bytes);
+        file.countsComplete = true;
+      }
+      return complete && !file.binary && bytes.length <= MAX_WORKTREE_FILE_BYTES
+        ? bytes
+        : undefined;
+    },
+    { preVerified: true }
+  );
+  if (captured && bytes) captured.set(path, { bytes, state });
+  checkDeadline();
+  return file;
 }
 
 export type WorktreeCaptureGitEnvironment = {

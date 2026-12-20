@@ -1,12 +1,27 @@
-import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { collectWorktreeChanges, collectWorktreeSnapshot } from './worktree-changes.js';
-import { restoreWorktreeRecovery } from '../control-plane/worktree-recovery.js';
-import { MAX_WORKTREE_CHANGES_BYTES } from '../../../src/shared/worktree-changes-wire.js';
-import { git as runGit } from '../utils.js';
+
+const originalFs = await import('node:fs/promises');
+const originalRealpath = originalFs.realpath;
+let afterRealpath: ((path: string) => Promise<void> | void) | undefined;
+const fsModule = () => ({
+  ...originalFs,
+  realpath: async (path: string) => {
+    const resolved = await originalRealpath(path);
+    await afterRealpath?.(path);
+    return resolved;
+  },
+});
+await mock.module('fs/promises', fsModule);
+await mock.module('node:fs/promises', fsModule);
+
+const { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } = originalFs;
+const { collectWorktreeChanges, collectWorktreeSnapshot } = await import('./worktree-changes.js');
+const { restoreWorktreeRecovery } = await import('../control-plane/worktree-recovery.js');
+const { MAX_WORKTREE_CHANGES_BYTES } = await import('../../../src/shared/worktree-changes-wire.js');
+const { git: runGit } = await import('../utils.js');
 
 let directory: string;
 const env = {
@@ -337,6 +352,44 @@ describe('scoped worktree capture', () => {
       diff: { status: 'omitted', reason: 'unsupported' },
       content: { status: 'unavailable', reason: 'unsupported' },
     });
+  });
+
+  it('rejects an untracked symlink when its parent directory is swapped for an external symlink', async () => {
+    const root = await originalRealpath(directory);
+    const parent = join(root, 'nested');
+    const outside = await mkdtemp(join(tmpdir(), 'scoped-worktree-outside-'));
+    await mkdir(parent);
+    await symlink('line1\nline2\nline3\n', join(parent, 'link'));
+    await symlink('line1\nline2\nline3\n', join(outside, 'link'));
+
+    let armed = true;
+    afterRealpath = async path => {
+      if (!armed || path !== parent) return;
+      armed = false;
+      await rename(parent, join(root, 'nested-real'));
+      await symlink(outside, parent);
+    };
+    try {
+      const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 });
+      expect(snapshot.summary.files).toContainEqual(
+        expect.objectContaining({
+          path: 'nested/link',
+          scope: 'uncommitted',
+          tracked: false,
+          additions: 0,
+          countsComplete: false,
+        })
+      );
+      expect(
+        snapshot.files.find(file => file.path === 'nested/link' && file.scope === 'uncommitted')
+      ).toMatchObject({
+        diff: { status: 'omitted', reason: 'inconsistent' },
+        content: { status: 'unavailable', reason: 'inconsistent' },
+      });
+    } finally {
+      afterRealpath = undefined;
+      await rm(outside, { recursive: true, force: true });
+    }
   });
 
   it('runs independent read-only git commands concurrently', async () => {

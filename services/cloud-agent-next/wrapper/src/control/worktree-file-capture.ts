@@ -1,7 +1,14 @@
-import { constants, type Stats } from 'fs';
-import { lstat, open, realpath, type FileHandle } from 'fs/promises';
+import { constants, fstatSync, openSync, type Stats } from 'fs';
+import { lstat, open, readlink, realpath, type FileHandle } from 'fs/promises';
 import { dirname, join } from 'path';
 import type { WorktreeFileRecord } from '../../../src/shared/worktree-changes-wire.js';
+import {
+  closePinnedDescriptor,
+  loadLibc,
+  openPinnedDirectoryAt,
+  openPinnedFileAt,
+  pinnedDescriptorPath,
+} from '../control-plane/sandbox-files.js';
 
 export type FileOmissionReason = Extract<
   WorktreeFileRecord['diff'],
@@ -14,12 +21,185 @@ export class WorktreeFileCaptureError extends Error {
   }
 }
 
+type WorktreeParents = Array<{ path: string; stat: Stats | undefined }>;
+
 export type WorktreeFileState = {
+  root: string;
+  segments: string[];
   path: string;
-  parents: Array<{ path: string; stat: Stats | undefined }>;
+  parents: WorktreeParents;
   stat: Stats | undefined;
   deleted: boolean;
 };
+
+export type WorktreeSymlinkState = {
+  root: string;
+  segments: string[];
+  path: string;
+  parents: WorktreeParents;
+  stat: Stats;
+};
+
+export type WorktreeEntryState =
+  | { kind: 'file'; state: WorktreeFileState }
+  | { kind: 'symlink'; state: WorktreeSymlinkState };
+
+function relativeSegments(path: string): string[] {
+  if (path.length === 0 || path.startsWith('/') || path.includes('\0')) {
+    throw new WorktreeFileCaptureError('unsupported');
+  }
+  const segments = path.split('/');
+  if (segments.some(segment => segment === '' || segment === '.' || segment === '..')) {
+    throw new WorktreeFileCaptureError('unsupported');
+  }
+  return segments;
+}
+
+function sameIdentity(recorded: Stats | undefined, actual: Stats): boolean {
+  return (
+    recorded !== undefined &&
+    recorded.dev === actual.dev &&
+    recorded.ino === actual.ino &&
+    recorded.mode === actual.mode
+  );
+}
+
+function openRaceError(error: unknown): unknown {
+  if (
+    error instanceof Error &&
+    'code' in error &&
+    (error.code === 'ENOENT' || error.code === 'ENOTDIR' || error.code === 'ELOOP')
+  ) {
+    return new WorktreeFileCaptureError('inconsistent');
+  }
+  return error;
+}
+
+function recordedParent(
+  state: { root: string; parents: WorktreeParents },
+  path: string
+): Stats | undefined {
+  return state.parents.find(parent => parent.path === path)?.stat;
+}
+
+function pinnedLeafPath(parentFd: number, leaf: string): string {
+  return join(pinnedDescriptorPath(parentFd), leaf);
+}
+
+function openPinnedWorktreeParent(state: {
+  root: string;
+  segments: string[];
+  parents: WorktreeParents;
+}): { fd: number; leaf: string } {
+  if (loadLibc() === null) throw new WorktreeFileCaptureError('capture_failed');
+  let current: number;
+  try {
+    current = openSync(
+      state.root,
+      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
+    );
+  } catch (error) {
+    throw openRaceError(error);
+  }
+  try {
+    if (!sameIdentity(recordedParent(state, state.root), fstatSync(current))) {
+      throw new WorktreeFileCaptureError('inconsistent');
+    }
+    const directorySegments = state.segments.slice(0, -1);
+    for (let index = 0; index < directorySegments.length; index += 1) {
+      const next = openPinnedDirectoryAt(current, directorySegments[index]!);
+      if (next === null) throw new WorktreeFileCaptureError('inconsistent');
+      closePinnedDescriptor(current);
+      current = next;
+      const parentPath = join(state.root, ...state.segments.slice(0, index + 1));
+      if (!sameIdentity(recordedParent(state, parentPath), fstatSync(current))) {
+        throw new WorktreeFileCaptureError('inconsistent');
+      }
+    }
+    const leaf = state.segments[state.segments.length - 1];
+    if (leaf === undefined) throw new WorktreeFileCaptureError('unsupported');
+    return { fd: current, leaf };
+  } catch (error) {
+    closePinnedDescriptor(current);
+    throw error;
+  }
+}
+
+async function withPinnedWorktreeParent<T>(
+  state: { root: string; segments: string[]; parents: WorktreeParents },
+  action: (leafPath: string) => Promise<T>
+): Promise<T> {
+  const { fd, leaf } = openPinnedWorktreeParent(state);
+  try {
+    return await action(pinnedLeafPath(fd, leaf));
+  } finally {
+    closePinnedDescriptor(fd);
+  }
+}
+
+async function statPinnedLeaf(path: string): Promise<Stats> {
+  try {
+    return await lstat(path);
+  } catch (error) {
+    throw openRaceError(error);
+  }
+}
+
+async function openPinnedWorktreeFile(state: WorktreeFileState): Promise<FileHandle> {
+  const { fd: parentFd, leaf } = openPinnedWorktreeParent(state);
+  try {
+    const leafFd = openPinnedFileAt(parentFd, leaf);
+    if (leafFd === null) throw new WorktreeFileCaptureError('inconsistent');
+    try {
+      if (!sameFile(state.stat, fstatSync(leafFd))) {
+        throw new WorktreeFileCaptureError('inconsistent');
+      }
+      return await open(pinnedDescriptorPath(leafFd), constants.O_RDONLY | constants.O_NONBLOCK);
+    } catch (error) {
+      throw openRaceError(error);
+    } finally {
+      closePinnedDescriptor(leafFd);
+    }
+  } finally {
+    closePinnedDescriptor(parentFd);
+  }
+}
+
+async function assertPinnedWorktreeFile(state: WorktreeFileState): Promise<void> {
+  const handle = await openPinnedWorktreeFile(state);
+  try {
+    if (!sameFile(state.stat, await handle.stat())) {
+      throw new WorktreeFileCaptureError('inconsistent');
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
+async function assertPinnedWorktreeSymlink(state: WorktreeSymlinkState): Promise<void> {
+  const actual = await withPinnedWorktreeParent(state, statPinnedLeaf);
+  if (!actual.isSymbolicLink() || !sameFile(state.stat, actual)) {
+    throw new WorktreeFileCaptureError('inconsistent');
+  }
+}
+
+async function readPinnedWorktreeSymlink(state: WorktreeSymlinkState): Promise<Buffer> {
+  return withPinnedWorktreeParent(state, async path => {
+    const before = await statPinnedLeaf(path);
+    if (!before.isSymbolicLink() || !sameFile(state.stat, before)) {
+      throw new WorktreeFileCaptureError('inconsistent');
+    }
+    let target: Buffer;
+    try {
+      target = await readlink(path, { encoding: 'buffer' });
+    } catch (error) {
+      throw openRaceError(error);
+    }
+    const after = await statPinnedLeaf(path);
+    if (!sameFile(before, after)) throw new WorktreeFileCaptureError('inconsistent');
+    return target;
+  });
+}
 
 export function sameFile(before: Stats | undefined, after: Stats | undefined): boolean {
   if (!before || !after) return before === after;
@@ -47,7 +227,7 @@ function isCanonicalAncestor(ancestor: string, deepest: string): boolean {
 }
 
 async function assertCanonicalParents(
-  existing: WorktreeFileState['parents'],
+  existing: WorktreeParents,
   reason: FileOmissionReason
 ): Promise<void> {
   if (existing.length === 0) return;
@@ -59,24 +239,23 @@ async function assertCanonicalParents(
   }
 }
 
-export async function inspectWorktreeFile(
+async function inspectCanonicalParents(
   root: string,
-  path: string,
-  deleted = false
-): Promise<WorktreeFileState> {
-  const parents: WorktreeFileState['parents'] = [];
+  segments: string[] | undefined
+): Promise<{ parents: WorktreeParents; missing: boolean }> {
+  const parents: WorktreeParents = [];
   const parentPaths = [root];
   while (dirname(parentPaths[0]) !== parentPaths[0]) {
     parentPaths.unshift(dirname(parentPaths[0]));
   }
-  if (!deleted) {
+  if (segments) {
     let directory = root;
-    for (const part of path.split('/').slice(0, -1)) {
+    for (const part of segments.slice(0, -1)) {
       directory = join(directory, part);
       parentPaths.push(directory);
     }
   }
-  const existing: WorktreeFileState['parents'] = [];
+  const existing: WorktreeParents = [];
   let missing = false;
   for (const parent of parentPaths) {
     const stat = await statOrMissing(parent);
@@ -89,19 +268,55 @@ export async function inspectWorktreeFile(
     existing.push({ path: parent, stat });
   }
   await assertCanonicalParents(existing, 'unsupported');
-  if (missing) {
-    if (!deleted) throw new WorktreeFileCaptureError('inconsistent');
-    return { path: join(root, path), parents, stat: undefined, deleted };
-  }
-  const fullPath = join(root, path);
-  const stat = deleted ? undefined : await statOrMissing(fullPath);
-  if (!deleted && !stat) throw new WorktreeFileCaptureError('inconsistent');
-  if (stat && !stat.isFile()) throw new WorktreeFileCaptureError('unsupported');
-  return { path: fullPath, parents, stat, deleted };
+  return { parents, missing };
 }
 
-export async function verifyWorktreeFile(state: WorktreeFileState): Promise<void> {
-  const existing: WorktreeFileState['parents'] = [];
+async function inspectWorktreeEntrySegments(
+  root: string,
+  path: string,
+  segments: string[]
+): Promise<WorktreeEntryState> {
+  const { parents, missing } = await inspectCanonicalParents(root, segments);
+  if (missing) throw new WorktreeFileCaptureError('inconsistent');
+  const stat = await withPinnedWorktreeParent({ root, segments, parents }, statPinnedLeaf);
+  const fullPath = join(root, path);
+  if (stat.isFile()) {
+    return {
+      kind: 'file',
+      state: { root, segments, path: fullPath, parents, stat, deleted: false },
+    };
+  }
+  if (stat.isSymbolicLink()) {
+    return { kind: 'symlink', state: { root, segments, path: fullPath, parents, stat } };
+  }
+  throw new WorktreeFileCaptureError('unsupported');
+}
+
+export async function inspectWorktreeEntry(
+  root: string,
+  path: string
+): Promise<WorktreeEntryState> {
+  const segments = relativeSegments(path);
+  return inspectWorktreeEntrySegments(root, path, segments);
+}
+
+export async function inspectWorktreeFile(
+  root: string,
+  path: string,
+  deleted = false
+): Promise<WorktreeFileState> {
+  const segments = relativeSegments(path);
+  if (deleted) {
+    const { parents } = await inspectCanonicalParents(root, undefined);
+    return { root, segments, path: join(root, path), parents, stat: undefined, deleted: true };
+  }
+  const entry = await inspectWorktreeEntrySegments(root, path, segments);
+  if (entry.kind !== 'file') throw new WorktreeFileCaptureError('unsupported');
+  return entry.state;
+}
+
+async function verifyWorktreeParents(state: { parents: WorktreeParents }): Promise<void> {
+  const existing: WorktreeParents = [];
   for (const parent of state.parents) {
     const current = await statOrMissing(parent.path);
     if (
@@ -114,9 +329,19 @@ export async function verifyWorktreeFile(state: WorktreeFileState): Promise<void
     if (parent.stat) existing.push({ path: parent.path, stat: parent.stat });
   }
   await assertCanonicalParents(existing, 'inconsistent');
+}
+
+async function verifyWorktreeSymlink(state: WorktreeSymlinkState): Promise<void> {
+  await verifyWorktreeParents(state);
+  await assertPinnedWorktreeSymlink(state);
+}
+
+export async function verifyWorktreeFile(state: WorktreeFileState): Promise<void> {
+  await verifyWorktreeParents(state);
   if (!state.deleted && !sameFile(state.stat, await statOrMissing(state.path))) {
     throw new WorktreeFileCaptureError('inconsistent');
   }
+  if (!state.deleted && state.stat) await assertPinnedWorktreeFile(state);
 }
 
 export async function withStableWorktreeFile<T>(
@@ -129,22 +354,7 @@ export async function withStableWorktreeFile<T>(
   if (!before?.isFile()) throw new WorktreeFileCaptureError('unsupported');
   remainingTime();
   if (!options?.preVerified) await verifyWorktreeFile(state);
-  let handle: FileHandle;
-  try {
-    handle = await open(
-      state.path,
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
-    );
-  } catch (error) {
-    if (
-      error instanceof Error &&
-      'code' in error &&
-      (error.code === 'ENOENT' || error.code === 'ENOTDIR' || error.code === 'ELOOP')
-    ) {
-      throw new WorktreeFileCaptureError('inconsistent');
-    }
-    throw error;
-  }
+  const handle = await openPinnedWorktreeFile(state);
   try {
     if (!sameFile(before, await handle.stat())) throw new WorktreeFileCaptureError('inconsistent');
     const result = await read(handle);
@@ -155,6 +365,21 @@ export async function withStableWorktreeFile<T>(
   } finally {
     await handle.close();
   }
+}
+
+export async function withStableWorktreeSymlink<T>(
+  state: WorktreeSymlinkState,
+  remainingTime: () => number,
+  read: (target: Buffer) => Promise<T> | T,
+  options?: { preVerified?: boolean }
+): Promise<T> {
+  if (!state.stat.isSymbolicLink()) throw new WorktreeFileCaptureError('unsupported');
+  remainingTime();
+  if (!options?.preVerified) await verifyWorktreeSymlink(state);
+  const target = await readPinnedWorktreeSymlink(state);
+  await verifyWorktreeSymlink(state);
+  remainingTime();
+  return await read(target);
 }
 
 export async function readWorktreeFile(

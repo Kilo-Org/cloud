@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
-import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -141,6 +141,35 @@ describe('worktree file capture', () => {
       ),
       'inconsistent'
     );
+    await expectCaptureError(
+      readWorktreeFile(state, Number.MAX_SAFE_INTEGER, () => 1_000, { preVerified: true }),
+      'inconsistent'
+    );
+  });
+
+  it('never reads through an intermediate-directory symlink swap with preVerified set', async () => {
+    const { root, path } = await nestedFile(1);
+    const outside = join(directory, 'outside');
+    await mkdir(outside);
+    await link(join(root, 'd0', 'file.txt'), join(outside, 'file.txt'));
+    const state = await inspectWorktreeFile(root, path);
+    await rename(join(root, 'd0'), join(root, 'd0-real'));
+    await symlink(outside, join(root, 'd0'));
+
+    let readCalled = false;
+    await expectCaptureError(
+      withStableWorktreeFile(
+        state,
+        () => 1_000,
+        async () => {
+          readCalled = true;
+          return 'read';
+        },
+        { preVerified: true }
+      ),
+      'inconsistent'
+    );
+    expect(readCalled).toBe(false);
     await expectCaptureError(
       readWorktreeFile(state, Number.MAX_SAFE_INTEGER, () => 1_000, { preVerified: true }),
       'inconsistent'

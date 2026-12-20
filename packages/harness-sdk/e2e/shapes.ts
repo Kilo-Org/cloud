@@ -16,7 +16,7 @@
  */
 import { pathToFileURL } from 'node:url';
 import { Effect } from 'effect';
-import type { ApiKind } from '../src/core/catalog.js';
+import { apiKinds, type ApiKind } from '../src/core/catalog.js';
 import type * as SetupModule from './setup.js';
 import { openSession } from '../src/core/run.js';
 import { hitRatio } from '../src/core/usage.js';
@@ -70,7 +70,7 @@ const shouldRetry = (
 
 const run = async (): Promise<void> => {
   const env: Setup = await import('./setup.js');
-  const kinds: readonly ApiKind[] = ['messages', 'responses', 'chat_completions'];
+  const kinds = apiKinds;
 
   /** The model and shape pairings that read the prefix back. The floor is one. */
   const cached: string[] = [];

@@ -11,7 +11,7 @@
  * and build every later request on it.
  */
 import { Effect, Stream } from 'effect';
-import type { ApiKind } from '../src/core/catalog.js';
+import { apiKinds, type ApiKind } from '../src/core/catalog.js';
 import type { StopReason } from '../src/core/model.js';
 import { openSession } from '../src/core/run.js';
 import type { SessionHandle } from '../src/core/handle.js';
@@ -62,7 +62,7 @@ const runShape = async (model: string, kind: ApiKind) => {
   return Effect.runPromise(Effect.result(Effect.scoped(Effect.provide(program, layers))));
 };
 
-const kinds: readonly ApiKind[] = ['messages', 'responses', 'chat_completions'];
+const kinds = apiKinds;
 
 for (const model of models) {
   under(model);

@@ -9,7 +9,6 @@ import {
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { type ProviderAdapter, ProviderCreationError } from '../../sandbox-control/provider.js';
 import { hasLegacyRsaNetworkSecrets } from '../../kms-envelope.js';
-import { NetworkSecretConfigurationError } from '../../network-secrets/errors.js';
 import {
   deleteWorkspaceNetworkSecretGrants,
   replaceWorkspaceNetworkSecretGrants,
@@ -367,11 +366,20 @@ export function prepareCredentialRefusal(facts: {
   credentials: SandboxPrepareCredentials | undefined;
   sessionId: string;
   now: number;
+  kmsBound?: boolean;
 }): Refusal | null {
   const credentials = facts.credentials;
   const secretError = networkSecretProviderError(facts.provider, credentials?.networkSecrets);
   if (secretError !== null)
     return { error: { code: 'invalid_network_secrets', message: secretError, retryable: false } };
+  if (facts.kmsBound && hasLegacyRsaNetworkSecrets(credentials?.networkSecrets))
+    return {
+      error: {
+        code: 'invalid_network_secrets',
+        message: 'Legacy RSA credential envelopes are not accepted for new workspace grants',
+        retryable: false,
+      },
+    };
   if (credentials !== undefined && credentials.sessionId !== facts.sessionId)
     return { fault: 'The preparation credential names another workspace identity' };
   // The bound applies to the network-secret grant alone: a Git token the caller sends is dropped.
@@ -475,6 +483,7 @@ export async function startWorkspacePrepare(
     credentials: supplied,
     sessionId: spec.sessionId,
     now: Date.now(),
+    kmsBound: Boolean(platform.env().KMS_GCP),
   });
   if (credentialRefused !== null) return answerRefusal(platform, workspace, credentialRefused);
   // A repository the sandbox can never be issued a credential for fails before compute starts.
@@ -529,9 +538,6 @@ export async function startWorkspacePrepare(
           now + platform.timers().credentialGrantMs
         );
         if (expiresAt <= now) return { error: PREPARE_CREDENTIAL_EXPIRED };
-        if (platform.env().KMS_GCP && hasLegacyRsaNetworkSecrets(secrets)) {
-          throw new NetworkSecretConfigurationError();
-        }
         // restart_required is thrown inside the transaction, so the new grants roll back.
         try {
           db.transaction(() => {

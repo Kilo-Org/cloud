@@ -23,7 +23,12 @@ import { utsProviderIdForWebProvider } from '@kilocode/web-shared/lib/auth/const
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import { webAccountCopyEnabled } from './account-import-config';
 import { bumpBrowserSessionReadEpoch } from './browser-session-config';
-import { markUtsAccountCopy, webCopySubject } from './account-import-marker';
+import {
+  attachPreparedUtsImportKey,
+  markUtsAccountCopy,
+  prepareUtsImportKey,
+  webCopySubject,
+} from './account-import-marker';
 import type { UtsImportSubject } from './account-import-key';
 import { pushCommittedWebAuthority } from './web-authority-drain';
 import {
@@ -100,10 +105,12 @@ export async function withWebAuthorityWriter<T>(
     bumpBrowserSessionReadEpoch();
     return value;
   }
+  const preparedImportKey = copy ? await prepareUtsImportKey() : undefined;
   const deadline = signal ?? AbortSignal.timeout(30_000);
   for (;;) {
     deadline.throwIfAborted();
     const attempt = await database.transaction(async tx => {
+      if (preparedImportKey) attachPreparedUtsImportKey(tx, preparedImportKey);
       if (fenced) {
         const waitMs = await writerFenceWaitMs(tx);
         if (waitMs > 0) return { kind: 'wait' as const, waitMs };

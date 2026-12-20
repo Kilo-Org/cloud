@@ -8,6 +8,7 @@ import {
 import { pushCommittedWebAuthority } from './web-authority-drain';
 import { waitUntil } from '@vercel/functions';
 import type { db, DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 jest.mock('@vercel/functions', () => ({
   ...jest.requireActual<object>('@vercel/functions'),
@@ -194,6 +195,130 @@ describe('withWebAuthorityWriter', () => {
 
     expect(pushCommittedWebAuthority).not.toHaveBeenCalled();
     expect(waitUntil).not.toHaveBeenCalled();
+  });
+
+  function copyTransactor({ copySubject = true }: { copySubject?: boolean } = {}) {
+    const tx = {
+      execute: jest.fn(async () => ({
+        rowCount: 1,
+        rows: [
+          {
+            operation_id: 'op-1',
+            kind: 'unblock',
+            subject,
+            source_version: 1,
+            deleted: false,
+            copy_subject: copySubject,
+            direct_lifecycle_op: false,
+          },
+        ],
+      })),
+      select: jest.fn(() => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) })),
+      insert: jest.fn(() => ({
+        values: () => ({ onConflictDoUpdate: async () => undefined }),
+      })),
+    };
+    const database = {
+      transaction: async <T>(work: (tx: DrizzleTransaction) => Promise<T>): Promise<T> =>
+        work(tx as unknown as DrizzleTransaction),
+    };
+    return { database: database as unknown as typeof db };
+  }
+
+  function installSecretRead(
+    read: (name: string, inTransaction: () => boolean) => Promise<string>
+  ) {
+    const prior = globalThis.__kilocodeServerSecretRead;
+    let inside = false;
+    const reads: boolean[] = [];
+    installServerSecretRead(
+      Object.assign(
+        async (name: string) => {
+          reads.push(inside);
+          return read(name, () => inside);
+        },
+        { fromSts: () => true }
+      )
+    );
+    return {
+      reads,
+      enterTransaction: () => {
+        inside = true;
+      },
+      leaveTransaction: () => {
+        inside = false;
+      },
+      restore: () => {
+        globalThis.__kilocodeServerSecretRead = prior;
+      },
+    };
+  }
+
+  it('reads the account-import secret once before opening copy-marker transactions', async () => {
+    jest.mocked(pushCommittedWebAuthority).mockResolvedValue(undefined);
+    const secretValue = Buffer.alloc(32, 7).toString('base64');
+    const secret = installSecretRead(async () => secretValue);
+    const { database } = copyTransactor();
+    try {
+      await withWebAuthorityWriter(
+        async tx => {
+          await enqueueUserAuthorities(tx, [event]);
+          await enqueueUserAuthorities(tx, [event]);
+          return 'committed';
+        },
+        {
+          database: {
+            transaction: async <T>(work: (tx: DrizzleTransaction) => Promise<T>) => {
+              secret.enterTransaction();
+              try {
+                return await database.transaction(work);
+              } finally {
+                secret.leaveTransaction();
+              }
+            },
+          } as unknown as typeof db,
+        }
+      );
+    } finally {
+      secret.restore();
+    }
+
+    expect(secret.reads).toEqual([false]);
+  });
+
+  it('defers a pre-transaction secret failure until a copy marker needs the key', async () => {
+    const failure = new Error('secret unavailable');
+    const secret = installSecretRead(async () => {
+      throw failure;
+    });
+    try {
+      const withoutCopy = copyTransactor({ copySubject: false });
+      await expect(
+        withWebAuthorityWriter(
+          async tx => {
+            await enqueueUserAuthorities(tx, [event]);
+            return 'committed';
+          },
+          { database: withoutCopy.database }
+        )
+      ).resolves.toBe('committed');
+      expect(secret.reads).toEqual([false]);
+
+      secret.reads.length = 0;
+      const withCopy = copyTransactor({ copySubject: true });
+      await expect(
+        withWebAuthorityWriter(
+          async tx => {
+            await enqueueUserAuthorities(tx, [event]);
+            return 'committed';
+          },
+          { database: withCopy.database }
+        )
+      ).rejects.toBe(failure);
+      expect(secret.reads).toEqual([false]);
+    } finally {
+      secret.restore();
+    }
   });
 });
 

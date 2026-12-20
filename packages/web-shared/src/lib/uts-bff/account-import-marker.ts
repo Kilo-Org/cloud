@@ -2,9 +2,39 @@ import 'server-only';
 import { sql, type SQLWrapper } from 'drizzle-orm';
 import { uts_account_import_outbox as outbox } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { keyUtsImportSubjects, type UtsImportSubject } from './account-import-key';
+import {
+  keyUtsImportSubjects,
+  keyUtsImportSubjectsWithKey,
+  readUtsImportKey,
+  type UtsImportKey,
+  type UtsImportSubject,
+} from './account-import-key';
 
 const clock = sql`clock_timestamp()`;
+
+/**
+ * The secret-backed import key read before an authority transaction opens, scoped strictly to that
+ * transaction so no request shares it. A failed read is retained and only thrown if the transaction
+ * actually needs to key an unkeyed copy subject.
+ */
+export type PreparedUtsImportKey = { key: UtsImportKey } | { error: unknown };
+
+const preparedImportKeys = new WeakMap<DrizzleTransaction, PreparedUtsImportKey>();
+
+export async function prepareUtsImportKey(): Promise<PreparedUtsImportKey> {
+  try {
+    return { key: await readUtsImportKey() };
+  } catch (error) {
+    return { error };
+  }
+}
+
+export function attachPreparedUtsImportKey(
+  tx: DrizzleTransaction,
+  prepared: PreparedUtsImportKey
+): void {
+  preparedImportKeys.set(tx, prepared);
+}
 
 export function webCopySubject(id: SQLWrapper, isBot: SQLWrapper) {
   return sql`NOT ${isBot} AND NOT starts_with(${id}, 'uts_')
@@ -23,8 +53,15 @@ export async function markUtsAccountCopy(
   const keyByUser = new Map((precomputedKeys ?? []).map(key => [key.user_id, key.subject_key]));
   const missing = versions.map(row => row.subject).filter(subject => !keyByUser.has(subject));
   if (missing.length > 0) {
-    for (const key of await keyUtsImportSubjects(missing))
-      keyByUser.set(key.user_id, key.subject_key);
+    const prepared = preparedImportKeys.get(tx);
+    if (prepared !== undefined) {
+      if ('error' in prepared) throw prepared.error;
+      for (const key of keyUtsImportSubjectsWithKey(prepared.key, missing))
+        keyByUser.set(key.user_id, key.subject_key);
+    } else {
+      for (const key of await keyUtsImportSubjects(missing))
+        keyByUser.set(key.user_id, key.subject_key);
+    }
   }
   const keys = versions.map(row => {
     const subject_key = keyByUser.get(row.subject);

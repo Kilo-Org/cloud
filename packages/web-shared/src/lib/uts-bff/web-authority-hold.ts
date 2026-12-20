@@ -25,7 +25,11 @@ import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { readBoundedAuthorityJson, webAuthorityTransportConfig } from './web-authority-transport';
 import { webAccountCopyEnabled } from './account-import-config';
 import { bumpBrowserSessionReadEpoch } from './browser-session-config';
-import { markUtsAccountCopy } from './account-import-marker';
+import {
+  attachPreparedUtsImportKey,
+  markUtsAccountCopy,
+  prepareUtsImportKey,
+} from './account-import-marker';
 import {
   invalidatesWebAccountCopy,
   webAuthorityEnabled,
@@ -401,7 +405,10 @@ export async function runHeldWebAuthorityMutation<Result>(
       throw new WebAuthorityHoldUnavailable();
     }
   }
+  const copy = webAccountCopyEnabled();
+  const preparedImportKey = copy ? await prepareUtsImportKey() : undefined;
   const committed = await db.transaction(async tx => {
+    if (preparedImportKey) attachPreparedUtsImportKey(tx, preparedImportKey);
     const actual = await mutation.plan(tx);
     if (!actual || mutationDigest(actual) !== request.mutation_digest)
       throw new WebAuthorityHoldUnavailable();
@@ -446,7 +453,6 @@ export async function runHeldWebAuthorityMutation<Result>(
     );
     const sourceVersion = request.predecessor_version + request.effects.length;
     const mailbox = actual.effects.findLast(effect => effect.kind === 'email');
-    const copy = webAccountCopyEnabled();
     await tx
       .update(uts_web_authority_versions)
       .set({

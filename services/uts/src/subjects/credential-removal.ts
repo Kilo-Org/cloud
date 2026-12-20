@@ -1,6 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import { providerSubjectKeys } from '@kilocode/uts-contracts';
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
-import { writeAuditEvent } from '../audit/write';
+import { writeAuditEvent, writeAuditEvents } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import {
   accounts,
@@ -12,6 +13,7 @@ import {
   subjectTombstones,
 } from '../db/schema';
 import type { FeedMode } from '../grants/end';
+import type { FeedEntry } from '../revocation/entries';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { lockSubject } from './authority-locks';
 import {
@@ -32,7 +34,11 @@ import {
   restoreHeldAccount,
   settleAuthorityEffect,
 } from './held-effects';
-import { recordOperation, repeatedOperation } from './operation-receipts';
+import {
+  recordCredentialRemovalOperations,
+  recordOperation,
+  repeatedOperation,
+} from './operation-receipts';
 import { revokeEverything } from './revoke-store';
 import type { CredentialRemovalInput, SyncRow } from './store';
 
@@ -271,4 +277,318 @@ export async function syncCredentialRemoval(
   if (effect.kind === 'held')
     await settleAuthorityEffect(tx, { subject, operationId, effectKind, hold: effect, result });
   return result;
+}
+
+export type MirrorRemovalMethod = {
+  provider: typeof signInMethods.$inferSelect.provider;
+  providerSubject: string;
+  legacyCredentialRef: Buffer;
+};
+
+export type MirrorCredentialRemovalInput = {
+  environment: string;
+  actor: string;
+  subject: string;
+  sourceVersion: number;
+  account: { email: string; imported: boolean; recovery: boolean } | null;
+  requirement: SsoRequirement | null;
+  unmirrored: UnmirroredWorkos;
+  feedMode: FeedMode;
+  methods: readonly MirrorRemovalMethod[];
+  passkeys: readonly { credentialId: Buffer }[];
+  /** Leave the feed read and receipt insert to a caller that still has an operation to apply. */
+  deferReceipts?: boolean;
+};
+
+export type MirrorCredentialRemovalReceipt = { operationId: string; ref: Buffer };
+
+export type MirrorCredentialRemovalResult = {
+  recovery: boolean;
+  feedEntries: FeedEntry[] | undefined;
+  receipts: readonly MirrorCredentialRemovalReceipt[] | undefined;
+};
+
+/**
+ * Mirror reconciliation already holds the subject lock, SSO domain lock, mailbox lock, prepared
+ * authority-hold fence and locked account row. This batches every credential removal into the same
+ * set-based statements as a standalone removal, without repeating those guards per credential.
+ */
+export async function syncMirrorCredentialRemovals(
+  tx: UtsDb,
+  input: MirrorCredentialRemovalInput
+): Promise<MirrorCredentialRemovalResult> {
+  const { subject } = input;
+  if (input.methods.length === 0 && input.passkeys.length === 0)
+    return { recovery: false, feedEntries: undefined, receipts: undefined };
+  if (subject.startsWith('uts_')) rejectAuthorityEffect('22023');
+  for (const passkey of input.passkeys) {
+    if (passkey.credentialId.length < 16 || passkey.credentialId.length > 1023)
+      rejectAuthorityEffect('22023');
+  }
+
+  const m = signInMethods;
+  const k = passkeyCredentials;
+  let deletedMethods: {
+    provider: typeof m.$inferSelect.provider;
+    providerSubject: string;
+    legacyCredentialRef: Buffer | null;
+  }[] = [];
+  let deletedPasskeys = new Set<string>();
+  if (input.account?.imported) {
+    if (input.methods.length !== 0) {
+      const matches = input.methods.map(row =>
+        or(
+          and(
+            isNull(m.legacyCredentialRef),
+            eq(m.provider, row.provider),
+            inArray(m.providerSubject, providerSubjectKeys(row.provider, row.providerSubject))
+          ),
+          eq(m.legacyCredentialRef, row.legacyCredentialRef)
+        )
+      );
+      deletedMethods = await tx
+        .delete(m)
+        .where(and(eq(m.accountId, subject), or(...matches)))
+        .returning({
+          provider: m.provider,
+          providerSubject: m.providerSubject,
+          legacyCredentialRef: m.legacyCredentialRef,
+        });
+    }
+    if (input.passkeys.length !== 0) {
+      const removed = await tx
+        .delete(k)
+        .where(
+          and(
+            eq(k.accountId, subject),
+            inArray(
+              k.credentialId,
+              input.passkeys.map(row => row.credentialId)
+            )
+          )
+        )
+        .returning({ credentialId: k.credentialId });
+      deletedPasskeys = new Set(removed.map(row => row.credentialId.toString('hex')));
+    }
+  }
+
+  // Attribute each deleted row once to the first sequential removal whose predicate matched it, so
+  // overlapping legacy aliases keep their original effective_ref attribution in RETURNING order.
+  const methodDeletes = input.methods.map(() => [] as typeof deletedMethods);
+  const refOwners = new Map<string, number>();
+  const aliasOwners = new Map<string, number>();
+  for (const [index, row] of input.methods.entries()) {
+    const refKey = row.legacyCredentialRef.toString('hex');
+    if (!refOwners.has(refKey)) refOwners.set(refKey, index);
+    for (const alias of providerSubjectKeys(row.provider, row.providerSubject)) {
+      const aliasKey = `${row.provider}\0${alias}`;
+      if (!aliasOwners.has(aliasKey)) aliasOwners.set(aliasKey, index);
+    }
+  }
+  for (const candidate of deletedMethods) {
+    const owner =
+      candidate.legacyCredentialRef !== null
+        ? refOwners.get(candidate.legacyCredentialRef.toString('hex'))
+        : aliasOwners.get(`${candidate.provider}\0${candidate.providerSubject}`);
+    if (owner !== undefined) methodDeletes[owner]?.push(candidate);
+  }
+  const passkeyDeletes: boolean[] = [];
+  for (const passkey of input.passkeys) {
+    passkeyDeletes.push(deletedPasskeys.delete(passkey.credentialId.toString('hex')));
+  }
+
+  const removals: {
+    operationId: string;
+    method: string;
+    ref: Buffer;
+    effectiveRef: Buffer | null;
+    legacyClass: string | null;
+    removed: boolean;
+  }[] = [];
+  for (const [index, row] of input.methods.entries()) {
+    let effectiveRef: Buffer | null = null;
+    let removed = false;
+    for (const identity of methodDeletes[index] ?? []) {
+      const removedRef = identityRef(identity.provider, identity.providerSubject);
+      if (effectiveRef === null || !removedRef.equals(row.legacyCredentialRef))
+        effectiveRef = removedRef;
+      removed = true;
+    }
+    removals.push({
+      operationId: randomUUID(),
+      method: row.provider,
+      ref: row.legacyCredentialRef,
+      effectiveRef,
+      legacyClass: input.account ? null : row.provider === 'workos' ? 'sso' : null,
+      removed,
+    });
+  }
+  for (const [index, passkey] of input.passkeys.entries()) {
+    removals.push({
+      operationId: randomUUID(),
+      method: 'passkey',
+      ref: passkeyRef(passkey.credentialId),
+      effectiveRef: null,
+      legacyClass: input.account ? null : 'passkey',
+      removed: passkeyDeletes[index] ?? false,
+    });
+  }
+
+  const fences = new Map<
+    string,
+    { targetRef: Buffer; effectiveRef: Buffer | null; legacyClass: string | null }
+  >();
+  for (const removal of removals) {
+    const key = removal.ref.toString('hex');
+    const existing = fences.get(key);
+    if (existing === undefined) {
+      fences.set(key, {
+        targetRef: removal.ref,
+        effectiveRef: removal.effectiveRef,
+        legacyClass: removal.legacyClass,
+      });
+    } else {
+      if (existing.effectiveRef === null && removal.effectiveRef !== null)
+        existing.effectiveRef = removal.effectiveRef;
+      if (existing.legacyClass === null && removal.legacyClass !== null)
+        existing.legacyClass = removal.legacyClass;
+    }
+  }
+  if (fences.size !== 0) {
+    const f = credentialRemovalFences;
+    await tx.execute(sql`
+      INSERT INTO ${f} (subject, target_ref, effective_ref, source_version, legacy_class)
+      VALUES ${sql.join(
+        [...fences.values()].map(
+          fence =>
+            sql`(${subject}, ${fence.targetRef}, ${fence.effectiveRef}, ${input.sourceVersion}, ${fence.legacyClass})`
+        ),
+        sql`, `
+      )}
+      ON CONFLICT (subject, target_ref) DO UPDATE SET
+        source_version = greatest(${f.sourceVersion}, excluded.source_version),
+        effective_ref = coalesce(${f.effectiveRef}, excluded.effective_ref),
+        legacy_class = coalesce(${f.legacyClass}, excluded.legacy_class)
+    `);
+  }
+
+  const accountRecovery = input.account?.recovery === true;
+  let quarantine = false;
+  let remaining: Awaited<ReturnType<typeof remainingMethods>> | null = null;
+  if (input.account?.imported && !accountRecovery) {
+    if (input.requirement === null) throw remainingAuthorityUnavailable();
+    remaining = await remainingMethods(
+      tx,
+      subject,
+      input.account.email,
+      input.requirement,
+      input.unmirrored
+    );
+    quarantine = !remaining.usable;
+  }
+  const anyRemoved = removals.some(removal => removal.removed);
+  if (quarantine)
+    await containCredentialRecovery(
+      tx,
+      subject,
+      'credential_change',
+      input.environment,
+      input.feedMode
+    );
+  else if (anyRemoved)
+    await revokeEverything(
+      tx,
+      subject,
+      'credential_change',
+      70,
+      { environment: input.environment, auditPats: true },
+      input.feedMode
+    );
+
+  const auditTargets: (typeof removals)[number][] = [];
+  const audits: Parameters<typeof writeAuditEvents>[1][number][] = [];
+  for (const removal of removals) {
+    if (!removal.removed && !quarantine && input.account) continue;
+    auditTargets.push(removal);
+    audits.push({
+      environment: input.environment,
+      accountId: subject,
+      type: 'ai.kilo.uts.credential_removal.synced',
+      actor: { kind: 'workload', id: 'web' },
+      outcome: 'success',
+      classUid: 3001,
+      activityId: 99,
+      attributes: {
+        operationId: removal.operationId,
+        requestedBy: input.actor,
+        sourceVersion: input.sourceVersion,
+        method: removal.method,
+        removed: removal.removed,
+        recoveryRequired: quarantine,
+        strongestClassLost:
+          removal.method === 'workos' && remaining?.ssoRequired === true && !remaining.sso
+            ? 'sso'
+            : null,
+        downgradeAssurance: 'not_attested',
+      },
+    });
+  }
+  if (audits.length !== 0) {
+    const eventIds = await writeAuditEvents(tx, audits);
+    const noticesToWrite = auditTargets.flatMap((removal, index) => {
+      const eventId = eventIds[index];
+      return removal.removed && eventId !== undefined ? [{ removal, eventId }] : [];
+    });
+    if (noticesToWrite.length !== 0)
+      await tx.execute(sql`
+        INSERT INTO ${notices} (account_id, kind, details, audit_event_id)
+        VALUES ${sql.join(
+          noticesToWrite.map(
+            ({ removal, eventId }) =>
+              sql`(${subject}, 'sign_in_method_changed', ${JSON.stringify({ method: removal.method, change: 'removed' })}::jsonb, ${eventId})`
+          ),
+          sql`, `
+        )}
+      `);
+  }
+
+  const recoveryRequired = accountRecovery || quarantine;
+  if (input.deferReceipts) {
+    return {
+      recovery: recoveryRequired,
+      feedEntries: undefined,
+      receipts: removals.map(({ operationId, ref }) => ({ operationId, ref })),
+    };
+  }
+  const feedEntries = await feedEntriesOfTransaction(tx);
+  await recordCredentialRemovalOperations(tx, {
+    operation,
+    target: subject,
+    sourceVersion: input.sourceVersion,
+    feedEntries,
+    recoveryRequired,
+    removals,
+  });
+  return { recovery: recoveryRequired, feedEntries, receipts: undefined };
+}
+
+/** Records receipts deferred by `syncMirrorCredentialRemovals` with the reconciliation's feed read. */
+export async function recordMirrorCredentialRemovalReceipts(
+  tx: UtsDb,
+  input: {
+    subject: string;
+    sourceVersion: number;
+    feedEntries: readonly FeedEntry[];
+    recovery: boolean;
+    receipts: readonly MirrorCredentialRemovalReceipt[];
+  }
+): Promise<void> {
+  await recordCredentialRemovalOperations(tx, {
+    operation,
+    target: input.subject,
+    sourceVersion: input.sourceVersion,
+    feedEntries: input.feedEntries,
+    recoveryRequired: input.recovery,
+    removals: input.receipts,
+  });
 }

@@ -6,6 +6,16 @@ import { verifiedFeedEntries } from '../revocation/store';
 
 type Operation = (typeof subjectOperations.$inferSelect)['operation'];
 
+function storedFeedEntries(feedEntries: readonly FeedEntry[]) {
+  return feedEntries.map(entry => ({
+    kind: entry.kind,
+    id: entry.id,
+    revoked_before: entry.revokedBefore,
+    revoked_at: entry.revokedAt,
+    expires_at: entry.expiresAt,
+  }));
+}
+
 export async function repeatedOperation(
   tx: UtsDb,
   operationId: string,
@@ -48,13 +58,7 @@ export async function recordOperation(
   feedEntries: readonly FeedEntry[],
   credential?: { ref?: Buffer; recoveryRequired: boolean; requestDigest?: Buffer }
 ): Promise<void> {
-  const storedEntries = feedEntries.map(entry => ({
-    kind: entry.kind,
-    id: entry.id,
-    revoked_before: entry.revokedBefore,
-    revoked_at: entry.revokedAt,
-    expires_at: entry.expiresAt,
-  }));
+  const storedEntries = storedFeedEntries(feedEntries);
   // The column is named only when written: the import role holds no grant on it.
   const digest = credential?.requestDigest;
   await tx.execute(sql`
@@ -62,5 +66,36 @@ export async function recordOperation(
       expires_at, credential_target_ref, credential_recovery_required${digest ? sql`, request_digest` : sql``})
     VALUES (${operationId}, ${operation}, ${target}, ${sourceVersion}, ${JSON.stringify(storedEntries)}::jsonb,
       now() + interval '7 days', ${credential?.ref ?? null}, ${credential?.recoveryRequired ?? false}${digest ? sql`, ${digest}` : sql``})
+  `);
+}
+
+/**
+ * Records mirror credential-removal receipts in one fixed-bind statement regardless of how many
+ * credentials were removed. The shared feed entries are passed once instead of per receipt, and
+ * the request digest column is omitted for import-role compatibility.
+ */
+export async function recordCredentialRemovalOperations(
+  tx: UtsDb,
+  input: {
+    operation: Operation;
+    target: string;
+    sourceVersion: number;
+    feedEntries: readonly FeedEntry[];
+    recoveryRequired: boolean;
+    removals: readonly { operationId: string; ref: Buffer }[];
+  }
+): Promise<void> {
+  if (input.removals.length === 0) return;
+  const feedEntries = JSON.stringify(storedFeedEntries(input.feedEntries));
+  await tx.execute(sql`
+    INSERT INTO ${subjectOperations} (operation_id, operation, target, source_version, feed_entries,
+      expires_at, credential_target_ref, credential_recovery_required)
+    SELECT incoming.operation_id, ${input.operation}, ${input.target}, ${input.sourceVersion},
+      ${feedEntries}::jsonb, now() + interval '7 days',
+      decode(incoming.credential_target_ref, 'hex'), ${input.recoveryRequired}
+    FROM unnest(
+      ${sql.param(input.removals.map(row => row.operationId))}::uuid[],
+      ${sql.param(input.removals.map(row => row.ref.toString('hex')))}::text[]
+    ) AS incoming (operation_id, credential_target_ref)
   `);
 }

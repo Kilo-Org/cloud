@@ -44,7 +44,10 @@ import {
   type SsoRequirement,
   type UnmirroredWorkos,
 } from './credential-authority';
-import { syncCredentialRemoval } from './credential-removal';
+import {
+  recordMirrorCredentialRemovalReceipts,
+  syncMirrorCredentialRemovals,
+} from './credential-removal';
 import { rejectAuthorityEffect } from './held-effects';
 import { applySubjectOperation, revokeForMirrorNarrowing } from './revoke-store';
 
@@ -330,8 +333,9 @@ export async function reconcileWebAccount(
       .values({ subject, ...values })
       .onConflictDoUpdate({ target: w.subject, set: values });
   };
+  let removalFeedEntries: FeedEntry[] | undefined;
   const save = async (): Promise<MirrorImportRow> => {
-    const feedEntries = await feedEntriesOfTransaction(tx);
+    const feedEntries = removalFeedEntries ?? (await feedEntriesOfTransaction(tx));
     if (!(mirrorMarkedEmpty && feedEntries.length === 0)) await mark(feedEntries);
     return { outcome: 'imported', feedEntries };
   };
@@ -551,11 +555,19 @@ export async function reconcileWebAccount(
     narrowed: boolean;
   }> = [];
   const adoptMethods = async () => {
-    for (const adoption of adoptions) {
-      await tx
-        .update(m)
-        .set({ legacyCredentialRef: adoption.ref, verifiedEmail: adoption.email })
-        .where(eq(m.id, adoption.id));
+    if (adoptions.length !== 0) {
+      await tx.execute(sql`
+        UPDATE ${m} AS method
+        SET legacy_credential_ref = decode(incoming.legacy_credential_ref, 'hex'),
+          verified_email = incoming.verified_email
+        FROM unnest(
+          ${sql.param(adoptions.map(row => row.id))}::uuid[],
+          ${sql.param(adoptions.map(row => row.ref.toString('hex')))}::text[],
+          ${sql.param(adoptions.map(row => row.email))}::text[]
+        ) AS incoming (id, legacy_credential_ref, verified_email)
+        WHERE method.id = incoming.id
+          AND method.account_id = ${subject}
+      `);
     }
     await recordImportReceipts(tx, subject, adoptions);
   };
@@ -704,6 +716,11 @@ export async function reconcileWebAccount(
   await adoptMethods();
   const updatedMethods: { provider: typeof m.$inferSelect.provider; providerSubject: string }[] =
     [];
+  const refreshedMethods: {
+    id: string;
+    verifiedEmail: string | null;
+    workosConnectionId: string | null;
+  }[] = [];
   for (const row of methods) {
     const key = methodKey(row.provider, row.providerSubject);
     const desired = wantedMethods.get(key);
@@ -712,16 +729,28 @@ export async function reconcileWebAccount(
       row.workosConnectionId !== desired.workosConnectionId ||
       row.verifiedEmail !== desired.verifiedEmail
     ) {
-      await tx
-        .update(m)
-        .set({
-          verifiedEmail: desired.verifiedEmail,
-          workosConnectionId: desired.workosConnectionId,
-        })
-        .where(eq(m.id, row.id));
+      refreshedMethods.push({
+        id: row.id,
+        verifiedEmail: desired.verifiedEmail,
+        workosConnectionId: desired.workosConnectionId,
+      });
       updatedMethods.push(desired);
     }
     wantedMethods.delete(key);
+  }
+  if (refreshedMethods.length !== 0) {
+    await tx.execute(sql`
+      UPDATE ${m} AS method
+      SET verified_email = incoming.verified_email,
+        workos_connection_id = incoming.workos_connection_id
+      FROM unnest(
+        ${sql.param(refreshedMethods.map(row => row.id))}::uuid[],
+        ${sql.param(refreshedMethods.map(row => row.verifiedEmail))}::text[],
+        ${sql.param(refreshedMethods.map(row => row.workosConnectionId))}::text[]
+      ) AS incoming (id, verified_email, workos_connection_id)
+      WHERE method.id = incoming.id
+        AND method.account_id = ${subject}
+    `);
   }
   const retainedKeys: { id: string; name: string; signCount: string }[] = [];
   for (const row of keys) {
@@ -768,63 +797,56 @@ export async function reconcileWebAccount(
       .set({ credentialImportVersion: version, updatedAt: now })
       .where(eq(a.id, subject));
   }
-  let recovery = false;
-  for (const row of removeMethods) {
-    const result = await syncCredentialRemoval(
-      tx,
-      {
-        workload: 'web',
-        environment,
-        mirrorReconciliation: true,
-        request: {
-          operation_id: randomUUID(),
-          subject,
-          actor: operation.actor,
-          source_version: sourceVersion,
-          credential: {
-            kind: 'identity',
-            provider: row.provider,
-            provider_subject: row.providerSubject,
-          },
-          assurance: { kind: 'not_attested' },
-        },
-      },
-      row.legacyCredentialRef ?? undefined,
-      requirement,
-      authority.unmirrored,
-      mirrorFeedMode
-    );
-    if (result.outcome === 'refused') recovery = true;
-  }
-  for (const row of removeKeys) {
-    const result = await syncCredentialRemoval(
-      tx,
-      {
-        workload: 'web',
-        environment,
-        mirrorReconciliation: true,
-        request: {
-          operation_id: randomUUID(),
-          subject,
-          actor: operation.actor,
-          source_version: sourceVersion,
-          credential: { kind: 'passkey', credential_id: row.credentialId.toString('base64url') },
-          assurance: { kind: 'not_attested' },
-        },
-      },
-      undefined,
-      requirement,
-      authority.unmirrored,
-      mirrorFeedMode
-    );
-    if (result.outcome === 'refused') recovery = true;
-  }
-  if (unblockDeferred !== null && !recovery) {
-    const result = await applySubjectOperation(tx, unblockDeferred, mirrorFeedMode);
-    // Past the early wait check this can only race the boundary: roll the whole snapshot
-    // back (a committed receipt would poison the replay) and let the caller retry it.
-    if (result.outcome === 'retry_later') rejectAuthorityEffect('40001');
-    if (result.outcome === 'refused') return conflict;
+  const removalResult = await syncMirrorCredentialRemovals(tx, {
+    environment,
+    actor: operation.actor,
+    subject,
+    sourceVersion,
+    account: account
+      ? {
+          email: account.primaryEmail,
+          imported: account.importedAt !== null,
+          recovery: account.credentialRecoveryRequired,
+        }
+      : null,
+    requirement,
+    unmirrored: authority.unmirrored,
+    feedMode: mirrorFeedMode,
+    methods: removeMethods.flatMap(row =>
+      row.legacyCredentialRef === null
+        ? []
+        : [
+            {
+              provider: row.provider,
+              providerSubject: row.providerSubject,
+              legacyCredentialRef: row.legacyCredentialRef,
+            },
+          ]
+    ),
+    passkeys: removeKeys.map(row => ({ credentialId: row.credentialId })),
+    deferReceipts: unblockDeferred !== null,
+  });
+  const recovery = removalResult.recovery;
+  removalFeedEntries = removalResult.feedEntries;
+  if (unblockDeferred !== null) {
+    if (!recovery) {
+      const result = await applySubjectOperation(tx, unblockDeferred, mirrorFeedMode);
+      // Past the early wait check this can only race the boundary: roll the whole snapshot
+      // back (a committed receipt would poison the replay) and let the caller retry it.
+      if (result.outcome === 'retry_later') rejectAuthorityEffect('40001');
+      if (result.outcome === 'refused') return conflict;
+      removalFeedEntries = result.feedEntries;
+    } else {
+      removalFeedEntries = await feedEntriesOfTransaction(tx);
+    }
+    if (removalResult.receipts !== undefined && removalResult.receipts.length !== 0)
+      await recordMirrorCredentialRemovalReceipts(tx, {
+        subject,
+        sourceVersion,
+        feedEntries: removalFeedEntries,
+        recovery,
+        receipts: removalResult.receipts,
+      });
   }
   await writeAuditEvent(tx, {
     environment,
@@ -843,7 +865,7 @@ export async function reconcileWebAccount(
     },
   });
   if (recovery) {
-    const feedEntries = await feedEntriesOfTransaction(tx);
+    const feedEntries = removalFeedEntries ?? (await feedEntriesOfTransaction(tx));
     if (!(mirrorMarkedEmpty && feedEntries.length === 0)) await mark(feedEntries);
     return { ...refuse('credential_recovery_required'), feedEntries };
   }

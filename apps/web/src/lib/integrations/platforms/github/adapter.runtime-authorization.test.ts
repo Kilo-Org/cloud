@@ -2,11 +2,26 @@ const mockAuthorize = jest.fn();
 const mockAuth = jest.fn();
 const mockPermission = jest.fn();
 const mockRepository = jest.fn();
+const mockIssueCreateComment = jest.fn();
+const mockIssueUpdateComment = jest.fn();
+const mockListComments = jest.fn();
+const mockReactionCreateForIssue = jest.fn();
+const mockChecksUpdate = jest.fn();
+const mockGetComment = jest.fn();
 
 jest.mock('@octokit/auth-app', () => ({ createAppAuth: jest.fn(() => mockAuth) }));
 jest.mock('@octokit/rest', () => ({
   Octokit: jest.fn(() => ({
     repos: { getCollaboratorPermissionLevel: mockPermission, get: mockRepository },
+    issues: {
+      createComment: mockIssueCreateComment,
+      updateComment: mockIssueUpdateComment,
+      listComments: mockListComments,
+      getComment: mockGetComment,
+    },
+    reactions: { createForIssue: mockReactionCreateForIssue },
+    checks: { update: mockChecksUpdate },
+    rest: { issues: { getComment: mockGetComment } },
   })),
 }));
 jest.mock('./app-selector', () => ({ getGitHubAppCredentials: jest.fn() }));
@@ -17,10 +32,17 @@ jest.mock('../../github/runtime-authorization', () => ({
 
 import { getGitHubAppCredentials } from './app-selector';
 import {
+  addReactionToPR,
+  createGitHubInstallationClientScope,
+  createPRComment,
+  findKiloReviewComment,
   generateGitHubInstallationToken,
   getCollaboratorPermissionLevel,
   GitHubCredentialRejectionError,
   GitHubRateLimitError,
+  hasPRCommentWithMarker,
+  updateCheckRun,
+  updateKiloReviewComment,
   verifyGitHubInstallationRepository,
 } from './adapter';
 import { GitHubRuntimeAuthorizationError } from '../../github/runtime-authorization';
@@ -37,6 +59,76 @@ describe('GitHub installation authorization', () => {
       expiresAt: '2099-01-01T00:00:00.000Z',
     });
     mockPermission.mockResolvedValue({ data: { permission: 'write' } });
+    mockIssueCreateComment.mockResolvedValue({ data: {} });
+    mockIssueUpdateComment.mockResolvedValue({ data: {} });
+    mockListComments.mockResolvedValue({ headers: {}, data: [] });
+    mockReactionCreateForIssue.mockResolvedValue({ data: {} });
+    mockChecksUpdate.mockResolvedValue({ data: {} });
+  });
+
+  it('mints one installation client per request scope across mixed GitHub operations', async () => {
+    const scope = createGitHubInstallationClientScope();
+
+    await addReactionToPR('installation-1', 'acme', 'widgets', 7, 'eyes', 'standard', scope);
+    await createPRComment('installation-1', 'acme', 'widgets', 7, 'comment', 'standard', scope);
+    await expect(
+      hasPRCommentWithMarker('installation-1', 'acme', 'widgets', 7, 'marker', 'standard', scope)
+    ).resolves.toBe(false);
+    await findKiloReviewComment('installation-1', 'acme', 'widgets', 7, 'standard', scope);
+    await updateKiloReviewComment(
+      'installation-1',
+      'acme',
+      'widgets',
+      7,
+      'updated',
+      'standard',
+      scope
+    );
+    await updateCheckRun(
+      'installation-1',
+      'acme',
+      'widgets',
+      7,
+      { status: 'completed', conclusion: 'success' },
+      'standard',
+      scope
+    );
+
+    expect(mockAuthorize).toHaveBeenCalledTimes(1);
+    expect(mockAuth).toHaveBeenCalledTimes(1);
+    expect(mockReactionCreateForIssue).toHaveBeenCalledTimes(1);
+    expect(mockIssueCreateComment).toHaveBeenCalledTimes(1);
+    expect(mockListComments).toHaveBeenCalledTimes(2);
+    expect(mockIssueUpdateComment).toHaveBeenCalledTimes(1);
+    expect(mockChecksUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it('mints separately for two requests with their own scopes', async () => {
+    const firstScope = createGitHubInstallationClientScope();
+    const secondScope = createGitHubInstallationClientScope();
+
+    await createPRComment('installation-1', 'acme', 'widgets', 7, 'first', 'standard', firstScope);
+    await addReactionToPR('installation-1', 'acme', 'widgets', 7, 'eyes', 'standard', secondScope);
+
+    expect(mockAuthorize).toHaveBeenCalledTimes(2);
+    expect(mockAuth).toHaveBeenCalledTimes(2);
+  });
+
+  it('retains an authorization denial for every later effect in the same request scope', async () => {
+    mockAuthorize.mockRejectedValueOnce(
+      new Error('GitHub installation is unavailable for runtime use')
+    );
+    const scope = createGitHubInstallationClientScope();
+
+    await expect(
+      createPRComment('installation-1', 'acme', 'widgets', 7, 'comment', 'standard', scope)
+    ).rejects.toThrow('GitHub installation is unavailable for runtime use');
+    await expect(
+      addReactionToPR('installation-1', 'acme', 'widgets', 7, 'eyes', 'standard', scope)
+    ).rejects.toThrow('GitHub installation is unavailable for runtime use');
+
+    expect(mockAuthorize).toHaveBeenCalledTimes(1);
+    expect(mockAuth).not.toHaveBeenCalled();
   });
 
   it('authorizes each mint before creating an installation token', async () => {

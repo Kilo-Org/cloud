@@ -22,6 +22,7 @@ import {
 import type { CodeReviewAnalyticsManifestParseResult } from './contracts';
 import { getReviewAnalyticsEnabledFromConfig } from './settings';
 import type { ReviewAnalyticsOwner, ReviewAnalyticsPlatform } from './settings';
+import type { CommittedCodeReviewUsage } from '../db/code-reviews';
 
 export type FinalizeCompletedCodeReviewAnalyticsOutcome =
   | 'applied'
@@ -34,6 +35,7 @@ export type FinalizeCompletedCodeReviewAnalyticsResult = {
   outcome: FinalizeCompletedCodeReviewAnalyticsOutcome;
   currentStatus?: string;
   terminalReason?: string | null;
+  committedUsage?: CommittedCodeReviewUsage;
 };
 
 export async function finalizeCompletedCodeReviewWithAnalytics(input: {
@@ -278,10 +280,17 @@ export async function finalizeCompletedCodeReviewWithAnalytics(input: {
             inArray(cloud_agent_code_reviews.status, [...NON_TERMINAL_CODE_REVIEW_STATUSES])
           )
         )
-        .returning({ id: cloud_agent_code_reviews.id });
+        .returning({
+          cli_session_id: cloud_agent_code_reviews.cli_session_id,
+          completed_at: cloud_agent_code_reviews.completed_at,
+          model: cloud_agent_code_reviews.model,
+          total_tokens_in: cloud_agent_code_reviews.total_tokens_in,
+          total_tokens_out: cloud_agent_code_reviews.total_tokens_out,
+        });
 
-      if (completed.length > 0) {
-        return { outcome: 'applied' };
+      const [committed] = completed;
+      if (committed) {
+        return { outcome: 'applied', committedUsage: committed };
       }
     }
 

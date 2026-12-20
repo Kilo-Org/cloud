@@ -19,6 +19,7 @@ import {
   createPRComment,
   hasPRCommentWithMarker,
   updateCheckRun,
+  type GitHubInstallationClientScope,
 } from '@/lib/integrations/platforms/github/adapter';
 import {
   createMRNote,
@@ -78,7 +79,10 @@ type BillingNoticeReview = Pick<
 export async function postCodeReviewBillingNotice(
   review: BillingNoticeReview,
   integration: PlatformIntegration,
-  options: { gitlabAccessToken?: string } = {}
+  options: {
+    gitlabAccessToken?: string;
+    clientScope?: GitHubInstallationClientScope;
+  } = {}
 ): Promise<boolean> {
   if (review.platform === PLATFORM.GITHUB) {
     if (!integration.platform_installation_id) return false;
@@ -90,7 +94,8 @@ export async function postCodeReviewBillingNotice(
       repoName,
       review.pr_number,
       CODE_REVIEW_BILLING_NOTICE_MARKER,
-      appType
+      appType,
+      options.clientScope
     );
     if (alreadyPosted) return false;
 
@@ -100,7 +105,8 @@ export async function postCodeReviewBillingNotice(
       repoName,
       review.pr_number,
       CODE_REVIEW_BILLING_NOTICE_BODY,
-      appType
+      appType,
+      options.clientScope
     );
     logExceptInTest(
       `[code-review-billing] Posted billing notice on ${review.repo_full_name}#${review.pr_number}`

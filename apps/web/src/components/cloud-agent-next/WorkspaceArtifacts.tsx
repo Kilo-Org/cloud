@@ -18,8 +18,7 @@ import {
 import { useRawTRPCClient } from '@/lib/trpc/utils';
 import type { WorkspaceArtifactEntry } from '@kilocode/worker-utils/cloud-agent-workspace-artifacts';
 import { useWorkspaceArtifacts } from './useWorkspaceArtifacts';
-import { subscribeSandboxStatus } from './sandbox-status-push';
-import type { SandboxStatusSnapshot } from '@/routers/cloud-agent-next-schemas';
+import { useSandboxStatus } from './sandbox-status-push';
 import {
   formatWorkspaceArtifactSize,
   groupWorkspaceArtifactsByFolder,
@@ -101,12 +100,14 @@ export function WorkspaceArtifactsView({
 }) {
   const trpcClient = useRawTRPCClient();
   const queryClient = useQueryClient();
-  const { list, sandboxStatus, queryKey } = useWorkspaceArtifacts({
+  const { list, refreshSandboxStatus, queryKey } = useWorkspaceArtifacts({
     userId,
     cloudAgentSessionId,
+    sandboxScopeId,
     organizationId,
     enabled: open,
   });
+  const sandbox = useSandboxStatus(sandboxScopeId ?? cloudAgentSessionId);
   const [pendingDelete, setPendingDelete] = useState<WorkspaceArtifactEntry | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const entries = list.data?.entries ?? [];
@@ -115,8 +116,7 @@ export function WorkspaceArtifactsView({
   useEffect(() => {
     if (!open) return;
     void list.refetch();
-    void sandboxStatus.refetch();
-  }, [open, list.refetch, sandboxStatus.refetch]);
+  }, [open, list.refetch]);
 
   const download = useMutation({
     mutationFn: (entry: WorkspaceArtifactEntry) =>
@@ -172,26 +172,7 @@ export function WorkspaceArtifactsView({
     retry: false,
   });
 
-  // A pushed snapshot is live evidence only while it is at least as new as the
-  // on-open read; a replay from before a sleep transition must not hide the
-  // read's newer state.
-  const [pushedSandbox, setPushedSandbox] = useState<SandboxStatusSnapshot | null>(null);
-  useEffect(
-    () =>
-      subscribeSandboxStatus({
-        scopeId: sandboxScopeId ?? cloudAgentSessionId,
-        onSnapshot: setPushedSandbox,
-        onDisconnected: () => undefined,
-      }),
-    [cloudAgentSessionId, sandboxScopeId]
-  );
-  const readSandbox = sandboxStatus.data;
-  const status =
-    pushedSandbox !== null &&
-    (readSandbox === undefined || pushedSandbox.observedAt >= readSandbox.observedAt)
-      ? pushedSandbox.status
-      : readSandbox?.status;
-  const sandboxNotRunning = isSandboxNotRunning(status);
+  const sandboxNotRunning = isSandboxNotRunning(sandbox?.status);
 
   return (
     <Sheet modal={false} open={open} onOpenChange={onOpenChange}>
@@ -346,7 +327,7 @@ export function WorkspaceArtifactsView({
             disabled={list.isFetching}
             onClick={() => {
               void list.refetch();
-              void sandboxStatus.refetch();
+              void refreshSandboxStatus();
             }}
           >
             <RefreshCw

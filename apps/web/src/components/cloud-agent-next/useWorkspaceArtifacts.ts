@@ -1,24 +1,29 @@
 'use client';
 
-import { useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAtomValue } from 'jotai';
 import type { TRPCClientErrorLike } from '@trpc/client';
 import type { ListWorkspaceArtifactsOutput } from '@kilocode/worker-utils/cloud-agent-workspace-artifacts';
 import { useRawTRPCClient } from '@/lib/trpc/utils';
 import type { RootRouter } from '@/routers/root-router';
+import { baseGetSandboxStatusNextOutputSchema } from '@/routers/cloud-agent-next-schemas';
 import { useManager } from './CloudAgentProvider';
+import { publishSandboxStatusPush } from './sandbox-status-push';
 import { getWorkspaceArtifactsQueryKey } from './workspace-artifacts';
 
 export function useWorkspaceArtifacts({
   userId,
   cloudAgentSessionId,
+  sandboxScopeId,
   organizationId,
   enabled,
   sandboxStatusEnabled = true,
 }: {
   userId: string;
   cloudAgentSessionId: string;
+  /** The worktree scope its chats share; falls back to the chat id. */
+  sandboxScopeId?: string | null;
   organizationId?: string;
   enabled: boolean;
   sandboxStatusEnabled?: boolean;
@@ -58,24 +63,60 @@ export function useWorkspaceArtifacts({
     },
   });
 
-  const sandboxStatus = useQuery({
-    queryKey: ['workspace-artifacts-sandbox-status', organizationId ?? null, cloudAgentSessionId],
-    queryFn: ({ signal }) =>
-      organizationId
+  const sandboxScope = sandboxScopeId ?? cloudAgentSessionId;
+  const sandboxRequest = useRef<AbortController | null>(null);
+
+  // A read for a retired session or worktree must never publish: abort it as
+  // soon as the scope changes or the hook unmounts.
+  useEffect(
+    () => () => {
+      sandboxRequest.current?.abort();
+      sandboxRequest.current = null;
+    },
+    [cloudAgentSessionId, sandboxScopeId, organizationId]
+  );
+
+  const refreshSandboxStatus = useCallback(async () => {
+    sandboxRequest.current?.abort();
+    const controller = new AbortController();
+    sandboxRequest.current = controller;
+    try {
+      const snapshot = await (organizationId
         ? trpcClient.organizations.cloudAgentNext.getSandboxStatus.query(
             { organizationId, cloudAgentSessionId },
-            { signal, context: { skipBatch: true } }
+            { signal: controller.signal, context: { skipBatch: true } }
           )
         : trpcClient.cloudAgentNext.getSandboxStatus.query(
             { cloudAgentSessionId },
-            { signal, context: { skipBatch: true } }
-          ),
-    enabled: enabled && sandboxStatusEnabled,
-    staleTime: 30_000,
-    refetchOnWindowFocus: true,
-    refetchOnReconnect: true,
-    retry: false,
-  });
+            { signal: controller.signal, context: { skipBatch: true } }
+          ));
+      if (controller.signal.aborted) return;
+      const parsed = baseGetSandboxStatusNextOutputSchema.safeParse(snapshot);
+      if (!parsed.success) return;
+      publishSandboxStatusPush({
+        scopeId: sandboxScope,
+        sessionId: cloudAgentSessionId,
+        snapshot: parsed.data,
+      });
+    } catch {
+      // The status is advisory: a failed read leaves the last pushed snapshot.
+    } finally {
+      if (sandboxRequest.current === controller) sandboxRequest.current = null;
+    }
+  }, [organizationId, cloudAgentSessionId, sandboxScope, trpcClient]);
+
+  useEffect(() => {
+    if (!enabled || !sandboxStatusEnabled) return;
+    void refreshSandboxStatus();
+    if (typeof window === 'undefined') return;
+    const onRefresh = () => void refreshSandboxStatus();
+    window.addEventListener('focus', onRefresh);
+    window.addEventListener('online', onRefresh);
+    return () => {
+      window.removeEventListener('focus', onRefresh);
+      window.removeEventListener('online', onRefresh);
+    };
+  }, [enabled, sandboxStatusEnabled, refreshSandboxStatus]);
 
   const handledSignal = useRef(refreshSignal);
   useEffect(() => {
@@ -97,5 +138,5 @@ export function useWorkspaceArtifacts({
     void queryClient.invalidateQueries({ queryKey, exact: true }, { cancelRefetch: false });
   }, [refreshSignal, cloudAgentSessionId, queryClient, queryKey]);
 
-  return { list, sandboxStatus, queryKey };
+  return { list, refreshSandboxStatus, queryKey };
 }

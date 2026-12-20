@@ -144,6 +144,8 @@ export type NoticeStore = {
 };
 
 export type NoticesAccessOptions = {
+  connectionTimeoutMillis?: number;
+  connectDeadlineMillis?: number;
   operationDeadlineMillis?: number;
 };
 

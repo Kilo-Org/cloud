@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module';
+import { availableParallelism } from 'node:os';
 import { dirname, join } from 'node:path';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { defineConfig } from 'vitest/config';
@@ -43,6 +44,15 @@ export default defineConfig({
     include: ['test/runtime/**/*.test.ts', ...WORKERS_UNIT_TEST_FILES],
     exclude: [...NODE_RUNTIME_TEST_FILES],
     testTimeout: 20_000,
+    // Each Workers test file runs its own workerd process, and a cold signer or feed object
+    // generates keys on first use. Even a few concurrent runtimes starve those cold calls and
+    // timing-sensitive deadlines on busy runners, so keep at most two test processes at once.
+    maxWorkers: Math.min(2, Math.max(1, Math.floor(availableParallelism() / 2))),
+    // Vitest's persistent module cache marks transformed modules as cached and the Workers pool
+    // inlines all of a test's cached import graph into one runner WebSocket message. A large test
+    // file late in the run exceeds workerd's message limit and closes the runner, so let the pool
+    // stream modules one at a time instead.
+    fsModuleCache: false,
     // Console calls write to the runtime's output instead of going to vitest as worker RPC calls.
     // A console call inside a Durable Object is sent on that object's behalf; when a test aborts
     // the object (`state.abort`) before the send lands, the send is cancelled and the call never

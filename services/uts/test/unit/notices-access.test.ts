@@ -8,7 +8,7 @@ vi.mock('../../src/db/client', async importOriginal => {
   return { ...actual, withIdentityStore };
 });
 
-import { noticesAccess } from '../../src/notices/store';
+import { type NoticesAccessOptions, noticesAccess } from '../../src/notices/store';
 
 describe('noticesAccess', () => {
   it('forwards an operation deadline override to the identity-store connection', async () => {
@@ -37,7 +37,7 @@ describe('noticesAccess', () => {
         work({})
     );
     const context = { waitUntil: () => undefined };
-    const options = {
+    const options: NoticesAccessOptions = {
       connectionTimeoutMillis: 250,
       connectDeadlineMillis: 500,
       operationDeadlineMillis: 60_000,

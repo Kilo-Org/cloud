@@ -581,19 +581,21 @@ export class UtsSignerDO extends DurableObject<Env> {
 
   async #load(): Promise<void> {
     const now = Date.now();
-    const stored: unknown = await this.ctx.storage.get(STATE_KEY);
+    const [values, alarm] = await Promise.all([
+      this.ctx.storage.get([STATE_KEY, FORGOTTEN_KIDS_KEY]),
+      this.ctx.storage.getAlarm(),
+    ]);
+    const stored = values.get(STATE_KEY);
     if (stored !== undefined) {
       const persisted = SignerStateSchema.parse(stored);
-      const forgotten = ForgottenKidsSchema.parse(
-        (await this.ctx.storage.get(FORGOTTEN_KIDS_KEY)) ?? []
-      );
+      const forgotten = ForgottenKidsSchema.parse(values.get(FORGOTTEN_KIDS_KEY) ?? []);
       const state: SignerState = { ...persisted, forgotten };
       const owner = storedSignerCheck(this.env, this.#config, this.ctx.id, state.signer);
       if (owner.status === 'refused') {
         this.#refuse(owner.reason);
         return;
       }
-      await this.#scheduleAlarm(await this.#advanceStored(state, now));
+      await this.#scheduleAlarm(await this.#advanceStored(state, now), 'cached', alarm);
       return;
     }
     const id = signerOfObjectId(this.#config, this.ctx.id);
@@ -669,10 +671,15 @@ export class UtsSignerDO extends DurableObject<Env> {
    * Stores the alarm for the next change. `cached` trusts the alarm this instance has already
    * confirmed; `confirm` reads storage even then.
    */
-  async #scheduleAlarm(state: SignerState, mode: 'cached' | 'confirm' = 'cached'): Promise<void> {
+  async #scheduleAlarm(
+    state: SignerState,
+    mode: 'cached' | 'confirm' = 'cached',
+    knownAlarm?: number | null
+  ): Promise<void> {
     const at = nextChangeAt(state);
     if (mode === 'cached' && this.#alarmAt === at) return;
-    if ((await this.ctx.storage.getAlarm()) !== at) await this.ctx.storage.setAlarm(at);
+    const alarm = knownAlarm === undefined ? await this.ctx.storage.getAlarm() : knownAlarm;
+    if (alarm !== at) await this.ctx.storage.setAlarm(at);
     this.#alarmAt = at;
     if (mode === 'confirm') this.#alarmConfirmedAt = Date.now();
   }

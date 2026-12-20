@@ -29,8 +29,8 @@ export type E2eStore = {
 /**
  * `process.env[name]` (or `fallback`) as the URL of a local Postgres login: a loopback host, no
  * query parameter (`pg` reads TLS and other settings from it, so a parameter could point a local
- * run elsewhere or weaken it), and a password. Throws otherwise. Every end-to-end script reads its
- * database URLs through this.
+ * run elsewhere or weaken it), and a password. Throws otherwise. Every end-to-end script that calls
+ * this helper reads its database URLs through it; some scripts parse `UTS_E2E_ADMIN_URL` directly.
  */
 export function localDatabaseUrl(name: string, fallback?: string): URL {
   const raw = z.url({ protocol: /^postgres(ql)?$/ }).parse(process.env[name] ?? fallback);

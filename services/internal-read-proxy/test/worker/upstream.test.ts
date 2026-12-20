@@ -114,6 +114,7 @@ describe('hasCredentialPrefix', () => {
     'phx_fixture',
     ['postgres:', '//user:pass@db/app'].join(''),
     ['postgresql:', '//user:pass@db/app'].join(''),
+    ['https://', '0123abcdef', '@o1.ingest.sentry.io/42'].join(''),
     'KILO_PAT_X',
   ])('matches canonical credential prefix %s', value => {
     expect(hasCredentialPrefix(value)).toBe(true);

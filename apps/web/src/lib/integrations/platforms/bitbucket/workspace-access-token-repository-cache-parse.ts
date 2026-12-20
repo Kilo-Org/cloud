@@ -59,6 +59,23 @@ function repositoryCacheCompositeKey(key: BitbucketRepositoryCacheKey): string {
   ]);
 }
 
+function cloneRepositories(
+  repositories: ParsedCachedBitbucketRepository[]
+): ParsedCachedBitbucketRepository[] {
+  return repositories.map(repository => ({ ...repository }));
+}
+
+function trimBitbucketRepositoryCache(now: number): void {
+  for (const [compositeKey, entry] of bitbucketRepositoryCache) {
+    if (entry.expiresAt <= now) bitbucketRepositoryCache.delete(compositeKey);
+  }
+  while (bitbucketRepositoryCache.size >= BITBUCKET_REPOSITORY_CACHE_MAX_ENTRIES) {
+    const oldestKey = bitbucketRepositoryCache.keys().next().value;
+    if (oldestKey === undefined) return;
+    bitbucketRepositoryCache.delete(oldestKey);
+  }
+}
+
 export function getCachedBitbucketRepositories(
   key: BitbucketRepositoryCacheKey
 ): ParsedCachedBitbucketRepositories | null {
@@ -72,7 +89,10 @@ export function getCachedBitbucketRepositories(
   // Refresh recency so eviction removes the least recently used entry.
   bitbucketRepositoryCache.delete(compositeKey);
   bitbucketRepositoryCache.set(compositeKey, entry);
-  return { ...entry.value, repositories: entry.value.repositories.slice() };
+  return {
+    ...entry.value,
+    repositories: cloneRepositories(entry.value.repositories),
+  };
 }
 
 export function setCachedBitbucketRepositories(
@@ -80,16 +100,15 @@ export function setCachedBitbucketRepositories(
   value: ParsedCachedBitbucketRepositories
 ): void {
   const compositeKey = repositoryCacheCompositeKey(key);
+  const now = Date.now();
   if (bitbucketRepositoryCache.has(compositeKey)) {
     bitbucketRepositoryCache.delete(compositeKey);
-  } else if (bitbucketRepositoryCache.size >= BITBUCKET_REPOSITORY_CACHE_MAX_ENTRIES) {
-    const oldestKey = bitbucketRepositoryCache.keys().next().value;
-    if (oldestKey !== undefined) bitbucketRepositoryCache.delete(oldestKey);
   }
+  trimBitbucketRepositoryCache(now);
   bitbucketRepositoryCache.set(compositeKey, {
     integrationId: key.integrationId,
-    value: { ...value, repositories: value.repositories.slice() },
-    expiresAt: Date.now() + BITBUCKET_REPOSITORY_CACHE_TTL_MS,
+    value: { ...value, repositories: cloneRepositories(value.repositories) },
+    expiresAt: now + BITBUCKET_REPOSITORY_CACHE_TTL_MS,
   });
 }
 

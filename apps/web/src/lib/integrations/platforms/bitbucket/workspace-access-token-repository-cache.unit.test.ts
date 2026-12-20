@@ -190,15 +190,19 @@ describe('Bitbucket parsed repository cache unit behavior', () => {
     await db.delete(kilocode_users);
   });
 
-  it('returns a shallow copy of the cached repositories array', () => {
+  it('returns a defensive copy of the cached repositories and their entries', () => {
     const key = cacheKey();
-    setCachedBitbucketRepositories(key, parsedValue());
+    const input = parsedValue();
+    setCachedBitbucketRepositories(key, input);
+    input.repositories[0]!.name = 'mutated-input';
 
     const first = getCachedBitbucketRepositories(key);
     expect(first).toEqual(parsedValue());
     first?.repositories.push(parsedValue().repositories[0]!);
+    first!.repositories[0]!.name = 'mutated-return';
 
     const second = getCachedBitbucketRepositories(key);
+    expect(second).toEqual(parsedValue());
     expect(second?.repositories).toHaveLength(1);
   });
 
@@ -236,6 +240,38 @@ describe('Bitbucket parsed repository cache unit behavior', () => {
 
     expect(getCachedBitbucketRepositories(keys[0]!)).not.toBeNull();
     expect(getCachedBitbucketRepositories(keys[1]!)).toBeNull();
+  });
+
+  it('purges expired entries before evicting a live LRU entry', () => {
+    jest.useFakeTimers();
+    try {
+      jest.setSystemTime(new Date('2026-06-24T10:00:00.000Z'));
+      const staleKey = cacheKey({ integrationId: 'integration-stale' });
+      setCachedBitbucketRepositories(staleKey, parsedValue());
+
+      // Insert the remaining entries just before the stale entry expires so they
+      // stay live after it does.
+      jest.advanceTimersByTime(BITBUCKET_REPOSITORY_CACHE_TTL_MS - 5);
+      const liveKeys = Array.from(
+        { length: BITBUCKET_REPOSITORY_CACHE_MAX_ENTRIES - 1 },
+        (_, index) => cacheKey({ integrationId: `integration-live-${index}` })
+      );
+      for (const liveKey of liveKeys) {
+        setCachedBitbucketRepositories(liveKey, parsedValue());
+      }
+
+      // Reading the stale entry makes it the most recently used while its TTL
+      // still expires on the original schedule.
+      expect(getCachedBitbucketRepositories(staleKey)).not.toBeNull();
+      jest.advanceTimersByTime(6);
+
+      setCachedBitbucketRepositories(cacheKey({ integrationId: 'integration-new' }), parsedValue());
+
+      expect(getCachedBitbucketRepositories(staleKey)).toBeNull();
+      expect(getCachedBitbucketRepositories(liveKeys[0]!)).not.toBeNull();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('invalidates only the requested integration entries', () => {

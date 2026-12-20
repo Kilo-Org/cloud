@@ -25,7 +25,13 @@ export function closedLoopbackPort(): number {
     const port = CLOSED_PORT_MIN + Math.floor(Math.random() * CLOSED_PORT_SPAN);
     const ipv4 = tryListen('127.0.0.1', port);
     if (ipv4 === null) continue;
-    const ipv6 = tryListen('::1', port);
+    let ipv6: ReturnType<typeof tryListen>;
+    try {
+      ipv6 = tryListen('::1', port);
+    } catch (error) {
+      ipv4.stop(true);
+      throw error;
+    }
     if (ipv6 === null) {
       ipv4.stop(true);
       continue;

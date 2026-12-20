@@ -37,6 +37,7 @@ import {
   createPRComment,
   findKiloReviewComment,
   generateGitHubInstallationToken,
+  generateGitHubRepositoryInstallationToken,
   getCollaboratorPermissionLevel,
   GitHubCredentialRejectionError,
   GitHubRateLimitError,
@@ -193,6 +194,28 @@ describe('GitHub installation authorization', () => {
       'pi_1',
       'agent',
       undefined
+    );
+  });
+
+  it('forwards integration, purpose and repository id for repository-scoped tokens', async () => {
+    await expect(
+      generateGitHubRepositoryInstallationToken(
+        'installation-1',
+        456,
+        'standard',
+        'pi_1',
+        'code_review'
+      )
+    ).resolves.toEqual({
+      token: 'installation-token',
+      expires_at: '2099-01-01T00:00:00.000Z',
+    });
+    expect(mockAuthorize).toHaveBeenCalledWith(
+      'installation-1',
+      'standard',
+      'pi_1',
+      'code_review',
+      456
     );
   });
 

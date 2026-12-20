@@ -121,6 +121,8 @@ function integration(overrides: Record<string, unknown> = {}) {
     platform: 'github',
     integration_status: 'active',
     auth_invalid_at: null,
+    suspended_at: null,
+    github_disconnected_at: null,
     platform_installation_id: 'inst-1',
     github_app_type: 'standard',
     ...overrides,
@@ -302,6 +304,20 @@ describe('resolveConfirmedReviewThreads', () => {
     );
   });
 
+  it.each([
+    ['suspended', { suspended_at: '2026-01-01T00:00:00Z' }],
+    ['disconnected', { github_disconnected_at: '2026-01-01T00:00:00Z' }],
+  ])('stops a %s integration before any provider call', async (_label, fields) => {
+    mockResolveIntegration.mockResolvedValue(integration(fields));
+    await resolveConfirmedReviewThreads(params());
+    expect(mockCreateGitHubThreadResolutionClient).not.toHaveBeenCalled();
+    expect(mockResolveGitHub).not.toHaveBeenCalled();
+    expect(mockLog).toHaveBeenCalledWith(
+      'code_review_thread_resolution_integration_unavailable',
+      expect.objectContaining({ reason: 'integration_inactive' })
+    );
+  });
+
   it('rejects an invalid or mismatched binding', async () => {
     await resolveConfirmedReviewThreads(params({ threadResolution: { version: 1 } }));
     expect(mockResolveGitHub).not.toHaveBeenCalled();
@@ -458,6 +474,8 @@ describe('resolveConfirmedReviewThreads', () => {
       installationId: 'inst-1',
       appType: 'standard',
       repositoryId: 123,
+      integrationId: INTEGRATION_ID,
+      purpose: 'workflow',
     });
     expect(mockReadGitHubChangedPaths).toHaveBeenCalledWith(
       expect.objectContaining({ client: sharedClient })
@@ -518,6 +536,20 @@ describe('resolveConfirmedReviewThreads', () => {
       'code_review_thread_resolution_write_ambiguous',
       expect.objectContaining({ reason: 'ambiguous' })
     );
+  });
+
+  it('binds an agent_only integration to the code_review purpose', async () => {
+    mockResolveIntegration.mockResolvedValue(integration({ github_connection_role: 'agent_only' }));
+
+    await resolveConfirmedReviewThreads(params());
+
+    expect(mockCreateGitHubThreadResolutionClient).toHaveBeenCalledWith({
+      installationId: 'inst-1',
+      appType: 'standard',
+      repositoryId: 123,
+      integrationId: INTEGRATION_ID,
+      purpose: 'code_review',
+    });
   });
 
   it('resolves a GitLab discussion through the project access token', async () => {

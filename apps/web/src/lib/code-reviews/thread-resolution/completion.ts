@@ -134,6 +134,7 @@ async function resolveGitHubBatch(params: {
   }
 
   const appType = (integration.github_app_type || 'standard') as GitHubAppType;
+  const purpose = integration.github_connection_role === 'agent_only' ? 'code_review' : 'workflow';
   const repositoryId = Number(binding.providerRepositoryId);
   if (!Number.isSafeInteger(repositoryId) || repositoryId <= 0) {
     logExceptInTest(THREAD_RESOLUTION_EVENTS.integrationUnavailable, {
@@ -173,6 +174,8 @@ async function resolveGitHubBatch(params: {
         installationId,
         appType,
         repositoryId,
+        integrationId: integration.id,
+        purpose,
       }).catch(error => {
         clientPromise = undefined;
         throw error;
@@ -203,6 +206,8 @@ async function resolveGitHubBatch(params: {
           installationId,
           appType,
           repositoryId,
+          integrationId: integration.id,
+          purpose,
           owner,
           repo,
           baseSha,
@@ -268,6 +273,8 @@ async function resolveGitHubBatch(params: {
         installationId,
         appType,
         repositoryId,
+        integrationId: integration.id,
+        purpose,
         owner,
         repo,
         prNumber: review.pr_number,
@@ -300,6 +307,8 @@ async function resolveGitHubBatch(params: {
         installationId,
         appType,
         repositoryId,
+        integrationId: integration.id,
+        purpose,
         threadId: recheck.threadId,
         client: await clientFor(),
       });
@@ -324,6 +333,8 @@ async function resolveGitHubBatch(params: {
           installationId,
           appType,
           repositoryId,
+          integrationId: integration.id,
+          purpose,
           owner,
           repo,
           prNumber: review.pr_number,
@@ -650,7 +661,9 @@ async function runConfirmedReviewThreads(
     if (
       !integration ||
       integration.integration_status !== 'active' ||
-      integration.auth_invalid_at !== null
+      integration.auth_invalid_at !== null ||
+      integration.suspended_at !== null ||
+      integration.github_disconnected_at !== null
     ) {
       logExceptInTest(THREAD_RESOLUTION_EVENTS.integrationUnavailable, {
         ...logBase(review, attemptId),

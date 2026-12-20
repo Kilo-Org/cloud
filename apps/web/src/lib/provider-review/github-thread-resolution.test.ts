@@ -147,6 +147,8 @@ async function readState() {
     installationId: 'inst-1',
     appType: 'standard',
     repositoryId: 123,
+    integrationId: 'int-1',
+    purpose: 'workflow',
     owner: 'o',
     repo: 'r',
     prNumber: 1,
@@ -201,6 +203,8 @@ describe('GitHub egress routing', () => {
       installationId: 'inst-1',
       appType: 'standard',
       repositoryId: 123,
+      integrationId: 'int-1',
+      purpose: 'workflow',
       threadId: 'THREAD_1',
     });
 
@@ -226,6 +230,8 @@ describe('GitHub egress routing', () => {
       installationId: 'inst-1',
       appType: 'standard',
       repositoryId: 123,
+      integrationId: 'int-1',
+      purpose: 'workflow',
     });
     await Promise.resolve();
 
@@ -240,6 +246,24 @@ describe('GitHub egress routing', () => {
       request: { fetch: egress },
       log: expect.any(Object),
     });
+  });
+
+  it('binds the repository installation token to the integration and purpose', async () => {
+    await createGitHubThreadResolutionClient({
+      installationId: 'inst-1',
+      appType: 'standard',
+      repositoryId: 123,
+      integrationId: 'int-1',
+      purpose: 'code_review',
+    });
+
+    expect(generateGitHubRepositoryInstallationToken).toHaveBeenCalledWith(
+      'inst-1',
+      123,
+      'standard',
+      'int-1',
+      'code_review'
+    );
   });
 });
 
@@ -412,6 +436,8 @@ describe('recheckGitHubCandidate', () => {
       installationId: 'inst-1',
       appType: 'standard',
       repositoryId: 123,
+      integrationId: 'int-1',
+      purpose: 'workflow',
       owner: 'o',
       repo: 'r',
       prNumber: 1,
@@ -521,6 +547,8 @@ describe('recheckGitHubCandidate', () => {
       installationId: 'inst-1',
       appType: 'standard',
       repositoryId: 123,
+      integrationId: 'int-1',
+      purpose: 'workflow',
     });
     (generateGitHubRepositoryInstallationToken as jest.Mock).mockClear();
     mockConstructed.mockClear();
@@ -534,6 +562,8 @@ describe('recheckGitHubCandidate', () => {
       installationId: 'inst-1',
       appType: 'standard',
       repositoryId: 123,
+      integrationId: 'int-1',
+      purpose: 'workflow',
       owner: 'o',
       repo: 'r',
       baseSha: PREVIOUS,
@@ -549,6 +579,8 @@ describe('recheckGitHubCandidate', () => {
       installationId: 'inst-1',
       appType: 'standard',
       repositoryId: 123,
+      integrationId: 'int-1',
+      purpose: 'workflow',
       threadId: 'THREAD_1',
       client,
     });
@@ -570,6 +602,8 @@ describe('readGitHubChangedPaths', () => {
       installationId: 'inst-1',
       appType: 'standard',
       repositoryId: 123,
+      integrationId: 'int-1',
+      purpose: 'workflow',
       owner: 'o',
       repo: 'r',
       baseSha: PREVIOUS,
@@ -590,6 +624,8 @@ describe('readGitHubChangedPaths', () => {
         installationId: 'inst-1',
         appType: 'standard',
         repositoryId: 123,
+        integrationId: 'int-1',
+        purpose: 'workflow',
         owner: 'o',
         repo: 'r',
         baseSha: PREVIOUS,
@@ -605,6 +641,8 @@ describe('readGitHubChangedPaths', () => {
         installationId: 'inst-1',
         appType: 'standard',
         repositoryId: 123,
+        integrationId: 'int-1',
+        purpose: 'workflow',
         owner: 'o',
         repo: 'r',
         baseSha: PREVIOUS,
@@ -622,6 +660,8 @@ describe('resolveGitHubThread', () => {
         installationId: 'inst-1',
         appType: 'standard',
         repositoryId: 123,
+        integrationId: 'int-1',
+        purpose: 'workflow',
         threadId: 'THREAD_1',
       })
     ).rejects.toThrow('GitHub did not confirm the resolve mutation');

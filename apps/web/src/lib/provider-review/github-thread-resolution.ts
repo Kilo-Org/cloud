@@ -15,6 +15,7 @@ import {
 } from '@/lib/integrations/platforms/github/adapter';
 import { getGitHubAppBotUserId } from '@/lib/integrations/platforms/github/app-identity';
 import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
+import type { GitHubRuntimePurpose } from '@/lib/integrations/github/runtime-authorization';
 import { gitHubEgressFetchForInstallation } from '@/lib/integrations/platforms/github/egress';
 import { createGitHubOctokit } from '@/lib/integrations/platforms/github/octokit';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -175,12 +176,16 @@ export async function createGitHubThreadResolutionClient(params: {
   installationId: string;
   appType: GitHubAppType;
   repositoryId: number;
+  integrationId: string;
+  purpose?: GitHubRuntimePurpose;
 }): Promise<GitHubThreadResolutionClient> {
   const [token, egress] = await Promise.all([
     generateGitHubRepositoryInstallationToken(
       params.installationId,
       params.repositoryId,
-      params.appType
+      params.appType,
+      params.integrationId,
+      params.purpose ?? 'workflow'
     ),
     gitHubEgressFetchForInstallation(params.installationId),
   ]);
@@ -322,6 +327,8 @@ export async function readGitHubThreadResolutionState(params: {
   installationId: string;
   appType: GitHubAppType;
   repositoryId: number;
+  integrationId: string;
+  purpose?: GitHubRuntimePurpose;
   owner: string;
   repo: string;
   prNumber: number;
@@ -422,6 +429,8 @@ export async function readGitHubChangedPaths(params: {
   installationId: string;
   appType: GitHubAppType;
   repositoryId: number;
+  integrationId: string;
+  purpose?: GitHubRuntimePurpose;
   owner: string;
   repo: string;
   baseSha: string;
@@ -477,6 +486,8 @@ export async function recheckGitHubCandidate(params: {
   installationId: string;
   appType: GitHubAppType;
   repositoryId: number;
+  integrationId: string;
+  purpose?: GitHubRuntimePurpose;
   owner: string;
   repo: string;
   prNumber: number;
@@ -544,6 +555,8 @@ export async function resolveGitHubThread(params: {
   installationId: string;
   appType: GitHubAppType;
   repositoryId: number;
+  integrationId: string;
+  purpose?: GitHubRuntimePurpose;
   threadId: string;
   client?: GitHubThreadResolutionClient;
 }): Promise<void> {

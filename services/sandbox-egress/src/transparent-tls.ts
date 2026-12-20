@@ -224,6 +224,7 @@ function acceptRestrictedTls(
   acceptAuthorizedTls(
     { ...connection, tls },
     {
+      strictTls: false,
       authorized: policy => terminated(policy, connection.hostname),
       forward: async request => {
         const routing = await substituteNetworkSecrets(request, {

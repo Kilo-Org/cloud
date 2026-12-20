@@ -36,6 +36,8 @@ export function acceptAuthorizedTls(
     authorized(policy: EgressPolicy): boolean;
     forward(request: Request): Promise<Response>;
     upgrade?(this: void, request: IncomingMessage, target: URL, socket: Duplex, head: Buffer): void;
+    /** Keep strict CNSA-only curves/cipher for Kilo SCM git; allow standard TLS 1.3 fallbacks for customer sandbox tools. */
+    strictTls?: boolean;
   }
 ) {
   const { client, head, hostname, lease, signal, diagnostics } = input;
@@ -149,13 +151,18 @@ export function acceptAuthorizedTls(
       })
       .catch(() => socket.destroy());
   });
+  const strictTls = transport.strictTls ?? true;
   const tls = createTlsServer(
     {
       key: input.tls.privateKey,
       cert: input.tls.certificate,
       minVersion: 'TLSv1.3',
-      ecdhCurve: 'SecP384r1MLKEM1024:secp384r1',
-      ciphers: 'TLS_AES_256_GCM_SHA384',
+      ecdhCurve: strictTls
+        ? 'SecP384r1MLKEM1024:secp384r1'
+        : 'SecP384r1MLKEM1024:secp384r1:X25519MLKEM768:X25519:prime256v1',
+      ciphers: strictTls
+        ? 'TLS_AES_256_GCM_SHA384'
+        : 'TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256',
       ALPNProtocols: ['http/1.1'],
       handshakeTimeout: 10_000,
     },

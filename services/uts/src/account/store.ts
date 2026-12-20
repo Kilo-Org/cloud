@@ -89,8 +89,9 @@ export type RevokePatInput = AccountSession & {
 };
 export type RevokeOutcome = 'revoked' | 'already_revoked' | 'not_found' | 'invalid_session';
 /**
- * The outcome and the feed entries the statement wrote (one for `revoked`, none otherwise), which
- * the caller publishes to the feed objects (design 5.6).
+ * The outcome and the feed entries the statement wrote, which the caller publishes to the feed
+ * objects (design 5.6): the recorded entry for `revoked`, the live feed entries for
+ * `already_revoked` so a retry can finish publishing, and none for the other outcomes.
  */
 export type RevokeResult = { outcome: RevokeOutcome; feedEntries: FeedEntry[] };
 

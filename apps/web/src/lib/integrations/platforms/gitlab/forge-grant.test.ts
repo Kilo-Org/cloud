@@ -27,6 +27,9 @@ import type {
 } from './forge-grant';
 import {
   classifyGitLabProjectEnrollmentError,
+  GITLAB_FORGE_GRANT_ENROLLMENT_CONCURRENCY,
+  GITLAB_FORGE_TOKEN_CACHE_MAX_ENTRIES,
+  invalidateGitLabForgeTokenCache,
   retireGitLabForgeGrantMetadata,
 } from './forge-grant';
 
@@ -208,10 +211,79 @@ function binding(ownerId: string, configId: string, credentialId: string, grant:
   };
 }
 
+function jwtWithExp(exp: number): string {
+  return [
+    Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url'),
+    Buffer.from(JSON.stringify({ exp })).toString('base64url'),
+    'synthetic-signature',
+  ].join('.');
+}
+
+async function bindBearerProjects(projectIds: number[], grant: string = grantId) {
+  const base = await selectedProject();
+  if (projectIds.length !== 1 || projectIds[0] !== 42) {
+    await db
+      .update(agent_configs)
+      .set({
+        config: { repository_selection_mode: 'selected', selected_repository_ids: projectIds },
+      })
+      .where(eq(agent_configs.id, base.configId));
+  }
+  const [configRow] = await db
+    .select({ configRevision: agent_configs.config_revision })
+    .from(agent_configs)
+    .where(eq(agent_configs.id, base.configId));
+  const digest = createHash('sha256').update(syntheticToken).digest('hex');
+  const projects: Record<
+    string,
+    { credential_id: string; credential_version: number; token_digest: string }
+  > = {
+    '42': { credential_id: base.credentialId, credential_version: 3, token_digest: digest },
+  };
+  for (const [index, projectId] of projectIds.filter(id => id !== 42).entries()) {
+    const version = index + 4;
+    const [row] = await db
+      .insert(platform_access_token_credentials)
+      .values({
+        platform_integration_id: base.integrationId,
+        provider_credential_type: 'project_access_token',
+        provider_resource_id: String(projectId),
+        provider_base_url: providerBase,
+        token_encrypted: 'synthetic-envelope-fixture',
+        credential_version: version,
+        provider_metadata: {
+          providerCredentialId: String(index + 5),
+          authorizedAccountId: '98',
+          expiresOn: '2031-01-01',
+        },
+      })
+      .returning({ id: platform_access_token_credentials.id });
+    projects[String(projectId)] = {
+      credential_id: row.id,
+      credential_version: version,
+      token_digest: digest,
+    };
+  }
+  const metadata = {
+    gitlab_instance_url: providerBase,
+    uts_forge_grant: {
+      ...binding(base.owner.id, base.configId, base.credentialId, grant),
+      config_revision: configRow.configRevision,
+      projects,
+    },
+  };
+  await db
+    .update(platform_integrations)
+    .set({ metadata })
+    .where(eq(platform_integrations.id, base.integrationId));
+  return { ...base, metadata };
+}
+
 const oldUnenrolledFallback = process.env.UTS_FORGE_GRANT_UNENROLLED_FALLBACK;
 afterEach(() => {
   if (oldUnenrolledFallback === undefined) delete process.env.UTS_FORGE_GRANT_UNENROLLED_FALLBACK;
   else process.env.UTS_FORGE_GRANT_UNENROLLED_FALLBACK = oldUnenrolledFallback;
+  invalidateGitLabForgeTokenCache();
   mockCreateGitForgeGrant.mockReset();
   mockMintGitForgeToken.mockReset();
   fetchSpy.mockClear();
@@ -415,30 +487,65 @@ it('refuses a config superseded during the grant mint before preparing projects'
 
 it('stops preparing remaining projects when a newer save lands mid-loop', async () => {
   const { owner, configId } = await selectedProject();
+  const selectedIds = Array.from(
+    { length: GITLAB_FORGE_GRANT_ENROLLMENT_CONCURRENCY + 2 },
+    (_, index) => 42 + index
+  );
   await db
     .update(agent_configs)
     .set({
-      config: { repository_selection_mode: 'selected', selected_repository_ids: [42, 43] },
+      config: { repository_selection_mode: 'selected', selected_repository_ids: selectedIds },
     })
     .where(eq(agent_configs.id, configId));
   mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
   const preparedProjects: string[] = [];
-  const result = await enrollGitLabForgeGrant(
-    owner,
-    owner.id,
-    async (_integration, projectId) => {
-      preparedProjects.push(projectId);
-      await db
-        .update(agent_configs)
-        .set({ config_revision: 99 })
-        .where(eq(agent_configs.id, configId));
-      return { token: syntheticToken, credentialId: randomUUID(), credentialVersion: 3 };
-    },
-    undefined,
-    await expectedFor(configId)
-  );
-  expect(result).toBe('connection_changed');
-  expect(preparedProjects).toEqual(['42']);
+  let releaseGate: (() => void) | undefined;
+  const gate = new Promise<void>(resolve => {
+    releaseGate = resolve;
+  });
+  let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+  let fallbackTripped = false;
+  const fallback = new Promise<void>(resolve => {
+    fallbackTimer = setTimeout(() => {
+      fallbackTripped = true;
+      resolve();
+    }, 2_000);
+  });
+  let updated = false;
+  try {
+    const result = await enrollGitLabForgeGrant(
+      owner,
+      owner.id,
+      async (_integration, projectId, _actor, signal) => {
+        preparedProjects.push(projectId);
+        if (!updated && preparedProjects.length < GITLAB_FORGE_GRANT_ENROLLMENT_CONCURRENCY) {
+          await Promise.race([gate, fallback]);
+        }
+        if (
+          !fallbackTripped &&
+          !updated &&
+          preparedProjects.length >= GITLAB_FORGE_GRANT_ENROLLMENT_CONCURRENCY
+        ) {
+          updated = true;
+          await db
+            .update(agent_configs)
+            .set({ config_revision: 99 })
+            .where(eq(agent_configs.id, configId));
+          releaseGate?.();
+        }
+        expect(signal?.aborted).toBe(false);
+        return { token: syntheticToken, credentialId: randomUUID(), credentialVersion: 3 };
+      },
+      undefined,
+      await expectedFor(configId)
+    );
+    expect(result).toBe('connection_changed');
+    expect([...preparedProjects].sort()).toEqual(
+      selectedIds.slice(0, GITLAB_FORGE_GRANT_ENROLLMENT_CONCURRENCY).map(String).sort()
+    );
+  } finally {
+    if (fallbackTimer !== undefined) clearTimeout(fallbackTimer);
+  }
 });
 
 it('does not bind over a concurrent non-selection save during preparation', async () => {
@@ -1169,6 +1276,41 @@ it('abandons the minted grant when the run aborts after preparing projects', asy
   expect(hasForgeGrantMetadataKey(row.metadata, 'uts_forge_grant')).toBe(false);
 });
 
+it('propagates the preparation error and abandons the minted grant when the run aborts mid-prepare', async () => {
+  const { owner, integrationId, configId } = await selectedProject();
+  const controller = new AbortController();
+  const mintedGrantId = randomUUID();
+  const createGrant = jest.fn(async () => ({ kind: 'created' as const, grantId: mintedGrantId }));
+  const onAbandonedGrant = jest.fn(async (_grantId: string) => {});
+
+  await expect(
+    enrollGitLabForgeGrant(
+      owner,
+      owner.id,
+      async () => {
+        controller.abort();
+        throw new Error('GitLab project probe aborted');
+      },
+      undefined,
+      await expectedFor(configId),
+      createGrant,
+      {
+        expectedConnection: await expectedRepair(integrationId),
+        signal: controller.signal,
+        onAbandonedGrant,
+      }
+    )
+  ).rejects.toThrow(/aborted/i);
+
+  expect(onAbandonedGrant).toHaveBeenCalledTimes(1);
+  expect(onAbandonedGrant).toHaveBeenCalledWith(mintedGrantId);
+  const [row] = await db
+    .select({ metadata: platform_integrations.metadata })
+    .from(platform_integrations)
+    .where(eq(platform_integrations.id, integrationId));
+  expect(hasForgeGrantMetadataKey(row.metadata, 'uts_forge_grant')).toBe(false);
+});
+
 it('replaces a retired binding tombstone for a repair', async () => {
   const { owner, integrationId, configId, credentialId } = await selectedProject();
   // A reconnect retires the old binding to a null tombstone; its repair is the new consent.
@@ -1535,10 +1677,14 @@ describe('partial GitLab forge-grant enrollment', () => {
 
   it('aborts immediately on connection-wide 401 without skipping projects', async () => {
     const { owner, configId } = await selectedProject();
+    const selectedIds = Array.from(
+      { length: GITLAB_FORGE_GRANT_ENROLLMENT_CONCURRENCY + 2 },
+      (_, index) => 42 + index
+    );
     await db
       .update(agent_configs)
       .set({
-        config: { repository_selection_mode: 'selected', selected_repository_ids: [42, 99] },
+        config: { repository_selection_mode: 'selected', selected_repository_ids: selectedIds },
       })
       .where(eq(agent_configs.id, configId));
     mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
@@ -1560,7 +1706,9 @@ describe('partial GitLab forge-grant enrollment', () => {
       )
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
 
-    expect(prepared).toEqual(['42']);
+    expect([...prepared].sort()).toEqual(
+      selectedIds.slice(0, GITLAB_FORGE_GRANT_ENROLLMENT_CONCURRENCY).map(String).sort()
+    );
     expect(onSkipped).not.toHaveBeenCalled();
   });
 
@@ -1676,5 +1824,207 @@ describe('partial GitLab forge-grant enrollment', () => {
       repository_selection_mode: 'selected',
       selected_repository_ids: [42],
     });
+  });
+});
+
+describe('GitLab forge-grant enrollment concurrency and token cache', () => {
+  it('prepares selected projects with bounded concurrency and binds in selection order', async () => {
+    const { owner, integrationId, configId, credentialId } = await selectedProject();
+    const projectIds = [42, 43, 44, 45, 46, 47];
+    await db
+      .update(agent_configs)
+      .set({
+        config: { repository_selection_mode: 'selected', selected_repository_ids: projectIds },
+      })
+      .where(eq(agent_configs.id, configId));
+    const credentials = new Map<string, { credentialId: string; credentialVersion: number }>([
+      ['42', { credentialId, credentialVersion: 3 }],
+    ]);
+    for (const [index, projectId] of projectIds.slice(1).entries()) {
+      const credentialVersion = index + 4;
+      const [row] = await db
+        .insert(platform_access_token_credentials)
+        .values({
+          platform_integration_id: integrationId,
+          provider_credential_type: 'project_access_token',
+          provider_resource_id: String(projectId),
+          provider_base_url: providerBase,
+          token_encrypted: 'synthetic-envelope-fixture',
+          credential_version: credentialVersion,
+          provider_metadata: {
+            providerCredentialId: String(index + 5),
+            authorizedAccountId: '98',
+            expiresOn: '2031-01-01',
+          },
+        })
+        .returning({ id: platform_access_token_credentials.id });
+      credentials.set(String(projectId), { credentialId: row.id, credentialVersion });
+    }
+    mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
+    const order = projectIds.map(String);
+    let inFlight = 0;
+    let maxInFlight = 0;
+
+    const result = await enrollGitLabForgeGrant(
+      owner,
+      owner.id,
+      async (_integration, projectId) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        // Complete in reverse selection order so the binding order cannot rely on completion order.
+        for (let tick = order.length - order.indexOf(projectId); tick > 0; tick -= 1) {
+          await Promise.resolve();
+        }
+        inFlight -= 1;
+        const credential = credentials.get(projectId);
+        if (credential === undefined) {
+          throw new Error(`missing credential fixture for ${projectId}`);
+        }
+        return { token: syntheticToken, ...credential };
+      }
+    );
+
+    expect(result).toBe('enrolled');
+    expect(GITLAB_FORGE_GRANT_ENROLLMENT_CONCURRENCY).toBe(5);
+    expect(maxInFlight).toBe(GITLAB_FORGE_GRANT_ENROLLMENT_CONCURRENCY);
+    const [row] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, integrationId));
+    expect(Object.keys(readGitLabForgeGrantBinding(row.metadata)?.projects ?? {})).toEqual(order);
+  });
+
+  it('reuses a minted token across projects and never caches refused answers', async () => {
+    const { owner, integrationId } = await bindBearerProjects([42, 43]);
+    const token = jwtWithExp(Math.floor(Date.now() / 1000) + 300);
+    mockMintGitForgeToken.mockResolvedValue({ kind: 'ok', token });
+    const actor = { userId: owner.id };
+
+    await expect(gitLabForgeBearer(actor, integrationId, '42')).resolves.toEqual({
+      kind: 'token',
+      token,
+      actor,
+    });
+    await expect(gitLabForgeBearer(actor, integrationId, '43')).resolves.toEqual({
+      kind: 'token',
+      token,
+      actor,
+    });
+    expect(mockMintGitForgeToken).toHaveBeenCalledTimes(1);
+
+    invalidateGitLabForgeTokenCache(grantId);
+    mockMintGitForgeToken.mockReset();
+    mockMintGitForgeToken.mockResolvedValue({ kind: 'refused' });
+    await expect(gitLabForgeBearer(actor, integrationId, '42')).resolves.toEqual({
+      kind: 'refused',
+    });
+    await expect(gitLabForgeBearer(actor, integrationId, '42')).resolves.toEqual({
+      kind: 'refused',
+    });
+    expect(mockMintGitForgeToken).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates cached tokens when a binding is retired', async () => {
+    const { owner, integrationId, metadata } = await bindBearerProjects([42]);
+    const actor = { userId: owner.id };
+    const first = jwtWithExp(Math.floor(Date.now() / 1000) + 300);
+    const second = jwtWithExp(Math.floor(Date.now() / 1000) + 299);
+    mockMintGitForgeToken
+      .mockResolvedValueOnce({ kind: 'ok', token: first })
+      .mockResolvedValueOnce({ kind: 'ok', token: second });
+
+    await expect(gitLabForgeBearer(actor, integrationId, '42')).resolves.toEqual({
+      kind: 'token',
+      token: first,
+      actor,
+    });
+    retireGitLabForgeGrantMetadata(metadata);
+    await expect(gitLabForgeBearer(actor, integrationId, '42')).resolves.toEqual({
+      kind: 'token',
+      token: second,
+      actor,
+    });
+    expect(mockMintGitForgeToken).toHaveBeenCalledTimes(2);
+  });
+
+  it('expires cached tokens before the JWT exp claim with safety skew', async () => {
+    const { owner, integrationId } = await bindBearerProjects([42]);
+    const actor = { userId: owner.id };
+    const base = 2_000_000_000_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(base);
+    try {
+      const token = jwtWithExp(Math.floor(base / 1000) + 45);
+      mockMintGitForgeToken.mockResolvedValue({ kind: 'ok', token });
+      await expect(gitLabForgeBearer(actor, integrationId, '42')).resolves.toEqual({
+        kind: 'token',
+        token,
+        actor,
+      });
+      nowSpy.mockReturnValue(base + 10_000);
+      await expect(gitLabForgeBearer(actor, integrationId, '42')).resolves.toEqual({
+        kind: 'token',
+        token,
+        actor,
+      });
+      expect(mockMintGitForgeToken).toHaveBeenCalledTimes(1);
+      nowSpy.mockReturnValue(base + 16_000);
+      await expect(gitLabForgeBearer(actor, integrationId, '42')).resolves.toEqual({
+        kind: 'token',
+        token,
+        actor,
+      });
+      expect(mockMintGitForgeToken).toHaveBeenCalledTimes(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('bounds the minted token cache and evicts the least recently used entry', async () => {
+    const { owner, integrationId, configId, credentialId } = await selectedProject();
+    const [configRow] = await db
+      .select({ configRevision: agent_configs.config_revision })
+      .from(agent_configs)
+      .where(eq(agent_configs.id, configId));
+    const metadataFor = (grant: string) => ({
+      gitlab_instance_url: providerBase,
+      uts_forge_grant: {
+        ...binding(owner.id, configId, credentialId, grant),
+        config_revision: configRow.configRevision,
+      },
+    });
+    const grants = Array.from({ length: GITLAB_FORGE_TOKEN_CACHE_MAX_ENTRIES + 1 }, () =>
+      randomUUID()
+    );
+    const token = jwtWithExp(Math.floor(Date.now() / 1000) + 300);
+    mockMintGitForgeToken.mockResolvedValue({ kind: 'ok', token });
+    const bind = async (grant: string) => {
+      await db
+        .update(platform_integrations)
+        .set({ metadata: metadataFor(grant) })
+        .where(eq(platform_integrations.id, integrationId));
+    };
+
+    for (const grant of grants.slice(0, GITLAB_FORGE_TOKEN_CACHE_MAX_ENTRIES)) {
+      await bind(grant);
+      await gitLabForgeBearer({ userId: owner.id }, integrationId, '42');
+    }
+    // Touch the oldest entry so LRU keeps it and evicts the second-oldest on the next insert.
+    await bind(grants[0]);
+    await gitLabForgeBearer({ userId: owner.id }, integrationId, '42');
+    await bind(grants[GITLAB_FORGE_TOKEN_CACHE_MAX_ENTRIES]);
+    await gitLabForgeBearer({ userId: owner.id }, integrationId, '42');
+
+    mockMintGitForgeToken.mockClear();
+    await bind(grants[0]);
+    await expect(
+      gitLabForgeBearer({ userId: owner.id }, integrationId, '42')
+    ).resolves.toMatchObject({ kind: 'token' });
+    expect(mockMintGitForgeToken).not.toHaveBeenCalled();
+
+    await bind(grants[1]);
+    await expect(
+      gitLabForgeBearer({ userId: owner.id }, integrationId, '42')
+    ).resolves.toMatchObject({ kind: 'token' });
+    expect(mockMintGitForgeToken).toHaveBeenCalledTimes(1);
   });
 });

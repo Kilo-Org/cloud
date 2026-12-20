@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { createHash } from 'node:crypto';
+import { decodeJwt } from 'jose';
 import { headers } from 'next/headers';
 import { TRPCError } from '@trpc/server';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
@@ -40,6 +41,87 @@ import {
   GitLabProjectAccessTokenPermissionError,
   GitLabProjectAccessTokenRequestError,
 } from './adapter';
+
+/** The maximum number of GitLab projects prepared concurrently during enrollment. */
+export const GITLAB_FORGE_GRANT_ENROLLMENT_CONCURRENCY = 5;
+
+/** The maximum number of process-local minted git-forge tokens retained per worker. */
+export const GITLAB_FORGE_TOKEN_CACHE_MAX_ENTRIES = 64;
+
+/** How long a minted git-forge token may be reused before the short TTL expires it. */
+export const GITLAB_FORGE_TOKEN_CACHE_TTL_MS = 60_000;
+
+/** Safety margin kept between a cached token's reuse deadline and its JWT `exp`. */
+export const GITLAB_FORGE_TOKEN_CACHE_EXPIRY_SKEW_MS = 30_000;
+
+type GitLabForgeTokenCacheEntry = {
+  grantId: string;
+  token: string;
+  expiresAt: number;
+};
+
+const gitLabForgeTokenCache = new Map<string, GitLabForgeTokenCacheEntry>();
+
+function gitLabForgeTokenCacheKey(input: {
+  grantId: string;
+  scope: string;
+  userId: string;
+  org: string | null;
+  destination: string;
+}): string {
+  return JSON.stringify([input.grantId, input.scope, input.userId, input.org, input.destination]);
+}
+
+/**
+ * Drops cached minted tokens, either for one retired or replaced grant or for the whole process.
+ */
+export function invalidateGitLabForgeTokenCache(grantId?: string): void {
+  if (grantId === undefined) {
+    gitLabForgeTokenCache.clear();
+    return;
+  }
+  for (const [key, entry] of gitLabForgeTokenCache) {
+    if (entry.grantId === grantId) gitLabForgeTokenCache.delete(key);
+  }
+}
+
+function readGitLabForgeTokenCache(key: string, now: number): string | null {
+  const entry = gitLabForgeTokenCache.get(key);
+  if (entry === undefined) return null;
+  if (entry.expiresAt <= now) {
+    gitLabForgeTokenCache.delete(key);
+    return null;
+  }
+  // Refresh the entry as the most recently used one.
+  gitLabForgeTokenCache.delete(key);
+  gitLabForgeTokenCache.set(key, entry);
+  return entry.token;
+}
+
+function writeGitLabForgeTokenCache(
+  key: string,
+  grantId: string,
+  token: string,
+  now: number
+): void {
+  let expiresAt = now + GITLAB_FORGE_TOKEN_CACHE_TTL_MS;
+  try {
+    const claims = decodeJwt(token);
+    if (typeof claims.exp !== 'number' || !Number.isFinite(claims.exp)) return;
+    expiresAt = Math.min(expiresAt, claims.exp * 1000 - GITLAB_FORGE_TOKEN_CACHE_EXPIRY_SKEW_MS);
+  } catch {
+    // A token without readable claims is never reused; the next call mints a fresh one.
+    return;
+  }
+  if (expiresAt <= now) return;
+  gitLabForgeTokenCache.delete(key);
+  while (gitLabForgeTokenCache.size >= GITLAB_FORGE_TOKEN_CACHE_MAX_ENTRIES) {
+    const oldestKey = gitLabForgeTokenCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    gitLabForgeTokenCache.delete(oldestKey);
+  }
+  gitLabForgeTokenCache.set(key, { grantId, token, expiresAt });
+}
 
 /** A GitLab project turned off during partial enrollment so the remaining selection can enable. */
 export type SkippedGitLabRepository = {
@@ -241,6 +323,8 @@ export function retireGitLabForgeGrantMetadata(metadata: unknown): {
   set?: Record<string, unknown>;
   delete: string[];
 } {
+  const binding = readGitLabForgeGrantBinding(metadata);
+  if (binding !== null) invalidateGitLabForgeTokenCache(binding.grant_id);
   return hasForgeGrantMetadataKey(metadata, GITLAB_FORGE_GRANT_METADATA_KEY)
     ? { set: { [GITLAB_FORGE_GRANT_METADATA_KEY]: null }, delete: [] }
     : { delete: [GITLAB_FORGE_GRANT_METADATA_KEY] };
@@ -535,26 +619,43 @@ export async function enrollGitLabForgeGrant(
 
     const projectIds = selectedProjectIds.map(String);
     const actor = { userId, ...(organizationId === null ? {} : { organizationId }) };
-    const prepared = new Map<
-      string,
-      { digest: string; credentialId: string; credentialVersion: number }
-    >();
     const partial = options?.partialEnrollment;
     const maxServerErrorProjects =
       partial?.maxServerErrorProjects ?? Math.min(3, Math.floor(projectIds.length / 2));
-    const skippedProjects: SkippedGitLabRepository[] = [];
-    let serverErrorCount = 0;
-    let firstFailureError: unknown = undefined;
 
-    // A grant enrolment does not bind must be retired by the caller; it cannot release a
-    // credential because the release path requires the exact active binding.
-    for (const projectId of projectIds) {
-      // A run whose budget ended starts no further provider work: the minted grant is retired
-      // and no partial binding is written.
-      if (options?.signal?.aborted) {
-        await abandonMintedGrant();
-        return 'aborted';
+    type ProjectPreparationResult =
+      | {
+          kind: 'prepared';
+          entry: { digest: string; credentialId: string; credentialVersion: number };
+        }
+      | { kind: 'skipped'; skipped: SkippedGitLabRepository; error: unknown };
+
+    const results: Array<ProjectPreparationResult | undefined> = new Array(projectIds.length);
+    const poolController = new AbortController();
+    const externalSignal = options?.signal;
+    let fatalOutcome: 'error' | 'superseded' | null = null;
+    let fatalError: unknown;
+    let serverErrorCount = 0;
+    let nextIndex = 0;
+
+    const abortPool = (outcome: 'error' | 'superseded', error?: unknown) => {
+      if (fatalOutcome === null) {
+        fatalOutcome = outcome;
+        fatalError = error;
       }
+      if (!poolController.signal.aborted) poolController.abort();
+    };
+    const abortFromExternalSignal = () => {
+      if (!poolController.signal.aborted) poolController.abort(externalSignal?.reason);
+    };
+    if (externalSignal) {
+      if (externalSignal.aborted) abortFromExternalSignal();
+      else externalSignal.addEventListener('abort', abortFromExternalSignal, { once: true });
+    }
+
+    const prepareOne = async (index: number): Promise<void> => {
+      if (fatalOutcome !== null || externalSignal?.aborted || poolController.signal.aborted) return;
+      const projectId = projectIds[index];
       if (expectedConfig) {
         // The grant mint and each preparation above are external calls; a save superseding this
         // one may have landed meanwhile. Recheck the expected identity before preparing
@@ -569,13 +670,15 @@ export async function enrollGitLabForgeGrant(
           .from(agent_configs)
           .where(eq(agent_configs.id, expectedConfig.id))
           .limit(1);
+        if (fatalOutcome !== null || externalSignal?.aborted || poolController.signal.aborted)
+          return;
         if (
           !liveConfig ||
           liveConfig.configRevision !== expectedConfig.configRevision ||
           new Date(liveConfig.updatedAt).getTime() !== new Date(expectedConfig.updatedAt).getTime()
         ) {
-          await abandonMintedGrant();
-          return 'connection_changed';
+          abortPool('superseded');
+          return;
         }
       }
       try {
@@ -583,17 +686,33 @@ export async function enrollGitLabForgeGrant(
           snapshot.integration,
           projectId,
           actor,
-          options?.signal
+          poolController.signal
         );
-        prepared.set(projectId, {
-          digest: createHash('sha256').update(token).digest('hex'),
-          credentialId,
-          credentialVersion,
-        });
+        if (fatalOutcome !== null || externalSignal?.aborted || poolController.signal.aborted)
+          return;
+        results[index] = {
+          kind: 'prepared',
+          entry: {
+            digest: createHash('sha256').update(token).digest('hex'),
+            credentialId,
+            credentialVersion,
+          },
+        };
       } catch (error) {
-        if (!partial || options?.signal?.aborted) throw error;
+        if (fatalOutcome !== null) return;
+        if (externalSignal?.aborted) {
+          abortPool('error', error);
+          return;
+        }
+        if (!partial) {
+          abortPool('error', error);
+          return;
+        }
         const classification = classifyGitLabProjectEnrollmentError(error);
-        if (classification.kind === 'abort') throw error;
+        if (classification.kind === 'abort') {
+          abortPool('error', error);
+          return;
+        }
         const numericProjectId = Number(projectId);
         const repoFullName = resolveGitLabProjectFullName(
           snapshot.integration,
@@ -603,22 +722,80 @@ export async function enrollGitLabForgeGrant(
         if (classification.kind === 'project_server_error') {
           serverErrorCount += 1;
           if (serverErrorCount > maxServerErrorProjects) {
-            throw new TRPCError({
-              code: 'SERVICE_UNAVAILABLE',
-              message:
-                projectIds.length === 1
-                  ? `GitLab returned a server error while setting up ${repoFullName}. Try enabling again later.`
-                  : 'GitLab returned server errors for multiple repositories. Your repository selection was not changed. Try enabling again later.',
-              cause: error,
-            });
+            abortPool(
+              'error',
+              new TRPCError({
+                code: 'SERVICE_UNAVAILABLE',
+                message:
+                  projectIds.length === 1
+                    ? `GitLab returned a server error while setting up ${repoFullName}. Try enabling again later.`
+                    : 'GitLab returned server errors for multiple repositories. Your repository selection was not changed. Try enabling again later.',
+                cause: error,
+              })
+            );
+            return;
           }
         }
-        if (firstFailureError === undefined) firstFailureError = error;
-        skippedProjects.push({
-          projectId: numericProjectId,
-          repoFullName,
-          reason: classification.reason,
-        });
+        results[index] = {
+          kind: 'skipped',
+          skipped: {
+            projectId: numericProjectId,
+            repoFullName,
+            reason: classification.reason,
+          },
+          error,
+        };
+      }
+    };
+
+    const worker = async (): Promise<void> => {
+      while (fatalOutcome === null && !externalSignal?.aborted && !poolController.signal.aborted) {
+        const index = nextIndex++;
+        if (index >= projectIds.length) return;
+        await prepareOne(index);
+      }
+    };
+
+    // A grant enrolment does not bind must be retired by the caller; it cannot release a
+    // credential because the release path requires the exact active binding.
+    try {
+      await Promise.all(
+        Array.from(
+          { length: Math.min(GITLAB_FORGE_GRANT_ENROLLMENT_CONCURRENCY, projectIds.length) },
+          () => worker()
+        )
+      );
+    } finally {
+      externalSignal?.removeEventListener('abort', abortFromExternalSignal);
+    }
+
+    if (fatalOutcome === 'error') throw fatalError;
+    // A run whose budget ended starts no further provider work: the minted grant is retired
+    // and no partial binding is written.
+    if (externalSignal?.aborted) {
+      await abandonMintedGrant();
+      return 'aborted';
+    }
+    if (fatalOutcome === 'superseded') {
+      await abandonMintedGrant();
+      return 'connection_changed';
+    }
+
+    const prepared = new Map<
+      string,
+      { digest: string; credentialId: string; credentialVersion: number }
+    >();
+    const skippedProjects: SkippedGitLabRepository[] = [];
+    let firstFailureError: unknown = undefined;
+    // Assemble in the original selection order regardless of async completion order.
+    for (let index = 0; index < results.length; index += 1) {
+      const result = results[index];
+      if (result === undefined) continue;
+      if (result.kind === 'prepared') {
+        prepared.set(projectIds[index], result.entry);
+      } else {
+        skippedProjects.push(result.skipped);
+        if (firstFailureError === undefined) firstFailureError = result.error;
       }
     }
 
@@ -656,6 +833,7 @@ export async function enrollGitLabForgeGrant(
     const expectedConnectionVersion = ownWrite?.version ?? snapshot.connectionVersion;
 
     let abortedInCommit = false;
+    let replacedGrantId: string | null = null;
     let stored: 'stored' | 'already_bound' | 'refused';
     try {
       stored = await db.transaction(async (tx): Promise<'stored' | 'already_bound' | 'refused'> => {
@@ -734,23 +912,25 @@ export async function enrollGitLabForgeGrant(
               inArray(platform_access_token_credentials.provider_resource_id, enrolledProjectIds)
             )
           );
+        if (rows.length !== enrolledProjectIds.length) return 'refused';
+        const rowsByProject = new Map(rows.map(row => [row.project, row] as const));
         const projects: GitLabForgeGrantBinding['projects'] = {};
-        for (const row of rows) {
-          if (row.project === null) return 'refused';
-          const entry = prepared.get(row.project);
+        for (const projectId of enrolledProjectIds) {
+          const row = rowsByProject.get(projectId);
+          if (row === undefined || row.project === null) return 'refused';
+          const entry = prepared.get(projectId);
           if (entry === undefined) return 'refused';
           // The digest belongs to the exact credential the preparation wrote: pairing an old
           // digest with a newer stored identity or version would bind a credential the caller
           // never prepared.
           if (entry.credentialId !== row.id || entry.credentialVersion !== row.version)
             return 'refused';
-          projects[row.project] = {
+          projects[projectId] = {
             credential_id: row.id,
             credential_version: row.version,
             token_digest: entry.digest,
           };
         }
-        if (rows.length !== enrolledProjectIds.length) return 'refused';
         // The deadline may have ended during the provider work above: bind nothing and let the
         // caller retire the minted grant instead of committing a write the run no longer owns.
         if (options?.signal?.aborted) {
@@ -800,6 +980,10 @@ export async function enrollGitLabForgeGrant(
         if (bound === undefined) {
           throw new ForgeGrantTransactionRefusedError(false);
         }
+        const priorBinding = readGitLabForgeGrantBinding(live.metadata);
+        if (priorBinding !== null && priorBinding.grant_id !== grant.grantId) {
+          replacedGrantId = priorBinding.grant_id;
+        }
         return 'stored';
       });
     } catch (error) {
@@ -820,6 +1004,7 @@ export async function enrollGitLabForgeGrant(
     }
     // The binding committed: the grant is no longer abandoned.
     mintedGrantId = null;
+    if (replacedGrantId !== null) invalidateGitLabForgeTokenCache(replacedGrantId);
     if (skippedProjects.length > 0) {
       partial?.onSkippedProjects?.(skippedProjects);
     }
@@ -921,21 +1106,26 @@ export async function gitLabForgeBearer(
   ) {
     return { kind: 'refused' } as const;
   }
-  const minted = await mintGitForgeToken({
+  const tokenActor: GitLabCredentialActor = {
+    userId: binding.subject_user_id,
+    ...(organizationId === null ? {} : { organizationId }),
+  };
+  const cacheKeyInput = {
     grantId: binding.grant_id,
     scope: GITLAB_CREDENTIALS_READ_SCOPE,
     userId: binding.subject_user_id,
     org: organizationId,
     destination: GIT_TOKEN_SERVICE_API_URL,
-  });
-  return minted.kind === 'ok'
-    ? ({
-        kind: 'token',
-        token: minted.token,
-        actor: {
-          userId: binding.subject_user_id,
-          ...(organizationId === null ? {} : { organizationId }),
-        },
-      } as const)
-    : minted;
+  };
+  const cacheKey = gitLabForgeTokenCacheKey(cacheKeyInput);
+  const cachedToken = readGitLabForgeTokenCache(cacheKey, Date.now());
+  if (cachedToken !== null) {
+    return { kind: 'token', token: cachedToken, actor: tokenActor } as const;
+  }
+  const minted = await mintGitForgeToken(cacheKeyInput);
+  if (minted.kind === 'ok') {
+    writeGitLabForgeTokenCache(cacheKey, binding.grant_id, minted.token, Date.now());
+    return { kind: 'token', token: minted.token, actor: tokenActor } as const;
+  }
+  return minted;
 }

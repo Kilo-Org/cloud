@@ -249,6 +249,7 @@ import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { processLinkedMessage } from '@/lib/bot/run';
 import { getBotPlatform } from '@/lib/bot/platforms';
 import { handleWebhook } from '@/lib/bot/webhook-handler';
+import { MAX_GITHUB_WEBHOOK_BODY_BYTES } from '@/lib/webhook-body';
 import { getBot, restoreBotThread } from './bot';
 
 const mockedResolveKiloUserId = jest.mocked(resolveKiloUserId);
@@ -800,6 +801,20 @@ describe('bot initialization recovery', () => {
       options
     );
     expect(largeResponse.status).toBe(200);
+    expect(adapter.handleWebhook).toHaveBeenCalledTimes(2);
+
+    const oversized = await newBot.webhooks.github!(
+      new Request('https://example.test/api/chat/webhooks/github', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'content-length': String(MAX_GITHUB_WEBHOOK_BODY_BYTES + 1),
+        },
+        body: '{}',
+      }),
+      options
+    );
+    expect(oversized.status).toBe(413);
     expect(adapter.handleWebhook).toHaveBeenCalledTimes(2);
   });
 

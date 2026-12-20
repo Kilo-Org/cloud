@@ -17,7 +17,9 @@ import { getBotState } from '@/lib/bot/state';
 import { botPlatformLoaders, requireBotPlatformName, type BotPlatform } from '@/lib/bot/platforms';
 import { verifyStandardAppDelivery } from '@/lib/bot/github-adapter';
 import { createLinearWebhookHandler } from '@/lib/bot/platforms/linear-webhook';
+import { createSignedWebhookHandler } from '@/lib/bot/platforms/signed-webhook';
 import { createSlackWebhookHandler } from '@/lib/bot/platforms/slack-webhook';
+import { MAX_GITHUB_WEBHOOK_BODY_BYTES } from '@/lib/webhook-body';
 
 function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatform: BotPlatform) {
   const chatBot = new Chat({
@@ -177,21 +179,14 @@ const bots = {
   github: cacheBot(botPlatformLoaders.github, (adapter, platform) => {
     const bot = createKiloBot({ github: adapter }, platform);
     const webhook = bot.webhooks.github;
-    bot.webhooks.github = async (request, options) => {
-      const body = await request.text();
-      const verified = await verifyStandardAppDelivery(request, body).catch(() => null);
-      if (verified === null) return new Response('Service unavailable', { status: 503 });
-      if (!verified) return new Response('Invalid signature', { status: 401 });
-      await bot.initialize();
-      return webhook(
-        new Request(request.url, {
-          method: request.method,
-          headers: request.headers,
-          body,
-        }),
-        options
-      );
-    };
+    bot.webhooks.github = createSignedWebhookHandler(
+      (body, request) => verifyStandardAppDelivery(request, body),
+      async (_body, request, options) => {
+        await bot.initialize();
+        return webhook(request, options);
+      },
+      { maxBodyBytes: MAX_GITHUB_WEBHOOK_BODY_BYTES }
+    );
     return bot;
   }),
   linear: cacheBot(botPlatformLoaders.linear, (adapter, platform) => {

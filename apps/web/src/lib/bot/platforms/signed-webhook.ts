@@ -3,12 +3,13 @@ import { WebhookBodyTooLargeError, readBoundedRawBody } from '@/lib/webhook-body
 
 export function createSignedWebhookHandler(
   verify: (body: string, request: Request) => Promise<boolean>,
-  handleVerified: (body: string, request: Request, options?: WebhookOptions) => Promise<Response>
+  handleVerified: (body: string, request: Request, options?: WebhookOptions) => Promise<Response>,
+  config?: { maxBodyBytes?: number }
 ) {
   return async (request: Request, options?: WebhookOptions): Promise<Response> => {
     let body: string;
     try {
-      body = new TextDecoder().decode(await readBoundedRawBody(request));
+      body = new TextDecoder().decode(await readBoundedRawBody(request, config?.maxBodyBytes));
     } catch (error) {
       if (error instanceof WebhookBodyTooLargeError) {
         return new Response('Payload too large', { status: 413 });

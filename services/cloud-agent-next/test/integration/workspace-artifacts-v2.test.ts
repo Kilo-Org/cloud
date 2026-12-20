@@ -994,14 +994,14 @@ describe('workspace artifact index', () => {
     expect(await reservationExists(stub, released)).toBe(false);
     expect((await rows(stub)).orphans.map(row => row.object_key)).toContain(released);
 
-    // 7 in-flight uploads hold 350 MiB; after 150 MiB is committed, another 50 MiB
-    // would exceed the 500 MiB quota although committed storage alone has room.
-    for (let index = 0; index < 4; index += 1) {
+    // 7 in-flight uploads hold 350 MiB and the released upload holds a 50 MiB orphan;
+    // after 100 MiB is committed, another 50 MiB would exceed the 500 MiB quota.
+    for (let index = 0; index < 3; index += 1) {
       const reserved = await stub.reserveWorkspaceArtifactUpload(who, {
         relativePath: `committed/${index}.bin`,
         sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
       });
-      if (index < 3) {
+      if (index < 2) {
         if (reserved.status !== 'ok') throw new Error(`reserve committed ${index} failed`);
         expect(
           (
@@ -1020,10 +1020,26 @@ describe('workspace artifact index', () => {
     }
 
     for (const objectKey of active) await expireReservation(stub, objectKey);
+    // Expired reservations stay queued as orphans until the sweep frees their bytes.
+    expect(
+      await stub.reserveWorkspaceArtifactUpload(who, {
+        relativePath: 'committed/2.bin',
+        sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+      })
+    ).toEqual({ status: 'quota_exceeded' });
+
+    await runInDurableObject(stub, (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      db.update(workspaceArtifactOrphans)
+        .set({ queued_at: Date.now() - WORKSPACE_ARTIFACT_RESERVATION_TTL_MS - 1 })
+        .run();
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await waitFor(async () => expect((await rows(stub)).orphans).toEqual([]));
     expect(
       (
         await stub.reserveWorkspaceArtifactUpload(who, {
-          relativePath: 'committed/3.bin',
+          relativePath: 'committed/2.bin',
           sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
         })
       ).status

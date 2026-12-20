@@ -97,6 +97,7 @@ export const workspaceArtifactOrphans = sqliteTable(
   'workspace_artifact_orphans',
   {
     object_key: text('object_key').primaryKey(),
+    size_bytes: integer('size_bytes').notNull().default(0),
     queued_at: integer('queued_at').notNull(),
   },
   table => [

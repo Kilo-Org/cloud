@@ -2,6 +2,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { describe, expect, it, onTestFinished } from 'vitest';
+import { WORKSPACE_ARTIFACT_MAX_FILE_BYTES } from '../../shared/workspace-artifacts.js';
 import migrations from './drizzle/migrations.js';
 import { createWorkspaceArtifactIndex } from './workspace-artifacts.js';
 
@@ -117,6 +118,107 @@ describe('workspace artifact index reserve short-circuit', () => {
       contentHash: HASH_B,
     });
     expect(reserved.status).toBe('ok');
+  });
+});
+
+describe('workspace artifact queued orphan bytes', () => {
+  it('charges non-replay queued orphan bytes against the reservation quota', async () => {
+    const { index, sqlite, insertArtifact } = await sqliteFixture();
+    for (let position = 0; position < 9; position += 1) {
+      insertArtifact({
+        path: `bulk/${position}.bin`,
+        hash: `${position}`.padStart(64, '0'),
+        size: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+      });
+    }
+    sqlite
+      .prepare(
+        'INSERT INTO workspace_artifact_orphans (object_key, size_bytes, queued_at) VALUES (?, ?, ?)'
+      )
+      .run(`${SANDBOX_ID}/orphan`, WORKSPACE_ARTIFACT_MAX_FILE_BYTES, 1);
+
+    expect(index.reserve({ relativePath: 'overflow.bin', sizeBytes: 1 })).toEqual({
+      status: 'quota_exceeded',
+    });
+  });
+
+  it('excludes spilled replay receipts from the queued orphan byte quota', async () => {
+    const { index, sqlite, insertArtifact } = await sqliteFixture();
+    for (let position = 0; position < 9; position += 1) {
+      insertArtifact({
+        path: `bulk/${position}.bin`,
+        hash: `${position}`.padStart(64, '0'),
+        size: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+      });
+    }
+    sqlite
+      .prepare(
+        'INSERT INTO workspace_artifact_orphans (object_key, size_bytes, queued_at) VALUES (?, ?, ?)'
+      )
+      .run(`v1-idempotency/replay/${SANDBOX_ID}.json`, WORKSPACE_ARTIFACT_MAX_FILE_BYTES, 1);
+
+    expect(
+      index.reserve({
+        relativePath: 'replay-free.bin',
+        sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+      }).status
+    ).toBe('ok');
+  });
+
+  it('charges other queued orphan bytes when committing a new artifact', async () => {
+    const { index, sqlite, insertArtifact } = await sqliteFixture();
+    for (let position = 0; position < 9; position += 1) {
+      insertArtifact({
+        path: `bulk/${position}.bin`,
+        hash: `${position}`.padStart(64, '0'),
+        size: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+      });
+    }
+    const reserved = index.reserve({ relativePath: 'new.bin', sizeBytes: 1 });
+    if (reserved.status !== 'ok') throw new Error('reserve failed');
+    sqlite
+      .prepare(
+        'INSERT INTO workspace_artifact_orphans (object_key, size_bytes, queued_at) VALUES (?, ?, ?)'
+      )
+      .run(`${SANDBOX_ID}/orphan`, WORKSPACE_ARTIFACT_MAX_FILE_BYTES, 1);
+
+    expect(
+      index.commit({
+        relativePath: 'new.bin',
+        objectKey: reserved.objectKey,
+        contentHash: HASH_A,
+        sizeBytes: 1,
+        contentType: 'text/plain',
+      })
+    ).toEqual({ status: 'quota_exceeded' });
+  });
+
+  it('charges the full replacement size when queued orphan bytes are pending', async () => {
+    const { index, sqlite, insertArtifact } = await sqliteFixture();
+    insertArtifact({
+      path: 'target.bin',
+      hash: HASH_A,
+      size: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+    });
+    for (let position = 0; position < 8; position += 1) {
+      insertArtifact({
+        path: `bulk/${position}.bin`,
+        hash: `${position}`.padStart(64, '0'),
+        size: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+      });
+    }
+    sqlite
+      .prepare(
+        'INSERT INTO workspace_artifact_orphans (object_key, size_bytes, queued_at) VALUES (?, ?, ?)'
+      )
+      .run(`${SANDBOX_ID}/orphan`, WORKSPACE_ARTIFACT_MAX_FILE_BYTES, 1);
+
+    expect(
+      index.reserve({
+        relativePath: 'target.bin',
+        sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+      })
+    ).toEqual({ status: 'quota_exceeded' });
   });
 });
 

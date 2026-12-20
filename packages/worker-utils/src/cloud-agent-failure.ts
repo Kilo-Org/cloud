@@ -230,6 +230,21 @@ export function toAdmissionFailureCode(code: string | undefined): CloudAgentAdmi
     : 'UNKNOWN';
 }
 
+export const CloudAgentSessionFailureSchema = z.discriminatedUnion('stage', [
+  z.object({
+    stage: z.literal('sandbox_identity'),
+    code: z.literal('sandbox_id_derivation_failed'),
+  }),
+  z.object({ stage: z.literal('registration'), code: z.literal('do_registration_rejected') }),
+  z.object({
+    stage: z.literal('initial_admission'),
+    code: z.enum(['initial_admission_rejected', 'initial_queue_full', 'invalid_initial_intent']),
+    admissionCode: CloudAgentAdmissionFailureCodeSchema,
+  }),
+  z.object({ stage: z.literal('transport'), code: z.literal('do_rpc_outcome_unknown') }),
+]);
+export type CloudAgentSessionFailure = z.infer<typeof CloudAgentSessionFailureSchema>;
+
 export const CloudAgentFailureResponsibilitySchema = z.enum(CLOUD_AGENT_FAILURE_RESPONSIBILITIES);
 
 export const CLOUD_AGENT_FAILURE_REASONS = [

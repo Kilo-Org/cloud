@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SQL } from 'drizzle-orm';
 import { eq } from 'drizzle-orm';
-import { CLOUD_AGENT_FAILURE_RESPONSIBILITIES } from '@kilocode/app-shared/cloud-agent';
+import { CLOUD_AGENT_FAILURE_RESPONSIBILITIES } from '@kilocode/worker-utils/cloud-agent-failure';
 import { getWorkerDb } from '@kilocode/db/client';
 import { cloud_agent_session_runs, cloud_agent_sessions } from '@kilocode/db/schema';
 import { RUNTIME_HARNESSES } from '@kilocode/session-ingest-contracts';

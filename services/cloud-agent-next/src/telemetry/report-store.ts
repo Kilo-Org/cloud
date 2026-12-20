@@ -2,41 +2,23 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { sessionIdSchema as kiloSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import type { WorkerDb } from '@kilocode/db/client';
-import type {
-  CloudAgentQueueReport,
-  CloudAgentRunStateReport,
+import {
+  CloudAgentFailedRunDiagnosticSchema,
+  DIAGNOSTIC_RETENTION_MS,
+  type CloudAgentQueueReport,
+  type CloudAgentRunStateReport,
 } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import { cloud_agent_session_runs, cloud_agent_sessions } from '@kilocode/db/schema';
 import {
   classifyCloudAgentFailure,
-  CloudAgentAdmissionFailureCodeSchema,
+  CloudAgentSessionFailureSchema,
 } from '@kilocode/worker-utils/cloud-agent-failure';
 import { SESSION_ID_RE } from '../shared/protocol.js';
 
 export const CLOUD_AGENT_REPORT_RETENTION_DAYS = 90;
 export const CLOUD_AGENT_RETENTION_BATCH_SIZE = 500;
-const CLOUD_AGENT_ERROR_RETENTION_DAYS = 30;
-
 const isoTimestampSchema = z.string().datetime({ offset: true });
 const cloudAgentSessionIdSchema = z.string().regex(SESSION_ID_RE);
-const diagnosticSchema = z.object({
-  errorMessageRedacted: z.string().min(1).max(4096),
-  errorExpiresAt: isoTimestampSchema,
-});
-
-const sessionFailureSchema = z.discriminatedUnion('stage', [
-  z.object({
-    stage: z.literal('sandbox_identity'),
-    code: z.literal('sandbox_id_derivation_failed'),
-  }),
-  z.object({ stage: z.literal('registration'), code: z.literal('do_registration_rejected') }),
-  z.object({
-    stage: z.literal('initial_admission'),
-    code: z.enum(['initial_admission_rejected', 'initial_queue_full', 'invalid_initial_intent']),
-    admissionCode: CloudAgentAdmissionFailureCodeSchema,
-  }),
-  z.object({ stage: z.literal('transport'), code: z.literal('do_rpc_outcome_unknown') }),
-]);
 
 const createSessionReportSchema = z.object({
   cloudAgentSessionId: cloudAgentSessionIdSchema,
@@ -52,17 +34,14 @@ const recordSessionFailureSchema = z
   .object({
     cloudAgentSessionId: cloudAgentSessionIdSchema,
     occurredAt: isoTimestampSchema,
-    failure: sessionFailureSchema,
-    diagnostic: diagnosticSchema.optional(),
+    failure: CloudAgentSessionFailureSchema,
+    diagnostic: CloudAgentFailedRunDiagnosticSchema.optional(),
   })
   .superRefine((input, ctx) => {
     if (!input.diagnostic) return;
     const occurredAt = Date.parse(input.occurredAt);
     const expiresAt = Date.parse(input.diagnostic.errorExpiresAt);
-    if (
-      expiresAt <= occurredAt ||
-      expiresAt - occurredAt > CLOUD_AGENT_ERROR_RETENTION_DAYS * 24 * 60 * 60 * 1000
-    ) {
+    if (expiresAt <= occurredAt || expiresAt - occurredAt > DIAGNOSTIC_RETENTION_MS) {
       ctx.addIssue({
         code: 'custom',
         message: 'Diagnostic expiry must be after failure time and within 30 days',
@@ -322,14 +301,14 @@ function executeRows(result: unknown): Record<string, unknown>[] {
 
 function validDiagnostic(run: CloudAgentRunStateReport['run'], now: string) {
   if (run.status !== 'failed' || run.terminalAt === undefined) return undefined;
-  const diagnostic = diagnosticSchema.safeParse(run.diagnostic);
+  const diagnostic = CloudAgentFailedRunDiagnosticSchema.safeParse(run.diagnostic);
   if (!diagnostic.success) return undefined;
   const expiresAt = Date.parse(diagnostic.data.errorExpiresAt);
   const terminalAt = Date.parse(run.terminalAt);
   if (
     expiresAt <= Date.parse(now) ||
     expiresAt <= terminalAt ||
-    expiresAt - terminalAt > CLOUD_AGENT_ERROR_RETENTION_DAYS * 24 * 60 * 60 * 1000
+    expiresAt - terminalAt > DIAGNOSTIC_RETENTION_MS
   ) {
     return undefined;
   }

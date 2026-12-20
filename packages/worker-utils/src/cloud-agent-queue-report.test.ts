@@ -1,11 +1,37 @@
 import { RUNTIME_HARNESSES, runtimeHarnessSchema } from '@kilocode/session-ingest-contracts';
 import { describe, expect, it } from 'vitest';
 import {
+  CloudAgentFailedRunDiagnosticSchema,
   CloudAgentQueueReportSchema,
   CloudAgentRunContainerSchema,
   CloudAgentRunFailureClassifications,
   CloudAgentRunStatuses,
 } from './cloud-agent-queue-report.js';
+
+describe('CloudAgentFailedRunDiagnosticSchema', () => {
+  it('accepts the 4096-character message cap and rejects oversized or unknown content', () => {
+    const errorExpiresAt = '2026-06-25T08:04:00.000Z';
+    expect(
+      CloudAgentFailedRunDiagnosticSchema.safeParse({
+        errorMessageRedacted: 'm'.repeat(4096),
+        errorExpiresAt,
+      }).success
+    ).toBe(true);
+    expect(
+      CloudAgentFailedRunDiagnosticSchema.safeParse({
+        errorMessageRedacted: 'm'.repeat(4097),
+        errorExpiresAt,
+      }).success
+    ).toBe(false);
+    expect(
+      CloudAgentFailedRunDiagnosticSchema.safeParse({
+        errorMessageRedacted: 'The agent failed',
+        errorExpiresAt,
+        responseBody: 'private fixture output',
+      }).success
+    ).toBe(false);
+  });
+});
 
 const occurredAt = '2026-05-26T08:00:00.000Z';
 const terminalAt = '2026-05-26T08:04:00.000Z';

@@ -7,8 +7,10 @@ import {
   CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
   CLOUD_AGENT_FAILURE_STAGES,
   CLOUD_AGENT_PROVIDER_OWNERSHIPS,
+  CLOUD_AGENT_SESSION_FAILURE_CODES,
   CloudAgentCallbackFailureSchema,
   CloudAgentFailureReasonSchema,
+  CloudAgentSessionFailureSchema,
   CloudAgentFailureResponsibilitySchema,
   CloudAgentSafeFailureSchema,
   classifyCloudAgentFailure,
@@ -22,6 +24,56 @@ import {
   type CloudAgentProviderOwnership,
   type WorkspaceFailureSubtype,
 } from './cloud-agent-failure.js';
+
+describe('CloudAgentSessionFailureSchema', () => {
+  it('accepts every canonical session failure branch and its admission code', () => {
+    const failures = [
+      { stage: 'sandbox_identity', code: 'sandbox_id_derivation_failed' },
+      { stage: 'registration', code: 'do_registration_rejected' },
+      {
+        stage: 'initial_admission',
+        code: 'initial_admission_rejected',
+        admissionCode: 'INTERNAL',
+      },
+      {
+        stage: 'initial_admission',
+        code: 'initial_queue_full',
+        admissionCode: 'PENDING_QUEUE_FULL',
+      },
+      {
+        stage: 'initial_admission',
+        code: 'invalid_initial_intent',
+        admissionCode: 'BAD_REQUEST',
+      },
+      { stage: 'transport', code: 'do_rpc_outcome_unknown' },
+    ] as const;
+
+    for (const failure of failures) {
+      expect(CloudAgentSessionFailureSchema.parse(failure)).toEqual(failure);
+    }
+    expect(new Set(failures.map(failure => failure.code))).toEqual(
+      new Set(CLOUD_AGENT_SESSION_FAILURE_CODES)
+    );
+  });
+
+  it('requires an admission code for initial_admission failures', () => {
+    expect(
+      CloudAgentSessionFailureSchema.safeParse({
+        stage: 'initial_admission',
+        code: 'initial_admission_rejected',
+      }).success
+    ).toBe(false);
+  });
+
+  it('rejects a session failure code paired with the wrong stage', () => {
+    expect(
+      CloudAgentSessionFailureSchema.safeParse({
+        stage: 'transport',
+        code: 'sandbox_id_derivation_failed',
+      }).success
+    ).toBe(false);
+  });
+});
 
 describe('CloudAgentCallbackFailureSchema', () => {
   it('retains failures accepted by the strict producer contract', () => {

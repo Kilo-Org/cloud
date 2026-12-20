@@ -3,7 +3,11 @@ import {
   signGitCommitSshSigWithRawSigner,
 } from '@kilocode/encryption/ssh-signing';
 import { awsRegion, AwsRequestError } from '@kilocode/worker-utils/aws-client';
-import { createAwsKmsClient, parseKmsKeyArn } from '@kilocode/worker-utils/aws-kms';
+import {
+  createAwsKmsClient,
+  parseKmsKeyArn,
+  type AwsKmsClient,
+} from '@kilocode/worker-utils/aws-kms';
 
 export type KmsSigningEnv = {
   GITHUB_COMMIT_SIGNING_KMS?: Pick<AwsCredentialBinding, 'fetch'>;
@@ -61,7 +65,7 @@ function mapKmsRequestError(error: AwsRequestError): KmsCommitSigningError {
 }
 
 /**
- * Builds the KMS commit signer from a raw Ed25519 signing operation. The signer validates
+ * Builds the KMS commit signer from raw signing operations. The signer validates
  * the stored key ARN before any KMS call: only keys in the configured signing account
  * and region are allowed, so a foreign/customer-account key reference can never
  * be used. The signed SSHSIG armor is produced only after the raw signature verifies against
@@ -70,11 +74,8 @@ function mapKmsRequestError(error: AwsRequestError): KmsCommitSigningError {
 export function createKmsCommitSigner(input: {
   allowedAccountId: string;
   allowedRegion: string;
-  signEd25519: (
-    keyArn: string,
-    message: Uint8Array,
-    options?: { signal?: AbortSignal }
-  ) => Promise<Uint8Array>;
+  signEd25519: AwsKmsClient['signEd25519'];
+  signP384?: AwsKmsClient['signP384'];
 }): KmsCommitSigner {
   if (!/^[0-9]{12}$/.test(input.allowedAccountId)) {
     throw new KmsCommitSigningError('signing_unavailable', 'InvalidSigningAccount');
@@ -92,9 +93,13 @@ export function createKmsCommitSigner(input: {
       }
       if (options?.signal?.aborted) throw deadlineExceeded();
       try {
-        return await signGitCommitSshSigWithRawSigner(publicKey, commitBytes, message =>
-          input.signEd25519(keyArn, message, options)
-        );
+        return await signGitCommitSshSigWithRawSigner(publicKey, commitBytes, (message, type) => {
+          const sign = type === 'ecdsa-sha2-nistp384' ? input.signP384 : input.signEd25519;
+          if (!sign) {
+            throw new KmsCommitSigningError('signing_unavailable', 'KmsConfigurationUnavailable');
+          }
+          return withinDeadline(sign(keyArn, message, options), options?.signal);
+        });
       } catch (error) {
         if (options?.signal?.aborted) throw deadlineExceeded();
         if (error instanceof KmsCommitSigningError) throw error;
@@ -158,7 +163,7 @@ export function createGitHubCommitSignerFromEnv(env: KmsSigningEnv): KmsCommitSi
   return createKmsCommitSigner({
     allowedAccountId,
     allowedRegion,
-    signEd25519: (keyArn, message, options) =>
-      withinDeadline(kms.signEd25519(keyArn, message, options), options?.signal),
+    signEd25519: kms.signEd25519,
+    signP384: kms.signP384,
   });
 }

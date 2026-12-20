@@ -1,6 +1,9 @@
 import 'server-only';
 
-import { sshEd25519PublicKeyFromSpkiDer } from '@kilocode/encryption/ssh-signing';
+import {
+  sshEd25519PublicKeyFromSpkiDer,
+  sshP384PublicKeyFromSpkiDer,
+} from '@kilocode/encryption/ssh-signing';
 import { withTimeout } from '@kilocode/worker-utils/timeout';
 import { getVercelOidcToken } from '@vercel/oidc';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
@@ -13,8 +16,11 @@ import {
 } from '@kilocode/worker-utils/aws-client';
 import {
   createAwsKmsClient,
+  KMS_ED25519_KEY_SPEC,
+  KMS_P384_KEY_SPEC,
   parseKmsKeyArn,
   type AwsKmsClient,
+  type KmsSigningKeySpec,
 } from '@kilocode/worker-utils/aws-kms';
 
 const ROLE_ARN_PATTERN = /^arn:aws:iam::([0-9]{12}):role\/[A-Za-z0-9+=,.@_/-]+$/;
@@ -185,8 +191,10 @@ function kmsErrorFromAws(error: unknown): GitHubSigningKeyKmsError {
 
 /** Vercel supplies the invocation identity for both user requests and scheduled cleanup. */
 export function createGitHubSigningKeyManager(
-  options: { fetch?: AwsFetch } = {}
+  options: { fetch?: AwsFetch; keySpec?: KmsSigningKeySpec } = {}
 ): GitHubSigningKeyManager {
+  // Keep generation on Ed25519 until all serving git-token-service versions support P-384.
+  const keySpec = options.keySpec ?? KMS_ED25519_KEY_SPEC;
   let region: string;
   try {
     region = awsRegion(getEnvVariable('GITHUB_COMMIT_SIGNING_KMS_REGION').trim());
@@ -245,7 +253,7 @@ export function createGitHubSigningKeyManager(
       const { client, session } = await resolveClient();
       let keyArn: string;
       try {
-        const created = await client.createEd25519SigningKey({
+        const created = await client.createSigningKey(keySpec, {
           region,
           description: KEY_DESCRIPTION,
           tags: [...SIGNING_KEY_TAGS],
@@ -258,12 +266,13 @@ export function createGitHubSigningKeyManager(
         throw mapped;
       }
       try {
-        const publicKey = await client.getEd25519PublicKey(keyArn);
+        const publicKey = await client.getSigningPublicKey(keySpec, keyArn);
         assertKeyScope(publicKey.keyArn);
-        return {
-          keyArn,
-          publicKey: await sshEd25519PublicKeyFromSpkiDer(publicKey.publicKeyDer),
-        };
+        const convert =
+          keySpec === KMS_P384_KEY_SPEC
+            ? sshP384PublicKeyFromSpkiDer
+            : sshEd25519PublicKeyFromSpkiDer;
+        return { keyArn, publicKey: await convert(publicKey.publicKeyDer) };
       } catch (error) {
         const mapped = kmsErrorFromAws(error);
         if (isStsTokenRejection(mapped.code)) evictStsSessionIfCurrent(cacheKey, session);

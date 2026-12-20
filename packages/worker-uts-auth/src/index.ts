@@ -464,7 +464,6 @@ export function createUtsUserGate<Route extends string>(
       if (token === null) return { kind: 'legacy' };
       // Classify from the token's header alone: a legacy JWT never needs its payload decoded or
       // parsed, and the verifier decodes a UTS bearer in full only after it is selected.
-      const authorization = `Bearer ${token}`;
       const family = userBearerFamily(token);
       if (family === 'legacy') {
         if (config.legacyAccept !== undefined) {
@@ -478,7 +477,7 @@ export function createUtsUserGate<Route extends string>(
       const configured = utsConfig(env);
       if ('error' in configured) return misconfigured(configured.error);
       return await verifyUts(
-        authorization,
+        `Bearer ${token}`,
         configured,
         config.routes[routeName],
         waitUntil,

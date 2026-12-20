@@ -10,6 +10,8 @@ import {
   lockGitHubIdentityWrites,
 } from '@kilocode/db/github-identity';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
+import { githubSigningKeyCreateRateLimitRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { isGitHubUserSigningKeyEnabled } from './personal-commit-signing';
 import { GitHubSigningKeyKmsError, getGitHubSigningKeyManager } from './signing-key-kms';
 import {
@@ -41,7 +43,11 @@ export type GitHubSigningKeyFailureReason =
   | 'reconnect_required'
   | 'connection_conflict'
   | 'feature_disabled'
+  | 'rate_limited'
   | 'key_service_unavailable';
+
+export const GITHUB_SIGNING_KEY_CREATE_RATE_LIMIT = 5;
+export const GITHUB_SIGNING_KEY_CREATE_RATE_LIMIT_WINDOW_SECONDS = 3600;
 
 /** Fixed reasons only: key material and AWS messages never reach the message. */
 export class GitHubSigningKeyError extends Error {
@@ -89,11 +95,74 @@ async function requireSigningKeyFeature(kiloUserId: string): Promise<void> {
 }
 
 /**
- * Pre-checks the connection and optimistic revision before any KMS CreateKey call,
- * so a stale or disconnected request does not create a key that must be cleaned up.
+ * Creates a KMS signing key, reporting a partially created key that must be
+ * retired when the response cannot be used, and hides AWS failures.
  */
-async function precheckSigningKeyWrite(input: SigningKeyWrite): Promise<void> {
-  const [row] = await db
+async function createSigningKey(
+  onUnregisteredKeyArn: (keyArn: string) => void
+): Promise<{ keyArn: string; publicKey: string }> {
+  try {
+    return await getGitHubSigningKeyManager().createKey();
+  } catch (error) {
+    logExceptInTest(
+      JSON.stringify({
+        event: 'github_user_signing_key_kms_failed',
+        reason: error instanceof GitHubSigningKeyKmsError ? error.code : 'KmsUnavailable',
+      })
+    );
+    if (error instanceof GitHubSigningKeyKmsError && error.unregisteredKeyArn !== undefined) {
+      onUnregisteredKeyArn(error.unregisteredKeyArn);
+    }
+    throw signingKeyDenied('key_service_unavailable');
+  }
+}
+
+/**
+ * Bounds per-user KMS CreateKey calls with a fixed-window counter. The counter is
+ * keyed by user and window bucket, so removing a key never resets the budget. A
+ * missing or failing Redis store fails closed before any KMS key is created.
+ */
+async function enforceSigningKeyCreateRateLimit(kiloUserId: string): Promise<void> {
+  try {
+    const windowMs = GITHUB_SIGNING_KEY_CREATE_RATE_LIMIT_WINDOW_SECONDS * 1000;
+    const bucket = Math.floor(Date.now() / windowMs);
+    const key = githubSigningKeyCreateRateLimitRedisKey(kiloUserId, bucket);
+    const redis = await getRedisClient();
+    const count = await redis.incr(key);
+    if (count === 1) {
+      await redis.expire(key, GITHUB_SIGNING_KEY_CREATE_RATE_LIMIT_WINDOW_SECONDS * 2);
+    }
+    if (count > GITHUB_SIGNING_KEY_CREATE_RATE_LIMIT) {
+      throw signingKeyDenied('rate_limited');
+    }
+  } catch (error) {
+    if (error instanceof GitHubSigningKeyError) throw error;
+    throw signingKeyDenied('key_service_unavailable');
+  }
+}
+
+type SigningKeyUpdate = {
+  signing_key_encrypted: string | null;
+  signing_key_kms_key_arn: string | null;
+  signing_public_key: string | null;
+  signing_key_updated_at: string | null;
+};
+
+type SigningKeyUpdateResult = {
+  authorizationId: string;
+  signingKeyVersion: number;
+  publicKey: string | null;
+  updatedAt: string | null;
+  retiredKmsKeyArn: string | null;
+};
+
+type SigningKeyTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+async function selectLockedSigningKeyRow(
+  tx: SigningKeyTransaction,
+  input: SigningKeyWrite
+): Promise<typeof user_github_app_tokens.$inferSelect> {
+  const [row] = await tx
     .select()
     .from(user_github_app_tokens)
     .where(
@@ -109,15 +178,52 @@ async function precheckSigningKeyWrite(input: SigningKeyWrite): Promise<void> {
   if (row.signing_key_version !== input.expected.signingKeyVersion) {
     throw signingKeyDenied('connection_conflict');
   }
-  requireConnectedAuthorization(row);
+  return row;
 }
 
-type SigningKeyUpdate = {
-  signing_key_encrypted: string | null;
-  signing_key_kms_key_arn: string | null;
-  signing_public_key: string | null;
-  signing_key_updated_at: string | null;
-};
+async function applySigningKeyUpdate(
+  tx: SigningKeyTransaction,
+  row: typeof user_github_app_tokens.$inferSelect,
+  input: SigningKeyWrite,
+  update: SigningKeyUpdate
+): Promise<SigningKeyUpdateResult> {
+  if (update.signing_key_encrypted !== null) {
+    throw new Error('private key upload is no longer supported');
+  }
+  const [updated] = await tx
+    .update(user_github_app_tokens)
+    .set({
+      ...update,
+      signing_key_version: sql`${user_github_app_tokens.signing_key_version} + 1`,
+      updated_at: new Date().toISOString(),
+    })
+    .where(
+      and(
+        eq(user_github_app_tokens.id, row.id),
+        eq(user_github_app_tokens.signing_key_version, input.expected.signingKeyVersion)
+      )
+    )
+    .returning({
+      authorizationId: user_github_app_tokens.id,
+      signingKeyVersion: user_github_app_tokens.signing_key_version,
+      publicKey: user_github_app_tokens.signing_public_key,
+      updatedAt: user_github_app_tokens.signing_key_updated_at,
+    });
+  if (!updated) throw signingKeyDenied('connection_conflict');
+  const retiredKmsKeyArn =
+    row.signing_key_kms_key_arn !== null &&
+    row.signing_key_kms_key_arn !== update.signing_key_kms_key_arn
+      ? row.signing_key_kms_key_arn
+      : null;
+  if (retiredKmsKeyArn !== null) {
+    await enqueueGitHubSigningKeyCleanup(
+      tx,
+      retiredKmsKeyArn,
+      update.signing_key_kms_key_arn === null ? 'removed' : 'replaced'
+    );
+  }
+  return { ...updated, retiredKmsKeyArn };
+}
 
 /**
  * Runs one signing-key write under the identity write lock and the dedicated
@@ -128,71 +234,13 @@ type SigningKeyUpdate = {
  */
 async function updateUserSigningKey(
   input: SigningKeyWrite,
-  buildUpdate: (row: typeof user_github_app_tokens.$inferSelect) => SigningKeyUpdate
-): Promise<{
-  authorizationId: string;
-  signingKeyVersion: number;
-  publicKey: string | null;
-  updatedAt: string | null;
-  retiredKmsKeyArn: string | null;
-}> {
+  update: SigningKeyUpdate
+): Promise<SigningKeyUpdateResult> {
   try {
     return await db.transaction(async tx => {
       await lockGitHubIdentityWrites(tx, input.kiloUserId);
-      const [row] = await tx
-        .select()
-        .from(user_github_app_tokens)
-        .where(
-          and(
-            eq(user_github_app_tokens.kilo_user_id, input.kiloUserId),
-            eq(user_github_app_tokens.github_app_type, 'standard')
-          )
-        )
-        .limit(1);
-      if (!row || row.id !== input.expected.authorizationId) {
-        throw signingKeyDenied('connection_conflict');
-      }
-      if (row.signing_key_version !== input.expected.signingKeyVersion) {
-        throw signingKeyDenied('connection_conflict');
-      }
-
-      const update = buildUpdate(row);
-      if (update.signing_key_encrypted !== null) {
-        throw new Error('private key upload is no longer supported');
-      }
-      const [updated] = await tx
-        .update(user_github_app_tokens)
-        .set({
-          ...update,
-          signing_key_version: sql`${user_github_app_tokens.signing_key_version} + 1`,
-          updated_at: new Date().toISOString(),
-        })
-        .where(
-          and(
-            eq(user_github_app_tokens.id, row.id),
-            eq(user_github_app_tokens.signing_key_version, input.expected.signingKeyVersion)
-          )
-        )
-        .returning({
-          authorizationId: user_github_app_tokens.id,
-          signingKeyVersion: user_github_app_tokens.signing_key_version,
-          publicKey: user_github_app_tokens.signing_public_key,
-          updatedAt: user_github_app_tokens.signing_key_updated_at,
-        });
-      if (!updated) throw signingKeyDenied('connection_conflict');
-      const retiredKmsKeyArn =
-        row.signing_key_kms_key_arn !== null &&
-        row.signing_key_kms_key_arn !== update.signing_key_kms_key_arn
-          ? row.signing_key_kms_key_arn
-          : null;
-      if (retiredKmsKeyArn !== null) {
-        await enqueueGitHubSigningKeyCleanup(
-          tx,
-          retiredKmsKeyArn,
-          update.signing_key_kms_key_arn === null ? 'removed' : 'replaced'
-        );
-      }
-      return { ...updated, retiredKmsKeyArn };
+      const row = await selectLockedSigningKeyRow(tx, input);
+      return applySigningKeyUpdate(tx, row, input, update);
     });
   } catch (error) {
     if (error instanceof GitHubIdentityConflictError) {
@@ -237,40 +285,38 @@ export async function generateGitHubUserSigningKey(
   updatedAt: string;
 }> {
   await requireSigningKeyFeature(kiloUserId);
-  await precheckSigningKeyWrite({ kiloUserId, expected: input.expected });
 
-  let created: { keyArn: string; publicKey: string };
-  try {
-    created = await getGitHubSigningKeyManager().createKey();
-  } catch (error) {
-    logExceptInTest(
-      JSON.stringify({
-        event: 'github_user_signing_key_kms_failed',
-        reason: error instanceof GitHubSigningKeyKmsError ? error.code : 'KmsUnavailable',
-      })
-    );
-    if (error instanceof GitHubSigningKeyKmsError && error.unregisteredKeyArn !== undefined) {
-      await retireUnusedKey(kiloUserId, error.unregisteredKeyArn);
-    }
-    throw signingKeyDenied('key_service_unavailable');
-  }
-
-  const updatedAt = new Date().toISOString();
-  let updated: Awaited<ReturnType<typeof updateUserSigningKey>>;
-  try {
-    updated = await updateUserSigningKey({ kiloUserId, expected: input.expected }, row => {
+  const signingKeyWrite: SigningKeyWrite = { kiloUserId, expected: input.expected };
+  let createdForCleanup: { keyArn: string; publicKey: string } | null = null;
+  let unregisteredKeyArn: string | undefined;
+  const { created, updated, updatedAt } = await db
+    .transaction(async tx => {
+      await lockGitHubIdentityWrites(tx, kiloUserId);
+      const row = await selectLockedSigningKeyRow(tx, signingKeyWrite);
       requireConnectedAuthorization(row);
-      return {
+      await enforceSigningKeyCreateRateLimit(kiloUserId);
+
+      const createdKey = await createSigningKey(keyArn => {
+        unregisteredKeyArn = keyArn;
+      });
+      createdForCleanup = createdKey;
+      const createdAt = new Date().toISOString();
+      const updatedRow = await applySigningKeyUpdate(tx, row, signingKeyWrite, {
         signing_key_encrypted: null,
-        signing_key_kms_key_arn: created.keyArn,
-        signing_public_key: created.publicKey,
-        signing_key_updated_at: updatedAt,
-      };
+        signing_key_kms_key_arn: createdKey.keyArn,
+        signing_public_key: createdKey.publicKey,
+        signing_key_updated_at: createdAt,
+      });
+      return { created: createdKey, updated: updatedRow, updatedAt: createdAt };
+    })
+    .catch(async error => {
+      if (unregisteredKeyArn !== undefined) await retireUnusedKey(kiloUserId, unregisteredKeyArn);
+      if (createdForCleanup !== null) await retireUnusedKey(kiloUserId, createdForCleanup.keyArn);
+      if (error instanceof GitHubIdentityConflictError) {
+        throw signingKeyDenied('connection_conflict');
+      }
+      throw error;
     });
-  } catch (error) {
-    await retireUnusedKey(kiloUserId, created.keyArn);
-    throw error;
-  }
   if (updated.retiredKmsKeyArn !== null) {
     await completeGitHubSigningKeyCleanup(updated.retiredKmsKeyArn);
   }
@@ -286,12 +332,15 @@ export async function removeGitHubUserSigningKey(
   kiloUserId: string,
   input: RemoveUserSigningKeyInput
 ): Promise<{ authorizationId: string; signingKeyVersion: number }> {
-  const updated = await updateUserSigningKey({ kiloUserId, expected: input.expected }, () => ({
-    signing_key_encrypted: null,
-    signing_key_kms_key_arn: null,
-    signing_public_key: null,
-    signing_key_updated_at: null,
-  }));
+  const updated = await updateUserSigningKey(
+    { kiloUserId, expected: input.expected },
+    {
+      signing_key_encrypted: null,
+      signing_key_kms_key_arn: null,
+      signing_public_key: null,
+      signing_key_updated_at: null,
+    }
+  );
   if (updated.retiredKmsKeyArn !== null) {
     await completeGitHubSigningKeyCleanup(updated.retiredKmsKeyArn);
   }

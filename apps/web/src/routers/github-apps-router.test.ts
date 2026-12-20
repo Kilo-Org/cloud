@@ -515,6 +515,12 @@ describe('personal commit signing key mutations', () => {
       code: 'INTERNAL_SERVER_ERROR',
       message: 'key_service_unavailable',
     });
+
+    mockGenerateUserSigningKey.mockRejectedValueOnce(new GitHubSigningKeyError('rate_limited'));
+    await expect(caller.generateUserSigningKey({ expected })).rejects.toMatchObject({
+      code: 'TOO_MANY_REQUESTS',
+      message: 'rate_limited',
+    });
   });
 
   it('hides storage errors behind a fixed message for every signing mutation', async () => {

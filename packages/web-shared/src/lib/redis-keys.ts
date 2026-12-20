@@ -131,6 +131,10 @@ export const adminSessionViewAuditRedisKey = (input: {
 export const avatarUploadRateLimitRedisKey = (userId: string, bucket: number) =>
   redisKey(`user:avatar-upload:v1:${userId}:${bucket}`);
 
+/** Per-user fixed-window counter for GitHub commit-signing KMS key creation. */
+export const githubSigningKeyCreateRateLimitRedisKey = (userId: string, bucket: number) =>
+  redisKey(`github:signing-key-create:v1:${userId}:${bucket}`);
+
 /** Watermark-keyed weekly provider-race aggregates; see `leaderboard-provider-race.ts`. */
 export const LEADERBOARD_PROVIDER_RACE_WEEKS_REDIS_KEY = redisKey(
   'leaderboard:provider-race:weeks:v1'

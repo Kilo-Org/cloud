@@ -103,6 +103,10 @@ describe('sign-in recording', () => {
     const [compiled, prune] = queries;
     expect(compiled.sql).toMatch(/with inserted_session as/i);
     expect(compiled.sql).toContain('inserted_sign_in AS');
+    expect(compiled.sql).toContain('id IS DISTINCT FROM (SELECT id FROM inserted_session)');
+    expect(compiled.sql).toContain('CROSS JOIN inserted_session');
+    expect(compiled.sql).toContain('ON CONFLICT (account_id, network_key)');
+    expect(compiled.sql).toContain('AND EXISTS (SELECT 1 FROM inserted_session)');
     expect(prune.sql).toContain('DELETE FROM');
     const details = compiled.params.find(
       value => typeof value === 'string' && value.startsWith('{"sessionKind"')

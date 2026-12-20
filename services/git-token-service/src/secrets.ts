@@ -47,8 +47,9 @@ type DevRsaPrivateKeyName =
   | 'USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY'
   | 'USER_GITHUB_APP_TOKEN_DECRYPT_PRIVATE_KEYS';
 
-export type DevRsaPrivateKeyEnv = Pick<CloudflareEnv, 'KMS_GCP'> &
-  Partial<Record<DevRsaPrivateKeyName, DevSecretBinding>>;
+export type DevRsaPrivateKeyEnv = { KMS_GCP?: unknown } & Partial<
+  Record<DevRsaPrivateKeyName, DevSecretBinding>
+>;
 
 export function readDevRsaPrivateKey(
   env: DevRsaPrivateKeyEnv,

@@ -3261,34 +3261,92 @@ export async function createPaidBenchmarkQuote(
   }
 ): Promise<void> {
   const at = iso(input.now ?? Date.now());
-  await db
-    .prepare(
-      `INSERT INTO paid_benchmark_quotes (
-        id, owner_type, owner_id, organization_id, router, router_id, pool_version,
-        engine_identity, context, plan, estimate_microdollars, maximum_microdollars,
-        plan_cases, expires_at, created_at, updated_at
+  // Bound unstarted quote retention in the same D1 transaction as the insert: expired
+  // unstarted quotes for this owner can never be started, and a burst of quotes must not
+  // grow the shared database without bound. Started quotes are never touched, and the new
+  // quote is preserved explicitly so identical timestamps cannot evict it.
+  await db.batch([
+    db
+      .prepare(
+        `DELETE FROM paid_benchmark_quotes
+        WHERE owner_type = ? AND owner_id = ?
+          AND started_request_id IS NULL AND expires_at <= ?`
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .bind(
-      input.id,
-      input.owner.ownerType,
-      input.owner.ownerId,
-      input.organizationId ?? null,
-      input.router,
-      input.routerId,
-      input.poolVersion,
-      input.engineIdentity,
-      input.context,
-      input.plan,
-      input.estimateMicrodollars,
-      input.maximumMicrodollars,
-      input.planCases,
-      input.expiresAt,
-      at,
-      at
-    )
-    .run();
+      .bind(input.owner.ownerType, input.owner.ownerId, at),
+    db
+      .prepare(
+        `INSERT INTO paid_benchmark_quotes (
+          id, owner_type, owner_id, organization_id, router, router_id, pool_version,
+          engine_identity, context, plan, estimate_microdollars, maximum_microdollars,
+          plan_cases, expires_at, created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        input.id,
+        input.owner.ownerType,
+        input.owner.ownerId,
+        input.organizationId ?? null,
+        input.router,
+        input.routerId,
+        input.poolVersion,
+        input.engineIdentity,
+        input.context,
+        input.plan,
+        input.estimateMicrodollars,
+        input.maximumMicrodollars,
+        input.planCases,
+        input.expiresAt,
+        at,
+        at
+      ),
+    // Keep the new quote plus the newest other unstarted quote for this owner's pool.
+    db
+      .prepare(
+        `DELETE FROM paid_benchmark_quotes
+        WHERE owner_type = ? AND owner_id = ? AND router_id = ?
+          AND started_request_id IS NULL AND id != ?
+          AND id NOT IN (
+            SELECT id FROM paid_benchmark_quotes
+            WHERE owner_type = ? AND owner_id = ? AND router_id = ?
+              AND started_request_id IS NULL AND id != ?
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1
+          )`
+      )
+      .bind(
+        input.owner.ownerType,
+        input.owner.ownerId,
+        input.routerId,
+        input.id,
+        input.owner.ownerType,
+        input.owner.ownerId,
+        input.routerId,
+        input.id
+      ),
+    // Keep the new quote plus the nine newest other unstarted quotes for this owner.
+    db
+      .prepare(
+        `DELETE FROM paid_benchmark_quotes
+        WHERE owner_type = ? AND owner_id = ?
+          AND started_request_id IS NULL AND id != ?
+          AND id NOT IN (
+            SELECT id FROM paid_benchmark_quotes
+            WHERE owner_type = ? AND owner_id = ?
+              AND started_request_id IS NULL AND id != ?
+            ORDER BY created_at DESC, id DESC
+            LIMIT 9
+          )`
+      )
+      .bind(
+        input.owner.ownerType,
+        input.owner.ownerId,
+        input.id,
+        input.owner.ownerType,
+        input.owner.ownerId,
+        input.id
+      ),
+  ]);
 }
 
 export async function readPaidBenchmarkQuote(
@@ -3311,7 +3369,7 @@ export async function deleteExpiredPaidBenchmarkQuotes(
       `DELETE FROM paid_benchmark_quotes
       WHERE id IN (
         SELECT id FROM paid_benchmark_quotes
-        WHERE expires_at < ? AND started_request_id IS NULL LIMIT ?
+        WHERE expires_at <= ? AND started_request_id IS NULL LIMIT ?
       )`
     )
     .bind(iso(input.before), Math.min(Math.max(input.limit ?? 100, 1), 500))

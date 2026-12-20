@@ -54,6 +54,7 @@ import {
   closeTerminalIncompletePaidRequestStatements,
   completePaidBenchmarkRequestStatements,
   createPaidBenchmarkQuote,
+  deleteExpiredPaidBenchmarkQuotes,
   drainPaidDisplayBackfill,
   enqueuePaidCaseBatchStatements,
   enqueuePaidPoolPinsStatement,
@@ -1700,6 +1701,19 @@ export async function reconcilePaidBenchmarkRequests(
     console.error(
       JSON.stringify({
         event: 'benchmark_paid_display_backfill_drain_failed',
+        error: error instanceof Error ? error.message : String(error),
+      })
+    );
+  }
+  // Expired unstarted quotes across all owners can never be confirmed; reap a bounded page
+  // every tick. A cleanup fault is infrastructure, not evidence about any request, so log it
+  // and keep reconciling.
+  try {
+    await deleteExpiredPaidBenchmarkQuotes(db, { before: now, limit: 500 });
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: 'benchmark_paid_quote_expiry_failed',
         error: error instanceof Error ? error.message : String(error),
       })
     );

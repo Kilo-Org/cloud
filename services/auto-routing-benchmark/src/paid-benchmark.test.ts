@@ -309,13 +309,51 @@ describe('paid benchmark endpoint', () => {
       },
     }) as D1Database;
 
+    const readsQuotePlan = (sql: string) =>
+      !/^\s*DELETE\b/i.test(sql) && /\bFROM\s+paid_benchmark_quotes\b/i.test(sql);
+
     const polled = await progressBody(await post(progressRequest()));
     expect(polled.status).toBe('active');
-    expect(captured.some(sql => /FROM\s+paid_benchmark_quotes\b/i.test(sql))).toBe(false);
+    expect(captured.some(readsQuotePlan)).toBe(false);
 
     captured.length = 0;
     await reconcilePaidBenchmarkRequests(paidBindings(db));
-    expect(captured.some(sql => /FROM\s+paid_benchmark_quotes\b/i.test(sql))).toBe(false);
+    expect(captured.some(readsQuotePlan)).toBe(false);
+  });
+
+  it('reaps expired unstarted quotes on scheduled reconciliation', async () => {
+    const expired = new Date(Date.now() - 60_000).toISOString();
+    const live = new Date(Date.now() + 600_000).toISOString();
+    const insert = sqlite.prepare(
+      `INSERT INTO paid_benchmark_quotes (
+        id, owner_type, owner_id, organization_id, router, router_id, pool_version,
+        engine_identity, context, plan, estimate_microdollars, maximum_microdollars,
+        plan_cases, expires_at, started_request_id, created_at, updated_at
+      ) VALUES (?, 'user', ?, NULL, 'efficient', ?, 'v1', ?, '{}', '{}', 100, 100, 0, ?, ?, ?, ?)`
+    );
+    insert.run('quote-expired-one', 'user-1', 'router-1', ENGINE, expired, null, expired, expired);
+    insert.run('quote-expired-two', 'user-2', 'router-2', ENGINE, expired, null, expired, expired);
+    insert.run(
+      'quote-started',
+      'user-1',
+      'router-3',
+      ENGINE,
+      expired,
+      'request-1',
+      expired,
+      expired
+    );
+    insert.run('quote-live', 'user-1', 'router-4', ENGINE, live, null, live, live);
+
+    await reconcilePaidBenchmarkRequests(paidBindings(db));
+
+    expect(
+      (
+        sqlite.prepare('SELECT id FROM paid_benchmark_quotes ORDER BY id').all() as {
+          id: string;
+        }[]
+      ).map(row => row.id)
+    ).toEqual(['quote-live', 'quote-started']);
   });
 
   it('is idempotent when the same click is retried', async () => {

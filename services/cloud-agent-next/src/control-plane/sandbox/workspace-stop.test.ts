@@ -28,7 +28,10 @@ vi.mock('./workspace-spec.js', async importOriginal => ({
 vi.mock('./sandbox-processes.js', async importOriginal => ({
   ...(await importOriginal<typeof SandboxProcessesModule>()),
   abandonSandboxProcesses: vi.fn(),
+  countLiveSandboxProcesses: () => 0,
+  hasLiveSandboxProcesses: () => false,
   liveSandboxProcesses: () => [],
+  liveSandboxProcessPidsForAllocation: () => [],
 }));
 vi.mock('./workspace-snapshot.js', async importOriginal => ({
   ...(await importOriginal<typeof WorkspaceSnapshotModule>()),

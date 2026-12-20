@@ -14,10 +14,11 @@ import type { Platform } from './platform.js';
 import {
   classifySandboxProcessStart,
   clearSandboxProcessSignal,
+  countLiveSandboxProcesses,
   deleteSandboxProcess,
   listSandboxProcesses,
-  liveSandboxProcesses,
   markSandboxProcessRunning,
+  nextRunningSandboxProcessSignalExpiry,
   pendingSandboxProcessSignals,
   readSandboxProcess,
   readSandboxProcessStatus,
@@ -162,10 +163,7 @@ export class WorkspaceProcesses {
         startedAt: Date.now(),
       };
       const existing = classifySandboxProcessStart(this.db, start);
-      if (
-        existing === null &&
-        liveSandboxProcesses(this.db).length >= SANDBOX_PROCESS_INVENTORY_MAX
-      )
+      if (existing === null && countLiveSandboxProcesses(this.db) >= SANDBOX_PROCESS_INVENTORY_MAX)
         return { kind: 'capacity' as const };
       if (
         existing === null &&
@@ -192,7 +190,7 @@ export class WorkspaceProcesses {
     if (recorded.kind === 'capacity') {
       logControlDiagnostic('sandbox_v1_process_capacity_refused', {
         sandboxId: this.platform.sandboxId,
-        live: liveSandboxProcesses(this.db).length,
+        live: countLiveSandboxProcesses(this.db),
       });
       return {
         ok: false,
@@ -569,14 +567,7 @@ export class WorkspaceProcesses {
   }
 
   nextWorkspaceProcessSignalAt(): number | null {
-    const pending = pendingSandboxProcessSignals(this.db).filter(
-      record => record.status === 'running'
-    );
-    if (pending.length === 0) return null;
-    const expiries = pending
-      .map(record => record.pendingSignalExpiresAt)
-      .filter((value): value is number => value !== null);
-    return expiries.length === 0 ? Date.now() + 10_000 : Math.min(...expiries);
+    return nextRunningSandboxProcessSignalExpiry(this.db);
   }
 
   /**

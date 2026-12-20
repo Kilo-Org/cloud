@@ -220,6 +220,13 @@ export const CREATE_ATTEMPT_LIMIT = 2;
 export const FACTORY_CREATE_RETRY = 'factory-create-retry-after-stop';
 
 /**
+ * Slow stop attempts after the fast ladder is exhausted without confirmation.
+ * The sandbox may still run with no provider-side lease, so each retry waits
+ * `providerStopRetryMs`; this bound caps the recovery window at about an hour.
+ */
+export const UNCONFIRMED_STOP_RETRY_ATTEMPTS = 12;
+
+/**
  * Retryable runtime startup failures one preparation attempt may spend inside
  * the startup-failure window. The first two leave the routes preparing for a new
  * allocation; the third fails them with `runtime_startup_failed`.
@@ -247,6 +254,10 @@ const NO_EFFECTS: AllocationEffect[] = [];
 
 function maxStopAttempts(timers: SandboxTimers): number {
   return timers.providerStopLadderMs.length + 1;
+}
+
+function maxStopAttemptsWithRetries(timers: SandboxTimers): number {
+  return maxStopAttempts(timers) + UNCONFIRMED_STOP_RETRY_ATTEMPTS;
 }
 
 /**
@@ -294,10 +305,22 @@ function enterStopping(
  * The stop ladder ran out of attempts without a provider confirmation (spec §9).
  * The state is `stopped` for routing, but the provider ref is kept as the only
  * evidence the physical sandbox may still run. Deletion must not read `stopped`
- * as a confirmed stop while this ref is present.
+ * as a confirmed stop while this ref is present. The state keeps a slow bounded
+ * retry deadline so a transient provider stop failure does not strand the
+ * running instance without a provider-side lease.
  */
-function stoppedAfterUnconfirmedStop(state: AllocationState): AllocationState {
-  return { ...initialAllocationState(), unconfirmedProviderRef: state.providerRef };
+function stoppedAfterUnconfirmedStop(
+  state: AllocationState,
+  at: number,
+  timers: SandboxTimers
+): AllocationState {
+  const retriesSpent = state.stopAttempt >= maxStopAttemptsWithRetries(timers);
+  return {
+    ...initialAllocationState(),
+    unconfirmedProviderRef: state.providerRef,
+    stopAttempt: state.stopAttempt,
+    stopAt: retriesSpent ? null : at + timers.providerStopRetryMs,
+  };
 }
 
 /** Supersede a hung attempt with a new id, so its late result cannot apply. */
@@ -309,7 +332,7 @@ function supersedeStopAttempt(
   const attempt = state.stopAttempt + 1;
   if (attempt > maxStopAttempts(timers)) {
     if (timers.requireStopConfirmation) return scheduleStopAttempt(state, at, timers);
-    return { state: stoppedAfterUnconfirmedStop(state), effects: NO_EFFECTS };
+    return { state: stoppedAfterUnconfirmedStop(state, at, timers), effects: NO_EFFECTS };
   }
   return {
     state: {
@@ -330,7 +353,7 @@ function scheduleStopAttempt(
 ): AllocationReduction {
   const attempt = state.stopAttempt + 1;
   if (attempt > maxStopAttempts(timers) && !timers.requireStopConfirmation) {
-    return { state: stoppedAfterUnconfirmedStop(state), effects: NO_EFFECTS };
+    return { state: stoppedAfterUnconfirmedStop(state, at, timers), effects: NO_EFFECTS };
   }
   const delay =
     timers.providerStopLadderMs[
@@ -539,10 +562,18 @@ export function reduceAllocation(
 
     case 'provider-gone': {
       // The provider reports the sandbox gone: proof of a physical stop, so a
-      // preserved unconfirmed ref is cleared even when routing was already
-      // `stopped` from an exhausted ladder.
+      // preserved unconfirmed ref and its retry schedule are cleared even when
+      // routing was already `stopped` from an exhausted ladder.
       if (state.kind === 'stopped') {
-        return { state: { ...state, unconfirmedProviderRef: null }, effects: NO_EFFECTS };
+        return {
+          state: {
+            ...state,
+            unconfirmedProviderRef: null,
+            stopAttempt: 0,
+            stopAt: null,
+          },
+          effects: NO_EFFECTS,
+        };
       }
       return { state: initialAllocationState(), effects: NO_EFFECTS };
     }
@@ -722,6 +753,33 @@ function reduceTick(
       return supersedeStopAttempt(state, event.at, timers);
     }
 
+    case 'stopped': {
+      if (state.unconfirmedProviderRef === null) return { state, effects: NO_EFFECTS };
+      if (state.stopAttempt >= maxStopAttemptsWithRetries(timers)) {
+        return state.stopAt === null
+          ? { state, effects: NO_EFFECTS }
+          : { state: { ...state, stopAt: null }, effects: NO_EFFECTS };
+      }
+      if (state.stopAt === null || event.at < state.stopAt) {
+        return { state, effects: NO_EFFECTS };
+      }
+      // Retry an unconfirmed stop once per slow interval. It is a single attempt,
+      // not the fast ladder, so a hung provider call costs one timeout at most.
+      const attempt = Math.max(state.stopAttempt, maxStopAttempts(timers)) + 1;
+      return {
+        state: {
+          ...state,
+          kind: 'stopping',
+          providerRef: state.unconfirmedProviderRef,
+          unconfirmedProviderRef: null,
+          stopAttempt: attempt,
+          stopPending: false,
+          stopAt: event.at + timers.providerStopAttemptMs,
+        },
+        effects: [{ type: 'stop', stopAttempt: attempt }],
+      };
+    }
+
     default:
       return { state, effects: NO_EFFECTS };
   }
@@ -769,6 +827,8 @@ export function nextAllocationAlarmAt(
     }
     case 'stopping':
       return state.stopAt;
+    case 'stopped':
+      return state.unconfirmedProviderRef === null ? null : state.stopAt;
     default:
       return null;
   }

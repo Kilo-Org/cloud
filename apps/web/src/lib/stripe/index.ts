@@ -200,13 +200,19 @@ function getAffiliateDisputeSaleKind(invoice: Stripe.Invoice): AffiliateDisputeS
   return null;
 }
 
-async function getAffiliateDisputeChargeContext(
+async function resolveAdverseChargeInvoice(
   chargeId: string,
   preFetchedCharge?: Stripe.Charge
-): Promise<AffiliateDisputeChargeContext | null> {
+): Promise<Stripe.Invoice | null> {
   const client = await getStripeClient();
   const charge = preFetchedCharge ?? (await client.charges.retrieve(chargeId));
-  const invoice = await getStripeChargeInvoice(client, charge);
+  return getStripeChargeInvoice(client, charge);
+}
+
+async function getAffiliateDisputeChargeContext(
+  chargeId: string,
+  invoice: Stripe.Invoice | null
+): Promise<AffiliateDisputeChargeContext | null> {
   if (!invoice) {
     return null;
   }
@@ -223,13 +229,7 @@ async function getAffiliateDisputeChargeContext(
   };
 }
 
-async function suspendOrganizationKiloPassForAdverseCharge(
-  chargeId: string,
-  preFetchedCharge?: Stripe.Charge
-) {
-  const client = await getStripeClient();
-  const charge = preFetchedCharge ?? (await client.charges.retrieve(chargeId));
-  const invoice = await getStripeChargeInvoice(client, charge);
+async function suspendOrganizationKiloPassForAdverseCharge(invoice: Stripe.Invoice | null) {
   if (invoice && invoiceLooksLikeOrganizationKiloPass(invoice)) {
     await handleOrganizationKiloPassPaymentAdverseForInvoice(invoice);
   }
@@ -1460,12 +1460,19 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
       // Bouncer: one `charge.succeeded` per invoice-backed payment (subscription invoices and
       // auto top-up invoices). A one-time checkout charge has no invoice and is reported by the
       // `charge.succeeded` case above, so gating on the invoice kind keeps one payment to one event.
+      let settledInvoiceChargeId: string | null | undefined;
+      const resolveSettledInvoiceChargeId = async (): Promise<string | null> => {
+        if (settledInvoiceChargeId === undefined) {
+          settledInvoiceChargeId = await getStripeInvoiceChargeId(client, invoice);
+        }
+        return settledInvoiceChargeId;
+      };
       const isSubscriptionInvoice = invoice.parent?.subscription_details != null;
       const isAutoTopUpInvoice =
         invoice.metadata?.type === 'auto-topup' || invoice.metadata?.type === 'org-auto-topup';
       if (invoice.amount_paid > 0 && (isSubscriptionInvoice || isAutoTopUpInvoice)) {
         const subscriptionMetadata = invoice.parent?.subscription_details?.metadata;
-        const invoiceChargeId = await getStripeInvoiceChargeId(client, invoice);
+        const invoiceChargeId = await resolveSettledInvoiceChargeId();
         await reportWebhookCreditEvent(
           {
             kiloUserId: invoice.metadata?.kiloUserId ?? subscriptionMetadata?.kiloUserId,
@@ -1512,7 +1519,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
       const isOrgAutoTopup = invoice.metadata?.type === 'org-auto-topup';
 
       if (isUserAutoTopup || isOrgAutoTopup) {
-        const chargeId = await getStripeInvoiceChargeId(client, invoice);
+        const chargeId = await resolveSettledInvoiceChargeId();
         if (!chargeId) {
           throw new Error(`Paid auto-top-up invoice ${invoice.id} has no settled charge`);
         }
@@ -1697,11 +1704,14 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         break;
       }
 
-      await suspendOrganizationKiloPassForAdverseCharge(chargeId, disputeCharge ?? undefined);
-
-      const affiliateDisputeCharge = await getAffiliateDisputeChargeContext(
+      const adverseInvoice = await resolveAdverseChargeInvoice(
         chargeId,
         disputeCharge ?? undefined
+      );
+      await suspendOrganizationKiloPassForAdverseCharge(adverseInvoice);
+      const affiliateDisputeCharge = await getAffiliateDisputeChargeContext(
+        chargeId,
+        adverseInvoice
       );
       if (!affiliateDisputeCharge) {
         break;
@@ -1798,8 +1808,8 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
           stripe: client,
         }));
       if (!feeOnlyRefund) {
-        await suspendOrganizationKiloPassForAdverseCharge(charge.id);
-        const referralAdverseCharge = await getAffiliateDisputeChargeContext(charge.id);
+        await suspendOrganizationKiloPassForAdverseCharge(invoice);
+        const referralAdverseCharge = await getAffiliateDisputeChargeContext(charge.id, invoice);
         if (referralAdverseCharge?.saleKind === 'kilo-pass') {
           await markPersonalKiloPassReferralPaymentAdverse({
             sourcePaymentId: referralAdverseCharge.invoiceId,
@@ -1852,8 +1862,10 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         break;
       }
 
-      await suspendOrganizationKiloPassForAdverseCharge(charge.id);
-      const referralAdverseCharge = await getAffiliateDisputeChargeContext(charge.id);
+      const client = await getStripeClient();
+      const invoice = await getStripeChargeInvoice(client, charge);
+      await suspendOrganizationKiloPassForAdverseCharge(invoice);
+      const referralAdverseCharge = await getAffiliateDisputeChargeContext(charge.id, invoice);
       if (!referralAdverseCharge) {
         break;
       }

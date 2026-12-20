@@ -832,8 +832,10 @@ export function nextAllocationAlarmAt(
       if (state.unconfirmedProviderRef === null) return null;
       if (state.stopAt !== null) return state.stopAt;
       // A row persisted before slow stop retries existed carries no deadline.
-      // Arm it immediately while its slow retry budget remains.
-      return state.stopAttempt < maxStopAttemptsWithRetries(timers) ? now : null;
+      // Arm it on the slow retry interval while its retry budget remains.
+      return state.stopAttempt < maxStopAttemptsWithRetries(timers)
+        ? now + timers.providerStopRetryMs
+        : null;
     }
     default:
       return null;

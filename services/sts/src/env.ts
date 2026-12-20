@@ -3,7 +3,10 @@ import {
   MANAGER_AUTH_PATH,
   MANAGER_JWKS_PATH,
   StsEnvironmentSchema,
+  buildManagerLoginClaims,
   type DbMigrationLeaseTarget,
+  type ManagerConfig,
+  type ManagerLoginClaims,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import type { FeedReaderBinding } from '@kilocode/uts-contracts';
@@ -256,20 +259,7 @@ export const EnvVarsSchema = z.object({
  */
 export type ManagerPrincipal = 'refresher' | 'minting' | 'crud' | 'dev-crud';
 
-/** The claims Infisical JWT Auth checks on the login JWT; every value is exact (design 4.2). */
-export type ManagerLoginClaims = {
-  issuer: string;
-  audience: string;
-  subject: string;
-};
-
-export type ManagerConfig = {
-  baseUrl: string;
-  projectId: string;
-  environmentSlug: string;
-  identityId: string;
-  login: ManagerLoginClaims;
-};
+export type { ManagerConfig, ManagerLoginClaims };
 
 export type StsConfig = {
   environment: StsEnvironment;
@@ -373,11 +363,12 @@ function managerConfig(
     projectId: vars.MANAGER_PROJECT_ID,
     environmentSlug: vars.MANAGER_ENVIRONMENT_SLUG,
     identityId,
-    login: {
-      issuer: `${vars.STS_ISSUER}${MANAGER_AUTH_PATH}`,
-      audience: `${vars.MANAGER_BASE_URL}/identities/${identityId}`,
+    login: buildManagerLoginClaims({
+      issuerOrigin: vars.STS_ISSUER,
       subject: `sts:${vars.STS_ENVIRONMENT}:${principal}`,
-    },
+      managerBaseUrl: vars.MANAGER_BASE_URL,
+      identityId,
+    }),
   };
 }
 

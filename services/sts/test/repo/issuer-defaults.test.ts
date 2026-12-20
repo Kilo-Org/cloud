@@ -1,6 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
+import {
+  LOCAL_STS_ISSUER,
+  MANAGER_PRODUCTION_BASE_URL,
+  MANAGER_PRODUCTION_PROJECT_ID,
+  STS_ISSUERS,
+} from '@kilocode/sts-contracts';
 import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
@@ -18,6 +23,8 @@ const StsManifestSchema = z.looseObject({
   vars: z.looseObject({
     STS_ISSUER: z.string(),
     STS_ISSUER_SECONDARY: z.string().optional(),
+    MANAGER_BASE_URL: z.string(),
+    MANAGER_PROJECT_ID: z.string(),
   }),
   env: z.looseObject({
     local: z.looseObject({
@@ -109,6 +116,12 @@ describe('checked-in issuer and development-port defaults', () => {
     expect(manifest.vars.STS_ISSUER).toBe(STS_ISSUERS.production);
     expect(manifest.env.local.vars.STS_ISSUER).toBe(STS_ISSUERS.development);
     expect(manifest.env.local.vars.MANAGER_BASE_URL).toBe(managerOrigin);
+  });
+
+  it('pins production manager coordinates to the shared contracts', () => {
+    const manifest = stsManifest();
+    expect(manifest.vars.MANAGER_BASE_URL).toBe(MANAGER_PRODUCTION_BASE_URL);
+    expect(manifest.vars.MANAGER_PROJECT_ID).toBe(MANAGER_PRODUCTION_PROJECT_ID);
   });
 
   it('sets no secondary issuer on STS (the dedicated-zone cutover is complete)', () => {

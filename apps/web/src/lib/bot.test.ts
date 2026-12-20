@@ -785,6 +785,22 @@ describe('bot initialization recovery', () => {
     const forwardedRequest = adapter.handleWebhook.mock.calls[0]?.[0] as Request;
     expect(forwardedRequest.headers.get('x-hub-signature-256')).toBe(signature);
     await expect(forwardedRequest.text()).resolves.toBe(body);
+
+    const largeBody = JSON.stringify({ action: 'created', comment: 'x'.repeat(300_000) });
+    const largeSignature = `sha256=${crypto.createHmac('sha256', githubWebhookSecret).update(largeBody).digest('hex')}`;
+    const largeResponse = await newBot.webhooks.github!(
+      new Request('https://example.test/api/chat/webhooks/github', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-hub-signature-256': largeSignature,
+        },
+        body: largeBody,
+      }),
+      options
+    );
+    expect(largeResponse.status).toBe(200);
+    expect(adapter.handleWebhook).toHaveBeenCalledTimes(2);
   });
 
   it('keeps Slack webhooks working after a Linear initialization failure', async () => {

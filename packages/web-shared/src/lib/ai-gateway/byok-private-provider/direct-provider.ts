@@ -194,7 +194,10 @@ export async function resolveByokPrivateProviderUpstreamAuth(
       return { apiKey: credentials.api_key, apiKeyHeader: 'x-api-key' };
     case 'service_account':
       return {
-        apiKey: await getGoogleServiceAccountAccessToken(credentials),
+        apiKey: await getGoogleServiceAccountAccessToken({
+          client_email: credentials.client_email,
+          private_key: credentials.private_key,
+        }),
         apiKeyHeader: null,
       };
     case 'aws_bedrock':

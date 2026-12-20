@@ -488,30 +488,45 @@ function normalizeInputItems(
   upstreamModel: string,
   normalizations: Set<string>
 ): void {
-  const input: unknown = body.input;
-  if (!Array.isArray(input)) return;
+  const rawInput: unknown = body.input;
+  if (!Array.isArray(rawInput)) return;
+  const input = rawInput as unknown[];
 
   // Subscription sharing rejects inline updates; promoting effort can break prompt-cache reuse.
-  const normalizedInput = input.filter(item => {
-    const update = reasoningEffortUpdateSchema.safeParse(item);
-    if (!update.success) return true;
-    body.reasoning = {
-      ...body.reasoning,
-      effort: normalizeReasoningEffort(update.data.reasoning.effort, upstreamModel, normalizations),
-    };
-    normalizations.add('reasoning_effort_update_promoted');
-    return false;
-  });
-  body.input = normalizedInput;
-
+  // Copy the input lazily: an array with no promoted update keeps its reference.
+  let normalizedInput: unknown[] | undefined;
+  let itemNormalizations: string[] | undefined;
+  const queueItemNormalization = (name: string): void => {
+    if (normalizations.has(name) || itemNormalizations?.includes(name)) return;
+    (itemNormalizations ??= []).push(name);
+  };
   let toolNamespaces: ToolNamespaceLookup | undefined;
 
-  for (const item of normalizedInput) {
+  for (let index = 0; index < input.length; index++) {
+    const item = input[index];
+    if (isRecord(item) && item.type === 'configuration_update') {
+      const update = reasoningEffortUpdateSchema.safeParse(item);
+      if (update.success) {
+        body.reasoning = {
+          ...body.reasoning,
+          effort: normalizeReasoningEffort(
+            update.data.reasoning.effort,
+            upstreamModel,
+            normalizations
+          ),
+        };
+        normalizations.add('reasoning_effort_update_promoted');
+        normalizedInput ??= input.slice(0, index);
+        continue;
+      }
+    }
+
+    normalizedInput?.push(item);
     if (!isRecord(item)) continue;
 
     if (item.type === 'reasoning' && 'encrypted_content' in item && !('summary' in item)) {
       item.summary = [];
-      normalizations.add('reasoning_summary_added');
+      queueItemNormalization('reasoning_summary_added');
     }
 
     if (
@@ -526,10 +541,13 @@ function normalizeInputItems(
       const namespace = toolNamespaces.namespaceByCallType[toolType].get(item.name);
       if (namespace !== undefined && namespace !== null) {
         item.namespace = namespace;
-        normalizations.add('tool_namespace_added');
+        queueItemNormalization('tool_namespace_added');
       }
     }
   }
+
+  if (normalizedInput) body.input = normalizedInput as GatewayResponsesRequest['input'];
+  for (const name of itemNormalizations ?? []) normalizations.add(name);
 }
 
 /**

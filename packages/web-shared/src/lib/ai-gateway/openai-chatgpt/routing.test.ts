@@ -1310,6 +1310,41 @@ describe('delegated request normalization', () => {
     expect(body.input).toEqual([message]);
   });
 
+  it('keeps the original input array when no configuration update is promoted', async () => {
+    const input = [
+      'unchanged',
+      null,
+      42,
+      { type: 'message', role: 'user', content: 'Continue.' },
+      { type: 'configuration_update', reasoning: { effort: 'not-a-reasoning-effort' } },
+      { type: 'configuration_update', reasoning: {} },
+    ];
+    const snapshot = structuredClone(input);
+
+    const body = await normalize({ input });
+
+    expect(body.input).toBe(input);
+    expect(body.input).toEqual(snapshot);
+  });
+
+  it('does not inspect non-configuration_update items with the update schema', async () => {
+    let keyEnumerations = 0;
+    const item = new Proxy(
+      { type: 'message', role: 'user', content: 'private content' },
+      {
+        ownKeys(target) {
+          keyEnumerations++;
+          return Reflect.ownKeys(target);
+        },
+      }
+    );
+
+    const body = await normalize({ input: [item] });
+
+    expect(keyEnumerations).toBe(0);
+    expect(body.input).toEqual([{ type: 'message', role: 'user', content: 'private content' }]);
+  });
+
   it.each(['unknown', '', null, 42, {}, false])('drops unknown effort %p only', async effort => {
     const body = await normalize({ reasoning: { effort, summary: 'auto' } });
 
@@ -1376,6 +1411,41 @@ describe('delegated request normalization', () => {
     });
 
     expect(body.input).toEqual([{ type, name: 'read', call_id: 'short', namespace: 'files' }]);
+  });
+
+  it('normalizes remaining items in one pass while promoting an interleaved update', async () => {
+    const input = [
+      { type: 'reasoning', encrypted_content: 'opaque' },
+      { type: 'configuration_update', reasoning: { effort: 'ultra' } },
+      { type: 'function_call', name: 'read', call_id: 'short' },
+    ];
+    const body = await normalize({
+      model: 'openai/gpt-6.1-sol',
+      input,
+      tools: [namespace('files')],
+    });
+
+    expect(body.reasoning).toEqual({ effort: 'max' });
+    expect(body.input).not.toBe(input);
+    expect(body.input).toEqual([
+      { type: 'reasoning', encrypted_content: 'opaque', summary: [] },
+      { type: 'function_call', name: 'read', call_id: 'short', namespace: 'files' },
+    ]);
+    expect(logExceptInTest).toHaveBeenCalledWith(
+      JSON.stringify({
+        type: 'openai_chatgpt_request_normalized',
+        model: 'gpt-6.1-sol',
+        normalizations: [
+          'model_prefix_removed',
+          'store_disabled',
+          'reasoning_effort_ultra_to_max',
+          'reasoning_effort_update_promoted',
+          'reasoning_summary_added',
+          'tool_namespace_added',
+          'traceability_metadata_added',
+        ],
+      })
+    );
   });
 
   it.each([

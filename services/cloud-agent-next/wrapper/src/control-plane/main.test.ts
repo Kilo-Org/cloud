@@ -13,6 +13,7 @@ import {
   createControlPlaneLifecycle,
   ensureWorkspaceArtifactRoot,
   ensureAttachmentRoot,
+  runControlPlaneWrapper,
   type ControlPlaneLifecycle,
   type ControlPlaneProcess,
 } from './main.js';
@@ -342,6 +343,50 @@ describe('ensureAttachmentRoot', () => {
       const root = join(directory, 'attachments');
       await symlink(outside, root);
       expect(ensureAttachmentRoot(root)).toBe(false);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('fails wrapper startup when the attachment root cannot be established', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'attachment-root-startup-'));
+    const outside = await mkdtemp(join(tmpdir(), 'attachment-root-startup-outside-'));
+    try {
+      const root = join(directory, 'attachments');
+      await symlink(outside, root);
+      const captures: Array<{ error: unknown; context: WrapperSentryContext }> = [];
+      let flushed = 0;
+      await expect(
+        runControlPlaneWrapper(
+          {
+            HOME: directory,
+            WRAPPER_LOG_PATH: join(directory, 'wrapper.log'),
+            SANDBOX_INTERCEPT_HTTPS: '',
+            CONTROL_PLANE_NATIVE_LOGS: '',
+            SANDBOX_CONTROL_URL: 'wss://control.example.test',
+            SANDBOX_CONTROL_CREDENTIAL: 'startup-credential',
+            [CONTROL_PLANE_ALLOCATION_ID_ENV]: 'allocation_attachment_root',
+          },
+          {
+            capture: (error, context) => {
+              captures.push({ error, context });
+              return undefined;
+            },
+            flush: async () => {
+              flushed += 1;
+            },
+          },
+          { attachmentRoot: root }
+        )
+      ).rejects.toThrow(`Attachment root ${root} is unavailable`);
+      expect(flushed).toBe(1);
+      expect(captures).toHaveLength(1);
+      expect(captures[0]?.context).toMatchObject({
+        operation: 'startup',
+        exitCode: 1,
+        allocationId: 'allocation_attachment_root',
+      });
     } finally {
       await rm(directory, { recursive: true, force: true });
       await rm(outside, { recursive: true, force: true });

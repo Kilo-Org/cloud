@@ -26,7 +26,7 @@ import {
   type ControlFileLogUploader,
 } from '../control/file-log-uploader.js';
 import { logToFile, wrapperLogPath } from '../utils.js';
-import { ensureAttachmentRoot } from '../session-bootstrap.js';
+import { ATTACHMENT_ROOT, ensureAttachmentRoot } from '../session-bootstrap.js';
 import {
   createWrapperSentryReporter,
   type WrapperSentryContext,
@@ -465,7 +465,8 @@ export function createControlPlaneFrameDispatcher(
 async function main(
   env: Record<string, string | undefined>,
   sentry: WrapperSentryReporter,
-  sentryContext: ControlPlaneSentryContext
+  sentryContext: ControlPlaneSentryContext,
+  attachmentRoot: string = ATTACHMENT_ROOT
 ): Promise<ControlPlaneLifecycle | undefined> {
   const uploadUrl = env.CONTROL_LOG_UPLOAD_URL;
   const uploadGrant = env.CONTROL_LOG_UPLOAD_GRANT;
@@ -565,7 +566,18 @@ async function main(
   const artifactsReady = artifactsEnabled && (await ensureWorkspaceArtifactRoot());
   // Pre-create root-owned `/tmp/attachments` (0700) before any workload starts
   // so sticky `/tmp` prevents unprivileged processes from planting symlinks.
-  ensureAttachmentRoot();
+  // Fail startup if the root cannot be established so a tampered or wrong-owned
+  // container never reports ready.
+  if (!ensureAttachmentRoot(attachmentRoot)) {
+    logToFile(`control-plane wrapper failed to initialize attachment root ${attachmentRoot}`);
+    diagnostics.onDiagnostic('wrapper.lifecycle', {
+      phase: 'start_failed',
+      detail: 'attachment_root_unavailable',
+    });
+    await settle(() => diagnostics.finalize(DIAGNOSTICS_FINALIZE_TIMEOUT_MS));
+    await settle(() => fileLogs.finalize());
+    throw new Error(`Attachment root ${attachmentRoot} is unavailable`);
+  }
 
   // The connection's shutdown callback needs the lifecycle that owns the same
   // connection, so route it through a holder assigned after construction.
@@ -955,7 +967,8 @@ async function main(
  */
 export async function runControlPlaneWrapper(
   env: Record<string, string | undefined> = process.env,
-  sentry?: WrapperSentryReporter
+  sentry?: WrapperSentryReporter,
+  options: { attachmentRoot?: string } = {}
 ): Promise<ControlPlaneLifecycle | undefined> {
   sentry ??= await createWrapperSentryReporter({
     env: {
@@ -973,7 +986,7 @@ export async function runControlPlaneWrapper(
     wrapperInstanceId: env.CONTROL_WRAPPER_INSTANCE_ID,
   };
   try {
-    return await main(env, sentry, sentryContext);
+    return await main(env, sentry, sentryContext, options.attachmentRoot);
   } catch (error) {
     sentry.capture(error, { ...sentryContext, operation: 'startup', exitCode: 1 });
     await sentry.flush();

@@ -168,12 +168,28 @@ export function ensureAttachmentRoot(root: string = ATTACHMENT_ROOT): boolean {
   }
 }
 
-function parseMaterializeTarget(localPath: string): { parentDir: string; filename: string } | null {
-  if (localPath.length === 0 || localPath.includes('\0') || !path.isAbsolute(localPath)) {
+function parseMaterializeTarget(
+  localPath: string,
+  attachmentRoot: string = ATTACHMENT_ROOT
+): { parentDir: string; filename: string } | null {
+  if (
+    localPath.length === 0 ||
+    localPath.includes('\0') ||
+    !path.isAbsolute(localPath) ||
+    attachmentRoot.length === 0 ||
+    attachmentRoot.includes('\0') ||
+    !path.isAbsolute(attachmentRoot)
+  ) {
     return null;
   }
-  const rawSegments = localPath.split(/[\\/]/);
-  if (rawSegments.some(segment => segment === '..')) {
+  if (
+    localPath.split(/[\\/]/).some(segment => segment === '..') ||
+    attachmentRoot.split(/[\\/]/).some(segment => segment === '..')
+  ) {
+    return null;
+  }
+  const resolvedRoot = path.resolve(attachmentRoot);
+  if (resolvedRoot === '/') {
     return null;
   }
   const filename = path.basename(localPath);
@@ -186,8 +202,11 @@ function parseMaterializeTarget(localPath: string): { parentDir: string; filenam
   ) {
     return null;
   }
-  const parentDir = path.dirname(localPath);
+  const parentDir = path.resolve(path.dirname(localPath));
   if (parentDir === localPath || parentDir === '/') {
+    return null;
+  }
+  if (parentDir !== resolvedRoot && !parentDir.startsWith(`${resolvedRoot}${path.sep}`)) {
     return null;
   }
   return { parentDir, filename };
@@ -391,10 +410,11 @@ async function downloadAndMaterializeAttachment(
   attachment: WrapperBootstrapAttachment,
   fetchImpl: typeof fetch,
   signal: AbortSignal,
-  strategy: AttachmentReadStrategy = 'stream'
+  strategy: AttachmentReadStrategy = 'stream',
+  attachmentRoot: string = ATTACHMENT_ROOT
 ): Promise<DownloadResult> {
   signal.throwIfAborted();
-  const target = parseMaterializeTarget(attachment.localPath);
+  const target = parseMaterializeTarget(attachment.localPath, attachmentRoot);
   if (target === null) {
     return { kind: 'failed', message: 'untrusted attachment path', retryable: false };
   }
@@ -489,7 +509,8 @@ async function downloadAndMaterializeAttachment(
 async function materializeAttachment(
   attachment: WrapperBootstrapAttachment,
   fetchImpl: typeof fetch,
-  externalSignal?: AbortSignal
+  externalSignal?: AbortSignal,
+  attachmentRoot: string = ATTACHMENT_ROOT
 ): Promise<WrapperPromptPart> {
   const deadline = Date.now() + ATTACHMENT_DOWNLOAD_DEADLINE_MS;
   let attemptsMade = 0;
@@ -510,7 +531,8 @@ async function materializeAttachment(
         attachment,
         fetchImpl,
         signal,
-        attempt === 1 ? 'stream' : 'buffer'
+        attempt === 1 ? 'stream' : 'buffer',
+        attachmentRoot
       );
       if (result.kind === 'ok') return result.part;
       if (!result.retryable) {
@@ -552,6 +574,8 @@ async function materializeAttachment(
 export type MaterializeDeps = {
   fetch?: typeof fetch;
   signal?: AbortSignal;
+  /** Test seam: overrides the canonical `/tmp/attachments` root for unit tests. */
+  attachmentRoot?: string;
 };
 
 export async function materializeMessageAttachments(
@@ -561,6 +585,7 @@ export async function materializeMessageAttachments(
   deps.signal?.throwIfAborted();
   if (!message.attachments?.length) return message;
   const fetchImpl = deps.fetch ?? fetch;
+  const attachmentRoot = deps.attachmentRoot ?? ATTACHMENT_ROOT;
 
   const attachments = message.attachments;
   // Explicit type argument keeps the preallocated array strongly typed instead
@@ -572,7 +597,12 @@ export async function materializeMessageAttachments(
       deps.signal?.throwIfAborted();
       const index = nextIndex++;
       if (index >= attachments.length) return;
-      parts[index] = await materializeAttachment(attachments[index], fetchImpl, deps.signal);
+      parts[index] = await materializeAttachment(
+        attachments[index],
+        fetchImpl,
+        deps.signal,
+        attachmentRoot
+      );
     }
   };
   const workerCount = Math.min(ATTACHMENT_DOWNLOAD_CONCURRENCY, attachments.length);

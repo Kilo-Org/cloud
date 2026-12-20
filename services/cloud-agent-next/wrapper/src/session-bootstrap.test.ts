@@ -114,6 +114,7 @@ describe('materializePromptAttachments', () => {
     };
 
     const result = await materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(async () => new Response('image-bytes', { status: 200 })),
     });
 
@@ -155,6 +156,7 @@ describe('materializePromptAttachments', () => {
     };
 
     const result = await materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(async () => new Response('pdf-bytes', { status: 200 })),
     });
 
@@ -198,6 +200,7 @@ describe('materializePromptAttachments', () => {
     };
 
     const result = await materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(async () => new Response(content, { status: 200 })),
     });
 
@@ -256,6 +259,7 @@ describe('materializePromptAttachments', () => {
     });
 
     const result = await materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(async () => new Response(body, { status: 200 })),
     });
 
@@ -294,6 +298,7 @@ describe('materializePromptAttachments', () => {
     };
 
     const result = await materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(async () => new Response(makeByteStream(20 * 1024 * 1024), { status: 200 })),
     });
 
@@ -332,6 +337,7 @@ describe('materializePromptAttachments', () => {
     };
 
     const result = await materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(
         async () => new Response(makeByteStream(20 * 1024 * 1024 + 1), { status: 200 })
       ),
@@ -380,6 +386,7 @@ describe('materializePromptAttachments', () => {
     });
 
     const result = await materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(async () => new Response(body, { status: 200 })),
     });
 
@@ -425,6 +432,7 @@ describe('materializePromptAttachments', () => {
     };
 
     const result = await materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(async input => {
         const url = typeof input === 'string' ? input : (input as Request).url;
         if (url === 'https://r2.example.com/missing.png') {
@@ -484,6 +492,7 @@ describe('materializePromptAttachments', () => {
 
     let badRequests = 0;
     const result = await materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(async input => {
         const url = typeof input === 'string' ? input : (input as Request).url;
         if (url === 'https://r2.example.com/bad.json') {
@@ -538,6 +547,7 @@ describe('materializePromptAttachments', () => {
 
     let attempts = 0;
     const result = await materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(async () => {
         attempts += 1;
         if (attempts === 1) {
@@ -589,6 +599,7 @@ describe('materializePromptAttachments', () => {
 
     let attempts = 0;
     const result = await materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(async () => {
         attempts += 1;
         if (attempts === 1) {
@@ -647,6 +658,7 @@ describe('materializePromptAttachments', () => {
 
     let attempts = 0;
     const result = await materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(async () => {
         attempts += 1;
         if (attempts === 1) {
@@ -705,6 +717,7 @@ describe('materializePromptAttachments', () => {
     let flakyRequests = 0;
     let badRequests = 0;
     const result = await materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(async input => {
         const url = typeof input === 'string' ? input : (input as Request).url;
         if (url === 'https://r2.example.com/flaky.png') {
@@ -767,6 +780,7 @@ describe('materializePromptAttachments', () => {
     let abortError: unknown;
     try {
       await materializePromptAttachments(prompt, {
+        attachmentRoot: tmpDir,
         fetch: asFetch(async () => {
           attempts += 1;
           if (attempts < 3) {
@@ -814,6 +828,7 @@ describe('materializePromptAttachments', () => {
     };
 
     const result = await materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(async () => new Response('zip-payload', { status: 200 })),
     });
 
@@ -861,6 +876,7 @@ describe('materializePromptAttachments', () => {
     let maxActive = 0;
 
     const resultPromise = materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(async input => {
         const url = typeof input === 'string' ? input : (input as Request).url;
         started.push(url);
@@ -959,6 +975,7 @@ describe('materializePromptAttachments', () => {
     let slowSiblingRejected = false;
 
     const resultPromise = materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(async (input, init) => {
         const url = typeof input === 'string' ? input : (input as Request).url;
         const attachmentIndex = attachments.findIndex(attachment => attachment.signedUrl === url);
@@ -1080,6 +1097,7 @@ describe('materializePromptAttachments', () => {
       };
 
       const result = await materializePromptAttachments(prompt, {
+        attachmentRoot: tmpDir,
         fetch: asFetch(async input => {
           const url = typeof input === 'string' ? input : (input as Request).url;
           fetchedUrls.push(url);
@@ -1139,6 +1157,7 @@ describe('materializePromptAttachments', () => {
 
       let fetchCount = 0;
       const result = await materializePromptAttachments(prompt, {
+        attachmentRoot: tmpDir,
         fetch: asFetch(async () => {
           fetchCount += 1;
           return new Response('overwritten', { status: 200 });
@@ -1186,6 +1205,7 @@ describe('materializePromptAttachments', () => {
     };
 
     const result = await materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(async () => {
         fetched = true;
         return new Response('data', { status: 200 });
@@ -1229,6 +1249,7 @@ describe('materializePromptAttachments', () => {
       };
 
       await materializePromptAttachments(prompt, {
+        attachmentRoot: tmpDir,
         fetch: asFetch(async () => {
           // Simulate an attacker swapping the parent directory for a symlink
           // between parent creation and file open.
@@ -1277,6 +1298,7 @@ describe('materializePromptAttachments', () => {
     };
 
     const result = await materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(async () => {
         fetched = true;
         return new Response('x', { status: 200 });
@@ -1291,6 +1313,54 @@ describe('materializePromptAttachments', () => {
     expect(result.message.parts?.[2]).toEqual({
       type: 'text',
       text: 'attachment b.txt could not be retrieved (untrusted attachment path)',
+    });
+  });
+
+  it('refuses localPath targets outside the canonical /tmp/attachments root without fetching', async () => {
+    let fetched = false;
+    const prompt: WrapperPromptRequest = {
+      message: {
+        id: 'msg_outside_root',
+        prompt: 'Check root scoping',
+        attachments: [
+          {
+            filename: 'escape.txt',
+            mime: 'text/plain',
+            signedUrl: 'https://r2.example.com/escape.txt',
+            localPath: path.join(tmpDir, 'escape.txt'),
+          },
+          {
+            filename: 'prefix-confusion.txt',
+            mime: 'text/plain',
+            signedUrl: 'https://r2.example.com/prefix-confusion.txt',
+            localPath: '/tmp/attachments-other/session/user/msg/prefix-confusion.txt',
+          },
+        ],
+      },
+      session: {
+        ingestUrl: 'wss://worker.example.com/sessions/user/agent/ingest',
+        workerAuthToken: 'token',
+        wrapperRunId: 'wr_test',
+        wrapperGeneration: 1,
+        wrapperConnectionId: 'conn_test',
+      },
+    };
+
+    const result = await materializePromptAttachments(prompt, {
+      fetch: asFetch(async () => {
+        fetched = true;
+        return new Response('x', { status: 200 });
+      }),
+    });
+
+    expect(fetched).toBe(false);
+    expect(result.message.parts?.[1]).toEqual({
+      type: 'text',
+      text: 'attachment escape.txt could not be retrieved (untrusted attachment path)',
+    });
+    expect(result.message.parts?.[2]).toEqual({
+      type: 'text',
+      text: 'attachment prefix-confusion.txt could not be retrieved (untrusted attachment path)',
     });
   });
 });

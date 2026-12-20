@@ -793,6 +793,129 @@ describe('handleGitHubWebhook', () => {
     expect(mockFindIntegrationByInstallationId).not.toHaveBeenCalled();
   });
 
+  it.each([
+    {
+      name: 'branch push',
+      eventType: 'push',
+      payload: {
+        installation: { id: 98765 },
+        ref: 'refs/heads/main',
+        deleted: false,
+        repository: { full_name: 'acme/widgets' },
+      },
+    },
+    {
+      name: 'tag push',
+      eventType: 'push',
+      payload: {
+        installation: { id: 98765 },
+        ref: 'refs/tags/v1',
+        deleted: false,
+        repository: { full_name: 'acme/widgets' },
+      },
+    },
+    {
+      name: 'deleted push',
+      eventType: 'push',
+      payload: {
+        installation: { id: 98765 },
+        ref: 'refs/heads/main',
+        deleted: true,
+        repository: { full_name: 'acme/widgets' },
+      },
+    },
+    { name: 'check_run', eventType: 'check_run', payload: { installation: { id: 98765 } } },
+    { name: 'status', eventType: 'status', payload: { installation: { id: 98765 } } },
+    {
+      name: 'pull_request_review_thread',
+      eventType: 'pull_request_review_thread',
+      payload: { installation: { id: 98765 } },
+    },
+    { name: 'issue_comment', eventType: 'issue_comment', payload: issueCommentPayload() },
+    {
+      name: 'unknown event',
+      eventType: 'deployment_status',
+      payload: { installation: { id: 98765 } },
+    },
+  ])('acknowledges $name without a primary organization lookup', async ({ eventType, payload }) => {
+    mockGetIntegrationForOrganization.mockRejectedValue(
+      new Error('primary organization lookup must not run')
+    );
+
+    const result = await handleGitHubWebhookWithContext(
+      signedGitHubRequest(eventType, payload),
+      'standard'
+    );
+
+    expect(result.response.status).toBe(200);
+    expect(await result.response.json()).toEqual({ message: 'Event received' });
+    expect(result.runtimeAuthorization).toBe('authorized');
+    expect(mockGetIntegrationForOrganization).not.toHaveBeenCalled();
+    expect(mockFindIntegrationByInstallationId).toHaveBeenCalledWith('github', '98765', 'standard');
+  });
+
+  it('rejects a malformed push for a primary installation and suppresses one for a secondary', async () => {
+    const payload = { installation: { id: 98765 }, ref: 'refs/heads/main' };
+
+    const primary = await handleGitHubWebhookWithContext(
+      signedGitHubRequest('push', payload),
+      'standard'
+    );
+    expect(primary.response.status).toBe(400);
+    expect(await primary.response.json()).toEqual({ error: 'Invalid push event payload' });
+    expect(primary.runtimeAuthorization).toBe('authorized');
+    expect(mockGetIntegrationForOrganization).toHaveBeenCalledTimes(1);
+
+    mockGetIntegrationForOrganization.mockClear();
+    mockGetIntegrationForOrganization.mockResolvedValue({ ...integration, id: 'primary' });
+    const secondary = await handleGitHubWebhookWithContext(
+      signedGitHubRequest('push', payload),
+      'standard'
+    );
+    expect(secondary.response.status).toBe(200);
+    expect(await secondary.response.json()).toEqual({ message: 'Event received' });
+    expect(secondary.runtimeAuthorization).toBe('authorized');
+    expect(mockGetIntegrationForOrganization).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not acknowledge a valid push before runtime authorization is denied', async () => {
+    mockAssertGitHubInstallationRuntimeAuthorized.mockRejectedValueOnce(
+      new GitHubRuntimeAuthorizationError('disconnected')
+    );
+    const result = await handleGitHubWebhookWithContext(
+      signedGitHubRequest('push', {
+        installation: { id: 98765 },
+        ref: 'refs/heads/main',
+        deleted: false,
+        repository: { full_name: 'acme/widgets' },
+      }),
+      'standard'
+    );
+
+    expect(result.response.status).toBe(200);
+    expect(result.runtimeAuthorization).toBe('unauthorized');
+    expect(await result.response.json()).toEqual({ message: 'Integration unavailable' });
+    expect(mockGetIntegrationForOrganization).not.toHaveBeenCalled();
+  });
+
+  it('returns 500 when runtime authorization errors for a valid push', async () => {
+    mockAssertGitHubInstallationRuntimeAuthorized.mockRejectedValueOnce(
+      new Error('database unavailable')
+    );
+    const result = await handleGitHubWebhookWithContext(
+      signedGitHubRequest('push', {
+        installation: { id: 98765 },
+        ref: 'refs/heads/main',
+        deleted: false,
+        repository: { full_name: 'acme/widgets' },
+      }),
+      'standard'
+    );
+
+    expect(result.response.status).toBe(500);
+    expect(mockGetIntegrationForOrganization).not.toHaveBeenCalled();
+  });
+
   it('refuses every delivery and reports the configuration error when the app secret is absent', async () => {
     mockVerifyGitHubWebhookSignature.mockReturnValue('unconfigured');
 

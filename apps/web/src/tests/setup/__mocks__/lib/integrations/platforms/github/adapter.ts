@@ -65,13 +65,26 @@ export async function getCheckRunConclusion(): Promise<'success' | undefined> {
   return undefined;
 }
 
+export type GitHubInstallationClientScope = {
+  get(installationId: string, appType: GitHubAppType): Promise<never>;
+};
+
+export function createGitHubInstallationClientScope(): GitHubInstallationClientScope {
+  return {
+    get() {
+      throw new Error('createGitHubInstallationClientScope is not configured in this test');
+    },
+  };
+}
+
 export async function addReactionToPR(
   _installationId: string,
   _owner: string,
   _repo: string,
   _issueNumber: number,
   _reaction: string,
-  _appType: GitHubAppType = 'standard'
+  _appType: GitHubAppType = 'standard',
+  _clientScope?: GitHubInstallationClientScope
 ): Promise<void> {
   return;
 }
@@ -82,7 +95,8 @@ export async function createCheckRun(
   _repo: string,
   _headSha: string,
   _options: unknown,
-  _appType: GitHubAppType = 'standard'
+  _appType: GitHubAppType = 'standard',
+  _clientScope?: GitHubInstallationClientScope
 ): Promise<number> {
   return 0;
 }

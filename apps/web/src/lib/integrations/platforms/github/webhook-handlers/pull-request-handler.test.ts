@@ -11,6 +11,7 @@ const mockUpdateReviewHeadShaAndCheckRun = jest.fn();
 const mockTryDispatchPendingReviews = jest.fn();
 const mockCancelReview = jest.fn();
 const mockAddReactionToPR = jest.fn();
+const mockCreateGitHubInstallationClientScope = jest.fn(() => ({ get: jest.fn() }));
 const mockResolveMergeHeadContent = jest.fn();
 const mockFindReviewCoveringHeads = jest.fn();
 const mockGetCheckRunConclusion = jest.fn();
@@ -79,6 +80,7 @@ jest.mock('@/lib/code-reviews/client/code-review-worker-client', () => ({
 jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
   addReactionToPR: (...args: unknown[]) => mockAddReactionToPR(...args),
   createCheckRun: (...args: unknown[]) => mockCreateCheckRun(...args),
+  createGitHubInstallationClientScope: () => mockCreateGitHubInstallationClientScope(),
   findLatestCheckRunId: (...args: unknown[]) => mockFindLatestCheckRunId(...args),
   getCheckRunConclusion: (...args: unknown[]) => mockGetCheckRunConclusion(...args),
   getPRHeadCommit: (...args: unknown[]) => mockGetPRHeadCommit(...args),
@@ -149,6 +151,7 @@ beforeEach(() => {
   });
   mockCancelReview.mockResolvedValue({ success: true, reviewId: 'old-review' });
   mockAddReactionToPR.mockResolvedValue(undefined);
+  mockCreateGitHubInstallationClientScope.mockImplementation(() => ({ get: jest.fn() }));
   mockResolveMergeHeadContent.mockResolvedValue({ kind: 'not_merge' });
   mockFindReviewCoveringHeads.mockResolvedValue(null);
   mockGetCheckRunConclusion.mockResolvedValue(undefined);
@@ -487,6 +490,140 @@ describe('handlePullRequest', () => {
       { status: 'completed', conclusion: 'cancelled' },
       'standard'
     );
+    expect(mockUpdateCheckRun.mock.calls[0]).toHaveLength(6);
+  });
+
+  it('starts the eyes reaction while check creation is still pending', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
+    const checkRun = Promise.withResolvers<number>();
+    mockCreateCheckRun.mockReturnValueOnce(checkRun.promise);
+    const reactionStarted = Promise.withResolvers<void>();
+    mockAddReactionToPR.mockImplementationOnce(async () => {
+      reactionStarted.resolve();
+    });
+
+    const handling = handlePullRequest(
+      pullRequestPayload(),
+      platformIntegration({ github_app_type: 'standard' })
+    );
+    await reactionStarted.promise;
+
+    expect(mockCreateCheckRun).toHaveBeenCalledTimes(1);
+    expect(mockUpdateCheckRunId).not.toHaveBeenCalled();
+    expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
+
+    checkRun.resolve(98765);
+    const response = await handling;
+
+    expect(response.status).toBe(202);
+    expect(mockCreateCheckRun.mock.calls[0][6]).toBe(mockAddReactionToPR.mock.calls[0][6]);
+    expect(mockUpdateCheckRunId).toHaveBeenCalledWith('review-1', 98765);
+    expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for check ID persistence before dispatching pending reviews', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
+    const persistence = Promise.withResolvers<void>();
+    const persistenceStarted = Promise.withResolvers<void>();
+    mockUpdateCheckRunId.mockImplementationOnce(() => {
+      persistenceStarted.resolve();
+      return persistence.promise;
+    });
+
+    const handling = handlePullRequest(pullRequestPayload(), platformIntegration());
+    await persistenceStarted.promise;
+
+    expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
+
+    persistence.resolve();
+    const response = await handling;
+
+    expect(response.status).toBe(202);
+    expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    {
+      name: 'check creation failure',
+      arrangeFailure: () => {
+        mockCreateCheckRun.mockRejectedValueOnce(new Error('check run failed'));
+      },
+      effectSucceeded: () => {
+        expect(mockAddReactionToPR).toHaveBeenCalledTimes(1);
+        expect(mockUpdateCheckRunId).not.toHaveBeenCalled();
+      },
+    },
+    {
+      name: 'eyes reaction failure',
+      arrangeFailure: () => {
+        mockAddReactionToPR.mockRejectedValueOnce(new Error('reaction failed'));
+      },
+      effectSucceeded: () => {
+        expect(mockCreateCheckRun).toHaveBeenCalledTimes(1);
+        expect(mockUpdateCheckRunId).toHaveBeenCalledWith('review-1', 98765);
+      },
+    },
+  ])('returns 202 despite an independent $name', async ({ arrangeFailure, effectSucceeded }) => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
+    arrangeFailure();
+
+    const response = await handlePullRequest(pullRequestPayload(), platformIntegration());
+
+    expect(response.status).toBe(202);
+    effectSucceeded();
+    expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(1);
+  });
+
+  it('forwards the lite app type explicitly on the shared review effect scope', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
+
+    const response = await handlePullRequest(
+      pullRequestPayload(),
+      platformIntegration({ github_app_type: 'lite' })
+    );
+
+    expect(response.status).toBe(202);
+    const scope = mockCreateGitHubInstallationClientScope.mock.results[0].value;
+    expect(mockCreateCheckRun).not.toHaveBeenCalled();
+    expect(mockAddReactionToPR).toHaveBeenCalledWith(
+      '98765',
+      'acme',
+      'widgets',
+      42,
+      'eyes',
+      'lite',
+      scope
+    );
+  });
+
+  it('creates a distinct client scope for each newly created review delivery', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
+    mockCreateCodeReviewIfAbsent
+      .mockResolvedValueOnce({ reviewId: 'review-1', created: true })
+      .mockResolvedValueOnce({ reviewId: 'review-2', created: true });
+
+    const first = await handlePullRequest(
+      pullRequestPayload(),
+      platformIntegration({ github_app_type: 'standard' })
+    );
+    const second = await handlePullRequest(
+      pullRequestPayload(),
+      platformIntegration({ github_app_type: 'standard' })
+    );
+
+    expect(first.status).toBe(202);
+    expect(second.status).toBe(202);
+    expect(mockCreateGitHubInstallationClientScope).toHaveBeenCalledTimes(2);
+    const firstScope = mockCreateCheckRun.mock.calls[0][6];
+    const secondScope = mockCreateCheckRun.mock.calls[1][6];
+    expect(firstScope).not.toBe(secondScope);
+    expect(mockAddReactionToPR.mock.calls[0][6]).toBe(firstScope);
+    expect(mockAddReactionToPR.mock.calls[1][6]).toBe(secondScope);
   });
 
   it('restarts a review cancelled when its pull request closed unmerged', async () => {
@@ -683,6 +820,8 @@ describe('handlePullRequest', () => {
       reviewId: 'existing-review',
     });
     expect(mockCreateCheckRun).not.toHaveBeenCalled();
+    expect(mockAddReactionToPR).not.toHaveBeenCalled();
+    expect(mockCreateGitHubInstallationClientScope).not.toHaveBeenCalled();
     expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
   });
 

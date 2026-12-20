@@ -6,6 +6,7 @@ const mockIssueCreateComment = jest.fn();
 const mockIssueUpdateComment = jest.fn();
 const mockListComments = jest.fn();
 const mockReactionCreateForIssue = jest.fn();
+const mockChecksCreate = jest.fn();
 const mockChecksUpdate = jest.fn();
 const mockGetComment = jest.fn();
 
@@ -20,7 +21,7 @@ jest.mock('@octokit/rest', () => ({
       getComment: mockGetComment,
     },
     reactions: { createForIssue: mockReactionCreateForIssue },
-    checks: { update: mockChecksUpdate },
+    checks: { create: mockChecksCreate, update: mockChecksUpdate },
     rest: { issues: { getComment: mockGetComment } },
   })),
 }));
@@ -33,6 +34,7 @@ jest.mock('../../github/runtime-authorization', () => ({
 import { getGitHubAppCredentials } from './app-selector';
 import {
   addReactionToPR,
+  createCheckRun,
   createGitHubInstallationClientScope,
   createPRComment,
   findKiloReviewComment,
@@ -64,6 +66,7 @@ describe('GitHub installation authorization', () => {
     mockIssueUpdateComment.mockResolvedValue({ data: {} });
     mockListComments.mockResolvedValue({ headers: {}, data: [] });
     mockReactionCreateForIssue.mockResolvedValue({ data: {} });
+    mockChecksCreate.mockResolvedValue({ data: { id: 777 } });
     mockChecksUpdate.mockResolvedValue({ data: {} });
     mockGetComment.mockResolvedValue({
       data: {
@@ -125,6 +128,61 @@ describe('GitHub installation authorization', () => {
 
     expect(mockAuthorize).toHaveBeenCalledTimes(3);
     expect(mockAuth).toHaveBeenCalledTimes(3);
+  });
+
+  it('shares one authorization and token mint across concurrent check creation and reaction', async () => {
+    const scope = createGitHubInstallationClientScope();
+
+    const [checkRunId] = await Promise.all([
+      createCheckRun(
+        'installation-1',
+        'acme',
+        'widgets',
+        'sha-1',
+        {
+          detailsUrl: 'https://app.example.com/code-reviews/review-1',
+          output: { title: 'Kilo Code Review queued', summary: 'Waiting for a review slot...' },
+        },
+        'standard',
+        scope
+      ),
+      addReactionToPR('installation-1', 'acme', 'widgets', 7, 'eyes', 'standard', scope),
+    ]);
+
+    expect(checkRunId).toBe(777);
+    expect(mockAuthorize).toHaveBeenCalledTimes(1);
+    expect(mockAuth).toHaveBeenCalledTimes(1);
+    expect(mockChecksCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        owner: 'acme',
+        repo: 'widgets',
+        name: 'Kilo Code Review',
+        head_sha: 'sha-1',
+        status: 'queued',
+      })
+    );
+    expect(mockReactionCreateForIssue).toHaveBeenCalledWith({
+      owner: 'acme',
+      repo: 'widgets',
+      issue_number: 7,
+      content: 'eyes',
+    });
+  });
+
+  it('reaches neither provider method when shared effect authorization is rejected', async () => {
+    mockAuthorize.mockRejectedValueOnce(new GitHubRuntimeAuthorizationError('suspended'));
+    const scope = createGitHubInstallationClientScope();
+
+    const results = await Promise.allSettled([
+      createCheckRun('installation-1', 'acme', 'widgets', 'sha-1', {}, 'standard', scope),
+      addReactionToPR('installation-1', 'acme', 'widgets', 7, 'eyes', 'standard', scope),
+    ]);
+
+    expect(results.map(result => result.status)).toEqual(['rejected', 'rejected']);
+    expect(mockAuthorize).toHaveBeenCalledTimes(1);
+    expect(mockAuth).not.toHaveBeenCalled();
+    expect(mockChecksCreate).not.toHaveBeenCalled();
+    expect(mockReactionCreateForIssue).not.toHaveBeenCalled();
   });
 
   it('mints separately for two requests with their own scopes', async () => {

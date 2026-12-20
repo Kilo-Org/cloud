@@ -674,6 +674,21 @@ async function processGitHubWebhook(
     }
     state.runtimeAuthorization = 'authorized';
 
+    let rejectedPushParseResult: { error: { issues: unknown } } | null = null;
+    if (eventType === GITHUB_EVENT.PUSH) {
+      const parseResult = PushEventPayloadSchema.safeParse(payload);
+      if (parseResult.success) {
+        return NextResponse.json({ message: 'Event received' }, { status: 200 });
+      }
+      rejectedPushParseResult = parseResult;
+    } else if (
+      eventType !== GITHUB_EVENT.PULL_REQUEST &&
+      eventType !== GITHUB_EVENT.PULL_REQUEST_REVIEW &&
+      eventType !== GITHUB_EVENT.PULL_REQUEST_REVIEW_COMMENT
+    ) {
+      return NextResponse.json({ message: 'Event received' }, { status: 200 });
+    }
+
     const primaryIntegration = integration.owned_by_organization_id
       ? await getIntegrationForOrganization(integration.owned_by_organization_id, PLATFORM.GITHUB)
       : integration;
@@ -686,18 +701,14 @@ async function processGitHubWebhook(
       return NextResponse.json({ message: 'Event received' }, { status: 200 });
     }
 
-    if (eventType === GITHUB_EVENT.PUSH) {
-      const parseResult = PushEventPayloadSchema.safeParse(payload);
-      if (!parseResult.success) {
-        logExceptInTest(`Invalid push event payload${logSuffix}:`, parseResult.error);
-        captureException(parseResult.error, {
-          tags: { source: `${sentryPrefix}webhook_validation`, event: 'push' },
-          extra: { errors: parseResult.error.issues },
-        });
-        return NextResponse.json({ error: 'Invalid push event payload' }, { status: 400 });
-      }
-
-      return NextResponse.json({ message: 'Event received' }, { status: 200 });
+    if (rejectedPushParseResult) {
+      const { error } = rejectedPushParseResult;
+      logExceptInTest(`Invalid push event payload${logSuffix}:`, error);
+      captureException(error, {
+        tags: { source: `${sentryPrefix}webhook_validation`, event: 'push' },
+        extra: { errors: error.issues },
+      });
+      return NextResponse.json({ error: 'Invalid push event payload' }, { status: 400 });
     }
 
     if (eventType === GITHUB_EVENT.PULL_REQUEST) {

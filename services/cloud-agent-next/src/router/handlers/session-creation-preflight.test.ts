@@ -2648,7 +2648,7 @@ describe('preflight continuation mode resolution', () => {
       profile: { resolved: { encryptedSecrets: { LEGACY_SECRET: legacyEnvelope } } },
     });
 
-    const kmsContext: TRPCContext = {
+    const kmsContext = {
       ...context,
       env: { ...context.env, KMS_GCP: { fetch: vi.fn() } as unknown as TRPCContext['env']['KMS_GCP'] },
     };

@@ -6,6 +6,7 @@ import {
   SESSION_ACCESS_CACHE_TTL_MS,
   SESSION_ACCESS_SCOPE_FENCE_TTL_MS,
   SESSION_ACCESS_TOMBSTONE_TTL_MS,
+  TOMBSTONE_PRUNE_BATCH_SIZE,
 } from '../../src/dos/SessionAccessCacheDO';
 
 function getStub(kiloUserId: string) {
@@ -219,6 +220,44 @@ describe('SessionAccessCacheDO integration', () => {
       return [...state.storage.kv.list({ prefix: 'deletedSession/' })].map(([key]) => key);
     });
     expect(tombstones).toEqual(['deletedSession/ses_live']);
+  });
+
+  it('prunes tombstones in bounded batches across successive writes and clears the cursor', async () => {
+    const stub = getStub('usr_tombstone_prune_batched');
+    const now = Date.now();
+    const expiredCount = TOMBSTONE_PRUNE_BATCH_SIZE * 2 + 5;
+    await runInDurableObject(stub, async (_instance, state) => {
+      for (let index = 0; index < expiredCount; index += 1) {
+        state.storage.kv.put(`deletedSession/ses_batch_${String(index).padStart(3, '0')}`, now - 1);
+      }
+      state.storage.kv.put('deletedSession/ses_batch_live', now + 60_000);
+    });
+
+    const write = () =>
+      stub.putValidated({
+        sessionId: 'ses_abcdefghijklmnopqrstuvwxyz',
+        organizationId: null,
+        cloudAgentSessionScopeId: null,
+      });
+    const tombstoneKeys = () =>
+      runInDurableObject(stub, async (_instance, state) => {
+        return [...state.storage.kv.list({ prefix: 'deletedSession/' })].map(([key]) => key);
+      });
+
+    await write();
+    expect(await tombstoneKeys()).toHaveLength(expiredCount - TOMBSTONE_PRUNE_BATCH_SIZE + 1);
+
+    await write();
+    expect(await tombstoneKeys()).toHaveLength(expiredCount - TOMBSTONE_PRUNE_BATCH_SIZE * 2 + 1);
+
+    await write();
+    expect(await tombstoneKeys()).toEqual(['deletedSession/ses_batch_live']);
+    const extraKeys = await runInDurableObject(stub, async (_instance, state) => {
+      return [...state.storage.kv.list()]
+        .map(([key]) => key)
+        .filter(key => !key.startsWith('deletedSession/'));
+    });
+    expect(extraKeys).toEqual([]);
   });
 
   it('round-trips scoped child access and expires it with the fixed TTL', async () => {

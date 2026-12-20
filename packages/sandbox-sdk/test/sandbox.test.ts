@@ -19,6 +19,39 @@ import {
   stream,
 } from './http.js';
 
+void test('preflights the exact repository policy without an idempotency key', async () => {
+  const body = {
+    repositoryPolicy: 'isolated-read-only',
+    repositories: [{ platform: 'github', fullName: 'example/source', branch: 'main' }],
+  } as const;
+  const expected = {
+    repositoryPolicy: body.repositoryPolicy,
+    provider: 'kilo-managed',
+    organizationId: 'test-org',
+    repository: body.repositories[0].fullName,
+    model: 'anthropic/claude-sonnet-4.6',
+  };
+  const { client, calls } = mock(() => Response.json(expected));
+  assert.deepEqual(
+    await client.sandboxes.preflight({ ...body, repositories: [...body.repositories] }),
+    expected
+  );
+  assert.equal(calls[0]?.method, 'POST');
+  assert.equal(calls[0]?.url.pathname, '/v1/sandboxes/preflight');
+  assert.equal(calls[0]?.headers.has('idempotency-key'), false);
+  assert.deepEqual(JSON.parse(calls[0]?.body ?? 'null'), body);
+});
+
+void test('passes a stable allocation stop key through the sandbox client', async () => {
+  const { client, calls } = mock(() =>
+    Response.json({ operationId: crypto.randomUUID(), status: 'stopped' })
+  );
+  await client.sandboxes.stop('sbx_example', { idempotencyKey: 'allocation-stop-fixture' });
+  assert.equal(calls[0]?.method, 'POST');
+  assert.equal(calls[0]?.url.pathname, '/v1/sandboxes/sbx_example/stop');
+  assert.equal(calls[0]?.headers.get('idempotency-key'), 'allocation-stop-fixture');
+});
+
 void test('409 file read wakes the sandbox, polls and replays within the same signal', async () => {
   const steps = [
     Response.json(sandbox),

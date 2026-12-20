@@ -29,7 +29,7 @@ import {
   WRAPPER_REQUEST_TIMED_OUT,
   WRAPPER_WRITE_FAILED,
 } from './wrapper-control-errors.js';
-import { readWorkspaceSpecState } from './workspace-spec.js';
+import { readWorkspaceSpec, readWorkspaceSpecState } from './workspace-spec.js';
 import type { WrapperLink } from './wrapper-link.js';
 
 /** Upper bound on concurrently outstanding wrapper control requests. */
@@ -340,6 +340,16 @@ export async function requestWorktreeCapture(
   input: ControlPlaneWorktreeCaptureInput
 ): Promise<ControlPlaneControlResult> {
   const parsed = controlPlaneWorktreeCaptureInputSchema.parse(input);
+  if (
+    parsed.operation === 'snapshot' &&
+    readWorkspaceSpec(db)?.spec.repositoryPolicy === 'isolated-read-only'
+  ) {
+    return controlRequestFailure(
+      'unsupported',
+      'Fresh repository workspaces do not capture snapshots',
+      false
+    );
+  }
   const handoff = await platform.enqueue(async () => {
     const requestId = crypto.randomUUID();
     const frame: ControlPlaneWrapperFrame =

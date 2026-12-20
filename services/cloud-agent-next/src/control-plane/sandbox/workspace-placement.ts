@@ -109,7 +109,6 @@ export function workspacePlacementInput(
   if (placementProvider !== undefined && placementProvider !== requiredProvider)
     throw new Error('The workspace placement conflicts with its provider');
   const provider = requiredProvider;
-  const sandboxKind = placement.sandboxKind;
   const allocationName = placement.allocationName;
   const source = bound !== null && 'source' in bound ? bound.source : undefined;
   if (source !== undefined && source.kind !== 'byoc')
@@ -130,6 +129,12 @@ export function workspacePlacementInput(
   )
     throw new Error('The workspace placement configuration conflicts with its allocation');
   const byoc = source ?? placement.byoc;
+  const isolatedRepository =
+    workspace.spec.repositoryPolicy === 'isolated-read-only'
+      ? workspace.spec.repositories[0]
+      : null;
+  if (isolatedRepository === undefined) throw new Error('The isolated repository is missing');
+  const sandboxKind = isolatedRepository === null ? placement.sandboxKind : undefined;
   return {
     provider,
     ...(allocationName === undefined ? {} : { allocationName }),
@@ -141,6 +146,9 @@ export function workspacePlacementInput(
       ? {}
       : { egressAllowlist: placement.egressAllowlist }),
     ...(placement.egressAudit === undefined ? {} : { egressAudit: placement.egressAudit }),
+    ...(isolatedRepository === null
+      ? {}
+      : { isolatedReadOnlyRepository: isolatedRepository.fullName }),
     billing: buildWorkspaceSandboxBillingInput({
       sandboxId: sandboxId as SandboxBillingInput['sandboxId'],
       workspaceId: workspace.workspaceId,

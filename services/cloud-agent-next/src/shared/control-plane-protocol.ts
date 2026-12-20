@@ -617,6 +617,7 @@ const routeSpecObjectSchema = z
       .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
       .optional(),
     worktreeRecovery: worktreeRecoverySchema.optional(),
+    freshAllocation: z.literal(true).optional(),
     cloudWakeup: z.enum(['stay-awake', 'snapshot']).optional(),
     workspaceSnapshot: z
       .object({

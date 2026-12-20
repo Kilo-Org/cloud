@@ -21,7 +21,7 @@ import { factoryProviderCallUnsettled } from './factory-allocation-evidence.js';
 import type { Platform } from './platform.js';
 import type { StoredProviderPin } from './provider-adapters.js';
 import { defaultPin, readProviderPin } from './provider-pin.js';
-import { isSandboxV1Workspace, readWorkspaceSpec } from './workspace-spec.js';
+import { readWorkspaceSpec, requiresExactWorkspaceStop } from './workspace-spec.js';
 import type { WorkspaceStopState } from './workspace-stop.js';
 
 const RUNTIME_HARNESS_KEY = 'runtime_harness';
@@ -64,6 +64,20 @@ export function createProviderRuntime(
   };
   const pin = () => (state.kind === 'pinned' ? state.pin : null);
   const allocationName = () => pin()?.allocationName ?? sandboxId;
+  const cleanupStop = (ref: string | null, allocationId: string | null, deletion: boolean) => {
+    const current = pin();
+    const provider = served();
+    const intent: ProviderAllocationIntent = {
+      intentId: allocationId ?? '',
+      createdAt: Date.now(),
+      allocationName: current?.allocationName ?? sandboxId,
+      ...(current?.containment == null ? {} : { containment: current.containment }),
+    };
+    if (current?.isolatedReadOnlyRepository !== undefined) {
+      return provider.fenceAndStop?.(ref, intent) ?? Promise.resolve('retryable' as const);
+    }
+    return provider.stop(ref, deletion ? intent : null);
+  };
   return {
     adapter: served,
     pin,
@@ -120,7 +134,7 @@ export function createProviderRuntime(
     ): Promise<{ confirmed: boolean; errorName: string; cause: string }> {
       let failure: { errorName: string; cause: string } | undefined;
       const result = await withTimeout(
-        served().stop(ref, null),
+        cleanupStop(ref, allocationId, false),
         deps.timers().providerStopAttemptMs,
         'Sandbox cleanup stop timed out'
       ).catch(error => {
@@ -148,15 +162,10 @@ export function createProviderRuntime(
      * provider confirmed a terminal stop. Runs outside the serial queue.
      */
     async stopConfirmed(providerRef: string | null, allocationId: string | null): Promise<boolean> {
-      const intent: ProviderAllocationIntent = {
-        intentId: allocationId ?? '',
-        createdAt: Date.now(),
-        allocationName: allocationName(),
-      };
       try {
         return (
           (await withTimeout(
-            served().stop(providerRef, intent),
+            cleanupStop(providerRef, allocationId, true),
             deps.timers().providerStopAttemptMs,
             'Worktree deletion stop timed out'
           )) === 'terminal'
@@ -248,13 +257,15 @@ export async function runProviderStop(
       (factoryStop?.forceAt == null || Date.now() < factoryStop.forceAt);
     if (verified) verifiedStopEpoch = stop.epoch;
     const workspace = readWorkspaceSpec(db);
-    const factoryWorkspace =
-      isSandboxV1Workspace(workspace) && workspace?.spec.factoryGrantId !== undefined;
+    const exactStop = requiresExactWorkspaceStop(workspace);
     const adapter = owners.provider.adapter();
-    const fenceAndStop = factoryWorkspace ? adapter.fenceAndStop : undefined;
+    const fenceAndStop = exactStop ? adapter.fenceAndStop : undefined;
+    if (workspace?.spec.repositoryPolicy === 'isolated-read-only' && fenceAndStop === undefined) {
+      throw new Error('An isolated repository allocation requires a provider stop fence');
+    }
     providerFenced = fenceAndStop !== undefined;
     const launching =
-      (factoryWorkspace && owners.launch.busy()) ||
+      (exactStop && owners.launch.busy()) ||
       (allocationId !== null && factoryProviderCallUnsettled(storage.kv, allocationId));
     const result = await withTimeout(
       fenceAndStop

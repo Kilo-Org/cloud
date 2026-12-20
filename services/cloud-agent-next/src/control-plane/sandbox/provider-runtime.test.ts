@@ -1,7 +1,7 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { ProviderAdapter } from '../../sandbox-control/provider.js';
 import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
 import migrations from './drizzle/migrations.js';
@@ -147,6 +147,36 @@ describe('provider runtime state', () => {
     expect(provider.pin()).toEqual(stored);
     expect(provider.adapter()).toBe(built);
     expect(provider.kind()).toBe('aws-ec2');
+  });
+
+  it('fences cleanup and deletion through the restored isolated repository adapter', async () => {
+    const f = await fixture();
+    const isolatedPin = { ...pin(), isolatedReadOnlyRepository: 'acme/widgets' };
+    const stop = vi.fn<ProviderAdapter['stop']>();
+    const fenceAndStop = vi.fn<NonNullable<ProviderAdapter['fenceAndStop']>>();
+    fenceAndStop.mockResolvedValue('terminal');
+    const isolatedAdapter = { ...adapter('isolated'), stop, fenceAndStop };
+    await f.runtime(() => isolatedAdapter).bind(isolatedPin);
+
+    const restored = f.runtime(next =>
+      next.isolatedReadOnlyRepository === undefined ? adapter('default') : isolatedAdapter
+    );
+    await restored.restore();
+    await expect(restored.stopRef('stale-ref', 'stale-allocation')).resolves.toMatchObject({
+      confirmed: true,
+    });
+    await expect(restored.stopConfirmed('current-ref', 'current-allocation')).resolves.toBe(true);
+    expect(fenceAndStop).toHaveBeenNthCalledWith(
+      1,
+      'stale-ref',
+      expect.objectContaining({ intentId: 'stale-allocation', allocationName: SANDBOX_ID })
+    );
+    expect(fenceAndStop).toHaveBeenNthCalledWith(
+      2,
+      'current-ref',
+      expect.objectContaining({ intentId: 'current-allocation', allocationName: SANDBOX_ID })
+    );
+    expect(stop).not.toHaveBeenCalled();
   });
 
   it('lazily builds and reuses one default adapter while unpinned', async () => {

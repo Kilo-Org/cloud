@@ -99,6 +99,8 @@ import {
 import { workspaceComputeAdmission, type WorkspaceLeaseState } from './workspace-lease.js';
 import { beginFactoryWorkspaceStop, type StopOwners } from './workspace-stop.js';
 import type { FreshBillingAdmission } from '../../v1/admission.js';
+import { V1Failure } from '../../v1/errors.js';
+import { assertIsolatedRepositoryControls } from '../../v1/isolated-repository.js';
 import type { ProviderBillingAdmission } from '../../sandbox-control/provider.js';
 import { workspacePlacementInput } from './workspace-placement.js';
 import type { WorkspacePrepareState } from './workspace-prepare.js';
@@ -112,6 +114,8 @@ import {
 } from './workspace-snapshot.js';
 import {
   isSandboxV1Workspace,
+  markWorkspacePrepareFailed,
+  requiresExactWorkspaceStop,
   readWorkspaceSpec,
   requireLiveWorkspace,
   requiresSandboxV1,
@@ -250,11 +254,12 @@ export async function ensureCompute(
     if (state.kind === 'stopped') {
       const workspace = readWorkspaceSpec(db);
       const workspaceOwned = isSandboxV1Workspace(workspace);
+      const freshOnly = workspace?.spec.repositoryPolicy === 'isolated-read-only';
       const allocationId = crypto.randomUUID();
       const pin = pinFromInput(
         { sandboxId: platform.sandboxId, env: platform.env() },
         workspaceOwned ? workspacePlacementInput(workspace, platform.sandboxId) : input,
-        workspaceOwned ? safeGitRepositoryUrl(workspace?.prepareSpecJson) : undefined,
+        workspaceOwned && !freshOnly ? safeGitRepositoryUrl(workspace?.prepareSpecJson) : undefined,
         workspaceOwned ? (owners.workspace.networkSecretGrants() ?? []) : []
       );
       const provider = owners.provider.build(pin);
@@ -369,6 +374,31 @@ export async function runCreate(
     try {
       const pin = owners.provider.pin();
       if (pin === null) throw new ProviderCreationError('invalid_configuration');
+      const workspaceSpec = readWorkspaceSpec(db);
+      const freshOnly = workspaceSpec?.spec.repositoryPolicy === 'isolated-read-only';
+      const adapter = owners.provider.adapter();
+      if (freshOnly) {
+        const repository = workspaceSpec.spec.repositories[0]?.fullName;
+        const organizationId = workspaceSpec.spec.owner.orgId;
+        if (
+          workspaceSpec.spec.provider !== 'kilo-managed' ||
+          pin.provider !== 'cloudflare-containers' ||
+          adapter.retainedWorkspace !== undefined ||
+          adapter.fenceAndStop === undefined ||
+          !organizationId ||
+          !repository ||
+          workspaceSpec.spec.repositoryAuthority === undefined ||
+          pin.isolatedReadOnlyRepository?.toLowerCase() !== repository.toLowerCase()
+        ) {
+          throw new ProviderCreationError('invalid_configuration');
+        }
+        await assertIsolatedRepositoryControls(
+          platform.env(),
+          { organizationId, userId: workspaceSpec.spec.owner.userId, repository },
+          workspaceSpec.spec.repositoryAuthority,
+          platform.sandboxId
+        );
+      }
       const cohort = {
         preparingRoutes: (await listRoutes(db))
           .filter(route => route.state === 'preparing')
@@ -391,6 +421,7 @@ export async function runCreate(
             ctx: platform,
             descriptor: selection.descriptor,
             harness,
+            ...(freshOnly ? { requireFreshAllocation: true } : {}),
             sandboxId: platform.sandboxId,
             allocationId,
             deadlineAt: launchDeadline + platform.timers().wrapperFirstConnectMs,
@@ -402,7 +433,7 @@ export async function runCreate(
       const launchEnv = await wrapperLaunchEnv(platform, credential, allocationId, pin.provider);
       if (pin.billing) await assertContainerAccountAvailable(platform.env(), pin.billing);
       createFreshAdmission = await assertV1ComputeAdmission(platform, db, owners, allocationId);
-      const retainedWorkspace = owners.provider.adapter().retainedWorkspace;
+      const retainedWorkspace = adapter.retainedWorkspace;
       let restoringRetainedDisk = false;
       if (retainedWorkspace && owners.teardown.retained()) {
         throw new ProviderCreationError('stopping');
@@ -441,7 +472,9 @@ export async function runCreate(
       }
       if (verifiedDisk !== undefined && !retainedAvailable)
         throw new ProviderCreationError('stopping');
-      if (retainedAvailable) {
+      if (freshOnly) {
+        selectedLaunch = { options: {}, selection: null };
+      } else if (retainedAvailable) {
         await trackRetainedWorkspace(platform, db, owners, allocationId, JSON.stringify(selection));
         const disk = readWorkspaceSnapshotAllocation(db);
         restoringRetainedDisk =
@@ -536,6 +569,7 @@ export async function runCreate(
         const workspace = requiresSandboxV1(db)
           ? requireLiveWorkspace(readWorkspaceSpec(db))
           : null;
+        if (freshOnly) clearWorkspaceSnapshotAllocation(db);
         if (workspace?.spec.factoryGrantId !== undefined) {
           const retry =
             storage.kv.get<Extract<AllocationEvent, { type: 'create-failed' }>>(
@@ -575,28 +609,31 @@ export async function runCreate(
         }
         // Create and launch share one bound (the create deadline).
         const startedAt = Date.now();
-        if (workspace?.spec.factoryGrantId !== undefined) {
+        if (requiresExactWorkspaceStop(workspace)) {
           if (
             !recordFactoryAllocationDispatch(
               storage.kv,
               allocationId,
               pin.provider,
-              owners.provider.allocationName()
+              owners.provider.allocationName(),
+              workspace.spec.factoryGrantId === undefined ? { compactStopped: true } : undefined
             )
           )
             return;
-          logControlDiagnostic('factory_allocation_dispatched', {
-            workspaceId: workspace.workspaceId,
-            allocationId,
-            provider: pin.provider,
-          });
+          if (workspace.spec.factoryGrantId !== undefined) {
+            logControlDiagnostic('factory_allocation_dispatched', {
+              workspaceId: workspace.workspaceId,
+              allocationId,
+              provider: pin.provider,
+            });
+          }
         }
         const result = withTimeout(
-          workspace?.spec.factoryGrantId === undefined
-            ? owners.provider.adapter().create(intent)
-            : trackFactoryProviderCall(storage.kv, allocationId, () =>
+          requiresExactWorkspaceStop(workspace)
+            ? trackFactoryProviderCall(storage.kv, allocationId, () =>
                 owners.provider.adapter().create(intent)
-              ),
+              )
+            : owners.provider.adapter().create(intent),
           remainingMs(Math.min(createDeadline, billingAdmissionDeadlineAt ?? createDeadline)),
           'Sandbox create timed out',
           () => {
@@ -764,8 +801,9 @@ export async function runCreate(
       owners.launch.launchStarted(allocationId);
       let launched: { result: ProviderLaunchResult; owned: boolean };
       try {
-        const evidenceStorage =
-          readWorkspaceSpec(db)?.spec.factoryGrantId === undefined ? undefined : storage;
+        const evidenceStorage = requiresExactWorkspaceStop(readWorkspaceSpec(db))
+          ? storage
+          : undefined;
         launched = await launchWithSnapshotRetry(
           snapshotLaunchDeps(platform, db, owners, evidenceStorage),
           {
@@ -781,6 +819,18 @@ export async function runCreate(
         );
       } finally {
         owners.launch.launchReturned(allocationId);
+      }
+      if (freshOnly && launched.result.startSource !== 'image') {
+        await platform.enqueue(async () => {
+          const latest = await owners.allocation.read();
+          if (latest.allocationId === allocationId && latest.providerRef === createdRef)
+            await platform.dispatch({
+              type: 'provider-failed',
+              at: Date.now(),
+              reason: 'invalid_configuration',
+            });
+        });
+        return;
       }
       const snapshotMissed =
         launch.selection !== null &&
@@ -847,6 +897,22 @@ export async function runCreate(
       }
       if (isContainersLaunchInterrupted(error)) {
         logControlDiagnostic('launch_interrupted', { sandboxId: platform.sandboxId, allocationId });
+        return;
+      }
+      if (error instanceof V1Failure) {
+        const unavailable = error.status >= 500;
+        await platform.enqueue(async () => {
+          const current = await owners.allocation.read();
+          if (current.kind === 'creating' && current.allocationId === allocationId)
+            markWorkspacePrepareFailed(db, {
+              error: unavailable ? 'compute_admission_unavailable' : 'compute_not_entitled',
+            });
+        });
+        await owners.routes.failCreation(
+          allocationId,
+          false,
+          unavailable ? 'sandbox_create_failed' : 'billing_blocked'
+        );
         return;
       }
       if (error instanceof WorkspaceStartRefusal && error.refusal.code === 'compute_not_entitled') {
@@ -1257,13 +1323,19 @@ export async function reconcileLaunch(
   }
   owners.launch.begin(allocationId);
   try {
-    const decision = await reconcileProviderLaunch(
-      () =>
-        !factory
-          ? reconcile(providerRef)
-          : trackFactoryProviderCall(storage.kv, allocationId, () => reconcile(providerRef)),
-      platform.timers().providerStopAttemptMs
-    );
+    const decision = await reconcileProviderLaunch(async () => {
+      const result = await (requiresExactWorkspaceStop(workspace)
+        ? trackFactoryProviderCall(storage.kv, allocationId, () => reconcile(providerRef))
+        : reconcile(providerRef));
+      if (
+        workspace?.spec.repositoryPolicy === 'isolated-read-only' &&
+        result !== undefined &&
+        result.startSource !== 'image'
+      ) {
+        throw new ProviderCreationError('invalid_configuration');
+      }
+      return result;
+    }, platform.timers().providerStopAttemptMs);
     if (decision.kind === 'stop') {
       await platform.enqueue(async () => {
         const current = await owners.allocation.read();

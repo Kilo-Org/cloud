@@ -12,6 +12,8 @@ import {
   sandboxCommandFields,
 } from '../shared/control-plane-protocol.js';
 import { sandboxTerminalSizeSchema } from '../shared/sandbox-terminal-protocol.js';
+import { isolatedRepositoryPolicy } from '../shared/isolated-repository.js';
+import { ISOLATED_REPOSITORY_MODEL } from '../kilo/isolated-repository-gateway.js';
 
 /** The clean public vocabulary of the `/v1` API. No internal provider or harness names leak. */
 export const sandboxProviderSchema = z.enum(['aws-ec2', 'kilo-managed']);
@@ -52,6 +54,7 @@ export const createSandboxSchema = z
   .strictObject({
     provider: sandboxProviderSchema.optional(),
     size: sandboxSizeSchema.optional(),
+    repositoryPolicy: isolatedRepositoryPolicy.optional(),
     /**
      * Without an environment: the one repository the sandbox clones. With an
      * environment: branch overrides for repositories the environment already
@@ -64,6 +67,14 @@ export const createSandboxSchema = z
     label: z.string().min(1).max(200).optional(),
   })
   .describe('Create a blank, repository-, environment- or profile-backed sandbox');
+
+export const sandboxPreflightSchema = z.strictObject({
+  repositoryPolicy: isolatedRepositoryPolicy,
+  provider: z.literal('kilo-managed'),
+  organizationId: z.string(),
+  repository: z.string(),
+  model: z.literal(ISOLATED_REPOSITORY_MODEL),
+});
 
 export const patchSandboxSchema = z
   .strictObject({
@@ -285,6 +296,7 @@ export const sandboxInfoSchema = z
     size: sandboxSizeSchema.nullable(),
     persistence: z.enum(['durable', 'ephemeral']).nullable(),
     workspaceMode: z.enum(['blank', 'repository', 'environment']).nullable(),
+    repositoryPolicy: isolatedRepositoryPolicy.optional(),
     repositories: z.array(
       z.strictObject({ platform: z.string(), fullName: z.string(), branch: z.string().nullable() })
     ),

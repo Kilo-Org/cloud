@@ -405,10 +405,11 @@ export function readWorkspaceSnapshotRaw(db: RouteDatabase, workspaceId: string)
 export type WorkspaceSnapshotStatus = { workspaceSnapshot?: { capturedAt: number } };
 
 export function workspaceSnapshotStatus(
-  db: RouteDatabase,
+  db: WorkspaceSpecDatabase,
   identity: WorkspaceSnapshotIdentity | null
 ): WorkspaceSnapshotStatus {
-  if (identity === null) return {};
+  if (identity === null || readWorkspaceSpec(db)?.spec.repositoryPolicy === 'isolated-read-only')
+    return {};
   const descriptor = readWorkspaceSnapshot(db, identity.workspaceId);
   return descriptor !== null && sameWorkspaceSnapshotIdentity(descriptor, identity)
     ? { workspaceSnapshot: { capturedAt: descriptor.capturedAt } }
@@ -995,6 +996,8 @@ export function workspaceSnapshotRouteEligible(
     );
     return reason === 'eligible';
   };
+  if (readWorkspaceSpec(db)?.spec.repositoryPolicy === 'isolated-read-only')
+    return result('fresh_allocation_only');
   if (owners.provider.adapter().workspaceSnapshots === undefined)
     return result('unsupported_provider');
   // A sandbox_v1 workspace owns its snapshot identity through its persisted
@@ -1032,6 +1035,7 @@ export async function runIdleSnapshotCapture(
   db: RouteDatabase,
   owners: CaptureOwners
 ): Promise<void> {
+  if (readWorkspaceSpec(db)?.spec.repositoryPolicy === 'isolated-read-only') return;
   const provider = owners.provider.adapter().workspaceSnapshots;
   if (!provider?.capture || owners.snapshots.capturing() || owners.stop.inFlight()) return;
   let activated = false;

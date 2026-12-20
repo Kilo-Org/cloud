@@ -784,20 +784,24 @@ async function captureAndStopWorkspace(
   const admission = await platform.enqueue(async () => {
     const state = await owners.allocation.read();
     const workspace = readWorkspaceSpec(db);
+    const freshOnly = workspace?.spec.repositoryPolicy === 'isolated-read-only';
     const retainedDisk =
-      state.unconfirmedProviderRef === null ? undefined : (await owners.stop.read()).retainedDisk;
+      freshOnly || state.unconfirmedProviderRef === null
+        ? undefined
+        : (await owners.stop.read()).retainedDisk;
     const now = Date.now();
     const decision = stopGate({
       reason,
       state,
       workspace,
       retainedDisk,
-      disk: readWorkspaceSnapshotAllocation(db),
+      disk: freshOnly ? undefined : readWorkspaceSnapshotAllocation(db),
       now,
       reconnectMs: platform.timers().reconnectMs,
       idleDue: idle && workspaceIdleDue(db, owners, state, now),
-      durable: owners.provider.durable(),
-      stopsVerified: owners.provider.adapter().retainedWorkspace?.stopVerified !== undefined,
+      durable: !freshOnly && owners.provider.durable(),
+      stopsVerified:
+        !freshOnly && owners.provider.adapter().retainedWorkspace?.stopVerified !== undefined,
       pendingRequests: owners.pending.requests(),
       uploads: owners.pending.uploads(),
       liveProcesses: countLiveSandboxProcesses(db),

@@ -361,8 +361,8 @@ const EXCEPTIONS = {
     ],
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/gateway-bearer.ts': {
-    reason: `${sharedWeb}: selects the Gateway bearer family, verifies the runtime proxy attestation, and calls the legacy verifier`,
-    signals: { 'helper-call': 4, 'helper-import': 2 },
+    reason: `${sharedWeb}: selects the Gateway bearer family, verifies the runtime proxy attestation, and calls the legacy verifier for ordinary and isolated inference`,
+    signals: { 'helper-call': 5, 'helper-import': 2 },
     pins: ["'@kilocode/web-shared/lib/user/server'"],
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/gateway-uts-access.ts': {

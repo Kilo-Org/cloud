@@ -55,6 +55,7 @@ const requestProvider = z.enum(['aws-ec2', 'kilo-managed']);
 const provider = z.enum([...requestProvider.options, 'vercel']);
 const size = z.enum(['small', 'medium', 'large']);
 const persistence = z.enum(['durable', 'ephemeral']);
+const repositoryPolicy = z.literal('isolated-read-only');
 const repository = z.object({
   platform: z.enum(['github', 'gitlab']),
   fullName: z
@@ -75,6 +76,7 @@ const sandboxInput = z
   .strictObject({
     provider: requestProvider.optional(),
     size: size.optional(),
+    repositoryPolicy: repositoryPolicy.optional(),
     /**
      * One repository without an environment. With an environment, up to one
      * entry per repository, each a branch override for a member the environment
@@ -90,6 +92,13 @@ const sandboxInput = z
     path: ['repositories'],
     message: 'One repository per sandbox without an environment',
   });
+const sandboxPreflight = z.object({
+  repositoryPolicy,
+  provider: z.literal('kilo-managed'),
+  organizationId: z.string(),
+  repository: z.string(),
+  model: z.string(),
+});
 const sandboxUpdate = z.strictObject({ label: z.string().min(1).max(200).nullable() });
 const sandbox = z.object({
   id: z.string(),
@@ -107,6 +116,7 @@ const sandbox = z.object({
   size: size.nullable(),
   persistence: persistence.nullable(),
   workspaceMode: z.enum(['blank', 'repository', 'environment']).nullable(),
+  repositoryPolicy: repositoryPolicy.optional(),
   repositories: z.array(
     z.object({ platform: z.string(), fullName: z.string(), branch: z.string().nullable() })
   ),
@@ -315,6 +325,7 @@ export const wire = {
   me,
   options,
   sandbox,
+  sandboxPreflight,
   sandboxPage: z.object({ items: z.array(sandbox), nextCursor: z.uuid().nullable() }),
   lifecycle,
   preview,
@@ -359,6 +370,14 @@ export type Me = z.infer<typeof me>;
 export type SandboxOptions = z.infer<typeof options>;
 export type SandboxInfo = z.infer<typeof sandbox>;
 export type CreateSandboxInput = z.input<typeof sandboxInput>;
+export type SandboxPreflightInput = Omit<
+  CreateSandboxInput,
+  'repositoryPolicy' | 'provider' | 'repositories' | 'profileId' | 'environmentId'
+> & {
+  repositoryPolicy: 'isolated-read-only';
+  provider?: 'kilo-managed';
+  repositories: [{ platform: 'github'; fullName: string; branch: string }];
+};
 export type UpdateSandboxInput = z.input<typeof sandboxUpdate>;
 export type ChangeScope = z.infer<typeof changeScope>;
 export type PreviewInput = Omit<z.input<typeof previewInput>, 'port'>;

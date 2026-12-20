@@ -442,7 +442,10 @@ export async function handleWrapperFrame(
         platform.waitUntil(
           serveRecentHistory({
             frame,
-            readRoute: sessionId => readRoute(db, sessionId),
+            readRoute: async sessionId =>
+              readWorkspaceSpec(db)?.spec.repositoryPolicy === 'isolated-read-only'
+                ? null
+                : readRoute(db, sessionId),
             readRecent: route => workspaceHistoryReader(platform, ws).readRecent(route),
             send: result => owners.wrapper.send(ws, result),
           })
@@ -477,7 +480,10 @@ export async function handleWrapperFrame(
         platform.waitUntil(
           serveHistoryPage({
             frame,
-            readRoute: sessionId => readRoute(db, sessionId),
+            readRoute: async sessionId =>
+              readWorkspaceSpec(db)?.spec.repositoryPolicy === 'isolated-read-only'
+                ? null
+                : readRoute(db, sessionId),
             authorizeWorkspaceSession: (route, target) =>
               withTimeout(
                 workspaceHistoryReader(platform, ws).authorize(route, target),
@@ -537,7 +543,8 @@ async function acceptHeartbeat(
   });
   if (frame.active || frame.workspaceBusy === true || processBusy)
     owners.snapshots.fence(frame.active ? 'active' : 'workspace_busy');
-  const disk = readWorkspaceSnapshotAllocation(db);
+  const freshOnly = readWorkspaceSpec(db)?.spec.repositoryPolicy === 'isolated-read-only';
+  const disk = freshOnly ? undefined : readWorkspaceSnapshotAllocation(db);
   if (
     !frame.active &&
     frame.workspaceBusy !== true &&
@@ -873,7 +880,9 @@ export async function finishWrapperHello(
     attachment = currentAttachment;
     admittedAllocation = currentAllocation;
   }
-  const disk = readWorkspaceSnapshotAllocation(db);
+  const freshOnly = readWorkspaceSpec(db)?.spec.repositoryPolicy === 'isolated-read-only';
+  const disk = freshOnly ? undefined : readWorkspaceSnapshotAllocation(db);
+  const workspaceSnapshots = !freshOnly && frame.workspaceSnapshots === true;
   if (
     disk?.allocationId === frame.allocationId &&
     disk.restore !== undefined &&
@@ -939,7 +948,7 @@ export async function finishWrapperHello(
       wrapperId: frame.wrapperId,
       ...(attachment?.runtimeCapability ? { runtimeCapability: attachment.runtimeCapability } : {}),
       ...(frame.heartbeatAck ? { heartbeatAck: true } : {}),
-      ...(frame.workspaceSnapshots ? { workspaceSnapshots: true } : {}),
+      ...(workspaceSnapshots ? { workspaceSnapshots: true } : {}),
       ...(frame.redactsNamedSecrets ? { redactsNamedSecrets: true } : {}),
       ...(frame.installsSkillsSh ? { installsSkillsSh: true } : {}),
       ...(frame.startCommands ? { startCommands: true } : {}),
@@ -950,6 +959,7 @@ export async function finishWrapperHello(
       ...(frame.autoGit ? { autoGit: true } : {}),
       ...(frame.sandboxTerminals ? { sandboxTerminals: true } : {}),
       ...(attachment?.workspaceConfiguration ? { workspaceConfiguration: true } : {}),
+      ...(attachment?.freshAllocation ? { freshAllocation: true } : {}),
       ...(attachment?.runtimeInstructions ? { runtimeInstructions: true } : {}),
       ...(attachment?.runtimeWebSearch ? { runtimeWebSearch: true } : {}),
       ...(attachment?.reviewPublication ? { reviewPublication: true } : {}),
@@ -968,8 +978,12 @@ export async function finishWrapperHello(
     wrapperId: frame.wrapperId,
     connectionId,
     advertised: frame.workspaceSnapshots === true,
-    accepted: frame.workspaceSnapshots === true,
-    reason: frame.workspaceSnapshots === true ? 'accepted' : 'not_advertised',
+    accepted: workspaceSnapshots,
+    reason: freshOnly
+      ? 'fresh_allocation_only'
+      : workspaceSnapshots
+        ? 'accepted'
+        : 'not_advertised',
   });
   // Welcome first, then route effects: a re-prepared route resends
   // `session.prepare`, which must not arrive before the welcome.
@@ -977,7 +991,7 @@ export async function finishWrapperHello(
     type: 'welcome',
     protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
     ...(frame.heartbeatAck ? { heartbeatAck: true } : {}),
-    ...(frame.workspaceSnapshots ? { workspaceSnapshots: true } : {}),
+    ...(workspaceSnapshots ? { workspaceSnapshots: true } : {}),
     ...(frame.sandboxV1 ? { sandboxV1: true } : {}),
     ...(frame.assistantOutcomeSubtype ? { assistantOutcomeSubtype: true } : {}),
     ...(frame.gitFailureEvidence ? { gitFailureEvidence: true } : {}),

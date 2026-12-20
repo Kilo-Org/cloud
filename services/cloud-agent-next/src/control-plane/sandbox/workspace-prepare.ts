@@ -465,6 +465,21 @@ export async function startWorkspacePrepare(
   if (spec.workspaceSnapshot !== undefined || spec.retainedAllocationId !== undefined)
     throw new Error('The preparation spec must not carry disk provenance');
   const workspace = requireLiveWorkspace(readWorkspaceSpec(db));
+  if (
+    workspace.spec.repositoryPolicy === 'isolated-read-only' &&
+    (Object.keys(spec.env ?? {}).length > 0 ||
+      Object.keys(credentials?.networkSecrets ?? {}).length > 0 ||
+      (spec.setupCommands?.length ?? 0) > 0 ||
+      (spec.startCommands?.length ?? 0) > 0)
+  ) {
+    return {
+      error: {
+        code: 'invalid_configuration',
+        message: 'Fresh repository workspaces cannot receive environment or setup overrides',
+        retryable: false,
+      },
+    };
+  }
   const allocation = await owners.allocation.read();
   if (owners.stop.factoryGrantDenied()) return { error: FACTORY_GRANT_DENIED };
   const refused = prepareRefusal({
@@ -658,6 +673,7 @@ async function workspacePrepareSpecWithProvenance(
   spec: SandboxPrepareSpec,
   workspaceId: string
 ): Promise<SandboxPrepareSpec> {
+  if (readWorkspaceSpec(db)?.spec.repositoryPolicy === 'isolated-read-only') return spec;
   const grants = owners.workspace.networkSecretGrants() ?? [];
   const env =
     grants.length === 0 ? spec.env : { ...(spec.env ?? {}), ...networkSecretEnvironment(grants) };
@@ -722,7 +738,8 @@ async function runSandboxPrepare(
       });
     }
   };
-  const socket = await waitForWrapperSocket(owners, input.deadlineAt);
+  const freshOnly = readWorkspaceSpec(db)?.spec.repositoryPolicy === 'isolated-read-only';
+  const socket = await waitForWrapperSocket(owners, input.deadlineAt, freshOnly);
   if (socket === null) {
     await fail('sandbox_start_timeout');
     return;
@@ -731,6 +748,10 @@ async function runSandboxPrepare(
   const allocationId = attachment?.allocationId;
   if (attachment === null || allocationId === undefined) {
     await fail('connection_changed');
+    return;
+  }
+  if (freshOnly && attachment.freshAllocation !== true) {
+    await fail('wrapper_fresh_allocation_unsupported');
     return;
   }
   // The clone credential is issued for the allocation the wrapper runs on, and only now: an
@@ -873,11 +894,14 @@ async function runSandboxPrepare(
 
 async function waitForWrapperSocket(
   owners: PrepareOwners,
-  deadlineAt: number
+  deadlineAt: number,
+  freshOnly: boolean
 ): Promise<WebSocket | null> {
   for (;;) {
-    const socket = owners.wrapper.bound(await owners.allocation.read());
-    if (socket !== null) return socket;
+    const allocation = await owners.allocation.read();
+    const socket = owners.wrapper.bound(allocation);
+    if (socket !== null && (!freshOnly || !owners.launch.launching(allocation.allocationId)))
+      return socket;
     if (Date.now() >= deadlineAt) return null;
     await new Promise(resolve => setTimeout(resolve, 250));
   }
@@ -1017,6 +1041,7 @@ export async function workspaceDiskCanRestore(
   owners: PrepareOwners,
   workspace: WorkspaceSpecRecord
 ): Promise<boolean> {
+  if (workspace.spec.repositoryPolicy === 'isolated-read-only') return false;
   // A started release owns the disk. Do not ask the provider: its answer can advance the teardown
   // outside the alarm's retry backoff. The retryable pending state is not "no disk": callers
   // translate `stopping`.

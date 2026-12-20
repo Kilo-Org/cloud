@@ -83,6 +83,27 @@ function fixture(options: Partial<KiloHarnessOptions> = {}) {
 }
 
 describe('Kilo harness', () => {
+  it('opens an empty native session without requesting retained history or diffs', async () => {
+    const f = fixture({
+      restore: async () => {
+        throw new Error('unexpected ingest restore');
+      },
+    });
+    expect(
+      await f.harness.open({
+        sessionId,
+        directory,
+        env: {},
+        freshAllocation: true,
+        restoreFiles: false,
+        onRestore: () => {
+          throw new Error('unexpected restore progress');
+        },
+      })
+    ).toBe(true);
+    expect(f.ensured).toEqual([sessionId]);
+  });
+
   it('exposes wrapper operations without native server handles or SDK responses', async () => {
     const f = fixture();
     expect('server' in f.harness).toBe(false);

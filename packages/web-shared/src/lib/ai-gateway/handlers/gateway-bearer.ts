@@ -65,6 +65,7 @@ export type GatewayBearer =
        * policy decides it. `tokenOrganizationId` is passed only when the credential binds one.
        */
       interactiveSso?: GatewayInteractiveSso;
+      runtimeDelegated?: true;
     }
   | { kind: 'uts-org-bot'; organizationId: string; botUserId?: string }
   | {
@@ -142,7 +143,7 @@ function invalidToken(reason: string): GatewayBearer {
 /** The signature/feed decision is request-scoped and can also key the inference account cap. */
 export function resolveGatewayBearer(
   headers: Headers,
-  route?: 'ci-chat' | 'bot-chat' | 'responses' | 'other-chat' | 'system-one'
+  route?: 'ci-chat' | 'bot-chat' | 'responses' | 'other-chat' | 'system-one' | 'isolated-inference'
 ): GatewayBearer | Promise<GatewayBearer> {
   const authorization = headers.get('authorization');
   if (authorization === null) return LEGACY;
@@ -159,10 +160,10 @@ export function resolveGatewayBearer(
       allowBotRuntime: route !== 'system-one',
       allowCi: route === 'ci-chat' || route === 'bot-chat',
       // The per-job CI bot grant serves chat, messages and responses.
-      allowCiBot: route !== 'system-one',
-      allowBenchmarkBot: route !== 'system-one',
+      allowCiBot: route !== 'system-one' && route !== 'isolated-inference',
+      allowBenchmarkBot: route !== 'system-one' && route !== 'isolated-inference',
       // KWF internal bot grants call System One judge models in addition to chat and responses.
-      allowInternalBot: true,
+      allowInternalBot: route !== 'isolated-inference',
       proof: headers.get(RUNTIME_PROXY_ATTESTATION_HEADER),
       bearer: token,
       watch: route === 'ci-chat' || route === 'responses',
@@ -625,6 +626,30 @@ export async function getGatewayUserFromAuth(headers: Headers, bearer?: GatewayB
   const decision = bearer ?? (await resolveGatewayBearer(headers));
   if (decision.kind === 'legacy') return getGatewayLegacyAuth(headers);
   return authorizePresentedBearer(decision, headers);
+}
+
+export async function getIsolatedGatewayUserFromAuth(headers: Headers, bearer: GatewayBearer) {
+  if (bearer.kind === 'uts' || bearer.kind === 'uts-bot-runtime' || bearer.kind === 'refused') {
+    const auth = await authorizePresentedBearer(bearer, headers);
+    return bearer.kind === 'uts' && bearer.runtimeDelegated && auth.user
+      ? { ...auth, cloudAgentRuntimeProxied: true }
+      : auth;
+  }
+  if (
+    bearer.kind !== 'legacy' ||
+    !headers.has(RUNTIME_PROXY_ATTESTATION_HEADER) ||
+    !extractBearerToken(headers.get('authorization'))
+  ) {
+    return refuse({ status: 401, error: 'invalid_token', reason: 'isolated_runtime_required' });
+  }
+  const auth = await getUserFromAuth({ ...LEGACY_AUTH, requestHeaders: headers });
+  if (!auth.user) return auth;
+  if (!auth.cloudAgentRuntimeProxied) {
+    return refuse({ status: 401, error: 'invalid_token', reason: 'isolated_runtime_required' });
+  }
+  return auth.organizationId === undefined
+    ? auth
+    : ((await refuseVerifiedLegacyGatewayOrganization(auth.organizationId)) ?? auth);
 }
 
 /** Public catalog routes preserve the legacy fallback only for the legacy path. */

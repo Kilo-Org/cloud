@@ -11,6 +11,14 @@ const AI_GATEWAY_APP_DIR = join(__dirname, '..', '..', '..');
 const GEMINI_PATH =
   /^\/api\/v1(?:beta)?\/(?:models\/)?[^/]+:(?:generateContent|streamGenerateContent)$/;
 
+function isInternalRoute(dir: string): boolean {
+  return (
+    dir.split('/').includes('internal') ||
+    dir === 'api/v1/isolated/ready' ||
+    dir === 'api/v1/isolated/[...path]'
+  );
+}
+
 function isObject(value: unknown): value is JsonObject {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -123,7 +131,7 @@ describe('AI Gateway OpenAPI specification routes', () => {
       ).toBe(true);
     }
 
-    const publicRouteDirs = routeDirs.filter(dir => !dir.split('/').includes('internal'));
+    const publicRouteDirs = routeDirs.filter(dir => !isInternalRoute(dir));
     expect(publicRouteDirs.length).toBeGreaterThan(0);
 
     for (const routeDir of publicRouteDirs) {
@@ -132,11 +140,12 @@ describe('AI Gateway OpenAPI specification routes', () => {
     }
 
     for (const routeDir of routeDirs) {
-      if (!routeDir.split('/').includes('internal')) continue;
+      if (!isInternalRoute(routeDir)) continue;
       expect(documentPaths).not.toContain(routeDirToOpenApiPath(routeDir));
     }
     for (const path of documentPaths) {
       expect(path).not.toContain('/internal/');
+      expect(path).not.toMatch(/^\/api\/v1\/isolated(?:\/|$)/);
     }
 
     const routeSupportsPath = (path: string) => {

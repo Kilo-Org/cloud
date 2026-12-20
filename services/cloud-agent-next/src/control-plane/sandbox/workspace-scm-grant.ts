@@ -29,6 +29,7 @@ import type {
   SandboxPrepareCredentials,
   SandboxPrepareSpec,
 } from '../../shared/control-plane-protocol.js';
+import { isolatedReadOnlyRepositorySchema } from '../../shared/isolated-repository.js';
 import type { Env } from '../../types.js';
 import {
   OrganizationAccessRevokedError,
@@ -66,6 +67,19 @@ export const workspaceScmGrantSchema = workspaceScmShape.superRefine((grant, ctx
   if (grant.expiresAt <= grant.preparedAt || !hasManagedScmCapability(grant))
     ctx.addIssue({ code: 'custom', message: 'Invalid workspace SCM authority' });
   addContainedScmEntryIssues(grant, ctx, 'Invalid workspace repository authority');
+  for (const entry of grantScmEntries(grant)) {
+    const readOnly = entry.repository.type === 'github' ? entry.repository.readOnly : undefined;
+    if (
+      readOnly !== entry.scm.capability?.readOnly ||
+      (readOnly === true &&
+        (grant.provider !== 'cloudflare-containers' ||
+          grant.orgId === undefined ||
+          grant.additionalRepositories !== undefined ||
+          entry.scm.signing !== undefined ||
+          readOnlyRepositoryAuthority(entry.repository) === undefined))
+    )
+      ctx.addIssue({ code: 'custom', message: 'Invalid read-only workspace repository authority' });
+  }
 });
 export type WorkspaceScmGrant = z.infer<typeof workspaceScmGrantSchema>;
 
@@ -107,7 +121,12 @@ export async function beforeDeadline<T>(work: Promise<T>, deadlineAt: number): P
 
 /** The workspace names a repository the platform cannot issue a contained capability for. */
 export class WorkspaceScmRefusal extends Error {
-  constructor(readonly reason: 'unsupported_repository_platform' | 'unsupported_repository_host') {
+  constructor(
+    readonly reason:
+      | 'unsupported_repository_platform'
+      | 'unsupported_repository_host'
+      | 'invalid_read_only_repository_scope'
+  ) {
     super('The workspace repository cannot use a contained credential');
     this.name = 'WorkspaceScmRefusal';
   }
@@ -119,6 +138,31 @@ export type WorkspaceScmTarget = {
   platform: 'github' | 'gitlab';
   repository: WorkspaceScmRepository;
 };
+
+export type ReadOnlyWorkspaceRepository = {
+  repo: string;
+  integrationId: string;
+  repositoryId: number;
+};
+
+export function readOnlyRepositoryAuthority(
+  repository: WorkspaceScmGrant['repository']
+): ReadOnlyWorkspaceRepository | undefined {
+  if (
+    repository.type === 'github' &&
+    repository.readOnly === true &&
+    isolatedReadOnlyRepositorySchema.safeParse(repository.repo).success &&
+    repository.expectedIntegrationId !== undefined &&
+    repository.githubRepositoryId !== undefined
+  ) {
+    return {
+      repo: repository.repo,
+      integrationId: repository.expectedIntegrationId,
+      repositoryId: repository.githubRepositoryId,
+    };
+  }
+  return undefined;
+}
 
 function targetOf(url: string, platform: string | undefined): WorkspaceScmTarget {
   const parsed = URL.parse(url);
@@ -168,7 +212,8 @@ export function workspaceScmRepositoryKey(
 
 /** The repositories a preparation clones, the launch repository first, each once. */
 export function workspaceScmTargets(
-  spec: Pick<SandboxPrepareSpec, 'git' | 'roots'>
+  spec: Pick<SandboxPrepareSpec, 'git' | 'roots'>,
+  readOnly?: ReadOnlyWorkspaceRepository
 ): WorkspaceScmTarget[] {
   const targets: WorkspaceScmTarget[] = [];
   const seen = new Set<string>();
@@ -176,6 +221,33 @@ export function workspaceScmTargets(
     ...(spec.git === undefined ? [] : [spec.git]),
     ...(spec.roots ?? []).map(root => root.git),
   ];
+  if (readOnly !== undefined) {
+    const [source] = sources;
+    if (source === undefined || sources.length !== 1)
+      throw new WorkspaceScmRefusal('invalid_read_only_repository_scope');
+    const target = targetOf(source.url, source.platform);
+    if (
+      target.repository.type !== 'github' ||
+      !isolatedReadOnlyRepositorySchema.safeParse(readOnly.repo).success ||
+      target.repository.repo.toLowerCase() !== readOnly.repo.toLowerCase()
+    )
+      throw new WorkspaceScmRefusal('invalid_read_only_repository_scope');
+    return [
+      {
+        ...target,
+        repository: {
+          type: 'github',
+          repo: readOnly.repo,
+          authentication: 'managed',
+          expectedIntegrationId: readOnly.integrationId,
+          githubRepositoryId: readOnly.repositoryId,
+          accessPurpose: 'workflow',
+          allowUserAuthorization: false,
+          readOnly: true,
+        },
+      },
+    ];
+  }
   for (const source of sources) {
     const target = targetOf(source.url, source.platform);
     const key = JSON.stringify(target.repository);
@@ -196,6 +268,11 @@ function assertWorkspaceScmSupported(
 ): void {
   if (!WORKSPACE_SCM_PROVIDERS.some(supported => supported === provider))
     throw new WorkspaceScmRefusal('unsupported_repository_host');
+  if (
+    targets.some(target => target.repository.type === 'github' && target.repository.readOnly) &&
+    (targets.length !== 1 || provider !== 'cloudflare-containers')
+  )
+    throw new WorkspaceScmRefusal('invalid_read_only_repository_scope');
   if (provider === 'aws-ec2') assertAwsScmRepositories(targets.map(target => target.repository));
 }
 
@@ -439,7 +516,7 @@ export function workspaceScmFrameCredentials(
   grant: WorkspaceScmGrant,
   spec: Pick<SandboxPrepareSpec, 'git' | 'roots'>
 ): Pick<SandboxPrepareCredentials, 'git' | 'gitCredentials'> {
-  const targets = workspaceScmTargets(spec);
+  const targets = workspaceScmTargets(spec, readOnlyRepositoryAuthority(grant.repository));
   if (!coversTargets(grant, targets)) throw new Error('The workspace grant does not match');
   const entries = grantScmEntries(grant);
   const aliasOf = (target: WorkspaceScmTarget) => {
@@ -521,6 +598,15 @@ export async function resolveWorkspaceScmCredential(input: {
   now?: number;
 }): Promise<{ grant: WorkspaceScmGrant; credential: string } | null> {
   const { deadlineAt, ...rest } = input;
+  const readOnly = readOnlyRepositoryAuthority(input.grant.repository);
+  if (readOnly !== undefined) {
+    const url = URL.parse(input.url);
+    if (
+      url?.origin !== 'https://github.com' ||
+      !url.pathname.toLowerCase().startsWith(`/${readOnly.repo.toLowerCase()}.git/`)
+    )
+      return null;
+  }
   return resolveContainedScmCredential({
     ...rest,
     schema: workspaceScmGrantSchema,

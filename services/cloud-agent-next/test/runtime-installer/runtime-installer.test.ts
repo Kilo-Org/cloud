@@ -160,12 +160,13 @@ function command(
 }
 
 function run(
-  root: string,
+  root: string | null,
   runtime: PackagedRuntime,
   options: {
     deadlineAt?: number;
     poison?: boolean;
     env?: Record<string, string>;
+    credential?: string;
     readOnlyCli?: boolean;
     /** Start a container that stays idle; the caller execs into it. */
     background?: boolean;
@@ -182,20 +183,24 @@ function run(
     '--platform',
     'linux/amd64',
     ...(process.platform === 'linux' ? ['--add-host', 'host.docker.internal:host-gateway'] : []),
-    '--mount',
-    `type=bind,src=${path.join(root, 'platform')},dst=/opt/kilo-cloud`,
-    ...(options.readOnlyCli === true
+    ...(root === null
+      ? []
+      : [
+          '--mount',
+          `type=bind,src=${path.join(root, 'platform')},dst=/opt/kilo-cloud`,
+          '--mount',
+          `type=bind,src=${path.join(root, 'workspace')},dst=/workspace/app`,
+          '--mount',
+          `type=bind,src=${path.join(root, 'home')},dst=/root`,
+        ]),
+    ...(root !== null && options.readOnlyCli === true
       ? [
           '--mount',
           `type=bind,src=${path.join(root, 'readonly-cli')},dst=/opt/kilo-cloud/cli,readonly`,
         ]
       : []),
-    '--mount',
-    `type=bind,src=${path.join(root, 'workspace')},dst=/workspace/app`,
-    '--mount',
-    `type=bind,src=${path.join(root, 'home')},dst=/root`,
     '--env',
-    `SANDBOX_CONTROL_CREDENTIAL=${credential}`,
+    `SANDBOX_CONTROL_CREDENTIAL=${options.credential ?? credential}`,
     '--env',
     'SANDBOX_CONTROL_URL=ws://unused.local',
     '--env',
@@ -522,6 +527,96 @@ async function waitRunning(name: string) {
   }
   assert.fail('container did not reach the running state');
 }
+
+void test('fresh runtime image isolates workspace, tenant and replacement state', async () => {
+  await setup();
+  const runtime = await fixtureRuntime('A', 'fresh', { holdSupervisor: true });
+  select(runtime);
+  const start = async (identity: string, marker?: string) => {
+    const container = run(null, runtime, {
+      credential: `fixture-${identity}`,
+      ...(marker === undefined ? {} : { env: { ALLOCATION_MARKER: marker } }),
+    });
+    const probe = 'test -s /workspace/app/observed.json';
+    for (const deadline = Date.now() + 30_000; Date.now() < deadline;) {
+      if (spawnSync('docker', ['exec', container.name, '/bin/sh', '-c', probe]).status === 0)
+        return container;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.fail('fresh runtime bootstrap did not reach the supervisor');
+  };
+  const exec = (container: string, script: string) => {
+    const result = spawnSync('docker', ['exec', container, '/usr/local/bin/node', '-e', script], {
+      encoding: 'utf8',
+      timeout: 5_000,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const owner = await start('tenant-a/workspace-a', 'owner-only');
+  exec(
+    owner.name,
+    `
+    const fs = require('node:fs');
+    for (const path of ['/workspace/app/private-marker', '/root/private-marker', '/root/credential-marker']) {
+      fs.writeFileSync(path, 'synthetic-owner-only');
+    }
+    fs.symlinkSync('/usr/bin/sleep', '/tmp/fresh-owner-process-marker');
+    const child = require('node:child_process').spawn('/tmp/fresh-owner-process-marker', ['59'], {
+      detached: true, stdio: 'ignore'
+    });
+    child.unref();
+    console.log(JSON.stringify(true));
+  `
+  );
+  const inspect = (name: string, identity: string) =>
+    exec(
+      name,
+      `
+      const fs = require('node:fs');
+      const found = fs.readdirSync('/proc').filter(name => /^\\d+$/.test(name)).some(pid => {
+        try { return fs.readFileSync('/proc/' + pid + '/cmdline', 'utf8').split('\\0').includes('/tmp/fresh-owner-process-marker'); }
+        catch { return false; }
+      });
+      console.log(JSON.stringify({
+        workspace: fs.existsSync('/workspace/app/private-marker'),
+        home: fs.existsSync('/root/private-marker'),
+        credentialFile: fs.existsSync('/root/credential-marker'),
+        credentialBound: process.env.SANDBOX_CONTROL_CREDENTIAL === ${JSON.stringify(`fixture-${identity}`)},
+        environment: process.env.ALLOCATION_MARKER === 'owner-only',
+        process: found,
+      }));
+    `
+    );
+  assert.deepEqual(inspect(owner.name, 'tenant-a/workspace-a'), {
+    workspace: true,
+    home: true,
+    credentialFile: true,
+    credentialBound: true,
+    environment: true,
+    process: true,
+  });
+  const empty = {
+    workspace: false,
+    home: false,
+    credentialFile: false,
+    credentialBound: true,
+    environment: false,
+    process: false,
+  };
+  for (const identity of ['tenant-a/workspace-b', 'tenant-b/workspace-a']) {
+    const other = await start(identity);
+    assert.deepEqual(inspect(other.name, identity), empty);
+    assert.equal(spawnSync('docker', ['stop', '--time', '0', other.name]).status, 0);
+    await other.completed;
+  }
+  assert.equal(spawnSync('docker', ['stop', '--time', '0', owner.name]).status, 0);
+  await owner.completed;
+  const replacementIdentity = 'tenant-a/workspace-a/replacement';
+  const replacement = await start(replacementIdentity);
+  assert.notEqual(replacement.allocationId, owner.allocationId);
+  assert.deepEqual(inspect(replacement.name, replacementIdentity), empty);
+});
 
 /** Wait until the customer-named process itself holds the setup lock. */
 async function waitForHolder(name: string) {

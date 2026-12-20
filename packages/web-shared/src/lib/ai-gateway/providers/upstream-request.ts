@@ -438,7 +438,7 @@ export type UpstreamFetchResult =
 type UpstreamFetchInput = {
   provider: Pick<
     Provider,
-    'type' | 'apiUrl' | 'apiKey' | 'apiKeyHeader' | 'secureProxy' | 'awsBedrock'
+    'type' | 'apiUrl' | 'apiKey' | 'apiKeyHeader' | 'secureProxy' | 'awsBedrock' | 'refuseRedirects'
   >;
   method: string;
   /** Sent as JSON, or as multipart when it is `FormData`, which lets fetch set the boundary. */
@@ -641,7 +641,11 @@ async function sendUpstreamFetch({
       body: outgoing.body,
       // Built deployments handle redirects in the URL policy without forwarding the token.
       // Without that policy, a secure proxy request still refuses redirects.
-      redirect: enforceUrlPolicy ? 'manual' : provider.secureProxy ? 'error' : 'follow',
+      redirect: enforceUrlPolicy
+        ? 'manual'
+        : provider.secureProxy || provider.refuseRedirects
+          ? 'error'
+          : 'follow',
       duplex: 'half',
       signal: combinedSignal,
       ...(dispatcher ? { dispatcher } : {}),
@@ -884,6 +888,7 @@ export async function fetchGeneration(messageId: string, provider: Provider) {
       `${provider.apiUrl}/generation?id=${encodeURIComponent(messageId)}`,
       {
         method: 'GET',
+        ...(provider.refuseRedirects && { redirect: 'error' }),
         headers: {
           Authorization: authorization,
           ...ATTRIBUTION_HEADERS,

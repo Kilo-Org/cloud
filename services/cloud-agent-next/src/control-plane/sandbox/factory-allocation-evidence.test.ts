@@ -3,6 +3,7 @@ import {
   FACTORY_EVIDENCE_ENABLED,
   factoryAllocationNeverDispatched,
   factoryProviderCallUnsettled,
+  hasFactoryAllocationStopped,
   listFactoryAllocationEvidence,
   recordFactoryAllocationDispatch,
   recordFactoryAllocationStop,
@@ -88,5 +89,38 @@ describe('Factory allocation evidence capacity', () => {
     await Promise.all(calls);
     expect(factoryProviderCallUnsettled(kv, id)).toBe(false);
     expect(dispatch(id)).toBe(false);
+  });
+
+  it('reclaims terminal slots for isolated workspaces without forgetting exact stops', async () => {
+    const { kv } = setup();
+    const dispatch = (id: string) =>
+      recordFactoryAllocationDispatch(kv, id, 'cloudflare-containers', 'sandbox', {
+        compactStopped: true,
+      });
+    for (let i = 0; i < 256; i++) expect(dispatch(`allocation-${1000 + i}`)).toBe(true);
+    expect(() => dispatch('replacement')).toThrowError(
+      expect.objectContaining({ code: 'cleanup_required' })
+    );
+    const stopped = 'allocation-1000';
+    const pending = Promise.withResolvers<void>();
+    const providerCall = trackFactoryProviderCall(kv, stopped, () => pending.promise);
+    expect(recordFactoryAllocationStop(kv, stopped)).toBe(false);
+    expect(() => dispatch('replacement')).toThrowError(
+      expect.objectContaining({ code: 'cleanup_required' })
+    );
+
+    expect(recordFactoryAllocationStop(kv, stopped, true)).toBe(true);
+    expect(dispatch('replacement')).toBe(true);
+    pending.resolve();
+    await providerCall;
+    expect(listFactoryAllocationEvidence(kv)[0]?.allocationId).toBe('allocation-1001');
+    expect(hasFactoryAllocationStopped(kv, stopped)).toBe(true);
+    expect(factoryAllocationNeverDispatched(kv, stopped)).toBe(false);
+    expect(dispatch(stopped)).toBe(false);
+    const lateCall = vi.fn(async () => {});
+    await expect(trackFactoryProviderCall(kv, stopped, lateCall)).rejects.toThrow(
+      'already stopped'
+    );
+    expect(lateCall).not.toHaveBeenCalled();
   });
 });

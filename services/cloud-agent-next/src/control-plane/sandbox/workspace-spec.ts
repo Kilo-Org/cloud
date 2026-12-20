@@ -4,6 +4,10 @@ import { z } from 'zod';
 import { environmentReferenceSchema } from '../../environment-build/reference.js';
 import { sandboxKindSchema } from '../../sandbox-placement.js';
 import { environmentSetupCommandCountSchema } from '../../shared/setup-script.js';
+import {
+  isolatedReadOnlyRepositorySchema,
+  isolatedRepositoryPolicy,
+} from '../../shared/isolated-repository.js';
 import { workspaceSpec as workspaceSpecTable } from './sqlite-schema.js';
 
 export type WorkspaceSpecDatabase = ReturnType<typeof drizzle>;
@@ -61,6 +65,12 @@ const workspaceRepositorySchema = z
   })
   .strict();
 
+const repositoryAuthoritySchema = z.strictObject({
+  integrationId: z.uuid(),
+  repositoryId: z.number().int().positive().safe(),
+});
+export type IsolatedRepositoryAuthority = z.infer<typeof repositoryAuthoritySchema>;
+
 /**
  * The admitted workspace placement and identity. It is written once when the
  * workspace is created (or adopted by its first chat) and never derived from a
@@ -81,6 +91,8 @@ export const workspaceSpecPayloadSchema = z
     /** The exact input that establishes the provider pin on first launch. */
     placement: workspacePlacementSchema,
     repositories: z.array(workspaceRepositorySchema).max(100).default([]),
+    repositoryPolicy: isolatedRepositoryPolicy.optional(),
+    repositoryAuthority: repositoryAuthoritySchema.optional(),
     environment: environmentReferenceSchema.nullable().default(null),
     environmentSetupCommandCount: environmentSetupCommandCountSchema.default(0),
     environmentId: z.string().min(1).max(128).nullable().default(null),
@@ -94,7 +106,27 @@ export const workspaceSpecPayloadSchema = z
       .nullable()
       .default(null),
   })
-  .strict();
+  .strict()
+  .refine(spec => {
+    if (spec.repositoryPolicy === undefined) return spec.repositoryAuthority === undefined;
+    return (
+      spec.repositoryAuthority !== undefined &&
+      spec.provider === 'kilo-managed' &&
+      spec.mode === 'repository' &&
+      spec.environment === null &&
+      spec.environmentId === null &&
+      spec.profileId === null &&
+      spec.environmentSetupCommandCount === 0 &&
+      spec.owner.orgId !== null &&
+      spec.payer.type === 'org' &&
+      spec.payer.id === spec.owner.orgId &&
+      spec.placement.egressMode === undefined &&
+      spec.placement.egressAllowlist === undefined &&
+      spec.placement.egressAudit === undefined &&
+      spec.repositories.length === 1 &&
+      isolatedReadOnlyRepositorySchema.safeParse(spec.repositories[0]?.fullName).success
+    );
+  }, 'Invalid isolated repository workspace');
 export type WorkspaceSpecPayload = z.infer<typeof workspaceSpecPayloadSchema>;
 
 /**
@@ -400,6 +432,16 @@ export function workspaceIdleTimeoutMs(record: WorkspaceSpecRecord | null): numb
 /** True when the workspace holds no chat route and must keep its own identity. */
 export function isSandboxV1Workspace(record: WorkspaceSpecRecord | null): boolean {
   return record?.contract === 'sandbox_v1';
+}
+
+export function requiresExactWorkspaceStop(
+  record: WorkspaceSpecRecord | null
+): record is WorkspaceSpecRecord {
+  return (
+    record?.contract === 'sandbox_v1' &&
+    (record.spec.factoryGrantId !== undefined ||
+      record.spec.repositoryPolicy === 'isolated-read-only')
+  );
 }
 
 /**

@@ -17,6 +17,7 @@ import {
   organizations,
 } from '@kilocode/db/schema';
 import type { WorkspaceSpecRecord } from '../../src/control-plane/sandbox/workspace-spec.js';
+import type * as ContainersProviderModule from '../../src/sandbox-control/cloudflare-containers-provider.js';
 import type * as DiagnosticsModule from '../../src/sandbox-control/diagnostics.js';
 import type { HonoContext } from '../../src/hono-context.js';
 import type { Env } from '../../src/types.js';
@@ -25,6 +26,7 @@ import type * as Admission from '../../src/v1/admission.js';
 import type { V1Auth } from '../../src/v1/auth.js';
 import { claimIdempotency, requestHash } from '../../src/v1/idempotency.js';
 import { registerV1Routes } from '../../src/v1/routes.js';
+import { sandboxInfoSchema } from '../../src/v1/schemas.js';
 import { loadChat, publicSandboxId, sandboxIdForWorktree } from '../../src/v1/workspaces.js';
 import type { V1WorkspaceControl, V1WorkspaceSummary } from '../../src/v1/workspace-peer.js';
 import { deleteHostedWorkspaceSessionRows } from '../../../session-ingest/src/services/hosted-workspace-session';
@@ -39,6 +41,11 @@ vi.mock('../../src/v1/admission.js', async importOriginal => {
 });
 
 const diagnostics = vi.hoisted(() => ({ log: vi.fn() }));
+const supportsIsolatedRepository = vi.hoisted(() => vi.fn());
+vi.mock('../../src/sandbox-control/cloudflare-containers-provider.js', async importOriginal => ({
+  ...(await importOriginal<typeof ContainersProviderModule>()),
+  supportsIsolatedReadOnlyRepository: supportsIsolatedRepository,
+}));
 vi.mock('../../src/sandbox-control/diagnostics.js', async importOriginal => ({
   ...(await importOriginal<typeof DiagnosticsModule>()),
   logControlDiagnostic: diagnostics.log,
@@ -54,6 +61,7 @@ if (
 const client = createDrizzleClient({ connectionString, ssl: false });
 const userId = `oauth/test-${randomUUID()}`;
 const orgId = randomUUID();
+const integrationId = randomUUID();
 let auth = { principal: { userId, orgId: null } } as V1Auth;
 const now = new Date().toISOString();
 const past = new Date(Date.now() - 60_000).toISOString();
@@ -174,6 +182,9 @@ const managedGitAuth = vi.fn<NonNullable<Env['GIT_TOKEN_SERVICE']['getCloudAgent
     gitAuthor: { name: 'Fixture', email: 'fixture@example.test' },
   })
 );
+const supportsReadOnlyGitHubSessionCapability = vi.fn<() => Promise<true>>();
+const issueReadOnlyGitHub = vi.fn<Env['GIT_TOKEN_SERVICE']['issueGitHubSessionCapability']>();
+const stopIsolatedRepositoryWorkspace = vi.fn<(key: string) => Promise<'pending' | 'confirmed'>>();
 const writeFile = vi.fn(async (_path: string, bytes: Uint8Array) => ({
   ok: true,
   value: { size: bytes.byteLength },
@@ -206,6 +217,8 @@ const env = {
   GIT_TOKEN_SERVICE: {
     getTokenForRepo: freshGitCredential,
     getCloudAgentAuthForRepo: managedGitAuth,
+    supportsReadOnlyGitHubSessionCapability,
+    issueGitHubSessionCapability: issueReadOnlyGitHub,
   },
   SANDBOX_SESSION: {
     idFromName: (id: string) => id,
@@ -236,6 +249,7 @@ const env = {
         return true;
       },
       execWorkspaceCommand: exec,
+      stopIsolatedRepositoryWorkspace,
       queueV1ReplayArtifactExpiry: queueArtifact,
       deleteWorkspaceSandbox: deleteSandboxControl,
     }),
@@ -316,6 +330,174 @@ beforeEach(async () => {
   vi.mocked(resolvePlacement).mockResolvedValue(managed);
   defaultBranchAnswer = { status: 200, branch: 'main' };
   branchLookupUrls = [];
+  env.ENVIRONMENT = 'development';
+  env.SANDBOX_V1_ENABLED_IDS = userId;
+});
+
+const isolatedRepository = {
+  repositoryPolicy: 'isolated-read-only',
+  repositories: [{ platform: 'github', fullName: 'O/R', branch: 'main' }],
+};
+
+it.each(['workflow', 'pat'] as const)(
+  'creates an isolated repository sandbox with %s and stops it with a PAT',
+  async credential => {
+    await withFactoryGrant(async grantId => {
+      const pat: V1Auth = {
+        principal: { userId, orgId },
+        credential: 'pat',
+        previewCredential: { kind: 'pat', patId: randomUUID(), exp: 1 },
+        scope: 'cloud-agent-next:sandboxes.v1.use',
+        token: 'fixture',
+        revalidate: async () => true,
+      };
+      if (credential === 'pat') auth = pat;
+      env.SANDBOX_V1_ENABLED_IDS = orgId;
+      supportsIsolatedRepository.mockResolvedValue(true);
+      supportsReadOnlyGitHubSessionCapability.mockResolvedValue(true);
+      const gitAuth = {
+        success: true,
+        installationId: '1',
+        accountLogin: 'o',
+        appType: 'standard',
+        source: 'installation',
+        ownedByOrganizationId: orgId,
+        gitAuthor: { name: 'Fixture', email: 'fixture@example.test' },
+      } as const;
+      issueReadOnlyGitHub.mockResolvedValue({
+        ...gitAuth,
+        capability: 'kgh2.synthetic',
+        readOnly: true,
+        integrationId,
+        repositoryId: 42,
+      });
+
+      const preflight = await http('POST', '/v1/sandboxes/preflight', isolatedRepository);
+      expect(preflight.status).toBe(200);
+      expect(await preflight.json()).toEqual({
+        provider: 'kilo-managed',
+        repositoryPolicy: 'isolated-read-only',
+        organizationId: orgId,
+        repository: 'o/r',
+        model: 'anthropic/claude-sonnet-4.6',
+      });
+      expect(register).not.toHaveBeenCalled();
+      expect(prepare).not.toHaveBeenCalled();
+      expect(await client.db.select().from(operation_ledgers).where(ledgers())).toEqual([]);
+
+      const response = await http('POST', '/v1/sandboxes', isolatedRepository, 'isolated-create');
+      expect(response.status).toBe(201);
+      const sandbox = sandboxInfoSchema.parse(await response.json());
+      expect(sandbox).toMatchObject({
+        provider: 'kilo-managed',
+        repositoryPolicy: 'isolated-read-only',
+        persistence: 'ephemeral',
+      });
+      expect(issueReadOnlyGitHub).toHaveBeenCalledTimes(2);
+      expect(managedGitAuth).not.toHaveBeenCalled();
+      expect(issueReadOnlyGitHub.mock.calls[0]?.[0]).toMatchObject({
+        githubRepo: 'o/r',
+        userId,
+        orgId,
+        readOnly: true,
+        accessPurpose: 'workflow',
+        allowUserAuthorization: false,
+      });
+      expect(register).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kiloUserId: userId,
+          organizationId: orgId,
+          sandboxProvider: 'cloudflare-containers',
+        })
+      );
+      const adopted = adopt.mock.calls[0]?.[1].spec;
+      expect(adopted).toMatchObject({
+        repositoryPolicy: 'isolated-read-only',
+        repositoryAuthority: { integrationId, repositoryId: 42 },
+        payer: { type: 'org', id: orgId },
+      });
+      expect(adopted?.placement).toEqual({ provider: 'kilo-managed' });
+      expect(adopted?.factoryGrantId).toBe(credential === 'workflow' ? grantId : undefined);
+      expect(prepare.mock.calls[0]?.[1]).toMatchObject({
+        spec: { git: { url: 'https://github.com/O/R.git' } },
+      });
+      auth = pat;
+      const path = `/v1/sandboxes/${sandbox.id}/stop`;
+      expect((await http('POST', path)).status).toBe(400);
+      expect(stopIsolatedRepositoryWorkspace).not.toHaveBeenCalled();
+      stopIsolatedRepositoryWorkspace
+        .mockResolvedValueOnce('pending')
+        .mockResolvedValueOnce('confirmed');
+      const pending = await http('POST', path, undefined, 'stop-exact');
+      expect(pending.status).toBe(202);
+      const stopped = await http('POST', path, undefined, 'stop-exact');
+      expect(stopped.status).toBe(200);
+      expect(await stopped.json()).toMatchObject({ status: 'stopped' });
+      expect(stopIsolatedRepositoryWorkspace).toHaveBeenCalledTimes(2);
+      expect(stopIsolatedRepositoryWorkspace.mock.calls[0]).toEqual(
+        stopIsolatedRepositoryWorkspace.mock.calls[1]
+      );
+    });
+  }
+);
+
+it('answers a retryable 503 when a read-only isolated repository lookup is ambiguous', async () => {
+  await withFactoryGrant(async () => {
+    env.SANDBOX_V1_ENABLED_IDS = orgId;
+    supportsIsolatedRepository.mockResolvedValue(true);
+    supportsReadOnlyGitHubSessionCapability.mockResolvedValue(true);
+    issueReadOnlyGitHub.mockResolvedValueOnce({
+      success: false,
+      reason: 'no_installation_found',
+      rejectionProvenance: 'ambiguous_eligible_installations',
+    });
+    const response = await http('POST', '/v1/sandboxes', isolatedRepository, 'isolated-ambiguous');
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({
+      error: { code: 'repository_policy_unavailable', retryable: true },
+    });
+    expect(register).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+  });
+});
+
+it('refuses missing or unproven controls and incorrect repositories before allocation or reservation', async () => {
+  await withFactoryGrant(async () => {
+    env.SANDBOX_V1_ENABLED_IDS = '*';
+    const launch = (body: unknown = isolatedRepository) =>
+      http('POST', '/v1/sandboxes', body, 'isolated-create');
+    expect((await launch()).status).toBe(403);
+    env.SANDBOX_V1_ENABLED_IDS = orgId;
+    supportsIsolatedRepository.mockResolvedValue(false);
+    expect((await launch()).status).toBe(503);
+    expect(issueReadOnlyGitHub).not.toHaveBeenCalled();
+
+    supportsIsolatedRepository.mockResolvedValue(true);
+    supportsReadOnlyGitHubSessionCapability.mockResolvedValue(true);
+    issueReadOnlyGitHub.mockResolvedValue({
+      success: true,
+      capability: 'kgh2.unattested',
+      installationId: '1',
+      accountLogin: 'o',
+      appType: 'standard',
+      source: 'installation',
+      gitAuthor: { name: 'Fixture', email: 'fixture@example.test' },
+    });
+    expect((await launch()).status).toBe(503);
+    expect((await launch({ ...isolatedRepository, provider: 'aws-ec2' })).status).toBe(400);
+    expect(
+      (
+        await launch({
+          ...isolatedRepository,
+          repositories: [{ platform: 'github', fullName: 'o/other' }],
+        })
+      ).status
+    ).toBe(403);
+    expect(register).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+    expect(freshGitCredential).not.toHaveBeenCalled();
+    expect(await client.db.select().from(operation_ledgers).where(ledgers())).toEqual([]);
+  });
 });
 
 afterAll(async () => {

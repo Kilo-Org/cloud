@@ -381,6 +381,7 @@ function isGitHubGraphqlPost(request: Request): boolean {
  */
 export type ScmForwardingOptions = {
   containerOutboundRequestBodyLimitBytes?: number;
+  requireReadOnlyGitHub?: true;
   /** The caller's `git-token-service:rpc.cloud-agent` STS token for the redemption RPC. */
   rpcAuth?: string;
 };
@@ -463,6 +464,13 @@ export async function forwardResolvedScmCapability(
     options?.rpcAuth
   );
   if (!redeemed) return unavailable();
+  if (
+    options?.requireReadOnlyGitHub &&
+    (redeemed.github?.readOnly !== true ||
+      redeemed.github.source !== 'installation' ||
+      !redeemed.headers.authorization)
+  )
+    return unavailable();
   let response: Response;
   try {
     response =

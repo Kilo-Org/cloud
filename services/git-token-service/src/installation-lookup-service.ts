@@ -41,6 +41,7 @@ const InstallationRefreshCandidateSchema = InstallationLookupResultSchema.extend
 });
 
 const ManagedInstallationLookupResultSchema = InstallationLookupResultSchema.extend({
+  id: z.string().uuid().optional(),
   owned_by_organization_id: z.string().nullable(),
   repository_access: z.string().nullable(),
   repositories: z
@@ -93,6 +94,7 @@ export type InstallationRefreshCandidatesResult =
   | InstallationLookupFailure;
 
 export type ManagedInstallationLookupSuccess = InstallationLookupSuccess & {
+  integrationId?: string;
   repoName: string;
   permissions: Record<string, unknown> | null;
   /** The Kilo organization that owns the selected integration; null for a personal one. */
@@ -774,6 +776,7 @@ export class InstallationLookupService {
         accountLogin: selected.data.platform_account_login ?? '',
         githubAppType: selected.data.github_app_type ?? 'standard',
         repoName,
+        integrationId: selected.data.id,
         permissions: selected.data.permissions,
         ownedByOrganizationId: selected.data.owned_by_organization_id,
       };
@@ -812,6 +815,7 @@ export class InstallationLookupService {
       accountLogin: selected.platform_account_login ?? '',
       githubAppType: selected.github_app_type ?? 'standard',
       repoName,
+      ...(selected.id === undefined ? {} : { integrationId: selected.id }),
       permissions: selected.permissions,
       ownedByOrganizationId: selected.owned_by_organization_id,
     };

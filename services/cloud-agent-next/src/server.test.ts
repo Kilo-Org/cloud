@@ -824,6 +824,122 @@ describe('server runtime credential proxy', () => {
     );
   }
 
+  it('forwards isolated inference only to its pinned Gateway route with the sandbox origin fence', async () => {
+    const localCredentials = await import('./uts-local-credentials.js');
+    const runtimeOrigin = await import('./runtime-credential-proxy-origin.js');
+    const { isolatedRepositoryOutbound } =
+      await import('./sandbox-containers/isolated-repository-outbound.js');
+    const env = {
+      ...createEnv(),
+      ENVIRONMENT: 'development',
+      RUNTIME_HANDLE_ISSUER: 'uts',
+      WORKER_URL: 'https://worker.test',
+    };
+    const now = Math.floor(Date.now() / 1000);
+    const claims = {
+      aud: 'cloud-agent-next:runtime-credential-proxy',
+      grantId: '11111111-1111-4111-8111-111111111111',
+      authorizationId: '22222222-2222-4222-8222-222222222222',
+      sessionId: 'workspace_isolated',
+      kiloSessionId: 'kilo_isolated',
+      userId: 'user_isolated',
+      nonce: 'a'.repeat(43),
+      mode: 'contained',
+      allocationId: 'allocation_isolated',
+      fence: {
+        plane: 'control',
+        connectionOrdinal: 0,
+        connectionId: 'connection_isolated',
+        providerInstanceId: 'provider_isolated',
+        wrapperInstanceId: 'wrapper_isolated',
+      },
+      iat: now - 1,
+      exp: now + 120,
+    };
+    const opaque = `${Buffer.from(JSON.stringify({ typ: 'uts-runtime-handle', alg: 'UTS-opaque' })).toString('base64url')}.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.fixture`;
+    const verification = vi
+      .spyOn(localCredentials, 'requestUtsLocalCredential')
+      .mockResolvedValue({ status: 'ok', body: claims });
+    const containerId = 'isolated-container-fixture';
+    const proof = await runtimeOrigin.runtimeProxyOriginProof(env, containerId);
+    if (proof === null) throw new Error('Missing origin proof fixture');
+    const token = jwt.sign(
+      { version: 3, kiloUserId: claims.userId, apiTokenPepper: null, aud: 'kilo-gateway' },
+      secret,
+      { algorithm: 'HS256' }
+    );
+    const resolve = vi.fn().mockResolvedValue({
+      token,
+      organizationId: 'org_isolated',
+      runtimeAuthorization: {
+        userId: claims.userId,
+        authorizationId: claims.authorizationId,
+        resourceId: claims.sessionId,
+      },
+    });
+    env.SANDBOX_SESSION.get.mockReturnValue({ resolveRuntimeCredentialProxyGrant: resolve });
+    const upstream = vi.fn(async (request: Request) => {
+      expect(request.headers.get('Authorization')).toBe(`Bearer ${token}`);
+      expect(request.headers.get('x-kilocode-organizationid')).toBe('org_isolated');
+      expect(request.headers.get(runtimeOrigin.RUNTIME_PROXY_ORIGIN_HEADER)).toBeNull();
+      expect(request.headers.get(RUNTIME_PROXY_ATTESTATION_HEADER)).toBeTruthy();
+      expect(await request.json()).toMatchObject({ model: 'anthropic/claude-sonnet-4.6' });
+      return new Response('ok');
+    });
+    vi.stubGlobal('fetch', (forwarded: Request) =>
+      new URL(forwarded.url).origin === env.WORKER_URL
+        ? fetchWorker(forwarded, env)
+        : upstream(forwarded)
+    );
+    const request = (operation: string, includeProof: boolean, model: string) =>
+      new Request(`${env.WORKER_URL}/api/isolated-repository-inference/${operation}`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${opaque}`,
+          'Content-Type': 'application/json',
+          ...(includeProof ? { [runtimeOrigin.RUNTIME_PROXY_ORIGIN_HEADER]: proof } : {}),
+        },
+        body: JSON.stringify({
+          model,
+          ...(operation === 'responses'
+            ? { input: 'Synthetic prompt' }
+            : { messages: [{ role: 'user', content: 'Synthetic prompt' }], max_tokens: 128 }),
+        }),
+      });
+    try {
+      const model = 'anthropic/claude-sonnet-4.6';
+      expect((await fetchWorker(request('messages', false, model), env)).status).toBe(404);
+      expect((await fetchWorker(request('messages', true, 'unsupported/model'), env)).status).toBe(
+        404
+      );
+      expect(resolve).not.toHaveBeenCalled();
+      expect(upstream).not.toHaveBeenCalled();
+      for (const operation of ['chat/completions', 'messages', 'responses']) {
+        const inferred = await isolatedRepositoryOutbound({
+          request: new Request(
+            `${env.WORKER_URL}/api/openrouter/${operation}`,
+            request(operation, false, model)
+          ),
+          env: env as unknown as Parameters<typeof isolatedRepositoryOutbound>[0]['env'],
+          ctx: { waitUntil() {} },
+          containerId,
+          sandboxId: `sbx-${'a'.repeat(48)}`,
+          repository: 'example/source',
+        });
+        expect(inferred.status, operation).toBe(200);
+      }
+      expect(resolve).toHaveBeenCalledWith(opaque, proof, 'kilo-gateway', true);
+      expect(upstream.mock.calls.map(([request]) => request.url)).toEqual([
+        'http://localhost:3010/api/v1/isolated/chat/completions',
+        'http://localhost:3010/api/v1/isolated/messages',
+        'http://localhost:3010/api/v1/isolated/responses',
+      ]);
+    } finally {
+      verification.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each(['/api/runtime-credential-proxy/provider/models', '/api/organizations'])(
     'pins the selected verifier to the configured origin on %s',
     async path => {

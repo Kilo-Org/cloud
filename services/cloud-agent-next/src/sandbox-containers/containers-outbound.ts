@@ -4,6 +4,9 @@ import { withRuntimeProxyOrigin } from '../runtime-credential-proxy-origin.js';
 import { EgressAuditRequestSchema } from '../shared/egress-audit.js';
 import { getSentryConfig } from '../shared/sentry.js';
 import { nativeEgressAllowlistSchema } from '../sandbox-control/egress-policy.js';
+import { decodeCloudflareProviderRef } from '../sandbox-control/provider-ref.js';
+import { nativeEgressPolicySchema } from './egress-policy.js';
+import { isolatedRepositoryOutbound } from './isolated-repository-outbound.js';
 import { egressAuditStore, proxySandboxEgress } from '../egress/sandbox-egress.js';
 import { substituteNetworkSecrets } from '../network-secrets/substitution.js';
 import {
@@ -40,6 +43,7 @@ export type ContainersOutboundProps = {
   egressAudit?: boolean;
   allocationRef?: string;
   credentialTarget?: OutboundCredentialTarget;
+  isolatedReadOnlyRepository?: string;
 };
 
 const outboundCredentialTargets: ReadonlySet<string> = new Set<string>([
@@ -74,8 +78,14 @@ export class ContainersOutbound extends WorkerEntrypoint<
   }
 
   private async handleRequest(request: Request): Promise<Response> {
-    const { containerId, egressAllowlist, egressAudit, allocationRef, credentialTarget } =
-      this.ctx.props;
+    const {
+      containerId,
+      egressAllowlist,
+      egressAudit,
+      allocationRef,
+      credentialTarget,
+      isolatedReadOnlyRepository,
+    } = this.ctx.props;
     if (
       (egressAudit !== undefined && typeof egressAudit !== 'boolean') ||
       (egressAudit === true &&
@@ -88,6 +98,26 @@ export class ContainersOutbound extends WorkerEntrypoint<
     }
     if (!containerId) {
       return new Response('SCM authorization unavailable', { status: 502 });
+    }
+    if (isolatedReadOnlyRepository !== undefined) {
+      const policy = nativeEgressPolicySchema.safeParse({
+        allocationRef,
+        allowlist: egressAllowlist,
+        egressAudit,
+        isolatedReadOnlyRepository,
+      });
+      const ref = decodeCloudflareProviderRef(allocationRef ?? null);
+      if (!policy.success || !ref?.containment || credentialTarget !== 'sandbox') {
+        return new Response('Egress policy unavailable', { status: 502 });
+      }
+      return isolatedRepositoryOutbound({
+        request,
+        env: this.env,
+        ctx: this.ctx,
+        containerId,
+        sandboxId: ref.sandboxId,
+        repository: isolatedReadOnlyRepository,
+      });
     }
     const policy = nativeEgressAllowlistSchema.optional().safeParse(egressAllowlist);
     if (!policy.success) {

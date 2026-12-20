@@ -277,6 +277,10 @@ type IssueGitHubSessionCapabilityResult =
       success: true;
       capability: string;
       permissionScope?: 'repository';
+      readOnly?: true;
+      integrationId?: string;
+      repositoryId?: number;
+      ownedByOrganizationId?: string | null;
       installationId: string;
       accountLogin: string;
       appType: 'standard' | 'lite';
@@ -302,6 +306,7 @@ type RedeemGitHubSessionCapabilityResult =
       success: true;
       /** Null means the request is forwarded anonymously. */
       authorization: string | null;
+      readOnly?: true;
       installationId?: string;
       source?: 'user' | 'installation';
       appType?: 'standard' | 'lite';
@@ -496,10 +501,12 @@ export type GitTokenService = {
     params: ManagedGitHubAuthParams,
     auth?: string
   ): Promise<GetCloudAgentAuthForRepoResult>;
+  supportsReadOnlyGitHubSessionCapability?(): Promise<true>;
   issueGitHubSessionCapability(
     params: ManagedGitHubAuthParams & {
       outboundContainerId: string;
       permissionScope?: 'repository';
+      readOnly?: true;
       repositoryId?: number;
     },
     auth?: string

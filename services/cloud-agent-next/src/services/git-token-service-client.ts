@@ -1,4 +1,6 @@
 import type { ServiceTokensExecutionContext } from '@kilocode/service-token-client';
+import { CURRENT_CAPABILITY_PREFIX } from '@kilocode/worker-utils/scm-capability-contract';
+import { z } from 'zod';
 import { logger } from '../logger.js';
 import { gitTokenRpcAuth, type GitTokenRpcAuthEnv } from './git-token-rpc-auth.js';
 import {
@@ -218,7 +220,14 @@ export type ResolvedCloudAgentGitHubCapability = {
   fallbackReason?: ManagedGitHubFallbackReason;
   /** The personal commit-signing identity the service sealed into the capability. */
   gitSigning?: GitHubCommitSigningGrant;
-};
+} & (ReadOnlyGitHubAuthority | { readOnly?: undefined });
+
+const readOnlyGitHubAuthoritySchema = z.object({
+  readOnly: z.literal(true),
+  integrationId: z.uuid(),
+  repositoryId: z.int().positive(),
+});
+type ReadOnlyGitHubAuthority = z.infer<typeof readOnlyGitHubAuthoritySchema>;
 
 type IssueCloudAgentGitHubSessionCapabilityParams = {
   permissionScope?: 'repository';
@@ -229,6 +238,7 @@ type IssueCloudAgentGitHubSessionCapabilityParams = {
   orgId?: string;
   expectedIntegrationId?: string;
   allowUserAuthorization: boolean;
+  readOnly?: true;
   /** Immutable GitHub repository ID; the broker then mints a token restricted to it. */
   repositoryId?: number;
 };
@@ -446,6 +456,18 @@ export async function issueCloudAgentGitHubSessionCapability(
   }
 
   try {
+    if (
+      params.readOnly === true &&
+      (await env.GIT_TOKEN_SERVICE.supportsReadOnlyGitHubSessionCapability?.()) !== true
+    ) {
+      return {
+        success: false,
+        error: {
+          reason: 'service_not_configured',
+          message: 'Read-only GitHub capability issuance is unavailable',
+        },
+      };
+    }
     const auth = await gitTokenRpcAuth(env, 'cloud-agent', ctx);
     const result = await (auth === undefined
       ? env.GIT_TOKEN_SERVICE.issueGitHubSessionCapability(params)
@@ -475,6 +497,29 @@ export async function issueCloudAgentGitHubSessionCapability(
         },
       };
     }
+    const readOnly =
+      params.readOnly === true ? readOnlyGitHubAuthoritySchema.safeParse(result) : undefined;
+    if (
+      readOnly !== undefined &&
+      (!readOnly.success ||
+        !params.orgId ||
+        result.ownedByOrganizationId !== params.orgId ||
+        result.source !== 'installation' ||
+        result.gitSigning !== undefined ||
+        typeof result.capability !== 'string' ||
+        !result.capability.startsWith(CURRENT_CAPABILITY_PREFIX.github) ||
+        (params.expectedIntegrationId !== undefined &&
+          readOnly.data.integrationId !== params.expectedIntegrationId) ||
+        (params.repositoryId !== undefined && readOnly.data.repositoryId !== params.repositoryId))
+    ) {
+      return {
+        success: false,
+        error: {
+          reason: 'capability_configuration_error',
+          message: 'Read-only organization GitHub authority is unavailable',
+        },
+      };
+    }
     logger
       .withFields({
         installationId: result.installationId,
@@ -484,20 +529,18 @@ export async function issueCloudAgentGitHubSessionCapability(
         fallbackReason: result.fallbackReason,
       })
       .info('Issued managed GitHub session capability via git-token-service');
-    return {
-      success: true,
-      value: {
-        capability: result.capability,
-        installationId: result.installationId,
-        appType: result.appType,
-        accountLogin: result.accountLogin,
-        source: result.source,
-        gitAuthor: result.gitAuthor,
-        ...(result.commitCoAuthor ? { commitCoAuthor: result.commitCoAuthor } : {}),
-        ...(result.gitSigning ? { gitSigning: projectGitHubSigningGrant(result.gitSigning) } : {}),
-        ...(result.fallbackReason ? { fallbackReason: result.fallbackReason } : {}),
-      },
+    const value = {
+      capability: result.capability,
+      installationId: result.installationId,
+      appType: result.appType,
+      accountLogin: result.accountLogin,
+      source: result.source,
+      gitAuthor: result.gitAuthor,
+      ...(result.commitCoAuthor ? { commitCoAuthor: result.commitCoAuthor } : {}),
+      ...(result.gitSigning ? { gitSigning: projectGitHubSigningGrant(result.gitSigning) } : {}),
+      ...(result.fallbackReason ? { fallbackReason: result.fallbackReason } : {}),
     };
+    return { success: true, value: readOnly?.success ? { ...value, ...readOnly.data } : value };
   } catch (error) {
     logger
       .withFields(gitTokenServiceRpcFailureFields('issueGitHubSessionCapability', error))

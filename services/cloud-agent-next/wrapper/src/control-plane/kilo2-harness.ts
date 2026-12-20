@@ -435,7 +435,7 @@ export function createKilo2Harness(options: {
           throw new Error('Kilo v2 session belongs to another directory');
       } catch (error) {
         if (!(error instanceof Kilo2HttpError && error.status === 404)) throw error;
-        if (await restoreKilo2History(api, input)) {
+        if (!input.freshAllocation && (await restoreKilo2History(api, input))) {
           // Cloud history carries no workspace patches for v2, so only messages restore.
           if (input.restoreFiles)
             logToFile(`kilo2 restore sessionId=${input.sessionId} phase=files_unsupported`);

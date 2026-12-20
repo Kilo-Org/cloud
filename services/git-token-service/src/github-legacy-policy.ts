@@ -376,6 +376,34 @@ export function validateLegacyGitHubRequest(
   return { failure: 'upstream_host_not_allowed' };
 }
 
+export function validateReadOnlyGitHubRequest(
+  requestMethod: string,
+  requestUrl: string,
+  repository: { owner: string; repo: string }
+): RedeemGitHubSessionCapabilityFailureReason | null {
+  const parsed = parseGitHubCapabilityRequest(requestMethod, requestUrl);
+  if (parsed.failure) return parsed.failure;
+  const { url } = parsed.request;
+  if (url.hostname !== 'github.com') return 'upstream_host_not_allowed';
+  const [, owner, repo, ...suffix] = url.pathname.split('/');
+  if (
+    owner?.toLowerCase() !== repository.owner ||
+    repo?.toLowerCase() !== `${repository.repo}.git`
+  ) {
+    return 'repository_mismatch';
+  }
+  const operation = suffix.join('/');
+  if (
+    (requestMethod === 'GET' &&
+      operation === 'info/refs' &&
+      url.search === '?service=git-upload-pack') ||
+    (requestMethod === 'POST' && operation === 'git-upload-pack' && !url.href.includes('?'))
+  ) {
+    return null;
+  }
+  return 'invalid_upstream_request';
+}
+
 export function decodePathnameIteratively(pathname: string): string | null {
   let decoded = pathname;
   for (let depth = 0; depth < 4; depth++) {

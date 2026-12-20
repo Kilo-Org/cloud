@@ -26,6 +26,7 @@ export type V1WorkspaceControl = Pick<
   | 'wakeWorkspaceSandbox'
   | 'stopWorkspaceSandbox'
   | 'stopFactoryWorkspace'
+  | 'stopIsolatedRepositoryWorkspace'
   | 'deleteWorkspaceSandbox'
   | 'startWorkspaceProcess'
   | 'execWorkspaceCommand'

@@ -23,6 +23,7 @@ export async function fixtureRuntime(
   const cli = `#!/usr/local/bin/node
 import fs from 'node:fs';
 if (process.argv.includes('--version')) {
+  fs.mkdirSync('/workspace/app', { recursive: true });
   fs.writeFileSync('/workspace/app/probe-env.json', JSON.stringify(process.env));
   ${options.probeFailure ? 'process.exit(1)' : `console.log(${JSON.stringify(version)})`};
 } else { console.log(${JSON.stringify(cliId)}); }

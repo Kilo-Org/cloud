@@ -133,6 +133,7 @@ export type Provider = {
   apiUrl: string;
   apiUrlOverrides: ProviderApiUrlOverrides;
   disableUrlSuffix: boolean;
+  refuseRedirects?: true;
   /** A literal key (BYOK, custom, local fake), or the Kilo gateway key read per request. */
   apiKey: string | ServerSecretApiKey;
   /** Uses bearer authorization unless the provider requires an x-api-key header. */

@@ -1,4 +1,6 @@
 import {
+  FRESH_ALLOCATION_HEADER,
+  FRESH_ALLOCATION_VERSION,
   RUNTIME_HARNESS_HEADER,
   RUNTIME_INSTRUCTIONS_HEADER,
   RUNTIME_INSTRUCTIONS_VERSION,
@@ -31,6 +33,7 @@ export type FakeWrapperConnectInput = {
   path?: string;
   runtimeContract?: 'legacy' | 'worktree';
   workspaceConfiguration?: boolean;
+  freshAllocation?: boolean;
   runtimeInstructions?: boolean;
   runtimeWebSearch?: boolean;
   /** Advertise review-publication target support on the upgrade. */
@@ -132,6 +135,7 @@ export class FakeWrapper {
         ...(input.workspaceConfiguration
           ? { [WORKSPACE_CONFIGURATION_HEADER]: WORKSPACE_CONFIGURATION_VERSION }
           : {}),
+        ...(input.freshAllocation ? { [FRESH_ALLOCATION_HEADER]: FRESH_ALLOCATION_VERSION } : {}),
         ...(input.runtimeInstructions
           ? { [RUNTIME_INSTRUCTIONS_HEADER]: RUNTIME_INSTRUCTIONS_VERSION }
           : {}),

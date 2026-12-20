@@ -520,6 +520,7 @@ export async function decideGatewayUtsAccess(
     subject,
     ...(actor !== null ? { boundOrganizationId: org } : {}),
     ...(actor !== null && org !== null ? { requireOrganizationHeader: true } : {}),
+    ...(actor?.sub === UTS_RUNTIME_DELEGATION_ACTOR ? { runtimeDelegated: true as const } : {}),
     // Only a person acting in their own session answers to the organization's live SSO policy.
     // A renewable runtime delegation carries `actor` and reaches this branch without `amr`; it
     // keeps its grant-based admission and must not be read as an interactive user token.

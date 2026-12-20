@@ -1,12 +1,14 @@
 import { Hono } from 'hono';
 import jwt from 'jsonwebtoken';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Env } from '../types.js';
 import type { HonoContext } from '../hono-context.js';
 import { selectedRuntimeCli } from '../shared/runtime-distribution.js';
+import { FRESH_ALLOCATION_VERSION } from '../shared/control-plane-runtime-contract.js';
 import { classifyControlPlaneFailure } from '../telemetry/control-plane-failure.js';
 import { loadRuntimeRelease } from './runtime-release-loader.js';
 import { downloadedStartup } from './downloaded-startup.js';
+import { supportsIsolatedReadOnlyRepository } from './cloudflare-containers-provider.js';
 import { newSandboxHarness, selectStartup } from './startup-selection.js';
 import { RetiredSandboxProviderError } from './retired-provider.js';
 import {
@@ -449,6 +451,98 @@ describe('runtime harness selection', () => {
     await expect(render(text, 'kilo2')).rejects.toMatchObject({
       permanentReason: 'invalid_configuration',
     });
+  });
+  it('requires the actual content-addressed runtime to declare fresh allocation support', async () => {
+    const release: RuntimeReleaseDescriptor = {
+      ...descriptor,
+      freshAllocation: FRESH_ALLOCATION_VERSION,
+    };
+    const start = async (value: RuntimeReleaseDescriptor, inline = false) => {
+      const bytes = serializeRuntimeRelease(value);
+      const digest = await crypto.subtle.digest('SHA-256', new Uint8Array(bytes).buffer);
+      return downloadedStartup({
+        requireFreshAllocation: true,
+        env: {
+          WORKER_URL: 'https://worker.test',
+          NEXTAUTH_SECRET: secret,
+          RUNTIME_RELEASE_BUCKET: {
+            async head() {
+              return { size: 1 };
+            },
+            async get() {
+              return { size: bytes.length, body: new Blob([new Uint8Array(bytes)]).stream() };
+            },
+          } as unknown as R2Bucket,
+        },
+        descriptor: inline ? new TextDecoder().decode(bytes) : Buffer.from(digest).toString('hex'),
+        sandboxId: isolatedSandboxId,
+        allocationId: crypto.randomUUID(),
+        deadlineAt: Date.now() + 10_000,
+      });
+    };
+    await expect(start(descriptor)).rejects.toMatchObject({
+      permanentReason: 'invalid_configuration',
+    });
+    await expect(start(release, true)).rejects.toMatchObject({
+      permanentReason: 'invalid_configuration',
+    });
+    await expect(
+      start({ ...kilo2Descriptor, freshAllocation: FRESH_ALLOCATION_VERSION })
+    ).rejects.toMatchObject({ permanentReason: 'invalid_configuration' });
+    await expect(start(release)).resolves.toMatchObject({ runtimeArtifactHashes: hashes });
+  });
+  it('uses the Sandbox v1 Kilo2 descriptor for isolated provider readiness', async () => {
+    const bytes = serializeRuntimeRelease({
+      ...kilo2Descriptor,
+      freshAllocation: FRESH_ALLOCATION_VERSION,
+    });
+    const digest = await crypto.subtle.digest('SHA-256', new Uint8Array(bytes).buffer);
+    const env = {
+      ENVIRONMENT: 'development',
+      WORKER_URL: 'https://worker.test',
+      NEXTAUTH_SECRET: secret,
+      RUNTIME_RELEASE_DESCRIPTOR: text,
+      RUNTIME_RELEASE_DESCRIPTOR_KILO2: Buffer.from(digest).toString('hex'),
+      RUNTIME_HANDLE_ISSUER: 'uts',
+      SANDBOX_GRANT_ISSUER: 'uts',
+      SESSION_SYNC: {},
+      STS: { mintTokens() {} },
+      SANDBOX_CONTAINERS: {
+        getByName: () => ({
+          async supportsIsolatedReadOnlyRepository() {
+            return true;
+          },
+        }),
+      },
+      RUNTIME_RELEASE_BUCKET: {
+        async head() {
+          return { size: 1 };
+        },
+        async get() {
+          return { size: bytes.length, body: new Blob([new Uint8Array(bytes)]).stream() };
+        },
+      },
+    } as unknown as Env;
+    const gateway = vi.fn(() =>
+      Promise.resolve(Response.json({ isolatedRepositoryInferenceVersion: 1 }))
+    );
+    vi.stubGlobal('fetch', gateway);
+    await expect(supportsIsolatedReadOnlyRepository(env, isolatedSandboxId)).resolves.toBe(true);
+    expect(gateway).toHaveBeenCalledWith(
+      expect.objectContaining({ pathname: '/api/v1/isolated/ready' }),
+      expect.objectContaining({ redirect: 'manual' })
+    );
+    gateway.mockImplementationOnce(() =>
+      Promise.resolve(Response.json({ isolatedRepositoryInferenceVersion: 0 }))
+    );
+    await expect(supportsIsolatedReadOnlyRepository(env, isolatedSandboxId)).resolves.toBe(false);
+    await expect(
+      supportsIsolatedReadOnlyRepository(
+        { ...env, RUNTIME_RELEASE_DESCRIPTOR_KILO2: undefined },
+        isolatedSandboxId
+      )
+    ).resolves.toBe(false);
+    vi.unstubAllGlobals();
   });
   it('selects v2 only for web routes that all belong to one listed organization', () => {
     expect(newSandboxHarness(kilo2Env, 'cloudflare-containers', webCohort)).toBe('kilo2');

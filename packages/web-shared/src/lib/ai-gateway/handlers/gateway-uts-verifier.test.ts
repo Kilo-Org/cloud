@@ -309,6 +309,7 @@ describe('the Gateway runtime delegation decision', () => {
       subject,
       boundOrganizationId: organization,
       requireOrganizationHeader: true,
+      runtimeDelegated: true,
     });
   });
 
@@ -319,7 +320,12 @@ describe('the Gateway runtime delegation decision', () => {
       act: { sub: 'cloud-agent-next' },
     });
 
-    expect(decision).toEqual({ kind: 'uts', subject, boundOrganizationId: null });
+    expect(decision).toEqual({
+      kind: 'uts',
+      subject,
+      boundOrganizationId: null,
+      runtimeDelegated: true,
+    });
   });
 
   test('admits the session-bound kilo-web organization inference token', async () => {

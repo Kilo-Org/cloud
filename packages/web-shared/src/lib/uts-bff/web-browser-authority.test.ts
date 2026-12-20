@@ -12,6 +12,7 @@ import {
   createSoftDeletedBlockedReason,
 } from '@kilocode/db/user-soft-delete';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   REPORT_WINDOW_MS,
   resetReportWindowsForTest,
@@ -22,6 +23,7 @@ import {
   deleteUserBrowserAuthorities,
   deletedBrowserCookies,
   createBrowserBinding,
+  createLegacyBrowserBinding,
   hasBrowserBinding,
   hasScopedBrowserAuthority,
   publishBrowserAuthority,
@@ -30,6 +32,7 @@ import {
   recoverBrowserAuthority,
   replaceOAuthStartWithVerification,
   resetBrowserAuthorityReportForTest,
+  registerOpenAiConnectIntent,
   restoreBrowserContinuation,
   staleBrowserAuthorityCookies,
   storeBrowserContinuation,
@@ -1440,4 +1443,142 @@ test('a sign-in reclaims an expired end-all that never rotated, but never a rota
       .delete(web_browser_authorities)
       .where(inArray(web_browser_authorities.binding_hash, hashes));
   }
+});
+
+test('deletion compares captcha_guid as a typed UUID only for UUID user IDs', async () => {
+  const user = randomUUID();
+  const capture = async (userId: string) => {
+    let predicate: SQL | undefined;
+    const connection = {
+      update: () => ({
+        set: () => ({
+          where: () => ({
+            returning: async () => [],
+          }),
+        }),
+      }),
+      delete: () => ({
+        where: async (where: SQL) => {
+          predicate = where;
+        },
+      }),
+    };
+    await deleteUserBrowserAuthorities(connection as never, userId);
+    if (predicate === undefined) throw new Error('Expected a continuation delete predicate');
+    return new PgDialect().sqlToQuery(predicate);
+  };
+
+  const uuidQuery = await capture(user);
+  expect(uuidQuery.sql).not.toContain('::text');
+  expect(uuidQuery.sql).toMatch(/"captcha_guid" = \$\d+/);
+  expect(uuidQuery.params).toEqual([user, user]);
+
+  const other = 'oauth/google/fixture';
+  const otherQuery = await capture(other);
+  expect(otherQuery.sql).not.toContain('captcha_guid');
+  expect(otherQuery.params).toEqual([other]);
+});
+
+function legacyBindingTransaction(events: string[]) {
+  return {
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          for: async () => {
+            events.push('lock');
+            return [{ blocked_at: null, blocked_reason: null, web_session_pepper: null }];
+          },
+        }),
+        innerJoin: () => ({
+          where: () => ({
+            for: async () => {
+              events.push('lookup');
+              return [];
+            },
+          }),
+        }),
+      }),
+    }),
+    insert: () => ({
+      values: async () => {
+        events.push('insert');
+      },
+    }),
+  };
+}
+
+test.each(['createLegacyBrowserBinding', 'registerOpenAiConnectIntent'] as const)(
+  '%s reads the NextAuth secret before opening the binding transaction',
+  async operation => {
+    const events: string[] = [];
+    const prior = globalThis.__kilocodeServerSecretRead;
+    installServerSecretRead(async () => {
+      events.push('secret');
+      return 'synthetic-nextauth-secret';
+    });
+    const tx = legacyBindingTransaction(events);
+    jest.spyOn(db, 'transaction').mockImplementation((async (
+      work: (connection: typeof tx) => Promise<unknown>
+    ) => {
+      events.push('transaction');
+      return work(tx);
+    }) as never);
+    try {
+      const userId = randomUUID();
+      const session = { userId, webSessionId: randomUUID(), webSessionPepper: null };
+      if (operation === 'createLegacyBrowserBinding') {
+        await createLegacyBrowserBinding(true, session);
+      } else {
+        await registerOpenAiConnectIntent({
+          intentId: randomUUID(),
+          userId,
+          cookieHeader: null,
+          secure: true,
+          lifetimeSeconds: 900,
+          unboundSession: { ...session, family: 'nextauth' },
+        });
+      }
+    } finally {
+      globalThis.__kilocodeServerSecretRead = prior;
+    }
+    expect(events[0]).toBe('secret');
+    expect(events[1]).toBe('transaction');
+  }
+);
+
+test('registerOpenAiConnectIntent skips the NextAuth secret for non-legacy unbound sessions', async () => {
+  const events: string[] = [];
+  const prior = globalThis.__kilocodeServerSecretRead;
+  installServerSecretRead(async () => {
+    events.push('secret');
+    return 'synthetic-nextauth-secret';
+  });
+  const tx = legacyBindingTransaction(events);
+  jest.spyOn(db, 'transaction').mockImplementation((async (
+    work: (connection: typeof tx) => Promise<unknown>
+  ) => {
+    events.push('transaction');
+    return work(tx);
+  }) as never);
+  try {
+    const userId = randomUUID();
+    const result = await registerOpenAiConnectIntent({
+      intentId: randomUUID(),
+      userId,
+      cookieHeader: null,
+      secure: true,
+      lifetimeSeconds: 900,
+      unboundSession: {
+        userId,
+        webSessionId: randomUUID(),
+        webSessionPepper: null,
+        family: 'uts',
+      },
+    });
+    expect(result).not.toBeNull();
+  } finally {
+    globalThis.__kilocodeServerSecretRead = prior;
+  }
+  expect(events).not.toContain('secret');
+  expect(events).toContain('transaction');
 });

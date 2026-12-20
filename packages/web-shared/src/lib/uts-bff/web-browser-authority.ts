@@ -57,6 +57,7 @@ const BINDING_LIFETIME_SECONDS = 400 * 24 * 60 * 60;
 const SESSION_COOKIE_PREFIX = SCOPED_AUTHORITY_COOKIE_PREFIX;
 const SECRET = /^[A-Za-z0-9_-]{43}$/;
 const GENERATION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const BINDING_MARKER = new RegExp(
   `(?:^|;)\\s*(?:__Host-)?${BINDING_COOKIE_BASE}(?=[-=;\\s]|$)`,
   'i'
@@ -374,10 +375,10 @@ async function lockConnectUser(
 // cookie use distinct MAC domains; a new random generation never reuses stale cookie bytes.
 async function getOrCreateLegacyBrowserBinding(
   tx: DrizzleTransaction,
-  session: VerifiedBrowserBindingSession
+  session: VerifiedBrowserBindingSession,
+  signingSecret: string
 ) {
   const { userId, webSessionId, webSessionPepper } = session;
-  const signingSecret = await readNextAuthSecret();
   const key = createHmac('sha256', signingSecret)
     .update(`kilo-web:legacy-bootstrap:v1:${JSON.stringify([userId, webSessionId])}`)
     .digest('hex');
@@ -458,8 +459,9 @@ export async function createLegacyBrowserBinding(
   secure: boolean,
   session: VerifiedBrowserBindingSession
 ): Promise<string> {
+  const signingSecret = await readNextAuthSecret();
   const { authority, binding, expiry } = await db.transaction(tx =>
-    getOrCreateLegacyBrowserBinding(tx, session)
+    getOrCreateLegacyBrowserBinding(tx, session, signingSecret)
   );
   return bindingCookie(secure, authority.binding_hash, binding, expiry, true);
 }
@@ -977,16 +979,23 @@ export async function registerOpenAiConnectIntent(input: {
     throw new Error('ChatGPT connection needs a current browser binding');
   }
 
-  const legacy = unboundSession.family === 'nextauth';
+  const legacy =
+    unboundSession.family === 'nextauth'
+      ? { session: unboundSession, signingSecret: await readNextAuthSecret() }
+      : undefined;
   const { authority, binding, expiry } = await db.transaction(async tx => {
     // Preserve bootstrap for an untagged UTS session without keying it as NextAuth.
-    if (!legacy && !(await lockConnectUser(tx, userId, unboundSession.webSessionPepper, 'share'))) {
+    if (
+      legacy === undefined &&
+      !(await lockConnectUser(tx, userId, unboundSession.webSessionPepper, 'share'))
+    ) {
       throw new Error('ChatGPT connection owner is no longer available');
     }
-    const initial = legacy
-      ? await getOrCreateLegacyBrowserBinding(tx, unboundSession)
-      : initialBrowserBinding(lifetimeSeconds);
-    if (!legacy) await tx.insert(web_browser_authorities).values(initial.authority);
+    const initial =
+      legacy === undefined
+        ? initialBrowserBinding(lifetimeSeconds)
+        : await getOrCreateLegacyBrowserBinding(tx, legacy.session, legacy.signingSecret);
+    if (legacy === undefined) await tx.insert(web_browser_authorities).values(initial.authority);
     await tx.insert(web_browser_continuations).values({
       proof_hash: hash(proof),
       binding_hash: initial.authority.binding_hash,
@@ -998,7 +1007,7 @@ export async function registerOpenAiConnectIntent(input: {
     return initial;
   });
   return {
-    name: `${secure ? '__Host-' : ''}${bindingCookieName(authority.binding_hash, legacy)}`,
+    name: `${secure ? '__Host-' : ''}${bindingCookieName(authority.binding_hash, legacy !== undefined)}`,
     value: binding,
     expires: expiry,
   };
@@ -2047,7 +2056,7 @@ export async function deleteUserBrowserAuthorities(
   await connection.delete(web_browser_continuations).where(
     or(
       eq(web_browser_continuations.user_id, userId),
-      sql`${web_browser_continuations.captcha_guid}::text = ${userId}`,
+      UUID.test(userId) ? sql`${web_browser_continuations.captcha_guid} = ${userId}` : undefined,
       retired.length === 0
         ? undefined
         : inArray(

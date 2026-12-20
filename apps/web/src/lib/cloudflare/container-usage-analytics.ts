@@ -14,6 +14,7 @@ const MAX_RETAINED_RAW_BYTES = 4 * 1024 * 1024;
 const MAX_PROVIDER_QUERY_PLANS = 100;
 // Cloudflare applies maxNumberOfFields per aliased dataset selection, not across aliases.
 const MAX_RUN_WINDOWS_PER_REQUEST = 15;
+const MAX_USAGE_BATCH_CONCURRENCY = 4;
 
 export type ContainerUsageAnalyticsInput = {
   runs: Array<{
@@ -168,6 +169,8 @@ query ContainerUsageAnalyticsSettings($accountTag: String!) {
     }
   }
 }`;
+
+type UsageGroup = z.infer<typeof UsageGroupSchema>;
 
 type QueryPlan = {
   run: { key: string; instanceId: string };
@@ -484,8 +487,25 @@ export async function queryContainerUsageAnalytics(
 
   const rows = new Map<string, ContainerUsageAnalyticsRow>();
   const queryBatches = batches(queryPlans, MAX_RUN_WINDOWS_PER_REQUEST);
-  let responseIndex = 1;
-  const queryBatch = async (batch: QueryPlan[]): Promise<void> => {
+  type PreparedUsageOutcome =
+    | {
+        plan: QueryPlan;
+        groups: null;
+        partial: true;
+        issue: string;
+      }
+    | {
+        plan: QueryPlan;
+        groups: UsageGroup[];
+        partial: boolean;
+        issue: string | undefined;
+      };
+  type PreparedBatch = {
+    body: unknown;
+    queries: ContainerUsageAnalyticsRawResponse['queries'];
+    outcomes: PreparedUsageOutcome[];
+  };
+  const prepareUsageBatch = async (batch: QueryPlan[]): Promise<PreparedBatch> => {
     const variables: Record<string, unknown> = { accountTag: accountId };
     for (let index = 0; index < batch.length; index += 1) {
       const plan = batch[index];
@@ -501,19 +521,6 @@ export async function queryContainerUsageAnalytics(
       query: usageQuery(settings.maxPageSize, batch),
       variables,
       retainedBytes,
-    });
-    const batchIndex = responseIndex;
-    responseIndex += 1;
-    rawResponses.push({
-      dataset: DATASET,
-      batchIndex,
-      queries: batch.map((plan, index) => ({
-        alias: `u${index}`,
-        runKey: plan.run.key,
-        windowIndex: plan.windowIndex,
-        window: plan.window,
-      })),
-      body,
     });
     const response = UsageResponseSchema.safeParse(body);
     if (!response.success) {
@@ -541,6 +548,7 @@ export async function queryContainerUsageAnalytics(
           : 'Cloudflare Analytics usage query returned no account data.'
       );
     }
+    const outcomes: PreparedUsageOutcome[] = [];
     for (let index = 0; index < batch.length; index += 1) {
       const plan = batch[index];
       if (!plan) continue;
@@ -560,21 +568,78 @@ export async function queryContainerUsageAnalytics(
             `Cloudflare Analytics usage response omitted ${alias}.`
           );
         }
-        partialIds.add(plan.run.key);
-        issues.push(
-          `${DATASET} run ${plan.run.key} window ${plan.windowIndex} returned no usable data.`
-        );
+        outcomes.push({
+          plan,
+          groups: null,
+          partial: true,
+          issue: `${DATASET} run ${plan.run.key} window ${plan.windowIndex} returned no usable data.`,
+        });
         continue;
       }
-      if (aliasPartial || groups.length >= settings.maxPageSize) {
-        partialIds.add(plan.run.key);
-        issues.push(
-          aliasPartial
+      const partial = aliasPartial || groups.length >= settings.maxPageSize;
+      outcomes.push({
+        plan,
+        groups,
+        partial,
+        issue: partial
+          ? aliasPartial
             ? `${DATASET} run ${plan.run.key} window ${plan.windowIndex} returned partial data.`
             : `${DATASET} run ${plan.run.key} window ${plan.windowIndex} reached the page limit.`
-        );
+          : undefined,
+      });
+    }
+    return {
+      body,
+      queries: batch.map((plan, index) => ({
+        alias: `u${index}`,
+        runKey: plan.run.key,
+        windowIndex: plan.windowIndex,
+        window: plan.window,
+      })),
+      outcomes,
+    };
+  };
+  const batchResults: Array<PreparedBatch | undefined> = new Array(queryBatches.length);
+  let nextBatchIndex = 0;
+  let abortError: unknown;
+  let aborted = false;
+  const worker = async (): Promise<void> => {
+    while (!aborted) {
+      const batchIndex = nextBatchIndex;
+      if (batchIndex >= queryBatches.length) return;
+      nextBatchIndex += 1;
+      const batch = queryBatches[batchIndex];
+      if (!batch) return;
+      try {
+        batchResults[batchIndex] = await prepareUsageBatch(batch);
+      } catch (error) {
+        if (!aborted) {
+          aborted = true;
+          abortError = error;
+        }
+        return;
       }
-      for (const group of groups) {
+    }
+  };
+  const workerCount = Math.min(MAX_USAGE_BATCH_CONCURRENCY, queryBatches.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  if (aborted) throw abortError;
+
+  for (let batchIndex = 0; batchIndex < batchResults.length; batchIndex += 1) {
+    const prepared = batchResults[batchIndex];
+    if (!prepared) continue;
+    rawResponses.push({
+      dataset: DATASET,
+      batchIndex: batchIndex + 1,
+      queries: prepared.queries,
+      body: prepared.body,
+    });
+    for (const outcome of prepared.outcomes) {
+      const plan = outcome.plan;
+      if (outcome.partial) partialIds.add(plan.run.key);
+      if (outcome.issue !== undefined) issues.push(outcome.issue);
+      if (!outcome.groups) continue;
+      for (const group of outcome.groups) {
         const key = `${plan.run.key}\0${group.dimensions.applicationId}\0${group.dimensions.instanceId}`;
         const existing = rows.get(key);
         if (existing) {
@@ -592,8 +657,7 @@ export async function queryContainerUsageAnalytics(
         }
       }
     }
-  };
-  for (const batch of queryBatches) await queryBatch(batch);
+  }
 
   return {
     rows: [...rows.values()].sort(

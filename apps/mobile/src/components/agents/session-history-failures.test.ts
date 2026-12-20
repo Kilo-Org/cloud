@@ -34,8 +34,9 @@ describe('SessionHistoryFailureError', () => {
   );
 
   it('lists a row for every declared failure kind', () => {
-    // `SessionHistoryFailureKind` is the SDK union, so a new kind cannot fail
-    // to type-check the object; this case fails instead until a row is added.
+    // `SESSION_HISTORY_FAILURES` uses `satisfies` against the SDK union, so a
+    // new kind fails type-checking there; the literal table above has no such
+    // guard, and this case keeps it in sync.
     expect(Object.keys(SESSION_HISTORY_FAILURES).sort()).toEqual(
       FAILURE_ROWS.map(([kind]) => kind).sort()
     );

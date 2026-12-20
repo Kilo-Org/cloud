@@ -26,11 +26,12 @@ const hoisted = vi.hoisted(() => ({
   worktreeRows: [] as Row[],
   feedEntries: [] as unknown[],
   recordedOperations: [] as unknown[][],
+  accountRows: [] as Row[],
 }));
 
 vi.mock('../../src/subjects/authority-locks', () => ({
   lockSubject: async () => undefined,
-  lockAccount: async () => [{ id: 'acct-1', status: 'active' }],
+  lockAccount: async () => hoisted.accountRows,
 }));
 
 vi.mock('../../src/subjects/held-effects', () => ({
@@ -79,6 +80,7 @@ vi.mock('../../src/grants/end', async importOriginal => {
 const dialect = new PgDialect();
 const ORG = '00000000-0000-0000-0000-000000000001';
 const SUBJECT = 'acct-1';
+const SERVICE_ACCOUNT = 'bot-sa-00000000-0000-4000-8000-000000000001';
 const ELEVATED_SCOPE = 'git-token-service:bitbucket.code-review.pull-request';
 
 function range(count: number): number[] {
@@ -263,18 +265,19 @@ function reset(): void {
   hoisted.insertQueues.clear();
   hoisted.worktreeRows = [];
   hoisted.recordedOperations.length = 0;
+  hoisted.accountRows = [{ id: SUBJECT, status: 'active' }];
   hoisted.feedEntries = [
     { kind: 'grant', id: 'feed-1', revokedBefore: null, revokedAt: 1, expiresAt: 2 },
   ];
 }
 
-function input(change: 'removed' | 'demoted'): MembershipRemovalInput {
+function input(change: 'removed' | 'demoted', subject: string = SUBJECT): MembershipRemovalInput {
   return {
     environment: 'development',
     workload: 'web',
     request: {
       operation_id: 'op-1',
-      subject: SUBJECT,
+      subject,
       actor: 'user-1',
       org_id: ORG,
       change,
@@ -353,6 +356,25 @@ function setupRemoved(n: number) {
     range(n).map(i => ({ id: `wt-${i}` })),
   ]);
   hoisted.worktreeRows = range(n).map(i => ({ id: `wt-${i}` }));
+}
+
+function setupServiceAccountRemoved(n: number) {
+  setupRemoved(n);
+  const tokenHash = (fill: number) => new Uint8Array(32).fill(fill);
+  hoisted.accountRows = [];
+  hoisted.updateQueues.set('oidc_trust_policies', [
+    range(n).map(i => ({ id: `oidc-${i}`, orgId: ORG })),
+  ]);
+  hoisted.updateQueues.set('org_bot_keys', [
+    range(n).map(i => ({ id: `bound-key-${i}`, orgId: ORG, tokenHash: tokenHash(i + 1) })),
+    range(n).map(i => ({
+      id: `flagged-key-${i}`,
+      org: ORG,
+      tokenHash: tokenHash(i + 1),
+      stopsAt: '2026-12-26T00:00:00Z',
+    })),
+  ]);
+  hoisted.deleteQueues.set('authorization_codes', [range(n).map(i => ({ id: `code-${i}` }))]);
 }
 
 function setupDemoted(n: number, elevated: number) {
@@ -669,5 +691,94 @@ describe('syncMembershipRemoval', () => {
     expect(workflowUpdate).toBeDefined();
     expect(workflowUpdate?.params).toContain('wf-0');
     expect(workflowUpdate?.params).not.toContain('wf-1');
+  });
+
+  it('revokes delegated OAuth state, OIDC policies, and bound bot keys for a service account without an accounts row', async () => {
+    setupServiceAccountRemoved(1);
+    const result = await syncMembershipRemoval(tx, input('removed', SERVICE_ACCOUNT));
+
+    expect(result.outcome).toBe('applied');
+
+    const codeDelete = hoisted.queries.find(
+      query => query.kind === 'delete' && query.table === 'authorization_codes'
+    );
+    expect(codeDelete).toBeDefined();
+    expect(codeDelete?.whereSql).toMatch(/service_account_id/i);
+    expect(codeDelete?.whereSql).toMatch(/org_id/i);
+    expect(codeDelete?.params).toEqual(expect.arrayContaining([SERVICE_ACCOUNT, ORG, 'issued']));
+
+    const familySelect = hoisted.queries.find(
+      query =>
+        query.kind === 'select' &&
+        query.table === 'third_party_grant_families' &&
+        /service_account_id/i.test(query.whereSql ?? '')
+    );
+    expect(familySelect).toBeDefined();
+    expect(familySelect?.params).toEqual(expect.arrayContaining([SERVICE_ACCOUNT, ORG, 'active']));
+
+    const consentUpdate = hoisted.queries.find(
+      query =>
+        query.kind === 'update' &&
+        query.table === 'third_party_consents' &&
+        /service_account_id/i.test(query.whereSql ?? '')
+    );
+    expect(consentUpdate).toBeDefined();
+    expect(consentUpdate?.params).toEqual(expect.arrayContaining([SERVICE_ACCOUNT, ORG, 'active']));
+
+    const oidcUpdate = hoisted.queries.find(
+      query => query.kind === 'update' && query.table === 'oidc_trust_policies'
+    );
+    expect(oidcUpdate).toBeDefined();
+    expect(oidcUpdate?.whereSql).toMatch(/bot_user_id/i);
+    expect(oidcUpdate?.whereSql).toMatch(/org_id/i);
+    expect(oidcUpdate?.params).toEqual(expect.arrayContaining([SERVICE_ACCOUNT, ORG, 'active']));
+
+    const boundBotKeyUpdate = hoisted.queries.find(
+      query =>
+        query.kind === 'update' &&
+        query.table === 'org_bot_keys' &&
+        /bot_user_id"\s*=\s*\$/.test(query.whereSql ?? '')
+    );
+    expect(boundBotKeyUpdate).toBeDefined();
+    expect(boundBotKeyUpdate?.params).toEqual(
+      expect.arrayContaining([SERVICE_ACCOUNT, ORG, 'revoked'])
+    );
+
+    const events = auditEvents();
+    const oidcAudit = events.find(event => event.type === 'ai.kilo.uts.oidc_policy.revoked');
+    expect(oidcAudit?.attributes).toMatchObject({
+      policyId: 'oidc-0',
+      org: ORG,
+      reason: 'member_removed',
+    });
+    const botKeyAudit = events.find(event => event.type === 'ai.kilo.uts.bot_key.revoked');
+    expect(botKeyAudit?.attributes).toMatchObject({
+      botKeyId: 'bound-key-0',
+      org: ORG,
+      reason: 'member_removed',
+    });
+
+    const revocationsInsert = hoisted.queries.find(
+      query => query.kind === 'execute' && /insert\s+into\s+"uts"\."revocations"/i.test(query.text)
+    );
+    expect(revocationsInsert?.text).toMatch(
+      /select 'bot_key'::uts\.revocation_kind, id, now\(\) \+ interval '15 minutes'/i
+    );
+    expect(revocationsInsert?.text).toMatch(
+      /select 'grant'::uts\.revocation_kind, id, now\(\) \+ interval '20 minutes'/i
+    );
+    expect(JSON.stringify(revocationsInsert?.params)).toContain('oidc-0');
+    expect(JSON.stringify(revocationsInsert?.params)).toContain('bound-key-0');
+
+    const thirdPartyFeedWrite = hoisted.queries.find(
+      query =>
+        query.kind === 'execute' &&
+        /insert\s+into\s+"uts"\."revocations"/i.test(query.text) &&
+        /third_party_family/i.test(query.text)
+    );
+    expect(JSON.stringify(thirdPartyFeedWrite?.params)).toContain('fam-0');
+
+    const orgEvent = events.find(event => event.type === 'ai.kilo.uts.org_member.removed');
+    expect(orgEvent).toBeDefined();
   });
 });

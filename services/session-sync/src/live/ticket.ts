@@ -436,17 +436,17 @@ export async function verifyLiveTicket(
   if (expected.sid === undefined) {
     return verifyTicket(token, env, expected.aud, ctx);
   }
-  const redeemed = await redeemLiveTicket(
-    env,
-    token,
-    expected.aud,
-    expected.role,
-    expected.sessionID,
-    ctx
-  );
-  if (!redeemed.ok || !sameTicket(expected, redeemed.ticket)) return undefined;
-  const denied = await authorizeUtsAccount(env, redeemed.ticket);
-  return denied ? undefined : redeemed.ticket;
+  if (!env.ENVIRONMENT || !isUtsTicket(token) || env.UTS_TICKETS === undefined) {
+    return undefined;
+  }
+  // The redemption and account check are independent: sameTicket below requires the redeemed
+  // ticket to keep expected's Principal, which is all authorizeUtsAccount reads.
+  const [redeemed, denied] = await Promise.all([
+    redeemLiveTicket(env, token, expected.aud, expected.role, expected.sessionID, ctx),
+    authorizeUtsAccount(env, expected),
+  ]);
+  if (!redeemed.ok || !sameTicket(expected, redeemed.ticket) || denied) return undefined;
+  return redeemed.ticket;
 }
 
 /** Public signed tickets are legacy only; handoff types are confined to their internal entrypoints. */

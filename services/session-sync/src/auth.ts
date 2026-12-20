@@ -1,5 +1,5 @@
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
-import { device_sessions, kilocode_users } from '@kilocode/db/schema';
+import { device_sessions, kilocode_users, organizations } from '@kilocode/db/schema';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { developmentScopeEntry } from '@kilocode/uts-contracts';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
@@ -20,9 +20,13 @@ import {
   verifyKiloTokenForPolicy,
 } from '@kilocode/worker-utils/kilo-token-policy';
 import { organizationAccessQuery } from '@kilocode/worker-utils/organization-membership';
-import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
+import {
+  admitsInteractiveOrganizationCredentialFromRow,
+  organizationSsoDomainsSql,
+} from '@kilocode/worker-utils/organization-sso';
 import { isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
 import { and, eq, exists, isNull, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { decodeJwt, jwtVerify, SignJWT } from 'jose';
 import { z } from 'zod';
 import {
@@ -360,6 +364,8 @@ type AccountCheckResult =
   | { denied: Response }
   | { denied?: undefined; localSessionSync?: GrantLocalSessionSync };
 
+const parentOrganizations = alias(organizations, 'worker_sso_policy_parent_organizations');
+
 async function checkAccount(
   db: WorkerDb,
   credential: AccountCredential,
@@ -372,6 +378,9 @@ async function checkAccount(
       ? undefined
       : z.uuid().safeParse(credential.deviceSessionID);
   const readPolicy = readLocalSyncPolicy && organizationID !== undefined;
+  // Organization ids may arrive in either UUID case; the join and policy lookup are canonical.
+  const ssoOrganizationID =
+    credential.kind === 'uts' && credential.interactive ? organizationID?.toLowerCase() : undefined;
   const [user] = await db
     .select({
       pepper: kilocode_users.api_token_pepper,
@@ -405,8 +414,34 @@ async function checkAccount(
           string | null
         >`(${localSessionSyncPolicyQuery(db, organizationID)})`,
       }),
+      ...(ssoOrganizationID !== undefined && {
+        ssoOrganization: {
+          id: organizations.id,
+          deletedAt: organizations.deleted_at,
+          domains: organizationSsoDomainsSql(organizations.id),
+          parentOrganizationId: organizations.parent_organization_id,
+          parentId: parentOrganizations.id,
+          parentDeletedAt: parentOrganizations.deleted_at,
+          parentDomains: organizationSsoDomainsSql(parentOrganizations.id),
+          parentParentOrganizationId: parentOrganizations.parent_organization_id,
+          workosOrganizationId: organizations.external_org_id,
+          parentWorkosOrganizationId: parentOrganizations.external_org_id,
+        },
+      }),
     })
     .from(kilocode_users)
+    .leftJoin(
+      organizations,
+      ssoOrganizationID === undefined
+        ? sql<boolean>`false`
+        : eq(organizations.id, ssoOrganizationID)
+    )
+    .leftJoin(
+      parentOrganizations,
+      ssoOrganizationID === undefined
+        ? sql<boolean>`false`
+        : eq(organizations.parent_organization_id, parentOrganizations.id)
+    )
     .where(eq(kilocode_users.id, credential.userID))
     .limit(1);
   if (!user || (credential.kind === 'legacy' && user.pepper !== credential.pepper)) {
@@ -433,23 +468,39 @@ async function checkAccount(
 
   // An interactive user token acting for an organization answers to that organization's live SSO
   // policy. A workload or delegated token keeps its grant-based admission.
-  if (
-    credential.kind === 'uts' &&
-    organizationID !== undefined &&
-    credential.interactive &&
-    !(await admitsInteractiveOrganizationCredential(db, {
-      organizationId: organizationID,
-      amr: credential.amr,
-      ...(credential.tokenOrganizationId !== undefined && {
-        tokenOrganizationId: credential.tokenOrganizationId,
-      }),
-      ...(credential.ssoOrganizationId !== undefined && {
-        ssoOrganizationId: credential.ssoOrganizationId,
-      }),
-    }))
-  ) {
-    if (denial !== undefined) denial.code = 'sso_required';
-    return { denied: failure(403, 'sso_required', 'Single sign-on is required') };
+  const ssoOrganization = user.ssoOrganization;
+  if (ssoOrganizationID !== undefined && credential.kind === 'uts') {
+    // An unmatched left join can surface as a missing join or all-null columns; either way the
+    // organization row was not loaded and the policy refuses the credential.
+    const admitted =
+      ssoOrganization != null &&
+      ssoOrganization.id != null &&
+      (await admitsInteractiveOrganizationCredentialFromRow(db, {
+        organizationId: ssoOrganizationID,
+        organization: {
+          id: ssoOrganization.id,
+          deletedAt: ssoOrganization.deletedAt ?? null,
+          domains: ssoOrganization.domains ?? [],
+          parentOrganizationId: ssoOrganization.parentOrganizationId ?? null,
+          parentId: ssoOrganization.parentId ?? null,
+          parentDeletedAt: ssoOrganization.parentDeletedAt ?? null,
+          parentDomains: ssoOrganization.parentDomains ?? [],
+          parentParentOrganizationId: ssoOrganization.parentParentOrganizationId ?? null,
+          workosOrganizationId: ssoOrganization.workosOrganizationId ?? null,
+          parentWorkosOrganizationId: ssoOrganization.parentWorkosOrganizationId ?? null,
+        },
+        amr: credential.amr,
+        ...(credential.tokenOrganizationId !== undefined && {
+          tokenOrganizationId: credential.tokenOrganizationId,
+        }),
+        ...(credential.ssoOrganizationId !== undefined && {
+          ssoOrganizationId: credential.ssoOrganizationId,
+        }),
+      }));
+    if (!admitted) {
+      if (denial !== undefined) denial.code = 'sso_required';
+      return { denied: failure(403, 'sso_required', 'Single sign-on is required') };
+    }
   }
   return readPolicy
     ? { localSessionSync: normalizeLocalSessionSyncPolicy(user.localSessionSyncPolicy) }

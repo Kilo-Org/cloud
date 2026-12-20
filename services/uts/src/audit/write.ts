@@ -4,7 +4,7 @@ import type { UtsDb } from '../db/client';
 import { auditEvents } from '../db/schema';
 import { base64url, sha256 } from '../token/credentials';
 
-type AuditWrite = {
+export type AuditWrite = {
   environment: string;
   type: string;
   classUid: number;
@@ -58,14 +58,14 @@ function stripNullsValue(value: unknown, applyToJSON: boolean): unknown {
   return result;
 }
 
-type AuditInsertRow = {
+export type AuditInsertRow = {
   eventId: string;
   type: string;
   accountId: string | null;
   event: string;
 };
 
-function auditInsertRow(eventId: string, input: AuditWrite, time: string): AuditInsertRow {
+export function auditInsertRow(eventId: string, input: AuditWrite, time: string): AuditInsertRow {
   const envelope = {
     specversion: '1.0',
     id: eventId,

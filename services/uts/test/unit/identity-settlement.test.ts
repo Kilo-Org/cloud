@@ -99,18 +99,28 @@ const sessionInput: {
 };
 
 describe('openBrowserSession', () => {
-  it('checks revocation and inserts the session in one statement', async () => {
+  it('creates the session and its history, pruning, and audit in one statement', async () => {
     const { db, queries } = fakeDb();
 
     const session = await openBrowserSession(db, sessionInput, ACCOUNT, 'email_code', {});
 
     expect(session.id).toBe(SESSION);
-    const create = queries[0];
-    expect(create.text).toMatch(/insert into\s+(?:"uts"\.)?"browser_sessions"/i);
-    expect(create.text).toMatch(/from\s+(?:"uts"\.)?"accounts"\s+as a/i);
-    expect(create.text).toMatch(/not exists/i);
-    expect(create.text).toMatch(/from\s+(?:"uts"\.)?"revocations"\s+as r/i);
-    expect(create.text).toMatch(/revoked_before/i);
+    expect(queries).toHaveLength(1);
+    const create = queries[0].text;
+    expect(create).toMatch(/with inserted_session as/i);
+    expect(create).toMatch(/insert into\s+(?:"uts"\.)?"browser_sessions"/i);
+    expect(create).toMatch(/from\s+(?:"uts"\.)?"accounts"\s+as a/i);
+    expect(create).toMatch(/not exists/i);
+    expect(create).toMatch(/from\s+(?:"uts"\.)?"revocations"\s+as r/i);
+    expect(create).toMatch(/revoked_before/i);
+    expect(create).toMatch(/baseline as/i);
+    expect(create).toMatch(/known_network as/i);
+    expect(create).toMatch(/new_notice as/i);
+    expect(create).toMatch(/inserted_sign_in as/i);
+    expect(create).toMatch(/pruned_sign_ins as/i);
+    expect(create).toMatch(/inserted_audit as/i);
+    expect(create).toMatch(/offset 49/i);
+    expect(create).toMatch(/jsonb_set\([^)]*'\{data,attributes,sessionId\}'/i);
     expect(queries.some(query => /subject_cutoff/i.test(query.text))).toBe(false);
     expect(
       queries.some(
@@ -120,15 +130,24 @@ describe('openBrowserSession', () => {
     ).toBe(false);
   });
 
-  it('refuses retryably without inserting a session when the account is revoked', async () => {
+  it('gates every data-modifying CTE on inserted_session when the account is revoked', async () => {
     const { db, queries } = fakeDb({ session: null });
 
     await expect(
       openBrowserSession(db, sessionInput, ACCOUNT, 'email_code', {})
     ).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
     expect(queries).toHaveLength(1);
-    expect(queries[0].text).toMatch(/insert into\s+(?:"uts"\.)?"browser_sessions"/i);
-    expect(queries[0].text).toMatch(/not exists/i);
+    const create = queries[0].text;
+    expect(create).toMatch(/insert into\s+(?:"uts"\.)?"browser_sessions"/i);
+    expect(create).toMatch(/not exists/i);
+    expect(create).toMatch(/known_network as \([\s\S]*?cross join inserted_session/i);
+    expect(create).toMatch(/new_notice as \([\s\S]*?exists \(select 1 from inserted_session\)/i);
+    expect(create).toMatch(/inserted_sign_in as \([\s\S]*?cross join inserted_session/i);
+    expect(create).toMatch(
+      /pruned_sign_ins as \([\s\S]*?exists \(select 1 from inserted_session\)/i
+    );
+    expect(create).toMatch(/inserted_audit as \([\s\S]*?from inserted_session/i);
+    expect(create).not.toMatch(/touched_method/i);
   });
 });
 
@@ -151,43 +170,38 @@ describe('signInWithMethod', () => {
       null
     );
 
-  it('locks accounts then methods and reads the settlement fields in one SELECT', async () => {
+  it('locks accounts then methods and settles in one consolidated CTE statement', async () => {
     const { db, queries } = fakeDb({ settled: settledRow({ touchLastUsedAt: false }) });
 
     await expect(settle(db)).resolves.toMatchObject({ outcome: 'signed_in' });
 
-    const locked = queries.filter(query => /for no key update/i.test(query.text));
-    expect(locked).toHaveLength(1);
-    expect(locked[0].text).toMatch(
+    expect(queries).toHaveLength(2);
+    const locked = queries[0];
+    expect(locked.text).toMatch(/for no key update/i);
+    expect(locked.text).toMatch(
       /from\s+(?:"uts"\.)?"accounts"\s+inner join\s+(?:"uts"\.)?"sign_in_methods"/i
     );
-    expect(locked[0].text).toMatch(/for no key update/i);
-    const lockedIndex = queries.findIndex(query => /for no key update/i.test(query.text));
-    const createIndex = queries.findIndex(query =>
-      /insert into\s+(?:"uts"\.)?"browser_sessions"/i.test(query.text)
-    );
-    expect(lockedIndex).toBe(0);
-    expect(createIndex).toBe(1);
-    expect(queries.some(query => /update\s+(?:"uts"\.)?"sign_in_methods"/i.test(query.text))).toBe(
-      false
-    );
+    expect(queries[1].text).toMatch(/with inserted_session as/i);
+    expect(queries[1].text).toMatch(/insert into\s+(?:"uts"\.)?"browser_sessions"/i);
+    expect(queries[1].text).not.toMatch(/touched_method/i);
+    expect(queries.some(query => /^\s*update\b/i.test(query.text))).toBe(false);
   });
 
-  it('updates last_used_at when the locked method row is null or older than an hour', async () => {
+  it('folds last_used_at refresh into the consolidated sign-in statement', async () => {
     const { db, queries } = fakeDb({ settled: settledRow({ touchLastUsedAt: true }) });
 
     await expect(settle(db)).resolves.toMatchObject({ outcome: 'signed_in' });
 
-    const updateIndex = queries.findIndex(query =>
-      /update\s+(?:"uts"\.)?"sign_in_methods"/i.test(query.text)
+    expect(queries).toHaveLength(2);
+    const settledQuery = queries[1];
+    expect(settledQuery.text).toMatch(/touched_method as/i);
+    expect(settledQuery.text).toMatch(/update\s+(?:"uts"\.)?"sign_in_methods"/i);
+    expect(settledQuery.text).toMatch(/set "last_used_at" = now\(\)/i);
+    expect(settledQuery.text).toMatch(
+      /touched_method as \([\s\S]*?exists \(select 1 from inserted_session\)/i
     );
-    const createIndex = queries.findIndex(query =>
-      /insert into\s+(?:"uts"\.)?"browser_sessions"/i.test(query.text)
-    );
-    expect(updateIndex).toBeGreaterThan(-1);
-    expect(updateIndex).toBeLessThan(createIndex);
-    expect(queries[updateIndex].text).toMatch(/set "last_used_at" = now\(\)/i);
-    expect(queries[updateIndex].values).toEqual([METHOD]);
+    expect(settledQuery.values).toContain(METHOD);
+    expect(queries.some(query => /^\s*update\b/i.test(query.text))).toBe(false);
   });
 
   it('refuses an account reset replayed after recovery as link_required', async () => {

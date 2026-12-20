@@ -3,6 +3,7 @@ import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import {
   accounts,
+  auditEvents,
   browserSessions,
   emailCodes,
   passkeyCredentials,
@@ -10,7 +11,8 @@ import {
   signInMethods,
   signInPendingSignups,
 } from '../db/schema';
-import { recordBrowserSignIn } from '../notices/sign-in';
+import { auditInsertRow } from '../audit/write';
+import { browserSignInHistoryCtes } from '../notices/sign-in';
 import type { OrgAuthority, SsoAuthority } from '../sso-authority/ports';
 import { proofMatches, ssoAuthorityForDomain } from '../sso-authority/ports';
 import { mailboxDomain } from '../subjects/credential-authority';
@@ -19,8 +21,6 @@ import type { AccountRefusal, SignedIn } from './providers/store';
 import type { AuthMethod, NetworkContext } from './store';
 import { claimAccountDeniedAudit } from './rate-store';
 import { writeSignInAudit, writeSignInNotice } from './store-effects';
-
-const now = sql<string>`now()`;
 
 type Method = typeof signInMethods.$inferInsert;
 type Provider = Method['provider'];
@@ -265,47 +265,47 @@ export async function accountSignInDenied(
   }
 }
 
+export type BrowserSessionOptions = { touchMethodId?: string };
+
 export async function openBrowserSession(
   tx: UtsDb,
   input: SessionInput,
   accountId: string,
   method: AuthMethod,
-  attributes: Record<string, unknown>
+  attributes: Record<string, unknown>,
+  options: BrowserSessionOptions = {}
 ) {
   const b = browserSessions;
   const { userAgent, clientIp, asn, country, city } = input.network;
   const tokenHash = bytes(input.sessionTokenHash);
   const providerSession = input.providerSession;
-  // Every caller holds `lockAccount`, so this insert sees a revocation that committed while the
-  // sign-in waited. Its `revoked_before` is later than this transaction's `now()`, the new
-  // session's `auth_time`, so the session would be born revoked: no row is inserted and the
-  // caller retries in a fresh transaction. Checking the account directly avoids a self-anti-join
-  // and a second round trip under the lock.
-  const { rows } = await tx.execute<{ id: string; auth_time: Date }>(sql`
-    insert into ${b} (${col(b.accountId)}, ${col(b.tokenHash)}, ${col(b.authTime)}, ${col(b.amr)},
-      ${col(b.idleExpiresAt)}, ${col(b.expiresAt)}, ${col(b.userAgent)}, ${col(b.clientIp)},
-      ${col(b.asn)}, ${col(b.country)}, ${col(b.city)}, ${col(b.providerIssuer)},
-      ${col(b.providerClientId)}, ${col(b.providerSid)})
-    select ${accountId}, ${tokenHash}, now(), array[${method}::uts.auth_method],
-      now() + ${browserSessionIdleInterval}, now() + ${browserSessionAbsoluteInterval}, ${userAgent}, ${clientIp}, ${asn}, ${country}, ${city},
-      ${providerSession?.issuer ?? null}, ${providerSession?.clientId ?? null}, ${providerSession?.sid ?? null}
-    from ${accounts} as a
-    where a.${col(accounts.id)} = ${accountId}
-      and (a.${col(accounts.revokedBefore)} is null or a.${col(accounts.revokedBefore)} < now())
-      and not exists (
-        select 1 from ${revocations} as r
-        where r.${col(revocations.kind)} = 'subject'
-          and r.${col(revocations.subjectId)} = a.${col(accounts.id)}
-          and r.${col(revocations.revokedBefore)} >= now()
-      )
-    returning ${b.id}, ${b.authTime}
-  `);
-  if (rows[0] === undefined) throw authorityUnavailable();
-  await recordBrowserSignIn(tx, {
-    id: rows[0].id,
+  const auditRow = auditInsertRow(
+    crypto.randomUUID(),
+    {
+      environment: input.environment,
+      type: 'ai.kilo.uts.session.created',
+      classUid: 3002,
+      activityId: 1,
+      outcome: 'success',
+      outcomeDetail: null,
+      accountId,
+      attributes: { method, sessionKind: 'browser', country, asn, ...attributes },
+    },
+    new Date().toISOString()
+  );
+  const touchedMethod =
+    options.touchMethodId === undefined
+      ? sql``
+      : sql`,
+    touched_method AS (
+      update ${signInMethods}
+      set ${col(signInMethods.lastUsedAt)} = now()
+      where ${col(signInMethods.id)} = ${options.touchMethodId}
+        and exists (select 1 from inserted_session)
+      returning 1
+    )`;
+  const history = browserSignInHistoryCtes({
     accountId,
-    tokenHash,
-    deviceKeyHash: null,
     amr: [method],
     userAgent,
     clientIp,
@@ -313,17 +313,44 @@ export async function openBrowserSession(
     country,
     city,
   });
-  await writeSignInAudit(
-    tx,
-    input.environment,
-    'ai.kilo.uts.session.created',
-    3002,
-    1,
-    'success',
-    null,
-    accountId,
-    { method, sessionKind: 'browser', sessionId: rows[0].id, country, asn, ...attributes }
-  );
+  // Every caller holds `lockAccount`, so this insert sees a revocation that committed while the
+  // sign-in waited. Its `revoked_before` is later than this transaction's `now()`, the new
+  // session's `auth_time`, so the session would be born revoked: no row is inserted, every
+  // chained data-modifying CTE is gated on `inserted_session` and writes nothing, and the caller
+  // retries in a fresh transaction. Checking the account directly avoids a self-anti-join and a
+  // second round trip under the lock.
+  const { rows } = await tx.execute<{ id: string; auth_time: Date }>(sql`
+    with inserted_session as (
+      insert into ${b} (${col(b.accountId)}, ${col(b.tokenHash)}, ${col(b.authTime)}, ${col(b.amr)},
+        ${col(b.idleExpiresAt)}, ${col(b.expiresAt)}, ${col(b.userAgent)}, ${col(b.clientIp)},
+        ${col(b.asn)}, ${col(b.country)}, ${col(b.city)}, ${col(b.providerIssuer)},
+        ${col(b.providerClientId)}, ${col(b.providerSid)})
+      select ${accountId}, ${tokenHash}, now(), array[${method}::uts.auth_method],
+        now() + ${browserSessionIdleInterval}, now() + ${browserSessionAbsoluteInterval}, ${userAgent}, ${clientIp}, ${asn}, ${country}, ${city},
+        ${providerSession?.issuer ?? null}, ${providerSession?.clientId ?? null}, ${providerSession?.sid ?? null}
+      from ${accounts} as a
+      where a.${col(accounts.id)} = ${accountId}
+        and (a.${col(accounts.revokedBefore)} is null or a.${col(accounts.revokedBefore)} < now())
+        and not exists (
+          select 1 from ${revocations} as r
+          where r.${col(revocations.kind)} = 'subject'
+            and r.${col(revocations.subjectId)} = a.${col(accounts.id)}
+            and r.${col(revocations.revokedBefore)} >= now()
+        )
+      returning ${b.id}, ${b.authTime}
+    )${touchedMethod},
+    ${history},
+    inserted_audit AS (
+      INSERT INTO ${auditEvents} (event_id, event_type, account_id, event)
+      SELECT ${auditRow.eventId}, ${auditRow.type}, ${auditRow.accountId},
+        jsonb_set(${auditRow.event}::jsonb, '{data,attributes,sessionId}',
+          to_jsonb(inserted_session.id))
+      FROM inserted_session
+      RETURNING 1
+    )
+    select id, auth_time from inserted_session
+  `);
+  if (rows[0] === undefined) throw authorityUnavailable();
   return { id: rows[0].id, authTime: new Date(rows[0].auth_time) };
 }
 
@@ -469,17 +496,21 @@ export async function signInWithMethod(
     await accountSignInDenied(tx, environment, accountId, 'sso_required', attributes);
     return { outcome: 'sso_required' };
   }
-  if (known.touchLastUsedAt) {
-    await tx.update(m).set({ lastUsedAt: now }).where(eq(m.id, known.id));
-  }
   const accountCreated = false;
   const methodLinked = false;
-  const session = await openBrowserSession(tx, input, accountId, method, {
-    provider: identity.provider,
-    accountCreated,
-    methodLinked,
-    ...(membership?.kind === 'invited' ? { restorationInvite: true } : {}),
-  });
+  const session = await openBrowserSession(
+    tx,
+    input,
+    accountId,
+    method,
+    {
+      provider: identity.provider,
+      accountCreated,
+      methodLinked,
+      ...(membership?.kind === 'invited' ? { restorationInvite: true } : {}),
+    },
+    known.touchLastUsedAt ? { touchMethodId: known.id } : {}
+  );
 
   return {
     outcome: 'signed_in',

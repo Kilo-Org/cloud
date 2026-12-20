@@ -232,6 +232,34 @@ describe('credential-free settleStoredProjectTokens', () => {
     expect(store.updates).toBe(0);
   });
 
+  it('keeps a project with both a legacy entry and a retained handle outstanding', async () => {
+    setup({
+      metadata: {
+        gitlab_instance_url: 'https://gitlab.com',
+        project_tokens: {
+          '42': { token: 'glpat-fixture01' },
+        },
+        unrevoked_project_token_ids: {
+          '42': [{ tokenId: 955, instanceUrl: 'https://gitlab.com' }],
+        },
+      },
+    });
+
+    await expect(
+      settleStoredProjectTokens(createIntegration(store.metadata), undefined)
+    ).resolves.toEqual({
+      revoked: 0,
+      scrubbed: 0,
+      retained: 1,
+      unattempted: 1,
+      blocking: [{ projectId: '42', reason: 'no_credential' }],
+    });
+
+    expect(mockTransaction).not.toHaveBeenCalled();
+    expect(store.updates).toBe(0);
+    expect(store.metadata.project_tokens).toEqual({ '42': { token: 'glpat-fixture01' } });
+  });
+
   it('returns null when the bulk credential load fails', async () => {
     setup({
       metadata: {

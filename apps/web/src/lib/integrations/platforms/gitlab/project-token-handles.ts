@@ -442,10 +442,10 @@ export function hasStoredProjectTokenHandle(
 }
 
 /**
- * Drops one stored project token entry that exists and names no revocable
- * token id, which a provider call cannot settle. Returns true when it dropped
- * one, and false when the project still has a handle or has none. Needs no
- * provider credential.
+ * True when the project has a legacy metadata entry that names no revocable
+ * token id and no other stored handle, so a provider call cannot settle it and
+ * dropping the entry settles the project. False when the project still has a
+ * handle or has none.
  */
 export function isUnrevokableProjectTokenEntry(
   integration: Pick<PlatformIntegration, 'metadata'>,
@@ -455,7 +455,8 @@ export function isUnrevokableProjectTokenEntry(
   return (
     storedCredential === null &&
     readLegacyProjectTokenId(integration.metadata, projectId) === null &&
-    hasLegacyProjectTokenEntry(integration.metadata, projectId)
+    hasLegacyProjectTokenEntry(integration.metadata, projectId) &&
+    readUnrevokedProjectTokenHandles(integration.metadata, projectId).length === 0
   );
 }
 

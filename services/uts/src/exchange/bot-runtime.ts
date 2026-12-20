@@ -730,28 +730,6 @@ export async function issueBotRuntimeRenewal(
   return { status: 'issued', now, link, row };
 }
 
-/** Releases the read store before validating, then issues the token on a fresh store scope. */
-export async function renewBotRuntimeStore(
-  runtime: BotRuntime,
-  id: string,
-  pepper: PepperProof,
-  clock: () => number,
-  store?: IdentityStore
-): Promise<BotRuntimeRenewal> {
-  if (store !== undefined) {
-    const link = await readBotRuntimeRenewalLink(runtime, id, store);
-    return issueBotRuntimeRenewal(runtime, id, pepper, clock, link, store);
-  }
-  if (runtime.store.withStore === undefined) {
-    const link = await readBotRuntimeRenewalLink(runtime, id);
-    return issueBotRuntimeRenewal(runtime, id, pepper, clock, link);
-  }
-  const link = await runtime.store.withStore(shared =>
-    readBotRuntimeRenewalLink(runtime, id, shared)
-  );
-  return issueBotRuntimeRenewal(runtime, id, pepper, clock, link);
-}
-
 export async function botRuntimeRenewalResponse(
   runtime: BotRuntime,
   id: string,
@@ -761,21 +739,6 @@ export async function botRuntimeRenewalResponse(
   if (renewal.status === 'invalid_grant') return invalidGrant();
   if (renewal.status === 'unavailable') return temporarilyUnavailable();
   return issuedTokenResponse(runtime, id, renewal.now, clock, false, renewal.link, renewal.row);
-}
-
-export async function renewBotRuntime(
-  runtime: BotRuntime,
-  id: string,
-  pepper: PepperProof,
-  clock: () => number,
-  store?: IdentityStore
-) {
-  return botRuntimeRenewalResponse(
-    runtime,
-    id,
-    clock,
-    await renewBotRuntimeStore(runtime, id, pepper, clock, store)
-  );
 }
 
 export async function issueBotRuntime(

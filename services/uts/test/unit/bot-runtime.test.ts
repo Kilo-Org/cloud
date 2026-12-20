@@ -21,7 +21,9 @@ import type { SignerAccess } from '../../src/token/mint';
 import { newExchangeWindows } from '../../src/exchange/limits';
 import {
   botRuntimeDelegations,
+  botRuntimeRenewalResponse,
   issueBotRuntime,
+  issueBotRuntimeRenewal,
   type BotRuntime,
 } from '../../src/exchange/bot-runtime';
 
@@ -574,5 +576,58 @@ describe('issueBotRuntime', () => {
       })
     );
     expect(issue).not.toHaveBeenCalled();
+  });
+});
+
+describe('bot runtime renewal', () => {
+  it('issues and signs a renewed bot token', async () => {
+    const id = randomUUID();
+    const link = BotRuntimeLinkSchema.parse({
+      grantId: randomUUID(),
+      subject: 'account-1',
+      organizationId: null,
+      purpose: 'slack-bot',
+      target: `installation:${randomUUID()}`,
+    });
+    const now = 1_800_000_000;
+    const issue = vi.fn(async () => ({
+      outcome: 'issued' as const,
+      grant_id: link.grantId,
+      subject: link.subject,
+      organization_id: link.organizationId,
+      purpose: link.purpose,
+      token_id: randomUUID(),
+      lifetime_seconds: 300,
+    }));
+    const sign = vi.fn<SignerAccess>(async (_grantId, claims) => ({
+      status: 'signed',
+      tokens: claims.map(() => 'renewed-token'),
+    }));
+    const runtime: BotRuntime = {
+      config: { environment, endpoints: { issuer } } as UtsConfig,
+      store: {
+        register: vi.fn(),
+        read: vi.fn(),
+        issue,
+        revoke: vi.fn(),
+      },
+      validateLink: vi.fn(async () => 'valid'),
+      publish: vi.fn(async () => 'published'),
+      sign,
+    };
+
+    const renewal = await issueBotRuntimeRenewal(runtime, id, pepper, () => now * 1000, link);
+    const response = await botRuntimeRenewalResponse(runtime, id, () => now * 1000, renewal);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Pragma')).toBe('no-cache');
+    expect(await response.json()).toMatchObject({
+      access_token: 'renewed-token',
+      token_type: 'Bearer',
+      expires_in: 300,
+      scope: KILO_GATEWAY_INFERENCE_SCOPE,
+    });
+    expect(issue).toHaveBeenCalledOnce();
+    expect(sign).toHaveBeenCalledOnce();
   });
 });

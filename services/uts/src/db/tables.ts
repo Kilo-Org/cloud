@@ -1081,6 +1081,12 @@ export const emailCodes = uts.table(
     index('email_codes_lookup_idx')
       .using('btree', table.emailHash, table.purpose, table.createdAt)
       .where(sql`(status = 'pending'::uts.email_code_status)`),
+    index('email_codes_email_hash_purpose_created_idx').using(
+      'btree',
+      table.emailHash,
+      table.purpose,
+      table.createdAt.desc().nullsFirst()
+    ),
     index('email_codes_open_sign_in_email_idx')
       .using('btree', table.email)
       .where(

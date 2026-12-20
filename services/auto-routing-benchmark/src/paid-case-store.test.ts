@@ -3456,6 +3456,109 @@ describe('request lifecycle', () => {
     );
     expect(await readPaidBenchmarkRequest(db, 'request-again')).toBeNull();
   });
+
+  it('bounds unstarted quotes per pool and per owner', async () => {
+    const at = Date.now();
+    const addQuote = (id: string, routerId: string, now: number) =>
+      createPaidBenchmarkQuote(db, {
+        id,
+        owner: alice,
+        router: 'efficient',
+        routerId,
+        poolVersion: 'v1',
+        engineIdentity: ENGINE,
+        context: '{}',
+        plan: '{}',
+        estimateMicrodollars: 100,
+        maximumMicrodollars: 100,
+        planCases: 0,
+        expiresAt: new Date(now + 600_000).toISOString(),
+        now,
+      });
+
+    // Same-pool quotes share one timestamp: the new quote is still preserved and only the
+    // newest other unstarted quote survives.
+    for (const id of ['pool-z0', 'pool-z1', 'pool-z2', 'pool-z3'])
+      await addQuote(id, 'router-pool', at);
+    await addQuote('pool-a-new', 'router-pool', at);
+    const poolIds = (
+      sqlite.prepare('SELECT id FROM paid_benchmark_quotes ORDER BY id').all() as { id: string }[]
+    ).map(row => row.id);
+    expect(poolIds).toEqual(['pool-a-new', 'pool-z3']);
+
+    // Across distinct pools, one owner retains only its ten newest unstarted quotes.
+    for (let index = 0; index < 12; index += 1)
+      await addQuote(
+        `owner-${String(index).padStart(2, '0')}`,
+        `router-${index}`,
+        at + 1_000 + index * 1_000
+      );
+    const ownerIds = (
+      sqlite.prepare('SELECT id FROM paid_benchmark_quotes ORDER BY id').all() as { id: string }[]
+    ).map(row => row.id);
+    expect(ownerIds).toEqual(
+      Array.from({ length: 10 }, (_, index) => `owner-${String(index + 2).padStart(2, '0')}`)
+    );
+  });
+
+  it('preserves started quotes while pruning or reaping expired unstarted quotes', async () => {
+    const now = Date.now();
+    const addQuote = (id: string, owner: PaidCreditOwner, routerId: string, at: number) =>
+      createPaidBenchmarkQuote(db, {
+        id,
+        owner,
+        router: 'efficient',
+        routerId,
+        poolVersion: 'v1',
+        engineIdentity: ENGINE,
+        context: '{}',
+        plan: '{}',
+        estimateMicrodollars: 100,
+        maximumMicrodollars: 100,
+        planCases: 0,
+        expiresAt: new Date(at + 600_000).toISOString(),
+        now: at,
+      });
+
+    await addQuote('quote-started', alice, 'router-pool', now);
+    await db.batch(
+      startPaidBenchmarkRequestStatements(db, {
+        quoteId: 'quote-started',
+        requestId: 'request-started',
+        actorUserId: 'actor-1',
+        now,
+      })
+    );
+    await addQuote('quote-expired-alice', alice, 'router-expired', now);
+    await addQuote('quote-live-alice', alice, 'router-live', now);
+    await addQuote('quote-expired-bob', bob, 'router-bob', now);
+    const expired = new Date(now - 1_000).toISOString();
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_quotes SET expires_at = ?
+        WHERE id IN ('quote-started', 'quote-expired-alice', 'quote-expired-bob')`
+      )
+      .run(expired);
+
+    for (let index = 0; index < 4; index += 1)
+      await addQuote(`quote-new-${index}`, alice, 'router-pool', now + 1_000 + index);
+
+    const ids = (
+      sqlite.prepare('SELECT id FROM paid_benchmark_quotes ORDER BY id').all() as { id: string }[]
+    ).map(row => row.id);
+    expect(ids).toEqual([
+      'quote-expired-bob',
+      'quote-live-alice',
+      'quote-new-2',
+      'quote-new-3',
+      'quote-started',
+    ]);
+    expect(
+      sqlite
+        .prepare('SELECT started_request_id FROM paid_benchmark_quotes WHERE id = ?')
+        .get('quote-started')
+    ).toEqual({ started_request_id: 'request-started' });
+  });
 });
 
 describe('progress', () => {

@@ -1,5 +1,7 @@
 import { stsBrokerProof } from './secrets.js';
 import { STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION } from '@kilocode/sts-contracts';
+import { cloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
+import { CONTROL_PLANE_SESSION_PREFIX } from '@kilocode/session-ingest-contracts';
 import { TRPCError } from '@trpc/server';
 import { decodeJwt } from 'jose';
 import { z } from 'zod';
@@ -80,7 +82,7 @@ export type BotWorkGrant = {
   token: string;
   launch?: { sessionId: z.infer<typeof BOT_SESSION_ID>; deadline: number };
 };
-export const BOT_SESSION_ID = z.templateLiteral(['workspace_', z.uuid()]);
+export const BOT_SESSION_ID = cloudAgentSessionIdSchema;
 export const botReservationSchema = z.strictObject({
   binding: z.union([grantBindingSchema, AutomationRuntimeSourceSchema]),
   sessionId: BOT_SESSION_ID,
@@ -209,7 +211,9 @@ export async function verifyBotWorkGrant(
   return {
     ...(launch && {
       launch: {
-        sessionId: BOT_SESSION_ID.parse(`workspace_${launch.data.jti.toLowerCase()}`),
+        sessionId: BOT_SESSION_ID.parse(
+          `${CONTROL_PLANE_SESSION_PREFIX}${launch.data.jti.toLowerCase()}`
+        ),
         deadline: launch.data.iat + runtimeAuthorizationMaximumLifetimeMs(workerAudience) / 1000,
       },
     }),
@@ -418,7 +422,7 @@ const runtimeClaimsSchema = z.object({
 });
 
 function botDelegationId(sessionId: BotReservation['sessionId']): string {
-  return sessionId.slice('workspace_'.length);
+  return sessionId.slice(CONTROL_PLANE_SESSION_PREFIX.length);
 }
 
 export async function registerDiscordRunStream(env: Env, reservation: BotReservation) {

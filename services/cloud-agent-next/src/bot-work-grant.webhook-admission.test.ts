@@ -1,8 +1,9 @@
 import { STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION } from '@kilocode/sts-contracts';
+import { cloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import { WEB_PRODUCTION_ORIGINS } from '@kilocode/worker-utils/web-internal-credential';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from './types.js';
-import { authorizeBotSession, type BotGrantBinding } from './bot-work-grant.js';
+import { BOT_SESSION_ID, authorizeBotSession, type BotGrantBinding } from './bot-work-grant.js';
 
 const readStsToken = vi.hoisted(() => vi.fn());
 vi.mock(import('@kilocode/worker-utils/sts-sender'), async importOriginal => ({
@@ -46,6 +47,12 @@ function productionEnv(authorizeDispatch: unknown) {
 
 beforeEach(() => readStsToken.mockReset());
 afterEach(() => vi.unstubAllGlobals());
+
+describe('bot session id contract', () => {
+  it('reuses the canonical cloud agent session id schema', () => {
+    expect(BOT_SESSION_ID).toBe(cloudAgentSessionIdSchema);
+  });
+});
 
 describe('webhook runtime admission sender', () => {
   it('passes the minted STS token to authorizeDispatch', async () => {

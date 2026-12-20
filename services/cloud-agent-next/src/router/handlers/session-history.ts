@@ -1,5 +1,5 @@
 import { TRPCError } from '@trpc/server';
-import { z } from 'zod';
+import { cloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import { cloudAgentManagedProcedure, cloudAgentSessionHistoryHydrateProcedure } from '../auth.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
@@ -30,7 +30,7 @@ function historyTenant(ctx: TRPCContext, requestedOrganizationId: string | undef
 export const getSessionMessagesPage = cloudAgentSessionHistoryHydrateProcedure
   .input(
     sessionHistoryPageInputSchema.omit({ expectedRootKiloSessionId: true }).extend({
-      sessionId: z.templateLiteral(['workspace_', z.uuid()]),
+      sessionId: cloudAgentSessionIdSchema,
       organizationId: canonicalOrganizationIdSchema.optional(),
     })
   )
@@ -102,7 +102,7 @@ export const getSessionMessagesPage = cloudAgentSessionHistoryHydrateProcedure
 export const getSessionToolPartDetail = cloudAgentManagedProcedure
   .input(
     toolPartDetailInputSchema.omit({ expectedRootKiloSessionId: true }).extend({
-      sessionId: z.templateLiteral(['workspace_', z.uuid()]),
+      sessionId: cloudAgentSessionIdSchema,
       organizationId: canonicalOrganizationIdSchema.optional(),
     })
   )

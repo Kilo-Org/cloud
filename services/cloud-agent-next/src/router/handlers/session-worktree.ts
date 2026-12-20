@@ -14,7 +14,9 @@ import {
 import {
   cloudAgentWorktreeProvider,
   clientKiloSessionIdSchema,
+  cloudAgentSessionIdSchema,
   cloudAgentWorktreeIdSchema,
+  CONTROL_PLANE_SESSION_PREFIX,
   sessionIdSchema as kiloSessionIdSchema,
   WORKSPACE_DELETING,
   WORKSPACE_IDENTITY_CONFLICT,
@@ -88,12 +90,10 @@ import {
   sameOrganizationId,
 } from '../../shared/organization-id.js';
 
-const workspaceSessionIdSchema = z.templateLiteral(['workspace_', z.uuid()]);
-
 export const CreateWorktreeChatInput = z
   .object({
     sourceKiloSessionId: kiloSessionIdSchema,
-    sourceCloudAgentSessionId: workspaceSessionIdSchema,
+    sourceCloudAgentSessionId: cloudAgentSessionIdSchema,
     operationKey: z.uuid(),
     /** Client-proposed id, so the client can show the chat before this call returns. */
     kiloSessionId: clientKiloSessionIdSchema.optional(),
@@ -104,7 +104,7 @@ export const CreateWorktreeChatInput = z
 
 export const CreateWorktreeChatOutput = z
   .object({
-    cloudAgentSessionId: workspaceSessionIdSchema,
+    cloudAgentSessionId: cloudAgentSessionIdSchema,
     kiloSessionId: kiloSessionIdSchema,
     worktreeId: cloudAgentWorktreeIdSchema,
     replayed: z.boolean().optional(),
@@ -145,7 +145,7 @@ export const CreateHostedWorkspaceSessionInput = z
 export const CreateHostedWorkspaceSessionOutput = z
   .object({
     workspaceId: cloudAgentWorktreeIdSchema,
-    cloudAgentSessionId: workspaceSessionIdSchema,
+    cloudAgentSessionId: cloudAgentSessionIdSchema,
     kiloSessionId: kiloSessionIdSchema,
     messageId: MessageIdSchema,
     replayed: z.boolean().optional(),
@@ -155,13 +155,13 @@ export const CreateHostedWorkspaceSessionOutput = z
 const ownershipRowSchema = z
   .object({
     kiloSessionId: kiloSessionIdSchema,
-    cloudAgentSessionId: workspaceSessionIdSchema,
+    cloudAgentSessionId: cloudAgentSessionIdSchema,
     userId: z.string().min(1),
     organizationId: z.uuid().nullable(),
     worktreeId: cloudAgentWorktreeIdSchema.nullable(),
     createdOnPlatform: z.string().min(1),
     parentSessionId: z.string().nullable(),
-    cloudAgentSessionScopeId: workspaceSessionIdSchema.nullable(),
+    cloudAgentSessionScopeId: cloudAgentSessionIdSchema.nullable(),
     gitUrl: z.string().nullable(),
     gitBranch: z.string().nullable().optional(),
     profileId: z.uuid().nullable().optional(),
@@ -1893,7 +1893,7 @@ const createWorktreeChatHandler = cloudAgentManagedProcedure
           const hex = await sha256Hex(
             `child-chat:${ctx.userId}:${authority.parentSessionId}:${input.operationKey}`
           );
-          const chatSessionId = `workspace_${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+          const chatSessionId = `${CONTROL_PLANE_SESSION_PREFIX}${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
           const runtimeAuthorization = await getWorkspaceStub(
             ctx.env,
             ctx.userId,

@@ -1,5 +1,5 @@
 import { TRPCError } from '@trpc/server';
-import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
+import * as contracts from '@kilocode/session-ingest-contracts';
 import { PARENT_WORKSPACE_CALLBACK_URL } from '@kilocode/worker-utils/cloud-agent-authority';
 import {
   formatChildQuestionCallbackPrompt,
@@ -44,7 +44,7 @@ export async function callbackWorkspaceSessionIds(
   ]);
   return {
     operationKey: uuidFromHex(operationHex),
-    siblingSessionId: `workspace_${uuidFromHex(sessionHex)}`,
+    siblingSessionId: `${contracts.CONTROL_PLANE_SESSION_PREFIX}${uuidFromHex(sessionHex)}`,
   };
 }
 
@@ -70,7 +70,7 @@ export async function deliverParentWorkspaceCallback(
     job.target.url !== PARENT_WORKSPACE_CALLBACK_URL ||
     !source?.userId ||
     !isCanonicalMessageId(source.messageId) ||
-    !job.payload.cloudAgentSessionId.startsWith('workspace_') ||
+    !contracts.isControlPlaneSessionId(job.payload.cloudAgentSessionId) ||
     (!interaction && job.payload.sessionId !== job.payload.cloudAgentSessionId)
   ) {
     return { type: 'failed', error: 'Invalid parent workspace callback' };
@@ -98,7 +98,7 @@ export async function deliverParentWorkspaceCallback(
       chatSessionId: siblingSessionId,
       expectedOrganizationId: lineage.organizationId,
     });
-    const workspaceId = cloudAgentWorktreeIdSchema.safeParse(delegated.worktreeId).data;
+    const workspaceId = contracts.cloudAgentWorktreeIdSchema.safeParse(delegated.worktreeId).data;
     if (workspaceId === undefined) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Parent workspace callback denied' });
     }

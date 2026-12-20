@@ -16,7 +16,10 @@ import {
 import {
   clientKiloSessionIdSchema,
   managedPersonalSessionDeleteSchema,
+  cloudAgentSessionIdSchema,
   cloudAgentWorktreeIdSchema,
+  CONTROL_PLANE_SESSION_PREFIX,
+  WORKTREE_ID_PREFIX,
   PERSONAL_SESSION_TENANT_CONFLICT,
   SESSION_DELETE_RETRY,
   WORKSPACE_DELETING,
@@ -74,8 +77,7 @@ import {
 const AGENT_MANAGER_ORIGIN = 'agent-manager';
 const DELETE_LEDGER_LEASE_SECONDS = 120;
 
-const workspaceSessionIdSchema = z.templateLiteral(['workspace_', z.uuid()]);
-type HostedWorkspaceSessionId = z.infer<typeof workspaceSessionIdSchema>;
+type HostedWorkspaceSessionId = z.infer<typeof cloudAgentSessionIdSchema>;
 const RequiredProfileInput = ProfileInputSchema.unwrap()
   .extend({ id: z.uuid().describe('Existing Cloud profile to resolve for this workspace') })
   .strict();
@@ -115,7 +117,7 @@ export const CreateHostedWorkspaceInput = z
 export const CreateHostedWorkspaceOutput = z
   .object({
     workspaceId: cloudAgentWorktreeIdSchema,
-    cloudAgentSessionId: workspaceSessionIdSchema,
+    cloudAgentSessionId: cloudAgentSessionIdSchema,
     kiloSessionId: z.string(),
     messageId: MessageIdSchema.optional(),
     replayed: z.boolean().optional(),
@@ -125,7 +127,7 @@ export const CreateHostedWorkspaceOutput = z
 export const DeleteHostedWorkspaceSessionInput = z
   .object({
     workspaceId: cloudAgentWorktreeIdSchema,
-    sessionId: workspaceSessionIdSchema,
+    sessionId: cloudAgentSessionIdSchema,
     operationKey: z.uuid(),
     kiloSessionId: kiloSessionIdSchema.optional(),
   })
@@ -135,7 +137,7 @@ export const DeleteHostedWorkspaceSessionOutput = z
   .object({
     success: z.literal(true),
     workspaceId: cloudAgentWorktreeIdSchema,
-    sessionId: workspaceSessionIdSchema,
+    sessionId: cloudAgentSessionIdSchema,
     cleanup: z.enum(['complete', 'pending']).default('complete'),
   })
   .strict();
@@ -145,7 +147,7 @@ type HostedWorkspaceCreateResult = z.infer<typeof CreateHostedWorkspaceOutput>;
 
 export function workspaceIdForSession(cloudAgentSessionId: string): CloudAgentWorktreeId {
   const parsed = cloudAgentWorktreeIdSchema.safeParse(
-    `worktree_${cloudAgentSessionId.slice('workspace_'.length)}`
+    `${WORKTREE_ID_PREFIX}${cloudAgentSessionId.slice(CONTROL_PLANE_SESSION_PREFIX.length)}`
   );
   if (!parsed.success) {
     throw new TRPCError({
@@ -249,7 +251,7 @@ const createHostedWorkspaceHandler = protectedProcedure
     );
     return {
       workspaceId,
-      cloudAgentSessionId: workspaceSessionIdSchema.parse(registration.cloudAgentSessionId),
+      cloudAgentSessionId: cloudAgentSessionIdSchema.parse(registration.cloudAgentSessionId),
       kiloSessionId: registration.kiloSessionId,
       ...(registration.messageId ? { messageId: registration.messageId } : {}),
       ...(registration.replayed === true ? { replayed: true } : {}),
@@ -265,7 +267,7 @@ type HostedWorkspaceRow = {
 };
 
 const deletionProgressSchema = z.object({
-  cloudAgentSessionId: workspaceSessionIdSchema,
+  cloudAgentSessionId: cloudAgentSessionIdSchema,
   kiloSessionId: kiloSessionIdSchema,
   generation: z.uuid().nullable().optional(),
 });
@@ -768,7 +770,7 @@ export async function deleteSandboxV1Chat(target: {
   if (chat !== null) {
     input = {
       workspaceId: cloudAgentWorktreeIdSchema.parse(chat.worktreeId),
-      sessionId: workspaceSessionIdSchema.parse(chat.cloudAgentSessionId),
+      sessionId: cloudAgentSessionIdSchema.parse(chat.cloudAgentSessionId),
       kiloSessionId: chat.sessionId,
       operationKey,
     };

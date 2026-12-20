@@ -1,5 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { z } from 'zod';
+import { cloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
+import { CONTROL_PLANE_SESSION_PREFIX } from '@kilocode/session-ingest-contracts';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import {
   checkRuntimeAuthorization,
@@ -38,7 +40,6 @@ import {
   workspaceAuthorityUnavailableReason,
   workspacePrincipalSchema,
   workspaceSessionIdForScope,
-  workspaceSessionIdSchema,
   type WorkspaceAuthorityRecord,
   type WorkspaceIdentityRecord,
   type WorkspacePrincipal,
@@ -73,11 +74,9 @@ const CHILD_WORKTREE_PREFIX = 'child_worktree:';
 const CHILD_WORKTREE_INDEX_READY_KEY = 'child_worktree_index_ready';
 export const STACK_TARGET_PROBE_CONCURRENCY = 8;
 
-const childSessionIdSchema = workspaceSessionIdSchema;
-
 /** A session id this Worker allocated; an RPC caller never chooses one. */
 function serverAllocatedSessionId(candidate: string): string {
-  const parsed = childSessionIdSchema.safeParse(candidate);
+  const parsed = cloudAgentSessionIdSchema.safeParse(candidate);
   if (!parsed.success) {
     throw new Error('Cloud Agent delegation requires a server-allocated session id');
   }
@@ -93,7 +92,7 @@ const childEntrySchema = z
   .strict();
 const childRegistrationSchema = z
   .object({
-    cloudAgentSessionId: childSessionIdSchema,
+    cloudAgentSessionId: cloudAgentSessionIdSchema,
     initialMessageId: z.string().min(1).optional(),
     worktreeId: z.string().min(1).optional(),
   })
@@ -167,7 +166,7 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     const name = ctx.id.name ?? '';
-    const workspaceSessionId = workspaceSessionIdSchema.safeParse(sessionIdFromDoName(name));
+    const workspaceSessionId = cloudAgentSessionIdSchema.safeParse(sessionIdFromDoName(name));
     const ownerId = name.slice(0, Math.max(0, name.lastIndexOf(':')));
     this.workspaceSessionId = workspaceSessionId.success ? workspaceSessionId.data : null;
     this.ownerId = workspaceSessionId.success && ownerId.length > 0 ? ownerId : null;
@@ -648,7 +647,7 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
   }
 
   async forgetChild(input: unknown): Promise<{ success: true }> {
-    const childSessionId = childSessionIdSchema.parse(input);
+    const childSessionId = cloudAgentSessionIdSchema.parse(input);
     const key = `${CHILD_PREFIX}${childSessionId}`;
     const keys = [key];
     const entry = childEntrySchema.safeParse(await this.ctx.storage.get(key));
@@ -666,7 +665,7 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
       prefix: CHILD_PREFIX,
       ...(page.cursor === undefined
         ? {}
-        : { startAfter: `${CHILD_PREFIX}workspace_${page.cursor}` }),
+        : { startAfter: `${CHILD_PREFIX}${CONTROL_PLANE_SESSION_PREFIX}${page.cursor}` }),
       limit: page.limit + 1,
     });
     const sessions: WorkspaceChildEntry[] = [];
@@ -686,7 +685,7 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     return {
       sessions: visible,
       ...(entries.size > page.limit && last !== undefined
-        ? { nextCursor: last.cloudAgentSessionId.slice('workspace_'.length) }
+        ? { nextCursor: last.cloudAgentSessionId.slice(CONTROL_PLANE_SESSION_PREFIX.length) }
         : {}),
     };
   }

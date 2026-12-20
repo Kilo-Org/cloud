@@ -7,6 +7,7 @@ import {
   type CloudAgentAuthority,
 } from '@kilocode/worker-utils/cloud-agent-authority';
 import type { RuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization-contract';
+import { cloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import type { SessionMetadata } from './persistence/session-metadata.js';
 import {
   CLOUD_AGENT_MCP_URL as SHARED_CLOUD_AGENT_MCP_URL,
@@ -26,6 +27,7 @@ import {
   workspaceAuthorityScope,
   workspaceAuthorityUnavailableReason,
   workspaceSessionIdForScope,
+  workspaceSessionIdSchema,
   type WorkspaceAuthorityRecord,
 } from './cloud-agent-authority.js';
 
@@ -112,6 +114,10 @@ afterEach(() => {
 });
 
 describe('workspace identity', () => {
+  it('reuses the canonical cloud agent session id schema', () => {
+    expect(workspaceSessionIdSchema).toBe(cloudAgentSessionIdSchema);
+  });
+
   it('names one workspace for every chat in a worktree without electing a chat', () => {
     expect(workspaceSessionIdForScope(worktreeId, parentSessionId)).toBe(parentSessionId);
     expect(workspaceSessionIdForScope(worktreeId, childSessionId)).toBe(parentSessionId);

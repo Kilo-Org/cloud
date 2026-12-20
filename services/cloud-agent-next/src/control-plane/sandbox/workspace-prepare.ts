@@ -1,4 +1,5 @@
 import { networkSecretProviderError } from '@kilocode/worker-utils/network-secrets';
+import { workspaceAnchorSessionId } from '@kilocode/session-ingest-contracts';
 import type { EnvironmentRepositoryIdentity } from '@kilocode/cloud-agent-profile';
 import {
   readWorkspaceSnapshot,
@@ -233,7 +234,7 @@ export function prepareRefusal(facts: {
   v1: boolean;
 }): Refusal | null {
   const { spec, workspace, allocation } = facts;
-  if (spec.sessionId !== `workspace_${workspace.workspaceId.slice('worktree_'.length)}`)
+  if (workspaceAnchorSessionId(workspace.workspaceId) !== spec.sessionId)
     return { fault: 'The preparation session does not match the workspace' };
   if (workspace.workspaceId !== spec.workspaceId)
     return { fault: 'The workspace spec names another workspace' };

@@ -115,22 +115,8 @@ export async function pruneSignIns(tx: UtsDb, accountId: string): Promise<void> 
   `);
 }
 
-type BrowserSignIn = Pick<
-  typeof browserSessions.$inferSelect,
-  | 'id'
-  | 'accountId'
-  | 'tokenHash'
-  | 'deviceKeyHash'
-  | 'amr'
-  | 'userAgent'
-  | 'clientIp'
-  | 'asn'
-  | 'country'
-  | 'city'
->;
-
 export type BrowserSignInHistory = Pick<
-  BrowserSignIn,
+  typeof browserSessions.$inferSelect,
   'accountId' | 'amr' | 'userAgent' | 'clientIp' | 'asn' | 'country' | 'city'
 >;
 
@@ -204,20 +190,6 @@ export function browserSignInHistoryCtes(input: BrowserSignInHistory): SQL {
       CROSS JOIN inserted_session
       RETURNING 1
     )`;
-}
-
-/** Record only a session issued with a sign-in cookie, never a bridged legacy handle. */
-export async function recordBrowserSignIn(tx: UtsDb, row: BrowserSignIn): Promise<void> {
-  if (row.tokenHash === null) return;
-  return recordSignIn(tx, {
-    ...row,
-    sessionKind: 'browser',
-    sessionId: row.id,
-    deviceKind: 'browser',
-    deviceKey: row.deviceKeyHash,
-    deviceLabel: sql`nullif(left(${row.userAgent}, 128), '')`,
-    platform: null,
-  });
 }
 
 type DeviceSignIn = Pick<

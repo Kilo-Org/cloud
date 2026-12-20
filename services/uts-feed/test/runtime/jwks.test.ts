@@ -400,11 +400,12 @@ describe('waiter pools', () => {
     await serveStsKeySet();
     const stall = Promise.withResolvers<MintResult>();
     const headGate = Promise.withResolvers<void>();
-    let headCalls = 0;
+    let httpsHeadCalls = 0;
+    let rpcHeadCalls = 0;
     const mint = mintBinding(async () => await stall.promise);
     const list =
       '{"revoked_before":{},"revoked_sids":["g-1"],"revoked_kids":[],"revoked_pat_ids":[],"blocked_accounts":[]}';
-    const listHash = await feedListHash(new TextEncoder().encode(list));
+    const listHash = await feedListHash(new Uint8Array(new TextEncoder().encode(list)));
     const issuedAt = Math.floor(Date.now() / 1000) - 3;
     const head = [
       encodeBase64Url(new TextEncoder().encode('{"alg":"EdDSA"}')),
@@ -413,9 +414,9 @@ describe('waiter pools', () => {
       ),
       'signature',
     ].join('.');
-    const reads: FeedReadsBinding = {
+    const readsFor = (onHead: () => void): FeedReadsBinding => ({
       head: async () => {
-        headCalls += 1;
+        onHead();
         await headGate.promise;
         return { status: 'ok', head, listHash, issuedAt };
       },
@@ -427,20 +428,28 @@ describe('waiter pools', () => {
           hash === listHash ? { status: 'ok' as const, list } : { status: 'not_found' as const }
         ),
       }),
+    });
+    const baseEnv = { ...envWith(mint), STS_URL: TEST_STS_ISSUER };
+    const httpsEnv: Env = {
+      ...baseEnv,
+      UTS_FEED_READS: readsFor(() => {
+        httpsHeadCalls += 1;
+      }),
     };
-    const env: Env = {
-      ...envWith(mint),
-      STS_URL: TEST_STS_ISSUER,
-      UTS_FEED_READS: reads,
+    const rpcEnv: Env = {
+      ...baseEnv,
+      UTS_FEED_READS: readsFor(() => {
+        rpcHeadCalls += 1;
+      }),
     };
     try {
       const publicWaiters = Array.from({ length: KEY_SET_MAX_WAITERS }, async () => {
         const ctx = createExecutionContext();
-        const response = await handleRequest(jwksRequest(), env, ctx);
+        const response = await handleRequest(jwksRequest(), baseEnv, ctx);
         await waitOnExecutionContext(ctx);
         return response;
       });
-      const excess = await handleRequest(jwksRequest(), env, createExecutionContext());
+      const excess = await handleRequest(jwksRequest(), baseEnv, createExecutionContext());
       expect(excess.status).toBe(503);
       expect(await excess.json()).toEqual({ error: 'temporarily_unavailable' });
 
@@ -449,20 +458,23 @@ describe('waiter pools', () => {
         new Request('https://example.test/revocation/bootstrap', {
           headers: { Authorization: `Bearer ${await stsToken({ workload: 'web' })}` },
         }),
-        env,
+        httpsEnv,
         httpsCtx
       );
       const readerCtx = Object.assign(createExecutionContext(), {
         props: { caller: 'session-sync' },
       });
-      const reader = new FeedReader(readerCtx, env);
+      const reader = new FeedReader(readerCtx, rpcEnv);
       const readerBootstrap = reader.bootstrap(
         undefined,
         await stsToken({ workload: 'session-sync' })
       );
-      // Both entrypoints reached their key-set read while the public pool was full and the
-      // shared mint fill was still stalled.
-      await vi.waitFor(() => expect(headCalls).toBeGreaterThanOrEqual(2));
+      // Each entrypoint must reach its own head read while the public pool is full and the
+      // shared mint fill is still stalled; one entrypoint's hedge alone must not satisfy this.
+      await vi.waitFor(() => {
+        expect(httpsHeadCalls).toBeGreaterThanOrEqual(1);
+        expect(rpcHeadCalls).toBeGreaterThanOrEqual(1);
+      });
 
       stall.resolve(okAnswer());
       headGate.resolve();

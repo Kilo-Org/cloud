@@ -27,9 +27,12 @@ function portOf(server: Bun.Server<unknown>): number {
   return server.port;
 }
 
+// The switch tests take their port from `closedLoopbackPort()`, below Linux's
+// ephemeral range, so the kernel cannot hand the just-released port to an
+// outgoing connection while the listener moves to the other family.
 async function startWhenFree(start: () => Bun.Server<undefined>): Promise<Bun.Server<undefined>> {
   let lastError: unknown;
-  for (let attempt = 0; attempt < 200; attempt += 1) {
+  for (let attempt = 0; attempt < 500; attempt += 1) {
     try {
       return start();
     } catch (error) {
@@ -339,8 +342,8 @@ describe('preview forwarder refusals', () => {
         headTimeoutMs: 2_000,
         socketTimeoutMs: 2_000,
       });
-      const first = Bun.serve({ hostname: from, port: 0, fetch: appFetch });
-      const port = portOf(first);
+      const port = closedLoopbackPort();
+      const first = Bun.serve({ hostname: from, port, fetch: appFetch });
       let second: Bun.Server<undefined> | undefined;
       try {
         const initial = await switchForwarder.fetch(get(port, '/first'));
@@ -407,8 +410,8 @@ describe('preview forwarder refusals', () => {
         headTimeoutMs: 2_000,
         socketTimeoutMs: 2_000,
       });
-      const first = start(from);
-      const port = portOf(first);
+      const port = closedLoopbackPort();
+      const first = start(from, port);
       let second: Bun.Server<undefined> | undefined;
       try {
         await openAndClose(switchForwarder, port);
@@ -421,7 +424,7 @@ describe('preview forwarder refusals', () => {
         void second?.stop(true);
       }
     }
-  }, 10_000);
+  }, 20_000);
 });
 
 describe('preview forwarder HTTP', () => {

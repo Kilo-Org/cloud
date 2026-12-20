@@ -18,7 +18,7 @@ import { browserSessions, refreshGrants } from '../../src/db/tables';
 const BROWSER_INDEX = 'browser_sessions_account_revoked_idx';
 const GRANT_INDEX = 'refresh_grants_account_revoked_status_idx';
 const BROWSER_STATEMENT = `CREATE INDEX CONCURRENTLY "${BROWSER_INDEX}" ON "uts"."browser_sessions" USING btree ("account_id","revoked_at") WHERE (status = 'revoked'::uts.session_status);`;
-const GRANT_STATEMENT = `CREATE INDEX CONCURRENTLY "${GRANT_INDEX}" ON "uts"."refresh_grants" USING btree ("account_id","revoked_at") WHERE (status = 'revoked'::uts.grant_status);`;
+const GRANT_STATEMENT = `CREATE INDEX CONCURRENTLY "${GRANT_INDEX}" ON "uts"."refresh_grants" USING btree ("account_id","client_id","revoked_at") WHERE (status = 'revoked'::uts.grant_status);`;
 const BROWSER_QUALIFIED = `"uts"."${BROWSER_INDEX}"`;
 const GRANT_QUALIFIED = `"uts"."${GRANT_INDEX}"`;
 
@@ -98,6 +98,7 @@ describe('revoked browser sessions and kilo-web grants account indexes', () => {
     expect(indexColumns(refreshGrants, GRANT_INDEX)).toEqual({
       columns: [
         { name: 'account_id', option: 0 },
+        { name: 'client_id', option: 0 },
         { name: 'revoked_at', option: 0 },
       ],
       where: `(status = 'revoked'::uts.grant_status)`,
@@ -181,6 +182,8 @@ describe('revoked browser sessions and kilo-web grants account indexes', () => {
     const grantCreate = invalidRun.queries.findIndex(
       query => query.text.trim() === GRANT_STATEMENT
     );
+    expect(browserDrop).toBeGreaterThan(-1);
+    expect(grantDrop).toBeGreaterThan(-1);
     expect(browserCreate).toBeGreaterThan(browserDrop);
     expect(grantCreate).toBeGreaterThan(grantDrop);
     expect(invalidRun.applied).toEqual([{ name: migration.name, checksum: migration.checksum }]);
@@ -213,6 +216,7 @@ describe('revoked browser sessions and kilo-web grants account indexes', () => {
     expect(text.toLowerCase()).not.toContain('exists');
     expect(text).not.toMatch(/subject_id\s*~\s*/);
     expect(text).not.toContain('::uuid');
+    expect(text).toContain("now() - interval '48 hours'");
     expect(params).not.toContain(
       '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
     );

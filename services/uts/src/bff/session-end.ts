@@ -296,10 +296,11 @@ export async function endBrowserSessionsOf(
 
 /**
  * The drizzle query behind `liveBrowserSessionFeedEntries`, exported so the plan test can prove
- * the partial-index lookups. It starts from the subject's revoked browser sessions and `kilo-web`
- * grants, so the planner probes their account indexes instead of scanning unexpired
- * `uts.revocations` rows and casting `subject_id` with a per-row correlated probe. It references
- * only columns readable by both `uts_app` and `uts_import` on the session and grant tables.
+ * the partial-index lookups. It starts from the subject's recently revoked browser sessions and
+ * `kilo-web` grants (revocation feed entries expire within 48 hours of revocation), so the
+ * planner probes their account indexes instead of scanning unexpired `uts.revocations` rows and
+ * casting `subject_id` with a per-row correlated probe. It references only columns readable by
+ * both `uts_app` and `uts_import` on the session and grant tables.
  */
 export function liveBrowserSessionFeedEntriesQuery(tx: UtsDb, subject: string) {
   const targets = tx.$with('targets').as(
@@ -309,7 +310,13 @@ export function liveBrowserSessionFeedEntriesQuery(tx: UtsDb, subject: string) {
         targetSubjectId: sql<string>`${browserSessions.id}::text`.as('target_subject_id'),
       })
       .from(browserSessions)
-      .where(and(eq(browserSessions.accountId, subject), eq(browserSessions.status, 'revoked')))
+      .where(
+        and(
+          eq(browserSessions.accountId, subject),
+          eq(browserSessions.status, 'revoked'),
+          gt(browserSessions.revokedAt, sql`now() - interval '48 hours'`)
+        )
+      )
       .unionAll(
         tx
           .select({
@@ -321,7 +328,8 @@ export function liveBrowserSessionFeedEntriesQuery(tx: UtsDb, subject: string) {
             and(
               eq(refreshGrants.accountId, subject),
               eq(refreshGrants.clientId, KILO_WEB_CLIENT_ID),
-              eq(refreshGrants.status, 'revoked')
+              eq(refreshGrants.status, 'revoked'),
+              gt(refreshGrants.revokedAt, sql`now() - interval '48 hours'`)
             )
           )
       )
@@ -349,9 +357,9 @@ export function liveBrowserSessionFeedEntriesQuery(tx: UtsDb, subject: string) {
 
 /**
  * Still-live revocation-feed entries of this subject's revoked browser sessions and `kilo-web`
- * grants, read in one constant-bind query starting from unexpired `uts.revocations` rows. Merged
- * into a subject-wide `end-browser-sessions` batch so a fresh confirmation after a failed feed
- * publish never reports success while the feed is still unavailable or missing the earlier entries.
+ * grants, read in one constant-bind query through the account indexes. Merged into a
+ * subject-wide `end-browser-sessions` batch so a fresh confirmation after a failed feed publish
+ * never reports success while the feed is still unavailable or missing the earlier entries.
  */
 export async function liveBrowserSessionFeedEntries(tx: UtsDb, subject: string) {
   const rows = await liveBrowserSessionFeedEntriesQuery(tx, subject);

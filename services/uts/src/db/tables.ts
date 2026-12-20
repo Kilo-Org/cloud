@@ -823,7 +823,7 @@ export const refreshGrants = uts.table(
       .using('btree', table.accountId, table.revokedAt.desc().nullsFirst())
       .where(sql`(revoked_at IS NOT NULL)`),
     index('refresh_grants_account_revoked_status_idx')
-      .using('btree', table.accountId, table.revokedAt)
+      .using('btree', table.accountId, table.clientId, table.revokedAt)
       .where(sql`(status = 'revoked'::uts.grant_status)`),
     index('refresh_grants_device_session_idx').using('btree', table.deviceSessionId),
     uniqueIndex('refresh_grants_live_widget_key')

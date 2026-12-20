@@ -2,14 +2,18 @@ import 'server-only';
 
 import {
   credit_transactions,
+  kilo_pass_audit_log,
   kilo_pass_issuance_items,
   kilo_pass_issuances,
   kilocode_users,
 } from '@kilocode/db/schema';
 import { db as defaultDb, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import {
+  KiloPassAuditLogAction,
+  KiloPassAuditLogResult,
   KiloPassCadence,
   KiloPassIssuanceItemKind,
+  KiloPassIssuanceSource,
   KiloPassPaymentProvider,
   type KiloPassWelcomePromoEligibilityReason,
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
@@ -34,7 +38,7 @@ import {
   type KiloPassWelcomePromoPolicy,
   type MonthlyWelcomePromoAccountContext,
 } from '@kilocode/web-shared/lib/kilo-pass/welcome-promo-context';
-import { and, desc, eq, inArray, like } from 'drizzle-orm';
+import { and, desc, eq, inArray, like, lte } from 'drizzle-orm';
 
 type Db = typeof defaultDb;
 type Tx = Parameters<Db['transaction']>[0] extends (tx: infer T) => unknown ? T : never;
@@ -208,6 +212,7 @@ type UsageTriggeredBonusExecutionPlan = {
   } | null;
   alreadyIssuedItem: boolean;
   hasGooglePlayRefund: boolean;
+  hasStripeAdversePayment: boolean;
   welcomePromoAccountContext: MonthlyWelcomePromoAccountContext | null;
 };
 
@@ -270,6 +275,45 @@ async function hasGooglePlayBaseRefund(
   return refundRows.length > 0;
 }
 
+async function hasRecordedStripeAdversePayment(
+  db: DrizzleConnection,
+  params: { stripeInvoiceId: string | null }
+): Promise<boolean> {
+  if (!params.stripeInvoiceId) return false;
+  const adverseRows = await db
+    .select({ id: kilo_pass_audit_log.id })
+    .from(kilo_pass_audit_log)
+    .where(
+      and(
+        eq(kilo_pass_audit_log.action, KiloPassAuditLogAction.StripeAdversePaymentRecorded),
+        eq(kilo_pass_audit_log.result, KiloPassAuditLogResult.Success),
+        eq(kilo_pass_audit_log.stripe_invoice_id, params.stripeInvoiceId)
+      )
+    )
+    .limit(1);
+  return adverseRows.length > 0;
+}
+
+async function getYearlyPeriodPayingStripeInvoiceId(
+  db: DrizzleConnection,
+  params: { subscriptionId: string; issueMonth: string }
+): Promise<string | null> {
+  const rows = await db
+    .select({ stripeInvoiceId: kilo_pass_issuances.stripe_invoice_id })
+    .from(kilo_pass_issuances)
+    .where(
+      and(
+        eq(kilo_pass_issuances.kilo_pass_subscription_id, params.subscriptionId),
+        eq(kilo_pass_issuances.source, KiloPassIssuanceSource.StripeInvoice),
+        lte(kilo_pass_issuances.issue_month, params.issueMonth)
+      )
+    )
+    .orderBy(desc(kilo_pass_issuances.issue_month))
+    .limit(1);
+
+  return rows[0]?.stripeInvoiceId ?? null;
+}
+
 type UserThresholdSnapshot = {
   microdollarsUsed: number;
   kiloPassThreshold: number | null;
@@ -308,6 +352,7 @@ async function loadUsageTriggeredBonusExecutionPlan(
       baseItem: null,
       alreadyIssuedItem: false,
       hasGooglePlayRefund: false,
+      hasStripeAdversePayment: false,
       welcomePromoAccountContext: null,
     };
   }
@@ -330,6 +375,7 @@ async function loadUsageTriggeredBonusExecutionPlan(
       baseItem: null,
       alreadyIssuedItem: false,
       hasGooglePlayRefund: false,
+      hasStripeAdversePayment: false,
       welcomePromoAccountContext: null,
     };
   }
@@ -346,12 +392,25 @@ async function loadUsageTriggeredBonusExecutionPlan(
     });
   }
 
+  let hasStripeAdversePayment = false;
+  if (subscription.paymentProvider === KiloPassPaymentProvider.Stripe) {
+    const stripeInvoiceId =
+      subscription.cadence === KiloPassCadence.Monthly
+        ? issuance.stripeInvoiceId
+        : await getYearlyPeriodPayingStripeInvoiceId(db, {
+            subscriptionId: subscription.subscriptionId,
+            issueMonth: issuance.issueMonth,
+          });
+    hasStripeAdversePayment = await hasRecordedStripeAdversePayment(db, { stripeInvoiceId });
+  }
+
   let welcomePromoAccountContext: MonthlyWelcomePromoAccountContext | null = null;
   if (
     subscription.cadence === KiloPassCadence.Monthly &&
     baseItem != null &&
     !alreadyIssuedItem &&
-    !hasGooglePlayRefund
+    !hasGooglePlayRefund &&
+    !hasStripeAdversePayment
   ) {
     welcomePromoAccountContext = await getMonthlyWelcomePromoAccountContext(db, {
       kiloUserId: params.kiloUserId,
@@ -366,6 +425,7 @@ async function loadUsageTriggeredBonusExecutionPlan(
     baseItem,
     alreadyIssuedItem,
     hasGooglePlayRefund,
+    hasStripeAdversePayment,
     welcomePromoAccountContext,
   };
 }
@@ -384,6 +444,7 @@ async function maybeIssueBonusFromUsageThreshold(
     baseItem,
     alreadyIssuedItem,
     hasGooglePlayRefund,
+    hasStripeAdversePayment,
     welcomePromoAccountContext,
   } = plan;
 
@@ -393,6 +454,7 @@ async function maybeIssueBonusFromUsageThreshold(
     !issuance ||
     !baseItem ||
     hasGooglePlayRefund ||
+    hasStripeAdversePayment ||
     alreadyIssuedItem
   ) {
     await clearKiloPassThreshold(tx, { kiloUserId });

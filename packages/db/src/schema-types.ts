@@ -154,6 +154,7 @@ export enum KiloPassAuditLogAction {
   StoreSubscriptionCanceled = 'store_subscription_canceled',
   StoreSubscriptionExpired = 'store_subscription_expired',
   StoreSubscriptionRefunded = 'store_subscription_refunded',
+  StripeAdversePaymentRecorded = 'stripe_adverse_payment_recorded',
   BaseCreditsIssued = 'base_credits_issued',
   BonusCreditsIssued = 'bonus_credits_issued',
   BonusCreditsSkippedIdempotent = 'bonus_credits_skipped_idempotent',

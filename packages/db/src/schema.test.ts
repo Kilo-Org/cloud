@@ -2247,6 +2247,7 @@ describe('database schema', () => {
         'store_subscription_canceled',
         'store_subscription_expired',
         'store_subscription_refunded',
+        'stripe_adverse_payment_recorded',
         'base_credits_issued',
         'bonus_credits_issued',
         'bonus_credits_skipped_idempotent',

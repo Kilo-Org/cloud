@@ -14,6 +14,8 @@ import { captureException } from '@sentry/nextjs';
 import { db, auto_deleted_at } from '@kilocode/web-shared/lib/drizzle';
 import type { User, PaymentMethod, Organization } from '@kilocode/db/schema';
 import {
+  kilo_pass_audit_log,
+  kilo_pass_issuances,
   kilo_pass_org_agreements,
   kilo_pass_scheduled_changes,
   kilo_pass_subscriptions,
@@ -23,7 +25,7 @@ import {
   organizations,
   kiloclaw_earlybird_purchases,
 } from '@kilocode/db/schema';
-import { and, eq, inArray, isNull, ne, not, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, ne, not, or, sql } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import type { FraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
@@ -88,8 +90,10 @@ import {
 import {
   KiloPassAuditLogAction,
   KiloPassAuditLogResult,
+  KiloPassIssuanceSource,
   KiloPassScheduledChangeStatus,
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/state';
 import { appendKiloPassAuditLog } from '@kilocode/web-shared/lib/kilo-pass/issuance';
 import {
   KILO_PASS_TERMINAL_SCHEDULE_STATUSES,
@@ -233,6 +237,155 @@ async function suspendOrganizationKiloPassForAdverseCharge(invoice: Stripe.Invoi
   if (invoice && invoiceLooksLikeOrganizationKiloPass(invoice)) {
     await handleOrganizationKiloPassPaymentAdverseForInvoice(invoice);
   }
+}
+
+type PersonalKiloPassAdversePaymentReason = 'refund' | 'chargeback' | 'fraud';
+
+function stripeInvoiceSubscriptionId(invoice: Stripe.Invoice): string | null {
+  const subscription = invoice.parent?.subscription_details?.subscription;
+  if (typeof subscription === 'string') return subscription || null;
+  return subscription?.id ?? null;
+}
+
+async function recordPersonalKiloPassAdversePayment(
+  invoice: Stripe.Invoice | null,
+  params: {
+    reason: PersonalKiloPassAdversePaymentReason;
+    stripeEventId: string;
+    chargeId?: string;
+  }
+): Promise<void> {
+  if (!invoice?.id) return;
+  if (invoiceLooksLikeOrganizationKiloPass(invoice)) return;
+
+  const kiloPassMetadata = getKiloPassMetadataFromStripeMetadata(
+    invoice.parent?.subscription_details?.metadata
+  );
+  if (!invoiceLooksLikeKiloPassByPriceId(invoice) && kiloPassMetadata === null) return;
+
+  const invoiceId = invoice.id;
+  const issuanceRow = (
+    await db
+      .select({
+        issuanceId: kilo_pass_issuances.id,
+        kiloPassSubscriptionId: kilo_pass_subscriptions.id,
+        kiloUserId: kilo_pass_subscriptions.kilo_user_id,
+        stripeSubscriptionId: kilo_pass_subscriptions.stripe_subscription_id,
+      })
+      .from(kilo_pass_issuances)
+      .innerJoin(
+        kilo_pass_subscriptions,
+        eq(kilo_pass_issuances.kilo_pass_subscription_id, kilo_pass_subscriptions.id)
+      )
+      .where(
+        and(
+          eq(kilo_pass_issuances.stripe_invoice_id, invoiceId),
+          eq(kilo_pass_subscriptions.payment_provider, KiloPassPaymentProvider.Stripe)
+        )
+      )
+      .limit(1)
+  )[0];
+
+  let kiloUserId = issuanceRow?.kiloUserId ?? kiloPassMetadata?.kiloUserId ?? null;
+  let kiloPassSubscriptionId = issuanceRow?.kiloPassSubscriptionId ?? null;
+  const stripeSubscriptionId =
+    issuanceRow?.stripeSubscriptionId ?? stripeInvoiceSubscriptionId(invoice);
+
+  if (!kiloPassSubscriptionId && stripeSubscriptionId) {
+    const subscription = await db.query.kilo_pass_subscriptions.findFirst({
+      where: and(
+        eq(kilo_pass_subscriptions.stripe_subscription_id, stripeSubscriptionId),
+        eq(kilo_pass_subscriptions.payment_provider, KiloPassPaymentProvider.Stripe)
+      ),
+    });
+    if (subscription) {
+      kiloPassSubscriptionId = subscription.id;
+      kiloUserId = kiloUserId ?? subscription.kilo_user_id;
+    }
+  }
+
+  if (!kiloUserId && invoice.customer) {
+    const customerId = stripeReferenceId(invoice.customer);
+    if (customerId) {
+      const user = await findUserByStripeCustomerId(customerId);
+      kiloUserId = user?.id ?? null;
+    }
+  }
+
+  const existingAudit = await db.query.kilo_pass_audit_log.findFirst({
+    columns: { id: true },
+    where: and(
+      eq(kilo_pass_audit_log.action, KiloPassAuditLogAction.StripeAdversePaymentRecorded),
+      eq(kilo_pass_audit_log.stripe_invoice_id, invoiceId)
+    ),
+  });
+
+  if (!existingAudit) {
+    await appendKiloPassAuditLog(db, {
+      action: KiloPassAuditLogAction.StripeAdversePaymentRecorded,
+      result: KiloPassAuditLogResult.Success,
+      kiloUserId,
+      kiloPassSubscriptionId,
+      idempotencyKey: `stripe-adverse-payment:${invoiceId}`,
+      stripeEventId: params.stripeEventId,
+      stripeInvoiceId: invoiceId,
+      stripeSubscriptionId,
+      relatedMonthlyIssuanceId: issuanceRow?.issuanceId ?? null,
+      payload: {
+        reason: params.reason,
+        chargeId: params.chargeId ?? null,
+      },
+    });
+  }
+
+  if (
+    kiloUserId &&
+    (await shouldClearPersonalKiloPassThreshold({
+      kiloUserId,
+      kiloPassSubscriptionId,
+      stripeSubscriptionId,
+      invoiceId,
+    }))
+  ) {
+    await db
+      .update(kilocode_users)
+      .set({ kilo_pass_threshold: null })
+      .where(eq(kilocode_users.id, kiloUserId));
+  }
+}
+
+async function shouldClearPersonalKiloPassThreshold(params: {
+  kiloUserId: string;
+  kiloPassSubscriptionId: string | null;
+  stripeSubscriptionId: string | null;
+  invoiceId: string;
+}): Promise<boolean> {
+  const currentSubscription = await getKiloPassStateForUser(db, params.kiloUserId);
+  if (!currentSubscription) return true;
+  if (currentSubscription.paymentProvider !== KiloPassPaymentProvider.Stripe) return false;
+
+  const matchesAdverseSubscription =
+    currentSubscription.subscriptionId === params.kiloPassSubscriptionId ||
+    (params.kiloPassSubscriptionId === null &&
+      params.stripeSubscriptionId !== null &&
+      currentSubscription.stripeSubscriptionId === params.stripeSubscriptionId);
+  if (!matchesAdverseSubscription) return false;
+
+  const currentPayingIssuances = await db
+    .select({ stripeInvoiceId: kilo_pass_issuances.stripe_invoice_id })
+    .from(kilo_pass_issuances)
+    .where(
+      and(
+        eq(kilo_pass_issuances.kilo_pass_subscription_id, currentSubscription.subscriptionId),
+        eq(kilo_pass_issuances.source, KiloPassIssuanceSource.StripeInvoice)
+      )
+    )
+    .orderBy(desc(kilo_pass_issuances.issue_month))
+    .limit(1);
+
+  const currentPayingInvoiceId = currentPayingIssuances[0]?.stripeInvoiceId ?? null;
+  if (currentPayingInvoiceId === null) return true;
+  return currentPayingInvoiceId === params.invoiceId;
 }
 
 function stripeReferenceId(reference: StripeReference): string | undefined {
@@ -1709,6 +1862,11 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         disputeCharge ?? undefined
       );
       await suspendOrganizationKiloPassForAdverseCharge(adverseInvoice);
+      await recordPersonalKiloPassAdversePayment(adverseInvoice, {
+        reason: 'chargeback',
+        stripeEventId: event.id,
+        chargeId,
+      });
       const affiliateDisputeCharge = await getAffiliateDisputeChargeContext(
         chargeId,
         adverseInvoice
@@ -1809,6 +1967,11 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         }));
       if (!feeOnlyRefund) {
         await suspendOrganizationKiloPassForAdverseCharge(invoice);
+        await recordPersonalKiloPassAdversePayment(invoice, {
+          reason: 'refund',
+          stripeEventId: event.id,
+          chargeId: charge.id,
+        });
         const referralAdverseCharge = await getAffiliateDisputeChargeContext(charge.id, invoice);
         if (referralAdverseCharge?.saleKind === 'kilo-pass') {
           await markPersonalKiloPassReferralPaymentAdverse({
@@ -1865,6 +2028,11 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
       const client = await getStripeClient();
       const invoice = await getStripeChargeInvoice(client, charge);
       await suspendOrganizationKiloPassForAdverseCharge(invoice);
+      await recordPersonalKiloPassAdversePayment(invoice, {
+        reason: 'fraud',
+        stripeEventId: event.id,
+        chargeId: charge.id,
+      });
       const referralAdverseCharge = await getAffiliateDisputeChargeContext(charge.id, invoice);
       if (!referralAdverseCharge) {
         break;

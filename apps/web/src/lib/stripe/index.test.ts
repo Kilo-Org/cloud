@@ -114,6 +114,8 @@ import {
   payment_methods,
   credit_transactions,
   kilo_pass_audit_log,
+  kilo_pass_issuance_items,
+  kilo_pass_issuances,
   kilo_pass_scheduled_changes,
   kilo_pass_subscriptions,
   kilo_pass_org_agreements,
@@ -142,10 +144,16 @@ import Stripe from 'stripe';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { releaseScheduledChangeForSubscription } from '@/lib/kilo-pass/scheduled-change-release';
 import {
+  KiloPassAuditLogAction,
+  KiloPassAuditLogResult,
   KiloPassCadence,
+  KiloPassIssuanceItemKind,
+  KiloPassIssuanceSource,
   KiloPassScheduledChangeStatus,
   KiloPassTier,
+  KiloPassWelcomePromoEligibilityReason,
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import { maybeIssueKiloPassBonusFromUsageThreshold } from '@kilocode/web-shared/lib/kilo-pass/usage-triggered-bonus';
 import {
   ImpactReferralBeneficiaryRole,
   ImpactReferralDecisionOutcome,
@@ -158,6 +166,7 @@ import {
   StripeDisputeOwnerClassification,
   KiloPassOrgAgreementState,
   KiloPassOrgProcessingCondition,
+  KiloPassPaymentProvider,
 } from '@kilocode/db/schema-types';
 import { activatePaidAgreement, createPendingAgreement } from '@/lib/kilo-pass-org/service';
 import type * as kiloclawStripeHandlersModule from '@/lib/kiloclaw/stripe-handlers';
@@ -6424,4 +6433,384 @@ describe('processStripePaymentEventHook bouncer decline gate', () => {
     expect(listSpy).not.toHaveBeenCalled();
     expect(expireSpy).not.toHaveBeenCalled();
   });
+});
+
+describe('personal Stripe Kilo Pass adverse payments', () => {
+  async function seedPersonalStripeKiloPassIssuance(
+    user: User,
+    invoiceId: string,
+    options: { subscriptionId?: string; issueMonth?: string } = {}
+  ) {
+    let subscriptionId = options.subscriptionId;
+    if (!subscriptionId) {
+      const providerSubscriptionId = `sub_kp_adverse_${crypto.randomUUID()}`;
+      const [subscription] = await db
+        .insert(kilo_pass_subscriptions)
+        .values({
+          kilo_user_id: user.id,
+          payment_provider: KiloPassPaymentProvider.Stripe,
+          provider_subscription_id: providerSubscriptionId,
+          stripe_subscription_id: providerSubscriptionId,
+          tier: KiloPassTier.Tier19,
+          cadence: KiloPassCadence.Monthly,
+          status: 'active',
+          cancel_at_period_end: false,
+          started_at: '2026-01-01T00:00:00.000Z',
+          ended_at: null,
+          current_streak_months: 2,
+          next_yearly_issue_at: null,
+        })
+        .returning({ id: kilo_pass_subscriptions.id });
+      if (!subscription) throw new Error('Failed to insert Kilo Pass subscription');
+      subscriptionId = subscription.id;
+    }
+
+    const [issuance] = await db
+      .insert(kilo_pass_issuances)
+      .values({
+        kilo_pass_subscription_id: subscriptionId,
+        issue_month: options.issueMonth ?? '2026-01-01',
+        source: KiloPassIssuanceSource.StripeInvoice,
+        stripe_invoice_id: invoiceId,
+        initial_welcome_promo_eligibility_reason:
+          KiloPassWelcomePromoEligibilityReason.FirstPaymentFingerprintClaim,
+      })
+      .returning({ id: kilo_pass_issuances.id });
+    if (!issuance) throw new Error('Failed to insert Kilo Pass issuance');
+
+    const creditTransactionId = crypto.randomUUID();
+    await db.insert(credit_transactions).values({
+      id: creditTransactionId,
+      kilo_user_id: user.id,
+      is_free: false,
+      amount_microdollars: 19_000_000,
+      description: 'seed base credits',
+      original_baseline_microdollars_used: 0,
+      stripe_payment_id: invoiceId,
+    });
+    await db.insert(kilo_pass_issuance_items).values({
+      kilo_pass_issuance_id: issuance.id,
+      kind: KiloPassIssuanceItemKind.Base,
+      credit_transaction_id: creditTransactionId,
+      amount_usd: 19,
+      bonus_percent_applied: null,
+    });
+
+    return { subscriptionId, issuanceId: issuance.id };
+  }
+
+  test('charge.refunded records an idempotent adverse payment and blocks usage-triggered bonus', async () => {
+    await cleanupDbForTest();
+    const testUser = await insertTestUser({
+      microdollars_used: 20_000_000,
+      kilo_pass_threshold: 19_000_000,
+    });
+    const invoiceId = `in_kilo_pass_adverse_refund_${crypto.randomUUID()}`;
+    const { subscriptionId, issuanceId } = await seedPersonalStripeKiloPassIssuance(
+      testUser,
+      invoiceId
+    );
+    const provider = await mockChargeRetrieveForKiloPass(invoiceId, testUser.id);
+    const charge = sampleStripeCharge({
+      id: `ch_${invoiceId}`,
+      customer: testUser.stripe_customer_id,
+      payment_intent: 'pi_invoice_context',
+      amount: 1900,
+      amount_refunded: 1900,
+    });
+    const event = {
+      ...baseStripeEvent(),
+      id: `evt_refund_${invoiceId}`,
+      type: 'charge.refunded',
+      data: { object: charge },
+    } as Stripe.Event;
+
+    try {
+      await processStripePaymentEventHook(event);
+
+      const audits = await db
+        .select()
+        .from(kilo_pass_audit_log)
+        .where(
+          and(
+            eq(kilo_pass_audit_log.action, KiloPassAuditLogAction.StripeAdversePaymentRecorded),
+            eq(kilo_pass_audit_log.stripe_invoice_id, invoiceId)
+          )
+        );
+      expect(audits).toHaveLength(1);
+      expect(audits[0]).toEqual(
+        expect.objectContaining({
+          kilo_user_id: testUser.id,
+          kilo_pass_subscription_id: subscriptionId,
+          stripe_invoice_id: invoiceId,
+          stripe_subscription_id: expect.any(String),
+          related_monthly_issuance_id: issuanceId,
+          result: KiloPassAuditLogResult.Success,
+        })
+      );
+
+      const afterWebhook = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, testUser.id),
+      });
+      expect(afterWebhook?.kilo_pass_threshold).toBeNull();
+
+      await db
+        .update(kilocode_users)
+        .set({ kilo_pass_threshold: 19_000_000 })
+        .where(eq(kilocode_users.id, testUser.id));
+
+      await maybeIssueKiloPassBonusFromUsageThreshold({
+        kiloUserId: testUser.id,
+        nowIso: new Date('2026-01-15T00:00:00.000Z').toISOString(),
+        db,
+      });
+
+      const bonusItems = await db.query.kilo_pass_issuance_items.findMany({
+        where: and(
+          eq(kilo_pass_issuance_items.kilo_pass_issuance_id, issuanceId),
+          eq(kilo_pass_issuance_items.kind, KiloPassIssuanceItemKind.Bonus)
+        ),
+      });
+      expect(bonusItems).toHaveLength(0);
+
+      const afterUsageCheck = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, testUser.id),
+      });
+      expect(afterUsageCheck?.kilo_pass_threshold).toBeNull();
+
+      await processStripePaymentEventHook(event);
+      const auditsAfterReplay = await db
+        .select()
+        .from(kilo_pass_audit_log)
+        .where(
+          and(
+            eq(kilo_pass_audit_log.action, KiloPassAuditLogAction.StripeAdversePaymentRecorded),
+            eq(kilo_pass_audit_log.stripe_invoice_id, invoiceId)
+          )
+        );
+      expect(auditsAfterReplay).toHaveLength(1);
+    } finally {
+      provider.mockRestore();
+    }
+  });
+
+  test('charge.dispute.created records an adverse chargeback and clears the threshold', async () => {
+    await cleanupDbForTest();
+    const testUser = await insertTestUser({
+      microdollars_used: 20_000_000,
+      kilo_pass_threshold: 19_000_000,
+    });
+    const invoiceId = `in_kilo_pass_adverse_dispute_${crypto.randomUUID()}`;
+    const { subscriptionId } = await seedPersonalStripeKiloPassIssuance(testUser, invoiceId);
+    const provider = await mockChargeRetrieveForKiloPass(invoiceId, testUser.id);
+    const event = {
+      ...baseStripeEvent(),
+      id: `evt_dispute_${invoiceId}`,
+      type: 'charge.dispute.created',
+      data: {
+        object: sampleStripeDispute({
+          id: `dp_${invoiceId}`,
+          charge: `ch_${invoiceId}`,
+        }),
+        previous_attributes: {},
+      },
+    } as Stripe.Event;
+
+    try {
+      await processStripePaymentEventHook(event);
+
+      const audits = await db
+        .select()
+        .from(kilo_pass_audit_log)
+        .where(
+          and(
+            eq(kilo_pass_audit_log.action, KiloPassAuditLogAction.StripeAdversePaymentRecorded),
+            eq(kilo_pass_audit_log.stripe_invoice_id, invoiceId)
+          )
+        );
+      expect(audits).toHaveLength(1);
+      expect(audits[0]).toEqual(
+        expect.objectContaining({
+          kilo_user_id: testUser.id,
+          kilo_pass_subscription_id: subscriptionId,
+          stripe_invoice_id: invoiceId,
+          payload_json: expect.objectContaining({ reason: 'chargeback' }),
+        })
+      );
+
+      const afterWebhook = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, testUser.id),
+      });
+      expect(afterWebhook?.kilo_pass_threshold).toBeNull();
+    } finally {
+      provider.mockRestore();
+    }
+  });
+
+  test('fee-only Stripe refunds do not record an adverse payment or clear the threshold', async () => {
+    await cleanupDbForTest();
+    const testUser = await insertTestUser({
+      microdollars_used: 20_000_000,
+      kilo_pass_threshold: 19_000_000,
+    });
+    const invoiceId = `in_kilo_pass_fee_only_refund_${crypto.randomUUID()}`;
+    const chargeId = `ch_kilo_pass_fee_only_refund_${crypto.randomUUID()}`;
+    await db.insert(stripe_service_fee_assessments).values({
+      assessment_key: `invoice:${crypto.randomUUID()}`,
+      version: 'test',
+      flow: 'personal_kilo_pass',
+      outcome: 'charged',
+      currency: 'usd',
+      kilo_user_id: testUser.id,
+      stripe_invoice_id: invoiceId,
+      stripe_charge_id: chargeId,
+      stripe_invoice_fee_line_item_id: `il_fee_${chargeId}`,
+      eligibility_created_at: '2026-11-01T12:00:00.000Z',
+      eligible_subtotal_minor: 1_900,
+      expected_fee_minor: 95,
+      charged_fee_minor: 95,
+      gross_paid_minor: 1_995,
+      settled_product_minor: 1_900,
+      settled_at: '2026-11-01T12:01:00.000Z',
+    });
+    const feeRefund = {
+      id: `re_${chargeId}`,
+      object: 'refund',
+      amount: 95,
+      status: 'succeeded',
+      metadata: { serviceFeeRefundProductMinor: '0', serviceFeeRefundFeeMinor: '95' },
+    } as unknown as Stripe.Refund;
+    const provider = await mockChargeRetrieveForKiloPass(invoiceId, testUser.id);
+    const listRefunds = jest.spyOn(client.refunds, 'list').mockResolvedValue({
+      object: 'list',
+      data: [feeRefund],
+      has_more: false,
+      url: '/v1/refunds',
+      lastResponse: { headers: {}, requestId: 'req_fee_refund', statusCode: 200 },
+    } as unknown as Stripe.Response<Stripe.ApiList<Stripe.Refund>>);
+    const charge = sampleStripeCharge({
+      id: chargeId,
+      customer: testUser.stripe_customer_id,
+      payment_intent: 'pi_invoice_context',
+      amount: 1_995,
+      amount_refunded: 200,
+      refunds: { object: 'list', data: [feeRefund], has_more: false, url: '' },
+    });
+    try {
+      await processStripePaymentEventHook({
+        ...baseStripeEvent(),
+        id: `evt_fee_only_refund_${chargeId}`,
+        type: 'charge.refunded',
+        data: { object: charge },
+      } as Stripe.Event);
+
+      const audits = await db
+        .select()
+        .from(kilo_pass_audit_log)
+        .where(
+          and(
+            eq(kilo_pass_audit_log.action, KiloPassAuditLogAction.StripeAdversePaymentRecorded),
+            eq(kilo_pass_audit_log.stripe_invoice_id, invoiceId)
+          )
+        );
+      expect(audits).toHaveLength(0);
+      const userRow = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, testUser.id),
+      });
+      expect(userRow?.kilo_pass_threshold).toBe(19_000_000);
+    } finally {
+      listRefunds.mockRestore();
+      provider.mockRestore();
+    }
+  });
+
+  test.each(['refund', 'dispute'] as const)(
+    'a late %s on an earlier invoice preserves the threshold and bonus for a clean renewal',
+    async adverseKind => {
+      await cleanupDbForTest();
+      const testUser = await insertTestUser({
+        microdollars_used: 20_000_000,
+        kilo_pass_threshold: 19_000_000,
+      });
+      const earlierInvoiceId = `in_kilo_pass_earlier_${adverseKind}_${crypto.randomUUID()}`;
+      const renewalInvoiceId = `in_kilo_pass_clean_renewal_${crypto.randomUUID()}`;
+      const { subscriptionId } = await seedPersonalStripeKiloPassIssuance(
+        testUser,
+        earlierInvoiceId,
+        { issueMonth: '2026-01-01' }
+      );
+      const { issuanceId: renewalIssuanceId } = await seedPersonalStripeKiloPassIssuance(
+        testUser,
+        renewalInvoiceId,
+        { subscriptionId, issueMonth: '2026-02-01' }
+      );
+
+      const provider = await mockChargeRetrieveForKiloPass(earlierInvoiceId, testUser.id);
+      const chargeId = `ch_${earlierInvoiceId}`;
+      const event =
+        adverseKind === 'refund'
+          ? ({
+              ...baseStripeEvent(),
+              id: `evt_late_refund_${earlierInvoiceId}`,
+              type: 'charge.refunded',
+              data: {
+                object: sampleStripeCharge({
+                  id: chargeId,
+                  customer: testUser.stripe_customer_id,
+                  payment_intent: 'pi_invoice_context',
+                  amount: 1900,
+                  amount_refunded: 1900,
+                }),
+              },
+            } as Stripe.Event)
+          : ({
+              ...baseStripeEvent(),
+              id: `evt_late_dispute_${earlierInvoiceId}`,
+              type: 'charge.dispute.created',
+              data: {
+                object: sampleStripeDispute({
+                  id: `dp_${earlierInvoiceId}`,
+                  charge: chargeId,
+                }),
+                previous_attributes: {},
+              },
+            } as Stripe.Event);
+
+      try {
+        await processStripePaymentEventHook(event);
+
+        const audits = await db
+          .select()
+          .from(kilo_pass_audit_log)
+          .where(
+            and(
+              eq(kilo_pass_audit_log.action, KiloPassAuditLogAction.StripeAdversePaymentRecorded),
+              eq(kilo_pass_audit_log.stripe_invoice_id, earlierInvoiceId)
+            )
+          );
+        expect(audits).toHaveLength(1);
+
+        const afterWebhook = await db.query.kilocode_users.findFirst({
+          where: eq(kilocode_users.id, testUser.id),
+        });
+        expect(afterWebhook?.kilo_pass_threshold).toBe(19_000_000);
+
+        await maybeIssueKiloPassBonusFromUsageThreshold({
+          kiloUserId: testUser.id,
+          nowIso: new Date('2026-02-15T00:00:00.000Z').toISOString(),
+          db,
+        });
+
+        const bonusItem = await db.query.kilo_pass_issuance_items.findFirst({
+          where: and(
+            eq(kilo_pass_issuance_items.kilo_pass_issuance_id, renewalIssuanceId),
+            eq(kilo_pass_issuance_items.kind, KiloPassIssuanceItemKind.Bonus)
+          ),
+        });
+        expect(bonusItem).toBeTruthy();
+      } finally {
+        provider.mockRestore();
+      }
+    }
+  );
 });

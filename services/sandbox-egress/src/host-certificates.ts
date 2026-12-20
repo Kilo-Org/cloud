@@ -16,7 +16,14 @@ function asn1Time(at: number) {
   return new Date(at).toISOString().replace(/[-:T]|\.\d{3}/g, '');
 }
 const AUTHORITY_DAYS = 730;
-const EC_KEY_OPTIONS = ['-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-384', '-noenc', '-sha384'];
+const EC_KEY_OPTIONS = [
+  '-newkey',
+  'ec',
+  '-pkeyopt',
+  'ec_paramgen_curve:P-384',
+  '-noenc',
+  '-sha384',
+];
 const LEAF_CA_CONFIG = `
 [ca]
 default_ca = leaf_ca

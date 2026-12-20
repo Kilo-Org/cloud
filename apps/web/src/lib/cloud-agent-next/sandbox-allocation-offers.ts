@@ -23,11 +23,11 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
-import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
 import {
   createCloudAgentNextClient,
   type GetSandboxSelectionOptionsInput,
 } from '@/lib/cloud-agent-next/cloud-agent-client';
+import { createCloudAgentControlToken } from '@/lib/cloud-agent-next/request-control-token';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS, untilAborted } from '@/lib/bounded-service-fetch';
 
 /**
@@ -238,9 +238,8 @@ export async function loadSandboxCapabilities(
     return readUtsSandboxCapabilities(ctx, organizationId, repositoryType, capability);
   }
 
-  const { token } = await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
-    headers: ctx.headersList,
-    ...(organizationId ? { organizationId } : {}),
+  const token = await createCloudAgentControlToken(ctx.user, ctx.headersList, {
+    organizationId,
     tokenSource: 'cloud-agent',
   });
   return createCloudAgentNextClient(token).getSandboxSelectionOptions({

@@ -48,6 +48,18 @@ export async function revokeFirstPartyGrants(
 ): Promise<FirstPartyGrantRevocation[]> {
   const g = refreshGrants;
   const d = deviceSessions;
+  // Lock the matching active grant rows in their own statement before reading the tree. A
+  // recursive CTE keeps the snapshot from the start of its statement while its row lock waits:
+  // a widget exchange that committed after that snapshot but while we waited on its parent lock
+  // would stay invisible, leaving the active child alive under a revoked parent. Waiting in one
+  // statement makes the next statement's READ COMMITTED snapshot include those committed children.
+  await tx.execute(sql`
+    SELECT ${g.id}
+    FROM ${g}
+    WHERE ${g.status} = 'active' AND (${matches})
+    ORDER BY ${g.parentGrantId} NULLS FIRST, ${g.id}
+    FOR NO KEY UPDATE
+  `);
   const { rows } = await tx.execute<{
     id: string;
     parent_grant_id: string | null;

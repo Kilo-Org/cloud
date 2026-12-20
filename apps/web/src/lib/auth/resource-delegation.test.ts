@@ -14,6 +14,7 @@ import {
   buildModernKiloTokenPayload,
   verifyKiloTokenForPolicy,
 } from '@kilocode/worker-utils/kilo-token-policy';
+import type * as KiloTokenPolicy from '@kilocode/worker-utils/kilo-token-policy';
 import { NextRequest, NextResponse } from 'next/server';
 import { POST as personalResourcePost } from '@/app/api/auth/resource-token/route';
 import { POST as organizationResourcePost } from '@/app/api/organizations/[id]/user-tokens/route';
@@ -43,7 +44,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   NEXTAUTH_URL: 'https://example.test',
 }));
 jest.mock('@kilocode/worker-utils/kilo-token-policy', () => {
-  const actual = jest.requireActual<typeof import('@kilocode/worker-utils/kilo-token-policy')>(
+  const actual = jest.requireActual<typeof KiloTokenPolicy>(
     '@kilocode/worker-utils/kilo-token-policy'
   );
   return {

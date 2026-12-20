@@ -1,6 +1,5 @@
 import type { OpenAI } from 'openai';
 import type { EventSourceMessage } from 'eventsource-parser';
-import { captureMessage, startInactiveSpan } from '@sentry/nextjs';
 import type { Span } from '@sentry/nextjs';
 import { z } from 'zod';
 import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
@@ -14,7 +13,8 @@ import type {
 import type { GatewayResponsesRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
   contentPartSchema,
-  drainSseStream,
+  createSseUsageStreamState,
+  processSseUsageStream,
   reasoningTokenDetailsSchema,
   reportUpstreamStreamError,
   selectUsageCostFields,
@@ -22,7 +22,6 @@ import {
   usageCostSchema,
   vercelProviderMetadataSchema,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
-import { isErrorFinishReason } from '@kilocode/web-shared/lib/ai-gateway/finishReason';
 import type { AiProviderMetadataCapture } from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
 import { classifySystemPrompt } from '@kilocode/web-shared/lib/ai-gateway/system-prompt-kind';
 
@@ -141,19 +140,9 @@ export async function parseResponsesMicrodollarUsageFromStream(
   requestStartedAt?: number,
   metadataCapture?: AiProviderMetadataCapture
 ): Promise<MicrodollarUsageStats> {
-  openrouterRequestSpan?.end();
-  const streamProcessingSpan = startInactiveSpan({
-    name: 'responses-stream-processing',
-    op: 'performance',
-  });
-  let messageId: string | null = null;
-  let model: string | null = null;
-  let responseContent = '';
-  let reportedError = statusCode >= 400;
+  const state = createSseUsageStreamState(statusCode);
   let usage: ResponsesApiUsage | null = null;
   let providerMetadata: VercelProviderMetaData | null = null;
-  let inference_provider: string | null = null;
-  let finish_reason: unknown = null;
   let firstOutputObserved = false;
 
   const onEvent = (event: EventSourceMessage) => {
@@ -169,7 +158,8 @@ export async function parseResponsesMicrodollarUsageFromStream(
     const eventProviderMetadata = json.response?.provider_metadata;
 
     if (json.error != null) {
-      reportedError = true;
+      state.reportedError = true;
+      const { messageId, model, inference_provider } = state;
       reportUpstreamStreamError({
         label: 'Responses API error',
         source: 'responses_sse_processing',
@@ -181,7 +171,7 @@ export async function parseResponsesMicrodollarUsageFromStream(
     }
 
     if (json.type === 'response.output_text.delta' && typeof json.delta === 'string') {
-      if (json.delta) responseContent += json.delta;
+      if (json.delta) state.responseContent += json.delta;
     }
 
     // Extract metadata whenever json.response is present so that aborted
@@ -189,17 +179,18 @@ export async function parseResponsesMicrodollarUsageFromStream(
     // response.created and response.in_progress.
     if (json.response) {
       const response = json.response;
-      messageId = response.id ?? messageId;
-      model = response.model ?? model;
+      state.messageId = response.id ?? state.messageId;
+      state.model = response.model ?? state.model;
       if (response.usage) {
         usage = response.usage;
+        state.hasUsage = true;
       }
       if (eventProviderMetadata) {
         providerMetadata = eventProviderMetadata;
-        inference_provider =
-          eventProviderMetadata.gateway?.routing?.finalProvider ?? inference_provider;
+        state.inference_provider =
+          eventProviderMetadata.gateway?.routing?.finalProvider ?? state.inference_provider;
       }
-      finish_reason = response.status ?? finish_reason;
+      state.finish_reason = response.status ?? state.finish_reason;
     }
 
     if (
@@ -207,7 +198,7 @@ export async function parseResponsesMicrodollarUsageFromStream(
       json.type === 'response.incomplete' ||
       (json.type === 'error' && json.code != null)
     ) {
-      reportedError = true;
+      state.reportedError = true;
     }
 
     const generatedOutput = !firstOutputObserved && isGeneratedOutputEvent(json);
@@ -215,38 +206,14 @@ export async function parseResponsesMicrodollarUsageFromStream(
     return generatedOutput;
   };
 
-  const { wasAborted, malformedEventCount, timing } = await drainSseStream(
+  const coreProps = await processSseUsageStream(
+    'responses',
     stream,
     onEvent,
-    streamProcessingSpan,
-    requestStartedAt,
-    'responses.time_to_first_token_ms',
-    () => ({ kiloUserId, provider, messageId, model })
+    openrouterRequestSpan,
+    { kiloUserId, provider, statusCode, requestStartedAt },
+    state
   );
-
-  if (!reportedError && !usage) {
-    captureMessage('SUSPICIOUS: No usage in Responses API stream', {
-      level: 'warning',
-      tags: { source: 'responses_usage_processing' },
-      extra: { kiloUserId, provider, messageId, model },
-    });
-  }
-
-  const coreProps = {
-    messageId,
-    hasError:
-      reportedError || wasAborted || malformedEventCount > 0 || isErrorFinishReason(finish_reason),
-    model,
-    responseContent,
-    inference_provider,
-    finish_reason,
-    latency: timing.latency,
-    generation_time: timing.generation_time,
-    streamed: true,
-    cancelled: null,
-    status_code: statusCode,
-  } satisfies NotYetCostedUsageStats;
-
   const costs = processResponsesApiUsage(usage, providerMetadata, coreProps, provider);
   return { ...coreProps, ...costs };
 }

@@ -344,6 +344,8 @@ function listL1Put(key: string, bytes: Uint8Array<ArrayBuffer>): void {
  * instead of re-encoding the whole list on every response. */
 const encodedListL1 = new Map<string, string>();
 const ENCODED_LIST_MAX_ENTRIES = 4;
+const ENCODED_LIST_MAX_BYTES = HTTPS_MAX_HELD_LIST_BYTES;
+let encodedListL1Bytes = 0;
 
 export function encodedListForHash(hash: string, bytes: Uint8Array<ArrayBuffer>): string {
   const held = encodedListL1.get(hash);
@@ -353,12 +355,18 @@ export function encodedListForHash(hash: string, bytes: Uint8Array<ArrayBuffer>)
     return held;
   }
   const encoded = encodeBase64Url(bytes);
-  while (encodedListL1.size >= ENCODED_LIST_MAX_ENTRIES) {
+  if (encoded.length > ENCODED_LIST_MAX_BYTES) return encoded;
+  while (
+    encodedListL1.size >= ENCODED_LIST_MAX_ENTRIES ||
+    encodedListL1Bytes + encoded.length > ENCODED_LIST_MAX_BYTES
+  ) {
     const [oldest] = encodedListL1.keys();
     if (oldest === undefined) break;
+    encodedListL1Bytes -= encodedListL1.get(oldest)?.length ?? 0;
     encodedListL1.delete(oldest);
   }
   encodedListL1.set(hash, encoded);
+  encodedListL1Bytes += encoded.length;
   return encoded;
 }
 
@@ -1447,4 +1455,5 @@ export function resetFeedFailures(): void {
   listL1Bytes = 0;
   zoneCacheListReadsInFlight = 0;
   encodedListL1.clear();
+  encodedListL1Bytes = 0;
 }

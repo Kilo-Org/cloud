@@ -1,5 +1,4 @@
 import {
-  encodeBase64Url,
   FeedListHashesSchema,
   UTS_BOOTSTRAP_PATH,
   UTS_FEED_HEAD_AGE_HEADER,
@@ -23,6 +22,7 @@ import { KEY_SET_READ_GUARD_MS, serveKeySet } from './jwks';
 import {
   FEED_LIST_CACHE_SECONDS,
   FEED_RETRY_AFTER_SECONDS,
+  encodedListForHash,
   serveHead,
   serveList,
   serveLists,
@@ -226,7 +226,7 @@ async function revocationFeed(
         jwks: read.jwks,
         key_ages: read.keyAges,
         head: read.head,
-        list: read.listEncoded ?? encodeBase64Url(read.list),
+        list: encodedListForHash(read.listHash, read.list),
       };
       // The body keeps exactly the shape every reader release accepts; the incomplete signers
       // travel only in the header, as on the key-set response.

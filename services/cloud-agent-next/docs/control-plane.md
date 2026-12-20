@@ -518,8 +518,10 @@ credential hash and the current allocation. The DO applies `startup-failed` only
   Late-create/hello fences remain unchanged. A new message starts a fresh
   attempt when the condition clears; failed routes never automatically retry permanent errors.
 - `stopped` is a routing state. When the stop ladder ends without provider confirmation, the stop is
-  logged as unconfirmed and a later `prepare` may create again. Billing and worktree deletion do not
-  read `stopped` as proof of physical stop (see below).
+  logged as unconfirmed and a later `prepare` may create again. The alarm retries the stop every
+  5 minutes for up to 12 attempts (about an hour) while retaining the unconfirmed reference, so a
+  transient provider stop failure self-heals instead of stranding a running instance. Billing and
+  worktree deletion do not read `stopped` as proof of physical stop (see below).
 
 ### Route state (per session)
 
@@ -1823,7 +1825,7 @@ them through one development-only override.
 | Sandbox DO | Credential grant | 4 h; re-issued below 1 h by `deliver` or the Sandbox alarm, which retries a failed renewal every 5 min, once per grant scope | Route `failed` (`workspace_setup_failed`) when the grant expired and re-issue failed |
 | Sandbox DO | Artifact grant | `createDeadlineAt` plus first connect | Downloads are rejected |
 | Bootstrap | Install | Until the first-connect deadline, rendered by the Worker | Report `deadline_exceeded` and exit |
-| Sandbox DO | Provider stop | Existing ladder | Log unconfirmed stop; routing state `stopped` |
+| Sandbox DO | Provider stop | Existing ladder, then 12 slow retries 5 min apart | Log unconfirmed stop; routing state `stopped`, retaining the ref if still unconfirmed |
 | Sandbox DO | Environment snapshot lookup | 15 s, capped by the launch deadline | Start from the image |
 | Sandbox DO | Snapshot launch attempt (workspace or environment) | 5 min per attempt, 2 attempts with a confirmed stop (repeated 30-s stops, up to 4 min) between; the retry moves the create deadline | Route `failed` (`workspace_snapshot_start_failed` or `environment_snapshot_required`) |
 | Wrapper | Preparation steps | Section 7 | Route `failed` with the step reason |
@@ -3130,7 +3132,8 @@ provider stop reliability, billing or hosted timing; those are checked on a depl
   the session made no progress.
 - A prompt frame lost when the socket breaks stays `accepted` until the next outcome or the backstop.
 - Notifications are best effort; the Session DO backstop bounds a lost one.
-- An unconfirmed provider stop is logged; the container may run until the provider stops it.
+- An unconfirmed provider stop is logged and retried every 5 minutes for about an hour; if every
+  retry fails, the container may still run until the provider stops it.
 - Until the bootstrap execs the supervisor, the artifact grant is in the PID 1 argv and in provider
   start metadata. Its narrow scope and short expiry bound the exposure.
 - A restored snapshot is trusted like its owner's own container. The bootstrap does not defend

@@ -2607,13 +2607,18 @@ describe('SandboxControlV2 allocation lifecycle', () => {
       }
     }
 
+    let stopAt: number | null | undefined;
     await waitFor(async () => {
       const state = await readState(stub);
       expect(state.kind).toBe('stopped');
       expect(state.providerRef).toBeNull();
       expect(state.unconfirmedProviderRef).toBe(provider.refs[0]);
+      stopAt = state.stopAt;
     });
-    expect(await readAlarm(stub)).toBeNull();
+    expect(stopAt).toBeGreaterThan(Date.now());
+    const armedAlarm = await readAlarm(stub);
+    expect(armedAlarm).not.toBeNull();
+    expect(armedAlarm).toBeLessThanOrEqual(stopAt!);
     expect(provider.stopCalls).toHaveLength(maxAttempts);
   });
 

@@ -231,6 +231,34 @@ export type LinearOAuthIdentity = {
   organizationName: string | null;
 };
 
+const LINEAR_OAUTH_IDENTITY_QUERY = `
+  query LinearOAuthIdentity {
+    viewer {
+      id
+      displayName
+      name
+      organization {
+        id
+        name
+        urlKey
+      }
+    }
+  }
+`;
+
+type LinearOAuthIdentityQueryData = {
+  viewer?: {
+    id?: string | null;
+    displayName?: string | null;
+    name?: string | null;
+    organization?: {
+      id?: string | null;
+      name?: string | null;
+      urlKey?: string | null;
+    } | null;
+  } | null;
+};
+
 /**
  * Query `viewer` — and the workspace the viewer belongs to — with a
  * freshly-issued Linear access token. The returned `viewerId` is the Linear
@@ -238,12 +266,25 @@ export type LinearOAuthIdentity = {
  * tokens; `organizationId` comes from `viewer { organization { id } }`, the
  * same lookup the Chat SDK Linear adapter uses to key an installation.
  *
- * SDK errors can contain the authenticated request, so report only the failed operation.
+ * Both are fetched in one GraphQL request, and SDK errors can contain the
+ * authenticated request, so report only the failed operation.
  */
 export async function fetchLinearOAuthIdentity(accessToken: string): Promise<LinearOAuthIdentity> {
   try {
-    const viewer = await new LinearClient({ accessToken }).viewer;
-    const organization = await viewer.organization;
+    const response = await new LinearClient({ accessToken }).client.rawRequest(
+      LINEAR_OAUTH_IDENTITY_QUERY
+    );
+    const viewer = (response.data as LinearOAuthIdentityQueryData | undefined)?.viewer;
+    const organization = viewer?.organization;
+
+    if (
+      typeof viewer?.id !== 'string' ||
+      viewer.id.length === 0 ||
+      typeof organization?.id !== 'string' ||
+      organization.id.length === 0
+    ) {
+      throw new Error('Linear OAuth identity lookup failed');
+    }
 
     return {
       viewerId: viewer.id,

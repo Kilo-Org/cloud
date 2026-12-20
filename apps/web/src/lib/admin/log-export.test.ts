@@ -90,6 +90,33 @@ describe('streamBatchedZipExport', () => {
     expect(events).toEqual(['fetch:1', 'write:1', 'fetch:2', 'write:2']);
   });
 
+  it('executes a lazy thenable fetchBatch once per batch', async () => {
+    const executions: string[] = [];
+    const lazyBatch = (after: Row | null, result: Row[]): PromiseLike<Row[]> => ({
+      then<TResult1 = Row[], TResult2 = never>(
+        onfulfilled?: ((value: Row[]) => TResult1 | PromiseLike<TResult1>) | null,
+        onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
+      ): PromiseLike<TResult1 | TResult2> {
+        executions.push(after?.id ?? 'null');
+        return Promise.resolve(result).then(onfulfilled, onrejected);
+      },
+    });
+
+    const stream = streamBatchedZipExport<Row>({
+      startedAt: Date.now(),
+      maxDurationSeconds: 1800,
+      order: 'creation time',
+      firstBatch: [row('1')],
+      fetchBatch: after => lazyBatch(after, after?.id === '1' ? [row('2')] : []),
+      remainingRows: async () => 0,
+      writeRows: async () => {},
+    });
+
+    await drain(stream);
+
+    expect(executions).toEqual(['1', '2']);
+  });
+
   it('does not prefetch when already past the time budget', async () => {
     const fetchBatch = jest.fn(async (_after: Row | null): Promise<Row[]> => []);
     let remainingAfter: string | null = null;

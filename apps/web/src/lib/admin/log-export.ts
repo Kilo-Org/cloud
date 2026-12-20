@@ -275,7 +275,7 @@ export function streamBatchedZipExport<Row extends ExportRow>({
   /** How rows are ordered, as in "exported in <order> order". */
   order: string;
   firstBatch?: Row[];
-  fetchBatch: (after: Row | null) => Promise<Row[]>;
+  fetchBatch: (after: Row | null) => PromiseLike<Row[]>;
   /** Number of matching rows after `after`, or 'some' when only their existence is known. */
   remainingRows: (after: Row) => Promise<number | 'some'>;
   writeRows: (rows: Row[], append: ZipEntryWriter) => Promise<void>;
@@ -337,7 +337,10 @@ export function streamBatchedZipExport<Row extends ExportRow>({
       // waiting for archiver backpressure, so DB latency overlaps with R2 reads
       // and compression. Skip the prefetch once the time budget is gone; the
       // current batch still finishes before the incomplete-export check below.
-      const nextRowsPromise = Date.now() - startedAt < timeBudgetMs ? fetchBatch(lastRow) : null;
+      // Materialize a native promise because a lazy Drizzle query builder
+      // (a thenable) would execute again on every .then()/.catch()/await.
+      const nextRowsPromise =
+        Date.now() - startedAt < timeBudgetMs ? Promise.resolve(fetchBatch(lastRow)) : null;
       // The prefetch can be abandoned when the budget runs out or writing
       // fails; observe its rejection so it cannot become an unhandled rejection.
       // Awaiting the same promise below still propagates fetch errors.

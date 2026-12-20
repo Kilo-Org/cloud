@@ -146,6 +146,52 @@ describe('sanitizeAnalyticsUrl', () => {
     ).toBe('a:attr__href="vscode://kilocode.kilo-code/kilocode/s/:share_token"');
   });
 
+  it('sanitizes embedded URLs in arbitrary analytics text', () => {
+    expect(
+      sanitizeAnalyticsText(
+        'a:attr__href="https://app.kilo.ai/users/sign_in?email=user%40example.com&state=secret&foo=bar"'
+      )
+    ).toBe('a:attr__href="https://app.kilo.ai/users/sign_in?foo=bar"');
+    expect(
+      sanitizeAnalyticsText(
+        'Visit vscode://kilocode.kilo-code/admin/secrets#confirm_code=secret123&request_id=req_1'
+      )
+    ).toBe('Visit vscode://kilocode.kilo-code/admin/secrets#request_id=req_1');
+    expect(sanitizeAnalyticsText('Continue /auth/verify-magic-link?token=secret#top')).toBe(
+      'Continue /auth/verify-magic-link'
+    );
+    expect(
+      sanitizeAnalyticsText(
+        'Return /users/sign_in?callbackPath=%2Fpages-auth%3Fstate%3Dsecret%26tab%3D1&foo=bar'
+      )
+    ).toBe('Return /users/sign_in?callbackPath=%2Fpages-auth%3Ftab%3D1&foo=bar');
+  });
+
+  it('redacts sensitive parameters from custom-scheme URLs matching a sensitive path', () => {
+    expect(
+      sanitizeAnalyticsUrlValue(
+        'vscode://kilocode.kilo-code/auth/verify-magic-link?token=secret#top'
+      )
+    ).toBe('vscode://kilocode.kilo-code/auth/verify-magic-link');
+  });
+
+  it('does not parse free text containing URL separators as a single URL', () => {
+    expect(
+      sanitizeAnalyticsUrlValue(
+        'https://app.kilo.ai/docs?tab=1 and https://app.kilo.ai/callback?token=secret'
+      )
+    ).toBe('https://app.kilo.ai/docs?tab=1 and https://app.kilo.ai/callback');
+    expect(sanitizeAnalyticsUrlValue('/docs see /auth/verify-magic-link?nonce=secret')).toBe(
+      '/docs see /auth/verify-magic-link'
+    );
+  });
+
+  it('preserves non-sensitive query and plain fragment params in embedded URLs', () => {
+    expect(
+      sanitizeAnalyticsText('See https://app.kilo.ai/docs?tab=usage#section and /credits?page=2')
+    ).toBe('See https://app.kilo.ai/docs?tab=usage#section and /credits?page=2');
+  });
+
   it('leaves neighboring paths unchanged', () => {
     expect(sanitizeAnalyticsUrl('https://app.kilo.ai', '/sessions/abc', '')).toBe(
       'https://app.kilo.ai/sessions/abc'

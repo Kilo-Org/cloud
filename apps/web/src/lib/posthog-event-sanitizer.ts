@@ -27,8 +27,6 @@ const PATH_PROPERTY_KEYS = new Set([
 
 const TEXT_PROPERTY_KEYS = new Set(['$elements_chain', '$el_text']);
 
-const ELEMENT_URL_ATTRIBUTE_KEYS = new Set(['attr__href', 'attr__src', 'attr__action']);
-
 const INITIAL_PERSON_INFO_URL_KEYS = new Set(['r', 'u']);
 
 function isRecord(value: unknown): value is Properties {
@@ -39,14 +37,22 @@ function sanitizeTextValue(value: unknown): unknown {
   return typeof value === 'string' ? sanitizeAnalyticsText(value) : value;
 }
 
-function sanitizeAttributes(attributes: Properties): Properties {
+function sanitizeAttributeValue(value: unknown): unknown {
+  if (typeof value === 'string' && /\s/.test(value)) {
+    return sanitizeTextValue(value);
+  }
+  const urlValue = sanitizeAnalyticsUrlValue(value);
+  return urlValue !== value ? urlValue : sanitizeTextValue(value);
+}
+
+function sanitizeAttributeRecord(attributes: Properties): Properties {
   let changed = false;
   const sanitized: Properties = { ...attributes };
 
-  for (const key of ELEMENT_URL_ATTRIBUTE_KEYS) {
-    if (!(key in attributes)) continue;
-    const value = sanitizeAnalyticsUrlValue(attributes[key]);
-    if (value !== attributes[key]) {
+  for (const [key, attributeValue] of Object.entries(attributes)) {
+    if (!key.startsWith('attr__')) continue;
+    const value = sanitizeAttributeValue(attributeValue);
+    if (value !== attributeValue) {
       sanitized[key] = value;
       changed = true;
     }
@@ -59,16 +65,16 @@ function sanitizeElement(element: unknown): unknown {
   if (!isRecord(element)) return element;
 
   const attributes = isRecord(element.attributes)
-    ? sanitizeAttributes(element.attributes)
+    ? sanitizeAttributeRecord(element.attributes)
     : element.attributes;
 
   let changed = attributes !== element.attributes;
   const sanitized: Properties = { ...element, attributes };
 
-  for (const key of ELEMENT_URL_ATTRIBUTE_KEYS) {
-    if (!(key in element)) continue;
-    const value = sanitizeAnalyticsUrlValue(element[key]);
-    if (value !== element[key]) {
+  for (const [key, attributeValue] of Object.entries(element)) {
+    if (!key.startsWith('attr__')) continue;
+    const value = sanitizeAttributeValue(attributeValue);
+    if (value !== attributeValue) {
       sanitized[key] = value;
       changed = true;
     }
@@ -173,8 +179,11 @@ function sanitizePersonProperties(value: unknown): unknown {
 }
 
 function sanitizeProperty(key: string, value: unknown): unknown {
-  if (URL_PROPERTY_KEYS.has(key) || key.startsWith('attr__')) {
+  if (URL_PROPERTY_KEYS.has(key)) {
     return sanitizeAnalyticsUrlValue(value);
+  }
+  if (key.startsWith('attr__')) {
+    return sanitizeAttributeValue(value);
   }
   if (PATH_PROPERTY_KEYS.has(key)) {
     return typeof value === 'string' ? sanitizeAnalyticsPathname(value) : value;

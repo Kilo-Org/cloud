@@ -230,6 +230,97 @@ describe('sanitizePostHogEvent', () => {
     expect(event.properties.$elements[0].attr__href).toBe('https://app.kilo.ai/cloud/sessions');
   });
 
+  it('redacts sensitive URL params from element text and all attr__ attributes', () => {
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $current_url:
+          'https://app.kilo.ai/auth/verify-magic-link?token=magic_secret&email=user%40example.com',
+        $el_text:
+          'Magic link https://app.kilo.ai/auth/verify-magic-link?token=magic_secret&email=user%40example.com',
+        $elements_chain:
+          'a:attr__data-href="https://app.kilo.ai/users/sign_in?email=user%40example.com&state=state_secret&foo=bar"',
+        'attr__data-url':
+          'https://app.kilo.ai/callback?code=oauth_secret&token=access_secret&tab=activity',
+        attr__title: 'Visit https://app.kilo.ai/profile?token=title_secret&tab=profile',
+        $elements: [
+          {
+            tag_name: 'a',
+            'attr__data-href': 'https://app.kilo.ai/users/sign_in?email=user%40example.com&foo=bar',
+            attr__title: 'View /admin/secrets?token=embedded_secret#confirm_code=fragment_secret',
+            attributes: {
+              attr__formaction:
+                'https://app.kilo.ai/users/sign_in?email=user%40example.com&state=state_secret',
+              'attr__data-url':
+                'https://app.kilo.ai/admin?confirm_code=code_secret&request_id=req_1#confirm_code=fragment_secret',
+              attr__class: 'inline-flex',
+            },
+          },
+        ],
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain('_secret');
+    expect(JSON.stringify(event)).not.toContain('user%40example.com');
+    expect(event.properties.$current_url).toBe('https://app.kilo.ai/auth/verify-magic-link');
+    expect(event.properties.$el_text).toBe('Magic link https://app.kilo.ai/auth/verify-magic-link');
+    expect(event.properties.$elements_chain).toBe(
+      'a:attr__data-href="https://app.kilo.ai/users/sign_in?foo=bar"'
+    );
+    expect(event.properties['attr__data-url']).toBe('https://app.kilo.ai/callback?tab=activity');
+    expect(event.properties.attr__title).toBe('Visit https://app.kilo.ai/profile?tab=profile');
+    expect(event.properties.$elements).toEqual([
+      {
+        tag_name: 'a',
+        'attr__data-href': 'https://app.kilo.ai/users/sign_in?foo=bar',
+        attr__title: 'View /admin/secrets',
+        attributes: {
+          attr__formaction: 'https://app.kilo.ai/users/sign_in',
+          'attr__data-url': 'https://app.kilo.ai/admin?request_id=req_1',
+          attr__class: 'inline-flex',
+        },
+      },
+    ]);
+  });
+
+  it('sanitizes free-text attributes with embedded URLs and preserves benign slash text', () => {
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        attr__title:
+          'Docs https://app.kilo.ai/docs?tab=1 and https://app.kilo.ai/callback?token=secret',
+        attr__aria_label:
+          'https://app.kilo.ai/docs#intro see https://app.kilo.ai/auth/verify-magic-link?token=secret',
+        attr__placeholder: '/search or /help',
+        $elements: [
+          {
+            tag_name: 'a',
+            attr__title: '/docs see /auth/verify-magic-link?nonce=secret',
+            attr__placeholder: '/search or /help',
+          },
+        ],
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain('secret');
+    expect(event.properties.attr__title).toBe(
+      'Docs https://app.kilo.ai/docs?tab=1 and https://app.kilo.ai/callback'
+    );
+    expect(event.properties.attr__aria_label).toBe(
+      'https://app.kilo.ai/docs#intro see https://app.kilo.ai/auth/verify-magic-link'
+    );
+    expect(event.properties.attr__placeholder).toBe('/search or /help');
+    expect(event.properties.$elements).toEqual([
+      {
+        tag_name: 'a',
+        attr__title: '/docs see /auth/verify-magic-link',
+        attr__placeholder: '/search or /help',
+      },
+    ]);
+  });
+
   it('passes through missing events', () => {
     expect(sanitizePostHogEvent(null)).toBeNull();
   });

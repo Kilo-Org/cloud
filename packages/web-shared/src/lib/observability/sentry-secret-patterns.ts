@@ -2,7 +2,7 @@
 // code that puts upstream text into Sentry data. Keep this module edge-safe: no
 // SDK runtime values and no Node builtins.
 
-import { sanitizeAnalyticsText as sanitizeAnalyticsPaths } from '@kilocode/web-shared/lib/sanitize-analytics-url';
+import { sanitizeAnalyticsPathname as sanitizeAnalyticsPaths } from '@kilocode/web-shared/lib/sanitize-analytics-url';
 
 export const FILTERED_VALUE = '[Filtered]';
 export const MAX_REDACTED_TEXT_LENGTH = 32 * 1024;

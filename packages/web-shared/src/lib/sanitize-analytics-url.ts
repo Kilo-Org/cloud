@@ -48,8 +48,48 @@ export function sanitizeAnalyticsPathname(pathname: string): string {
   return redactCapabilityPaths(pathname);
 }
 
+const EMBEDDED_ABSOLUTE_URL = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/[^\s"'<>`()\[\]{}]+/gi;
+const EMBEDDED_ROOT_RELATIVE_URL = /(^|[\s"'=(\[<,`])(\/(?![\/])[^\s"'<>`()\[\]{}]*)/g;
+
+function sanitizeParsedUrl(value: string, keepRelative: boolean): string {
+  try {
+    const baseOrigin = typeof window === 'undefined' ? 'https://example.test' : window.origin;
+    const url = new URL(value, baseOrigin);
+    const rawSearch = url.searchParams.toString();
+    const rawFragment = url.hash.slice(1);
+    const sanitizedPathname = redactCapabilityPaths(url.pathname);
+    const sensitivePath = SENSITIVE_PATHS.has(sanitizedPathname);
+    const sanitizedSearch = sensitivePath ? '' : sanitizeSearchParams(rawSearch);
+    const sanitizedFragment = sensitivePath ? '' : sanitizeAnalyticsFragment(rawFragment);
+
+    if (
+      sanitizedPathname === url.pathname &&
+      sanitizedSearch === rawSearch &&
+      sanitizedFragment === rawFragment
+    ) {
+      return value;
+    }
+
+    const suffix = `${sanitizedSearch ? `?${sanitizedSearch}` : ''}${
+      sanitizedFragment ? `#${sanitizedFragment}` : ''
+    }`;
+    if (keepRelative && value.startsWith('/')) {
+      return `${sanitizedPathname}${suffix}`;
+    }
+    return `${url.protocol}//${url.host}${sanitizedPathname}${suffix}`;
+  } catch {
+    return value;
+  }
+}
+
 export function sanitizeAnalyticsText(value: string): string {
-  return redactCapabilityPaths(value);
+  const sanitized = value
+    .replace(EMBEDDED_ABSOLUTE_URL, match => sanitizeParsedUrl(match, false))
+    .replace(
+      EMBEDDED_ROOT_RELATIVE_URL,
+      (_match, prefix: string, url: string) => `${prefix}${sanitizeParsedUrl(url, true)}`
+    );
+  return redactCapabilityPaths(sanitized);
 }
 
 /**
@@ -91,15 +131,23 @@ function sanitizeSearchParams(searchParams: string, sanitizeNested = true): stri
   return sanitizedParams.toString();
 }
 
-function sanitizeUrlParts(origin: string, pathname: string, searchParams: string): string {
+function sanitizeUrlParts(
+  origin: string,
+  pathname: string,
+  searchParams: string,
+  fragment = ''
+): string {
   const sanitizedPathname = redactCapabilityPaths(pathname);
   const baseUrl = `${origin}${sanitizedPathname}`;
-  if (SENSITIVE_PATHS.has(sanitizedPathname) || !searchParams) {
+  if (SENSITIVE_PATHS.has(sanitizedPathname)) {
     return baseUrl;
   }
 
-  const sanitizedSearch = sanitizeSearchParams(searchParams);
-  return sanitizedSearch ? `${baseUrl}?${sanitizedSearch}` : baseUrl;
+  const sanitizedSearch = searchParams ? sanitizeSearchParams(searchParams) : '';
+  const sanitizedFragment = fragment ? sanitizeAnalyticsFragment(fragment) : '';
+  return `${baseUrl}${sanitizedSearch ? `?${sanitizedSearch}` : ''}${
+    sanitizedFragment ? `#${sanitizedFragment}` : ''
+  }`;
 }
 
 export function sanitizeAnalyticsUrl(
@@ -112,6 +160,7 @@ export function sanitizeAnalyticsUrl(
 
 export function sanitizeAnalyticsUrlValue(value: unknown): unknown {
   if (typeof value !== 'string') return value;
+  if (/\s/.test(value)) return sanitizeAnalyticsText(value);
 
   const isHttp = HTTP_URL.test(value);
   const isRootRelative = value.startsWith('/');
@@ -123,25 +172,12 @@ export function sanitizeAnalyticsUrlValue(value: unknown): unknown {
   try {
     const baseOrigin = typeof window === 'undefined' ? 'http://localhost' : window.origin;
     const url = new URL(value, baseOrigin);
-    if (isHttp || isRootRelative) {
-      return sanitizeUrlParts(url.origin, url.pathname, url.searchParams.toString());
-    }
-
-    const sanitizedPathname = redactCapabilityPaths(url.pathname);
-    const sanitizedSearch = sanitizeSearchParams(url.searchParams.toString());
     const rawFragment = url.hash.slice(1);
-    const sanitizedFragment = sanitizeAnalyticsFragment(rawFragment);
-    if (
-      sanitizedPathname === url.pathname &&
-      sanitizedSearch === url.searchParams.toString() &&
-      sanitizedFragment === rawFragment
-    ) {
-      return value;
+    if (isHttp || isRootRelative) {
+      return sanitizeUrlParts(url.origin, url.pathname, url.searchParams.toString(), rawFragment);
     }
 
-    return `${url.protocol}//${url.host}${sanitizedPathname}${
-      sanitizedSearch ? `?${sanitizedSearch}` : ''
-    }${sanitizedFragment ? `#${sanitizedFragment}` : ''}`;
+    return sanitizeParsedUrl(value, false);
   } catch {
     return value;
   }

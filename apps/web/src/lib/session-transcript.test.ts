@@ -1,4 +1,9 @@
 import { decodeJwt } from 'jose';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import {
+  CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+  ServiceFetchTimeoutError,
+} from './bounded-service-fetch';
 import { v2SnapshotToLogEntries } from './code-reviews/session-log';
 import { fetchCloudAgentSessionHistory } from './cloud-agent-session-history';
 import { fetchSessionMessagesPage, fetchSessionSnapshot } from './session-ingest-client';
@@ -7,6 +12,7 @@ import {
   fetchSessionTranscript,
   readSessionTranscriptForDisplay,
 } from './session-transcript';
+import { describeTranscriptFailure } from './transcript-read-failure';
 
 jest.mock('./session-ingest-client', () => ({
   fetchSessionSnapshot: jest.fn(),
@@ -625,5 +631,227 @@ describe('readSessionTranscriptForDisplay', () => {
       source: 'empty',
     });
     expect(read.failures.map(failure => failure.source)).toEqual(['transcript']);
+  });
+});
+
+describe('Session Sync upstream deadline', () => {
+  const encoder = new TextEncoder();
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  function stalledResponse(init?: ResponseInit, firstChunk?: string) {
+    const cancel = jest.fn(async () => undefined);
+    let sent = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (firstChunk !== undefined && !sent) {
+          sent = true;
+          controller.enqueue(encoder.encode(firstChunk));
+        }
+      },
+      cancel,
+    });
+    return { response: new Response(stream, init), cancel };
+  }
+
+  function track<T>(promise: Promise<T>) {
+    const state: { settled: boolean; value?: T; error?: unknown } = { settled: false };
+    void promise.then(
+      value => {
+        state.settled = true;
+        state.value = value;
+      },
+      error => {
+        state.settled = true;
+        state.error = error;
+      }
+    );
+    return state;
+  }
+
+  async function flushMicrotasks() {
+    // WebCrypto signing settles on the event loop rather than in a microtask,
+    // and advancing by zero yields to it without moving the fake clock.
+    for (let index = 0; index < 10; index += 1) {
+      for (let microtask = 0; microtask < 10; microtask += 1) await Promise.resolve();
+      await jest.advanceTimersByTimeAsync(0);
+    }
+  }
+
+  it('stops before dispatch when the signing credential stalls past the deadline', async () => {
+    const previous = globalThis.__kilocodeServerSecretRead;
+    installServerSecretRead(
+      jest.fn<Promise<string>, [string, string]>(() => new Promise<string>(() => undefined))
+    );
+    try {
+      const outcome = track(fetchSessionTranscript(session));
+      await flushMicrotasks();
+      await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+      await flushMicrotasks();
+      expect(outcome.settled).toBe(true);
+      expect(outcome.error).toBeInstanceOf(ServiceFetchTimeoutError);
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = previous;
+    }
+  });
+
+  it('bounds a Session Sync fetch whose headers stall until the deadline', async () => {
+    fetchMock.mockImplementation(() => new Promise<Response>(() => undefined));
+
+    const outcome = track(fetchSessionTranscript(session));
+    await flushMicrotasks();
+    await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS - 1);
+    await flushMicrotasks();
+    expect(outcome.settled).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+    await flushMicrotasks();
+    expect(outcome.settled).toBe(true);
+    expect(outcome.error).toBeInstanceOf(ServiceFetchTimeoutError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels a stalled OK JSON body at the deadline', async () => {
+    const { response, cancel } = stalledResponse({ status: 200 }, '{"version":1');
+    fetchMock.mockResolvedValueOnce(response);
+
+    const outcome = track(fetchSessionTranscript(session));
+    await flushMicrotasks();
+    await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+    await flushMicrotasks();
+    expect(outcome.settled).toBe(true);
+    expect(outcome.error).toBeInstanceOf(ServiceFetchTimeoutError);
+    expect(cancel).toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels a stalled non-OK response body and rejects with the timeout', async () => {
+    const { response, cancel } = stalledResponse({ status: 503 }, '{"error":');
+    fetchMock.mockResolvedValueOnce(response);
+
+    const outcome = track(fetchSessionTranscript(session));
+    await flushMicrotasks();
+    await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+    await flushMicrotasks();
+    expect(outcome.settled).toBe(true);
+    expect(outcome.error).toBeInstanceOf(ServiceFetchTimeoutError);
+    expect(cancel).toHaveBeenCalled();
+  });
+
+  it('maps a completed non-JSON error body to no sync error code', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('Service unavailable', { status: 503 }));
+
+    const outcome = track(fetchSessionTranscript(session));
+    await flushMicrotasks();
+    expect(outcome.settled).toBe(true);
+    expect(outcome.error).toBeInstanceOf(Error);
+    expect(outcome.error).toMatchObject({
+      message: 'Session sync transcript read failed (503)',
+    });
+    expect((outcome.error as Error & { code?: string }).code).toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels a stalled attachment stream at the deadline', async () => {
+    mockAttachment();
+    const { response, cancel } = stalledResponse({ status: 200 }, 'p');
+    fetchMock.mockResolvedValueOnce(response);
+
+    const outcome = track(fetchSessionTranscript(session));
+    await flushMicrotasks();
+    await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+    await flushMicrotasks();
+    expect(outcome.settled).toBe(true);
+    expect(outcome.error).toBeInstanceOf(ServiceFetchTimeoutError);
+    expect(cancel).toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('shares one deadline across snapshot pages and cancels a stalled page body', async () => {
+    const state = {
+      version: 1,
+      sessionID: session.sessionId,
+      revision,
+      position,
+      deleted: false,
+    };
+    const firstPage = {
+      version: 1,
+      sessionID: session.sessionId,
+      revision,
+      position,
+      next: 'older',
+      entities: [entity('instruction-state', 'instr_1', {})],
+    };
+    const { response: stalled, cancel } = stalledResponse({ status: 200 }, '{"version":1');
+    let calls = 0;
+    fetchMock.mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) {
+        await new Promise<void>(resolve => {
+          setTimeout(resolve, 3_000);
+        });
+        return Response.json(state);
+      }
+      if (calls === 2) {
+        await new Promise<void>(resolve => {
+          setTimeout(resolve, 3_000);
+        });
+        return Response.json(firstPage);
+      }
+      return stalled;
+    });
+
+    const outcome = track(fetchSessionTranscript(session));
+    await flushMicrotasks();
+    await jest.advanceTimersByTimeAsync(3_000);
+    await flushMicrotasks();
+    expect(outcome.settled).toBe(false);
+    await jest.advanceTimersByTimeAsync(3_000);
+    await flushMicrotasks();
+    expect(outcome.settled).toBe(false);
+    await jest.advanceTimersByTimeAsync(1_999);
+    await flushMicrotasks();
+    expect(outcome.settled).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+    await flushMicrotasks();
+    expect(outcome.settled).toBe(true);
+    expect(outcome.error).toBeInstanceOf(ServiceFetchTimeoutError);
+    expect(cancel).toHaveBeenCalled();
+    expect(calls).toBe(3);
+  });
+
+  it('fails over from a stalled Session Sync read to the Cloud Agent mirror', async () => {
+    const readSession = { ...session, cloudAgentSessionId: `workspace_${'a'.repeat(36)}` };
+    fetchMock.mockImplementation(() => new Promise<Response>(() => undefined));
+    const fallbackMessage = {
+      info: { id: 'msg_from_cloud', role: 'assistant', time: { created: 2 } },
+      parts: [{ id: 'part_from_cloud', type: 'text', text: 'Fallback mirror answer' }],
+    };
+    jest.mocked(fetchCloudAgentSessionHistory).mockResolvedValue({
+      messages: [fallbackMessage],
+      omittedItemCount: 0,
+    } as never);
+
+    const outcome = track(readSessionTranscriptForDisplay(readSession));
+    await flushMicrotasks();
+    await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+    await flushMicrotasks();
+    expect(outcome.settled).toBe(true);
+    expect(outcome.error).toBeUndefined();
+    expect(outcome.value).toMatchObject({
+      source: 'cloud-agent',
+      messages: [fallbackMessage],
+    });
+    expect(outcome.value?.failures.map(failure => failure.source)).toEqual(['transcript']);
+    expect(describeTranscriptFailure(outcome.value?.failures[0]?.error)).toBe(
+      'the transcript read timed out'
+    );
   });
 });

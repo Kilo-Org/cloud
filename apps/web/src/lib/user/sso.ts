@@ -40,20 +40,20 @@ export async function verifyWorkOsSignInAuthority(
     throw new Error('Invalid email address ' + args.google_user_email);
   }
 
-  // Both lookups depend only on the email domain. allSettled keeps the slower
-  // lookup handled if the faster one fails so it cannot surface as unhandled.
-  const [orgsResult, authorityResult] = await Promise.allSettled([
-    getWorkOsClient().then(client =>
-      client.organizations.listOrganizations({
-        domains: [userDomain],
-      })
-    ),
-    resolveSsoAuthorityForDomain(userDomain),
-  ]);
-  if (orgsResult.status === 'rejected') {
-    throw orgsResult.reason;
-  }
-  const orgs = orgsResult.value;
+  // Both lookups depend only on the email domain. Start the authority lookup
+  // alongside the WorkOS request so the happy path overlaps them, but attach
+  // its rejection handler immediately and await it only after the WorkOS
+  // checks so a failed sign-in does not wait on an unneeded query and a
+  // rejection is never left unhandled.
+  const authorityResult = resolveSsoAuthorityForDomain(userDomain).then(
+    authority => ({ status: 'fulfilled' as const, value: authority }),
+    reason => ({ status: 'rejected' as const, reason })
+  );
+  const orgs = await getWorkOsClient().then(client =>
+    client.organizations.listOrganizations({
+      domains: [userDomain],
+    })
+  );
   if (!orgs.data.length) {
     throw new Error(`No organization found for domain: ${userDomain}`);
   }
@@ -69,10 +69,11 @@ export async function verifyWorkOsSignInAuthority(
     );
   }
 
-  if (authorityResult.status === 'rejected') {
-    throw authorityResult.reason;
+  const authoritySettled = await authorityResult;
+  if (authoritySettled.status === 'rejected') {
+    throw authoritySettled.reason;
   }
-  const authority = authorityResult.value;
+  const authority = authoritySettled.value;
   if (authority.status !== 'required' || authority.sourceOrganizationId !== orgExternalId) {
     throw new Error(
       `WorkOS organization does not match the active SSO authority for ${userDomain}`
@@ -159,12 +160,16 @@ async function processSSOInternal(
     });
 
   if (added) {
-    await Promise.all([
+    // Settle every follow-up before reporting a failure: provisioning has
+    // already succeeded, so returning early would leave writes and emails in
+    // flight and a retry would skip them because the membership already
+    // exists.
+    const results = await Promise.allSettled([
       // Users who join through SSO should not be asked how they heard about Kilo.
       skipCustomerSourceSurveyForOrgJoin(savedUser.id),
       // get all owners for org and send email to all owners
-      getOrganizationMembers(kiloOrg.id).then(members =>
-        Promise.all(
+      getOrganizationMembers(kiloOrg.id).then(async members => {
+        const emailResults = await Promise.allSettled(
           members
             .filter(m => m.role === 'owner')
             .map(owner =>
@@ -173,8 +178,14 @@ async function processSSOInternal(
                 organizationId: kiloOrg.id,
               })
             )
-        )
-      ),
+        );
+        const failure = emailResults.find(
+          (result): result is PromiseRejectedResult => result.status === 'rejected'
+        );
+        if (failure) {
+          throw failure.reason;
+        }
+      }),
       // create an audit log entry to track auto provisioning
       createAuditLog({
         action: 'organization.sso.auto_provision',
@@ -184,11 +195,17 @@ async function processSSOInternal(
         message: `User joined organization via SSO`,
         organization_id: kiloOrg.id,
       }),
-      recordLoginAuditLog(),
     ]);
-  } else {
-    await recordLoginAuditLog();
+    const failure = results.find(
+      (result): result is PromiseRejectedResult => result.status === 'rejected'
+    );
+    if (failure) {
+      throw failure.reason;
+    }
   }
+  // Recorded only after auto-provisioning succeeds and its audit entry has
+  // settled, so audit readers observe a deterministic order.
+  await recordLoginAuditLog();
 
   return true;
 }

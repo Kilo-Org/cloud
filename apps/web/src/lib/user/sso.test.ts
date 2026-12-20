@@ -458,6 +458,56 @@ describe('processSSOUserLogin', () => {
     expect(jest.mocked(resolveSsoAuthorityForDomain)).toHaveBeenCalledWith('example.com');
   });
 
+  it('does not wait for the authority lookup when the WorkOS lookup rejects', async () => {
+    const authorityDeferred = deferred<{
+      status: 'required';
+      domain: string;
+      sourceOrganizationId: string;
+      workosOrganizationId: string | null;
+    }>();
+    jest
+      .mocked(resolveSsoAuthorityForDomain)
+      .mockImplementationOnce(() => authorityDeferred.promise);
+    getMockListOrganizations().mockRejectedValueOnce(new Error('WorkOS unavailable'));
+
+    await expect(
+      verifyWorkOsSignInAuthority({
+        google_user_email: 'new-user@example.com',
+        organization_id: 'workos-org',
+        connection_id: 'conn-123',
+      })
+    ).rejects.toThrow('WorkOS unavailable');
+    expect(jest.mocked(resolveSsoAuthorityForDomain)).toHaveBeenCalledWith('example.com');
+
+    authorityDeferred.reject(new Error('late authority error'));
+    await flushMicrotasks();
+  });
+
+  it('does not wait for the authority lookup when organization validation fails', async () => {
+    const authorityDeferred = deferred<{
+      status: 'not_required';
+      domain: string;
+    }>();
+    jest
+      .mocked(resolveSsoAuthorityForDomain)
+      .mockImplementationOnce(() => authorityDeferred.promise);
+    getMockListOrganizations().mockResolvedValueOnce({
+      data: [{ id: 'workos-org', name: 'Example Org', externalId: null }],
+    });
+
+    await expect(
+      verifyWorkOsSignInAuthority({
+        google_user_email: 'new-user@example.com',
+        organization_id: 'workos-org',
+        connection_id: 'conn-123',
+      })
+    ).rejects.toThrow('missing external_id');
+    expect(jest.mocked(resolveSsoAuthorityForDomain)).toHaveBeenCalledWith('example.com');
+
+    authorityDeferred.reject(new Error('late authority error'));
+    await flushMicrotasks();
+  });
+
   it('preserves authority mismatch precedence over organization id mismatch', async () => {
     jest.mocked(resolveSsoAuthorityForDomain).mockResolvedValueOnce({
       status: 'not_required',
@@ -513,14 +563,119 @@ describe('processSSOUserLogin', () => {
     gate.resolve();
     await expect(login).resolves.toBe(true);
     expect(startedBeforeRelease).toEqual(
-      expect.arrayContaining([
-        'survey',
-        'members',
-        'organization.sso.auto_provision',
-        'organization.user.login',
-      ])
+      expect.arrayContaining(['survey', 'members', 'organization.sso.auto_provision'])
     );
-    expect(startedBeforeRelease).toHaveLength(4);
+    expect(startedBeforeRelease).toHaveLength(3);
+    expect(started).toEqual([
+      'survey',
+      'members',
+      'organization.sso.auto_provision',
+      'organization.user.login',
+    ]);
+  });
+
+  it('waits for all post-provisioning follow-ups to settle before returning the OAuth error redirect', async () => {
+    mockAddSsoUserToOrganization.mockResolvedValueOnce(true);
+    jest
+      .mocked(skipCustomerSourceSurveyForOrgJoin)
+      .mockRejectedValueOnce(new Error('survey write failed'));
+    const gate = deferred<void>();
+    let membersSettled = false;
+    jest.mocked(getOrganizationMembers).mockImplementationOnce(async () => {
+      await gate.promise;
+      membersSettled = true;
+      return [];
+    });
+
+    const login = processSSOUserLogin({
+      google_user_email: 'new-user@example.com',
+      google_user_name: 'New User',
+      google_user_image_url: '',
+      hosted_domain: 'example.com',
+      provider: 'workos',
+      provider_account_id: 'workos-user-123',
+      organization_id: 'workos-org',
+      connection_id: 'conn-123',
+    });
+    let loginSettled = false;
+    login.then(
+      () => {
+        loginSettled = true;
+      },
+      () => {
+        loginSettled = true;
+      }
+    );
+    await flushMicrotasks();
+
+    expect(loginSettled).toBe(false);
+    gate.resolve();
+    await expect(login).resolves.toContain('error=OAUTH_ERROR');
+    expect(membersSettled).toBe(true);
+    const actions = jest.mocked(createAuditLog).mock.calls.map(([entry]) => entry.action);
+    expect(actions).toContain('organization.sso.auto_provision');
+    expect(actions).not.toContain('organization.user.login');
+  });
+
+  it('waits for all owner join emails to settle before failing the login', async () => {
+    mockAddSsoUserToOrganization.mockResolvedValueOnce(true);
+    jest.mocked(getOrganizationMembers).mockResolvedValueOnce([
+      {
+        id: 'owner-a',
+        name: 'Owner A',
+        email: 'owner-a@example.com',
+        role: 'owner',
+        status: 'active',
+        inviteDate: null,
+        dailyUsageLimitUsd: null,
+        currentDailyUsageUsd: null,
+      },
+      {
+        id: 'owner-b',
+        name: 'Owner B',
+        email: 'owner-b@example.com',
+        role: 'owner',
+        status: 'active',
+        inviteDate: null,
+        dailyUsageLimitUsd: null,
+        currentDailyUsageUsd: null,
+      },
+    ]);
+    const gate = deferred<void>();
+    const emailMock = jest.mocked(sendOrgSSOUserJoinedEmail);
+    emailMock.mockRejectedValueOnce(new Error('email A failed'));
+    let secondEmailSettled = false;
+    emailMock.mockImplementationOnce(async () => {
+      await gate.promise;
+      secondEmailSettled = true;
+      return { sent: true };
+    });
+
+    const login = processSSOUserLogin({
+      google_user_email: 'new-user@example.com',
+      google_user_name: 'New User',
+      google_user_image_url: '',
+      hosted_domain: 'example.com',
+      provider: 'workos',
+      provider_account_id: 'workos-user-123',
+      organization_id: 'workos-org',
+      connection_id: 'conn-123',
+    });
+    let loginSettled = false;
+    login.then(
+      () => {
+        loginSettled = true;
+      },
+      () => {
+        loginSettled = true;
+      }
+    );
+    await flushMicrotasks();
+
+    expect(loginSettled).toBe(false);
+    gate.resolve();
+    await expect(login).resolves.toContain('error=OAUTH_ERROR');
+    expect(secondEmailSettled).toBe(true);
   });
 
   it('sends owner join emails concurrently', async () => {

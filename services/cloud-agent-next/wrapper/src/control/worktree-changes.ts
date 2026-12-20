@@ -1,7 +1,14 @@
-import { constants } from 'fs';
-import { lstat, mkdir, mkdtemp, open, readlink, realpath, rm, writeFile } from 'fs/promises';
+import fs, { type Stats } from 'node:fs';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { basename, dirname, join } from 'path';
+import {
+  closePinnedDescriptor,
+  loadLibc,
+  lstatPinnedChildAt,
+  openPinnedFileAtResult,
+  readlinkPinnedAt,
+} from '../control-plane/sandbox-files.js';
 import {
   MAX_WORKTREE_CHANGES_BYTES,
   MAX_WORKTREE_CHANGES_FILES,
@@ -33,6 +40,9 @@ import {
   inspectWorktreeFile,
   isBinary,
   lineCount,
+  openPinnedDirectoryPath,
+  openVerifiedParents,
+  pinnedFileHandle,
   readWorktreeFile,
   sameFile,
   verifyWorktreeFile,
@@ -143,6 +153,29 @@ export function parseWorktreeDiff(
   return result;
 }
 
+function sameDirectory(before: Stats, after: Stats): boolean {
+  return before.dev === after.dev && before.ino === after.ino && before.mode === after.mode;
+}
+
+function currentChildMatches(
+  parents: WorktreeFileState['parents'],
+  name: string,
+  expected: Stats
+): boolean {
+  let fresh: number;
+  try {
+    fresh = openVerifiedParents(parents);
+  } catch {
+    return false;
+  }
+  try {
+    const result = lstatPinnedChildAt(fresh, name);
+    return result.ok && sameFile(expected, result.stat);
+  } finally {
+    closePinnedDescriptor(fresh);
+  }
+}
+
 async function readUntracked(
   directory: string,
   path: string,
@@ -153,76 +186,125 @@ async function readUntracked(
 ): Promise<WorktreeChangesFile> {
   checkDeadline();
   const fullPath = join(directory, path);
-  if ((await realpath(dirname(fullPath))) !== dirname(fullPath)) {
+  const parentPath = dirname(fullPath);
+  if ((await realpath(parentPath)) !== parentPath) {
     throw new WorktreeFileCaptureError('unsupported');
   }
-  const before = await lstat(fullPath);
-  const file: WorktreeChangesFile = {
-    path,
-    status: 'added',
-    additions: 0,
-    deletions: 0,
-    tracked: false,
-    binary: false,
-    countsComplete: false,
-  };
-
-  if (before.isSymbolicLink()) {
-    const target = await readlink(fullPath, { encoding: 'buffer' });
-    budget.remaining -= target.length;
-    if (budget.remaining < 0 || !sameFile(before, await lstat(fullPath))) {
-      throw new Error(CAPTURE_FAILED);
-    }
-    checkDeadline();
-    return { ...file, additions: lineCount(target), countsComplete: true };
-  }
-  if (!before.isFile()) throw new WorktreeFileCaptureError('unsupported');
-  const state = captured ? await inspectWorktreeFile(directory, path) : undefined;
-
-  const handle = await open(
-    fullPath,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
-  );
+  if (loadLibc() === null) throw new WorktreeFileCaptureError('capture_failed');
+  const relativeParent = dirname(path);
+  const parentInput = relativeParent === '.' ? '' : relativeParent;
+  const pinned = openPinnedDirectoryPath(directory, parentInput, 'inconsistent');
+  const parentFd = pinned.fd;
   try {
-    if (!sameFile(before, await handle.stat())) throw new Error(CAPTURE_FAILED);
-    const sampleBytes = Math.min(before.size, BINARY_SAMPLE_BYTES);
-    const complete =
-      before.size <= MAX_UNTRACKED_FILE_BYTES &&
-      before.size <= budget.remaining - reservedSampleBytes;
-    const bytes = Buffer.alloc(complete ? before.size : sampleBytes);
+    const name = basename(fullPath);
+    if (
+      name.length === 0 ||
+      name === '.' ||
+      name === '..' ||
+      name.includes('/') ||
+      name.includes('\0')
+    ) {
+      throw new WorktreeFileCaptureError('unsupported');
+    }
+    const beforeResult = lstatPinnedChildAt(parentFd, name);
+    if (!beforeResult.ok) {
+      if (beforeResult.code === null) throw new WorktreeFileCaptureError('capture_failed');
+      if (beforeResult.code === 'ENOENT') throw new Error(CAPTURE_FAILED);
+      if (beforeResult.code === 'ELOOP') throw new WorktreeFileCaptureError('unsupported');
+      throw new WorktreeFileCaptureError('capture_failed');
+    }
+    const before = beforeResult.stat;
+    const file: WorktreeChangesFile = {
+      path,
+      status: 'added',
+      additions: 0,
+      deletions: 0,
+      tracked: false,
+      binary: false,
+      countsComplete: false,
+    };
 
-    async function readUntil(start: number, end: number): Promise<void> {
-      let offset = start;
-      while (offset < end) {
-        checkDeadline();
-        if (end - offset > budget.remaining) throw new Error(CAPTURE_FAILED);
-        const { bytesRead } = await handle.read(bytes, offset, end - offset, offset);
-        if (bytesRead === 0) throw new Error(CAPTURE_FAILED);
-        budget.remaining -= bytesRead;
-        offset += bytesRead;
+    if (before.isSymbolicLink()) {
+      const linkResult = readlinkPinnedAt(parentFd, name);
+      if (!linkResult.ok) {
+        if (linkResult.code === null) throw new WorktreeFileCaptureError('capture_failed');
+        throw new Error(CAPTURE_FAILED);
       }
+      const target = linkResult.target;
+      budget.remaining -= target.length;
+      if (budget.remaining < 0 || !currentChildMatches(pinned.parents, name, before)) {
+        throw new Error(CAPTURE_FAILED);
+      }
+      checkDeadline();
+      return { ...file, additions: lineCount(target), countsComplete: true };
     }
-
-    await readUntil(0, sampleBytes);
-    file.binary = isBinary(bytes.subarray(0, sampleBytes));
-    if (!file.binary && complete) {
-      await readUntil(sampleBytes, bytes.length);
-      file.additions = lineCount(bytes);
-      file.countsComplete = true;
-    }
-    if (!sameFile(before, await handle.stat()) || !sameFile(before, await lstat(fullPath))) {
-      throw new Error(CAPTURE_FAILED);
-    }
+    if (!before.isFile()) throw new WorktreeFileCaptureError('unsupported');
+    const state = captured ? await inspectWorktreeFile(directory, path) : undefined;
     if (state) {
-      await verifyWorktreeFile(state);
-      if (complete && !file.binary && bytes.length <= MAX_WORKTREE_FILE_BYTES) {
-        captured?.set(path, { bytes, state });
+      const stateParent = state.parents[state.parents.length - 1];
+      if (
+        !sameFile(state.stat, before) ||
+        !stateParent?.stat ||
+        !sameDirectory(stateParent.stat, fs.fstatSync(parentFd))
+      ) {
+        throw new Error(CAPTURE_FAILED);
       }
     }
-    checkDeadline();
-    return file;
+    const opened = openPinnedFileAtResult(parentFd, name);
+    if (!opened.ok) {
+      if (opened.code === null) throw new WorktreeFileCaptureError('capture_failed');
+      if (opened.code === 'ELOOP' || opened.code === 'ENOTDIR') {
+        throw new WorktreeFileCaptureError('unsupported');
+      }
+      throw new WorktreeFileCaptureError('capture_failed');
+    }
+    const handle = pinnedFileHandle(opened.fd);
+    try {
+      if (!sameFile(before, await handle.stat())) throw new Error(CAPTURE_FAILED);
+      const sampleBytes = Math.min(before.size, BINARY_SAMPLE_BYTES);
+      const complete =
+        before.size <= MAX_UNTRACKED_FILE_BYTES &&
+        before.size <= budget.remaining - reservedSampleBytes;
+      const bytes = Buffer.alloc(complete ? before.size : sampleBytes);
+
+      async function readUntil(start: number, end: number): Promise<void> {
+        let offset = start;
+        while (offset < end) {
+          checkDeadline();
+          if (end - offset > budget.remaining) throw new Error(CAPTURE_FAILED);
+          const { bytesRead } = await handle.read(bytes, offset, end - offset, offset);
+          if (bytesRead === 0) throw new Error(CAPTURE_FAILED);
+          budget.remaining -= bytesRead;
+          offset += bytesRead;
+        }
+      }
+
+      await readUntil(0, sampleBytes);
+      file.binary = isBinary(bytes.subarray(0, sampleBytes));
+      if (!file.binary && complete) {
+        await readUntil(sampleBytes, bytes.length);
+        file.additions = lineCount(bytes);
+        file.countsComplete = true;
+      }
+      if (
+        !sameFile(before, await handle.stat()) ||
+        !currentChildMatches(pinned.parents, name, before)
+      ) {
+        throw new Error(CAPTURE_FAILED);
+      }
+      if (state) {
+        await verifyWorktreeFile(state);
+        if (complete && !file.binary && bytes.length <= MAX_WORKTREE_FILE_BYTES) {
+          captured?.set(path, { bytes, state });
+        }
+      }
+      checkDeadline();
+      return file;
+    } finally {
+      await handle.close().catch(() => undefined);
+    }
   } finally {
-    await handle.close();
+    closePinnedDescriptor(parentFd);
   }
 }
 

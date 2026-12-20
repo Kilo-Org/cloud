@@ -32,6 +32,7 @@ type PlatformFlags = {
   O_CREAT: number;
   O_EXCL: number;
   AT_REMOVEDIR: number;
+  AT_SYMLINK_NOFOLLOW: number;
 };
 
 /**
@@ -47,6 +48,7 @@ const LINUX_FLAGS: PlatformFlags = {
   O_CREAT: 0o100,
   O_EXCL: 0o200,
   AT_REMOVEDIR: 0x200,
+  AT_SYMLINK_NOFOLLOW: 0x100,
 };
 
 /**
@@ -61,6 +63,7 @@ const LINUX_ARM64_FLAGS: PlatformFlags = {
   O_CREAT: 0o100,
   O_EXCL: 0o200,
   AT_REMOVEDIR: 0x200,
+  AT_SYMLINK_NOFOLLOW: 0x100,
 };
 
 const DARWIN_FLAGS: PlatformFlags = {
@@ -71,6 +74,7 @@ const DARWIN_FLAGS: PlatformFlags = {
   O_CREAT: 0x200,
   O_EXCL: 0x800,
   AT_REMOVEDIR: 0x80,
+  AT_SYMLINK_NOFOLLOW: 0x20,
 };
 
 const O_RDONLY = 0;
@@ -79,6 +83,7 @@ const O_RDWR = 2;
 
 type Libc = {
   openat(dirfd: number, name: Buffer, flags: number, mode: number): number;
+  fstatat?(dirfd: number, name: Buffer, statbuf: Buffer, flags: number): number;
   fchown(fd: number, uid: number, gid: number): number;
   fchownat(dirfd: number, name: Buffer, uid: number, gid: number, flags: number): number;
   fchmod(fd: number, mode: number): number;
@@ -153,31 +158,53 @@ export function loadLibc(): Libc | null {
   type FfiType = typeof i32 | typeof ptr | typeof u32;
   const sign = (returns: FfiType, ...args: FfiType[]) => ({ args, returns });
   const errnoSymbol = process.platform === 'darwin' ? '__error' : '__errno_location';
+  // Darwin arm64 has only a 64-bit-inode `struct stat` and exports plain
+  // `fstatat`. On darwin x64 the 64-bit variant is `fstatat$INODE64`. Linux
+  // uses `openat` for stat probes and older glibc omits `fstatat`, so there it
+  // is loaded best-effort rather than required.
+  const darwin = process.platform === 'darwin';
+  const fstatatSymbol = darwin
+    ? process.arch === 'arm64'
+      ? 'fstatat'
+      : 'fstatat$INODE64'
+    : 'fstatat';
+  const baseSymbols = {
+    openat: sign(i32, i32, ptr, i32, u32),
+    fchmod: sign(i32, i32, u32),
+    fchown: sign(i32, i32, u32, u32),
+    fchownat: sign(i32, i32, ptr, u32, u32, i32),
+    mkdirat: sign(i32, i32, ptr, u32),
+    renameat: sign(i32, i32, ptr, i32, ptr),
+    linkat: sign(i32, i32, ptr, i32, ptr, i32),
+    unlinkat: sign(i32, i32, ptr, i32),
+    symlinkat: sign(i32, ptr, i32, ptr),
+    readlinkat: sign(i32, i32, ptr, ptr, u32),
+    [errnoSymbol]: sign(ptr),
+  };
+  const withFstatat = {
+    ...baseSymbols,
+    [fstatatSymbol]: sign(i32, i32, ptr, ptr, i32),
+  };
+  const definitions = darwin ? [withFstatat] : [withFstatat, baseSymbols];
   for (const name of LIBC_NAMES) {
-    try {
-      const lib = dlopen(name, {
-        openat: sign(i32, i32, ptr, i32, u32),
-        fchmod: sign(i32, i32, u32),
-        fchown: sign(i32, i32, u32, u32),
-        fchownat: sign(i32, i32, ptr, u32, u32, i32),
-        mkdirat: sign(i32, i32, ptr, u32),
-        renameat: sign(i32, i32, ptr, i32, ptr),
-        linkat: sign(i32, i32, ptr, i32, ptr, i32),
-        unlinkat: sign(i32, i32, ptr, i32),
-        symlinkat: sign(i32, ptr, i32, ptr),
-        readlinkat: sign(i32, i32, ptr, ptr, u32),
-        [errnoSymbol]: sign(ptr),
-      });
-      const errnoLocation = (lib.symbols as unknown as Record<string, unknown>)[errnoSymbol];
-      if (typeof errnoLocation !== 'function') continue;
-      const location = errnoLocation as unknown as () => number;
-      cachedLibc = {
-        ...(lib.symbols as unknown as Omit<Libc, 'errno'>),
-        errno: () => read.i32(location()),
-      };
-      return cachedLibc;
-    } catch {
-      continue;
+    for (const definition of definitions) {
+      try {
+        const lib = dlopen(name, definition);
+        const symbols = lib.symbols as unknown as Record<string, unknown>;
+        const errnoLocation = symbols[errnoSymbol];
+        if (typeof errnoLocation !== 'function') continue;
+        const fstatat = symbols[fstatatSymbol];
+        if (darwin && typeof fstatat !== 'function') continue;
+        const location = errnoLocation as unknown as () => number;
+        cachedLibc = {
+          ...(symbols as unknown as Omit<Libc, 'errno' | 'fstatat'>),
+          ...(typeof fstatat === 'function' ? { fstatat: fstatat as Libc['fstatat'] } : {}),
+          errno: () => read.i32(location()),
+        };
+        return cachedLibc;
+      } catch {
+        continue;
+      }
     }
   }
   cachedLibc = null;
@@ -453,10 +480,12 @@ export function openPinnedDirectory(root: string, input: string, maxDepth = 64):
   }
 }
 
-/** Opens a child directory relative to a pinned parent without following symlinks. */
-export function openPinnedDirectoryAt(parentFd: number, name: string): number | null {
+export type PinnedOpenResult = { ok: true; fd: number } | { ok: false; code: string | null };
+
+/** Opens a child directory relative to a pinned parent, retaining the errno on failure. */
+export function openPinnedDirectoryAtResult(parentFd: number, name: string): PinnedOpenResult {
   const libc = loadLibc();
-  if (libc === null) return null;
+  if (libc === null) return { ok: false, code: null };
   const flags = flagsForArch();
   const fd = libc.openat(
     parentFd,
@@ -464,13 +493,20 @@ export function openPinnedDirectoryAt(parentFd: number, name: string): number | 
     O_RDONLY | flags.O_DIRECTORY | flags.O_NOFOLLOW | flags.O_CLOEXEC,
     0
   );
-  return fd >= 0 ? fd : null;
+  if (fd >= 0) return { ok: true, fd };
+  return { ok: false, code: errnoCode(libc.errno()) };
 }
 
-/** Opens a regular-or-other file relative to a pinned parent without following symlinks. */
-export function openPinnedFileAt(parentFd: number, name: string): number | null {
+/** Opens a child directory relative to a pinned parent without following symlinks. */
+export function openPinnedDirectoryAt(parentFd: number, name: string): number | null {
+  const result = openPinnedDirectoryAtResult(parentFd, name);
+  return result.ok ? result.fd : null;
+}
+
+/** Opens a file relative to a pinned parent, retaining the errno on failure. */
+export function openPinnedFileAtResult(parentFd: number, name: string): PinnedOpenResult {
   const libc = loadLibc();
-  if (libc === null) return null;
+  if (libc === null) return { ok: false, code: null };
   const flags = flagsForArch();
   const fd = libc.openat(
     parentFd,
@@ -478,7 +514,57 @@ export function openPinnedFileAt(parentFd: number, name: string): number | null 
     O_RDONLY | flags.O_NOFOLLOW | flags.O_NONBLOCK | flags.O_CLOEXEC,
     0
   );
-  return fd >= 0 ? fd : null;
+  if (fd >= 0) return { ok: true, fd };
+  return { ok: false, code: errnoCode(libc.errno()) };
+}
+
+/** Opens a regular-or-other file relative to a pinned parent without following symlinks. */
+export function openPinnedFileAt(parentFd: number, name: string): number | null {
+  const result = openPinnedFileAtResult(parentFd, name);
+  return result.ok ? result.fd : null;
+}
+
+export type PinnedStatResult = { ok: true; stat: Stats } | { ok: false; code: string | null };
+
+/**
+ * Stats one child relative to a pinned parent without following a final
+ * symlink. Linux uses the metadata-only `O_PATH|O_NOFOLLOW` probe. Darwin has
+ * no `O_PATH`, so it calls `fstatat(AT_SYMLINK_NOFOLLOW)`, which reads metadata
+ * without opening the entry and returns real device, inode, size and time
+ * values for unreadable files and special files alike.
+ */
+export function lstatPinnedChildAt(parentFd: number, name: string): PinnedStatResult {
+  const libc = loadLibc();
+  if (libc === null) return { ok: false, code: null };
+  const flags = flagsForArch();
+  if (process.platform === 'darwin') return lstatDarwinChildAt(libc, parentFd, name, flags);
+  const probe = libc.openat(parentFd, cstring(name), probeOpenFlags(flags), 0);
+  if (probe >= 0) {
+    try {
+      return { ok: true, stat: fs.fstatSync(probe) };
+    } finally {
+      closePinnedDescriptor(probe);
+    }
+  }
+  return { ok: false, code: errnoCode(libc.errno()) };
+}
+
+export type PinnedReadlinkResult =
+  | { ok: true; target: Buffer }
+  | { ok: false; code: string | null };
+
+/** Reads a symlink target relative to a pinned parent. */
+export function readlinkPinnedAt(parentFd: number, name: string): PinnedReadlinkResult {
+  const libc = loadLibc();
+  if (libc === null) return { ok: false, code: null };
+  let size = 256;
+  for (;;) {
+    const buffer = Buffer.allocUnsafe(size);
+    const length = libc.readlinkat(parentFd, cstring(name), buffer, size);
+    if (length < 0) return { ok: false, code: errnoCode(libc.errno()) };
+    if (length < size || size >= 65536) return { ok: true, target: buffer.subarray(0, length) };
+    size *= 2;
+  }
 }
 
 export function closePinnedDescriptor(fd: number): void {
@@ -598,8 +684,57 @@ function trustedChildKind(info: Stats): TrustedChildKind {
 
 function probeOpenFlags(flags: PlatformFlags): number {
   return process.platform === 'darwin'
-    ? 0x200000 | flags.O_CLOEXEC
+    ? 0x200000 | flags.O_CLOEXEC | flags.O_NONBLOCK
     : 0o10000000 | flags.O_NOFOLLOW | flags.O_CLOEXEC;
+}
+
+const STAT_BUFFER_BYTES = 160;
+const StatsConstructor = fs.Stats as unknown as new (...args: number[]) => Stats;
+
+function timespecMs(view: DataView, offset: number): number {
+  const seconds = Number(view.getBigInt64(offset, true));
+  const nanoseconds = Number(view.getBigInt64(offset + 8, true));
+  return seconds * 1000 + nanoseconds / 1e6;
+}
+
+/**
+ * Decodes Darwin's 64-bit `struct stat` (144 bytes). The offsets come from
+ * `<sys/stat.h>`: `st_dev`/`st_rdev` are 32-bit, `st_mode` and `st_nlink` are
+ * 16-bit, inode and size are 64-bit, and four `timespec` values precede
+ * `st_size` after four bytes of padding.
+ */
+function darwinStats(buffer: Buffer): Stats {
+  const view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+  return new StatsConstructor(
+    view.getInt32(0, true),
+    view.getUint16(4, true),
+    view.getUint16(6, true),
+    view.getUint32(16, true),
+    view.getUint32(20, true),
+    view.getInt32(24, true),
+    view.getInt32(112, true),
+    Number(view.getBigUint64(8, true)),
+    Number(view.getBigInt64(96, true)),
+    Number(view.getBigInt64(104, true)),
+    timespecMs(view, 32),
+    timespecMs(view, 48),
+    timespecMs(view, 64),
+    timespecMs(view, 80)
+  );
+}
+
+function lstatDarwinChildAt(
+  libc: Libc,
+  parentFd: number,
+  name: string,
+  flags: PlatformFlags
+): PinnedStatResult {
+  if (typeof libc.fstatat !== 'function') return { ok: false, code: null };
+  const buffer = Buffer.alloc(STAT_BUFFER_BYTES);
+  if (libc.fstatat(parentFd, cstring(name), buffer, flags.AT_SYMLINK_NOFOLLOW) < 0) {
+    return { ok: false, code: errnoCode(libc.errno()) };
+  }
+  return { ok: true, stat: darwinStats(buffer) };
 }
 
 /**

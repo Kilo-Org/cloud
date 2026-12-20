@@ -93,6 +93,44 @@ describe('adaptKiloMarketplaceYaml', () => {
   it('rejects a file with the wrong shape', () => {
     expect(() => adaptKiloMarketplaceYaml('foo: bar')).toThrow();
   });
+
+  it('sanitizes homepage URLs to http(s)', () => {
+    const sanitized = adaptKiloMarketplaceYaml(`
+items:
+  - id: valid
+    name: Valid
+    url: " https://example.com/docs "
+    content: []
+  - id: javascript
+    name: Javascript
+    url: "javascript:alert(1)"
+    content: []
+  - id: data
+    name: Data
+    url: "data:text/html,<script>alert(1)</script>"
+    content: []
+  - id: custom
+    name: Custom
+    url: "vscode://extension/foo"
+    content: []
+  - id: protocol-relative
+    name: Protocol relative
+    url: "//example.com"
+    content: []
+  - id: relative
+    name: Relative
+    url: "/docs"
+    content: []
+`);
+    expect(sanitized.map(item => item.homepageUrl)).toEqual([
+      'https://example.com/docs',
+      null,
+      null,
+      null,
+      null,
+      null,
+    ]);
+  });
 });
 
 describe('adaptMcpRegistryList', () => {
@@ -171,5 +209,57 @@ describe('adaptMcpRegistryList', () => {
 
   it('flags templated remote URLs', () => {
     expect(page.items[1].variants[0]).toMatchObject({ eligible: false });
+  });
+
+  it('sanitizes homepage URLs and falls back to a safe repository URL', () => {
+    const sanitized = adaptMcpRegistryList({
+      servers: [
+        {
+          server: {
+            name: 'io.example/javascript',
+            websiteUrl: 'javascript:alert(1)',
+            repository: { url: 'https://github.com/example/fallback' },
+          },
+          _meta: { 'io.modelcontextprotocol.registry/official': { status: 'active' } },
+        },
+        {
+          server: {
+            name: 'io.example/data',
+            websiteUrl: 'data:text/html,<script>alert(1)</script>',
+            repository: { url: 'vbscript:msgbox(1)' },
+          },
+          _meta: { 'io.modelcontextprotocol.registry/official': { status: 'active' } },
+        },
+        {
+          server: {
+            name: 'io.example/custom',
+            websiteUrl: 'vscode://extension/foo',
+            repository: { url: '//example.com' },
+          },
+          _meta: { 'io.modelcontextprotocol.registry/official': { status: 'active' } },
+        },
+        {
+          server: {
+            name: 'io.example/relative',
+            websiteUrl: '/docs',
+          },
+          _meta: { 'io.modelcontextprotocol.registry/official': { status: 'active' } },
+        },
+        {
+          server: {
+            name: 'io.example/malformed',
+            websiteUrl: 'not a url',
+          },
+          _meta: { 'io.modelcontextprotocol.registry/official': { status: 'active' } },
+        },
+      ],
+    });
+    expect(sanitized.items.map(item => item.homepageUrl)).toEqual([
+      'https://github.com/example/fallback',
+      null,
+      null,
+      null,
+      null,
+    ]);
   });
 });

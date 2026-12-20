@@ -13,6 +13,7 @@ import {
   MAX_SEMVER_LENGTH,
   VERSION_SPEC_EXAMPLE,
 } from '@/lib/organizations/guardrails/version-spec-constants';
+import { toSafeHttpUrl } from '@/lib/safe-http-url';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { McpBrowseItem, McpBrowseVariant } from './guardrail-types';
 import { useDebouncedValue } from './use-debounced-value';
@@ -165,14 +166,15 @@ function RegistryItem({
   ) => void;
   onVersionSpecChange: (key: string, versionSpec: string) => void;
 }) {
+  const safeHomepageUrl = item.homepageUrl ? toSafeHttpUrl(item.homepageUrl) : undefined;
   return (
     <div className="grid gap-2 rounded-md border p-3">
       <div className="grid gap-0.5">
         <div className="flex items-center gap-2">
           <span className="truncate text-sm font-medium">{item.name}</span>
-          {item.homepageUrl && (
+          {safeHomepageUrl && (
             <a
-              href={item.homepageUrl}
+              href={safeHomepageUrl}
               target="_blank"
               rel="noopener noreferrer"
               aria-label={`Open ${item.name} documentation`}

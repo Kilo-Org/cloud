@@ -2,6 +2,7 @@ import { load } from 'js-yaml';
 import * as z from 'zod';
 import { mcpIdentityKey, normalizeRemoteMcpUrl } from '../mcp-identity';
 import { parseLauncherCommand } from '../mcp-launcher';
+import { toSafeHttpUrl } from '@/lib/safe-http-url';
 import type { McpCatalogItem, McpCatalogVariant } from './types';
 
 export const KILO_MCP_MARKETPLACE_URL =
@@ -104,7 +105,7 @@ export function adaptKiloMarketplaceYaml(yamlText: string): McpCatalogItem[] {
       name: item.data.name,
       description: item.data.description,
       author: item.data.author ?? null,
-      homepageUrl: item.data.url ?? null,
+      homepageUrl: toSafeHttpUrl(item.data.url) ?? null,
       variants: dedupeVariants(
         item.data.content.map(variant => adaptVariant(variant.name, variant.content))
       ),

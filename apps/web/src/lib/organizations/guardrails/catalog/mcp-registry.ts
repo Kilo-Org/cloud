@@ -1,6 +1,7 @@
 import * as z from 'zod';
 import { mcpIdentityKey, normalizePackageIdentifier, normalizeRemoteMcpUrl } from '../mcp-identity';
 import { packageVersionSpecHint } from '../package-version-hint';
+import { toSafeHttpUrl } from '@/lib/safe-http-url';
 import type { McpCatalogItem, McpCatalogPage, McpCatalogVariant } from './types';
 import { MCP_CATALOG_PAGE_SIZE } from './types';
 
@@ -114,7 +115,7 @@ function adaptEntry(entry: RegistryEntry): McpCatalogItem {
     name: server.title ?? server.name,
     description: server.description ?? '',
     author: null,
-    homepageUrl: server.websiteUrl ?? server.repository?.url ?? null,
+    homepageUrl: toSafeHttpUrl(server.websiteUrl) ?? toSafeHttpUrl(server.repository?.url) ?? null,
     variants: dedupeVariants([
       ...(server.remotes ?? []).map(adaptRemote),
       ...(server.packages ?? []).map(adaptPackage),

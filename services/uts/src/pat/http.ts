@@ -9,6 +9,7 @@ import {
   type UtsEnvironment,
   type UtsPatLookupResult,
 } from '@kilocode/uts-contracts';
+import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify/limits';
 import type { PatLookupTarget } from '../db/lookups';
 import { readBoundedText } from '../request-body';
 import { jsonResponse } from '../responses';
@@ -36,7 +37,6 @@ export const SANDBOX_V1_PAT_TARGET = {
 const SANDBOX_V1_WORKLOAD = UTS_SANDBOX_WORKLOAD;
 
 const MAX_BODY_BYTES = 128;
-const MAX_AUTHORIZATION_LENGTH = 8192;
 // Leave time for the response before the verifier's own five-second lookup deadline.
 const DEADLINE_MS = 4500;
 

@@ -87,6 +87,27 @@ it('verifies EdDSA from a mixed set when the runtime cannot import ML-DSA-87', a
     imports.mockRejectedValueOnce(new DOMException('unsupported algorithm', 'NotSupportedError'));
     expect(await verify()).toMatchObject({ ok: true });
     expect(imports.mock.calls[0]?.[2]).toBe('ML-DSA-87');
+    expect(await verifyWith(modern)).toMatchObject({
+      ok: false,
+      status: 503,
+      error: 'temporarily_unavailable',
+      reason: 'jwks_unavailable',
+    });
+    expect(await verify()).toMatchObject({ ok: true });
+  } finally {
+    imports.mockRestore();
+  }
+});
+
+it('treats a wholly unsupported STS key set as unavailable for every kid', async () => {
+  const modern = await createIssuer(STS_ISSUER, '', 'ML-DSA-87');
+  h.stsJwks.keys = [modern.jwk];
+  const imports = vi.spyOn(crypto.subtle, 'importKey');
+  try {
+    imports.mockRejectedValueOnce(new DOMException('unsupported algorithm', 'NotSupportedError'));
+    const unavailable = { ok: false, status: 503, reason: 'jwks_unavailable' };
+    expect(await verifyWith(modern)).toMatchObject(unavailable);
+    expect(await verify()).toMatchObject(unavailable);
   } finally {
     imports.mockRestore();
   }

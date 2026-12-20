@@ -140,6 +140,16 @@ it.each(['sts', 'uts'] as const)(
   }
 );
 
+it('accepts a signed ML-DSA-87 UTS bearer with a long client identifier', async () => {
+  const modern = await createIssuer(UTS_ISSUER, UTS_TOKEN_KID, 'ML-DSA-87');
+  h.utsJwks.keys.push(modern.jwk);
+  const claims = utsClaims({ client_id: `https://client.example/${'a'.repeat(1_600)}` });
+  const authorization = bearer(await sign(modern, claims));
+  expect(authorization.length).toBeGreaterThan(8_192);
+  expect(authorization.length).toBeLessThan(MAX_AUTHORIZATION_LENGTH);
+  check(await h.verifier.verify(authorization, { issuer: 'uts', scope: SCOPE }, h.ctx), OK);
+});
+
 describe('row 1: allowed algorithm and a kid', () => {
   table([
     { name: 'EdDSA with a kid is accepted', token: h => sign(h.sts, stsClaims()), expected: OK },

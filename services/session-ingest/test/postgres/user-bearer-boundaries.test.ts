@@ -20,6 +20,7 @@ import {
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { SESSION_INGEST_USER_DELETION_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify/limits';
 import { base64url, decodeJwt } from 'jose';
 
 import {
@@ -2633,7 +2634,7 @@ describe('Session Ingest user bearer boundaries', () => {
 
   it('keeps the legacy oversized bearer refusal when scoped uploads are enabled', async () => {
     const id = await seedSession();
-    const oversizedLegacyBearer = `not-a-jwt.${'a'.repeat(9000)}.invalid`;
+    const oversizedLegacyBearer = `not-a-jwt.${'a'.repeat(MAX_AUTHORIZATION_LENGTH)}.invalid`;
     const legacy = await upload(id, oversizedLegacyBearer);
     const optedIn = await upload(id, oversizedLegacyBearer);
 

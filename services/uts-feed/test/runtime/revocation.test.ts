@@ -23,7 +23,7 @@ import {
   type SignerKeysBinding,
   type WidgetGrantReadsBinding,
 } from '@kilocode/uts-contracts';
-import { FEED_FETCH_TIMEOUT_MS } from '@kilocode/verify';
+import { FEED_FETCH_TIMEOUT_MS, MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { serveBootstrap } from '../../src/bootstrap';
 import { readConfig, type Env } from '../../src/env';
@@ -2164,7 +2164,7 @@ describe('FeedReader entrypoint', () => {
       'notifications',
       'reader-sts-malformed'
     );
-    for (const auth of [12_345, 'x'.repeat(8193)] as const) {
+    for (const auth of [12_345, 'x'.repeat(MAX_AUTHORIZATION_LENGTH)] as const) {
       expect(await reader.head(undefined, auth)).toEqual({ status: 'refused' });
       expect(await reader.list(listHash, auth)).toEqual({ status: 'refused' });
       expect(await reader.bootstrap(undefined, auth)).toEqual({ status: 'refused' });

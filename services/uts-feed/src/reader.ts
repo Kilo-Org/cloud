@@ -1,3 +1,4 @@
+import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify/limits';
 import type {
   FeedReaderBinding,
   FeedReaderBootstrap,
@@ -148,7 +149,10 @@ function askedHeldListHash(options: unknown): string | undefined {
   return HeldListHashOptionsSchema.safeParse(options).data?.heldListHash;
 }
 
-const AuthTokenSchema = z.string().min(1).max(8192);
+const AuthTokenSchema = z
+  .string()
+  .min(1)
+  .max(MAX_AUTHORIZATION_LENGTH - 'Bearer '.length);
 
 const REFUSED = { status: 'refused' } as const;
 

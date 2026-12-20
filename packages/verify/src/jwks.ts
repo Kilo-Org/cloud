@@ -331,6 +331,8 @@ export type KeyReuse = ReadonlyMap<string, ImportedKey>;
 /** The keys of one key-set body, by `kid`. */
 export type ImportedKeys = {
   tokenKeys: ReadonlyMap<string, CryptoKey>;
+  /** Published keys this runtime cannot import are unavailable, not unknown. */
+  unsupportedKids: ReadonlySet<string>;
   /** UTS revocation-feed keys; always empty for STS. */
   feedKeys: ReadonlyMap<string, CryptoKey>;
   /** The same keys with their source material, which a later refresh can reuse. */
@@ -388,6 +390,7 @@ export async function importKeySet(
     if (namespace === null) continue;
     classified.push({ namespace, jwk: parsed.data });
   }
+  const unsupportedKids = new Set<string>();
   const imported = await Promise.all(
     classified.map(async ({ namespace, jwk }) => {
       const { kid } = jwk;
@@ -409,6 +412,7 @@ export async function importKeySet(
           error instanceof DOMException &&
           error.name === 'NotSupportedError'
         ) {
+          unsupportedKids.add(kid);
           return null;
         }
         throw error;
@@ -430,7 +434,10 @@ export async function importKeySet(
   if (kind === 'uts' && (tokenKeys.size === 0 || feedKeys.size === 0)) {
     throw new Error('UTS key set is incomplete');
   }
-  return { tokenKeys, feedKeys, reuse: keys };
+  if (kind === 'sts' && tokenKeys.size === 0 && unsupportedKids.size > 0) {
+    throw new Error('STS key set has no supported token key');
+  }
+  return { tokenKeys, feedKeys, unsupportedKids, reuse: keys };
 }
 
 export type KeyLookup =
@@ -773,6 +780,7 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
       // of starting a second fetch or answering before it lands.
       if (now >= set.refreshAt && attempt === null && !waiting) attempt = start(scope, now);
       if (held !== undefined) return held;
+      if (kid !== null && set.unsupportedKids.has(kid)) return unavailable(now);
 
       // Unknown kid on a fresh set: one refresh, at most once per interval. The key is absent
       // (401) only after a successful key-set read since the unknown kid; a failed refresh

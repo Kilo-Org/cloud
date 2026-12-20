@@ -1,5 +1,6 @@
 import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify/limits';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dispatchInternalPushCore } from '../lib/internal-dispatch-push';
@@ -315,7 +316,9 @@ describe('POST /internal/v1/dispatch with the gateway contract always on', () =>
 
   it('does not select the Gateway contract from an over-limit signed bearer', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const token = await bearer('ai-gateway', LOW_BALANCE_SCOPE, { padding: 'x'.repeat(8_192) });
+    const token = await bearer('ai-gateway', LOW_BALANCE_SCOPE, {
+      padding: 'x'.repeat(MAX_AUTHORIZATION_LENGTH),
+    });
     const result = await send(stsEnv(), {
       body: LOW_BALANCE_BODY,
       credentials: { authorization: `Bearer ${token}` },

@@ -1,25 +1,33 @@
 const mockIntegrations = jest.fn();
+const mockIntegrationSelect = jest.fn();
 const mockRows = jest.fn();
+const mockRowSelect = jest.fn();
 const mockLock = jest.fn();
 const mockUpdate = jest.fn();
 const mockAuthorize = jest.fn();
 const mockTransaction = jest.fn();
 const mockTx = {
-  select: () => ({
-    from: () => ({
-      where: (condition: unknown) => {
-        mockRows(condition);
-        return { for: mockLock };
-      },
-    }),
-  }),
+  select: (selection: unknown) => {
+    mockRowSelect(selection);
+    return {
+      from: () => ({
+        where: (condition: unknown) => {
+          mockRows(condition);
+          return { for: mockLock };
+        },
+      }),
+    };
+  },
   update: () => ({
     set: (value: unknown) => ({ where: (condition: unknown) => mockUpdate(value, condition) }),
   }),
 };
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
-    select: () => ({ from: () => ({ where: mockIntegrations }) }),
+    select: (selection: unknown) => {
+      mockIntegrationSelect(selection);
+      return { from: () => ({ where: mockIntegrations }) };
+    },
     transaction: (callback: (tx: typeof mockTx) => Promise<void>) => mockTransaction(callback),
   },
 }));
@@ -31,7 +39,12 @@ jest.mock('@/lib/integrations/github/runtime-authorization', () => ({
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { GitHubRuntimeAuthorizationError } from '@/lib/integrations/github/runtime-authorization';
 import { observePrWebhook } from './pr-observations-webhook';
-import { createEmptyPrObservations, getPrObservationSummary } from './pr-observations';
+import {
+  createEmptyPrObservations,
+  getPrObservationSummary,
+  normalizePrObservationEvent,
+  reducePrObservation,
+} from './pr-observations';
 const head = 'a'.repeat(40);
 const payload = {
   installation: { id: 10 },
@@ -67,6 +80,16 @@ describe('passive PR webhook observer', () => {
   });
   it('authorizes the association and locks tenant/repository-scoped rows', async () => {
     await observePrWebhook(input);
+    expect(Object.keys(mockIntegrationSelect.mock.calls[0][0])).toEqual([
+      'id',
+      'owned_by_organization_id',
+      'owned_by_user_id',
+    ]);
+    expect(Object.keys(mockRowSelect.mock.calls[0][0])).toEqual([
+      'pr_number',
+      'pr_head_sha',
+      'pr_observations',
+    ]);
     expect(mockAuthorize).toHaveBeenCalledWith('10', 'standard', 'integration-1', 'agent');
     expect(mockLock).toHaveBeenCalledWith('update');
     expect(mockUpdate).toHaveBeenCalledTimes(1);
@@ -136,21 +159,74 @@ describe('passive PR webhook observer', () => {
     }
     expect(mockAuthorize).toHaveBeenCalledTimes(3);
   });
-  it('rejects repository ID/name mismatches and unavailable associations', async () => {
-    mockIntegrations.mockResolvedValue([
-      { ...integration, repositories: [{ id: 21, full_name: 'owner/repo' }] },
-    ]);
+  it('filters repository membership in SQL and skips unavailable associations', async () => {
     await observePrWebhook(input);
-    expect(mockAuthorize).not.toHaveBeenCalled();
-    mockIntegrations.mockResolvedValue([
-      { ...integration, repositories: [{ id: 20, full_name: 'other/repo' }] },
-    ]);
+    const query = new PgDialect().sqlToQuery(mockIntegrations.mock.calls[0][0]);
+    expect(query.sql).toContain('"repository_access" =');
+    expect(query.sql).toContain('jsonb_typeof');
+    expect(query.sql).toContain('jsonb_array_elements');
+    expect(query.sql).toContain("repo->>'id'");
+    expect(query.sql).toContain("lower(repo->>'full_name')");
+    expect(query.params).toEqual(expect.arrayContaining(['all', 'selected', '20', 'owner/repo']));
+
+    mockIntegrations.mockClear();
+    await observePrWebhook({
+      ...input,
+      payload: { ...payload, repository: { id: 20, full_name: 'Owner/Repo' } },
+    });
+    const mixedCaseQuery = new PgDialect().sqlToQuery(mockIntegrations.mock.calls[0][0]);
+    expect(mixedCaseQuery.params).toContain('owner/repo');
+    expect(mixedCaseQuery.params).not.toContain('Owner/Repo');
+
+    jest.clearAllMocks();
+    mockIntegrations.mockResolvedValue([]);
     await observePrWebhook(input);
     expect(mockAuthorize).not.toHaveBeenCalled();
     mockIntegrations.mockResolvedValue([integration]);
     mockAuthorize.mockRejectedValueOnce(new GitHubRuntimeAuthorizationError());
     await observePrWebhook(input);
     expect(mockTransaction).not.toHaveBeenCalled();
+  });
+  it('skips the observations UPDATE when an event does not change stored state', async () => {
+    const event = normalizePrObservationEvent('status', payload);
+    const reduced = event && reducePrObservation(null, head, event);
+    if (!event || !reduced) throw new Error('expected initial observations');
+    const observations = JSON.parse(JSON.stringify(reduced));
+    mockLock.mockResolvedValue([{ ...cache, pr_observations: observations }]);
+    await observePrWebhook(input);
+    expect(mockUpdate).not.toHaveBeenCalled();
+
+    await observePrWebhook({
+      ...input,
+      payload: { ...payload, id: 99, updated_at: '2026-10-21T11:00:00Z' },
+    });
+    expect(mockUpdate).not.toHaveBeenCalled();
+
+    const threadPayload = {
+      installation: { id: 10 },
+      repository: payload.repository,
+      action: 'resolved',
+      pull_request: { number: 7 },
+      thread: { node_id: 'PRRT_100', comments: [{ id: 100 }] },
+    };
+    const threadEvent = normalizePrObservationEvent('pull_request_review_thread', threadPayload);
+    if (!threadEvent) throw new Error('expected thread event');
+    const threadState = reducePrObservation(observations, head, threadEvent);
+    if (!threadState) throw new Error('expected thread state');
+    mockLock.mockResolvedValue([
+      { ...cache, pr_observations: JSON.parse(JSON.stringify(threadState)) },
+    ]);
+    await observePrWebhook({
+      ...input,
+      eventType: 'pull_request_review_thread',
+      payload: threadPayload,
+    });
+    expect(mockUpdate).not.toHaveBeenCalled();
+  });
+  it('updates observations when the stored value is unparseable', async () => {
+    mockLock.mockResolvedValue([{ ...cache, pr_observations: { legacy: true } }]);
+    await observePrWebhook(input);
+    expect(mockUpdate).toHaveBeenCalledTimes(1);
   });
   it('never creates cache records or processes unrelated events', async () => {
     mockLock.mockResolvedValue([]);

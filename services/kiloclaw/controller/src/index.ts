@@ -359,18 +359,24 @@ export async function startController(env: NodeJS.ProcessEnv = process.env): Pro
   });
   pairingCache = pc;
 
+  let gogInstallFailed = false;
+
   const googleOAuthTokenProvider = new GoogleOAuthTokenProvider({
     getApiKey: () => env.KILOCODE_API_KEY ?? '',
     getGatewayToken: () => config.expectedToken,
     getSandboxId: () => env.KILOCLAW_SANDBOX_ID ?? '',
     getCheckinUrl: () => env.KILOCLAW_CHECKIN_URL ?? '',
-    migrateLegacy: async () =>
-      await migrateLegacyGoogleCredentialsToBroker({
+    migrateLegacy: async () => {
+      if (gogInstallFailed) {
+        return { attempted: false, migrated: false, reason: 'gog_install_failed' };
+      }
+      return await migrateLegacyGoogleCredentialsToBroker({
         apiKey: env.KILOCODE_API_KEY ?? '',
         gatewayToken: config.expectedToken,
         sandboxId: env.KILOCLAW_SANDBOX_ID ?? '',
         checkinUrl: env.KILOCLAW_CHECKIN_URL ?? '',
-      }),
+      });
+    },
   });
 
   supervisor = createSupervisor({
@@ -538,7 +544,6 @@ export async function startController(env: NodeJS.ProcessEnv = process.env): Pro
     clearComposioCliEnv(env as Record<string, string | undefined>);
   }
 
-  let gogInstallFailed = false;
   try {
     writeGogCredentials(env as Record<string, string | undefined>);
   } catch {

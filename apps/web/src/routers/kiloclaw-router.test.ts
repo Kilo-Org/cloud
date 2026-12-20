@@ -1174,4 +1174,20 @@ describe('kiloclawRouter getGoogleSetupCommand', () => {
       else process.env.KILOCLAW_GOOGLE_SETUP_KMS_CUTOVER = prev;
     }
   });
+
+  it('rejects non-interactive API-key callers (e.g. sandbox runtime keys) from minting setup tokens', async () => {
+    await cleanupDbForTest();
+    const user = await insertTestUser({ api_token_pepper: 'setup-runtime-reject-pepper' });
+    const instanceId = await createActivePersonalInstance(user.id);
+    await db.insert(kiloclaw_subscriptions).values({
+      user_id: user.id,
+      instance_id: instanceId,
+      plan: 'trial',
+      status: 'trialing',
+      trial_ends_at: new Date(Date.now() + 86400000).toISOString(),
+    });
+    await expect(
+      createCaller({ user, authViaToken: true, deviceSessionId: undefined }).getGoogleSetupCommand()
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
 });

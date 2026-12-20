@@ -1376,6 +1376,12 @@ export const organizationKiloclawRouter = createTRPCRouter({
   // ── Google integration ────────────────────────────────────────
 
   getGoogleSetupCommand: organizationMemberProcedure.query(async ({ ctx, input }) => {
+    if (ctx.authViaToken && !ctx.deviceSessionId) {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'Google setup requires an interactive browser or device session',
+      });
+    }
     const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
     const isDev = process.env.NODE_ENV === 'development';
     const useKmsSetup = isDev || process.env.KILOCLAW_GOOGLE_SETUP_KMS_CUTOVER === '1';
@@ -1388,7 +1394,19 @@ export const organizationKiloclawRouter = createTRPCRouter({
       : await generateApiToken(ctx.user, undefined, { expiresIn: TOKEN_EXPIRY.oneHour });
     const imageTag = isDev ? ':dev' : useKmsSetup ? ':v2' : ':latest';
     const workerFlag = isDev ? ' --worker-url=http://localhost:8795' : '';
-    const appFlag = useKmsSetup && APP_URL !== 'https://app.kilo.ai' ? ` --app-url=${APP_URL}` : '';
+    let appFlag = '';
+    if (useKmsSetup) {
+      if (isDev) {
+        const parsed = new URL(APP_URL);
+        const origin =
+          parsed.protocol === 'https:'
+            ? parsed.origin
+            : `http://127.0.0.1:${parsed.port || process.env.PORT || '3000'}`;
+        appFlag = ` --app-url=${origin}`;
+      } else if (APP_URL !== 'https://app.kilo.ai') {
+        appFlag = ` --app-url=${APP_URL}`;
+      }
+    }
     const gmailPushFlag =
       isDev && process.env.GMAIL_PUSH_WORKER_URL
         ? ` --gmail-push-worker-url=${process.env.GMAIL_PUSH_WORKER_URL}`

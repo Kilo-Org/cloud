@@ -405,6 +405,7 @@ describe('browser authorization-code exchange round trips', () => {
     expect(standingSelect?.tables).toEqual(['accounts']);
     expect(standingSelect?.projection).toContain('step_ups');
     expect(standingSelect?.projection).toContain('authority_holds');
+    expect(standingSelect?.projection).toContain("saved_status = 'active'");
     expect(standingSelect?.lock).toBe('');
     expect(selectCalls.indexOf(standingSelect!)).toBeGreaterThan(
       selectCalls.indexOf(sessionSelect!)

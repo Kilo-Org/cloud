@@ -7,6 +7,7 @@ import { accounts, authorizationCodes, browserSessions, stepUps } from '../db/sc
 import { roleAllowsScopes, selectTokenScopes } from '../grants/refresh-queries';
 import { needsPerSessionMint } from '../scopes/policy';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
+import { accountPreparedHoldSql } from '../subjects/prepared-hold';
 import {
   authorityForBoundRow,
   browserSessionSatisfiesOrgSso,
@@ -135,12 +136,7 @@ function standingOf(
   return held === true ? 'held' : 'blocked';
 }
 
-const accountHeldSql = sql<boolean>`(${accounts.status} = 'blocked' AND EXISTS (
-  SELECT 1 FROM uts.authority_holds AS h
-  WHERE h.subject = ${accounts.id}
-    AND h.state = 'prepared'
-    AND h.saved_status = 'active'
-))`;
+const accountHeldSql = accountPreparedHoldSql({ id: accounts.id, status: accounts.status });
 
 type UpdatedSessionRow = {
   id: string;

@@ -22,6 +22,7 @@ import { Buffer } from 'node:buffer';
 import type { UtsDb } from '../db/client';
 import { accounts, browserSessions, dpopProofs, revocations } from '../db/schema';
 import type { OrgAuthority } from '../sso-authority/ports';
+import { accountPreparedHoldSql } from '../subjects/prepared-hold';
 import { originalConnectionLive } from '../subjects/selected-sso';
 
 export const byteaParameter = (bytes: Uint8Array): Buffer =>
@@ -56,12 +57,10 @@ export const browserSessionLiveSql = sql`(bs.status = 'active'
       AND r.revoked_before >= bs.handle_issued_at
   ))`;
 export const browserAccountActiveSql = sql`(a.status = 'active')`;
-export const browserAccountHeldSql = sql`(a.status = 'blocked' AND EXISTS (
-  SELECT 1 FROM uts.authority_holds AS h
-  WHERE h.subject = a.id
-    AND h.state = 'prepared'
-    AND h.saved_status = 'active'
-))`;
+export const browserAccountHeldSql = accountPreparedHoldSql({
+  id: sql.raw('a.id'),
+  status: sql.raw('a.status'),
+});
 
 export async function acceptClientAssertion(
   tx: UtsDb,
@@ -218,12 +217,7 @@ export async function webSessionState(
       session: sessionProjection,
       sessionLive: sql<boolean>`${sessionLive}`,
       accountActive: sql<boolean>`${accounts.status} = 'active'`,
-      accountHeld: sql<boolean>`(${accounts.status} = 'blocked' AND EXISTS (
-        SELECT 1 FROM uts.authority_holds AS h
-        WHERE h.subject = ${accounts.id}
-          AND h.state = 'prepared'
-          AND h.saved_status = 'active'
-      ))`,
+      accountHeld: accountPreparedHoldSql({ id: accounts.id, status: accounts.status }),
       at: sql<string>`now()::text`,
       needsTouch: sql<boolean>`(${sessionRow.lastSeenAt} < now() - ${browserSessionTouchInterval}) IS TRUE`,
       freshPasskey: sql<boolean>`((${sessionRow.handleAmr} @> array['passkey']::uts.auth_method[]) IS TRUE AND (${sessionRow.handleAuthTime} > now() - ${staffStepUpInterval}) IS TRUE)`,

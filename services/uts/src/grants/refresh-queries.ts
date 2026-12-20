@@ -23,6 +23,7 @@ import type { JtiUse } from '../bff/client-auth';
 import type { DpopProof } from '../oauth/dpop';
 import { roleAllowsScope } from '../scopes/policy';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import { accountPreparedHoldSql } from '../subjects/prepared-hold';
 import {
   authorityAnswerVersion,
   authorityVersionFenceSql,
@@ -213,12 +214,7 @@ export async function readFirstPartyRefresh(
        * retryable 503 instead of the terminal refusal that would make a client delete its
        * credentials. A hold that began blocked stays terminal.
        */
-      accountHeld: sql<boolean>`(${accounts.status} = 'blocked' AND EXISTS (
-        SELECT 1 FROM uts.authority_holds AS h
-        WHERE h.subject = ${accounts.id}
-          AND h.state = 'prepared'
-          AND h.saved_status = 'active'
-      ))`,
+      accountHeld: accountPreparedHoldSql({ id: accounts.id, status: accounts.status }),
       due: sql<boolean>`${refreshGrants.lastUsedAt} < now() - interval '1 hour'`,
     })
     .from(refreshGrants)

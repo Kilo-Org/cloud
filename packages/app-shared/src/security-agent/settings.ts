@@ -26,8 +26,18 @@ export function isSecurityConfigPatchDirty<T extends Record<string, unknown>>(
 ): boolean {
   return Object.entries(patch).some(([key, next]) => {
     const current = config[key as keyof T];
+    if (Object.is(next, current)) {
+      return false;
+    }
     if (Array.isArray(next) && Array.isArray(current)) {
-      return next.length !== current.length || next.some(value => !current.includes(value));
+      if (next.length !== current.length) {
+        return true;
+      }
+      if (next.length === 0) {
+        return false;
+      }
+      const currentSet = new Set(current);
+      return next.some(value => !currentSet.has(value));
     }
     return !Object.is(next, current);
   });

@@ -1,22 +1,22 @@
 import {
   normalizeRemoteMcpUrl as normalizeSharedRemoteMcpUrl,
   RemoteMcpUrlError,
-  type RemoteMcpUrlProblem,
 } from '@kilocode/app-shared/utils';
+import type { RemoteMcpUrlProblem } from '@kilocode/app-shared/utils';
 
-const REMOTE_MCP_URL_ERROR_MESSAGES: Record<RemoteMcpUrlProblem, string> = {
-  invalidUrl: 'Remote MCP URL must be a valid URL.',
+const REMOTE_MCP_URL_ERROR_MESSAGES = {
   credentials: 'Remote MCP URL must not include credentials.',
   fragment: 'Remote MCP URL must not include a fragment.',
   insecureEndpoint: 'Remote MCP URL must use HTTPS unless it points to localhost.',
-};
+  invalidUrl: 'Remote MCP URL must be a valid URL.',
+} satisfies Record<RemoteMcpUrlProblem, string>;
 
 export const normalizeRemoteMcpUrl = (value: string): string => {
   try {
     return normalizeSharedRemoteMcpUrl(value);
   } catch (error) {
     if (error instanceof RemoteMcpUrlError) {
-      throw new Error(REMOTE_MCP_URL_ERROR_MESSAGES[error.problem]);
+      throw new TypeError(REMOTE_MCP_URL_ERROR_MESSAGES[error.problem], { cause: error });
     }
     throw error;
   }

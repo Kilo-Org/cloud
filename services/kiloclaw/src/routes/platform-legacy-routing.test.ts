@@ -126,6 +126,12 @@ describe('Google credentials write routing', () => {
     expect(response.status).toBe(409);
     expect(idFromName).toHaveBeenCalledWith(legacyDoKey);
     expect(updateGoogleCredentials).toHaveBeenCalledWith(googleCredentials, expectedSandboxId);
+
+    updateGoogleCredentials.mockRejectedValue(
+      new Error(`Error: ${GOOGLE_CREDENTIALS_TARGET_CHANGED}`)
+    );
+    const rpcPrefixedResponse = await platform.request(route, request, env);
+    expect(rpcPrefixedResponse.status).toBe(409);
   });
 });
 

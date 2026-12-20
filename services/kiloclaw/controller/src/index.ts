@@ -368,7 +368,7 @@ export async function startController(env: NodeJS.ProcessEnv = process.env): Pro
     getCheckinUrl: () => env.KILOCLAW_CHECKIN_URL ?? '',
     migrateLegacy: async () => {
       if (!gogInstallSucceeded) {
-        return { attempted: false, migrated: false, reason: 'gog_install_not_ready' };
+        return { migrated: false };
       }
       return await migrateLegacyGoogleCredentialsToBroker({
         apiKey: env.KILOCODE_API_KEY ?? '',

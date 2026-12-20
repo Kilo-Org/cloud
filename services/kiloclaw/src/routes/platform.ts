@@ -2180,7 +2180,9 @@ platform.post('/google-credentials', async c => {
     const stub = c.env.KILOCLAW_INSTANCE.get(c.env.KILOCLAW_INSTANCE.idFromName(doKey));
     return c.json(await stub.updateGoogleCredentials(googleCredentials, expectedSandboxId), 200);
   } catch (err) {
-    if (err instanceof Error && err.message === GOOGLE_CREDENTIALS_TARGET_CHANGED) {
+    const normalizedMessage =
+      err instanceof Error ? err.message.replace(/^(?:[A-Za-z]+Error:\s*)+/, '') : '';
+    if (normalizedMessage === GOOGLE_CREDENTIALS_TARGET_CHANGED) {
       return jsonError(GOOGLE_CREDENTIALS_TARGET_CHANGED, 409);
     }
     const { message, status } = sanitizeError(err, 'google-credentials');

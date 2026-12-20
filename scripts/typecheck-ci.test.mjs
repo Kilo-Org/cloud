@@ -1885,7 +1885,9 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
       'apps/extension/**',
       '.github/workflows/extension-ci.yml',
       'packages/app-shared/**',
-      'packages/cloud-agent-sdk/**',
+      'packages/cloud-agent-sdk/package.json',
+      'packages/cloud-agent-sdk/src/!(*.test.*)',
+      'packages/cloud-agent-sdk/src/!(__fixtures__)/**/!(*.test.*)',
       'packages/session-ingest-contracts/**',
       'packages/sts-contracts/package.json',
       'packages/sts-contracts/src/service-names.ts',
@@ -1903,7 +1905,9 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
   for (const path of [
     'apps/extension/src/shared/auth.ts',
     'packages/app-shared/src/model-variants.ts',
+    'packages/cloud-agent-sdk/package.json',
     'packages/cloud-agent-sdk/src/session.ts',
+    'packages/cloud-agent-sdk/src/storage/jotai.ts',
     'packages/session-ingest-contracts/src/index.ts',
     'packages/sts-contracts/package.json',
     'packages/sts-contracts/src/service-names.ts',
@@ -1918,6 +1922,12 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
     '.oxlintrc.json',
     'apps/mobile/src/app/index.tsx',
     'packages/sts-contracts/src/internal-read-proxy.ts',
+    'packages/cloud-agent-sdk/jest.config.mjs',
+    'packages/cloud-agent-sdk/tsconfig.json',
+    'packages/cloud-agent-sdk/bench/native-frames.bench.ts',
+    'packages/cloud-agent-sdk/src/session.test.ts',
+    'packages/cloud-agent-sdk/src/storage/jotai.test.ts',
+    'packages/cloud-agent-sdk/src/__fixtures__/helpers.ts',
   ]) {
     assert.equal(matches(filter.extension_e2e, path), false, `not a shard input: ${path}`);
   }

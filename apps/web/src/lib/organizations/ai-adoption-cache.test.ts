@@ -67,8 +67,19 @@ describe('AI adoption cache', () => {
   beforeEach(() => {
     jest.resetAllMocks();
     store = new Map();
+    const expiresAt = new Map<string, number>();
+    const purgeIfExpired = (redisKey: string) => {
+      const expires = expiresAt.get(redisKey);
+      if (expires !== undefined && expires <= Date.now()) {
+        store.delete(redisKey);
+        expiresAt.delete(redisKey);
+      }
+    };
     const getMock = redisClient.get as unknown as jest.Mock;
-    getMock.mockImplementation(async (redisKey: string) => store.get(redisKey) ?? null);
+    getMock.mockImplementation(async (redisKey: string) => {
+      purgeIfExpired(redisKey);
+      return store.get(redisKey) ?? null;
+    });
     const setMock = redisClient.set as unknown as jest.Mock;
     setMock.mockImplementation(
       async (
@@ -76,20 +87,28 @@ describe('AI adoption cache', () => {
         value: string,
         options?: { ex?: number; nx?: boolean; px?: number }
       ) => {
+        purgeIfExpired(redisKey);
         if (options?.nx && store.has(redisKey)) return null;
         store.set(redisKey, value);
+        if (options?.px !== undefined) expiresAt.set(redisKey, Date.now() + options.px);
+        else expiresAt.delete(redisKey);
         return 'OK';
       }
     );
     const evalMock = redisClient.eval as unknown as jest.Mock;
-    evalMock.mockImplementation(async (_script: unknown, keys: unknown, args: unknown) => {
+    evalMock.mockImplementation(async (script: unknown, keys: unknown, args: unknown) => {
       const [redisKey] = keys as string[];
-      const [token] = args as string[];
-      if (redisKey && store.get(redisKey) === token) {
-        store.delete(redisKey);
+      const [token, ttl] = args as string[];
+      if (!redisKey) return 0;
+      purgeIfExpired(redisKey);
+      if (store.get(redisKey) !== token) return 0;
+      if (typeof script === 'string' && script.includes('PEXPIRE')) {
+        expiresAt.set(redisKey, Date.now() + Number(ttl));
         return 1;
       }
-      return 0;
+      store.delete(redisKey);
+      expiresAt.delete(redisKey);
+      return 1;
     });
   });
 
@@ -198,6 +217,67 @@ describe('AI adoption cache', () => {
     expect(ownerToken).toEqual(expect.any(String));
     expect(redisClient.eval).toHaveBeenCalledWith(expect.any(String), [lockKey], [ownerToken]);
     expect(store.has(lockKey)).toBe(false);
+  });
+
+  test('renews the lock while compute outlives the lease', async () => {
+    const computeStarted = createSignal();
+    const computed = createDeferred<{ value: number }>();
+    const compute = jest.fn(() => {
+      computeStarted.resolve();
+      return computed.promise;
+    });
+    const renewed = createSignal();
+    const evalMock = redisClient.eval as unknown as jest.Mock;
+    const baseEval = evalMock.getMockImplementation() as unknown as (
+      script: unknown,
+      keys: unknown,
+      args: unknown
+    ) => Promise<number>;
+    evalMock.mockImplementation(async (script: unknown, keys: unknown, args: unknown) => {
+      const result = await baseEval(script, keys, args);
+      if (typeof script === 'string' && script.includes('PEXPIRE')) renewed.resolve();
+      return result;
+    });
+
+    const result = getOrComputeCachedAIAdoption(key, schema, compute, {
+      lockTtlMs: 200,
+      lockRenewMs: 20,
+    });
+    await computeStarted.promise;
+    await renewed.promise;
+    await new Promise(resolve => setTimeout(resolve, 300));
+
+    await expect(redisClient.get(lockKey)).resolves.toEqual(expect.any(String));
+    expect(compute).toHaveBeenCalledTimes(1);
+    computed.resolve({ value: 11 });
+    await expect(result).resolves.toEqual({ value: 11 });
+    expect(store.has(lockKey)).toBe(false);
+    expect(store.get(cacheKey)).toBe(JSON.stringify({ value: 11 }));
+  });
+
+  test('releases a possibly-acquired lock after an ambiguous acquire failure', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    let ownerToken: string | undefined;
+    const setMock = redisClient.set as unknown as jest.Mock;
+    const baseSet = setMock.getMockImplementation() as unknown as SetImpl;
+    setMock.mockImplementation(async (redisKey, value, options) => {
+      if (redisKey === lockKey && options?.nx === true) {
+        ownerToken = value;
+        store.set(redisKey, value);
+        throw new Error('socket timeout');
+      }
+      return baseSet(redisKey, value, options);
+    });
+    const compute = jest.fn(async () => ({ value: 12 }));
+
+    const result = await getOrComputeCachedAIAdoption(key, schema, compute);
+
+    expect(result).toEqual({ value: 12 });
+    expect(compute).toHaveBeenCalledTimes(1);
+    expect(ownerToken).toEqual(expect.any(String));
+    expect(redisClient.eval).toHaveBeenCalledWith(expect.any(String), [lockKey], [ownerToken]);
+    expect(store.has(lockKey)).toBe(false);
+    expect(store.get(cacheKey)).toBe(JSON.stringify({ value: 12 }));
   });
 
   test('leaves a newer owner lock intact when its token was superseded', async () => {

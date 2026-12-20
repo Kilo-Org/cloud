@@ -344,8 +344,9 @@ export async function rewriteJsonResponse<Body extends object>({
     return textResult.errorResponse;
   }
   const { text } = textResult;
+  // Notify before settling the capture, since hooks are ignored once it has settled.
+  invokeCaptureHook(() => capture?.onJsonResponse?.(text));
   capture?.setBody(text);
-  capture?.onJsonResponse?.(text);
   return rewriteJsonBody(
     { text, json: parseJson(text) },
     { status: response.status, statusText: response.statusText, headers },
@@ -436,6 +437,14 @@ type SseEventWriter = {
   captureGenerationId: (id: string | undefined) => void;
 };
 
+function invokeCaptureHook(call: () => void): void {
+  try {
+    call();
+  } catch {
+    // Never let logging failures interrupt the response.
+  }
+}
+
 export function rewriteSseStream({
   responseParams: {
     response,
@@ -470,7 +479,7 @@ export function rewriteSseStream({
   let progressInterval: ReturnType<typeof setInterval> | undefined;
   const stream = new ReadableStream<string>({
     async start(streamController) {
-      capture?.onSseStreamStart?.();
+      invokeCaptureHook(() => capture?.onSseStreamStart?.());
       const reader = response.body?.getReader();
       if (!reader) {
         streamController.close();

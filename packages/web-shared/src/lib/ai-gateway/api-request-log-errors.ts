@@ -43,14 +43,15 @@ type CompiledToolSchemaCacheEntry = {
   expiresAt: number;
 };
 
-const COMPILED_TOOL_SCHEMA_CACHE_MAX_ENTRIES = 128;
 const COMPILED_TOOL_SCHEMA_CACHE_TTL_MS = 5 * 60_000;
 
-const compiledToolSchemaCache = new Map<object, CompiledToolSchemaCacheEntry>();
+// A WeakMap keeps the cache bounded without pinning per-request tool schemas: keys are garbage
+// collected once the request that supplied them is no longer referenced.
+let compiledToolSchemaCache = new WeakMap<object, CompiledToolSchemaCacheEntry>();
 
 /** Clears the compiled JSON-schema cache. */
 export function invalidateCompiledToolSchemaCache(): void {
-  compiledToolSchemaCache.clear();
+  compiledToolSchemaCache = new WeakMap();
 }
 
 function compileToolSchema(parameters: unknown): CompiledToolSchema {
@@ -69,12 +70,7 @@ function getCompiledToolSchema(parameters: unknown): CompiledToolSchema {
   const now = Date.now();
   const cached = compiledToolSchemaCache.get(parameters);
   if (cached !== undefined) {
-    if (cached.expiresAt > now) {
-      // Refresh LRU order.
-      compiledToolSchemaCache.delete(parameters);
-      compiledToolSchemaCache.set(parameters, cached);
-      return cached.schema;
-    }
+    if (cached.expiresAt > now) return cached.schema;
     compiledToolSchemaCache.delete(parameters);
   }
   const schema = compileToolSchema(parameters);
@@ -82,10 +78,6 @@ function getCompiledToolSchema(parameters: unknown): CompiledToolSchema {
     schema,
     expiresAt: now + COMPILED_TOOL_SCHEMA_CACHE_TTL_MS,
   });
-  if (compiledToolSchemaCache.size > COMPILED_TOOL_SCHEMA_CACHE_MAX_ENTRIES) {
-    const oldest = compiledToolSchemaCache.keys().next().value;
-    if (oldest !== undefined) compiledToolSchemaCache.delete(oldest);
-  }
   return schema;
 }
 

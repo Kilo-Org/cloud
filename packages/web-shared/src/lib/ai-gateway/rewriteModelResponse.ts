@@ -197,17 +197,21 @@ async function createRequestLogCapture(
           : { readError: String(error).substring(0, 4000) }
       ),
     onSseStreamStart: () => {
+      if (isSettled) return;
       if (responseFormat === 'unset') responseFormat = 'sse';
     },
     onSseEvent: event => {
+      if (isSettled) return;
       if (responseFormat === 'unset') responseFormat = 'sse';
       (toolErrorAccumulator ??= createToolCallArgumentErrorAccumulator(request)).addEvent(event);
     },
     onSseParseError: () => {
+      if (isSettled) return;
       if (responseFormat === 'unset') responseFormat = 'sse';
       (toolErrorAccumulator ??= createToolCallArgumentErrorAccumulator(request)).markParseError();
     },
     onJsonResponse: () => {
+      if (isSettled) return;
       responseFormat = 'json';
     },
   };

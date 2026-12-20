@@ -3938,6 +3938,88 @@ describe('api_request_log_2 storage', () => {
     expect(storedBlob(await selectLoggedRow())).toMatchObject({ error: null });
   });
 
+  test('ignores SSE tool-call events that arrive after cancellation settled the capture', async () => {
+    const encoder = new TextEncoder();
+    let upstreamController!: ReadableStreamDefaultController<Uint8Array>;
+    const initialChunk = 'data: {"id":"gen-1","choices":[]}\n\n';
+    const upstream = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          upstreamController = controller;
+          controller.enqueue(encoder.encode(initialChunk));
+        },
+      }),
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const request = {
+      kind: 'chat_completions',
+      body: {
+        model: 'kilo-internal/my-model',
+        messages: [{ role: 'user', content: 'hello' }],
+        tools: [
+          {
+            type: 'function',
+            function: {
+              name: 'get_weather',
+              parameters: {
+                type: 'object',
+                properties: { city: { type: 'string' } },
+                required: ['city'],
+              },
+            },
+          },
+        ],
+      },
+    } as GatewayRequest;
+    mockedOptIn.mockResolvedValueOnce('all');
+    const result = await rewriteModelResponse({
+      response: upstream,
+      model: 'kilo-internal/my-model',
+      providerId: 'custom',
+      kind: 'chat_completions',
+      isFree: true,
+      userByok: false,
+      pricing: null,
+      logging: storageLogging({ request }),
+      responseTransforms: null,
+    });
+
+    const reader = result.body!.getReader();
+    await reader.read();
+    await reader.cancel();
+    upstreamController.enqueue(
+      encoder.encode(
+        `data: ${JSON.stringify({
+          choices: [
+            {
+              index: 0,
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: 'call-1',
+                    function: { name: 'get_weather', arguments: '{"city":' },
+                  },
+                  {
+                    index: 1,
+                    id: 'call-2',
+                    function: { name: 'unknown_tool', arguments: '{}' },
+                  },
+                ],
+              },
+            },
+          ],
+        })}\n\n`
+      )
+    );
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await runScheduledLogInsert();
+
+    expect(storedBlob(await selectLoggedRow()).error).toEqual({
+      response_body_read_error: 'Error: response stream was cancelled',
+    });
+  });
+
   test.each<RequestLoggingMode>(['all', 'errors_only'])(
     'stores the caller error marker for %s opt-ins',
     async mode => {
@@ -3995,6 +4077,34 @@ describe('request log capture', () => {
     expect(capture.setBody).toHaveBeenCalledWith(sseBody);
     expect(capture.setReadError).not.toHaveBeenCalled();
   });
+
+  test.each(rewriters)(
+    '%s: ignores a throwing onSseStreamStart capture hook',
+    async (_name, rewrite) => {
+      const capture = {
+        ...makeCapture(),
+        onSseStreamStart: () => {
+          throw new Error('capture hook failed');
+        },
+      };
+      const sseBody =
+        'data: {"id":"gen-1","model":"upstream-model","choices":[]}\n\n' + 'data: [DONE]\n\n';
+
+      const result = await rewrite({
+        responseIds: ignoredResponseIds,
+        response: sseResponse(sseBody),
+        usageContext: freeUsageContext,
+        capture,
+        vercelRequestId: null,
+        reasoningEffort: null,
+      });
+      const output = await readOutputStream(result);
+
+      expect(output).toContain('data:');
+      expect(capture.setBody).toHaveBeenCalledWith(sseBody);
+      expect(capture.setReadError).not.toHaveBeenCalled();
+    }
+  );
 
   test.each(rewriters)(
     '%s: captures an empty body when upstream has no body',

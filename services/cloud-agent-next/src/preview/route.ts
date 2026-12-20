@@ -615,10 +615,14 @@ function claimsMatchTarget(
 }
 
 /**
- * `GET /preview/open?ticket=[&path=]` on the Worker host. The Worker owns the
- * suffix and the label, so the web app never builds a preview hostname. This hop
- * only verifies the ticket and passes `path` on; the entry on the preview host
- * runs the access check and validates `path` where it redirects.
+ * `GET`/`HEAD /preview/open` on the Worker host. Supports both the legacy signed
+ * `?ticket=[&path=]` form and the selected `?ticket=&target=&port=[&path=]` form.
+ * The Worker owns the suffix and the label, so the web app never builds a preview
+ * hostname. For the selected form this hop only validates the target/port shape
+ * and the opaque ticket format (and adds `issuer=uts`); for the legacy form it
+ * verifies the signed ticket, and a credential-bearing ticket rejects `HEAD`. The
+ * entry on the preview host verifies the ticket or UTS ticket, resolves access and
+ * target, and validates `path` where it redirects.
  */
 export async function handlePreviewOpen(
   request: Request,

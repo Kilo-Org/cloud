@@ -359,6 +359,129 @@ describe('recordEnkryptUsage', () => {
     }
   });
 
+  it('resolves newly seen dictionary values with inserts and no extra dictionary selects', async () => {
+    const requestedModel = `test-model-${randomUUID()}`;
+    const projectId = `test-project-${randomUUID()}`;
+    const sessionId = `test-session-${randomUUID()}`;
+    const decision = `test-decision-${randomUUID()}` as EnkryptUsageRecord['decision'];
+    const usageRecord = await enkryptUsageRecordForNewOrganization({
+      requestedModel,
+      projectId,
+      sessionId,
+      decision,
+    });
+    const statements: string[] = [];
+    const transaction = db.transaction.bind(db);
+    const countingTransaction = jest.spyOn(db, 'transaction').mockImplementationOnce(callback =>
+      transaction(async tx => {
+        const session = (
+          tx as unknown as {
+            session: { prepareQuery: (query: { sql: string }) => unknown };
+          }
+        ).session;
+        const prepareQuery = session.prepareQuery.bind(session);
+        const countingPrepare = jest
+          .spyOn(session, 'prepareQuery')
+          .mockImplementation((query: { sql: string }, ...rest: unknown[]) => {
+            statements.push(query.sql.replace(/\s+/g, ' ').trim());
+            return (prepareQuery as (...args: unknown[]) => unknown)(query, ...rest);
+          });
+        try {
+          return await callback(tx);
+        } finally {
+          countingPrepare.mockRestore();
+        }
+      })
+    );
+
+    try {
+      await recordEnkryptUsageLocally(writeFor(usageRecord));
+    } finally {
+      countingTransaction.mockRestore();
+    }
+
+    const selectsFor = (table: string) =>
+      statements.filter(
+        statement => statement.startsWith('select ') && statement.includes(`from "${table}"`)
+      );
+    for (const table of [
+      'enkrypt_usage_decision',
+      'usage_model',
+      'usage_project',
+      'usage_session',
+    ]) {
+      expect(selectsFor(table)).toHaveLength(1);
+      const inserts = statements.filter(
+        statement => statement.startsWith('insert into') && statement.includes(`"${table}"`)
+      );
+      expect(inserts).toHaveLength(1);
+      expect(inserts[0]).toContain('returning');
+    }
+  });
+
+  it('resolves newly seen batch dictionary values with inserts and no extra dictionary selects', async () => {
+    const requestedModel = `test-model-${randomUUID()}`;
+    const projectId = `test-project-${randomUUID()}`;
+    const sessionId = `test-session-${randomUUID()}`;
+    const decision = `test-decision-${randomUUID()}` as EnkryptUsageRecord['decision'];
+    const detector = `test-detector-${randomUUID()}` as EnkryptDetectorId;
+    const usageRecord = await enkryptUsageRecordForNewOrganization({
+      requestedModel,
+      projectId,
+      sessionId,
+      decision,
+      detectorsFired: [detector],
+    });
+    const statements: string[] = [];
+    const transaction = db.transaction.bind(db);
+    const countingTransaction = jest.spyOn(db, 'transaction').mockImplementationOnce(callback =>
+      transaction(async tx => {
+        const session = (
+          tx as unknown as {
+            session: { prepareQuery: (query: { sql: string }) => unknown };
+          }
+        ).session;
+        const prepareQuery = session.prepareQuery.bind(session);
+        const countingPrepare = jest
+          .spyOn(session, 'prepareQuery')
+          .mockImplementation((query: { sql: string }, ...rest: unknown[]) => {
+            statements.push(query.sql.replace(/\s+/g, ' ').trim());
+            return (prepareQuery as (...args: unknown[]) => unknown)(query, ...rest);
+          });
+        try {
+          return await callback(tx);
+        } finally {
+          countingPrepare.mockRestore();
+        }
+      })
+    );
+
+    try {
+      expect(await recordEnkryptUsageBatchLocally([writeFor(usageRecord)])).toEqual(['recorded']);
+    } finally {
+      countingTransaction.mockRestore();
+    }
+
+    const selectsFor = (table: string) =>
+      statements.filter(
+        statement => statement.startsWith('select ') && statement.includes(`from "${table}"`)
+      );
+    for (const table of [
+      'enkrypt_usage_decision',
+      'usage_model',
+      'usage_project',
+      'usage_session',
+      'enkrypt_usage_detector',
+    ]) {
+      expect(selectsFor(table)).toHaveLength(1);
+      const inserts = statements.filter(
+        statement => statement.startsWith('insert into') && statement.includes(`"${table}"`)
+      );
+      expect(inserts).toHaveLength(1);
+      expect(inserts[0]).toContain('returning');
+    }
+  });
+
   it('records one ledger row and one debit for a replayed write', async () => {
     const usageRecord = await enkryptUsageRecordForNewOrganization();
     const write = writeFor(usageRecord);

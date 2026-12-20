@@ -786,6 +786,12 @@ export interface AgentPreflightInput {
   /** The call's shared frame inventory, so the preflight and the tool read one tree. */
   readonly readFrames?: (() => Promise<AgentFrameInventory>) | undefined;
   /**
+   * The frame inventory the act-time page URL is read from, so a navigation
+   * during preflight cannot hide a consent screen behind the shared inventory.
+   * Defaults to a fresh read; a dialog overrides it with its opening frame.
+   */
+  readonly readActionFrames?: (() => Promise<AgentFrameInventory>) | undefined;
+  /**
    * The WebMCP tools the tab's top-level document registers, or `undefined`
    * when the page cannot report them. Required so no caller can skip the
    * origin check by omission; the session's `discoverWebMcpTools` supplies it.
@@ -810,6 +816,7 @@ export interface AgentPreflightInput {
 export const preflightAgentCall = async (input: AgentPreflightInput): Promise<AgentPreflight> => {
   const grantClass = toolGrantClass(input.toolName);
   const readFrames = input.readFrames ?? (() => readAgentFrames(input.session));
+  const readActionFrames = input.readActionFrames ?? (() => readAgentFrames(input.session));
   const { childSessions, frames } = await readFrames();
   const mainOrigin = mainFrameOf(frames)?.origin ?? OPAQUE_ORIGIN;
   let frameOwnersPromise: Promise<ReadonlyMap<string, number>> | undefined = undefined;
@@ -900,7 +907,7 @@ export const preflightAgentCall = async (input: AgentPreflightInput): Promise<Ag
     grantClass,
     mainOrigin,
     memo,
-    readFrames,
+    readActionFrames,
   });
 };
 
@@ -911,7 +918,7 @@ interface ResolvedPreflightContext {
   readonly grantClass: BrowserGrantClass;
   readonly mainOrigin: string;
   readonly memo: PreflightMemo;
-  readonly readFrames: () => Promise<AgentFrameInventory>;
+  readonly readActionFrames: () => Promise<AgentFrameInventory>;
 }
 
 /** Runs the target and sensitive-step checks, releasing kept node handles on every outcome. */
@@ -930,7 +937,8 @@ const evaluateResolvedPreflight = async (
   input: AgentPreflightInput,
   context: ResolvedPreflightContext
 ): Promise<AgentPreflight> => {
-  const { childSessions, destination, frames, grantClass, mainOrigin, memo, readFrames } = context;
+  const { childSessions, destination, frames, grantClass, mainOrigin, memo, readActionFrames } =
+    context;
   const targetTexts = grantClass === 'navigate' ? [] : targetTextsOf(input.args);
   const resolvedTargets = new Map<string, Promise<BrowserToolResolvedTarget | undefined>>();
   const resolveTarget: TargetResolver = text => {
@@ -1027,7 +1035,7 @@ const evaluateResolvedPreflight = async (
     return { class: grantClass, ok: true, origin, targetOriginFrame };
   }
 
-  const pageUrl = await pageUrlFor(targetFrame, readFrames);
+  const pageUrl = await pageUrlFor(targetFrame, readActionFrames);
   const sensitive = await sensitiveStepFor({
     args: input.args,
     authorized: input.authorized,

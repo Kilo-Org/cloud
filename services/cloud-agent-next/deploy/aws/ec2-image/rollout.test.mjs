@@ -96,7 +96,11 @@ async function dualBaseline(io, raw, sha512) {
     version,
     url,
     sha256,
-    sha512: sha512 ?? createHash('sha512').update(await io.downloadArtifact(url)).digest('hex'),
+    sha512:
+      sha512 ??
+      createHash('sha512')
+        .update(await io.downloadArtifact(url))
+        .digest('hex'),
     keyId: 'pq',
     ed25519: { keyId: 'fixture' },
   };

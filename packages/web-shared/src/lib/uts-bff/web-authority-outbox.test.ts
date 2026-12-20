@@ -7,7 +7,7 @@ import {
 } from './web-authority-outbox';
 import { pushCommittedWebAuthority } from './web-authority-drain';
 import { waitUntil } from '@vercel/functions';
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import type { db, DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 
 jest.mock('@vercel/functions', () => ({
   ...jest.requireActual<object>('@vercel/functions'),

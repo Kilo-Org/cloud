@@ -1,3 +1,4 @@
+import type { CustomRouterDefinition } from '@kilocode/auto-routing-contracts';
 import {
   addDirectByokCatalogAvailability,
   addUserByokAvailability,
@@ -96,7 +97,14 @@ export async function preparePersonalModelList(params: {
     userId: user.id,
     organizationId: null,
     endpoint,
-  });
+    requireLookup: true,
+  }).then(
+    routers => ({ routers, lookupSucceeded: true as const }),
+    () => ({
+      routers: [] as CustomRouterDefinition[],
+      lookupSucceeded: false as const,
+    })
+  );
   const chatGptPromise = prepareOpenAiChatGptByokEligibility({
     kiloUserId: user.id,
     organizationId: null,
@@ -106,15 +114,17 @@ export async function preparePersonalModelList(params: {
     kiloUserId: user.id,
   });
 
-  const [data, byok, customRouters, chatGptEligibility, claudeEligibility] = await Promise.all([
-    catalogPromise,
-    byokPromise,
-    customRoutersPromise,
-    chatGptPromise,
-    claudePromise,
-  ]);
+  const [data, byok, customRoutersResult, chatGptEligibility, claudeEligibility] =
+    await Promise.all([
+      catalogPromise,
+      byokPromise,
+      customRoutersPromise,
+      chatGptPromise,
+      claudePromise,
+    ]);
   if (!Array.isArray(data.data)) return { kind: 'passthrough', response: data };
 
+  const customRouters = customRoutersResult.routers;
   const providerIds = byok.keys.map(key => key.providerId);
   const modelsWithKeys = await addUserByokAvailability(data.data, providerIds);
   const revisionParts: unknown[] = [];
@@ -123,6 +133,7 @@ export async function preparePersonalModelList(params: {
     byok.keys.length === 0 &&
     byok.byokModels.length === 0 &&
     byok.directServing.size === 0 &&
+    customRoutersResult.lookupSucceeded &&
     customRouters.length === 0 &&
     chatGptEligibility.kind === 'inactive' &&
     claudeEligibility.kind === 'inactive';

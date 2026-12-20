@@ -872,4 +872,36 @@ describe('GET /api/openrouter/models', () => {
     expect(mockedPublishEnkryptModels).toHaveBeenCalledTimes(2);
     stringifySpy.mockRestore();
   });
+
+  test('bypasses private baseline cache when custom router lookup fails', async () => {
+    const model = makeModel('public/model');
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: 'user-id' },
+      organizationId: null,
+      authFailedResponse: null,
+    } as never);
+    mockedGetEnhancedOpenRouterModels.mockResolvedValue({ data: [model] });
+    mockedGetEnabledByokProviders.mockResolvedValue([]);
+    mockedAddUserByokAvailability.mockImplementation(async (models: OpenRouterCatalogModel[]) =>
+      models.map(entry => ({ ...entry, hasUserByokAvailable: false as const }))
+    );
+    mockedPrepareOpenAiChatGptByokEligibility.mockResolvedValue({ kind: 'inactive' });
+    mockedPrepareClaudeBillingByokEligibility.mockResolvedValue({ kind: 'inactive' });
+    mockedListUsableCustomRouters.mockRejectedValue(new Error('router db unavailable'));
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+
+    const first = await handleModelsRequest(request());
+    const second = await handleModelsRequest(request());
+
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect(second.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(second.headers.get('ETag')).toBeNull();
+    await expect(second.json()).resolves.toEqual({
+      data: [{ ...model, hasUserByokAvailable: false }],
+    });
+    expect(stringifySpy).toHaveBeenCalledTimes(2);
+    expect(mockedPublishEnkryptModels).toHaveBeenCalledTimes(2);
+    stringifySpy.mockRestore();
+  });
 });

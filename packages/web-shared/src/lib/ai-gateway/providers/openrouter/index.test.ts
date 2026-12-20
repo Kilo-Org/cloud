@@ -350,6 +350,7 @@ describe('auto models', () => {
   it('starts loading model-list inputs while the raw catalog fetch is still pending', async () => {
     const response = Promise.withResolvers<Response>();
     global.fetch = jest.fn(() => response.promise) as unknown as typeof fetch;
+    jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockClear();
     jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValueOnce({});
 
     const pending = getEnhancedOpenRouterModels({ countryCode: null });

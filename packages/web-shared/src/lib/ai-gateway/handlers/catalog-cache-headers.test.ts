@@ -326,6 +326,9 @@ describe('privateBaselineCatalogJsonResponse', () => {
   });
 
   test('caches only the serialized payload and length, without an ETag or shared headers', async () => {
+    const expectedLength = String(
+      Buffer.byteLength(JSON.stringify({ data: [{ id: 'personal-base' }] }))
+    );
     const stringifySpy = jest.spyOn(JSON, 'stringify');
     const hashSpy = jest.spyOn(crypto, 'createHash');
     const buildBody = jest.fn(() => ({ data: [{ id: 'personal-base' }] }));
@@ -340,9 +343,7 @@ describe('privateBaselineCatalogJsonResponse', () => {
     expect(first.headers.get('Cache-Control')).toBe('private, no-store');
     expect(first.headers.get('Vary')).toBeNull();
     expect(first.headers.get('ETag')).toBeNull();
-    expect(length).toBe(
-      String(Buffer.byteLength(JSON.stringify({ data: [{ id: 'personal-base' }] })))
-    );
+    expect(length).toBe(expectedLength);
     await expect(first.json()).resolves.toEqual({ data: [{ id: 'personal-base' }] });
     expect(buildBody).toHaveBeenCalledTimes(1);
 

@@ -59,6 +59,7 @@ type CacheEntry = {
   registrations: ContinuityRegistrations;
   promise: Promise<AccountImportContinuityRead>;
   expiresAt: number;
+  sequence: number;
 };
 type InFlightEntry = { promise: Promise<AccountImportContinuityRead>; generation: number };
 type ReaderMetadata = {
@@ -72,6 +73,7 @@ const cache = new Map<ContinuityRead, CacheEntry>();
 const inFlight = new Map<ContinuityRead, InFlightEntry>();
 const readerMetadata = new WeakMap<UtsImportContinuityReader, ReaderMetadata>();
 let cacheGeneration = 0;
+let readSequence = 0;
 
 function defaultContinuityRead(deadline?: AbortSignal): Promise<AccountImportContinuityRead> {
   return utsAccountOperator.readImportContinuity(deadline);
@@ -91,7 +93,21 @@ function cachedRegistrations(read: ContinuityRead): ContinuityRegistrations | un
   return cachedEntry(read)?.registrations;
 }
 
-function storeRegistrations(read: ContinuityRead, registrations: ContinuityRegistrations): void {
+function isCacheable(registrations: ContinuityRegistrations): boolean {
+  for (const result of Object.values(registrations)) {
+    if (result?.status === 'unavailable') return false;
+  }
+  return true;
+}
+
+function storeRegistrations(
+  read: ContinuityRead,
+  registrations: ContinuityRegistrations,
+  sequence: number
+): void {
+  if (!isCacheable(registrations)) return;
+  const existing = cachedEntry(read);
+  if (existing !== undefined && existing.sequence > sequence) return;
   const now = Date.now();
   for (const [key, entry] of cache) {
     if (entry.expiresAt <= now) cache.delete(key);
@@ -105,6 +121,7 @@ function storeRegistrations(read: ContinuityRead, registrations: ContinuityRegis
     registrations,
     promise: Promise.resolve({ status: 'read', registrations }),
     expiresAt: now + CACHE_TTL_MS,
+    sequence,
   });
 }
 
@@ -165,6 +182,7 @@ function acquireRead(
   }
   if (existing !== undefined) inFlight.delete(read);
   const generation = cacheGeneration;
+  const sequence = ++readSequence;
   let promise: Promise<AccountImportContinuityRead>;
   try {
     promise = Promise.resolve(read(deadline));
@@ -179,7 +197,7 @@ function acquireRead(
     result => {
       if (inFlight.get(read) === entry) inFlight.delete(read);
       if (generation === cacheGeneration && result.status === 'read')
-        storeRegistrations(read, result.registrations);
+        storeRegistrations(read, result.registrations, sequence);
     },
     () => {
       if (inFlight.get(read) === entry) inFlight.delete(read);

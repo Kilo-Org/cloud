@@ -100,21 +100,28 @@ it('expires a cached readback after the TTL elapsed', async () => {
 });
 
 it('invalidates cached readbacks and keeps stale in-flight reads out of the cache', async () => {
-  const stale = { status: 'read', registrations: {} } as const;
-  const fresh = { status: 'read', registrations: {} } as const;
+  const warm = { status: 'read', registrations: { openai: { status: 'unattested' } } } as const;
+  const stale = { status: 'read', registrations: { openai: { status: 'invalid' } } } as const;
+  const fresh = { status: 'read', registrations: { claude: { status: 'mismatch' } } } as const;
   const deferred = Promise.withResolvers<AccountImportContinuityRead>();
   const read = jest
     .fn<Promise<AccountImportContinuityRead>, [AbortSignal?]>()
+    .mockResolvedValueOnce(warm)
     .mockReturnValueOnce(deferred.promise)
     .mockResolvedValueOnce(fresh);
+  expect(await createUtsImportContinuityReader(undefined, read)()).toEqual(warm);
+  invalidateUtsImportContinuityCache();
   const pending = createUtsImportContinuityReader(undefined, read)();
-  expect(read).toHaveBeenCalledTimes(1);
+  expect(read).toHaveBeenCalledTimes(2);
   invalidateUtsImportContinuityCache();
   deferred.resolve(stale);
   expect(await pending).toEqual(stale);
+  expect(
+    peekUtsImportContinuityRegistrations(createUtsImportContinuityReader(undefined, read))
+  ).toBeUndefined();
   const next = createUtsImportContinuityReader(undefined, read);
   expect(await next()).toEqual(fresh);
-  expect(read).toHaveBeenCalledTimes(2);
+  expect(read).toHaveBeenCalledTimes(3);
   expect(peekUtsImportContinuityRegistrations(next)).toEqual(fresh.registrations);
 });
 
@@ -138,6 +145,45 @@ it.each([
   const read = jest.fn<Promise<AccountImportContinuityRead>, [AbortSignal?]>(async () => answer);
   await createUtsImportContinuityReader(undefined, read)();
   await createUtsImportContinuityReader(undefined, read)();
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it('does not cache a read containing a per-provider unavailable result', async () => {
+  const degraded = {
+    status: 'read',
+    registrations: { openai: { status: 'unavailable' }, claude: { status: 'unattested' } },
+  } as const;
+  const healthy = { status: 'read', registrations: { claude: { status: 'unattested' } } } as const;
+  const read = jest
+    .fn<Promise<AccountImportContinuityRead>, [AbortSignal?]>()
+    .mockResolvedValueOnce(degraded)
+    .mockResolvedValueOnce(healthy);
+  const first = createUtsImportContinuityReader(undefined, read);
+  expect(await first()).toEqual(degraded);
+  expect(peekUtsImportContinuityRegistrations(first)).toEqual(degraded.registrations);
+  const next = createUtsImportContinuityReader(undefined, read);
+  expect(peekUtsImportContinuityRegistrations(next)).toBeUndefined();
+  expect(await next()).toEqual(healthy);
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it('does not let an older in-flight read overwrite a fresher cached entry', async () => {
+  const older = { status: 'read', registrations: { openai: { status: 'invalid' } } } as const;
+  const fresher = { status: 'read', registrations: { claude: { status: 'unattested' } } } as const;
+  const deferred = Promise.withResolvers<AccountImportContinuityRead>();
+  const read = jest
+    .fn<Promise<AccountImportContinuityRead>, [AbortSignal?]>()
+    .mockReturnValueOnce(deferred.promise)
+    .mockResolvedValueOnce(fresher);
+  const olderRead = createUtsImportContinuityReader(new AbortController().signal, read)();
+  const freshRead = createUtsImportContinuityReader(undefined, read);
+  expect(await freshRead()).toEqual(fresher);
+  deferred.resolve(older);
+  expect(await olderRead).toEqual(older);
+  expect(
+    peekUtsImportContinuityRegistrations(createUtsImportContinuityReader(undefined, read))
+  ).toEqual(fresher.registrations);
+  expect(await createUtsImportContinuityReader(undefined, read)()).toEqual(fresher);
   expect(read).toHaveBeenCalledTimes(2);
 });
 

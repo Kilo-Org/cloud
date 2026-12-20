@@ -50,6 +50,7 @@ describe.each([
   'feed-e2e.ts',
   'feed-https-e2e.ts',
   'issuance-receipts-e2e.ts',
+  'signin-e2e.ts',
   'subjects-e2e.ts',
 ])('scripts/%s', script => {
   it('reads its database URLs only through localDatabaseUrl', () => {

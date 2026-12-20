@@ -148,8 +148,18 @@ describe('shared service names', () => {
   });
 
   it('shares the secret-CRUD approval boundaries and preserves header casings', () => {
-    expect(UTS_SCOPE_REGISTRY[leaf.STS_SECRET_CRUD.scope]).toBeDefined();
-    expect(UTS_SCOPE_REGISTRY[leaf.STS_SECRET_CRUD_APPROVE.scope]?.stepUp).toBe(true);
+    expect(UTS_SCOPE_REGISTRY[leaf.STS_SECRET_CRUD.scope]).toMatchObject({
+      stepUp: true,
+      privileged: true,
+      accountOnly: true,
+      requiresSession: true,
+    });
+    expect(UTS_SCOPE_REGISTRY[leaf.STS_SECRET_CRUD_APPROVE.scope]).toMatchObject({
+      stepUp: true,
+      privileged: true,
+      accountOnly: true,
+      requiresSession: true,
+    });
     expect(STS_SECRET_CRUD_APPROVE_SCOPE).toBe(leaf.STS_SECRET_CRUD_APPROVE.scope);
     expect(UTS_STAFF_AUTHORIZATION_HEADER.toLowerCase()).toBe(STS_STAFF_AUTHORIZATION_HEADER);
     expect(UTS_STAFF_AUTHORIZATION_HEADER).toBe('X-Uts-Staff-Authorization');

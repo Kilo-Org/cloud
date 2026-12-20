@@ -60,6 +60,7 @@ import {
   accountOnlyRefusal,
   clientScopeRefusal,
   credentialScopeCheck,
+  needsPerSessionMint,
   orgScopeRefusal,
 } from '../../src/scopes/policy';
 import { importClosure } from './import-graph';
@@ -98,6 +99,25 @@ describe('the UTS scope registry', () => {
   it('uses the same organization roles as the authority contract', () => {
     expect(UTS_ORG_ROLES).toEqual(OrgRoleSchema.options);
     expect(ORGANIZATION_ROLES).toEqual(OrgRoleSchema.options);
+  });
+
+  it('requires a staff passkey step-up for secret CRUD and refuses unattended or org-bound grants', () => {
+    const entry = utsScopeEntry('sts:secret-crud');
+    expect(entry).toMatchObject({
+      audience: 'sts',
+      allowedClients: ['kilo-web'],
+      requiresSession: true,
+      accountOnly: true,
+      stepUp: true,
+      privileged: true,
+      subjects: { kind: 'any_user' },
+    });
+    expect(entry !== null && workflowScopeEligible('sts:secret-crud', entry)).toBe(false);
+    expect(needsPerSessionMint(['sts:secret-crud'], utsScopeEntry)).toBe(true);
+    expect(accountOnlyRefusal(['sts:secret-crud'], 'org_1', utsScopeEntry)).toBe('sts:secret-crud');
+    expect(accountOnlyRefusal(['sts:secret-crud.approve'], 'org_1', utsScopeEntry)).toBe(
+      'sts:secret-crud.approve'
+    );
   });
 
   it('keeps the UTS step-up on the key removal and leaves the recovery clear to the Web action', () => {

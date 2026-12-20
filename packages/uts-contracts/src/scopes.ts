@@ -709,18 +709,28 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     delegatesTo: [],
     consentText: 'Your Kilo account ID and email address',
   },
-  // Self-serve secret CRUD (Step 14): the web BFF mints this from a staff browser session and
-  // forwards it to STS, which verifies the staff member (and, for approvals, super-admin
-  // allowlist membership and fresh `auth_time`) itself. Session-bound, five minutes.
-  [STS_SECRET_CRUD.scope]: firstPartyScope('sts', [BFF], {
-    requiresSession: true,
-    lifetimeSeconds: 300,
-  }),
+  // Self-serve secret CRUD (Step 14): the web BFF mints this from a staff browser session behind
+  // an issuer-enforced passkey step-up and forwards it to STS, which verifies the staff member
+  // (and, for approvals, super-admin allowlist membership and fresh `auth_time`) itself. Account
+  // only, session-bound, five minutes; privileged so every mint is a high-severity audit event.
+  [STS_SECRET_CRUD.scope]: {
+    ...firstPartyScope('sts', [BFF], {
+      requiresSession: true,
+      lifetimeSeconds: 300,
+      accountOnly: true,
+    }),
+    stepUp: true,
+    privileged: true,
+  },
   // The approval half of the same surface: UTS refuses this mint without a fresh passkey
   // step-up on the staff session, so an approval decision always rides a token the issuer
   // itself gated on the ceremony. Privileged so every mint is a high-severity audit event.
   [STS_SECRET_CRUD_APPROVE.scope]: {
-    ...firstPartyScope('sts', [BFF], { requiresSession: true, lifetimeSeconds: 300 }),
+    ...firstPartyScope('sts', [BFF], {
+      requiresSession: true,
+      lifetimeSeconds: 300,
+      accountOnly: true,
+    }),
     stepUp: true,
     privileged: true,
   },

@@ -114,7 +114,12 @@ export type ControlWorkload = {
   failure?: WorkloadFailure;
 };
 
-export type WorkloadProcessEntry = { pid: number; ppid: number; argv: string[] };
+export type WorkloadProcessEntry = {
+  pid: number;
+  ppid: number;
+  argv: string[];
+  exe?: string;
+};
 
 export type WorkloadStats = {
   currentBytes?: number;
@@ -363,26 +368,32 @@ export function classifyWorkloadMembers(
   rootPid: number
 ): { serverPids: number[]; toolPids: number[] } {
   const memberSet = new Set(members);
-  const childrenByPpid = new Map<number, WorkloadProcessEntry[]>();
-  for (const entry of table.values()) {
-    const siblings = childrenByPpid.get(entry.ppid);
-    if (siblings) siblings.push(entry);
-    else childrenByPpid.set(entry.ppid, [entry]);
-  }
   const serverPids: number[] = [];
   const toolPids: number[] = [];
-  const reached = new Set<number>();
-  const queue = [rootPid];
-  for (let index = 0; index < queue.length; index += 1) {
-    for (const child of childrenByPpid.get(queue[index]) ?? []) {
-      if (!memberSet.has(child.pid) || reached.has(child.pid)) continue;
-      reached.add(child.pid);
-      (isKiloServerProcess(child.argv) ? serverPids : toolPids).push(child.pid);
-      queue.push(child.pid);
+  const root = table.get(rootPid);
+  if (root && isKiloServerProcess(root.argv, root.exe)) {
+    // The root is already a kernel-verified Kilo server: every descendant is
+    // workload, so a tool cannot promote itself into the uncapped server slice.
+    for (const pid of memberSet) {
+      if (pid !== rootPid) toolPids.push(pid);
+    }
+    return { serverPids, toolPids };
+  }
+
+  // When the root is a shim, only its direct children can be the native
+  // server. Descendants of tools or of the native server never qualify.
+  const classified = new Set<number>([rootPid]);
+  for (const entry of table.values()) {
+    if (!memberSet.has(entry.pid) || classified.has(entry.pid)) continue;
+    classified.add(entry.pid);
+    if (entry.ppid === rootPid && isKiloServerProcess(entry.argv, entry.exe)) {
+      serverPids.push(entry.pid);
+    } else {
+      toolPids.push(entry.pid);
     }
   }
   for (const pid of memberSet) {
-    if (pid === rootPid || reached.has(pid)) continue;
+    if (classified.has(pid)) continue;
     toolPids.push(pid);
   }
   return { serverPids, toolPids };

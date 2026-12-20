@@ -4,12 +4,14 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
   applyManagedWorkloadLimits,
+  classifyWorkloadMembers,
   computeWorkloadBudget,
   CONTROL_WORKLOAD_CGROUP_ENV,
   CONTROL_WORKLOAD_LIMIT_MB_ENV,
   DEFAULT_CONTROL_RESERVE_BYTES,
   initializeControlWorkload,
   KILO_SERVER_MIN_BYTES,
+  type WorkloadProcessEntry,
 } from './workload-cgroup.js';
 
 const MiB = 1024 * 1024;
@@ -65,6 +67,75 @@ describe('computeWorkloadBudget', () => {
       ok: false,
       failure: 'below_minimum',
     });
+  });
+});
+
+describe('classifyWorkloadMembers', () => {
+  function table(entries: WorkloadProcessEntry[]): Map<number, WorkloadProcessEntry> {
+    return new Map(entries.map(entry => [entry.pid, entry]));
+  }
+
+  it('keeps every descendant as a tool when the root is a trusted Kilo server', () => {
+    const entries = table([
+      {
+        pid: 100,
+        ppid: 1,
+        argv: ['/usr/local/bin/kilo', 'serve'],
+        exe: '/usr/local/bin/kilo',
+      },
+      {
+        pid: 101,
+        ppid: 100,
+        argv: ['/usr/local/bin/kilo2', 'serve'],
+        exe: '/usr/local/bin/kilo2',
+      },
+      { pid: 102, ppid: 100, argv: ['bash', '-c', 'true'], exe: '/usr/bin/bash' },
+    ]);
+
+    expect(classifyWorkloadMembers([100, 101, 102], entries, 100)).toEqual({
+      serverPids: [],
+      toolPids: [101, 102],
+    });
+  });
+
+  it('only promotes a verified direct native server child of a shim root', () => {
+    const entries = table([
+      {
+        pid: 100,
+        ppid: 1,
+        argv: ['node', '/usr/local/bin/kilo', 'serve'],
+        exe: '/usr/bin/node',
+      },
+      {
+        pid: 101,
+        ppid: 100,
+        argv: ['/usr/local/lib/kilo/.kilo', 'serve'],
+        exe: '/usr/local/lib/kilo/.kilo',
+      },
+      {
+        pid: 102,
+        ppid: 101,
+        argv: ['/usr/local/bin/kilo2', 'serve'],
+        exe: '/usr/local/bin/kilo2',
+      },
+      {
+        pid: 103,
+        ppid: 100,
+        argv: ['kilo', 'serve'],
+        exe: '/tmp/kilo',
+      },
+      { pid: 104, ppid: 100, argv: ['bash', '-c', 'true'], exe: '/usr/bin/bash' },
+      {
+        pid: 105,
+        ppid: 104,
+        argv: ['kilo', 'serve'],
+        exe: '/tmp/kilo',
+      },
+    ]);
+
+    const classified = classifyWorkloadMembers([100, 101, 102, 103, 104, 105], entries, 100);
+    expect(classified.serverPids).toEqual([101]);
+    expect(classified.toolPids.sort((a, b) => a - b)).toEqual([102, 103, 104, 105]);
   });
 });
 

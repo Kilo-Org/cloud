@@ -16,6 +16,7 @@ type FakeProcess = {
   pid: number;
   ppid?: number;
   argv: string[];
+  exe?: string;
   cwd?: string;
   socketInodes?: number[];
 };
@@ -43,6 +44,7 @@ function makeProcRoot(processes: FakeProcess[]): string {
       `${process.pid} (${process.argv[0] ?? 'x'}) S ${process.ppid ?? 1} 1 1 0`
     );
     writeFileSync(join(directory, 'cmdline'), process.argv.join('\0') + '\0');
+    if (process.exe !== undefined) symlinkSync(process.exe, join(directory, 'exe'));
     mkdirSync(join(directory, 'fd'));
     for (const [index, inode] of (process.socketInodes ?? []).entries()) {
       symlinkSync(`socket:[${inode}]`, join(directory, 'fd', String(index + 3)));
@@ -65,7 +67,8 @@ describe('preview service discovery scanner', () => {
     const root = makeProcRoot([
       {
         pid: 100,
-        argv: ['node', '/usr/local/bin/kilo', 'serve', '--port=0'],
+        argv: ['/usr/local/bin/kilo', 'serve', '--port=0'],
+        exe: '/usr/local/bin/kilo',
         socketInodes: [10],
       },
       {
@@ -105,6 +108,17 @@ describe('preview service discovery scanner', () => {
       { port: 3001, name: 'Next.js', description: 'in web-app' },
       { port: 3002, name: 'Vite', description: 'in frontend' },
       { port: 3003, name: 'HTTP server' },
+    ]);
+  });
+
+  it('does not hide a spoofed kilo argv listener without a trusted exe', async () => {
+    const root = makeProcRoot([
+      { pid: 200, argv: ['kilo', 'serve'], exe: '/tmp/kilo', socketInodes: [30] },
+    ]);
+    writeTcp(root, [tcpLine(5000, 30)]);
+
+    expect(await scanPreviewServices({ procRoot: root })).toEqual([
+      { port: 5000, name: 'Static server' },
     ]);
   });
 

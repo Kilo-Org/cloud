@@ -958,10 +958,7 @@ export function createOwnedProcessScope(
       const groupReference = group.reference;
       try {
         const snapshot = await snapshotCgroup(group, deadline);
-        const table = await readProcessEntries(
-          '/proc',
-          snapshot.pids.filter(pid => pid !== root)
-        );
+        const table = await readProcessEntries('/proc', [...snapshot.pids, root]);
         const confirmed = await snapshotCgroup(group, deadline);
         const confirmedInPlace = new Set<number>();
         for (const [directory, pids] of snapshot.membership) {

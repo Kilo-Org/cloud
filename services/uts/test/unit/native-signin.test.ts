@@ -229,6 +229,9 @@ function keyStore(
     claim: async () => {
       throw new Error('unexpected claim');
     },
+    claimPlayAttestation: async () => {
+      throw new Error('unexpected claimPlayAttestation');
+    },
     settle: async () => {
       throw new Error('unexpected settle');
     },
@@ -924,6 +927,9 @@ describe('native email start attestation', () => {
     } = {
       claim: async () => {
         throw new Error('unexpected claim');
+      },
+      claimPlayAttestation: async () => {
+        throw new Error('unexpected claimPlayAttestation');
       },
       settle: async () => {
         throw new Error('unexpected settle');

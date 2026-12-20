@@ -241,6 +241,20 @@ export async function exchangeWorkloadOidcToken(params: {
   });
 }
 
+/** Whether `value` is a complete single-use assertion replay marker. */
+function isReplayMarker(value: unknown): value is JtiUse {
+  if (value === null || typeof value !== 'object') return false;
+  const marker = value as Partial<JtiUse>;
+  return (
+    marker.jkt instanceof Uint8Array &&
+    marker.jkt.byteLength > 0 &&
+    typeof marker.jti === 'string' &&
+    marker.jti.length > 0 &&
+    marker.expiresAt instanceof Date &&
+    Number.isFinite(marker.expiresAt.getTime())
+  );
+}
+
 /**
  * Verifies `token` against each active trust policy of one managed service account for the
  * token's issuer, then mints that account's gateway inference token for the first policy whose
@@ -259,7 +273,7 @@ export async function mintForTrustPolicies(params: {
   dpopProof?: DpopProof;
   /**
    * Optional single-use assertion replay marker derived from the verified JWT payload and recorded
-   * via `consumeJtiUse` with an expiry that outlives `exp + clockTolerance`.
+   * in `uts.dpop_proofs` with an expiry that outlives `exp + clockTolerance`.
    */
   assertionReplay?: (verified: VerifiedOidcJwt['payload']) => Promise<JtiUse>;
   /** OAuth error code & HTTP status used when JWT verification or policy matching fails. */
@@ -448,7 +462,7 @@ export async function mintForTrustPolicies(params: {
   let jtiUse: JtiUse | undefined;
   if (assertionReplay) {
     const resolved: unknown = await assertionReplay(matchedPayload);
-    if (resolved === null || typeof resolved !== 'object') {
+    if (!isReplayMarker(resolved)) {
       return {
         ok: false,
         status: authFailure.status,
@@ -456,7 +470,7 @@ export async function mintForTrustPolicies(params: {
         description: 'the client assertion replay marker is unavailable',
       };
     }
-    jtiUse = resolved as JtiUse;
+    jtiUse = resolved;
   }
   const replay = await touchOidcPolicyAndConsumeReplay(store, matchedPolicy.id, {
     lastUsedAt: matchedPolicy.lastUsedAt,

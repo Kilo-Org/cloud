@@ -1107,7 +1107,28 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
     expect(assertionCalls).toBe(1);
   });
 
-  it('fails closed when assertionReplay resolves no replay marker', async () => {
+  it.each([
+    ['undefined', undefined],
+    ['null', null],
+    ['an empty object', {}],
+    ['an array', []],
+    [
+      'a marker with an empty jkt',
+      {
+        jkt: new Uint8Array(0),
+        jti: 'assertion-jti-0000001',
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+    ],
+    [
+      'a marker with an empty jti',
+      { jkt: new Uint8Array(32).fill(2), jti: '', expiresAt: new Date(Date.now() + 60_000) },
+    ],
+    [
+      'a marker with an invalid expiry',
+      { jkt: new Uint8Array(32).fill(2), jti: 'assertion-jti-0000001', expiresAt: new Date('x') },
+    ],
+  ])('fails closed when assertionReplay resolves %s', async (_name, resolved) => {
     clearOidcJwksCache();
     clearOidcPolicyTouchCache();
     const issuer = 'https://oidc-missing-replay.example.com';
@@ -1136,7 +1157,7 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
       serviceAccountId: botUserId,
       policies: [makePolicy({ id: 'pol-missing-replay', issuer })],
       verify: { requireIat: true },
-      assertionReplay: async () => undefined as never,
+      assertionReplay: async () => resolved as never,
       authFailure: { status: 401, error: 'invalid_client' },
       signInferenceToken: async () => {
         signCalls++;

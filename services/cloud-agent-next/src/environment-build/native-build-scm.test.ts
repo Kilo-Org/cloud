@@ -184,12 +184,15 @@ describe('createNativeBuildScm live authority', () => {
   it('does not refuse the build with the late answer of an expired admission', async () => {
     let answerLate: (verdict: { ok: false; reason: BuilderRefusal }) => void = () => {};
     let stalled = false;
+    const freshAuthority = Promise.withResolvers<void>();
     const authority = vi.fn<CheckBuildAuthority>(async (_subject, options) => {
       if (options?.fresh) {
         stalled = true;
-        return await new Promise(resolve => {
+        const late = new Promise<{ ok: false; reason: BuilderRefusal }>(resolve => {
           answerLate = resolve;
         });
+        freshAuthority.resolve();
+        return await late;
       }
       return { ok: true as const };
     });
@@ -208,8 +211,7 @@ describe('createNativeBuildScm live authority', () => {
           method: 'GET',
         })
         .catch((error: unknown) => error);
-      for (let attempt = 0; attempt < 50 && !stalled; attempt++)
-        await vi.advanceTimersByTimeAsync(0);
+      await freshAuthority.promise;
       expect(stalled).toBe(true);
       await vi.advanceTimersByTimeAsync(15_000);
       expect(await expired).toBeInstanceOf(Error);

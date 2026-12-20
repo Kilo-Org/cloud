@@ -263,6 +263,7 @@ describe('buildGlanceableDeliveryForUser', () => {
   let tokenSelectCalls: number;
   let identitySelectCalls: number;
   let storedSelectCalls: number;
+  let onStoredResolved: (() => void) | undefined;
 
   const storedById = (predicate: SQL): Fields[] => {
     storedWhere = predicate;
@@ -283,6 +284,7 @@ describe('buildGlanceableDeliveryForUser', () => {
     tokenSelectCalls = 0;
     identitySelectCalls = 0;
     storedSelectCalls = 0;
+    onStoredResolved = undefined;
     // Route each query by its selected fields: the followed token read, the
     // approval identity read, and the read of followed sessions off the list.
     // The awaited form and the `.limit()` form both work, because the parent
@@ -293,7 +295,10 @@ describe('buildGlanceableDeliveryForUser', () => {
         if ('prState' in fields) {
           storedSelectCalls += 1;
           storedFields = fields;
-          return Promise.resolve(storedById(predicate));
+          return Promise.resolve(storedById(predicate)).then(rows => {
+            onStoredResolved?.();
+            return rows;
+          });
         }
         if ('cloudAgentSessionId' in fields) {
           identitySelectCalls += 1;
@@ -628,18 +633,9 @@ describe('buildGlanceableDeliveryForUser', () => {
     storedRows = [{ sessionId: 'ses_waiting', cloudAgentSessionId: CLOUD_SESSION }];
     cloudRows = [{ cloudAgentSessionId: CLOUD_SESSION }];
     let storedCompleted = false;
-    const baseSelect = jest.mocked(db.select).getMockImplementation();
-    if (baseSelect === undefined) throw new Error('expected the db.select fake');
-    jest.mocked(db.select).mockImplementation(((fields: Fields, ...args: unknown[]) => {
-      const result = baseSelect(fields, ...args);
-      if ('prState' in fields) {
-        return Promise.resolve(result).then(rows => {
-          storedCompleted = true;
-          return rows;
-        });
-      }
-      return result;
-    }) as never);
+    onStoredResolved = () => {
+      storedCompleted = true;
+    };
 
     const deliveryPromise = buildGlanceableDeliveryForUser({
       userId: 'oauth/user-1',

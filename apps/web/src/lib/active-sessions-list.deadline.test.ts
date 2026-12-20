@@ -102,7 +102,7 @@ function fakeQuery(outcome: unknown[] | 'stall' | 'fail', resolveAfterMs = 0): u
   return query;
 }
 
-const selectMock = jest.fn((): unknown => fakeQuery('stall'));
+const selectMock = jest.fn((_fields: Record<string, unknown>): unknown => fakeQuery('stall'));
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   get db() {

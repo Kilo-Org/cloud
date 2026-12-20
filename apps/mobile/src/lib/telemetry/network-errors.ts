@@ -339,7 +339,7 @@ const HANDLED_PRECONDITION_FAILED_PROCEDURES: ReadonlySet<string> = new Set([
  * / `SECURITY_SERVICE_UNAVAILABLE` upstream codes), which must stay
  * reported. A sync 412 is therefore expected only when its `upstreamCode`
  * resolves through the canonical contract in
- * `@kilocode/app-shared/security-agent/sync-preconditions`.
+ * `packages/app-shared/src/security-agent/sync-preconditions.ts`.
  */
 const HANDLED_SECURITY_SYNC_PROCEDURES: ReadonlySet<string> = new Set([
   'securityAgent.triggerSync',

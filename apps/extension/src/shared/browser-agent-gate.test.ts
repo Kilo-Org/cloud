@@ -339,6 +339,7 @@ const run = (
     readonly args?: Record<string, unknown>;
     readonly authorized?: readonly BrowserGrant[];
     readonly probe?: Record<string, unknown>;
+    readonly readActionFrames?: () => Promise<AgentFrameInventory>;
     readonly readFrames?: () => Promise<AgentFrameInventory>;
     readonly readWebMcpTools?: () => Promise<readonly WebMcpToolDescriptor[] | undefined>;
     readonly session?: FakeGateSession;
@@ -354,6 +355,9 @@ const run = (
     args: input.args ?? {},
     authorized: input.authorized ?? grants,
     consumeStepToken: (token, binding) => tokens.take(token, [binding]),
+    ...(input.readActionFrames === undefined
+      ? {}
+      : { readActionFrames: input.readActionFrames }),
     ...(input.readFrames === undefined ? {} : { readFrames: input.readFrames }),
     // No WebMCP descriptor unless a spec supplies one, so only those specs read the page's tool list.
     readWebMcpTools: input.readWebMcpTools ?? (() => Promise.resolve(NO_WEB_MCP_TOOLS)),
@@ -1002,13 +1006,15 @@ describe('sensitive steps', () => {
 
   it('probes the focused element for a press without a target', async () => {
     const session = createSession({ probe: passwordProbe });
+    const frames = async (): Promise<AgentFrameInventory> => ({
+      childSessions: new Map(),
+      complete: true,
+      frames: [{ id: 'main', origin: 'https://app.example.com', url: MAIN_URL }],
+    });
     const result = await run({
       args: { key: 'Enter' },
-      readFrames: async () => ({
-        childSessions: new Map(),
-        complete: true,
-        frames: [{ id: 'main', origin: 'https://app.example.com', url: MAIN_URL }],
-      }),
+      readActionFrames: frames,
+      readFrames: frames,
       session,
       toolName: 'browser_press_key',
     });
@@ -1499,13 +1505,17 @@ describe('sensitive steps', () => {
       },
     ];
     // The first read resolves the target's frame; the read before the action no longer lists it.
-    const reads = [frames, frames.slice(0, 1)];
     const result = await run({
       args: { target: 'e12' },
+      readActionFrames: async () => ({
+        childSessions: new Map(),
+        complete: true,
+        frames: frames.slice(0, 1),
+      }),
       readFrames: async () => ({
         childSessions: new Map(),
         complete: true,
-        frames: reads.splice(0, 1).flat(),
+        frames,
       }),
       session: createSession({
         nestedFrames: [
@@ -1712,6 +1722,7 @@ describe('script calls', () => {
     };
 
     const result = await run({
+      readActionFrames: async () => inventory,
       readFrames: async () => inventory,
       session,
       toolName: 'browser_evaluate',
@@ -2125,6 +2136,7 @@ describe('probe caching', () => {
     const args = { target: 'e12' };
     const first = await run({
       args,
+      readActionFrames: async () => inventory,
       readFrames: async () => inventory,
       session,
       toolName: 'browser_click',
@@ -2147,6 +2159,7 @@ describe('probe caching', () => {
 
     const second = await run({
       args,
+      readActionFrames: async () => inventory,
       readFrames: async () => inventory,
       session,
       toolName: 'browser_click',

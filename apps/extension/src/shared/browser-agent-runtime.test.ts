@@ -674,7 +674,7 @@ describe('agent browser calls', () => {
     expect(cdp.commands()).not.toContain('Accessibility.getFullAXTree');
   });
 
-  it('reads the tab frame tree once in preflight for an agent act call', async () => {
+  it('reads the tab frame tree fresh before dispatching an agent act call', async () => {
     const { cdp, runtime } = await createHarness();
 
     const outcome = await runtime.runTool({
@@ -692,7 +692,7 @@ describe('agent browser calls', () => {
     expect(dispatch).toBeGreaterThan(-1);
     expect(
       commands.slice(0, dispatch).filter(method => method === 'Page.getFrameTree')
-    ).toHaveLength(1);
+    ).toHaveLength(2);
   });
 
   it('withholds an iframe origin from the snapshot and reports it', async () => {

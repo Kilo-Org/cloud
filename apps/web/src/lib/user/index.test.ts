@@ -346,12 +346,14 @@ const mockSendNewSignInMethodEmail = jest.mocked(
 
 // Account deletion purges the deleted user's pending cloud-agent objects from
 // R2 before it drops the ledger rows; keep that off the network in tests.
-const mockR2Send = jest.fn(async (_command: { input: { Key?: string } }) => ({}));
+const mockR2Send = jest.fn(
+  async (_command: { input: { Delete?: { Objects: { Key: string }[] } } }) => ({})
+);
 jest.mock('@kilocode/web-shared/lib/r2/client', () => ({
   // Read through a wrapper: the factory runs while the module graph loads,
   // before the const below is initialized.
   getR2Client: async () => ({
-    send: (command: { input: { Key?: string } }) => mockR2Send(command),
+    send: (command: { input: { Delete?: { Objects: { Key: string }[] } } }) => mockR2Send(command),
   }),
   r2CliSessionsBucketName: 'cli-sessions-bucket',
   r2CloudAgentAttachmentsBucketName: 'attachment-bucket',
@@ -5522,7 +5524,9 @@ describe('User', () => {
 
       // The rows are the only handle the reaper has on these objects, so the
       // private objects must be deleted before the rows go.
-      const deletedKeys = mockR2Send.mock.calls.map(call => call[0].input.Key);
+      const deletedKeys = mockR2Send.mock.calls.flatMap(call =>
+        (call[0].input.Delete?.Objects ?? []).map(object => object.Key)
+      );
       expect(deletedKeys).toContain(userPending.object_key);
       expect(deletedKeys).not.toContain(otherPending.object_key);
 

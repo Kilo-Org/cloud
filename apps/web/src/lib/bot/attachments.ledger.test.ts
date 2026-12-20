@@ -6,7 +6,12 @@ import type {
   linkUploadedAttachments as LinkUploadedAttachments,
 } from './attachments';
 
-const mockSend = jest.fn<(command: { input: { Key: string }; name: string }) => Promise<unknown>>();
+type MockR2Command = {
+  input: { Delete?: { Objects: { Key: string }[] } };
+  name: string;
+};
+
+const mockSend = jest.fn<(command: MockR2Command) => Promise<unknown>>();
 
 jest.mock('@kilocode/web-shared/lib/r2/client', () => ({
   getR2Client: async () => ({ send: mockSend }),
@@ -15,7 +20,7 @@ jest.mock('@kilocode/web-shared/lib/r2/client', () => ({
 
 jest.mock('@aws-sdk/client-s3', () => ({
   PutObjectCommand: jest.fn((input: unknown) => ({ input, name: 'PutObjectCommand' })),
-  DeleteObjectCommand: jest.fn((input: unknown) => ({ input, name: 'DeleteObjectCommand' })),
+  DeleteObjectsCommand: jest.fn((input: unknown) => ({ input, name: 'DeleteObjectsCommand' })),
 }));
 
 import { and, eq, like, sql } from 'drizzle-orm';
@@ -151,8 +156,8 @@ describe('bot attachment uploads against the pending-upload ledger', () => {
     // late object stays attributable and the reaper deletes it afterwards.
     expect((await rowsFor(kiloUserId)).map(row => row.status)).toEqual(['released', 'released']);
     const deletedKeys = mockSend.mock.calls
-      .filter(([command]) => command.name === 'DeleteObjectCommand')
-      .map(([command]) => command.input.Key)
+      .filter(([command]) => command.name === 'DeleteObjectsCommand')
+      .flatMap(([command]) => (command.input.Delete?.Objects ?? []).map(object => object.Key))
       .sort();
     expect(deletedKeys).toEqual([...uploaded!.objectKeys].sort());
   });
@@ -172,7 +177,7 @@ describe('bot attachment uploads against the pending-upload ledger', () => {
     await discardUploadedAttachments(kiloUserId, uploaded);
 
     expect((await rowsFor(kiloUserId)).map(row => row.status)).toEqual(['linked']);
-    expect(mockSend.mock.calls.some(([command]) => command.name === 'DeleteObjectCommand')).toBe(
+    expect(mockSend.mock.calls.some(([command]) => command.name === 'DeleteObjectsCommand')).toBe(
       false
     );
   });

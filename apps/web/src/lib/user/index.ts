@@ -1108,6 +1108,18 @@ export async function announceWorkosSettlement(
   );
 }
 
+const SALES_DEMO_MEMBER_ID_PREFIX = 'sales-demo-member-';
+
+/**
+ * Whether an email-matched account must never receive a provider row through
+ * auto-linking. Synthetic sales-demo members are shared rows with external
+ * display emails and no auth providers; blocking them here keeps them
+ * non-authenticating even when a legacy row has not been stamped blocked yet.
+ */
+function refusesEmailAutoLink(user: Pick<User, 'id' | 'blocked_at' | 'blocked_reason'>): boolean {
+  return isBlockedAccount(user) || user.id.startsWith(SALES_DEMO_MEMBER_ID_PREFIX);
+}
+
 export async function createOrUpdateUser(
   args: CreateOrUpdateUserArgs,
   turnstile_guid: UUID | undefined,
@@ -1225,6 +1237,7 @@ export async function createOrUpdateUser(
         : undefined));
   if (userByEmail) {
     if (options.newAccountOnly) return failureResult('EMAIL-ALREADY-USED');
+    if (refusesEmailAutoLink(userByEmail)) return failureResult('BLOCKED');
     const existingProviders = await getUserAuthProviders(userByEmail.id);
     const hasThisProvider = existingProviders.some(p => p.provider === args.provider);
     const onlyHasFakeLogin =
@@ -1272,7 +1285,7 @@ export async function createOrUpdateUser(
       let linkedUser = userByEmail;
       let verifiedSsoAuthority: SsoDomainAuthority | undefined;
       if (args.provider === 'workos') {
-        if (isBlockedAccount(userByEmail)) {
+        if (refusesEmailAutoLink(userByEmail)) {
           return failureResult('BLOCKED');
         }
         if (await requiresWebAuthorityHold(userByEmail.id)) throw new WebAuthorityHoldUnavailable();
@@ -1360,11 +1373,13 @@ export async function createOrUpdateUser(
               .select({
                 id: kilocode_users.id,
                 google_user_email: kilocode_users.google_user_email,
+                blocked_at: kilocode_users.blocked_at,
+                blocked_reason: kilocode_users.blocked_reason,
               })
               .from(kilocode_users)
               .where(eq(kilocode_users.id, userByEmail.id))
               .limit(1);
-            if (!locked) return false;
+            if (!locked || refusesEmailAutoLink(locked)) return false;
             const currentProviders = await tx
               .select({
                 provider: user_auth_provider.provider,

@@ -11,11 +11,13 @@
  *
  * The pass is bounded so it always fits a serverless invocation: at most `limit` rows are claimed
  * and the loop stops once `budgetMs` has elapsed. Rows claimed but not finished are left `sending`
- * and are reclaimed by the stale-claim window on the next pass.
+ * and are reclaimed by the stale-claim window on the next pass. Distinct payers are dispatched
+ * concurrently up to a bounded worker pool while each payer's rows stay strictly sequential and
+ * oldest-first, so a slow delivery for one payer cannot stall unrelated payers.
  */
 import 'server-only';
 
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { deliverCreditEventWireBody } from '@kilocode/web-shared/lib/bouncer/client';
@@ -45,6 +47,8 @@ const DEFAULT_CLAIM_LIMIT = 100;
 const CLAIM_BATCH_SIZE = 10;
 /** Wall-clock budget for one pass; each delivery has its own 5s timeout. */
 const DEFAULT_BUDGET_MS = 45_000;
+/** Default number of distinct payer lanes delivered concurrently in one pass. */
+const DEFAULT_CONCURRENCY = 5;
 
 export type BouncerCreditEventOutboxDispatchSummary = {
   reclaimed: number;
@@ -55,6 +59,14 @@ export type BouncerCreditEventOutboxDispatchSummary = {
   deliveredPurged: number;
   failedPurged: number;
 };
+
+/** Normalizes optional concurrency so a non-finite value can never yield zero workers. */
+function normalizeConcurrency(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value)) {
+    return DEFAULT_CONCURRENCY;
+  }
+  return Math.max(1, Math.floor(value));
+}
 
 type OutboxDispatchOutcome = 'delivered' | 'retried' | 'failed';
 
@@ -98,9 +110,11 @@ export async function deliverBouncerCreditEventNow(eventId: string): Promise<boo
 export async function dispatchQueuedBouncerCreditEvents(params?: {
   limit?: number;
   budgetMs?: number;
+  concurrency?: number;
 }): Promise<BouncerCreditEventOutboxDispatchSummary> {
   const limit = params?.limit ?? DEFAULT_CLAIM_LIMIT;
   const budgetMs = params?.budgetMs ?? DEFAULT_BUDGET_MS;
+  const concurrency = normalizeConcurrency(params?.concurrency);
   const startedAt = Date.now();
 
   // Reclaim `sending` claims left behind by crashed drainers.
@@ -111,6 +125,7 @@ export async function dispatchQueuedBouncerCreditEvents(params?: {
 
   // Claim due `pending` rows in bounded batches and deliver each.
   const counts: Record<OutboxDispatchOutcome, number> = { delivered: 0, retried: 0, failed: 0 };
+  const stoppedPayers = new Set<string>();
   let claimedTotal = 0;
   let remaining = limit;
   while (remaining > 0 && Date.now() - startedAt < budgetMs) {
@@ -120,13 +135,13 @@ export async function dispatchQueuedBouncerCreditEvents(params?: {
     }
     claimedTotal += claimed.length;
     remaining -= claimed.length;
-    for (const row of claimed) {
-      if (Date.now() - startedAt >= budgetMs) {
-        logWarning('Bouncer credit-event outbox pass hit its budget', outboxLogFields(row, 'cron'));
-        break;
-      }
-      counts[await dispatchCreditEvent(row, 'cron')] += 1;
-    }
+    await dispatchClaimedBatch(claimed, {
+      concurrency,
+      budgetMs,
+      startedAt,
+      counts,
+      stoppedPayers,
+    });
   }
 
   const purge = await purgeExpiredBouncerCreditEvents(db, limit);
@@ -141,7 +156,8 @@ export async function dispatchQueuedBouncerCreditEvents(params?: {
  */
 async function dispatchCreditEvent(
   row: BouncerCreditEventOutboxRow,
-  source: OutboxDispatchSource
+  source: OutboxDispatchSource,
+  ownerBlockedReasons?: ReadonlyMap<string, string | null>
 ): Promise<OutboxDispatchOutcome> {
   const claimedAt = row.claimed_at;
   if (!claimedAt) {
@@ -157,12 +173,8 @@ async function dispatchCreditEvent(
   // drop the claim instead. This only prevents a send that has not happened; a delivery already
   // made before the deletion cannot be undone. The delete is fenced on this claim, so it never
   // removes a row a newer claim owns.
-  const [owner] = await db
-    .select({ blockedReason: kilocode_users.blocked_reason })
-    .from(kilocode_users)
-    .where(eq(kilocode_users.id, row.user_id))
-    .limit(1);
-  if (owner && isGoneOrDeletingBlockedReason(owner.blockedReason)) {
+  const blockedReason = await ownerBlockedReasonForRow(row, ownerBlockedReasons);
+  if (blockedReason && isGoneOrDeletingBlockedReason(blockedReason)) {
     logWarning(
       'Dropping bouncer credit event for a soft-deleted user',
       outboxLogFields(row, source)
@@ -218,6 +230,201 @@ async function dispatchCreditEvent(
   logError('Bouncer credit-event delivery failed', { ...outboxLogFields(row, source), error });
   const retry = await markBouncerCreditEventRetry(db, { id: row.id, claimedAt, error });
   return retry?.outcome === 'failed' ? 'failed' : 'retried';
+}
+
+async function ownerBlockedReasonForRow(
+  row: BouncerCreditEventOutboxRow,
+  ownerBlockedReasons?: ReadonlyMap<string, string | null>
+): Promise<string | null | undefined> {
+  if (ownerBlockedReasons) {
+    return ownerBlockedReasons.get(row.user_id);
+  }
+  const [owner] = await db
+    .select({ blockedReason: kilocode_users.blocked_reason })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, row.user_id))
+    .limit(1);
+  return owner?.blockedReason;
+}
+
+/**
+ * Prefetches the soft-delete verdict for the rows that start in the first worker wave, coalescing
+ * their owner lookups into one query. Deferred rows recheck their owner per row so a deletion that
+ * lands while earlier work is in flight still suppresses the send. Users absent from the map are
+ * treated as not soft-deleted, matching the per-row lookup which only drops a row when an owner
+ * exists with a gone/deleting reason.
+ */
+async function prefetchOwnerBlockedReasons(
+  rows: BouncerCreditEventOutboxRow[]
+): Promise<Map<string, string | null>> {
+  const userIds = [...new Set(rows.map(row => row.user_id))];
+  if (userIds.length === 0) return new Map();
+  const owners = await db
+    .select({ id: kilocode_users.id, blockedReason: kilocode_users.blocked_reason })
+    .from(kilocode_users)
+    .where(inArray(kilocode_users.id, userIds));
+  return new Map(owners.map(owner => [owner.id, owner.blockedReason]));
+}
+
+/** Payer lane key: an organization payer when the payload carries a non-empty `orgId`, else user. */
+function payerKey(row: BouncerCreditEventOutboxRow): string {
+  const payload = row.payload as unknown;
+  const orgId =
+    payload && typeof payload === 'object' && 'orgId' in payload
+      ? (payload as { orgId?: unknown }).orgId
+      : undefined;
+  if (typeof orgId === 'string' && orgId.length > 0) {
+    return `org:${orgId}`;
+  }
+  return `user:${row.user_id}`;
+}
+
+const TIMESTAMP_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|[+-]\d{2}(?::?\d{2})?)?$/i;
+
+/**
+ * Converts a PostgreSQL/ISO timestamp string to epoch nanoseconds, preserving sub-millisecond
+ * precision that `Date.parse` truncates before the ID tie-breaker runs.
+ */
+function timestampToNanoseconds(value: string): bigint {
+  const match = TIMESTAMP_PATTERN.exec(value);
+  if (!match) {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? BigInt(parsed) * 1_000_000n : 0n;
+  }
+  const [, year, month, day, hour, minute, second, fraction = '', zone] = match;
+  let offsetMinutes = 0;
+  if (zone && zone.toUpperCase() !== 'Z') {
+    const sign = zone.startsWith('-') ? -1 : 1;
+    const digits = zone.slice(1).replace(':', '');
+    const offsetHours = Number(digits.slice(0, 2));
+    const offsetRemainder = Number(digits.slice(2, 4) || '0');
+    offsetMinutes = sign * (offsetHours * 60 + offsetRemainder);
+  }
+  const wholeMilliseconds =
+    Date.UTC(
+      Number(year),
+      Number(month) - 1,
+      Number(day),
+      Number(hour),
+      Number(minute),
+      Number(second)
+    ) -
+    offsetMinutes * 60_000;
+  const fractionalNanoseconds = BigInt(fraction.padEnd(9, '0').slice(0, 9));
+  return BigInt(wholeMilliseconds) * 1_000_000n + fractionalNanoseconds;
+}
+
+function sortOldestFirst(rows: BouncerCreditEventOutboxRow[]): BouncerCreditEventOutboxRow[] {
+  return rows
+    .map(row => ({ row, at: timestampToNanoseconds(row.created_at) }))
+    .sort((a, b) => {
+      if (a.at !== b.at) return a.at < b.at ? -1 : 1;
+      return a.row.id < b.row.id ? -1 : a.row.id > b.row.id ? 1 : 0;
+    })
+    .map(entry => entry.row);
+}
+
+/**
+ * Dispatches one claimed batch with bounded concurrency across distinct payer lanes, keeping each
+ * payer's rows strictly sequential and oldest-first. Budget exhaustion leaves unstarted rows
+ * `sending` for stale-claim reclaim; an unexpected per-row error logs and stops only that payer's
+ * lane without aborting other lanes or skipping the terminal purge.
+ */
+async function dispatchClaimedBatch(
+  claimed: BouncerCreditEventOutboxRow[],
+  context: {
+    concurrency: number;
+    budgetMs: number;
+    startedAt: number;
+    counts: Record<OutboxDispatchOutcome, number>;
+    stoppedPayers: Set<string>;
+  }
+): Promise<void> {
+  const ordered = sortOldestFirst(claimed);
+  const lanesByPayer = new Map<string, BouncerCreditEventOutboxRow[]>();
+  for (const row of ordered) {
+    const key = payerKey(row);
+    const lane = lanesByPayer.get(key);
+    if (lane) {
+      lane.push(row);
+    } else {
+      lanesByPayer.set(key, [row]);
+    }
+  }
+  const lanes = [...lanesByPayer.entries()];
+  const { concurrency, budgetMs, startedAt, counts, stoppedPayers } = context;
+  const budgetExhausted = () => Date.now() - startedAt >= budgetMs;
+  const workerCount = Math.min(concurrency, lanes.length);
+
+  // Prefetch only the owners whose first row can actually consume the snapshot: the first row of
+  // each eligible lane that starts in the initial worker wave. Later lanes and deferred rows
+  // recheck freshness individually.
+  const snapshotRows: BouncerCreditEventOutboxRow[] = [];
+  if (!budgetExhausted()) {
+    for (const [key, rows] of lanes) {
+      if (snapshotRows.length >= workerCount) break;
+      if (stoppedPayers.has(key)) continue;
+      const first = rows[0];
+      if (first) snapshotRows.push(first);
+    }
+  }
+  const snapshotRowIds = new Set(snapshotRows.map(row => row.id));
+  const ownerBlockedReasons = await prefetchOwnerBlockedReasons(snapshotRows);
+
+  let nextLane = 0;
+  const runWorker = async () => {
+    while (nextLane < lanes.length) {
+      const laneIndex = nextLane;
+      const lane = lanes[laneIndex];
+      if (!lane) return;
+      const [key, rows] = lane;
+      if (stoppedPayers.has(key)) {
+        // A payer that threw earlier in this pass remains stopped across later batches so newer
+        // rows cannot overtake the rows its failure left claimed.
+        nextLane += 1;
+        continue;
+      }
+      const first = rows[0];
+      if (budgetExhausted()) {
+        if (first) {
+          logWarning(
+            'Bouncer credit-event outbox pass hit its budget',
+            outboxLogFields(first, 'cron')
+          );
+        }
+        return;
+      }
+      nextLane += 1;
+      for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
+        const row = rows[rowIndex];
+        if (!row) break;
+        if (budgetExhausted()) {
+          logWarning(
+            'Bouncer credit-event outbox pass hit its budget',
+            outboxLogFields(row, 'cron')
+          );
+          break;
+        }
+        // Only rows that start in the first wave may use the batch snapshot; any deferred row
+        // rechecks its owner so a deletion that lands while earlier work is in flight still
+        // suppresses the send.
+        const ownerSnapshot = snapshotRowIds.has(row.id) ? ownerBlockedReasons : undefined;
+        try {
+          counts[await dispatchCreditEvent(row, 'cron', ownerSnapshot)] += 1;
+        } catch (error) {
+          stoppedPayers.add(key);
+          logError('Bouncer credit-event dispatch failed; leaving row for retry', {
+            ...outboxLogFields(row, 'cron'),
+            error: error instanceof Error ? error.name : String(error),
+          });
+          break;
+        }
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
 }
 
 function outboxLogFields(

@@ -56,7 +56,7 @@ export async function organizationMemberCatalog(params: {
   /** An organization bot key: organization-scoped routers and shared-services connections only. */
   organizationBot?: boolean;
 }): Promise<OpenRouterModelsResponse> {
-  const result = await getAvailableModelsForOrganization(
+  const catalog = getAvailableModelsForOrganization(
     params.organizationId,
     // An organization bot key is not a member: organization-level policy only, no member groups.
     params.organizationBot === true
@@ -68,9 +68,12 @@ export async function organizationMemberCatalog(params: {
       countryCode: params.countryCode,
       organizationBot: params.organizationBot === true,
     }
-  );
-  const [models, customRouters] = await Promise.all([
-    addAutoRoutingModels(result.data),
+  ).then(async result => ({
+    result,
+    models: await addAutoRoutingModels(result.data),
+  }));
+  const [composed, customRouters] = await Promise.all([
+    catalog,
     usableCustomRouters({
       userId: params.organizationBot === true ? null : params.kiloUserId,
       organizationId: params.organizationId,
@@ -78,7 +81,7 @@ export async function organizationMemberCatalog(params: {
       ...(params.requireCustomRouterLookup && { requireLookup: true }),
     }),
   ]);
-  return { ...result, data: addCustomRouterModels(models, customRouters) };
+  return { ...composed.result, data: addCustomRouterModels(composed.models, customRouters) };
 }
 
 /**

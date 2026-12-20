@@ -211,26 +211,30 @@ it('fails the page read when a stored message payload is malformed', async () =>
   expect(() => readPage({ limit: 1, toolDisplay: 'full' })).toThrow('malformed JSON');
 });
 
-it('seeks the malformed-message index instead of scanning message rows', async () => {
-  const { insertMessage, readPage, recorded, sqlite } = await fixture();
-  insertMessage({ id: 'msg_001', created: 1, type: 'user', mutationCursor: 1 });
-  readPage({ limit: 1, toolDisplay: 'full' });
-  const malformed = recorded.find(
-    ({ query }) => /json_valid\(/i.test(query) && /=\s*0\b/.test(query)
-  );
-  if (malformed === undefined) throw new Error('Missing malformed payload probe');
-  const plan = sqlite
-    .prepare(`EXPLAIN QUERY PLAN ${malformed.query}`)
-    .all(...malformed.params)
-    .map(row => String((row as { detail: unknown }).detail))
-    .join('\n');
-  expect(plan).toMatch(/USING (?:COVERING )?INDEX idx_events_malformed_messages/);
-  expect(plan).not.toMatch(/SCAN events\b/i);
-  expect(plan).not.toContain('events_entity_id_unique');
-  expect(plan).not.toContain('idx_events_type');
-  expect(plan).not.toContain('idx_events_kilo2_messages');
-  expect(plan).not.toMatch(/USE TEMP B-TREE FOR ORDER BY/i);
-});
+it(
+  'pins the malformed-message index instead of letting the message index serve the probe',
+  async () => {
+    const { insertMessage, readPage, recorded, sqlite } = await fixture();
+    insertMessage({ id: 'msg_001', created: 1, type: 'user', mutationCursor: 1 });
+    readPage({ limit: 1, toolDisplay: 'full' });
+    const malformed = recorded.find(
+      ({ query }) => /json_valid\(/i.test(query) && /=\s*0\b/.test(query)
+    );
+    if (malformed === undefined) throw new Error('Missing malformed payload probe');
+    const plan = sqlite
+      .prepare(`EXPLAIN QUERY PLAN ${malformed.query}`)
+      .all(...malformed.params)
+      .map(row => String((row as { detail: unknown }).detail))
+      .join('\n');
+    expect(plan).toMatch(/USING (?:COVERING )?INDEX idx_events_malformed_messages/);
+    expect(plan).not.toMatch(/SCAN events\b/i);
+    expect(plan).not.toContain('events_entity_id_unique');
+    expect(plan).not.toContain('idx_events_type');
+    expect(plan).not.toContain('idx_events_kilo2_messages');
+    expect(plan).not.toContain('idx_events_messages_session_id');
+    expect(plan).not.toMatch(/USE TEMP B-TREE FOR ORDER BY/i);
+  }
+);
 
 it('previews an oversized stored row once and stops without reading older rows', async () => {
   const { insertMessage, readPage, recorded } = await fixture();

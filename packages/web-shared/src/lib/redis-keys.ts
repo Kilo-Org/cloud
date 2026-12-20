@@ -112,3 +112,8 @@ export const adminSessionViewAuditRedisKey = (input: {
 /** Per-user fixed-window counter for self-serve profile avatar uploads. */
 export const avatarUploadRateLimitRedisKey = (userId: string, bucket: number) =>
   redisKey(`user:avatar-upload:v1:${userId}:${bucket}`);
+
+/** Watermark-keyed weekly provider-race aggregates; see `leaderboard-provider-race.ts`. */
+export const LEADERBOARD_PROVIDER_RACE_WEEKS_REDIS_KEY = redisKey(
+  'leaderboard:provider-race:weeks:v1'
+);

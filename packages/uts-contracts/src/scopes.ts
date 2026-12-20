@@ -153,8 +153,10 @@ export const UTS_PATS_MANAGE_SCOPE = 'uts:pats.manage';
 export const UTS_BOT_KEYS_MANAGE_SCOPE = 'uts:bot-keys.manage';
 /**
  * Read the caller's own profile, balance and usage on the Kilo API (`GET /api/profile`,
- * `/api/profile/balance`, `/api/profile/usage`, and the `user.getMe` and `user.getBalance` tRPC
- * reads). It does not cover `/api/user`, which stays on the legacy credential.
+ * `/api/profile/balance`, `/api/profile/usage`, and the `user.getMe`, `user.getBalance`,
+ * `user.getContextBalance`, `user.getProfileLinks`, `user.hasGatewayUsage`,
+ * `user.getNotificationPreferences`, and `user.getNotificationHistory` tRPC reads). It does not
+ * cover `/api/user`, which stays on the legacy credential.
  */
 export const KILO_API_PROFILE_READ_SCOPE = 'kilo-api:profile.read';
 

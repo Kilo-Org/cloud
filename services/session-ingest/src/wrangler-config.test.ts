@@ -132,7 +132,7 @@ describe('session-ingest wrangler.jsonc', () => {
       consumers: [
         {
           queue: 'session-ingest-processing',
-          max_retries: 3,
+          max_retries: 12,
           dead_letter_queue: 'session-ingest-dlq',
         },
       ],

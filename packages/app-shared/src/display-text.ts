@@ -17,9 +17,10 @@ import { BLANK_FILLER_CODE_POINTS, isBlankFiller, isUnpairedSurrogate } from './
  *
  * A backslash in the value prints as two backslashes, so a printed `\uNNNN`
  * always names the character it spells and never text that happens to spell
- * it. A combining mark and the joiners U+200C and U+200D stay as they are:
- * they draw through the letter they belong to, and spelling them out would
- * change the shape of the joined script.
+ * it. A visible combining mark (one that is not default-ignorable) and the
+ * joiners U+200C and U+200D stay as they are: they draw through the letter
+ * they belong to, and spelling them out would change the shape of the joined
+ * script.
  *
  * Every other code point prints unchanged.
  */

@@ -1106,7 +1106,7 @@ describe('kiloclawRouter installFromSource', () => {
 
 describe('kiloclawRouter getGoogleSetupCommand', () => {
   it.each(['11111111-1111-4111-8111-111111111111', undefined])(
-    'preserves authenticated device context %s',
+    'emits :v2 with scoped setup token preserving authenticated device context %s',
     async deviceSessionId => {
       await cleanupDbForTest();
       const user = await insertTestUser({ api_token_pepper: 'setup-command-pepper' });
@@ -1122,12 +1122,6 @@ describe('kiloclawRouter getGoogleSetupCommand', () => {
       const token = result.command.match(/--token="([^"]+)"/)?.[1];
       expect(token).toBeDefined();
       if (!token) throw new Error('Expected setup command credential');
-      const { validateAuthorizationHeader } = await import('@kilocode/web-shared/lib/tokens');
-      const claims = await validateAuthorizationHeader(
-        new Headers({ Authorization: `Bearer ${token}` })
-      );
-      expect(claims).toMatchObject({ kiloUserId: user.id });
-      expect(claims.deviceSessionId).toBe(deviceSessionId);
       const decoded = jwt.decode(token);
       if (
         !decoded ||
@@ -1137,43 +1131,31 @@ describe('kiloclawRouter getGoogleSetupCommand', () => {
       ) {
         throw new Error('Expected setup credential lifetime');
       }
+      expect(decoded.kiloUserId).toBe(user.id);
+      expect(decoded.deviceSessionId).toBe(deviceSessionId);
+      expect(decoded.aud).toBe('kiloclaw-google-setup');
+      expect(decoded.instanceId).toBe(instanceId);
       expect(decoded.exp - decoded.iat).toBe(3600);
-      expect(result.command).toContain('docker pull ghcr.io/kilo-org/google-setup:latest');
+      expect(result.command).toContain('docker pull ghcr.io/kilo-org/google-setup:v2');
       expect(result.command).toContain(
-        'docker run -it --network host ghcr.io/kilo-org/google-setup:latest'
+        'docker run -it --network host ghcr.io/kilo-org/google-setup:v2'
       );
       expect(result.command).toContain(`--instance-id=${instanceId}`);
-      expect(result.command).not.toContain('--app-url=');
     }
   );
 
-  it('switches to :v2, scoped setup token, and APP_URL when KILOCLAW_GOOGLE_SETUP_KMS_CUTOVER=1', async () => {
+  it('rejects when no active personal instance exists', async () => {
     await cleanupDbForTest();
-    const user = await insertTestUser({ api_token_pepper: 'setup-cutover-pepper' });
-    const instanceId = await createActivePersonalInstance(user.id);
+    const user = await insertTestUser({ api_token_pepper: 'setup-no-instance-pepper' });
     await db.insert(kiloclaw_subscriptions).values({
       user_id: user.id,
-      instance_id: instanceId,
       plan: 'trial',
       status: 'trialing',
       trial_ends_at: new Date(Date.now() + 86400000).toISOString(),
     });
-    const prev = process.env.KILOCLAW_GOOGLE_SETUP_KMS_CUTOVER;
-    process.env.KILOCLAW_GOOGLE_SETUP_KMS_CUTOVER = '1';
-    try {
-      const result = await createCaller({ user }).getGoogleSetupCommand();
-      const token = result.command.match(/--token="([^"]+)"/)?.[1];
-      expect(token).toBeDefined();
-      const decoded = token ? jwt.decode(token) : null;
-      if (!decoded || typeof decoded === 'string') throw new Error('Expected decoded JWT');
-      expect(decoded.aud).toBe('kiloclaw-google-setup');
-      expect(decoded.instanceId).toBe(instanceId);
-      expect(result.command).toContain('docker pull ghcr.io/kilo-org/google-setup:v2');
-      expect(result.command).toContain(`--instance-id=${instanceId}`);
-    } finally {
-      if (prev === undefined) delete process.env.KILOCLAW_GOOGLE_SETUP_KMS_CUTOVER;
-      else process.env.KILOCLAW_GOOGLE_SETUP_KMS_CUTOVER = prev;
-    }
+    await expect(createCaller({ user }).getGoogleSetupCommand()).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
   });
 
   it.each([

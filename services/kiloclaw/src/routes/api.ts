@@ -1,8 +1,7 @@
-import { readProviderSecret } from '../secrets';
 import { Hono } from 'hono';
 import type { AppEnv } from '../types';
 import { isValidImageTag } from '../lib/image-tag-validation';
-import { GoogleCredentialsSchema, InstanceIdParam } from '../schemas/instance-config';
+import { InstanceIdParam } from '../schemas/instance-config';
 import { instrumented } from '../middleware/analytics';
 
 /**
@@ -160,40 +159,14 @@ adminApi.post('/gateway/restart', c =>
   })
 );
 
-// Isolate-level cache: shared across requests within the same CF Worker isolate
-// but evicted when the isolate is recycled. Not persistent — just avoids
-// re-deriving the public key on every request within a single isolate lifetime.
-let cachedPublicKeyPem: string | null = null;
-let cachedForPrivateKey: string | null = null;
+const LEGACY_GOOGLE_SETUP_RETIRED_ERROR =
+  'Google setup v1 has been retired. Copy a fresh command from Kilo settings (ghcr.io/kilo-org/google-setup:v2).';
 
-// GET /api/admin/public-key - RSA public key for encrypting secrets
-// The google-setup container fetches this to encrypt Google OAuth credentials.
+// GET /api/admin/public-key - Retired (google-setup:v2 seals credentials in apps/web via Cloud KMS)
 adminApi.get('/public-key', c =>
-  instrumented(c, 'GET /api/admin/public-key', async () => {
-    const privateKeyPem = await readProviderSecret(c.env, 'AGENT_ENV_VARS_PRIVATE_KEY');
-    if (!privateKeyPem) {
-      return c.json({ error: 'Encryption not configured' }, 503);
-    }
-
-    try {
-      // Return cached public key if derived from the same private key
-      if (cachedPublicKeyPem && cachedForPrivateKey === privateKeyPem) {
-        return c.json({ publicKey: cachedPublicKeyPem });
-      }
-
-      const { createPublicKey } = await import('crypto');
-      const publicKey = createPublicKey({ key: privateKeyPem, format: 'pem' });
-      const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }) as string;
-
-      cachedPublicKeyPem = publicKeyPem;
-      cachedForPrivateKey = privateKeyPem;
-
-      return c.json({ publicKey: publicKeyPem });
-    } catch (err) {
-      console.error('[api] Failed to derive public key:', err);
-      return c.json({ error: 'Failed to derive public key' }, 500);
-    }
-  })
+  instrumented(c, 'GET /api/admin/public-key', async () =>
+    c.json({ error: LEGACY_GOOGLE_SETUP_RETIRED_ERROR }, 410)
+  )
 );
 
 // GET /api/admin/google-credentials - Check Google connection status
@@ -216,39 +189,11 @@ adminApi.get('/google-credentials', c =>
   })
 );
 
-// POST /api/admin/google-credentials - Store encrypted Google credentials
+// POST /api/admin/google-credentials - Retired (google-setup:v2 uploads via apps/web Cloud KMS route)
 adminApi.post('/google-credentials', c =>
-  instrumented(c, 'POST /api/admin/google-credentials', async () => {
-    const iid = parseInstanceId(c);
-    if ('error' in iid) return iid.error;
-    const { instanceId } = iid;
-    const stub = resolveStub(c, instanceId);
-    const denied = await verifyInstanceOwnership(c, stub, instanceId);
-    if (denied) return denied;
-    let body: unknown;
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json({ error: 'Malformed JSON body' }, 400);
-    }
-
-    const parsed = GoogleCredentialsSchema.safeParse(
-      typeof body === 'object' && body !== null && 'googleCredentials' in body
-        ? (body as Record<string, unknown>).googleCredentials
-        : body
-    );
-    if (!parsed.success) {
-      return c.json({ error: 'Invalid request', details: parsed.error.flatten().fieldErrors }, 400);
-    }
-
-    try {
-      const result = await stub.updateGoogleCredentials(parsed.data);
-      return c.json(result, 200);
-    } catch (err) {
-      console.error('[api] google-credentials failed:', err);
-      return c.json({ error: 'Failed to store Google credentials' }, 500);
-    }
-  })
+  instrumented(c, 'POST /api/admin/google-credentials', async () =>
+    c.json({ error: LEGACY_GOOGLE_SETUP_RETIRED_ERROR }, 410)
+  )
 );
 
 // DELETE /api/admin/google-credentials - Clear Google credentials

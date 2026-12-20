@@ -12,6 +12,7 @@ import * as fly from '../fly/client';
 import type { InstanceStatus } from '../durable-objects/kiloclaw-instance/types';
 import { isAgentConfigErrorEnvelope } from '../durable-objects/gateway-controller-types';
 import type { AppEnv } from '../types';
+import { LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE } from '../kms-envelope';
 import {
   ProvisionRequestSchema,
   UserIdRequestSchema,
@@ -1032,6 +1033,7 @@ const SAFE_ERROR_PREFIXES = [
   'Stream Chat sendMessage failed', // sendMessage HTTP errors
   'Stream Chat is not set up', // no Stream Chat on this instance
   'Provider ', // explicit not-implemented provider errors
+  LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE,
 ];
 
 function sanitizeError(err: unknown, operation: string): { message: string; status: number } {
@@ -1073,6 +1075,7 @@ function classifyProvisionFailure(err: unknown, status: number): string {
  */
 function correctLostStatus(message: string, status: number): number {
   if (status === 500 && message === 'Instance not provisioned') return 404;
+  if (status === 500 && message === LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE) return 400;
   if (
     status === 500 &&
     message.startsWith('Provider ') &&

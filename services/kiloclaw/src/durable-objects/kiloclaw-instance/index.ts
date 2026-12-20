@@ -12,6 +12,10 @@ import { DurableObject } from 'cloudflare:workers';
 import { retryable } from 'cloudflare:durable-objects';
 import type { KiloClawEnv } from '../../types';
 import { kiloChatSandboxDestroyAuth } from '../../kilo-chat-binding';
+import {
+  assertWritableKiloClawEnvelope,
+  assertWritableKiloClawEnvelopes,
+} from '../../kms-envelope';
 import { getInstanceById, getInstanceByIdIncludingDestroyed, getWorkerDb } from '../../db';
 import type { OpenclawFileWriteValidation } from '../gateway-controller-types';
 import type {
@@ -861,6 +865,8 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
   ): Promise<{ sandboxId: string }> {
     const provisionStart = performance.now();
     await this.loadState();
+    assertWritableKiloClawEnvelopes(this.env, config.encryptedSecrets);
+    assertWritableKiloClawEnvelopes(this.env, config.channels);
 
     if (this.s.status === 'destroying') {
       throw new Error('Cannot provision: instance is being destroyed');
@@ -1582,6 +1588,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
     meta?: Record<string, CustomSecretMeta>
   ): Promise<{ configured: SecretFieldKey[] }> {
     await this.loadState();
+    assertWritableKiloClawEnvelopes(this.env, patch);
 
     // Separate catalog secrets (keyed by field key) from custom secrets
     // (keyed directly by env var name).
@@ -1740,6 +1747,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
     if (expectedSandboxId !== undefined && this.s.sandboxId !== expectedSandboxId) {
       throw new Error(GOOGLE_CREDENTIALS_TARGET_CHANGED);
     }
+    assertWritableKiloClawEnvelope(this.env, credentials.gogConfigTarball);
 
     this.s.googleCredentials = credentials;
     this.s.gmailPushOidcEmail = credentials.gmailPushOidcEmail ?? null;

@@ -25,6 +25,7 @@ import {
   getInstanceByIdIncludingDestroyed,
 } from '../db';
 import { GOOGLE_CREDENTIALS_TARGET_CHANGED } from '../schemas/instance-config';
+import { LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE } from '../kms-envelope';
 
 const currentUserId = '55555555-5555-4555-8555-555555555555';
 const legacyDoKey = 'oauth/google:100000000000000000005';
@@ -132,6 +133,26 @@ describe('Google credentials write routing', () => {
     );
     const rpcPrefixedResponse = await platform.request(route, request, env);
     expect(rpcPrefixedResponse.status).toBe(409);
+  });
+
+  it('maps RPC-lost legacy RSA rejection to HTTP 400', async () => {
+    vi.mocked(getInstanceById).mockResolvedValue({
+      id: instanceId,
+      sandboxId: legacySandboxId,
+      userId: currentUserId,
+      orgId: null,
+      inboundEmailEnabled: false,
+      provider: 'fly',
+      instanceType: null,
+    });
+
+    const { env, updateGoogleCredentials } = makeEnv();
+    updateGoogleCredentials.mockRejectedValue(new Error(LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE));
+    const response = await platform.request(route, request, env);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual(
+      expect.objectContaining({ error: LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE })
+    );
   });
 });
 

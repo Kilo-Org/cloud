@@ -1384,28 +1384,23 @@ export const organizationKiloclawRouter = createTRPCRouter({
     }
     const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
     const isDev = process.env.NODE_ENV === 'development';
-    const useKmsSetup = isDev || process.env.KILOCLAW_GOOGLE_SETUP_KMS_CUTOVER === '1';
-    const token = useKmsSetup
-      ? await generateKiloClawGoogleSetupToken(ctx.user, {
-          deviceSessionId: ctx.deviceSessionId,
-          organizationId: input.organizationId,
-          instanceId: instance.id,
-        })
-      : await generateApiToken(ctx.user, undefined, { expiresIn: TOKEN_EXPIRY.oneHour });
-    const imageTag = isDev ? ':dev' : useKmsSetup ? ':v2' : ':latest';
+    const token = await generateKiloClawGoogleSetupToken(ctx.user, {
+      deviceSessionId: ctx.deviceSessionId,
+      organizationId: input.organizationId,
+      instanceId: instance.id,
+    });
+    const imageTag = isDev ? ':dev' : ':v2';
     const workerFlag = isDev ? ' --worker-url=http://localhost:8795' : '';
     let appFlag = '';
-    if (useKmsSetup) {
-      if (isDev) {
-        const parsed = new URL(APP_URL);
-        const origin =
-          parsed.protocol === 'https:'
-            ? parsed.origin
-            : `http://127.0.0.1:${process.env.PORT || parsed.port || '3000'}`;
-        appFlag = ` --app-url=${origin}`;
-      } else if (APP_URL !== 'https://app.kilo.ai') {
-        appFlag = ` --app-url=${APP_URL}`;
-      }
+    if (isDev) {
+      const parsed = new URL(APP_URL);
+      const origin =
+        parsed.protocol === 'https:'
+          ? parsed.origin
+          : `http://127.0.0.1:${process.env.PORT || parsed.port || '3000'}`;
+      appFlag = ` --app-url=${origin}`;
+    } else if (APP_URL !== 'https://app.kilo.ai') {
+      appFlag = ` --app-url=${APP_URL}`;
     }
     const gmailPushFlag =
       isDev && process.env.GMAIL_PUSH_WORKER_URL

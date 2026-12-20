@@ -4145,43 +4145,38 @@ export const kiloclawRouter = createTRPCRouter({
         message: 'Google setup requires an authenticated browser session',
       });
     }
-    const isDev = process.env.NODE_ENV === 'development';
     const instance = await getActiveInstance(ctx.user.id);
-    const useKmsSetup =
-      instance !== null && (isDev || process.env.KILOCLAW_GOOGLE_SETUP_KMS_CUTOVER === '1');
-    const token = useKmsSetup
-      ? await generateKiloClawGoogleSetupToken(ctx.user, {
-          deviceSessionId: ctx.deviceSessionId,
-          instanceId: instance.id,
-        })
-      : await generateApiToken(
-          ctx.user,
-          { deviceSessionId: ctx.deviceSessionId },
-          { expiresIn: TOKEN_EXPIRY.oneHour }
-        );
-    const imageTag = useKmsSetup ? (isDev ? ':dev' : ':v2') : ':latest';
+    if (!instance) {
+      throw new TRPCError({
+        code: 'NOT_FOUND',
+        message: 'No active KiloClaw instance',
+      });
+    }
+    const isDev = process.env.NODE_ENV === 'development';
+    const token = await generateKiloClawGoogleSetupToken(ctx.user, {
+      deviceSessionId: ctx.deviceSessionId,
+      instanceId: instance.id,
+    });
+    const imageTag = isDev ? ':dev' : ':v2';
     const workerFlag = isDev
       ? ` --worker-url=${process.env.KILOCLAW_API_URL ?? 'http://localhost:8795'}`
       : '';
     let appFlag = '';
-    if (useKmsSetup) {
-      if (isDev) {
-        const parsed = new URL(APP_URL);
-        const origin =
-          parsed.protocol === 'https:'
-            ? parsed.origin
-            : `http://127.0.0.1:${process.env.PORT || parsed.port || '3000'}`;
-        appFlag = ` --app-url=${origin}`;
-      } else if (APP_URL !== 'https://app.kilo.ai') {
-        appFlag = ` --app-url=${APP_URL}`;
-      }
+    if (isDev) {
+      const parsed = new URL(APP_URL);
+      const origin =
+        parsed.protocol === 'https:'
+          ? parsed.origin
+          : `http://127.0.0.1:${process.env.PORT || parsed.port || '3000'}`;
+      appFlag = ` --app-url=${origin}`;
+    } else if (APP_URL !== 'https://app.kilo.ai') {
+      appFlag = ` --app-url=${APP_URL}`;
     }
     const gmailPushFlag =
       isDev && process.env.GMAIL_PUSH_WORKER_URL
         ? ` --gmail-push-worker-url=${process.env.GMAIL_PUSH_WORKER_URL}`
         : '';
-    const iid = useKmsSetup ? instance.id : workerInstanceId(instance);
-    const instanceFlag = iid ? ` --instance-id=${iid}` : '';
+    const instanceFlag = ` --instance-id=${instance.id}`;
     const imageUrl = `ghcr.io/kilo-org/google-setup${imageTag}`;
     return {
       command: `docker pull ${imageUrl} ; docker run -it --network host ${imageUrl} --token="${token}"${instanceFlag}${workerFlag}${appFlag}${gmailPushFlag}`,

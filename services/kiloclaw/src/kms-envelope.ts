@@ -21,6 +21,9 @@ import {
 export const KILOCLAW_KMS_KEY_NAME =
   'projects/kilocode/locations/europe-west3/keyRings/kilo-envelopes/cryptoKeys/kiloclaw-env';
 
+export const LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE =
+  'Legacy RSA envelopes are not supported with KMS_GCP';
+
 type KmsEnv = Pick<KiloClawEnv, 'KMS_GCP'>;
 
 /** Returns null where the production-only `KMS_GCP` binding is absent (dev, local). */
@@ -39,8 +42,8 @@ export class KiloClawDecryptionKeyMissingError extends EncryptionConfigurationEr
 
 export type KiloClawEnvelopeDecryptDeps = {
   kms: Pick<GcpKmsDecrypter, 'decrypt'> | null;
-  /** Read only for legacy RSA envelopes; KMS reads never need it. */
-  legacyPrivateKey: () => Promise<string | undefined>;
+  /** Local-dev fallback only; omitted when `KMS_GCP` is bound so production fails closed. */
+  legacyPrivateKey?: () => Promise<string | undefined>;
 };
 
 // classifyEnvelope is the source of truth; the guard only lets TS narrow the union.
@@ -48,11 +51,30 @@ function isKmsEnvelope(envelope: EncryptedEnvelope): envelope is GcpKmsEnvelope 
   return classifyEnvelope(envelope) === 'gcp-kms';
 }
 
+/** Rejects non-KMS envelopes on write whenever production `KMS_GCP` is bound. */
+export function assertWritableKiloClawEnvelope(env: KmsEnv, envelope: EncryptedEnvelope): void {
+  if (env.KMS_GCP && !isKmsEnvelope(envelope)) {
+    const err = new EncryptionFormatError(LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE);
+    (err as Error & { status: number }).status = 400;
+    throw err;
+  }
+}
+
+export function assertWritableKiloClawEnvelopes(
+  env: KmsEnv,
+  envelopes: Record<string, EncryptedEnvelope | null | undefined> | null | undefined
+): void {
+  if (!env.KMS_GCP || !envelopes) return;
+  for (const envelope of Object.values(envelopes)) {
+    if (envelope) assertWritableKiloClawEnvelope(env, envelope);
+  }
+}
+
 /**
- * Dual read. `gcp-kms` envelopes decrypt through `KMS_GCP` with the canonical
- * AAD and never fall back to RSA on failure; `legacy-rsa` envelopes keep the
- * no-AAD `AGENT_ENV_VARS_PRIVATE_KEY` path. A thunk `aad` is built only for KMS
- * envelopes, so legacy reads keep working in DOs whose sandboxId is still unset.
+ * Decrypts a stored secret envelope. `gcp-kms` envelopes decrypt through `KMS_GCP`
+ * with the canonical AAD and never fall back to RSA. When `KMS_GCP` is bound,
+ * `legacy-rsa` envelopes fail closed without reading `AGENT_ENV_VARS_PRIVATE_KEY`;
+ * local dev without `KMS_GCP` keeps the no-AAD RSA path.
  */
 export async function decryptKiloClawEnvelope(
   envelope: EncryptedEnvelope,
@@ -70,6 +92,9 @@ export async function decryptKiloClawEnvelope(
   if (classifyEnvelope(envelope) !== 'legacy-rsa') {
     throw new EncryptionFormatError('Unsupported envelope format');
   }
+  if (!deps.legacyPrivateKey) {
+    throw new EncryptionFormatError(LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE);
+  }
   const privateKey = await deps.legacyPrivateKey();
   if (!privateKey) {
     throw new KiloClawDecryptionKeyMissingError(
@@ -83,7 +108,10 @@ export type KiloClawEnvelopeReader = {
   decrypt(envelope: EncryptedEnvelope, aad: string | (() => string)): Promise<string>;
 };
 
-/** Builds the KMS decrypter and reads the RSA key lazily, at most once. */
+/**
+ * Builds the envelope reader. When `KMS_GCP` is bound (production), legacy RSA
+ * envelopes fail closed and `AGENT_ENV_VARS_PRIVATE_KEY` is never read.
+ */
 export function createKiloClawEnvelopeReader(
   env: Pick<KiloClawEnv, 'KMS_GCP' | 'AGENT_ENV_VARS_PRIVATE_KEY'>
 ): KiloClawEnvelopeReader {
@@ -94,7 +122,12 @@ export function createKiloClawEnvelopeReader(
       if (kms === undefined) kms = createKiloClawKmsDecrypter(env);
       return kms;
     },
-    legacyPrivateKey: () => (privateKey ??= readProviderSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY')),
+    ...(env.KMS_GCP
+      ? {}
+      : {
+          legacyPrivateKey: () =>
+            (privateKey ??= readProviderSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY')),
+        }),
   };
   return { decrypt: (envelope, aad) => decryptKiloClawEnvelope(envelope, aad, deps) };
 }

@@ -479,6 +479,13 @@ describe('runtime proxy authorization denial confirmation', () => {
       else await expect(confirming).rejects.toBe(fault);
     }
   );
+
+  it('fails closed for an invalid deployment issuer without reading a secret', async () => {
+    const { input, readSecret } = await denialFixture();
+    Object.assign(input.env, { RUNTIME_HANDLE_ISSUER: 'invalid' });
+    await expect(confirmRuntimeProxyAuthorizationDenial(input)).resolves.toBeNull();
+    expect(readSecret).not.toHaveBeenCalled();
+  });
 });
 
 describe('persisted runtime credential proxy RPC', () => {
@@ -988,6 +995,39 @@ describe('persisted runtime credential proxy RPC', () => {
       issue({ store: storage(), currentAuthorization: expiringAuthorization })
     ).resolves.toBeNull();
     vi.useRealTimers();
+  });
+
+  it('fails closed on issuance and resolution when the deployment issuer is invalid', async () => {
+    const store = storage();
+    const token = signedToken(Date.now() + 10 * 60_000);
+    const handle = await issue({ store, token });
+    const invalidEnv = { NEXTAUTH_SECRET: secret, RUNTIME_HANDLE_ISSUER: 'invalid' };
+    await expect(
+      issuePersistedRuntimeProxyGrant({
+        env: invalidEnv,
+        storage: storage(),
+        metadata: metadata(),
+        authorization: authorization(),
+        fence: controlFence('connection_1'),
+        token,
+        mode: 'contained',
+        issuer: 'legacy' as const,
+      })
+    ).resolves.toBeNull();
+    const getToken = vi.fn(async () => token);
+    await expect(
+      resolvePersistedRuntimeProxyCredential({
+        issuer: 'legacy' as const,
+        env: invalidEnv,
+        storage: store,
+        handle: handle!,
+        metadata: async () => metadata(),
+        authorization: async () => authorization(),
+        fence: async () => fence(),
+        token: getToken,
+      })
+    ).resolves.toBeNull();
+    expect(getToken).not.toHaveBeenCalled();
   });
 
   it('resolves a valid handle with its existing backing token', async () => {

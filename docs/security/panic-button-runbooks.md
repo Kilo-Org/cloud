@@ -65,8 +65,9 @@ must hold the staff scope `uts:keys.revoke-kid` (audience `uts`), which is minte
 step-up and held only by a browser session of the admin console. No static secret can call it.
 
 1. Use the guarded Web `@admin` mutation shipped in PR #14255: `admin.signingKeys.revoke` on the
-   signing-keys router. The operator signs into `/admin` and completes the passkey step-up; the
-   mutation performs the dual-credential UTS call for you. The two credentials it presents are:
+   signing-keys router. The operator opens `/admin/signing-keys`, submits the key id and reason,
+   and completes the passkey step-up when prompted; the mutation performs the dual-credential UTS
+   call for you. The two credentials it presents are:
 
    - `Authorization: Bearer <STS web token>` — the short-lived service token Web mints for the
      `uts:keys.revoke-kid` scope after the admin step-up;

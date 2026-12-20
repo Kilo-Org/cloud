@@ -56,7 +56,7 @@ describe('passkey step-up page', () => {
     expect(html).toContain('id="passkey-unavailable"');
     expect(html).toContain('id="passkey-step-up-failed"');
     expect(html).toContain(
-      `href="${webOrigin}/admin/secrets?tab=production&amp;reauth_required=1"`
+      `href="${webOrigin}/admin/signing-keys?view=revoked&amp;reauth_required=1"`
     );
   });
 
@@ -181,6 +181,21 @@ describe('passkey step-up page', () => {
     );
   });
 
+  it('recovers a handle-less signing-keys session to the signing-keys page', async () => {
+    const webOrigin = resourceOriginOf('development', 'kilo-api');
+    const handleLess = fakeSignIn({
+      readSession: async () => ({ ...session(), hasHandle: false }),
+    });
+    const response = await handlePasskeyStepUpPage(
+      pageRequest(`?return_to=${encodeURIComponent('/admin/signing-keys')}`),
+      handleLess.deps
+    );
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toContain('Return to the admin signing-keys page');
+    expect(html).toContain(`href="${webOrigin}/admin/signing-keys?reauth_required=1"`);
+  });
+
   it('preserves the read-proxy query and replaces an existing re-auth flag', async () => {
     const webOrigin = resourceOriginOf('development', 'kilo-api');
     const live = session();
@@ -243,6 +258,45 @@ describe('passkey step-up page', () => {
     expect(html).toContain('Sign-in is not available right now. Try again in a moment.');
     const retry = `${webOrigin}/admin/signing-keys`;
     expect(html).toContain(`return_to=${encodeURIComponent(retry)}&amp;session_id=${sessionId}`);
+  });
+
+  it('keeps the requested scope on the retry target and omits an oversized scope', async () => {
+    const { deps } = fakeSignIn({
+      readSession: async () => {
+        throw new IdentityStoreError('retryable', {
+          sqlState: '08006',
+          constraint: undefined,
+          table: undefined,
+          systemCode: 'ECONNRESET',
+        });
+      },
+    });
+    const webOrigin = resourceOriginOf(deps.config.environment, 'kilo-api');
+    const sessionId = crypto.randomUUID();
+    const returnTo = encodeURIComponent('/admin/signing-keys');
+    const retry = `${webOrigin}/admin/signing-keys`;
+
+    const scoped = await handlePasskeyStepUpPage(
+      pageRequest(
+        `?return_to=${returnTo}&scope=${encodeURIComponent(UTS_KEYS_REVOKE_KID_SCOPE)}&session_id=${sessionId}`
+      ),
+      deps
+    );
+    expect(scoped.status).toBe(503);
+    expect(await scoped.text()).toContain(
+      `return_to=${encodeURIComponent(retry)}&amp;scope=${encodeURIComponent(UTS_KEYS_REVOKE_KID_SCOPE)}&amp;session_id=${sessionId}`
+    );
+
+    const oversized = await handlePasskeyStepUpPage(
+      pageRequest(`?return_to=${returnTo}&scope=${'a'.repeat(257)}&session_id=${sessionId}`),
+      deps
+    );
+    expect(oversized.status).toBe(503);
+    const oversizedHtml = await oversized.text();
+    expect(oversizedHtml).toContain(
+      `return_to=${encodeURIComponent(retry)}&amp;session_id=${sessionId}`
+    );
+    expect(oversizedHtml).not.toContain('scope=');
   });
 
   it('returns to the validated admin URL instead of retrying a permanent store failure', async () => {

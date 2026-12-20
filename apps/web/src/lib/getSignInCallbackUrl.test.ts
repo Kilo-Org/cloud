@@ -56,6 +56,18 @@ describe('getSignInCallbackUrl', () => {
       expect(isValidCallbackPath('/admin/secrets?tab=production&foo=1')).toBe(false);
     });
 
+    test('allows the exact admin signing-keys path (step-up re-auth return)', () => {
+      const searchParams = { callbackPath: '/admin/signing-keys' };
+      const result = getSignInCallbackUrl(searchParams);
+
+      expect(result).toBe('/users/after-sign-in?callbackPath=%2Fadmin%2Fsigning-keys');
+      expect(isValidCallbackPath('/admin/signing-keys')).toBe(true);
+      // Still exact-only: siblings, lookalikes, and queries stay rejected.
+      expect(isValidCallbackPath('/admin/signing-keys/extra')).toBe(false);
+      expect(isValidCallbackPath('/admin/signing-keys-fake')).toBe(false);
+      expect(isValidCallbackPath('/admin/signing-keys?view=revoked')).toBe(false);
+    });
+
     test('does not allow URLs as callbackPath', () => {
       const searchParams = { callbackPath: 'http://example.com/foo' };
       const result = getSignInCallbackUrl(searchParams);

@@ -237,6 +237,11 @@ const productEngineeringItems: MenuItem[] = [
     url: '/admin/read-proxy',
     icon: () => <KeyRound />,
   },
+  {
+    title: () => 'Signing keys',
+    url: '/admin/signing-keys',
+    icon: () => <KeyRound />,
+  },
 ];
 
 const analyticsObservabilityItems: MenuItem[] = [
@@ -366,6 +371,7 @@ export function AppSidebarView({
                 {section.items
                   .filter(item => item.url !== '/admin/session-traces' || canViewSessions)
                   .filter(item => item.url !== '/admin/read-proxy' || canUseInternalReadProxy)
+                  .filter(item => item.url !== '/admin/signing-keys' || isSuperadmin)
                   .filter(item => item.url !== '/admin/action-audit-log' || isSuperadmin)
 
                   .map(item => {

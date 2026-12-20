@@ -33,7 +33,10 @@ export function isStaffStepUpPurpose(
 
 /** The scope-bound purpose that opens `scope`, or null when the scope has no explicit mapping. */
 export function stepUpPurposeForScope(scope: string): StaffStepUpPurpose | null {
-  return STEP_UP_PURPOSE_BY_SCOPE[scope] ?? null;
+  const purpose = Object.hasOwn(STEP_UP_PURPOSE_BY_SCOPE, scope)
+    ? STEP_UP_PURPOSE_BY_SCOPE[scope]
+    : undefined;
+  return purpose ?? null;
 }
 
 const STEP_UP_SCOPE_BY_ADMIN_PATH: Readonly<Record<string, StaffStepUpPurpose>> = {

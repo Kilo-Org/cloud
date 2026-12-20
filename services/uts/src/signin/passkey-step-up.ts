@@ -26,7 +26,11 @@ import type { BrowserSession } from './store';
 /** The admin page an operator returns to when `return_to` is absent or invalid. */
 const DEFAULT_RETURN_PATH = '/admin';
 const MAX_RETURN_LENGTH = 2048;
-const REAUTH_AWARE_ADMIN_PATHS = new Set(['/admin/secrets', '/admin/read-proxy']);
+const REAUTH_AWARE_ADMIN_PATHS = new Set([
+  '/admin/secrets',
+  '/admin/read-proxy',
+  '/admin/signing-keys',
+]);
 
 /**
  * The scope a step-up page's validated destination is for. An explicit `scope` query parameter
@@ -97,7 +101,9 @@ function recoveryPage(webOrigin: string, destination: URL): Response {
       ? 'admin read-proxy'
       : pathname === '/admin/secrets'
         ? 'admin secrets'
-        : 'admin re-authentication';
+        : pathname === '/admin/signing-keys'
+          ? 'admin signing-keys'
+          : 'admin re-authentication';
   return page(
     'Verify your identity',
     'message',

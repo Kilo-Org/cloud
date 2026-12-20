@@ -7,7 +7,6 @@ import { getKiloEmbeddingModelCatalogFromDatabase } from '@kilocode/web-shared/l
 import {
   getOpenRouterChatModelIdsFromDatabase,
   getOpenRouterSystemOneModelIdsFromDatabase,
-  getVercelLanguageModelIdsFromDatabase,
   getVercelModelsMetadataFromDatabase,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import type { GatewayModelMap } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
@@ -36,7 +35,6 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
   ),
   getOpenRouterChatModelIdsFromDatabase: jest.fn(),
   getOpenRouterSystemOneModelIdsFromDatabase: jest.fn(),
-  getVercelLanguageModelIdsFromDatabase: jest.fn(),
   getVercelModelsMetadataFromDatabase: jest.fn(),
 }));
 
@@ -74,9 +72,6 @@ describe('getModelGateways', () => {
     jest.mocked(getOpenRouterTranscriptionModels).mockResolvedValue({
       data: [{ id: 'openai/whisper-1' }],
     } as OpenRouterModelsResponse);
-    jest
-      .mocked(getVercelLanguageModelIdsFromDatabase)
-      .mockResolvedValue(new Set(['anthropic/claude-opus-5', 'alibaba/qwen3-max']));
     jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValue(
       vercelModels({
         'anthropic/claude-opus-5': 'language',
@@ -92,6 +87,12 @@ describe('getModelGateways', () => {
       'vercel',
       'openrouter',
     ]);
+  });
+
+  it('fetches the Vercel metadata once per check', async () => {
+    jest.mocked(getVercelModelsMetadataFromDatabase).mockClear();
+    await getModelGateways('anthropic/claude-opus-5');
+    expect(getVercelModelsMetadataFromDatabase).toHaveBeenCalledTimes(1);
   });
 
   it('maps the model ID to Vercel', async () => {

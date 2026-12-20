@@ -102,6 +102,34 @@ describe('getWorkerDb', () => {
 });
 
 describe('createDrizzleClient', () => {
+  it('checks the final production pool policy even with explicit overrides', () => {
+    const env = jest.replaceProperty(process, 'env', { ...process.env, NODE_ENV: 'production' });
+    try {
+      const connectionString = 'postgres://primary.example/db';
+      createDrizzleClient({ connectionString, ssl: { ca: 'override' } });
+      expect(pg.Pool).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          ssl: {
+            ca: 'override',
+            minVersion: 'TLSv1.3',
+            rejectUnauthorized: true,
+            servername: 'primary.example',
+          },
+        })
+      );
+      expect(() =>
+        createDrizzleClient({
+          connectionString: `${connectionString}?sslmode=verify-full`,
+          ssl: false,
+        })
+      ).toThrow(/verified TLS/);
+      createDrizzleClient({ connectionString: 'postgres://localhost/db', ssl: false });
+      expect(pg.Pool).toHaveBeenLastCalledWith(expect.objectContaining({ ssl: false }));
+    } finally {
+      env.restore();
+    }
+  });
+
   it('attaches an idle-client error listener that logs only safe fields and never throws', () => {
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {

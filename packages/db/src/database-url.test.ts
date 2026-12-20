@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 
 import {
   computeDatabaseUrl,
+  DatabaseTlsPolicyError,
   getDatabaseClientConfig,
   postgresConnectionTarget,
   selectedPostgresUrlVariable,
@@ -115,6 +116,10 @@ describe('selectedPostgresUrlVariable', () => {
 });
 
 describe('getDatabaseClientConfig', () => {
+  beforeEach(() => {
+    withEnv('USE_PRODUCTION_DB', undefined);
+  });
+
   describe('ssl derivation without DATABASE_CA', () => {
     beforeEach(() => {
       delete process.env.DATABASE_CA;
@@ -131,7 +136,7 @@ describe('getDatabaseClientConfig', () => {
         'postgres://user:secret@db.example.com:5432/mydb?sslmode=require'
       );
 
-      expect(config.ssl).toEqual({ rejectUnauthorized: false });
+      expect(config.ssl).toEqual({ minVersion: 'TLSv1.3', rejectUnauthorized: false });
     });
 
     it('encrypts without a certificate check for sslmode=prefer', () => {
@@ -139,7 +144,7 @@ describe('getDatabaseClientConfig', () => {
         'postgres://user:secret@db.example.com:5432/mydb?sslmode=prefer'
       );
 
-      expect(config.ssl).toEqual({ rejectUnauthorized: false });
+      expect(config.ssl).toEqual({ minVersion: 'TLSv1.3', rejectUnauthorized: false });
     });
 
     it('accepts sslmode=no-verify as an encrypted mode', () => {
@@ -147,7 +152,7 @@ describe('getDatabaseClientConfig', () => {
         'postgres://user:secret@db.example.com:5432/mydb?sslmode=no-verify'
       );
 
-      expect(config.ssl).toEqual({ rejectUnauthorized: false });
+      expect(config.ssl).toEqual({ minVersion: 'TLSv1.3', rejectUnauthorized: false });
     });
 
     it('verifies the certificate against the system trust store for sslmode=verify-full', () => {
@@ -155,7 +160,7 @@ describe('getDatabaseClientConfig', () => {
         'postgres://user:secret@db.example.com:5432/mydb?sslmode=verify-full'
       );
 
-      expect(config.ssl).toEqual({ rejectUnauthorized: true });
+      expect(config.ssl).toEqual({ minVersion: 'TLSv1.3', rejectUnauthorized: true });
     });
 
     it('verifies the certificate for sslmode=verify-ca', () => {
@@ -163,7 +168,7 @@ describe('getDatabaseClientConfig', () => {
         'postgres://user:secret@db.example.com:5432/mydb?sslmode=verify-ca'
       );
 
-      expect(config.ssl).toEqual({ rejectUnauthorized: true });
+      expect(config.ssl).toEqual({ minVersion: 'TLSv1.3', rejectUnauthorized: true });
     });
 
     it('keeps TLS off for sslmode=disable', () => {
@@ -195,7 +200,7 @@ describe('getDatabaseClientConfig', () => {
         'postgres://user:secret@db.example.com:5432/mydb?sslmode=REQUIRE'
       );
 
-      expect(config.ssl).toEqual({ rejectUnauthorized: false });
+      expect(config.ssl).toEqual({ minVersion: 'TLSv1.3', rejectUnauthorized: false });
     });
 
     it('rejects an unrecognized sslmode value', () => {
@@ -217,6 +222,53 @@ describe('getDatabaseClientConfig', () => {
         host: 'db.example.com',
         port: 5432,
         database: 'mydb',
+      });
+    });
+  });
+
+  describe('remote production connections', () => {
+    beforeEach(() => {
+      withEnv('NODE_ENV', 'production');
+      delete process.env.DATABASE_CA;
+    });
+
+    it.each(['', 'disable', 'allow', 'no-verify', 'prefer', 'require'])(
+      'rejects unverified connections with sslmode=%s',
+      mode => {
+        const query = mode ? `?sslmode=${mode}` : '';
+        expect(() => getDatabaseClientConfig(`postgres://localhost.example/db${query}`)).toThrow(
+          /verified TLS/
+        );
+      }
+    );
+
+    it('requires verified TLS when development selects the production database', () => {
+      withEnv('NODE_ENV', 'development');
+      withEnv('USE_PRODUCTION_DB', 'true');
+      withEnv('POSTGRES_URL_PRODUCTION', 'postgres://remote/db?sslmode=require');
+
+      expect(() => getDatabaseClientConfig(computeDatabaseUrl())).toThrow(DatabaseTlsPolicyError);
+      expect(getDatabaseClientConfig('postgres://remote/db?sslmode=verify-full').ssl).toEqual({
+        minVersion: 'TLSv1.3',
+        rejectUnauthorized: true,
+      });
+    });
+
+    it.each(['localhost', '127.0.0.1', '[::1]'])('allows plaintext on %s', host => {
+      expect(getDatabaseClientConfig(`postgres://${host}/db`).ssl).toBe(false);
+    });
+
+    it('uses verified TLS with system trust or a configured CA', () => {
+      expect(getDatabaseClientConfig('postgres://remote/db?sslmode=verify-full').ssl).toEqual({
+        minVersion: 'TLSv1.3',
+        rejectUnauthorized: true,
+      });
+      process.env.DATABASE_CA = 'primary-ca';
+      expect(getDatabaseClientConfig('postgres://remote/db?sslmode=disable').ssl).toEqual({
+        minVersion: 'TLSv1.3',
+        rejectUnauthorized: true,
+        ca: 'primary-ca',
+        servername: 'remote',
       });
     });
   });
@@ -273,6 +325,7 @@ describe('getDatabaseClientConfig', () => {
 
       expect(config.ssl).toEqual({
         ca: pem.replace(/\\n/g, '\n'),
+        minVersion: 'TLSv1.3',
         rejectUnauthorized: true,
         servername: 'db.example.com',
       });

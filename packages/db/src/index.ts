@@ -39,6 +39,7 @@ export {
 } from './kiloclaw-orphan-volume';
 export {
   computeDatabaseUrl,
+  DatabaseTlsPolicyError,
   getDatabaseClientConfig,
   postgresConnectionTarget,
   selectedPostgresUrlVariable,

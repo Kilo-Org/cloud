@@ -195,7 +195,8 @@ describe('mailbox sync revocation sweep', () => {
       tx,
       SUBJECT,
       undefined,
-      'credential'
+      'credential',
+      ORGANIZATION
     );
 
     expect(statementsForTable('browser_sessions')).toHaveLength(1);
@@ -426,7 +427,8 @@ describe('mailbox sync revocation sweep', () => {
       required.tx,
       SUBJECT,
       undefined,
-      'conservative'
+      'conservative',
+      ORGANIZATION
     );
     const sandboxIndex = state.statements.findIndex(
       statement => statement.kind === 'update' && statement.table === 'sandbox_grants'
@@ -830,6 +832,41 @@ describe('revoke-store non-email sweep primitives', () => {
       expect.anything(),
       'scim_mailbox_move',
       'credential'
+    );
+  });
+
+  it('keeps consents approved through the named organization SSO while sweeping the rest', async () => {
+    const actual = await vi.importActual<typeof RevokeStoreModule>(
+      '../../src/subjects/revoke-store'
+    );
+    const events: string[] = [];
+    mocks.revokeThirdPartyFamilies.mockResolvedValue([]);
+    const { tx, queries } = storeTx([{ id: 'consent-other' }], events);
+
+    const count = await actual.revokeThirdPartyConsents(
+      tx,
+      SUBJECT,
+      undefined,
+      'conservative',
+      'org_required'
+    );
+
+    expect(count).toBe(1);
+    const consentQueries = queries.filter(query => query.table === 'third_party_consents');
+    expect(consentQueries).toHaveLength(2);
+    for (const query of consentQueries) {
+      expect(query.sql).toContain('NOT (EXISTS');
+      expect(query.sql).toContain('gate_passes');
+      expect(query.sql).toContain('browser_sessions');
+      expect(query.sql).toContain('device_sessions');
+      expect(query.sql).toContain('sso_organization_id');
+      expect(query.params).toContain('org_required');
+    }
+    expect(mocks.revokeThirdPartyFamilies).toHaveBeenCalledWith(
+      tx,
+      expect.anything(),
+      'scim_mailbox_move',
+      'conservative'
     );
   });
 

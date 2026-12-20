@@ -416,6 +416,36 @@ it('revokes non-email credentials, consents, and families on a move into an SSO-
      VALUES ($1, $2, $3, $4, '{uts:probe.read}', now(), '{sso}', now() + interval '1 hour', $5)`,
     [familyId, subject, clientId, consent.id, workosOrganizationId]
   );
+  // A consent approved through the requiring organization's SSO session, and its SSO family,
+  // must survive the move.
+  const ssoSession = await insertBrowserSession(owner, subject);
+  await owner.query(
+    `UPDATE uts.browser_sessions SET amr = '{sso}', sso_connection_id = $2,
+       sso_organization_id = $3 WHERE id = $1`,
+    [ssoSession, connection, workosOrganizationId]
+  );
+  const ssoClientId = `https://client.example.com/${randomUUID()}`;
+  await owner.query(
+    `INSERT INTO uts.third_party_clients (client_id, client_name, redirect_uris, document,
+       fetched_at, cache_expires_at)
+     VALUES ($1, 'Test client', '{https://client.example.com/cb}', '{}', now(), now() + interval '1 day')`,
+    [ssoClientId]
+  );
+  const {
+    rows: [ssoConsent],
+  } = await owner.query<{ id: string }>(
+    `INSERT INTO uts.third_party_consents (account_id, client_id, scopes, gate_pass_id)
+     VALUES ($1, $2, '{uts:probe.read}', $3) RETURNING id`,
+    [subject, ssoClientId, await insertGatePass(owner, subject, 'third_party_approve', ssoSession)]
+  );
+  const ssoFamilyId = randomUUID();
+  await owner.query(
+    `INSERT INTO uts.third_party_grant_families
+       (id, account_id, client_id, consent_id, scopes, auth_time, amr, expires_at,
+        sso_organization_id)
+     VALUES ($1, $2, $3, $4, '{uts:probe.read}', now(), '{sso}', now() + interval '1 hour', $5)`,
+    [ssoFamilyId, subject, ssoClientId, ssoConsent.id, workosOrganizationId]
+  );
 
   expect(
     await subjects.syncPrimaryEmail({
@@ -436,7 +466,7 @@ it('revokes non-email credentials, consents, and families on a move into an SSO-
      UNION ALL SELECT id, status::text FROM uts.third_party_grant_families WHERE account_id = $1`,
     [subject]
   );
-  expect(rows).toHaveLength(6);
+  expect(rows).toHaveLength(8);
   expect(rows).toEqual(
     expect.arrayContaining([
       { id: pat.id, status: 'revoked' },
@@ -445,6 +475,8 @@ it('revokes non-email credentials, consents, and families on a move into an SSO-
       { id: serviceAccountBotKey, status: 'active' },
       { id: consent.id, status: 'revoked' },
       { id: familyId, status: 'revoked' },
+      { id: ssoConsent.id, status: 'active' },
+      { id: ssoFamilyId, status: 'active' },
     ])
   );
 });

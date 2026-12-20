@@ -214,7 +214,8 @@ export async function revokeMailboxAccess(
     ? await revokePats(tx, subject, 'scim_mailbox_move', environment)
     : 0;
   // Pre-SSO non-email credentials and consents would otherwise survive the move into an
-  // SSO-required domain, so sweep everything revokeEmailCredentials' proof filter skipped.
+  // SSO-required domain, so sweep everything revokeEmailCredentials' proof filter skipped,
+  // except consents approved through the requiring organization's SSO session.
   const flaggedNonSsoBotKeys = includesNonSso
     ? await flagBotKeys(tx, subject, environment, 'scim_mailbox_move')
     : 0;
@@ -222,7 +223,7 @@ export async function revokeMailboxAccess(
     ? await revokeCiTrustPolicies(tx, subject)
     : 0;
   const revokedNonSsoConsents = includesNonSso
-    ? await revokeThirdPartyConsents(tx, subject, undefined, feedMode)
+    ? await revokeThirdPartyConsents(tx, subject, undefined, feedMode, workosOrganizationId)
     : 0;
   // The sandbox trigger writes a revocation row, taking the feed-metadata lock. Keep it after the
   // browser-session rows and every other revocation write so the lock cannot invert with a

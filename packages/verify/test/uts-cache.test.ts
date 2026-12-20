@@ -211,6 +211,27 @@ describe('positive UTS verification cache', () => {
     expect(subtleVerifyCount()).toBe(1);
   });
 
+  it('keeps the STS and UTS cache generations independent', async () => {
+    const stsToken = await sign(h.sts, stsClaims());
+    const utsToken = await sign(h.uts, utsClaims());
+    const stsRoute: Route = { issuer: 'sts', scope: SCOPE };
+    expect(await verifyToken(stsToken, stsRoute)).toMatchObject({ ok: true });
+    expect(await verifyToken(utsToken)).toMatchObject({ ok: true });
+    expect(subtleVerifyCount()).toBe(2);
+
+    clearUtsCache();
+    expect(await verifyToken(stsToken, stsRoute)).toMatchObject({ ok: true });
+    expect(subtleVerifyCount()).toBe(2);
+    expect(await verifyToken(utsToken)).toMatchObject({ ok: true });
+    expect(subtleVerifyCount()).toBe(3);
+
+    clearStsCache();
+    expect(await verifyToken(utsToken)).toMatchObject({ ok: true });
+    expect(subtleVerifyCount()).toBe(3);
+    expect(await verifyToken(stsToken, stsRoute)).toMatchObject({ ok: true });
+    expect(subtleVerifyCount()).toBe(4);
+  });
+
   it('invalidates every verifier entry on clearUtsCache() without clearing STS', async () => {
     const token = await sign(h.uts, utsClaims());
     expect(await verifyToken(token)).toMatchObject({ ok: true });

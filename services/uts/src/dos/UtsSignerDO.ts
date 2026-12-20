@@ -36,12 +36,7 @@ import {
 } from '../keys/lifecycle';
 import { dataCenter } from './data-center';
 import { KeyLock } from './key-lock';
-import {
-  UTS_SIGNER_DO_CLASS,
-  signerRpcIdentity,
-  verifyDoRpcAuth,
-  type DoRpcAuthResult,
-} from './rpc-auth';
+import { UTS_SIGNER_DO_CLASS, signerRpcIdentity, verifyDoRpcAuth } from './rpc-auth';
 import {
   SIGNING_CONTINUATION_MS,
   openSigningReceipt,
@@ -97,14 +92,22 @@ export type SignManyResult =
 /** One mint signs at most 8 tokens (design 5.3). */
 const ClaimBatchSchema = z.array(z.unknown()).min(1).max(UTS_MAX_TOKENS_PER_CALL);
 
-type Admission =
-  | { status: 'admitted'; claims: SignableClaims }
+type GateFailure =
+  | Misconfigured
+  | SigningUnavailable
+  | { status: 'refused'; reason: 'unauthorized' };
+
+type TokenAdmission<Claims> =
+  | { status: 'admitted'; claims: Claims }
   | { status: 'refused'; reason: SignRefusal };
 
 /** A token for a relying party (an ID Token or a Logout Token): its issuer and time claims. */
 type RelyingPartyClaims = JWTPayload & { iss: string; iat: number; exp: number };
 
-/** What a relying-party token's kind fixes: its claim profile, its `typ` and its longest life. */
+/** Claims every token admission checks: issuer and time bounds, plus an optional environment. */
+type AdmissibleClaims = RelyingPartyClaims & { env?: string };
+
+/** What a token kind fixes: its claim profile, its `typ` and its longest life. */
 type RelyingPartyTokenKind<Claims extends RelyingPartyClaims> = {
   method: 'signIdToken' | 'signLogoutToken';
   schema: z.ZodType<Claims>;
@@ -112,9 +115,12 @@ type RelyingPartyTokenKind<Claims extends RelyingPartyClaims> = {
   maxLifetimeSeconds: number;
 };
 
-type RelyingPartyTokenAdmission<Claims extends RelyingPartyClaims> =
-  | { status: 'admitted'; claims: Claims }
-  | { status: 'refused'; reason: Exclude<SignRefusal, 'environment_mismatch'> };
+/** The admission options a token kind contributes: its schema, its longest life, and any env check. */
+type AdmissionOptions<Claims extends AdmissibleClaims> = {
+  schema: z.ZodType<Claims>;
+  maxLifetimeSeconds: number;
+  environment?: string;
+};
 
 const ID_TOKEN = {
   method: 'signIdToken',
@@ -211,16 +217,13 @@ export class UtsSignerDO extends DurableObject<Env> {
 
   /**
    * The caller-auth gate of every RPC method, before any state mutation (src/dos/rpc-auth.ts): a
-   * refused object stays `misconfigured` as before; a ready one verifies the token against its
-   * own pinned signer identity.
+   * refused object answers `misconfigured`; a rejected token answers `refused: unauthorized`; an
+   * unavailable auth gate answers `unavailable`. A verified caller gets `null` and proceeds.
    */
-  async #checkAuth(
-    method: string,
-    auth?: string
-  ): Promise<DoRpcAuthResult | { mode: 'misconfigured'; reason: string }> {
+  async #authorize(method: string, auth?: string): Promise<GateFailure | null> {
     const phase = this.#settled();
-    if (phase.status === 'refused') return { mode: 'misconfigured', reason: phase.reason };
-    return await verifyDoRpcAuth(
+    if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
+    const gate = await verifyDoRpcAuth(
       this.env,
       this.#config,
       this.ctx,
@@ -231,13 +234,14 @@ export class UtsSignerDO extends DurableObject<Env> {
       },
       auth
     );
+    if (gate.mode === 'verified') return null;
+    if (gate.mode === 'refused') return { status: 'refused', reason: 'unauthorized' };
+    return { status: 'unavailable' };
   }
 
   async publicKeys(auth?: string): Promise<PublicKeysResult> {
-    const gate = await this.#checkAuth('publicKeys', auth);
-    if (gate.mode === 'misconfigured') return { status: 'misconfigured', reason: gate.reason };
-    if (gate.mode === 'refused') return { status: 'refused', reason: 'unauthorized' };
-    if (gate.mode === 'unavailable') return { status: 'unavailable' };
+    const denied = await this.#authorize('publicKeys', auth);
+    if (denied !== null) return denied;
     // Key-set reads also repair a missing alarm, at most once per minute: a confirmed future
     // alarm answers from the cached time, and a due transition still applies inside `#current`.
     // The much hotter sign path trusts its cached time.
@@ -256,10 +260,8 @@ export class UtsSignerDO extends DurableObject<Env> {
    * expire within the UTS maximum lifetime, which bounds how long a retired key stays published.
    */
   async sign(claims: unknown, auth?: string): Promise<SignResult> {
-    const gate = await this.#checkAuth('sign', auth);
-    if (gate.mode === 'misconfigured') return { status: 'misconfigured', reason: gate.reason };
-    if (gate.mode === 'refused') return { status: 'refused', reason: 'unauthorized' };
-    if (gate.mode === 'unavailable') return { status: 'unavailable' };
+    const denied = await this.#authorize('sign', auth);
+    if (denied !== null) return denied;
     const admission = this.#admit(claims, Math.floor(Date.now() / 1000));
     if (admission.status === 'refused') return admission;
     const phase = await this.#current();
@@ -275,10 +277,8 @@ export class UtsSignerDO extends DurableObject<Env> {
    * mint gets every token or none.
    */
   async signMany(claims: unknown, auth?: string): Promise<SignManyResult> {
-    const gate = await this.#checkAuth('signMany', auth);
-    if (gate.mode === 'misconfigured') return { status: 'misconfigured', reason: gate.reason };
-    if (gate.mode === 'refused') return { status: 'refused', reason: 'unauthorized' };
-    if (gate.mode === 'unavailable') return { status: 'unavailable' };
+    const denied = await this.#authorize('signMany', auth);
+    if (denied !== null) return denied;
     const admitted = this.#admitBatch(claims);
     if (!Array.isArray(admitted)) return admitted;
     const phase = await this.#current();
@@ -313,11 +313,9 @@ export class UtsSignerDO extends DurableObject<Env> {
     claims: unknown,
     auth: string | undefined
   ): Promise<SignResult> {
-    const gate = await this.#checkAuth(kind.method, auth);
-    if (gate.mode === 'misconfigured') return { status: 'misconfigured', reason: gate.reason };
-    if (gate.mode === 'refused') return { status: 'refused', reason: 'unauthorized' };
-    if (gate.mode === 'unavailable') return { status: 'unavailable' };
-    const admission = this.#admitRelyingPartyToken(kind, claims, Math.floor(Date.now() / 1000));
+    const denied = await this.#authorize(kind.method, auth);
+    if (denied !== null) return denied;
+    const admission = this.#admitToken(claims, Math.floor(Date.now() / 1000), kind);
     if (admission.status === 'refused') return admission;
     const phase = await this.#current();
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
@@ -334,10 +332,8 @@ export class UtsSignerDO extends DurableObject<Env> {
     continuation: SigningContinuation,
     auth?: string
   ): Promise<SignManyResult> {
-    const gate = await this.#checkAuth('signCommittedBatch', auth);
-    if (gate.mode === 'misconfigured') return { status: 'misconfigured', reason: gate.reason };
-    if (gate.mode === 'refused') return { status: 'refused', reason: 'unauthorized' };
-    if (gate.mode === 'unavailable') return { status: 'unavailable' };
+    const denied = await this.#authorize('signCommittedBatch', auth);
+    if (denied !== null) return denied;
     const admitted = this.#admitBatch(claims);
     if (!Array.isArray(admitted)) return admitted;
     const issuance = z.uuid().safeParse(admitted[0]?.jti);
@@ -451,10 +447,8 @@ export class UtsSignerDO extends DurableObject<Env> {
    * after the feed entry's own `revokeUntil`, so a late retry still records and publishes it.
    */
   async removeKid(kid: string, auth?: string): Promise<RemoveKidResult> {
-    const gate = await this.#checkAuth('removeKid', auth);
-    if (gate.mode === 'misconfigured') return { status: 'misconfigured', reason: gate.reason };
-    if (gate.mode === 'refused') return { status: 'refused', reason: 'unauthorized' };
-    if (gate.mode === 'unavailable') return { status: 'unavailable' };
+    const denied = await this.#authorize('removeKid', auth);
+    if (denied !== null) return denied;
     const target = KidSchema.parse(kid);
     const phase = this.#settled();
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
@@ -491,14 +485,31 @@ export class UtsSignerDO extends DurableObject<Env> {
    * The signer's admission check: the claim set must name this environment's issuer, be issued
    * now, and expire within the UTS maximum lifetime.
    */
-  #admit(claims: unknown, nowSeconds: number): Admission {
-    const parsed = SignableClaimsSchema.safeParse(claims);
+  #admit(claims: unknown, nowSeconds: number): TokenAdmission<SignableClaims> {
+    return this.#admitToken(claims, nowSeconds, {
+      schema: SignableClaimsSchema,
+      maxLifetimeSeconds: UTS_MAX_TOKEN_LIFETIME_SECONDS,
+      environment: this.#config.environment,
+    });
+  }
+
+  /**
+   * Shared token admission: parse the kind's claim profile, check issuer, an optional environment,
+   * `iat` skew, expiry, and the kind's maximum lifetime (1 hour for access tokens, 10 minutes for
+   * an ID Token, 2 for a Logout Token).
+   */
+  #admitToken<Claims extends AdmissibleClaims>(
+    claims: unknown,
+    nowSeconds: number,
+    options: AdmissionOptions<Claims>
+  ): TokenAdmission<Claims> {
+    const parsed = options.schema.safeParse(claims);
     if (!parsed.success) return { status: 'refused', reason: 'invalid_claims' };
     const checked = parsed.data;
     if (checked.iss !== this.#config.endpoints.issuer) {
       return { status: 'refused', reason: 'issuer_mismatch' };
     }
-    if (checked.env !== this.#config.environment) {
+    if (options.environment !== undefined && checked.env !== options.environment) {
       return { status: 'refused', reason: 'environment_mismatch' };
     }
     if (Math.abs(checked.iat - nowSeconds) > IAT_SKEW_SECONDS) {
@@ -507,33 +518,7 @@ export class UtsSignerDO extends DurableObject<Env> {
     // An `iat` inside the backward skew allows an `exp` after `iat` that is already past; a
     // verifier would refuse that token at once, so the signer does not sign it.
     if (checked.exp <= nowSeconds) return { status: 'refused', reason: 'already_expired' };
-    if (checked.exp > nowSeconds + UTS_MAX_TOKEN_LIFETIME_SECONDS) {
-      return { status: 'refused', reason: 'expires_too_late' };
-    }
-    return { status: 'admitted', claims: checked };
-  }
-
-  /**
-   * The relying-party token admission check: the kind's claim profile, then `#admit`'s issuer and
-   * time checks with the kind's maximum lifetime (10 minutes for an ID Token, 2 for a Logout
-   * Token).
-   */
-  #admitRelyingPartyToken<Claims extends RelyingPartyClaims>(
-    kind: RelyingPartyTokenKind<Claims>,
-    claims: unknown,
-    nowSeconds: number
-  ): RelyingPartyTokenAdmission<Claims> {
-    const parsed = kind.schema.safeParse(claims);
-    if (!parsed.success) return { status: 'refused', reason: 'invalid_claims' };
-    const checked = parsed.data;
-    if (checked.iss !== this.#config.endpoints.issuer) {
-      return { status: 'refused', reason: 'issuer_mismatch' };
-    }
-    if (Math.abs(checked.iat - nowSeconds) > IAT_SKEW_SECONDS) {
-      return { status: 'refused', reason: 'issued_at_out_of_range' };
-    }
-    if (checked.exp <= nowSeconds) return { status: 'refused', reason: 'already_expired' };
-    if (checked.exp > nowSeconds + kind.maxLifetimeSeconds) {
+    if (checked.exp > nowSeconds + options.maxLifetimeSeconds) {
       return { status: 'refused', reason: 'expires_too_late' };
     }
     return { status: 'admitted', claims: checked };

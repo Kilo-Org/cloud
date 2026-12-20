@@ -374,6 +374,23 @@ describe('ID tokens', () => {
     ).toEqual({ status: 'refused', reason: 'invalid_claims' });
   });
 
+  it('refuses access tokens and ID tokens whose exp equals the current second', async () => {
+    const at = Date.now();
+    const now = Math.floor(at / 1000);
+    const access = claims({ iat: now - 30, exp: now });
+    const id = idClaims({ iat: now - 30, exp: now });
+    expect(
+      await inObjectAt(at, instance =>
+        instance.sign(access, fixtureRpcAuth('signer', 'sign', SIGNER))
+      )
+    ).toEqual({ status: 'refused', reason: 'already_expired' });
+    expect(
+      await inObjectAt(at, instance =>
+        instance.signIdToken(id, fixtureRpcAuth('signer', 'signIdToken', SIGNER))
+      )
+    ).toEqual({ status: 'refused', reason: 'already_expired' });
+  });
+
   it('refuses ID-token claim sets a relying party must never see', async () => {
     const now = Math.floor(Date.now() / 1000);
     const cases = [

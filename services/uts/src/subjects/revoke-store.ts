@@ -1,4 +1,8 @@
-import { reasonAllowed, UTS_BOT_KEY_FLAGGED_GRACE_HOURS } from '@kilocode/uts-contracts';
+import {
+  isServiceAccountUserId,
+  reasonAllowed,
+  UTS_BOT_KEY_FLAGGED_GRACE_HOURS,
+} from '@kilocode/uts-contracts';
 import { and, eq, gt, inArray, isNull, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { writeAuditEvent, writeAuditEvents } from '../audit/write';
 import {
@@ -19,6 +23,7 @@ import {
   emailCodes,
   EMAIL_SIGN_IN_PURPOSES,
   gatePasses,
+  oidcTrustPolicies,
   orgBotKeys,
   personalAccessTokens,
   revocations,
@@ -288,6 +293,155 @@ export async function revokeCiTrustPolicies(tx: UtsDb, subject: string, proofSco
 }
 
 /**
+ * Ends a managed service account's delegated third-party OAuth state. The service account has no
+ * `uts.accounts` row, and these rows name it through `service_account_id` rather than `account_id`.
+ * Consent-derived families end before their consents to satisfy the deferred consent guard.
+ */
+export async function revokeServiceAccountDelegatedOAuth(
+  tx: UtsDb,
+  subject: string,
+  reason: Reason,
+  feedOut: string[],
+  orgId?: string
+) {
+  const families = thirdPartyGrantFamilies;
+  const directFamilies = await tx
+    .update(families)
+    .set({ status: 'revoked', revokedAt: now, revokeReason: reason })
+    .where(
+      and(
+        eq(families.serviceAccountId, subject),
+        eq(families.status, 'active'),
+        orgId === undefined ? undefined : eq(families.orgId, orgId)
+      )
+    )
+    .returning({ id: families.id });
+  feedOut.push(...directFamilies.map(row => row.id));
+
+  const consents = thirdPartyConsents;
+  const consentMatches = and(
+    eq(consents.serviceAccountId, subject),
+    eq(consents.status, 'active'),
+    orgId === undefined ? undefined : eq(consents.orgId, orgId)
+  );
+  const doomedConsents = await tx.select({ id: consents.id }).from(consents).where(consentMatches);
+  let consentFamilies: { id: string }[] = [];
+  if (doomedConsents.length !== 0) {
+    consentFamilies = await tx
+      .update(families)
+      .set({ status: 'revoked', revokedAt: now, revokeReason: reason })
+      .where(
+        and(
+          inArray(
+            families.consentId,
+            doomedConsents.map(row => row.id)
+          ),
+          eq(families.status, 'active')
+        )
+      )
+      .returning({ id: families.id });
+    feedOut.push(...consentFamilies.map(row => row.id));
+  }
+  const revokedConsents = await tx
+    .update(consents)
+    .set({ status: 'revoked', revokedAt: now })
+    .where(consentMatches)
+    .returning({ id: consents.id });
+
+  const codes = authorizationCodes;
+  const removedCodes = await tx
+    .delete(codes)
+    .where(
+      and(
+        eq(codes.serviceAccountId, subject),
+        eq(codes.status, 'issued'),
+        orgId === undefined ? undefined : eq(codes.orgId, orgId)
+      )
+    );
+  return {
+    families: directFamilies.length + consentFamilies.length,
+    consents: revokedConsents.length,
+    authorizationCodes: removedCodes.rowCount ?? 0,
+  };
+}
+
+/** Revokes active workload OIDC trust policies bound to a managed service account. */
+export async function revokeServiceAccountOidcTrustPolicies(
+  tx: UtsDb,
+  subject: string,
+  orgId?: string
+): Promise<string[]> {
+  const policies = oidcTrustPolicies;
+  const revoked = await tx
+    .update(policies)
+    .set({ status: 'revoked', revokedAt: now, revokedBy: 'system:uts' })
+    .where(
+      and(
+        eq(policies.botUserId, subject),
+        eq(policies.status, 'active'),
+        orgId === undefined ? undefined : eq(policies.orgId, orgId)
+      )
+    )
+    .returning({ id: policies.id });
+  return revoked.map(row => row.id);
+}
+
+/**
+ * Revokes every non-revoked organization bot key bound to a managed service account, writes its
+ * lifecycle audit evidence, and returns the key ids for the caller's deferred feed write.
+ */
+export async function revokeServiceAccountBotKeys(
+  tx: UtsDb,
+  subject: string,
+  environment: string,
+  reason: string,
+  { orgId }: CredentialScope = {}
+): Promise<string[]> {
+  const keys = orgBotKeys;
+  const revoked = await tx
+    .update(keys)
+    .set({ status: 'revoked', revokedAt: now, revokedBy: 'system:uts' })
+    .where(
+      and(
+        eq(keys.botUserId, subject),
+        sql`${keys.status} <> 'revoked'`,
+        orgId === undefined ? undefined : eq(keys.orgId, orgId)
+      )
+    )
+    .returning({ id: keys.id, org: keys.orgId, tokenHash: keys.tokenHash });
+  if (revoked.length === 0) return [];
+  await writeAuditEvents(
+    tx,
+    revoked.map(({ id, org, tokenHash }) => ({
+      environment,
+      accountId: subject,
+      type: 'ai.kilo.uts.bot_key.revoked',
+      classUid: 6003,
+      activityId: 4,
+      outcome: 'success',
+      actor: { kind: 'system' as const, id: 'uts' },
+      attributes: {
+        botKeyId: id,
+        botKeyRef: base64url(tokenHash).slice(0, 8),
+        org,
+        reason,
+      },
+    }))
+  );
+  return revoked.map(row => row.id);
+}
+
+export async function publishBotKeyRevocations(tx: UtsDb, ids: readonly string[]) {
+  if (ids.length === 0) return;
+  await tx.execute(sql`
+    INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
+    SELECT 'bot_key', id, now() + interval '15 minutes'
+    FROM unnest(${sql.param(ids)}::text[]) AS ids(id)
+    ON CONFLICT (kind, subject_id) DO NOTHING
+  `);
+}
+
+/**
  * The active third-party consents a mailbox session approved, or every active consent when no
  * proof scope is given. When an organization is named, active consents approved through that
  * organization's SSO session stay active. `/authorize` approves a client that holds an active
@@ -418,6 +572,8 @@ export async function revokeEverything(
   const grantFeedIds: string[] = [];
   const thirdPartyFeedIds: string[] = [];
   const patIds: string[] = [];
+  const botKeyFeedIds: string[] = [];
+  const serviceAccount = isServiceAccountUserId(subject);
 
   const browserSessionGrants = await endBrowserSessionGrants(
     tx,
@@ -436,6 +592,28 @@ export async function revokeEverything(
       thirdPartyFeedIds
     )
   ).length;
+  let delegatedFamilies = 0;
+  let delegatedConsents = 0;
+  let delegatedCodes = 0;
+  let oidcPolicies = 0;
+  let serviceAccountBotKeys = 0;
+  if (serviceAccount) {
+    const delegated = await revokeServiceAccountDelegatedOAuth(
+      tx,
+      subject,
+      reason,
+      thirdPartyFeedIds
+    );
+    delegatedFamilies = delegated.families;
+    delegatedConsents = delegated.consents;
+    delegatedCodes = delegated.authorizationCodes;
+    const oidcPolicyIds = await revokeServiceAccountOidcTrustPolicies(tx, subject);
+    oidcPolicies = oidcPolicyIds.length;
+    grantFeedIds.push(...oidcPolicyIds);
+    const keyIds = await revokeServiceAccountBotKeys(tx, subject, environment, botKeyReason);
+    serviceAccountBotKeys = keyIds.length;
+    botKeyFeedIds.push(...keyIds);
+  }
   patIds.push(
     ...(await revokePatsDeferred(tx, subject, reason, auditPats ? environment : undefined))
   );
@@ -472,6 +650,10 @@ export async function revokeEverything(
     feedParts.push(sql`
       SELECT 'pat'::uts.revocation_kind, id, now() + interval '15 minutes'
       FROM unnest(${sql.param(patIds)}::text[]) AS ids(id)`);
+  if (botKeyFeedIds.length !== 0)
+    feedParts.push(sql`
+      SELECT 'bot_key'::uts.revocation_kind, id, now() + interval '15 minutes'
+      FROM unnest(${sql.param(botKeyFeedIds)}::text[]) AS ids(id)`);
   if (feedParts.length !== 0)
     await tx.execute(sql`
       INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
@@ -506,14 +688,16 @@ export async function revokeEverything(
   return {
     browserSessions,
     ...devices,
-    thirdPartyFamilies,
+    thirdPartyFamilies: thirdPartyFamilies + delegatedFamilies,
     pats,
     flaggedBotKeys,
     ciTrustPolicies: policies,
+    oidcTrustPolicies: oidcPolicies,
+    serviceAccountBotKeys,
     sandboxGrants: sandboxes.rowCount,
-    authorizationCodes: removed.rowCount,
+    authorizationCodes: (removed.rowCount ?? 0) + delegatedCodes,
     signInCodes,
-    consents,
+    consents: (consents ?? 0) + delegatedConsents,
   };
 }
 
@@ -604,7 +788,46 @@ async function applyUnheld(
     INSERT INTO ${tombstones} (subject, operation, reason, source_version, operation_id)
     VALUES (${subject}, ${dbOperation}, ${reason}, ${version}, ${operationId})
   `;
+  let counts: Record<string, unknown> = {};
   if (!account) {
+    if (isServiceAccountUserId(subject) && operation === 'revoke') {
+      const block = reason === 'access_block';
+      const revokeReason = block
+        ? 'account_blocked'
+        : reason === 'account_reset'
+          ? 'account_reset'
+          : 'account_recovery';
+      const keep = 70;
+      counts = await revokeEverything(
+        tx,
+        subject,
+        revokeReason,
+        keep,
+        { environment: input.environment, botKeyReason: reason },
+        feedMode
+      );
+      if (block) await blockInFeed(tx, subject, keep);
+      const feedEntries = await feedEntriesOfTransaction(tx);
+      await audit(tx, input, 'subject.revoked', 3001, 99, counts);
+      await recordOperation(tx, operationId, dbOperation, subject, sourceVersion, feedEntries);
+      return { outcome: 'applied', feedEntries };
+    }
+    if (isServiceAccountUserId(subject) && operation === 'revoke-api-credentials') {
+      const pats = await revokePats(tx, subject, 'staff_api_reset');
+      const keyIds = await revokeServiceAccountBotKeys(
+        tx,
+        subject,
+        input.environment,
+        'staff_api_reset'
+      );
+      await publishBotKeyRevocations(tx, keyIds);
+      counts = { pats, ...(keyIds.length === 0 ? {} : { botKeys: keyIds.length }) };
+      const changed = pats > 0 || keyIds.length > 0;
+      const feedEntries = await feedEntriesOfTransaction(tx);
+      if (changed) await audit(tx, input, 'api_credentials.revoked', 6003, 4, counts);
+      await recordOperation(tx, operationId, dbOperation, subject, sourceVersion, feedEntries);
+      return { outcome: changed ? 'applied' : 'already_applied', feedEntries };
+    }
     const [deleted] = await tx
       .select({ subject: tombstones.subject })
       .from(tombstones)
@@ -633,7 +856,6 @@ async function applyUnheld(
   let event: string;
   let classUid = 3001;
   let activityId = 99;
-  let counts: Record<string, unknown> = {};
   switch (operation) {
     case 'unblock': {
       event = 'subject.unblocked';
@@ -727,8 +949,19 @@ async function applyUnheld(
       classUid = 6003;
       activityId = 4;
       const count = await revokePats(tx, subject, 'staff_api_reset');
-      counts = { pats: count };
-      changed = count > 0;
+      let botKeys = 0;
+      if (isServiceAccountUserId(subject)) {
+        const keyIds = await revokeServiceAccountBotKeys(
+          tx,
+          subject,
+          input.environment,
+          'staff_api_reset'
+        );
+        await publishBotKeyRevocations(tx, keyIds);
+        botKeys = keyIds.length;
+      }
+      counts = { pats: count, ...(botKeys === 0 ? {} : { botKeys }) };
+      changed = count > 0 || botKeys > 0;
       break;
     }
   }

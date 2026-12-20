@@ -1023,6 +1023,13 @@
       "when": 1797634000000,
       "tag": "0145_backchannel_logout_revocation_fence",
       "breakpoints": true
+    },
+    {
+      "idx": 146,
+      "version": "7",
+      "when": 1797634400000,
+      "tag": "0146_service_account_code_delete_guard",
+      "breakpoints": true
     }
   ]
 }

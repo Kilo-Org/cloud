@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { utsScopeEntry } from '@kilocode/uts-contracts';
+import { isServiceAccountUserId, utsScopeEntry } from '@kilocode/uts-contracts';
 import { and, eq, gt, inArray, isNotNull, isNull, notExists, sql, type SQL } from 'drizzle-orm';
 import { auditClientId, writeAuditEvent, writeAuditEvents } from '../audit/write';
 import type { UtsDb } from '../db/client';
@@ -35,7 +35,14 @@ import {
   settleAuthorityEffect,
 } from './held-effects';
 import { recordOperation, repeatedOperation } from './operation-receipts';
-import { botKeyStopsAt, flagBotKeys, revokePatsDeferred } from './revoke-store';
+import {
+  botKeyStopsAt,
+  flagBotKeys,
+  revokePatsDeferred,
+  revokeServiceAccountBotKeys,
+  revokeServiceAccountDelegatedOAuth,
+  revokeServiceAccountOidcTrustPolicies,
+} from './revoke-store';
 import type { MembershipRemovalInput, SyncRow } from './store';
 
 const operation = 'membership_sync';
@@ -103,7 +110,7 @@ export async function syncMembershipRemoval(
     return settle({ outcome: 'already_applied', feedEntries: repeated });
   }
   const [account] = await lockAccount(tx, subject, 'update');
-  if (!account) {
+  if (!account && !isServiceAccountUserId(subject)) {
     await recordOperation(tx, operationId, operation, subject, version, [], {
       ref,
       recoveryRequired: false,
@@ -125,6 +132,11 @@ export async function syncMembershipRemoval(
     retiredWorktreeGrants: 0,
     endedSidebarGrants: 0,
     revokedBotRuntimeDelegations: 0,
+    revokedDelegatedGrants: 0,
+    revokedDelegatedConsents: 0,
+    deletedDelegatedAuthorizationCodes: 0,
+    revokedOidcTrustPolicies: 0,
+    revokedServiceAccountBotKeys: 0,
   };
   const systemAuditInput = (type: string, attributes: Record<string, unknown>) => ({
     environment,
@@ -145,6 +157,7 @@ export async function syncMembershipRemoval(
   const thirdPartyFeedIds: string[] = [];
   const workflowFeedIds: string[] = [];
   const runtimeLeaseIds: string[] = [];
+  const botKeyFeedIds: string[] = [];
 
   if (change === 'removed') {
     patIds.push(...(await revokePatsDeferred(tx, subject, reason, environment, { orgId })));
@@ -443,6 +456,27 @@ export async function syncMembershipRemoval(
         tx,
         endedSidebars.map(row => systemAuditInput('ai.kilo.uts.grant.revoked', { grantId: row.id }))
       );
+
+    if (isServiceAccountUserId(subject)) {
+      const delegated = await revokeServiceAccountDelegatedOAuth(
+        tx,
+        subject,
+        reason,
+        thirdPartyFeedIds,
+        orgId
+      );
+      counts.revokedDelegatedGrants = delegated.families;
+      counts.revokedDelegatedConsents = delegated.consents;
+      counts.deletedDelegatedAuthorizationCodes = delegated.authorizationCodes;
+      const oidcPolicyIds = await revokeServiceAccountOidcTrustPolicies(tx, subject, orgId);
+      counts.revokedOidcTrustPolicies = oidcPolicyIds.length;
+      grantFeedIds.push(...oidcPolicyIds);
+      const botKeyIds = await revokeServiceAccountBotKeys(tx, subject, environment, reason, {
+        orgId,
+      });
+      counts.revokedServiceAccountBotKeys = botKeyIds.length;
+      botKeyFeedIds.push(...botKeyIds);
+    }
   }
 
   if (change === 'demoted') {
@@ -529,6 +563,11 @@ export async function syncMembershipRemoval(
     revocationsBranches.push(sql`
       SELECT 'runtime_lease'::uts.revocation_kind, id, ${grantFeedExpiry}
       FROM unnest(${sql.param(runtimeLeaseIds)}::text[]) AS ids(id)
+    `);
+  if (botKeyFeedIds.length !== 0)
+    revocationsBranches.push(sql`
+      SELECT 'bot_key'::uts.revocation_kind, id, now() + interval '15 minutes'
+      FROM unnest(${sql.param(botKeyFeedIds)}::text[]) AS ids(id)
     `);
   if (revocationsBranches.length !== 0)
     await tx.execute(sql`

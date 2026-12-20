@@ -31,9 +31,8 @@ const rules = [
 ];
 
 function isCompliantKeyGenChain(chain) {
-  const isRsa = /\b(?:RSAKeyGenParameterSpec\b|SIGNATURE_PADDING_RSA_|ENCRYPTION_PADDING_RSA_)/.test(
-    chain
-  );
+  const isRsa =
+    /\b(?:RSAKeyGenParameterSpec\b|SIGNATURE_PADDING_RSA_|ENCRYPTION_PADDING_RSA_)/.test(chain);
   if (isRsa) {
     const sizeMatch =
       chain.match(/\.\s*setKeySize\s*\(\s*(\d+)\s*\)/) ??

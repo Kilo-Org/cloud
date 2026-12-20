@@ -327,7 +327,7 @@ type RecordedQuery = { text: string; values?: unknown[]; queryMode?: string };
 
 function indexClient(options: {
   relkinds?: Record<string, string>;
-  partitions?: { schema: string; name: string }[];
+  partitions?: { schema: string; name: string; relkind?: string }[];
   valid?: Record<string, boolean>;
   attached?: string[];
 }) {
@@ -537,5 +537,60 @@ describe('audit_events provenance index', () => {
       )
     ).toBe(false);
     expect(applied).toEqual([{ name: migration.name, checksum: migration.checksum }]);
+  });
+
+  it('rejects sub-partitioned children before creating or altering any index', async () => {
+    const migration = await migration0139();
+    const { client, queries, applied } = indexClient({
+      relkinds: { '"uts"."audit_events"': 'p' },
+      partitions: [
+        { schema: 'uts', name: 'audit_events_202612', relkind: 'p' },
+        { schema: 'uts', name: 'audit_events_20261220', relkind: 'r' },
+      ],
+    });
+
+    await expect(applyMigrations(client, [migration])).rejects.toThrow(
+      /does not support sub-partitioned child "uts"\."audit_events_202612"/
+    );
+    expect(
+      queries.some(
+        query =>
+          query.text.startsWith('CREATE INDEX') ||
+          query.text.startsWith('ALTER INDEX') ||
+          query.text.startsWith('DROP INDEX')
+      )
+    ).toBe(false);
+    expect(applied).toEqual([]);
+  });
+
+  it('caps long and multibyte partition index names to 63 UTF-8 bytes without collisions', async () => {
+    const migration = await migration0139();
+    const asciiPrefix = 'audit_events_';
+    const asciiSuffixLength = 63 - asciiPrefix.length - 1;
+    const partitions = [
+      { schema: 'uts', name: `${asciiPrefix}${'a'.repeat(asciiSuffixLength)}1`, relkind: 'r' },
+      { schema: 'uts', name: `${asciiPrefix}${'a'.repeat(asciiSuffixLength)}2`, relkind: 'r' },
+      { schema: 'uts', name: `${'日'.repeat(20)}甲`, relkind: 'r' },
+      { schema: 'uts', name: `${'日'.repeat(20)}乙`, relkind: 'r' },
+    ];
+    expect(partitions.every(partition => Buffer.byteLength(partition.name, 'utf8') <= 63)).toBe(
+      true
+    );
+    const { client, queries } = indexClient({
+      relkinds: { '"uts"."audit_events"': 'p' },
+      partitions,
+    });
+
+    await applyMigrations(client, [migration]);
+
+    const childNames = queries
+      .map(query => /^CREATE INDEX CONCURRENTLY "((?:[^"]|"")*)"/.exec(query.text)?.[1])
+      .filter((name): name is string => name !== undefined);
+    expect(childNames).toHaveLength(partitions.length);
+    expect(new Set(childNames).size).toBe(partitions.length);
+    for (const name of childNames) {
+      expect(Buffer.byteLength(name, 'utf8')).toBeLessThanOrEqual(63);
+      expect(name).toBe(name.toWellFormed());
+    }
   });
 });

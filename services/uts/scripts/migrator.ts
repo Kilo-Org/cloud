@@ -368,9 +368,9 @@ async function relationKind(client: pg.Client, qualifiedName: string): Promise<s
 async function partitionTables(
   client: pg.Client,
   qualifiedName: string
-): Promise<{ schema: string; name: string; qualifiedName: string }[]> {
-  const { rows } = await client.query<{ schema: string; name: string }>(
-    `SELECT n.nspname AS schema, c.relname AS name
+): Promise<{ schema: string; name: string; qualifiedName: string; relkind: string }[]> {
+  const { rows } = await client.query<{ schema: string; name: string; relkind: string }>(
+    `SELECT n.nspname AS schema, c.relname AS name, c.relkind AS relkind
      FROM pg_catalog.pg_inherits i
      JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid
      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -382,13 +382,37 @@ async function partitionTables(
     schema: row.schema,
     name: row.name,
     qualifiedName: `${quoteIdent(row.schema)}.${quoteIdent(row.name)}`,
+    relkind: row.relkind,
   }));
 }
 
+const MAX_IDENTIFIER_BYTES = 63;
+const PARTITION_INDEX_HASH_LENGTH = 12;
+
+function truncateUtf8(value: string, maxBytes: number): string {
+  let result = '';
+  let bytes = 0;
+  for (const character of value) {
+    const size = Buffer.byteLength(character, 'utf8');
+    if (bytes + size > maxBytes) break;
+    result += character;
+    bytes += size;
+  }
+  return result;
+}
+
 function partitionIndexName(indexName: string, partitionName: string): string {
-  const suffix = `_${partitionName}`;
-  const room = 63 - suffix.length;
-  return `${indexName.slice(0, Math.max(1, room))}${suffix}`;
+  const unstripped = `${indexName}_${partitionName}`;
+  if (Buffer.byteLength(unstripped, 'utf8') <= MAX_IDENTIFIER_BYTES) return unstripped;
+  const hash = createHash('sha256')
+    .update(indexName)
+    .update('\0')
+    .update(partitionName)
+    .digest('hex')
+    .slice(0, PARTITION_INDEX_HASH_LENGTH);
+  const suffix = `_${hash}`;
+  const prefixBudget = MAX_IDENTIFIER_BYTES - Buffer.byteLength(suffix, 'utf8');
+  return `${truncateUtf8(unstripped, prefixBudget)}${suffix}`;
 }
 
 async function partitionHasAttachedIndex(
@@ -422,13 +446,20 @@ async function applyPartitionedCreateIndex(
   }
   const unique = index.unique === true ? 'UNIQUE ' : '';
   const ifNotExists = index.ifNotExists === true ? 'IF NOT EXISTS ' : '';
+  const partitions = await partitionTables(client, table.qualifiedName);
+  const nested = partitions.find(partition => partition.relkind === 'p');
+  if (nested !== undefined) {
+    throw new MigrationStateError(
+      `Concurrent index creation on partitioned table ${table.qualifiedName} does not support sub-partitioned child ${nested.qualifiedName}`
+    );
+  }
   if (!parentExists) {
     await client.query({
       text: `CREATE ${unique}INDEX ${ifNotExists}${quoteIdent(indexName)} ON ONLY ${table.qualifiedName}${index.suffix ?? ''}`,
       queryMode: 'extended',
     });
   }
-  for (const partition of await partitionTables(client, table.qualifiedName)) {
+  for (const partition of partitions) {
     assertWithinWindow(lockDeadline);
     if (await partitionHasAttachedIndex(client, index.qualifiedName, partition.qualifiedName)) {
       continue;

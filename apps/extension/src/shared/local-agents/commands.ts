@@ -10,14 +10,27 @@ export const LOCAL_AGENTS_COMMAND_MESSAGE = 'kilo-local-agents-command';
 export const STOP_ALL_LOCAL_AGENTS_COMMAND = 'stop-all-local-agents';
 export const LOCAL_AGENTS_WATCHDOG_ALARM = 'kilo-local-agents-watchdog';
 
+const localAgentDisconnectPayloadSchema = z.object({
+  controllerId: z.uuid(),
+  kind: z.literal('disconnect'),
+});
+
+const localAgentStopAllPayloadSchema = z.object({
+  kind: z.literal('stop_all'),
+});
+
+export const localAgentPanelCommandPayloadSchema = z.discriminatedUnion('kind', [
+  localAgentDisconnectPayloadSchema,
+  localAgentStopAllPayloadSchema,
+]);
+
+export type LocalAgentPanelCommandPayload = z.infer<typeof localAgentPanelCommandPayloadSchema>;
+
 export const localAgentPanelCommandSchema = z.discriminatedUnion('kind', [
-  z.object({
-    controllerId: z.uuid(),
-    kind: z.literal('disconnect'),
+  localAgentDisconnectPayloadSchema.extend({
     type: z.literal(LOCAL_AGENTS_COMMAND_MESSAGE),
   }),
-  z.object({
-    kind: z.literal('stop_all'),
+  localAgentStopAllPayloadSchema.extend({
     type: z.literal(LOCAL_AGENTS_COMMAND_MESSAGE),
   }),
 ]);

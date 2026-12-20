@@ -84,6 +84,32 @@ function refusal(
   return { ok: false, status, error, description };
 }
 
+function clientAssertionLifetimeRefusal(
+  claims: { iat: number; exp: number },
+  nowSeconds: number
+): WorkloadOidcMintError | null {
+  if (claims.iat > nowSeconds + MAX_CLIENT_ASSERTION_CLOCK_SKEW_SECONDS) {
+    return refusal(
+      401,
+      'invalid_client',
+      'client_assertion iat must not be in the future beyond clock skew'
+    );
+  }
+  if (
+    claims.exp <= claims.iat ||
+    claims.exp - claims.iat > MAX_CLIENT_ASSERTION_LIFETIME_SECONDS ||
+    claims.exp >
+      nowSeconds + MAX_CLIENT_ASSERTION_LIFETIME_SECONDS + MAX_CLIENT_ASSERTION_CLOCK_SKEW_SECONDS
+  ) {
+    return refusal(
+      401,
+      'invalid_client',
+      `client_assertion lifetime must not exceed ${MAX_CLIENT_ASSERTION_LIFETIME_SECONDS} seconds`
+    );
+  }
+  return null;
+}
+
 export async function exchangeClientCredentialsAssertion(params: {
   store: IdentityStore;
   utsIssuer: string;
@@ -136,25 +162,8 @@ export async function exchangeClientCredentialsAssertion(params: {
     return refusal(401, 'invalid_client', 'client_assertion sub must equal client_id');
   }
   const nowSeconds = Math.floor(Date.now() / 1000);
-  if (unverified.data.iat > nowSeconds + MAX_CLIENT_ASSERTION_CLOCK_SKEW_SECONDS) {
-    return refusal(
-      401,
-      'invalid_client',
-      'client_assertion iat must not be in the future beyond clock skew'
-    );
-  }
-  if (
-    unverified.data.exp <= unverified.data.iat ||
-    unverified.data.exp - unverified.data.iat > MAX_CLIENT_ASSERTION_LIFETIME_SECONDS ||
-    unverified.data.exp >
-      nowSeconds + MAX_CLIENT_ASSERTION_LIFETIME_SECONDS + MAX_CLIENT_ASSERTION_CLOCK_SKEW_SECONDS
-  ) {
-    return refusal(
-      401,
-      'invalid_client',
-      `client_assertion lifetime must not exceed ${MAX_CLIENT_ASSERTION_LIFETIME_SECONDS} seconds`
-    );
-  }
+  const unverifiedLifetimeRefusal = clientAssertionLifetimeRefusal(unverified.data, nowSeconds);
+  if (unverifiedLifetimeRefusal) return unverifiedLifetimeRefusal;
 
   const explicitScope = request.scope?.trim();
   const targetScope =
@@ -196,17 +205,7 @@ export async function exchangeClientCredentialsAssertion(params: {
       if (!parsed.success) return false;
       if (parsed.data.sub !== serviceAccountId) return false;
       const verifiedNow = Math.floor(Date.now() / 1000);
-      if (parsed.data.iat > verifiedNow + MAX_CLIENT_ASSERTION_CLOCK_SKEW_SECONDS) return false;
-      if (parsed.data.exp <= parsed.data.iat) return false;
-      if (parsed.data.exp - parsed.data.iat > MAX_CLIENT_ASSERTION_LIFETIME_SECONDS) return false;
-      if (
-        parsed.data.exp >
-        verifiedNow +
-          MAX_CLIENT_ASSERTION_LIFETIME_SECONDS +
-          MAX_CLIENT_ASSERTION_CLOCK_SKEW_SECONDS
-      ) {
-        return false;
-      }
+      if (clientAssertionLifetimeRefusal(parsed.data, verifiedNow)) return false;
       if (parsed.data.jti !== unverified.data.jti) return false;
       return true;
     },

@@ -465,6 +465,46 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
     });
   });
 
+  it('rejects future iat and out-of-range client assertion lifetimes with the expected description', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const cases: Array<{ claims: { iat: number; exp: number }; description: string }> = [
+      {
+        claims: { iat: now + 60, exp: now + 360 },
+        description: 'client_assertion iat must not be in the future beyond clock skew',
+      },
+      {
+        claims: { iat: now, exp: now },
+        description: 'client_assertion lifetime must not exceed 300 seconds',
+      },
+      {
+        claims: { iat: now, exp: now + 301 },
+        description: 'client_assertion lifetime must not exceed 300 seconds',
+      },
+    ];
+    for (const { claims, description } of cases) {
+      const result = await exchangeClientCredentialsAssertion({
+        store: fakeStore([policy()]).store,
+        utsIssuer: UTS_ISSUER,
+        environment: 'production',
+        request: {
+          clientId: BOT,
+          clientAssertionType: UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER,
+          clientAssertion: await clientAssertion(claims),
+          resources: [GATEWAY_RESOURCE],
+        },
+        isServiceAccountActive: async () => 'active',
+        signInferenceToken: async () => 'never',
+        fetchImpl: jwksFetch(),
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        status: 401,
+        error: 'invalid_client',
+        description,
+      });
+    }
+  });
+
   it('rejects ID-JAG typ and shared secrets (client_secret / Basic auth)', async () => {
     const idJagAttempt = await exchangeClientCredentialsAssertion({
       store: fakeStore([policy()]).store,

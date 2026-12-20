@@ -297,7 +297,8 @@ export type ResolvedEmailSignIn = Pick<
 > & {
   proof: RedeemedEmail;
   method: 'email_code' | 'email_link';
-  expectedAccount: string;
+  /** The account a recovery proof or Web resolution expects; omitted to settle the local owner. */
+  expectedAccount?: string;
   recoveryObservedAt?: string;
 };
 
@@ -790,6 +791,10 @@ export function identityStoreProviderSignIn(
           subject: input.proof.email,
         })
       );
+      // Without a local email method and no expected account, the caller resolves Web's account
+      // first: nothing can be settled, so skip opening a write transaction.
+      if (input.expectedAccount === undefined && decision.checkedAccountId === null)
+        return { outcome: 'account_missing', returnTo: input.proof.returnTo };
       return await store.transaction(tx =>
         finishEmailSignIn(tx, input, input.proof, input.method, input.expectedAccount, decision)
       );

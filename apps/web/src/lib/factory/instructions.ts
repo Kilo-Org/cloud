@@ -52,13 +52,16 @@ export async function pinFactoryInstructions(
     .limit(1);
   if (!version) throw new Error('Factory instruction version is not ready');
 
-  await tx.insert(attemptInstructions).values({ attemptId, versionId }).onConflictDoNothing();
   const [pin] = await tx
-    .select({ versionId: attemptInstructions.versionId })
-    .from(attemptInstructions)
-    .where(eq(attemptInstructions.attemptId, attemptId))
-    .limit(1);
-  if (pin?.versionId !== versionId) throw new Error('Factory attempt already pins another version');
+    .insert(attemptInstructions)
+    .values({ attemptId, versionId })
+    .onConflictDoUpdate({
+      target: attemptInstructions.attemptId,
+      set: { versionId },
+      setWhere: eq(attemptInstructions.versionId, versionId),
+    })
+    .returning({ versionId: attemptInstructions.versionId });
+  if (!pin) throw new Error('Factory attempt already pins another version');
 }
 
 export async function cleanAbandonedFactoryInstructions(

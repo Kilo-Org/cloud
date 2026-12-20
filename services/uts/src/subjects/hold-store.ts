@@ -196,6 +196,23 @@ export async function authorityHold(
     });
   const intentId = request.intent_id.toLowerCase();
   const { subject } = request;
+  if (action === 'status') {
+    const target = and(
+      eq(h.intentId, intentId),
+      eq(h.subject, subject),
+      eq(h.batchDigest, Buffer.from(input.request.batch_digest, 'hex'))
+    );
+    const [held] = await store.drizzle(db =>
+      db.select({ state: h.state, count: h.appliedCount }).from(h).where(target)
+    );
+    if (!held) return refuse('intent_unknown');
+    return AuthorityHoldStateSchema.parse({
+      outcome: held.state,
+      intent_id: intentId,
+      batch_digest: input.request.batch_digest,
+      applied_count: held.count,
+    });
+  }
   try {
     return await store.transaction(async tx => {
       await lockSubject(tx, subject);
@@ -217,43 +234,41 @@ export async function authorityHold(
         .where(target);
       if (!held) return refuse('intent_unknown');
       let outcome = held.state;
-      if (action !== 'status') {
-        if (held.state !== 'prepared') {
-          if ((held.state === 'committed') !== (action === 'commit'))
-            return refuse('already_resolved');
-        } else {
-          if (action === 'commit') {
-            if (held.count !== Number(held.lastVersion) - Number(held.predecessorVersion))
-              return refuse('effects_pending');
-            if (held.status === 'active') {
-              const {
-                rows: [recovery],
-              } = await tx.execute<{ required: boolean }>(sql`
-                SELECT EXISTS (SELECT 1 FROM ${accounts} WHERE id = ${subject} AND credential_import_version IS NOT NULL)
-                AND EXISTS (SELECT 1 FROM ${e} WHERE intent_id = ${intentId} AND effect_kind IN ('email', 'credential-removal', 'credential-reset', 'workos-relink'))
-                AND NOT EXISTS (SELECT 1 FROM ${signInMethods} WHERE account_id = ${subject}
-                  UNION ALL SELECT 1 FROM ${passkeyCredentials} WHERE account_id = ${subject}) AS required
-              `);
-              if (recovery.required) return refuse('credential_recovery_required');
-            }
-          } else if (held.count !== 0) return refuse('effects_started');
-          outcome = action === 'commit' ? 'committed' : 'aborted';
-          await restoreHeldAccount(tx, subject, intentId);
-          await tx
-            .update(h)
-            .set({
-              state: outcome,
-              resolvedAt: sql`now()`,
-              savedStatus: null,
-              savedBlockedAt: null,
-            })
-            .where(target);
-          await tx
-            .update(e)
-            .set({ settledResult: sql`${e.settledResult} - 'feed_entries'` })
-            .where(and(eq(e.intentId, intentId), sql`${e.settledResult} IS NOT NULL`));
-          await holdAudit(tx, environment, outcome, subject, intentId, held.lastVersion);
-        }
+      if (held.state !== 'prepared') {
+        if ((held.state === 'committed') !== (action === 'commit'))
+          return refuse('already_resolved');
+      } else {
+        if (action === 'commit') {
+          if (held.count !== Number(held.lastVersion) - Number(held.predecessorVersion))
+            return refuse('effects_pending');
+          if (held.status === 'active') {
+            const {
+              rows: [recovery],
+            } = await tx.execute<{ required: boolean }>(sql`
+              SELECT EXISTS (SELECT 1 FROM ${accounts} WHERE id = ${subject} AND credential_import_version IS NOT NULL)
+              AND EXISTS (SELECT 1 FROM ${e} WHERE intent_id = ${intentId} AND effect_kind IN ('email', 'credential-removal', 'credential-reset', 'workos-relink'))
+              AND NOT EXISTS (SELECT 1 FROM ${signInMethods} WHERE account_id = ${subject}
+                UNION ALL SELECT 1 FROM ${passkeyCredentials} WHERE account_id = ${subject}) AS required
+            `);
+            if (recovery.required) return refuse('credential_recovery_required');
+          }
+        } else if (held.count !== 0) return refuse('effects_started');
+        outcome = action === 'commit' ? 'committed' : 'aborted';
+        await restoreHeldAccount(tx, subject, intentId);
+        await tx
+          .update(h)
+          .set({
+            state: outcome,
+            resolvedAt: sql`now()`,
+            savedStatus: null,
+            savedBlockedAt: null,
+          })
+          .where(target);
+        await tx
+          .update(e)
+          .set({ settledResult: sql`${e.settledResult} - 'feed_entries'` })
+          .where(and(eq(e.intentId, intentId), sql`${e.settledResult} IS NOT NULL`));
+        await holdAudit(tx, environment, outcome, subject, intentId, held.lastVersion);
       }
       return AuthorityHoldStateSchema.parse({
         outcome,

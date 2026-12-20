@@ -287,19 +287,24 @@ gate. STS no longer grants these RSA secrets to the migrated workloads:
 Two workloads retain `AGENT_ENV_VARS_PRIVATE_KEY` temporarily after Phase 5B, so
 the shared key is not destroyed yet:
 
-- `cloud-agent-next` (`cloud-agent-env` persisted DO snapshots only): pre-cutover
-  `SessionDO` (`registration.credentials`) and `SandboxDO`
-  (`routes.credential_source`, `network_secret_grants`) copied profile, MCP, and
-  network secrets by value before Phase 3/4. Fresh session admission (both tRPC
-  and `POST /v1/.../chats` registration) and fresh Postgres reads reject legacy
-  RSA when `KMS_GCP` is bound; only opted-in persisted-snapshot readers retain
-  the fallback and log `[cloud-agent-kms] legacy_rsa_decrypt_used` on hit.
-  Because STS delivers the full workload bundle, `AGENT_ENV_VARS_PRIVATE_KEY`
-  stays in the `cloud-agent-next` STS policy as an explicit temporary exception.
-  Retirement requires an explicit inventory + rewrap or an enforced expiry cutoff
-  covering dormant resumable sessions and inherited workspace profiles, with
-  `[cloud-agent-kms] legacy_rsa_decrypt_used` telemetry as supporting evidence
-  only (not a standalone retirement gate).
+- `cloud-agent-next` (`cloud-agent-env` pre-cutover DO snapshots only):
+  pre-cutover `SessionDO` (`registration.credentials`), `WorkspaceDO` authority
+  records, and `SandboxDO` (`routes.credential_source`, `network_secret_grants`)
+  copied profile, MCP, and network secrets by value before Phase 3/4. All fresh
+  caller-supplied and Postgres-resolved configurations (tRPC session preflight,
+  `POST /v1/.../chats`, `POST /v1/.../workspaces` grant replacement, and
+  `EnvironmentBuild`, whose `BUILD_DEADLINE_MS` is 30 minutes and drained hours
+  after Phase 4) reject legacy RSA when `KMS_GCP` is bound. Only opted-in
+  persisted-snapshot readers — resumed pre-cutover `SandboxDO` routes/grants and
+  authority-checked child or worktree-sibling registrations inheriting an
+  already-persisted pre-cutover workspace snapshot — retain the fallback and log
+  `[cloud-agent-kms] legacy_rsa_decrypt_used` on hit. Because STS delivers the
+  full workload bundle, `AGENT_ENV_VARS_PRIVATE_KEY` stays in the
+  `cloud-agent-next` STS policy as an explicit temporary exception. Retirement
+  requires an explicit inventory + rewrap or an enforced expiry cutoff covering
+  dormant resumable sessions, worktree siblings, and inherited workspace
+  profiles, with `[cloud-agent-kms] legacy_rsa_decrypt_used` telemetry as
+  supporting evidence only (not a standalone retirement gate).
 - `kiloclaw`: retains `AGENT_ENV_VARS_PRIVATE_KEY` and `GET /api/admin/public-key`
   until `google-setup` cuts over to the `apps/web` Cloud KMS endpoint and
   `ghcr.io/kilo-org/google-setup:v2`.

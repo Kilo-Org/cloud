@@ -1,3 +1,4 @@
+import { getTableName, sql, type SQL } from 'drizzle-orm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   botRuntimeDelegations,
@@ -9,6 +10,7 @@ import type { OrgsDirectory, SsoAuthority } from '../../src/sso-authority/ports'
 import type { ServiceTokenVerifier } from '../../src/subjects/service-tokens';
 import type * as PgModule from 'pg';
 import type * as DrizzleNodePostgresModule from 'drizzle-orm/node-postgres';
+import type * as DiscordStreamStoreModule from '../../src/tickets/discord-stream-store';
 import type { DISCORD_RUN_STREAM_PATHS } from '@kilocode/uts-contracts';
 
 const ORG_ID = '11111111-1111-4111-8111-111111111111';
@@ -31,7 +33,6 @@ const mocks = vi.hoisted(() => ({
   queries: [] as QueryRecord[],
   rows: [] as unknown[],
   registerDiscordStreamRun: vi.fn(),
-  readDiscordStreamLink: vi.fn(),
   issueDiscordStreamTicket: vi.fn(),
   redeemDiscordStreamTicket: vi.fn(),
 }));
@@ -82,18 +83,31 @@ function tableName(table: unknown): string {
   if (table === workflowGrants) return 'workflow_grants';
   if (table === discordRunStreams) return 'discord_run_streams';
   if (table === discordRunStreamTickets) return 'discord_run_stream_tickets';
-  throw new Error('unexpected table');
+  return getTableName(table as never);
 }
 
-function collectNames(value: unknown, seen = new WeakSet<object>()): string[] {
-  if (value === null || typeof value !== 'object') return [];
-  if (seen.has(value)) return [];
-  seen.add(value);
+function collectNames(value: unknown): string[] {
   const names: string[] = [];
-  if ('name' in value && typeof (value as { name: unknown }).name === 'string')
-    names.push((value as { name: string }).name);
-  for (const key of Object.keys(value)) {
-    names.push(...collectNames((value as Record<string, unknown>)[key], seen));
+  const seen = new WeakSet<object>();
+  const queue: { value: unknown; depth: number }[] = [{ value, depth: 0 }];
+  while (queue.length > 0) {
+    const current = queue.pop()!;
+    if (
+      current.value === null ||
+      typeof current.value !== 'object' ||
+      current.depth > 16 ||
+      seen.has(current.value)
+    )
+      continue;
+    seen.add(current.value);
+    for (const [key, descriptor] of Object.entries(
+      Object.getOwnPropertyDescriptors(current.value)
+    )) {
+      if (!descriptor.enumerable || !('value' in descriptor)) continue;
+      const child = descriptor.value;
+      if (key === 'name' && typeof child === 'string') names.push(child);
+      queue.push({ value: child, depth: current.depth + 1 });
+    }
   }
   return names;
 }
@@ -101,24 +115,43 @@ function collectNames(value: unknown, seen = new WeakSet<object>()): string[] {
 function fakeDb() {
   return {
     select() {
-      const record: QueryRecord = { from: '', joins: [], conditionNames: [] };
+      let table: unknown;
+      let condition: SQL | undefined;
+      const joins: string[] = [];
       const query = {
-        from(table: unknown) {
-          record.from = tableName(table);
+        from(source: unknown) {
+          table = source;
           return query;
         },
-        innerJoin(table: unknown) {
-          record.joins.push(`inner:${tableName(table)}`);
+        innerJoin(source: unknown) {
+          joins.push(`inner:${tableName(source)}`);
           return query;
         },
-        leftJoin(table: unknown) {
-          record.joins.push(`left:${tableName(table)}`);
+        leftJoin(source: unknown) {
+          joins.push(`left:${tableName(source)}`);
           return query;
         },
-        where(condition: unknown) {
-          record.conditionNames = collectNames(condition);
-          mocks.queries.push(record);
-          return Promise.resolve(mocks.rows);
+        where(where: SQL | undefined) {
+          condition = where;
+          return query;
+        },
+        limit() {
+          return query;
+        },
+        for() {
+          return query;
+        },
+        getSQL() {
+          const name = table === undefined ? 'unknown' : tableName(table);
+          return sql`select 1 from ${sql.raw(name)} where ${condition ?? sql`true`}`;
+        },
+        then(onFulfilled?: (value: unknown) => unknown, onRejected?: (reason: unknown) => unknown) {
+          mocks.queries.push({
+            from: table === undefined ? '' : tableName(table),
+            joins,
+            conditionNames: collectNames(condition),
+          });
+          return Promise.resolve(mocks.rows).then(onFulfilled, onRejected);
         },
       };
       return query;
@@ -134,21 +167,30 @@ vi.mock('drizzle-orm/node-postgres', async importOriginal => {
   };
 });
 
-vi.mock('../../src/tickets/discord-stream-store', () => ({
-  registerDiscordStreamRun: mocks.registerDiscordStreamRun,
-  readDiscordStreamLink: mocks.readDiscordStreamLink,
-  issueDiscordStreamTicket: mocks.issueDiscordStreamTicket,
-  redeemDiscordStreamTicket: mocks.redeemDiscordStreamTicket,
-}));
+vi.mock('../../src/tickets/discord-stream-store', async importOriginal => {
+  const actual = await importOriginal<typeof DiscordStreamStoreModule>();
+  return {
+    ...actual,
+    registerDiscordStreamRun: mocks.registerDiscordStreamRun,
+    issueDiscordStreamTicket: mocks.issueDiscordStreamTicket,
+    redeemDiscordStreamTicket: mocks.redeemDiscordStreamTicket,
+  };
+});
 
 import { handleDiscordStream } from '../../src/tickets/discord-stream';
 
-const LINK = {
+const TARGET = {
+  runId: RUN_ID,
   grantId: GRANT_ID,
   subject: 'acc-1',
-  purpose: 'discord-bot',
-  target: 'installation:55555555-5555-4555-8555-555555555555',
   organizationId: ORG_ID,
+  purpose: 'discord-bot',
+  scope: 'cloud-agent-next:discord.session.launch',
+  target: 'installation:55555555-5555-4555-8555-555555555555',
+  ssoConnectionId: null,
+  ssoOrganizationId: null,
+  payerId: 'acc-1',
+  payerOrg: ORG_ID,
 };
 
 function request(path: keyof typeof DISCORD_RUN_STREAM_PATHS, body: unknown) {
@@ -236,7 +278,6 @@ beforeEach(() => {
   mocks.queries = [];
   mocks.rows = [];
   mocks.registerDiscordStreamRun.mockReset().mockResolvedValue(REF);
-  mocks.readDiscordStreamLink.mockReset().mockResolvedValue(LINK);
   mocks.issueDiscordStreamTicket.mockReset().mockResolvedValue(true);
   mocks.redeemDiscordStreamTicket.mockReset().mockResolvedValue({
     runId: RUN_ID,
@@ -302,7 +343,7 @@ describe('discord stream request prefetch', () => {
   });
 
   it('prefetches /issue with one joined query and reuses one Postgres client', async () => {
-    mocks.rows = [{ accountId: 'acc-1', orgId: ORG_ID }];
+    mocks.rows = [TARGET];
     const d = deps();
     d.verify.mockResolvedValue({ status: 'verified', workload: 'web' });
 
@@ -318,19 +359,34 @@ describe('discord stream request prefetch', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(mocks.clients).toBe(3);
+    expect(mocks.clients).toBe(2);
     expect(mocks.activeClients).toBe(0);
     expect(mocks.queries).toEqual([
       {
         from: 'discord_run_streams',
-        joins: ['inner:bot_runtime_delegations', 'inner:workflow_grants'],
+        joins: [
+          'inner:lease_row',
+          'inner:pepper_row',
+          'inner:grant_row',
+          'inner:work_sources',
+          'inner:accounts',
+        ],
         conditionNames: expect.any(Array),
       },
     ]);
-    expect(mocks.transactions).toBe(2);
+    expect(mocks.transactions).toBe(1);
     expect(d.orgs).toHaveBeenCalledTimes(1);
     expect(d.validateLink).toHaveBeenCalledTimes(1);
     expect(mocks.issueDiscordStreamTicket).toHaveBeenCalledTimes(1);
+    expect(mocks.issueDiscordStreamTicket).toHaveBeenCalledWith(
+      expect.anything(),
+      'development',
+      REF,
+      expect.any(Buffer),
+      GRANT_ID,
+      expect.anything(),
+      { runId: RUN_ID, payerId: 'acc-1', payerOrg: ORG_ID }
+    );
   });
 
   it('refuses /issue without a run binding before authority, lookup or transaction', async () => {
@@ -355,11 +411,11 @@ describe('discord stream request prefetch', () => {
     expect(mocks.transactions).toBe(0);
     expect(d.orgs).not.toHaveBeenCalled();
     expect(d.validateLink).not.toHaveBeenCalled();
-    expect(mocks.readDiscordStreamLink).not.toHaveBeenCalled();
+    expect(mocks.issueDiscordStreamTicket).not.toHaveBeenCalled();
   });
 
   it('prefetches /redeem with one joined live query and one Postgres client', async () => {
-    mocks.rows = [{ accountId: 'acc-1', orgId: ORG_ID }];
+    mocks.rows = [TARGET];
     const d = deps();
     d.verify.mockResolvedValue({ status: 'verified', workload: 'cloud-agent-next' });
 
@@ -375,17 +431,23 @@ describe('discord stream request prefetch', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(mocks.clients).toBe(3);
+    expect(mocks.clients).toBe(2);
     expect(mocks.activeClients).toBe(0);
     expect(mocks.queries).toHaveLength(1);
     expect(mocks.queries[0]).toMatchObject({
       from: 'discord_run_stream_tickets',
-      joins: ['inner:bot_runtime_delegations', 'inner:workflow_grants'],
+      joins: [
+        'inner:lease_row',
+        'inner:pepper_row',
+        'inner:grant_row',
+        'inner:work_sources',
+        'inner:accounts',
+      ],
     });
     expect(mocks.queries[0]?.conditionNames).toEqual(
       expect.arrayContaining(['consumed_at', 'superseded_at', 'expires_at'])
     );
-    expect(mocks.transactions).toBe(2);
+    expect(mocks.transactions).toBe(1);
     expect(d.orgs).toHaveBeenCalledTimes(1);
     expect(d.validateLink).toHaveBeenCalledTimes(1);
     expect(mocks.redeemDiscordStreamTicket).toHaveBeenCalledTimes(1);
@@ -414,8 +476,61 @@ describe('discord stream request prefetch', () => {
     expect(d.orgs).not.toHaveBeenCalled();
     expect(d.sso).not.toHaveBeenCalled();
     expect(d.validateLink).not.toHaveBeenCalled();
-    expect(mocks.readDiscordStreamLink).not.toHaveBeenCalled();
     expect(mocks.redeemDiscordStreamTicket).not.toHaveBeenCalled();
+  });
+
+  it('refuses unavailable or unauthorized authority before validateLink or a transaction', async () => {
+    for (const path of [
+      '/internal/discord-stream/issue',
+      '/internal/discord-stream/redeem',
+    ] as const) {
+      mocks.clients = 0;
+      mocks.transactions = 0;
+      mocks.queries = [];
+      mocks.rows = [TARGET];
+      const workload = path === '/internal/discord-stream/issue' ? 'web' : 'cloud-agent-next';
+      const unavailable = deps();
+      unavailable.verify.mockResolvedValue({ status: 'verified', workload });
+      unavailable.orgs.mockResolvedValue({ outcome: 'retry' });
+      const unavailableResponse = await handleDiscordStream(
+        request(path, validBody(path)),
+        path,
+        unavailable.config,
+        unavailable.connection,
+        unavailable.ctx,
+        unavailable.verify,
+        unavailable.validateLink,
+        unavailable.ports
+      );
+      expect(unavailableResponse.status).toBe(503);
+      expect(mocks.clients).toBe(1);
+      expect(mocks.transactions).toBe(0);
+      expect(unavailable.validateLink).not.toHaveBeenCalled();
+      expect(mocks.issueDiscordStreamTicket).not.toHaveBeenCalled();
+      expect(mocks.redeemDiscordStreamTicket).not.toHaveBeenCalled();
+
+      mocks.clients = 0;
+      mocks.transactions = 0;
+      mocks.rows = [TARGET];
+      const unauthorized = deps();
+      unauthorized.verify.mockResolvedValue({ status: 'verified', workload });
+      unauthorized.orgs.mockResolvedValue({ outcome: 'ok', organizations: [] });
+      const unauthorizedResponse = await handleDiscordStream(
+        request(path, validBody(path)),
+        path,
+        unauthorized.config,
+        unauthorized.connection,
+        unauthorized.ctx,
+        unauthorized.verify,
+        unauthorized.validateLink,
+        unauthorized.ports
+      );
+      expect(unauthorizedResponse.status).toBe(403);
+      expect(mocks.transactions).toBe(0);
+      expect(unauthorized.validateLink).not.toHaveBeenCalled();
+      expect(mocks.issueDiscordStreamTicket).not.toHaveBeenCalled();
+      expect(mocks.redeemDiscordStreamTicket).not.toHaveBeenCalled();
+    }
   });
 
   it('opens zero Postgres clients for invalid, unauthorized or unavailable requests', async () => {

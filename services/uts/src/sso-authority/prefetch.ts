@@ -7,6 +7,13 @@ import { alias } from 'drizzle-orm/pg-core';
 import { clientNetwork } from '../signin/rate-store';
 import type { UtsDb } from '../db/client';
 import {
+  botRuntimeGrantTable,
+  botRuntimeLeaseColumns,
+  botRuntimeLeasePredicates,
+  botRuntimeLeaseTable,
+  botRuntimePepperTable,
+} from '../exchange/bot-runtime-authority';
+import {
   accounts,
   authorizationCodes,
   botRuntimeDelegations,
@@ -642,36 +649,99 @@ export async function deviceFamilyBinding(
   };
 }
 
+export type DiscordStreamAuthorityTarget = {
+  runId: string;
+  grantId: string;
+  subject: string;
+  organizationId: string | null;
+  purpose: string;
+  scope: string;
+  target: string;
+  ssoConnectionId: string | null;
+  ssoOrganizationId: string | null;
+};
+
+export type DiscordStreamIssueTarget = DiscordStreamAuthorityTarget & {
+  payerId: string;
+  payerOrg: string | null;
+};
+
 /**
- * The account and organization a Discord stream reference or live ticket names, read in one
- * joined lookup before its transaction. A consumed, superseded or expired ticket answers null
- * here, so it never triggers an authority read or a transaction.
+ * The immutable run and work-source target a Discord stream reference or live ticket names, read
+ * in one unlocked lookup before its transaction. A missing, revoked, expired, consumed or
+ * superseded stream answers null here, so it never triggers an authority read or a transaction.
  */
-export async function discordStreamBinding(
+export function readDiscordStreamTarget(
   db: UtsDb,
+  environment: string,
+  input: { reference: string }
+): Promise<DiscordStreamIssueTarget | null>;
+export function readDiscordStreamTarget(
+  db: UtsDb,
+  environment: string,
+  input: { ticketHash: Uint8Array; runId: string }
+): Promise<DiscordStreamAuthorityTarget | null>;
+export async function readDiscordStreamTarget(
+  db: UtsDb,
+  environment: string,
   input: { reference: string } | { ticketHash: Uint8Array; runId: string }
-): Promise<OrgBinding | null> {
+): Promise<DiscordStreamIssueTarget | DiscordStreamAuthorityTarget | null> {
+  const predicates = botRuntimeLeasePredicates(db, environment, 'discord-bot');
   if ('reference' in input) {
     const [row] = await db
-      .select({ accountId: workflowGrants.accountId, orgId: workflowGrants.orgId })
+      .select({
+        ...botRuntimeLeaseColumns,
+        runId: discordRunStreams.runId,
+        payerId: discordRunStreams.payerId,
+        payerOrg: discordRunStreams.payerOrg,
+      })
       .from(discordRunStreams)
-      .innerJoin(botRuntimeDelegations, eq(botRuntimeDelegations.id, discordRunStreams.runId))
-      .innerJoin(workflowGrants, eq(workflowGrants.id, botRuntimeDelegations.workGrantId))
-      .where(eq(discordRunStreams.reference, input.reference));
+      .innerJoin(botRuntimeLeaseTable, eq(botRuntimeLeaseTable.id, discordRunStreams.runId))
+      .innerJoin(
+        botRuntimePepperTable,
+        and(
+          eq(botRuntimePepperTable.environment, environment),
+          eq(botRuntimePepperTable.generation, botRuntimeLeaseTable.pepperGeneration)
+        )
+      )
+      .innerJoin(
+        botRuntimeGrantTable,
+        eq(botRuntimeGrantTable.id, botRuntimeLeaseTable.workGrantId)
+      )
+      .innerJoin(workSources, eq(workSources.grantId, botRuntimeGrantTable.id))
+      .innerJoin(accounts, eq(accounts.id, botRuntimeGrantTable.accountId))
+      .where(
+        and(
+          eq(discordRunStreams.reference, input.reference),
+          sql`${discordRunStreams.payerId} = ${botRuntimeGrantTable.accountId}`,
+          sql`${discordRunStreams.payerOrg} is not distinct from ${botRuntimeGrantTable.orgId}`,
+          ...predicates
+        )
+      );
     return row ?? null;
   }
   const [row] = await db
-    .select({ accountId: workflowGrants.accountId, orgId: workflowGrants.orgId })
+    .select({ ...botRuntimeLeaseColumns, runId: discordRunStreamTickets.runId })
     .from(discordRunStreamTickets)
-    .innerJoin(botRuntimeDelegations, eq(botRuntimeDelegations.id, discordRunStreamTickets.runId))
-    .innerJoin(workflowGrants, eq(workflowGrants.id, botRuntimeDelegations.workGrantId))
+    .innerJoin(botRuntimeLeaseTable, eq(botRuntimeLeaseTable.id, discordRunStreamTickets.runId))
+    .innerJoin(
+      botRuntimePepperTable,
+      and(
+        eq(botRuntimePepperTable.environment, environment),
+        eq(botRuntimePepperTable.generation, botRuntimeLeaseTable.pepperGeneration)
+      )
+    )
+    .innerJoin(botRuntimeGrantTable, eq(botRuntimeGrantTable.id, botRuntimeLeaseTable.workGrantId))
+    .innerJoin(workSources, eq(workSources.grantId, botRuntimeGrantTable.id))
+    .innerJoin(accounts, eq(accounts.id, botRuntimeGrantTable.accountId))
     .where(
       and(
         eq(discordRunStreamTickets.ticketHash, bytes(input.ticketHash)),
         sql`${discordRunStreamTickets.runId} = ${input.runId}::uuid`,
         isNull(discordRunStreamTickets.consumedAt),
         isNull(discordRunStreamTickets.supersededAt),
-        gt(discordRunStreamTickets.expiresAt, sql`clock_timestamp()`)
+        gt(discordRunStreamTickets.expiresAt, sql`clock_timestamp()`),
+        ...predicates
       )
     );
   return row ?? null;

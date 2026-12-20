@@ -50,9 +50,9 @@ vi.mock('../../src/bff/session-audit', () => ({
 
 import {
   issueDiscordStreamTicket,
-  readDiscordStreamLink,
   redeemDiscordStreamTicket,
   registerDiscordStreamRun,
+  verifyDiscordStreamTarget,
 } from '../../src/tickets/discord-stream-store';
 
 const RUN_ID = '22222222-2222-4222-8222-222222222222';
@@ -300,6 +300,39 @@ describe('Discord stream transaction batching', () => {
     );
   });
 
+  it('issues a ticket from a resolved run without re-reading discord_run_streams by reference', async () => {
+    mocks.executeResults.push({ rows: [{ issued: true, superseded: 1 }], rowCount: 1 });
+
+    const issued = await issueDiscordStreamTicket(tx, ENVIRONMENT, REF, HASH, GRANT_ID, null, {
+      runId: RUN_ID,
+      payerId: SUBJECT,
+      payerOrg: null,
+    });
+
+    expect(issued).toBe(true);
+    expect(mocks.lockBotRuntime).toHaveBeenCalledWith(tx, ENVIRONMENT, RUN_ID);
+    expect(mocks.liveBotRuntimeLease).toHaveBeenCalledWith(
+      tx,
+      ENVIRONMENT,
+      RUN_ID,
+      null,
+      'discord-bot'
+    );
+    expect(mocks.queries).toHaveLength(1);
+    const text = normalized(mocks.queries[0]!.sql);
+    expect(text).toMatch(/insert into .*discord_run_stream_tickets/);
+    expect(text).toMatch(/where run_id =/);
+    expect(text).toMatch(/and reference =/);
+    expect(mocks.queries[0]!.params).toContain(REF);
+    expect(mocks.writeSessionAudit).toHaveBeenCalledWith(
+      tx,
+      expect.objectContaining({
+        type: 'ai.kilo.uts.ticket.issued',
+        attributes: expect.objectContaining({ runId: RUN_ID, superseded: 1 }),
+      })
+    );
+  });
+
   it('rejects a payer mismatch before running the ticket issuance CTE', async () => {
     mocks.executeResults.push({
       rows: [{ runId: RUN_ID, payerId: 'other-account', payerOrg: null }],
@@ -373,10 +406,21 @@ describe('Discord stream transaction batching', () => {
     expect(mocks.writeSessionAudit).not.toHaveBeenCalled();
   });
 
-  it('reads a referenced stream link in one query joining the live lease and grant', async () => {
-    mocks.selectResults.push([LEASE_ROW]);
-
-    const link = await readDiscordStreamLink(tx, ENVIRONMENT, { reference: REF }, null);
+  it('verifies a prefetched target through the shared authority check', () => {
+    const link = verifyDiscordStreamTarget(
+      {
+        runId: RUN_ID,
+        grantId: GRANT_ID,
+        subject: SUBJECT,
+        organizationId: null,
+        purpose: 'discord-bot',
+        scope: LEASE_ROW.scope,
+        target: LIVE.target,
+        ssoConnectionId: null,
+        ssoOrganizationId: null,
+      },
+      null
+    );
 
     expect(link).toEqual({
       grantId: GRANT_ID,
@@ -385,43 +429,5 @@ describe('Discord stream transaction batching', () => {
       purpose: 'discord-bot',
       target: LIVE.target,
     });
-    expect(mocks.liveBotRuntimeLease).not.toHaveBeenCalled();
-    expect(mocks.selectQueries).toHaveLength(1);
-    const query = mocks.selectQueries[0]!;
-    expect(query.table).toBe('discord_run_streams');
-    expect(query.joins).toEqual(
-      expect.arrayContaining(['lease_row', 'pepper_row', 'grant_row', 'work_sources', 'accounts'])
-    );
-    expect(query.lock).toBe('share');
-    expect(query.lockTables).toEqual(
-      expect.arrayContaining(['lease_row', 'pepper_row', 'grant_row'])
-    );
-    expect(query.lockTables.every(table => !table.includes('.'))).toBe(true);
-    expect(query.keys).toEqual(
-      expect.arrayContaining(['runId', 'grantId', 'scope', 'pepperGeneration'])
-    );
-    expect(query.params).toContain(REF);
-    expect(normalized(query.sql)).toContain('discord_run_streams');
-  });
-
-  it('reads a ticket stream link in one query matching the live ticket and lease', async () => {
-    mocks.selectResults.push([{ ...LEASE_ROW, runId: RUN_ID }]);
-
-    const link = await readDiscordStreamLink(tx, ENVIRONMENT, { hash: HASH, runId: RUN_ID }, null);
-
-    expect(link).toMatchObject({ grantId: GRANT_ID, subject: SUBJECT });
-    expect(mocks.liveBotRuntimeLease).not.toHaveBeenCalled();
-    expect(mocks.selectQueries).toHaveLength(1);
-    const query = mocks.selectQueries[0]!;
-    expect(query.table).toBe('discord_run_stream_tickets');
-    expect(query.joins).toEqual(
-      expect.arrayContaining(['lease_row', 'pepper_row', 'grant_row', 'work_sources'])
-    );
-    expect(query.lockTables.every(table => !table.includes('.'))).toBe(true);
-    expect(query.lock).toBe('share');
-    const text = normalized(query.sql);
-    expect(text).toMatch(/consumed_at"? is null/);
-    expect(text).toMatch(/superseded_at"? is null/);
-    expect(text).toMatch(/expires_at"? > clock_timestamp\(\)/);
   });
 });

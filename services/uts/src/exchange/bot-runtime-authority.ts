@@ -28,7 +28,7 @@ export const botRuntimeLeaseTable = leaseRows;
 export const botRuntimePepperTable = pepperRows;
 export const botRuntimeGrantTable = grants;
 
-type BotRuntimeSourceRow = {
+export type BotRuntimeSourceRow = {
   subject: string;
   organizationId: string | null;
   purpose: string;
@@ -74,8 +74,7 @@ export async function lockRuntimePepper(tx: UtsDb, environment: string) {
   return pepper?.generation ?? null;
 }
 
-async function authorizeBotRuntimeSource(
-  tx: UtsDb,
+export function authorizeBotRuntimeAuthority(
   authority: OrgAuthorityAnswer | null,
   launchScope: string,
   source: BotRuntimeSourceRow
@@ -85,15 +84,6 @@ async function authorizeBotRuntimeSource(
   const [, purpose] = binding;
   if (source.purpose !== purpose) return null;
   authorityForBoundRow(source.organizationId, authority);
-  // This read feeds minting (lease registration and live-lease token issue), so take the shared
-  // subject lock and refuse a prepared hold before the version check: the grant-row `FOR SHARE`
-  // alone does not block a writer that only inserts a hold or a subject operation. Both table
-  // probes run in one statement on the fresh snapshot after the lock.
-  const authorityVersion =
-    source.organizationId === null || authority === null || authority.kind === 'unavailable'
-      ? undefined
-      : authority.authorityVersion;
-  if (await membershipAuthorityFenced(tx, source.subject, authorityVersion)) return null;
   if (
     source.organizationId !== null &&
     (!orgAuthorityIsMember(authority) ||
@@ -118,6 +108,26 @@ async function authorizeBotRuntimeSource(
     purpose,
     target: source.target,
   };
+}
+
+async function authorizeBotRuntimeSource(
+  tx: UtsDb,
+  authority: OrgAuthorityAnswer | null,
+  launchScope: string,
+  source: BotRuntimeSourceRow
+) {
+  const authorized = authorizeBotRuntimeAuthority(authority, launchScope, source);
+  if (authorized === null) return null;
+  // This read feeds minting (lease registration and live-lease token issue), so take the shared
+  // subject lock and refuse a prepared hold before the version check: the grant-row `FOR SHARE`
+  // alone does not block a writer that only inserts a hold or a subject operation. Both table
+  // probes run in one statement on the fresh snapshot after the lock.
+  const authorityVersion =
+    source.organizationId === null || authority === null || authority.kind === 'unavailable'
+      ? undefined
+      : authority.authorityVersion;
+  if (await membershipAuthorityFenced(tx, source.subject, authorityVersion)) return null;
+  return authorized;
 }
 
 export function botRuntimeLeasePredicates(tx: UtsDb, environment: string, purpose?: string): SQL[] {

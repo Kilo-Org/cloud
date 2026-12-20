@@ -13,15 +13,15 @@ import type { ValidateBotRuntimeLink } from '../exchange/bot-runtime';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
 import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
-import { botRunBinding, discordStreamBinding } from '../sso-authority/prefetch';
+import { botRunBinding, readDiscordStreamTarget } from '../sso-authority/prefetch';
 import { resolveOrgAuthorityOrNull, type AuthorityPorts } from '../sso-authority/ports';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 import { randomCredential, sha256 } from '../token/credentials';
 import {
   issueDiscordStreamTicket,
-  readDiscordStreamLink,
   redeemDiscordStreamTicket,
   registerDiscordStreamRun,
+  verifyDiscordStreamTarget,
 } from './discord-stream-store';
 
 export async function handleDiscordStream(
@@ -71,30 +71,29 @@ export async function handleDiscordStream(
           const input = discordStreamReference.safeParse(data);
           if (!input.success) return oauthError('invalid_request', 400);
           const { reference } = input.data;
-          const binding = await session.access(store =>
-            store.drizzle(db => discordStreamBinding(db, { reference }))
+          const target = await session.access(store =>
+            store.drizzle(db => readDiscordStreamTarget(db, environment, { reference }))
           );
-          if (binding === null) return invalid();
+          if (target === null) return invalid();
           session.release();
           const authority = await resolveOrgAuthorityOrNull(
             ports,
-            binding.accountId,
-            binding.orgId
+            target.subject,
+            target.organizationId
           );
-          const link = await session.access(store =>
-            store.transaction(tx =>
-              readDiscordStreamLink(tx, environment, { reference }, authority)
-            )
-          );
+          const link = verifyDiscordStreamTarget(target, authority);
           if (!link) return invalid();
-          session.release();
           const valid = await validateLink(BotRuntimeLinkSchema.parse(link));
           if (valid !== 'valid') return valid === 'invalid' ? invalid() : temporarilyUnavailable();
           const ticket = `ds1.${randomCredential()}`;
           const hash = byteaParameter(await sha256(ticket));
           const accepted = await session.access(store =>
             store.transaction(tx =>
-              issueDiscordStreamTicket(tx, environment, reference, hash, link.grantId, authority)
+              issueDiscordStreamTicket(tx, environment, reference, hash, link.grantId, authority, {
+                runId: target.runId,
+                payerId: target.payerId,
+                payerOrg: target.payerOrg,
+              })
             )
           );
           return accepted ? jsonResponse({ ticket }, 200) : invalid();
@@ -104,28 +103,32 @@ export async function handleDiscordStream(
           if (!input.success) return oauthError('invalid_request', 400);
           const { ticket, runId } = input.data;
           const hash = byteaParameter(await sha256(ticket));
-          const binding = await session.access(store =>
-            store.drizzle(db => discordStreamBinding(db, { ticketHash: hash, runId }))
+          const target = await session.access(store =>
+            store.drizzle(db =>
+              readDiscordStreamTarget(db, environment, { ticketHash: hash, runId })
+            )
           );
-          if (binding === null) return invalid();
+          if (target === null) return invalid();
           session.release();
           const authority = await resolveOrgAuthorityOrNull(
             ports,
-            binding.accountId,
-            binding.orgId
+            target.subject,
+            target.organizationId
           );
-          const link = await session.access(store =>
-            store.transaction(tx =>
-              readDiscordStreamLink(tx, environment, { hash, runId }, authority)
-            )
-          );
+          const link = verifyDiscordStreamTarget(target, authority);
           if (!link) return invalid();
-          session.release();
           const valid = await validateLink(BotRuntimeLinkSchema.parse(link));
           if (valid !== 'valid') return valid === 'invalid' ? invalid() : temporarilyUnavailable();
           const row = await session.access(store =>
             store.transaction(tx =>
-              redeemDiscordStreamTicket(tx, environment, hash, runId, link.grantId, authority)
+              redeemDiscordStreamTicket(
+                tx,
+                environment,
+                hash,
+                target.runId,
+                link.grantId,
+                authority
+              )
             )
           );
           return row ? jsonResponse(discordStreamTarget.parse(row), 200) : invalid();

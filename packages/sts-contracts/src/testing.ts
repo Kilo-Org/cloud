@@ -2,6 +2,7 @@
 // (services/sts/src/dos/TokenSignerDO.ts). Web Crypto only, so it runs in workerd. Test suites
 // import this instead of copying the fixture; it is never imported by shipped code.
 
+import type { BundleResult } from './bundle';
 import { STS_ISSUERS } from './token';
 
 export type TestSigner = {
@@ -177,6 +178,76 @@ export async function stsServiceToken(input: {
       scope: input.scope,
     })
   );
+}
+
+/** One governed STS route contract: the scope it carries and the workloads allowed to call it. */
+export type StsRouteContract = { scope: string; workloads: readonly string[] };
+
+/** A production service token for `contract`'s first allowed workload and its scope. */
+export async function stsRouteToken(audience: string, contract: StsRouteContract): Promise<string> {
+  return await stsServiceToken({
+    workload: contract.workloads[0],
+    audience,
+    scope: contract.scope,
+  });
+}
+
+/** A service token for a governed `method path`, or undefined when no route family governs it. */
+export async function stsRouteBearer<F extends string>(input: {
+  method: string;
+  path: string;
+  audience: string;
+  contracts: Readonly<Record<F, StsRouteContract>>;
+  routeFamily: (method: string, path: string) => F | null;
+}): Promise<string | undefined> {
+  const family = input.routeFamily(input.method, input.path);
+  if (family === null) return undefined;
+  return await stsRouteToken(input.audience, input.contracts[family]);
+}
+
+/** The structural STS binding a deterministic test fixture provides. */
+export type TestStsBinding = {
+  getBundle: () => Promise<BundleResult>;
+  mintTokens: () => Promise<never>;
+};
+
+/**
+ * A deterministic STS binding for unit tests that exercise a secret read. Values that are
+ * `undefined` are reported missing, which the client turns into `SecretUnavailableError`. The
+ * ETag must satisfy `BundleEtagSchema` (16-96 base64url characters) or the client treats the
+ * answer as a transport error. Minting is not part of the reader's contract, so the tests that
+ * only read fail loudly when one mints.
+ */
+export function stsBinding(
+  secrets: Record<string, string | undefined>,
+  options: { workload: string; etag?: string; missing?: readonly string[] }
+): TestStsBinding {
+  const present = Object.entries(secrets).filter(
+    (entry): entry is [string, string] => entry[1] !== undefined
+  );
+  const missing = [
+    ...new Set([
+      ...Object.entries(secrets)
+        .filter(([, value]) => value === undefined)
+        .map(([name]) => name),
+      ...(options.missing ?? []),
+    ]),
+  ];
+  return {
+    getBundle: async (): Promise<BundleResult> => ({
+      status: 'ok',
+      workload: options.workload,
+      environment: 'production',
+      etag: options.etag ?? `"${options.workload}-bundle-fixture"`,
+      stale: false,
+      fetchedAt: '2026-12-02T00:00:00.000Z',
+      secrets: Object.fromEntries(present.map(([name, value]) => [name, { value, version: 1 }])),
+      missing,
+    }),
+    mintTokens: async () => {
+      throw new Error('unexpected service token mint');
+    },
+  };
 }
 
 /** STS's claims for a service token of `workload`; `environment` defaults to production. */

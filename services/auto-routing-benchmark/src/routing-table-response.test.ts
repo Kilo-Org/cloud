@@ -9,7 +9,8 @@ import {
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { getLatestRoutingTable, saveRoutingTable } from './db';
 import { app } from './index';
-import { STS_ENV, stsBearer, stsOnlyFetch, warmStsVerifier } from './test-support/sts-request-auth';
+import { STS_ENV, stsOnlyFetch } from '@kilocode/sts-contracts/testing';
+import { stsBearer, warmStsVerifier } from './test-support/sts-request-auth';
 import {
   routingTableResponseKvKey,
   routingTableVersionKvKey,

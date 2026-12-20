@@ -27,7 +27,8 @@ import {
   CASE_INFERENCE_MAX_SPEND_MICRODOLLARS,
   readPaidCaseBudget,
 } from './paid-case-store';
-import { STS_ENV, stsBearer, stsOnlyFetch, warmStsVerifier } from './test-support/sts-request-auth';
+import { STS_ENV, stsOnlyFetch } from '@kilocode/sts-contracts/testing';
+import { stsBearer, warmStsVerifier } from './test-support/sts-request-auth';
 
 const SECRET = 'synthetic-case-inference-secret';
 const GATEWAY = 'https://app.kilo.ai';

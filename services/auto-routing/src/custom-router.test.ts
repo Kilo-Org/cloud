@@ -51,7 +51,8 @@ import type { DecisionTimings } from './decide';
 import { clearOrganizationPolicyCache } from './organization-policy';
 import { readAutoRoutingSecret } from './secrets';
 import { app } from './index';
-import { STS_ENV, stsBearer, stsJwks } from './test-support/sts-request-auth';
+import { STS_ENV, stsJwks } from '@kilocode/sts-contracts/testing';
+import { stsBearer } from './test-support/sts-request-auth';
 
 const findCustomRouter = vi.hoisted(() => vi.fn());
 const findServingCustomRouter = vi.hoisted(() => vi.fn());

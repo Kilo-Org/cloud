@@ -2,7 +2,8 @@ import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test'
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import Worker from '../src/index';
 import { stsBundle } from './sts-bundle-fixture';
-import { STS_ENV, o11yBearer, stsOnlyFetch } from './sts-request-auth';
+import { STS_ENV, stsOnlyFetch } from '@kilocode/sts-contracts/testing';
+import { o11yBearer } from './sts-request-auth';
 
 const IncomingRequest = Request<unknown, IncomingRequestCfProperties>;
 
@@ -16,7 +17,7 @@ afterEach(() => {
 });
 
 function makeWriteDataPointSpy() {
-  return { writeDataPoint: vi.fn() };
+  return { writeDataPoint: vi.fn<(event?: AnalyticsEngineDataPoint) => void>() };
 }
 
 function makePipelineSpy() {
@@ -56,10 +57,10 @@ function makeTestEnv(overrides?: Partial<Env>): Env {
       O11Y_SLACK_WEBHOOK_PAGE: 'https://hooks.slack.com/test-page',
       O11Y_SLACK_WEBHOOK_TICKET: 'https://hooks.slack.com/test-ticket',
     }),
-    O11Y_API_METRICS: makeWriteDataPointSpy() as unknown as AnalyticsEngineDataset,
-    O11Y_SESSION_METRICS: makeWriteDataPointSpy() as unknown as AnalyticsEngineDataset,
-    API_METRICS_STREAM: makePipelineSpy() as unknown as Env['API_METRICS_STREAM'],
-    SESSION_METRICS_STREAM: makePipelineSpy() as unknown as Env['SESSION_METRICS_STREAM'],
+    O11Y_API_METRICS: makeWriteDataPointSpy(),
+    O11Y_SESSION_METRICS: makeWriteDataPointSpy(),
+    API_METRICS_STREAM: makePipelineSpy(),
+    SESSION_METRICS_STREAM: makePipelineSpy(),
     O11Y_ALERT_STATE: makeKvMock(),
     ALERT_CONFIG_DO: makeAlertConfigDOMock(),
     O11Y_CF_ACCOUNT_ID: 'test-account-id' as never,
@@ -221,7 +222,7 @@ describe('o11y worker', () => {
         ttfb_ms: 45,
         complete_request_ms: 123,
         status_code: 200,
-        created_at: expect.any(Number),
+        created_at: expect.any(Number) as number,
       },
     ]);
   });
@@ -252,7 +253,7 @@ describe('o11y worker', () => {
     expect(JSON.parse(errorLog.mock.calls[0][0] as string)).toMatchObject({
       event: 'o11y_metrics_export_failed',
       stream: 'api_metrics',
-      durationMs: expect.any(Number),
+      durationMs: expect.any(Number) as number,
       errorClass: 'Error',
     });
   });
@@ -414,7 +415,7 @@ describe('session metrics RPC', () => {
     expect(JSON.parse(errorLog.mock.calls[0][0] as string)).toMatchObject({
       event: 'o11y_metrics_export_failed',
       stream: 'session_metrics',
-      durationMs: expect.any(Number),
+      durationMs: expect.any(Number) as number,
       errorClass: 'TypeError',
     });
     const logged = errorLog.mock.calls.map(([line]) => String(line)).join('\n');
@@ -463,7 +464,7 @@ describe('session metrics RPC', () => {
         })
     );
     let now = 1_000_000;
-    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
     const warnLog = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const env = makeTestEnv({
       SESSION_METRICS_STREAM: pipelineSpy as unknown as Env['SESSION_METRICS_STREAM'],
@@ -565,7 +566,7 @@ describe('session metrics RPC', () => {
         stuck_tool_call_count: 0,
         auto_compaction_count: 1,
         ingest_version: 1,
-        created_at: expect.any(Number),
+        created_at: expect.any(Number) as number,
       },
     ]);
   });

@@ -27,7 +27,8 @@ import {
   KILO_GATEWAY_INFERENCE_SCOPE,
 } from '@kilocode/uts-contracts';
 import { app } from './index';
-import { STS_ENV, stsBearer, stsOnlyFetch, warmStsVerifier } from './test-support/sts-request-auth';
+import { STS_ENV, stsOnlyFetch } from '@kilocode/sts-contracts/testing';
+import { stsBearer, warmStsVerifier } from './test-support/sts-request-auth';
 import type * as DbModule from './db';
 import type * as ExecutableModelsModule from './executable-models';
 import type * as ProfilesModule from './profiles';

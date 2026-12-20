@@ -12,7 +12,8 @@ import { registerAlertingConfigRoutes } from '../src/alerting/config-routes';
 import type { AeQueryEnv } from '../src/alerting/query';
 import type { Env } from '../src/index';
 import { stsBundle } from './sts-bundle-fixture';
-import { STS_ENV, o11yBearer, stsJwks, stsOnlyFetch } from './sts-request-auth';
+import { STS_ENV, stsJwks, stsOnlyFetch } from '@kilocode/sts-contracts/testing';
+import { o11yBearer } from './sts-request-auth';
 
 function makeAeEnv(): AeQueryEnv {
   return {

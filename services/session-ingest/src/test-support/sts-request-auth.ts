@@ -3,24 +3,16 @@
 // production sender does.
 
 import {
+  INVALIDATE_SENDER,
   SESSION_ACCESS_INVALIDATE_SCOPE,
   SESSION_INGEST_STS_AUDIENCE,
 } from '../session-access-invalidate-auth';
-import { stsServiceToken } from '@kilocode/sts-contracts/testing';
-
-export {
-  STS_ENV,
-  STS_ISSUER,
-  STS_JWKS_URL,
-  stsJwks,
-  stsOnlyFetch,
-} from '@kilocode/sts-contracts/testing';
+import { stsRouteToken } from '@kilocode/sts-contracts/testing';
 
 /** A valid `web` service token for `POST /internal/session-access/invalidate`. */
 export async function invalidateBearer(): Promise<string> {
-  return await stsServiceToken({
-    workload: 'web',
-    audience: SESSION_INGEST_STS_AUDIENCE,
+  return await stsRouteToken(SESSION_INGEST_STS_AUDIENCE, {
     scope: SESSION_ACCESS_INVALIDATE_SCOPE,
+    workloads: [INVALIDATE_SENDER],
   });
 }

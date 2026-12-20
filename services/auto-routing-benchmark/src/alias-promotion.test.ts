@@ -11,7 +11,8 @@ import {
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { computeEngineIdentity } from './run';
 import { app } from './index';
-import { STS_ENV, stsBearer, stsOnlyFetch, warmStsVerifier } from './test-support/sts-request-auth';
+import { STS_ENV, stsOnlyFetch } from '@kilocode/sts-contracts/testing';
+import { stsBearer, warmStsVerifier } from './test-support/sts-request-auth';
 
 const EFFICIENT_ENGINE = computeEngineIdentity('decider', 'efficient');
 const FRONTIER_ENGINE = computeEngineIdentity('decider', 'frontier');

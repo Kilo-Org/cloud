@@ -13,7 +13,8 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { app } from './index';
-import { STS_ENV, stsBearer, stsOnlyFetch, warmStsVerifier } from './test-support/sts-request-auth';
+import { STS_ENV, stsOnlyFetch } from '@kilocode/sts-contracts/testing';
+import { stsBearer, warmStsVerifier } from './test-support/sts-request-auth';
 import { dispatchScheduler } from './run';
 import { getSchedulerOverrides, resolveSchedulerConfig, scheduleRunChunks } from './scheduler';
 

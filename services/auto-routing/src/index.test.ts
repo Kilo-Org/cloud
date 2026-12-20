@@ -10,7 +10,8 @@ import { clearModelCapabilitiesCache } from './model-capabilities';
 import type * as ModelCapabilitiesModule from './model-capabilities';
 import { AutoRoutingDecisionCacheDO, clearClassificationHotCache } from './decision-cache';
 import { clearAutoRoutingModeCacheForTest } from './routing-mode';
-import { STS_ENV, stsBearer, stsJwks } from './test-support/sts-request-auth';
+import { STS_ENV, stsJwks } from '@kilocode/sts-contracts/testing';
+import { stsBearer } from './test-support/sts-request-auth';
 
 import { app } from './index';
 import { ClassifierRunError, type ClassifierRunResult } from './model-classifier';

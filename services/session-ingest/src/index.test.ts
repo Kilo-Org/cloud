@@ -40,7 +40,8 @@ vi.mock('./dos/UserConnectionDO', () => ({
 }));
 
 import worker, { app } from './index';
-import { STS_ENV, invalidateBearer, stsOnlyFetch } from './test-support/sts-request-auth';
+import { STS_ENV, stsOnlyFetch } from '@kilocode/sts-contracts/testing';
+import { invalidateBearer } from './test-support/sts-request-auth';
 import { getWorkerDb } from '@kilocode/db/client';
 import { getSessionIngestDO } from './dos/SessionIngestDO';
 import { getSessionAccessCacheDO } from './dos/SessionAccessCacheDO';

@@ -8,15 +8,7 @@ import {
   authMiddleware,
   routeFamily,
 } from '../auth';
-import { STS_ENV, stsServiceToken } from '@kilocode/sts-contracts/testing';
-
-export {
-  STS_ENV,
-  STS_ISSUER,
-  STS_JWKS_URL,
-  stsJwks,
-  stsOnlyFetch,
-} from '@kilocode/sts-contracts/testing';
+import { STS_ENV, stsRouteBearer } from '@kilocode/sts-contracts/testing';
 
 /**
  * Warm this module's auth verifier with the test key set, so a suite's own fetch stubs never
@@ -40,12 +32,11 @@ export async function warmStsVerifier(): Promise<void> {
 
 /** A valid service token for the governed `method path`, or undefined when it is ungoverned. */
 export async function stsBearer(method: string, path: string): Promise<string | undefined> {
-  const family = routeFamily(method, path);
-  if (family === null) return undefined;
-  const contract = ROUTE_CONTRACTS[family];
-  return await stsServiceToken({
-    workload: contract.workloads[0],
+  return await stsRouteBearer({
+    method,
+    path,
     audience: AUTO_ROUTING_BENCHMARK_STS_AUDIENCE,
-    scope: contract.scope,
+    contracts: ROUTE_CONTRACTS,
+    routeFamily,
   });
 }

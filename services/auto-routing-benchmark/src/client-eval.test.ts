@@ -32,7 +32,8 @@ import { saveBenchmarkConfig } from './config';
 import { DECIDER_CASES, type DeciderCase } from './datasets/decider-cases';
 import type { DeciderJudge } from './grading';
 import { app } from './index';
-import { STS_ENV, stsBearer, stsOnlyFetch, warmStsVerifier } from './test-support/sts-request-auth';
+import { STS_ENV, stsOnlyFetch } from '@kilocode/sts-contracts/testing';
+import { stsBearer, warmStsVerifier } from './test-support/sts-request-auth';
 import { computeEngineIdentity } from './run';
 
 const CONFIG: BenchmarkConfig = {

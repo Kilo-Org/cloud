@@ -27,7 +27,8 @@ import { computeEngineIdentity } from './run';
 import { countCurrentProfilesByStatus, listCurrentPlatformProfileStatuses } from './db';
 import { saveBenchmarkConfig } from './config';
 import { app } from './index';
-import { STS_ENV, stsBearer, stsOnlyFetch, warmStsVerifier } from './test-support/sts-request-auth';
+import { STS_ENV, stsOnlyFetch } from '@kilocode/sts-contracts/testing';
+import { stsBearer, warmStsVerifier } from './test-support/sts-request-auth';
 
 beforeEach(async () => {
   invalidateCustomRouterCatalogCache();

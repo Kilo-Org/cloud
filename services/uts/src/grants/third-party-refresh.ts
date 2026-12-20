@@ -5,8 +5,10 @@ import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import {
   accounts,
+  authorityHolds,
   browserSessions,
   refreshGrants,
+  subjectOperations,
   thirdPartyClients,
   thirdPartyConsents,
   thirdPartyGrantFamilies,
@@ -21,6 +23,7 @@ import {
   authorityAnswerFenced,
   authorityForBoundRow,
   browserSessionSatisfiesOrgSsoById,
+  browserSessionSatisfiesOrgSsoLocked,
   orgAuthorityRole,
   orgAuthorityUnavailable,
   selectedOrgAuthorityIsCurrent,
@@ -45,6 +48,128 @@ import type {
   ThirdPartyRefreshResult,
 } from './store';
 
+function authorityHeldSql(accountId: string) {
+  return sql<boolean>`exists (
+    select 1 from ${authorityHolds}
+    where ${authorityHolds.subject} = ${accountId} and ${authorityHolds.state} = 'prepared'
+  )`;
+}
+
+function versionFencedSql(accountId: string, authority: OrgAuthorityAnswer | null) {
+  const version =
+    authority === null || authority.kind === 'unavailable' ? undefined : authority.authorityVersion;
+  if (version === undefined) return sql<boolean>`false`;
+  return sql<boolean>`exists (
+    select 1 from ${subjectOperations}
+    where ${subjectOperations.target} = ${accountId}
+      and ${subjectOperations.sourceVersion} > ${String(version)}::bigint
+  )`;
+}
+
+export type LockedSelectedOrgMcpGrant = {
+  amr: readonly string[];
+  browserSessionId: string;
+  connection: string | null;
+  organization: string | null;
+  authorityHeld: boolean;
+  versionFenced: boolean;
+  browserSession: {
+    ssoConnectionId: string | null;
+    ssoOrganizationId: string | null;
+  };
+};
+
+/**
+ * Locks the live selected-organization MCP grant family exclusively (the client stays shared),
+ * verifies the live browser-session SSO proof under a shared lock, and returns the family state
+ * together with the verified browser session proof. The caller holds the shared subject lock
+ * before this row lock.
+ */
+export async function lockCurrentSelectedOrgMcpGrant(
+  tx: UtsDb,
+  authority: OrgAuthorityAnswer | null,
+  accountId: string,
+  grantId: string,
+  clientId: string,
+  orgId: string | null
+): Promise<LockedSelectedOrgMcpGrant | null> {
+  if (orgId === null) return null;
+  const family = alias(thirdPartyGrantFamilies, 'family');
+  const client = alias(thirdPartyClients, 'client');
+  const consent = thirdPartyConsents;
+  const token = thirdPartyRefreshTokens;
+  const scopes = [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE];
+  const clientSource = tx
+    .select({ clientId: client.clientId, status: client.status })
+    .from(client)
+    .where(eq(client.clientId, clientId))
+    .for('share', { of: [client] })
+    .as('locked_client');
+  const [source] = await tx
+    .select({
+      browserId: family.selectedSsoBrowserSessionId,
+      connection: family.selectedSsoConnection,
+      organization: family.selectedSsoOrganization,
+      activation: consent.selectedSsoActivation,
+      authTime: sql<string>`date_trunc('milliseconds', ${family.authTime})::text`,
+      amr: family.amr,
+      authorityHeld: authorityHeldSql(accountId),
+      versionFenced: versionFencedSql(accountId, authority),
+    })
+    .from(family)
+    .innerJoin(clientSource, eq(clientSource.clientId, family.clientId))
+    .innerJoin(consent, eq(consent.id, family.consentId))
+    .leftJoin(token, eq(token.familyId, family.id))
+    .innerJoin(accounts, and(eq(accounts.id, family.accountId), eq(accounts.status, 'active')))
+    .where(
+      and(
+        eq(family.id, grantId),
+        eq(family.accountId, accountId),
+        eq(family.clientId, clientId),
+        eq(family.orgId, orgId),
+        eq(family.scopes, scopes),
+        eq(family.status, 'active'),
+        sql`now() < ${family.expiresAt}`,
+        sql`(${token.familyId} is null or now() < ${token.idleExpiresAt})`,
+        eq(clientSource.status, 'active'),
+        eq(consent.status, 'active'),
+        eq(consent.accountId, accountId),
+        eq(consent.clientId, clientId),
+        eq(consent.orgId, orgId),
+        eq(consent.scopes, scopes)
+      )
+    )
+    .for('update', { of: [family] });
+  if (!source || source.browserId === null) return null;
+  const browserProof = await selectedOrgSsoFromBrowser(
+    tx,
+    authority,
+    source.browserId,
+    accountId,
+    source.authTime,
+    orgId
+  );
+  if (
+    browserProof === null ||
+    browserProof.connection !== source.connection ||
+    browserProof.organization !== source.organization ||
+    browserProof.activation !== source.activation
+  )
+    return null;
+  return {
+    amr: source.amr,
+    browserSessionId: source.browserId,
+    connection: source.connection,
+    organization: source.organization,
+    authorityHeld: source.authorityHeld,
+    versionFenced: source.versionFenced,
+    browserSession: {
+      ssoConnectionId: browserProof.connection,
+      ssoOrganizationId: browserProof.organization,
+    },
+  };
+}
+
 export async function selectedOrgMcpGrantIsCurrent(
   tx: UtsDb,
   authority: OrgAuthorityAnswer | null,
@@ -57,25 +182,18 @@ export async function selectedOrgMcpGrantIsCurrent(
   if (orgId === null) return false;
   if (!options?.versionFenceChecked && (await authorityAnswerFenced(tx, accountId, authority)))
     return false;
+  if (options?.lock === 'update') {
+    return (
+      (await lockCurrentSelectedOrgMcpGrant(tx, authority, accountId, grantId, clientId, orgId)) !==
+      null
+    );
+  }
   const family = alias(thirdPartyGrantFamilies, 'family');
   const client = alias(thirdPartyClients, 'client');
   const browser = alias(browserSessions, 'browser');
   const consent = thirdPartyConsents;
   const token = thirdPartyRefreshTokens;
   const scopes = [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE];
-  // The denied-audit claim updates the family row, so a caller that may refuse the grant must
-  // hold the family exclusively before it reaches that claim. The shared client row is only
-  // read, never updated, so it keeps its shared lock inside the join instead of being upgraded
-  // globally for every MCP client.
-  const clientSource =
-    options?.lock === 'update'
-      ? tx
-          .select({ clientId: client.clientId, status: client.status })
-          .from(client)
-          .where(eq(client.clientId, clientId))
-          .for('share', { of: [client] })
-          .as('locked_client')
-      : client;
   const filters = and(
     eq(family.id, grantId),
     eq(family.accountId, accountId),
@@ -85,7 +203,7 @@ export async function selectedOrgMcpGrantIsCurrent(
     eq(family.status, 'active'),
     sql`now() < ${family.expiresAt}`,
     sql`(${token.familyId} is null or now() < ${token.idleExpiresAt})`,
-    eq(clientSource.status, 'active'),
+    eq(client.status, 'active'),
     eq(consent.status, 'active'),
     eq(consent.accountId, accountId),
     eq(consent.clientId, clientId),
@@ -98,35 +216,6 @@ export async function selectedOrgMcpGrantIsCurrent(
     organization: family.selectedSsoOrganization,
     activation: consent.selectedSsoActivation,
   };
-  if (options?.lock === 'update') {
-    const [source] = await tx
-      .select({
-        ...proof,
-        authTime: sql<string>`date_trunc('milliseconds', ${family.authTime})::text`,
-      })
-      .from(family)
-      .innerJoin(clientSource, eq(clientSource.clientId, family.clientId))
-      .innerJoin(consent, eq(consent.id, family.consentId))
-      .leftJoin(token, eq(token.familyId, family.id))
-      .innerJoin(accounts, and(eq(accounts.id, family.accountId), eq(accounts.status, 'active')))
-      .where(filters)
-      .for('update', { of: [family] });
-    if (!source || source.browserId === null) return false;
-    const browserProof = await selectedOrgSsoFromBrowser(
-      tx,
-      authority,
-      source.browserId,
-      accountId,
-      source.authTime,
-      orgId
-    );
-    return (
-      browserProof !== null &&
-      browserProof.connection === source.connection &&
-      browserProof.organization === source.organization &&
-      browserProof.activation === source.activation
-    );
-  }
   const [source] = await tx
     .select({
       ...proof,
@@ -137,7 +226,7 @@ export async function selectedOrgMcpGrantIsCurrent(
       sessionAmr: browser.amr,
     })
     .from(family)
-    .innerJoin(clientSource, eq(clientSource.clientId, family.clientId))
+    .innerJoin(client, eq(client.clientId, family.clientId))
     .innerJoin(consent, eq(consent.id, family.consentId))
     .leftJoin(token, eq(token.familyId, family.id))
     .innerJoin(accounts, and(eq(accounts.id, family.accountId), eq(accounts.status, 'active')))
@@ -206,7 +295,13 @@ export async function familyOrgAuthorityIsCurrent(
     organization: string | null;
   },
   authority: OrgAuthorityAnswer | null,
-  options?: { versionFenceChecked?: boolean }
+  options?: {
+    versionFenceChecked?: boolean;
+    lockedBrowserSession?: {
+      ssoConnectionId: string | null;
+      ssoOrganizationId: string | null;
+    };
+  }
 ): Promise<boolean> {
   if (family.orgId === null) return true;
   if (
@@ -218,14 +313,16 @@ export async function familyOrgAuthorityIsCurrent(
     const requirement = selectedOrgSsoRequirement(authority);
     if (requirement === 'not_member') return false;
     if (requirement !== 'required') return true;
-    return family.browserSessionId !== null
-      ? await browserSessionSatisfiesOrgSsoById(
-          tx,
-          authority,
-          family.browserSessionId,
-          family.accountId
-        )
-      : false;
+    if (family.browserSessionId === null) return false;
+    if (options?.lockedBrowserSession !== undefined) {
+      return browserSessionSatisfiesOrgSsoLocked(authority, options.lockedBrowserSession);
+    }
+    return await browserSessionSatisfiesOrgSsoById(
+      tx,
+      authority,
+      family.browserSessionId,
+      family.accountId
+    );
   }
   return selectedOrgAuthorityIsCurrent(authority, {
     connection: family.connection,

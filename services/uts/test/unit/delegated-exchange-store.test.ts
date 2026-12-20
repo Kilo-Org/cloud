@@ -209,10 +209,18 @@ describe('delegated exchange statements', () => {
     const { db, queries } = database(query => {
       if (isMcpGateFamilySelect(query))
         return [
-          ['session-1', 'conn-1', 'workos-org-1', 'activation-1', '2026-12-17T00:00:00.000Z'],
+          [
+            'session-1',
+            'conn-1',
+            'workos-org-1',
+            'activation-1',
+            '2026-12-17T00:00:00.000Z',
+            [],
+            false,
+            false,
+          ],
         ];
       if (isBrowserSession(query)) return [['conn-1', 'workos-org-1', 'activation-1']];
-      if (isExchangeFamilySelect(query)) return familyRows(liveFamily);
       return undefined;
     });
     await expect(
@@ -231,19 +239,114 @@ describe('delegated exchange statements', () => {
     ).resolves.toMatchObject({ outcome: 'issued' });
 
     const gate = queries.find(isMcpGateFamilySelect);
-    const exchange = queries.find(isExchangeFamilySelect);
     expect(gate).toBeDefined();
-    expect(exchange).toBeDefined();
+    expect(queries.find(isExchangeFamilySelect)).toBeUndefined();
+    expect(queries.filter(isFamilySelect)).toHaveLength(1);
     expect(gate!.text).toContain('for update of "family"');
     expect(gate!.text).toContain('for share of "client"');
     expect(gate!.text).not.toContain('for update of "client"');
-    expect(exchange!.text).toContain('for update of "family"');
-    expect(exchange!.text).not.toMatch(/for share/g);
-    expect(exchange!.text.match(/for update of ([^ ]+)\s*$/)?.[1]).toBe('"family"');
+    expect(gate!.text).toContain('from "uts"."authority_holds"');
+    expect(gate!.text).toContain('from "uts"."subject_operations"');
+    expect(queries.some(query => isSubjectOperations(query) && !isFamilySelect(query))).toBe(false);
     expect(queries.some(query => /for share of "(?:family|grant_row)"/.test(query.text))).toBe(
       false
     );
     expect(queries.some(query => /for update of "client"/.test(query.text))).toBe(false);
+    expect(queries.filter(isBrowserSession)).toHaveLength(1);
+    expect(queries.find(isBrowserSession)!.text).toContain('for share nowait');
+    expect(queries).toHaveLength(5);
+    expect(isLock(queries[0])).toBe(true);
+    expect(isMcpGateFamilySelect(queries[1])).toBe(true);
+    expect(isBrowserSession(queries[2])).toBe(true);
+    expect(isRevocations(queries[3])).toBe(true);
+    expect(isAudit(queries[4])).toBe(true);
+  });
+
+  it('reuses the locked MCP gate family state instead of locking the family twice', async () => {
+    const { db, queries } = database(query => {
+      if (isMcpGateFamilySelect(query))
+        return [
+          [
+            'session-1',
+            'conn-1',
+            'workos-org-1',
+            'activation-1',
+            '2026-12-17T00:00:00.000Z',
+            [],
+            false,
+            false,
+          ],
+        ];
+      if (isBrowserSession(query)) return [['conn-1', 'workos-org-1', 'activation-1']];
+      return undefined;
+    });
+    await expect(
+      exchangeDelegated(
+        db,
+        {
+          ...input,
+          clientKind: 'third_party',
+          clientId: 'third-party-client',
+          actor: 'kilo-mcp',
+          subjectScope: KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+          scope: KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+        },
+        authority
+      )
+    ).resolves.toMatchObject({ outcome: 'issued' });
+    expect(queries.filter(isFamilySelect)).toHaveLength(1);
+  });
+
+  it('reuses the locked MCP browser proof for a device-approved required-SSO family', async () => {
+    const requiredAuthority: OrgAuthorityAnswer = {
+      kind: 'member',
+      organization: { ...organization, ssoEnforcement: 'required' },
+      sso: {
+        kind: 'ok',
+        appOrganizationId: ORG,
+        orgName: 'Target',
+        workosOrganizationId: 'workos-org-1',
+        workosConnectionIds: ['conn-1'],
+        workosConnectionId: 'conn-1',
+        verifiedDomains: ['example.com'],
+        enforcement: 'required',
+      },
+      authorityVersion: 7,
+    };
+    const { db, queries } = database(query => {
+      if (isMcpGateFamilySelect(query))
+        return [
+          [
+            'session-1',
+            'conn-1',
+            'workos-org-1',
+            'activation-1',
+            '2026-12-17T00:00:00.000Z',
+            ['device_grant'],
+            false,
+            false,
+          ],
+        ];
+      if (isBrowserSession(query)) return [['conn-1', 'workos-org-1', 'activation-1']];
+      return undefined;
+    });
+    await expect(
+      exchangeDelegated(
+        db,
+        {
+          ...input,
+          clientKind: 'third_party',
+          clientId: 'third-party-client',
+          actor: 'kilo-mcp',
+          subjectScope: KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+          scope: KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+        },
+        requiredAuthority
+      )
+    ).resolves.toMatchObject({ outcome: 'issued' });
+    expect(queries.filter(isFamilySelect)).toHaveLength(1);
+    expect(queries.filter(isBrowserSession)).toHaveLength(1);
+    expect(queries.find(isBrowserSession)!.text).toContain('for share nowait');
   });
 
   it('skips the shared subject lock when the caller already holds it', async () => {
@@ -285,6 +388,102 @@ describe('delegated exchange organization fence', () => {
       failure: 'retryable',
       sqlState: '40001',
     });
+  });
+
+  it('refuses a live MCP family with a newer subject operation as retryable 40001', async () => {
+    const { db } = database(query =>
+      isMcpGateFamilySelect(query)
+        ? [
+            [
+              'session-1',
+              'conn-1',
+              'workos-org-1',
+              'activation-1',
+              '2026-12-17T00:00:00.000Z',
+              [],
+              false,
+              true,
+            ],
+          ]
+        : isBrowserSession(query)
+          ? [['conn-1', 'workos-org-1', 'activation-1']]
+          : undefined
+    );
+    await expect(
+      exchangeDelegated(
+        db,
+        {
+          ...input,
+          clientKind: 'third_party',
+          clientId: 'third-party-client',
+          actor: 'kilo-mcp',
+          subjectScope: KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+          scope: KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+        },
+        authority
+      )
+    ).rejects.toMatchObject({
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+  });
+
+  it('refuses a live MCP family while a prepared authority hold exists as retryable 40001', async () => {
+    const { db } = database(query =>
+      isMcpGateFamilySelect(query)
+        ? [
+            [
+              'session-1',
+              'conn-1',
+              'workos-org-1',
+              'activation-1',
+              '2026-12-17T00:00:00.000Z',
+              [],
+              true,
+              false,
+            ],
+          ]
+        : isBrowserSession(query)
+          ? [['conn-1', 'workos-org-1', 'activation-1']]
+          : undefined
+    );
+    await expect(
+      exchangeDelegated(
+        db,
+        {
+          ...input,
+          clientKind: 'third_party',
+          clientId: 'third-party-client',
+          actor: 'kilo-mcp',
+          subjectScope: KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+          scope: KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+        },
+        authority
+      )
+    ).rejects.toMatchObject({
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+  });
+
+  it('returns invalid_grant for a missing or non-live MCP family', async () => {
+    const { db, queries } = database(query => (isMcpGateFamilySelect(query) ? [] : undefined));
+    await expect(
+      exchangeDelegated(
+        db,
+        {
+          ...input,
+          clientKind: 'third_party',
+          clientId: 'third-party-client',
+          actor: 'kilo-mcp',
+          subjectScope: KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+          scope: KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+        },
+        authority
+      )
+    ).resolves.toEqual({ outcome: 'invalid_grant' });
+    expect(queries.filter(isMcpGateFamilySelect)).toHaveLength(1);
+    expect(queries.some(isBrowserSession)).toBe(false);
   });
 
   it('refuses a live grant while a prepared authority hold exists as retryable 40001', async () => {
@@ -395,6 +594,40 @@ describe('familyOrgAuthorityIsCurrent', () => {
       sso: { kind: 'not_checked' },
     };
     await expect(familyOrgAuthorityIsCurrent(db, family, noVersion)).resolves.toBe(true);
+    expect(queries).toHaveLength(0);
+  });
+
+  it('reuses a caller-provided locked browser session for a device-approved required-SSO family', async () => {
+    const requiredAuthority: OrgAuthorityAnswer = {
+      kind: 'member',
+      organization: { ...organization, ssoEnforcement: 'required' },
+      sso: {
+        kind: 'ok',
+        appOrganizationId: ORG,
+        orgName: 'Target',
+        workosOrganizationId: 'workos-org-1',
+        workosConnectionIds: ['conn-1'],
+        workosConnectionId: 'conn-1',
+        verifiedDomains: ['example.com'],
+        enforcement: 'required',
+      },
+      authorityVersion: 7,
+    };
+    const { db, queries } = database();
+    await expect(
+      familyOrgAuthorityIsCurrent(
+        db,
+        { ...family, amr: ['device_grant'], browserSessionId: 'session-1' },
+        requiredAuthority,
+        {
+          versionFenceChecked: true,
+          lockedBrowserSession: {
+            ssoConnectionId: 'conn-1',
+            ssoOrganizationId: 'workos-org-1',
+          },
+        }
+      )
+    ).resolves.toBe(true);
     expect(queries).toHaveLength(0);
   });
 

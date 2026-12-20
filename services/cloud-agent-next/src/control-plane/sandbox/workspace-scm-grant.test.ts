@@ -2,22 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { ScmCapabilityIssueError } from '../../scm-broker/failure.js';
 import {
   issueWorkspaceScmGrant,
+  workspaceScmGrantSchema,
   workspaceScmIssueFailure,
   workspaceScmTargets,
 } from './workspace-scm-grant.js';
 
-/** Issues a grant for these GitHub repositories, with the broker's answer for each. */
-async function issuanceFailure(answers: Record<string, string | null>): Promise<unknown> {
-  const names = Object.keys(answers);
-  const targets = workspaceScmTargets({
-    git: { url: `https://github.com/${names[0]}`, platform: 'github' },
-    roots: names.map(name => ({
-      directory: `/workspace/${name.split('/')[1]}`,
-      repoFullName: name,
-      git: { url: `https://github.com/${name}`, platform: 'github' },
-    })),
-  });
-  const env = {
+function githubEnv(
+  answers: Record<string, string | null> = {}
+): Parameters<typeof issueWorkspaceScmGrant>[0]['env'] {
+  return {
     GIT_TOKEN_SERVICE: {
       issueGitHubSessionCapability: async (params: { githubRepo: string }) => {
         const reason = answers[params.githubRepo];
@@ -34,6 +27,20 @@ async function issuanceFailure(answers: Record<string, string | null>): Promise<
       },
     },
   } as unknown as Parameters<typeof issueWorkspaceScmGrant>[0]['env'];
+}
+
+/** Issues a grant for these GitHub repositories, with the broker's answer for each. */
+async function issuanceFailure(answers: Record<string, string | null>): Promise<unknown> {
+  const names = Object.keys(answers);
+  const targets = workspaceScmTargets({
+    git: { url: `https://github.com/${names[0]}`, platform: 'github' },
+    roots: names.map(name => ({
+      directory: `/workspace/${name.split('/')[1]}`,
+      repoFullName: name,
+      git: { url: `https://github.com/${name}`, platform: 'github' },
+    })),
+  });
+  const env = githubEnv(answers);
   return issueWorkspaceScmGrant({
     env,
     owner: {
@@ -54,6 +61,37 @@ async function issuanceFailure(answers: Record<string, string | null>): Promise<
     (error: unknown) => error
   );
 }
+
+describe('workspace SCM grant provider contract', () => {
+  it('accepts every managed repository provider and refuses retired providers', async () => {
+    for (const provider of ['aws-ec2', 'cloudflare-containers'] as const) {
+      const grant = await issueWorkspaceScmGrant({
+        env: githubEnv({ 'o/r': null }),
+        owner: {
+          workspaceId: 'worktree_11111111-1111-4111-8111-111111111111',
+          allocationId: 'allocation-1',
+          sandboxId: 'sbx-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          userId: 'user-1',
+          provider,
+          outboundContainerId: 'oc_1',
+        },
+        targets: workspaceScmTargets({
+          git: { url: 'https://github.com/o/r', platform: 'github' },
+        }),
+        existing: null,
+        now: 1_000,
+        expiresAt: 2_000,
+        deadlineAt: Date.now() + 5_000,
+      });
+      expect(workspaceScmGrantSchema.safeParse(grant).success).toBe(true);
+      for (const retired of ['cloudflare', 'vercel']) {
+        expect(workspaceScmGrantSchema.safeParse({ ...grant, provider: retired }).success).toBe(
+          false
+        );
+      }
+    }
+  });
+});
 
 describe('workspace SCM issuance failures', () => {
   it.each([

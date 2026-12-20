@@ -19,11 +19,11 @@ import {
   assertBuildActive,
   assertBuildRowActive,
   createBuildScm,
-  grantMatchesIssue,
   type BuildScmCell,
   type BuildScmTarget,
 } from './build-scm.js';
 import {
+  buildScmGrantMatchesIdentity,
   buildScmGrantSchema,
   resolveBuildScmCredential,
   type BuildScmGrant,
@@ -78,7 +78,15 @@ export function createNativeBuildScm(deps: {
     const parsed = stateSchema.safeParse(raw);
     if (!parsed.success) throw new BuilderStateInvalidError();
     const value = parsed.data.scm;
-    if (value !== 'pending' && value !== 'retired' && !grantMatchesIssue(value, issue))
+    if (
+      value !== 'pending' &&
+      value !== 'retired' &&
+      !buildScmGrantMatchesIdentity(value, {
+        provider: issue.provider,
+        ...issue.owner,
+        outboundContainerId: issue.outboundContainerId,
+      })
+    )
       throw new BuilderStateInvalidError();
     return value;
   }

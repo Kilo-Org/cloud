@@ -1,5 +1,6 @@
 import { encodeAuditBatch } from '@kilocode/sts-contracts';
 import type { AuditBatch } from '@kilocode/sts-contracts';
+import { STALE_ALARM_GRACE_MS } from '@kilocode/worker-utils';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import { abortAllDurableObjects, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -455,6 +456,20 @@ describe('StreamDO legacy drain', () => {
     await runInDurableObject(stub, async (_instance, state) => state.storage.deleteAlarm());
     await stub.resumeLegacyDrain();
     expect((await storageView(stub)).alarm).toBeNull();
+  });
+
+  it('resumeLegacyDrain replaces a stale past alarm instead of keeping it armed', async () => {
+    const stream = uniqueStream('legacy-resume-stale');
+    const stub = getStreamDOStub(env, stream);
+    await seedPending(stub, [auditBatch(3, 3, stream)], false);
+    const stale = Date.now() - STALE_ALARM_GRACE_MS - 1_000;
+    await runInDurableObject(stub, (_instance, state) => state.storage.setAlarm(stale));
+
+    const before = Date.now();
+    await stub.resumeLegacyDrain();
+    const alarm = (await storageView(stub)).alarm;
+    expect(alarm).not.toBeNull();
+    expect(alarm as number).toBeGreaterThanOrEqual(before);
   });
 
   it('preserves delivery backoff when the wake reply is lost and the call repeats', async () => {

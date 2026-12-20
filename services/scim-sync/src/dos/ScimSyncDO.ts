@@ -3,6 +3,7 @@ import { retryable } from 'cloudflare:durable-objects';
 import { WorkOS } from '@workos-inc/node';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
+import { isStalePastAlarm } from '@kilocode/worker-utils';
 import {
   STS_WEB_SCIM_SYNC,
   webInternalSender,
@@ -69,7 +70,7 @@ export class ScimSyncDO extends DurableObject<Env> {
    */
   async ensureScheduled(): Promise<{ armed: boolean; nextAlarmAt: number }> {
     const existing = await this.ctx.storage.getAlarm();
-    if (existing !== null) {
+    if (existing !== null && !isStalePastAlarm(existing)) {
       return { armed: false, nextAlarmAt: existing };
     }
 

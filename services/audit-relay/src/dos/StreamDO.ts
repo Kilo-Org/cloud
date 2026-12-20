@@ -1,6 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { AUDIT_BATCH_MAX_COMPRESSED_BYTES, decodeAuditBatch } from '@kilocode/sts-contracts';
 import type { AuditBatch } from '@kilocode/sts-contracts';
+import { isStalePastAlarm, shouldReplaceAlarm } from '@kilocode/worker-utils';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import type { Env } from '../env';
 import { auditStreamNs } from '../env';
@@ -138,7 +139,8 @@ export class StreamDO extends DurableObject<Env> {
         ((await this.ctx.storage.get(LEGACY_STREAM_KEY)) !== undefined &&
           (await this.ctx.storage.get(LEGACY_DRAINED_KEY)) === undefined)
       ) {
-        if ((await this.ctx.storage.getAlarm()) === null) {
+        const scheduled = await this.ctx.storage.getAlarm();
+        if (scheduled === null || isStalePastAlarm(scheduled)) {
           await this.ctx.storage.setAlarm(Date.now());
         }
       }
@@ -166,7 +168,8 @@ export class StreamDO extends DurableObject<Env> {
       if (await this.hasLegacyWork()) {
         // A retry of this wake must not replace a failed delivery's scheduled backoff.
         await this.serialiseBackupState(async () => {
-          if ((await this.ctx.storage.getAlarm()) === null) {
+          const scheduled = await this.ctx.storage.getAlarm();
+          if (scheduled === null || isStalePastAlarm(scheduled)) {
             await this.ctx.storage.setAlarm(Date.now());
           }
         });
@@ -754,7 +757,7 @@ export class StreamDO extends DurableObject<Env> {
     if (!Number.isFinite(due)) return Promise.resolve();
     return this.serialiseBackupState(async () => {
       const scheduled = await this.ctx.storage.getAlarm();
-      if (scheduled === null || scheduled > due) await this.ctx.storage.setAlarm(due);
+      if (shouldReplaceAlarm(scheduled, due)) await this.ctx.storage.setAlarm(due);
     });
   }
 }

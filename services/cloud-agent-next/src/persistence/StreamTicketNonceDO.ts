@@ -2,6 +2,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { asc, lte, sql } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
+import { isStalePastAlarm, shouldReplaceAlarm } from '@kilocode/worker-utils';
 import type { Env } from '../types.js';
 import migrations from './stream-ticket-nonce/drizzle/migrations';
 import { streamTicketNonces } from './stream-ticket-nonce/sqlite-schema.js';
@@ -74,8 +75,9 @@ async function claimLegacyNonce(
   }
   // Arm before the write: if the object is evicted between the transaction
   // and the alarm write, the used marker would otherwise never be reclaimed.
-  if ((await storage.getAlarm()) === null) {
-    await storage.setAlarm(expiresAtMs + STREAM_TICKET_NONCE_ALARM_GRACE_MS);
+  const purgeAt = expiresAtMs + STREAM_TICKET_NONCE_ALARM_GRACE_MS;
+  if (shouldReplaceAlarm(await storage.getAlarm(), purgeAt)) {
+    await storage.setAlarm(purgeAt);
   }
   return storage.transaction(async txn => {
     const used = await txn.get('used');
@@ -140,7 +142,8 @@ export class StreamTicketNonceDO extends DurableObject<Env> {
     if (this.initialization === null) {
       this.initialization = (async () => {
         await migrate(this.db, migrations);
-        this.scheduledAlarmAt = await this.ctx.storage.getAlarm();
+        const existing = await this.ctx.storage.getAlarm();
+        this.scheduledAlarmAt = isStalePastAlarm(existing) ? null : existing;
         this.legacyRolloutDeadlineMs = await loadOrCreateLegacyRolloutDeadline(this.ctx.storage);
         this.ready = true;
       })().catch(error => {
@@ -179,7 +182,7 @@ export class StreamTicketNonceDO extends DurableObject<Env> {
 
     // Coalesce the sweep: only arm when this shard has no pending alarm, and
     // finish arming before the insert so an alarm failure never spends a ticket.
-    if (this.scheduledAlarmAt === null) {
+    if (this.scheduledAlarmAt === null || isStalePastAlarm(this.scheduledAlarmAt)) {
       await this.ctx.storage.setAlarm(purgeAtMs);
       this.scheduledAlarmAt = purgeAtMs;
     }

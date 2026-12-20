@@ -64,7 +64,13 @@ import {
   saveMaintenanceAlarmAt,
 } from '../socket-alarm.js';
 import { isCloudWakeupEnabledForOrg } from '../../cloud-wakeup-rollout.js';
-import { stubRetryForDeadline, withCallScope, withTimeout } from '@kilocode/worker-utils';
+import {
+  isStalePastAlarm,
+  shouldReplaceAlarm,
+  stubRetryForDeadline,
+  withCallScope,
+  withTimeout,
+} from '@kilocode/worker-utils';
 import { logRuntimeProxyReceipt } from '../../runtime-credential-proxy-receipt.js';
 import { normalizeGitUrl } from '@kilocode/worker-utils';
 import {
@@ -3261,9 +3267,18 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const maintenanceAt = this.ctx.storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
     saveMaintenanceAlarmAt(
       this.ctx.storage,
-      firstAlarmAt(maintenanceAt === undefined ? existing : maintenanceAt, at)
+      firstAlarmAt(
+        maintenanceAt === undefined
+          ? existing !== null && !isStalePastAlarm(existing)
+            ? existing
+            : null
+          : isStalePastAlarm(maintenanceAt)
+            ? null
+            : maintenanceAt,
+        at
+      )
     );
-    if (existing === null || existing > at) await this.ctx.storage.setAlarm(at);
+    if (shouldReplaceAlarm(existing, at)) await this.ctx.storage.setAlarm(at);
   }
 
   /**
@@ -6147,7 +6162,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       const storedDeadline = this.ctx.storage.kv.get<number | null>(EVENT_PRUNE_NEXT_AT_KEY);
       if (typeof storedDeadline === 'number') {
         const currentAlarm = await this.ctx.storage.getAlarm();
-        if (currentAlarm === null || currentAlarm > storedDeadline) await this.armAlarm();
+        if (shouldReplaceAlarm(currentAlarm, storedDeadline)) await this.armAlarm();
         return;
       }
       if ((this.eventQueries.getLatestEventId() ?? 0) <= EVENT_RETENTION_KEEP) return;
@@ -7883,9 +7898,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (at === null) return;
     const existing = await this.ctx.storage.getAlarm();
     if (this.ctx.storage.kv.get(MAINTENANCE_ALARM_AT_KEY) === undefined) {
-      saveMaintenanceAlarmAt(this.ctx.storage, existing);
+      saveMaintenanceAlarmAt(
+        this.ctx.storage,
+        isStalePastAlarm(existing) ? null : existing
+      );
     }
-    if (existing === null || at < existing) await this.ctx.storage.setAlarm(at);
+    if (shouldReplaceAlarm(existing, at)) await this.ctx.storage.setAlarm(at);
   }
 
   private async recheckUtsSocketLiveness(): Promise<void> {

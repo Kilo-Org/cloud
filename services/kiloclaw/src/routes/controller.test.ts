@@ -59,6 +59,8 @@ function makeEnv(options?: {
   hyperdriveConnectionString?: string;
   workerEnv?: string;
   tryMarkInstanceReady?: Mock;
+  confirmInstanceReadyEmailSent?: Mock;
+  releaseInstanceReadyEmailClaim?: Mock;
   internalApiSecret?: string;
   sts?: {
     mintTokens: (request: { tokens: { audience: string; scope: string }[] }) => Promise<unknown>;
@@ -81,6 +83,10 @@ function makeEnv(options?: {
   const tryMarkInstanceReady =
     options?.tryMarkInstanceReady ??
     vi.fn().mockResolvedValue({ shouldNotify: false, userId: null });
+  const confirmInstanceReadyEmailSent =
+    options?.confirmInstanceReadyEmailSent ?? vi.fn().mockResolvedValue(undefined);
+  const releaseInstanceReadyEmailClaim =
+    options?.releaseInstanceReadyEmailClaim ?? vi.fn().mockResolvedValue(undefined);
   const updateGoogleOAuthConnection = vi.fn().mockResolvedValue({
     googleOAuthConnected: true,
     googleOAuthStatus: 'active',
@@ -93,7 +99,14 @@ function makeEnv(options?: {
     INTERNAL_API_SECRET: options?.internalApiSecret,
     KILOCLAW_INSTANCE: {
       idFromName: (userId: string) => userId,
-      get: () => ({ getConfig, getStatus, tryMarkInstanceReady, updateGoogleOAuthConnection }),
+      get: () => ({
+        getConfig,
+        getStatus,
+        tryMarkInstanceReady,
+        confirmInstanceReadyEmailSent,
+        releaseInstanceReadyEmailClaim,
+        updateGoogleOAuthConnection,
+      }),
     },
     KILOCLAW_CONTROLLER_AE: options?.writeDataPoint
       ? {
@@ -630,6 +643,92 @@ describe('POST /checkin', () => {
         }),
       }
     );
+  });
+
+  it('retries instance-ready notification on a subsequent checkin after a failed send', async () => {
+    const tryMarkInstanceReady = vi
+      .fn()
+      .mockResolvedValueOnce({ shouldNotify: true, userId: null })
+      .mockResolvedValueOnce({ shouldNotify: true, userId: null })
+      .mockResolvedValue({ shouldNotify: false, userId: null });
+    const confirmInstanceReadyEmailSent = vi.fn().mockResolvedValue(undefined);
+    const releaseInstanceReadyEmailClaim = vi.fn().mockResolvedValue(undefined);
+    const env = makeEnv({
+      tryMarkInstanceReady,
+      confirmInstanceReadyEmailSent,
+      releaseInstanceReadyEmailClaim,
+      internalApiSecret: 'internal-secret',
+      workerEnv: 'development',
+    });
+    const headers = await makeAuthHeaders();
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response('down', { status: 503 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+
+    const firstResponse = await controller.request(
+      '/checkin',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(makeBody({ loadAvg5m: 0.05 })),
+      },
+      env
+    );
+
+    expect(firstResponse.status).toBe(204);
+    await vi.waitFor(() => {
+      expect(releaseInstanceReadyEmailClaim).toHaveBeenCalledTimes(1);
+    });
+    expect(confirmInstanceReadyEmailSent).not.toHaveBeenCalled();
+
+    const secondResponse = await controller.request(
+      '/checkin',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(makeBody({ loadAvg5m: 0.05 })),
+      },
+      env
+    );
+
+    expect(secondResponse.status).toBe(204);
+    await vi.waitFor(() => {
+      expect(confirmInstanceReadyEmailSent).toHaveBeenCalledTimes(1);
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(tryMarkInstanceReady).toHaveBeenCalledTimes(2);
+  });
+
+  it('releases the instance-ready claim when the notification request throws', async () => {
+    const tryMarkInstanceReady = vi.fn().mockResolvedValue({ shouldNotify: true, userId: null });
+    const confirmInstanceReadyEmailSent = vi.fn().mockResolvedValue(undefined);
+    const releaseInstanceReadyEmailClaim = vi.fn().mockResolvedValue(undefined);
+    const env = makeEnv({
+      tryMarkInstanceReady,
+      confirmInstanceReadyEmailSent,
+      releaseInstanceReadyEmailClaim,
+      internalApiSecret: 'internal-secret',
+      workerEnv: 'development',
+    });
+    const headers = await makeAuthHeaders();
+    vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new Error('network down'));
+
+    const response = await controller.request(
+      '/checkin',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(makeBody({ loadAvg5m: 0.05 })),
+      },
+      env
+    );
+
+    expect(response.status).toBe(204);
+    await vi.waitFor(() => {
+      expect(releaseInstanceReadyEmailClaim).toHaveBeenCalledTimes(1);
+    });
+    expect(confirmInstanceReadyEmailSent).not.toHaveBeenCalled();
   });
 
   it('still dispatches instance-ready notification when the one-time email gate is closed', async () => {

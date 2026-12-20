@@ -1,3 +1,4 @@
+import { isStalePastAlarm, shouldReplaceAlarm } from '@kilocode/worker-utils';
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import { and, desc, eq, gt, inArray, isNotNull, lt, notInArray, sql } from 'drizzle-orm';
@@ -104,7 +105,8 @@ export class KiloMcpOAuthStore
     this.db = drizzle(ctx.storage);
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.db, migrations);
-      if ((await ctx.storage.getAlarm()) === null) {
+      const scheduled = await ctx.storage.getAlarm();
+      if (scheduled === null || isStalePastAlarm(scheduled)) {
         const next = this.earliestExpiryMs();
         if (next !== null) await ctx.storage.setAlarm(next);
       }
@@ -608,7 +610,7 @@ export class KiloMcpOAuthStore
     const at = Date.parse(expiresAtIso);
     if (!Number.isFinite(at)) return;
     const scheduled = await this.ctx.storage.getAlarm();
-    if (scheduled === null || at < scheduled) await this.ctx.storage.setAlarm(at);
+    if (shouldReplaceAlarm(scheduled, at)) await this.ctx.storage.setAlarm(at);
   }
 }
 

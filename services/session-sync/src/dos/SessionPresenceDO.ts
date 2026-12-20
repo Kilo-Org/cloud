@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
+import { isStalePastAlarm } from '@kilocode/worker-utils';
 import { hostedRunnerInstanceIDSchema } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { asc, count, eq, inArray, isNull, lt, lte, or } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
@@ -1306,7 +1307,7 @@ export class SessionPresenceDO extends DurableObject<Env> {
         this.alarmAt = null;
         await this.ctx.storage.deleteAlarm();
       }
-    } else if (this.alarmAt === null || this.alarmAt > due) {
+    } else if (this.alarmAt === null || this.alarmAt > due || isStalePastAlarm(this.alarmAt)) {
       this.alarmAt = Math.max(Date.now() + 1, due);
       await this.ctx.storage.setAlarm(this.alarmAt);
     }

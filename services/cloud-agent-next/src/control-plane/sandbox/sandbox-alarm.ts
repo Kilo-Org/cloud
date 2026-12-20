@@ -76,6 +76,7 @@ import {
 import { providerDeadline } from './provider-lifecycle.js';
 import { reconcileLaunch, type LaunchOwners } from './launch.js';
 import { failPendingWorkspaceRestore } from './snapshot-start.js';
+import { isStalePastAlarm, shouldReplaceAlarm } from '@kilocode/worker-utils';
 import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 
 type AlarmDatabase = ReturnType<typeof drizzle>;
@@ -437,15 +438,26 @@ export async function armSandboxAlarmOnColdStart(
   const existing = await storage.getAlarm();
   const at = firstAlarmAt(maintenanceAt, owners.status.alarmAt());
   const previous = storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
-  const keepEarlier = existing !== null && (at === null || existing <= at);
+  const replace = at !== null && shouldReplaceAlarm(existing, at);
+  const keepEarlier =
+    existing !== null &&
+    !isStalePastAlarm(existing) &&
+    (at === null || (!replace && existing <= at));
   saveMaintenanceAlarmAt(
     storage,
     keepEarlier
-      ? firstAlarmAt(previous === undefined ? existing : previous, maintenanceAt)
+      ? firstAlarmAt(
+          previous === undefined
+            ? existing
+            : isStalePastAlarm(previous)
+              ? null
+              : previous,
+          maintenanceAt
+        )
       : maintenanceAt
   );
   if (at === null) return;
-  if (existing === null || at < existing) {
+  if (replace) {
     await storage.setAlarm(at);
     logAlarmSchedule({
       entrypoint: 'SandboxControl',
@@ -729,12 +741,20 @@ export async function armSandboxAlarm(
   // instant. `getAlarm` is null inside the handler, so its re-arm still runs.
   const existing = await storage.getAlarm();
   const previous = storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
+  const replace = at !== null && shouldReplaceAlarm(existing, at, now);
   const keepEarlier =
-    existing !== null && at !== null && (existing <= at || existing <= Date.now());
+    existing !== null && at !== null && !replace && (existing <= at || existing <= now);
   saveMaintenanceAlarmAt(
     storage,
     keepEarlier
-      ? firstAlarmAt(previous === undefined ? existing : previous, maintenanceAt)
+      ? firstAlarmAt(
+          previous === undefined
+            ? existing
+            : isStalePastAlarm(previous)
+              ? null
+              : previous,
+          maintenanceAt
+        )
       : maintenanceAt
   );
   if (at === null) {
@@ -759,7 +779,18 @@ export async function armSandboxAlarm(
  */
 export async function armSandboxAlarmBy(storage: DurableObjectStorage, at: number): Promise<void> {
   const existing = await storage.getAlarm();
+  const keptExisting = isStalePastAlarm(existing) ? null : existing;
   const previous = storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
-  saveMaintenanceAlarmAt(storage, firstAlarmAt(previous === undefined ? existing : previous, at));
-  if (existing === null || existing > at) await storage.setAlarm(at);
+  saveMaintenanceAlarmAt(
+    storage,
+    firstAlarmAt(
+      previous === undefined
+        ? keptExisting
+        : isStalePastAlarm(previous)
+          ? null
+          : previous,
+      at
+    )
+  );
+  if (shouldReplaceAlarm(existing, at)) await storage.setAlarm(at);
 }

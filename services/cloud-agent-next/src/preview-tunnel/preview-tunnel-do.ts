@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
+import { shouldReplaceAlarm } from '@kilocode/worker-utils';
 import { logger } from '../logger.js';
 import { isValidPreviewPort } from '../preview/host.js';
 import { readPreviewParentMarkers } from '../preview/socket-auth.js';
@@ -290,7 +291,7 @@ export class PreviewTunnel extends DurableObject<Env> {
     if (this.armedAlarmAtMs !== null && this.armedAlarmAtMs <= next) return;
     const existing = await this.ctx.storage.getAlarm();
     if (epoch !== this.alarmEpoch) return;
-    if (existing !== null && existing <= next) {
+    if (existing !== null && !shouldReplaceAlarm(existing, next)) {
       this.armedAlarmAtMs = existing;
       return;
     }

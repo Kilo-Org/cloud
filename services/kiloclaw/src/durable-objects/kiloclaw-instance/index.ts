@@ -262,6 +262,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
 
   private s: InstanceMutableState = createMutableState();
   private startInProgress = false;
+  private instanceReadyEmailInFlight = false;
 
   // Kept as `loadState` for backward compat with tests that cast to access private methods.
   private async loadState(): Promise<void> {
@@ -3143,29 +3144,49 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
   }
 
   /**
-   * Atomically check-and-set the instance ready flag. Returns shouldNotify: true
-   * on the first call per provision lifecycle, false on all subsequent calls.
-   * Used by the controller checkin handler to trigger the one-time "instance
-   * ready" email.
+   * Atomically claim the one-time instance ready notification. Returns
+   * shouldNotify: true on the first call per provision lifecycle, false on all
+   * subsequent or concurrent calls. The flag is only persisted once the
+   * notification succeeds via confirmInstanceReadyEmailSent().
    */
   async tryMarkInstanceReady(): Promise<{
     shouldNotify: boolean;
     userId: string | null;
   }> {
     await this.loadState();
-    if (this.s.instanceReadyEmailSent) {
+    if (this.s.instanceReadyEmailSent || this.instanceReadyEmailInFlight) {
       return { shouldNotify: false, userId: this.s.userId };
     }
-
-    this.s.instanceReadyEmailSent = true;
-    await this.persist({ instanceReadyEmailSent: true });
 
     // If the instance was provisioned more than 6 hours ago, don't notify.
     if (this.s.provisionedAt && this.s.provisionedAt < Date.now() - 1000 * 60 * 60 * 6) {
+      this.s.instanceReadyEmailSent = true;
+      await this.persist({ instanceReadyEmailSent: true });
       return { shouldNotify: false, userId: this.s.userId };
     }
 
+    this.instanceReadyEmailInFlight = true;
     return { shouldNotify: true, userId: this.s.userId };
+  }
+
+  /**
+   * Persist that the instance ready email was delivered and release the claim.
+   */
+  async confirmInstanceReadyEmailSent(): Promise<void> {
+    await this.loadState();
+    this.instanceReadyEmailInFlight = false;
+    if (this.s.instanceReadyEmailSent) {
+      return;
+    }
+    this.s.instanceReadyEmailSent = true;
+    await this.persist({ instanceReadyEmailSent: true });
+  }
+
+  /**
+   * Release a failed claim so a subsequent check-in retries the notification.
+   */
+  async releaseInstanceReadyEmailClaim(): Promise<void> {
+    this.instanceReadyEmailInFlight = false;
   }
 
   async listVolumeSnapshots(): Promise<FlyVolumeSnapshot[]> {

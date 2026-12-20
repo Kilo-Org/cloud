@@ -11469,24 +11469,51 @@ describe('flushPendingConfigToGateway: alarm retry for pending identity/exec/cha
 });
 
 describe('tryMarkInstanceReady', () => {
-  it('returns shouldNotify: true on first call and persists the flag', async () => {
+  it('returns shouldNotify: true on first call without persisting the flag', async () => {
     const { instance, storage } = createInstance();
     await seedProvisioned(storage, { instanceReadyEmailSent: false });
 
     const result = await instance.tryMarkInstanceReady();
 
     expect(result).toEqual({ shouldNotify: true, userId: 'user-1' });
-    expect(storage._store.get('instanceReadyEmailSent')).toBe(true);
+    expect(storage._store.get('instanceReadyEmailSent')).toBe(false);
   });
 
-  it('returns shouldNotify: false on subsequent calls', async () => {
+  it('persists the flag only after confirmInstanceReadyEmailSent', async () => {
     const { instance, storage } = createInstance();
     await seedProvisioned(storage, { instanceReadyEmailSent: false });
 
     await instance.tryMarkInstanceReady();
-    const result = await instance.tryMarkInstanceReady();
+    await instance.confirmInstanceReadyEmailSent();
 
+    expect(storage._store.get('instanceReadyEmailSent')).toBe(true);
+
+    const result = await instance.tryMarkInstanceReady();
     expect(result).toEqual({ shouldNotify: false, userId: 'user-1' });
+  });
+
+  it('does not duplicate notifications while a claim is in flight', async () => {
+    const { instance, storage } = createInstance();
+    await seedProvisioned(storage, { instanceReadyEmailSent: false });
+
+    const first = await instance.tryMarkInstanceReady();
+    const second = await instance.tryMarkInstanceReady();
+
+    expect(first).toEqual({ shouldNotify: true, userId: 'user-1' });
+    expect(second).toEqual({ shouldNotify: false, userId: 'user-1' });
+  });
+
+  it('allows retry after releasing a failed claim', async () => {
+    const { instance, storage } = createInstance();
+    await seedProvisioned(storage, { instanceReadyEmailSent: false });
+
+    const first = await instance.tryMarkInstanceReady();
+    await instance.releaseInstanceReadyEmailClaim();
+    const second = await instance.tryMarkInstanceReady();
+
+    expect(first).toEqual({ shouldNotify: true, userId: 'user-1' });
+    expect(second).toEqual({ shouldNotify: true, userId: 'user-1' });
+    expect(storage._store.get('instanceReadyEmailSent')).toBe(false);
   });
 
   it('returns shouldNotify: false when flag is already persisted', async () => {
@@ -11518,6 +11545,7 @@ describe('tryMarkInstanceReady', () => {
     await seedProvisioned(storage, { instanceReadyEmailSent: false });
 
     const result = await instance.tryMarkInstanceReady();
+    await instance.confirmInstanceReadyEmailSent();
 
     expect(result).toEqual({ shouldNotify: true, userId: 'user-1' });
     expect(storage._store.get('instanceReadyEmailSent')).toBe(true);

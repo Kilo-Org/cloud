@@ -16,6 +16,7 @@ import { markRetryable } from '../utils/retryable-registry.js';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { timingSafeEqual } from '@kilocode/encryption';
+import { shouldReplaceAlarm } from '@kilocode/worker-utils';
 import {
   loadEnvironmentBuildInput,
   readEnvironmentReference,
@@ -174,7 +175,7 @@ export class EnvironmentBuild extends DurableObject<Env> {
   /** One alarm slot: an earlier reminder wins, and a later one never replaces it. */
   private async armAlarm(at: number): Promise<void> {
     const current = await this.ctx.storage.getAlarm();
-    if (current === null || at < current) await this.ctx.storage.setAlarm(at);
+    if (shouldReplaceAlarm(current, at)) await this.ctx.storage.setAlarm(at);
   }
 
   private createDeps(sandboxId: SandboxId, nativeScm: NativeBuildScm): CoordinatorDeps {

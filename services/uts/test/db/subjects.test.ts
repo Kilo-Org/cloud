@@ -3426,16 +3426,15 @@ function planNodes(node: PlanNode): PlanNode[] {
 }
 
 describe('browser-session feed entry plan', () => {
-  it('probes browser_sessions_pkey and refresh_grants_pkey through the guarded UUID cast', async () => {
+  it('probes the partial account indexes and joins revocations_kind_subject_key', async () => {
     const { sql: text, params } = liveBrowserSessionFeedEntriesQuery(
       createUtsDb(app),
       randomUUID()
     ).toSQL();
     await app.query('BEGIN');
     try {
-      // With sequential scans off the planner must reach both rows through their primary keys;
-      // the earlier `id::text = subject_id` predicate had no index to use and still planned a
-      // sequential scan.
+      // With sequential scans off the planner must start from the subject's revoked rows through
+      // the partial account indexes and probe revocations through its kind/subject unique index.
       await app.query('SET LOCAL enable_seqscan = off');
       const plan = await app.query<{ 'QUERY PLAN': [{ Plan: PlanNode }] }>(
         `EXPLAIN (FORMAT JSON) ${text}`,
@@ -3444,12 +3443,20 @@ describe('browser-session feed entry plan', () => {
       const nodes = planNodes(plan.rows[0]['QUERY PLAN'][0].Plan);
       const browser = nodes.filter(node => node['Relation Name'] === 'browser_sessions');
       const grants = nodes.filter(node => node['Relation Name'] === 'refresh_grants');
-      expect(browser.map(node => [node['Node Type'], node['Index Name']])).toEqual([
-        ['Index Scan', 'browser_sessions_pkey'],
-      ]);
-      expect(grants.map(node => [node['Node Type'], node['Index Name']])).toEqual([
-        ['Index Scan', 'refresh_grants_pkey'],
-      ]);
+      const revocations = nodes.filter(node => node['Relation Name'] === 'revocations');
+      expect(browser.length).toBeGreaterThan(0);
+      expect(
+        browser.every(node => node['Index Name'] === 'browser_sessions_account_revoked_idx')
+      ).toBe(true);
+      expect(grants.length).toBeGreaterThan(0);
+      expect(
+        grants.every(node => node['Index Name'] === 'refresh_grants_account_revoked_status_idx')
+      ).toBe(true);
+      expect(revocations.length).toBeGreaterThan(0);
+      expect(revocations.every(node => node['Index Name'] === 'revocations_kind_subject_key')).toBe(
+        true
+      );
+      expect(nodes.some(node => node['Node Type'] === 'Seq Scan')).toBe(false);
     } finally {
       await app.query('ROLLBACK');
     }
@@ -3540,5 +3547,54 @@ describe('pending credentials a revocation must also end', () => {
       [rows[0].id]
     );
     expect(after).toEqual([{ status: 'consumed' }]);
+  });
+});
+
+describe('browser-session feed entries under uts_import', () => {
+  it('replays end-browser-sessions under uts_import without reading privileged columns', async () => {
+    const accountId = await insertAccount(owner);
+    const { rows: sessions } = await owner.query<{ id: string }>(
+      `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
+       VALUES ($1, $2, now(), '{oauth}', now() + interval '14 days', now() + interval '30 days')
+       RETURNING id`,
+      [accountId, randomBytes(32)]
+    );
+    const sessionId = sessions[0]!.id;
+    // Mirror reconciliation runs `applySubjectOperation` directly under `uts_import`.
+    const importerStore = new IdentityStore(await db.connect('uts_import'));
+    const result = await importerStore.transaction(tx =>
+      applySubjectOperation(tx, {
+        environment,
+        workload,
+        operation: 'end-browser-sessions',
+        operationId: randomUUID(),
+        subject: accountId,
+        reason: 'sign_out',
+        actor,
+        sourceVersion: 0,
+      })
+    );
+    if (result.outcome !== 'applied') throw new Error(`expected applied, got ${result.outcome}`);
+    expect(
+      result.feedEntries.some(entry => entry.kind === 'session' && entry.id === sessionId)
+    ).toBe(true);
+    const fresh = await importerStore.transaction(tx =>
+      applySubjectOperation(tx, {
+        environment,
+        workload,
+        operation: 'end-browser-sessions',
+        operationId: randomUUID(),
+        subject: accountId,
+        reason: 'sign_out',
+        actor,
+        sourceVersion: 0,
+      })
+    );
+    if (fresh.outcome !== 'already_applied') {
+      throw new Error(`expected already_applied, got ${fresh.outcome}`);
+    }
+    expect(
+      fresh.feedEntries.some(entry => entry.kind === 'session' && entry.id === sessionId)
+    ).toBe(true);
   });
 });

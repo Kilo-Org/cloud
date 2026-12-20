@@ -11,6 +11,7 @@ import {
   decideSecurityRemediationEligibility,
   type SecurityRemediationCapabilityReason,
   type SecurityRemediationConfig,
+  type SecurityRemediationFinding,
 } from '@kilocode/worker-utils/security-remediation-policy';
 import type { SecurityAgentConfig } from '../core/types';
 
@@ -237,8 +238,8 @@ export async function getRemediationAttemptHistory(
   });
 }
 
-async function getRemediationBlockStates(
-  findings: SecurityFinding[]
+async function getRemediationBlockStates<T extends SecurityRemediationFinding>(
+  findings: T[]
 ): Promise<Map<string, RemediationBlockState>> {
   const findingIds = findings.map(finding => finding.id);
   const empty = new Map(
@@ -306,12 +307,21 @@ function toPolicyConfig(config: SecurityAgentConfig): SecurityRemediationConfig 
   };
 }
 
-export async function decorateFindingsWithRemediation(params: {
-  findings: SecurityFinding[];
+export async function decorateFindingsWithRemediation<
+  T extends SecurityRemediationFinding,
+>(params: {
+  findings: T[];
   config: SecurityAgentConfig;
   isAgentEnabled: boolean;
   repoFullNamesInScope: string[];
-}): Promise<SecurityFindingWithRemediation[]> {
+}): Promise<
+  Array<
+    T & {
+      remediationSummary: SecurityRemediationSummary | null;
+      remediationCapability: SecurityRemediationCapability;
+    }
+  >
+> {
   const summaries = await getLatestRemediationSummaries(params.findings.map(finding => finding.id));
   const blockStates = await getRemediationBlockStates(params.findings);
   const policyConfig = toPolicyConfig(params.config);

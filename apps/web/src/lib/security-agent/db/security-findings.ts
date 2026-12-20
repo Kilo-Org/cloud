@@ -26,6 +26,7 @@ import {
   type SecurityFindingAuditOwner,
 } from '@kilocode/worker-utils/security-finding-audit';
 import type {
+  DependabotAlertRaw,
   SecurityReviewOwner,
   SecurityFindingStatus,
   SecuritySeverity,
@@ -429,9 +430,13 @@ type ListFindingsParams = {
   sortBy?: 'severity_desc' | 'severity_asc' | 'sla_due_at_asc';
 };
 
+export type SecurityFindingListRow = Omit<SecurityFinding, 'raw_data'> & {
+  raw_data: Pick<DependabotAlertRaw, 'updated_at'> | null;
+};
+
 export async function listSecurityFindings(
   params: ListFindingsParams
-): Promise<{ findings: SecurityFinding[]; totalCount: number }> {
+): Promise<{ findings: SecurityFindingListRow[]; totalCount: number }> {
   try {
     const {
       owner,
@@ -591,7 +596,7 @@ export async function listSecurityFindings(
     const { raw_data: _rawData, ...findingColumns } = getTableColumns(security_findings);
     const findingsWithRawUpdatedAt = {
       ...findingColumns,
-      raw_data: sql<SecurityFinding['raw_data']>`CASE
+      raw_data: sql<SecurityFindingListRow['raw_data']>`CASE
         WHEN ${security_findings.raw_data} IS NULL THEN NULL
         ELSE jsonb_build_object('updated_at', ${security_findings.raw_data}->'updated_at')
       END`,

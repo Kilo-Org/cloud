@@ -174,7 +174,11 @@ type SecurityAgentDeps<TExtra = {}> = {
   resolveOwner: (ctx: TRPCContext, input: TExtra) => Owner;
   resolveSecurityOwner: (ctx: TRPCContext, input: TExtra) => SecurityReviewOwner;
   resolveResourceId: (ctx: TRPCContext, input: TExtra) => string;
-  verifyFindingOwnership: (finding: SecurityFinding, ctx: TRPCContext, input: TExtra) => boolean;
+  verifyFindingOwnership: (
+    finding: Pick<SecurityFinding, 'owned_by_user_id' | 'owned_by_organization_id'>,
+    ctx: TRPCContext,
+    input: TExtra
+  ) => boolean;
   getIntegration: (ctx: TRPCContext, input: TExtra) => Promise<Integration>;
   getStatusIntegration?: (ctx: TRPCContext, input: TExtra) => Promise<Integration>;
   trackingExtras: (ctx: TRPCContext, input: TExtra) => { organizationId?: string };
@@ -859,7 +863,7 @@ async function settleSecurityLedgerForTerminalCommand(params: {
 // decoration.
 
 function toFindingListItem(
-  finding: SecurityFindingWithRemediation
+  finding: Omit<SecurityFindingWithRemediation, 'raw_data'> & { raw_data: unknown }
 ): SecurityFindingWithRemediation {
   return { ...finding, raw_data: null };
 }

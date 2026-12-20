@@ -192,6 +192,43 @@ describe('ML-DSA-87 proxy releases', () => {
     expect(deps.restartProxy).not.toHaveBeenCalled();
   });
 
+  it.each(['corrupt', 'missing'])('repairs a %s script despite a matching marker', async issue => {
+    const deps = await updater(dual);
+    await runProxyUpdate(deps);
+    const current = join(deps.stateDir, 'current');
+    const script = join(current, 'stack-proxy.mjs');
+    if (issue === 'missing') await rm(script);
+    else await writeFile(script, 'local corruption');
+    expect((await readFile(join(current, 'sha256.txt'), 'utf8')).trim()).toBe(dual.sha256);
+
+    deps.downloadBytes.mockResolvedValueOnce(Buffer.from('tampered download'));
+    await expect(runProxyUpdate(deps)).rejects.toThrow('SHA-512 mismatch');
+    expect(deps.restartProxy).toHaveBeenCalledOnce();
+    await expect(runProxyUpdate(deps)).resolves.toMatchObject({ status: 'updated' });
+    expect(await readFile(script)).toEqual(bytes);
+    expect(await readlink(current)).toBe(`releases/${dual.sha256}`);
+    await expect(runProxyUpdate(deps)).resolves.toMatchObject({ status: 'up_to_date' });
+    expect(deps.downloadBytes).toHaveBeenCalledTimes(3);
+    expect(deps.restartProxy).toHaveBeenCalledTimes(2);
+  });
+
+  it('rolls back to the prior release if the repaired proxy cannot restart', async () => {
+    const deps = await updater(dual);
+    const previous = Buffer.from('console.log("previous");\n');
+    const baseline = makeSignedManifest(previous);
+    await runProxyUpdate({
+      ...deps,
+      readReleaseParameter: async () => JSON.stringify(baseline),
+      downloadBytes: async () => previous,
+    });
+    await runProxyUpdate(deps);
+    const script = join(deps.stateDir, 'current', 'stack-proxy.mjs');
+    await writeFile(script, 'local corruption');
+    deps.restartProxy.mockRejectedValueOnce(new Error('restart failed'));
+    await expect(runProxyUpdate(deps)).resolves.toMatchObject({ status: 'rolled_back' });
+    expect(await readFile(script)).toEqual(previous);
+  });
+
   it('checks SHA-512 even when an existing v1 install matches the signed SHA-256', async () => {
     const deps = await updater(makeSignedManifest(bytes));
     await runProxyUpdate(deps);
@@ -202,7 +239,7 @@ describe('ML-DSA-87 proxy releases', () => {
     await expect(
       runProxyUpdate({ ...deps, readReleaseParameter: async () => JSON.stringify(dual) })
     ).resolves.toMatchObject({ status: 'up_to_date' });
-    expect(deps.downloadBytes).toHaveBeenCalledOnce();
+    expect(deps.downloadBytes).toHaveBeenCalledTimes(2);
     expect(deps.restartProxy).toHaveBeenCalledOnce();
   });
 });

@@ -202,11 +202,12 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
     ? await readOptionalFile(join(deps.stateDir, currentTarget, 'sha256.txt'))
     : undefined;
   if (currentSha === manifest.sha256) {
-    // A v1 installation of these bytes has never been checked against the signed SHA-512.
-    if (manifest.format === 2) {
+    try {
       verifyProxyReleaseDigests(await readFile(join(currentLink, 'stack-proxy.mjs')), manifest);
+      return { status: 'up_to_date', version: manifest.version, sha256: manifest.sha256 };
+    } catch {
+      // The digest marker can outlive the script. Only a verified download can repair it.
     }
-    return { status: 'up_to_date', version: manifest.version, sha256: manifest.sha256 };
   }
 
   const failedSha = await readOptionalFile(failedFile);
@@ -220,6 +221,9 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
   const stagingDir = join(releasesDir, `.stage-${manifest.sha256}-${process.pid}`);
   const releaseDir = join(releasesDir, manifest.sha256);
   const releaseRelative = `releases/${manifest.sha256}`;
+  const repairing = currentTarget === releaseRelative;
+  const previous = repairing ? await readSymlinkTarget(previousLink) : currentTarget;
+  const rollbackTarget = previous === releaseRelative ? undefined : previous;
   await rm(stagingDir, { recursive: true, force: true });
   await mkdir(stagingDir, { recursive: true, mode: 0o755 });
   try {
@@ -228,31 +232,39 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
     await writeFile(join(stagingDir, 'version.txt'), `${manifest.version}\n`, { mode: 0o644 });
     await writeFile(join(stagingDir, 'sha256.txt'), `${manifest.sha256}\n`, { mode: 0o644 });
     await deps.checkSyntax(scriptPath);
-    if (existsSync(releaseDir)) {
-      await rm(releaseDir, { recursive: true, force: true });
+    if (repairing && existsSync(releaseDir)) {
+      // Never unlink the directory that current points at, even briefly.
+      await rename(join(stagingDir, 'version.txt'), join(releaseDir, 'version.txt'));
+      await rename(join(stagingDir, 'sha256.txt'), join(releaseDir, 'sha256.txt'));
+      await rename(scriptPath, join(releaseDir, 'stack-proxy.mjs'));
+      await rm(stagingDir, { recursive: true, force: true });
+    } else {
+      if (existsSync(releaseDir)) {
+        await rm(releaseDir, { recursive: true, force: true });
+      }
+      await rename(stagingDir, releaseDir);
     }
-    await rename(stagingDir, releaseDir);
   } catch (error) {
     await rm(stagingDir, { recursive: true, force: true }).catch(() => {});
     throw error;
   }
 
   // Live update: swap current, restart only kilo-proxy.service and verify readiness.
-  if (currentTarget) {
-    await atomicSymlink(previousLink, currentTarget);
+  if (!repairing) {
+    if (currentTarget) await atomicSymlink(previousLink, currentTarget);
+    await atomicSymlink(currentLink, releaseRelative);
   }
-  await atomicSymlink(currentLink, releaseRelative);
   const becameReady = await restartAndConfirmReady();
   if (becameReady) {
     await rm(failedFile, { force: true });
-    await pruneOldReleases(deps.stateDir, [releaseRelative, currentTarget]);
+    await pruneOldReleases(deps.stateDir, [releaseRelative, rollbackTarget]);
     return { status: 'updated', version: manifest.version, sha256: manifest.sha256 };
   }
 
   // Automatic rollback to previous release (or baked image if there was no previous override).
   await writeFile(failedFile, `${manifest.sha256}\n`, { mode: 0o644 });
-  if (currentTarget) {
-    await atomicSymlink(currentLink, currentTarget);
+  if (rollbackTarget) {
+    await atomicSymlink(currentLink, rollbackTarget);
   } else {
     await rm(currentLink, { force: true });
   }

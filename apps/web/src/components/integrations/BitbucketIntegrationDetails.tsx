@@ -9,6 +9,10 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useTRPC } from '@/lib/trpc/utils';
+import {
+  accountQueryRetryDelay,
+  retryTransientAccountQuery,
+} from '@/components/profile/account-query-retry';
 import { BitbucketConnectSetup } from './BitbucketConnectSetup';
 import { BitbucketConnectedManagement } from './BitbucketConnectedManagement';
 import { resolveConnectionErrorMessage } from './connection-error-message';
@@ -100,7 +104,14 @@ export function BitbucketIntegrationDetails({
 }: BitbucketIntegrationDetailsProps) {
   const trpc = useTRPC();
   const statusQuery = useQuery(
-    trpc.organizations.bitbucket.getStatus.queryOptions({ organizationId })
+    trpc.organizations.bitbucket.getStatus.queryOptions(
+      { organizationId },
+      {
+        trpc: { context: { skipBatch: true } },
+        retry: retryTransientAccountQuery,
+        retryDelay: accountQueryRetryDelay,
+      }
+    )
   );
 
   let details;

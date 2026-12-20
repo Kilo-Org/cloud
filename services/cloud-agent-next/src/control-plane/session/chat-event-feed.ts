@@ -1,4 +1,5 @@
 import { asc, gt } from 'drizzle-orm';
+import { z } from 'zod';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { serializedJsonByteLength } from '../../callbacks/queue-payload.js';
 import { projectKilocodeEventForDisplay } from '../../shared/tool-display-projection.js';
@@ -28,7 +29,8 @@ export const CHAT_EVENT_MAX_WAITERS = 8;
 export const CHAT_EVENT_DELTA_COALESCE_MS = PART_TEXT_FLUSH_MS;
 export const CHAT_EVENT_EPOCH_KEY = 'chat_event_feed_epoch';
 
-export type ChatFeedStatus = 'idle' | 'running' | 'needs_input';
+export const chatFeedStatusSchema = z.enum(['idle', 'running', 'needs_input']);
+export type ChatFeedStatus = z.infer<typeof chatFeedStatusSchema>;
 /**
  * An opaque cursor. `prunedThrough` is the watermark the cursor was issued against, so a later
  * prune that crosses it is distinguishable from retained durable rows below the watermark.
@@ -38,12 +40,13 @@ export type ChatFeedCursor = {
   prunedThrough: number;
   epoch: string;
 };
-export type ChatEventItem = {
-  entityId: string | null;
-  type: string;
-  timestamp: string;
-  data: unknown;
-};
+export const chatEventItemSchema = z.strictObject({
+  entityId: z.string().nullable(),
+  type: z.string(),
+  timestamp: z.string(),
+  data: z.unknown(),
+});
+export type ChatEventItem = z.infer<typeof chatEventItemSchema>;
 export type ChatEventPage = {
   type: 'page';
   items: ChatEventItem[];

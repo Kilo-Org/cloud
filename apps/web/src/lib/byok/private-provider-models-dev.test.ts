@@ -14,11 +14,14 @@ import {
 } from './private-provider-form';
 import {
   invalidateModelsDevCanonicalIdIndexCache,
+  invalidateModelsDevCatalogCache,
   invalidateModelsDevProviderSummariesCache,
   listModelsDevProvidersForPrivateProvider,
+  loadModelsDevCatalogForPrivateProvider,
   loadModelsDevProvidersForPrivateProvider,
   MODELS_DEV_CANONICAL_ID_INDEX_CACHE_MAX_ENTRIES,
   MODELS_DEV_CANONICAL_ID_INDEX_CACHE_TTL_MS,
+  MODELS_DEV_CATALOG_CACHE_TTL_MS,
   MODELS_DEV_PROVIDER_SUMMARIES_CACHE_MAX_ENTRIES,
   MODELS_DEV_PROVIDER_SUMMARIES_CACHE_TTL_MS,
   proposeByokPrivateProviderFromModelsDev,
@@ -1007,6 +1010,119 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
     expect(
       definition.models.find(model => model.internal_id === 'global.anthropic.claude-sonnet-5')?.id
     ).toBe('anthropic/claude-sonnet-5');
+  });
+});
+
+describe('loadModelsDevCatalogForPrivateProvider', () => {
+  beforeEach(() => {
+    invalidateModelsDevCatalogCache();
+    invalidateModelsDevCanonicalIdIndexCache();
+  });
+
+  function countingCatalog(reads: { count: number }) {
+    return {
+      ...CATALOG,
+      get openrouter() {
+        reads.count += 1;
+        return CATALOG.openrouter;
+      },
+    };
+  }
+
+  test('caches the parsed catalog so repeated proposals reuse the canonical ID index', async () => {
+    const reads = { count: 0 };
+    const loadCatalog = jest.fn(async () => countingCatalog(reads));
+    const firstCatalog = await loadModelsDevCatalogForPrivateProvider(loadCatalog);
+    const secondCatalog = await loadModelsDevCatalogForPrivateProvider(loadCatalog);
+
+    expect(secondCatalog).toBe(firstCatalog);
+    expect(loadCatalog).toHaveBeenCalledTimes(1);
+
+    const first = await proposeByokPrivateProviderFromModelsDev(
+      firstCatalog,
+      'anthropic',
+      noCatalogIds
+    );
+    const second = await proposeByokPrivateProviderFromModelsDev(
+      secondCatalog,
+      'anthropic',
+      noCatalogIds
+    );
+    expect(reads.count).toBe(1);
+    expect(second).toEqual(first);
+  });
+
+  test('coalesces concurrent loads', async () => {
+    let resolveCatalog!: (value: ModelsDevCatalog) => void;
+    const loadCatalog = jest.fn(
+      () =>
+        new Promise<ModelsDevCatalog>(resolve => {
+          resolveCatalog = resolve;
+        })
+    );
+    const first = loadModelsDevCatalogForPrivateProvider(loadCatalog);
+    const second = loadModelsDevCatalogForPrivateProvider(loadCatalog);
+    expect(loadCatalog).toHaveBeenCalledTimes(1);
+
+    const catalog = countingCatalog({ count: 0 });
+    resolveCatalog(catalog);
+    await expect(first).resolves.toBe(catalog);
+    await expect(second).resolves.toBe(catalog);
+  });
+
+  test('does not cache rejected loads', async () => {
+    const loadCatalog = jest
+      .fn<() => Promise<ModelsDevCatalog>>()
+      .mockRejectedValueOnce(new Error('catalog unavailable'))
+      .mockResolvedValueOnce(CATALOG);
+
+    await expect(loadModelsDevCatalogForPrivateProvider(loadCatalog)).rejects.toThrow(
+      'catalog unavailable'
+    );
+    await expect(loadModelsDevCatalogForPrivateProvider(loadCatalog)).resolves.toBe(CATALOG);
+    expect(loadCatalog).toHaveBeenCalledTimes(2);
+  });
+
+  test('expires the cached catalog after the TTL', async () => {
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      const loadCatalog = jest.fn(async () => ({ ...CATALOG }));
+      const first = await loadModelsDevCatalogForPrivateProvider(loadCatalog);
+      expect(await loadModelsDevCatalogForPrivateProvider(loadCatalog)).toBe(first);
+      expect(loadCatalog).toHaveBeenCalledTimes(1);
+
+      now.mockReturnValue(1_000_000 + MODELS_DEV_CATALOG_CACHE_TTL_MS + 1);
+      const second = await loadModelsDevCatalogForPrivateProvider(loadCatalog);
+      expect(second).not.toBe(first);
+      expect(loadCatalog).toHaveBeenCalledTimes(2);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  test('invalidation drops the cached catalog and prevents an in-flight load from repopulating it', async () => {
+    let resolveOld!: (value: ModelsDevCatalog) => void;
+    const oldLoad = new Promise<ModelsDevCatalog>(resolve => {
+      resolveOld = resolve;
+    });
+    const freshCatalog = { ...CATALOG };
+    const loadCatalog = jest
+      .fn<() => Promise<ModelsDevCatalog>>()
+      .mockReturnValueOnce(oldLoad)
+      .mockResolvedValue(freshCatalog);
+
+    const pending = loadModelsDevCatalogForPrivateProvider(loadCatalog);
+    invalidateModelsDevCatalogCache();
+    resolveOld(CATALOG);
+
+    await expect(pending).resolves.toBe(CATALOG);
+    await expect(loadModelsDevCatalogForPrivateProvider(loadCatalog)).resolves.toBe(freshCatalog);
+    expect(loadCatalog).toHaveBeenCalledTimes(2);
+
+    invalidateModelsDevCatalogCache();
+    const reloaded = await loadModelsDevCatalogForPrivateProvider(loadCatalog);
+    expect(reloaded).toBe(freshCatalog);
+    expect(loadCatalog).toHaveBeenCalledTimes(3);
   });
 });
 

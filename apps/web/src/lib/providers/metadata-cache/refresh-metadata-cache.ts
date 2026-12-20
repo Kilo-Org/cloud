@@ -30,6 +30,7 @@ import { openRouterProviderModelsSource } from '@/lib/providers/openrouter/fetch
 import { modelsDevCatalogSource } from '@/lib/providers/direct-byok/models-dev';
 import {
   invalidateModelsDevCanonicalIdIndexCache,
+  invalidateModelsDevCatalogCache,
   invalidateModelsDevProviderSummariesCache,
 } from '@/lib/byok/private-provider-models-dev';
 import { directByokMetadataSources } from '@/lib/providers/direct-byok/sync-direct-byok';
@@ -129,6 +130,7 @@ async function refreshSource(
       },
     });
   if (source.url === modelsDevCatalogSource.url) {
+    invalidateModelsDevCatalogCache();
     invalidateModelsDevProviderSummariesCache();
     invalidateModelsDevCanonicalIdIndexCache();
   }

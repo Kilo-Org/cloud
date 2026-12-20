@@ -147,7 +147,7 @@ async function fixture() {
     return { digest, fetchCalls, boundaryQueries };
   };
 
-  return { db, insertNativeMessage, read };
+  return { db, insertNativeMessage, read, recorded, sqlite };
 }
 
 const entityIdsIn = (query: RecordedQuery): string[] =>
@@ -391,6 +391,50 @@ describe('readTurnDigest', () => {
       'agent: early answer',
       'agent: kept answer',
     ]);
+  });
+
+  it('uses the message partial index without a TEMP B-TREE for turn digest reads', async () => {
+    const { insertNativeMessage, read, recorded, sqlite } = await fixture();
+    insertNativeMessage({
+      messageId: 'msg_a1',
+      role: 'assistant',
+      text: 'answer',
+      created: 11,
+      parentID: 'msg_missing',
+    });
+    insertNativeMessage({
+      messageId: 'msg_boundary',
+      role: 'user',
+      text: 'next turn',
+      created: 20,
+    });
+
+    const plansFor = (statement: RecordedQuery) =>
+      sqlite
+        .prepare(`EXPLAIN QUERY PLAN ${statement.sql}`)
+        .all(...statement.params)
+        .map(row => String((row as { detail: unknown }).detail));
+
+    for (const laterMessageIds of [[], ['msg_boundary']]) {
+      recorded.length = 0;
+      read({ messageId: 'msg_missing', prompt: 'turn start', laterMessageIds });
+      const turnStart = recorded.find(entry => /\border by\b.*\bid\b.*\basc\b/i.test(entry.sql));
+      const answers = recorded.filter(entry => /\border by\b.*\bid\b.*\bdesc\b/i.test(entry.sql));
+      expect(turnStart).toBeDefined();
+      expect(answers).toHaveLength(1);
+      for (const statement of [turnStart!, ...answers]) {
+        expect(statement.sql).toContain(`"entity_id" >= 'message/'`);
+        expect(statement.sql).toContain(`"entity_id" < 'message0'`);
+        const plan = plansFor(statement);
+        expect(plan.length).toBeGreaterThan(0);
+        expect(
+          plan.some(detail => detail.includes('USING INDEX idx_events_messages_session_id'))
+        ).toBe(true);
+        expect(plan.some(detail => detail.includes('TEMP B-TREE'))).toBe(false);
+        expect(plan.some(detail => detail.includes('events_entity_id_unique'))).toBe(false);
+        expect(plan.some(detail => detail === 'SCAN events')).toBe(false);
+      }
+    }
   });
 
   it('keeps the settled batch answer path when the turn has no stored answers', async () => {

@@ -50,27 +50,26 @@ export function readKilo2MessagesPage(
   input: Input,
   source: Kilo2MessagesPage['source']
 ): Kilo2MessagesPage {
-  const { db, sessionId, rootKiloSessionId, kiloSessionId } = input;
+  const { db, storage, sessionId, rootKiloSessionId, kiloSessionId } = input;
   const ownership = { sessionId, rootKiloSessionId, kiloSessionId };
   const cursor = resolveHistoryCursor(input.cursor, ownership);
   if (source.session.id !== kiloSessionId)
     throw new Error('Conversation source belongs to another session');
   // Keep malformed payloads a read failure instead of silently dropping the row
-  // the partial index excludes.
-  const malformed = db
-    .select({ id: events.id })
-    .from(events)
-    .where(
-      and(
-        eq(events.session_id, sessionId),
-        sql`${events.stream_event_type} = 'kilocode'`,
-        sql`${events.entity_id} >= 'message/'`,
-        sql`${events.entity_id} < 'message0'`,
-        sql`json_valid(${events.payload}) = 0`
-      )
-    )
-    .limit(1)
-    .get();
+  // the partial index excludes. Pin the malformed-message index so the broader
+  // message/turn-digest index cannot displace it.
+  const [malformed] = [
+    ...storage.sql.exec<{ id: number }>(
+      `SELECT "events"."id" FROM "events" INDEXED BY idx_events_malformed_messages
+       WHERE "events"."session_id" = ?
+         AND "events"."stream_event_type" = 'kilocode'
+         AND "events"."entity_id" >= 'message/'
+         AND "events"."entity_id" < 'message0'
+         AND json_valid("events"."payload") = 0
+       LIMIT 1`,
+      sessionId
+    ),
+  ];
   if (malformed !== undefined) throw new Error('malformed JSON');
   const createdAt = sql<number>`json_extract(${events.payload}, '$.properties.message.time.created')`;
   const messageId = sql<string>`json_extract(${events.payload}, '$.properties.message.id')`;

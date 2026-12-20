@@ -211,7 +211,7 @@ it('fails the page read when a stored message payload is malformed', async () =>
   expect(() => readPage({ limit: 1, toolDisplay: 'full' })).toThrow('malformed JSON');
 });
 
-it('seeks the malformed-message index instead of scanning message rows', async () => {
+it('pins the malformed-message index instead of letting the message index serve the probe', async () => {
   const { insertMessage, readPage, recorded, sqlite } = await fixture();
   insertMessage({ id: 'msg_001', created: 1, type: 'user', mutationCursor: 1 });
   readPage({ limit: 1, toolDisplay: 'full' });
@@ -229,6 +229,7 @@ it('seeks the malformed-message index instead of scanning message rows', async (
   expect(plan).not.toContain('events_entity_id_unique');
   expect(plan).not.toContain('idx_events_type');
   expect(plan).not.toContain('idx_events_kilo2_messages');
+  expect(plan).not.toContain('idx_events_messages_session_id');
   expect(plan).not.toMatch(/USE TEMP B-TREE FOR ORDER BY/i);
 });
 

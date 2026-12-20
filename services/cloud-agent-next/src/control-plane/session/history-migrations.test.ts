@@ -50,6 +50,7 @@ const snapshots = [
   '0010',
   '0011',
   '0012',
+  '0013',
 ].map(version =>
   snapshotSchema.parse(
     JSON.parse(
@@ -70,7 +71,7 @@ describe('restored history migration bundle', () => {
     const baseline = snapshots[0];
     for (let index = 1; index < snapshots.length; index += 1)
       expect(snapshots[index].prevId).toBe(snapshots[index - 1].id);
-    expect(snapshots.at(-3)?.prevId).toBe('ccca5a73-b369-4993-8b81-c47d308fa91b');
+    expect(snapshots.at(-4)?.prevId).toBe('ccca5a73-b369-4993-8b81-c47d308fa91b');
     // Only the history migrations (0003–0005) must preserve the original message schema.
     for (const snapshot of snapshots.slice(2, 5)) {
       expect(snapshot.tables.control_plane_messages).toEqual(
@@ -133,6 +134,7 @@ describe('restored history migration bundle', () => {
       '0010_events_kilocode_removals_index',
       '0011_events_kilo2_messages_index',
       '0012_events_prunable_mutation_cursor_index',
+      '0013_events_messages_session_id_index',
     ]);
     expect(Object.keys(migrations.migrations)).toEqual([
       'm0000',
@@ -148,6 +150,7 @@ describe('restored history migration bundle', () => {
       'm0010',
       'm0011',
       'm0012',
+      'm0013',
     ]);
     expect(migrations.migrations.m0003).toContain('UPDATE `events` SET `mutation_cursor` = `id`');
     expect(migrations.migrations.m0003).toContain('coalesce(max(`mutation_cursor`), 0)');
@@ -335,6 +338,38 @@ CREATE INDEX \`${malformedName}\` ON \`events\` (\`session_id\`) WHERE ${malform
     } finally {
       sqlite.close();
     }
+  });
+
+  it('indexes message/ event rows by session and id through one partial index', () => {
+    const name = 'idx_events_messages_session_id';
+    const expectedColumns = ['session_id', 'id'];
+    const expectedWhere = `"events"."entity_id" >= 'message/' AND "events"."entity_id" < 'message0'`;
+
+    const table = getTableConfig(events);
+    const index = table.indexes.find(candidate => candidate.config.name === name);
+    expect(index).toBeDefined();
+    if (index === undefined) throw new Error(`Missing ${name} index`);
+    expect(index.config.unique).toBe(false);
+    expect(index.config.columns.map(column => unqualifyEvents(renderIndexColumn(column)))).toEqual(
+      expectedColumns
+    );
+    const where = index.config.where;
+    expect(where).toBeDefined();
+    if (where === undefined) throw new Error(`Missing ${name} predicate`);
+    expect(unqualifyEvents(sqliteDialect.sqlToQuery(where).sql)).toBe(
+      unqualifyEvents(expectedWhere)
+    );
+
+    const final = snapshots.at(-1);
+    expect(final?.tables.events.indexes[name]).toEqual({
+      name,
+      columns: expectedColumns,
+      isUnique: false,
+      where: expectedWhere,
+    });
+    expect(migrations.migrations.m0013.trim()).toBe(
+      `CREATE INDEX \`${name}\` ON \`events\` (\`session_id\`,\`id\`) WHERE ${expectedWhere};`
+    );
   });
 
   it('builds the v2 messages index without parsing malformed kilocode payloads', () => {

@@ -10,6 +10,10 @@ import {
   dispatchQueuedBouncerUsageEvents,
 } from '@kilocode/web-shared/lib/bouncer/dispatch-usage-event-outbox';
 import { deliverUsageEventWireBody } from '@kilocode/web-shared/lib/bouncer/client';
+import {
+  dispatchDurableOutboxRow,
+  type DurableOutboxConfig,
+} from '@kilocode/web-shared/lib/bouncer/outbox-dispatch';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { bouncer_usage_event_outbox } from '@kilocode/db/schema';
@@ -119,5 +123,68 @@ describe('bouncer usage-event outbox delivery', () => {
 
     expect(summary.delivered).toBe(1);
     expect((await rowFor(requestId))?.status).toBe('delivered');
+  });
+});
+
+describe('shared durable outbox dispatch', () => {
+  it('fails a claimed row terminally on a permanent transport failure without retrying it', async () => {
+    const row = {
+      id: '00000000-0000-4000-8000-000000000001',
+      user_id: 'user-1',
+      status: 'sending',
+      attempts: 0,
+      claimed_at: '2026-01-01T00:00:00.000Z',
+      payload: { requestId: 'req-1' },
+    };
+    const failedInputs: Array<{ id: string; claimedAt: string; error?: string | null }> = [];
+    let retryCalls = 0;
+    let deliveredCalls = 0;
+    const markFailed = async (
+      _database: unknown,
+      input: { id: string; claimedAt: string; error?: string | null }
+    ) => {
+      failedInputs.push(input);
+      return { ...row, status: 'failed' };
+    };
+    const markRetry = async () => {
+      retryCalls += 1;
+      return null;
+    };
+    const markDelivered = async () => {
+      deliveredCalls += 1;
+      return null;
+    };
+    const config: DurableOutboxConfig<typeof row, typeof row.payload> = {
+      operations: {
+        reclaimStale: async () => [],
+        claimDue: async () => [],
+        markDelivered,
+        markFailed,
+        markRetry,
+        deleteClaimed: async () => false,
+        purgeExpired: async () => ({ deliveredPurged: 0, failedPurged: 0 }),
+      },
+      parsePayload: () => row.payload,
+      deliver: async () => ({
+        delivered: false,
+        permanent: true,
+        status: null,
+        error: 'bouncer_not_configured',
+      }),
+      eventName: 'usage-event',
+      logFields: () => ({}),
+      logWarning: () => {},
+      logError: () => {},
+      logRetryFailure: () => {},
+    };
+
+    const outcome = await dispatchDurableOutboxRow(row, 'cron', config, new Map());
+
+    expect(outcome).toBe('failed');
+    expect(failedInputs).toEqual([
+      { id: row.id, claimedAt: row.claimed_at, error: 'bouncer_not_configured' },
+    ]);
+    expect(retryCalls).toBe(0);
+    expect(deliveredCalls).toBe(0);
   });
 });

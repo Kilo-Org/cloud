@@ -36,6 +36,15 @@ function makeChatRequest(
   };
 }
 
+function makeGenerateContentRequest(
+  fields: Record<string, unknown> = {}
+): Extract<GatewayRequest, { kind: 'generate_content' }> {
+  return {
+    kind: 'generate_content',
+    body: { model: MODEL, contents: [], ...fields },
+  };
+}
+
 describe('removePaidServerFeatures', () => {
   let warn: jest.SpiedFunction<typeof console.warn>;
 
@@ -175,4 +184,78 @@ describe('removePaidServerFeatures', () => {
       }
     );
   });
+
+  it.each(['googleSearch', 'codeExecution', 'urlContext', 'googleMaps', 'googleSearchRetrieval'])(
+    'removes key-based Gemini server tool %s and deletes empty tools and toolConfig',
+    serverTool => {
+      const request = makeGenerateContentRequest({
+        tools: [{ [serverTool]: {} }],
+        toolConfig: { functionCallingConfig: { mode: 'AUTO' } },
+      });
+
+      expect(requestsPaidServerFeatures(request)).toBe(true);
+      removePaidServerFeatures(makeProvider(), MODEL, request, 'user-1');
+
+      expect(request.body).not.toHaveProperty('tools');
+      expect(request.body).not.toHaveProperty('toolConfig');
+      expect(warn).toHaveBeenCalledWith(
+        '[applyProviderSpecificLogic] Removed paid server features from free or BYOK request',
+        {
+          userId: 'user-1',
+          model: MODEL,
+          requestKind: 'generate_content',
+          removedPluginCount: 0,
+          removedToolCount: 1,
+        }
+      );
+    }
+  );
+
+  it('keeps functionDeclarations when mixed with a Gemini server tool', () => {
+    const declarations = [{ name: 'lookup', parameters: { type: 'object' } }];
+    const request = makeGenerateContentRequest({
+      tools: [{ functionDeclarations: declarations, googleSearch: {} }, { urlContext: {} }],
+      toolConfig: { functionCallingConfig: { mode: 'AUTO' } },
+    });
+
+    expect(requestsPaidServerFeatures(request)).toBe(true);
+    removePaidServerFeatures(makeProvider(), MODEL, request, 'user-1');
+
+    expect(request.body.tools).toEqual([{ functionDeclarations: declarations }]);
+    expect(request.body.toolConfig).toEqual({ functionCallingConfig: { mode: 'AUTO' } });
+  });
+
+  it('keeps functionDeclarations-only Gemini tools without logging', () => {
+    const tools = [{ functionDeclarations: [{ name: 'lookup', parameters: { type: 'object' } }] }];
+    const request = makeGenerateContentRequest({ tools });
+
+    expect(requestsPaidServerFeatures(request)).toBe(false);
+    removePaidServerFeatures(makeProvider(), MODEL, request, 'user-1');
+
+    expect(request.body.tools).toEqual(tools);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it.each([{}, { search_context_size: 'high', user_location: { type: 'approximate' } }])(
+    'removes web_search_options %j and logs the removal',
+    webSearchOptions => {
+      const request = makeChatRequest({ web_search_options: webSearchOptions });
+
+      expect(requestsPaidServerFeatures(request)).toBe(true);
+      removePaidServerFeatures(makeProvider(), MODEL, request, 'user-1');
+
+      expect(request.body).not.toHaveProperty('web_search_options');
+      expect(warn).toHaveBeenCalledWith(
+        '[applyProviderSpecificLogic] Removed paid server features from free or BYOK request',
+        {
+          userId: 'user-1',
+          model: MODEL,
+          requestKind: 'chat_completions',
+          removedPluginCount: 0,
+          removedToolCount: 0,
+          removedWebSearchOptions: true,
+        }
+      );
+    }
+  );
 });

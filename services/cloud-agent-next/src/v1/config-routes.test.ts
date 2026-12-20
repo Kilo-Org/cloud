@@ -62,8 +62,11 @@ vi.mock('./idempotency.js', async importOriginal => ({
   claimIdempotency: (...args: unknown[]) => claimIdempotency(...args),
 }));
 
-const { assertAwsNetworkSecretEnrollment, environmentHandlers: rawEnvironmentHandlers } =
-  await import('./environments.js');
+const {
+  assertAwsNetworkSecretEnrollment,
+  environmentHandlers: rawEnvironmentHandlers,
+  requireEnvironmentAccess,
+} = await import('./environments.js');
 const { profileHandlers: rawProfileHandlers } = await import('./profiles.js');
 const { claimIdempotency: claimIdempotencyActual } =
   await vi.importActual<typeof IdempotencyModule>('./idempotency.js');
@@ -356,13 +359,8 @@ describe('POST /v1/environments', () => {
 });
 
 describe('environment reads and writes', () => {
-  it('refuses another owner before it reads the environment', async () => {
-    profile.readEnvironmentReference.mockResolvedValue({
-      environmentId: environmentResponse.id,
-      owner: { type: 'organization', id: '00000000-0000-4000-8000-00000000000b' },
-      configurationRevision: 2,
-      repository: { platform: 'github', repoFullName: 'o/r' },
-    });
+  it('returns 404 when the environment is missing or owned by someone else', async () => {
+    profile.getEnvironment.mockRejectedValue(notFoundError());
     const error = await failure(
       environmentHandlers['GET /v1/environments/:id'](
         context(`https://x.test/v1/environments/${environmentResponse.id}`, {
@@ -371,7 +369,72 @@ describe('environment reads and writes', () => {
       )
     );
     expect(error.status).toBe(404);
+    expect(error.message).toBe('No such environment');
+    expect(profile.readEnvironmentReference).not.toHaveBeenCalled();
     expect(access).not.toHaveBeenCalled();
+  });
+
+  it('runs organization membership concurrently with the environment read using separate clients', async () => {
+    const accessDb = { select: vi.fn(), transaction: vi.fn() };
+    const environmentDb = { select: vi.fn(), transaction: vi.fn() };
+    getPgDb.mockReset();
+    getPgDb.mockReturnValueOnce(accessDb).mockReturnValueOnce(environmentDb);
+    const accessGate = deferred<'manage'>();
+    const environmentGate = deferred<typeof environmentResponse>();
+    access.mockReturnValue(accessGate.promise);
+    profile.getEnvironment.mockReturnValue(environmentGate.promise);
+    const pending = environmentHandlers['GET /v1/environments/:id'](
+      context(
+        `https://x.test/v1/environments/${environmentResponse.id}`,
+        { id: environmentResponse.id },
+        organization
+      )
+    );
+    expect(access).toHaveBeenCalledTimes(1);
+    expect(profile.getEnvironment).toHaveBeenCalledTimes(1);
+    expect(profile.readEnvironmentReference).not.toHaveBeenCalled();
+    expect(getPgDb).toHaveBeenCalledTimes(2);
+    accessGate.resolve('manage');
+    environmentGate.resolve(environmentResponse);
+    const response = await pending;
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(environmentResponse);
+    expect(access).toHaveBeenCalledWith(
+      accessDb,
+      { type: 'organization', id: organization.principal.orgId },
+      'user-1'
+    );
+    expect(profile.getEnvironment).toHaveBeenCalledWith(environmentDb, environmentResponse.id, {
+      type: 'organization',
+      id: organization.principal.orgId,
+    });
+  });
+
+  it('hides an organization environment when membership is absent', async () => {
+    access.mockResolvedValue('none');
+    profile.getEnvironment.mockResolvedValue(environmentResponse);
+    const error = await failure(
+      environmentHandlers['GET /v1/environments/:id'](
+        context(
+          `https://x.test/v1/environments/${environmentResponse.id}`,
+          { id: environmentResponse.id },
+          organization
+        )
+      )
+    );
+    expect(error.status).toBe(404);
+  });
+
+  it('hides a draft environment with 404', async () => {
+    profile.getEnvironment.mockResolvedValue({ ...environmentResponse, isDraft: true });
+    const error = await failure(
+      environmentHandlers['GET /v1/environments/:id'](
+        context(`https://x.test/v1/environments/${environmentResponse.id}`, {
+          id: environmentResponse.id,
+        })
+      )
+    );
+    expect(error.status).toBe(404);
   });
 
   it('returns secret key names without secret values', async () => {
@@ -488,6 +551,93 @@ describe('environment reads and writes', () => {
       })
     );
     expect(response.status).toBe(200);
+  });
+});
+
+describe('requireEnvironmentAccess', () => {
+  const env = {} as never;
+  const organizationReference = {
+    environmentId: environmentResponse.id,
+    owner: { type: 'organization' as const, id: organization.principal.orgId! },
+    configurationRevision: 2,
+    repository: { platform: 'github' as const, repoFullName: 'o/r' },
+  };
+
+  it('runs organization reference and membership reads concurrently with separate clients', async () => {
+    const referenceDb = { select: vi.fn(), transaction: vi.fn() };
+    const accessDb = { select: vi.fn(), transaction: vi.fn() };
+    getPgDb.mockReset();
+    getPgDb.mockReturnValueOnce(referenceDb).mockReturnValueOnce(accessDb);
+    const referenceGate = deferred<typeof organizationReference>();
+    const accessGate = deferred<'manage'>();
+    profile.readEnvironmentReference.mockReturnValue(referenceGate.promise);
+    access.mockReturnValue(accessGate.promise);
+    const pending = requireEnvironmentAccess(env, organization, environmentResponse.id, 'manage');
+    expect(profile.readEnvironmentReference).toHaveBeenCalledTimes(1);
+    expect(access).toHaveBeenCalledTimes(1);
+    expect(getPgDb).toHaveBeenCalledTimes(2);
+    referenceGate.resolve(organizationReference);
+    accessGate.resolve('manage');
+    await expect(pending).resolves.toEqual(organizationReference);
+    expect(profile.readEnvironmentReference).toHaveBeenCalledWith(
+      referenceDb,
+      environmentResponse.id
+    );
+    expect(access).toHaveBeenCalledWith(
+      accessDb,
+      { type: 'organization', id: organization.principal.orgId },
+      'user-1'
+    );
+  });
+
+  it('does not query organization membership for personal owners', async () => {
+    const reference = {
+      environmentId: environmentResponse.id,
+      owner: { type: 'user' as const, id: 'user-1' },
+      configurationRevision: 2,
+      repository: { platform: 'github' as const, repoFullName: 'o/r' },
+    };
+    profile.readEnvironmentReference.mockResolvedValue(reference);
+    await expect(
+      requireEnvironmentAccess(env, personal, environmentResponse.id, 'manage')
+    ).resolves.toEqual(reference);
+    expect(access).not.toHaveBeenCalled();
+  });
+
+  it('rejects a non-UUID id before any database call', async () => {
+    const error = await failure(requireEnvironmentAccess(env, organization, 'not-a-uuid', 'read'));
+    expect(error.status).toBe(404);
+    expect(getPgDb).not.toHaveBeenCalled();
+    expect(profile.readEnvironmentReference).not.toHaveBeenCalled();
+    expect(access).not.toHaveBeenCalled();
+  });
+
+  it('hides missing or foreign environments and role refusals in order', async () => {
+    profile.readEnvironmentReference.mockResolvedValue(null);
+    access.mockResolvedValue('none');
+    let error = await failure(
+      requireEnvironmentAccess(env, organization, environmentResponse.id, 'manage')
+    );
+    expect(error.status).toBe(404);
+    expect(error.code).toBe('not_found');
+
+    profile.readEnvironmentReference.mockResolvedValue(organizationReference);
+    access.mockResolvedValue('read');
+    error = await failure(
+      requireEnvironmentAccess(env, organization, environmentResponse.id, 'manage')
+    );
+    expect(error.status).toBe(403);
+    expect(error.code).toBe('insufficient_role');
+
+    profile.readEnvironmentReference.mockResolvedValue({
+      ...organizationReference,
+      owner: { type: 'organization', id: '00000000-0000-4000-8000-00000000000b' },
+    });
+    access.mockResolvedValue('manage');
+    error = await failure(
+      requireEnvironmentAccess(env, organization, environmentResponse.id, 'manage')
+    );
+    expect(error.status).toBe(404);
   });
 });
 
@@ -816,6 +966,45 @@ describe('idempotent configuration creates', () => {
     expect(profile.createEnvironment).not.toHaveBeenCalled();
   });
 
+  it('skips the existence lookup for a newly admitted environment claim', async () => {
+    const complete = vi.fn().mockResolvedValue(undefined);
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: environmentResponse.id,
+      isNew: true,
+      complete,
+      fail: vi.fn(),
+    });
+    profile.readEnvironmentReference.mockResolvedValue({
+      environmentId: environmentResponse.id,
+      owner: { type: 'user', id: 'user-1' },
+      configurationRevision: 2,
+      repository: { platform: 'github', repoFullName: 'o/r' },
+    });
+    profile.createEnvironment.mockResolvedValue({ id: environmentResponse.id });
+    const response = await environmentHandlers['POST /v1/environments'](
+      context(
+        'https://x.test/v1/environments',
+        {},
+        personal,
+        createBody,
+        {},
+        {
+          'idempotency-key': 'k1',
+        }
+      )
+    );
+    expect(response.status).toBe(201);
+    expect(response.headers.get('location')).toBe(`/v1/environments/${environmentResponse.id}`);
+    expect(profile.readEnvironmentReference).not.toHaveBeenCalled();
+    expect(profile.createEnvironment).toHaveBeenCalledTimes(1);
+    expect(complete).toHaveBeenCalledWith({
+      status: 201,
+      body: { id: environmentResponse.id },
+      resourceId: environmentResponse.id,
+    });
+  });
+
   it('replays a created profile with its Location', async () => {
     access.mockResolvedValue('manage');
     claimIdempotency.mockResolvedValue({
@@ -1109,6 +1298,8 @@ describe('configuration id validation', () => {
     );
     expect(error.status).toBe(404);
     expect(profile.readEnvironmentReference).not.toHaveBeenCalled();
+    expect(profile.getEnvironment).not.toHaveBeenCalled();
+    expect(access).not.toHaveBeenCalled();
   });
 
   it('refuses a non-UUID profile id before the database', async () => {

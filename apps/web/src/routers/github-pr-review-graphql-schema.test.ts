@@ -8,7 +8,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { buildClientSchema, parse, validate } from 'graphql';
+import { buildClientSchema, parse, validate, type GraphQLObjectType } from 'graphql';
 
 import { describe, test, expect } from '@jest/globals';
 
@@ -43,6 +43,14 @@ describe('github-pr-review-router GraphQL documents', () => {
       expect(errors).toEqual([]);
     }
   );
+
+  test('bundled schema includes PR stack fields from @octokit/graphql-schema 16', () => {
+    const pullRequest = githubSchema.getType('PullRequest');
+    expect(pullRequest).toBeDefined();
+    const fields = (pullRequest as GraphQLObjectType).getFields();
+    expect(fields.stack).toBeDefined();
+    expect(fields.stackEntry).toBeDefined();
+  });
 
   test('validate() flags a deliberately broken document (teeth guard)', () => {
     // Reference a field that does not exist on the GitHub `Repository` type

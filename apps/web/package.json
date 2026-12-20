@@ -189,7 +189,7 @@
     "@chromatic-com/playwright": "1.1.1",
     "@jest/globals": "30.3.0",
     "@kilocode/worker-uts-auth": "workspace:*",
-    "@octokit/graphql-schema": "15.26.1",
+    "@octokit/graphql-schema": "16.0.0",
     "@playwright/test": "1.65.0",
     "@swc/jest": "0.2.39",
     "@tailwindcss/postcss": "4.2.4",

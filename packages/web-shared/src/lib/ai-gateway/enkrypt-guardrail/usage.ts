@@ -122,6 +122,17 @@ function buildUsageWrite(usageRecord: EnkryptUsageRecord): {
  */
 export async function recordEnkryptUsage(usageRecord: EnkryptUsageRecord): Promise<void> {
   const { usageWrite, guardrail } = buildUsageWrite(usageRecord);
+  await recordUsageWrite(usageWrite, guardrail);
+}
+
+/**
+ * Records one already-built write through the single-write path, keeping its id and occurredAt
+ * so a retry or a batch fallback remains idempotent on the writer.
+ */
+async function recordUsageWrite(
+  usageWrite: EnkryptUsageWriteInput,
+  guardrail: EnkryptGuardrailDirection
+): Promise<void> {
   const outcome = await enqueueWithinRequestLifetime(
     () => enqueueEnkryptUsage(usageWrite),
     usageWrite.id
@@ -160,14 +171,18 @@ export async function recordEnkryptUsageBatch(usageRecords: EnkryptUsageRecord[]
 async function recordEnkryptUsageBatchChunk(usageRecords: EnkryptUsageRecord[]): Promise<void> {
   const built = usageRecords.map(buildUsageWrite);
   const usageWrites = built.map(each => each.usageWrite);
+  const recordSingles = () =>
+    Promise.all(built.map(({ usageWrite, guardrail }) => recordUsageWrite(usageWrite, guardrail)));
   const outcome = await enqueueWithinRequestLifetime(
     () => enqueueEnkryptUsageBatch(usageWrites),
     usageWrites[0].id
   );
   if (outcome.kind === 'accepted') return;
-  if (outcome.kind === 'unavailable' && outcome.reason === 'http_400') {
-    // An ingress deployed before batches rejected the body without enqueueing anything.
-    await Promise.all(usageRecords.map(record => recordEnkryptUsage(record)));
+  if (isPreBatchIngressRejection(outcome)) {
+    // An ingress deployed before batches rejected the body without enqueueing anything; an older
+    // ingress's 8 KiB body cap answers 413, and the existing ids keep any ambiguous retry
+    // idempotent on the writer.
+    await recordSingles();
     return;
   }
   if (outcome.kind !== 'not_sent' && !NOTHING_SENT_REASONS.has(outcome.reason)) {
@@ -184,7 +199,7 @@ async function recordEnkryptUsageBatchChunk(usageRecords: EnkryptUsageRecord[]):
     if (handoff === 'recorded') return;
     if (handoff === 'http_400') {
       // A primary-region writer deployed before batches rejected the body without writing.
-      await Promise.all(usageRecords.map(record => recordEnkryptUsage(record)));
+      await recordSingles();
       return;
     }
   }
@@ -208,6 +223,17 @@ const NOTHING_SENT_REASONS: ReadonlySet<string> = new Set([
   'publisher_not_configured',
   'registration_failed',
 ]);
+
+/**
+ * A body rejected before enqueue by an ingress deployed before batches: 400 for the unknown batch
+ * shape, or 413 from its old 8,192-byte cap. Neither queued anything, so single writes are safe.
+ */
+function isPreBatchIngressRejection(outcome: PublicationOutcome): boolean {
+  return (
+    outcome.kind === 'unavailable' &&
+    (outcome.reason === 'http_400' || outcome.reason === 'http_413')
+  );
+}
 
 /** Without a request lifetime the publication would not be kept alive, so it is never started. */
 async function enqueueWithinRequestLifetime(
@@ -512,6 +538,61 @@ export async function recordEnkryptUsageLocally(
 
 type LookupRow<K extends string> = { key: K; id: number };
 
+type OrganizationUsageResult = NonNullable<
+  Awaited<ReturnType<typeof recordOrganizationConsumption>>['organizationUsage']
+>;
+
+/**
+ * Canonicalizes a wire ISO timestamp and a PostgreSQL timestamptz value to the same six-digit
+ * UTC representation, so a batch's conflict key matches the returned row exactly.
+ */
+function canonicalUsageTimestamp(value: string | Date): string {
+  if (value instanceof Date) return `${value.toISOString().slice(0, 23)}000Z`;
+  const match =
+    /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|[+-]\d{2}(?::?\d{2})?)$/i.exec(
+      value
+    );
+  if (!match) return value;
+  const [, year, month, day, hour, minute, second, fraction, zone] = match;
+  const zoneMatch = /^([+-])(\d{2})(?::?(\d{2}))?$/.exec(zone);
+  const offsetMinutes = zoneMatch
+    ? (zoneMatch[1] === '-' ? -1 : 1) * (Number(zoneMatch[2]) * 60 + Number(zoneMatch[3] ?? '0'))
+    : 0;
+  let epochMs = Date.UTC(+year, +month - 1, +day, +hour, +minute, +second) - offsetMinutes * 60_000;
+  if (Number.isNaN(epochMs)) return value;
+  let micros = Number((fraction ?? '').padEnd(6, '0').slice(0, 6));
+  if (fraction && fraction.length > 6 && fraction[6] >= '5') {
+    micros += 1;
+    if (micros === 1_000_000) {
+      micros = 0;
+      epochMs += 1_000;
+    }
+  }
+  return `${new Date(epochMs).toISOString().slice(0, 19)}.${String(micros).padStart(6, '0')}Z`;
+}
+
+function usageConflictKey(id: string, createdAt: string | Date): string {
+  return `${id.toLowerCase()}\0${canonicalUsageTimestamp(createdAt)}`;
+}
+
+/**
+ * Combines the results of several debits for one organization: a crossing alert is never lost by
+ * a later non-crossing debit, and the latest auto-top-up snapshot wins.
+ */
+function mergeOrganizationUsage(
+  previous: OrganizationUsageResult,
+  next: OrganizationUsageResult
+): OrganizationUsageResult {
+  const crossing = previous.crossedMinimumBalance ? previous : next;
+  const autoTopUpOrganization = next.autoTopUpOrganization ?? previous.autoTopUpOrganization;
+  return {
+    crossedMinimumBalance: previous.crossedMinimumBalance || next.crossedMinimumBalance,
+    recipients: crossing.recipients,
+    minimumBalanceMicrodollars: crossing.minimumBalanceMicrodollars,
+    ...(autoTopUpOrganization ? { autoTopUpOrganization } : {}),
+  };
+}
+
 /**
  * Resolves the ids of a set of dictionary values, inserting the missing values in sorted order.
  * A concurrent insert waits on the unique index, so reading the missing values again finds them.
@@ -699,15 +780,20 @@ export async function recordEnkryptUsageBatchLocally(
       .insert(enkrypt_usage_v2)
       .values(rows)
       .onConflictDoNothing({ target: [enkrypt_usage_v2.id, enkrypt_usage_v2.created_at] })
-      .returning({ id: enkrypt_usage_v2.id });
+      .returning({
+        id: enkrypt_usage_v2.id,
+        createdAt: enkrypt_usage_v2.created_at,
+      });
     const insertedCounts = new Map<string, number>();
     for (const row of inserted) {
-      insertedCounts.set(row.id, (insertedCounts.get(row.id) ?? 0) + 1);
+      const key = usageConflictKey(row.id, row.createdAt);
+      insertedCounts.set(key, (insertedCounts.get(key) ?? 0) + 1);
     }
     const statuses = rows.map(row => {
-      const remaining = insertedCounts.get(row.id) ?? 0;
+      const key = usageConflictKey(row.id, row.created_at);
+      const remaining = insertedCounts.get(key) ?? 0;
       if (remaining === 0) return 'duplicate' as const;
-      insertedCounts.set(row.id, remaining - 1);
+      insertedCounts.set(key, remaining - 1);
       return 'recorded' as const;
     });
 
@@ -738,11 +824,16 @@ export async function recordEnkryptUsageBatchLocally(
       }
     });
 
-    const organizationUsages = new Map<
-      string,
-      NonNullable<Awaited<ReturnType<typeof recordOrganizationConsumption>>['organizationUsage']>
-    >();
-    for (const debit of debits.values()) {
+    const organizationUsages = new Map<string, OrganizationUsageResult>();
+    // Lock rows in a deterministic (organization, user) order so concurrent multi-pair batches
+    // cannot deadlock, and merge per-organization results so no debit's alert is overwritten.
+    const sortedDebits = [...debits.values()].sort((a, b) => {
+      if (a.organizationId !== b.organizationId)
+        return a.organizationId < b.organizationId ? -1 : 1;
+      if (a.kiloUserId !== b.kiloUserId) return a.kiloUserId < b.kiloUserId ? -1 : 1;
+      return 0;
+    });
+    for (const debit of sortedDebits) {
       const consumption = await recordOrganizationConsumption(tx, {
         organizationId: debit.organizationId,
         kiloUserId: debit.kiloUserId,
@@ -751,9 +842,14 @@ export async function recordEnkryptUsageBatchLocally(
         source: 'enkrypt-guardrail',
         sourceId: debit.sourceId,
       });
-      if (consumption.organizationUsage) {
-        organizationUsages.set(debit.organizationId, consumption.organizationUsage);
-      }
+      if (!consumption.organizationUsage) continue;
+      const previous = organizationUsages.get(debit.organizationId);
+      organizationUsages.set(
+        debit.organizationId,
+        previous
+          ? mergeOrganizationUsage(previous, consumption.organizationUsage)
+          : consumption.organizationUsage
+      );
     }
     return { statuses, organizationUsages };
   });

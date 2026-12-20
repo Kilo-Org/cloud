@@ -336,12 +336,15 @@ describe('recordEnkryptUsage region routing', () => {
     await recordEnkryptUsageBatch([first, second]);
 
     expect(mockFetch).toHaveBeenCalledTimes(3);
-    expect(
-      EnkryptUsageBatchWriteSchema.safeParse(readJsonBody(mockFetch.mock.calls[0][1]?.body)).success
-    ).toBe(true);
-    for (const [, init] of mockFetch.mock.calls.slice(1)) {
-      expect(EnkryptUsageWriteSchema.safeParse(readJsonBody(init?.body)).success).toBe(true);
-    }
+    const batch = EnkryptUsageBatchWriteSchema.parse(
+      readJsonBody(mockFetch.mock.calls[0][1]?.body)
+    );
+    const singles = mockFetch.mock.calls
+      .slice(1)
+      .map(([, init]) => EnkryptUsageWriteSchema.parse(readJsonBody(init?.body)));
+    expect(singles.map(({ id, occurredAt }) => ({ id, occurredAt }))).toEqual(
+      batch.records.map(({ id, occurredAt }) => ({ id, occurredAt }))
+    );
     expect(await enkryptLedgerRows(first.organizationId)).toEqual([]);
   });
 

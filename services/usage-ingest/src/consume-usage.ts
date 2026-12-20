@@ -192,9 +192,24 @@ function recordQueuedUsage(
   return recordEnkryptUsage(usage.record, { url: writer.enkrypt, ...config });
 }
 
+type UnavailableUsageWrite = Extract<EnkryptUsageWriteOutcome, { kind: 'unavailable' }>;
+
+/**
+ * Ranks a single-write failure so a later stronger overload or admission signal is not hidden by
+ * an earlier generic error.
+ */
+function unavailableUsagePriority(outcome: UnavailableUsageWrite): number {
+  const status = outcome.reason === 'http_error' ? outcome.status : undefined;
+  if (status === 503 || (status === 429 && !outcome.classOnly)) return 2;
+  if (outcome.admissionReason !== undefined) return 1;
+  return 0;
+}
+
 /**
  * A writer deployed before batches rejects a batch body with 400 before writing anything, so the
  * queue consumer can replay those records as single writes without duplicating any ledger row.
+ * The replay writes one record at a time so it never exceeds the two-slot writer admission, and
+ * aggregates every result so the strongest unavailability signal determines the message's retry.
  */
 async function recordEnkryptUsageBatchWithFallback(
   records: EnkryptUsageWrite[],
@@ -204,12 +219,19 @@ async function recordEnkryptUsageBatchWithFallback(
   if (outcome.kind !== 'unavailable' || outcome.reason !== 'http_error' || outcome.status !== 400) {
     return outcome;
   }
-  const results = await Promise.all(records.map(record => recordEnkryptUsage(record, config)));
   const responses: EnkryptUsageWriteResponse[] = [];
-  for (const result of results) {
-    if (result.kind === 'unavailable') return result;
+  let failure: UnavailableUsageWrite | undefined;
+  for (const record of records) {
+    const result = await recordEnkryptUsage(record, config);
+    if (result.kind === 'unavailable') {
+      if (!failure || unavailableUsagePriority(result) > unavailableUsagePriority(failure)) {
+        failure = result;
+      }
+      continue;
+    }
     responses.push(result.result);
   }
+  if (failure) return failure;
   return {
     kind: responses.every(response => response.status === 'duplicate') ? 'duplicate' : 'recorded',
     result: { results: responses },

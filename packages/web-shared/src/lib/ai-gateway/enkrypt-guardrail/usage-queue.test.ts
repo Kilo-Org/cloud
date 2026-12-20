@@ -306,26 +306,31 @@ describe('recordEnkryptUsageBatch through the usage queue', () => {
     expect(droppedLogs()).toEqual([]);
   });
 
-  it('falls back to single writes when an older ingress rejects the batch with 400', async () => {
-    enableQueue();
-    mockFetch.mockImplementation(async (_url, init) => {
-      const body = readJsonBody(init?.body);
-      return new Response(null, {
-        status: typeof body === 'object' && body !== null && 'records' in body ? 400 : 202,
+  it.each([400, 413])(
+    'falls back to single writes with the batch ids when an older ingress rejects the batch with %s',
+    async status => {
+      enableQueue();
+      mockFetch.mockImplementation(async (_url, init) => {
+        const body = readJsonBody(init?.body);
+        return new Response(null, {
+          status: typeof body === 'object' && body !== null && 'records' in body ? status : 202,
+        });
       });
-    });
-    const first = await enkryptUsageRecordForNewOrganization();
-    const second = { ...first, microdollarUsageId: crypto.randomUUID() };
+      const first = await enkryptUsageRecordForNewOrganization();
+      const second = { ...first, microdollarUsageId: crypto.randomUUID() };
 
-    await recordEnkryptUsageBatch([first, second]);
+      await recordEnkryptUsageBatch([first, second]);
 
-    expect(mockFetch).toHaveBeenCalledTimes(3);
-    const bodies = publishedBodies();
-    expect(EnkryptUsageBatchWriteSchema.safeParse(bodies[0]).success).toBe(true);
-    expect(EnkryptUsageWriteSchema.safeParse(bodies[1]).success).toBe(true);
-    expect(EnkryptUsageWriteSchema.safeParse(bodies[2]).success).toBe(true);
-    expect(await enkryptLedgerRows(first.organizationId)).toEqual([]);
-  });
+      expect(mockFetch).toHaveBeenCalledTimes(3);
+      const bodies = publishedBodies();
+      const batch = EnkryptUsageBatchWriteSchema.parse(bodies[0]);
+      const singles = bodies.slice(1).map(body => EnkryptUsageWriteSchema.parse(body));
+      expect(singles.map(({ id, occurredAt }) => ({ id, occurredAt }))).toEqual(
+        batch.records.map(({ id, occurredAt }) => ({ id, occurredAt }))
+      );
+      expect(await enkryptLedgerRows(first.organizationId)).toEqual([]);
+    }
+  );
 
   it.each(regions)(
     'drops a batch without fallback writes after a non-400 queue failure in %s',

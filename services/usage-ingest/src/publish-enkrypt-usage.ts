@@ -8,8 +8,6 @@ import type { Env } from './publish-usage';
 import { handlePublishTaggedUsage, type TaggedUsageIngress } from './publish-tagged-usage';
 import { flatRecordRejectionDetails } from './rejection-diagnostics';
 
-/** An Enkrypt record is a few hundred bytes, so its envelope stays far below the queue limit. */
-export const MAX_ENKRYPT_USAGE_BYTES = 8_192;
 /** A bounded batch of 32 records also stays below the queue message limit. */
 export const MAX_ENKRYPT_USAGE_BATCH_BYTES = 65_536;
 

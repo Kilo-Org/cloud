@@ -1373,6 +1373,103 @@ describe('tagged Enkrypt usage messages', () => {
     ]);
   });
 
+  it('replays batch fallback singles sequentially and prefers a later overload signal', async () => {
+    const { fetch, processingLogs } = setup();
+    const second = {
+      ...enkryptRecord,
+      id: '5c6d7e8f-9012-4a3b-8c4d-5e6f7a8b9c0d',
+      microdollarUsageId: '6d7e8f90-1234-4b5c-9d6e-7f8a9b0c1d2e',
+    };
+    const third = {
+      ...enkryptRecord,
+      id: '7e8f9012-3456-4c5d-8e9f-0a1b2c3d4e5f',
+      microdollarUsageId: '8f901234-5678-4d5e-9f0a-1b2c3d4e5f60',
+    };
+    let active = 0;
+    let maxActive = 0;
+    let singleCalls = 0;
+    fetch.mockImplementation(async (_url, init) => {
+      if (typeof init?.body !== 'string') throw new Error('expected a JSON request body');
+      const body = JSON.parse(init.body) as { records?: unknown; id?: string };
+      if (body.records !== undefined) return new Response(null, { status: 400 });
+      singleCalls += 1;
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise(resolve => setTimeout(resolve, 1));
+      active -= 1;
+      if (singleCalls === 1) return new Response(null, { status: 500 });
+      if (singleCalls === 2) return new Response(null, { status: 503 });
+      return Response.json({ status: 'recorded', usageId: body.id });
+    });
+    const msg = message({
+      kind: 'enkrypt_usage_batch',
+      v: 1,
+      record: { records: [enkryptRecord, second, third] },
+    });
+
+    await expect(worker.queue(batch([msg]), env)).rejects.toThrow(
+      'Usage writer overloaded (HTTP 429/503)'
+    );
+
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(maxActive).toBe(1);
+    expect(msg.ack).not.toHaveBeenCalled();
+    expect(msg.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
+    expect(outcomes(processingLogs)).toEqual([
+      expect.objectContaining({
+        outcome: 'unavailable',
+        reason: 'http_error',
+        queue_action: 'retry',
+        writer_status: 503,
+        invocation_failure: 'writer_overloaded',
+        usage_kind: 'enkrypt_usage_batch',
+      }),
+    ]);
+  });
+
+  it('prefers a fallback single admission rejection over an earlier generic failure', async () => {
+    const { fetch, processingLogs } = setup();
+    const second = {
+      ...enkryptRecord,
+      id: '5c6d7e8f-9012-4a3b-8c4d-5e6f7a8b9c0d',
+      microdollarUsageId: '6d7e8f90-1234-4b5c-9d6e-7f8a9b0c1d2e',
+    };
+    let singleCalls = 0;
+    fetch.mockImplementation(async (_url, init) => {
+      if (typeof init?.body !== 'string') throw new Error('expected a JSON request body');
+      const body = JSON.parse(init.body) as { records?: unknown; id?: string };
+      if (body.records !== undefined) return new Response(null, { status: 400 });
+      singleCalls += 1;
+      if (singleCalls === 1) return new Response(null, { status: 500 });
+      return Response.json(
+        { error: 'Usage writer overloaded', reason: 'queue_limit' },
+        { status: 429, headers: { 'x-usage-class-limit': 'non_llm' } }
+      );
+    });
+    const msg = message({
+      kind: 'enkrypt_usage_batch',
+      v: 1,
+      record: { records: [enkryptRecord, second] },
+    });
+
+    await worker.queue(batch([msg]), env);
+
+    expect(msg.ack).not.toHaveBeenCalled();
+    expect(msg.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 1 });
+    expect(outcomes(processingLogs)).toEqual([
+      expect.objectContaining({
+        outcome: 'unavailable',
+        reason: 'http_error',
+        queue_action: 'retry',
+        retry_class: 'admission',
+        admission_reason: 'queue_limit',
+        writer_status: 429,
+        usage_kind: 'enkrypt_usage_batch',
+      }),
+    ]);
+    expect(outcomes(processingLogs)[0]).not.toHaveProperty('invocation_failure');
+  });
+
   it('conservatively retries a batch whose response does not echo every record id', async () => {
     const { fetch, processingLogs } = setup();
     fetch.mockResolvedValue(

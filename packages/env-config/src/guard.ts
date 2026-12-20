@@ -50,8 +50,8 @@ const HARD_SECRET_KEY_SUFFIXES = [
 /** Key suffixes that are often secrets, unless explicitly public (`NEXT_PUBLIC_*`, `allowPublicName`, etc.). */
 const AMBIGUOUS_KEY_SUFFIXES = ['_API_KEY', '_TOKEN', '_CREDENTIAL', '_CREDENTIALS'] as const;
 
-const KMS_KEY_ARN =
-  /^arn:aws:kms:[a-z]{2}(?:-[a-z]+)+-\d:\d{12}:key\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const PROXY_KMS_KEY_ARN =
+  /^arn:aws:kms:us-east-1:\d{12}:key\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
 const KNOWN_PUBLIC_KEY_PREFIXES = ['NEXT_PUBLIC_', 'EXPO_PUBLIC_', 'VITE_'] as const;
 
@@ -343,7 +343,7 @@ function checkKeyName(
       name === 'PROXY_SIGNING_KEY' &&
       allowPublicName !== undefined &&
       productionValue !== undefined &&
-      KMS_KEY_ARN.test(productionValue);
+      PROXY_KMS_KEY_ARN.test(productionValue);
     // Check hard secret suffixes before public prefixes (e.g. NEXT_PUBLIC_FOO_SECRET is refused).
     if (!isProxySigningKeyArn && !KNOWN_PUBLIC_KEY_SUFFIXES.some(suffix => name.endsWith(suffix))) {
       const hardMatch = HARD_SECRET_KEY_SUFFIXES.find(suffix => name.endsWith(suffix));

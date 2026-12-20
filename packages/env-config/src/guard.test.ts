@@ -140,9 +140,10 @@ vars:
 
   it.each([
     ['arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012', true],
+    ['arn:aws:kms:us-invalid-1:123456789012:key/12345678-1234-1234-1234-123456789012', false],
     ['opaque-signing-material', false],
   ])(
-    'allows the annotated proxy signing variable only for a KMS key ARN (%s)',
+    'allows the annotated proxy signing variable only for a us-east-1 KMS key ARN (%s)',
     (value, allowed) => {
       const dir = writeFiles({
         'env.yaml': `

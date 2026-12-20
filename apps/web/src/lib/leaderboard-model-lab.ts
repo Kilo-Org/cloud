@@ -203,8 +203,7 @@ function labOf(model: string | null): ModelLab | null {
     .slice(0, -1)
     .flatMap(segment => segment.split('.'));
   for (const segment of segments) {
-    const vendorLab = VENDOR_LABS[segment];
-    if (vendorLab) return vendorLab;
+    if (Object.hasOwn(VENDOR_LABS, segment)) return VENDOR_LABS[segment];
   }
   return null;
 }

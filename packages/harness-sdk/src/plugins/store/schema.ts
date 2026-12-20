@@ -1,4 +1,5 @@
 import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { EFFORTS } from '../../core/model.js';
 
 /**
  * What a store holds. Two tables, no nesting and no join on the read path.
@@ -29,7 +30,7 @@ const sessions = sqliteTable('sessions', {
   system: text('system').notNull(),
   model: text('model').notNull(),
   effort: text('effort', {
-    enum: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+    enum: EFFORTS,
   }),
   maxTokens: integer('max_tokens'),
   prompted: integer('prompted'),

@@ -298,7 +298,9 @@ describe('bot attachment uploads against the pending-upload ledger', () => {
     expect(rows.filter(row => row.status === 'pending')).toHaveLength(
       CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT
     );
-    expect(rows.filter(row => row.status === 'released')).toHaveLength(1);
+    // The failed reservation is reaped immediately, freeing its account slot
+    // for the retried attachment instead of holding quota until the reaper.
+    expect(rows.filter(row => row.status === 'reaped')).toHaveLength(1);
     expect(rows.find(row => row.object_key === uploaded?.objectKeys[0])).toEqual({
       object_key: uploaded?.objectKeys[0],
       status: 'pending',

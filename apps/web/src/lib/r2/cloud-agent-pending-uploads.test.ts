@@ -7,6 +7,7 @@ import type {
   linkPendingUploads as LinkPendingUploads,
   purgeUserPendingUploads as PurgeUserPendingUploads,
   reapAbandonedUploads as ReapAbandonedUploads,
+  reapPendingUploads as ReapPendingUploads,
   releasePendingUploads as ReleasePendingUploads,
   releaseUnadmittedUploads as ReleaseUnadmittedUploads,
   updatePendingUploadByteSize as UpdatePendingUploadByteSize,
@@ -58,6 +59,7 @@ let updatePendingUploadByteSize: typeof UpdatePendingUploadByteSize;
 let linkPendingUploads: typeof LinkPendingUploads;
 let purgeUserPendingUploads: typeof PurgeUserPendingUploads;
 let reapAbandonedUploads: typeof ReapAbandonedUploads;
+let reapPendingUploads: typeof ReapPendingUploads;
 let releasePendingUploads: typeof ReleasePendingUploads;
 let releaseUnadmittedUploads: typeof ReleaseUnadmittedUploads;
 
@@ -106,6 +108,7 @@ describe('cloud-agent pending-upload ledger', () => {
     linkPendingUploads = pendingUploadsModule.linkPendingUploads;
     purgeUserPendingUploads = pendingUploadsModule.purgeUserPendingUploads;
     reapAbandonedUploads = pendingUploadsModule.reapAbandonedUploads;
+    reapPendingUploads = pendingUploadsModule.reapPendingUploads;
     releasePendingUploads = pendingUploadsModule.releasePendingUploads;
     releaseUnadmittedUploads = pendingUploadsModule.releaseUnadmittedUploads;
   });
@@ -946,6 +949,83 @@ describe('cloud-agent pending-upload ledger', () => {
     expect(statusesAtDelete).toEqual(['released']);
   });
 
+  it('keeps a failed reservation released while its delete runs and after the delete fails', async () => {
+    const kiloUserId = `ca-user-${crypto.randomUUID()}`;
+    const future = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    const messageUuid = crypto.randomUUID();
+    const attachmentId = crypto.randomUUID();
+    const objectKey = buildObjectKey(kiloUserId, messageUuid, attachmentId);
+    const rowId = await insertPendingRow({
+      kiloUserId,
+      messageUuid,
+      attachmentId,
+      expiresAt: future,
+    });
+    await db.insert(cloud_agent_pending_uploads).values(
+      Array.from({ length: CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT - 1 }, () => {
+        const rowMessage = crypto.randomUUID();
+        const rowAttachment = crypto.randomUUID();
+        return {
+          id: crypto.randomUUID(),
+          kilo_user_id: kiloUserId,
+          object_key: buildObjectKey(kiloUserId, rowMessage, rowAttachment),
+          message_uuid: rowMessage,
+          attachment_id: rowAttachment,
+          byte_size: 1,
+          status: 'pending' as const,
+          expires_at: future,
+        };
+      })
+    );
+
+    const hold = Promise.withResolvers<unknown>();
+    mockSend.mockImplementationOnce(() => hold.promise);
+    const reaping = reapPendingUploads(kiloUserId, [objectKey]);
+
+    const deadline = Date.now() + 5_000;
+    while (mockSend.mock.calls.length === 0 && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(
+      (
+        await db
+          .select({ status: cloud_agent_pending_uploads.status })
+          .from(cloud_agent_pending_uploads)
+          .where(eq(cloud_agent_pending_uploads.id, rowId))
+      )[0]?.status
+    ).toBe('released');
+
+    // The row still holds its per-account slot while the delete is in flight,
+    // so no admission can consume it and end up over the ceiling on failure.
+    const freshMessage = crypto.randomUUID();
+    const freshAttachment = crypto.randomUUID();
+    await expect(
+      admit({
+        kiloUserId,
+        messageUuid: freshMessage,
+        attachmentId: freshAttachment,
+        objectKey: buildObjectKey(kiloUserId, freshMessage, freshAttachment),
+        byteSize: 1,
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: `Maximum ${CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT} uploads allowed per account`,
+    });
+
+    hold.reject(new Error('R2 unavailable'));
+    await reaping;
+
+    expect(
+      (
+        await db
+          .select({ status: cloud_agent_pending_uploads.status })
+          .from(cloud_agent_pending_uploads)
+          .where(eq(cloud_agent_pending_uploads.id, rowId))
+      )[0]?.status
+    ).toBe('released');
+  });
+
   it('leaves a released row released when its object delete fails so the reaper retries it', async () => {
     const kiloUserId = `ca-user-${crypto.randomUUID()}`;
     const messageUuid = crypto.randomUUID();
@@ -1363,7 +1443,7 @@ describe('cloud-agent pending-upload ledger', () => {
     ).toEqual([{ id: row, status: 'reaped' }]);
   });
 
-  it('does not count a released row against the per-message or per-account ceiling', async () => {
+  it('counts a released row against the per-account ceiling but not the per-message ceiling', async () => {
     mockSend.mockResolvedValue({});
 
     // Per message: fill the file-count bound, release one, admit one more.
@@ -1400,24 +1480,34 @@ describe('cloud-agent pending-upload ledger', () => {
       })
     ).resolves.toBeDefined();
 
-    // Per account: fill the bound across distinct messages, release one row,
-    // and a fresh message's first admit must fit.
+    // Per account: fill the bound across distinct messages with one released
+    // row. A fresh message's admit and a same-attachment retry both count the
+    // released row until the reaper marks it reaped.
     const accountUserId = `ca-user-${crypto.randomUUID()}`;
+    const future = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    const past = new Date(Date.now() - 60_000).toISOString();
     const releasedMessage = crypto.randomUUID();
     const releasedAttachmentId = crypto.randomUUID();
     const releasedKey = buildObjectKey(accountUserId, releasedMessage, releasedAttachmentId);
-    for (let i = 0; i < CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT; i++) {
-      const rowMessage = i === 0 ? releasedMessage : crypto.randomUUID();
-      const rowAttachment = i === 0 ? releasedAttachmentId : crypto.randomUUID();
-      await admit({
-        kiloUserId: accountUserId,
-        messageUuid: rowMessage,
-        attachmentId: rowAttachment,
-        objectKey: buildObjectKey(accountUserId, rowMessage, rowAttachment),
-        byteSize: 1,
-      });
-    }
-    await releasePendingUploads(accountUserId, [releasedKey]);
+    const releasedRowId = crypto.randomUUID();
+    const accountRows = Array.from(
+      { length: CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT },
+      (_, i) => {
+        const rowMessage = i === 0 ? releasedMessage : crypto.randomUUID();
+        const rowAttachment = i === 0 ? releasedAttachmentId : crypto.randomUUID();
+        return {
+          id: i === 0 ? releasedRowId : crypto.randomUUID(),
+          kilo_user_id: accountUserId,
+          object_key: buildObjectKey(accountUserId, rowMessage, rowAttachment),
+          message_uuid: rowMessage,
+          attachment_id: rowAttachment,
+          byte_size: 1,
+          status: i === 0 ? ('released' as const) : ('pending' as const),
+          expires_at: future,
+        };
+      }
+    );
+    await db.insert(cloud_agent_pending_uploads).values(accountRows);
 
     const accountMessage = crypto.randomUUID();
     await expect(
@@ -1428,7 +1518,97 @@ describe('cloud-agent pending-upload ledger', () => {
         objectKey: buildObjectKey(accountUserId, accountMessage, crypto.randomUUID()),
         byteSize: 1,
       })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: `Maximum ${CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT} uploads allowed per account`,
+    });
+
+    await expect(
+      admit({
+        kiloUserId: accountUserId,
+        messageUuid: releasedMessage,
+        attachmentId: releasedAttachmentId,
+        objectKey: releasedKey,
+        byteSize: 1,
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: `Maximum ${CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT} uploads allowed per account`,
+    });
+
+    // Reaping the lapsed released row frees the per-account slot.
+    await db
+      .update(cloud_agent_pending_uploads)
+      .set({ expires_at: past })
+      .where(eq(cloud_agent_pending_uploads.id, releasedRowId));
+    expect(await reapAbandonedUploads()).toEqual({ reaped: 1 });
+    await expect(
+      admit({
+        kiloUserId: accountUserId,
+        messageUuid: accountMessage,
+        attachmentId: crypto.randomUUID(),
+        objectKey: buildObjectKey(accountUserId, accountMessage, crypto.randomUUID()),
+        byteSize: 1,
+      })
     ).resolves.toBeDefined();
+  }, 60_000);
+
+  it('batch-refuses uploads past the per-account ceiling while a released row holds quota', async () => {
+    const kiloUserId = `ca-user-${crypto.randomUUID()}`;
+    const future = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    const releasedMessage = crypto.randomUUID();
+    const releasedAttachmentId = crypto.randomUUID();
+    const releasedKey = buildObjectKey(kiloUserId, releasedMessage, releasedAttachmentId);
+    const accountRows = Array.from(
+      { length: CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT },
+      (_, i) => {
+        const rowMessage = i === 0 ? releasedMessage : crypto.randomUUID();
+        const rowAttachment = i === 0 ? releasedAttachmentId : crypto.randomUUID();
+        return {
+          id: crypto.randomUUID(),
+          kilo_user_id: kiloUserId,
+          object_key: buildObjectKey(kiloUserId, rowMessage, rowAttachment),
+          message_uuid: rowMessage,
+          attachment_id: rowAttachment,
+          byte_size: 1,
+          status: i === 0 ? ('released' as const) : ('pending' as const),
+          expires_at: future,
+        };
+      }
+    );
+    await db.insert(cloud_agent_pending_uploads).values(accountRows);
+
+    const freshMessage = crypto.randomUUID();
+    const freshAttachmentId = crypto.randomUUID();
+    const results = await admitPendingUploads([
+      {
+        kiloUserId,
+        messageUuid: releasedMessage,
+        attachmentId: releasedAttachmentId,
+        objectKey: releasedKey,
+        freshObjectKey: buildObjectKey(kiloUserId, releasedMessage, crypto.randomUUID()),
+        byteSize: 1,
+      },
+      {
+        kiloUserId,
+        messageUuid: freshMessage,
+        attachmentId: freshAttachmentId,
+        objectKey: buildObjectKey(kiloUserId, freshMessage, freshAttachmentId),
+        freshObjectKey: buildObjectKey(kiloUserId, freshMessage, crypto.randomUUID()),
+        byteSize: 1,
+      },
+    ]);
+
+    for (const result of results) {
+      expect(result).toMatchObject({ admitted: false });
+      if (!result?.admitted) {
+        expect(result?.error).toBeInstanceOf(TRPCError);
+        expect(result?.error.code).toBe('BAD_REQUEST');
+        expect(result?.error.message).toBe(
+          `Maximum ${CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT} uploads allowed per account`
+        );
+      }
+    }
   }, 60_000);
 
   it('admits a fresh key on a retry presign after a release and keeps the old key on the released row', async () => {
@@ -1779,6 +1959,104 @@ describe('cloud-agent pending-upload ledger', () => {
       { object_key: freshObjectKey, byte_size: 3, status: 'pending' },
     ]);
   });
+
+  it('admits an earlier lost-refresh retry before a later fresh item under the account ceiling', async () => {
+    const kiloUserId = `ca-user-${crypto.randomUUID()}`;
+    const retryMessage = crypto.randomUUID();
+    const retryAttachmentId = crypto.randomUUID();
+    const retryObjectKey = buildObjectKey(kiloUserId, retryMessage, retryAttachmentId);
+    const retryRowId = await insertPendingRow({
+      kiloUserId,
+      messageUuid: retryMessage,
+      attachmentId: retryAttachmentId,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+    const future = new Date(Date.now() + 60_000).toISOString();
+    const fillRows = Array.from({ length: CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT - 2 }, () => {
+      const rowMessage = crypto.randomUUID();
+      const rowAttachment = crypto.randomUUID();
+      return {
+        id: crypto.randomUUID(),
+        kilo_user_id: kiloUserId,
+        object_key: buildObjectKey(kiloUserId, rowMessage, rowAttachment),
+        message_uuid: rowMessage,
+        attachment_id: rowAttachment,
+        byte_size: 1,
+        status: 'pending' as const,
+        expires_at: future,
+      };
+    });
+    await db.insert(cloud_agent_pending_uploads).values(fillRows);
+
+    const retryFreshObjectKey = buildObjectKey(kiloUserId, retryMessage, crypto.randomUUID());
+    const freshMessage = crypto.randomUUID();
+    const freshAttachmentId = crypto.randomUUID();
+    const freshObjectKey = buildObjectKey(kiloUserId, freshMessage, freshAttachmentId);
+    const freshReplacementKey = buildObjectKey(kiloUserId, freshMessage, crypto.randomUUID());
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT id FROM cloud_agent_pending_uploads WHERE id = $1 FOR UPDATE', [
+        retryRowId,
+      ]);
+
+      const admission = admitPendingUploads([
+        {
+          kiloUserId,
+          messageUuid: retryMessage,
+          attachmentId: retryAttachmentId,
+          objectKey: retryObjectKey,
+          freshObjectKey: retryFreshObjectKey,
+          byteSize: 2,
+        },
+        {
+          kiloUserId,
+          messageUuid: freshMessage,
+          attachmentId: freshAttachmentId,
+          objectKey: freshObjectKey,
+          freshObjectKey: freshReplacementKey,
+          byteSize: 3,
+        },
+      ]);
+
+      const deadline = Date.now() + 5_000;
+      let refreshBlocked = false;
+      while (!refreshBlocked && Date.now() < deadline) {
+        const { rows } = await pool.query<{ blocked: boolean }>(
+          `SELECT EXISTS (
+             SELECT 1 FROM pg_stat_activity
+             WHERE datname = current_database()
+               AND wait_event_type = 'Lock'
+               AND query ILIKE '%update "cloud_agent_pending_uploads"%'
+           ) AS blocked`
+        );
+        refreshBlocked = rows[0]?.blocked ?? false;
+        if (!refreshBlocked) await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      expect(refreshBlocked).toBe(true);
+
+      await client.query(
+        `UPDATE cloud_agent_pending_uploads SET status = 'released' WHERE id = $1`,
+        [retryRowId]
+      );
+      await client.query('COMMIT');
+
+      const results = await admission;
+      expect(results[0]).toEqual({ admitted: true, objectKey: retryFreshObjectKey });
+      expect(results[1]).toMatchObject({ admitted: false });
+      if (!results[1]?.admitted) {
+        expect(results[1]?.error).toBeInstanceOf(TRPCError);
+        expect(results[1]?.error.code).toBe('BAD_REQUEST');
+        expect(results[1]?.error.message).toBe(
+          `Maximum ${CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT} uploads allowed per account`
+        );
+      }
+    } finally {
+      await client.query('ROLLBACK').catch(() => undefined);
+      client.release();
+    }
+  }, 30_000);
 
   it('rejects a batch that spans more than one user', async () => {
     const firstUserId = `ca-user-${crypto.randomUUID()}`;

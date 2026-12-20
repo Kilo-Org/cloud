@@ -13,6 +13,7 @@ import {
 import {
   admitPendingUploads,
   linkAttachmentsForDispatch,
+  reapPendingUploads,
   releasePendingUploads,
   releaseUnadmittedUploads,
   updatePendingUploadByteSize,
@@ -468,11 +469,13 @@ export async function extractAndUploadAttachments(
   };
 
   while (admittedSlots.length > 0 || quotaRefused.length > 0) {
-    const failedKeys: { index: number; admittedKey: string }[] = [];
+    const failedBeforeWrite: { index: number; admittedKey: string }[] = [];
+    const failedWrite: { index: number; admittedKey: string }[] = [];
     if (admittedSlots.length > 0) {
       await Promise.all(
         admittedSlots.map(({ index, slot, admittedKey }) =>
           limit(async () => {
+            let writeStarted = false;
             try {
               const data = await readAttachmentBody(slot.attachment, slot.label, options);
 
@@ -484,9 +487,9 @@ export async function extractAndUploadAttachments(
                 });
               }
 
-              await (
-                await getClient()
-              ).send(
+              const client = await getClient();
+              writeStarted = true;
+              await client.send(
                 new PutObjectCommand({
                   Bucket: r2CloudAgentAttachmentsBucketName,
                   Key: admittedKey,
@@ -503,9 +506,11 @@ export async function extractAndUploadAttachments(
                 objectKey: admittedKey,
               };
             } catch (error) {
-              // A row whose write failed holds ceiling budget without an object,
-              // so give it back now instead of waiting for its lease to lapse.
-              failedKeys.push({ index, admittedKey });
+              // Before a PUT starts no object can exist, so the reservation can
+              // be reaped now. Once a PUT has started its outcome is ambiguous:
+              // a late write may still land, so keep the row until its lease
+              // lapses and the reaper retries the delete.
+              (writeStarted ? failedWrite : failedBeforeWrite).push({ index, admittedKey });
               declineSlot(index, slot);
               if (isLedgerRefusal(error)) {
                 console.warn('[KiloBot] Attachment not forwarded:', error.message);
@@ -518,16 +523,23 @@ export async function extractAndUploadAttachments(
       );
     }
 
-    if (failedKeys.length > 0) {
-      failedKeys.sort((left, right) => left.index - right.index);
+    if (failedBeforeWrite.length > 0) {
+      failedBeforeWrite.sort((left, right) => left.index - right.index);
+      await reapFailedPendingUploads(
+        userId,
+        failedBeforeWrite.map(entry => entry.admittedKey)
+      );
+    }
+    if (failedWrite.length > 0) {
+      failedWrite.sort((left, right) => left.index - right.index);
       await discardPendingUploads(
         userId,
-        failedKeys.map(entry => entry.admittedKey)
+        failedWrite.map(entry => entry.admittedKey)
       );
     }
 
     if (quotaRefused.length === 0) break;
-    if (failedKeys.length === 0) {
+    if (failedBeforeWrite.length === 0 && failedWrite.length === 0) {
       // No capacity was freed, so the remaining bound refusals stand.
       for (const { index, slot, error } of quotaRefused) {
         declineSlot(index, slot);
@@ -567,6 +579,15 @@ export async function extractAndUploadAttachments(
 async function discardPendingUploads(kiloUserId: string, objectKeys: string[]): Promise<void> {
   try {
     await releasePendingUploads(kiloUserId, objectKeys);
+  } catch (error) {
+    logAttachmentFailure('discard-bot-attachments', error);
+  }
+}
+
+/** Reap failed reservations immediately so their quota is available again. */
+async function reapFailedPendingUploads(kiloUserId: string, objectKeys: string[]): Promise<void> {
+  try {
+    await reapPendingUploads(kiloUserId, objectKeys);
   } catch (error) {
     logAttachmentFailure('discard-bot-attachments', error);
   }

@@ -23,6 +23,7 @@ jest.mock('@/lib/r2/cloud-agent-pending-uploads', () => ({
   admitPendingUploads: jest.fn(),
   updatePendingUploadByteSize: jest.fn(),
   linkAttachmentsForDispatch: jest.fn(),
+  reapPendingUploads: jest.fn(),
   releasePendingUploads: jest.fn(),
   releaseUnadmittedUploads: jest.fn(),
 }));
@@ -76,6 +77,7 @@ let mockAdmitPendingUploads: jest.Mock<(items: AdmissionItem[]) => Promise<Admis
 let mockUpdatePendingUploadByteSize: jest.Mock<
   (params: { kiloUserId: string; objectKey: string; byteSize: number }) => Promise<void>
 >;
+let mockReapPendingUploads: jest.Mock<(kiloUserId: string, objectKeys: string[]) => Promise<void>>;
 let mockReleasePendingUploads: jest.Mock<
   (kiloUserId: string, objectKeys: string[]) => Promise<void>
 >;
@@ -123,6 +125,9 @@ describe('extractAndUploadAttachments', () => {
     ) as unknown as jest.Mock<
       (params: { kiloUserId: string; objectKey: string; byteSize: number }) => Promise<void>
     >;
+    mockReapPendingUploads = jest.mocked(pendingUploads.reapPendingUploads) as unknown as jest.Mock<
+      (kiloUserId: string, objectKeys: string[]) => Promise<void>
+    >;
     mockReleasePendingUploads = jest.mocked(
       pendingUploads.releasePendingUploads
     ) as unknown as jest.Mock<(kiloUserId: string, objectKeys: string[]) => Promise<void>>;
@@ -140,6 +145,7 @@ describe('extractAndUploadAttachments', () => {
       items.map(item => ({ admitted: true as const, objectKey: item.objectKey }))
     );
     mockUpdatePendingUploadByteSize.mockResolvedValue(undefined);
+    mockReapPendingUploads.mockResolvedValue(undefined);
     mockReleasePendingUploads.mockResolvedValue(undefined);
   });
 
@@ -285,7 +291,7 @@ describe('extractAndUploadAttachments', () => {
     expect(mockAdmitPendingUploads).toHaveBeenCalledTimes(1);
     expect(mockAdmitPendingUploads.mock.calls[0]?.[0]).toHaveLength(2);
     // The body the cap refused gives its reserved capacity straight back.
-    expect(mockReleasePendingUploads).toHaveBeenCalledWith('user-1', [
+    expect(mockReapPendingUploads).toHaveBeenCalledWith('user-1', [
       `user-1/cloud-agent/${MESSAGE_UUID}/${TEXT_ID}.txt`,
     ]);
   });
@@ -313,7 +319,7 @@ describe('extractAndUploadAttachments', () => {
     expect(mockAdmitPendingUploads.mock.calls[0]?.[0]).toEqual([
       expect.objectContaining({ attachmentId: TEXT_ID, byteSize: MAX_SIZE_BYTES }),
     ]);
-    expect(mockReleasePendingUploads).toHaveBeenCalledWith('user-1', [
+    expect(mockReapPendingUploads).toHaveBeenCalledWith('user-1', [
       `user-1/cloud-agent/${MESSAGE_UUID}/${TEXT_ID}.txt`,
     ]);
   });
@@ -344,7 +350,7 @@ describe('extractAndUploadAttachments', () => {
     expect(mockAdmitPendingUploads.mock.calls[0]?.[0]).toEqual([
       expect.objectContaining({ attachmentId: TEXT_ID, byteSize: 4 }),
     ]);
-    expect(mockReleasePendingUploads).toHaveBeenCalledWith('user-1', [
+    expect(mockReapPendingUploads).toHaveBeenCalledWith('user-1', [
       `user-1/cloud-agent/${MESSAGE_UUID}/${TEXT_ID}.txt`,
     ]);
   });
@@ -370,7 +376,7 @@ describe('extractAndUploadAttachments', () => {
     // A resident body is checked against the cap before it is copied.
     expect(result).toEqual({ objectKeys: [], declinedFilenames: ['resident.txt'] });
     expect(mockSend).not.toHaveBeenCalled();
-    expect(mockReleasePendingUploads).toHaveBeenCalledWith('user-1', [
+    expect(mockReapPendingUploads).toHaveBeenCalledWith('user-1', [
       `user-1/cloud-agent/${MESSAGE_UUID}/${TEXT_ID}.txt`,
     ]);
   });
@@ -430,10 +436,12 @@ describe('extractAndUploadAttachments', () => {
     });
     expect(mockSend).toHaveBeenCalledTimes(2);
     expect(mockCaptureException).toHaveBeenCalledTimes(1);
-    // The row of the failed write must not hold ceiling budget for its lease.
+    // A PUT that failed mid-flight may still land, so its row keeps its key
+    // until the presigned-URL window lapses and the reaper retries the delete.
     expect(mockReleasePendingUploads).toHaveBeenCalledWith('user-1', [
       `user-1/cloud-agent/${MESSAGE_UUID}/${IMAGE_ID}.png`,
     ]);
+    expect(mockReapPendingUploads).not.toHaveBeenCalled();
   });
 
   it('labels a dropped file the user did not name instead of its generated key', async () => {
@@ -592,7 +600,7 @@ describe('extractAndUploadAttachments', () => {
     });
     // A bound is an expected answer to the message, not an incident.
     expect(mockCaptureException).not.toHaveBeenCalled();
-    expect(mockReleasePendingUploads).not.toHaveBeenCalled();
+    expect(mockReapPendingUploads).not.toHaveBeenCalled();
   });
 
   it('reports a declined file by name and forwards the rest', async () => {
@@ -735,7 +743,7 @@ describe('extractAndUploadAttachments', () => {
     expect(result).toEqual({ objectKeys: [], declinedFilenames: ['big.txt'] });
     expect(mockSend).not.toHaveBeenCalled();
     expect(mockCaptureException).toHaveBeenCalledTimes(1);
-    expect(mockReleasePendingUploads).toHaveBeenCalledWith('user-1', [
+    expect(mockReapPendingUploads).toHaveBeenCalledWith('user-1', [
       `user-1/cloud-agent/${MESSAGE_UUID}/${TEXT_ID}.txt`,
     ]);
   });
@@ -790,7 +798,7 @@ describe('extractAndUploadAttachments', () => {
     expect(refusedFetch).not.toHaveBeenCalled();
     expect(mockSend).toHaveBeenCalledTimes(1);
     expect(mockCaptureException).not.toHaveBeenCalled();
-    expect(mockReleasePendingUploads).not.toHaveBeenCalled();
+    expect(mockReapPendingUploads).not.toHaveBeenCalled();
   });
 
   it('records the exact size of a streamed body and forwards it', async () => {
@@ -993,11 +1001,12 @@ describe('extractAndUploadAttachments', () => {
       objectKeys: [],
       declinedFilenames: ['first.png', 'second.md'],
     });
-    expect(mockReleasePendingUploads).toHaveBeenCalledTimes(1);
-    expect(mockReleasePendingUploads).toHaveBeenCalledWith('user-1', [
+    expect(mockReapPendingUploads).toHaveBeenCalledTimes(1);
+    expect(mockReapPendingUploads).toHaveBeenCalledWith('user-1', [
       `user-1/cloud-agent/${MESSAGE_UUID}/${IMAGE_ID}.png`,
       `user-1/cloud-agent/${MESSAGE_UUID}/${MARKDOWN_ID}.md`,
     ]);
+    expect(mockReleasePendingUploads).not.toHaveBeenCalled();
     expect(mockSend).not.toHaveBeenCalled();
   });
 
@@ -1053,13 +1062,66 @@ describe('extractAndUploadAttachments', () => {
     expect(mockAdmitPendingUploads.mock.calls[1]?.[0]).toEqual([
       expect.objectContaining({ attachmentId: MARKDOWN_ID }),
     ]);
-    expect(mockReleasePendingUploads).toHaveBeenCalledWith('user-1', [
+    expect(mockReapPendingUploads).toHaveBeenCalledWith('user-1', [
       `user-1/cloud-agent/${MESSAGE_UUID}/${IMAGE_ID}.png`,
     ]);
     expect(mockSend).toHaveBeenCalledTimes(1);
     expect(commandInput(0)).toMatchObject({
       Key: `user-1/cloud-agent/${MESSAGE_UUID}/${MARKDOWN_ID}.md`,
     });
+  });
+
+  it('re-admits a per-message quota refusal after a failed PUT frees a pending slot', async () => {
+    mockRandomUUID
+      .mockReturnValueOnce(MESSAGE_UUID)
+      .mockReturnValueOnce(IMAGE_ID)
+      .mockReturnValueOnce(FRESH_IDS[0])
+      .mockReturnValueOnce(MARKDOWN_ID)
+      .mockReturnValueOnce(FRESH_IDS[1]);
+    mockSend.mockRejectedValueOnce(new Error('put failed'));
+    let admissionPass = 0;
+    mockAdmitPendingUploads.mockImplementation(async items => {
+      admissionPass += 1;
+      if (admissionPass === 1) {
+        return items.map((item, index) =>
+          index === 0
+            ? { admitted: true as const, objectKey: item.objectKey }
+            : {
+                admitted: false as const,
+                error: new TRPCError({
+                  code: 'BAD_REQUEST',
+                  message: 'Maximum 5 attachments allowed per message',
+                }),
+              }
+        );
+      }
+      return items.map(item => ({ admitted: true as const, objectKey: item.objectKey }));
+    });
+
+    const result = await extractAndUploadAttachments(
+      createMessage([
+        createAttachment({ type: 'image', name: 'failed.png', mimeType: 'image/png' }),
+        createAttachment({ type: 'file', name: 'saved.md', mimeType: 'text/plain' }),
+      ]),
+      'user-1'
+    );
+
+    expect(result).toEqual({
+      attachments: { path: MESSAGE_UUID, files: [`${MARKDOWN_ID}.md`] },
+      objectKeys: [`user-1/cloud-agent/${MESSAGE_UUID}/${MARKDOWN_ID}.md`],
+      declinedFilenames: ['failed.png'],
+    });
+    expect(mockAdmitPendingUploads).toHaveBeenCalledTimes(2);
+    expect(mockAdmitPendingUploads.mock.calls[1]?.[0]).toEqual([
+      expect.objectContaining({ attachmentId: MARKDOWN_ID }),
+    ]);
+    // The failed PUT row stays 'released' against the account ceiling, but its
+    // per-message slot is free, so the refused attachment is retried.
+    expect(mockReleasePendingUploads).toHaveBeenCalledWith('user-1', [
+      `user-1/cloud-agent/${MESSAGE_UUID}/${IMAGE_ID}.png`,
+    ]);
+    expect(mockReapPendingUploads).not.toHaveBeenCalled();
+    expect(mockSend).toHaveBeenCalledTimes(2);
   });
 
   it('retries resolving the R2 client after a transient failure instead of poisoning later attachments', async () => {

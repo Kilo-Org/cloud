@@ -42,6 +42,30 @@ export function classifyConnectionConnector(
   return email ? { kind: 'present' } : { kind: 'gone' };
 }
 
+/** The connector columns a projection selects alongside the connector id. */
+export type ProjectedConnectionConnectorColumns = {
+  connector_id: string | null;
+  connector_google_user_email: string | null;
+  connector_blocked_reason: string | null;
+};
+
+/** Classifies a connector from the columns a connection query projected. */
+export function classifyConnectionConnectorColumns(
+  createdBy: string | null | undefined,
+  columns: ProjectedConnectionConnectorColumns
+): ConnectionConnector {
+  return classifyConnectionConnector(
+    createdBy,
+    columns.connector_id == null
+      ? null
+      : {
+          id: columns.connector_id,
+          google_user_email: columns.connector_google_user_email,
+          blocked_reason: columns.connector_blocked_reason,
+        }
+  );
+}
+
 /**
  * Resolves the connector recorded on a connection. It is gone when the lookup
  * yields no account row, when the account is soft-deleted or being deleted, and

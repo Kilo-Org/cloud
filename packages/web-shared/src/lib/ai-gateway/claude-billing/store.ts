@@ -6,7 +6,6 @@ import {
   byok_api_keys,
   claude_billing_connection_grants,
   claude_billing_connections,
-  kilocode_users,
   organization_memberships,
   organizations,
   type ClaudeBillingConnectionRow,
@@ -23,7 +22,7 @@ import {
   type ClaudeBillingOwnerColumns,
 } from './owner';
 import { specificRefusalCodesFor } from './refusal';
-import { classifyConnectionConnector, type ConnectionConnector } from '../connector';
+import { classifyConnectionConnectorColumns, type ConnectionConnector } from '../connector';
 
 export type { ClaudeBillingOwner } from './owner';
 
@@ -336,16 +335,11 @@ export async function getGrantedClaudeBillingConnection(
   const [row] = result.rows;
   if (!row) return null;
   const connector = organizationOwner
-    ? classifyConnectionConnector(
-        row.grant_created_by as string | null,
-        row.connector_id == null
-          ? null
-          : {
-              id: row.connector_id as string,
-              google_user_email: (row.connector_google_user_email as string | null) ?? null,
-              blocked_reason: (row.connector_blocked_reason as string | null) ?? null,
-            }
-      )
+    ? classifyConnectionConnectorColumns(row.grant_created_by as string | null, {
+        connector_id: (row.connector_id as string | null) ?? null,
+        connector_google_user_email: (row.connector_google_user_email as string | null) ?? null,
+        connector_blocked_reason: (row.connector_blocked_reason as string | null) ?? null,
+      })
     : undefined;
   return {
     connection: {

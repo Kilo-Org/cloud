@@ -11,6 +11,20 @@ const SLOW_SEND_MS = 5_000;
 export const MAX_BATCH_SIZE = 100;
 
 /**
+ * Maximum number of concurrent Pipelines sends for one (pipeline, stream) pair. When a
+ * send is in flight, newly scheduled records are coalesced into pending batches instead
+ * of starting additional concurrent downstream writes.
+ */
+export const MAX_IN_FLIGHT_SENDS = 1;
+
+/**
+ * Maximum number of records retained for one (pipeline, stream) pair while a send is in
+ * flight. Additional records are shed so a prolonged Pipelines stall cannot grow isolate
+ * memory without bound.
+ */
+export const MAX_QUEUED_RECORDS = 1000;
+
+/**
  * Error names known to come from the runtime and the platform. Any other name is replaced:
  * a caught error can carry request data in an invented name.
  */
@@ -36,20 +50,43 @@ interface PendingBatch {
   promise: Promise<void>;
 }
 
-const pendingBatches = new WeakMap<StreamPipeline, Map<MetricsStream, PendingBatch>>();
+interface StreamState {
+  inFlight: number;
+  open: PendingBatch | null;
+  queue: PendingBatch[];
+  queuedRecords: number;
+  droppedLogged: boolean;
+}
+
+const streamStates = new WeakMap<StreamPipeline, Map<MetricsStream, StreamState>>();
 
 function logSlowSend(stream: MetricsStream, durationMs: number): void {
   console.warn(JSON.stringify({ event: 'o11y_metrics_export_slow', stream, durationMs }));
+}
+
+function logDropped(stream: MetricsStream): void {
+  console.warn(JSON.stringify({ event: 'o11y_metrics_export_dropped', stream }));
+}
+
+function createBatch(): PendingBatch {
+  let settle!: () => void;
+  const promise = new Promise<void>(resolve => {
+    settle = resolve;
+  });
+  return { records: [], settle, promise };
 }
 
 /**
  * Schedule a Pipelines stream write in the invocation context. Records for the same
  * (pipeline, stream) pair scheduled within one microtask turn are coalesced into a single
  * `send(records)` call with one watchdog timer, and are sent immediately once the batch
- * reaches MAX_BATCH_SIZE. The caller never awaits the send, because a stalled Pipelines
- * stream must not become the caller's latency or error. A send that is still pending at the
- * threshold, finishes slowly, or rejects is logged once with its duration and, for a
- * rejection, its error class. The log carries no session, user or organization identifiers.
+ * reaches MAX_BATCH_SIZE. At most MAX_IN_FLIGHT_SENDS sends run concurrently per pair;
+ * records arriving while saturated coalesce into pending batches (up to MAX_BATCH_SIZE
+ * each) and drain FIFO as sends settle, shedding records beyond MAX_QUEUED_RECORDS. The
+ * caller never awaits the send, because a stalled Pipelines stream must not become the
+ * caller's latency or error. A send that is still pending at the threshold, finishes
+ * slowly, or rejects is logged once with its duration and, for a rejection, its error
+ * class. The log carries no session, user or organization identifiers.
  */
 export function scheduleStreamSend<RecordType>(
   pipeline: { send(records: RecordType[]): Promise<unknown> },
@@ -58,39 +95,100 @@ export function scheduleStreamSend<RecordType>(
   waitUntil: (promise: Promise<unknown>) => void
 ): void {
   const sender: StreamPipeline = pipeline;
-  let streams = pendingBatches.get(sender);
+  let streams = streamStates.get(sender);
   if (!streams) {
     streams = new Map();
-    pendingBatches.set(sender, streams);
+    streamStates.set(sender, streams);
   }
 
-  let batch = streams.get(stream);
-  if (!batch) {
-    let settle!: () => void;
-    const promise = new Promise<void>(resolve => {
-      settle = resolve;
-    });
-    const created: PendingBatch = { records: [], settle, promise };
-    batch = created;
+  let state = streams.get(stream);
+  if (!state) {
+    const created: StreamState = {
+      inFlight: 0,
+      open: null,
+      queue: [],
+      queuedRecords: 0,
+      droppedLogged: false,
+    };
+    state = created;
     streams.set(stream, created);
-    queueMicrotask(() => flushBatch(sender, stream, created));
   }
 
-  batch.records.push(record);
-  waitUntil(batch.promise);
-  if (batch.records.length >= MAX_BATCH_SIZE) {
-    flushBatch(sender, stream, batch);
+  if (state.inFlight >= MAX_IN_FLIGHT_SENDS && state.queuedRecords >= MAX_QUEUED_RECORDS) {
+    if (!state.droppedLogged) {
+      state.droppedLogged = true;
+      logDropped(stream);
+    }
+    return;
+  }
+
+  if (!state.open) {
+    const batch = createBatch();
+    state.open = batch;
+    const current = state;
+    queueMicrotask(() => onMicrotask(sender, stream, current, batch));
+  }
+
+  const open = state.open;
+  open.records.push(record);
+  state.queuedRecords++;
+  waitUntil(open.promise);
+  if (open.records.length >= MAX_BATCH_SIZE) {
+    state.queue.push(open);
+    state.open = null;
+    drain(sender, stream, state);
   }
 }
 
-function flushBatch(sender: StreamPipeline, stream: MetricsStream, batch: PendingBatch): void {
-  const streams = pendingBatches.get(sender);
-  if (!streams || streams.get(stream) !== batch) return;
-  streams.delete(stream);
-  if (streams.size === 0) pendingBatches.delete(sender);
+function onMicrotask(
+  sender: StreamPipeline,
+  stream: MetricsStream,
+  state: StreamState,
+  batch: PendingBatch
+): void {
+  if (state.open !== batch) {
+    cleanup(sender, stream, state);
+    return;
+  }
+  // While sends are saturated, keep coalescing records into this batch across microtask
+  // turns until it fills up or an in-flight send settles and frees a slot.
+  if (state.inFlight >= MAX_IN_FLIGHT_SENDS) return;
+  state.queue.push(batch);
+  state.open = null;
+  drain(sender, stream, state);
+}
 
-  const records = batch.records;
-  void sendBatch(sender, stream, records).finally(batch.settle);
+function drain(sender: StreamPipeline, stream: MetricsStream, state: StreamState): void {
+  if (state.inFlight >= MAX_IN_FLIGHT_SENDS) return;
+
+  let batch = state.queue.shift();
+  if (!batch && state.open) {
+    batch = state.open;
+    state.open = null;
+  }
+
+  if (!batch) {
+    cleanup(sender, stream, state);
+    return;
+  }
+
+  state.queuedRecords -= batch.records.length;
+  if (state.queuedRecords < MAX_QUEUED_RECORDS) state.droppedLogged = false;
+  state.inFlight++;
+  const dispatched = batch;
+  void sendBatch(sender, stream, dispatched.records).finally(() => {
+    state.inFlight--;
+    dispatched.settle();
+    drain(sender, stream, state);
+  });
+}
+
+function cleanup(sender: StreamPipeline, stream: MetricsStream, state: StreamState): void {
+  if (state.inFlight > 0 || state.open || state.queue.length > 0) return;
+  const streams = streamStates.get(sender);
+  if (!streams || streams.get(stream) !== state) return;
+  streams.delete(stream);
+  if (streams.size === 0) streamStates.delete(sender);
 }
 
 async function sendBatch(

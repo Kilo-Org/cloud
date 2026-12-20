@@ -14,7 +14,6 @@ import {
 import { retryStaleCredentialSeal } from '@/lib/gcp/kms-envelope';
 import { verifyOAuthState } from '@/lib/integrations/oauth-state';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { getBot } from '@/lib/bot';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import {
   appendIntegrationOAuthRedirectQuery,
@@ -31,7 +30,6 @@ import {
 } from '@/lib/integrations/oauth/common';
 import { consumeProviderOAuthAttempt } from '@/lib/integrations/provider-oauth-attempts';
 import { withWorkspaceInstallationLock } from '@/lib/integrations/oauth/workspace-installation-lock';
-import { restoreProviderInstallation } from '@/lib/integrations/oauth/provider-installation-restore';
 import { getDefaultAllowedModel } from '@/lib/slack-bot/model-allow-list';
 import { DEFAULT_BOT_MODEL } from '@/lib/bot/constants';
 
@@ -189,10 +187,6 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
       throw new Error('Slack OAuth attempt is invalid, expired, or already used');
     }
 
-    const bot = await getBot(PLATFORM.SLACK);
-    await bot.initialize();
-    const slackAdapter = bot.getAdapter('slack');
-
     const { installationId, installation } = await exchangeSlackOAuthCode(code);
     // Resolve the owner's model policy before taking the workspace locks, so the
     // transaction only performs the ownership check and the integration write.
@@ -214,7 +208,7 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
 
     // Seal the bot credential before taking the workspace locks, so the Cloud KMS round
     // trip never holds them. A seal a concurrent install made stale fails the locked
-    // write, which restores the installation store; the whole attempt then repeats.
+    // write; the whole attempt then repeats.
     return await retryStaleCredentialSeal(async () => {
       const prepared = await prepareSlackInstallation({
         owner,
@@ -226,9 +220,6 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
         if (conflicting) {
           return conflictRedirect;
         }
-
-        const previousInstallation = await slackAdapter.getInstallation(installationId);
-        await slackAdapter.setInstallation(installationId, installation);
 
         try {
           await upsertSlackInstallation(
@@ -243,15 +234,6 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
             tx
           );
         } catch (error) {
-          // The installation store is not part of the database transaction, so a
-          // rolled-back write must put back what this install replaced.
-          await restoreProviderInstallation({
-            provider: 'slack',
-            previousInstallation,
-            setInstallation: restored => slackAdapter.setInstallation(installationId, restored),
-            deleteInstallation: () => slackAdapter.deleteInstallation(installationId),
-          });
-
           if (error instanceof SlackWorkspaceAlreadyConnectedError) {
             return conflictRedirect;
           }

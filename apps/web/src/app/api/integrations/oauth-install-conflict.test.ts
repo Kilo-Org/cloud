@@ -10,6 +10,23 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { createOAuthState } from '@/lib/integrations/oauth-state';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import { TEST_SLACK_CREDENTIAL_KEYSET_JSON } from '@/lib/integrations/platforms/slack/credential-test-keyset';
+import type * as SlackServiceModule from '@/lib/integrations/slack-service';
+
+const mockSlackUpsertPause: { current: (() => Promise<void>) | null } = { current: null };
+jest.mock('@/lib/integrations/slack-service', () => {
+  const actual = jest.requireActual<typeof SlackServiceModule>('@/lib/integrations/slack-service');
+  return {
+    ...actual,
+    upsertSlackInstallation: async (...args: Parameters<typeof actual.upsertSlackInstallation>) => {
+      const pause = mockSlackUpsertPause.current;
+      if (pause) {
+        mockSlackUpsertPause.current = null;
+        await pause();
+      }
+      return actual.upsertSlackInstallation(...args);
+    },
+  };
+});
 
 const mockInstallations = new Map<string, unknown>();
 const mockIdentityLinks = new Map<string, Set<string>>();
@@ -230,6 +247,7 @@ beforeAll(async () => {
 });
 
 afterEach(async () => {
+  mockSlackUpsertPause.current = null;
   jest.restoreAllMocks();
   for (const user of [owner, otherOwner]) {
     await db
@@ -468,11 +486,7 @@ describe('Slack install callback against the real integration row', () => {
     );
 
     expect(redirectPath(response)).toBe('/integrations/slack?success=installed');
-    expect(mockInstallations.get('T0NEWTEAM')).toMatchObject({
-      botToken: 'xoxb-new-token',
-      botUserId: 'U0BOT',
-      teamName: 'New Workspace',
-    });
+    expect(mockSetInstallation).not.toHaveBeenCalled();
 
     const row = await findIntegration(otherOwner.id, PLATFORM.SLACK);
     expect(row).toMatchObject({
@@ -516,9 +530,12 @@ describe('Slack install callback against the real integration row', () => {
         owned_by_organization_id: organization.id,
         platform_installation_id: 'T0TEAM',
         integration_status: INTEGRATION_STATUS.ACTIVE,
-        metadata: expect.objectContaining({ model_slug: 'test/selected-model' }),
+        metadata: expect.objectContaining({
+          model_slug: 'test/selected-model',
+          bot_user_id: 'U0BOT',
+        }),
       });
-      expect(mockInstallations.get('T0TEAM')).toMatchObject({ botUserId: 'U0BOT' });
+      expect(mockSetInstallation).not.toHaveBeenCalled();
     } finally {
       await db.delete(organizations).where(eq(organizations.id, organization.id));
     }
@@ -531,11 +548,18 @@ test.each(['slack', 'linear'] as const)(
     const installationId = platform === 'slack' ? 'T0TEAM' : 'linear-workspace';
     const firstWrite = Promise.withResolvers<void>();
     const releaseFirst = Promise.withResolvers<void>();
-    mockSetInstallation.mockImplementationOnce(async (id, installation) => {
-      mockInstallations.set(id, installation);
-      firstWrite.resolve();
-      await releaseFirst.promise;
-    });
+    if (platform === 'slack') {
+      mockSlackUpsertPause.current = async () => {
+        firstWrite.resolve();
+        await releaseFirst.promise;
+      };
+    } else {
+      mockSetInstallation.mockImplementationOnce(async (id, installation) => {
+        mockInstallations.set(id, installation);
+        firstWrite.resolve();
+        await releaseFirst.promise;
+      });
+    }
     mockedGetUserFromAuth
       .mockResolvedValueOnce({ user: { id: owner.id }, authFailedResponse: null } as never)
       .mockResolvedValueOnce({ user: { id: otherOwner.id }, authFailedResponse: null } as never);
@@ -580,7 +604,11 @@ test.each(['slack', 'linear'] as const)(
     expect(redirectPath(contenderResponse)).toBe(
       `/integrations/${platform}?error=workspace_already_connected`
     );
-    expect(mockInstallations.get(installationId)).toBe(storedInstallation);
+    if (platform === 'slack') {
+      expect(mockSetInstallation).not.toHaveBeenCalled();
+    } else {
+      expect(mockInstallations.get(installationId)).toBe(storedInstallation);
+    }
     expect(mockDeleteInstallation).not.toHaveBeenCalled();
     expect(await findIntegration(owner.id, platform)).toMatchObject({
       platform_installation_id: installationId,

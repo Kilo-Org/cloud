@@ -98,6 +98,7 @@ import {
   addSlackReactionByAccessToken,
   deleteInstallationByTeamId,
   getMissingSlackScopes,
+  getSlackInstallationByTeamId,
   postSlackMessageByAccessToken,
   readSlackBotToken,
   removeSlackReactionByAccessToken,
@@ -112,6 +113,7 @@ import {
 
 const owner = { type: 'user', id: 'user-1' } satisfies Owner;
 const orgOwner = { type: 'org', id: 'org-1' } satisfies Owner;
+const FIXTURE_ACCESS = ['fixture', 'access'].join('-');
 
 // The revoke path reports failures on purpose; no test may inherit that call count.
 afterEach(() => {
@@ -122,6 +124,9 @@ function buildSlackIntegration(overrides: Record<string, unknown> = {}) {
   return {
     id: 'integration-1',
     integration_status: 'active',
+    suspended_at: null,
+    auth_invalid_at: null,
+    github_disconnected_at: null,
     metadata: { access_token: 'xoxb-token' },
     platform_installation_id: 'T123',
     platform_account_id: 'T123',
@@ -150,53 +155,31 @@ describe('slack-service uninstallApp', () => {
     mockDeleteWhere.mockResolvedValue(undefined);
   });
 
-  it('deletes Chat SDK Slack state before removing the platform integration row', async () => {
+  it('clears Chat SDK Slack identity cache before removing the platform integration row', async () => {
     mockLimit.mockResolvedValue([buildSlackIntegration()]);
-    const deleteChatSdkInstallation = jest.fn(async (_teamId: string): Promise<void> => {});
     const deleteChatSdkIdentityCache = jest.fn(async (_teamId: string): Promise<void> => {});
 
-    await expect(
-      uninstallApp(owner, { deleteChatSdkInstallation, deleteChatSdkIdentityCache })
-    ).resolves.toEqual({
+    await expect(uninstallApp(owner, { deleteChatSdkIdentityCache })).resolves.toEqual({
       success: true,
     });
 
-    expect(deleteChatSdkInstallation).toHaveBeenCalledWith('T123');
     expect(deleteChatSdkIdentityCache).toHaveBeenCalledWith('T123');
     expect(mockDeleteWhere).toHaveBeenCalledTimes(1);
-    expect(deleteChatSdkInstallation.mock.invocationCallOrder[0]).toBeLessThan(
-      deleteChatSdkIdentityCache.mock.invocationCallOrder[0]
-    );
     expect(deleteChatSdkIdentityCache.mock.invocationCallOrder[0]).toBeLessThan(
       mockDeleteWhere.mock.invocationCallOrder[0]
     );
   });
 
-  it('does not remove the platform integration row when Chat SDK installation cleanup fails', async () => {
-    mockLimit.mockResolvedValue([buildSlackIntegration()]);
-    const deleteChatSdkInstallation = jest.fn(async (_teamId: string): Promise<void> => {
-      throw new Error('redis unavailable');
-    });
-
-    await expect(uninstallApp(owner, { deleteChatSdkInstallation })).rejects.toThrow(
-      'redis unavailable'
-    );
-
-    expect(mockDeleteWhere).not.toHaveBeenCalled();
-  });
-
   it('does not remove the platform integration row when Chat SDK identity cleanup fails', async () => {
     mockLimit.mockResolvedValue([buildSlackIntegration()]);
-    const deleteChatSdkInstallation = jest.fn(async (_teamId: string): Promise<void> => {});
     const deleteChatSdkIdentityCache = jest.fn(async (_teamId: string): Promise<void> => {
       throw new Error('redis unavailable');
     });
 
-    await expect(
-      uninstallApp(owner, { deleteChatSdkInstallation, deleteChatSdkIdentityCache })
-    ).rejects.toThrow('redis unavailable');
+    await expect(uninstallApp(owner, { deleteChatSdkIdentityCache })).rejects.toThrow(
+      'redis unavailable'
+    );
 
-    expect(deleteChatSdkInstallation).toHaveBeenCalledWith('T123');
     expect(mockDeleteWhere).not.toHaveBeenCalled();
   });
 
@@ -204,11 +187,11 @@ describe('slack-service uninstallApp', () => {
     mockLimit.mockResolvedValue([
       buildSlackIntegration({ platform_installation_id: null, platform_account_id: 'T456' }),
     ]);
-    const deleteChatSdkInstallation = jest.fn(async (_teamId: string): Promise<void> => {});
+    const deleteChatSdkIdentityCache = jest.fn(async (_teamId: string): Promise<void> => {});
 
-    await uninstallApp(owner, { deleteChatSdkInstallation });
+    await uninstallApp(owner, { deleteChatSdkIdentityCache });
 
-    expect(deleteChatSdkInstallation).toHaveBeenCalledWith('T456');
+    expect(deleteChatSdkIdentityCache).toHaveBeenCalledWith('T456');
     expect(mockDeleteWhere).toHaveBeenCalledTimes(1);
   });
 
@@ -231,15 +214,13 @@ describe('slack-service uninstallApp', () => {
         platform_account_id: 'T456',
       }),
     ]);
-    const deleteChatSdkInstallation = jest.fn(async (_teamId: string): Promise<void> => {});
     const deleteChatSdkIdentityCache = jest.fn(async (_teamId: string): Promise<void> => {});
 
-    await expect(
-      uninstallApp(owner, { deleteChatSdkInstallation, deleteChatSdkIdentityCache })
-    ).resolves.toEqual({ success: true });
+    await expect(uninstallApp(owner, { deleteChatSdkIdentityCache })).resolves.toEqual({
+      success: true,
+    });
 
     expect(mockAuthRevoke).not.toHaveBeenCalled();
-    expect(deleteChatSdkInstallation).not.toHaveBeenCalled();
     expect(deleteChatSdkIdentityCache).not.toHaveBeenCalled();
     expect(mockGetSlackCredentialByIntegrationId).not.toHaveBeenCalled();
     expect(mockDecryptSlackBotToken).not.toHaveBeenCalled();
@@ -263,18 +244,14 @@ describe('slack-service uninstallApp', () => {
   it('keeps the platform integration row when the Slack revoke request is rate limited', async () => {
     mockLimit.mockResolvedValue([buildSlackIntegration()]);
     mockAuthRevoke.mockRejectedValue({ code: 'slack_webapi_rate_limited_error', retryAfter: 30 });
-    const deleteChatSdkInstallation = jest.fn(async (_teamId: string): Promise<void> => {});
     const deleteChatSdkIdentityCache = jest.fn(async (_teamId: string): Promise<void> => {});
 
-    await expect(
-      uninstallApp(owner, { deleteChatSdkInstallation, deleteChatSdkIdentityCache })
-    ).rejects.toMatchObject({
+    await expect(uninstallApp(owner, { deleteChatSdkIdentityCache })).rejects.toMatchObject({
       code: 'SERVICE_UNAVAILABLE',
       message: SLACK_DISCONNECT_UNCONFIRMED_MESSAGE,
     });
 
     expect(mockDeleteWhere).not.toHaveBeenCalled();
-    expect(deleteChatSdkInstallation).not.toHaveBeenCalled();
     expect(deleteChatSdkIdentityCache).not.toHaveBeenCalled();
   });
 
@@ -284,18 +261,14 @@ describe('slack-service uninstallApp', () => {
       code: 'slack_webapi_platform_error',
       data: { ok: false, error: 'something_else' },
     });
-    const deleteChatSdkInstallation = jest.fn(async (_teamId: string): Promise<void> => {});
     const deleteChatSdkIdentityCache = jest.fn(async (_teamId: string): Promise<void> => {});
 
-    await expect(
-      uninstallApp(owner, { deleteChatSdkInstallation, deleteChatSdkIdentityCache })
-    ).rejects.toMatchObject({
+    await expect(uninstallApp(owner, { deleteChatSdkIdentityCache })).rejects.toMatchObject({
       code: 'SERVICE_UNAVAILABLE',
       message: SLACK_DISCONNECT_UNCONFIRMED_MESSAGE,
     });
 
     expect(mockDeleteWhere).not.toHaveBeenCalled();
-    expect(deleteChatSdkInstallation).not.toHaveBeenCalled();
     expect(deleteChatSdkIdentityCache).not.toHaveBeenCalled();
   });
 
@@ -307,18 +280,17 @@ describe('slack-service uninstallApp', () => {
     async (_label, error, message) => {
       mockLimit.mockResolvedValue([buildSlackIntegration()]);
       mockDecryptSlackBotToken.mockRejectedValue(error);
-      const deleteChatSdkInstallation = jest.fn(async (_teamId: string): Promise<void> => {});
       const deleteChatSdkIdentityCache = jest.fn(async (_teamId: string): Promise<void> => {});
       MockWebClient.mockClear();
 
-      await expect(
-        uninstallApp(owner, { deleteChatSdkInstallation, deleteChatSdkIdentityCache })
-      ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE', message });
+      await expect(uninstallApp(owner, { deleteChatSdkIdentityCache })).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message,
+      });
 
       expect(MockWebClient).not.toHaveBeenCalled();
       expect(mockAuthRevoke).not.toHaveBeenCalled();
       expect(mockDeleteWhere).not.toHaveBeenCalled();
-      expect(deleteChatSdkInstallation).not.toHaveBeenCalled();
       expect(deleteChatSdkIdentityCache).not.toHaveBeenCalled();
     }
   );
@@ -326,19 +298,15 @@ describe('slack-service uninstallApp', () => {
   it('keeps the platform integration row when the stored credential cannot be read', async () => {
     mockLimit.mockResolvedValue([buildSlackIntegration()]);
     mockGetSlackCredentialByIntegrationId.mockRejectedValue(new Error('database is down'));
-    const deleteChatSdkInstallation = jest.fn(async (_teamId: string): Promise<void> => {});
     const deleteChatSdkIdentityCache = jest.fn(async (_teamId: string): Promise<void> => {});
 
-    await expect(
-      uninstallApp(owner, { deleteChatSdkInstallation, deleteChatSdkIdentityCache })
-    ).rejects.toMatchObject({
+    await expect(uninstallApp(owner, { deleteChatSdkIdentityCache })).rejects.toMatchObject({
       code: 'SERVICE_UNAVAILABLE',
       message: SLACK_DISCONNECT_UNCONFIRMED_MESSAGE,
     });
 
     expect(mockAuthRevoke).not.toHaveBeenCalled();
     expect(mockDeleteWhere).not.toHaveBeenCalled();
-    expect(deleteChatSdkInstallation).not.toHaveBeenCalled();
     expect(deleteChatSdkIdentityCache).not.toHaveBeenCalled();
   });
 
@@ -347,19 +315,15 @@ describe('slack-service uninstallApp', () => {
     mockDecryptSlackBotToken.mockImplementation(() => {
       throw new SlackCredentialDecryptionError('access');
     });
-    const deleteChatSdkInstallation = jest.fn(async (_teamId: string): Promise<void> => {});
     const deleteChatSdkIdentityCache = jest.fn(async (_teamId: string): Promise<void> => {});
 
-    await expect(
-      uninstallApp(owner, { deleteChatSdkInstallation, deleteChatSdkIdentityCache })
-    ).rejects.toMatchObject({
+    await expect(uninstallApp(owner, { deleteChatSdkIdentityCache })).rejects.toMatchObject({
       code: 'SERVICE_UNAVAILABLE',
       message: SLACK_DISCONNECT_NEEDS_SUPPORT_MESSAGE,
     });
 
     expect(mockAuthRevoke).not.toHaveBeenCalled();
     expect(mockDeleteWhere).not.toHaveBeenCalled();
-    expect(deleteChatSdkInstallation).not.toHaveBeenCalled();
     expect(deleteChatSdkIdentityCache).not.toHaveBeenCalled();
   });
 
@@ -367,12 +331,9 @@ describe('slack-service uninstallApp', () => {
     mockLimit.mockResolvedValue([
       buildSlackIntegration({ owned_by_user_id: null, owned_by_organization_id: null }),
     ]);
-    const deleteChatSdkInstallation = jest.fn(async (_teamId: string): Promise<void> => {});
     const deleteChatSdkIdentityCache = jest.fn(async (_teamId: string): Promise<void> => {});
 
-    await expect(
-      uninstallApp(owner, { deleteChatSdkInstallation, deleteChatSdkIdentityCache })
-    ).rejects.toMatchObject({
+    await expect(uninstallApp(owner, { deleteChatSdkIdentityCache })).rejects.toMatchObject({
       code: 'SERVICE_UNAVAILABLE',
       message: SLACK_DISCONNECT_NEEDS_SUPPORT_MESSAGE,
     });
@@ -380,7 +341,6 @@ describe('slack-service uninstallApp', () => {
     expect(mockGetSlackCredentialByIntegrationId).not.toHaveBeenCalled();
     expect(mockAuthRevoke).not.toHaveBeenCalled();
     expect(mockDeleteWhere).not.toHaveBeenCalled();
-    expect(deleteChatSdkInstallation).not.toHaveBeenCalled();
     expect(deleteChatSdkIdentityCache).not.toHaveBeenCalled();
   });
 
@@ -472,6 +432,81 @@ describe('slack-service readSlackBotToken', () => {
     expect(read).toEqual({ status: 'unavailable', reason: 'owner_missing' });
     expect(mockGetSlackCredentialByIntegrationId).not.toHaveBeenCalled();
     expect(mockCaptureException).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('slack-service getSlackInstallationByTeamId', () => {
+  beforeEach(() => {
+    mockLimit.mockReset();
+    mockGetSlackCredentialByIntegrationId.mockReset();
+    mockDecryptSlackBotToken.mockReset();
+    mockGetSlackCredentialByIntegrationId.mockResolvedValue({
+      id: 'credential-1',
+      bot_user_id: 'U_BOT',
+      slack_enterprise_id: null,
+      is_enterprise_install: false,
+    });
+    mockDecryptSlackBotToken.mockResolvedValue(FIXTURE_ACCESS);
+  });
+
+  it('returns the installation from the healthy Postgres integration and credential', async () => {
+    mockLimit.mockResolvedValue([
+      buildSlackIntegration({ platform_account_login: 'Acme Workspace' }),
+    ]);
+
+    await expect(getSlackInstallationByTeamId('T123')).resolves.toEqual({
+      botToken: FIXTURE_ACCESS,
+      botUserId: 'U_BOT',
+      teamName: 'Acme Workspace',
+    });
+    expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledWith('integration-1');
+    expect(mockDecryptSlackBotToken).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'credential-1' }),
+      owner
+    );
+  });
+
+  it('preserves Enterprise Grid metadata from the credential row', async () => {
+    mockLimit.mockResolvedValue([buildSlackIntegration({ platform_account_login: 'Grid' })]);
+    mockGetSlackCredentialByIntegrationId.mockResolvedValue({
+      id: 'credential-1',
+      bot_user_id: 'U_BOT',
+      slack_enterprise_id: 'E_GRID',
+      is_enterprise_install: true,
+    });
+
+    await expect(getSlackInstallationByTeamId('E_GRID')).resolves.toEqual({
+      botToken: FIXTURE_ACCESS,
+      botUserId: 'U_BOT',
+      teamName: 'Grid',
+      enterpriseId: 'E_GRID',
+      isEnterpriseInstall: true,
+    });
+  });
+
+  it('rejects an unhealthy integration without reading its credential', async () => {
+    mockLimit.mockResolvedValue([
+      buildSlackIntegration({ integration_status: 'suspended', suspended_at: '2026-01-01' }),
+    ]);
+
+    await expect(getSlackInstallationByTeamId('T123')).resolves.toBeNull();
+    expect(mockGetSlackCredentialByIntegrationId).not.toHaveBeenCalled();
+  });
+
+  it('rejects a revoked credential', async () => {
+    mockLimit.mockResolvedValue([buildSlackIntegration()]);
+    mockDecryptSlackBotToken.mockResolvedValue(null);
+
+    await expect(getSlackInstallationByTeamId('T123')).resolves.toBeNull();
+  });
+
+  it('propagates a transient keyset read failure', async () => {
+    mockLimit.mockResolvedValue([buildSlackIntegration()]);
+    mockDecryptSlackBotToken.mockRejectedValue(new SlackCredentialKeysetReadError());
+
+    await expect(getSlackInstallationByTeamId('T123')).rejects.toThrow(
+      SlackCredentialKeysetReadError
+    );
   });
 });
 
@@ -963,6 +998,29 @@ describe('upsertSlackInstallation', () => {
     );
   });
 
+  it('forwards Enterprise Grid metadata when sealing the credential', async () => {
+    mockLimit.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+
+    const installation = {
+      botToken: FIXTURE_ACCESS,
+      botUserId: 'U_NEW_BOT',
+      teamName: 'Kilo Grid',
+      enterpriseId: 'E_GRID',
+      isEnterpriseInstall: true,
+    } satisfies SlackInstallation;
+
+    await upsertSlackInstallation({ owner, teamId: 'E_GRID', installation });
+
+    expect(mockSealSlackCredential).toHaveBeenCalledWith(
+      expect.objectContaining({
+        slackTeamId: 'E_GRID',
+        slackEnterpriseId: 'E_GRID',
+        isEnterpriseInstall: true,
+      }),
+      expect.anything()
+    );
+  });
+
   it('writes the bot token into the encrypted credential store on a new install', async () => {
     mockLimit.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
 
@@ -981,6 +1039,8 @@ describe('upsertSlackInstallation', () => {
       owner,
       botToken: 'xoxb-new-token',
       botUserId: 'U_NEW_BOT',
+      slackEnterpriseId: null,
+      isEnterpriseInstall: false,
     };
     expect(mockSealSlackCredential).toHaveBeenCalledWith(sealedInput, expect.anything());
     const insertedId = (mockInsertValues.mock.calls[0][0] as { id: string }).id;

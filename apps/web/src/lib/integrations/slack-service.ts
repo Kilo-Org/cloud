@@ -7,6 +7,7 @@ import { eq, and, isNull, or, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import type { Owner } from '@/lib/integrations/core/types';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
+import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
 import { getPlatformOAuthCallbackUrl } from '@/lib/integrations/oauth/urls';
 import { SLACK_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
@@ -80,7 +81,6 @@ export function getMissingSlackScopes(installedScopes: string[] | null): string[
 const SLACK_REDIRECT_URI = getPlatformOAuthCallbackUrl(PLATFORM.SLACK);
 
 type SlackUninstallOptions = {
-  deleteChatSdkInstallation?: (teamId: string) => Promise<void>;
   deleteChatSdkIdentityCache?: (teamId: string) => Promise<void>;
 };
 
@@ -512,6 +512,81 @@ export async function getSlackBotToken(integration: PlatformIntegration): Promis
 }
 
 /**
+ * Resolve a Slack installation by workspace id from the Postgres credential store.
+ *
+ * Canonical rows that record the workspace in `platform_installation_id` win over
+ * legacy rows that carry it only in `platform_account_id`. Unhealthy integrations
+ * and revoked credentials resolve to null; a transient keyset read failure rejects
+ * so callers do not mistake an unavailable key for a missing installation.
+ */
+export async function getSlackInstallationByTeamId(
+  teamId: string
+): Promise<SlackInstallation | null> {
+  const [integration] = await db
+    .select()
+    .from(platform_integrations)
+    .where(
+      and(
+        eq(platform_integrations.platform, PLATFORM.SLACK),
+        recordsSlackWorkspaceCondition(teamId)
+      )
+    )
+    .orderBy(
+      sql`${platform_integrations.platform_installation_id} IS NULL`,
+      platform_integrations.id
+    )
+    .limit(1);
+
+  if (!integration || !isPlatformIntegrationHealthy(integration)) return null;
+
+  const owner = getOwnerFromInstallation(integration);
+  if (!owner) return null;
+
+  const credential = await getSlackCredentialByIntegrationId(integration.id).catch(
+    (error: unknown) => {
+      if (error instanceof SlackCredentialKeysetReadError) throw error;
+      captureException(error, {
+        level: 'error',
+        tags: { component: 'slack-service', op: 'read-slack-installation' },
+        extra: { integrationId: integration.id },
+      });
+      return null;
+    }
+  );
+  if (!credential || credential.revoked_at) return null;
+
+  let botToken: string | null;
+  try {
+    botToken = await decryptSlackBotToken(credential, owner);
+  } catch (error) {
+    if (error instanceof SlackCredentialKeysetReadError) throw error;
+    captureException(error, {
+      level: 'error',
+      tags: { component: 'slack-service', op: 'read-slack-installation' },
+      extra: {
+        integrationId: integration.id,
+        kind: error instanceof SlackCredentialDecryptionError ? error.kind : 'unknown',
+      },
+    });
+    return null;
+  }
+  if (!botToken) return null;
+
+  const metadata = integration.metadata as { bot_user_id?: unknown } | null;
+  const botUserId =
+    credential.bot_user_id ??
+    (typeof metadata?.bot_user_id === 'string' ? metadata.bot_user_id : undefined);
+
+  return {
+    botToken,
+    botUserId,
+    teamName: integration.platform_account_login ?? undefined,
+    ...(credential.slack_enterprise_id ? { enterpriseId: credential.slack_enterprise_id } : {}),
+    ...(credential.is_enterprise_install ? { isEnterpriseInstall: true } : {}),
+  };
+}
+
+/**
  * The bot credential of one install, sealed before any lock: the integration row it
  * names (the owner's existing row, or a new id the install inserts) and its tokens.
  */
@@ -554,6 +629,8 @@ async function sealSlackInstallation(
       owner,
       botToken: installation.botToken,
       botUserId: installation.botUserId ?? null,
+      slackEnterpriseId: installation.enterpriseId ?? null,
+      isEnterpriseInstall: installation.isEnterpriseInstall ?? false,
     },
     database
   );
@@ -784,10 +861,7 @@ export async function uninstallApp(owner: Owner, options: SlackUninstallOptions 
   }
 
   const teamId = integration.platform_installation_id ?? integration.platform_account_id;
-  if (
-    shouldDeleteSlackInstallation &&
-    (options.deleteChatSdkInstallation || options.deleteChatSdkIdentityCache)
-  ) {
+  if (shouldDeleteSlackInstallation && options.deleteChatSdkIdentityCache) {
     if (!teamId) {
       throw new TRPCError({
         code: 'INTERNAL_SERVER_ERROR',
@@ -795,8 +869,7 @@ export async function uninstallApp(owner: Owner, options: SlackUninstallOptions 
       });
     }
 
-    await options.deleteChatSdkInstallation?.(teamId);
-    await options.deleteChatSdkIdentityCache?.(teamId);
+    await options.deleteChatSdkIdentityCache(teamId);
   }
 
   await db.delete(platform_integrations).where(eq(platform_integrations.id, integration.id));

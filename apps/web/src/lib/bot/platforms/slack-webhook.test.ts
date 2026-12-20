@@ -123,7 +123,7 @@ describe('createSlackWebhookHandler', () => {
 
     expect(response.status).toBe(200);
     expect(await response.text()).toBe('ok');
-    expect(slackAdapter.deleteInstallation).toHaveBeenCalledWith('T123');
+    expect(slackAdapter.deleteInstallation).not.toHaveBeenCalled();
     expect(deleteInstallationByTeamId).toHaveBeenCalledWith('T123');
     expect(unlinkTeamKiloUsers).toHaveBeenCalled();
     expect(slackAdapter.handleWebhook).not.toHaveBeenCalled();

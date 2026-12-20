@@ -22,11 +22,6 @@ async function getInitializedBot() {
   return bot;
 }
 
-async function deleteChatSdkSlackInstallation(teamId: string): Promise<void> {
-  const bot = await getInitializedBot();
-  await bot.getAdapter('slack').deleteInstallation(teamId);
-}
-
 async function deleteChatSdkSlackIdentityCache(teamId: string): Promise<void> {
   const bot = await getInitializedBot();
   await unlinkTeamKiloUsers(bot.getState(), 'slack', teamId);
@@ -82,7 +77,6 @@ export const slackRouter = createTRPCRouter({
         ORGANIZATION_MANAGE_ROLES
       );
       const result = await slackService.uninstallApp(owner, {
-        deleteChatSdkInstallation: deleteChatSdkSlackInstallation,
         deleteChatSdkIdentityCache: deleteChatSdkSlackIdentityCache,
       });
 

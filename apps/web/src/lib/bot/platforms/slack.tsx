@@ -16,6 +16,7 @@ import { createSlackAttachmentUrlFetcher } from '@/lib/bot/platforms/slack-attac
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getSlackBotToken } from '@/lib/integrations/slack-service';
 import { PLATFORM } from '@/lib/integrations/core/constants';
+import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
 import { getSlackMessagePermalink } from '@/lib/slack-bot/slack-utils';
 import { captureException } from '@sentry/nextjs';
 import { SlackAdapter, type SlackEvent } from '@chat-adapter/slack';
@@ -284,10 +285,15 @@ export function createSlackBotPlatform(slackAdapter: SlackAdapter): BotPlatform 
       if (!platformAccountId) {
         throw new Error(`No Slack account id for platform integration ${platformIntegration.id}`);
       }
+      if (!isPlatformIntegrationHealthy(platformIntegration)) {
+        throw new Error(
+          `Slack integration is not active for platform integration ${platformIntegration.id}`
+        );
+      }
 
-      const installation = await slackAdapter.getInstallation(platformAccountId);
-      if (!installation) {
-        throw new Error(`No Slack installation for platform integration ${platformIntegration.id}`);
+      const botToken = await getSlackBotToken(platformIntegration);
+      if (!botToken) {
+        throw new Error(`No Slack access token for platform integration ${platformIntegration.id}`);
       }
 
       // `platformAccountId` is the key the installation is stored under (team_id,
@@ -296,18 +302,19 @@ export function createSlackBotPlatform(slackAdapter: SlackAdapter): BotPlatform 
       // the user-profile cache and display-name mention index fall back to a
       // global key and can leak one workspace's cached profiles and mention
       // resolution into another — we post for many workspaces from one process.
-      return await slackAdapter.withBotToken(installation.botToken, fn, {
+      return await slackAdapter.withBotToken(botToken, fn, {
         installationId: platformAccountId,
       });
     },
     async createAttachmentUrlFetcher({ platformIntegration }) {
       const platformAccountId = platformIntegration.platform_account_id;
       if (!platformAccountId) return undefined;
+      if (!isPlatformIntegrationHealthy(platformIntegration)) return undefined;
 
-      const installation = await slackAdapter.getInstallation(platformAccountId);
-      if (!installation) return undefined;
+      const botToken = await getSlackBotToken(platformIntegration);
+      if (!botToken) return undefined;
 
-      return createSlackAttachmentUrlFetcher(installation.botToken);
+      return createSlackAttachmentUrlFetcher(botToken);
     },
     async getConversationContext({ thread, triggerMessage }) {
       return await getSlackConversationContext(thread, triggerMessage);

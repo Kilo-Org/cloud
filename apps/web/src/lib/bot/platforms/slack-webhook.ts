@@ -65,14 +65,9 @@ function isSlackAppUninstalledPayload(payload: unknown): payload is SlackAppUnin
   );
 }
 
-async function handleSlackAppUninstalled(
-  teamId: string,
-  chat: Chat,
-  slackAdapter: SlackAdapter
-): Promise<void> {
+async function handleSlackAppUninstalled(teamId: string, chat: Chat): Promise<void> {
   try {
     await deleteInstallationByTeamId(teamId);
-    await slackAdapter.deleteInstallation(teamId);
     await unlinkTeamKiloUsers(chat.getState(), PLATFORM.SLACK, teamId);
   } catch (error) {
     captureException(error, {
@@ -125,7 +120,7 @@ export function createSlackWebhookHandler(chat: Chat, slackAdapter: SlackAdapter
 
     if (isSlackAppUninstalledPayload(payload)) {
       try {
-        await handleSlackAppUninstalled(payload.team_id, chat, slackAdapter);
+        await handleSlackAppUninstalled(payload.team_id, chat);
       } catch (error) {
         console.error('[Bot] Failed to handle Slack app_uninstalled event:', error);
         captureException(error, {

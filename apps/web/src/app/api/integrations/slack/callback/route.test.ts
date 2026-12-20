@@ -157,7 +157,7 @@ describe('GET /api/integrations/slack/callback', () => {
       );
 
       expectRedirectLocation(response, '/integrations/slack?success=installed');
-      expect(setInstallation).toHaveBeenCalledWith(TEAM_ID, INSTALLATION);
+      expect(setInstallation).not.toHaveBeenCalled();
       const [stored] = await db
         .select()
         .from(platform_integrations)
@@ -205,7 +205,7 @@ describe('GET /api/integrations/slack/callback', () => {
     expectRedirectLocation(response, '/integrations/slack?error=workspace_already_connected');
   });
 
-  test('restores the installation it replaced when the workspace is claimed after the check', async () => {
+  test('does not write the installation store when the workspace is claimed after the check', async () => {
     const previousInstallation = {
       botToken: 'xoxb-prior-token',
       botUserId: 'U0PRIOR',
@@ -221,13 +221,13 @@ describe('GET /api/integrations/slack/callback', () => {
       makeRequest(`/api/integrations/slack/callback?code=abc&state=${state}`)
     );
 
-    expect(setInstallation).toHaveBeenCalledTimes(2);
-    expect(setInstallation).toHaveBeenLastCalledWith(TEAM_ID, previousInstallation);
+    expect(getInstallation).not.toHaveBeenCalled();
+    expect(setInstallation).not.toHaveBeenCalled();
     expect(deleteInstallation).not.toHaveBeenCalled();
     expectRedirectLocation(response, '/integrations/slack?error=workspace_already_connected');
   });
 
-  test('drops only the installation it created when the workspace is claimed after the check', async () => {
+  test('does not delete installation state when the workspace is claimed after the check', async () => {
     mockedUpsertSlackInstallation.mockRejectedValue(
       new SlackWorkspaceAlreadyConnectedError('Acme Workspace')
     );
@@ -237,13 +237,13 @@ describe('GET /api/integrations/slack/callback', () => {
       makeRequest(`/api/integrations/slack/callback?code=abc&state=${state}`)
     );
 
-    expect(getInstallation).toHaveBeenCalledWith(TEAM_ID);
-    expect(deleteInstallation).toHaveBeenCalledTimes(1);
-    expect(deleteInstallation).toHaveBeenCalledWith(TEAM_ID);
+    expect(getInstallation).not.toHaveBeenCalled();
+    expect(setInstallation).not.toHaveBeenCalled();
+    expect(deleteInstallation).not.toHaveBeenCalled();
     expectRedirectLocation(response, '/integrations/slack?error=workspace_already_connected');
   });
 
-  test('puts back the installation it replaced when the integration write fails', async () => {
+  test('leaves the installation store untouched when the integration write fails', async () => {
     await insertTestUser({ id: USER_ID });
     try {
       const previousInstallation = {
@@ -252,15 +252,6 @@ describe('GET /api/integrations/slack/callback', () => {
         teamName: 'Prior Workspace',
       };
       const storedInstallations = new Map<string, unknown>().set(TEAM_ID, previousInstallation);
-      getInstallation.mockImplementation(async (teamId: string) => {
-        return storedInstallations.get(teamId) ?? null;
-      });
-      setInstallation.mockImplementation(async (teamId: string, installation: unknown) => {
-        storedInstallations.set(teamId, installation);
-      });
-      deleteInstallation.mockImplementation(async (teamId: string) => {
-        storedInstallations.delete(teamId);
-      });
       mockedUpsertSlackInstallation.mockRejectedValue(new Error('integration write failed'));
       const state = await createProviderState();
 
@@ -269,6 +260,9 @@ describe('GET /api/integrations/slack/callback', () => {
       );
 
       expectRedirectLocation(response, '/integrations/slack?error=installation_failed');
+      expect(getInstallation).not.toHaveBeenCalled();
+      expect(setInstallation).not.toHaveBeenCalled();
+      expect(deleteInstallation).not.toHaveBeenCalled();
       expect(storedInstallations.get(TEAM_ID)).toEqual(previousInstallation);
       expect(storedInstallations.size).toBe(1);
       const stored = await db

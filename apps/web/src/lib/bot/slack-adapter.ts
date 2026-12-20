@@ -3,6 +3,7 @@ import { SLACK_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { createProviderLogger } from '@/lib/bot/platforms/shared';
 import { createSlackApiLogger } from '@/lib/integrations/platforms/slack/api-logger';
+import { getSlackInstallationByTeamId } from '@/lib/integrations/slack-service';
 
 let cached:
   | {
@@ -37,6 +38,12 @@ export async function getSlackAdapter() {
     logger: createProviderLogger('Slack'),
     webClientOptions: { logger: createSlackApiLogger() },
   });
+  adapter.getInstallation = teamId => getSlackInstallationByTeamId(teamId);
+  adapter.setInstallation = async () => {
+    throw new Error(
+      'Slack installations are stored in Postgres; Redis installation writes are disabled'
+    );
+  };
   cached = { clientSecret, signingSecret, encryptionKey, adapter };
   return adapter;
 }

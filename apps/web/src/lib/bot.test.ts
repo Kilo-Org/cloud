@@ -161,6 +161,7 @@ jest.mock('@/lib/bot/helpers', () => ({
 
 jest.mock('@/lib/integrations/slack-service', () => ({
   deleteInstallationByTeamId: jest.fn(),
+  getSlackInstallationByTeamId: jest.fn(async () => null),
 }));
 
 jest.mock('@sentry/nextjs', () => ({

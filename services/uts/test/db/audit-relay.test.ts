@@ -1,4 +1,8 @@
-import { encodeAuditBatch, type AuditBatch } from '@kilocode/sts-contracts';
+import {
+  decodeAuditBatch,
+  encodePrevalidatedAuditBatchJson,
+  type AuditBatch,
+} from '@kilocode/sts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
@@ -8,7 +12,12 @@ import {
   partitionRunwayDays,
   unrelayedAges,
 } from '../../src/audit/outbox';
-import { auditStreamName, relayShard, type AuditOutbox } from '../../src/audit/relay';
+import {
+  auditStreamName,
+  relayShard,
+  type AuditBatchJson,
+  type AuditOutbox,
+} from '../../src/audit/relay';
 import {
   IdentityStore,
   IdentityStoreError,
@@ -54,13 +63,13 @@ function archive(stream: string) {
   return {
     events,
     batches,
-    async send(batch: AuditBatch): Promise<void> {
-      await encodeAuditBatch(batch);
-      expect(batch.stream).toBe(stream);
-      expect(batch.fromSeq).toBeLessThanOrEqual(events.length + 1);
-      batches.push(batch);
-      batch.events.forEach((item, offset) => {
-        const seq = batch.fromSeq + offset;
+    async send(batch: AuditBatchJson): Promise<void> {
+      const decoded = await decodeAuditBatch(await encodePrevalidatedAuditBatchJson(batch));
+      expect(decoded.stream).toBe(stream);
+      expect(decoded.fromSeq).toBeLessThanOrEqual(events.length + 1);
+      batches.push(decoded);
+      decoded.events.forEach((item, offset) => {
+        const seq = decoded.fromSeq + offset;
         if (seq <= events.length) expect(item.id).toBe(events[seq - 1]);
         else events.push(item.id);
       });
@@ -72,7 +81,7 @@ function archive(stream: string) {
 async function relayUntilIdle(
   outbox: AuditOutbox,
   shard: number,
-  send: (batch: AuditBatch) => Promise<void>
+  send: (batch: AuditBatchJson) => Promise<void>
 ) {
   const stream = auditStreamName('development', shard);
   for (;;) {

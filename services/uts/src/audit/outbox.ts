@@ -60,7 +60,7 @@ function relayReadWithWaiting(shard: number | SQL, limit: number | SQL) {
       LIMIT ${limit}
     ) AS event
   )
-  SELECT watermark.last_seq AS watermark_seq, event.id, event.txid, event.event,
+  SELECT watermark.last_seq AS watermark_seq, event.id, event.txid, event.event::text AS event,
     CASE WHEN event.id IS NOT NULL THEN false
     ELSE (
       SELECT waiting_candidate.id
@@ -84,13 +84,16 @@ const CombinedWaitingSchema = z.looseObject({ waiting_behind_horizon: z.boolean(
 
 /**
  * One relay-read row: only the columns the relay consumes (`id`, `txid`, the validated
- * `event` envelope, the watermark it was read against, and the waiting probe). The full
- * table row remains `AuditEventRowSchema` above for `SELECT *` readers and the drift test.
+ * `event` envelope as JSON text, the watermark it was read against, and the waiting probe).
+ * The full table row remains `AuditEventRowSchema` above for `SELECT *` readers and the drift
+ * test. The table's `audit_events_envelope` CHECK constraint already validates every event
+ * against `AuditEventSchema`, so the relay passes the stored JSON text through without parsing
+ * or re-validating it.
  */
 export const RelayReadRowSchema = z.strictObject({
   id: z.bigint(),
   txid: z.bigint(),
-  event: AuditEventSchema,
+  event: z.string().min(2),
   watermark_seq: z.bigint(),
   waiting_behind_horizon: z.boolean(),
 });
@@ -212,7 +215,7 @@ export function identityStoreOutbox(store: IdentityStore): AuditOutbox {
         rows: events.map(row => ({
           txid: row.txid,
           id: row.id,
-          event: row.event,
+          eventJson: row.event,
         })),
       };
     },

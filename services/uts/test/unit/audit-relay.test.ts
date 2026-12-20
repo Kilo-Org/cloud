@@ -8,7 +8,8 @@ import {
   type AuditBatch,
   type AuditEvent,
 } from '@kilocode/sts-contracts';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { RELAY_READ, RelayReadRowSchema } from '../../src/audit/outbox';
 import {
   AuditRowTooLargeError,
   RELAY_MAX_READS_PER_RUN,
@@ -16,6 +17,7 @@ import {
   WatermarkMovedError,
   auditStreamName,
   relayShard,
+  type AuditBatchJson,
   type AuditOutbox,
   type OutboxRow,
   type ShardWatermark,
@@ -63,7 +65,7 @@ class MemoryOutbox implements AuditOutbox {
     this.rows = Array.from({ length: count }, (_, index) => ({
       txid: BigInt(1000 + index),
       id: BigInt(index + 1),
-      event: makeEvent(index),
+      eventJson: JSON.stringify(makeEvent(index)),
     }));
   }
 
@@ -116,10 +118,10 @@ class StreamSink {
 }
 
 function sender(sink: StreamSink, sent: AuditBatch[] = []) {
-  return async (batch: AuditBatch) => {
-    await encodeAuditBatch(batch);
-    sent.push(batch);
-    sink.accept(batch);
+  return async (batch: AuditBatchJson) => {
+    const decoded = await decodeAuditBatch(await encodePrevalidatedAuditBatchJson(batch));
+    sent.push(decoded);
+    sink.accept(decoded);
   };
 }
 
@@ -178,7 +180,7 @@ describe('UTS audit outbox relay', () => {
       [1_001, 1_200],
     ]);
     expect(outbox.watermark).toEqual({ txid: 2_199n, id: 1_200n, seq: 1_200n });
-    expect(sink.archived).toEqual(outbox.rows.map(row => row.event));
+    expect(sink.archived).toEqual(outbox.rows.map(row => JSON.parse(row.eventJson)));
   });
 
   it('stops at its read budget and reports that more rows may wait', async () => {
@@ -206,7 +208,7 @@ describe('UTS audit outbox relay', () => {
     const sent: AuditBatch[] = [];
     await relayShard({ outbox, shard: SHARD, stream: STREAM, send: sender(sink, sent) });
     expect(sent.map(batch => [batch.fromSeq, batch.toSeq])).toEqual([[1, 10]]);
-    expect(sink.archived).toEqual(outbox.rows.map(row => row.event));
+    expect(sink.archived).toEqual(outbox.rows.map(row => JSON.parse(row.eventJson)));
   });
 
   it('resends a batch the queue took before a stop, and the sink sees a duplicate and no gap', async () => {
@@ -219,7 +221,7 @@ describe('UTS audit outbox relay', () => {
     ).rejects.toThrow('connection lost');
     expect(outbox.watermark.seq).toBe(0n);
 
-    outbox.rows.push({ txid: 5_000n, id: 701n, event: event() });
+    outbox.rows.push({ txid: 5_000n, id: 701n, eventJson: JSON.stringify(event()) });
     await relayShard({ outbox, shard: SHARD, stream: STREAM, send: sender(sink, sent) });
     expect(sent.map(batch => [batch.fromSeq, batch.toSeq])).toEqual([
       [1, 500],
@@ -228,7 +230,7 @@ describe('UTS audit outbox relay', () => {
     ]);
     expect(sent[1]).toEqual(sent[0]);
     expect(sink.duplicates).toBe(500);
-    expect(sink.archived).toEqual(outbox.rows.map(row => row.event));
+    expect(sink.archived).toEqual(outbox.rows.map(row => JSON.parse(row.eventJson)));
     expect(outbox.watermark.seq).toBe(701n);
   });
 
@@ -242,7 +244,7 @@ describe('UTS audit outbox relay', () => {
       expect(batch.fromSeq).toBe(index === 0 ? 1 : sent[index - 1].toSeq + 1);
     });
     expect(sent.at(-1)?.toSeq).toBe(RELAY_READ_LIMIT);
-    expect(sink.archived).toEqual(outbox.rows.map(row => row.event));
+    expect(sink.archived).toEqual(outbox.rows.map(row => JSON.parse(row.eventJson)));
   });
 
   it('stops with the watermark in place on a single row the encoder refuses', async () => {
@@ -288,10 +290,52 @@ describe('UTS audit outbox relay', () => {
     ).rejects.toThrow(AuditBatchTooLargeError);
   });
 
+  it('passes prevalidated event JSON text through without parsing or re-serializing it', async () => {
+    const rawEventJson = JSON.stringify(event()).replace(/^\{/, '{ ');
+    const outbox = new MemoryOutbox(1);
+    outbox.rows[0] = { ...outbox.rows[0], eventJson: rawEventJson };
+    const parsed = RelayReadRowSchema.parse({
+      id: 1n,
+      txid: 2n,
+      event: rawEventJson,
+      watermark_seq: 3n,
+      waiting_behind_horizon: false,
+    });
+    expect(parsed.event).toBe(rawEventJson);
+    expect(() =>
+      RelayReadRowSchema.parse({
+        id: 1n,
+        txid: 2n,
+        event: event(),
+        watermark_seq: 3n,
+        waiting_behind_horizon: false,
+      })
+    ).toThrow();
+    expect(RELAY_READ).toContain('event.event::text AS event');
+
+    const send = vi.fn(async () => undefined);
+    const parse = vi.spyOn(JSON, 'parse');
+    const stringify = vi.spyOn(JSON, 'stringify');
+    try {
+      await relayShard({ outbox, shard: SHARD, stream: STREAM, send });
+      expect(parse).not.toHaveBeenCalled();
+      expect(stringify).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+      stringify.mockRestore();
+    }
+    expect(send).toHaveBeenCalledWith({
+      stream: STREAM,
+      fromSeq: 1,
+      toSeq: 1,
+      rawEventJsons: [rawEventJson],
+    });
+  });
+
   it('stops when another runner moved the watermark', async () => {
     const outbox = new MemoryOutbox(5);
     const sink = new StreamSink();
-    const racing = async (batch: AuditBatch) => {
+    const racing = async (batch: AuditBatchJson) => {
       await sender(sink)(batch);
       outbox.watermark = { txid: 1_004n, id: 5n, seq: 5n };
     };

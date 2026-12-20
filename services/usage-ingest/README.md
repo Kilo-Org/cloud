@@ -694,7 +694,7 @@ Enkrypt and Exa fallback on the dedicated tagged queue.
 ### What it watches
 
 The o11y Worker's every-minute cron (`services/o11y/src/alerting/`) reads the
-realtime backlog of every production DLQ declared in `services/*/wrangler.jsonc`,
+realtime backlog of every unconsumed production DLQ declared in `services/*/wrangler.jsonc`,
 including the usage-ingest DLQs (`usage-ingest-processing-dlq-eu`, the hedge
 queue's `usage-ingest-processing-dlq`, and the dedicated tagged queue's
 `usage-ingest-enkrypt-dlq-eu`). A DLQ retains messages that exhausted every

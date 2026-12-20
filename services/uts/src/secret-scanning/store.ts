@@ -1,6 +1,6 @@
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { and, eq, ne, sql } from 'drizzle-orm';
-import { writeAuditEvent } from '../audit/write';
+import { writeAuditEvent, writeAuditEvents } from '../audit/write';
 import { byteaParameter } from '../bff/session-queries';
 import {
   IdentityStoreError,
@@ -43,9 +43,10 @@ export type LeakOutcome = {
 };
 
 /**
- * Revokes every leak, one outcome per leak in order. Leaks commit in chunks, each leak in its own
- * savepoint, so one refused leak or one failed chunk never undoes the others; a failed leak
- * answers `failed`. Throws only on an error that is not the identity store's.
+ * Revokes every leak, one outcome per leak in order. Leaks commit in chunks; each chunk revokes in
+ * a batch savepoint and falls back to per-leak savepoints when refused, so one refused leak or one
+ * failed chunk never undoes the others; a failed leak answers `failed`. Throws only on an error
+ * that is not the identity store's.
  */
 export type LeakRevocation = (leaks: readonly Leak[]) => Promise<LeakOutcome[]>;
 
@@ -56,6 +57,44 @@ const FAILED: LeakOutcome = { status: 'failed', feedEntries: [], noticeId: null 
 const now = sql`now()`;
 const ACTOR = { kind: 'system', id: 'github_secret_scanning' } as const;
 const REASON = 'github_secret_scanning';
+
+/** The audit event the credential lifecycle trigger requires of a revocation in the transaction. */
+function revocationAuditInput(
+  environment: UtsEnvironment,
+  leak: Leak,
+  row: { id: string; accountId: string; orgId: string | null }
+): Parameters<typeof writeAuditEvents>[1][number] {
+  return {
+    environment,
+    type: `ai.kilo.uts.${leak.kind}.revoked`,
+    classUid: 6003,
+    activityId: 4,
+    outcome: 'success',
+    accountId: row.accountId,
+    actor: ACTOR,
+    attributes:
+      leak.kind === 'pat'
+        ? { patId: row.id, patRef: leak.reference, reason: REASON, source: leak.source }
+        : {
+            botKeyId: row.id,
+            botKeyRef: leak.reference,
+            org: row.orgId,
+            reason: REASON,
+            source: leak.source,
+          },
+  };
+}
+
+function revocationNoticeDetails(
+  leak: Leak,
+  row: { id: string; orgId: string | null }
+):
+  | { credential: 'pat'; patId: string }
+  | { credential: 'bot_key'; botKeyId: string; org: string | null } {
+  return leak.kind === 'pat'
+    ? { credential: 'pat', patId: row.id }
+    : { credential: 'bot_key', botKeyId: row.id, org: row.orgId };
+}
 
 /**
  * The feed entry and audit event the credential lifecycle trigger requires of a revocation in the
@@ -78,29 +117,8 @@ async function recordRevocation(
       floor(extract(epoch from revoked_at) * 1000)::float8 as revoked_at,
       floor(extract(epoch from feed_expires_at) * 1000)::float8 as expires_at
   `);
-  const eventId = await writeAuditEvent(tx, {
-    environment,
-    type: `ai.kilo.uts.${leak.kind}.revoked`,
-    classUid: 6003,
-    activityId: 4,
-    outcome: 'success',
-    accountId: row.accountId,
-    actor: ACTOR,
-    attributes:
-      leak.kind === 'pat'
-        ? { patId: row.id, patRef: leak.reference, reason: REASON, source: leak.source }
-        : {
-            botKeyId: row.id,
-            botKeyRef: leak.reference,
-            org: row.orgId,
-            reason: REASON,
-            source: leak.source,
-          },
-  });
-  const details =
-    leak.kind === 'pat'
-      ? { credential: 'pat', patId: row.id }
-      : { credential: 'bot_key', botKeyId: row.id, org: row.orgId };
+  const eventId = await writeAuditEvent(tx, revocationAuditInput(environment, leak, row));
+  const details = revocationNoticeDetails(leak, row);
   // `org_bot_keys.created_by` keeps no foreign key: a creator's deleted account leaves the key,
   // and the revocation still stands without a notice to nobody.
   const { rows: noticeRows } = await tx.execute<{ id: string }>(sql`
@@ -155,6 +173,261 @@ export async function revokeLeak(
         noticeId: null,
       }
     : { status: 'not_found', feedEntries: [], noticeId: null };
+}
+
+type UniqueLeak = { leak: Leak; key: string; hash: string };
+type BatchRevoked = UniqueLeak & { row: { id: string; accountId: string; orgId: string | null } };
+
+function leakKey(leak: Leak): { key: string; hash: string } {
+  const hash = byteaParameter(leak.hash).toString('hex');
+  return { key: `${leak.kind}:${hash}`, hash };
+}
+
+function tokenHashList(entries: readonly { leak: Leak }[]) {
+  return sql.join(
+    entries.map(({ leak }) => sql`${byteaParameter(leak.hash)}`),
+    sql`, `
+  );
+}
+
+function duplicateOutcome(outcome: LeakOutcome): LeakOutcome {
+  if (outcome.status === 'revoked') {
+    return { status: 'already_revoked', feedEntries: outcome.feedEntries, noticeId: null };
+  }
+  return { ...outcome, noticeId: null };
+}
+
+async function classifyExistingLeaks(
+  tx: UtsDb,
+  kind: Leak['kind'],
+  rows: readonly { id: string; hash: string }[],
+  candidates: readonly UniqueLeak[],
+  outcomeByKey: Map<string, LeakOutcome>
+): Promise<void> {
+  const idByHash = new Map(rows.map(row => [row.hash, row.id]));
+  const existing: { entry: UniqueLeak; id: string }[] = [];
+  for (const entry of candidates) {
+    const id = idByHash.get(entry.hash);
+    if (id === undefined) {
+      outcomeByKey.set(entry.key, { status: 'not_found', feedEntries: [], noticeId: null });
+    } else {
+      existing.push({ entry, id });
+    }
+  }
+  if (existing.length === 0) return;
+  const liveEntries = await liveFeedEntries(
+    tx,
+    kind,
+    existing.map(({ id }) => id)
+  );
+  const liveById = new Map<string, FeedEntry[]>();
+  for (const entry of liveEntries) {
+    const held = liveById.get(entry.id) ?? [];
+    held.push(entry);
+    liveById.set(entry.id, held);
+  }
+  for (const { entry, id } of existing) {
+    outcomeByKey.set(entry.key, {
+      status: 'already_revoked',
+      feedEntries: liveById.get(id) ?? [],
+      noticeId: null,
+    });
+  }
+}
+
+/**
+ * Revokes one chunk in a bounded set of SQL statements: at most two bulk updates, one multi-row
+ * revocation insert, one audit batch and one multi-row notice insert, then bulk lookups for the
+ * remaining credentials. The caller's savepoint lets a refused credential fall back to
+ * `isolatedLeak` without losing its siblings.
+ */
+async function revokeChunkBatch(
+  tx: UtsDb,
+  environment: UtsEnvironment,
+  chunk: readonly Leak[]
+): Promise<LeakOutcome[]> {
+  const unique: UniqueLeak[] = [];
+  const byKey = new Map<string, UniqueLeak>();
+  const keys: string[] = [];
+  for (const leak of chunk) {
+    const { key, hash } = leakKey(leak);
+    keys.push(key);
+    if (byKey.has(key)) continue;
+    const entry: UniqueLeak = { leak, key, hash };
+    byKey.set(key, entry);
+    unique.push(entry);
+  }
+
+  const patLeaks = unique.filter(entry => entry.leak.kind === 'pat');
+  const botKeyLeaks = unique.filter(entry => entry.leak.kind === 'bot_key');
+  const revoked: BatchRevoked[] = [];
+  if (patLeaks.length > 0) {
+    const { rows } = await tx.execute<{
+      id: string;
+      account_id: string;
+      org_id: string | null;
+      hash: string;
+    }>(sql`
+      update ${personalAccessTokens}
+      set status = 'revoked', revoked_at = now(), revoke_reason = 'admin_revoke'
+      where token_hash in (${tokenHashList(patLeaks)})
+        and status = 'active'
+      returning id, account_id, org_id, encode(token_hash, 'hex') as hash
+    `);
+    for (const row of rows) {
+      const entry = byKey.get(`pat:${row.hash}`);
+      if (entry !== undefined) {
+        revoked.push({
+          ...entry,
+          row: { id: row.id, accountId: row.account_id, orgId: row.org_id },
+        });
+      }
+    }
+  }
+  if (botKeyLeaks.length > 0) {
+    const { rows } = await tx.execute<{
+      id: string;
+      account_id: string;
+      org_id: string | null;
+      hash: string;
+    }>(sql`
+      update ${orgBotKeys}
+      set status = 'revoked', revoked_at = now(), revoked_by = null
+      where token_hash in (${tokenHashList(botKeyLeaks)})
+        and status <> 'revoked'
+      returning id, created_by as account_id, org_id, encode(token_hash, 'hex') as hash
+    `);
+    for (const row of rows) {
+      const entry = byKey.get(`bot_key:${row.hash}`);
+      if (entry !== undefined) {
+        revoked.push({
+          ...entry,
+          row: { id: row.id, accountId: row.account_id, orgId: row.org_id },
+        });
+      }
+    }
+  }
+
+  const outcomeByKey = new Map<string, LeakOutcome>();
+  if (revoked.length > 0) {
+    const { rows: revocationRows } = await tx.execute(sql`
+      insert into ${revocations} (kind, subject_id, feed_expires_at)
+      values ${sql.join(
+        revoked.map(
+          entry => sql`(${entry.leak.kind}, ${entry.row.id}, now() + interval '15 minutes')`
+        ),
+        sql`, `
+      )}
+      on conflict (kind, subject_id) do nothing
+      returning kind, subject_id as id, null as revoked_before,
+        floor(extract(epoch from revoked_at) * 1000)::float8 as revoked_at,
+        floor(extract(epoch from feed_expires_at) * 1000)::float8 as expires_at
+    `);
+    const feedByKey = new Map<string, FeedEntry>();
+    for (const feedEntry of StatementFeedEntriesSchema.parse(revocationRows)) {
+      feedByKey.set(`${feedEntry.kind}:${feedEntry.id}`, feedEntry);
+    }
+    const eventIds = await writeAuditEvents(
+      tx,
+      revoked.map(entry => revocationAuditInput(environment, entry.leak, entry.row))
+    );
+    const revokedWithEvents: { entry: BatchRevoked; eventId: string }[] = [];
+    for (let index = 0; index < revoked.length; index++) {
+      const entry = revoked[index];
+      const eventId = eventIds[index];
+      if (entry === undefined || eventId === undefined) {
+        throw new Error('audit event ids do not match revoked credentials');
+      }
+      revokedWithEvents.push({ entry, eventId });
+    }
+    const noticeValues = revokedWithEvents.map(({ entry, eventId }) => {
+      const details = revocationNoticeDetails(entry.leak, entry.row);
+      const detailsJson = JSON.stringify(details);
+      const { accountId } = entry.row;
+      return sql`(${accountId}::uts.account_id, ${eventId}::uuid, ${detailsJson}::jsonb)`;
+    });
+    const { rows: noticeRows } = await tx.execute<{ id: string; audit_event_id: string }>(sql`
+      insert into ${notices} (account_id, kind, audit_event_id, details)
+      select pending.account_id, 'credential_leaked', pending.event_id, pending.details
+      from (values ${sql.join(noticeValues, sql`, `)}) as pending(account_id, event_id, details)
+      where exists (
+        select 1 from ${accounts} as account where account.id = pending.account_id
+      )
+      returning id, audit_event_id
+    `);
+    const noticeIdByEventId = new Map(noticeRows.map(row => [row.audit_event_id, row.id]));
+    for (const { entry, eventId } of revokedWithEvents) {
+      const feedEntry = feedByKey.get(`${entry.leak.kind}:${entry.row.id}`);
+      outcomeByKey.set(entry.key, {
+        status: 'revoked',
+        feedEntries: feedEntry === undefined ? [] : [feedEntry],
+        noticeId: noticeIdByEventId.get(eventId) ?? null,
+      });
+    }
+    await tx.execute(sql`SET CONSTRAINTS uts.personal_access_tokens_lifecycle_evidence,
+      uts.org_bot_keys_lifecycle_evidence IMMEDIATE`);
+    await tx.execute(sql`SET CONSTRAINTS uts.personal_access_tokens_lifecycle_evidence,
+      uts.org_bot_keys_lifecycle_evidence DEFERRED`);
+  }
+
+  const remaining = unique.filter(entry => !outcomeByKey.has(entry.key));
+  const remainingPats = remaining.filter(entry => entry.leak.kind === 'pat');
+  if (remainingPats.length > 0) {
+    const { rows } = await tx.execute<{ id: string; hash: string }>(sql`
+      select id, encode(token_hash, 'hex') as hash from ${personalAccessTokens}
+      where token_hash in (${tokenHashList(remainingPats)})
+    `);
+    await classifyExistingLeaks(tx, 'pat', rows, remainingPats, outcomeByKey);
+  }
+  const remainingBotKeys = remaining.filter(entry => entry.leak.kind === 'bot_key');
+  if (remainingBotKeys.length > 0) {
+    const { rows } = await tx.execute<{ id: string; hash: string }>(sql`
+      select id, encode(token_hash, 'hex') as hash from ${orgBotKeys}
+      where token_hash in (${tokenHashList(remainingBotKeys)})
+    `);
+    await classifyExistingLeaks(tx, 'bot_key', rows, remainingBotKeys, outcomeByKey);
+  }
+
+  const emitted = new Set<string>();
+  return keys.map(key => {
+    const outcome = outcomeByKey.get(key);
+    if (outcome === undefined) throw new Error('missing outcome for a reviewed leak');
+    if (emitted.has(key)) return duplicateOutcome(outcome);
+    emitted.add(key);
+    return outcome;
+  });
+}
+
+async function revokeChunk(
+  tx: UtsDb,
+  environment: UtsEnvironment,
+  chunk: readonly Leak[]
+): Promise<LeakOutcome[]> {
+  await tx.execute(sql`SAVEPOINT secret_scanning_chunk`);
+  try {
+    const outcomes = await revokeChunkBatch(tx, environment, chunk);
+    await tx.execute(sql`RELEASE SAVEPOINT secret_scanning_chunk`);
+    return outcomes;
+  } catch (error) {
+    const failure = statementFailure(error);
+    if (failure?.failure !== 'permanent') throw error;
+    console.error(
+      JSON.stringify({
+        event: 'uts.secret_scanning.chunk_refused',
+        leaks: chunk.length,
+        sqlState: failure.sqlState,
+        constraint: failure.constraint,
+      })
+    );
+    // Restores the deferred constraint mode too; a lost connection throws here and fails the chunk.
+    await tx.execute(sql`ROLLBACK TO SAVEPOINT secret_scanning_chunk`);
+    await tx.execute(sql`RELEASE SAVEPOINT secret_scanning_chunk`);
+    const outcomes: LeakOutcome[] = [];
+    for (const leak of chunk) {
+      outcomes.push(await isolatedLeak(tx, environment, leak));
+    }
+    return outcomes;
+  }
 }
 
 /** This isolate's GitHub key set and per-network request windows: plain data, never a Promise. */
@@ -246,13 +519,7 @@ export function identityStoreLeakRevocation(
         const chunk = leaks.slice(start, start + LEAK_CHUNK_SIZE);
         try {
           const chunkOutcomes = await session.access(store =>
-            store.transaction(async tx => {
-              const committed: LeakOutcome[] = [];
-              for (const leak of chunk) {
-                committed.push(await isolatedLeak(tx, environment, leak));
-              }
-              return committed;
-            })
+            store.transaction(async tx => await revokeChunk(tx, environment, chunk))
           );
           outcomes.push(...chunkOutcomes);
         } catch (error) {

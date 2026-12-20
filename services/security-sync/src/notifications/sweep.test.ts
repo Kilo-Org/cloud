@@ -443,7 +443,7 @@ describe('runSecurityNotificationSweep', () => {
     expect(sql).toMatch(/INNER JOIN\s+security_findings/i);
     expect(sql).toMatch(/security_finding_notifications\.status = 'pending'/);
     expect(sql).toMatch(/security_finding_notifications\.next_attempt_at <= now\(\)/);
-    expect(sql).toMatch(/"security_findings"\."owned_by_user_id"\s+in\s+\(\$\d+\)/i);
+    expect(sql).toMatch(/"security_findings"\."owned_by_user_id"\s*=\s*ANY\(/i);
     expect(sql).not.toMatch(/IS NOT NULL/);
     expect(params).toContain('user-1');
     expect(params).not.toContain('org-malformed');

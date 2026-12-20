@@ -775,6 +775,143 @@ describe('createUserWebConnection', () => {
     }
   });
 
+  it('keeps post-open reconnect retries at the configured budget', async () => {
+    jest.useFakeTimers();
+    jest.spyOn(Math, 'random').mockReturnValue(0);
+    try {
+      let rejectRefresh = false;
+      const getAuthToken = jest.fn(() =>
+        rejectRefresh ? Promise.reject(new Error('token unavailable')) : 'initial-token'
+      );
+      const listener = jest.fn();
+      const client = createUserWebConnection({
+        websocketUrl: WS_URL,
+        getAuthToken,
+        maxReconnectAttempts: 2,
+        onError: jest.fn(),
+      });
+      client.onReconnectExhaustionChange(listener);
+      const release = client.retain();
+      open();
+      inbound({ type: 'system', event: 'sessions.list', data: { sessions: [] } });
+
+      rejectRefresh = true;
+      sockets[0].onclose?.({ code: 1006 } as CloseEvent);
+      jest.advanceTimersByTime(500);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(getAuthToken).toHaveBeenCalledTimes(2);
+      expect(client.isReconnectExhausted()).toBe(false);
+      expect(listener).not.toHaveBeenCalled();
+
+      // One failed post-open refresh still leaves the configured reconnect
+      // budget intact instead of exhausting at the smaller initial-auth cap.
+      jest.advanceTimersByTime(1_000);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(getAuthToken).toHaveBeenCalledTimes(3);
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(listener).toHaveBeenCalledWith(true);
+      expect(webSocketConstructor).toHaveBeenCalledTimes(1);
+
+      release();
+      client.destroy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('keeps reconnect retries at the configured budget when the socket closes before opening', async () => {
+    jest.useFakeTimers();
+    jest.spyOn(Math, 'random').mockReturnValue(0);
+    try {
+      let rejectRefresh = false;
+      const getAuthToken = jest.fn(() =>
+        rejectRefresh ? Promise.reject(new Error('token unavailable')) : 'initial-token'
+      );
+      const listener = jest.fn();
+      const client = createUserWebConnection({
+        websocketUrl: WS_URL,
+        getAuthToken,
+        maxReconnectAttempts: 2,
+        onError: jest.fn(),
+      });
+      client.onReconnectExhaustionChange(listener);
+      const release = client.retain();
+
+      expect(getAuthToken).toHaveBeenCalledTimes(1);
+      expect(sockets).toHaveLength(1);
+      // The handshake never opens, so the initial-auth series must still be
+      // considered over once the first ticket succeeded.
+      sockets[0].onclose?.({ code: 1006 } as CloseEvent);
+
+      rejectRefresh = true;
+      jest.advanceTimersByTime(500);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(getAuthToken).toHaveBeenCalledTimes(2);
+      expect(client.isReconnectExhausted()).toBe(false);
+      expect(listener).not.toHaveBeenCalled();
+
+      // One failed post-ticket reconnect refresh still leaves the configured
+      // reconnect budget intact instead of exhausting at the initial-auth cap.
+      jest.advanceTimersByTime(1_000);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(getAuthToken).toHaveBeenCalledTimes(3);
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(listener).toHaveBeenCalledWith(true);
+      expect(webSocketConstructor).toHaveBeenCalledTimes(1);
+
+      release();
+      client.destroy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('continues auth retry scheduling when the deadline reporter throws', async () => {
+    jest.useFakeTimers();
+    jest.spyOn(Math, 'random').mockReturnValue(0);
+    try {
+      const hung = createDeferred<string>();
+      const getAuthToken = jest
+        .fn()
+        .mockReturnValueOnce(hung.promise)
+        .mockResolvedValueOnce('recovered-token');
+      const onError = jest.fn(() => {
+        throw new Error('onError exploded');
+      });
+      const client = createUserWebConnection({
+        websocketUrl: WS_URL,
+        getAuthToken,
+        onError,
+        maxReconnectAttempts: 2,
+      });
+      const release = client.retain();
+
+      await Promise.resolve();
+      expect(getAuthToken).toHaveBeenCalledTimes(1);
+      expect(() => jest.advanceTimersByTime(30_000)).toThrow('onError exploded');
+      for (let turn = 0; turn < 6; turn += 1) await Promise.resolve();
+
+      // The rejected refresh still reached the base connection, so its retry
+      // timer runs instead of the gate staying held forever.
+      jest.advanceTimersByTime(500);
+      for (let turn = 0; turn < 6; turn += 1) await Promise.resolve();
+
+      expect(getAuthToken).toHaveBeenCalledTimes(2);
+      expect(webSocketConstructor).toHaveBeenCalledWith(
+        `${WS_URL}?ticket=recovered-token&connectionId=uuid-1`
+      );
+
+      release();
+      client.destroy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('replaces a connected viewer and restores its subscriptions on manual retry', async () => {
     const client = createUserWebConnection({
       websocketUrl: WS_URL,
@@ -1088,6 +1225,66 @@ describe('createUserWebConnection', () => {
     }
   });
 
+  it('does not report failure when a superseded token deadline fires', async () => {
+    jest.useFakeTimers();
+    try {
+      const onError = jest.fn();
+      const first = createDeferred<string>();
+      const second = createDeferred<string>();
+      const getAuthToken = jest
+        .fn()
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValue(second.promise);
+      const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken, onError });
+      const release = client.retain();
+
+      await Promise.resolve();
+      expect(getAuthToken).toHaveBeenCalledTimes(1);
+
+      jest.advanceTimersByTime(10_000);
+      client.retryConnection();
+      expect(getAuthToken).toHaveBeenCalledTimes(2);
+
+      const command = client.sendCommand('ses-1', 'send_message', { ok: true });
+      let settled = false;
+      void command.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        }
+      );
+
+      // Cross the superseded request's 30s deadline while the replacement
+      // attempt still has 10s left.
+      jest.advanceTimersByTime(20_000);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      expect(onError).not.toHaveBeenCalled();
+      expect(webSocketConstructor).not.toHaveBeenCalled();
+
+      second.resolve('fresh-token');
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(webSocketConstructor).toHaveBeenCalledWith(
+        `${WS_URL}?ticket=fresh-token&connectionId=uuid-1`
+      );
+      open();
+      await Promise.resolve();
+      inbound({ type: 'response', id: 'uuid-2', result: { done: true } });
+      await expect(command).resolves.toEqual({ done: true });
+      expect(onError).not.toHaveBeenCalled();
+
+      release();
+      client.destroy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('ignores a token that resolves after a manual retry superseded it', async () => {
     jest.useFakeTimers();
     try {
@@ -1220,7 +1417,7 @@ describe('createUserWebConnection', () => {
       for (let turn = 0; turn < 6; turn += 1) await Promise.resolve();
 
       expect(getAuthToken).toHaveBeenCalledTimes(2);
-      expect(client.isReconnectExhausted()).toBe(true);
+      expect(client.isReconnectExhausted()).toBe(false);
 
       // The restarted attempt is still pending, so its deadline must still be
       // armed: advancing it reports the failure instead of leaving the attempt
@@ -1275,12 +1472,13 @@ describe('createUserWebConnection', () => {
       expect(webSocketConstructor).toHaveBeenCalledWith(
         `${WS_URL}?ticket=online-token&connectionId=uuid-1`
       );
-      expect(removeOnline).toHaveBeenCalledTimes(1);
+      expect(removeOnline).not.toHaveBeenCalled();
       open();
       jest.advanceTimersByTime(1_000);
       expect(getAuthToken).toHaveBeenCalledTimes(2);
       expect(webSocketConstructor).toHaveBeenCalledTimes(1);
       release();
+      expect(removeOnline).toHaveBeenCalledTimes(1);
       client.destroy();
     } finally {
       jest.useRealTimers();
@@ -1700,7 +1898,7 @@ describe('createUserWebConnection', () => {
     expect(sockets[0].close).toHaveBeenCalledTimes(1);
     expect(webSocketConstructor).toHaveBeenCalledTimes(2);
     client.destroy();
-    expect(removePageshow).toHaveBeenCalledTimes(2);
+    expect(removePageshow).toHaveBeenCalledTimes(1);
   });
 
   it('releases the final mobile-style subscription after a completed command', async () => {
@@ -2167,9 +2365,7 @@ describe('createUserWebConnection', () => {
       void client.sendCommand('ses-1', 'send_message', {}).catch(error => {
         rejectionMessage = error instanceof Error ? error.message : String(error);
       });
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
+      for (let turn = 0; turn < 6; turn += 1) await Promise.resolve();
 
       expect(rejectionMessage).toBe('Failed to get auth token');
       expect(webSocketConstructor).not.toHaveBeenCalled();

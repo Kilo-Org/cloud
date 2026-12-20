@@ -786,6 +786,27 @@ describe('createBaseConnection – stale WebSocket recovery', () => {
   });
 
   describe('proactive auth refresh on reconnect', () => {
+    it('assimilates a custom thenable returned by refreshAuth', async () => {
+      const thenable = {
+        then(resolve: () => void) {
+          resolve();
+          return undefined;
+        },
+      } as unknown as Promise<void>;
+      const refreshAuth = jest.fn(() => thenable);
+      const { connection, onConnected } = createTestConnection({
+        refreshAuth,
+        shouldRefreshAuthBeforeConnect: () => true,
+      });
+      connection.connect();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(sockets).toHaveLength(1);
+      connectSocket(0);
+      expect(onConnected).toHaveBeenCalledTimes(1);
+      connection.destroy();
+    });
+
     it('notifies replacement before refreshing after an authenticated socket closes for auth failure', async () => {
       const refreshAuth = jest.fn(() => Promise.resolve());
       const onReplacingConnection = jest.fn();

@@ -285,6 +285,15 @@ export function redirectSystemPath({
     if (personalInvoicesFixture) {
       return `/(app)/(tabs)/(3_profile)/personal-invoices-fixture?state=${personalInvoicesFixture[1]}`;
     }
+    // Dev-only organization MCP and skill guardrails surface
+    // (`dev/mcp-guardrails-fixture/<guardrails|connections|connections-empty|connections-error>`).
+    const mcpGuardrailsFixture =
+      /(?:^|\/)dev\/mcp-guardrails-fixture\/(guardrails|connections|connections-empty|connections-error)\/?$/.exec(
+        path
+      );
+    if (mcpGuardrailsFixture) {
+      return `/(auth)/mcp-guardrails-fixture?state=${mcpGuardrailsFixture[1]}`;
+    }
     // Dev-only invite sheet: it navigates itself, so this returns falsy.
     if (handleOrganizationInviteMemberFixturePath(path)) {
       return null;

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
 import { GuardrailsForm } from '@/components/organization/guardrails-form';
+import { McpSkillGuardrailsSection } from '@/components/organization/mcp-skill-guardrails-section';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
 import { PermissionDenied } from '@/components/organization/permission-denied';
 import { QueryError } from '@/components/query-error';
@@ -170,6 +171,7 @@ export function OrganizationGuardrailsScreen() {
           canManageBilling={isMoneyRole(role)}
           data={query.data}
         />
+        <McpSkillGuardrailsSection organizationId={organizationId} />
       </TabScreenScrollView>
     </View>
   );

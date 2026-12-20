@@ -560,12 +560,31 @@ const EXCEPTIONS = {
     ],
   },
   'services/sts/src/identity/verify.ts': {
-    reason: 'STS workload identity: Fly, GitHub Actions and Vercel OIDC tokens',
+    reason: 'STS workload identity: Fly, GitHub Actions, GCP and Vercel OIDC tokens',
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: [
-      'https://oidc.fly.io/',
-      'https://token.actions.githubusercontent.com',
-      'return `${VERCEL_ISSUER_PREFIX}${identity.teamSlug}`;',
+      {
+        file: 'services/sts/src/constants.ts',
+        contains: "export const FLY_OIDC_ISSUER_PREFIX = 'https://oidc.fly.io/';",
+      },
+      {
+        file: 'services/sts/src/constants.ts',
+        contains:
+          "export const GITHUB_OIDC_ISSUER = 'https://token.actions.githubusercontent.com';",
+      },
+      {
+        file: 'services/sts/src/constants.ts',
+        contains: "export const GCP_OIDC_ISSUER = 'https://accounts.google.com';",
+      },
+      {
+        file: 'packages/sts-contracts/src/token.ts',
+        contains: "export const VERCEL_ISSUER_PREFIX = 'https://oidc.vercel.com/';",
+      },
+      "if (issuer === GITHUB_OIDC_ISSUER) return 'github';",
+      "if (issuer === GCP_OIDC_ISSUER) return 'gcp';",
+      "if (issuer.startsWith(VERCEL_ISSUER_PREFIX)) return 'vercel';",
+      "if (issuer.startsWith(FLY_OIDC_ISSUER_PREFIX)) return 'fly';",
+      'const issuer = issuerForPolicyIdentity(policy.identity);',
     ],
   },
   'services/sts/src/infisical/webhook.ts': {
@@ -1038,6 +1057,20 @@ test('an excepted file that drops its pinned issuer fails', () => {
         fixtureSources['services/kilo-ops/src/cf-access.middleware.ts'],
     }),
     ['services/kilo-ops/src/cf-access.middleware.ts: no longer contains .cloudflareaccess.com']
+  );
+});
+
+test('an excepted file that drops a pinned shared issuer definition fails', () => {
+  assert.deepEqual(
+    mutatedViolations({
+      'services/sts/src/constants.ts': readRepoFile('services/sts/src/constants.ts').replace(
+        "export const GITHUB_OIDC_ISSUER = 'https://token.actions.githubusercontent.com';",
+        "export const GITHUB_OIDC_ISSUER = 'https://issuer.example.test';"
+      ),
+    }),
+    [
+      "services/sts/src/constants.ts: no longer contains export const GITHUB_OIDC_ISSUER = 'https://token.actions.githubusercontent.com';",
+    ]
   );
 });
 

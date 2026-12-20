@@ -31,15 +31,19 @@ async function deleteRefresherAlarm(): Promise<boolean> {
  * wedge the run.
  */
 afterEach(async () => {
-  const deadline = Date.now() + SETTLE_DEADLINE_MS;
+  // A cold object start (schema migration) can take seconds under parallel CI load and is not
+  // re-arming, so the settle clock starts once the object first answers.
+  let deadline: number | null = null;
   let quiet = 0;
   while (quiet < QUIET_CHECKS) {
+    const deleted = await deleteRefresherAlarm();
+    deadline ??= Date.now() + SETTLE_DEADLINE_MS;
     if (Date.now() > deadline) {
       throw new Error(
         `refresher alarm still re-arming ${SETTLE_DEADLINE_MS} ms after the test; teardown cannot disarm it, and the next test file may hang`
       );
     }
-    quiet = (await deleteRefresherAlarm()) ? 0 : quiet + 1;
+    quiet = deleted ? 0 : quiet + 1;
     if (quiet < QUIET_CHECKS) {
       const { promise, resolve } = Promise.withResolvers<void>();
       setTimeout(resolve, SETTLE_POLL_MS);

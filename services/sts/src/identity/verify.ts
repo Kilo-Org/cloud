@@ -13,6 +13,7 @@ import {
 } from 'jose';
 import { z } from 'zod';
 import {
+  FLY_OIDC_ISSUER_PREFIX,
   GCP_OIDC_ISSUER,
   GCP_OIDC_JWKS_URL,
   GCP_OIDC_MAX_LIFETIME_SECONDS,
@@ -215,11 +216,12 @@ function githubRun(payload: JWTPayload, jobWorkflowRef: string): GithubRun | nul
   return runAttempt !== null && RUN_NUMBER.test(runAttempt) ? { ...run, runAttempt } : run;
 }
 
-/** Only called for an issuer some policy names, so anything else is a Fly org issuer. */
 function providerFor(issuer: string): IdentityProvider {
   if (issuer === GITHUB_OIDC_ISSUER) return 'github';
   if (issuer === GCP_OIDC_ISSUER) return 'gcp';
-  return issuer.startsWith(VERCEL_ISSUER_PREFIX) ? 'vercel' : 'fly';
+  if (issuer.startsWith(VERCEL_ISSUER_PREFIX)) return 'vercel';
+  if (issuer.startsWith(FLY_OIDC_ISSUER_PREFIX)) return 'fly';
+  throw new Error(`No identity provider for issuer ${issuer}`);
 }
 
 const STABLE_CLAIMS: Record<IdentityProvider, readonly string[]> = {

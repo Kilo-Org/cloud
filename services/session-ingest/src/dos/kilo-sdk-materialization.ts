@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, gte, isNotNull, lt, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, gte, isNotNull, lt, or, sql, type SQL } from 'drizzle-orm';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
 import { sha256Hex } from '@kilocode/worker-utils';
@@ -42,19 +42,20 @@ export function createPreviousPartLayoutChecker(
     if (previousPartLayoutOverlapsPartPrefix(messageId)) return true;
     if (hasPreviousLayoutRows === undefined) {
       const range = getPartItemIdentityPrefixRange();
-      hasPreviousLayoutRows = Boolean(
-        db
-          .select({ id: ingestItems.id })
-          .from(ingestItems)
-          .where(
-            and(
-              eq(ingestItems.item_type, 'part'),
-              or(lt(ingestItems.item_id, range.start), gte(ingestItems.item_id, range.end))
-            )
-          )
-          .limit(1)
-          .get()
-      );
+      // Two separate range probes let SQLite seek `(item_type, item_id)` for each bound instead
+      // of scanning every current-layout part row through a single OR predicate.
+      const hasPartInRange = (condition: SQL): boolean =>
+        Boolean(
+          db
+            .select({ id: ingestItems.id })
+            .from(ingestItems)
+            .where(and(eq(ingestItems.item_type, 'part'), condition))
+            .limit(1)
+            .get()
+        );
+      hasPreviousLayoutRows =
+        hasPartInRange(lt(ingestItems.item_id, range.start)) ||
+        hasPartInRange(gte(ingestItems.item_id, range.end));
     }
     return hasPreviousLayoutRows;
   };

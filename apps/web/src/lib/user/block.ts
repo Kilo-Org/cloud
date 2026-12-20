@@ -48,7 +48,7 @@ export type BlockUserParams = {
  * and deletes unconsumed app-shell hand-off tokens.
  *
  * @returns `true` if this call transitioned the user from unblocked to blocked,
- * `false` if the user was already blocked (or does not exist).
+ * `false` if the user was already blocked, does not exist, or is a superadmin.
  */
 export async function blockUser(params: BlockUserParams): Promise<boolean> {
   assertNotReservedBlockReason(params.reason);
@@ -113,8 +113,12 @@ type BlockUsersParams = {
   tx?: DrizzleTransaction;
 };
 
-function assertNotReservedBlockReason(reason: string) {
-  if (isGoneOrDeletingBlockedReason(reason.trim())) {
+export function isReservedDeletionBlockReason(reason: string) {
+  return isGoneOrDeletingBlockedReason(reason) || isGoneOrDeletingBlockedReason(reason.trim());
+}
+
+export function assertNotReservedBlockReason(reason: string) {
+  if (isReservedDeletionBlockReason(reason)) {
     throw new Error('Block reason prefix is reserved for account deletion');
   }
 }

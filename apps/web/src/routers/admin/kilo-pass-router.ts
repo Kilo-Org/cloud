@@ -4,11 +4,14 @@ import { kilocode_users } from '@kilocode/db/schema';
 import { sql } from 'drizzle-orm';
 import * as z from 'zod';
 import { captureException } from '@sentry/nextjs';
+import { TRPCError } from '@trpc/server';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import {
   cancelAndRefundKiloPassForUser,
+  type CancelAndRefundKiloPassBlockOutcome,
   type CancelAndRefundKiloPassStripeClient,
 } from '@/lib/kilo-pass/cancel-and-refund';
+import { isReservedDeletionBlockReason } from '@/lib/user/block';
 import {
   type AdminActionEntry,
   adminAuditErrorCode,
@@ -40,6 +43,7 @@ type BulkResultRow = {
   refundedAmountCents: number | null;
   balanceResetAmountUsd: number | null;
   alreadyBlocked: boolean;
+  blockOutcome: CancelAndRefundKiloPassBlockOutcome | null;
   error: string | null;
   /** A stable code for a thrown error (its class or tRPC code), never its message. */
   errorCode?: string;
@@ -110,6 +114,7 @@ export async function runBulkCancelAndRefundKiloPass({
         refundedAmountCents: null,
         balanceResetAmountUsd: null,
         alreadyBlocked: false,
+        blockOutcome: null,
         error: null,
       });
       continue;
@@ -123,6 +128,7 @@ export async function runBulkCancelAndRefundKiloPass({
         refundedAmountCents: null,
         balanceResetAmountUsd: null,
         alreadyBlocked: false,
+        blockOutcome: null,
         error: 'Multiple accounts match this email (case-insensitive); resolve manually',
       });
       continue;
@@ -156,6 +162,7 @@ export async function runBulkCancelAndRefundKiloPass({
           refundedAmountCents: null,
           balanceResetAmountUsd: null,
           alreadyBlocked: false,
+          blockOutcome: null,
           error: null,
         });
         continue;
@@ -168,6 +175,7 @@ export async function runBulkCancelAndRefundKiloPass({
         refundedAmountCents: result.refundedAmountCents,
         balanceResetAmountUsd: result.balanceResetAmountUsd,
         alreadyBlocked: result.alreadyBlocked,
+        blockOutcome: result.blockOutcome,
         error: null,
       });
     } catch (err) {
@@ -182,6 +190,7 @@ export async function runBulkCancelAndRefundKiloPass({
         refundedAmountCents: null,
         balanceResetAmountUsd: null,
         alreadyBlocked: false,
+        blockOutcome: null,
         error: err instanceof Error ? err.message : String(err),
         errorCode: adminAuditErrorCode(err),
       });
@@ -236,6 +245,7 @@ function bulkAuditEntry(
     refundedAmountCents: row.refundedAmountCents,
     balanceResetAmountUsd: row.balanceResetAmountUsd,
     alreadyBlocked: row.alreadyBlocked,
+    blockOutcome: row.blockOutcome,
   };
   const target = userActionTarget(row.userId);
 
@@ -275,6 +285,12 @@ export const adminKiloPassRouter = createTRPCRouter({
       // The helper writes the reason to the target user records (block reason,
       // admin note and credit transaction description); the audit rows repeat it.
       const reason = redactEmailAddressesInAuditText(input.reason);
+      if (isReservedDeletionBlockReason(reason)) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Block reason prefix is reserved for account deletion',
+        });
+      }
       const outcome = await runBulkCancelAndRefundKiloPass({
         emails: input.emails,
         adminKiloUserId: ctx.user.id,

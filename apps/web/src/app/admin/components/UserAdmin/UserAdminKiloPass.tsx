@@ -60,8 +60,10 @@ export function UserAdminKiloPass({ userId }: { userId: string }) {
         if (result.balanceResetAmountUsd != null) {
           parts.push(`Balance reset ($${result.balanceResetAmountUsd.toFixed(2)} zeroed).`);
         }
-        if (!result.alreadyBlocked) {
+        if (result.blockOutcome === 'blocked') {
           parts.push('Account blocked.');
+        } else if (result.blockOutcome === 'superadmin_not_blocked') {
+          parts.push('Account is a superadmin and was not blocked.');
         }
         toast.success(parts.join(' '));
       },

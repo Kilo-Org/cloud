@@ -53,6 +53,7 @@ type ResultRow = {
   refundedAmountCents: number | null;
   balanceResetAmountUsd: number | null;
   alreadyBlocked: boolean;
+  blockOutcome: 'blocked' | 'already_blocked' | 'superadmin_not_blocked' | null;
   error: string | null;
 };
 
@@ -345,9 +346,15 @@ export function KiloPassBulkCancel() {
                                 </span>
                               ) : (row.status === 'cancelled' ||
                                   row.status === 'cancelled_and_refunded') &&
-                                row.alreadyBlocked ? (
+                                row.blockOutcome === 'already_blocked' ? (
                                 <span className="text-muted-foreground">
                                   Account was already blocked
+                                </span>
+                              ) : (row.status === 'cancelled' ||
+                                  row.status === 'cancelled_and_refunded') &&
+                                row.blockOutcome === 'superadmin_not_blocked' ? (
+                                <span className="text-muted-foreground">
+                                  Account is a superadmin and was not blocked
                                 </span>
                               ) : (
                                 ''

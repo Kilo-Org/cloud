@@ -30,6 +30,60 @@ describe('noticesAccess', () => {
     );
   });
 
+  it('forwards connect and operation deadline overrides together', async () => {
+    withIdentityStore.mockReset();
+    withIdentityStore.mockImplementation(
+      async (_connectionString: string, _context: unknown, work: (store: unknown) => unknown) =>
+        work({})
+    );
+    const context = { waitUntil: () => undefined };
+    const options = {
+      connectionTimeoutMillis: 250,
+      connectDeadlineMillis: 500,
+      operationDeadlineMillis: 60_000,
+    };
+    const result = await noticesAccess('test-connection', context)(async () => 'ok', options);
+    expect(result).toBe('ok');
+    expect(withIdentityStore).toHaveBeenCalledWith(
+      'test-connection',
+      context,
+      expect.any(Function),
+      options
+    );
+  });
+
+  it('runs the work with the notice store of the identity-store connection', async () => {
+    withIdentityStore.mockReset();
+    const identityStore = {};
+    withIdentityStore.mockImplementation(
+      async (_connectionString: string, _context: unknown, work: (store: unknown) => unknown) =>
+        work(identityStore)
+    );
+    const context = { waitUntil: () => undefined };
+    const received: unknown[] = [];
+    const result = await noticesAccess(
+      'test-connection',
+      context
+    )(async store => {
+      received.push(store);
+      await expect(store.claimDueNotices(101)).rejects.toMatchObject({
+        failure: 'permanent',
+        sqlState: '22023',
+      });
+      return 'ok';
+    });
+    expect(result).toBe('ok');
+    expect(received).toHaveLength(1);
+    expect(received[0]).not.toBe(identityStore);
+    expect(received[0]).toMatchObject({
+      claimNotice: expect.any(Function),
+      claimCredentialNotice: expect.any(Function),
+      claimDueNotices: expect.any(Function),
+      finishNotice: expect.any(Function),
+      maintainNoticeRows: expect.any(Function),
+    });
+  });
+
   it('keeps the original three-argument call when no options are passed', async () => {
     withIdentityStore.mockReset();
     withIdentityStore.mockImplementation(

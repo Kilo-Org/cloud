@@ -60,6 +60,8 @@ import { disconnectLeavingFamilyReviewLinks } from '@/lib/integrations/github/re
 import { syncOrganizationStripeRootMetadata } from '@/lib/organizations/organization-billing';
 import {
   cleanupRemovedMemberInstances,
+  closeMemberCloudAgentOrgStreams,
+  inheritedOrganizationMembershipRemovals,
   invalidateMemberSessionAccess,
   organizationMembershipRemoval,
   removeUserFromOrganization,
@@ -1949,6 +1951,7 @@ export async function revokeAllDirectoryMemberships(
     const removedInstances: Array<{
       organizationId: string;
       destroyedInstances: readonly RemovedMemberInstance[];
+      revokedOrganizationIds?: readonly string[];
     }> = [];
     const effects: UserAuthorityEvent[] = [];
 
@@ -1958,11 +1961,18 @@ export async function revokeAllDirectoryMemberships(
         user.id,
         undefined,
         txn,
-        held
+        held,
+        { excludeChildOrganizationIds: groups }
       );
       if (removal.rowCount > 0) {
         revoked.push(organizationId);
-        removedInstances.push({ organizationId, destroyedInstances: removal.destroyedInstances });
+        removedInstances.push({
+          organizationId,
+          destroyedInstances: removal.destroyedInstances,
+          ...(removal.revokedOrganizationIds
+            ? { revokedOrganizationIds: removal.revokedOrganizationIds }
+            : {}),
+        });
       }
       effects.push(...removal.effects);
     }
@@ -1986,11 +1996,46 @@ export async function revokeAllDirectoryMemberships(
             );
           }
           heldPlan = plan;
+          const membershipRoles = await tx
+            .select({
+              organizationId: organization_memberships.organization_id,
+              role: organization_memberships.role,
+            })
+            .from(organization_memberships)
+            .where(
+              and(
+                eq(organization_memberships.kilo_user_id, user.id),
+                inArray(organization_memberships.organization_id, ids)
+              )
+            );
+          const roleById = new Map(membershipRoles.map(row => [row.organizationId, row.role]));
           const effects: UserAuthorityEvent[] = [];
           for (const id of ids) {
+            const role = roleById.get(id);
+            if (!role) throw new WebAuthorityHoldUnavailable();
             effects.push(
               await membershipRemovedEvent(tx, organizationMembershipRemoval(id, user.id))
             );
+            const inheritedRemovals = await inheritedOrganizationMembershipRemovals(
+              tx,
+              id,
+              user.id,
+              role,
+              { excludeOrganizationIds: plan.groups }
+            );
+            for (const inherited of inheritedRemovals) {
+              effects.push(
+                await membershipRemovedEvent(
+                  tx,
+                  organizationMembershipRemoval(
+                    inherited.organizationId,
+                    user.id,
+                    undefined,
+                    inherited.change
+                  )
+                )
+              );
+            }
           }
           return {
             mutation: [
@@ -2019,8 +2064,17 @@ export async function revokeAllDirectoryMemberships(
   // Best-effort, after commit: a network call must not run inside the
   // transaction, and `removeUserFromOrganization` skipped it for every removal
   // above because a `txn` was passed.
-  for (const { organizationId, destroyedInstances } of revocation.removedInstances) {
+  for (const {
+    organizationId,
+    destroyedInstances,
+    revokedOrganizationIds: inheritedRevokedOrganizationIds,
+  } of revocation.removedInstances) {
     await invalidateMemberSessionAccess(organizationId, user.id);
+    for (const childOrganizationId of inheritedRevokedOrganizationIds ?? []) {
+      if (childOrganizationId !== organizationId) {
+        await closeMemberCloudAgentOrgStreams(childOrganizationId, user.id);
+      }
+    }
     await cleanupRemovedMemberInstances(user.id, organizationId, destroyedInstances);
   }
   if (revokedOrganizationIds.length > 0) {

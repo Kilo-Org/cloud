@@ -9,6 +9,7 @@ import type {
   EnkryptGuardrailReport,
   EnkryptOutputGuardrailReport,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
+import { invalidateAiProviderMetadataBucketCache } from '@kilocode/web-shared/lib/r2/ai-provider-metadata-bucket';
 import { createAiProviderMetadataCapture } from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
 import {
   installServerSecretRead,
@@ -78,7 +79,9 @@ beforeEach(() => {
     R2_AI_PROVIDER_METADATA_BUCKET_NAME: 'test-provider-metadata',
     R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID: 'test-metadata-access-key',
     R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY: 'test-metadata-secret-key',
+    DEBUG_AI_PROVIDER_METADATA_ARCHIVE: 'true',
   });
+  invalidateAiProviderMetadataBucketCache();
   mockedAfter.mockReset();
   jest.spyOn(console, 'debug').mockImplementation(() => {});
   jest.mocked(errorExceptInTest).mockClear();
@@ -86,7 +89,10 @@ beforeEach(() => {
   jest.spyOn(fakeR2, 'send');
 });
 
-afterEach(() => jest.restoreAllMocks());
+afterEach(() => {
+  invalidateAiProviderMetadataBucketCache();
+  jest.restoreAllMocks();
+});
 
 test.each([
   'R2_ACCOUNT_ID',
@@ -183,7 +189,7 @@ test('uploads a route-only decision after the response, keyed by the usage id', 
   });
 });
 
-test('signs each upload with the key pair read for it, so a rotated pair takes effect', async () => {
+test('signs each upload with the cached key pair and picks up a rotation after invalidation', async () => {
   let accessKeyId = 'first-sts-key-id';
   const read: ServerSecretRead = async name =>
     name === 'R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID' ? accessKeyId : 'sts-secret';
@@ -199,6 +205,7 @@ test('signs each upload with the key pair read for it, so a rotated pair takes e
 
     // One capture schedules one archive, so the rotation is observed on a second capture.
     accessKeyId = 'rotated-sts-key-id';
+    invalidateAiProviderMetadataBucketCache();
     createAiProviderMetadataCapture(`${USAGE_ID}-rotated`, null)?.captureRoutingDecision(decision);
     await runScheduledUpload(1);
     expect(fakeR2.credentials).toEqual({

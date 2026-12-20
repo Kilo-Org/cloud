@@ -215,12 +215,7 @@ export type StepUpChallengeResult =
   | { outcome: 'no_passkey'; recent: boolean; sso: boolean; email: string | null }
   | { outcome: 'hardware_passkey_required' };
 
-export async function createStepUpChallengeForSession(
-  tx: UtsDb,
-  live: LiveBrowserSession,
-  input: Pick<ChallengeInput, 'challengeHash' | 'rpId' | 'deviceBoundOnly'>
-): Promise<StepUpChallengeResult> {
-  await touchLiveSession(tx, live);
+async function loadAccountPasskeys(tx: UtsDb, accountId: string, rpId: string) {
   const credentials = await tx
     .select({
       credentialId: p.credentialId,
@@ -230,15 +225,25 @@ export async function createStepUpChallengeForSession(
       userHandle: p.userHandle,
     })
     .from(p)
-    .where(eq(p.accountId, live.accountId))
+    .where(eq(p.accountId, accountId))
     .orderBy(p.addedAt);
-  const passkeys = credentials
-    .filter(key => key.rpId === input.rpId)
+  const passkeys: PasskeyDescriptor[] = credentials
+    .filter(key => key.rpId === rpId)
     .map(({ credentialId, transports, backupEligible }) => ({
       credentialId,
       transports,
       backupEligible,
     }));
+  return { credentials, passkeys };
+}
+
+export async function createStepUpChallengeForSession(
+  tx: UtsDb,
+  live: LiveBrowserSession,
+  input: Pick<ChallengeInput, 'challengeHash' | 'rpId' | 'deviceBoundOnly'>
+): Promise<StepUpChallengeResult> {
+  await touchLiveSession(tx, live);
+  const { passkeys } = await loadAccountPasskeys(tx, live.accountId, input.rpId);
   if (passkeys.length === 0) {
     return {
       outcome: 'no_passkey',
@@ -281,24 +286,7 @@ export async function createChallenge(
   await touchLiveSession(tx, live);
   if (input.ceremony === 'registration' && live.importedAt !== null)
     return { outcome: 'account_managed_by_web' };
-  const credentials = await tx
-    .select({
-      credentialId: p.credentialId,
-      transports: p.transports,
-      backupEligible: p.backupEligible,
-      rpId: p.rpId,
-      userHandle: p.userHandle,
-    })
-    .from(p)
-    .where(eq(p.accountId, live.accountId))
-    .orderBy(p.addedAt);
-  const passkeys = credentials
-    .filter(key => key.rpId === input.rpId)
-    .map(({ credentialId, transports, backupEligible }) => ({
-      credentialId,
-      transports,
-      backupEligible,
-    }));
+  const { credentials, passkeys } = await loadAccountPasskeys(tx, live.accountId, input.rpId);
   if (credentials.length >= 20) return { outcome: 'limit_reached' };
   // No gate pass, no challenge: this early check avoids starting WebAuthn when no open
   // `passkey_add` pass exists. A registration challenge issued without one would let the browser

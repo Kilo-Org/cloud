@@ -511,7 +511,13 @@ export async function readLegacyWorkspaceChatPage(
     )
     .parse(rows);
   const version = parsedRows[0]?.tabOrderVersion;
-  if (tabState && cursor && version && cursor.tabOrderVersion !== version) {
+  if (
+    tabState &&
+    cursor &&
+    cursor.tabOrderVersion !== undefined &&
+    version &&
+    cursor.tabOrderVersion !== version
+  ) {
     console.warn({ event: 'workspace_tab_cursor_conflict', tabState });
     throw new TRPCError({
       code: 'CONFLICT',
@@ -569,6 +575,10 @@ export type WorkspaceReadContext = {
 
 export function createWorkspaceReadContext(): WorkspaceReadContext {
   return { manifestWorkspaces: new Map() };
+}
+
+function compareCodeUnits(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
 }
 
 function hasRecentOpenRun(run: SessionRunOutcome | undefined): boolean {
@@ -777,6 +787,8 @@ async function readLegacyWorkspaceChatsOutsideManifestPage(
   // precision here. Comparing full-precision timestamps against a truncated cursor would re-match
   // already-seen rows and consume the LIMIT window.
   const createdAtMs = sql`date_trunc('milliseconds', s.created_at)`;
+  // PostgreSQL's default collation is not code-unit order, while the JS page comparator is.
+  const sessionIdOrder = sql`s.session_id COLLATE "C"`;
   const { rows } = await db.execute<LegacyChatSqlRow>(sql`
     SELECT ${legacyChatSelectColumns}
     FROM ${cloud_agent_worktrees} w
@@ -793,13 +805,13 @@ async function readLegacyWorkspaceChatsOutsideManifestPage(
       AND ${input.sessionId ? sql`s.session_id = ${input.sessionId}` : sql`true`}
       AND ${
         input.cursor
-          ? sql`(${position}, ${createdAtMs}, s.session_id) > (${tabPosition(sql`${input.cursor.sessionId}::text`)}, date_trunc('milliseconds', ${input.cursor.createdAt}::timestamptz), ${input.cursor.sessionId})`
+          ? sql`(${position}, ${createdAtMs}, ${sessionIdOrder}) > (${tabPosition(sql`${input.cursor.sessionId}::text`)}, date_trunc('milliseconds', ${input.cursor.createdAt}::timestamptz), ${input.cursor.sessionId}::text COLLATE "C")`
           : sql`true`
       }
     ORDER BY ${
       input.tabState === undefined
-        ? sql`${createdAtMs}, s.session_id`
-        : sql`${position}, ${createdAtMs}, s.session_id`
+        ? sql`${createdAtMs}, ${sessionIdOrder}`
+        : sql`${position}, ${createdAtMs}, ${sessionIdOrder}`
     }
     LIMIT ${input.limit + 1}
   `);
@@ -894,6 +906,33 @@ function manifestEntryChat(
   );
 }
 
+function workspacePullRequestPairs(rows: readonly WorkspaceRegistryRow[]) {
+  const pairs: { gitUrl: string | null; gitBranch: string | null }[] = [];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (row.gitUrl === null) continue;
+    for (const gitUrl of [row.gitUrl, normalizeGitUrl(row.gitUrl)]) {
+      const key = workspacePullRequestKey(gitUrl, row.gitBranch);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      pairs.push({ gitUrl, gitBranch: row.gitBranch });
+    }
+  }
+  return pairs;
+}
+
+function workspacePullRequestFor(
+  prs: ReadonlyMap<string, WorkspacePullRequest>,
+  row: Pick<WorkspaceRegistryRow, 'gitUrl' | 'gitBranch'>
+): WorkspacePullRequest | null {
+  if (row.gitUrl === null) return null;
+  return (
+    prs.get(workspacePullRequestKey(row.gitUrl, row.gitBranch)) ??
+    prs.get(workspacePullRequestKey(normalizeGitUrl(row.gitUrl), row.gitBranch)) ??
+    null
+  );
+}
+
 /** One extra chat a pre-manifest legacy row adds beyond the manifest membership. */
 function legacyEntryChat(
   legacy: LegacyChatRow,
@@ -914,7 +953,8 @@ function legacyEntryChat(
 
 async function loadManifestWorkspaces(
   scope: WorkspaceReadScope,
-  rows: readonly WorkspaceRegistryRow[]
+  rows: readonly WorkspaceRegistryRow[],
+  preloadedPrs?: ReadonlyMap<string, WorkspacePullRequest>
 ): Promise<ManifestWorkspace[]> {
   const worktreeIds = rows.map(row => row.worktreeId);
   const manifestSessionIds = [
@@ -923,11 +963,9 @@ async function loadManifestWorkspaces(
   const [legacyChatsByRow, legacyFallbackByWorktree, prs] = await Promise.all([
     readLegacyWorkspaceChatsOutsideManifest(scope, rows),
     readLegacyWorkspaceChatsBySessionIds(scope, worktreeIds, manifestSessionIds),
-    readWorkspacePullRequests(
-      scopeDb(),
-      scope,
-      rows.map(row => ({ gitUrl: row.gitUrl, gitBranch: row.gitBranch }))
-    ),
+    preloadedPrs === undefined
+      ? readWorkspacePullRequests(scopeDb(), scope, workspacePullRequestPairs(rows))
+      : Promise.resolve(preloadedPrs),
   ]);
   const legacyByIdByRow = new Map(
     rows.map(
@@ -990,7 +1028,7 @@ async function loadManifestWorkspaces(
           right.sessionId.localeCompare(left.sessionId)
       ),
       summariesOk: read.ok,
-      pr: prs.get(workspacePullRequestKey(row.gitUrl, row.gitBranch)) ?? null,
+      pr: workspacePullRequestFor(prs, row),
     };
   });
 }
@@ -1022,11 +1060,12 @@ async function resolveRegistry(
 async function resolveManifestWorkspaces(
   scope: WorkspaceReadScope,
   context: WorkspaceReadContext,
-  rows: readonly WorkspaceRegistryRow[]
+  rows: readonly WorkspaceRegistryRow[],
+  preloadedPrs?: ReadonlyMap<string, WorkspacePullRequest>
 ): Promise<ManifestWorkspace[]> {
   const missing = rows.filter(row => !context.manifestWorkspaces.has(row.worktreeId));
   if (missing.length > 0) {
-    const loaded = await loadManifestWorkspaces(scope, missing);
+    const loaded = await loadManifestWorkspaces(scope, missing, preloadedPrs);
     for (const item of loaded) context.manifestWorkspaces.set(item.row.worktreeId, item);
   }
   return rows.flatMap(row => {
@@ -1222,36 +1261,27 @@ function manifestStackDirectoryRows(
   family: ReadonlySet<string>,
   prs: ReadonlyMap<string, WorkspacePullRequest>
 ): WorkspaceRegistryRow[] {
-  const normalizedPrs = new Map<string, WorkspacePullRequest>();
-  for (const pr of prs.values()) {
-    normalizedPrs.set(workspacePullRequestKey(normalizeGitUrl(pr.gitUrl), pr.gitBranch), pr);
-  }
+  const familyRows = rows.filter(row => family.has(row.worktreeId));
   const repositoryUrls = new Set(
-    rows.flatMap(row =>
-      family.has(row.worktreeId) && row.gitUrl ? [normalizeGitUrl(row.gitUrl)] : []
-    )
+    familyRows.flatMap(row => (row.gitUrl ? [normalizeGitUrl(row.gitUrl)] : []))
   );
   const baseRefs = new Set(
-    rows.flatMap(row => {
-      if (!family.has(row.worktreeId) || !row.gitUrl) return [];
-      const pr = normalizedPrs.get(
-        workspacePullRequestKey(normalizeGitUrl(row.gitUrl), row.gitBranch)
-      );
+    familyRows.flatMap(row => {
+      if (!row.gitUrl) return [];
+      const pr = workspacePullRequestFor(prs, row);
       return pr?.prBaseRef ? [`${normalizeGitUrl(row.gitUrl)}\u0000${pr.prBaseRef}`] : [];
     })
   );
   const familyParents = new Set(
-    rows.flatMap(row =>
-      family.has(row.worktreeId) && row.parentWorktreeId ? [row.parentWorktreeId] : []
-    )
+    familyRows.flatMap(row => (row.parentWorktreeId ? [row.parentWorktreeId] : []))
   );
   return rows.filter(row => {
     if (family.has(row.worktreeId)) return true;
-    if (!row.gitUrl || !repositoryUrls.has(normalizeGitUrl(row.gitUrl))) return false;
+    if (!row.gitUrl) return false;
+    const normalized = normalizeGitUrl(row.gitUrl);
+    if (!repositoryUrls.has(normalized)) return false;
     if (row.parentWorktreeId !== null || familyParents.has(row.worktreeId)) return true;
-    return (
-      row.gitBranch !== null && baseRefs.has(`${normalizeGitUrl(row.gitUrl)}\u0000${row.gitBranch}`)
-    );
+    return row.gitBranch !== null && baseRefs.has(`${normalized}\u0000${row.gitBranch}`);
   });
 }
 
@@ -1294,21 +1324,12 @@ async function manifestStackDirectory(
   // Stack membership is decided from the registry and the family's pull requests, before any
   // workspace is hydrated. Only manifest rows that can appear in this stack are hydrated.
   const family = manifestRegistryFamily(registry, worktreeIds);
-  const pullRequestRows = manifestRows.filter(row => family.has(row.worktreeId));
-  // Pull requests may be stored under either the raw or normalized repository URL.
-  const prPairs: { gitUrl: string | null; gitBranch: string | null }[] = pullRequestRows.flatMap(
-    (row): { gitUrl: string | null; gitBranch: string | null }[] => {
-      if (row.gitUrl === null) return [{ gitUrl: null, gitBranch: row.gitBranch }];
-      const normalized = normalizeGitUrl(row.gitUrl);
-      return normalized === row.gitUrl
-        ? [{ gitUrl: row.gitUrl, gitBranch: row.gitBranch }]
-        : [
-            { gitUrl: row.gitUrl, gitBranch: row.gitBranch },
-            { gitUrl: normalized, gitBranch: row.gitBranch },
-          ];
-    }
+  const pullRequestRows = registry.filter(row => family.has(row.worktreeId));
+  const prs = await readWorkspacePullRequests(
+    scopeDb(),
+    scope,
+    workspacePullRequestPairs(pullRequestRows)
   );
-  const prs = await readWorkspacePullRequests(scopeDb(), scope, prPairs);
   const included = new Set(
     manifestStackDirectoryRows(registry, family, prs).map(row => row.worktreeId)
   );
@@ -1322,7 +1343,19 @@ async function manifestStackDirectory(
       (urls === null || (row.gitUrl !== null && urls.includes(normalizeGitUrl(row.gitUrl))))
   );
   if (candidates.length === 0) return [];
-  const loaded = await resolveManifestWorkspaces(scope, context, candidates);
+  const queriedWorktreeIds = new Set(pullRequestRows.map(row => row.worktreeId));
+  const unqueriedCandidates = candidates.filter(row => !queriedWorktreeIds.has(row.worktreeId));
+  if (unqueriedCandidates.length > 0) {
+    const extraPrs = await readWorkspacePullRequests(
+      scopeDb(),
+      scope,
+      workspacePullRequestPairs(unqueriedCandidates)
+    );
+    for (const [key, pr] of extraPrs) {
+      if (!prs.has(key)) prs.set(key, pr);
+    }
+  }
+  const loaded = await resolveManifestWorkspaces(scope, context, candidates, prs);
   return loaded.flatMap(item => {
     if (!included.has(item.row.worktreeId)) return [];
     if (!manifestGitUrlMatches(item, options)) return [];
@@ -1550,7 +1583,7 @@ async function manifestChatPage(
     if (cursorTuple === null) return true;
     if (entry.position !== cursorTuple[0]) return entry.position > cursorTuple[0];
     if (entry.createdMs !== cursorTuple[1]) return entry.createdMs > cursorTuple[1];
-    return entry.sessionId > cursorTuple[2];
+    return compareCodeUnits(entry.sessionId, cursorTuple[2]) > 0;
   };
   const filtered = entries
     .filter(entry => {
@@ -1564,7 +1597,7 @@ async function manifestChatPage(
       (left, right) =>
         left.position - right.position ||
         left.createdMs - right.createdMs ||
-        left.sessionId.localeCompare(right.sessionId)
+        compareCodeUnits(left.sessionId, right.sessionId)
     );
 
   const hasMore = filtered.length > input.limit;

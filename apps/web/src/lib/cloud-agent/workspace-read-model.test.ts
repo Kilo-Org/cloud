@@ -86,6 +86,14 @@ function at(offset: number): string {
   return new Date(NOW - offset).toISOString();
 }
 
+function atMicros(offset: number, micros: number): string {
+  const microsPart = String(micros).padStart(3, '0');
+  return at(offset).replace(
+    /\.(\d{3})Z$/,
+    (_match, milliseconds: string) => `.${milliseconds}${microsPart}Z`
+  );
+}
+
 function summary(
   sessionID: string,
   cloudAgentSessionId: string | null,
@@ -365,6 +373,46 @@ describe('manifest workspace directory', () => {
       gitUrl: `${GIT_URL}.git`,
     });
     expect(rows.map(row => row.worktreeId)).toContain(WORKTREE);
+    expect(rows.find(row => row.worktreeId === WORKTREE)?.pr).toMatchObject({
+      pr_number: 7,
+      pr_state: 'open',
+    });
+  });
+
+  it('links and hydrates a stack stored under a once-normalized PR URL', async () => {
+    const raw = 'https://github.com/manifest-tests/repository.git/';
+    const onceNormalized = 'https://github.com/manifest-tests/repository.git';
+    const linkedWorktree = 'worktree_88888888-8888-4888-8888-888888888888';
+    const linkedSession = 'ses_88888888888888888888888888';
+    await db
+      .update(cloud_agent_worktrees)
+      .set({ git_url: raw })
+      .where(eq(cloud_agent_worktrees.worktree_id, WORKTREE));
+    await db
+      .update(github_branch_pull_requests)
+      .set({ git_url: onceNormalized, pr_base_ref: 'feature/base' })
+      .where(eq(github_branch_pull_requests.pr_number, 7));
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: linkedWorktree,
+      kilo_user_id: USER_ID,
+      git_url: 'https://github.com/manifest-tests/repository.GIT',
+      git_branch: 'feature/base',
+      created_at: at(DAY),
+      session_manifest: [
+        {
+          sessionId: linkedSession,
+          cloudAgentSessionId: 'workspace_88888888-8888-4888-8888-888888888888',
+          createdAt: at(DAY),
+        },
+      ],
+    });
+
+    const rows = await readWorkspaceStackDirectory(scope, [WORKTREE], {});
+    expect(rows.map(row => row.worktreeId)).toContain(linkedWorktree);
+    expect(rows.find(row => row.worktreeId === WORKTREE)?.pr).toMatchObject({
+      pr_number: 7,
+      pr_base_ref: 'feature/base',
+    });
   });
 
   it('keeps a registered chat visible while its summary is pending', async () => {
@@ -707,14 +755,31 @@ describe('manifest tab paging', () => {
     expect(page.nextCursor).not.toBeNull();
   });
 
+  it('keeps legacy closed chats when a cursor session is not in closed tabs', async () => {
+    await db
+      .update(cloud_agent_worktrees)
+      .set({ closed_session_ids: [SESSION_LEGACY] })
+      .where(eq(cloud_agent_worktrees.worktree_id, LEGACY_WORKTREE));
+
+    const page = await readWorkspaceChatPage(scope, {
+      worktreeId: LEGACY_WORKTREE,
+      limit: 10,
+      tabState: 'closed',
+      cursor: { createdAt: at(3 * DAY), sessionId: 'ses_00000000000000000000000000' },
+    });
+    expect(page.chats.map(chat => chat.sessionId)).toEqual([SESSION_LEGACY]);
+  });
+
   it('pages pre-manifest legacy rows with sub-millisecond timestamps consistently', async () => {
     const worktreeId = 'worktree_77777777-7777-4777-8777-777777777777';
     const manifestSessionId = 'ses_77777777777777777777777777';
-    const earlierMicro = 'ses_yyyyyyyyyyyyyyyyyyyyyyyyyy';
-    const laterMicro = 'ses_xxxxxxxxxxxxxxxxxxxxxxxxxx';
-    const base = at(5 * DAY);
-    const earlierTime = base.replace(/\.(\d{3})Z$/, '.$1123Z');
-    const laterTime = base.replace(/\.(\d{3})Z$/, '.$1456Z');
+    const sameMsSessions = [
+      'ses_Aaaaaaaaaaaaaaaaaaaaaaaaaa',
+      'ses_Bbbbbbbbbbbbbbbbbbbbbbbbbb',
+      'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
+    ] as const;
+    // Same millisecond as each other, with microsecond order opposite the code-unit session order.
+    const micros = [300, 200, 100];
     await db.insert(cloud_agent_worktrees).values({
       worktree_id: worktreeId,
       kilo_user_id: USER_ID,
@@ -729,48 +794,36 @@ describe('manifest tab paging', () => {
         },
       ],
     });
-    await db.insert(cli_sessions_v2).values([
-      {
-        session_id: earlierMicro,
+    await db.insert(cli_sessions_v2).values(
+      sameMsSessions.map((sessionId, index) => ({
+        session_id: sessionId,
         kilo_user_id: USER_ID,
         version: 2,
-        title: 'Earlier microsecond chat',
-        cloud_agent_session_id: 'workspace_77777777-1111-4777-8777-777777777777',
+        title: `Microsecond chat ${index + 1}`,
+        cloud_agent_session_id: `workspace_77777777-${String(index + 1).padStart(4, '0')}-4777-8777-777777777777`,
         cloud_agent_worktree_id: worktreeId,
         created_on_platform: 'cloud-agent-web',
         created_at: at(DAY),
         updated_at: at(DAY),
-      },
-      {
-        session_id: laterMicro,
-        kilo_user_id: USER_ID,
-        version: 2,
-        title: 'Later microsecond chat',
-        cloud_agent_session_id: 'workspace_77777777-2222-4777-8777-777777777777',
-        cloud_agent_worktree_id: worktreeId,
-        created_on_platform: 'cloud-agent-web',
-        created_at: at(DAY),
-        updated_at: at(DAY),
-      },
-    ]);
-    await db.execute(
-      sql`UPDATE cli_sessions_v2 SET created_at = ${earlierTime}::timestamptz WHERE session_id = ${earlierMicro}`
+      }))
     );
-    await db.execute(
-      sql`UPDATE cli_sessions_v2 SET created_at = ${laterTime}::timestamptz WHERE session_id = ${laterMicro}`
-    );
+    for (const [index, sessionId] of sameMsSessions.entries()) {
+      const createdAt = atMicros(5 * DAY, micros[index] ?? 0);
+      await db.execute(
+        sql`UPDATE cli_sessions_v2 SET created_at = ${createdAt}::timestamptz WHERE session_id = ${sessionId}`
+      );
+    }
 
-    const first = await readWorkspaceChatPage(scope, { worktreeId, limit: 1 });
-    expect(first.chats.map(chat => chat.sessionId)).toEqual([laterMicro]);
-    expect(first.nextCursor).not.toBeNull();
-
-    const second = await readWorkspaceChatPage(scope, {
-      worktreeId,
-      limit: 1,
-      cursor: first.nextCursor!,
-    });
-    expect(second.chats.map(chat => chat.sessionId)).toEqual([earlierMicro]);
-    expect(second.nextCursor).not.toBeNull();
+    const seen: string[] = [];
+    let cursor: { createdAt: string; sessionId: string } | undefined;
+    for (let pageNumber = 0; pageNumber < 4; pageNumber += 1) {
+      const page = await readWorkspaceChatPage(scope, { worktreeId, limit: 1, cursor });
+      seen.push(...page.chats.map(chat => chat.sessionId));
+      if (page.nextCursor === null) break;
+      cursor = page.nextCursor;
+    }
+    expect(seen).toEqual([...sameMsSessions, manifestSessionId]);
+    expect(new Set(seen).size).toBe(4);
   });
 
   it('bounds pre-manifest legacy rows to the requested chat page', async () => {

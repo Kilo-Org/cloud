@@ -21,6 +21,11 @@ import {
   SESSION_INGEST_RUNTIME_WRITE_SCOPE,
 } from './session-ingest-runtime';
 import { UTS_ORG_ROLES, type UtsOrgRole } from './subjects';
+import {
+  BOT_SESSION_APPLICATIONS,
+  BOT_SESSION_SCOPES,
+  type BotSessionApplication,
+} from './work-grants';
 
 /**
  * The UTS scope registry (design 5.3): every scope a UTS token, a PAT or an org bot key can carry.
@@ -1339,22 +1344,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   ),
   'kilo-gateway:slack.inference': workGrantScope('kilo-gateway:slack.inference'),
   'kilo-gateway:github-bot.inference': workGrantScope('kilo-gateway:github-bot.inference'),
-  'cloud-agent-next:slack.session.launch': workGrantScope('cloud-agent-next:slack.session.launch'),
-  'cloud-agent-next:slack.session.continue': workGrantScope(
-    'cloud-agent-next:slack.session.continue'
-  ),
-  'cloud-agent-next:github-bot.session.launch': workGrantScope(
-    'cloud-agent-next:github-bot.session.launch'
-  ),
-  'cloud-agent-next:github-bot.session.continue': workGrantScope(
-    'cloud-agent-next:github-bot.session.continue'
-  ),
-  'cloud-agent-next:discord.session.launch': workGrantScope(
-    'cloud-agent-next:discord.session.launch'
-  ),
-  'cloud-agent-next:discord.session.continue': workGrantScope(
-    'cloud-agent-next:discord.session.continue'
-  ),
+  ...Object.fromEntries(BOT_SESSION_SCOPES.map(({ scope }) => [scope, workGrantScope(scope)])),
   'kilo-gateway:kiloclaw.runtime.inference': workGrantScope(
     'kilo-gateway:kiloclaw.runtime.inference'
   ),
@@ -1479,43 +1469,27 @@ export const UTS_EXCHANGE_POLICY: Readonly<Partial<Record<string, readonly Excha
       'cloud-agent-next:webhook.org-bot.execute'
     ),
   ],
-  web: [
-    ...workGrantRules(
+  web: (Object.keys(BOT_SESSION_APPLICATIONS) as BotSessionApplication[]).flatMap(application => {
+    const inferenceScope =
+      application === 'slack'
+        ? 'kilo-gateway:slack.inference'
+        : application === 'github-bot'
+          ? 'kilo-gateway:github-bot.inference'
+          : null;
+    return workGrantRules(
       {
         source: 'installation',
-        purpose: 'slack-bot',
+        purpose: BOT_SESSION_APPLICATIONS[application].purpose,
         subjectAudience: KILO_API_AUDIENCE,
         principal: 'session',
         organization: 'optional',
       },
-      'kilo-gateway:slack.inference',
-      'cloud-agent-next:slack.session.launch',
-      'cloud-agent-next:slack.session.continue'
-    ),
-    ...workGrantRules(
-      {
-        source: 'installation',
-        purpose: 'github-bot',
-        subjectAudience: KILO_API_AUDIENCE,
-        principal: 'session',
-        organization: 'optional',
-      },
-      'kilo-gateway:github-bot.inference',
-      'cloud-agent-next:github-bot.session.launch',
-      'cloud-agent-next:github-bot.session.continue'
-    ),
-    ...workGrantRules(
-      {
-        source: 'installation',
-        purpose: 'discord-bot',
-        subjectAudience: KILO_API_AUDIENCE,
-        principal: 'session',
-        organization: 'optional',
-      },
-      'cloud-agent-next:discord.session.launch',
-      'cloud-agent-next:discord.session.continue'
-    ),
-  ],
+      ...(inferenceScope === null ? [] : [inferenceScope]),
+      ...BOT_SESSION_SCOPES.filter(entry => entry.application === application).map(
+        entry => entry.scope
+      )
+    );
+  }),
   kiloclaw: workGrantRules(
     {
       source: 'sandbox',

@@ -1020,13 +1020,14 @@ describe('workspace artifact index', () => {
     }
 
     for (const objectKey of active) await expireReservation(stub, objectKey);
-    // Expired reservations stay queued as orphans until the sweep frees their bytes.
+    // Expired reservations stay queued as orphans until the sweep frees their bytes, so the
+    // overage is transient and the wrapper backs off instead of skipping the file.
     expect(
       await stub.reserveWorkspaceArtifactUpload(who, {
         relativePath: 'committed/2.bin',
         sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
       })
-    ).toEqual({ status: 'quota_exceeded' });
+    ).toEqual({ status: 'busy' });
 
     await runInDurableObject(stub, (_instance, state) => {
       const db = drizzle(state.storage, { logger: false });

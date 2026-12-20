@@ -195,6 +195,7 @@ export type CommitWorkspaceArtifactResult =
   | { status: 'not_connected' }
   | { status: 'reservation_missing' }
   | { status: 'reservation_expired' }
+  | { status: 'busy' }
   | { status: 'quota_exceeded' }
   | { status: 'invalid_path' };
 

@@ -126,6 +126,18 @@ export function createWorkspaceArtifactIndex(input: {
     input.storage.kv.delete(workspaceArtifactReservationKey(objectKey));
   }
 
+  /**
+   * Drops the in-flight slot and stops charging a rejected upload's bytes. The orphan row
+   * stays so the sweep still deletes the object if the route's delete did not land.
+   */
+  function rejectUpload(tx: WorkspaceArtifactTransaction, objectKey: string): void {
+    deleteReservation(objectKey);
+    tx.update(workspaceArtifactOrphans)
+      .set({ size_bytes: 0 })
+      .where(eq(workspaceArtifactOrphans.object_key, objectKey))
+      .run();
+  }
+
   function hasOrphan(tx: WorkspaceArtifactTransaction, objectKey: string): boolean {
     return (
       tx
@@ -285,13 +297,14 @@ export function createWorkspaceArtifactIndex(input: {
         const active = activeReservations(at);
         const queuedBytes = queuedOrphanBytes(tx, { excludeObjectKeys: active.keys });
         if (
-          !withinQuota(current, parsed.data.sizeBytes, previousSizeBytes, queuedBytes) ||
+          !withinQuota(current, parsed.data.sizeBytes, previousSizeBytes) ||
           !withinReservationQuota(current, queuedOrphanCount(tx), existing !== undefined)
         ) {
           return { status: 'quota_exceeded' };
         }
-        // In-flight uploads already occupy bucket storage, so they count against
-        // the byte quota. Exceeding it is transient: the caller retries later.
+        // In-flight uploads and queued orphans already occupy bucket storage, so they count
+        // against the byte quota. Exceeding it with either is transient: the caller retries
+        // later, once the uploads settle or the sweep reclaims the orphans.
         if (
           active.count >= WORKSPACE_ARTIFACT_MAX_ACTIVE_RESERVATIONS ||
           !withinQuota(
@@ -357,14 +370,26 @@ export function createWorkspaceArtifactIndex(input: {
             tx.delete(workspaceArtifactOrphans)
               .where(eq(workspaceArtifactOrphans.object_key, objectKey))
               .run();
+          } else {
+            // The route deletes the redundant uploaded object; stop charging its bytes while
+            // keeping the orphan row as the sweep fallback.
+            tx.update(workspaceArtifactOrphans)
+              .set({ size_bytes: 0 })
+              .where(eq(workspaceArtifactOrphans.object_key, objectKey))
+              .run();
           }
           return { status: 'unchanged', revision: revision() };
         }
         const previousSizeBytes = existing?.size_bytes ?? null;
-        const otherOrphanBytes = queuedOrphanBytes(tx, { excludeObjectKey: objectKey });
-        if (!withinQuota(totals(tx), sizeBytes, previousSizeBytes, otherOrphanBytes)) {
-          deleteReservation(objectKey);
+        const current = totals(tx);
+        if (!withinQuota(current, sizeBytes, previousSizeBytes)) {
+          rejectUpload(tx, objectKey);
           return { status: 'quota_exceeded' };
+        }
+        const otherOrphanBytes = queuedOrphanBytes(tx, { excludeObjectKey: objectKey });
+        if (!withinQuota(current, sizeBytes, previousSizeBytes, otherOrphanBytes)) {
+          rejectUpload(tx, objectKey);
+          return { status: 'busy' };
         }
         if (existing !== undefined && existing.object_key !== objectKey) {
           writeOrphan(tx, existing.object_key, at, existing.size_bytes);

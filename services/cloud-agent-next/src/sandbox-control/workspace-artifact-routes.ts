@@ -155,6 +155,8 @@ export function registerWorkspaceArtifactRoutes(app: Hono<HonoContext>): void {
       case 'reservation_missing':
       case 'reservation_expired':
         return Response.json({ status: committed.status }, { status: 503 });
+      case 'busy':
+        return Response.json({ status: committed.status }, { status: 429 });
       case 'quota_exceeded':
         return Response.json({ status: committed.status }, { status: 413 });
       case 'invalid_path':

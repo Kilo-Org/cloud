@@ -4267,6 +4267,7 @@ describe('server workspace artifact transfer routes', () => {
       ['not_connected', 503],
       ['reservation_missing', 503],
       ['reservation_expired', 503],
+      ['busy', 429],
       ['quota_exceeded', 413],
       ['invalid_path', 400],
     ] as const) {

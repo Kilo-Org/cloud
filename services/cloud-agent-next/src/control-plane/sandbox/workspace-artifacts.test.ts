@@ -138,8 +138,23 @@ describe('workspace artifact queued orphan bytes', () => {
       .run(`${SANDBOX_ID}/orphan`, WORKSPACE_ARTIFACT_MAX_FILE_BYTES, 1);
 
     expect(index.reserve({ relativePath: 'overflow.bin', sizeBytes: 1 })).toEqual({
-      status: 'quota_exceeded',
+      status: 'busy',
     });
+  });
+
+  it('returns quota_exceeded when committed bytes alone exceed the byte quota', async () => {
+    const { index, insertArtifact } = await sqliteFixture();
+    for (let position = 0; position < 10; position += 1) {
+      insertArtifact({
+        path: `bulk/${position}.bin`,
+        hash: `${position}`.padStart(64, '0'),
+        size: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+      });
+    }
+
+    expect(
+      index.reserve({ relativePath: 'overflow.bin', sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES })
+    ).toEqual({ status: 'quota_exceeded' });
   });
 
   it('excludes spilled replay receipts from the queued orphan byte quota', async () => {
@@ -190,7 +205,39 @@ describe('workspace artifact queued orphan bytes', () => {
         sizeBytes: 1,
         contentType: 'text/plain',
       })
+    ).toEqual({ status: 'busy' });
+    const rejected = sqlite
+      .prepare('SELECT size_bytes FROM workspace_artifact_orphans WHERE object_key = ?')
+      .get(reserved.objectKey) as { size_bytes: number } | undefined;
+    expect(rejected?.size_bytes).toBe(0);
+  });
+
+  it('stops charging a rejected upload when committed bytes alone exceed the byte quota', async () => {
+    const { index, kv, sqlite, insertArtifact } = await sqliteFixture();
+    const reserved = index.reserve({ relativePath: 'new.bin', sizeBytes: 1 });
+    if (reserved.status !== 'ok') throw new Error('reserve failed');
+    for (let position = 0; position < 10; position += 1) {
+      insertArtifact({
+        path: `bulk/${position}.bin`,
+        hash: `${position}`.padStart(64, '0'),
+        size: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+      });
+    }
+
+    expect(
+      index.commit({
+        relativePath: 'new.bin',
+        objectKey: reserved.objectKey,
+        contentHash: HASH_A,
+        sizeBytes: 1,
+        contentType: 'text/plain',
+      })
     ).toEqual({ status: 'quota_exceeded' });
+    const rejected = sqlite
+      .prepare('SELECT size_bytes FROM workspace_artifact_orphans WHERE object_key = ?')
+      .get(reserved.objectKey) as { size_bytes: number } | undefined;
+    expect(rejected?.size_bytes).toBe(0);
+    expect(kv.has(`workspace_artifact_reservation:${reserved.objectKey}`)).toBe(false);
   });
 
   it('charges the full replacement size when queued orphan bytes are pending', async () => {
@@ -218,7 +265,7 @@ describe('workspace artifact queued orphan bytes', () => {
         relativePath: 'target.bin',
         sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
       })
-    ).toEqual({ status: 'quota_exceeded' });
+    ).toEqual({ status: 'busy' });
   });
 });
 

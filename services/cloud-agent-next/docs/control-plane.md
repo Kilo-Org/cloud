@@ -1150,7 +1150,7 @@ monotonic revision.
 | Table | Columns | Notes |
 |---|---|---|
 | `workspace_artifacts` | `relative_path` (PK), `object_key`, `content_hash`, `size_bytes`, `content_type`, `updated_at` | Normalized `/`-separated path; hash is hex SHA-256 |
-| `workspace_artifact_orphans` | `object_key` (PK), `queued_at` | Objects to delete from R2 |
+| `workspace_artifact_orphans` | `object_key` (PK), `size_bytes`, `queued_at` | Objects to delete from R2; `size_bytes` is the object size still occupying the quota |
 
 `object_key` is `<sandboxId>/<uuid>` in the private `WORKSPACE_ARTIFACTS_BUCKET`. Each upload
 uses a new key. An object carries `contentType` and `customMetadata: { sandboxId, sha256 }`.
@@ -1164,18 +1164,25 @@ returns `unchanged` with the current revision without opening a transaction, che
 inserting an orphan row or writing a reservation. Otherwise it checks file and byte quotas and
 bounds queued orphan records, inserts the orphan row, writes a reservation with a 10-minute TTL
 (`WORKSPACE_ARTIFACT_RESERVATION_TTL_MS`) and returns a new object key. Expired reservations still
-count until the sweep removes their orphan rows. An unexpired reservation is an upload in flight
-that already holds bucket storage: at most `WORKSPACE_ARTIFACT_MAX_ACTIVE_RESERVATIONS` (8) may
-exist, and their declared bytes count against the byte quota. Exceeding either returns `busy`
-(route `429`), which the wrapper treats as a backoff. The Worker streams the request body to R2 with
-the declared SHA-256 and `onlyIf: { etagDoesNotMatch: '*' }`, verifies the stored size equals
-`Content-Length`, then calls `commitWorkspaceArtifact`. A failed stream calls
-`releaseWorkspaceArtifactReservation`, which frees the in-flight slot and leaves the orphan row for
-the sweep.
+count until the sweep removes their orphan rows. Committed bytes plus queued orphan bytes (excluding
+unexpired active reservations, whose declared bytes are charged separately) must fit the byte
+quota. A replacement charges the full new object size whenever pending bytes exist, because the
+replaced object stays in R2 as a queued orphan until swept. Exceeding the byte quota with committed
+bytes alone returns `quota_exceeded` (route `413`), which the wrapper treats as a permanent skip
+until the file changes. Exceeding it only because of queued orphan bytes, or having at most
+`WORKSPACE_ARTIFACT_MAX_ACTIVE_RESERVATIONS` (8) unexpired uploads in flight, returns `busy`
+(route `429`), which the wrapper treats as a backoff until the sweep frees the orphans. The Worker
+streams the request body to R2 with the declared SHA-256 and
+`onlyIf: { etagDoesNotMatch: '*' }`, verifies the stored size equals `Content-Length`, then calls
+`commitWorkspaceArtifact`. A failed stream calls `releaseWorkspaceArtifactReservation`, which frees
+the in-flight slot and leaves the orphan row for the sweep.
 
 - A commit needs the unexpired reservation and its orphan row. It reports an unchanged hash,
   queues the previous object of a replacement, removes the reservation and orphan row, upserts
-  the index row and increments the revision.
+  the index row and increments the revision. A rejected commit returns `quota_exceeded` for
+  committed-only overage or `busy` (route `429`) when only queued orphan bytes block it, frees the
+  reservation and stops charging the rejected upload's bytes while keeping its orphan row for the
+  sweep.
 - A missing or expired reservation returns `reservation_missing` or `reservation_expired`; the
   route maps both to `503`. The alarm claims leftovers after a 60 s minimum and the 10-minute
   reservation grace, and deletes them in batches of 100.

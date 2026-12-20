@@ -2,6 +2,7 @@ import { getTableName, sql } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UtsDb } from '../../src/db/client';
+import type * as GrantsEndModule from '../../src/grants/end';
 import { syncMembershipRemoval } from '../../src/subjects/membership-removal';
 import type { MembershipRemovalInput } from '../../src/subjects/store';
 
@@ -53,7 +54,7 @@ vi.mock('../../src/revocation/store', () => ({
 }));
 
 vi.mock('../../src/grants/end', async importOriginal => {
-  const actual = await importOriginal<typeof import('../../src/grants/end')>();
+  const actual = await importOriginal<typeof GrantsEndModule>();
   const drizzle = await import('drizzle-orm');
   const schema = await import('../../src/db/schema');
   const entries = await import('../../src/revocation/entries');

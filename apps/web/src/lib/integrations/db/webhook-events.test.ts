@@ -531,6 +531,22 @@ describe('logWebhookEvent deduplication', () => {
     expect(claim?.webhook_event_id).toBe(result.event?.id);
   });
 
+  test('claims the signature and inserts the event in one statement without a transaction', async () => {
+    const eventSignature = `delivery-${crypto.randomUUID()}`;
+    const executeSpy = jest.spyOn(db, 'execute');
+    const transactionSpy = jest.spyOn(db, 'transaction');
+    try {
+      const result = await logWebhookEvent(eventInput(user.id, eventSignature));
+
+      expect(result.isDuplicate).toBe(false);
+      expect(executeSpy).toHaveBeenCalledTimes(1);
+      expect(transactionSpy).not.toHaveBeenCalled();
+    } finally {
+      executeSpy.mockRestore();
+      transactionSpy.mockRestore();
+    }
+  });
+
   test('reports a redelivery as a duplicate without storing it again', async () => {
     const eventSignature = `delivery-${crypto.randomUUID()}`;
 

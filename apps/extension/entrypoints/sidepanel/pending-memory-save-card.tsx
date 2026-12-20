@@ -4,7 +4,11 @@ import { useEffect, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import { MAX_MEMORY_NOTE_LENGTH } from '@/src/shared/agent-memories';
 import type { PendingAgentMemoryDraft } from '@/src/shared/agent-memories';
-import { applyApprovalDecision, settlePendingApproval } from './pending-approval';
+import {
+  applyApprovalDecision,
+  isStoreFullApprovalOutcome,
+  settlePendingApproval,
+} from './pending-approval';
 import {
   buildDraftSelectionPreview,
   deriveNoteCharacterCount,
@@ -128,7 +132,7 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
         settlePendingApproval(store, 'memory', outcome);
 
         // Store-full capacity is derived from the canonical memories after reload.
-        if (outcome.reason === 'Memory store is full.') {
+        if (isStoreFullApprovalOutcome(outcome)) {
           setSaveError(undefined);
           reload();
           return;

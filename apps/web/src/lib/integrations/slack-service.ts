@@ -266,6 +266,7 @@ export async function revokeSlackToken(accessToken: string): Promise<SlackTokenR
     const result = await client.auth.revoke();
     // The SDK throws on `ok:false`, so a resolved non-ok body only comes from a stand-in.
     if (result.ok === true) {
+      invalidateSlackBotTokenCacheForToken(accessToken);
       return { status: 'revoked' };
     }
     return reportRevocationFailure('unknown');
@@ -277,6 +278,7 @@ export async function revokeSlackToken(accessToken: string): Promise<SlackTokenR
       slackError !== null &&
       SLACK_TOKEN_ALREADY_INVALID_ERRORS[slackError] === true
     ) {
+      invalidateSlackBotTokenCacheForToken(accessToken);
       return { status: 'already_invalid', slackError };
     }
 
@@ -439,6 +441,77 @@ export type SlackBotTokenRead =
   | { status: 'absent' }
   | { status: 'unavailable'; reason: 'read_failed' | 'owner_missing' | 'decrypt_failed' };
 
+export const SLACK_BOT_TOKEN_CACHE_TTL_MS = 5 * 60 * 1000;
+export const SLACK_BOT_TOKEN_CACHE_MAX_ENTRIES = 256;
+
+type SlackBotTokenCacheEntry = {
+  token: string;
+  expiresAt: number;
+};
+
+// Map insertion order is the LRU order: a hit re-inserts the entry at the end,
+// and a write evicts from the front once capacity is exceeded.
+const slackBotTokenCache = new Map<string, SlackBotTokenCacheEntry>();
+// Bumped by every invalidation so a read that started before the invalidation
+// cannot repopulate the cache with a token that is no longer current.
+let slackBotTokenCacheEpoch = 0;
+
+function slackBotTokenCacheKey(integrationId: string, owner: Owner): string {
+  return `${integrationId}\u0000${owner.type}\u0000${owner.id}`;
+}
+
+function readSlackBotTokenCache(integrationId: string, owner: Owner): string | null {
+  const key = slackBotTokenCacheKey(integrationId, owner);
+  const entry = slackBotTokenCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    slackBotTokenCache.delete(key);
+    return null;
+  }
+  slackBotTokenCache.delete(key);
+  slackBotTokenCache.set(key, entry);
+  return entry.token;
+}
+
+function writeSlackBotTokenCache(
+  integrationId: string,
+  owner: Owner,
+  token: string,
+  expectedEpoch: number
+): void {
+  if (slackBotTokenCacheEpoch !== expectedEpoch) return;
+  const key = slackBotTokenCacheKey(integrationId, owner);
+  slackBotTokenCache.delete(key);
+  slackBotTokenCache.set(key, { token, expiresAt: Date.now() + SLACK_BOT_TOKEN_CACHE_TTL_MS });
+  while (slackBotTokenCache.size > SLACK_BOT_TOKEN_CACHE_MAX_ENTRIES) {
+    const oldest = slackBotTokenCache.keys().next().value;
+    if (oldest === undefined) break;
+    slackBotTokenCache.delete(oldest);
+  }
+}
+
+/** Drop cached tokens for one integration after its credential changes. */
+export function invalidateSlackBotTokenCache(integrationId: string): void {
+  slackBotTokenCacheEpoch += 1;
+  const prefix = `${integrationId}\u0000`;
+  for (const key of slackBotTokenCache.keys()) {
+    if (key.startsWith(prefix)) slackBotTokenCache.delete(key);
+  }
+}
+
+function invalidateSlackBotTokenCacheForToken(token: string): void {
+  slackBotTokenCacheEpoch += 1;
+  for (const [key, entry] of slackBotTokenCache) {
+    if (entry.token === token) slackBotTokenCache.delete(key);
+  }
+}
+
+/** Drop every cached token. Exported for logout/revocation paths and tests. */
+export function clearSlackBotTokenCache(): void {
+  slackBotTokenCacheEpoch += 1;
+  slackBotTokenCache.clear();
+}
+
 /**
  * Load the bot token for an integration from the encrypted credential store,
  * reporting why a token is not available.
@@ -465,6 +538,12 @@ export async function readSlackBotToken(
     return { status: 'unavailable', reason: 'owner_missing' };
   }
 
+  const cacheEpoch = slackBotTokenCacheEpoch;
+  const cachedToken = readSlackBotTokenCache(integration.id, owner);
+  if (cachedToken !== null) {
+    return { status: 'available', token: cachedToken };
+  }
+
   let credential: SlackOAuthCredential | null;
   try {
     credential = await getSlackCredentialByIntegrationId(integration.id);
@@ -483,6 +562,7 @@ export async function readSlackBotToken(
     // is live and the row is safe to remove.
     const token = await decryptSlackBotToken(credential, owner);
     if (!token) return { status: 'absent' };
+    writeSlackBotTokenCache(integration.id, owner, token, cacheEpoch);
     return { status: 'available', token };
   } catch (error) {
     if (error instanceof SlackCredentialKeysetReadError) throw error;
@@ -578,6 +658,9 @@ export async function prepareSlackInstallation(
  * An organization connection holds a shared bot token and model policy, so moving
  * it to another Slack workspace is refused unless the caller passes
  * `allowWorkspaceRebind` after verifying organization-management authority.
+ *
+ * When passed a caller-owned transaction, the cached bot token is not invalidated
+ * until the caller commits, so the caller must invalidate it after commit.
  */
 export async function upsertSlackInstallation(
   input: SlackInstallationInput,
@@ -668,7 +751,7 @@ async function writeSlackInstallation(
 
   if (existing) {
     try {
-      return await database.transaction(async tx => {
+      const updated = await database.transaction(async tx => {
         const [updated] = await tx
           .update(platform_integrations)
           .set({
@@ -691,6 +774,10 @@ async function writeSlackInstallation(
 
         return updated;
       });
+      // A caller-owned transaction has not committed yet: its caller invalidates
+      // after commit, so a concurrent read cannot cache the pre-write token.
+      if (database === db) invalidateSlackBotTokenCache(existing.id);
+      return updated;
     } catch (error) {
       if (isSlackWorkspaceUniqueViolation(error)) {
         throw new SlackWorkspaceAlreadyConnectedError(teamName);
@@ -700,7 +787,7 @@ async function writeSlackInstallation(
   }
 
   try {
-    return await database.transaction(async tx => {
+    const created = await database.transaction(async tx => {
       const [created] = await tx
         .insert(platform_integrations)
         .values({
@@ -723,6 +810,8 @@ async function writeSlackInstallation(
 
       return created;
     });
+    if (database === db) invalidateSlackBotTokenCache(created.id);
+    return created;
   } catch (error) {
     if (isSlackWorkspaceUniqueViolation(error)) {
       throw new SlackWorkspaceAlreadyConnectedError(teamName);
@@ -800,6 +889,7 @@ export async function uninstallApp(owner: Owner, options: SlackUninstallOptions 
   }
 
   await db.delete(platform_integrations).where(eq(platform_integrations.id, integration.id));
+  invalidateSlackBotTokenCache(integration.id);
 
   return { success: true };
 }
@@ -820,6 +910,8 @@ export async function deleteInstallationByTeamId(teamId: string) {
     )
     .returning({ id: platform_integrations.id });
 
+  for (const row of deleted) invalidateSlackBotTokenCache(row.id);
+
   return { success: true, deleted: deleted.length > 0 };
 }
 
@@ -839,6 +931,7 @@ export async function removeDbRowOnly(owner: Owner) {
   }
 
   await db.delete(platform_integrations).where(eq(platform_integrations.id, integration.id));
+  invalidateSlackBotTokenCache(integration.id);
 
   return { success: true };
 }
@@ -864,24 +957,24 @@ export async function testConnection(owner: Owner): Promise<{ success: boolean; 
     const result = await client.auth.test();
 
     if (!result.ok) {
+      const alreadyInvalid =
+        result.error !== undefined && SLACK_TOKEN_ALREADY_INVALID_ERRORS[result.error] === true;
+      if (alreadyInvalid) invalidateSlackBotTokenCache(integration.id);
       return {
         success: false,
-        error:
-          result.error && SLACK_TOKEN_ALREADY_INVALID_ERRORS[result.error] === true
-            ? result.error
-            : 'Slack connection check failed',
+        error: alreadyInvalid ? result.error : 'Slack connection check failed',
       };
     }
 
     return { success: true };
   } catch (error) {
     const { slackError } = readSlackApiError(error);
+    const alreadyInvalid =
+      slackError !== null && SLACK_TOKEN_ALREADY_INVALID_ERRORS[slackError] === true;
+    if (alreadyInvalid) invalidateSlackBotTokenCache(integration.id);
     return {
       success: false,
-      error:
-        slackError && SLACK_TOKEN_ALREADY_INVALID_ERRORS[slackError] === true
-          ? slackError
-          : 'Slack connection check failed',
+      error: alreadyInvalid ? slackError : 'Slack connection check failed',
     };
   }
 }

@@ -4960,7 +4960,23 @@
     "historyPartialNotice": "Ang paggamit bago ang {{date}} ay hindi pa available, kaya maaaring hindi kumpleto ang mga kabuuang ito.",
     "historyNotBuiltNotice": "Ang kasaysayan ng paggamit ay hindi pa available.",
     "viewDetails": "Tingnan ang detalye ng paggamit",
-    "orgSelfEntryTitle": "Paggamit mo"
+    "orgSelfEntryTitle": "Paggamit mo",
+    "viewPicker": "View ng paggamit",
+    "compute": {
+      "title": "Mga singil sa compute",
+      "groupPicker": "Pangkatin ang mga singil sa compute",
+      "byDay": "Ayon sa araw",
+      "bySession": "Ayon sa session",
+      "payerPersonal": "Personal na account",
+      "payerNotice": "Binayaran ng: {{payer}}. Hiwalay na nakalista ang mga singil sa model. UTC ang ginagamit sa mga petsa.",
+      "emptyTitle": "Walang singil sa compute sa panahong ito.",
+      "truncated": "May higit pang mga singil na available. Pumili ng mas maikling saklaw ng petsa upang tingnan ang mga ito.",
+      "sharedSession": "Nakabahagi o hindi nakatalagang compute",
+      "unassignedMember": "Hindi nakatalaga",
+      "page": "Pahina {{page}} · Hanggang 100 row",
+      "previous": "Nakaraan",
+      "next": "Susunod"
+    }
   },
   "integrations": {
     "title": "Mga Integration",

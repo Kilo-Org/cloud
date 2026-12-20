@@ -4960,7 +4960,23 @@
     "historyPartialNotice": "{{date}} tarihinden önceki kullanım henüz kullanılamıyor, bu nedenle bu toplamlar eksik olabilir.",
     "historyNotBuiltNotice": "Kullanım geçmişi henüz kullanılamıyor.",
     "viewDetails": "Kullanım ayrıntılarını görüntüle",
-    "orgSelfEntryTitle": "Sizin kullanımınız"
+    "orgSelfEntryTitle": "Sizin kullanımınız",
+    "viewPicker": "Kullanım görünümü",
+    "compute": {
+      "title": "İşlem ücretleri",
+      "groupPicker": "İşlem ücretlerini grupla",
+      "byDay": "Güne göre",
+      "bySession": "Oturuma göre",
+      "payerPersonal": "Kişisel hesap",
+      "payerNotice": "Ödeyen: {{payer}}. Model ücretleri ayrı olarak listelenir. Tarihler UTC'ye göredir.",
+      "emptyTitle": "Bu dönemde işlem ücreti yok.",
+      "truncated": "Daha fazla ücret mevcut. Bunları görüntülemek için daha kısa bir tarih aralığı seçin.",
+      "sharedSession": "Paylaşılan veya atanmamış işlem",
+      "unassignedMember": "Atanmamış",
+      "page": "Sayfa {{page}} · En fazla 100 satır",
+      "previous": "Önceki",
+      "next": "Sonraki"
+    }
   },
   "integrations": {
     "title": "Entegrasyonlar",

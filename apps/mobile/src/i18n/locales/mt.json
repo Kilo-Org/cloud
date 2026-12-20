@@ -5242,7 +5242,23 @@
     "historyPartialNotice": "L-użu qabel {{date}} għadu mhux disponibbli, għalhekk dawn it-totali jistgħu ma jkunux kompluti.",
     "historyNotBuiltNotice": "L-istorja tal-użu għadha mhix disponibbli.",
     "viewDetails": "Ara d-dettalji tal-użu",
-    "orgSelfEntryTitle": "L-użu tiegħek"
+    "orgSelfEntryTitle": "L-użu tiegħek",
+    "viewPicker": "Vista tal-użu",
+    "compute": {
+      "title": "Ħlasijiet tal-komputazzjoni",
+      "groupPicker": "Iggruppa l-ħlasijiet tal-komputazzjoni",
+      "byDay": "Skont il-jum",
+      "bySession": "Skont is-sessjoni",
+      "payerPersonal": "Kont personali",
+      "payerNotice": "Imħallas minn: {{payer}}. Il-ħlasijiet tal-mudell huma elenkati separatament. Id-dati jużaw UTC.",
+      "emptyTitle": "L-ebda ħlas tal-komputazzjoni f'dan il-perjodu.",
+      "truncated": "Hemm aktar ħlasijiet disponibbli. Agħżel medda ta' dati iqsar biex tarahom.",
+      "sharedSession": "Komputazzjoni kondiviża jew mhux assenjata",
+      "unassignedMember": "Mhux assenjat",
+      "page": "Paġna {{page}} · Sa 100 ringiela",
+      "previous": "Preċedenti",
+      "next": "Li jmiss"
+    }
   },
   "integrations": {
     "title": "Integrazzjonijiet",

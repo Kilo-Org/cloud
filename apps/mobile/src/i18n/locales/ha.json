@@ -4960,7 +4960,23 @@
     "historyPartialNotice": "Amfanin kafin {{date}} bai samu ba tukuna, don haka waɗannan jimillolin na iya zama ba cikakku ba.",
     "historyNotBuiltNotice": "Tarihin amfani bai samu ba tukuna.",
     "viewDetails": "Duba bayanan amfani",
-    "orgSelfEntryTitle": "Amfanin ku"
+    "orgSelfEntryTitle": "Amfanin ku",
+    "viewPicker": "Kallon amfani",
+    "compute": {
+      "title": "Cajin lissafin kwamfuta",
+      "groupPicker": "Rarraba cajin lissafin kwamfuta",
+      "byDay": "Ta rana",
+      "bySession": "Ta zaman",
+      "payerPersonal": "Asusun sirri",
+      "payerNotice": "An biya ta: {{payer}}. Ana jera cajin samfura daban. Kwanakin suna amfani da UTC.",
+      "emptyTitle": "Babu cajin lissafin kwamfuta a wannan lokaci.",
+      "truncated": "Akwai ƙarin caji. Zaɓi ɗan gajeren lokaci don duba su.",
+      "sharedSession": "Lissafin kwamfuta da aka raba ko ba a sanya ba",
+      "unassignedMember": "Ba a sanya ba",
+      "page": "Shafi {{page}} · Har zuwa layuka 100",
+      "previous": "Baya",
+      "next": "Gaba"
+    }
   },
   "integrations": {
     "title": "Haɗe-haɗe",

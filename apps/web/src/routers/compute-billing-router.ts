@@ -120,22 +120,28 @@ export const computeBillingRouter = createTRPCRouter({
       }
       return charges;
     }),
-  charges: baseProcedure.input(computeChargesInputSchema).query(async ({ ctx, input }) => {
-    if (input.organizationId === undefined) {
-      return readComputeCharges(db, { ...input, scope: { type: 'personal', userId: ctx.user.id } });
-    }
-    await ensureOrganizationAccess(
-      ctx,
-      input.organizationId,
-      input.view === 'all' ? ORGANIZATION_BILLING_ROLES : undefined
-    );
-    return readComputeCharges(db, {
-      ...input,
-      scope: {
-        type: 'organization',
-        organizationId: input.organizationId,
-        ...(input.view === 'self' ? { memberId: ctx.user.id } : {}),
-      },
-    });
-  }),
+  charges: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
+    .input(computeChargesInputSchema)
+    .query(async ({ ctx, input }) => {
+      if (input.organizationId === undefined) {
+        return readComputeCharges(db, {
+          ...input,
+          scope: { type: 'personal', userId: ctx.user.id },
+        });
+      }
+      await ensureOrganizationAccess(
+        ctx,
+        input.organizationId,
+        input.view === 'all' ? ORGANIZATION_BILLING_ROLES : undefined
+      );
+      return readComputeCharges(db, {
+        ...input,
+        scope: {
+          type: 'organization',
+          organizationId: input.organizationId,
+          ...(input.view === 'self' ? { memberId: ctx.user.id } : {}),
+        },
+      });
+    }),
 });

@@ -5054,7 +5054,23 @@
     "historyPartialNotice": "Lietojums pirms {{date}} vēl nav pieejams, tāpēc šīs kopsummas var būt nepilnīgas.",
     "historyNotBuiltNotice": "Lietojuma vēsture vēl nav pieejama.",
     "viewDetails": "Skatīt lietojuma informāciju",
-    "orgSelfEntryTitle": "Jūsu lietojums"
+    "orgSelfEntryTitle": "Jūsu lietojums",
+    "viewPicker": "Lietojuma skats",
+    "compute": {
+      "title": "Skaitļošanas izmaksas",
+      "groupPicker": "Grupēt skaitļošanas izmaksas",
+      "byDay": "Pēc dienas",
+      "bySession": "Pēc sesijas",
+      "payerPersonal": "Personīgais konts",
+      "payerNotice": "Apmaksā: {{payer}}. Modeļa izmaksas ir norādītas atsevišķi. Datumi ir UTC.",
+      "emptyTitle": "Šajā periodā nav skaitļošanas izmaksu.",
+      "truncated": "Ir pieejamas vairāk izmaksu. Izvēlieties īsāku laika periodu, lai tās skatītu.",
+      "sharedSession": "Kopīga vai nepiešķirta skaitļošana",
+      "unassignedMember": "Nepiešķirts",
+      "page": "Lapa {{page}} · Līdz 100 rindām",
+      "previous": "Iepriekšējā",
+      "next": "Nākamā"
+    }
   },
   "integrations": {
     "title": "Integrācijas",

@@ -5148,7 +5148,23 @@
     "historyPartialNotice": "Użycie sprzed {{date}} nie jest jeszcze dostępne, więc te sumy mogą być niepełne.",
     "historyNotBuiltNotice": "Historia użycia nie jest jeszcze dostępna.",
     "viewDetails": "Wyświetl szczegóły użycia",
-    "orgSelfEntryTitle": "Twoje użycie"
+    "orgSelfEntryTitle": "Twoje użycie",
+    "viewPicker": "Widok użycia",
+    "compute": {
+      "title": "Opłaty za obliczenia",
+      "groupPicker": "Grupuj opłaty za obliczenia",
+      "byDay": "Według dnia",
+      "bySession": "Według sesji",
+      "payerPersonal": "Konto osobiste",
+      "payerNotice": "Płatnik: {{payer}}. Opłaty za modele są wymienione osobno. Daty są w UTC.",
+      "emptyTitle": "Brak opłat za obliczenia w tym okresie.",
+      "truncated": "Dostępnych jest więcej opłat. Wybierz krótszy zakres dat, aby je wyświetlić.",
+      "sharedSession": "Wspólne lub nieprzypisane obliczenia",
+      "unassignedMember": "Nieprzypisany",
+      "page": "Strona {{page}} · Do 100 wierszy",
+      "previous": "Poprzednia",
+      "next": "Następna"
+    }
   },
   "integrations": {
     "title": "Integracje",

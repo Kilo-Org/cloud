@@ -9,6 +9,7 @@ export default function UsageRoute() {
     [['usageAnalytics', 'getSummary']],
     [['usageAnalytics', 'getTimeseries']],
     [['usageAnalytics', 'getBreakdown']],
+    [['computeBilling', 'charges']],
   ]);
   return <PersonalUsageScreen />;
 }

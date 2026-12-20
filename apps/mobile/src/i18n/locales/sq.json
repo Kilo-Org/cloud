@@ -4960,7 +4960,23 @@
     "historyPartialNotice": "Përdorimi para {{date}} nuk është ende i disponueshëm, prandaj këto totale mund të jenë jo të plota.",
     "historyNotBuiltNotice": "Historiku i përdorimit nuk është ende i disponueshëm.",
     "viewDetails": "Shiko detajet e përdorimit",
-    "orgSelfEntryTitle": "Përdorimi juaj"
+    "orgSelfEntryTitle": "Përdorimi juaj",
+    "viewPicker": "Pamja e përdorimit",
+    "compute": {
+      "title": "Tarifat e llogaritjes",
+      "groupPicker": "Grupo tarifat e llogaritjes",
+      "byDay": "Sipas ditës",
+      "bySession": "Sipas sesionit",
+      "payerPersonal": "Llogaria personale",
+      "payerNotice": "Paguar nga: {{payer}}. Tarifat e modeleve renditen veçmas. Datat përdorin UTC.",
+      "emptyTitle": "Asnjë tarifë llogaritjeje në këtë periudhë.",
+      "truncated": "Ka më shumë tarifa të disponueshme. Zgjidhni një interval më të shkurtër datash për t'i shikuar ato.",
+      "sharedSession": "Llogaritje e përbashkët ose e pacaktuar",
+      "unassignedMember": "E pacaktuar",
+      "page": "Faqja {{page}} · Deri në 100 rreshta",
+      "previous": "E mëparshme",
+      "next": "Tjetra"
+    }
   },
   "integrations": {
     "title": "Integrimet",

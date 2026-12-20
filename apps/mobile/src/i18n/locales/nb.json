@@ -4960,7 +4960,23 @@
     "historyPartialNotice": "Forbruk før {{date}} er ikke tilgjengelig ennå, så disse totalene kan være ufullstendige.",
     "historyNotBuiltNotice": "Forbrukshistorikken er ikke tilgjengelig ennå.",
     "viewDetails": "Vis forbruksdetaljer",
-    "orgSelfEntryTitle": "Ditt forbruk"
+    "orgSelfEntryTitle": "Ditt forbruk",
+    "viewPicker": "Forbruksvisning",
+    "compute": {
+      "title": "Compute-kostnader",
+      "groupPicker": "Gruppering av compute-kostnader",
+      "byDay": "Per dag",
+      "bySession": "Per økt",
+      "payerPersonal": "Personlig konto",
+      "payerNotice": "Betalt av: {{payer}}. Modellkostnader er oppført separat. Datoer bruker UTC.",
+      "emptyTitle": "Ikke noen compute-kostnader i denne perioden",
+      "truncated": "Flere kostnader er tilgjengelige. Velg en kortere tidsperiode for å se dem.",
+      "sharedSession": "Delt eller ikke tilordnet compute",
+      "unassignedMember": "Ikke tilordnet",
+      "page": "Side {{page}} · Opptil 100 rader",
+      "previous": "Forrige",
+      "next": "Neste"
+    }
   },
   "integrations": {
     "title": "Integrasjoner",

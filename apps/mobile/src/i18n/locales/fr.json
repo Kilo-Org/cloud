@@ -5054,7 +5054,23 @@
     "historyPartialNotice": "L'utilisation avant le {{date}} n'est pas encore disponible ; ces totaux peuvent donc être incomplets.",
     "historyNotBuiltNotice": "L'historique d'utilisation n'est pas encore disponible.",
     "viewDetails": "Voir les détails d'utilisation",
-    "orgSelfEntryTitle": "Votre utilisation"
+    "orgSelfEntryTitle": "Votre utilisation",
+    "viewPicker": "Vue d'utilisation",
+    "compute": {
+      "title": "Frais de calcul",
+      "groupPicker": "Regrouper les frais de calcul",
+      "byDay": "Par jour",
+      "bySession": "Par session",
+      "payerPersonal": "Compte personnel",
+      "payerNotice": "Payé par : {{payer}}. Les frais de modèle sont indiqués séparément. Les dates sont en UTC.",
+      "emptyTitle": "Aucun frais de calcul sur cette période.",
+      "truncated": "D'autres frais sont disponibles. Choisissez une période plus courte pour les afficher.",
+      "sharedSession": "Calcul partagé ou non attribué",
+      "unassignedMember": "Non attribué",
+      "page": "Page {{page}} · Jusqu'à 100 lignes",
+      "previous": "Précédent",
+      "next": "Suivant"
+    }
   },
   "integrations": {
     "title": "Intégrations",

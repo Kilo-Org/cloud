@@ -4874,7 +4874,23 @@
     "historyPartialNotice": "Penggunaan sebelum {{date}} belum tersedia, jadi jumlah ini mungkin tidak lengkap.",
     "historyNotBuiltNotice": "Sejarah penggunaan belum tersedia.",
     "viewDetails": "Lihat butiran penggunaan",
-    "orgSelfEntryTitle": "Penggunaan anda"
+    "orgSelfEntryTitle": "Penggunaan anda",
+    "viewPicker": "Paparan penggunaan",
+    "compute": {
+      "title": "Caj komputasi",
+      "groupPicker": "Kumpulkan caj komputasi",
+      "byDay": "Ikut hari",
+      "bySession": "Ikut sesi",
+      "payerPersonal": "Akaun peribadi",
+      "payerNotice": "Dibayar oleh: {{payer}}. Caj model disenaraikan secara berasingan. Tarikh menggunakan UTC.",
+      "emptyTitle": "Tiada caj komputasi dalam tempoh ini.",
+      "truncated": "Lebih banyak caj tersedia. Pilih julat tarikh yang lebih pendek untuk melihatnya.",
+      "sharedSession": "Komputasi dikongsi atau tidak ditetapkan",
+      "unassignedMember": "Tidak ditetapkan",
+      "page": "Halaman {{page}} · Sehingga 100 baris",
+      "previous": "Sebelumnya",
+      "next": "Seterusnya"
+    }
   },
   "integrations": {
     "title": "Integrasi",

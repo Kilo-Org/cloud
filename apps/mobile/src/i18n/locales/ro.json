@@ -5054,7 +5054,23 @@
     "historyPartialNotice": "Utilizarea dinainte de {{date}} nu este încă disponibilă, așa că aceste totaluri pot fi incomplete.",
     "historyNotBuiltNotice": "Istoricul utilizării nu este încă disponibil.",
     "viewDetails": "Vezi detaliile utilizării",
-    "orgSelfEntryTitle": "Utilizarea ta"
+    "orgSelfEntryTitle": "Utilizarea ta",
+    "viewPicker": "Vizualizarea utilizării",
+    "compute": {
+      "title": "Costuri de calcul",
+      "groupPicker": "Grupare costuri de calcul",
+      "byDay": "Pe zile",
+      "bySession": "Pe sesiuni",
+      "payerPersonal": "Cont personal",
+      "payerNotice": "Plătit de: {{payer}}. Costurile pentru modele sunt listate separat. Datele folosesc UTC.",
+      "emptyTitle": "Niciun cost de calcul în această perioadă.",
+      "truncated": "Sunt disponibile mai multe costuri. Alege un interval de date mai scurt pentru a le vedea.",
+      "sharedSession": "Calcul partajat sau nealocat",
+      "unassignedMember": "Nealocat",
+      "page": "Pagina {{page}} · Până la 100 de rânduri",
+      "previous": "Anterior",
+      "next": "Următor"
+    }
   },
   "integrations": {
     "title": "Integrări",

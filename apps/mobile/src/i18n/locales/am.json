@@ -4960,7 +4960,23 @@
     "historyPartialNotice": "ከ{{date}} በፊት ያለው አጠቃቀም እስካሁን አይገኝም፣ ስለዚህ እነዚህ ድምሮች ያልተሟሉ ሊሆኑ ይችላሉ።",
     "historyNotBuiltNotice": "የአጠቃቀም ታሪክ እስካሁን አይገኝም።",
     "viewDetails": "የአጠቃቀም ዝርዝሮችን ይመልከቱ",
-    "orgSelfEntryTitle": "የእርስዎ አጠቃቀም"
+    "orgSelfEntryTitle": "የእርስዎ አጠቃቀም",
+    "viewPicker": "የአጠቃቀም እይታ",
+    "compute": {
+      "title": "የኮምፒዩት ክፍያዎች",
+      "groupPicker": "የኮምፒዩት ክፍያዎችን በቡድን አሳይ",
+      "byDay": "በቀን",
+      "bySession": "በክፍለ ጊዜ",
+      "payerPersonal": "የግል መለያ",
+      "payerNotice": "የተከፈለው በ፦ {{payer}}። የሞዴል ክፍያዎች ለየብቻ ተዘርዝረዋል። ቀኖች በUTC ናቸው።",
+      "emptyTitle": "በዚህ ጊዜ ውስጥ ምንም የኮምፒዩት ክፍያዎች የሉም።",
+      "truncated": "ተጨማሪ ክፍያዎች አሉ። እነሱን ለማየት አጭር የቀን ክልል ይምረጡ።",
+      "sharedSession": "የጋራ ወይም ያልተመደበ ኮምፒዩት",
+      "unassignedMember": "ያልተመደበ",
+      "page": "ገጽ {{page}} · እስከ 100 ረድፎች",
+      "previous": "ቀዳሚ",
+      "next": "ቀጣይ"
+    }
   },
   "integrations": {
     "title": "ውህደቶች",

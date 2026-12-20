@@ -4960,7 +4960,23 @@
     "historyPartialNotice": "Gebruik voor {{date}} is nog nie beskikbaar nie, so hierdie totale kan onvolledig wees.",
     "historyNotBuiltNotice": "Gebruiksgeskiedenis is nog nie beskikbaar nie.",
     "viewDetails": "Bekyk gebruiksbesonderhede",
-    "orgSelfEntryTitle": "Jou gebruik"
+    "orgSelfEntryTitle": "Jou gebruik",
+    "viewPicker": "Gebruikaansig",
+    "compute": {
+      "title": "Berekeningskoste",
+      "groupPicker": "Groepeer berekeningskoste",
+      "byDay": "Per dag",
+      "bySession": "Per sessie",
+      "payerPersonal": "Persoonlike rekening",
+      "payerNotice": "Betaal deur: {{payer}}. Modelkoste word afsonderlik gelys. Datums gebruik UTC.",
+      "emptyTitle": "Geen berekeningskoste in hierdie tydperk nie.",
+      "truncated": "Meer koste is beskikbaar. Kies 'n korter datumbereik om dit te bekyk.",
+      "sharedSession": "Gedeelde of ongeassigneerde berekening",
+      "unassignedMember": "Ongeassigneerd",
+      "page": "Bladsy {{page}} · Tot 100 rye",
+      "previous": "Vorige",
+      "next": "Volgende"
+    }
   },
   "integrations": {
     "title": "Integrasies",

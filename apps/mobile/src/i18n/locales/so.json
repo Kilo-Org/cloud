@@ -4960,7 +4960,23 @@
     "historyPartialNotice": "Isticmaalka ka hor {{date}} weli ma diyaar aha, sidaa darteed wadarahan waxay noqon karaan kuwo aan dhammaystirnayn.",
     "historyNotBuiltNotice": "Taariikhda isticmaalka weli ma diyaar aha.",
     "viewDetails": "Eeg faahfaahinta isticmaalka",
-    "orgSelfEntryTitle": "Isticmaalkaaga"
+    "orgSelfEntryTitle": "Isticmaalkaaga",
+    "viewPicker": "Muuqaalka isticmaalka",
+    "compute": {
+      "title": "Kharashka xisaabinta",
+      "groupPicker": "Kooxaynta kharashka xisaabinta",
+      "byDay": "Maalintii",
+      "bySession": "Fadhigii",
+      "payerPersonal": "Akoonka qofka",
+      "payerNotice": "Waxaa bixiyay: {{payer}}. Kharashka moodeellada waxaa lagu taxay si gooni ah. Taariikhdu waxay isticmaashaa UTC.",
+      "emptyTitle": "Kharashka xisaabinta kuma jiro muddadan.",
+      "truncated": "Kharashyo dheeraad ah ayaa diyaar ah. Dooro muddo taariikh oo gaaban si aad u aragto.",
+      "sharedSession": "Xisaabin la wadaago ama aan la qoondayn",
+      "unassignedMember": "Aan la qoondayn",
+      "page": "Bogga {{page}} · Ilaa 100 oo saf",
+      "previous": "Hore",
+      "next": "Xiga"
+    }
   },
   "integrations": {
     "title": "Isku-xidhka",

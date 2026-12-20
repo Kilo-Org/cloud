@@ -5336,7 +5336,23 @@
     "historyPartialNotice": "الاستخدام قبل {{date}} غير متاح بعد، لذا قد تكون هذه الإجماليات غير مكتملة.",
     "historyNotBuiltNotice": "سجل الاستخدام غير متاح بعد.",
     "viewDetails": "عرض تفاصيل الاستخدام",
-    "orgSelfEntryTitle": "استخدامك"
+    "orgSelfEntryTitle": "استخدامك",
+    "viewPicker": "عرض الاستخدام",
+    "compute": {
+      "title": "رسوم الحوسبة",
+      "groupPicker": "تجميع رسوم الحوسبة",
+      "byDay": "حسب اليوم",
+      "bySession": "حسب الجلسة",
+      "payerPersonal": "الحساب الشخصي",
+      "payerNotice": "مدفوع بواسطة: {{payer}}. تُعرض رسوم النماذج بشكل منفصل. تستخدم التواريخ توقيت UTC.",
+      "emptyTitle": "لا توجد رسوم حوسبة في هذه الفترة.",
+      "truncated": "تتوفر رسوم إضافية. اختر نطاقًا زمنيًا أقصر لعرضها.",
+      "sharedSession": "حوسبة مشتركة أو غير معيّنة",
+      "unassignedMember": "غير معيّن",
+      "page": "الصفحة {{page}} · حتى 100 صف",
+      "previous": "السابق",
+      "next": "التالي"
+    }
   },
   "integrations": {
     "title": "التكاملات",

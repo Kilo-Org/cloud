@@ -4960,7 +4960,23 @@
     "historyPartialNotice": "Forbrug før {{date}} er ikke tilgængeligt endnu, så disse totaler kan være ufuldstændige.",
     "historyNotBuiltNotice": "Forbrugshistorikken er ikke tilgængelig endnu.",
     "viewDetails": "Se forbrugsdetaljer",
-    "orgSelfEntryTitle": "Dit forbrug"
+    "orgSelfEntryTitle": "Dit forbrug",
+    "viewPicker": "Forbrugsvisning",
+    "compute": {
+      "title": "Beregningsudgifter",
+      "groupPicker": "Gruppér beregningsudgifter",
+      "byDay": "Pr. dag",
+      "bySession": "Pr. session",
+      "payerPersonal": "Personlig konto",
+      "payerNotice": "Betalt af: {{payer}}. Modeludgifter er angivet separat. Datoer er i UTC.",
+      "emptyTitle": "Ingen beregningsudgifter i denne periode.",
+      "truncated": "Flere udgifter er tilgængelige. Vælg en kortere tidsperiode for at se dem.",
+      "sharedSession": "Delt eller ikke-tildelt beregning",
+      "unassignedMember": "Ikke tildelt",
+      "page": "Side {{page}} · Op til 100 rækker",
+      "previous": "Forrige",
+      "next": "Næste"
+    }
   },
   "integrations": {
     "title": "Integrationer",

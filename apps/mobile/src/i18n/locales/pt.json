@@ -5148,7 +5148,23 @@
     "historyPartialNotice": "A utilização antes de {{date}} ainda não está disponível, pelo que estes totais podem estar incompletos.",
     "historyNotBuiltNotice": "O histórico de utilização ainda não está disponível.",
     "viewDetails": "Ver detalhes de utilização",
-    "orgSelfEntryTitle": "A sua utilização"
+    "orgSelfEntryTitle": "A sua utilização",
+    "viewPicker": "Vista de utilização",
+    "compute": {
+      "title": "Custos de computação",
+      "groupPicker": "Agrupar custos de computação",
+      "byDay": "Por dia",
+      "bySession": "Por sessão",
+      "payerPersonal": "Conta pessoal",
+      "payerNotice": "Pago por: {{payer}}. Os custos dos modelos são indicados separadamente. As datas utilizam UTC.",
+      "emptyTitle": "Sem custos de computação neste período.",
+      "truncated": "Estão disponíveis mais custos. Escolha um período mais curto para os ver.",
+      "sharedSession": "Computação partilhada ou não atribuída",
+      "unassignedMember": "Não atribuído",
+      "page": "Página {{page}} · Até 100 linhas",
+      "previous": "Anterior",
+      "next": "Seguinte"
+    }
   },
   "integrations": {
     "title": "Integrações",

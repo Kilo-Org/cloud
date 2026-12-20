@@ -4960,7 +4960,23 @@
     "historyPartialNotice": "Matumizi kabla ya {{date}} bado hayapatikani, kwa hivyo jumla hizi zinaweza kuwa pungufu.",
     "historyNotBuiltNotice": "Historia ya matumizi bado haipatikani.",
     "viewDetails": "Angalia maelezo ya matumizi",
-    "orgSelfEntryTitle": "Matumizi yako"
+    "orgSelfEntryTitle": "Matumizi yako",
+    "viewPicker": "Mwonekano wa matumizi",
+    "compute": {
+      "title": "Gharama za ukokotoaji",
+      "groupPicker": "Panga gharama za ukokotoaji",
+      "byDay": "Kwa siku",
+      "bySession": "Kwa kikao",
+      "payerPersonal": "Akaunti ya mtu binafsi",
+      "payerNotice": "Imelipwa na: {{payer}}. Gharama za modeli zimeorodheshwa kando. Tarehe hutumia UTC.",
+      "emptyTitle": "Hakuna gharama za ukokotoaji katika kipindi hiki.",
+      "truncated": "Gharama zaidi zinapatikana. Chagua kipindi fupi cha tarehe ili kuziona.",
+      "sharedSession": "Ukokotoaji ulioshirikiwa au usiogawiwa",
+      "unassignedMember": "Hajagawiwa",
+      "page": "Ukurasa {{page}} · Hadi safu 100",
+      "previous": "Iliyotangulia",
+      "next": "Inayofuata"
+    }
   },
   "integrations": {
     "title": "Miunganisho",

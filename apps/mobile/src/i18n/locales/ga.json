@@ -5242,7 +5242,23 @@
     "historyPartialNotice": "Níl an úsáid roimh {{date}} ar fáil go fóill, mar sin d'fhéadfadh na suimeanna seo a bheith neamhiomlán.",
     "historyNotBuiltNotice": "Níl stair úsáide ar fáil go fóill.",
     "viewDetails": "Féach ar shonraí úsáide",
-    "orgSelfEntryTitle": "D'úsáid féin"
+    "orgSelfEntryTitle": "D'úsáid féin",
+    "viewPicker": "Amharc úsáide",
+    "compute": {
+      "title": "Muirir ríomhaireachta",
+      "groupPicker": "Grúpáil muirir ríomhaireachta",
+      "byDay": "De réir lae",
+      "bySession": "De réir seisiúin",
+      "payerPersonal": "Cuntas pearsanta",
+      "payerNotice": "Íoctha ag: {{payer}}. Liostaítear muirir na samhlacha ar leith. Úsáidtear UTC do na dátaí.",
+      "emptyTitle": "Níl aon mhuirear ríomhaireachta sa tréimhse seo.",
+      "truncated": "Tá tuilleadh muirear ar fáil. Roghnaigh raon ama níos giorra chun iad a fheiceáil.",
+      "sharedSession": "Ríomhaireacht roinnte nó neamhshannta",
+      "unassignedMember": "Neamhshannta",
+      "page": "Leathanach {{page}} · Suas le 100 ró",
+      "previous": "Roimhe seo",
+      "next": "Ar aghaidh"
+    }
   },
   "integrations": {
     "title": "Comhtháthuithe",

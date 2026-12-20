@@ -5148,7 +5148,23 @@
     "historyPartialNotice": "Naudojimas iki {{date}} dar nepasiekiamas, todėl šios sumos gali būti nepilnos.",
     "historyNotBuiltNotice": "Naudojimo istorija dar nepasiekiama.",
     "viewDetails": "Peržiūrėti naudojimo informaciją",
-    "orgSelfEntryTitle": "Jūsų naudojimas"
+    "orgSelfEntryTitle": "Jūsų naudojimas",
+    "viewPicker": "Naudojimo rodinys",
+    "compute": {
+      "title": "Skaičiavimo išlaidos",
+      "groupPicker": "Grupuoti skaičiavimo išlaidas",
+      "byDay": "Pagal dieną",
+      "bySession": "Pagal sesiją",
+      "payerPersonal": "Asmeninė paskyra",
+      "payerNotice": "Apmokėjo: {{payer}}. Modelių išlaidos pateiktos atskirai. Datos pateiktos UTC laiku.",
+      "emptyTitle": "Šiuo laikotarpiu skaičiavimo išlaidų nėra.",
+      "truncated": "Yra daugiau išlaidų. Pasirinkite trumpesnį laikotarpį, kad jas peržiūrėtumėte.",
+      "sharedSession": "Bendras arba nepriskirtas skaičiavimas",
+      "unassignedMember": "Nepriskirtas",
+      "page": "Puslapis {{page}} · Iki 100 eilučių",
+      "previous": "Ankstesnis",
+      "next": "Kitas"
+    }
   },
   "integrations": {
     "title": "Integracijos",

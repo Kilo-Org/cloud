@@ -4960,7 +4960,23 @@
     "historyPartialNotice": "{{date}} ਤੋਂ ਪਹਿਲਾਂ ਦੀ ਵਰਤੋਂ ਹਾਲੇ ਉਪਲਬਧ ਨਹੀਂ ਹੈ, ਇਸ ਲਈ ਇਹ ਕੁੱਲ ਅਧੂਰੇ ਹੋ ਸਕਦੇ ਹਨ।",
     "historyNotBuiltNotice": "ਵਰਤੋਂ ਦਾ ਇਤਿਹਾਸ ਹਾਲੇ ਉਪਲਬਧ ਨਹੀਂ ਹੈ।",
     "viewDetails": "ਵਰਤੋਂ ਦੇ ਵੇਰਵੇ ਦੇਖੋ",
-    "orgSelfEntryTitle": "ਤੁਹਾਡੀ ਵਰਤੋਂ"
+    "orgSelfEntryTitle": "ਤੁਹਾਡੀ ਵਰਤੋਂ",
+    "viewPicker": "ਵਰਤੋਂ ਦਾ ਦ੍ਰਿਸ਼",
+    "compute": {
+      "title": "ਕੰਪਿਊਟ ਖਰਚੇ",
+      "groupPicker": "ਕੰਪਿਊਟ ਖਰਚੇ ਸਮੂਹ ਕਰੋ",
+      "byDay": "ਦਿਨ ਅਨੁਸਾਰ",
+      "bySession": "ਸੈਸ਼ਨ ਅਨੁਸਾਰ",
+      "payerPersonal": "ਨਿੱਜੀ ਖਾਤਾ",
+      "payerNotice": "ਭੁਗਤਾਨ ਕੀਤਾ: {{payer}}। ਮਾਡਲ ਖਰਚੇ ਵੱਖਰੇ ਤੌਰ 'ਤੇ ਸੂਚੀਬੱਧ ਹਨ। ਤਾਰੀਖਾਂ UTC ਵਿੱਚ ਹਨ।",
+      "emptyTitle": "ਇਸ ਮਿਆਦ ਵਿੱਚ ਕੋਈ ਕੰਪਿਊਟ ਖਰਚੇ ਨਹੀਂ।",
+      "truncated": "ਹੋਰ ਖਰਚੇ ਉਪਲਬਧ ਹਨ। ਉਨ੍ਹਾਂ ਨੂੰ ਦੇਖਣ ਲਈ ਛੋਟੀ ਸਮਾਂ ਸੀਮਾ ਚੁਣੋ।",
+      "sharedSession": "ਸਾਂਝਾ ਜਾਂ ਅਣ-ਨਿਰਧਾਰਿਤ ਕੰਪਿਊਟ",
+      "unassignedMember": "ਅਣ-ਨਿਰਧਾਰਿਤ",
+      "page": "ਸਫ਼ਾ {{page}} · ਵੱਧ ਤੋਂ ਵੱਧ 100 ਕਤਾਰਾਂ",
+      "previous": "ਪਿਛਲਾ",
+      "next": "ਅੱਗਲਾ"
+    }
   },
   "integrations": {
     "title": "ਇੰਟੀਗ੍ਰੇਸ਼ਨ",

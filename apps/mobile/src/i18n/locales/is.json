@@ -4960,7 +4960,23 @@
     "historyPartialNotice": "Notkun fyrir {{date}} er ekki tiltæk enn, svo þessar heildartölur gætu verið ófullkomnar.",
     "historyNotBuiltNotice": "Notkunarsaga er ekki tiltæk enn.",
     "viewDetails": "Skoða upplýsingar um notkun",
-    "orgSelfEntryTitle": "Notkun þín"
+    "orgSelfEntryTitle": "Notkun þín",
+    "viewPicker": "Sýn notkunar",
+    "compute": {
+      "title": "Reiknigjöld",
+      "groupPicker": "Flokka reiknigjöld",
+      "byDay": "Eftir degi",
+      "bySession": "Eftir lotu",
+      "payerPersonal": "Einkareikningur",
+      "payerNotice": "Greitt af: {{payer}}. Gjöld fyrir líkön eru sýnd sérstaklega. Dagsetningar eru í UTC.",
+      "emptyTitle": "Engin reiknigjöld á þessu tímabili.",
+      "truncated": "Fleiri gjöld eru tiltæk. Veldu styttra tímabil til að skoða þau.",
+      "sharedSession": "Samnýtt eða óúthlutað reikniafl",
+      "unassignedMember": "Óúthlutað",
+      "page": "Síða {{page}} · Allt að 100 raðir",
+      "previous": "Fyrri",
+      "next": "Næsta"
+    }
   },
   "integrations": {
     "title": "Samþættingar",

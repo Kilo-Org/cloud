@@ -5054,7 +5054,23 @@
     "historyPartialNotice": "L'utilizzo precedente al {{date}} non è ancora disponibile, quindi questi totali potrebbero essere incompleti.",
     "historyNotBuiltNotice": "La cronologia di utilizzo non è ancora disponibile.",
     "viewDetails": "Visualizza dettagli utilizzo",
-    "orgSelfEntryTitle": "Il tuo utilizzo"
+    "orgSelfEntryTitle": "Il tuo utilizzo",
+    "viewPicker": "Vista utilizzo",
+    "compute": {
+      "title": "Costi di calcolo",
+      "groupPicker": "Raggruppa i costi di calcolo",
+      "byDay": "Per giorno",
+      "bySession": "Per sessione",
+      "payerPersonal": "Account personale",
+      "payerNotice": "Pagato da: {{payer}}. I costi dei modelli sono elencati separatamente. Le date sono in UTC.",
+      "emptyTitle": "Nessun costo di calcolo in questo periodo.",
+      "truncated": "Sono disponibili altri costi. Scegli un intervallo di date più breve per visualizzarli.",
+      "sharedSession": "Calcolo condiviso o non assegnato",
+      "unassignedMember": "Non assegnato",
+      "page": "Pagina {{page}} · Fino a 100 righe",
+      "previous": "Precedente",
+      "next": "Successivo"
+    }
   },
   "integrations": {
     "title": "Integrazioni",

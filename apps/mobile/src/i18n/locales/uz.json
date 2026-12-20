@@ -4960,7 +4960,23 @@
     "historyPartialNotice": "{{date}} dan oldingi foydalanish hozircha mavjud emas, shuning uchun bu jamilar to'liq bo'lmasligi mumkin.",
     "historyNotBuiltNotice": "Foydalanish tarixi hozircha mavjud emas.",
     "viewDetails": "Foydalanish tafsilotlarini ko'rish",
-    "orgSelfEntryTitle": "Sizning foydalanishingiz"
+    "orgSelfEntryTitle": "Sizning foydalanishingiz",
+    "viewPicker": "Foydalanish ko'rinishi",
+    "compute": {
+      "title": "Hisoblash xarajatlari",
+      "groupPicker": "Hisoblash xarajatlarini guruhlash",
+      "byDay": "Kun bo'yicha",
+      "bySession": "Sessiya bo'yicha",
+      "payerPersonal": "Shaxsiy hisob",
+      "payerNotice": "To'lovchi: {{payer}}. Model xarajatlari alohida ko'rsatilgan. Sanalar UTC bo'yicha.",
+      "emptyTitle": "Bu davrda hisoblash xarajatlari yo'q.",
+      "truncated": "Ko'proq xarajatlar mavjud. Ularni ko'rish uchun qisqaroq sana oralig'ini tanlang.",
+      "sharedSession": "Umumiy yoki tayinlanmagan hisoblash",
+      "unassignedMember": "Tayinlanmagan",
+      "page": "Sahifa {{page}} · 100 qatorgacha",
+      "previous": "Oldingi",
+      "next": "Keyingi"
+    }
   },
   "integrations": {
     "title": "Integratsiyalar",

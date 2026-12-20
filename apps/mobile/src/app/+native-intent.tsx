@@ -303,6 +303,21 @@ export function redirectSystemPath({
     if (creditsPackPrices) {
       return `/(app)/credits-pack-prices-fixture?state=${creditsPackPrices[1]}`;
     }
+    // Dev-only compute charges states (`kiloapp:///dev/compute-charges-fixture?state=happy`
+    // or `.../compute-charges-fixture/<state>`): the fixture renders each fixed
+    // answer state without a backend.
+    const computeChargesFixture =
+      /(?:^|\/)dev\/compute-charges-fixture(?:\/([a-z][a-z-]*))?\/?(?:\?([^#]*))?(?:#.*)?$/.exec(
+        path
+      );
+    if (computeChargesFixture) {
+      const state = computeChargesFixture[1];
+      const query = computeChargesFixture[2];
+      if (state !== undefined) {
+        return `/(auth)/compute-charges-fixture?state=${state}`;
+      }
+      return `/(auth)/compute-charges-fixture${query ? `?${query}` : ''}`;
+    }
   }
   if (handleAppActionPath({ path, initial })) {
     return null;

@@ -4960,7 +4960,23 @@
     "historyPartialNotice": "د {{date}} څخه مخکې کارونه تر اوسه شتون نلري، نو دا مجموعې ښايي بشپړې نه وي.",
     "historyNotBuiltNotice": "د کارونې تاریخچه تر اوسه شتون نلري.",
     "viewDetails": "د کارونې جزئیات وګورئ",
-    "orgSelfEntryTitle": "ستاسو کارونه"
+    "orgSelfEntryTitle": "ستاسو کارونه",
+    "viewPicker": "د کارونې لید",
+    "compute": {
+      "title": "د محاسبې لګښتونه",
+      "groupPicker": "د محاسبې لګښتونه ډله کړئ",
+      "byDay": "د ورځې له مخې",
+      "bySession": "د سېشن له مخې",
+      "payerPersonal": "شخصي حساب",
+      "payerNotice": "تادیه کوونکی: {{payer}}. د ماډل لګښتونه جلا لیست شوي دي. نېټې UTC کاروي.",
+      "emptyTitle": "په دې موده کې د محاسبې لګښتونه نشته.",
+      "truncated": "نور لګښتونه شته. د هغوی د لیدلو لپاره لنډه د وخت موده وټاکئ.",
+      "sharedSession": "شریکه یا نه ټاکل شوې محاسبه",
+      "unassignedMember": "نه ټاکل شوی",
+      "page": "پاڼه {{page}} · تر ۱۰۰ قطارونو پورې",
+      "previous": "مخکینی",
+      "next": "بل"
+    }
   },
   "integrations": {
     "title": "ادغامونه",

@@ -5054,7 +5054,23 @@
     "historyPartialNotice": "Korišćenje pre {{date}} još nije dostupno, pa ovi zbirovi mogu biti nepotpuni.",
     "historyNotBuiltNotice": "Istorija korišćenja još nije dostupna.",
     "viewDetails": "Prikaži detalje korišćenja",
-    "orgSelfEntryTitle": "Vaše korišćenje"
+    "orgSelfEntryTitle": "Vaše korišćenje",
+    "viewPicker": "Prikaz korišćenja",
+    "compute": {
+      "title": "Troškovi računanja",
+      "groupPicker": "Grupisanje troškova računanja",
+      "byDay": "Po danu",
+      "bySession": "Po sesiji",
+      "payerPersonal": "Lični nalog",
+      "payerNotice": "Plaća: {{payer}}. Troškovi modela su navedeni odvojeno. Datumi su u UTC.",
+      "emptyTitle": "Nema troškova računanja u ovom periodu.",
+      "truncated": "Dostupno je još troškova. Izaberite kraći vremenski opseg da biste ih prikazali.",
+      "sharedSession": "Deljeno ili nedodeljeno računanje",
+      "unassignedMember": "Nedodeljeno",
+      "page": "Strana {{page}} · do 100 redova",
+      "previous": "Prethodna",
+      "next": "Sledeća"
+    }
   },
   "integrations": {
     "title": "Integracije",

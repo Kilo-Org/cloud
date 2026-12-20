@@ -4960,7 +4960,23 @@
     "historyPartialNotice": "Gebruik vóór {{date}} is nog niet beschikbaar, dus deze totalen zijn mogelijk onvolledig.",
     "historyNotBuiltNotice": "De gebruiksgeschiedenis is nog niet beschikbaar.",
     "viewDetails": "Gebruiksdetails bekijken",
-    "orgSelfEntryTitle": "Jouw gebruik"
+    "orgSelfEntryTitle": "Jouw gebruik",
+    "viewPicker": "Gebruiksweergave",
+    "compute": {
+      "title": "Rekenkrachtkosten",
+      "groupPicker": "Rekenkrachtkosten groeperen",
+      "byDay": "Per dag",
+      "bySession": "Per sessie",
+      "payerPersonal": "Persoonlijk account",
+      "payerNotice": "Betaald door: {{payer}}. Modelkosten worden apart weergegeven. Datums zijn in UTC.",
+      "emptyTitle": "Geen rekenkrachtkosten in deze periode.",
+      "truncated": "Er zijn meer kosten beschikbaar. Kies een kortere periode om ze te bekijken.",
+      "sharedSession": "Gedeelde of niet-toegewezen rekenkracht",
+      "unassignedMember": "Niet toegewezen",
+      "page": "Pagina {{page}} · Tot 100 rijen",
+      "previous": "Vorige",
+      "next": "Volgende"
+    }
   },
   "integrations": {
     "title": "Integraties",

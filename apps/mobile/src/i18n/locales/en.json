@@ -4950,6 +4950,7 @@
     "entrySubtitle": "Spend, requests, and tokens",
     "rangePicker": "Time range",
     "range90d": "90 days",
+    "viewPicker": "Usage view",
     "metricPicker": "Chart metric",
     "chartA11y": "{{metric}} per day",
     "avgCostPerRequest": "Avg cost / req",
@@ -4960,7 +4961,22 @@
     "historyPartialNotice": "Usage before {{date}} isn't available yet, so these totals may be incomplete.",
     "historyNotBuiltNotice": "Usage history isn't available yet.",
     "viewDetails": "View usage details",
-    "orgSelfEntryTitle": "Your usage"
+    "orgSelfEntryTitle": "Your usage",
+    "compute": {
+      "title": "Compute charges",
+      "groupPicker": "Group compute charges",
+      "byDay": "By day",
+      "bySession": "By session",
+      "payerPersonal": "Personal account",
+      "payerNotice": "Paid by: {{payer}}. Model charges are listed separately. Dates use UTC.",
+      "emptyTitle": "No compute charges in this period.",
+      "truncated": "More charges are available. Choose a shorter date range to view them.",
+      "sharedSession": "Shared or unassigned compute",
+      "unassignedMember": "Unassigned",
+      "page": "Page {{page}} · Up to 100 rows",
+      "previous": "Previous",
+      "next": "Next"
+    }
   },
   "integrations": {
     "title": "Integrations",

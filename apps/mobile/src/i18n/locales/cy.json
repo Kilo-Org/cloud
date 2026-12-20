@@ -5336,7 +5336,23 @@
     "historyPartialNotice": "Dydy'r defnydd cyn {{date}} ddim ar gael eto, felly gall y cyfansymiau hyn fod yn anghyflawn.",
     "historyNotBuiltNotice": "Dydy hanes defnydd ddim ar gael eto.",
     "viewDetails": "Gweld manylion defnydd",
-    "orgSelfEntryTitle": "Eich defnydd"
+    "orgSelfEntryTitle": "Eich defnydd",
+    "viewPicker": "Golwg ar y defnydd",
+    "compute": {
+      "title": "Costau cyfrifo",
+      "groupPicker": "Grwpio costau cyfrifo",
+      "byDay": "Yn ôl diwrnod",
+      "bySession": "Yn ôl sesiwn",
+      "payerPersonal": "Cyfrif personol",
+      "payerNotice": "Talwyd gan: {{payer}}. Rhestrir costau modelau ar wahân. Mae dyddiadau'n defnyddio UTC.",
+      "emptyTitle": "Dim costau cyfrifo yn y cyfnod hwn.",
+      "truncated": "Mae rhagor o gostau ar gael. Dewiswch ystod dyddiadau byrrach i'w gweld.",
+      "sharedSession": "Cyfrifo a rennir neu heb ei neilltuo",
+      "unassignedMember": "Heb ei neilltuo",
+      "page": "Tudalen {{page}} · Hyd at 100 o resi",
+      "previous": "Blaenorol",
+      "next": "Nesaf"
+    }
   },
   "integrations": {
     "title": "Integreiddiadau",

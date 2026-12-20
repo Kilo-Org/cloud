@@ -4960,7 +4960,23 @@
     "historyPartialNotice": "{{date}} baino lehenagoko erabilera ez dago erabilgarri oraindik, beraz total hauek osatu gabe egon daitezke.",
     "historyNotBuiltNotice": "Erabileraren historia ez dago erabilgarri oraindik.",
     "viewDetails": "Ikusi erabileraren xehetasunak",
-    "orgSelfEntryTitle": "Zure erabilera"
+    "orgSelfEntryTitle": "Zure erabilera",
+    "viewPicker": "Erabilera-ikuspegia",
+    "compute": {
+      "title": "Konputazio-gastuak",
+      "groupPicker": "Taldekatu konputazio-gastuak",
+      "byDay": "Egunaren arabera",
+      "bySession": "Saioaren arabera",
+      "payerPersonal": "Kontu pertsonala",
+      "payerNotice": "Ordaindu du: {{payer}}. Eredu-gastuak bereizita zerrendatzen dira. Datak UTC erabiltzen dute.",
+      "emptyTitle": "Ez dago konputazio-gasturik aldi honetan.",
+      "truncated": "Gastu gehiago daude eskuragarri. Aukeratu denbora-tarte laburragoa haiek ikusteko.",
+      "sharedSession": "Partekatutako edo esleitu gabeko konputazioa",
+      "unassignedMember": "Esleitu gabea",
+      "page": "{{page}}. orria · Gehienez 100 errenkada",
+      "previous": "Aurrekoa",
+      "next": "Hurrengoa"
+    }
   },
   "integrations": {
     "title": "Integrazioak",

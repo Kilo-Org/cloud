@@ -4873,7 +4873,23 @@
     "historyPartialNotice": "{{date}}より前の使用状況はまだ利用できないため、これらの合計は不完全な可能性があります。",
     "historyNotBuiltNotice": "使用履歴はまだ利用できません。",
     "viewDetails": "使用状況の詳細を表示",
-    "orgSelfEntryTitle": "あなたの使用状況"
+    "orgSelfEntryTitle": "あなたの使用状況",
+    "viewPicker": "使用状況ビュー",
+    "compute": {
+      "title": "コンピューティング料金",
+      "groupPicker": "コンピューティング料金のグループ化",
+      "byDay": "日別",
+      "bySession": "セッション別",
+      "payerPersonal": "個人アカウント",
+      "payerNotice": "支払者: {{payer}}。モデル料金は別途表示されます。日付はUTCです。",
+      "emptyTitle": "この期間のコンピューティング料金はありません。",
+      "truncated": "さらに料金が利用可能です。表示するには、より短い期間を選択してください。",
+      "sharedSession": "共有または未割り当てのコンピューティング",
+      "unassignedMember": "未割り当て",
+      "page": "ページ {{page}} · 最大100行",
+      "previous": "前へ",
+      "next": "次へ"
+    }
   },
   "integrations": {
     "title": "連携",

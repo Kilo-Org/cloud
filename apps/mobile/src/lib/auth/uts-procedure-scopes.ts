@@ -98,6 +98,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'agentProfiles.updateMcp': KILO_API_UTS_SCOPES.agentProfilesWrite,
   'agentProfiles.updateSkill': KILO_API_UTS_SCOPES.agentProfilesWrite,
   // kilo-api:billing.read
+  'computeBilling.charges': KILO_API_UTS_SCOPES.billingRead,
   'computeBilling.rates': KILO_API_UTS_SCOPES.billingRead,
   'computeBilling.sessionCharges': KILO_API_UTS_SCOPES.billingRead,
   'credits.getMobileStoreProducts': KILO_API_UTS_SCOPES.billingRead,

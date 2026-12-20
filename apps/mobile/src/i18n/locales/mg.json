@@ -4960,7 +4960,23 @@
     "historyPartialNotice": "Tsy mbola azo jerena ny fampiasana alohan'ny {{date}}, ka mety tsy feno ireo totaly ireo.",
     "historyNotBuiltNotice": "Tsy mbola azo jerena ny tantaran'ny fampiasana.",
     "viewDetails": "Hijery ny antsipirian'ny fampiasana",
-    "orgSelfEntryTitle": "Ny fampiasanao"
+    "orgSelfEntryTitle": "Ny fampiasanao",
+    "viewPicker": "Fijery ny fampiasana",
+    "compute": {
+      "title": "Sara amin'ny kajy",
+      "groupPicker": "Fandaminana ny sara amin'ny kajy",
+      "byDay": "Isan'andro",
+      "bySession": "Isaky ny sesion",
+      "payerPersonal": "Kaonty manokana",
+      "payerNotice": "Naloa tamin'ny: {{payer}}. Ny sara amin'ny modely dia voatanisa misaraka. Mampiasa UTC ny daty.",
+      "emptyTitle": "Tsy misy sara amin'ny kajy tamin'io fe-potoana io.",
+      "truncated": "Misy sara fanampiny azo jerena. Safidio ny elanelam-potoana fohy kokoa raha te hijery azy ireo.",
+      "sharedSession": "Kajy iombonana na tsy voatendry",
+      "unassignedMember": "Tsy voatendry",
+      "page": "Pejy {{page}} · Hatramin'ny 100 andalana",
+      "previous": "Teo aloha",
+      "next": "Manaraka"
+    }
   },
   "integrations": {
     "title": "Fampifandraisana",

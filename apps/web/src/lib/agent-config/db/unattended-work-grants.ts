@@ -43,7 +43,8 @@ import {
 import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { TRPCError } from '@trpc/server';
-import { and, eq, inArray, isNull, lte, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm';
+import pLimit from 'p-limit';
 import type { z } from 'zod';
 
 const {
@@ -51,6 +52,8 @@ const {
   integrations: integrationsKey,
   authorizers: authorizersKey,
 } = workGrantRuntimeKeys;
+
+const WORK_GRANT_REVOKE_CONCURRENCY = 4;
 
 type Purpose = 'security-auto-analysis' | 'code-review';
 const workScopes = {
@@ -478,14 +481,152 @@ export async function drainPendingWorkGrantRevocations() {
   };
 }
 
+function exactRetirementPairs(pending: readonly WorkGrantRetirement[]) {
+  return or(
+    ...pending.map(({ grant_id, target }) =>
+      and(
+        eq(work_grant_root_retirements.grant_id, grant_id),
+        eq(work_grant_root_retirements.target, target)
+      )
+    )
+  );
+}
+
+function retirementPairKey(retirement: Pick<WorkGrantRetirement, 'grant_id' | 'target'>) {
+  return `${retirement.grant_id}:${retirement.target}`;
+}
+
+async function executeWorkGrantRevocations(
+  pending: readonly WorkGrantRetirement[],
+  { outboxRecorded = true }: { outboxRecorded?: boolean } = {}
+): Promise<WorkGrantRetirement[]> {
+  if (pending.length === 0) return [];
+
+  const setup = existingBrowserSessionSetup();
+  if (!setup) throw unavailable();
+  const request = { audience: 'uts', scope: UTS_WORK_GRANT_REVOKE_SCOPE } as const;
+  let token: string;
+  try {
+    token =
+      setup.environment === 'development'
+        ? await stsCallerToken('development', request)
+        : await stsServiceToken(setup.environment, request);
+  } catch {
+    throw unavailable();
+  }
+
+  const limit = pLimit(WORK_GRANT_REVOKE_CONCURRENCY);
+  const statuses = await Promise.all(
+    pending.map(grant =>
+      limit(async () => {
+        try {
+          const response = await fetch(`${setup.issuer}${UTS_WORK_GRANT_REVOKE_PATH}`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ grant_id: grant.grant_id, target: grant.target }),
+            redirect: 'error',
+            cache: 'no-store',
+            signal: AbortSignal.timeout(8000),
+          });
+          void response.body?.cancel().catch(() => undefined);
+          return response.status;
+        } catch {
+          return undefined;
+        }
+      })
+    )
+  );
+
+  const failed = new Set<number>();
+  const acknowledged: { grant: WorkGrantRetirement; index: number }[] = [];
+  const notFound: { grant: WorkGrantRetirement; index: number }[] = [];
+  statuses.forEach((status, index) => {
+    const grant = pending[index];
+    if (!grant) return;
+    if (status === 204) acknowledged.push({ grant, index });
+    else if (status === 404) notFound.push({ grant, index });
+    else failed.add(index);
+  });
+
+  if (acknowledged.length) {
+    try {
+      await db
+        .delete(work_grant_root_retirements)
+        .where(exactRetirementPairs(acknowledged.map(entry => entry.grant)));
+    } catch {
+      for (const entry of acknowledged) failed.add(entry.index);
+    }
+  }
+
+  if (notFound.length) {
+    let cascadeFailed = false;
+    let remaining: typeof notFound = [];
+    try {
+      // An acknowledged terminal authority version means the issuer already cascaded this author's grant.
+      const cascaded = await db
+        .delete(work_grant_root_retirements)
+        .where(
+          and(
+            exactRetirementPairs(notFound.map(entry => entry.grant)),
+            sql`EXISTS (
+          SELECT FROM ${uts_web_authority_versions} v
+          WHERE v.stream = 'user' AND v.subject = ${work_grant_root_retirements.authorizer_id}
+            AND v.deleted AND NOT EXISTS (
+              SELECT FROM ${uts_web_authority_outbox} q
+              WHERE q.stream = v.stream AND q.subject = v.subject AND q.source_version = v.source_version
+            )
+        )`
+          )
+        )
+        .returning({
+          grant_id: work_grant_root_retirements.grant_id,
+          target: work_grant_root_retirements.target,
+        });
+      const cascadedKeys = new Set(cascaded.map(retirementPairKey));
+      remaining = notFound.filter(entry => !cascadedKeys.has(retirementPairKey(entry.grant)));
+    } catch {
+      cascadeFailed = true;
+      for (const entry of notFound) failed.add(entry.index);
+    }
+
+    if (!cascadeFailed && remaining.length) {
+      if (!outboxRecorded) {
+        // Without an outbox row, a 404 cannot be trusted to mean the grant was already revoked.
+        for (const entry of remaining) failed.add(entry.index);
+      } else {
+        try {
+          const stillPending = await db
+            .select({
+              grant_id: work_grant_root_retirements.grant_id,
+              target: work_grant_root_retirements.target,
+            })
+            .from(work_grant_root_retirements)
+            .where(exactRetirementPairs(remaining.map(entry => entry.grant)));
+          const stillPendingKeys = new Set(stillPending.map(retirementPairKey));
+          for (const entry of remaining) {
+            if (stillPendingKeys.has(retirementPairKey(entry.grant))) failed.add(entry.index);
+          }
+        } catch {
+          for (const entry of remaining) failed.add(entry.index);
+        }
+      }
+    }
+  }
+
+  return pending.filter((_, index) => failed.has(index));
+}
+
 async function publishWorkGrantRetirementsDetailed(
   pending: readonly WorkGrantRetirement[],
   outboxRecorded = true
 ): Promise<WorkGrantRetirement[]> {
-  const settled = await Promise.allSettled(
-    pending.map(grant => revokePendingWorkGrants([grant], { outboxRecorded }))
-  );
-  const failed = pending.filter((_, i) => settled[i].status === 'rejected');
+  if (pending.length === 0) return [];
+  let failed: WorkGrantRetirement[];
+  try {
+    failed = await executeWorkGrantRevocations(pending, { outboxRecorded });
+  } catch {
+    failed = [...pending];
+  }
   if (failed.length) {
     await db
       .update(work_grant_root_retirements)
@@ -512,63 +653,11 @@ export async function revokePendingWorkGrants(
   { outboxRecorded = true }: { outboxRecorded?: boolean } = {}
 ): Promise<void> {
   if (pending.length === 0) return;
-
-  const setup = existingBrowserSessionSetup();
-  if (!setup) throw unavailable();
-  const request = { audience: 'uts', scope: UTS_WORK_GRANT_REVOKE_SCOPE } as const;
+  let failed: WorkGrantRetirement[];
   try {
-    const token =
-      setup.environment === 'development'
-        ? await stsCallerToken('development', request)
-        : await stsServiceToken(setup.environment, request);
-    for (const { grant_id, target } of pending) {
-      const response = await fetch(`${setup.issuer}${UTS_WORK_GRANT_REVOKE_PATH}`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ grant_id, target }),
-        redirect: 'error',
-        cache: 'no-store',
-        signal: AbortSignal.timeout(8000),
-      });
-      void response.body?.cancel().catch(() => undefined);
-      const exactRetirement = and(
-        eq(work_grant_root_retirements.grant_id, grant_id),
-        eq(work_grant_root_retirements.target, target)
-      );
-      if (response.status === 204) {
-        await db.delete(work_grant_root_retirements).where(exactRetirement);
-        continue;
-      }
-      if (response.status === 404) {
-        // An acknowledged terminal authority version means the issuer already cascaded this author's grant.
-        const cascaded = await db
-          .delete(work_grant_root_retirements)
-          .where(
-            and(
-              exactRetirement,
-              sql`EXISTS (
-          SELECT FROM ${uts_web_authority_versions} v
-          WHERE v.stream = 'user' AND v.subject = ${work_grant_root_retirements.authorizer_id}
-            AND v.deleted AND NOT EXISTS (
-              SELECT FROM ${uts_web_authority_outbox} q
-              WHERE q.stream = v.stream AND q.subject = v.subject AND q.source_version = v.source_version
-            )
-        )`
-            )
-          )
-          .returning({ id: work_grant_root_retirements.grant_id });
-        if (cascaded.length) continue;
-        const [stillPending] = await db
-          .select({ id: work_grant_root_retirements.grant_id })
-          .from(work_grant_root_retirements)
-          .where(exactRetirement)
-          .limit(1);
-        // Without an outbox row, a 404 cannot be trusted to mean the grant was already revoked.
-        if (!stillPending && outboxRecorded) continue;
-      }
-      throw unavailable();
-    }
+    failed = await executeWorkGrantRevocations(pending, { outboxRecorded });
   } catch {
     throw unavailable();
   }
+  if (failed.length) throw unavailable();
 }

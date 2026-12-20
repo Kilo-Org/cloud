@@ -2390,6 +2390,28 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
       expect(fs.existsSync(path.join(sibling, 'a.ts'))).toBe(false);
     });
 
+    it('applies a diff routed to a root given with a trailing slash', async () => {
+      const web = path.join(workspace, 'web');
+      initRepo(web, 'src/index.ts', 'before\n');
+      mockFetchOk(
+        makeSnapshot([
+          { file: path.join(web, 'src/index.ts'), after: 'after\n', status: 'modified' },
+        ])
+      );
+
+      const result = await restoreSession(SESSION_ID, workspace, undefined, {
+        roots: { directories: [`${web}/`] },
+      });
+
+      expect(result).toEqual({
+        ok: true,
+        downloaded: true,
+        imported: true,
+        diffs: { applied: 1, skipped: 0, total: 1 },
+      });
+      expect(fs.readFileSync(path.join(web, 'src/index.ts'), 'utf8')).toBe('after\n');
+    });
+
     it('leaves a recovered root to its saved worktree snapshot', async () => {
       const web = path.join(workspace, 'web');
       const api = path.join(workspace, 'api');

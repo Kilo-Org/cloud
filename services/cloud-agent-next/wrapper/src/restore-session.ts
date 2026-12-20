@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { WorkspaceFailureSubtype } from '../../src/shared/wrapper-bootstrap.js';
 import { selectedRuntimeCli } from '../../src/shared/runtime-distribution.js';
-import { routeRestoreDiffs, type RestoreRoots } from './restore-roots.js';
+import { isWithinWorkspaceRoot, routeRestoreDiffs, type RestoreRoots } from './restore-roots.js';
 import {
   createSafeProcessDiagnostic,
   isTimeoutTermination,
@@ -1227,12 +1227,7 @@ function resolveWorkspaceRelativePath(workspacePath: string, file: string): stri
   const relativeFile = path.relative(resolvedWorkspace, resolvedFile);
   const normalizedFile = relativeFile.split(path.sep).join('/');
 
-  if (
-    normalizedFile.length === 0 ||
-    normalizedFile === '..' ||
-    normalizedFile.startsWith('../') ||
-    path.isAbsolute(relativeFile)
-  ) {
+  if (normalizedFile.length === 0 || !isWithinWorkspaceRoot(resolvedWorkspace, resolvedFile)) {
     return null;
   }
   if (normalizedFile.split('/').some(segment => segment.toLowerCase() === '.git')) {
@@ -1245,10 +1240,6 @@ function resolveWorkspaceRelativePath(workspacePath: string, file: string): stri
 type WorkspaceTargetCheck =
   | { ok: true; root: string; filePath: string; missingDirectories: string[] }
   | { ok: false };
-
-function isWithinWorkspaceRoot(root: string, candidate: string): boolean {
-  return candidate === root || candidate.startsWith(`${root}${path.sep}`);
-}
 
 function inspectWorkspaceTarget(workspacePath: string, relativeFile: string): WorkspaceTargetCheck {
   let root: string;

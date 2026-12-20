@@ -12,6 +12,7 @@ import { byteaParameter } from '../bff/session-queries';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import { gatePasses, notices, orgBotKeys, personalAccessTokens, revocations } from '../db/schema';
 import { credentialCreatedKey } from '../notices/store';
+import { insertOidcTrustPolicy, revokeOidcTrustPolicyRow } from '../oidc-exchange/store';
 import { StatementFeedEntriesSchema } from '../revocation/entries';
 import { liveFeedEntries } from '../revocation/store';
 import { tierBChecks } from '../signin/gates-store';
@@ -25,10 +26,14 @@ import type {
   BotKeyActionInput,
   CreateBotKeyInput,
   CreateBotKeyResult,
+  CreateOidcPolicyInput,
+  CreateOidcPolicyResult,
   CreatePatInput,
   CreatePatResult,
   KeepBotKeyResult,
   RevokeBotKeyResult,
+  RevokeOidcPolicyInput,
+  RevokeOidcPolicyResult,
   RevokePatInput,
   RevokeResult,
 } from './store';
@@ -40,7 +45,7 @@ const keys = orgBotKeys;
 const CreatedRow = z.object({ id: z.uuid(), createdAt: z.string(), expiresAt: z.string() });
 const QuotaCounts = z.object({ live: z.number(), recent: z.number() });
 type Holder = CredentialHolder;
-type Action = 'pat_create' | 'bot_key_create' | 'bot_key_keep';
+type Action = 'pat_create' | 'bot_key_create' | 'bot_key_keep' | 'oidc_policy_create';
 type GateCheck = 'recent_sign_in' | 'passkey';
 
 function validateLifetime(days: number) {
@@ -448,6 +453,135 @@ export async function revokeBotKey(
   return existing
     ? { outcome: 'already_revoked', feedEntries: await liveFeedEntries(tx, 'bot_key', input.keyId) }
     : { outcome: 'not_found', feedEntries: [] };
+}
+
+export async function createOidcPolicy(
+  tx: UtsDb,
+  input: CreateOidcPolicyInput,
+  authority: OrgAuthority | null,
+  sessionSso?: OrgAuthority | null,
+  authorityVersion?: number,
+  botMembershipOk = true
+): Promise<CreateOidcPolicyResult> {
+  const { environment, accountId, orgId, botUserId, name, issuer, audience, subjectPattern } =
+    input;
+  const { extraClaims, maxTtlSeconds, grantId } = input;
+  await lockOrganizationAuthorityShared(tx, orgId);
+  await lockAccount(tx, accountId, 'key share');
+  await lockAccountSession(tx, input);
+  const [held] = await accountSession(tx, input).limit(1);
+  if (!held) return { outcome: 'invalid_session' };
+  if (!bffOrgAuthority(held)) return { outcome: 'not_org_admin' };
+  if (
+    !originalConnectionLive(sessionSso, {
+      connection: held.selectedSsoConnection,
+      organization: held.selectedSsoOrganization,
+    })
+  )
+    return { outcome: 'invalid_session' };
+  // See `createBotKey`: fence the prefetched admin admission after the blocking locks.
+  await assertMembershipAuthorityFence(tx, accountId, authorityVersion);
+  // The Tier B gate is read only after the blocking locks, against the held session and the
+  // wall clock now: a check that aged out while a lock waited cannot create a trust policy.
+  const checks = await tierBChecks(tx, accountId, held.browserSessionId, held.deviceSessionId);
+  if (!checks) return { outcome: 'invalid_session' };
+  if (
+    authority !== null &&
+    !proofMatches(authority, {
+      connection: held.selectedSsoConnection,
+      organization: held.selectedSsoOrganization,
+    })
+  )
+    return { outcome: 'org_sso_required' };
+  if (checks.length === 0) {
+    await auditGateRefusal(tx, input, held, 'oidc_policy_create');
+    return { outcome: 'gate_required' };
+  }
+  if (!botMembershipOk) return { outcome: 'bot_user_not_found' };
+  const gatePassId = await insertPass(tx, accountId, held, 'oidc_policy_create', checks);
+  const policy = await insertOidcTrustPolicy(
+    tx,
+    {
+      orgId,
+      botUserId,
+      name,
+      issuer,
+      audience,
+      subjectPattern,
+      extraClaims,
+      maxTtlSeconds,
+      createdBy: accountId,
+    },
+    gatePassId
+  );
+  await writeAuditEvent(tx, {
+    environment,
+    type: 'ai.kilo.uts.oidc_policy.created',
+    classUid: 6003,
+    activityId: 1,
+    outcome: 'success',
+    accountId,
+    attributes: {
+      policyId: policy.id,
+      gatePassId,
+      org: orgId,
+      botUserId: policy.botUserId,
+      issuer: policy.issuer,
+      grantId,
+      clientId: await auditClientId(held.clientId),
+      gateChecks: checks,
+    },
+  });
+  return { outcome: 'created', policy };
+}
+
+export async function revokeOidcPolicy(
+  tx: UtsDb,
+  input: RevokeOidcPolicyInput,
+  authority: OrgAuthority | null,
+  sessionSso?: OrgAuthority | null,
+  authorityVersion?: number
+): Promise<RevokeOidcPolicyResult> {
+  const { environment, accountId, orgId, policyId, grantId } = input;
+  await lockOrganizationAuthorityShared(tx, orgId);
+  await lockAccount(tx, accountId, 'key share');
+  await lockAccountSession(tx, input);
+  const [held] = await accountSession(tx, input).limit(1);
+  if (!held) return 'invalid_session';
+  if (!bffOrgAuthority(held)) return 'not_org_admin';
+  if (
+    !originalConnectionLive(sessionSso, {
+      connection: held.selectedSsoConnection,
+      organization: held.selectedSsoOrganization,
+    })
+  )
+    return 'invalid_session';
+  if (
+    authority !== null &&
+    !proofMatches(authority, {
+      connection: held.selectedSsoConnection,
+      organization: held.selectedSsoOrganization,
+    })
+  )
+    return 'org_sso_required';
+  await assertMembershipAuthorityFence(tx, accountId, authorityVersion);
+  const revoked = await revokeOidcTrustPolicyRow(tx, orgId, policyId, accountId);
+  if (!revoked) return 'not_found';
+  await writeAuditEvent(tx, {
+    environment,
+    type: 'ai.kilo.uts.oidc_policy.revoked',
+    classUid: 6003,
+    activityId: 4,
+    outcome: 'success',
+    accountId,
+    attributes: {
+      policyId,
+      org: orgId,
+      grantId,
+      clientId: await auditClientId(held.clientId),
+    },
+  });
+  return 'revoked';
 }
 
 export async function keepBotKey(

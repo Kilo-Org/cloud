@@ -344,13 +344,18 @@ describe('OIDC policy session validation', () => {
   const BOT = 'bot-sa-test';
   const SESSION = { accountId: ACCOUNT, grantId: GRANT, kid: 'kid_1', orgId: ORG };
 
+  const PASS_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+  const POLICY_ID = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+
   function recordingStore() {
     const calls = { transactions: 0, shareLocks: 0, executes: 0 };
+    const executed: { sql: string; params: unknown[] }[] = [];
     let holderRows: Row[] = [];
     let policyRows: Row[] = [];
     let updateRows: Row[] = [];
+    let executeFailure: { match: string; error: Error } | undefined;
 
-    function queryBuilder(kind: 'holder' | 'policy' | 'update') {
+    function queryBuilder(kind: 'account' | 'holder' | 'policy' | 'tier' | 'update') {
       const builder = {
         from() {
           return builder;
@@ -381,22 +386,77 @@ describe('OIDC policy session validation', () => {
           return builder;
         },
         then(onFulfilled?: (value: Row[]) => unknown, onRejected?: (reason: unknown) => unknown) {
-          const rows = kind === 'holder' ? holderRows : kind === 'policy' ? policyRows : updateRows;
+          const rows =
+            kind === 'account'
+              ? [{ id: ACCOUNT, status: 'active' }]
+              : kind === 'holder'
+                ? holderRows
+                : kind === 'policy'
+                  ? policyRows
+                  : kind === 'tier'
+                    ? [{ recent: true, step: false }]
+                    : updateRows;
           return Promise.resolve(rows).then(onFulfilled, onRejected);
         },
       };
       return builder;
     }
 
+    function kindOf(fields: Record<string, unknown> | undefined) {
+      if (fields === undefined) return 'policy';
+      if ('recent' in fields) return 'tier';
+      if ('status' in fields && 'id' in fields) return 'account';
+      if ('id' in fields && Object.keys(fields).length === 1) return 'policy';
+      return 'holder';
+    }
+
     const fakeDb = {
       select(fields?: Record<string, unknown>) {
-        return queryBuilder(fields === undefined ? 'policy' : 'holder');
+        return queryBuilder(kindOf(fields));
       },
       update() {
         return queryBuilder('update');
       },
-      execute() {
+      execute(query: unknown) {
         calls.executes++;
+        const { sql, params } = compiled(query);
+        executed.push({ sql, params });
+        const text = sql.toLowerCase();
+        if (executeFailure && text.includes(executeFailure.match)) {
+          return Promise.reject(executeFailure.error);
+        }
+        if (text.includes('pg_try_advisory_xact_lock_shared')) {
+          return Promise.resolve({ rows: [{ locked: true }] });
+        }
+        if (text.includes('as fenced')) {
+          return Promise.resolve({ rows: [{ fenced: false }] });
+        }
+        if (text.includes('insert into') && text.includes('gate_passes')) {
+          return Promise.resolve({ rows: [{ id: PASS_ID }] });
+        }
+        if (text.includes('insert into uts.oidc_trust_policies')) {
+          return Promise.resolve({
+            rows: [
+              {
+                id: POLICY_ID,
+                orgId: ORG,
+                botUserId: BOT,
+                name: 'ci',
+                issuer: 'https://issuer.example',
+                audience: null,
+                subjectPattern: 'repo:acme/app',
+                extraClaims: {},
+                maxTtlSeconds: 600,
+                createdBy: ACCOUNT,
+                createdAt: '2026-01-01T00:00:00.000Z',
+                revokedAt: null,
+                revokedBy: null,
+                lastUsedAt: null,
+                status: 'active',
+              },
+            ],
+          });
+        }
         return Promise.resolve({
           rows: [{ connection: null, organization: null, keys: [] }],
         });
@@ -427,6 +487,7 @@ describe('OIDC policy session validation', () => {
       store,
       ports,
       calls,
+      executed,
       setHolderRows(rows: Row[]) {
         holderRows = rows;
       },
@@ -436,12 +497,25 @@ describe('OIDC policy session validation', () => {
       setUpdateRows(rows: Row[]) {
         updateRows = rows;
       },
+      failExecute(match: string, error: Error) {
+        executeFailure = { match: match.toLowerCase(), error };
+      },
     };
   }
 
+  const HOLDER = {
+    amr: ['oauth'],
+    clientId: 'kilo-web',
+    deviceSessionId: null,
+    browserSessionId: '11111111-1111-4111-8111-111111111111',
+    selectedSsoConnection: null,
+    selectedSsoOrganization: null,
+    selectedSsoActivation: null,
+  };
+
   it('listOidcPolicies validates without a transaction, locks, or org_bot_keys scan', async () => {
     const fake = recordingStore();
-    fake.setHolderRows([{ selectedSsoConnection: null, selectedSsoOrganization: null }]);
+    fake.setHolderRows([HOLDER]);
     const account = identityStoreAccount(fake.store, fake.ports);
 
     const result = await account.listOidcPolicies(SESSION);
@@ -452,12 +526,13 @@ describe('OIDC policy session validation', () => {
     expect(fake.calls.executes).toBe(1);
   });
 
-  it('createOidcPolicy validates without a transaction, locks, or org_bot_keys scan', async () => {
+  it('createOidcPolicy runs in a locked transaction and maps invalid input to invalid_request', async () => {
     const fake = recordingStore();
-    fake.setHolderRows([{ selectedSsoConnection: null, selectedSsoOrganization: null }]);
+    fake.setHolderRows([HOLDER]);
     const account = identityStoreAccount(fake.store, fake.ports);
 
     const result = await account.createOidcPolicy({
+      environment: 'production',
       ...SESSION,
       botUserId: BOT,
       name: 'ci',
@@ -466,31 +541,82 @@ describe('OIDC policy session validation', () => {
     });
 
     expect(result.outcome).toBe('invalid_request');
-    expect(fake.calls.transactions).toBe(0);
-    expect(fake.calls.shareLocks).toBe(0);
-    expect(fake.calls.executes).toBe(1);
+    expect(fake.calls.transactions).toBe(1);
   });
 
-  it('revokeOidcPolicy validates without locks or org_bot_keys scan and atomically records revocation feed entry', async () => {
+  it('rethrows internal createOidcPolicy failures instead of mapping them to invalid_request', async () => {
     const fake = recordingStore();
-    fake.setHolderRows([{ selectedSsoConnection: null, selectedSsoOrganization: null }]);
-    fake.setUpdateRows([{ id: 'policy_1' }]);
+    fake.setHolderRows([HOLDER]);
+    const failure = new Error('identity store unavailable');
+    fake.failExecute('insert into uts.oidc_trust_policies', failure);
+    const account = identityStoreAccount(fake.store, fake.ports);
+
+    await expect(
+      account.createOidcPolicy({
+        environment: 'production',
+        ...SESSION,
+        botUserId: BOT,
+        name: 'ci',
+        issuer: 'https://issuer.example',
+        subjectPattern: 'repo:acme/app',
+      })
+    ).rejects.toBe(failure);
+  });
+
+  it('createOidcPolicy inserts the policy, pass, and audit event in one transaction', async () => {
+    const fake = recordingStore();
+    fake.setHolderRows([HOLDER]);
+    const account = identityStoreAccount(fake.store, fake.ports);
+
+    const result = await account.createOidcPolicy({
+      environment: 'production',
+      ...SESSION,
+      botUserId: BOT,
+      name: 'ci',
+      issuer: 'https://issuer.example',
+      subjectPattern: 'repo:acme/app',
+    });
+
+    expect(result).toMatchObject({ outcome: 'created', policy: { id: POLICY_ID } });
+    expect(fake.calls.transactions).toBe(1);
+    expect(
+      fake.executed.some(
+        statement =>
+          statement.params.includes('ai.kilo.uts.oidc_policy.created') &&
+          statement.params.some(value => typeof value === 'string' && value.includes(POLICY_ID))
+      )
+    ).toBe(true);
+  });
+
+  it('revokeOidcPolicy locks, audits and records the revocation feed entry in its transaction', async () => {
+    const fake = recordingStore();
+    fake.setHolderRows([HOLDER]);
+    fake.setUpdateRows([{ id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' }]);
     const account = identityStoreAccount(fake.store, fake.ports);
 
     const result = await account.revokeOidcPolicy({
+      environment: 'production',
       ...SESSION,
       policyId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
     });
 
     expect(result).toBe('revoked');
     expect(fake.calls.transactions).toBe(1);
-    expect(fake.calls.shareLocks).toBe(0);
-    expect(fake.calls.executes).toBe(2);
+    expect(
+      fake.executed.some(statement => statement.params.includes('ai.kilo.uts.oidc_policy.revoked'))
+    ).toBe(true);
+    expect(
+      fake.executed.some(
+        statement =>
+          statement.sql.toLowerCase().includes('insert into "uts"."revocations"') &&
+          statement.params.includes('dddddddd-dddd-4ddd-8ddd-dddddddddddd')
+      )
+    ).toBe(true);
   });
 
   it('preserves OIDC policy refusal outcomes', async () => {
     const fake = recordingStore();
-    fake.setHolderRows([{ selectedSsoConnection: null, selectedSsoOrganization: null }]);
+    fake.setHolderRows([HOLDER]);
     const account = identityStoreAccount(fake.store, fake.ports);
 
     expect(await account.listOidcPolicies(SESSION)).toEqual({ outcome: 'listed', policies: [] });
@@ -499,6 +625,7 @@ describe('OIDC policy session validation', () => {
     expect(await account.listOidcPolicies(SESSION)).toEqual({ outcome: 'invalid_session' });
     expect(
       await account.revokeOidcPolicy({
+        environment: 'production',
         ...SESSION,
         policyId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
       })
@@ -506,6 +633,7 @@ describe('OIDC policy session validation', () => {
     expect(
       (
         await account.createOidcPolicy({
+          environment: 'production',
           ...SESSION,
           botUserId: BOT,
           name: 'ci',

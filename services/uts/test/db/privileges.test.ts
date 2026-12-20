@@ -1004,6 +1004,7 @@ describe('relation privileges', () => {
           'extra_claims',
           'max_ttl_seconds',
           'created_by',
+          'gate_pass_id',
         ],
       }).flatMap(([table, columns]) =>
         columns.map(column => app(`uts.${table}(${column})`, 'INSERT'))
@@ -1738,6 +1739,7 @@ describe('functions', () => {
       'uts.authority_effect_digest(text,jsonb)',
       'uts.bind_org_bot_keys_service_account(uuid,text)',
       'uts.check_credential_lifecycle_evidence()',
+      'uts.check_oidc_policy_lifecycle_evidence()',
       'uts.check_sandbox_end_transition()',
       'uts.check_sandbox_issue_not_retired()',
       'uts.check_sandbox_retirement_binding()',

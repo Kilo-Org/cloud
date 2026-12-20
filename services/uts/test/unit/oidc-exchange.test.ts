@@ -5,7 +5,7 @@ import {
   type StoredOidcTrustPolicy,
   clearOidcPolicyTouchCache,
   listOidcPoliciesForOrg,
-  revokeOidcTrustPolicy,
+  revokeOidcTrustPolicyRow,
   touchOidcPolicyAndConsumeReplay,
   touchOidcPolicyLastUsed,
 } from '../../src/oidc-exchange/store';
@@ -1368,7 +1368,11 @@ describe('touchOidcPolicyLastUsed throttling', () => {
     });
     expect(calls.updates).toBe(0);
 
-    expect(await revokeOidcTrustPolicy(store, orgId, 'pol-revoked-local', 'user-1')).toBe(true);
+    expect(
+      await store.transaction(tx =>
+        revokeOidcTrustPolicyRow(tx, orgId, 'pol-revoked-local', 'user-1')
+      )
+    ).toBe(true);
     expect(calls.updates).toBe(1);
     expect(getRevocations()).toBe(1);
 

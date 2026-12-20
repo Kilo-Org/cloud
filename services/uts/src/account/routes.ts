@@ -534,6 +534,7 @@ async function botKeyRoute(
       if (body.status === 'invalid') return body.response;
       const result = await deps.account(store =>
         store.createOidcPolicy({
+          environment: deps.config.environment,
           ...session,
           botUserId: body.value.bot_user_id,
           name: body.value.name,
@@ -546,6 +547,7 @@ async function botKeyRoute(
       );
       if (result.outcome !== 'created') {
         if (result.outcome === 'invalid_session') return invalidSession(deps.config);
+        if (result.outcome === 'gate_required') return gateRequiredResponse();
         if (result.outcome === 'invalid_request') {
           return accountError('invalid_request', 400, result.message ?? 'invalid OIDC policy');
         }
@@ -582,7 +584,11 @@ async function botKeyRoute(
     case 'oidc_policy': {
       if (request.method !== 'DELETE') return methodNotAllowed('DELETE');
       const outcome = await deps.account(store =>
-        store.revokeOidcPolicy({ ...session, policyId: route.policyId })
+        store.revokeOidcPolicy({
+          environment: deps.config.environment,
+          ...session,
+          policyId: route.policyId,
+        })
       );
       if (outcome === 'revoked') {
         // Best-effort immediate publish of the `grant` sid revocation entry; the row is already

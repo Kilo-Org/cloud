@@ -6,11 +6,10 @@ import {
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import { IdentityStoreError, type IdentityStore } from '../db/client';
+import type { IdentityStore } from '../db/client';
 import {
-  createOidcTrustPolicy,
   listOidcPoliciesForOrg,
-  revokeOidcTrustPolicy,
+  OidcPolicyValidationError,
   type StoredOidcTrustPolicy,
 } from '../oidc-exchange/store';
 import type { FeedEntry } from '../revocation/entries';
@@ -25,7 +24,15 @@ import {
 import { accountSessionTarget } from '../sso-authority/prefetch';
 import { originalConnectionLive } from '../subjects/selected-sso';
 import { readBotKeys, readPatsWithProof, validateOrgSession } from './credential-reads';
-import { createBotKey, createPat, keepBotKey, revokeBotKey, revokePat } from './credential-writes';
+import {
+  createBotKey,
+  createOidcPolicy,
+  createPat,
+  keepBotKey,
+  revokeBotKey,
+  revokeOidcPolicy,
+  revokePat,
+} from './credential-writes';
 
 /**
  * The caller: the access token's subject, the session its `sid` names (a CLI grant, or a
@@ -135,6 +142,44 @@ export type KeepBotKeyResult =
   /** Keeping a key passes the tier B gate, as a create does. */
   | 'gate_required';
 
+export type CreateOidcPolicyInput = OrgSession & {
+  environment: UtsEnvironment;
+  botUserId: string;
+  name: string;
+  issuer: string;
+  audience?: string;
+  subjectPattern: string;
+  extraClaims?: Record<string, string>;
+  maxTtlSeconds?: number;
+};
+
+export type CreateOidcPolicyResult =
+  | { outcome: 'created'; policy: StoredOidcTrustPolicy }
+  | {
+      outcome:
+        | 'invalid_session'
+        | 'gate_required'
+        | 'not_org_admin'
+        | 'bot_user_not_found'
+        | 'org_sso_required'
+        | 'unavailable'
+        | 'invalid_request';
+      message?: string;
+    };
+
+export type RevokeOidcPolicyInput = OrgSession & {
+  environment: UtsEnvironment;
+  policyId: string;
+};
+
+export type RevokeOidcPolicyResult =
+  | 'revoked'
+  | 'not_found'
+  | 'invalid_session'
+  | 'not_org_admin'
+  | 'org_sso_required'
+  | 'unavailable';
+
 export type ListPatsInput = AccountSession & {
   /** The caller token's organization: an org-bound caller only lists its own org's PATs. */
   orgId: string | null;
@@ -155,39 +200,8 @@ export type AccountStore = {
     | { outcome: 'listed'; policies: StoredOidcTrustPolicy[] }
     | { outcome: 'invalid_session' | 'not_org_admin' | 'org_sso_required' | 'unavailable' }
   >;
-  createOidcPolicy(
-    input: OrgSession & {
-      botUserId: string;
-      name: string;
-      issuer: string;
-      audience?: string;
-      subjectPattern: string;
-      extraClaims?: Record<string, string>;
-      maxTtlSeconds?: number;
-    }
-  ): Promise<
-    | { outcome: 'created'; policy: StoredOidcTrustPolicy }
-    | {
-        outcome:
-          | 'invalid_session'
-          | 'not_org_admin'
-          | 'bot_user_not_found'
-          | 'org_sso_required'
-          | 'unavailable'
-          | 'invalid_request';
-        message?: string;
-      }
-  >;
-  revokeOidcPolicy(
-    input: OrgSession & { policyId: string }
-  ): Promise<
-    | 'revoked'
-    | 'not_found'
-    | 'invalid_session'
-    | 'not_org_admin'
-    | 'org_sso_required'
-    | 'unavailable'
-  >;
+  createOidcPolicy(input: CreateOidcPolicyInput): Promise<CreateOidcPolicyResult>;
+  revokeOidcPolicy(input: RevokeOidcPolicyInput): Promise<RevokeOidcPolicyResult>;
 };
 
 /** Runs `work` with the account store of one request's identity-store connection. */
@@ -472,32 +486,25 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
       ]);
       if (admission.kind !== 'allowed') return { outcome: admission.kind };
       const sessionSso = unwrapSettled(ssoResult);
-      const check = await store.drizzle(db =>
-        validateOrgSession(db, input, admission.sso, sessionSso)
-      );
-      if (check.outcome !== 'valid') return check;
       const botMembership = unwrapSettled(botMembershipResult);
       if (botMembership.kind === 'unavailable') return { outcome: 'unavailable' };
-      if (botMembership.kind !== 'ok') return { outcome: 'bot_user_not_found' };
+      const botMembershipOk = botMembership.kind === 'ok';
       try {
-        const policy = await createOidcTrustPolicy(store, {
-          orgId: input.orgId,
-          botUserId: input.botUserId,
-          name: input.name,
-          issuer: input.issuer,
-          audience: input.audience,
-          subjectPattern: input.subjectPattern,
-          extraClaims: input.extraClaims,
-          maxTtlSeconds: input.maxTtlSeconds,
-          createdBy: input.accountId,
-        });
-        return { outcome: 'created', policy };
+        return await store.transaction(tx =>
+          createOidcPolicy(
+            tx,
+            input,
+            admission.sso,
+            sessionSso,
+            admission.authorityVersion,
+            botMembershipOk
+          )
+        );
       } catch (error) {
-        if (error instanceof IdentityStoreError) throw error;
-        return {
-          outcome: 'invalid_request',
-          message: error instanceof Error ? error.message : 'invalid OIDC trust policy',
-        };
+        if (error instanceof OidcPolicyValidationError) {
+          return { outcome: 'invalid_request', message: error.message };
+        }
+        throw error;
       }
     },
 
@@ -508,17 +515,9 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
       ]);
       if (admission.kind !== 'allowed') return admission.kind;
       const sessionSso = unwrapSettled(ssoResult);
-      const check = await store.drizzle(db =>
-        validateOrgSession(db, input, admission.sso, sessionSso)
+      return store.transaction(tx =>
+        revokeOidcPolicy(tx, input, admission.sso, sessionSso, admission.authorityVersion)
       );
-      if (check.outcome !== 'valid') return check.outcome;
-      const revoked = await revokeOidcTrustPolicy(
-        store,
-        input.orgId,
-        input.policyId,
-        input.accountId
-      );
-      return revoked ? 'revoked' : 'not_found';
     },
   };
 }

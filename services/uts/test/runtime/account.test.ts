@@ -1313,6 +1313,26 @@ describe('org bot key routes', () => {
     expect(await response.json()).toMatchObject({ error: 'bot_user_not_found' });
   });
 
+  it('answers 401 insufficient_user_authentication when an OIDC policy needs Tier B step-up', async () => {
+    const fake = fakeAccount({ createOidcPolicy: async () => ({ outcome: 'gate_required' }) });
+    const response = await call(
+      request(`/account/orgs/${ORG}/oidc-policies`, {
+        method: 'POST',
+        token: await botToken(),
+        json: {
+          name: 'ci',
+          bot_user_id: 'bot-sa-11111111-1111-4111-8111-111111111111',
+          issuer: 'https://issuer.example',
+          subject_pattern: 'repo:example',
+        },
+      }),
+      deps(fake.access)
+    );
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ error: 'insufficient_user_authentication' });
+    expect(fake.calls[0].input).toMatchObject({ environment: config.environment, orgId: ORG });
+  });
+
   it('always refuses a sandbox capability bot key, even for an allowlisted organization admin', async () => {
     const fake = fakeAccount({});
     const response = await call(

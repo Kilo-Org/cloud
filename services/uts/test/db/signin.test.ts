@@ -3738,6 +3738,7 @@ describe('sign-in row maintenance', () => {
     expect(referring.rows.map(row => row.table)).toEqual([
       'uts.ci_trust_policies',
       'uts.device_codes',
+      'uts.oidc_trust_policies',
       'uts.org_bot_keys',
       'uts.passkey_credentials',
       'uts.personal_access_tokens',

@@ -911,7 +911,7 @@ describe('server runtime credential proxy', () => {
       const inferred = await isolatedRepositoryOutbound({
         request: new Request(`${env.WORKER_URL}/api/openrouter/chat/completions`, controlRequest),
         env: env as unknown as Parameters<typeof isolatedRepositoryOutbound>[0]['env'],
-        ctx: { waitUntil() {}, passThroughOnException() {} } as ExecutionContext,
+        ctx: { waitUntil() {} },
         containerId,
         sandboxId: `sbx-${'a'.repeat(48)}`,
         repository: 'example/source',

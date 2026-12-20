@@ -51,7 +51,7 @@ function destinationDenied(): Response {
 export async function isolatedRepositoryOutbound(input: {
   request: Request;
   env: ContainersOutboundEnv;
-  ctx: ExecutionContext;
+  ctx: Pick<ExecutionContext, 'waitUntil'>;
   containerId: string;
   sandboxId: string;
   repository: string;

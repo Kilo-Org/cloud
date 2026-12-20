@@ -542,9 +542,10 @@ async function fetchVariantStatuses(
 async function fetchVariantStatusesBatch(
   routers: readonly CustomRouterDefinition[]
 ): Promise<(Map<string, CustomRouterVariantStatus[]> | null)[]> {
-  const contexts = routers.map(router => {
+  const entries = routers.map((router, index) => {
     const clientEvalKeys = router.entries.filter(requiresClientEval).map(customRouterEntryKey);
     return {
+      index,
       router,
       clientEvalKeys,
       context: customRouterStatusContext(router, clientEvalKeys),
@@ -553,22 +554,18 @@ async function fetchVariantStatusesBatch(
   const results: (Map<string, CustomRouterVariantStatus[]> | null)[] = new Array(
     routers.length
   ).fill(null);
-  const chunks: number[][] = [];
-  for (let offset = 0; offset < contexts.length; offset += MAX_CUSTOM_ROUTER_STATUS_BATCH_SIZE) {
-    const end = Math.min(offset + MAX_CUSTOM_ROUTER_STATUS_BATCH_SIZE, contexts.length);
-    chunks.push(Array.from({ length: end - offset }, (_, index) => offset + index));
+  const chunks: (typeof entries)[] = [];
+  for (let offset = 0; offset < entries.length; offset += MAX_CUSTOM_ROUTER_STATUS_BATCH_SIZE) {
+    chunks.push(entries.slice(offset, offset + MAX_CUSTOM_ROUTER_STATUS_BATCH_SIZE));
   }
   await Promise.all(
-    chunks.map(async indices => {
+    chunks.map(async chunk => {
       try {
-        const result = await getCustomRouterStatusesBatch(
-          indices.map(index => contexts[index]!.context)
-        );
+        const result = await getCustomRouterStatusesBatch(chunk.map(item => item.context));
         if (result.status === 404) {
           await Promise.all(
-            indices.map(async index => {
-              const item = contexts[index]!;
-              results[index] = await fetchVariantStatuses(item.router, item.clientEvalKeys);
+            chunk.map(async item => {
+              results[item.index] = await fetchVariantStatuses(item.router, item.clientEvalKeys);
             })
           );
           return;
@@ -576,28 +573,29 @@ async function fetchVariantStatusesBatch(
         if (
           result.status !== 200 ||
           !('results' in result.body) ||
-          result.body.results.length !== indices.length
+          result.body.results.length !== chunk.length
         ) {
           throw new Error(`Custom router status batch request failed: ${result.status}`);
         }
         result.body.results.forEach((entry, offset) => {
-          const index = indices[offset]!;
+          const item = chunk[offset];
+          if (!item) return;
           if (!entry.ok) {
             captureException(new Error(entry.error), {
               tags: { source: 'auto_routing_custom_router_status_batch_item' },
-              extra: { routerId: contexts[index]!.router.id },
+              extra: { routerId: item.router.id },
             });
-            results[index] = null;
+            results[item.index] = null;
             return;
           }
-          results[index] = statusMapFromEntries(entry.entries);
+          results[item.index] = statusMapFromEntries(entry.entries);
         });
       } catch (error) {
         captureException(error, {
           tags: { source: 'auto_routing_custom_router_status_batch' },
-          extra: { routerIds: indices.map(index => contexts[index]!.router.id) },
+          extra: { routerIds: chunk.map(item => item.router.id) },
         });
-        for (const index of indices) results[index] = null;
+        for (const item of chunk) results[item.index] = null;
       }
     })
   );

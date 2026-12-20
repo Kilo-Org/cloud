@@ -1414,6 +1414,88 @@ describe('custom router tables and statuses (real SQLite)', () => {
     expect(queries.filter(query => /paid_benchmark_requests/i.test(query))).toHaveLength(1);
   });
 
+  it('isolates a catalog read failure to catalog-dependent batch items', async () => {
+    clientProfile({ id: 'current', accuracy: 0.9, updatedAt: '2026-10-10' });
+    const configs = new Map<BenchmarkConfig['router'], BenchmarkConfig>([['efficient', CONFIG]]);
+    const results = await lookupCustomRouterStatusesBatch(db, [withGateway, clientOnly], configs, {
+      ...source,
+      fetchImpl: async () => {
+        throw new Error('catalog read failed');
+      },
+    });
+
+    expect(results[0]).toEqual({ ok: false, error: 'catalog read failed' });
+    expect(results[1]).toMatchObject({
+      ok: true,
+      entries: [{ variants: [{ status: 'ready' }] }],
+    });
+  });
+
+  it('isolates a failed owner read to that owner in a batch', async () => {
+    clientProfile({ id: 'current', ownerId: 'user-1', accuracy: 0.9, updatedAt: '2026-10-10' });
+    const otherOwner: CustomRouterBenchmarkContext = { ...clientOnly, ownerId: 'user-2' };
+    const failing = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (sql: string) => {
+            const statement = target.prepare(sql);
+            if (!/client_profiles/i.test(sql)) return statement;
+            return new Proxy(statement, {
+              get(statementTarget, statementProperty) {
+                if (statementProperty === 'bind') {
+                  return (...values: unknown[]) => {
+                    if (values.includes('user-2')) throw new Error('owner read failed');
+                    return statementTarget.bind(...values);
+                  };
+                }
+                const value = Reflect.get(statementTarget, statementProperty);
+                return typeof value === 'function' ? value.bind(statementTarget) : value;
+              },
+            });
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    const configs = new Map<BenchmarkConfig['router'], BenchmarkConfig>([['efficient', CONFIG]]);
+
+    const results = await lookupCustomRouterStatusesBatch(
+      failing,
+      [clientOnly, otherOwner],
+      configs,
+      source
+    );
+
+    expect(results[0]).toMatchObject({
+      ok: true,
+      entries: [{ variants: [{ status: 'ready' }] }],
+    });
+    expect(results[1]).toEqual(
+      expect.objectContaining({ ok: false, error: expect.stringContaining('client_profiles') })
+    );
+  });
+
+  it('returns an item failure when the shared platform profile read rejects', async () => {
+    const failing = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (sql: string) => {
+            if (/benchmark_profiles/i.test(sql)) throw new Error('profile read failed');
+            return target.prepare(sql);
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    const configs = new Map<BenchmarkConfig['router'], BenchmarkConfig>([['efficient', CONFIG]]);
+
+    const results = await lookupCustomRouterStatusesBatch(failing, [withGateway], configs, source);
+
+    expect(results).toEqual([{ ok: false, error: 'profile read failed' }]);
+  });
+
   it('fails only the unconfigured router item in a batch', async () => {
     const configs = new Map<BenchmarkConfig['router'], BenchmarkConfig>([['efficient', CONFIG]]);
     const frontierContext: CustomRouterBenchmarkContext = {
@@ -2113,6 +2195,12 @@ describe('inert pending rows are not queue work (real migrated SQLite)', () => {
         })
       )
     );
+    profile({
+      status: 'pending',
+      requestedAt: AFTER,
+      platformRequested: false,
+      userRequested: false,
+    });
     const env = {
       ...STS_ENV,
       BENCH_DB: db,

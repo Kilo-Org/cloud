@@ -1085,10 +1085,15 @@ function statusResponseFromMeasurements(
   };
 }
 
+function batchErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 /**
  * Batch variant of {@link lookupCustomRouterStatuses}: positionally aligned with `requests`,
  * sharing benchmark config, catalog, cutover, profile and owner reads across the batch. An
- * unconfigured base router fails only its own items, leaving the rest unaffected.
+ * unconfigured base router or a failed shared read fails only the affected items, leaving the
+ * rest unaffected.
  */
 export async function lookupCustomRouterStatusesBatch(
   db: D1Database,
@@ -1097,7 +1102,7 @@ export async function lookupCustomRouterStatusesBatch(
   source: CatalogSource & { now?: Date }
 ): Promise<CustomRouterStatusBatchItem[]> {
   if (requests.length === 0) return [];
-  const results: (CustomRouterStatusBatchItem | undefined)[] = new Array(requests.length);
+  const results = new Array<CustomRouterStatusBatchItem | undefined>(requests.length);
   const active: {
     index: number;
     context: CustomRouterBenchmarkContext;
@@ -1116,37 +1121,69 @@ export async function lookupCustomRouterStatusesBatch(
   });
   if (active.length === 0) return results as CustomRouterStatusBatchItem[];
 
-  const needsCatalog = active.some(({ context }) =>
-    context.entries.some(entry => entry.kind === 'gateway' || entry.measuredAs)
+  const contextNeedsCatalog = (context: CustomRouterBenchmarkContext) =>
+    context.entries.some(entry => entry.kind === 'gateway' || entry.measuredAs);
+  const needsCatalog = active.some(({ context }) => contextNeedsCatalog(context));
+  const catalogOutcome = needsCatalog
+    ? fetchBenchmarkModelCatalog(source.catalogEnv, source.fetchImpl).then(
+        catalog => ({ ok: true as const, catalog }),
+        (error: unknown) => ({ ok: false as const, error: batchErrorMessage(error) })
+      )
+    : Promise.resolve({ ok: true as const, catalog: null });
+  const cutoverOutcome = readBenchmarkCutover(db).then(
+    cutoverAt => ({ ok: true as const, cutoverAt }),
+    (error: unknown) => ({ ok: false as const, error: batchErrorMessage(error) })
   );
-  const [catalog, cutoverAt] = await Promise.all([
-    needsCatalog ? fetchBenchmarkModelCatalog(source.catalogEnv, source.fetchImpl) : null,
-    readBenchmarkCutover(db),
-  ]);
+  const [catalogResult, cutoverResult] = await Promise.all([catalogOutcome, cutoverOutcome]);
+  const catalog = catalogResult.ok ? catalogResult.catalog : null;
+  const cutoverAt = cutoverResult.ok ? cutoverResult.cutoverAt : null;
 
-  const byBaseRouter = new Map<AutoRouter, typeof active>();
-  for (const item of active) {
+  const pending = active.filter(item => {
+    if (!catalogResult.ok && contextNeedsCatalog(item.context)) {
+      results[item.index] = { ok: false, error: catalogResult.error };
+      return false;
+    }
+    if (!cutoverResult.ok) {
+      results[item.index] = { ok: false, error: cutoverResult.error };
+      return false;
+    }
+    return true;
+  });
+  if (pending.length === 0) return results as CustomRouterStatusBatchItem[];
+
+  const byBaseRouter = new Map<AutoRouter, typeof pending>();
+  for (const item of pending) {
     const list = byBaseRouter.get(item.context.baseRouter);
     if (list) list.push(item);
     else byBaseRouter.set(item.context.baseRouter, [item]);
   }
 
-  for (const [baseRouter, items] of byBaseRouter) {
-    const current = currentProfileContextFromConfig(items[0]!.config);
-    // One linked-pair read per unique base router across every measuredAs model in the batch.
-    const measuredAsModels = new Set<string>();
-    for (const { context } of items) {
-      const clientEval = new Set(context.clientEvalEntryKeys);
-      for (const entry of context.entries) {
-        if (
-          (entry.kind === 'client' || clientEval.has(customRouterEntryKey(entry))) &&
-          entry.measuredAs
-        ) {
-          measuredAsModels.add(entry.measuredAs);
+  const processBaseRouter = async (baseRouter: AutoRouter, items: typeof pending) => {
+    const first = items[0];
+    if (!first) return;
+    let current: CurrentProfileContext;
+    let readyLinkedPairs: Set<string>;
+    try {
+      current = currentProfileContextFromConfig(first.config);
+      // One linked-pair read per unique base router across every measuredAs model in the batch.
+      const measuredAsModels = new Set<string>();
+      for (const { context } of items) {
+        const clientEval = new Set(context.clientEvalEntryKeys);
+        for (const entry of context.entries) {
+          if (
+            (entry.kind === 'client' || clientEval.has(customRouterEntryKey(entry))) &&
+            entry.measuredAs
+          ) {
+            measuredAsModels.add(entry.measuredAs);
+          }
         }
       }
+      readyLinkedPairs = await loadReadyLinkedPairs(db, baseRouter, [...measuredAsModels]);
+    } catch (error) {
+      const message = batchErrorMessage(error);
+      for (const item of items) results[item.index] = { ok: false, error: message };
+      return;
     }
-    const readyLinkedPairs = await loadReadyLinkedPairs(db, baseRouter, [...measuredAsModels]);
 
     type ResolvedItem = {
       index: number;
@@ -1165,19 +1202,19 @@ export async function lookupCustomRouterStatusesBatch(
         );
         resolvedItems.push({ index: item.index, context: item.context, resolved });
       } catch (error) {
-        results[item.index] = {
-          ok: false,
-          error: error instanceof Error ? error.message : String(error),
-        };
+        results[item.index] = { ok: false, error: batchErrorMessage(error) };
       }
     }
-    if (resolvedItems.length === 0) continue;
+    if (resolvedItems.length === 0) return;
 
     // One platform-profile read per unique base router across every resolved pair in the batch.
     const allPairs = resolvedItems.flatMap(item => platformPairs(item.resolved));
-    const platformRows = groupPlatformRows(await loadProfileRowsForPairs(db, baseRouter, allPairs));
-
-    type OwnerGroup = { ownerType: 'user' | 'org'; ownerId: string; items: ResolvedItem[] };
+    type OwnerGroup = {
+      ownerType: 'user' | 'org';
+      ownerId: string;
+      representative: CustomRouterBenchmarkContext;
+      items: ResolvedItem[];
+    };
     const owners = new Map<string, OwnerGroup>();
     for (const item of resolvedItems) {
       const key = `${item.context.ownerType}\u0000${item.context.ownerId}`;
@@ -1187,44 +1224,77 @@ export async function lookupCustomRouterStatusesBatch(
         owners.set(key, {
           ownerType: item.context.ownerType,
           ownerId: item.context.ownerId,
+          representative: item.context,
           items: [item],
         });
     }
 
-    for (const group of owners.values()) {
-      const representative = group.items[0]!;
-      const needClientRows = group.items.some(item =>
-        item.resolved.some(entry => entry.measuredBy === 'client')
-      );
-      const [clientRows, paidRequestedPairs, legacy] = await Promise.all([
-        needClientRows
-          ? listOwnerClientProfilesWithRollups(db, representative.context, baseRouter).then(
-              groupClientProfilesByPair
-            )
-          : Promise.resolve(new Map<string, ClientProfileRow[]>()),
-        listPaidRequestedPairs(db, {
-          ownerType: group.ownerType,
-          ownerId: group.ownerId,
-          router: baseRouter,
-          engineIdentity: current.engineIdentity,
-          models: [
-            ...new Set(
-              group.items.flatMap(item => platformPairs(item.resolved).map(pair => pair.model))
+    // Platform and owner reads all depend only on `resolvedItems`, so they run concurrently and
+    // each failure is confined to the items that needed the failed read.
+    const platformRowsOutcome = loadProfileRowsForPairs(db, baseRouter, allPairs).then(
+      rows => ({ ok: true as const, rows: groupPlatformRows(rows) }),
+      (error: unknown) => ({ ok: false as const, error: batchErrorMessage(error) })
+    );
+    const ownerReadsOutcome = Promise.all(
+      [...owners.values()].map(async group => {
+        const needClientRows = group.items.some(item =>
+          item.resolved.some(entry => entry.measuredBy === 'client')
+        );
+        try {
+          const [clientRows, paidRequestedPairs, legacy] = await Promise.all([
+            needClientRows
+              ? listOwnerClientProfilesWithRollups(db, group.representative, baseRouter).then(
+                  groupClientProfilesByPair
+                )
+              : Promise.resolve(new Map<string, ClientProfileRow[]>()),
+            listPaidRequestedPairs(db, {
+              ownerType: group.ownerType,
+              ownerId: group.ownerId,
+              router: baseRouter,
+              engineIdentity: current.engineIdentity,
+              models: [
+                ...new Set(
+                  group.items.flatMap(item => platformPairs(item.resolved).map(pair => pair.model))
+                ),
+              ],
+            }),
+            readLegacyServingTargets(
+              db,
+              group.representative,
+              baseRouter,
+              group.items.flatMap(item =>
+                item.resolved
+                  .filter(entry => entry.measuredBy === 'platform' && entry.servingPin === null)
+                  .map(entry => entry.entry.model)
+              )
             ),
-          ],
-        }),
-        readLegacyServingTargets(
-          db,
-          representative.context,
-          baseRouter,
-          group.items.flatMap(item =>
-            item.resolved
-              .filter(entry => entry.measuredBy === 'platform' && entry.servingPin === null)
-              .map(entry => entry.entry.model)
-          )
-        ),
-      ]);
-      for (const item of group.items) {
+          ]);
+          return { ok: true as const, group, reads: { clientRows, paidRequestedPairs, legacy } };
+        } catch (error) {
+          return { ok: false as const, group, error: batchErrorMessage(error) };
+        }
+      })
+    );
+    const [platformRowsResult, ownerReads] = await Promise.all([
+      platformRowsOutcome,
+      ownerReadsOutcome,
+    ]);
+    if (!platformRowsResult.ok) {
+      const message = platformRowsResult.error;
+      for (const item of resolvedItems) results[item.index] = { ok: false, error: message };
+      return;
+    }
+    const platformRows = platformRowsResult.rows;
+    for (const ownerRead of ownerReads) {
+      if (!ownerRead.ok) {
+        const message = ownerRead.error;
+        for (const item of ownerRead.group.items) {
+          results[item.index] = { ok: false, error: message };
+        }
+        continue;
+      }
+      const { clientRows, paidRequestedPairs, legacy } = ownerRead.reads;
+      for (const item of ownerRead.group.items) {
         results[item.index] = {
           ok: true,
           ...statusResponseFromMeasurements(item.context, {
@@ -1240,7 +1310,11 @@ export async function lookupCustomRouterStatusesBatch(
         };
       }
     }
-  }
+  };
+
+  await Promise.all(
+    [...byBaseRouter].map(([baseRouter, items]) => processBaseRouter(baseRouter, items))
+  );
   return results as CustomRouterStatusBatchItem[];
 }
 

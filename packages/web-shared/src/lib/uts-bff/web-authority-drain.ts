@@ -25,6 +25,7 @@ import {
 import { z } from 'zod';
 
 export const WEB_AUTHORITY_BATCH_SIZE = 16;
+const WEB_AUTHORITY_CANDIDATE_WINDOW = WEB_AUTHORITY_BATCH_SIZE * 16;
 /** Ceiling for any one durable retry delay, upstream-supplied or computed. */
 const MAX_RETRY_DELAY_SECONDS = 3600;
 const claimedRow = z.object({
@@ -252,38 +253,98 @@ async function settleMailboxConflict(row: ClaimedRow, leaseId: string, retryDela
   });
 }
 
+function urgentWebAuthorityPredicate(alias: 'q' | 'previous') {
+  const row = sql.identifier(alias);
+  return sql`${row}.kind = 'revoke' AND ${row}.body->>'reason' IN ('account_deleted', 'access_block')`;
+}
+
+function urgentWebAuthorityRow(alias: 'q' | 'previous') {
+  return sql`coalesce(${urgentWebAuthorityPredicate(alias)}, false)`;
+}
+
+function securityEffectWebAuthorityRow(alias: 'q' | 'previous') {
+  const row = sql.identifier(alias);
+  return sql`(${row}.stream = 'user' AND (
+    (${row}.kind = 'revoke' AND coalesce(${row}.body->>'reason' IN ('account_recovery', 'account_reset'), false))
+    OR ${row}.kind IN ('credential-removal', 'credential-reset', 'workos-relink', 'end-browser-sessions', 'end-device-sessions', 'revoke-api-credentials', 'membership-removed')
+  ))`;
+}
+
+function authorityBlockingPredecessor(urgent: SQL, securityEffect: SQL) {
+  return sql`EXISTS (
+    SELECT 1 FROM ${uts_web_authority_outbox} previous
+    WHERE previous.stream = q.stream AND previous.subject = q.subject
+      AND previous.source_version < q.source_version
+      AND NOT ${retiredWebAuthorityRow('previous')}
+      AND (previous.dead_reason IS NULL OR (${webAccountCopyEnabled()} AND q.kind = 'unblock'
+        AND previous.kind = 'revoke' AND previous.body->>'reason' = 'access_block'))
+      AND CASE WHEN ${urgent} THEN
+        previous.kind = 'revoke' AND previous.body->>'reason' IN ('account_deleted', 'access_block')
+      WHEN ${securityEffect} THEN NOT (
+        previous.kind = 'email' AND previous.body @> '{"move":{"kind":"unconfirmed"}}'::jsonb
+        AND previous.attempts > 0 AND previous.lease_id IS NULL
+      ) ELSE true END
+  )`;
+}
+
 function authorityCandidates(subjects: SQL) {
   return sql`
     SELECT DISTINCT ON (q.stream, q.subject) q.stream, q.subject, q.operation_id, q.due_at,
       lane.urgent
     FROM ${uts_web_authority_outbox} q
     CROSS JOIN LATERAL (SELECT
-      q.kind = 'revoke' AND coalesce(q.body->>'reason' IN ('account_deleted', 'access_block'), false) AS urgent,
-      q.stream = 'user' AND (
-        (q.kind = 'revoke' AND coalesce(q.body->>'reason' IN ('account_recovery', 'account_reset'), false))
-        OR q.kind IN ('credential-removal', 'credential-reset', 'workos-relink', 'end-browser-sessions', 'end-device-sessions', 'revoke-api-credentials', 'membership-removed')
-      ) AS security_effect
+      ${urgentWebAuthorityRow('q')} AS urgent,
+      ${securityEffectWebAuthorityRow('q')} AS security_effect
     ) lane
     WHERE ${subjects} AND q.dead_reason IS NULL
       AND NOT ${retiredWebAuthorityRow('q')}
       AND (q.due_at <= now() OR (lane.security_effect AND q.lease_id IS NOT NULL))
-      AND NOT EXISTS (
-        SELECT 1 FROM ${uts_web_authority_outbox} previous
-        WHERE previous.stream = q.stream AND previous.subject = q.subject
-          AND previous.source_version < q.source_version
-          AND NOT ${retiredWebAuthorityRow('previous')}
-          AND (previous.dead_reason IS NULL OR (${webAccountCopyEnabled()} AND q.kind = 'unblock'
-            AND previous.kind = 'revoke' AND previous.body->>'reason' = 'access_block'))
-          AND CASE WHEN lane.urgent THEN
-            previous.kind = 'revoke' AND previous.body->>'reason' IN ('account_deleted', 'access_block')
-          WHEN lane.security_effect THEN NOT (
-            previous.kind = 'email' AND previous.body @> '{"move":{"kind":"unconfirmed"}}'::jsonb
-            AND previous.attempts > 0 AND previous.lease_id IS NULL
-          ) ELSE true END
-      )
+      AND NOT ${authorityBlockingPredecessor(sql`lane.urgent`, sql`lane.security_effect`)}
     -- An in-flight security effect reserves this lane until it settles or is reclaimed.
     ORDER BY q.stream, q.subject, lane.urgent DESC, lane.security_effect DESC, q.source_version
   `;
+}
+
+function authorityCandidateWindow() {
+  const eligible = sql`q.dead_reason IS NULL
+    AND q.due_at <= now()
+    AND NOT ${retiredWebAuthorityRow('q')}
+    AND NOT ${authorityBlockingPredecessor(urgentWebAuthorityRow('q'), securityEffectWebAuthorityRow('q'))}`;
+  return {
+    ctes: sql`
+      due_window AS MATERIALIZED (
+        SELECT q.stream, q.subject, q.due_at, q.operation_id
+        FROM ${uts_web_authority_outbox} q
+        WHERE ${eligible}
+        ORDER BY q.due_at, q.operation_id
+        LIMIT ${WEB_AUTHORITY_CANDIDATE_WINDOW + 1}
+      ),
+      urgent_window AS MATERIALIZED (
+        SELECT q.stream, q.subject, q.due_at, q.operation_id
+        FROM ${uts_web_authority_outbox} q
+        WHERE ${eligible}
+          AND ${urgentWebAuthorityPredicate('q')}
+        ORDER BY q.due_at, q.operation_id
+        LIMIT ${WEB_AUTHORITY_CANDIDATE_WINDOW + 1}
+      ),
+      candidate_subjects AS MATERIALIZED (
+        SELECT DISTINCT selected.stream, selected.subject
+        FROM (
+          SELECT stream, subject FROM (
+            SELECT stream, subject, due_at, operation_id FROM due_window
+            ORDER BY due_at, operation_id LIMIT ${WEB_AUTHORITY_CANDIDATE_WINDOW}
+          ) due_selected
+          UNION ALL
+          SELECT stream, subject FROM (
+            SELECT stream, subject, due_at, operation_id FROM urgent_window
+            ORDER BY due_at, operation_id LIMIT ${WEB_AUTHORITY_CANDIDATE_WINDOW}
+          ) urgent_selected
+        ) selected
+      )
+    `,
+    overflow: sql`((SELECT count(*) FROM due_window) > ${WEB_AUTHORITY_CANDIDATE_WINDOW}
+      OR (SELECT count(*) FROM urgent_window) > ${WEB_AUTHORITY_CANDIDATE_WINDOW})`,
+  };
 }
 
 async function claim(leaseId: string, operationIds?: readonly string[]): Promise<ClaimedRow[]> {
@@ -294,10 +355,16 @@ async function claim(leaseId: string, operationIds?: readonly string[]): Promise
       )
     : undefined;
   const targets = targetIds ? sql`AND candidate.operation_id IN (${targetIds})` : sql``;
+  // The cron drain preselects a bounded window of eligible subject heads (plus urgent due rows)
+  // before evaluating precedence, lane reservation, and priority ordering across all rows of
+  // those subjects. It falls back to the unbounded scan only when the window overflows and
+  // concurrent claims left the batch short.
+  const window = targetIds ? undefined : authorityCandidateWindow();
+  const candidateWindow = window ? sql`WITH ${window.ctes}` : sql``;
   const subjects = targetIds
     ? sql`(q.stream, q.subject) IN (SELECT stream, subject FROM ${uts_web_authority_outbox}
         WHERE operation_id IN (${targetIds}))`
-    : sql`true`;
+    : sql`(q.stream, q.subject) IN (SELECT stream, subject FROM candidate_subjects)`;
   return db.transaction(async tx => {
     // An instance still on the previous release can enqueue a retired row while the release
     // rolls out. Discard it before claiming so it neither reaches UTS nor pins readiness; it is
@@ -312,17 +379,52 @@ async function claim(leaseId: string, operationIds?: readonly string[]): Promise
     `);
     // Two invocations can otherwise choose different rows of one subject using different snapshots.
     // Hold the version rows before rechecking eligibility in a fresh statement and taking leases.
-    const locked = await tx.execute<{ operation_id: string }>(sql`
-      SELECT candidate.operation_id FROM (${authorityCandidates(subjects)}) candidate
+    const locked = await tx.execute<{ operation_id: string; window_overflow?: boolean }>(sql`
+      ${candidateWindow}
+      SELECT candidate.operation_id
+        ${window ? sql`, ${window.overflow} AS window_overflow` : sql``}
+      FROM (${authorityCandidates(subjects)}) candidate
       JOIN ${uts_web_authority_versions} v USING (stream, subject)
       WHERE candidate.due_at <= now()
       ${targets}
       ORDER BY candidate.urgent DESC, candidate.due_at, candidate.operation_id
       LIMIT ${WEB_AUTHORITY_BATCH_SIZE} FOR UPDATE OF v SKIP LOCKED
     `);
-    if (locked.rows.length === 0) return [];
+    let lockedRows = locked.rows;
+    if (window && lockedRows.length < WEB_AUTHORITY_BATCH_SIZE) {
+      const overflow =
+        lockedRows[0]?.window_overflow ??
+        (
+          await tx.execute<{ overflow: boolean }>(sql`
+            WITH ${window.ctes}
+            SELECT ${window.overflow} AS overflow
+          `)
+        ).rows[0]?.overflow ??
+        false;
+      if (overflow) {
+        const chosen = lockedRows.map(row => row.operation_id);
+        const excludeChosen =
+          chosen.length === 0
+            ? sql``
+            : sql`AND candidate.operation_id NOT IN (${sql.join(
+                chosen.map(id => sql`${id}::uuid`),
+                sql`, `
+              )})`;
+        const fallback = await tx.execute<{ operation_id: string }>(sql`
+          SELECT candidate.operation_id FROM (${authorityCandidates(sql`true`)}) candidate
+          JOIN ${uts_web_authority_versions} v USING (stream, subject)
+          WHERE candidate.due_at <= now()
+          ${targets}
+          ${excludeChosen}
+          ORDER BY candidate.urgent DESC, candidate.due_at, candidate.operation_id
+          LIMIT ${WEB_AUTHORITY_BATCH_SIZE - lockedRows.length} FOR UPDATE OF v SKIP LOCKED
+        `);
+        lockedRows = [...lockedRows, ...fallback.rows];
+      }
+    }
+    if (lockedRows.length === 0) return [];
     const ids = sql.join(
-      locked.rows.map(row => sql`${row.operation_id}::uuid`),
+      lockedRows.map(row => sql`${row.operation_id}::uuid`),
       sql`, `
     );
     const result = await tx.execute(sql`

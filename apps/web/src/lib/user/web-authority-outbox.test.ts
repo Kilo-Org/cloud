@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { eq, inArray, sql } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import {
   internal_read_proxy_revocations,
   kilocode_users,
@@ -317,6 +318,254 @@ describe('Web lifecycle authority outbox', () => {
     const events = await db.select().from(uts_web_authority_outbox);
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ kind: 'revoke', body: { reason: 'access_block' } });
+  });
+
+  it('preselects a bounded candidate window before sorting cron claims', async () => {
+    const user = await insertTestUser();
+    await withWebAuthorityWriter(tx =>
+      enqueueUserAuthority(tx, user.id, {
+        kind: 'revoke',
+        body: { actor, reason: 'account_deleted' },
+      })
+    );
+    const dialect = new PgDialect();
+    const statements: string[] = [];
+    const originalTransaction = db.transaction.bind(db);
+    const transaction = jest.spyOn(db, 'transaction').mockImplementation((async (
+      callback: (tx: unknown) => Promise<unknown>
+    ) => {
+      return originalTransaction(async tx => {
+        const originalExecute = tx.execute.bind(tx);
+        tx.execute = ((statement: Parameters<typeof tx.execute>[0]) => {
+          statements.push(dialect.sqlToQuery(statement).sql);
+          return originalExecute(statement);
+        }) as typeof tx.execute;
+        return callback(tx);
+      });
+    }) as unknown as typeof db.transaction);
+    try {
+      await expect(
+        drainWebAuthority({ send: async () => ({ state: 'done' }) })
+      ).resolves.toMatchObject({ claimed: 1, done: 1 });
+    } finally {
+      transaction.mockRestore();
+    }
+    const claim = statements.find(statement => statement.includes('FOR UPDATE OF v'));
+    expect(claim).toContain('candidate_subjects');
+    expect(claim).toContain('due_window');
+    expect(claim).toContain('urgent_window');
+  });
+
+  it('claims urgent due revocations ahead of a larger non-urgent backlog', async () => {
+    const fillerSubjects = Array.from({ length: 256 }, () => randomUUID());
+    const urgentSubject = randomUUID();
+    fixtureIds.push(...fillerSubjects, urgentSubject);
+    const fillerStart = Date.now() - 24 * 60 * 60 * 1000;
+    await db.insert(uts_web_authority_versions).values(
+      [...fillerSubjects, urgentSubject].map(subject => ({
+        stream: 'user',
+        subject,
+        source_version: 1,
+      }))
+    );
+    await db.insert(uts_web_authority_outbox).values([
+      ...fillerSubjects.map((subject, index) => ({
+        operation_id: randomUUID(),
+        stream: 'user',
+        subject,
+        source_version: 2,
+        kind: 'email',
+        body: { actor, primary_email: 'fixture@example.invalid' },
+        due_at: new Date(fillerStart + index * 1000).toISOString(),
+      })),
+      {
+        operation_id: randomUUID(),
+        stream: 'user',
+        subject: urgentSubject,
+        source_version: 2,
+        kind: 'revoke',
+        body: { actor, reason: 'account_deleted' },
+        due_at: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+      },
+    ]);
+    const sent: string[] = [];
+    await expect(
+      drainWebAuthority({
+        send: async row => {
+          sent.push(row.subject);
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({ enabled: true, claimed: 16, done: 16 });
+    expect(sent).toHaveLength(16);
+    expect(sent).toContain(urgentSubject);
+    expect(sent.filter(subject => fillerSubjects.includes(subject))).toHaveLength(15);
+  });
+
+  it('does not let one noisy backlog subject consume the cron candidate window', async () => {
+    const noisySubject = randomUUID();
+    const otherSubjects = Array.from({ length: 20 }, () => randomUUID());
+    fixtureIds.push(noisySubject, ...otherSubjects);
+    const noisyStart = Date.now() - 5 * 60 * 60 * 1000;
+    const otherStart = Date.now() - 3 * 60 * 60 * 1000;
+    await db.insert(uts_web_authority_versions).values(
+      [noisySubject, ...otherSubjects].map(subject => ({
+        stream: 'user',
+        subject,
+        source_version: 1,
+      }))
+    );
+    await db.insert(uts_web_authority_outbox).values([
+      ...Array.from({ length: 260 }, (_, index) => ({
+        operation_id: randomUUID(),
+        stream: 'user',
+        subject: noisySubject,
+        source_version: index + 2,
+        kind: 'email',
+        body: { actor, primary_email: `noisy-${index}@example.invalid` },
+        due_at: new Date(noisyStart + index * 1000).toISOString(),
+      })),
+      ...otherSubjects.map((subject, index) => ({
+        operation_id: randomUUID(),
+        stream: 'user',
+        subject,
+        source_version: 2,
+        kind: 'email',
+        body: { actor, primary_email: 'fixture@example.invalid' },
+        due_at: new Date(otherStart + index * 1000).toISOString(),
+      })),
+    ]);
+    const sent: string[] = [];
+    await expect(
+      drainWebAuthority({
+        send: async row => {
+          sent.push(row.subject);
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({ enabled: true, claimed: 16, done: 16 });
+    expect(new Set(sent).size).toBe(16);
+    expect(sent).toContain(noisySubject);
+    expect(sent).toContain(otherSubjects[0]);
+  });
+
+  it('skips due rows behind a retry-backoff predecessor when bounding the cron window', async () => {
+    const blockedSubject = randomUUID();
+    const readySubjects = Array.from({ length: 16 }, () => randomUUID());
+    fixtureIds.push(blockedSubject, ...readySubjects);
+    const blockedStart = Date.now() - 4 * 60 * 60 * 1000;
+    const readyStart = Date.now() - 3 * 60 * 60 * 1000;
+    await db.insert(uts_web_authority_versions).values(
+      [blockedSubject, ...readySubjects].map(subject => ({
+        stream: 'user',
+        subject,
+        source_version: 1,
+      }))
+    );
+    await db.insert(uts_web_authority_outbox).values([
+      {
+        operation_id: randomUUID(),
+        stream: 'user',
+        subject: blockedSubject,
+        source_version: 2,
+        kind: 'email',
+        body: { actor, primary_email: 'blocked@example.invalid' },
+        due_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      },
+      ...Array.from({ length: 260 }, (_, index) => ({
+        operation_id: randomUUID(),
+        stream: 'user',
+        subject: blockedSubject,
+        source_version: index + 3,
+        kind: 'email',
+        body: { actor, primary_email: `blocked-${index}@example.invalid` },
+        due_at: new Date(blockedStart + index * 1000).toISOString(),
+      })),
+      ...readySubjects.map((subject, index) => ({
+        operation_id: randomUUID(),
+        stream: 'user',
+        subject,
+        source_version: 2,
+        kind: 'email',
+        body: { actor, primary_email: 'fixture@example.invalid' },
+        due_at: new Date(readyStart + index * 1000).toISOString(),
+      })),
+    ]);
+    const sent: string[] = [];
+    await expect(
+      drainWebAuthority({
+        send: async row => {
+          sent.push(row.subject);
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({ enabled: true, claimed: 16, done: 16 });
+    expect(new Set(sent)).toEqual(new Set(readySubjects));
+  });
+
+  it('falls back past locked candidate subjects when the bounded window is held', async () => {
+    const lockedSubjects = Array.from({ length: 256 }, () => randomUUID());
+    const freeSubjects = Array.from({ length: 16 }, () => randomUUID());
+    fixtureIds.push(...lockedSubjects, ...freeSubjects);
+    const lockedStart = Date.now() - 4 * 60 * 60 * 1000;
+    const freeStart = Date.now() - 3 * 60 * 60 * 1000;
+    await db.insert(uts_web_authority_versions).values(
+      [...lockedSubjects, ...freeSubjects].map(subject => ({
+        stream: 'user',
+        subject,
+        source_version: 1,
+      }))
+    );
+    await db.insert(uts_web_authority_outbox).values([
+      ...lockedSubjects.map((subject, index) => ({
+        operation_id: randomUUID(),
+        stream: 'user',
+        subject,
+        source_version: 2,
+        kind: 'email',
+        body: { actor, primary_email: 'fixture@example.invalid' },
+        due_at: new Date(lockedStart + index * 1000).toISOString(),
+      })),
+      ...freeSubjects.map((subject, index) => ({
+        operation_id: randomUUID(),
+        stream: 'user',
+        subject,
+        source_version: 2,
+        kind: 'email',
+        body: { actor, primary_email: 'fixture@example.invalid' },
+        due_at: new Date(freeStart + index * 1000).toISOString(),
+      })),
+    ]);
+    const lockAcquired = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const holder = db.transaction(async tx => {
+      await tx.execute(sql`
+        SELECT 1 FROM ${uts_web_authority_versions}
+        WHERE subject IN (${sql.join(
+          lockedSubjects.map(subject => sql`${subject}`),
+          sql`, `
+        )})
+        FOR UPDATE
+      `);
+      lockAcquired.resolve();
+      await release.promise;
+    });
+    try {
+      await lockAcquired.promise;
+      const sent: string[] = [];
+      await expect(
+        drainWebAuthority({
+          send: async row => {
+            sent.push(row.subject);
+            return { state: 'done' };
+          },
+        })
+      ).resolves.toMatchObject({ enabled: true, claimed: 16, done: 16 });
+      expect(new Set(sent)).toEqual(new Set(freeSubjects));
+    } finally {
+      release.resolve();
+      await holder;
+    }
   });
 
   it('keeps a retry at the front of the subject and reuses the exact receipt across claims', async () => {

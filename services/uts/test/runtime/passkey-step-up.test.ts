@@ -51,20 +51,36 @@ describe('passkey step-up page', () => {
     expect(html).toContain(`data-rp-id="${deps.config.relyingParty.rpId}"`);
     expect(html).toContain('id="passkey-unavailable"');
     expect(html).toContain('id="passkey-step-up-failed"');
-    expect(html).toContain(
-      `href="${webOrigin}/admin/secrets?tab=production&amp;reauth_required=1"`
-    );
+    expect(html).toContain(`href="${webOrigin}${returnTo}&amp;reauth_required=1"`);
   });
 
-  it('derives the staff step-up purpose only from the exact privileged admin path', async () => {
+  it('derives the staff step-up purpose for privileged admin paths and their nested paths', async () => {
     const cases = [
       ['/admin/secrets', 'staff:sts:secret-crud.manage', 'authorize secret changes'],
+      ['/admin/secrets/', 'staff:sts:secret-crud.manage', 'authorize secret changes'],
+      ['/admin/secrets/nested', 'staff:sts:secret-crud.manage', 'authorize secret changes'],
       [
         '/admin/read-proxy',
         'staff:internal-read-proxy:staff.manage',
         'authorize internal read-proxy',
       ],
+      [
+        '/admin/read-proxy/',
+        'staff:internal-read-proxy:staff.manage',
+        'authorize internal read-proxy',
+      ],
+      [
+        '/admin/read-proxy/nested',
+        'staff:internal-read-proxy:staff.manage',
+        'authorize internal read-proxy',
+      ],
       ['/admin/signing-keys', 'staff:uts:keys.revoke-kid', 'authorize signing-key revocation'],
+      ['/admin/signing-keys/', 'staff:uts:keys.revoke-kid', 'authorize signing-key revocation'],
+      [
+        '/admin/signing-keys/nested',
+        'staff:uts:keys.revoke-kid',
+        'authorize signing-key revocation',
+      ],
     ] as const;
     for (const [returnTo, purpose, copy] of cases) {
       const live = session();
@@ -78,7 +94,13 @@ describe('passkey step-up page', () => {
       expect(html).toContain(`data-step-up-purpose="${purpose}"`);
       expect(html).toContain(copy);
     }
-    for (const returnTo of ['/admin', '/admin/staff', '/admin/secrets/extra']) {
+    for (const returnTo of [
+      '/admin',
+      '/admin/staff',
+      '/admin/secrets-other',
+      '/admin/read-proxy-v2',
+      '/admin/signing-keys-other',
+    ]) {
       const live = session();
       const { deps } = fakeSignIn({ readSession: async () => live });
       const html = await (
@@ -211,6 +233,23 @@ describe('passkey step-up page', () => {
     expect(await handleLessResponse.text()).toContain(
       `href="${webOrigin}/admin/secrets?tab=production&amp;reauth_required=1"`
     );
+  });
+
+  it('preserves the path and adds the re-auth flag for a handle-less privileged admin page', async () => {
+    const webOrigin = resourceOriginOf('development', 'kilo-api');
+    const handleLess = fakeSignIn({
+      readSession: async () => ({ ...session(), hasHandle: false }),
+    });
+    const response = await handlePasskeyStepUpPage(
+      pageRequest(`?return_to=${encodeURIComponent('/admin/signing-keys?view=revoked')}`),
+      handleLess.deps
+    );
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toContain(
+      `href="${webOrigin}/admin/signing-keys?view=revoked&amp;reauth_required=1"`
+    );
+    expect(html).toContain('Return to the admin signing-keys page');
   });
 
   it('preserves the read-proxy query and replaces an existing re-auth flag', async () => {

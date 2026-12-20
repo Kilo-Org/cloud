@@ -14,36 +14,36 @@ export const STAFF_STEP_UP_PURPOSES = [
 
 export type StaffStepUpPurpose = (typeof STAFF_STEP_UP_PURPOSES)[number];
 
-const STAFF_STEP_UP_PURPOSE_BY_SCOPE: Readonly<Record<string, StaffStepUpPurpose>> = {
-  'sts:secret-crud': 'staff:sts:secret-crud.manage',
-  'internal-read-proxy:staff.manage': 'staff:internal-read-proxy:staff.manage',
-  'uts:keys.revoke-kid': 'staff:uts:keys.revoke-kid',
-};
+const STAFF_STEP_UP_PURPOSE_BY_SCOPE = new Map<string, StaffStepUpPurpose>([
+  ['sts:secret-crud', 'staff:sts:secret-crud.manage'],
+  ['internal-read-proxy:staff.manage', 'staff:internal-read-proxy:staff.manage'],
+  ['uts:keys.revoke-kid', 'staff:uts:keys.revoke-kid'],
+]);
 
-const STAFF_STEP_UP_PURPOSE_BY_ADMIN_PATH: Readonly<Record<string, StaffStepUpPurpose>> = {
-  '/admin/secrets': 'staff:sts:secret-crud.manage',
-  '/admin/read-proxy': 'staff:internal-read-proxy:staff.manage',
-  '/admin/signing-keys': 'staff:uts:keys.revoke-kid',
-};
+const STAFF_STEP_UP_PURPOSE_BY_ADMIN_PATH = [
+  ['/admin/secrets', 'staff:sts:secret-crud.manage'],
+  ['/admin/read-proxy', 'staff:internal-read-proxy:staff.manage'],
+  ['/admin/signing-keys', 'staff:uts:keys.revoke-kid'],
+] as const;
 
 /** The exact staff step-up purpose a scope requires, or null when the scope has none. */
 export function staffStepUpPurposeForScope(scope: string): StaffStepUpPurpose | null {
-  return Object.hasOwn(STAFF_STEP_UP_PURPOSE_BY_SCOPE, scope)
-    ? STAFF_STEP_UP_PURPOSE_BY_SCOPE[scope]!
-    : null;
+  return STAFF_STEP_UP_PURPOSE_BY_SCOPE.get(scope) ?? null;
 }
 
 /** Whether a value is one of the allowlisted staff step-up purpose strings. */
 export function isStaffStepUpPurpose(value: string): value is StaffStepUpPurpose {
-  return (STAFF_STEP_UP_PURPOSES as readonly string[]).includes(value);
+  return STAFF_STEP_UP_PURPOSES.some(purpose => purpose === value);
 }
 
 /**
  * The step-up purpose for a validated admin return pathname. Only the three privileged surfaces
- * name one; every other `/admin/*` path runs a generic step-up that unlocks no staff scope.
+ * and their nested paths name one; every other `/admin/*` path runs a generic step-up that
+ * unlocks no staff scope.
  */
 export function staffStepUpPurposeForAdminPath(pathname: string): StaffStepUpPurpose | null {
-  return Object.hasOwn(STAFF_STEP_UP_PURPOSE_BY_ADMIN_PATH, pathname)
-    ? STAFF_STEP_UP_PURPOSE_BY_ADMIN_PATH[pathname]!
-    : null;
+  const match = STAFF_STEP_UP_PURPOSE_BY_ADMIN_PATH.find(
+    ([prefix]) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+  );
+  return match === undefined ? null : match[1];
 }

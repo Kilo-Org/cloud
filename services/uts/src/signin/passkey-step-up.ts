@@ -26,7 +26,6 @@ import type { BrowserSession } from './store';
 /** The admin page an operator returns to when `return_to` is absent or invalid. */
 const DEFAULT_RETURN_PATH = '/admin';
 const MAX_RETURN_LENGTH = 2048;
-const REAUTH_AWARE_ADMIN_PATHS = new Set(['/admin/secrets', '/admin/read-proxy']);
 
 /**
  * The absolute Web admin URL this page returns to. `candidate` may be a relative `/admin`
@@ -60,13 +59,17 @@ export function stepUpReturnUrl(
   return `${origin}${url.pathname}${url.search}${url.hash}`;
 }
 
+function isWithinAdminPath(pathname: string, prefix: string): boolean {
+  return pathname === prefix || pathname.startsWith(`${prefix}/`);
+}
+
 /**
  * A live session without a handle cannot get a step-up-gated token: only a handle-backed
  * session has the columns the mint reads. The recovery is the Web admin page's re-auth
  * flow, which mints a fresh handle, never a UTS-only sign-in.
  */
 function recoveryHref(webOrigin: string, destination: URL): string {
-  if (REAUTH_AWARE_ADMIN_PATHS.has(destination.pathname)) {
+  if (staffStepUpPurposeForAdminPath(destination.pathname) !== null) {
     const url = new URL(destination);
     url.searchParams.set('reauth_required', '1');
     return url.toString();
@@ -78,11 +81,12 @@ function recoveryPage(webOrigin: string, destination: URL): Response {
   const { pathname, search } = destination;
   const callbackPath = `${pathname}${search}`;
   const signInHref = `${webOrigin}/users/sign_in?callbackPath=${encodeURIComponent(callbackPath)}`;
-  const pageLabel =
-    pathname === '/admin/read-proxy'
-      ? 'admin read-proxy'
-      : pathname === '/admin/secrets'
-        ? 'admin secrets'
+  const pageLabel = isWithinAdminPath(pathname, '/admin/read-proxy')
+    ? 'admin read-proxy'
+    : isWithinAdminPath(pathname, '/admin/secrets')
+      ? 'admin secrets'
+      : isWithinAdminPath(pathname, '/admin/signing-keys')
+        ? 'admin signing-keys'
         : 'admin re-authentication';
   return page(
     'Verify your identity',

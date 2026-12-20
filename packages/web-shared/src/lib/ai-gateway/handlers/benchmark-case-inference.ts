@@ -12,7 +12,6 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import { NextRequest } from 'next/server';
 import { STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE } from '@kilocode/sts-contracts';
-import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { handleLlmProxyRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy';
 import type { BenchmarkCaseContext } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy';
@@ -27,6 +26,7 @@ import { productionStsRoute } from './production-sts-route';
 const route = productionStsRoute({
   scopeContract: STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE,
   path: `/api/v1${BENCHMARK_CASE_INFERENCE_GATEWAY_PATH}`,
+  observationLabel: 'benchmark_case_inference',
 });
 const { scope, metadataUrl } = route;
 
@@ -102,16 +102,9 @@ export function rebuildBenchmarkProxyRequest(
 async function authenticateCaseInference(
   request: Request
 ): Promise<BenchmarkAssignmentVerification> {
-  const unavailable = (): BenchmarkAssignmentVerification => ({
-    ok: false,
-    response: benchmarkRefusalResponse('admission_unavailable', true),
-  });
-  const refused = (
-    status: 400 | 401 | 403 = 401,
-    headers: Record<string, string> = {}
-  ): BenchmarkAssignmentVerification => ({
-    ok: false,
-    response: Response.json(
+  const unavailable = (): Response => benchmarkRefusalResponse('admission_unavailable', true);
+  const refused = (status: 400 | 401 | 403 = 401, headers: Record<string, string> = {}): Response =>
+    Response.json(
       {
         error: {
           code: status === 403 ? 'insufficient_scope' : 'benchmark_assignment_invalid',
@@ -120,89 +113,88 @@ async function authenticateCaseInference(
         },
       },
       { status, headers: { ...headers, 'x-kilo-benchmark-admission': 'refused' } }
-    ),
-  });
-  const mode = route.credentialAcceptance();
-  if (mode === null) {
-    console.error(
-      JSON.stringify({
-        event: 'internal_receiver_misconfigured',
-        receiver: 'ai-gateway',
-        route: 'benchmark_case_inference',
-        reason: 'accept_mode',
-      })
     );
-    return {
-      ok: false,
-      response: Response.json(
-        {
-          error: {
-            code: 'server_misconfigured',
-            reason: 'server_misconfigured',
-            retryable: false,
-          },
-        } satisfies BenchmarkCaseInferenceMisconfigured,
-        {
-          status: 500,
-          headers: { 'cache-control': 'no-store', [BENCHMARK_ADMISSION_HEADER]: 'refused' },
-        }
-      ),
-    };
-  }
-  if (!mode.legacy && !mode.sts) return refused();
-  const authorization = request.headers.get('authorization');
   const metadata = `resource_metadata="${metadataUrl}"`;
-  if (authorization?.includes(',')) {
-    if (!mode.sts) return refused();
-    return refused(400, { 'www-authenticate': `Bearer error="invalid_request", ${metadata}` });
-  }
-  if (mode.legacy && (!mode.sts || !authorization || !route.isJwsBearer(authorization))) {
-    try {
-      const secret = await readInternalApiSecret();
-      if (!secret) {
-        return {
-          ok: false,
-          response: Response.json({ error: { code: 'not_configured' } }, { status: 503 }),
-        };
+  const result = await route.authenticate(request, {
+    workload: 'auto-routing-benchmark',
+    legacy: async (authorization, mode) => {
+      if (authorization?.includes(',')) return refused();
+      try {
+        const secret = await readInternalApiSecret();
+        if (!secret) {
+          return Response.json({ error: { code: 'not_configured' } }, { status: 503 });
+        }
+        const checked = await verifyBenchmarkAssignment(request.headers, secret);
+        if (mode.sts && !checked.ok && checked.response.status === 401) {
+          checked.response.headers.set(
+            'www-authenticate',
+            authorization ? `Bearer error="invalid_token", ${metadata}` : `Bearer ${metadata}`
+          );
+        }
+        return checked.ok ? checked : checked.response;
+      } catch {
+        return unavailable();
       }
-      const checked = await verifyBenchmarkAssignment(request.headers, secret);
-      if (mode.sts && !checked.ok && checked.response.status === 401) {
-        checked.response.headers.set(
-          'www-authenticate',
-          authorization ? `Bearer error="invalid_token", ${metadata}` : `Bearer ${metadata}`
-        );
+    },
+    refuse: failure => {
+      switch (failure.reason) {
+        case 'misconfigured':
+          console.error(
+            JSON.stringify({
+              event: 'internal_receiver_misconfigured',
+              receiver: 'ai-gateway',
+              route: 'benchmark_case_inference',
+              reason: 'accept_mode',
+            })
+          );
+          return Response.json(
+            {
+              error: {
+                code: 'server_misconfigured',
+                reason: 'server_misconfigured',
+                retryable: false,
+              },
+            } satisfies BenchmarkCaseInferenceMisconfigured,
+            {
+              status: 500,
+              headers: { 'cache-control': 'no-store', [BENCHMARK_ADMISSION_HEADER]: 'refused' },
+            }
+          );
+        case 'no_credentials':
+          return refused();
+        case 'mixed':
+          return refused(400, {
+            'www-authenticate': `Bearer error="invalid_request", ${metadata}`,
+          });
+        case 'unavailable':
+          return unavailable();
+        case 'refused': {
+          const { result } = failure;
+          if (result.status >= 500) {
+            // Keep the verifier's retry guidance: its 503 names the backoff the caller must honour.
+            const response = benchmarkRefusalResponse('admission_unavailable', true);
+            for (const name of ['retry-after', 'cache-control'] as const) {
+              const value = result.headers[name];
+              if (value !== undefined) response.headers.set(name, value);
+            }
+            return response;
+          }
+          const status = result.status === 403 ? 403 : result.status === 400 ? 400 : 401;
+          return refused(status, result.headers);
+        }
+        case 'workload':
+          return refused(403, {
+            'cache-control': 'no-store',
+            'www-authenticate': `Bearer error="insufficient_scope", scope="${scope}", ${metadata}`,
+          });
       }
-      return checked;
-    } catch {
-      return unavailable();
-    }
-  }
-  const result = await route.verify(authorization);
-  if (result === null) return unavailable();
-  if (!result.ok) {
-    if (result.status >= 500) {
-      // Keep the verifier's retry guidance: its 503 names the backoff the caller must honour.
-      const response = benchmarkRefusalResponse('admission_unavailable', true);
-      for (const name of ['retry-after', 'cache-control'] as const) {
-        const value = result.headers[name];
-        if (value !== undefined) response.headers.set(name, value);
-      }
-      return { ok: false, response };
-    }
-    const status = result.status === 403 ? 403 : result.status === 400 ? 400 : 401;
-    return refused(status, result.headers);
-  }
-  if (result.caller.kind !== 'service' || result.caller.workload !== 'auto-routing-benchmark') {
-    return refused(403, {
-      'cache-control': 'no-store',
-      'www-authenticate': `Bearer error="insufficient_scope", scope="${scope}", ${metadata}`,
-    });
-  }
-  const read = readBenchmarkAssignment(request.headers);
-  if (read.ok) {
-    observeInternalAuth('ai-gateway', 'benchmark_case_inference', 'sts', result.caller.workload);
-  }
-  return read;
+    },
+    accept: () => {
+      const read = readBenchmarkAssignment(request.headers);
+      return read.ok ? read : read.response;
+    },
+  });
+  return result instanceof Response ? { ok: false, response: result } : result;
 }
 
 /** The LLM proxy checks the assignment's persisted case and one-use admission before inference. */

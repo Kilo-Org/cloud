@@ -2181,7 +2181,7 @@ platform.post('/google-credentials', async c => {
     return c.json(await stub.updateGoogleCredentials(googleCredentials, expectedSandboxId), 200);
   } catch (err) {
     const normalizedMessage =
-      err instanceof Error ? err.message.replace(/^(?:[A-Za-z]+Error:\s*)+/, '') : '';
+      err instanceof Error ? err.message.replace(/^(?:[A-Za-z]*Error:\s*)+/, '') : '';
     if (normalizedMessage === GOOGLE_CREDENTIALS_TARGET_CHANGED) {
       return jsonError(GOOGLE_CREDENTIALS_TARGET_CHANGED, 409);
     }

@@ -1,12 +1,12 @@
 import 'server-only';
 
-import { eq, sql } from 'drizzle-orm';
+import { inArray, sql } from 'drizzle-orm';
 import { organizations } from '@kilocode/db/schema';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { sendSpendAlertEmail } from '@kilocode/web-shared/lib/email';
 import { dispatchSpendAlertPush } from '@kilocode/web-shared/lib/notifications-worker-client';
 import {
-  authorizedBillingContacts,
+  authorizedBillingContactsForOrganizations,
   parseSpendAlertScopeKey,
   type SpendAlertRecipients,
   type SpendAlertRuleKind,
@@ -152,16 +152,59 @@ function safeDeliveryErrorCode(error: string, channel: SpendAlertChannel | null)
     : 'spend_alert_email_delivery_failed';
 }
 
-/** The display name of the owner a scope key names. */
-async function resolveSpendAlertScopeName(database: Db, scope: SpendAlertScope): Promise<string> {
-  if (scope.type === 'personal') return 'Your account';
+const ORGANIZATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-  const [organization] = await database
-    .select({ name: organizations.name })
-    .from(organizations)
-    .where(eq(organizations.id, scope.organizationId))
-    .limit(1);
-  return organization?.name ?? 'Your organization';
+/** Per-batch organization names and authorized billing contacts, keyed by organization id. */
+type ResolvedOrganizationScopes = {
+  names: Map<string, string>;
+  contacts: Map<string, SpendAlertRecipients>;
+};
+
+/**
+ * Resolves organization names and authorized billing contacts once for every
+ * distinct valid organization scope in a claimed batch. Doing this up front
+ * turns the drain's per-row name and contact lookups into two batch queries
+ * regardless of how many rows or channels name the same organization. Invalid
+ * uuid scope keys are skipped here so one malformed row cannot reject the
+ * query for the rest of the batch; that row resolves to no contacts and a
+ * fallback name when delivered.
+ */
+async function resolveOrganizationScopes(
+  database: Db,
+  rows: ClaimedSpendAlertDelivery[]
+): Promise<ResolvedOrganizationScopes> {
+  const organizationIds = new Set<string>();
+  for (const row of rows) {
+    const scope = parseSpendAlertScopeKey(row.scope_key);
+    if (scope?.type === 'organization' && ORGANIZATION_ID_PATTERN.test(scope.organizationId)) {
+      organizationIds.add(scope.organizationId);
+    }
+  }
+
+  const names = new Map<string, string>();
+  if (organizationIds.size === 0) return { names, contacts: new Map() };
+
+  const ids = [...organizationIds];
+  const [organizationRows, contacts] = await Promise.all([
+    database
+      .select({ id: organizations.id, name: organizations.name })
+      .from(organizations)
+      .where(inArray(organizations.id, ids)),
+    authorizedBillingContactsForOrganizations(database, ids),
+  ]);
+  for (const organization of organizationRows) {
+    names.set(organization.id, organization.name);
+  }
+  return { names, contacts };
+}
+
+/** The display name of the owner a scope key names. */
+function resolveSpendAlertScopeName(
+  scope: SpendAlertScope,
+  organizationNames: Map<string, string>
+): string {
+  if (scope.type === 'personal') return 'Your account';
+  return organizationNames.get(scope.organizationId) ?? 'Your organization';
 }
 
 /**
@@ -354,15 +397,15 @@ async function rescheduleRetryableSpendAlertDelivery(
  * widened — someone added after the alert was decided was not part of that
  * decision. A personal scope has no access to lose, so its snapshot stands.
  */
-async function currentRecipients(
-  database: Db,
+function currentRecipients(
   scope: SpendAlertScope,
-  stored: SpendAlertRecipients
-): Promise<SpendAlertRecipients> {
+  stored: SpendAlertRecipients,
+  organizationContacts: Map<string, SpendAlertRecipients>
+): SpendAlertRecipients {
   if (scope.type !== 'organization') {
     return stored;
   }
-  const current = await authorizedBillingContacts(database, scope);
+  const current = organizationContacts.get(scope.organizationId) ?? { userIds: [], emails: [] };
   const userIds = new Set(current.userIds);
   const emails = new Set(current.emails);
   return {
@@ -379,9 +422,9 @@ async function currentRecipients(
  * and a {@link SpendAlertDeliveryRetryableError} for one a later drain can.
  */
 async function deliverClaimedSpendAlertDelivery(
-  database: Db,
   deps: SpendAlertDeliveryDeps,
-  row: ClaimedSpendAlertDelivery
+  row: ClaimedSpendAlertDelivery,
+  resolvedOrganizationScopes: ResolvedOrganizationScopes
 ): Promise<void> {
   const scope = parseSpendAlertScopeKey(row.scope_key);
   // A row whose shape cannot be interpreted is as undeliverable as one with no
@@ -396,8 +439,12 @@ async function deliverClaimedSpendAlertDelivery(
     throw new SpendAlertDeliveryUndeliverableError('spend_alert_delivery_missing_payload');
   }
 
-  const recipients = await currentRecipients(database, scope, recipientsOf(row.recipients));
-  const scopeName = await resolveSpendAlertScopeName(database, scope);
+  const recipients = currentRecipients(
+    scope,
+    recipientsOf(row.recipients),
+    resolvedOrganizationScopes.contacts
+  );
+  const scopeName = resolveSpendAlertScopeName(scope, resolvedOrganizationScopes.names);
   const amountUsd = usdFromMicrodollars(row.payload.valueMicrodollars);
   const thresholdUsd = usdFromMicrodollars(row.payload.thresholdMicrodollars);
 
@@ -506,7 +553,8 @@ async function recordDeliveredSpendAlertDelivery(
 async function deliverClaimedSpendAlertRow(
   database: Db,
   deps: SpendAlertDeliveryDeps,
-  row: ClaimedSpendAlertDelivery
+  row: ClaimedSpendAlertDelivery,
+  resolvedOrganizationScopes: ResolvedOrganizationScopes
 ): Promise<SpendAlertDeliveryOutcome> {
   // The batch claim's lease was stamped for the whole batch. Re-assert it for
   // this row before sending, and skip the row when another drain already owns
@@ -515,7 +563,7 @@ async function deliverClaimedSpendAlertRow(
   if (!owned) return { kind: 'skipped' };
 
   try {
-    await deliverClaimedSpendAlertDelivery(database, deps, row);
+    await deliverClaimedSpendAlertDelivery(deps, row, resolvedOrganizationScopes);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (error instanceof SpendAlertDeliveryUndeliverableError) {
@@ -590,6 +638,8 @@ export async function drainPendingSpendAlertDeliveries(
   const summary: SpendAlertDeliverySummary = { claimed: rows.length, delivered: 0, failed: [] };
   if (rows.length === 0) return summary;
 
+  const resolvedOrganizationScopes = await resolveOrganizationScopes(database, rows);
+
   const outcomes: (SpendAlertDeliveryOutcome | undefined)[] = new Array(rows.length);
   let nextIndex = 0;
   let aborted = false;
@@ -601,7 +651,12 @@ export async function drainPendingSpendAlertDeliveries(
       const row = rows[index];
       if (!row) return;
       try {
-        outcomes[index] = await deliverClaimedSpendAlertRow(database, deps, row);
+        outcomes[index] = await deliverClaimedSpendAlertRow(
+          database,
+          deps,
+          row,
+          resolvedOrganizationScopes
+        );
       } catch (error) {
         // Stop pulling new rows, but let the other in-flight workers settle
         // before rejecting so no worker is left dangling after the run fails.

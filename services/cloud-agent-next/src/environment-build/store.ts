@@ -108,6 +108,20 @@ export type BuildInputRecord = z.infer<typeof buildInputRecordSchema>;
 const LOG_TRUNCATED_MARKER = '[build log truncated: later output was not kept]';
 const LOG_ROWS_PER_INSERT = 30;
 
+/**
+ * Parses a stored provider state value with the same semantics as
+ * {@link BuildStore.providerState}: absent is undefined, and malformed JSON is
+ * returned as its raw text so the provider's own schema rejects it.
+ */
+export function parseProviderState(value: string | null): unknown {
+  if (value == null) return undefined;
+  try {
+    return JSON.parse(value) as unknown;
+  } catch {
+    return value;
+  }
+}
+
 export class BuildStore {
   constructor(private readonly db: DrizzleSqliteDODatabase) {}
 
@@ -199,12 +213,7 @@ export class BuildStore {
       .from(builds)
       .where(eq(builds.id, buildId))
       .get();
-    if (row?.value == null) return undefined;
-    try {
-      return JSON.parse(row.value) as unknown;
-    } catch {
-      return row.value;
-    }
+    return parseProviderState(row?.value ?? null);
   }
 
   setProviderState(buildId: string, value: unknown): void {

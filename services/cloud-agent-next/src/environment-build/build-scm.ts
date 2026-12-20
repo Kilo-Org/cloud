@@ -27,6 +27,25 @@ export type BuildScmTarget = {
   write(value: BuildScmGrant | 'retired'): void;
 };
 
+/** The given build row is still the live `preparing` build of a present environment. */
+export function assertBuildRowActive(
+  deps: { store: Pick<BuildStore, 'environment'>; now(): number },
+  build: BuildRow,
+  environmentId: string
+): BuildRow {
+  const environment = deps.store.environment();
+  if (
+    build.state !== 'preparing' ||
+    build.allocation_id === null ||
+    build.deadline_at <= deps.now() ||
+    !environment ||
+    environment.environmentId !== environmentId ||
+    environment.deletedAt != null
+  )
+    throw new BuildInactiveError();
+  return build;
+}
+
 /** The pinned build row is still the live `preparing` build of a present environment. */
 export function assertBuildActive(
   deps: { store: Pick<BuildStore, 'build' | 'environment'>; now(): number },
@@ -34,22 +53,15 @@ export function assertBuildActive(
   environmentId: string
 ): BuildRow {
   const current = deps.store.build(initial.id);
-  const environment = deps.store.environment();
   if (
     !current ||
-    current.state !== 'preparing' ||
-    current.allocation_id === null ||
     current.allocation_id !== initial.allocation_id ||
     current.actor_user_id !== initial.actor_user_id ||
     current.input !== initial.input ||
-    current.deadline_at !== initial.deadline_at ||
-    current.deadline_at <= deps.now() ||
-    !environment ||
-    environment.environmentId !== environmentId ||
-    environment.deletedAt != null
+    current.deadline_at !== initial.deadline_at
   )
     throw new BuildInactiveError();
-  return current;
+  return assertBuildRowActive(deps, current, environmentId);
 }
 
 /** The stored grant names this build's provider, allocation, actor, owner and outbound identity. */
@@ -201,7 +213,14 @@ export function createBuildScm(deps: {
       queue.assertTurn();
       deps.transaction(() => {
         target.assertActive();
-        if (target.read() === 'retired') throw new BuildInactiveError();
+        const current = target.read();
+        if (current === 'retired') throw new BuildInactiveError();
+        if (
+          current !== undefined &&
+          current !== 'pending' &&
+          JSON.stringify(current) === JSON.stringify(grant)
+        )
+          return;
         target.write(grant);
       });
     },

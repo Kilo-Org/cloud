@@ -17,6 +17,7 @@ import {
 import { buildInputMembers } from './build-input.js';
 import {
   assertBuildActive,
+  assertBuildRowActive,
   createBuildScm,
   grantMatchesIssue,
   type BuildScmCell,
@@ -27,7 +28,7 @@ import {
   resolveBuildScmCredential,
   type BuildScmGrant,
 } from './scm-credentials.js';
-import { parseBuildInput, type BuildStore } from './store.js';
+import { parseBuildInput, parseProviderState, type BuildRow, type BuildStore } from './store.js';
 
 const stateSchema = z
   .object({
@@ -72,10 +73,20 @@ export function createNativeBuildScm(deps: {
   ).toString();
   const scm = createBuildScm({ env: deps.env, transaction: write => deps.transaction(write), now });
 
-  /** The build as this environment's Cloudflare builder; throws when it is not one. */
-  function pinned(buildId: string): NativeBuildScmTarget {
-    const build = deps.store.build(buildId);
-    if (!build || build.allocation_id === null) throw new BuildInactiveError();
+  function cellFor(issue: BuildScmTarget['issue'], raw: unknown): BuildScmCell {
+    if (raw === undefined) return undefined;
+    const parsed = stateSchema.safeParse(raw);
+    if (!parsed.success) throw new BuilderStateInvalidError();
+    const value = parsed.data.scm;
+    if (value !== 'pending' && value !== 'retired' && !grantMatchesIssue(value, issue))
+      throw new BuilderStateInvalidError();
+    return value;
+  }
+
+  /** The Cloudflare target of one build row, always checking live store state when used. */
+  function targetFor(build: BuildRow): NativeBuildScmTarget {
+    if (build.allocation_id === null) throw new BuildInactiveError();
+    const buildId = build.id;
     const input = parseBuildInput(build);
     if (
       (input.target?.provider ?? 'cloudflare-containers') !== 'cloudflare-containers' ||
@@ -97,22 +108,13 @@ export function createNativeBuildScm(deps: {
       members: buildInputMembers(input),
       deadlineAt: build.deadline_at,
     };
-    const cell = (raw: unknown): BuildScmCell => {
-      if (raw === undefined) return undefined;
-      const parsed = stateSchema.safeParse(raw);
-      if (!parsed.success) throw new BuilderStateInvalidError();
-      const value = parsed.data.scm;
-      if (value !== 'pending' && value !== 'retired' && !grantMatchesIssue(value, issue))
-        throw new BuilderStateInvalidError();
-      return value;
-    };
     return {
       issue,
       assertActive: () => assertBuildActive({ store: deps.store, now }, build, deps.environmentId),
-      read: () => cell(deps.store.providerState(buildId)),
+      read: () => cellFor(issue, deps.store.providerState(buildId)),
       write: value => {
         const next = { format: 1, scm: value };
-        cell(next);
+        cellFor(issue, next);
         deps.store.setProviderState(buildId, next);
       },
       authoritySubject: {
@@ -127,6 +129,13 @@ export function createNativeBuildScm(deps: {
         reference: input.reference,
       },
     };
+  }
+
+  /** The build as this environment's Cloudflare builder; throws when it is not one. */
+  function pinned(buildId: string): NativeBuildScmTarget {
+    const build = deps.store.build(buildId);
+    if (!build) throw new BuildInactiveError();
+    return targetFor(build);
   }
 
   async function authorityAllowed(
@@ -166,8 +175,9 @@ export function createNativeBuildScm(deps: {
     if (!build?.allocation_id) return false;
     let target: NativeBuildScmTarget;
     try {
-      target = pinned(build.id);
-      target.assertActive();
+      target = targetFor(
+        assertBuildRowActive({ store: deps.store, now }, build, deps.environmentId)
+      );
     } catch {
       return false;
     }
@@ -181,9 +191,9 @@ export function createNativeBuildScm(deps: {
     let target: NativeBuildScmTarget;
     let cell: BuildScmCell;
     try {
-      target = pinned(build.id);
-      target.assertActive();
-      cell = target.read();
+      const row = assertBuildRowActive({ store: deps.store, now }, build, deps.environmentId);
+      target = targetFor(row);
+      cell = cellFor(target.issue, parseProviderState(row.provider_state));
     } catch {
       return closed;
     }

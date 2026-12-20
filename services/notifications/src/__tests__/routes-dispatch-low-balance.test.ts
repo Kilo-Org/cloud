@@ -1,6 +1,5 @@
 import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
-import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify/limits';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dispatchInternalPushCore } from '../lib/internal-dispatch-push';
@@ -28,6 +27,7 @@ const JWKS_URL = `${ISSUER}/.well-known/jwks.json`;
 const LOW_BALANCE_SCOPE = 'notifications:low-balance.dispatch';
 const INTERNAL_CALL_SCOPE = 'notifications:internal.call';
 const LEGACY_SECRET = 'legacy-internal-value';
+const MAX_AUTHORIZATION_LENGTH = 16_384;
 const STS_MODE = {
   STS_ENVIRONMENT: 'production',
   STS_RESOURCE_ORIGIN: ORIGIN,

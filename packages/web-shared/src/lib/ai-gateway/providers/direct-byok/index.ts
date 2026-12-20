@@ -27,8 +27,12 @@ import {
 import { getPrimaryCatalogModels } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/catalog-models';
 import {
   getOpenRouterModelsMetadataFromDatabase,
+  getVercelLanguageModelIdsFromDatabase,
   resolveOpenRouterModelAlias,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import { getVercelModelIdOverrides } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
+import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
+import { isLocalFakeLlmEnabled } from '@kilocode/web-shared/lib/ai-gateway/local-fake-llm';
 import { isByokServableCatalogModelId } from '@kilocode/web-shared/lib/ai-gateway/byok/servable-catalog-model';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
@@ -290,14 +294,82 @@ export function supportsCatalogMode(provider: DirectByokProvider): boolean {
 
 export type DirectByokCatalogEntry = { catalogModelId: string; model: DirectByokModel };
 
+type CatalogValidationSnapshots = {
+  openRouterModels: Awaited<ReturnType<typeof getOpenRouterModelsMetadataFromDatabase>>;
+  vercelLanguageModelIds: Awaited<ReturnType<typeof getVercelLanguageModelIdsFromDatabase>>;
+  vercelModelIdOverrides: Awaited<ReturnType<typeof getVercelModelIdOverrides>>;
+  customPricingConfig: Awaited<ReturnType<typeof getCustomPricingConfig>>;
+  localFakeLlmEnabled: boolean;
+};
+
+type ServableCatalogModelsEntry = CatalogValidationSnapshots & {
+  entries: Promise<DirectByokCatalogEntry[]>;
+};
+
+// Provider model lists are cached arrays. Keep one servable entry per live model-list snapshot,
+// recomputing when the catalog or pricing snapshots it was validated against change.
+const servableCatalogModelsByList = new WeakMap<
+  ReadonlyArray<DirectByokModel>,
+  ServableCatalogModelsEntry
+>();
+
 /** The servable catalog models of a provider, each with the model that serves it. */
-async function* servableCatalogModels(
+async function getServableCatalogModels(
   provider: DirectByokProvider
-): AsyncGenerator<DirectByokCatalogEntry> {
-  const models = getPrimaryCatalogModels(await provider.models());
-  for (const [catalogModelId, model] of models) {
-    if (await isByokServableCatalogModelId(catalogModelId)) yield { catalogModelId, model };
+): Promise<DirectByokCatalogEntry[]> {
+  const [
+    models,
+    openRouterModels,
+    vercelLanguageModelIds,
+    vercelModelIdOverrides,
+    customPricingConfig,
+  ] = await Promise.all([
+    provider.models(),
+    getOpenRouterModelsMetadataFromDatabase(),
+    getVercelLanguageModelIdsFromDatabase(),
+    getVercelModelIdOverrides(),
+    getCustomPricingConfig(),
+  ]);
+  const localFakeLlmEnabled = isLocalFakeLlmEnabled();
+  const cached = servableCatalogModelsByList.get(models);
+  if (
+    cached &&
+    cached.openRouterModels === openRouterModels &&
+    cached.vercelLanguageModelIds === vercelLanguageModelIds &&
+    cached.vercelModelIdOverrides === vercelModelIdOverrides &&
+    cached.customPricingConfig === customPricingConfig &&
+    cached.localFakeLlmEnabled === localFakeLlmEnabled
+  ) {
+    return cached.entries;
   }
+
+  const primaries = [...getPrimaryCatalogModels(models)];
+  const entries = Promise.all(
+    primaries.map(async ([catalogModelId, model]) => ({
+      catalogModelId,
+      model,
+      servable: await isByokServableCatalogModelId(catalogModelId),
+    }))
+  ).then(results =>
+    results
+      .filter(result => result.servable)
+      .map(({ catalogModelId, model }) => ({ catalogModelId, model }))
+  );
+  const entry: ServableCatalogModelsEntry = {
+    openRouterModels,
+    vercelLanguageModelIds,
+    vercelModelIdOverrides,
+    customPricingConfig,
+    localFakeLlmEnabled,
+    entries,
+  };
+  servableCatalogModelsByList.set(models, entry);
+  void entries.catch(() => {
+    if (servableCatalogModelsByList.get(models) === entry) {
+      servableCatalogModelsByList.delete(models);
+    }
+  });
+  return entries;
 }
 
 /** The catalog ids a key of this provider serves in catalog mode, with the model serving each. */
@@ -305,9 +377,7 @@ export async function listCatalogModelsOfProvider(
   provider: DirectByokProvider
 ): Promise<DirectByokCatalogEntry[]> {
   if (!hasCatalogData(provider)) return [];
-  const entries: DirectByokCatalogEntry[] = [];
-  for await (const entry of servableCatalogModels(provider)) entries.push(entry);
-  return entries;
+  return [...(await getServableCatalogModels(provider))];
 }
 
 /** The catalog ids a key of this provider serves in catalog mode, with the model serving each. */
@@ -324,8 +394,7 @@ export async function listDirectByokCatalogModels(
  */
 export async function offersCatalogMode(provider: DirectByokProvider): Promise<boolean> {
   if (!hasCatalogData(provider)) return false;
-  for await (const _ of servableCatalogModels(provider)) return true;
-  return false;
+  return (await getServableCatalogModels(provider)).length > 0;
 }
 
 type CatalogModeKey = Pick<EnabledByokProvider, 'serveCatalogModels'>;
@@ -567,6 +636,28 @@ export function createDirectByokReferenceResolver(
   };
 }
 
+const listingsByProvider = new WeakMap<
+  DirectByokProvider,
+  WeakMap<ReadonlyArray<DirectByokModel>, DirectByokModelListing[]>
+>();
+
+function convertProviderModels(
+  provider: DirectByokProvider,
+  models: ReadonlyArray<DirectByokModel>
+): DirectByokModelListing[] {
+  let byModels = listingsByProvider.get(provider);
+  if (!byModels) {
+    byModels = new WeakMap();
+    listingsByProvider.set(provider, byModels);
+  }
+  let listings = byModels.get(models);
+  if (!listings) {
+    listings = models.map(model => convertModel(provider, model));
+    byModels.set(models, listings);
+  }
+  return listings;
+}
+
 /** Models the enabled keys among `keys` serve under their bespoke ids. */
 export async function getDirectByokModels(
   keys: ReadonlyArray<EnabledByokProvider>
@@ -577,8 +668,35 @@ export async function getDirectByokModels(
     enabledProviders.map(async provider => ({ provider, models: await provider.models() }))
   );
   return modelsByProvider.flatMap(({ provider, models }) =>
-    models.map(model => convertModel(provider, model))
+    convertProviderModels(provider, models)
   );
+}
+
+const modelsByCanonicalId = new WeakMap<
+  DirectByokProvider,
+  WeakMap<ReadonlyArray<DirectByokModel>, ReadonlyMap<string, DirectByokModel>>
+>();
+
+function getModelsByCanonicalId(
+  provider: DirectByokProvider,
+  models: ReadonlyArray<DirectByokModel>
+): ReadonlyMap<string, DirectByokModel> {
+  let byModels = modelsByCanonicalId.get(provider);
+  if (!byModels) {
+    byModels = new WeakMap();
+    modelsByCanonicalId.set(provider, byModels);
+  }
+  let index = byModels.get(models);
+  if (!index) {
+    const built = new Map<string, DirectByokModel>();
+    for (const model of models) {
+      const id = formatDirectByokModelId(provider, model);
+      if (!built.has(id)) built.set(id, model);
+    }
+    index = built;
+    byModels.set(models, index);
+  }
+  return index;
 }
 
 /**
@@ -594,9 +712,7 @@ export async function getDirectByokModel(
     canonicalModelId.startsWith(modelIdPrefixOf(provider.id))
   );
   if (!provider) return null;
-  const model = (await provider.models()).find(
-    model => formatDirectByokModelId(provider, model) === canonicalModelId
-  );
+  const model = getModelsByCanonicalId(provider, await provider.models()).get(canonicalModelId);
   return model ? { provider, model } : null;
 }
 

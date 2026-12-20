@@ -6,9 +6,14 @@ import type { EnabledByokProvider } from '@kilocode/web-shared/lib/ai-gateway/by
 import { getEnabledByokProviders } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import {
   getOpenRouterModelsMetadataFromDatabase,
+  getVercelLanguageModelIdsFromDatabase,
   isValidOpenRouterModelId,
   resolveOpenRouterModelAlias,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
+import type * as MapModelIdToVercelModule from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
+import { getVercelModelIdOverrides } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
+import type { DirectByokProvider } from './types';
 import {
   createDirectByokReferenceResolver,
   findDirectByokProvider,
@@ -32,6 +37,15 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
   resolveOpenRouterModelAlias: jest.fn(),
   getOpenRouterModelsMetadataFromDatabase: jest.fn(),
   getVercelLanguageModelIdsFromDatabase: jest.fn(async () => new Set()),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
+  getCustomPricingConfig: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel', () => ({
+  ...jest.requireActual<typeof MapModelIdToVercelModule>(
+    '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel'
+  ),
+  getVercelModelIdOverrides: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/model-settings', () => ({
   getAiSdkProvider: jest.fn(),
@@ -110,6 +124,10 @@ const mockedKeys = jest.mocked(getEnabledByokProviders);
 const mockedIsValid = jest.mocked(isValidOpenRouterModelId);
 const mockedResolveAlias = jest.mocked(resolveOpenRouterModelAlias);
 const mockedStoredModels = jest.mocked(getOpenRouterModelsMetadataFromDatabase);
+const mockedVercelIds = jest.mocked(getVercelLanguageModelIdsFromDatabase);
+const mockedPricingConfig = jest.mocked(getCustomPricingConfig);
+const mockedVercelOverrides = jest.mocked(getVercelModelIdOverrides);
+const EMPTY_PRICING_CONFIG = { free_models: [], expensive_models: [] };
 
 const ALIAS_TARGETS: Record<string, string> = {
   '~moonshotai/kimi-latest': 'moonshotai/kimi-k2.6',
@@ -135,6 +153,9 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockedIsValid.mockImplementation(async modelId => modelId !== 'moonshotai/retired');
   mockedResolveAlias.mockImplementation(async modelId => ALIAS_TARGETS[modelId] ?? modelId);
+  mockedVercelIds.mockResolvedValue(new Set<string>());
+  mockedVercelOverrides.mockResolvedValue(new Map());
+  mockedPricingConfig.mockResolvedValue(EMPTY_PRICING_CONFIG);
   mockedStoredModels.mockResolvedValue(
     Object.fromEntries(
       Object.entries(ALIAS_TARGETS).map(([id, slug]) => [id, { alias_target: { slug } }])
@@ -466,5 +487,99 @@ describe('private provider models with their own catalog mode', () => {
       input_cache_write: '0.000001250000',
     });
     expect(models[0].pricing.input_cache_read).toBeUndefined();
+  });
+});
+
+describe('servable catalog snapshot caching', () => {
+  test('validates candidate catalog models concurrently and reuses results per snapshot', async () => {
+    const models = [
+      mockModel('m1', 'vendor/one'),
+      mockModel('m2', 'vendor/two'),
+      mockModel('m3', 'vendor/three'),
+    ];
+    const candidate = mockProvider(
+      'concurrency-byok',
+      'models-dev',
+      models
+    ) as unknown as DirectByokProvider;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    mockedIsValid.mockImplementation(async () => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      inFlight--;
+      return true;
+    });
+
+    const entries = await listCatalogModelsOfProvider(candidate);
+    expect(entries.map(({ catalogModelId }) => catalogModelId)).toEqual([
+      'vendor/one',
+      'vendor/two',
+      'vendor/three',
+    ]);
+    expect(maxInFlight).toBe(3);
+    expect(mockedIsValid).toHaveBeenCalledTimes(3);
+
+    const cached = await listCatalogModelsOfProvider(candidate);
+    expect(cached).not.toBe(entries);
+    expect(cached.map(({ catalogModelId }) => catalogModelId)).toEqual([
+      'vendor/one',
+      'vendor/two',
+      'vendor/three',
+    ]);
+    expect(mockedIsValid).toHaveBeenCalledTimes(3);
+  });
+
+  test('recomputes servable catalog models when a model or catalog snapshot changes', async () => {
+    const candidate = mockProvider('snapshot-byok', 'models-dev', [
+      mockModel('a', 'vendor/a'),
+      mockModel('b', 'vendor/b'),
+    ]) as unknown as DirectByokProvider;
+
+    await listCatalogModelsOfProvider(candidate);
+    expect(mockedIsValid).toHaveBeenCalledTimes(2);
+    await listCatalogModelsOfProvider(candidate);
+    expect(mockedIsValid).toHaveBeenCalledTimes(2);
+
+    mockedStoredModels.mockResolvedValue({});
+    await listCatalogModelsOfProvider(candidate);
+    expect(mockedIsValid).toHaveBeenCalledTimes(4);
+    await listCatalogModelsOfProvider(candidate);
+    expect(mockedIsValid).toHaveBeenCalledTimes(4);
+
+    mockedPricingConfig.mockResolvedValue({
+      free_models: [],
+      expensive_models: ['vendor/b'],
+    });
+    await listCatalogModelsOfProvider(candidate);
+    expect(mockedIsValid).toHaveBeenCalledTimes(6);
+
+    mockedVercelIds.mockResolvedValue(new Set(['vendor/a']));
+    await listCatalogModelsOfProvider(candidate);
+    expect(mockedIsValid).toHaveBeenCalledTimes(8);
+
+    mockedVercelOverrides.mockResolvedValue(new Map([['vendor/a', 'vercel/vendor-a']]));
+    await listCatalogModelsOfProvider(candidate);
+    expect(mockedIsValid).toHaveBeenCalledTimes(10);
+    await listCatalogModelsOfProvider(candidate);
+    expect(mockedIsValid).toHaveBeenCalledTimes(10);
+
+    const stubbedEnv = { ...process.env };
+    delete stubbedEnv.VERCEL;
+    stubbedEnv.NODE_ENV = 'development';
+    stubbedEnv.FAKE_LLM_URL = 'http://127.0.0.1:9999';
+    const env = jest.replaceProperty(process, 'env', stubbedEnv);
+    try {
+      await listCatalogModelsOfProvider(candidate);
+      expect(mockedIsValid).toHaveBeenCalledTimes(12);
+    } finally {
+      env.restore();
+    }
+
+    jest.mocked(candidate.models).mockResolvedValue([mockModel('c', 'vendor/c')]);
+    const refreshed = await listCatalogModelsOfProvider(candidate);
+    expect(mockedIsValid).toHaveBeenCalledTimes(13);
+    expect(refreshed.map(({ catalogModelId }) => catalogModelId)).toEqual(['vendor/c']);
   });
 });

@@ -1106,6 +1106,55 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
     });
     expect(assertionCalls).toBe(1);
   });
+
+  it('fails closed when assertionReplay resolves no replay marker', async () => {
+    clearOidcJwksCache();
+    clearOidcPolicyTouchCache();
+    const issuer = 'https://oidc-missing-replay.example.com';
+    const { keyPair, publicJwk } = await generateSigningKey('k1');
+    const now = Math.floor(Date.now() / 1000);
+    const token = await signJwt({
+      keyPair,
+      kid: 'k1',
+      issuer,
+      subject: 'repo:acme/app:main',
+      audience: utsIssuer,
+      now,
+    });
+    const { fetcher } = fetcherForJwks(issuer, () => [publicJwk]);
+    let storeCalls = 0;
+    let signCalls = 0;
+    const result = await mintForTrustPolicies({
+      store: {
+        drizzle: async () => {
+          storeCalls++;
+          throw new Error('unexpected store access');
+        },
+      } as never,
+      utsIssuer,
+      token,
+      serviceAccountId: botUserId,
+      policies: [makePolicy({ id: 'pol-missing-replay', issuer })],
+      verify: { requireIat: true },
+      assertionReplay: async () => undefined as never,
+      authFailure: { status: 401, error: 'invalid_client' },
+      signInferenceToken: async () => {
+        signCalls++;
+        return 'never';
+      },
+      isServiceAccountActive: async () => 'active',
+      fetchImpl: fetcher,
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      status: 401,
+      error: 'invalid_client',
+      description: 'the client assertion replay marker is unavailable',
+    });
+    expect(storeCalls).toBe(0);
+    expect(signCalls).toBe(0);
+  });
 });
 
 describe('workload OIDC exchange of an ID-JAG', () => {
@@ -1310,18 +1359,41 @@ describe('touchOidcPolicyLastUsed throttling', () => {
 describe('touchOidcPolicyAndConsumeReplay CTE SQL', () => {
   afterEach(() => clearOidcPolicyTouchCache());
 
-  function mockStore(statements: string[]) {
-    const db = drizzle.mock({
-      logger: { logQuery: (statement: string) => statements.push(statement) },
-    });
+  function sqlText(query: unknown): string {
+    const parts: string[] = [];
+    const walk = (node: unknown): void => {
+      if (Array.isArray(node)) {
+        for (const item of node) walk(item);
+        return;
+      }
+      if (!node || typeof node !== 'object') return;
+      const obj = node as Record<string, unknown>;
+      if ('queryChunks' in obj) {
+        walk(obj.queryChunks);
+        return;
+      }
+      if (Array.isArray(obj.value) && obj.value.every(part => typeof part === 'string')) {
+        parts.push(obj.value.join(''));
+      }
+    };
+    walk(query);
+    return parts.join('');
+  }
+
+  function mockStore(statements: string[], rows: Record<string, unknown>[] = []) {
     return {
       drizzle: async <Result>(work: (db: UtsDb) => PromiseLike<Result>) => {
         try {
-          const result = await work(db as unknown as UtsDb);
+          const result = await work({
+            execute: async (query: unknown) => {
+              statements.push(sqlText(query));
+              return { rows };
+            },
+          } as unknown as UtsDb);
           if (result && typeof result === 'object' && 'rows' in result) return result;
-          return { rows: [] } as unknown as Result;
+          return { rows } as unknown as Result;
         } catch {
-          return { rows: [] } as unknown as Result;
+          return { rows } as unknown as Result;
         }
       },
     } as unknown as IdentityStore;
@@ -1330,30 +1402,79 @@ describe('touchOidcPolicyAndConsumeReplay CTE SQL', () => {
   it('batches liveness, throttled touch, and gated replay inserts into one CTE statement', async () => {
     clearOidcPolicyTouchCache();
     const statements: string[] = [];
-    const result = await touchOidcPolicyAndConsumeReplay(mockStore(statements), 'pol-cte', {
+    const result = await touchOidcPolicyAndConsumeReplay(
+      mockStore(statements, [{ active: true, dpop_consumed: true, assertion_consumed: true }]),
+      'pol-cte',
+      {
+        lastUsedAt: null,
+        dpopProof: {
+          jkt: new Uint8Array(32).fill(1),
+          jti: 'dpop-proof-jti-0001',
+          iat: 1_700_000_000,
+        },
+        jtiUse: {
+          jkt: new Uint8Array(32).fill(2),
+          jti: 'assertion-jti-0000001',
+          expiresAt: new Date('2030-01-01T00:00:00Z'),
+        },
+      }
+    );
+
+    expect(result).toEqual({ active: true, dpopConsumed: true, assertionConsumed: true });
+    expect(statements).toHaveLength(1);
+    const statement = statements[0]!;
+    expect(statement).toContain('update');
+    expect(statement).toContain('touched_policy');
+    expect(statement).toContain('from touched_policy');
+    expect(statement).not.toContain('union all');
+    expect(statement).toContain('and exists (select 1 from dpop_consumed)');
+    expect(statement).toContain('where exists (select 1 from policy_active)');
+    expect(statement).toContain('on conflict (jkt, jti) do nothing');
+    expect(statement).toContain('to_timestamp(');
+    expect(statement).toContain("interval '121 seconds'");
+  });
+
+  it('re-checks liveness in a fresh statement when the guarded touch updates no row', async () => {
+    clearOidcPolicyTouchCache();
+    const statements: string[] = [];
+    const result = await touchOidcPolicyAndConsumeReplay(mockStore(statements), 'pol-revoked', {
       lastUsedAt: null,
       dpopProof: {
         jkt: new Uint8Array(32).fill(1),
         jti: 'dpop-proof-jti-0001',
         iat: 1_700_000_000,
       },
-      jtiUse: {
-        jkt: new Uint8Array(32).fill(2),
-        jti: 'assertion-jti-0000001',
-        expiresAt: new Date('2030-01-01T00:00:00Z'),
-      },
     });
 
     expect(result).toEqual({ active: false, dpopConsumed: false, assertionConsumed: false });
+    expect(statements).toHaveLength(2);
+    expect(statements[0]).toContain('touched_policy');
+    expect(statements[0]).not.toContain('union all');
+    expect(statements[1]).not.toContain('touched_policy');
+    expect(statements[1]).not.toContain('update');
+    expect(statements[1]).toContain('policy_active');
+    expect(statements[1]).toContain("status = 'active'");
+  });
+
+  it('emits no replay INSERT CTEs when no replay marker is supplied', async () => {
+    clearOidcPolicyTouchCache();
+    const statements: string[] = [];
+    const result = await touchOidcPolicyAndConsumeReplay(
+      mockStore(statements, [{ active: true, dpop_consumed: true, assertion_consumed: true }]),
+      'pol-no-replay',
+      { lastUsedAt: new Date().toISOString() }
+    );
+
+    expect(result).toEqual({ active: true, dpopConsumed: true, assertionConsumed: true });
     expect(statements).toHaveLength(1);
     const statement = statements[0]!;
-    expect(statement).toContain('update');
-    expect(statement).toContain('touched_policy');
-    expect(statement).toContain('and exists (select 1 from dpop_consumed)');
-    expect(statement).toContain('where exists (select 1 from policy_active)');
-    expect(statement).toContain('on conflict (jkt, jti) do nothing');
-    expect(statement).toContain('to_timestamp(');
-    expect(statement).toContain("interval '121 seconds'");
+    expect(statement).toContain('policy_active');
+    expect(statement).toContain('true as dpop_consumed');
+    expect(statement).toContain('true as assertion_consumed');
+    expect(statement).not.toContain('insert into');
+    expect(statement).not.toContain('on conflict');
+    expect(statement).not.toContain('from dpop_consumed');
+    expect(statement).not.toContain('from assertion_consumed');
   });
 
   it('omits the guarded UPDATE when the policy was touched within the last hour', async () => {
@@ -1374,6 +1495,7 @@ describe('touchOidcPolicyAndConsumeReplay CTE SQL', () => {
     expect(statement).not.toContain('touched_policy');
     expect(statement).toContain('policy_active');
     expect(statement).toContain('from dpop_consumed');
+    expect(statement).toContain('insert into');
   });
 
   it('records a due touch in the cache and invalidates it when the policy is inactive', async () => {

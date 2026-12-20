@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
-import { and, desc, eq, or, sql } from 'drizzle-orm';
+import { and, desc, eq, or, sql, type SQL } from 'drizzle-orm';
 import {
   UTS_OIDC_DEFAULT_TTL_SECONDS,
   UTS_OIDC_MAX_TTL_SECONDS,
@@ -530,17 +530,65 @@ export interface OidcPolicyReplayOutcome {
   assertionConsumed: boolean;
 }
 
-const sqlEmpty = sql``;
-const sqlTrue = sql`true`;
-const sqlDpopConsumed = sql`exists (select 1 from dpop_consumed)`;
-const sqlAssertionConsumed = sql`exists (select 1 from assertion_consumed)`;
-const sqlAssertionDpopGuard = sql`and exists (select 1 from dpop_consumed)`;
+function buildOidcPolicyReplayQuery(
+  policyActiveCte: SQL,
+  input: { dpopProof?: DpopProof; jtiUse?: JtiUse }
+): SQL {
+  const { dpopProof, jtiUse } = input;
+  const replayCtes: SQL[] = [];
+  if (dpopProof) {
+    const jkt = Buffer.from(
+      dpopProof.jkt.buffer,
+      dpopProof.jkt.byteOffset,
+      dpopProof.jkt.byteLength
+    );
+    replayCtes.push(sql`dpop_consumed as (
+      insert into ${dpopProofs} (jkt, jti, expires_at)
+      select
+        ${jkt}::bytea,
+        ${dpopProof.jti}::text,
+        greatest(
+          to_timestamp(${dpopProof.iat}) + interval '121 seconds',
+          now() + interval '121 seconds'
+        )
+      where exists (select 1 from policy_active)
+      on conflict (jkt, jti) do nothing
+      returning jti
+    )`);
+  }
+  if (jtiUse) {
+    const jkt = Buffer.from(jtiUse.jkt.buffer, jtiUse.jkt.byteOffset, jtiUse.jkt.byteLength);
+    replayCtes.push(sql`assertion_consumed as (
+      insert into ${dpopProofs} (jkt, jti, expires_at)
+      select
+        ${jkt}::bytea,
+        ${jtiUse.jti}::text,
+        ${jtiUse.expiresAt.toISOString()}::timestamptz
+      where exists (select 1 from policy_active)
+        ${dpopProof ? sql`and exists (select 1 from dpop_consumed)` : sql``}
+      on conflict (jkt, jti) do nothing
+      returning jti
+    )`);
+  }
+  const replayCteList = replayCtes.length > 0 ? sql`, ${sql.join(replayCtes, sql`, `)}` : sql``;
+  const dpopConsumed = dpopProof ? sql`exists (select 1 from dpop_consumed)` : sql`true`;
+  const assertionConsumed = jtiUse ? sql`exists (select 1 from assertion_consumed)` : sql`true`;
+  return policyActiveCte.append(sql`${replayCteList}
+    select
+      exists (select 1 from policy_active) as active,
+      ${dpopConsumed} as dpop_consumed,
+      ${assertionConsumed} as assertion_consumed`);
+}
 
 /**
  * Verifies that `policyId` is still active, conditionally refreshes its throttled `last_used_at`
  * metadata, and records single-use replay markers in `uts.dpop_proofs` in one PostgreSQL CTE
  * round trip. Inactive policies consume neither marker. A recorded DPoP proof blocks the client
  * assertion marker in the same statement.
+ *
+ * When the guarded touch updates no row, liveness is re-checked in a separate statement so a
+ * concurrent revocation committed while the UPDATE waited on the row is observed rather than
+ * masked by the first statement's snapshot.
  */
 export async function touchOidcPolicyAndConsumeReplay(
   store: IdentityStore,
@@ -553,84 +601,73 @@ export async function touchOidcPolicyAndConsumeReplay(
 ): Promise<OidcPolicyReplayOutcome> {
   const now = Date.now();
   const shouldTouch = isOidcPolicyTouchDue(policyId, input.lastUsedAt, now);
-  const dpopProof = input.dpopProof;
-  const jtiUse = input.jtiUse;
-  const hasDpop = dpopProof !== undefined;
-  const hasAssertion = jtiUse !== undefined;
-  const dpopJkt = dpopProof
-    ? Buffer.from(dpopProof.jkt.buffer, dpopProof.jkt.byteOffset, dpopProof.jkt.byteLength)
-    : null;
-  const assertionJkt = jtiUse
-    ? Buffer.from(jtiUse.jkt.buffer, jtiUse.jkt.byteOffset, jtiUse.jkt.byteLength)
-    : null;
-  const replayCte = sql`, dpop_consumed as (
-      insert into ${dpopProofs} (jkt, jti, expires_at)
-      select
-        ${dpopJkt}::bytea,
-        ${dpopProof?.jti ?? null}::text,
-        greatest(
-          to_timestamp(${dpopProof?.iat ?? 0}) + interval '121 seconds',
-          now() + interval '121 seconds'
+  const markers = { dpopProof: input.dpopProof, jtiUse: input.jtiUse };
+  const run = async (query: SQL): Promise<OidcPolicyReplayOutcome> => {
+    const { rows } = await store.drizzle(db =>
+      db.execute<{
+        active: boolean;
+        dpop_consumed: boolean;
+        assertion_consumed: boolean;
+      }>(query)
+    );
+    const row = rows[0];
+    return {
+      active: row?.active === true,
+      dpopConsumed: row?.dpop_consumed === true,
+      assertionConsumed: row?.assertion_consumed === true,
+    };
+  };
+
+  let outcome: OidcPolicyReplayOutcome;
+  if (shouldTouch) {
+    outcome = await run(
+      buildOidcPolicyReplayQuery(
+        sql`
+          with touched_policy as (
+            update ${oidcTrustPolicies}
+            set last_used_at = now()
+            where id = ${policyId}
+              and status = 'active'
+              and (last_used_at is null or last_used_at < now() - interval '1 hour')
+            returning id
+          ),
+          policy_active as (
+            select id from touched_policy
+          )
+        `,
+        markers
+      )
+    );
+    if (!outcome.active) {
+      outcome = await run(
+        buildOidcPolicyReplayQuery(
+          sql`
+            with policy_active as (
+              select id from ${oidcTrustPolicies}
+              where id = ${policyId} and status = 'active'
+            )
+          `,
+          markers
         )
-      where exists (select 1 from policy_active) and ${hasDpop}
-      on conflict (jkt, jti) do nothing
-      returning jti
-    ), assertion_consumed as (
-      insert into ${dpopProofs} (jkt, jti, expires_at)
-      select
-        ${assertionJkt}::bytea,
-        ${jtiUse?.jti ?? null}::text,
-        ${jtiUse?.expiresAt.toISOString() ?? null}::timestamptz
-      where exists (select 1 from policy_active) and ${hasAssertion}
-        ${hasDpop ? sqlAssertionDpopGuard : sqlEmpty}
-      on conflict (jkt, jti) do nothing
-      returning jti
-    )
-    select
-      exists (select 1 from policy_active) as active,
-      ${hasDpop ? sqlDpopConsumed : sqlTrue} as dpop_consumed,
-      ${hasAssertion ? sqlAssertionConsumed : sqlTrue} as assertion_consumed
-  `;
-  const query = shouldTouch
-    ? sql`
-        with touched_policy as (
-          update ${oidcTrustPolicies}
-          set last_used_at = now()
-          where id = ${policyId}
-            and status = 'active'
-            and (last_used_at is null or last_used_at < now() - interval '1 hour')
-          returning id
-        ),
-        policy_active as (
-          select id from touched_policy
-          union all
-          select id from ${oidcTrustPolicies}
-          where id = ${policyId} and status = 'active'
-        )
-      `.append(replayCte)
-    : sql`
-        with policy_active as (
-          select id from ${oidcTrustPolicies}
-          where id = ${policyId} and status = 'active'
-        )
-      `.append(replayCte);
-  const { rows } = await store.drizzle(db =>
-    db.execute<{
-      active: boolean;
-      dpop_consumed: boolean;
-      assertion_consumed: boolean;
-    }>(query)
-  );
-  const row = rows[0];
-  const active = row?.active === true;
-  if (!active) {
+      );
+    }
+  } else {
+    outcome = await run(
+      buildOidcPolicyReplayQuery(
+        sql`
+          with policy_active as (
+            select id from ${oidcTrustPolicies}
+            where id = ${policyId} and status = 'active'
+          )
+        `,
+        markers
+      )
+    );
+  }
+  if (!outcome.active) {
     oidcPolicyTouchCache.delete(policyId);
   } else if (shouldTouch) {
     recordOidcPolicyTouch(policyId, now);
   }
-  return {
-    active,
-    dpopConsumed: row?.dpop_consumed === true,
-    assertionConsumed: row?.assertion_consumed === true,
-  };
+  return outcome;
 }

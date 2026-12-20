@@ -445,7 +445,19 @@ export async function mintForTrustPolicies(params: {
   }
 
   const { dpopProof, assertionReplay } = params;
-  const jtiUse = assertionReplay ? await assertionReplay(matchedPayload) : undefined;
+  let jtiUse: JtiUse | undefined;
+  if (assertionReplay) {
+    const resolved: unknown = await assertionReplay(matchedPayload);
+    if (resolved === null || typeof resolved !== 'object') {
+      return {
+        ok: false,
+        status: authFailure.status,
+        error: authFailure.error,
+        description: 'the client assertion replay marker is unavailable',
+      };
+    }
+    jtiUse = resolved as JtiUse;
+  }
   const replay = await touchOidcPolicyAndConsumeReplay(store, matchedPolicy.id, {
     lastUsedAt: matchedPolicy.lastUsedAt,
     dpopProof,
@@ -467,7 +479,7 @@ export async function mintForTrustPolicies(params: {
       description: 'the DPoP proof was used before',
     };
   }
-  if (jtiUse && !replay.assertionConsumed) {
+  if (assertionReplay && !replay.assertionConsumed) {
     return {
       ok: false,
       status: 401,

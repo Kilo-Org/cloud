@@ -26,11 +26,12 @@ import {
   createTopUpCheckoutSession,
   mergeServiceFeeCommercialMetadata,
   prepareTopUpCheckoutFee,
-  resolveFixedUsdPriceUnitAmount,
+  resolveFixedUsdPriceDetails,
   type CheckoutSessionCreateFn,
   type CheckoutSessionLike,
   type ServiceFeeCheckoutDependencies,
   type TopUpPriceReader,
+  type resolveFixedUsdPriceUnitAmount,
 } from '@kilocode/web-shared/lib/service-fees/checkout';
 import { createServiceFeeStores } from '@kilocode/web-shared/lib/service-fees/drizzle-store';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
@@ -1237,18 +1238,33 @@ export async function createPersonalKiloPassCheckoutSession(params: {
     ...createDefaultPersonalKiloPassCheckoutDependencies(stripe),
     ...params.deps,
   };
-  const retrievePrice = deps.retrievePriceUnitAmount ?? resolveFixedUsdPriceUnitAmount;
-  const principalMinor = await retrievePrice({
-    stripe: requireTopUpPriceReader(deps.stripe),
-    priceId: params.priceId,
-  });
+  const priceReader = requireTopUpPriceReader(deps.stripe);
+  let principalMinor: number;
+  let priceTaxBehavior: Stripe.Price.TaxBehavior | null | undefined;
+  if (deps.retrievePriceUnitAmount) {
+    principalMinor = await deps.retrievePriceUnitAmount({
+      stripe: priceReader,
+      priceId: params.priceId,
+    });
+  } else {
+    const priceDetails = await resolveFixedUsdPriceDetails({
+      stripe: priceReader,
+      priceId: params.priceId,
+    });
+    principalMinor = priceDetails.unitAmount;
+    priceTaxBehavior = priceDetails.taxBehavior;
+  }
 
   const prepared = await prepareTopUpCheckoutFee({
     flow: PERSONAL_KILO_PASS_CHECKOUT_FLOW,
     principalMinor,
     kiloUserId: params.kiloUserId,
     stripeCustomerId: params.stripeCustomerId,
-    taxPrincipal: { kind: 'price', priceId: params.priceId },
+    taxPrincipal: {
+      kind: 'price',
+      priceId: params.priceId,
+      ...(priceTaxBehavior !== undefined ? { taxBehavior: priceTaxBehavior } : {}),
+    },
     deps,
   });
 

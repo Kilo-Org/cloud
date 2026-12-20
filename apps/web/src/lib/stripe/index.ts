@@ -152,12 +152,13 @@ import {
   isKiloOwnedAutoTopUpInvoice,
   mergeServiceFeeCommercialMetadata,
   prepareTopUpCheckoutFee,
-  resolveFixedUsdPriceUnitAmount,
+  resolveFixedUsdPriceDetails,
   settleTrustedAutoTopUpInvoice,
   settleTrustedTopUpCharge,
   type ServiceFeeCheckoutDependencies,
 } from '@kilocode/web-shared/lib/service-fees/checkout';
 import type { ServiceFeeAssessmentStore } from '@kilocode/web-shared/lib/service-fees/assessments';
+import type { ServiceFeeTaxPrincipal } from '@kilocode/web-shared/lib/service-fees/tax';
 import { createServiceFeeStores } from '@kilocode/web-shared/lib/service-fees/drizzle-store';
 import { handleKiloPassInvoiceCreated } from '@/lib/service-fees/invoice-created';
 import { getEffectiveOrganizationServiceFeeExemption } from '@kilocode/web-shared/lib/service-fees/organization-exemptions';
@@ -2308,12 +2309,23 @@ export async function getStripeTopUpCheckoutUrl(
   const feeDeps = createStripeTopUpFeeDeps(client);
   const paidCreditTerms = getPaidCreditTerms('stripe');
   const defaultPriceId = amount ? null : getEnvVariable('STRIPE_TOP_UP_PRICE_ID');
-  const principalMinor = amount
-    ? Math.round(amount * 100)
-    : await resolveFixedUsdPriceUnitAmount({
-        stripe: client,
-        priceId: defaultPriceId as string,
-      });
+  let principalMinor: number;
+  let taxPrincipal: ServiceFeeTaxPrincipal;
+  if (amount) {
+    principalMinor = Math.round(amount * 100);
+    taxPrincipal = { kind: 'inline' };
+  } else {
+    const priceDetails = await resolveFixedUsdPriceDetails({
+      stripe: client,
+      priceId: defaultPriceId as string,
+    });
+    principalMinor = priceDetails.unitAmount;
+    taxPrincipal = {
+      kind: 'price',
+      priceId: defaultPriceId as string,
+      taxBehavior: priceDetails.taxBehavior,
+    };
+  }
   const principalLine = amount
     ? {
         price_data: {
@@ -2346,7 +2358,7 @@ export async function getStripeTopUpCheckoutUrl(
     kiloUserId,
     organizationId: organizationId ?? undefined,
     stripeCustomerId: stripeCustomerId ?? undefined,
-    taxPrincipal: defaultPriceId ? { kind: 'price', priceId: defaultPriceId } : { kind: 'inline' },
+    taxPrincipal,
     deps: feeDeps,
   });
 

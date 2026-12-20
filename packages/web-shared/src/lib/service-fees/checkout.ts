@@ -193,10 +193,15 @@ export function checkoutFeeDecisionDisagreesWithSessionCreated(params: {
   return false;
 }
 
-export async function resolveFixedUsdPriceUnitAmount(params: {
+export type FixedUsdPriceDetails = {
+  unitAmount: number;
+  taxBehavior: Stripe.Price.TaxBehavior | null;
+};
+
+export async function resolveFixedUsdPriceDetails(params: {
   stripe: TopUpPriceReader;
   priceId: string;
-}): Promise<number> {
+}): Promise<FixedUsdPriceDetails> {
   const price = await params.stripe.prices.retrieve(params.priceId);
   if (price.currency !== SERVICE_FEE_SUPPORTED_CURRENCY) {
     throw new Error(`top-up price ${params.priceId} must be usd, received ${price.currency}`);
@@ -207,7 +212,15 @@ export async function resolveFixedUsdPriceUnitAmount(params: {
   if (price.unit_amount <= 0) {
     throw new Error(`top-up price ${params.priceId} unit_amount must be positive`);
   }
-  return price.unit_amount;
+  return { unitAmount: price.unit_amount, taxBehavior: price.tax_behavior ?? null };
+}
+
+export async function resolveFixedUsdPriceUnitAmount(params: {
+  stripe: TopUpPriceReader;
+  priceId: string;
+}): Promise<number> {
+  const details = await resolveFixedUsdPriceDetails(params);
+  return details.unitAmount;
 }
 
 export function buildTopUpServiceFeeCheckoutLineItem(params: {

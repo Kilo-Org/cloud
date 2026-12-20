@@ -5848,6 +5848,7 @@ describe('kiloPassRouter', () => {
 
       expect(result).toEqual({ url: 'https://stripe.example.test/checkout' });
       expect(stripeMock.prices.retrieve).toHaveBeenCalledWith('price_test_kilo_pass');
+      expect(stripeMock.prices.retrieve).toHaveBeenCalledTimes(1);
       expect(stripeMock.checkout.sessions.create).toHaveBeenCalledWith(
         expect.objectContaining({
           mode: 'subscription',

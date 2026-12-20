@@ -2,6 +2,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { logger } from '../logger.js';
 import { isValidPreviewPort } from '../preview/host.js';
 import { readPreviewParentMarkers } from '../preview/socket-auth.js';
+import { gateResponseBody, utsSocketGate } from '../preview/websocket-bridge.js';
 import { getSandboxControlStub } from '../sandbox-control/stub.js';
 import {
   PREVIEW_MARKER_ALLOCATION_HEADER,
@@ -470,6 +471,7 @@ export class PreviewTunnel extends DurableObject<Env> {
   private async proxyHttp(request: Request, target: OpenTarget): Promise<Response> {
     const expiryHeader = request.headers.get(PREVIEW_MARKER_EXPIRES_HEADER);
     const expiresAtMs = expiryHeader === null ? undefined : Number(expiryHeader);
+    const parent = readPreviewParentMarkers(request.headers);
     if (
       expiresAtMs !== undefined &&
       (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= Date.now())
@@ -513,7 +515,26 @@ export class PreviewTunnel extends DurableObject<Env> {
       release = null;
       stream.startHeadBackstop(this.limits.headBackstopMs);
       const head = await stream.headResult();
-      if (head.ok) return head.response;
+      if (head.ok) {
+        const body: ReadableStream<Uint8Array> | null = head.response.body;
+        if (body === null || (expiresAtMs === undefined && parent === null)) {
+          return head.response;
+        }
+        return new Response(
+          gateResponseBody(body, {
+            expiresAtMs,
+            ...(parent === null
+              ? {}
+              : {
+                  gate: utsSocketGate({
+                    record: parent,
+                    check: record => this.checkUtsRecord(record),
+                  }),
+                }),
+          }),
+          { status: head.response.status, headers: head.response.headers }
+        );
+      }
       if (expired()) return new Response('Preview session expired', { status: 401 });
       return previewTunnelFailureResponse(head.failure);
     } finally {

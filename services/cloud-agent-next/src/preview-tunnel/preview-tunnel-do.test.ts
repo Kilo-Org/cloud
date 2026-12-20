@@ -599,6 +599,58 @@ describe('PreviewTunnel open preparation', () => {
     expect(tunnel.readyState).toBe(1);
   });
 
+  it('cancels an active HTTP stream when the parent session is revoked', async () => {
+    vi.useFakeTimers();
+    utsSpies.check.mockResolvedValue('revoked');
+    const { instance, tunnel } = setup();
+    const headers = new Headers({
+      'x-kilo-preview-port': '3000',
+      'x-kilo-preview-allocation': 'alloc_test',
+      [PREVIEW_MARKER_EXPIRES_HEADER]: String(Date.now() + 100_000),
+    });
+    setPreviewParentMarkers(headers, {
+      sub: 'user_1',
+      sid: UTS_SID_ONE,
+      issuedAt: Math.floor(Date.now() / 1000),
+    });
+    const pending = instance.fetch(new Request('https://preview.test/api', { headers }));
+    await flushMicrotasks();
+    const stream = openStreamId(tunnel);
+
+    await instance.webSocketMessage(
+      tunnel as unknown as WebSocket,
+      encodePreviewTunnelFrame({
+        type: 'head',
+        stream,
+        head: { status: 200, headers: [['content-type', 'text/event-stream']] },
+      }).buffer as ArrayBuffer
+    );
+    const response = await pending;
+    expect(response.status).toBe(200);
+    const reader = response.body!.getReader();
+    await instance.webSocketMessage(
+      tunnel as unknown as WebSocket,
+      encodePreviewTunnelFrame({
+        type: 'data',
+        stream,
+        bytes: new TextEncoder().encode('a'),
+      }).buffer as ArrayBuffer
+    );
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe('a');
+    expect(utsSpies.check).not.toHaveBeenCalled();
+
+    const next = reader.read();
+    const rejection = expect(next).rejects.toThrow('Session revoked');
+    await vi.advanceTimersByTimeAsync(UTS_SOCKET_RECHECK_INTERVAL_MS);
+    await rejection;
+    expect(utsSpies.check).toHaveBeenCalledTimes(1);
+    const sent = tunnel.sent.slice(1).map(frame => decodeWrapperTunnelFrame(frame as Uint8Array));
+    expect(sent).toContainEqual({
+      ok: true,
+      frame: { type: 'reset', stream, code: 'cancelled' },
+    });
+  });
+
   it('reports request_too_large before an invalid open payload', async () => {
     const { instance, tunnel } = setup();
     const request = new Request('https://preview.test/', {

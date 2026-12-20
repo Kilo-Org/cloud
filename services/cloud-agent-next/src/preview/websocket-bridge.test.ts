@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { bridgeSockets, previewSocketGate, relaySockets } from './websocket-bridge.js';
+import {
+  bridgeSockets,
+  gateResponseBody,
+  previewSocketGate,
+  relaySockets,
+} from './websocket-bridge.js';
 import {
   UTS_SOCKET_MAX_UNCHECKED_MS,
   UTS_SOCKET_RECHECK_INTERVAL_MS,
@@ -299,6 +304,233 @@ describe('previewSocketGate', () => {
       expect(browser.sent).toEqual([]);
       expect(browser.closes).toEqual([{ code: 1013, reason: 'Session revalidation required' }]);
       expect(check).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('gateResponseBody', () => {
+  it('errors and cancels an idle stream when the session expires', async () => {
+    vi.useFakeTimers();
+    try {
+      const cancel = vi.fn();
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('first'));
+        },
+        cancel,
+      });
+      const gated = gateResponseBody(body, { expiresAtMs: Date.now() + 1_000 });
+      const reader = gated.getReader();
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe('first');
+
+      const next = reader.read();
+      const rejection = expect(next).rejects.toThrow('Preview session expired');
+      await vi.advanceTimersByTimeAsync(1_000);
+      await rejection;
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('rejects a chunk when the gate allows only after the deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const cancel = vi.fn();
+      const deadline = Date.now() + 1_000;
+      let resolveCheck!: (result: { action: 'allow' }) => void;
+      const check = vi.fn(
+        () =>
+          new Promise<{ action: 'allow' }>(resolve => {
+            resolveCheck = resolve;
+          })
+      );
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('late'));
+        },
+        cancel,
+      });
+      const gated = gateResponseBody(body, {
+        expiresAtMs: deadline,
+        gate: { intervalMs: 60_000, check },
+      });
+      const reader = gated.getReader();
+      const read = reader.read();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(check).toHaveBeenCalledTimes(1);
+
+      vi.setSystemTime(deadline);
+      resolveCheck({ action: 'allow' });
+      await expect(read).rejects.toThrow('Preview session expired');
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves no timers when the first pull arrives after expiry', async () => {
+    vi.useFakeTimers();
+    try {
+      const cancel = vi.fn();
+      const check = vi.fn(async () => ({ action: 'allow' as const }));
+      const gated = gateResponseBody(
+        new ReadableStream<Uint8Array>({ pull: () => new Promise(() => {}), cancel }),
+        {
+          expiresAtMs: Date.now() + 1_000,
+          gate: { intervalMs: 60_000, check },
+        }
+      );
+      const reader = gated.getReader();
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      await expect(reader.read()).rejects.toThrow('Preview session expired');
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(check).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears timers and closes when upstream ends between downstream reads', async () => {
+    vi.useFakeTimers();
+    try {
+      let upstream!: ReadableStreamDefaultController<Uint8Array>;
+      const gate = { intervalMs: 60_000, check: vi.fn(async () => ({ action: 'allow' as const })) };
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          upstream = controller;
+          controller.enqueue(new TextEncoder().encode('first'));
+        },
+      });
+      const gated = gateResponseBody(body, { expiresAtMs: Date.now() + 1_000, gate });
+      const reader = gated.getReader();
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe('first');
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+      upstream.close();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(61_000);
+      await expect(reader.read()).resolves.toMatchObject({ done: true });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves an upstream error between downstream reads', async () => {
+    vi.useFakeTimers();
+    try {
+      let upstream!: ReadableStreamDefaultController<Uint8Array>;
+      const gate = { intervalMs: 60_000, check: vi.fn(async () => ({ action: 'allow' as const })) };
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          upstream = controller;
+          controller.enqueue(new TextEncoder().encode('first'));
+        },
+      });
+      const gated = gateResponseBody(body, { expiresAtMs: Date.now() + 1_000, gate });
+      const reader = gated.getReader();
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe('first');
+
+      upstream.error(new Error('upstream failed'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(61_000);
+      await expect(reader.read()).rejects.toThrow('upstream failed');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('delivers a final chunk awaiting authorization before closing', async () => {
+    vi.useFakeTimers();
+    try {
+      let resolveCheck!: (result: { action: 'allow' }) => void;
+      const check = vi.fn(
+        () =>
+          new Promise<{ action: 'allow' }>(resolve => {
+            resolveCheck = resolve;
+          })
+      );
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('final'));
+          controller.close();
+        },
+      });
+      const gated = gateResponseBody(body, { gate: { intervalMs: 60_000, check } });
+      const reader = gated.getReader();
+      const first = reader.read();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(check).toHaveBeenCalledTimes(1);
+
+      resolveCheck({ action: 'allow' });
+      await expect(first).resolves.toMatchObject({ done: false });
+      await expect(reader.read()).resolves.toMatchObject({ done: true });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('errors the stream before emitting a chunk once the gate closes', async () => {
+    const cancel = vi.fn();
+    const check = vi.fn().mockResolvedValueOnce({ action: 'allow' }).mockResolvedValueOnce({
+      action: 'close',
+      closeCode: 1008,
+      reason: 'Preview session revoked',
+    });
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('first'));
+        controller.enqueue(new TextEncoder().encode('second'));
+      },
+      cancel,
+    });
+    const gated = gateResponseBody(body, { gate: { intervalMs: 60_000, check } });
+    const reader = gated.getReader();
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe('first');
+    await expect(reader.read()).rejects.toThrow('Preview session revoked');
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears timers on EOF and after downstream cancellation', async () => {
+    vi.useFakeTimers();
+    try {
+      const gate = { intervalMs: 60_000, check: vi.fn(async () => ({ action: 'allow' as const })) };
+      const completed = gateResponseBody(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('done'));
+            controller.close();
+          },
+        }),
+        { expiresAtMs: Date.now() + 60_000, gate }
+      );
+      const completedReader = completed.getReader();
+      expect(new TextDecoder().decode((await completedReader.read()).value)).toBe('done');
+      await expect(completedReader.read()).resolves.toMatchObject({ done: true });
+      expect(vi.getTimerCount()).toBe(0);
+
+      const pending = gateResponseBody(
+        new ReadableStream<Uint8Array>({ pull: () => new Promise(() => {}) }),
+        { expiresAtMs: Date.now() + 60_000, gate }
+      );
+      const pendingReader = pending.getReader();
+      const read = pendingReader.read();
+      await vi.advanceTimersByTimeAsync(0);
+      await pendingReader.cancel('stop');
+      await expect(read).resolves.toMatchObject({ done: true });
+      expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();
     }

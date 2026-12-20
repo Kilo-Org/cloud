@@ -1,11 +1,13 @@
 import { describe, test, expect, afterEach } from '@jest/globals';
 
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import {
   kilo_pass_subscriptions,
   kilo_pass_pause_events,
+  kilo_pass_store_purchases,
   kilocode_users,
 } from '@kilocode/db/schema';
+import { eq, sql } from 'drizzle-orm';
 import { KiloPassCadence, KiloPassPaymentProvider } from './enums';
 import { KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 
@@ -24,10 +26,29 @@ function stripeSubscriptionFields(prefix: string): {
   };
 }
 
+async function waitForKiloPassStateLockWaiter(): Promise<void> {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const { rows } = await db.execute<{ blocked: number }>(sql`
+      SELECT count(*)::int AS blocked
+      FROM pg_stat_activity
+      WHERE datname = current_database()
+        AND pid <> pg_backend_pid()
+        AND state = 'active'
+        AND wait_event_type = 'Lock'
+        AND query ILIKE '%kilo_pass_subscriptions%'
+    `);
+    if ((rows[0]?.blocked ?? 0) > 0) return;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  throw new Error('expected the Kilo Pass state read to wait on the subscription row lock');
+}
+
 describe('getKiloPassStateForUser', () => {
   afterEach(async () => {
     // eslint-disable-next-line drizzle/enforce-delete-with-where
     await db.delete(kilo_pass_pause_events);
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(kilo_pass_store_purchases);
     // eslint-disable-next-line drizzle/enforce-delete-with-where
     await db.delete(kilo_pass_subscriptions);
     // eslint-disable-next-line drizzle/enforce-delete-with-where
@@ -305,5 +326,380 @@ describe('getKiloPassStateForUser', () => {
         resumesAt: null,
       })
     );
+  });
+
+  test('returns paused with null resumesAt for an indefinite open pause event', async () => {
+    const user = await insertTestUser();
+    const stripeSubId = `test-stripe-sub-indefinite-${crypto.randomUUID()}`;
+
+    const [sub] = await db
+      .insert(kilo_pass_subscriptions)
+      .values({
+        kilo_user_id: user.id,
+        provider_subscription_id: stripeSubId,
+        stripe_subscription_id: stripeSubId,
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+        cancel_at_period_end: false,
+        started_at: '2025-06-01T00:00:00.000Z',
+        ended_at: null,
+        current_streak_months: 3,
+        next_yearly_issue_at: null,
+      })
+      .returning({ id: kilo_pass_subscriptions.id });
+
+    await db.insert(kilo_pass_pause_events).values({
+      kilo_pass_subscription_id: sub!.id,
+      paused_at: '2025-09-01T00:00:00.000Z',
+      resumes_at: null,
+    });
+
+    const state = await getKiloPassStateForUser(db, user.id);
+    expect(state).toEqual(
+      expect.objectContaining({
+        status: 'paused',
+        resumesAt: null,
+      })
+    );
+  });
+
+  test('locks subscription rows when forUpdate is requested with an open pause event', async () => {
+    const user = await insertTestUser();
+    const stripeSubId = `test-stripe-sub-for-update-${crypto.randomUUID()}`;
+
+    const [sub] = await db
+      .insert(kilo_pass_subscriptions)
+      .values({
+        kilo_user_id: user.id,
+        provider_subscription_id: stripeSubId,
+        stripe_subscription_id: stripeSubId,
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+        cancel_at_period_end: false,
+        started_at: '2025-06-01T00:00:00.000Z',
+        ended_at: null,
+        current_streak_months: 3,
+        next_yearly_issue_at: null,
+      })
+      .returning({ id: kilo_pass_subscriptions.id });
+
+    await db.insert(kilo_pass_pause_events).values({
+      kilo_pass_subscription_id: sub!.id,
+      paused_at: '2025-09-01T00:00:00.000Z',
+      resumes_at: '2025-10-01T00:00:00.000Z',
+    });
+
+    const state = await getKiloPassStateForUser(db, user.id, { forUpdate: true });
+    expect(state).toEqual(
+      expect.objectContaining({
+        status: 'paused',
+        resumesAt: '2025-10-01T00:00:00.000Z',
+      })
+    );
+  });
+
+  test('reads pause events committed while forUpdate waits on the subscription row lock', async () => {
+    const user = await insertTestUser();
+    const stripeSubId = `test-stripe-sub-concurrent-${crypto.randomUUID()}`;
+
+    const [sub] = await db
+      .insert(kilo_pass_subscriptions)
+      .values({
+        kilo_user_id: user.id,
+        provider_subscription_id: stripeSubId,
+        stripe_subscription_id: stripeSubId,
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+        cancel_at_period_end: false,
+        started_at: '2025-06-01T00:00:00.000Z',
+        ended_at: null,
+        current_streak_months: 3,
+        next_yearly_issue_at: null,
+      })
+      .returning({ id: kilo_pass_subscriptions.id });
+
+    const holderLocked = Promise.withResolvers<void>();
+    const releaseHolder = Promise.withResolvers<void>();
+    const holder = db.transaction(async tx => {
+      await tx
+        .select({ id: kilo_pass_subscriptions.id })
+        .from(kilo_pass_subscriptions)
+        .where(eq(kilo_pass_subscriptions.id, sub!.id))
+        .for('update');
+      holderLocked.resolve();
+      await releaseHolder.promise;
+      await tx.insert(kilo_pass_pause_events).values({
+        kilo_pass_subscription_id: sub!.id,
+        paused_at: '2025-09-01T00:00:00.000Z',
+        resumes_at: '2025-10-01T00:00:00.000Z',
+      });
+    });
+
+    let pending: Promise<Awaited<ReturnType<typeof getKiloPassStateForUser>>> | undefined;
+    try {
+      await holderLocked.promise;
+      const inFlight = db.transaction(tx =>
+        getKiloPassStateForUser(tx, user.id, { forUpdate: true })
+      );
+      pending = inFlight;
+      await waitForKiloPassStateLockWaiter();
+      releaseHolder.resolve();
+      await holder;
+
+      await expect(inFlight).resolves.toEqual(
+        expect.objectContaining({
+          status: 'paused',
+          resumesAt: '2025-10-01T00:00:00.000Z',
+        })
+      );
+    } finally {
+      releaseHolder.resolve();
+      await holder.catch(() => undefined);
+      await pending?.catch(() => undefined);
+    }
+  });
+
+  test('derives canceled from the latest expired store purchase', async () => {
+    const user = await insertTestUser();
+    const providerSubscriptionId = `test-app-store-expired-${crypto.randomUUID()}`;
+
+    const [sub] = await db
+      .insert(kilo_pass_subscriptions)
+      .values({
+        kilo_user_id: user.id,
+        payment_provider: KiloPassPaymentProvider.AppStore,
+        provider_subscription_id: providerSubscriptionId,
+        stripe_subscription_id: null,
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+        cancel_at_period_end: true,
+        started_at: '2025-06-01T00:00:00.000Z',
+        ended_at: null,
+        current_streak_months: 1,
+        next_yearly_issue_at: null,
+      })
+      .returning({ id: kilo_pass_subscriptions.id });
+
+    await db.insert(kilo_pass_store_purchases).values([
+      {
+        kilo_pass_subscription_id: sub!.id,
+        kilo_user_id: user.id,
+        payment_provider: KiloPassPaymentProvider.AppStore,
+        product_id: 'kilo_pass_tier_19_monthly',
+        provider_subscription_id: providerSubscriptionId,
+        provider_transaction_id: `test-store-tx-old-${crypto.randomUUID()}`,
+        environment: 'sandbox',
+        purchased_at: '2025-01-01T00:00:00.000Z',
+        expires_at: '2999-01-01T00:00:00.000Z',
+      },
+      {
+        kilo_pass_subscription_id: sub!.id,
+        kilo_user_id: user.id,
+        payment_provider: KiloPassPaymentProvider.AppStore,
+        product_id: 'kilo_pass_tier_19_monthly',
+        provider_subscription_id: providerSubscriptionId,
+        provider_transaction_id: `test-store-tx-latest-${crypto.randomUUID()}`,
+        environment: 'sandbox',
+        purchased_at: '2025-08-01T00:00:00.000Z',
+        expires_at: '2025-09-01T00:00:00.000Z',
+      },
+    ]);
+
+    const state = await getKiloPassStateForUser(db, user.id);
+    expect(state).toEqual(
+      expect.objectContaining({
+        status: 'canceled',
+        cancelAtPeriodEnd: false,
+        endedAt: '2025-09-01T00:00:00.000Z',
+        resumesAt: null,
+      })
+    );
+  });
+
+  test('keeps standard projection when the latest store purchase has not expired', async () => {
+    const user = await insertTestUser();
+    const providerSubscriptionId = `test-app-store-active-${crypto.randomUUID()}`;
+
+    const [sub] = await db
+      .insert(kilo_pass_subscriptions)
+      .values({
+        kilo_user_id: user.id,
+        payment_provider: KiloPassPaymentProvider.AppStore,
+        provider_subscription_id: providerSubscriptionId,
+        stripe_subscription_id: null,
+        tier: KiloPassTier.Tier49,
+        cadence: KiloPassCadence.Yearly,
+        status: 'active',
+        cancel_at_period_end: false,
+        started_at: '2025-06-01T00:00:00.000Z',
+        ended_at: null,
+        current_streak_months: 2,
+        next_yearly_issue_at: null,
+      })
+      .returning({ id: kilo_pass_subscriptions.id });
+
+    await db.insert(kilo_pass_store_purchases).values({
+      kilo_pass_subscription_id: sub!.id,
+      kilo_user_id: user.id,
+      payment_provider: KiloPassPaymentProvider.AppStore,
+      product_id: 'kilo_pass_tier_49_yearly',
+      provider_subscription_id: providerSubscriptionId,
+      provider_transaction_id: `test-store-tx-active-${crypto.randomUUID()}`,
+      environment: 'sandbox',
+      purchased_at: '2025-08-01T00:00:00.000Z',
+      expires_at: '2999-01-01T00:00:00.000Z',
+    });
+
+    const state = await getKiloPassStateForUser(db, user.id);
+    expect(state).toEqual(
+      expect.objectContaining({
+        status: 'active',
+        cancelAtPeriodEnd: false,
+        endedAt: null,
+        resumesAt: null,
+        tier: KiloPassTier.Tier49,
+      })
+    );
+  });
+
+  describe('structural query assertions', () => {
+    function stateRow(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+      return {
+        subscriptionId: 'sub-1',
+        stripeSubscriptionId: 'stripe-sub-1',
+        paymentProvider: KiloPassPaymentProvider.Stripe,
+        providerSubscriptionId: 'stripe-sub-1',
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+        cancelAtPeriodEnd: false,
+        currentStreakMonths: 1,
+        nextYearlyIssueAt: null,
+        startedAt: '2025-01-01T00:00:00.000Z',
+        endedAt: null,
+        createdAt: '2025-01-01T00:00:00.000Z',
+        openPauseEventId: null,
+        openPauseResumesAt: null,
+        latestStorePurchaseExpiresAt: null,
+        ...overrides,
+      };
+    }
+
+    function recordingDb(row: Record<string, unknown>): {
+      db: DrizzleConnection;
+      state: {
+        statements: {
+          joins: number;
+          forCalls: { lock: unknown; options: unknown }[];
+        }[];
+      };
+    } {
+      const state = {
+        statements: [] as {
+          joins: number;
+          forCalls: { lock: unknown; options: unknown }[];
+        }[],
+      };
+      const select = () => {
+        let joins = 0;
+        const forCalls: { lock: unknown; options: unknown }[] = [];
+        const query: Record<string, unknown> = {};
+        query.from = () => query;
+        query.leftJoin = () => {
+          joins += 1;
+          return query;
+        };
+        query.leftJoinLateral = () => {
+          joins += 1;
+          return query;
+        };
+        query.where = () => query;
+        query.orderBy = () => query;
+        query.limit = () => query;
+        query.as = () => ({});
+        query.for = (lock: unknown, options: unknown) => {
+          forCalls.push({ lock, options });
+          return query;
+        };
+        query.then = (
+          onFulfilled: (value: unknown) => unknown,
+          onRejected?: (reason: unknown) => unknown
+        ) => {
+          state.statements.push({ joins, forCalls: [...forCalls] });
+          return Promise.resolve([row]).then(onFulfilled, onRejected);
+        };
+        return query;
+      };
+      return { db: { select } as unknown as DrizzleConnection, state };
+    }
+
+    test('executes a single joined statement and resolves an indefinite pause from the joined row', async () => {
+      const { db: fakeDb, state } = recordingDb(
+        stateRow({
+          openPauseEventId: 'pause-1',
+          openPauseResumesAt: null,
+        })
+      );
+
+      const result = await getKiloPassStateForUser(fakeDb, 'user-1');
+
+      expect(result).toEqual(
+        expect.objectContaining({
+          status: 'paused',
+          resumesAt: null,
+        })
+      );
+      expect(state.statements).toEqual([{ joins: 2, forCalls: [] }]);
+    });
+
+    test('executes a single joined statement for an expired store-managed subscription', async () => {
+      const expiresAt = '2025-02-01T00:00:00.000Z';
+      const { db: fakeDb, state } = recordingDb(
+        stateRow({
+          paymentProvider: KiloPassPaymentProvider.AppStore,
+          stripeSubscriptionId: null,
+          providerSubscriptionId: 'store-sub-1',
+          latestStorePurchaseExpiresAt: expiresAt,
+        })
+      );
+
+      const result = await getKiloPassStateForUser(fakeDb, 'user-1');
+
+      expect(result).toEqual(
+        expect.objectContaining({
+          status: 'canceled',
+          cancelAtPeriodEnd: false,
+          endedAt: expiresAt,
+          resumesAt: null,
+        })
+      );
+      expect(state.statements).toEqual([{ joins: 2, forCalls: [] }]);
+    });
+
+    test('locks subscription rows before reading joined dependent tables', async () => {
+      const { db: fakeDb, state } = recordingDb(
+        stateRow({
+          openPauseEventId: 'pause-1',
+          openPauseResumesAt: '2025-10-01T00:00:00.000Z',
+        })
+      );
+
+      const result = await getKiloPassStateForUser(fakeDb, 'user-1', { forUpdate: true });
+
+      expect(result).toEqual(
+        expect.objectContaining({
+          status: 'paused',
+          resumesAt: '2025-10-01T00:00:00.000Z',
+        })
+      );
+      expect(state.statements).toEqual([
+        { joins: 0, forCalls: [{ lock: 'update', options: undefined }] },
+        { joins: 2, forCalls: [] },
+      ]);
+    });
   });
 });

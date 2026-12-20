@@ -1,10 +1,14 @@
 import 'server-only';
 
-import { kilo_pass_store_purchases, kilo_pass_subscriptions } from '@kilocode/db/schema';
+import {
+  kilo_pass_pause_events,
+  kilo_pass_store_purchases,
+  kilo_pass_subscriptions,
+} from '@kilocode/db/schema';
 import type { StripeSubscriptionStatus } from '@kilocode/db/schema-types';
 
 import type { DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, isNull, ne, sql } from 'drizzle-orm';
 import {
   type KiloPassPaymentProvider,
   KiloPassPaymentProvider as KiloPassPaymentProviderValue,
@@ -13,7 +17,6 @@ import {
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
 import { dayjs } from '@kilocode/web-shared/lib/kilo-pass/dayjs';
-import { getOpenPauseEvent } from '@kilocode/web-shared/lib/kilo-pass/pause-events';
 import { pickKiloPassSubscriptionForProjection } from '@kilocode/worker-utils/kilo-pass-bonus-projection';
 
 export type KiloPassSubscriptionState = {
@@ -37,6 +40,29 @@ export type KiloPassSubscriptionState = {
 type KiloPassSubscriptionRowForState = Omit<KiloPassSubscriptionState, 'endedAt' | 'resumesAt'> & {
   endedAt: string | null;
   createdAt: string;
+};
+
+/** The subscription columns selected for both the locking and joined reads. */
+const subscriptionStateSelection = {
+  subscriptionId: kilo_pass_subscriptions.id,
+  stripeSubscriptionId: kilo_pass_subscriptions.stripe_subscription_id,
+  paymentProvider: kilo_pass_subscriptions.payment_provider,
+  providerSubscriptionId: kilo_pass_subscriptions.provider_subscription_id,
+  tier: kilo_pass_subscriptions.tier,
+  cadence: kilo_pass_subscriptions.cadence,
+  status: kilo_pass_subscriptions.status,
+  cancelAtPeriodEnd: kilo_pass_subscriptions.cancel_at_period_end,
+  currentStreakMonths: kilo_pass_subscriptions.current_streak_months,
+  nextYearlyIssueAt: kilo_pass_subscriptions.next_yearly_issue_at,
+  startedAt: kilo_pass_subscriptions.started_at,
+  endedAt: kilo_pass_subscriptions.ended_at,
+  createdAt: kilo_pass_subscriptions.created_at,
+};
+
+type KiloPassSubscriptionRowWithDetails = KiloPassSubscriptionRowForState & {
+  openPauseEventId: string | null;
+  openPauseResumesAt: string | null;
+  latestStorePurchaseExpiresAt: string | null;
 };
 
 function toKiloPassSubscriptionState(
@@ -88,73 +114,129 @@ function isExpiredAtOrBeforeNow(expiresAt: string | null, nowIso: string): boole
   return expiresAtMillis !== null && nowMillis !== null && expiresAtMillis <= nowMillis;
 }
 
-export async function getKiloPassStateForUser(
-  db: DrizzleConnection,
-  kiloUserId: string,
-  options: { forUpdate?: boolean } = {}
-): Promise<KiloPassSubscriptionState | null> {
-  const subscriptionQuery = db
+function selectSubscriptionsWithDetails(db: DrizzleConnection) {
+  // One open pause event per subscription is enforced by
+  // UQ_kilo_pass_pause_events_one_open_per_sub, and the lateral keeps one store
+  // purchase per subscription, so the joins never multiply subscription rows.
+  const latestStorePurchase = db
     .select({
-      subscriptionId: kilo_pass_subscriptions.id,
-      stripeSubscriptionId: kilo_pass_subscriptions.stripe_subscription_id,
-      paymentProvider: kilo_pass_subscriptions.payment_provider,
-      providerSubscriptionId: kilo_pass_subscriptions.provider_subscription_id,
-      tier: kilo_pass_subscriptions.tier,
-      cadence: kilo_pass_subscriptions.cadence,
-      status: kilo_pass_subscriptions.status,
-      cancelAtPeriodEnd: kilo_pass_subscriptions.cancel_at_period_end,
-      currentStreakMonths: kilo_pass_subscriptions.current_streak_months,
-      nextYearlyIssueAt: kilo_pass_subscriptions.next_yearly_issue_at,
-      startedAt: kilo_pass_subscriptions.started_at,
-      endedAt: kilo_pass_subscriptions.ended_at,
-      createdAt: kilo_pass_subscriptions.created_at,
+      expires_at: kilo_pass_store_purchases.expires_at,
+    })
+    .from(kilo_pass_store_purchases)
+    .where(
+      and(
+        eq(kilo_pass_store_purchases.kilo_pass_subscription_id, kilo_pass_subscriptions.id),
+        eq(kilo_pass_store_purchases.payment_provider, kilo_pass_subscriptions.payment_provider),
+        ne(kilo_pass_subscriptions.payment_provider, KiloPassPaymentProviderValue.Stripe)
+      )
+    )
+    .orderBy(desc(kilo_pass_store_purchases.purchased_at))
+    .limit(1)
+    .as('latest_store_purchase');
+
+  return db
+    .select({
+      ...subscriptionStateSelection,
+      openPauseEventId: kilo_pass_pause_events.id,
+      openPauseResumesAt: kilo_pass_pause_events.resumes_at,
+      latestStorePurchaseExpiresAt: latestStorePurchase.expires_at,
     })
     .from(kilo_pass_subscriptions)
-    .where(eq(kilo_pass_subscriptions.kilo_user_id, kiloUserId));
-  const subscriptions = options.forUpdate
-    ? await subscriptionQuery.for('update')
-    : await subscriptionQuery;
+    .leftJoin(
+      kilo_pass_pause_events,
+      and(
+        eq(kilo_pass_pause_events.kilo_pass_subscription_id, kilo_pass_subscriptions.id),
+        isNull(kilo_pass_pause_events.resumed_at)
+      )
+    )
+    .leftJoinLateral(latestStorePurchase, sql`true`);
+}
 
-  const selected = pickKiloPassSubscriptionForProjection(subscriptions);
-  if (!selected) return null;
-
+function projectKiloPassSubscriptionState(
+  selected: KiloPassSubscriptionRowWithDetails
+): KiloPassSubscriptionState {
   if (isStoreManagedProvider(selected.paymentProvider)) {
-    const latestStorePurchase = await db.query.kilo_pass_store_purchases.findFirst({
-      where: and(
-        eq(kilo_pass_store_purchases.kilo_pass_subscription_id, selected.subscriptionId),
-        eq(kilo_pass_store_purchases.payment_provider, selected.paymentProvider)
-      ),
-      orderBy: desc(kilo_pass_store_purchases.purchased_at),
-    });
     const nowIso = dayjs().utc().toISOString();
+    const expiresAt = selected.latestStorePurchaseExpiresAt;
 
     // Store subscriptions are historical: notifications no longer change their
     // rows, so derive canceled from the last recorded expiry without writing.
-    if (isExpiredAtOrBeforeNow(latestStorePurchase?.expires_at ?? null, nowIso)) {
+    if (isExpiredAtOrBeforeNow(expiresAt, nowIso)) {
       return toKiloPassSubscriptionState(selected, {
         status: 'canceled',
         cancelAtPeriodEnd: false,
         // A store pass ends when its last recorded purchase expires, so that
         // expiry is the date the pass ended.
-        endedAt: normalizeTimestampToIso(latestStorePurchase?.expires_at ?? null) ?? undefined,
+        endedAt: normalizeTimestampToIso(expiresAt) ?? undefined,
         resumesAt: null,
       });
     }
   }
 
-  // Check for an open pause event. Stripe keeps status 'active' when pause_collection
-  // is first set (the status changes to 'paused' only at the next billing cycle), so we
-  // derive the paused state from the pause event table rather than the DB status.
-  const openPause = isStripeSubscriptionEnded(selected.status)
-    ? null
-    : await getOpenPauseEvent(db, { kiloPassSubscriptionId: selected.subscriptionId });
-  const isPaused = openPause != null;
+  // Stripe keeps status 'active' when pause_collection is first set (the status
+  // changes to 'paused' only at the next billing cycle), so derive the paused
+  // state from the open pause event rather than the DB status. Ended
+  // subscriptions ignore open pause events and keep their terminal status.
+  const hasOpenPause =
+    !isStripeSubscriptionEnded(selected.status) && selected.openPauseEventId != null;
   const resumesAt =
-    isPaused && openPause.resumes_at ? normalizeTimestampToIso(openPause.resumes_at) : null;
+    hasOpenPause && selected.openPauseResumesAt
+      ? normalizeTimestampToIso(selected.openPauseResumesAt)
+      : null;
 
   return toKiloPassSubscriptionState(selected, {
-    status: isPaused ? 'paused' : selected.status,
+    status: hasOpenPause ? 'paused' : selected.status,
     cancelAtPeriodEnd: selected.cancelAtPeriodEnd,
     resumesAt,
   });
+}
+
+export async function getKiloPassStateForUser(
+  db: DrizzleConnection,
+  kiloUserId: string,
+  options: { forUpdate?: boolean } = {}
+): Promise<KiloPassSubscriptionState | null> {
+  let selected: KiloPassSubscriptionRowWithDetails;
+
+  if (options.forUpdate) {
+    // Lock the subscription rows without joining dependent tables. Under READ
+    // COMMITTED a single FOR UPDATE statement keeps its pre-lock snapshot for
+    // outer-joined tables while it waits on a concurrent writer, hiding pause
+    // events and store purchases that writer committed. Read them in the
+    // statement after the lock.
+    const lockedSubscriptions = await db
+      .select(subscriptionStateSelection)
+      .from(kilo_pass_subscriptions)
+      .where(eq(kilo_pass_subscriptions.kilo_user_id, kiloUserId))
+      .for('update');
+    const locked = pickKiloPassSubscriptionForProjection(lockedSubscriptions);
+    if (!locked) return null;
+
+    // Ended Stripe subscriptions ignore open pause events and have no store
+    // purchases, so the locked row is all the projection needs.
+    if (
+      !isStoreManagedProvider(locked.paymentProvider) &&
+      isStripeSubscriptionEnded(locked.status)
+    ) {
+      return toKiloPassSubscriptionState(locked, {
+        status: locked.status,
+        cancelAtPeriodEnd: locked.cancelAtPeriodEnd,
+        resumesAt: null,
+      });
+    }
+
+    const [lockedWithDetails] = await selectSubscriptionsWithDetails(db)
+      .where(eq(kilo_pass_subscriptions.id, locked.subscriptionId))
+      .limit(1);
+    selected = lockedWithDetails;
+  } else {
+    const subscriptions = await selectSubscriptionsWithDetails(db).where(
+      eq(kilo_pass_subscriptions.kilo_user_id, kiloUserId)
+    );
+    const nonLocked = pickKiloPassSubscriptionForProjection(subscriptions);
+    if (!nonLocked) return null;
+    selected = nonLocked;
+  }
+
+  return projectKiloPassSubscriptionState(selected);
 }

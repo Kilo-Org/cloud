@@ -2,6 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { evaluateAlerts } from '../src/alerting/evaluate';
 import { NATIVE_CONTAINER_APP } from '../src/alerting/container-allocations';
 import { MONITORED_QUEUE_ID } from '../src/alerting/queue-backlog';
+import {
+  DEAD_LETTER_QUEUE_NAME,
+  DEAD_LETTER_QUEUE_NAMES,
+  ENKRYPT_DEAD_LETTER_QUEUE_NAME,
+} from '../src/alerting/dead-letter-queue';
 import type { AlertingConfig } from '../src/alerting/config-store';
 import type { TtfbAlertingConfig } from '../src/alerting/ttfb-config-store';
 import { stsBundle } from './sts-bundle-fixture';
@@ -14,6 +19,16 @@ const TICKET_WEBHOOK = 'https://hooks.slack.com/ticket';
 const USAGE_QUEUE_ID = 'a'.repeat(32);
 const DEAD_LETTER_ID = 'd'.repeat(32);
 const ENKRYPT_DEAD_LETTER_ID = 'e'.repeat(32);
+const DEAD_LETTER_IDS = new Map(
+  DEAD_LETTER_QUEUE_NAMES.map((name, index) => [
+    name,
+    name === DEAD_LETTER_QUEUE_NAME
+      ? DEAD_LETTER_ID
+      : name === ENKRYPT_DEAD_LETTER_QUEUE_NAME
+        ? ENKRYPT_DEAD_LETTER_ID
+        : (index + 1).toString(16).padStart(32, '0'),
+  ])
+);
 
 type SampleMode =
   | 'above'
@@ -290,9 +305,16 @@ function makeFetch(state: {
     if (url.includes('/queues?name=usage-ingest-enkrypt-dlq-eu&page=1')) {
       return queueLookup(url, 'usage-ingest-enkrypt-dlq-eu', ENKRYPT_DEAD_LETTER_ID);
     }
+    const dlqLookup = /\/queues\?name=([^&]+)&page=1$/.exec(url);
+    if (dlqLookup) {
+      const queueName = decodeURIComponent(dlqLookup[1]);
+      const queueId = DEAD_LETTER_IDS.get(queueName);
+      if (queueId) return queueLookup(url, queueName, queueId);
+    }
     if (
-      url.includes(`/queues/${DEAD_LETTER_ID}/metrics`) ||
-      url.includes(`/queues/${ENKRYPT_DEAD_LETTER_ID}/metrics`)
+      [...DEAD_LETTER_IDS.values()].some(queueId =>
+        url.includes(`/queues/${queueId}/metrics`)
+      )
     ) {
       return Response.json({
         success: true,

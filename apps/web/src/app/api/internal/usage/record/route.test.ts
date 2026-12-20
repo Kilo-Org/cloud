@@ -237,6 +237,36 @@ describe('usage writer post-commit Bouncer delivery', () => {
     ).toHaveLength(0);
   });
 
+  test('a database connection outage answers 503 without retrying or delivering', async () => {
+    const payload = await fixture();
+    const transaction = jest
+      .spyOn(db, 'transaction')
+      .mockRejectedValue(
+        Object.assign(new Error('terminating connection due to administrator command'), {
+          code: '57P01',
+        })
+      );
+    const findExisting = jest.spyOn(db, 'select');
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    const response = await POST(
+      new NextRequest('http://localhost/api/internal/usage/record', {
+        method: 'POST',
+        headers: { 'x-internal-api-key': internalApiSecret },
+        body: JSON.stringify(payload),
+      })
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('retry-after')).toBe('30');
+    await expect(response.json()).resolves.toEqual({ error: 'TEMPORARILY_UNAVAILABLE' });
+    expect(transaction).toHaveBeenCalledTimes(1);
+    // The redelivery lookup would hit the same unavailable database.
+    expect(findExisting).not.toHaveBeenCalled();
+    expect(deliver).not.toHaveBeenCalled();
+    expect(await outboxRow(payload)).toBeUndefined();
+  });
+
   test('usage without a Bouncer outbox event performs no delivery', async () => {
     const payload = { ...(await fixture()), bouncer_usage_event: null };
     expect(await write(payload)).toMatchObject({ status: 'recorded' });

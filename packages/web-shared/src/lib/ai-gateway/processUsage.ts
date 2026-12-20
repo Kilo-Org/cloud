@@ -20,6 +20,7 @@ import { after } from 'next/server';
 import { enqueueUsage, type UsageEnqueueOutcome } from './usage-publisher';
 import {
   describeDatabaseError,
+  isDependencyUnavailableError,
   isUsageRowConflict,
   observeUsageRecordCompletion,
   type UsageRecordObservationContext,
@@ -631,14 +632,21 @@ async function saveUsageRelatedData(
     if (outcome.kind === 'ok') return outcome.result;
   }
 
-  return saveUsageRelatedDataLocally(
-    coreUsageFields,
-    metadataFields,
-    prior_microdollar_usage,
-    posthog_distinct_id,
-    bouncer_usage_event,
-    { entrypoint: 'gateway', writer_caller: 'unknown' }
-  );
+  try {
+    return await saveUsageRelatedDataLocally(
+      coreUsageFields,
+      metadataFields,
+      prior_microdollar_usage,
+      posthog_distinct_id,
+      bouncer_usage_event,
+      { entrypoint: 'gateway', writer_caller: 'unknown' }
+    );
+  } catch (error) {
+    // Gateway accounting keeps its existing best-effort null outcome; the HTTP
+    // writer endpoint surfaces the dependency failure as a retryable 503.
+    if (isDependencyUnavailableError(error)) return null;
+    throw error;
+  }
 }
 
 /**
@@ -666,7 +674,8 @@ export async function saveUsageRelatedDataLocally(
         coreUsageFields,
         metadataFields,
         bouncer_usage_event,
-        prior_microdollar_usage
+        prior_microdollar_usage,
+        { throwOnDependencyUnavailable: true }
       );
       if (!inserted) return null;
       if (posthog_distinct_id && !inserted.wasRedelivery) {
@@ -1053,7 +1062,8 @@ export async function insertUsageRecord(
   coreUsageFields: CoreUsage,
   metadataFields: UsageMetaData,
   bouncerUsageEvent: BouncerUsageEventEnqueue | null = null,
-  priorMicrodollarUsage: number | null = null
+  priorMicrodollarUsage: number | null = null,
+  options: { throwOnDependencyUnavailable?: boolean } = {}
 ): Promise<UsageRecordWriteOutcome | null> {
   try {
     const result = await startSpan(
@@ -1078,7 +1088,13 @@ export async function insertUsageRecord(
             // retrying — `id` is fixed for the delivery — so stop immediately and
             // let the outer handler recover the committed row's identity. Retrying
             // it burned three attempts and rebuilt the statement each time.
-            if (attempt >= 2 || isUsageRowConflict(error)) throw error;
+            if (
+              attempt >= 2 ||
+              isUsageRowConflict(error) ||
+              isDependencyUnavailableError(error)
+            ) {
+              throw error;
+            }
             // Never log the raw error: its message is the interpolated statement,
             // roughly 30KB including the client IP and user agent.
             warnExceptInTest('insertUsageRecord concurrency failure', {
@@ -1104,16 +1120,22 @@ export async function insertUsageRecord(
       isFirstUsage: result.inserted.isFirstUsage,
     };
   } catch (error) {
-    // The lookup itself is best-effort: it must never mask the original failure,
-    // and it throws for a malformed `id`, which is a genuine failed write.
-    const alreadyRecorded = await findAlreadyRecordedUsage(coreUsageFields).catch(() => null);
-    if (alreadyRecorded) {
-      // Not an exception: this is the designed outcome of a redelivered write.
-      warnExceptInTest('insertUsageRecord received a redelivery of an already-recorded usage id', {
-        source: 'insertUsageRecord',
-        usageId: coreUsageFields.id,
-      });
-      return alreadyRecorded;
+    const dependencyUnavailable = isDependencyUnavailableError(error);
+    if (!dependencyUnavailable) {
+      // The lookup itself is best-effort: it must never mask the original failure,
+      // and it throws for a malformed `id`, which is a genuine failed write.
+      const alreadyRecorded = await findAlreadyRecordedUsage(coreUsageFields).catch(() => null);
+      if (alreadyRecorded) {
+        // Not an exception: this is the designed outcome of a redelivered write.
+        warnExceptInTest(
+          'insertUsageRecord received a redelivery of an already-recorded usage id',
+          {
+            source: 'insertUsageRecord',
+            usageId: coreUsageFields.id,
+          }
+        );
+        return alreadyRecorded;
+      }
     }
     // Report the redacted description rather than `error`, whose message carries
     // the interpolated statement and its parameters. Only the original stack's
@@ -1134,6 +1156,7 @@ export async function insertUsageRecord(
       },
       extra: { sourceRecordId: coreUsageFields.id, databaseError: described },
     });
+    if (dependencyUnavailable && options.throwOnDependencyUnavailable) throw error;
     return null;
   }
 }

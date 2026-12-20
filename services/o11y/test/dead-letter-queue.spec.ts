@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEAD_LETTER_QUEUE_NAME,
+  DEAD_LETTER_QUEUE_NAMES,
   DEAD_LETTER_QUEUE_SEVERITY,
   ENKRYPT_DEAD_LETTER_QUEUE_NAME,
 } from '../src/alerting/dead-letter-queue';
@@ -64,6 +65,21 @@ describe('dead-letter queue config', () => {
 
   it('also watches the production DLQ of the dedicated Enkrypt queue', () => {
     expect(ENKRYPT_DEAD_LETTER_QUEUE_NAME).toBe('usage-ingest-enkrypt-dlq-eu');
+  });
+
+  it('watches every production DLQ, including the global hedge DLQ and other services', () => {
+    expect(new Set(DEAD_LETTER_QUEUE_NAMES).size).toBe(DEAD_LETTER_QUEUE_NAMES.length);
+    expect(DEAD_LETTER_QUEUE_NAMES).toEqual(
+      expect.arrayContaining([
+        DEAD_LETTER_QUEUE_NAME,
+        ENKRYPT_DEAD_LETTER_QUEUE_NAME,
+        'usage-ingest-processing-dlq',
+        'session-ingest-dlq',
+        'kiloclaw-billing-lifecycle-dlq',
+        'security-sync-jobs-dlq',
+        'notifications-receipts-dlq',
+      ])
+    );
   });
 });
 

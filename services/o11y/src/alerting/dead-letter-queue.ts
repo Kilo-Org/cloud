@@ -9,4 +9,32 @@ export const DEAD_LETTER_QUEUE_NAME = 'usage-ingest-processing-dlq-eu';
 /** Production DLQ of the dedicated Enkrypt and Exa fallback queue, watched the same way. */
 export const ENKRYPT_DEAD_LETTER_QUEUE_NAME = 'usage-ingest-enkrypt-dlq-eu';
 
+// Every production `dead_letter_queue` declared at the top level of each service's
+// wrangler.jsonc. Staging, dev and test queues are excluded. The inventory test fails when this
+// list and the wrangler configs drift.
+export const DEAD_LETTER_QUEUE_NAMES: readonly string[] = [
+  DEAD_LETTER_QUEUE_NAME,
+  ENKRYPT_DEAD_LETTER_QUEUE_NAME,
+  'usage-ingest-processing-dlq',
+  'session-ingest-dlq',
+  'kiloclaw-billing-lifecycle-dlq',
+  'kiloclaw-snapshot-restore-dlq',
+  'kiloclaw-inbound-email-dlq',
+  'notifications-receipts-dlq',
+  'user-data-export-dlq',
+  'cloud-agent-next-report-queue-dlq',
+  'auto-routing-benchmark-dlq',
+  'security-sync-jobs-dlq',
+  'security-dismiss-jobs-dlq',
+  'security-auto-analysis-owner-dlq',
+  'security-auto-analysis-callback-dlq',
+  'security-manual-analysis-command-dlq',
+  'security-remediation-attempt-dlq',
+  'security-remediation-command-dlq',
+  'security-remediation-callback-dlq',
+  'kilo-audit-dlq',
+  'kilo-audit-uts-dlq',
+  'kilo-audit-internal-read-proxy-dlq',
+];
+
 export const DEAD_LETTER_QUEUE_SEVERITY: AlertSeverity = 'ticket';

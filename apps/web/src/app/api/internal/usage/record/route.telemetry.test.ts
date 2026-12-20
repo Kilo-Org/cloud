@@ -166,6 +166,37 @@ describe('usage writer telemetry caller context', () => {
     await expect(POST(request('queue'))).rejects.toBe(error);
   });
 
+  it.each([
+    [
+      'SecretUnavailableError',
+      Object.assign(new Error('synthetic secret outage'), { name: 'SecretUnavailableError' }),
+    ],
+    [
+      'a query error wrapping SecretUnavailableError',
+      new Error('synthetic query failure', {
+        cause: Object.assign(new Error('synthetic secret outage'), {
+          name: 'SecretUnavailableError',
+        }),
+      }),
+    ],
+    [
+      'a PostgreSQL connection failure',
+      Object.assign(new Error('synthetic connection failure'), { code: '08006' }),
+    ],
+    [
+      'a Node connection refusal',
+      Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+    ],
+  ])('returns retryable 503 instead of 200 not_recorded for %s', async (_label, error) => {
+    persist.mockRejectedValue(error);
+    const response = await POST(request('queue'));
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('retry-after')).toBe('30');
+    await expect(response.json()).resolves.toEqual({ error: 'TEMPORARILY_UNAVAILABLE' });
+    expect(persist).toHaveBeenCalledTimes(1);
+  });
+
   it('samples pool waiting during a slow write, not only at its endpoints', async () => {
     jest.useFakeTimers();
     try {

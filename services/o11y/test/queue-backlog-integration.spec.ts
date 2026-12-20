@@ -4,6 +4,7 @@ import { evaluateAlerts } from '../src/alerting/evaluate';
 import { NATIVE_CONTAINER_APP } from '../src/alerting/container-allocations';
 import {
   DEAD_LETTER_QUEUE_NAME,
+  DEAD_LETTER_QUEUE_NAMES,
   ENKRYPT_DEAD_LETTER_QUEUE_NAME,
 } from '../src/alerting/dead-letter-queue';
 import { stsBundle } from './sts-bundle-fixture';
@@ -12,8 +13,23 @@ const USAGE_ID = 'a'.repeat(32);
 const USAGE_NAME = 'usage-ingest-processing-eu';
 
 const DLQ_ID = 'd'.repeat(32);
+const ENKRYPT_DLQ_ID = 'e'.repeat(32);
+const DLQ_IDS = new Map(
+  DEAD_LETTER_QUEUE_NAMES.map((name, index) => [
+    name,
+    name === DEAD_LETTER_QUEUE_NAME
+      ? DLQ_ID
+      : name === ENKRYPT_DEAD_LETTER_QUEUE_NAME
+        ? ENKRYPT_DLQ_ID
+        : (index + 1).toString(16).padStart(32, '0'),
+  ])
+);
 
-function deadLetterQueueResponse(url: string, backlogCount: number): Response | undefined {
+function deadLetterQueueResponse(
+  url: string,
+  backlogs: Record<string, number> = {},
+  unavailable: ReadonlySet<string> = new Set()
+): Response | undefined {
   if (url.includes(`/queues?name=${USAGE_NAME}&page=1`)) {
     return Response.json({
       success: true,
@@ -27,39 +43,29 @@ function deadLetterQueueResponse(url: string, backlogCount: number): Response | 
       result: { backlog_count: 0, backlog_bytes: 0, oldest_message_timestamp_ms: 0 },
     });
   }
-  if (url.includes(`/queues?name=${DEAD_LETTER_QUEUE_NAME}&page=1`)) {
+  const lookup = /\/queues\?name=([^&]+)&page=1$/.exec(url);
+  if (lookup) {
+    const queueName = decodeURIComponent(lookup[1]);
+    if (!DEAD_LETTER_QUEUE_NAMES.includes(queueName)) return undefined;
+    if (unavailable.has(queueName)) return new Response(null, { status: 404 });
     return Response.json({
       success: true,
-      result: [{ queue_name: DEAD_LETTER_QUEUE_NAME, queue_id: DLQ_ID }],
+      result: [{ queue_name: queueName, queue_id: DLQ_IDS.get(queueName) }],
       result_info: { total_pages: 1 },
     });
   }
-  if (url.includes(`/queues/${DLQ_ID}/metrics`)) {
-    return Response.json({
-      success: true,
-      result: { backlog_count: backlogCount, backlog_bytes: 0, oldest_message_timestamp_ms: 0 },
-    });
-  }
-  return undefined;
-}
-
-const ENKRYPT_DLQ_ID = 'e'.repeat(32);
-
-function enkryptDeadLetterQueueResponse(url: string, backlogCount: number): Response | undefined {
-  if (url.includes(`/queues?name=${ENKRYPT_DEAD_LETTER_QUEUE_NAME}&page=1`)) {
-    return Response.json({
-      success: true,
-      result: [{ queue_name: ENKRYPT_DEAD_LETTER_QUEUE_NAME, queue_id: ENKRYPT_DLQ_ID }],
-      result_info: { total_pages: 1 },
-    });
-  }
-  if (url.includes(`/queues/${ENKRYPT_DLQ_ID}/metrics`)) {
-    return Response.json({
-      success: true,
-      result: { backlog_count: backlogCount, backlog_bytes: 0, oldest_message_timestamp_ms: 0 },
-    });
-  }
-  return undefined;
+  const metricsMatch = /\/queues\/([a-f0-9]{32})\/metrics$/.exec(url);
+  if (!metricsMatch) return undefined;
+  const queueName = DEAD_LETTER_QUEUE_NAMES.find(name => DLQ_IDS.get(name) === metricsMatch[1]);
+  if (!queueName) return undefined;
+  return Response.json({
+    success: true,
+    result: {
+      backlog_count: backlogs[queueName] ?? 0,
+      backlog_bytes: 0,
+      oldest_message_timestamp_ms: 0,
+    },
+  });
 }
 
 function makeKv() {
@@ -127,8 +133,7 @@ describe('evaluateAlerts infrastructure isolation', () => {
             },
           });
         }
-        const deadLetterQueue =
-          deadLetterQueueResponse(url, 0) ?? enkryptDeadLetterQueueResponse(url, 0);
+        const deadLetterQueue = deadLetterQueueResponse(url);
         if (deadLetterQueue) return deadLetterQueue;
         if (url === 'https://hooks.slack.com/page') {
           slackMessages.push(JSON.parse(String(init?.body)));
@@ -184,14 +189,15 @@ describe('evaluateAlerts dead-letter queue', () => {
             result: { backlog_count: 50_000, backlog_bytes: 1, oldest_message_timestamp_ms: 0 },
           });
         }
-        if (deadLetterQueue === 'messages') {
-          const response = deadLetterQueueResponse(url, 4);
-          if (response) return response;
-        }
-        if (enkryptBacklog !== undefined) {
-          const response = enkryptDeadLetterQueueResponse(url, enkryptBacklog);
-          if (response) return response;
-        }
+        const backlogs: Record<string, number> = {};
+        if (deadLetterQueue === 'messages') backlogs[DEAD_LETTER_QUEUE_NAME] = 4;
+        if (enkryptBacklog !== undefined) backlogs[ENKRYPT_DEAD_LETTER_QUEUE_NAME] = enkryptBacklog;
+        const response = deadLetterQueueResponse(
+          url,
+          backlogs,
+          deadLetterQueue === 'unavailable' ? new Set([DEAD_LETTER_QUEUE_NAME]) : undefined
+        );
+        if (response) return response;
         if (url.startsWith('https://hooks.slack.com/')) {
           slackMessages.push({ webhook: url, body: JSON.parse(String(init?.body)) });
           return new Response(null, { status: 200 });
@@ -248,8 +254,12 @@ describe('evaluateAlerts dead-letter queue', () => {
       () => expect.fail('expected a failure'),
       (caught: unknown) => caught
     );
-    expect(String((error as Error).message)).toContain('- dead_letter_queue evaluation');
-    expect(String((error as Error).message)).not.toContain('enkrypt_dead_letter_queue evaluation');
+    expect(String((error as Error).message)).toContain(
+      `- dead_letter_queue evaluation (${DEAD_LETTER_QUEUE_NAME})`
+    );
+    expect(String((error as Error).message)).not.toContain(
+      `dead_letter_queue evaluation (${ENKRYPT_DEAD_LETTER_QUEUE_NAME})`
+    );
     const deadLetter = slackMessages.filter(message =>
       JSON.stringify(message.body).includes('Dead-Letter Queue Alert')
     );

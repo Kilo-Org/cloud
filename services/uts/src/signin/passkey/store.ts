@@ -32,6 +32,7 @@ import type {
   AssertionRead,
   ChallengeInput,
   ChallengeResult,
+  PasskeyDescriptor,
   PasskeySignal,
   PasskeyUse,
   PasskeyUser,
@@ -105,6 +106,7 @@ export async function liveBrowserSession(
       selectedSsoActivation: b.selectedSsoActivation,
       recent: sql<boolean>`${b.authTime} > now() - interval '10 minutes' and ${b.authTime} <= now()`,
       refresh: sessionRefresh,
+      hasHandle: sql<boolean>`${b.handleHash} is not null`,
     })
     .from(b)
     .innerJoin(accounts, eq(accounts.id, b.accountId))
@@ -117,6 +119,8 @@ export async function liveBrowserSession(
   if (session && !sessionSsoLive(session, sessionSso)) return undefined;
   return session;
 }
+
+export type LiveBrowserSession = NonNullable<Awaited<ReturnType<typeof liveBrowserSession>>>;
 
 export async function auditSessionGateRefusal(
   tx: UtsDb,
@@ -164,7 +168,7 @@ function usableChallenge(
 
 async function insertChallenge(
   tx: UtsDb,
-  input: ChallengeInput,
+  input: Pick<ChallengeInput, 'ceremony' | 'challengeHash' | 'rpId'>,
   accountId: string | null,
   sessionId: string | null,
   userHandle: Uint8Array | null
@@ -206,6 +210,57 @@ async function insertChallenge(
   `);
 }
 
+export type StepUpChallengeResult =
+  | { outcome: 'created'; registration: null; passkeys: PasskeyDescriptor[] }
+  | { outcome: 'no_passkey'; recent: boolean; sso: boolean; email: string | null }
+  | { outcome: 'hardware_passkey_required' };
+
+export async function createStepUpChallengeForSession(
+  tx: UtsDb,
+  live: LiveBrowserSession,
+  input: Pick<ChallengeInput, 'challengeHash' | 'rpId' | 'deviceBoundOnly'>
+): Promise<StepUpChallengeResult> {
+  await touchLiveSession(tx, live);
+  const credentials = await tx
+    .select({
+      credentialId: p.credentialId,
+      transports: p.transports,
+      backupEligible: p.backupEligible,
+      rpId: p.rpId,
+      userHandle: p.userHandle,
+    })
+    .from(p)
+    .where(eq(p.accountId, live.accountId))
+    .orderBy(p.addedAt);
+  const passkeys = credentials
+    .filter(key => key.rpId === input.rpId)
+    .map(({ credentialId, transports, backupEligible }) => ({
+      credentialId,
+      transports,
+      backupEligible,
+    }));
+  if (passkeys.length === 0) {
+    return {
+      outcome: 'no_passkey',
+      recent: live.recent,
+      sso: live.ssoConnectionId !== null,
+      email: live.email,
+    };
+  }
+  // Under the hardware rule only a device-bound passkey may answer, and an account holding
+  // none gets no challenge, so a refused step-up never supersedes the session's pending one.
+  const allowed = input.deviceBoundOnly === true ? passkeys.filter(deviceBound) : passkeys;
+  if (allowed.length === 0) return { outcome: 'hardware_passkey_required' };
+  await insertChallenge(
+    tx,
+    { ceremony: 'step_up', challengeHash: input.challengeHash, rpId: input.rpId },
+    live.accountId,
+    live.id,
+    null
+  );
+  return { outcome: 'created', registration: null, passkeys: allowed };
+}
+
 export async function createChallenge(
   tx: UtsDb,
   input: ChallengeInput,
@@ -222,6 +277,7 @@ export async function createChallenge(
   // before any challenge is issued, and only a match renews the session.
   if (input.expectedSessionId !== undefined && live.id !== input.expectedSessionId)
     return { outcome: 'session_mismatch' };
+  if (input.ceremony === 'step_up') return createStepUpChallengeForSession(tx, live, input);
   await touchLiveSession(tx, live);
   if (input.ceremony === 'registration' && live.importedAt !== null)
     return { outcome: 'account_managed_by_web' };
@@ -243,22 +299,6 @@ export async function createChallenge(
       transports,
       backupEligible,
     }));
-  if (input.ceremony === 'step_up') {
-    if (passkeys.length === 0) {
-      return {
-        outcome: 'no_passkey',
-        recent: live.recent,
-        sso: live.ssoConnectionId !== null,
-        email: live.email,
-      };
-    }
-    // Under the hardware rule only a device-bound passkey may answer, and an account holding
-    // none gets no challenge, so a refused step-up never supersedes the session's pending one.
-    const allowed = input.deviceBoundOnly === true ? passkeys.filter(deviceBound) : passkeys;
-    if (allowed.length === 0) return { outcome: 'hardware_passkey_required' };
-    await insertChallenge(tx, input, live.accountId, live.id, null);
-    return { outcome: 'created', registration: null, passkeys: allowed };
-  }
   if (credentials.length >= 20) return { outcome: 'limit_reached' };
   // No gate pass, no challenge: this early check avoids starting WebAuthn when no open
   // `passkey_add` pass exists. A registration challenge issued without one would let the browser

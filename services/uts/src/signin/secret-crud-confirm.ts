@@ -326,30 +326,18 @@ export async function handleSecretCrudConfirmStart(
   const { rpId } = deps.config.relyingParty;
   const challenge = await newChallenge();
   try {
-    const created = await deps.signIn(async store => {
-      const confirmation = await store.createSecretCrudConfirmation({
+    const created = await deps.signIn(store =>
+      store.createSecretCrudConfirmation({
         sessionTokenHash,
         action: canonical.decision === 'approve' ? 'secret_crud_approve' : 'secret_crud_reject',
         requestId: body.requestId,
         nonce: body.nonce,
         target: `${canonical.folder}/${canonical.key}`,
         challengeHash: challenge.hash,
-      });
-      if (confirmation.outcome !== 'created') {
-        return { outcome: confirmation.outcome, passkeys: [] } as const;
-      }
-      const challengeResult = await store.createChallenge({
-        ceremony: 'step_up',
-        challengeHash: challenge.hash,
         rpId,
-        sessionTokenHash,
-        newUserHandle: null,
         ...stepUpPasskeyFilter(deps.config),
-      });
-      return challengeResult.outcome === 'created'
-        ? ({ outcome: 'created', passkeys: challengeResult.passkeys } as const)
-        : ({ outcome: challengeResult.outcome, passkeys: [] } as const);
-    });
+      })
+    );
     if (created.outcome !== 'created') return jsonResponse({ error: created.outcome }, 400);
     const { generateAuthenticationOptions } = await import('@simplewebauthn/server');
     const options = await generateAuthenticationOptions({

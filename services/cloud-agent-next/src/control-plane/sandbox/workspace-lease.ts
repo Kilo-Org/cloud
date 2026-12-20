@@ -4,10 +4,11 @@ import { DEADLINE_MS } from '../../sandbox-control/deadlines.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import type { ProviderAdapter } from '../../sandbox-control/provider.js';
 import { FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS } from '../../shared/control-plane-timers.js';
-import type {
-  admitWorkspaceCompute,
-  RecordedWorkspaceBillingAdmission,
-} from '../../v1/admission.js';
+import {
+  workspaceBillingAdmissionSchema,
+  type WorkspaceBillingAdmissionRecord,
+} from '../../shared/recorded-billing-admission.js';
+import type { admitWorkspaceCompute } from '../../v1/admission.js';
 import type { AllocationState } from './allocation.js';
 import type { Platform } from './platform.js';
 import {
@@ -32,9 +33,7 @@ type WorkspaceProviderLease = {
 };
 
 /** The fresh meter admission recorded for one workspace allocation's admitted interval. */
-export type WorkspaceBillingAdmission = RecordedWorkspaceBillingAdmission & {
-  allocationId: string;
-};
+export type WorkspaceBillingAdmission = WorkspaceBillingAdmissionRecord;
 
 type BillingGenerationRead =
   | { kind: 'generation'; generation: string }
@@ -82,16 +81,10 @@ export function createWorkspaceLeaseState(
     /** The admitted billing interval recorded for this allocation, if any. */
     readBillingAdmission(allocationId: string | null): WorkspaceBillingAdmission | undefined {
       if (allocationId === null) return undefined;
-      const stored = kv.get<WorkspaceBillingAdmission>(WORKSPACE_BILLING_ADMISSION_KEY);
-      if (
-        stored?.allocationId !== allocationId ||
-        stored.admitted !== true ||
-        typeof stored.billingGeneration !== 'string' ||
-        stored.billingGeneration.length === 0
-      ) {
-        return undefined;
-      }
-      return stored;
+      const stored = kv.get(WORKSPACE_BILLING_ADMISSION_KEY);
+      const parsed = workspaceBillingAdmissionSchema.safeParse(stored);
+      if (!parsed.success || parsed.data.allocationId !== allocationId) return undefined;
+      return parsed.data;
     },
     /** Records a fresh admission; a new allocation id replaces the previous record. */
     recordBillingAdmission(admission: WorkspaceBillingAdmission): void {

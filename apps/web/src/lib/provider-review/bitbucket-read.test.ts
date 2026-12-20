@@ -550,6 +550,33 @@ describe('getPullRequest', () => {
     expect(error.kind).toBe('retryable');
     expect(error.message).toBe('Bitbucket returned an unexpected error.');
   });
+
+  it('refuses a same-origin 302 that changes the endpoint of a direct API request', async () => {
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const pathname = new URL(full).pathname;
+      if (pathname.endsWith('/pullrequests/12/diffstat')) {
+        return jsonResponse({ ...diffstatPage1, next: null });
+      }
+      if (pathname.endsWith('/pullrequests/12')) {
+        return new Response(null, {
+          status: 302,
+          headers: {
+            location:
+              'https://api.bitbucket.org/2.0/repositories/acme/repo/pullrequests/12/comments',
+          },
+        });
+      }
+      return jsonResponse({ pagelen: 50, values: [], next: null });
+    });
+
+    const error = await captureRejection(getPullRequest(ORG_OWNER, 'acme', 'repo', 12));
+
+    expect(error.kind).toBe('retryable');
+  });
 });
 
 describe('listChangedFiles — pagination', () => {
@@ -628,6 +655,100 @@ describe('listChangedFiles — pagination', () => {
 
     expect(result.files).toHaveLength(1);
     expect(result.nextCursor).toBeNull();
+  });
+
+  it('ignores forged, tampered, expired, wrong-kind, and foreign-caller page cursors', async () => {
+    const page1 = await listChangedFiles(ORG_OWNER, 'acme', 'repo', 12);
+    const signed = page1.nextCursor ?? '';
+    const [encodedPayload, signature] = signed.split('.');
+    const payload = JSON.parse(Buffer.from(encodedPayload, 'base64url').toString('utf8')) as Record<
+      string,
+      unknown
+    >;
+    const tampered = `${encodedPayload}.${signature.endsWith('A') ? 'B' : 'A'}`;
+    const wrongKind = await createSignedToken({ ...payload, kind: 'bitbucket-inbox-cursor' });
+    const foreignScope = await createSignedToken({ ...payload, scope: 'foreign-scope' });
+    const expiredEncoded = Buffer.from(
+      JSON.stringify({
+        ...payload,
+        iat: Math.floor(Date.now() / 1000) - 2 * 60 * 60,
+        nonce: 'expired-nonce',
+      })
+    ).toString('base64url');
+    const expiredSignature = crypto
+      .createHmac('sha256', getEnvVariable('NEXTAUTH_SECRET'))
+      .update(expiredEncoded)
+      .digest('base64url');
+    const expired = `${expiredEncoded}.${expiredSignature}`;
+
+    const expectRestartsAtPageOne = async (cursor: string, owner: typeof ORG_OWNER = ORG_OWNER) => {
+      fetchMock.mockClear();
+      await listChangedFiles(owner, 'acme', 'repo', 12, cursor);
+      const diffstatCalls = fetchMock.mock.calls
+        .map(call => new URL(String(call[0])))
+        .filter(url => url.pathname.endsWith('/pullrequests/12/diffstat'));
+      expect(diffstatCalls).toHaveLength(1);
+      expect(diffstatCalls[0].searchParams.get('page')).toBeNull();
+    };
+
+    await expectRestartsAtPageOne(encodedPayload);
+    await expectRestartsAtPageOne(tampered);
+    await expectRestartsAtPageOne(expired);
+    await expectRestartsAtPageOne(wrongKind);
+    await expectRestartsAtPageOne(foreignScope);
+    await expectRestartsAtPageOne(signed, {
+      type: 'organization',
+      organizationId: ORG_OWNER.organizationId,
+      userId: 'user_2',
+    });
+  });
+
+  it.each([
+    'https://api.bitbucket.org/2.0/repositories/acme/repo/pullrequests/12/comments',
+    'https://api.bitbucket.org/2.0/repositories/acme/other/pullrequests/12/diffstat?page=2',
+    'https://api.bitbucket.org/2.0/repositories/acme/repo/pullrequests/12/diffstat/%2e%2e/comments',
+    'https://api.bitbucket.org/2.0/repositories/acme/repo/pullrequests/12/diffstat/%252e%252e/comments',
+    'https://api.bitbucket.org/2.0/repositories/acme/repo/pullrequests/12/diffstat/spec%2fextra',
+    'https://api.bitbucket.org/2.0/repositories/acme/repo/pullrequests/12/diffstat/spec%00',
+  ])('ends pagination on an out-of-scope provider next link %s', async next => {
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      if (new URL(full).pathname.endsWith('/pullrequests/12/diffstat')) {
+        return jsonResponse({ pagelen: 1, values: [], next });
+      }
+      return jsonResponse({ pagelen: 50, values: [], next: null });
+    });
+
+    const result = await listChangedFiles(ORG_OWNER, 'acme', 'repo', 12);
+
+    expect(result.nextCursor).toBeNull();
+  });
+
+  it.each([
+    'https://api.bitbucket.org/2.0/repositories/acme/repo/pullrequests/12/comments',
+    'https://api.bitbucket.org/2.0/repositories/acme/other/diffstat/spec',
+    'https://api.bitbucket.org/2.0/repositories/acme/repo/diffstat/%2e%2e/secret',
+    'https://api.bitbucket.org/2.0/repositories/acme/repo/diffstat/spec#fragment',
+    'https://user:pass' + '@api.bitbucket.org/2.0/repositories/acme/repo/diffstat/spec',
+    'https://api.bitbucket.org:8443/2.0/repositories/acme/repo/diffstat/spec',
+  ])('refuses a same-origin diffstat redirect to an out-of-scope target %s', async location => {
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      if (new URL(full).pathname.endsWith('/pullrequests/12/diffstat')) {
+        return new Response(null, { status: 302, headers: { location } });
+      }
+      return jsonResponse({ pagelen: 50, values: [], next: null });
+    });
+
+    const error = await captureRejection(listChangedFiles(ORG_OWNER, 'acme', 'repo', 12));
+
+    expect(error.kind).toBe('retryable');
   });
 });
 

@@ -71,6 +71,7 @@ pnpm --filter github-app-relay typecheck
 pnpm --filter github-app-relay lint
 pnpm --filter github-app-relay test
 pnpm --filter github-app-relay build   # dist/server.mjs, the one file the host runs
+bash services/github-app-relay/test/caddy.sh  # Linux amd64, requires network and jq
 ```
 
 ## Deploy
@@ -78,9 +79,16 @@ pnpm --filter github-app-relay build   # dist/server.mjs, the one file the host 
 The host is the e2-micro VM `github-relay` in project `kilocode`, zone `us-central1-a`, with
 reserved regional static IP `136.119.16.41` (`migration-proxy-github-relay`, `us-central1`,
 Premium tier) on the Kilo-Org GitHub IP allow list. Debian 12, no service account, Shielded VM,
-OS Login. Caddy terminates TLS on 443 via Let's Encrypt TLS-ALPN-01; the relay listens on
+OS Login. Caddy serves TLS 1.3 on 443 with X25519MLKEM768 or P-384 key exchange and two-year
+HSTS including subdomains. It obtains a P-384 certificate via Let's Encrypt TLS-ALPN-01 in a
+separate store, preserving the previous certificate for rollback. The relay listens on
 `127.0.0.1:8080` under systemd `github-app-relay.service` with `DynamicUser`. The host holds no
 secret.
+
+Set instance metadata `startup-script` to `deploy/startup.sh` on provisioning and whenever the
+pins change. Deploy also installs the SHA-512-verified upstream Caddy binary on existing hosts
+before validation. It restarts Caddy when the binary or configuration changes. Allow time for
+certificate issuance on the first deploy.
 
 1. **DNS.** `github-app-relay.kiloapps.io A 136.119.16.41` (DNS-only / grey cloud) in the
    `kiloapps.io` Cloudflare zone so Caddy terminates TLS directly. The legacy
@@ -116,6 +124,25 @@ secret.
 - **A bad relay build:** `deploy.sh` rolls back automatically when loopback or external HTTPS
   checks fail. To roll back by hand:
   `sudo cp /opt/github-app-relay/server.mjs.previous /opt/github-app-relay/server.mjs && sudo systemctl restart github-app-relay`.
+- **First Caddy migration:** deploy keeps Debian Caddy installed until the next provisioning
+  run. Automatic rollback restores the Caddyfile and removes the local unit to expose Debian's
+  unit. To do this manually while the package is still installed, restore the previous instance
+  `startup-script` metadata, then run:
+  ```sh
+  sudo install -m 0644 /opt/github-app-relay/Caddyfile.previous /etc/caddy/Caddyfile
+  sudo rm -f /etc/systemd/system/caddy.service && sudo systemctl daemon-reload
+  sudo systemctl reenable caddy && sudo systemctl restart caddy
+  ```
+- **Caddy upgrade:** automatic rollback restores the previous Caddyfile and local unit, not
+  the pinned binary. To revert the binary, restore the last working `deploy/startup.sh`
+  (including `CADDY_VERSION`, `CADDY_SHA512` and the unit) in the repository and as instance
+  metadata `startup-script`.
+  Use a Caddyfile compatible with that version. On the host, run
+  `sudo google_metadata_script_runner startup` and `sudo systemctl restart caddy`, then repeat
+  the HTTPS checks above. Deploy saves an existing local unit as
+  `/opt/github-app-relay/caddy.service.previous` before provisioning. After a successful
+  migration, running `sudo google_metadata_script_runner startup` with the new metadata
+  removes the Debian package without purging its configuration or certificate data.
 - **Node upgrade:** update `NODE_VERSION` and `NODE_SHA256` in `deploy/startup.sh` together with
   `.nvmrc`, update instance metadata `startup-script`, run `sudo google_metadata_script_runner startup`,
   and `sudo systemctl restart github-app-relay`.

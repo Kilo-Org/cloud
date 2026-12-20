@@ -429,6 +429,129 @@ describe('manifest workspace directory', () => {
     });
   });
 
+  it('includes a same-repository child whose PR base is the requested workspace branch', async () => {
+    const childWorktree = 'worktree_66666666-6666-4666-8666-666666666666';
+    const childSession = fixtureSessionId('prchild', 0);
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: childWorktree,
+      kilo_user_id: USER_ID,
+      git_url: GIT_URL,
+      git_branch: 'feature/child',
+      created_at: at(DAY),
+      session_manifest: [
+        {
+          sessionId: childSession,
+          cloudAgentSessionId: 'workspace_66666666-6666-4666-8666-666666666666',
+          createdAt: at(DAY),
+        },
+      ],
+    });
+    await db.insert(github_branch_pull_requests).values({
+      git_url: GIT_URL,
+      git_branch: 'feature/child',
+      owned_by_user_id: USER_ID,
+      owned_by_organization_id: null,
+      pr_url: `${GIT_URL}/pull/9`,
+      pr_number: 9,
+      pr_state: 'open',
+      pr_title: 'Child workspace',
+      pr_base_ref: BRANCH,
+      pr_last_synced_at: at(60_000),
+    });
+    mockGetSummaries.mockImplementation(async (_scope, ids) => ({
+      ok: true,
+      value: ids.flatMap(id => {
+        const found = summaries.get(id);
+        if (found) return [found];
+        if (id !== childSession) return [];
+        return [
+          summary(id, 'workspace_66666666-6666-4666-8666-666666666666', {
+            title: 'Child chat',
+            createdAt: NOW - DAY,
+            updatedAt: NOW - DAY,
+            lastActivityAt: NOW - DAY,
+          }),
+        ];
+      }),
+    }));
+
+    const stack = await readWorkspaceStackDirectory(scope, [WORKTREE], {});
+    expect(stack.map(row => row.worktreeId)).toContain(childWorktree);
+    const summariesResult = await readWorkspaceSummaries(scope, {
+      worktreeIds: [WORKTREE],
+      includeAncestors: true,
+    });
+    expect(summariesResult.workspaces.map(workspace => workspace.worktreeId).sort()).toEqual(
+      [WORKTREE, childWorktree].sort()
+    );
+  });
+
+  it('includes a same-repository workspace linked only by a shared PR stack number', async () => {
+    const siblingWorktree = 'worktree_77777777-7777-4777-8777-777777777777';
+    const siblingSession = fixtureSessionId('prsibling', 0);
+    await db
+      .update(github_branch_pull_requests)
+      .set({ stack_number: 4, stack_position: 1, stack_size: 2 })
+      .where(eq(github_branch_pull_requests.pr_number, 7));
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: siblingWorktree,
+      kilo_user_id: USER_ID,
+      git_url: GIT_URL,
+      git_branch: 'feature/sibling',
+      created_at: at(DAY),
+      session_manifest: [
+        {
+          sessionId: siblingSession,
+          cloudAgentSessionId: 'workspace_77777777-7777-4777-8777-777777777777',
+          createdAt: at(DAY),
+        },
+      ],
+    });
+    await db.insert(github_branch_pull_requests).values({
+      git_url: GIT_URL,
+      git_branch: 'feature/sibling',
+      owned_by_user_id: USER_ID,
+      owned_by_organization_id: null,
+      pr_url: `${GIT_URL}/pull/10`,
+      pr_number: 10,
+      pr_state: 'open',
+      pr_title: 'Sibling workspace',
+      stack_number: 4,
+      stack_position: 2,
+      stack_size: 2,
+      pr_last_synced_at: at(60_000),
+    });
+    mockGetSummaries.mockImplementation(async (_scope, ids) => ({
+      ok: true,
+      value: ids.flatMap(id => {
+        const found = summaries.get(id);
+        if (found) return [found];
+        if (id !== siblingSession) return [];
+        return [
+          summary(id, 'workspace_77777777-7777-4777-8777-777777777777', {
+            title: 'Sibling chat',
+            createdAt: NOW - DAY,
+            updatedAt: NOW - DAY,
+            lastActivityAt: NOW - DAY,
+          }),
+        ];
+      }),
+    }));
+
+    const stack = await readWorkspaceStackDirectory(scope, [WORKTREE], {});
+    expect(stack.map(row => row.worktreeId)).toContain(siblingWorktree);
+    const summariesResult = await readWorkspaceSummaries(scope, {
+      worktreeIds: [WORKTREE],
+      includeAncestors: true,
+    });
+    expect(summariesResult.workspaces.map(workspace => workspace.worktreeId).sort()).toEqual(
+      [WORKTREE, siblingWorktree].sort()
+    );
+    expect(summariesResult.workspaces.every(workspace => workspace.stackRootId === WORKTREE)).toBe(
+      true
+    );
+  });
+
   it('keeps a registered chat visible while its summary is pending', async () => {
     mockGetSummaries.mockImplementation(async (_scope, ids) => ({
       ok: true,

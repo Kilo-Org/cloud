@@ -1296,22 +1296,50 @@ function manifestRegistryFamily(
   return family;
 }
 
+function manifestStackRepositoryUrls(
+  rows: readonly WorkspaceRegistryRow[],
+  family: ReadonlySet<string>
+): Set<string> {
+  return new Set(
+    rows.flatMap(row =>
+      family.has(row.worktreeId) && row.gitUrl ? [normalizeGitUrl(row.gitUrl)] : []
+    )
+  );
+}
+
+function manifestStackPullRequestRows(
+  rows: readonly WorkspaceRegistryRow[],
+  family: ReadonlySet<string>,
+  repositoryUrls: ReadonlySet<string>
+): WorkspaceRegistryRow[] {
+  return rows.filter(
+    row =>
+      family.has(row.worktreeId) ||
+      (row.gitUrl !== null && repositoryUrls.has(normalizeGitUrl(row.gitUrl)))
+  );
+}
+
 function manifestStackDirectoryRows(
   rows: readonly WorkspaceRegistryRow[],
   family: ReadonlySet<string>,
+  repositoryUrls: ReadonlySet<string>,
   prs: ReadonlyMap<string, WorkspacePullRequest>
 ): WorkspaceRegistryRow[] {
   const familyRows = rows.filter(row => family.has(row.worktreeId));
-  const repositoryUrls = new Set(
-    familyRows.flatMap(row => (row.gitUrl ? [normalizeGitUrl(row.gitUrl)] : []))
-  );
-  const baseRefs = new Set(
-    familyRows.flatMap(row => {
-      if (!row.gitUrl) return [];
-      const pr = workspacePullRequestFor(prs, row);
-      return pr?.prBaseRef ? [`${normalizeGitUrl(row.gitUrl)}\u0000${pr.prBaseRef}`] : [];
-    })
-  );
+  const baseRefs = new Set<string>();
+  const pullRequestBranches = new Set<string>();
+  for (const row of rows) {
+    if (!row.gitUrl || !row.gitBranch) continue;
+    const normalized = normalizeGitUrl(row.gitUrl);
+    if (!repositoryUrls.has(normalized)) continue;
+    const pr = workspacePullRequestFor(prs, row);
+    if (pr === null) continue;
+    // A PR head branch is inferred into the stack even without a durable parent, matching the
+    // legacy directory's `workspace_inferred_branches` so shared `stack_number` layers and
+    // children whose PR base is a workspace branch are not dropped.
+    pullRequestBranches.add(`${normalized}\u0000${row.gitBranch}`);
+    if (pr.prBaseRef) baseRefs.add(`${normalized}\u0000${pr.prBaseRef}`);
+  }
   const familyParents = new Set(
     familyRows.flatMap(row => (row.parentWorktreeId ? [row.parentWorktreeId] : []))
   );
@@ -1321,7 +1349,9 @@ function manifestStackDirectoryRows(
     const normalized = normalizeGitUrl(row.gitUrl);
     if (!repositoryUrls.has(normalized)) return false;
     if (row.parentWorktreeId !== null || familyParents.has(row.worktreeId)) return true;
-    return row.gitBranch !== null && baseRefs.has(`${normalized}\u0000${row.gitBranch}`);
+    if (row.gitBranch === null) return false;
+    const branchKey = `${normalized}\u0000${row.gitBranch}`;
+    return baseRefs.has(branchKey) || pullRequestBranches.has(branchKey);
   });
 }
 
@@ -1369,17 +1399,18 @@ async function manifestStackDirectory(
   const registry = await resolveRegistry(scope, context);
   const manifestRows = registry.filter(row => row.manifest.length > 0);
   if (manifestRows.length === 0) return [];
-  // Stack membership is decided from the registry and the family's pull requests, before any
+  // Stack membership is decided from the registry and the repository's pull requests, before any
   // workspace is hydrated. Only manifest rows that can appear in this stack are hydrated.
   const family = manifestRegistryFamily(registry, worktreeIds);
-  const pullRequestRows = registry.filter(row => family.has(row.worktreeId));
+  const repositoryUrls = manifestStackRepositoryUrls(registry, family);
+  const pullRequestRows = manifestStackPullRequestRows(registry, family, repositoryUrls);
   const prs = await readWorkspacePullRequests(
     scopeDb(),
     scope,
     workspacePullRequestPairs(pullRequestRows)
   );
   const included = new Set(
-    manifestStackDirectoryRows(registry, family, prs).map(row => row.worktreeId)
+    manifestStackDirectoryRows(registry, family, repositoryUrls, prs).map(row => row.worktreeId)
   );
   const urls =
     options.gitUrl === undefined

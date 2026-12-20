@@ -5,6 +5,11 @@
  * identifiers are also written into the STS policies, the GitHub variable manifest, the Vercel
  * OIDC token action, and CI workflows. This module checks those copies against the registry so
  * none of them can drift without failing the predeploy policy suite.
+ *
+ * Policies for Vercel projects that env-config does not manage (for example `kilocode-landing`
+ * and `community-contributions-dashboard`) are intentionally absent from the registry. They are
+ * still checked for teamId agreement and unique project identity, but they are exempt from
+ * registry matching and their projectIds are not whitelisted for hardcoded workflow identifiers.
  */
 
 const TEAM_ID_PATTERN = /^team_[A-Za-z0-9]{1,64}$/;
@@ -17,6 +22,17 @@ export const GITHUB_VERCEL_PROJECT_ENV_VARS = {
   VERCEL_PROJECT_ID_APP: 'kilocode-app',
   VERCEL_PROJECT_ID_AI_GATEWAY: 'kilocode-ai-gateway',
   VERCEL_PROJECT_ID_AI_GATEWAY_SECURE_PROXY: 'kilocode-ai-gateway-secure-proxy',
+} as const;
+
+/**
+ * Legacy GitHub variable names that point at Vercel projects without a `config/env/targets.yaml`
+ * entry. Those projects are not managed by env-config, so their ids are pinned here instead of
+ * registered as reconcile targets; every `VERCEL_PROJECT_ID*` key in `config/env/github.yaml`
+ * must still appear in the map above or this one.
+ */
+const LEGACY_GITHUB_VERCEL_PROJECT_IDS = {
+  VERCEL_PROJECT_ID: 'prj_iGmNl2t9tMQbxzsO6beeTn4LLIwg',
+  VERCEL_PROJECT_ID_GLOBAL_APP: 'prj_6fLUNUuIEpERH9Al1V4U17SdHAnK',
 } as const;
 
 export type VercelRegistryTarget = {
@@ -98,6 +114,8 @@ export function vercelIdentityProblems(input: VercelIdentityValidationInput): st
   }
   const registryTeamId = input.targets[0]?.teamId;
 
+  // Policies outside the registry are still checked for teamId and unique identity below, but
+  // they are exempt from target matching and do not contribute to allowedIdentifiers.
   const policyProjectIds = new Map<string, string>();
   const policyProjectNames = new Map<string, string>();
   for (const policy of input.policies) {
@@ -157,6 +175,25 @@ export function vercelIdentityProblems(input: VercelIdentityValidationInput): st
       );
     }
   }
+  const coveredProjectEnvVars = new Set<string>([
+    ...Object.keys(GITHUB_VERCEL_PROJECT_ENV_VARS),
+    ...Object.keys(LEGACY_GITHUB_VERCEL_PROJECT_IDS),
+  ]);
+  for (const variable of Object.keys(input.githubEnvProduction)) {
+    if (/^VERCEL_PROJECT_ID/.test(variable) && !coveredProjectEnvVars.has(variable)) {
+      problems.push(
+        `config/env/github.yaml declares ${variable}, which is not covered by the Vercel project variable map`
+      );
+    }
+  }
+  for (const [variable, expected] of Object.entries(LEGACY_GITHUB_VERCEL_PROJECT_IDS)) {
+    const actual = input.githubEnvProduction[variable];
+    if (actual !== expected) {
+      problems.push(
+        `config/env/github.yaml ${variable} production ${actual ?? '(missing)'} does not match pinned legacy projectId ${expected}`
+      );
+    }
+  }
 
   if (registryTeamId !== undefined && input.actionDefaultTeamId !== registryTeamId) {
     problems.push(
@@ -167,11 +204,10 @@ export function vercelIdentityProblems(input: VercelIdentityValidationInput): st
   const allowedIdentifiers = new Set<string>();
   if (registryTeamId !== undefined) allowedIdentifiers.add(registryTeamId);
   for (const target of input.targets) allowedIdentifiers.add(target.projectId);
-  for (const policy of input.policies) allowedIdentifiers.add(policy.projectId);
   for (const { file, identifier } of input.workflowIdentifiers) {
     if (!allowedIdentifiers.has(identifier)) {
       problems.push(
-        `.github/workflows/${file}: hardcoded ${identifier} is not the registry teamId or a registered/policy projectId`
+        `.github/workflows/${file}: hardcoded ${identifier} is not the registry teamId or a registered projectId`
       );
     }
   }

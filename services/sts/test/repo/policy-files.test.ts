@@ -573,6 +573,61 @@ describe('vercel target registry cross-validation', () => {
       ])
     );
 
+    const policy = base.policies[0];
+    if (policy === undefined) throw new Error('missing vercel policy');
+    const policyTeamDrift = vercelIdentityProblems({
+      ...base,
+      policies: base.policies.map(item =>
+        item === policy ? { ...item, teamId: 'team_DriftedPolicyTeamId000000' } : item
+      ),
+    });
+    expect(policyTeamDrift).toEqual(
+      expect.arrayContaining([expect.stringContaining(`${policy.file}: vercel policy teamId`)])
+    );
+
+    const orgDrift = vercelIdentityProblems({
+      ...base,
+      githubEnvProduction: {
+        ...base.githubEnvProduction,
+        VERCEL_ORG_ID: 'team_DriftedOrgId00000000000000',
+      },
+    });
+    expect(orgDrift).toEqual(
+      expect.arrayContaining([expect.stringContaining('VERCEL_ORG_ID production')])
+    );
+
+    const actionDrift = vercelIdentityProblems({
+      ...base,
+      actionDefaultTeamId: 'team_DriftedActionTeamId00000000',
+    });
+    expect(actionDrift).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('.github/actions/vercel-oidc-token/action.yml team-id default'),
+      ])
+    );
+
+    const legacyProjectDrift = vercelIdentityProblems({
+      ...base,
+      githubEnvProduction: {
+        ...base.githubEnvProduction,
+        VERCEL_PROJECT_ID: 'prj_DriftedLegacyProjectId000000',
+      },
+    });
+    expect(legacyProjectDrift).toEqual(
+      expect.arrayContaining([expect.stringContaining('VERCEL_PROJECT_ID production')])
+    );
+
+    const uncoveredProjectVar = vercelIdentityProblems({
+      ...base,
+      githubEnvProduction: {
+        ...base.githubEnvProduction,
+        VERCEL_PROJECT_ID_UNREGISTERED: 'prj_Unregistered000000000',
+      },
+    });
+    expect(uncoveredProjectVar).toEqual(
+      expect.arrayContaining([expect.stringContaining('VERCEL_PROJECT_ID_UNREGISTERED')])
+    );
+
     const duplicateRegistry = vercelIdentityProblems({
       ...base,
       targets: [
@@ -597,6 +652,19 @@ describe('vercel target registry cross-validation', () => {
       ],
     });
     expect(workflowDrift).toEqual(expect.arrayContaining([expect.stringContaining('drift.yml')]));
+
+    const landing = base.policies.find(item => item.projectName === 'kilocode-landing');
+    if (landing === undefined) throw new Error('missing kilocode-landing policy');
+    const unregisteredPolicyIdentifierDrift = vercelIdentityProblems({
+      ...base,
+      workflowIdentifiers: [
+        ...base.workflowIdentifiers,
+        { file: 'drift.yml', identifier: landing.projectId },
+      ],
+    });
+    expect(unregisteredPolicyIdentifierDrift).toEqual(
+      expect.arrayContaining([expect.stringContaining('drift.yml')])
+    );
   });
 });
 

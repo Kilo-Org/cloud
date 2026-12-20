@@ -349,7 +349,7 @@ const backgroundWaitUntilPromises: Promise<unknown>[] = [];
 
 function createInstance(
   storage = createFakeStorage(),
-  env = createFakeEnv()
+  env: Record<string, unknown> = createFakeEnv()
 ): {
   instance: KiloClawInstance;
   storage: ReturnType<typeof createFakeStorage>;
@@ -4692,6 +4692,60 @@ describe('updateGoogleCredentials', () => {
     });
 
     expect(storage._store.get('gmailPushOidcEmail')).toBeNull();
+  });
+
+  it('rejects legacy RSA envelopes in provision, updateGoogleCredentials, and updateSecrets when KMS_GCP is bound', async () => {
+    const { instance, storage } = createInstance(createFakeStorage(), {
+      ...createFakeEnv(),
+      KMS_GCP: { fetch: vi.fn() } as never,
+    });
+    await seedProvisioned(storage, { sandboxId: 'current-sandbox' });
+
+    const legacyEnvelope = {
+      encryptedData: 'enc-data',
+      encryptedDEK: 'enc-dek',
+      algorithm: 'rsa-aes-256-gcm' as const,
+      version: 1 as const,
+    };
+
+    await expect(
+      instance.provision('user-1', { encryptedSecrets: { API_KEY: legacyEnvelope } })
+    ).rejects.toThrow('Legacy RSA envelopes are not supported with KMS_GCP');
+
+    await expect(
+      instance.updateGoogleCredentials({ gogConfigTarball: legacyEnvelope }, 'current-sandbox')
+    ).rejects.toThrow('Legacy RSA envelopes are not supported with KMS_GCP');
+    expect(storage._store.get('googleCredentials')).toBeUndefined();
+
+    await expect(instance.updateSecrets({ telegramBotToken: legacyEnvelope })).rejects.toThrow(
+      'Legacy RSA envelopes are not supported with KMS_GCP'
+    );
+
+    // Existing legacy entry in `channels` must not be copied into `encryptedSecrets` on an unrelated KMS save.
+    storage._store.set('channels', { telegramBotToken: legacyEnvelope });
+    const kmsEnvelope = {
+      scheme: 'gcp-kms-aes-256-gcm' as const,
+      version: 1 as const,
+      kmsKeyVersionName:
+        'projects/kilocode/locations/europe-west3/keyRings/kilo-envelopes/cryptoKeys/kiloclaw-env/cryptoKeyVersions/1',
+      wrappedDek: 'd3JhcHBlZA==',
+      iv: 'MTIzNDU2Nzg5MDEy',
+      tag: 'MTIzNDU2Nzg5MDEyMzQ1Ng==',
+      ciphertext: 'Y2lwaGVydGV4dA==',
+    };
+    const { instance: loaded } = createInstance(storage, {
+      ...createFakeEnv(),
+      KMS_GCP: { fetch: vi.fn() } as never,
+    });
+    await expect(loaded.updateSecrets({ discordBotToken: kmsEnvelope })).rejects.toThrow(
+      'Legacy RSA envelopes are not supported with KMS_GCP'
+    );
+    expect(storage._store.get('encryptedSecrets')).toBeUndefined();
+
+    // Removing the legacy entry while adding a KMS entry succeeds cleanly.
+    await expect(
+      loaded.updateSecrets({ telegramBotToken: null, discordBotToken: kmsEnvelope })
+    ).resolves.toEqual({ configured: ['discordBotToken'] });
   });
 
   it('enables gmailNotificationsEnabled when storing Google credentials', async () => {

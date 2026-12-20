@@ -1,8 +1,9 @@
 # GCP Cloud KMS envelope migration (`IMP-19`)
 
 Status: Phase 4 backfill and strict unwrap verification passed. Phase 5B removes
-production RSA read access for Web, Git Token Service, and Cloud Agent Next.
-KiloClaw RSA retirement is separate.
+production RSA read access for Web, Git Token Service, and Cloud Agent Next;
+Phase 5C retires KiloClaw production RSA read/write access and legacy Google
+setup v1 routes.
 
 Decision: `Q24` in `sts-uts-threat-model.md`. AWS KMS remains isolated for
 customer BYOK; this keyring is only for Kilo-owned Postgres envelopes.
@@ -283,9 +284,13 @@ gate. STS no longer grants these RSA secrets to the migrated workloads:
 - `cloud-agent-next` (`byoc-credentials`): production BYOC readers fail closed on
   legacy RSA when `KMS_GCP` is bound (Postgres is 100% Cloud KMS with zero Durable
   Object snapshots).
+- `kiloclaw`: `google-setup:v2` uploads to `apps/web` (`POST /api/kiloclaw/google-credentials`),
+  `GET /api/admin/public-key` and `POST /api/admin/google-credentials` return `410 Gone`,
+  and production readers and writers fail closed on legacy RSA when `KMS_GCP` is bound.
+  `AGENT_ENV_VARS_PRIVATE_KEY` is retired from production `kiloclaw`.
 
-Two workloads retain `AGENT_ENV_VARS_PRIVATE_KEY` temporarily after Phase 5B, so
-the shared key is not destroyed yet:
+Only one workload retains `AGENT_ENV_VARS_PRIVATE_KEY` temporarily after Phase 5C,
+so the shared key is not destroyed yet:
 
 - `cloud-agent-next` (`cloud-agent-env` pre-cutover DO snapshots only):
   pre-cutover `SessionDO` (`registration.credentials`), `WorkspaceDO` authority
@@ -305,9 +310,6 @@ the shared key is not destroyed yet:
   dormant resumable sessions, worktree siblings, and inherited workspace
   profiles, with `[cloud-agent-kms] legacy_rsa_decrypt_used` telemetry as
   supporting evidence only (not a standalone retirement gate).
-- `kiloclaw`: retains `AGENT_ENV_VARS_PRIVATE_KEY` and `GET /api/admin/public-key`
-  until `google-setup` cuts over to the `apps/web` Cloud KMS endpoint and
-  `ghcr.io/kilo-org/google-setup:v2`.
 
 ### Audit-log gate
 

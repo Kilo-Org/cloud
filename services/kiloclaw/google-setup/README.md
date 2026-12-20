@@ -9,7 +9,9 @@ Docker image that guides users through connecting their Google account to KiloCl
 For individual users doing the full setup themselves — creates a GCP project, enables APIs, sets up OAuth, authorizes Google Workspace access, and uploads credentials.
 
 ```bash
-docker run -it ghcr.io/kilo-org/google-setup --token="YOUR_SESSION_JWT"
+docker run -it ghcr.io/kilo-org/google-setup:v2 \
+  --token="YOUR_SETUP_TOKEN" \
+  --instance-id="PERSONAL_INSTANCE_ID"
 ```
 
 ### Admin
@@ -17,7 +19,7 @@ docker run -it ghcr.io/kilo-org/google-setup --token="YOUR_SESSION_JWT"
 For org admins who set up GCP infra once, then share credentials with members. Creates the project, enables APIs, configures OAuth, sets up Pub/Sub push infra, and grants member permissions.
 
 ```bash
-docker run -it ghcr.io/kilo-org/google-setup --admin
+docker run -it ghcr.io/kilo-org/google-setup:v2 --admin
 ```
 
 After setup, the admin shares the member command (printed at the end) with org members.
@@ -27,22 +29,24 @@ After setup, the admin shares the member command (printed at the end) with org m
 For org members whose admin has already set up the GCP project and OAuth client. Authorizes the member's Google account and uploads credentials.
 
 ```bash
-docker run -it ghcr.io/kilo-org/google-setup \
-  --token="YOUR_SESSION_JWT" \
+docker run -it ghcr.io/kilo-org/google-setup:v2 \
+  --token="YOUR_SETUP_TOKEN" \
   --client-id="ADMIN_PROVIDED_CLIENT_ID" \
   --client-secret="ADMIN_PROVIDED_CLIENT_SECRET" \
   --project-id="ADMIN_PROVIDED_PROJECT_ID" \
   --instance-id="ORG_INSTANCE_ID"
 ```
 
-`--instance-id` is the KiloClaw instance ID of the organization (visible in the Kilo web app). Without it, credentials upload to the member's personal instance instead of the org instance.
+`--instance-id` must match the target KiloClaw instance bound into the scoped
+`kiloclaw-google-setup` token (required for organization instances; mismatched or
+missing instance IDs are rejected with `403`).
 
 ## Additional flags
 
 | Flag | Description |
 |---|---|
-| `--token=<jwt>` | Session JWT from kilo.ai (required for solo and member modes) |
-| `--instance-id=<uuid>` | Target a specific active KiloClaw instance |
+| `--token=<jwt>` | Scoped `kiloclaw-google-setup` JWT from kilo.ai (required for solo and member modes) |
+| `--instance-id=<uuid>` | Active KiloClaw instance ID matching the scoped setup token |
 | `--app-url=<url>` | Override the Kilo web app used to verify your token and store credentials (default: `https://app.kilo.ai`; can also pass `-e KILO_APP_URL=<url>` to Docker) |
 | `--worker-url=<url>` | Override the KiloClaw worker URL used for the health check (default: `https://claw.kilosessions.ai`) |
 | `--gmail-push-worker-url=<url>` | Override the Gmail push worker URL |
@@ -56,8 +60,9 @@ docker run -it ghcr.io/kilo-org/google-setup \
 For local development against a local web app and worker:
 
 ```bash
-docker run -it --network host ghcr.io/kilo-org/google-setup \
-  --token="YOUR_SESSION_JWT" \
+docker run -it --network host ghcr.io/kilo-org/google-setup:dev \
+  --token="YOUR_SETUP_TOKEN" \
+  --instance-id="INSTANCE_ID" \
   --app-url=http://localhost:3000 \
   --worker-url=http://localhost:8795
 ```
@@ -69,12 +74,9 @@ docker run -it --network host ghcr.io/kilo-org/google-setup \
 
 The image is hosted on GitHub Container Registry at `ghcr.io/kilo-org/google-setup`.
 
-Publish the Web-sealed setup image as `:v2` after the Web upload route and Worker
-write guard are deployed, then enable `KILOCLAW_GOOGLE_SETUP_KMS_CUTOVER=1` on
-`apps/web` to switch generated setup commands atomically to `:v2`, scoped
-`kiloclaw-google-setup` tokens, and the deployment's `APP_URL`. Development
-(`NODE_ENV=development`) already uses `:dev` with the scoped token and `APP_URL`.
-Leave `:latest` on the legacy image until the cutover is complete.
+Generated setup commands always use `:v2` (`:dev` in local development) with scoped
+`kiloclaw-google-setup` tokens and the deployment's `APP_URL`. Legacy Worker routes
+`GET /api/admin/public-key` and `POST /api/admin/google-credentials` return `410 Gone`.
 
 ### Prerequisites
 

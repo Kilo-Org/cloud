@@ -49,7 +49,7 @@ export type KiloClawEnv = {
   DISCORD_DM_POLICY?: string;
   SLACK_BOT_TOKEN?: string;
   SLACK_APP_TOKEN?: string;
-  // Encryption (for user secrets)
+  // Local dev only (ignored when production `KMS_GCP` is bound).
   AGENT_ENV_VARS_PRIVATE_KEY?: string;
   // Production-only federated GCP credential for the `kiloclaw-env` Cloud KMS key.
   KMS_GCP?: GcpFederatedBinding;

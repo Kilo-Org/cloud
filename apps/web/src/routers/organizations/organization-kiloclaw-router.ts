@@ -9,6 +9,7 @@ import {
   generateKiloClawGoogleSetupToken,
   TOKEN_EXPIRY,
 } from '@/lib/auth/kilo-token-signing';
+import { requireFreshGoogleSetupBrowserPrincipal } from '@/lib/kiloclaw/google-setup-session';
 import { KiloClawInternalClient, KiloClawApiError } from '@/lib/kiloclaw/kiloclaw-internal-client';
 import {
   AgentIdSchema,
@@ -1376,36 +1377,26 @@ export const organizationKiloclawRouter = createTRPCRouter({
   // ── Google integration ────────────────────────────────────────
 
   getGoogleSetupCommand: organizationMemberProcedure.query(async ({ ctx, input }) => {
-    if (ctx.authViaToken) {
-      throw new TRPCError({
-        code: 'FORBIDDEN',
-        message: 'Google setup requires an authenticated browser session',
-      });
-    }
-    const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
+    const freshUser = await requireFreshGoogleSetupBrowserPrincipal(ctx);
+    const instance = await requireOrgInstance(freshUser.id, input.organizationId);
     const isDev = process.env.NODE_ENV === 'development';
-    const useKmsSetup = isDev || process.env.KILOCLAW_GOOGLE_SETUP_KMS_CUTOVER === '1';
-    const token = useKmsSetup
-      ? await generateKiloClawGoogleSetupToken(ctx.user, {
-          deviceSessionId: ctx.deviceSessionId,
-          organizationId: input.organizationId,
-          instanceId: instance.id,
-        })
-      : await generateApiToken(ctx.user, undefined, { expiresIn: TOKEN_EXPIRY.oneHour });
-    const imageTag = isDev ? ':dev' : useKmsSetup ? ':v2' : ':latest';
+    const token = await generateKiloClawGoogleSetupToken(freshUser, {
+      deviceSessionId: ctx.deviceSessionId,
+      organizationId: input.organizationId,
+      instanceId: instance.id,
+    });
+    const imageTag = isDev ? ':dev' : ':v2';
     const workerFlag = isDev ? ' --worker-url=http://localhost:8795' : '';
     let appFlag = '';
-    if (useKmsSetup) {
-      if (isDev) {
-        const parsed = new URL(APP_URL);
-        const origin =
-          parsed.protocol === 'https:'
-            ? parsed.origin
-            : `http://127.0.0.1:${process.env.PORT || parsed.port || '3000'}`;
-        appFlag = ` --app-url=${origin}`;
-      } else if (APP_URL !== 'https://app.kilo.ai') {
-        appFlag = ` --app-url=${APP_URL}`;
-      }
+    if (isDev) {
+      const parsed = new URL(APP_URL);
+      const origin =
+        parsed.protocol === 'https:'
+          ? parsed.origin
+          : `http://127.0.0.1:${process.env.PORT || parsed.port || '3000'}`;
+      appFlag = ` --app-url=${origin}`;
+    } else if (APP_URL !== 'https://app.kilo.ai') {
+      appFlag = ` --app-url=${APP_URL}`;
     }
     const gmailPushFlag =
       isDev && process.env.GMAIL_PUSH_WORKER_URL

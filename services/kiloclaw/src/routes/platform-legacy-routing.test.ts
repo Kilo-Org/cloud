@@ -25,6 +25,7 @@ import {
   getInstanceByIdIncludingDestroyed,
 } from '../db';
 import { GOOGLE_CREDENTIALS_TARGET_CHANGED } from '../schemas/instance-config';
+import { LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE } from '../kms-envelope';
 
 const currentUserId = '55555555-5555-4555-8555-555555555555';
 const legacyDoKey = 'oauth/google:100000000000000000005';
@@ -132,6 +133,59 @@ describe('Google credentials write routing', () => {
     );
     const rpcPrefixedResponse = await platform.request(route, request, env);
     expect(rpcPrefixedResponse.status).toBe(409);
+  });
+
+  it('maps RPC-lost legacy RSA rejection to HTTP 400', async () => {
+    vi.mocked(getInstanceById).mockResolvedValue({
+      id: instanceId,
+      sandboxId: legacySandboxId,
+      userId: currentUserId,
+      orgId: null,
+      inboundEmailEnabled: false,
+      provider: 'fly',
+      instanceType: null,
+    });
+
+    const { env, updateGoogleCredentials } = makeEnv();
+    updateGoogleCredentials.mockRejectedValue(new Error(LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE));
+    const response = await platform.request(route, request, env);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual(
+      expect.objectContaining({ error: LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE })
+    );
+  });
+
+  it('rejects legacy RSA envelopes on /provision before admitting a fresh reservation when KMS_GCP is bound', async () => {
+    const beginFreshProvision = vi.fn();
+    const { env, idFromName } = makeEnv();
+    const kmsEnv = {
+      ...(env as Record<string, unknown>),
+      KMS_GCP: { fetch: vi.fn() },
+      KILOCLAW_REGISTRY: {
+        idFromName: vi.fn((id: string) => id),
+        get: () => ({ beginFreshProvision }),
+      },
+    } as never;
+
+    const response = await platform.request(
+      '/provision',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          userId: currentUserId,
+          encryptedSecrets: { API_KEY: googleCredentials.gogConfigTarball },
+        }),
+      },
+      kmsEnv
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual(
+      expect.objectContaining({ error: LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE })
+    );
+    expect(beginFreshProvision).not.toHaveBeenCalled();
+    expect(idFromName).not.toHaveBeenCalled();
   });
 });
 

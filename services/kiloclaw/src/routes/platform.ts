@@ -13,6 +13,10 @@ import type { InstanceStatus } from '../durable-objects/kiloclaw-instance/types'
 import { isAgentConfigErrorEnvelope } from '../durable-objects/gateway-controller-types';
 import type { AppEnv } from '../types';
 import {
+  assertWritableKiloClawEnvelopes,
+  LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE,
+} from '../kms-envelope';
+import {
   ProvisionRequestSchema,
   UserIdRequestSchema,
   DestroyRequestSchema,
@@ -1032,6 +1036,7 @@ const SAFE_ERROR_PREFIXES = [
   'Stream Chat sendMessage failed', // sendMessage HTTP errors
   'Stream Chat is not set up', // no Stream Chat on this instance
   'Provider ', // explicit not-implemented provider errors
+  LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE,
 ];
 
 function sanitizeError(err: unknown, operation: string): { message: string; status: number } {
@@ -1073,6 +1078,7 @@ function classifyProvisionFailure(err: unknown, status: number): string {
  */
 function correctLostStatus(message: string, status: number): number {
   if (status === 500 && message === 'Instance not provisioned') return 404;
+  if (status === 500 && message === LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE) return 400;
   if (
     status === 500 &&
     message.startsWith('Provider ') &&
@@ -1278,6 +1284,13 @@ platform.post('/provision', async c => {
   } = result.data;
   if (requestedInstanceType && !isOfferedTier(requestedInstanceType)) {
     return c.json({ error: 'instanceType must be an offered tier' }, 400);
+  }
+  try {
+    assertWritableKiloClawEnvelopes(c.env, encryptedSecrets);
+    assertWritableKiloClawEnvelopes(c.env, channels);
+  } catch (err) {
+    const { message, status } = sanitizeError(err, 'provision');
+    return jsonError(message, status);
   }
   const provisionedInstanceId = instanceId ?? crypto.randomUUID();
   const shouldInsertInstanceRecord = !instanceId;

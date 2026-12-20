@@ -6,11 +6,14 @@ import {
   buildKiloClawGoogleTarballAad,
 } from '@kilocode/kiloclaw-secret-catalog';
 import {
+  assertWritableKiloClawEnvelope,
+  assertWritableKiloClawEnvelopes,
   createKiloClawEnvelopeReader,
   createKiloClawKmsDecrypter,
   decryptChannelTokens,
   decryptKiloClawEnvelope,
   KILOCLAW_KMS_KEY_NAME,
+  LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE,
   mergeEnvVarsWithSecrets,
 } from './kms-envelope';
 import {
@@ -180,6 +183,38 @@ describe('decryptKiloClawEnvelope', () => {
     const reader = createKiloClawEnvelopeReader({ AGENT_ENV_VARS_PRIVATE_KEY: privateKey });
 
     await expect(reader.decrypt(envelope, aad)).rejects.toThrow('KMS_GCP binding is required');
+  });
+
+  it('fails closed on legacy RSA envelopes when KMS_GCP is bound even if AGENT_ENV_VARS_PRIVATE_KEY is set', async () => {
+    const { binding } = fakeKmsBinding();
+    const legacyEnvelope = rsaEncrypt('secret', publicKey);
+    const reader = createKiloClawEnvelopeReader({
+      KMS_GCP: binding,
+      AGENT_ENV_VARS_PRIVATE_KEY: privateKey,
+    });
+
+    await expect(
+      reader.decrypt(legacyEnvelope, buildKiloClawEnvSecretAad('sb', 'API_KEY'))
+    ).rejects.toThrow(LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE);
+  });
+
+  it('rejects writing legacy RSA envelopes when KMS_GCP is bound and allows them when unbound', async () => {
+    const { binding } = fakeKmsBinding();
+    const legacyEnvelope = rsaEncrypt('secret', publicKey);
+    const kmsEnvelope = await kmsEncrypt(
+      binding,
+      'secret',
+      buildKiloClawEnvSecretAad('sb', 'API_KEY')
+    );
+
+    expect(() => assertWritableKiloClawEnvelope({ KMS_GCP: binding }, legacyEnvelope)).toThrow(
+      LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE
+    );
+    expect(() =>
+      assertWritableKiloClawEnvelopes({ KMS_GCP: binding }, { API_KEY: legacyEnvelope })
+    ).toThrow(LEGACY_RSA_ENVELOPE_RETIRED_MESSAGE);
+    expect(() => assertWritableKiloClawEnvelope({ KMS_GCP: binding }, kmsEnvelope)).not.toThrow();
+    expect(() => assertWritableKiloClawEnvelope({}, legacyEnvelope)).not.toThrow();
   });
 
   it('keeps the legacy RSA no-AAD path unchanged, including with an unset sandboxId', async () => {

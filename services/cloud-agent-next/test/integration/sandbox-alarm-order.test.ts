@@ -133,6 +133,47 @@ describe('the alarm instant', () => {
     expect(await rearmFromScratch(sandbox.stub)).toEqual({ alarm: soon, maintenance: soon });
   });
 
+  it('arms an overdue target at now instead of writing the past instant', async () => {
+    const sandbox = await start();
+    const now = Date.now() + FUTURE_MS;
+    const overdue = now - 10 * 60_000;
+    const writes: number[] = [];
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(now);
+      await runInDurableObject(sandbox.stub, async (instance, state) => {
+        await state.storage.deleteAlarm();
+        seedPendingWorkspaceStop(state, SESSION, stopPayload, overdue);
+        observeAlarmWrites(state, at => writes.push(Number(at)));
+        await rearm(instance);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(writes).toEqual([now]);
+  });
+
+  it('keeps an already-due alarm when rearming against an older deadline', async () => {
+    const sandbox = await start();
+    const due = Date.now() + FUTURE_MS;
+    const older = due - 10 * 60_000;
+    const writes: number[] = [];
+    await runInDurableObject(sandbox.stub, async (_instance, state) => {
+      seedPendingWorkspaceStop(state, SESSION, stopPayload, older);
+      await state.storage.setAlarm(due);
+      observeAlarmWrites(state, at => writes.push(Number(at)));
+    });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(due);
+      await runInDurableObject(sandbox.stub, instance => rearm(instance));
+      expect(await readAlarm(sandbox.stub)).toBe(due);
+      expect(writes).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     ['a workspace stop', 'a retained disk'],
     ['a retained disk', 'a workspace stop'],
@@ -203,7 +244,7 @@ describe('one alarm run', () => {
     }
   });
 
-  it('destroys a due retained disk, and leaves the alarm at the instant that was due', async () => {
+  it('destroys a due retained disk, and arms the still-due alarm at now', async () => {
     const sandbox = await start();
     const destroyed: string[] = [];
     const retainedWorkspace: NonNullable<ProviderAdapter['retainedWorkspace']> = {
@@ -229,9 +270,9 @@ describe('one alarm run', () => {
     expect(await runInDurableObject(sandbox.stub, (_i, state) => readRetainedDeletion(state))).toBe(
       undefined
     );
-    // The allocation tick arms the alarm while the retry is still due, and every later arm in the
-    // run keeps a due instant, so the alarm fires again at once.
-    expect(await readAlarm(sandbox.stub)).toBe(retryAt);
+    // The allocation tick arms the alarm while the retry is still due; the overdue instant is
+    // clamped to now, so the alarm fires again at once.
+    expect(await readAlarm(sandbox.stub)).toBe(retryAt + 1);
   });
 
   it('runs the later obligations after one fails, and backs the failed one off', async () => {

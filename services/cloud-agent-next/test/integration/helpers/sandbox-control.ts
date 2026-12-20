@@ -543,13 +543,16 @@ export function readWorkspaceDeletionRetry(state: DurableObjectState): number | 
   return state.storage.kv.get<number>(WORKSPACE_DELETION_RETRY_AT_KEY);
 }
 
-/** Calls `observe` each time the DO writes the alarm, until the test ends. */
-export function observeAlarmWrites(state: DurableObjectState, observe: () => void): void {
+/** Calls `observe` with the instant each time the DO writes the alarm, until the test ends. */
+export function observeAlarmWrites(
+  state: DurableObjectState,
+  observe: (at: number | Date) => void
+): void {
   const storage = state.storage;
   const setAlarm = storage.setAlarm;
   Object.assign(storage, {
     setAlarm: (...args: Parameters<DurableObjectStorage['setAlarm']>) => {
-      observe();
+      observe(args[0]);
       return Reflect.apply(setAlarm, storage, args) as Promise<void>;
     },
   });

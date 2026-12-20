@@ -702,3 +702,150 @@ describe('notice retention', () => {
     expect(queries[2].text).toBe('ROLLBACK');
   });
 });
+
+function finishStore(
+  options: {
+    row?: {
+      outcome: 'finished' | 'stale_claim';
+      delivery: 'pending' | 'delivered' | 'failed' | null;
+    };
+    failure?: Error;
+  } = {}
+) {
+  const queries: { text: string; values: unknown[] }[] = [];
+  const client = {
+    query: async (
+      config: string | { text: string; values?: unknown[] },
+      maybeValues?: unknown[]
+    ) => {
+      const text = typeof config === 'string' ? config : config.text;
+      const values = maybeValues ?? (typeof config === 'string' ? [] : (config.values ?? []));
+      queries.push({ text, values });
+      if (text.startsWith('BEGIN')) {
+        return { rows: [], fields: [], rowCount: 0, command: 'BEGIN' };
+      }
+      if (text === 'COMMIT') return { rows: [], fields: [], rowCount: 0, command: 'COMMIT' };
+      if (text === 'ROLLBACK') return { rows: [], fields: [], rowCount: 0, command: 'ROLLBACK' };
+      if (options.failure) throw options.failure;
+      const row = options.row ?? { outcome: 'finished', delivery: 'delivered' };
+      return { rows: [row], fields: [], rowCount: 1, command: 'SELECT' };
+    },
+  };
+  return { queries, store: new IdentityStore(client as unknown as pg.Client) };
+}
+
+const FINISH_NOTICE_ID = '00000000-0000-4000-8000-000000000001';
+const FINISH_CLAIM_ID = '00000000-0000-4000-8000-0000000000c1';
+const ATTEMPTED_AT = new Date('2026-11-26T14:06:00Z');
+
+describe('notice finish', () => {
+  it('finishes a claim in one fenced CTE statement inside the bounded transaction', async () => {
+    const { queries, store } = finishStore({ row: { outcome: 'finished', delivery: 'pending' } });
+    const result = await identityStoreNotices(store).finishNotice({
+      noticeId: FINISH_NOTICE_ID,
+      claimId: FINISH_CLAIM_ID,
+      planned: ['push', 'email'],
+      attempts: [
+        { channel: 'push', outcome: 'sent', attemptedAt: ATTEMPTED_AT },
+        { channel: 'email', outcome: 'retryable_failure', attemptedAt: ATTEMPTED_AT },
+      ],
+    });
+    expect(result).toEqual({ outcome: 'finished', delivery: 'pending' });
+    expect(queries).toHaveLength(3);
+    const [begin, statement, commit] = queries;
+    expect(begin.text).toContain('BEGIN;');
+    expect(begin.text).toContain("SET LOCAL statement_timeout = '5s'");
+    expect(begin.text).toContain(`SET LOCAL lock_timeout = '${TRANSACTION_LOCK_TIMEOUT}'`);
+    expect(begin.text).toContain("SET LOCAL transaction_timeout = '10s'");
+    expect(commit.text).toBe('COMMIT');
+    expect(statement.text.trimStart().startsWith('WITH claimed AS')).toBe(true);
+    expect(statement.text).not.toMatch(/\b(?:BEGIN|COMMIT|ROLLBACK)\b/i);
+    expect(statement.text).toMatch(/FROM\s+"uts"\."notices"\s+WHERE\s+id = \$1::uuid/i);
+    expect(statement.text).toMatch(/claim_id = \$2::uuid/i);
+    expect(statement.text).toContain("delivery = 'sending'");
+    expect(statement.text).toContain('FOR UPDATE');
+    expect(statement.text.match(/INSERT INTO/g) ?? []).toHaveLength(1);
+    expect(statement.text).toMatch(/UPDATE\s+"uts"\."notices"\s+AS notice/i);
+    expect(statement.text).toContain('UNION ALL');
+    expect(statement.text).toContain('RETURNING notice_id, round, position, channel, outcome');
+    expect(statement.text).toContain("interval '1 minute'");
+    expect(statement.text).toContain("interval '5 minutes'");
+    expect(statement.text).toContain('recipient_email = CASE');
+    expect(statement.text).toContain('old_email = CASE');
+    expect(statement.text).toContain('delivered_at = CASE');
+    expect(statement.text).toContain('failed_at = CASE');
+    expect(statement.values).toEqual(
+      expect.arrayContaining([
+        FINISH_NOTICE_ID,
+        FINISH_CLAIM_ID,
+        ['push', 'email'],
+        ['sent', 'retryable_failure'],
+        [ATTEMPTED_AT.toISOString(), ATTEMPTED_AT.toISOString()],
+      ])
+    );
+  });
+
+  it('keeps the single-statement shape for an empty attempts round and maps stale claims', async () => {
+    const empty = finishStore();
+    expect(
+      await identityStoreNotices(empty.store).finishNotice({
+        noticeId: FINISH_NOTICE_ID,
+        claimId: FINISH_CLAIM_ID,
+        planned: ['email'],
+        attempts: [],
+      })
+    ).toEqual({ outcome: 'finished', delivery: 'delivered' });
+    expect(empty.queries).toHaveLength(3);
+    expect(empty.queries[1].text).toContain('FOR UPDATE');
+    expect(empty.queries[1].values).toEqual(
+      expect.arrayContaining([FINISH_NOTICE_ID, FINISH_CLAIM_ID, [], [], [], ['email']])
+    );
+
+    const stale = finishStore({ row: { outcome: 'stale_claim', delivery: null } });
+    expect(
+      await identityStoreNotices(stale.store).finishNotice({
+        noticeId: FINISH_NOTICE_ID,
+        claimId: FINISH_CLAIM_ID,
+        planned: ['push'],
+        attempts: [{ channel: 'push', outcome: 'sent', attemptedAt: ATTEMPTED_AT }],
+      })
+    ).toEqual({ outcome: 'stale_claim' });
+    expect(stale.queries).toHaveLength(3);
+    expect(stale.queries[1].text).toContain('FOR UPDATE');
+  });
+
+  it('rejects an invalid attempt outcome before opening a transaction', async () => {
+    const { queries, store } = finishStore();
+    await expect(
+      identityStoreNotices(store).finishNotice({
+        noticeId: FINISH_NOTICE_ID,
+        claimId: FINISH_CLAIM_ID,
+        planned: ['push'],
+        attempts: [{ channel: 'push', outcome: 'bogus' as never, attemptedAt: ATTEMPTED_AT }],
+      })
+    ).rejects.toThrow();
+    expect(queries).toEqual([]);
+  });
+
+  it('rolls back the single statement when the database refuses it', async () => {
+    const failure = Object.create(pg.DatabaseError.prototype) as pg.DatabaseError;
+    Object.assign(failure, { code: '57014', constraint: undefined, table: undefined });
+    const { queries, store } = finishStore({ failure });
+    await expect(
+      identityStoreNotices(store).finishNotice({
+        noticeId: FINISH_NOTICE_ID,
+        claimId: FINISH_CLAIM_ID,
+        planned: ['push'],
+        attempts: [{ channel: 'push', outcome: 'sent', attemptedAt: ATTEMPTED_AT }],
+      })
+    ).rejects.toMatchObject({
+      name: 'IdentityStoreError',
+      failure: 'retryable',
+      sqlState: '57014',
+    });
+    expect(queries).toHaveLength(3);
+    expect(queries[0].text).toContain('BEGIN;');
+    expect(queries[1].text.trimStart().startsWith('WITH claimed AS')).toBe(true);
+    expect(queries[2].text).toBe('ROLLBACK');
+  });
+});

@@ -1,4 +1,8 @@
-import type { WebAuthorityHeartbeatRequest } from '@kilocode/uts-contracts';
+import {
+  UTS_ADDITIONAL_IMPORT_PROVIDERS,
+  UtsAdditionalImportProviderSchema,
+  type WebAuthorityHeartbeatRequest,
+} from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { type WaitUntil, withIdentityStore } from '../db/client';
 import type { Env, UtsConfig } from '../env';
@@ -9,19 +13,9 @@ import type { ImportContinuity } from './import-continuity';
 import type { SubjectDeps } from './operations';
 import { freshReadiness, renewReadiness } from './readiness-store';
 
-export const BULK_HEARTBEAT_PATH = '/internal/authority/readiness/heartbeat';
-export const BULK_READINESS_PATH = '/internal/authority/readiness/check';
-export const BulkReadinessRequestSchema = z.strictObject({});
-
-const AdditionalProvider = z.enum([
-  'apple',
-  'openai',
-  'anaconda',
-  'anthropic',
-  'linkedin',
-  'workos',
-]);
-const ProviderList = z.array(AdditionalProvider).max(6);
+const ProviderList = z
+  .array(UtsAdditionalImportProviderSchema)
+  .max(UTS_ADDITIONAL_IMPORT_PROVIDERS.length);
 
 export type BulkImportDeps = {
   subjects: SubjectDeps | null;

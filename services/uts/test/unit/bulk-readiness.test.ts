@@ -1,4 +1,4 @@
-import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
+import { UTS_ADDITIONAL_IMPORT_PROVIDERS, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import pg from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type * as ClientModule from '../../src/db/client';
@@ -210,6 +210,25 @@ function wireStore(store: IdentityStore) {
   );
   return () => connections;
 }
+
+describe('bulkReadinessDeps additional providers', () => {
+  afterEach(() => {
+    dbClient.withIdentityStore.mockReset();
+  });
+
+  it('accepts the derived provider list and rejects base, unknown, or over-cap values', () => {
+    const envWith = (providers: string) =>
+      ({ ...env, UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS: providers }) as Env;
+
+    expect(
+      bulkReadinessDeps(envWith(UTS_ADDITIONAL_IMPORT_PROVIDERS.join(',')), config, context)
+    ).not.toBeNull();
+    expect(bulkReadinessDeps(envWith('google'), config, context)).toBeNull();
+    expect(bulkReadinessDeps(envWith('not-a-provider'), config, context)).toBeNull();
+    const overCap = [...UTS_ADDITIONAL_IMPORT_PROVIDERS, UTS_ADDITIONAL_IMPORT_PROVIDERS[0]];
+    expect(bulkReadinessDeps(envWith(overCap.join(',')), config, context)).toBeNull();
+  });
+});
 
 describe('bulkReadinessDeps renew', () => {
   afterEach(() => {

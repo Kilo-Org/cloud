@@ -6,7 +6,7 @@ import {
   type AuthorityHoldPrepare,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import { IdentityStoreError, type IdentityStore, type UtsDb } from '../db/client';
 import {
@@ -16,8 +16,9 @@ import {
   passkeyCredentials,
   signInMethods,
   subjectOperations,
+  webAuthorityReadiness,
 } from '../db/schema';
-import { lockAccount, lockSubject } from './authority-locks';
+import { lockSubject } from './authority-locks';
 import { authorityEffectDigest, maskHeldAccount, restoreHeldAccount } from './held-effects';
 import { freshReadiness } from './readiness-store';
 import type { AuthorityHoldInput } from './store';
@@ -62,77 +63,94 @@ async function prepare(
   const digest = sql`sha256(convert_to(jsonb_build_object('intent_id', ${intentId}::uuid, 'subject', ${subject}::text,
     'predecessor_version', ${String(predecessor)}::bigint, 'mutation_digest', ${request.mutation_digest}::text,
     'effects', ${JSON.stringify(effects)}::jsonb)::text, 'UTF8'))`;
-  const [prior] = await tx
-    .select({
-      subject: h.subject,
-      state: h.state,
-      count: h.appliedCount,
-      digest: h.batchDigest,
-      matches: sql<boolean>`${h.batchDigest} = ${digest}`,
-    })
-    .from(h)
-    .where(eq(h.intentId, intentId));
-  if (
-    requireFreshHold &&
-    prior?.subject !== subject &&
-    (await freshReadiness(tx, environment)).length === 0
-  ) {
-    return refuse('heartbeat_stale');
-  }
-  if (prior) {
-    return prior.subject === subject && prior.matches
-      ? AuthorityHoldStateSchema.parse({
-          outcome: prior.state,
-          intent_id: intentId,
-          batch_digest: prior.digest.toString('hex'),
-          applied_count: prior.count,
-        })
-      : refuse('intent_conflict');
-  }
-  const [pending] = await tx
-    .select({ id: h.intentId })
-    .from(h)
-    .where(and(eq(h.subject, subject), eq(h.state, 'prepared')));
   const opIds = effects.map(effect => effect.body.operation_id);
-  const [collision] = await tx
-    .select({ id: e.operationId })
-    .from(e)
-    .where(inArray(e.operationId, opIds))
-    .unionAll(
-      tx
-        .select({ id: subjectOperations.operationId })
-        .from(subjectOperations)
-        .where(inArray(subjectOperations.operationId, opIds))
-    )
-    .limit(1);
-  if (pending || collision) return refuse('intent_conflict');
+  const {
+    rows: [context],
+  } = await tx.execute<{
+    prior_subject: string | null;
+    prior_state: string | null;
+    prior_count: number | null;
+    prior_digest: Buffer | null;
+    prior_matches: boolean;
+    heartbeat_stale: boolean;
+    pending_present: boolean;
+    collision_present: boolean;
+    committed_last_version: string | null;
+  }>(sql`
+    SELECT
+      prior.subject AS prior_subject,
+      prior.state AS prior_state,
+      prior.applied_count AS prior_count,
+      prior.batch_digest AS prior_digest,
+      (prior.batch_digest = ${digest}) AS prior_matches,
+      (${requireFreshHold} AND prior.subject IS DISTINCT FROM ${subject}::text AND NOT EXISTS (
+        SELECT 1 FROM ${webAuthorityReadiness}
+        WHERE environment = ${environment} AND fresh_until > clock_timestamp()
+      )) AS heartbeat_stale,
+      EXISTS (
+        SELECT 1 FROM ${h} AS pending
+        WHERE pending.subject = ${subject} AND pending.state = 'prepared'
+      ) AS pending_present,
+      EXISTS (
+        SELECT 1 FROM ${e} AS effect
+        WHERE effect.operation_id = ANY(${sql.param(opIds)}::uuid[])
+        UNION ALL
+        SELECT 1 FROM ${subjectOperations} AS operation
+        WHERE operation.operation_id = ANY(${sql.param(opIds)}::uuid[])
+      ) AS collision_present,
+      (
+        SELECT committed.last_version::text FROM ${h} AS committed
+        WHERE committed.subject = ${subject} AND committed.state = 'committed'
+        ORDER BY committed.last_version DESC
+        LIMIT 1
+      ) AS committed_last_version
+    FROM (SELECT 1) AS singleton
+    LEFT JOIN ${h} AS prior ON prior.intent_id = ${intentId}::uuid
+  `);
+  if (!context) throw new Error('expected authority hold prepare context row');
+  if (context.heartbeat_stale) return refuse('heartbeat_stale');
+  if (context.prior_subject !== null) {
+    if (
+      context.prior_subject === subject &&
+      context.prior_matches &&
+      context.prior_digest !== null &&
+      context.prior_count !== null
+    ) {
+      return AuthorityHoldStateSchema.parse({
+        outcome: context.prior_state,
+        intent_id: intentId,
+        batch_digest: context.prior_digest.toString('hex'),
+        applied_count: context.prior_count,
+      });
+    }
+    return refuse('intent_conflict');
+  }
+  if (context.pending_present || context.collision_present) return refuse('intent_conflict');
 
-  const [committed] = await tx
-    .select({ lastVersion: h.lastVersion })
-    .from(h)
-    .where(and(eq(h.subject, subject), eq(h.state, 'committed')))
-    .orderBy(desc(h.lastVersion))
-    .limit(1);
-  const a = accounts;
   const predecessorVersion = String(predecessor);
+  const committedLastVersion = context.committed_last_version;
+  if (committedLastVersion !== null && BigInt(committedLastVersion) > BigInt(predecessorVersion)) {
+    return refuse('version_conflict');
+  }
+  const a = accounts;
   const [account] = await tx
     .select({
       copyVersion: a.credentialImportVersion,
       versionConflict: sql<boolean>`greatest(${a.statusVersion}, ${a.emailVersion}, ${a.credentialImportVersion}) > ${predecessorVersion}::bigint`,
     })
     .from(a)
-    .where(eq(a.id, subject));
+    .where(eq(a.id, subject))
+    .for('update');
   if (account?.versionConflict) return refuse('version_conflict');
   // A reconciled snapshot may advance the subject past its last held effect.
   if (
-    committed &&
-    committed.lastVersion !== predecessorVersion &&
-    (BigInt(committed.lastVersion) > BigInt(predecessorVersion) ||
-      account?.copyVersion !== predecessorVersion)
+    committedLastVersion !== null &&
+    String(committedLastVersion) !== predecessorVersion &&
+    account?.copyVersion !== predecessorVersion
   ) {
     return refuse('version_conflict');
   }
-  const accountExists = (await lockAccount(tx, subject, 'update')).length !== 0;
+  const accountExists = account !== undefined;
   const {
     rows: [prepared],
   } = await tx.execute<{ digest: Buffer }>(sql`

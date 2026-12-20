@@ -719,7 +719,11 @@ export async function armSandboxAlarm(
     backoff,
     now
   );
-  const at = firstAlarmAt(maintenanceAt, owners.status.alarmAt());
+  const target = firstAlarmAt(maintenanceAt, owners.status.alarmAt());
+  // The runtime clamps a scheduled past instant to now. Clamp the computed
+  // target too, so a due alarm is never seen as later than a stale deadline
+  // and replaced with another past instant that delays its delivery.
+  const at = target !== null && target < now ? now : target;
   // Each write replaces the pending alarm, and a replacement that lands while
   // that alarm is due cancels its delivery. Keep an instant that is due or
   // earlier than the computed one, and advance only to an earlier urgent

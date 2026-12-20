@@ -42,6 +42,7 @@ export async function advanceDeletionGates(requestId: string): Promise<void> {
       .where(eq(user_deletion_steps.request_id, requestId))
       .for('update');
 
+    let transitionedToFinalizing = false;
     if (request.status === UserDeletionRequestStatus.InProgress) {
       if (
         !catalogTasksReady(
@@ -73,6 +74,7 @@ export async function advanceDeletionGates(requestId: string): Promise<void> {
           last_progress_at: sql`now()`,
         })
         .where(eq(user_deletion_requests.id, requestId));
+      transitionedToFinalizing = true;
     }
 
     const required = steps
@@ -82,6 +84,11 @@ export async function advanceDeletionGates(requestId: string): Promise<void> {
       return;
     }
 
+    // Both gate transitions share this transaction's `now()`. Stamp completion later so the
+    // admin timeline keeps the finalizing -> completed order when it orders by `created_at`.
+    const completedAt = transitionedToFinalizing
+      ? sql`now() + interval '1 microsecond'`
+      : undefined;
     await writeDeletionAudit(tx, {
       requestId: request.id,
       eventType: UserDeletionAuditEventType.Completed,
@@ -90,10 +97,12 @@ export async function advanceDeletionGates(requestId: string): Promise<void> {
         pylonTicketRef: request.pylon_ticket_ref,
       }),
       subjectKey: 'request',
+      createdAt: completedAt,
     });
     await writeDeletionActivity(tx, {
       requestId: request.id,
       eventType: 'completed',
+      createdAt: completedAt,
     });
     await scrubControlPlanePii(tx, request.id, UserDeletionRequestStatus.Completed);
   });

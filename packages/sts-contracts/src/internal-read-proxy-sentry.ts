@@ -1,7 +1,10 @@
 import { z } from 'zod';
 import { InternalReadProxyServiceErrorSchema } from './internal-read-proxy';
+import InternalReadProxyContract from './internal-read-proxy-contract.json';
 
-export const SentryCursorSchema = z.string().regex(/^\d{1,20}:\d{1,20}:[01]$/);
+export const SentryCursorSchema = z
+  .string()
+  .regex(new RegExp(InternalReadProxyContract.cursors.sentry));
 /**
  * Server-owned Sentry project allowlist for the fixed org: the IRP credential must never act as
  * an org-wide read key for caller-chosen projects. Every caller-supplied slug (issue list
@@ -76,7 +79,9 @@ function refineSentryWindow(
 }
 
 const Cursor = { cursor: SentryCursorSchema.optional() };
-const Limit = { limit: z.number().int().min(1).max(100).optional() };
+const Limit = {
+  limit: z.number().int().min(1).max(InternalReadProxyContract.bounds.sentry.maxLimit).optional(),
+};
 
 const SENTRY_ALLOWED_QUERY_KEYS: Readonly<Record<string, true>> = {
   is: true,

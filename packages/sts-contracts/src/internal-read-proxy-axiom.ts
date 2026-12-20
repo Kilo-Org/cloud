@@ -1,8 +1,6 @@
 import { z } from 'zod';
-import {
-  INTERNAL_READ_PROXY_MAX_RESULT_ROWS,
-  InternalReadProxyServiceErrorSchema,
-} from './internal-read-proxy';
+import { InternalReadProxyServiceErrorSchema } from './internal-read-proxy';
+import InternalReadProxyContract from './internal-read-proxy-contract.json';
 
 export const INTERNAL_READ_PROXY_AXIOM_ALLOWED_DATASETS = [
   'cloudflare-logpush',
@@ -11,16 +9,23 @@ export const INTERNAL_READ_PROXY_AXIOM_ALLOWED_DATASETS = [
   'cloudflare-workers-uts',
   'byok-encryption',
 ] as const;
-export const INTERNAL_READ_PROXY_AXIOM_MAX_SPAN_MS = 7 * 24 * 60 * 60 * 1000;
+export const INTERNAL_READ_PROXY_AXIOM_MAX_SPAN_MS =
+  InternalReadProxyContract.bounds.axiom.maxSpanMs;
 export const INTERNAL_READ_PROXY_AXIOM_MAX_COLUMNS = 200;
+const AXIOM_BOUNDS = InternalReadProxyContract.bounds.axiom;
 
 export const InternalReadProxyAxiomAplRequestSchema = z
   .strictObject({
     apl: z.string().trim().min(1).max(16_384),
     startTime: z.iso.datetime(),
     endTime: z.iso.datetime(),
-    maxRows: z.number().int().min(1).max(INTERNAL_READ_PROXY_MAX_RESULT_ROWS).optional(),
-    timeoutMs: z.number().int().min(1_000).max(30_000).optional(),
+    maxRows: z.number().int().min(1).max(AXIOM_BOUNDS.maxRows).optional(),
+    timeoutMs: z
+      .number()
+      .int()
+      .min(AXIOM_BOUNDS.minTimeoutMs)
+      .max(AXIOM_BOUNDS.maxTimeoutMs)
+      .optional(),
   })
   .superRefine(({ startTime, endTime }, ctx) => {
     const spanMs = Date.parse(endTime) - Date.parse(startTime);
@@ -38,8 +43,8 @@ const AxiomAplSuccessSchema = z.strictObject({
   columns: z
     .array(z.strictObject({ name: z.string(), type: z.string() }))
     .max(INTERNAL_READ_PROXY_AXIOM_MAX_COLUMNS),
-  rows: z.array(z.array(z.unknown())).max(INTERNAL_READ_PROXY_MAX_RESULT_ROWS),
-  rowCount: z.number().int().nonnegative().max(INTERNAL_READ_PROXY_MAX_RESULT_ROWS),
+  rows: z.array(z.array(z.unknown())).max(AXIOM_BOUNDS.maxRows),
+  rowCount: z.number().int().nonnegative().max(AXIOM_BOUNDS.maxRows),
   truncated: z.boolean(),
   isPartial: z.boolean(),
   isEstimate: z.boolean(),

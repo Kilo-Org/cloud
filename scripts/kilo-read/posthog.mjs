@@ -1,30 +1,39 @@
 import { integerOption, parseCommandArgs, stringifyForDisplay } from './args.mjs';
+import InternalReadProxyContract from '../../packages/sts-contracts/src/internal-read-proxy-contract.json' with { type: 'json' };
+
+const POSTHOG_BOUNDS = InternalReadProxyContract.bounds.posthog;
 
 const FLAG_COLUMNS = ['id', 'key', 'active', 'status', 'updatedAt', 'lastCalledAt'];
 const ACTIONS = {
   flags: {
-    path: 'flags/list',
+    path: InternalReadProxyContract.paths.posthogFlagsList,
     flags: ['active', 'search', 'limit', 'offset'],
     result: 'flags',
     columns: FLAG_COLUMNS,
   },
-  flag: { path: 'flags/get', flags: [], id: '<flag-id>', result: 'flag', columns: FLAG_COLUMNS },
+  flag: {
+    path: InternalReadProxyContract.paths.posthogFlagsGet,
+    flags: [],
+    id: '<flag-id>',
+    result: 'flag',
+    columns: FLAG_COLUMNS,
+  },
   status: {
-    path: 'flags/status',
+    path: InternalReadProxyContract.paths.posthogFlagsStatus,
     flags: [],
     id: '<flag-id>',
     result: 'flagStatus',
     columns: ['status', 'rollout'],
   },
   dependents: {
-    path: 'flags/dependents',
+    path: InternalReadProxyContract.paths.posthogFlagsDependents,
     flags: [],
     id: '<flag-id>',
     result: 'dependents',
     columns: ['id', 'key', 'active'],
   },
   'scheduled-changes': {
-    path: 'flags/scheduled-changes',
+    path: InternalReadProxyContract.paths.posthogFlagsScheduledChanges,
     flags: [],
     id: '<flag-id>',
     result: 'scheduledChanges',
@@ -89,19 +98,27 @@ function parsePosthogArgs(args, defaultOrigin) {
   }
   if (values.search !== undefined) params.search = values.search;
   if (values.limit !== undefined) {
-    params.limit = integerOption(values.limit, 'limit', { min: 1, max: 100 });
+    params.limit = integerOption(values.limit, 'limit', {
+      min: POSTHOG_BOUNDS.minLimit,
+      max: POSTHOG_BOUNDS.maxLimit,
+    });
   }
   if (values.offset !== undefined) {
-    params.offset = integerOption(values.offset, 'offset', { min: 0, max: 10_000 });
+    params.offset = integerOption(values.offset, 'offset', {
+      min: POSTHOG_BOUNDS.minOffset,
+      max: POSTHOG_BOUNDS.maxOffset,
+    });
   }
   if (action.id) {
     const raw = ids[0];
+    const { minFlagId, maxFlagId } = POSTHOG_BOUNDS;
+    const rangeError = `<flag-id> must be an integer from ${minFlagId} to ${maxFlagId}.`;
     if (!/^\d+$/.test(raw)) {
-      throw new Error('<flag-id> must be an integer from 1 to 2147483647.');
+      throw new Error(rangeError);
     }
     const parsed = Number(raw);
-    if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 2_147_483_647) {
-      throw new Error('<flag-id> must be an integer from 1 to 2147483647.');
+    if (!Number.isSafeInteger(parsed) || parsed < minFlagId || parsed > maxFlagId) {
+      throw new Error(rangeError);
     }
     params.flagId = parsed;
   }
@@ -122,7 +139,7 @@ export const POSTHOG_COMMANDS = {
     parseArgs: parsePosthogArgs,
     async run(opts, client, stdout, { formatTable }) {
       const action = ACTIONS[opts.input];
-      const body = await client.post(`/v1/posthog/${action.path}`, opts.params);
+      const body = await client.post(action.path, opts.params);
       if (opts.format === 'json') {
         stdout.write(`${stringifyForDisplay(body, stdout)}\n`);
         return;

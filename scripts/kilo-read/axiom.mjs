@@ -1,7 +1,9 @@
 import { formatOption, integerOption, parseQueryArgs } from './args.mjs';
+import InternalReadProxyContract from '../../packages/sts-contracts/src/internal-read-proxy-contract.json' with { type: 'json' };
 
+const AXIOM_BOUNDS = InternalReadProxyContract.bounds.axiom;
 const HOUR_MS = 60 * 60 * 1000;
-const SINCE_MS = { '1h': HOUR_MS, '24h': 24 * HOUR_MS, '7d': 168 * HOUR_MS };
+const SINCE_MS = { '1h': HOUR_MS, '24h': 24 * HOUR_MS, '7d': AXIOM_BOUNDS.maxSpanMs };
 const UTC_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z$/;
 const USAGE =
   'kilo-read apl "<apl>" [--since 1h|24h|7d | --start ISO --end ISO] [--max-rows N] [--timeout-ms N] [--json|--csv|--table]';
@@ -40,7 +42,7 @@ export const AXIOM_COMMANDS = {
     service: 'axiom',
     usage: [USAGE],
     clientTimeoutMs({ timeoutMs }) {
-      return (timeoutMs ?? 15_000) + 30_000;
+      return (timeoutMs ?? AXIOM_BOUNDS.defaultTimeoutMs) + 30_000;
     },
     parseArgs(args, defaultOrigin) {
       const { values, positionals, origin } = parseQueryArgs(args, defaultOrigin, {
@@ -58,11 +60,17 @@ export const AXIOM_COMMANDS = {
         maxRows:
           values['max-rows'] === undefined
             ? undefined
-            : integerOption(values['max-rows'], 'max-rows', { min: 1, max: 1000 }),
+            : integerOption(values['max-rows'], 'max-rows', {
+                min: 1,
+                max: AXIOM_BOUNDS.maxRows,
+              }),
         timeoutMs:
           values['timeout-ms'] === undefined
             ? undefined
-            : integerOption(values['timeout-ms'], 'timeout-ms', { min: 1000, max: 30_000 }),
+            : integerOption(values['timeout-ms'], 'timeout-ms', {
+                min: AXIOM_BOUNDS.minTimeoutMs,
+                max: AXIOM_BOUNDS.maxTimeoutMs,
+              }),
         file: values.file,
         positional: positionals,
         since: values.since,
@@ -77,7 +85,7 @@ export const AXIOM_COMMANDS = {
     async run(opts, client, stdout, { readQueryText, writeTabularResult }) {
       const { maxRows, timeoutMs, startTime, endTime } = opts;
       const apl = await readQueryText(opts, USAGE);
-      const body = await client.post('/v1/axiom/apl', {
+      const body = await client.post(InternalReadProxyContract.paths.axiomApl, {
         apl,
         startTime,
         endTime,

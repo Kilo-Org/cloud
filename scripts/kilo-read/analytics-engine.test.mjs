@@ -68,7 +68,7 @@ test('ae uses its saved token and the shared safe CSV and table formatters', asy
   await main(['ae', 'SHOW TABLES', '--origin', ORIGIN, '--csv'], fetchImpl, {
     write: text => csv.push(text),
   });
-  assert.equal(csv.join(''), "n,note\n3,'=unsafe\n");
+  assert.equal(csv.join(''), '"n","note"\n3,"\'=unsafe"\n');
   const table = [];
   await main(['ae', 'SHOW TABLES', '--origin', ORIGIN, '--table'], fetchImpl, {
     write: text => table.push(text),

@@ -1,0 +1,83 @@
+{
+  "paths": {
+    "tokensMint": "/v1/internal/tokens/mint",
+    "tokensList": "/v1/internal/tokens/list",
+    "tokensRevoke": "/v1/internal/tokens/revoke",
+    "subjectsRevoke": "/v1/internal/revoke-subject",
+    "dbQuery": "/v1/db/query",
+    "dbExplain": "/v1/db/explain",
+    "axiomApl": "/v1/axiom/apl",
+    "sentryProjectsList": "/v1/sentry/projects/list",
+    "sentryIssuesList": "/v1/sentry/issues/list",
+    "sentryIssuesGet": "/v1/sentry/issues/get",
+    "sentryIssuesEvents": "/v1/sentry/issues/events",
+    "sentryEventsGet": "/v1/sentry/events/get",
+    "sentryReleasesGet": "/v1/sentry/releases/get",
+    "sentryStatsGet": "/v1/sentry/stats/get",
+    "r2List": "/v1/r2/list",
+    "r2Head": "/v1/r2/head",
+    "r2Get": "/v1/r2/get",
+    "analyticsEngineSql": "/v1/analytics-engine/sql",
+    "billingCloudflareUsage": "/v1/billing/cloudflare/usage",
+    "billingVercelCharges": "/v1/billing/vercel/charges",
+    "billingAwsCost": "/v1/billing/aws/cost",
+    "billingAxiomIngest": "/v1/billing/axiom/ingest",
+    "posthogFlagsList": "/v1/posthog/flags/list",
+    "posthogFlagsGet": "/v1/posthog/flags/get",
+    "posthogFlagsStatus": "/v1/posthog/flags/status",
+    "posthogFlagsDependents": "/v1/posthog/flags/dependents",
+    "posthogFlagsScheduledChanges": "/v1/posthog/flags/scheduled-changes",
+    "pylonIssuesSearch": "/v1/pylon/issues/search",
+    "pylonIssuesGet": "/v1/pylon/issues/get",
+    "pylonIssuesMessages": "/v1/pylon/issues/messages"
+  },
+  "cursors": {
+    "pylon": "^[A-Za-z0-9+/=_~.%-]{1,1024}$",
+    "sentry": "^\\d{1,20}:\\d{1,20}:[01]$"
+  },
+  "bounds": {
+    "db": {
+      "minTimeoutMs": 1000,
+      "defaultTimeoutMs": 15000,
+      "maxTimeoutMs": 30000,
+      "maxRows": 1000,
+      "maxRequestBodyBytes": 65536
+    },
+    "pylon": {
+      "maxWindowDays": 35,
+      "searchDefaultLimit": 100,
+      "searchMaxLimit": 200,
+      "messagesDefaultLimit": 50,
+      "messagesMaxLimit": 100
+    },
+    "sentry": {
+      "maxLimit": 100
+    },
+    "r2": {
+      "defaultGetLength": 65536,
+      "maxGetLength": 1048576,
+      "listMaxLimit": 1000
+    },
+    "axiom": {
+      "maxSpanMs": 604800000,
+      "maxRows": 1000,
+      "minTimeoutMs": 1000,
+      "defaultTimeoutMs": 15000,
+      "maxTimeoutMs": 30000
+    },
+    "analyticsEngine": {
+      "maxRows": 1000,
+      "minTimeoutMs": 1000,
+      "defaultTimeoutMs": 15000,
+      "maxTimeoutMs": 30000
+    },
+    "posthog": {
+      "minLimit": 1,
+      "maxLimit": 100,
+      "minOffset": 0,
+      "maxOffset": 10000,
+      "minFlagId": 1,
+      "maxFlagId": 2147483647
+    }
+  }
+}

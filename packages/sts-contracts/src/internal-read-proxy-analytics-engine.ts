@@ -3,6 +3,9 @@ import {
   INTERNAL_READ_PROXY_MAX_RESULT_ROWS,
   InternalReadProxyServiceErrorSchema,
 } from './internal-read-proxy';
+import InternalReadProxyContract from './internal-read-proxy-contract.json';
+
+const AE_BOUNDS = InternalReadProxyContract.bounds.analyticsEngine;
 
 export const INTERNAL_READ_PROXY_AE_ALLOWED_DATASETS = [
   'auto_routing_classifier_metrics_v2',
@@ -17,7 +20,7 @@ export const INTERNAL_READ_PROXY_AE_ALLOWED_DATASETS = [
 export const InternalReadProxyAeSqlRequestSchema = z.strictObject({
   sql: z.string().trim().min(1).max(16_384),
   maxRows: z.number().int().min(1).max(INTERNAL_READ_PROXY_MAX_RESULT_ROWS).optional(),
-  timeoutMs: z.number().int().min(1_000).max(30_000).optional(),
+  timeoutMs: z.number().int().min(AE_BOUNDS.minTimeoutMs).max(AE_BOUNDS.maxTimeoutMs).optional(),
 });
 
 export const INTERNAL_READ_PROXY_AE_MAX_COLUMNS = 200;

@@ -1,5 +1,8 @@
 import { z } from 'zod';
 import { InternalReadProxyServiceErrorSchema } from './internal-read-proxy';
+import InternalReadProxyContract from './internal-read-proxy-contract.json';
+
+const POSTHOG_BOUNDS = InternalReadProxyContract.bounds.posthog;
 
 /**
  * Read-only PostHog feature-flag contracts for `services/internal-read-proxy`. The Worker pins the
@@ -8,13 +11,17 @@ import { InternalReadProxyServiceErrorSchema } from './internal-read-proxy';
  * free-text status reasons.
  */
 
-export const PosthogFlagIdSchema = z.number().int().min(1).max(2_147_483_647);
+export const PosthogFlagIdSchema = z
+  .number()
+  .int()
+  .min(POSTHOG_BOUNDS.minFlagId)
+  .max(POSTHOG_BOUNDS.maxFlagId);
 
 export const PosthogFlagsListRequestSchema = z.strictObject({
   active: z.enum(['true', 'false', 'STALE']).optional(),
   search: z.string().min(1).max(120).optional(),
-  limit: z.number().int().min(1).max(100).optional(),
-  offset: z.number().int().min(0).max(10_000).optional(),
+  limit: z.number().int().min(POSTHOG_BOUNDS.minLimit).max(POSTHOG_BOUNDS.maxLimit).optional(),
+  offset: z.number().int().min(POSTHOG_BOUNDS.minOffset).max(POSTHOG_BOUNDS.maxOffset).optional(),
 });
 export type PosthogFlagsListRequest = z.infer<typeof PosthogFlagsListRequestSchema>;
 

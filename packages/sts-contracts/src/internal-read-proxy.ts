@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { AuditEvent } from './audit';
+import InternalReadProxyContract from './internal-read-proxy-contract.json';
 import { RetryAfterSchema } from './bundle';
 import {
   InternalReadProxyR2AllowedBucketsSchema,
@@ -121,17 +122,22 @@ export const InternalReadProxyTtlDaysSchema = z.union([z.literal(1), z.literal(7
 
 export const INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE = 2;
 export const INTERNAL_READ_PROXY_RATE_LIMIT_PER_MINUTE = 60;
-export const INTERNAL_READ_PROXY_DB_MIN_TIMEOUT_MS = 1_000;
-export const INTERNAL_READ_PROXY_DB_DEFAULT_TIMEOUT_MS = 15_000;
-export const INTERNAL_READ_PROXY_DB_MAX_TIMEOUT_MS = 30_000;
+export const INTERNAL_READ_PROXY_DB_MIN_TIMEOUT_MS =
+  InternalReadProxyContract.bounds.db.minTimeoutMs;
+export const INTERNAL_READ_PROXY_DB_DEFAULT_TIMEOUT_MS =
+  InternalReadProxyContract.bounds.db.defaultTimeoutMs;
+export const INTERNAL_READ_PROXY_DB_MAX_TIMEOUT_MS =
+  InternalReadProxyContract.bounds.db.maxTimeoutMs;
 export const INTERNAL_READ_PROXY_DB_LOCK_TIMEOUT_MS = 5_000;
-export const INTERNAL_READ_PROXY_DB_MAX_ROWS = 1_000;
+export const INTERNAL_READ_PROXY_DB_MAX_ROWS = InternalReadProxyContract.bounds.db.maxRows;
 export const INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES = 2_000_000;
-export const INTERNAL_READ_PROXY_MAX_REQUEST_BODY_BYTES = 64 * 1024;
+export const INTERNAL_READ_PROXY_MAX_REQUEST_BODY_BYTES =
+  InternalReadProxyContract.bounds.db.maxRequestBodyBytes;
 export const INTERNAL_READ_PROXY_SQL_MAX_BYTES = 32 * 1024;
 export const INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS = 512;
 export const INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS = 512;
-export const INTERNAL_READ_PROXY_MAX_RESULT_ROWS = 1_000;
+export const INTERNAL_READ_PROXY_MAX_RESULT_ROWS =
+  InternalReadProxyContract.bounds.analyticsEngine.maxRows;
 
 export const INTERNAL_READ_PROXY_TOKEN_PREFIX = 'kilo_irp_';
 /** `kilo_irp_<service>_<43 base64url chars from 32 random bytes>`. */
@@ -139,38 +145,7 @@ export const INTERNAL_READ_PROXY_TOKEN_PATTERN = new RegExp(
   `^kilo_irp_(${INTERNAL_READ_PROXY_KNOWN_SERVICES.join('|')})_[A-Za-z0-9_-]{43}$`
 );
 
-export const INTERNAL_READ_PROXY_PATHS = {
-  tokensMint: '/v1/internal/tokens/mint',
-  tokensList: '/v1/internal/tokens/list',
-  tokensRevoke: '/v1/internal/tokens/revoke',
-  subjectsRevoke: '/v1/internal/revoke-subject',
-  dbQuery: '/v1/db/query',
-  dbExplain: '/v1/db/explain',
-  axiomApl: '/v1/axiom/apl',
-  sentryProjectsList: '/v1/sentry/projects/list',
-  sentryIssuesList: '/v1/sentry/issues/list',
-  sentryIssuesGet: '/v1/sentry/issues/get',
-  sentryIssuesEvents: '/v1/sentry/issues/events',
-  sentryEventsGet: '/v1/sentry/events/get',
-  sentryReleasesGet: '/v1/sentry/releases/get',
-  sentryStatsGet: '/v1/sentry/stats/get',
-  r2List: '/v1/r2/list',
-  r2Head: '/v1/r2/head',
-  r2Get: '/v1/r2/get',
-  analyticsEngineSql: '/v1/analytics-engine/sql',
-  billingCloudflareUsage: '/v1/billing/cloudflare/usage',
-  billingVercelCharges: '/v1/billing/vercel/charges',
-  billingAwsCost: '/v1/billing/aws/cost',
-  billingAxiomIngest: '/v1/billing/axiom/ingest',
-  posthogFlagsList: '/v1/posthog/flags/list',
-  posthogFlagsGet: '/v1/posthog/flags/get',
-  posthogFlagsStatus: '/v1/posthog/flags/status',
-  posthogFlagsDependents: '/v1/posthog/flags/dependents',
-  posthogFlagsScheduledChanges: '/v1/posthog/flags/scheduled-changes',
-  pylonIssuesSearch: '/v1/pylon/issues/search',
-  pylonIssuesGet: '/v1/pylon/issues/get',
-  pylonIssuesMessages: '/v1/pylon/issues/messages',
-} as const;
+export const INTERNAL_READ_PROXY_PATHS = InternalReadProxyContract.paths;
 
 export const WEB_INTERNAL_READ_PROXY_ELIGIBILITY_PATH = '/api/internal/read-access/eligibility';
 

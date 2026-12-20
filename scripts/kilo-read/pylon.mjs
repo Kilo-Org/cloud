@@ -1,4 +1,7 @@
 import { integerOption, parseCommandArgs, stringifyForDisplay } from './args.mjs';
+import InternalReadProxyContract from '../../packages/sts-contracts/src/internal-read-proxy-contract.json' with { type: 'json' };
+
+const PYLON_BOUNDS = InternalReadProxyContract.bounds.pylon;
 
 const ISSUE_COLUMNS = ['id', 'number', 'updatedAt', 'state', 'type', 'numberOfTouches', 'title'];
 const MESSAGE_COLUMNS = ['id', 'timestamp', 'authorRole', 'isPrivate', 'hasAttachments', 'text'];
@@ -23,8 +26,7 @@ const PYLON_OPTIONS = {
 
 const SEARCH_ONLY_FLAGS = ['days', 'time-field'];
 const GET_DISALLOWED_FLAGS = ['days', 'time-field', 'cursor', 'limit'];
-// Mirrors `PylonCursorSchema` in `packages/sts-contracts`.
-const CURSOR_PATTERN = /^[A-Za-z0-9+/=_~.%-]{1,1024}$/;
+const CURSOR_PATTERN = new RegExp(InternalReadProxyContract.cursors.pylon);
 
 export function parsePylonArgs(args, defaultOrigin, nowMs = Date.now()) {
   const { values, positionals, origin } = parseCommandArgs(args, defaultOrigin, {
@@ -48,7 +50,9 @@ export function parsePylonArgs(args, defaultOrigin, nowMs = Date.now()) {
   } else if (input === 'search') {
     if (ids.length !== 0) throw new Error('pylon search takes no positional arguments');
     const days =
-      values.days === undefined ? 7 : integerOption(values.days, 'days', { min: 1, max: 35 });
+      values.days === undefined
+        ? 7
+        : integerOption(values.days, 'days', { min: 1, max: PYLON_BOUNDS.maxWindowDays });
     params.startTime = new Date(nowMs - days * DAY_MS).toISOString();
     params.endTime = new Date(nowMs).toISOString();
     const timeField = values['time-field'];
@@ -59,7 +63,10 @@ export function parsePylonArgs(args, defaultOrigin, nowMs = Date.now()) {
       params.timeField = timeField;
     }
     if (values.limit !== undefined) {
-      params.limit = integerOption(values.limit, 'limit', { min: 1, max: 200 });
+      params.limit = integerOption(values.limit, 'limit', {
+        min: 1,
+        max: PYLON_BOUNDS.searchMaxLimit,
+      });
     }
   } else {
     for (const flag of SEARCH_ONLY_FLAGS) {
@@ -69,7 +76,10 @@ export function parsePylonArgs(args, defaultOrigin, nowMs = Date.now()) {
     if (ids.length !== 1) throw new Error('pylon messages requires exactly one <issue-id>');
     params.issueId = ids[0];
     if (values.limit !== undefined) {
-      params.limit = integerOption(values.limit, 'limit', { min: 1, max: 100 });
+      params.limit = integerOption(values.limit, 'limit', {
+        min: 1,
+        max: PYLON_BOUNDS.messagesMaxLimit,
+      });
     }
   }
   return {
@@ -90,10 +100,10 @@ export const PYLON_COMMANDS = {
     async run(opts, client, stdout, { formatTable }) {
       const path =
         opts.input === 'search'
-          ? '/v1/pylon/issues/search'
+          ? InternalReadProxyContract.paths.pylonIssuesSearch
           : opts.input === 'get'
-            ? '/v1/pylon/issues/get'
-            : '/v1/pylon/issues/messages';
+            ? InternalReadProxyContract.paths.pylonIssuesGet
+            : InternalReadProxyContract.paths.pylonIssuesMessages;
       const body = await client.post(path, opts.params);
       if (opts.format === 'json') {
         stdout.write(`${stringifyForDisplay(body, stdout)}\n`);

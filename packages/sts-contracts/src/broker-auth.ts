@@ -110,10 +110,10 @@ async function importBrokerKey(key: string, version: Version): Promise<CryptoKey
   return imported;
 }
 
-function importSigningKey(bytes: Uint8Array<ArrayBuffer>, version: Version): Promise<CryptoKey> {
+function importSigningKey(bytes: Uint8Array, version: Version): Promise<CryptoKey> {
   return crypto.subtle.importKey(
     'raw',
-    bytes,
+    new Uint8Array(bytes),
     { name: 'HMAC', hash: version === 'v2' ? 'SHA-384' : 'SHA-256' },
     false,
     ['sign']

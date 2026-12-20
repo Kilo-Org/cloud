@@ -548,6 +548,17 @@ async function createEnvironmentInternal(
   return { id: environment.id };
 }
 
+/**
+ * Create an environment inside the caller-owned transaction.
+ *
+ * For an AWS-allocated sandbox, `networkSecrets` are written to SSM before the
+ * transaction's row locks are taken, so the caller must supply `writes` (a
+ * `NetworkSecretWrites` instance) and invoke this function through
+ * `writes.settle(db, () => ...)`. On rollback, settle removes SSM parameters
+ * created by this attempt; on commit, any parameters retired by this call are
+ * deleted only when no stored variable or setup run references them and no
+ * live workspace pins them.
+ */
 export async function createEnvironment(
   tx: EnvironmentTransaction,
   encryption: SecretEncryption,
@@ -1038,6 +1049,18 @@ async function updateEnvironmentInternal(
   return { configurationRevision: updated.configurationRevision };
 }
 
+/**
+ * Update an environment inside the caller-owned transaction.
+ *
+ * For an AWS-allocated sandbox, network-secret upserts write to SSM before the
+ * environment row is locked, so a concurrent-change conflict or rolled-back
+ * transaction relies on `writes.settle(db, () => ...)` to remove parameters
+ * created by the attempt. Retired parameters (replaced or deleted secrets) are
+ * marked with `writes.retire()` inside the transaction and deleted by settle
+ * after a successful commit, only when unreferenced and unpinned. Callers
+ * serving AWS-allocated environments must supply `writes` and invoke this
+ * function through `writes.settle`.
+ */
 export async function updateEnvironment(
   tx: EnvironmentTransaction,
   encryption: SecretEncryption,
@@ -1074,6 +1097,16 @@ export async function updateLockedEnvironment(
   );
 }
 
+/**
+ * Delete an environment inside a transaction.
+ *
+ * Network secret refs are only marked for retirement inside the transaction via
+ * `writes.retire()`; SSM deletion happens only when the caller awaits
+ * `writes.settle(db, () => ...)` after this function returns. Settle deletes a
+ * retired parameter only when no stored variable or setup run references it
+ * and no live workspace pins it, so callers deleting AWS-allocated environments
+ * should supply `writes` and wrap the call in `writes.settle`.
+ */
 export async function deleteEnvironment(
   db: WorkerDb,
   environmentId: string,

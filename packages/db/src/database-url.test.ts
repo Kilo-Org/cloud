@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 
 import {
   computeDatabaseUrl,
+  DatabaseTlsPolicyError,
   getDatabaseClientConfig,
   postgresConnectionTarget,
   selectedPostgresUrlVariable,
@@ -115,6 +116,10 @@ describe('selectedPostgresUrlVariable', () => {
 });
 
 describe('getDatabaseClientConfig', () => {
+  beforeEach(() => {
+    withEnv('USE_PRODUCTION_DB', undefined);
+  });
+
   describe('ssl derivation without DATABASE_CA', () => {
     beforeEach(() => {
       delete process.env.DATABASE_CA;
@@ -236,6 +241,18 @@ describe('getDatabaseClientConfig', () => {
         );
       }
     );
+
+    it('requires verified TLS when development selects the production database', () => {
+      withEnv('NODE_ENV', 'development');
+      withEnv('USE_PRODUCTION_DB', 'true');
+      withEnv('POSTGRES_URL_PRODUCTION', 'postgres://remote/db?sslmode=require');
+
+      expect(() => getDatabaseClientConfig(computeDatabaseUrl())).toThrow(DatabaseTlsPolicyError);
+      expect(getDatabaseClientConfig('postgres://remote/db?sslmode=verify-full').ssl).toEqual({
+        minVersion: 'TLSv1.3',
+        rejectUnauthorized: true,
+      });
+    });
 
     it.each(['localhost', '127.0.0.1', '[::1]'])('allows plaintext on %s', host => {
       expect(getDatabaseClientConfig(`postgres://${host}/db`).ssl).toBe(false);

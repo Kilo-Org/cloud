@@ -1,5 +1,14 @@
 import type { ClientConfig } from 'pg';
 
+export class DatabaseTlsPolicyError extends Error {
+  constructor() {
+    super(
+      'Remote production PostgreSQL requires verified TLS: set DATABASE_CA or sslmode=verify-full'
+    );
+    this.name = 'DatabaseTlsPolicyError';
+  }
+}
+
 /** The variable that holds the primary connection URL for the current mode. */
 export function selectedPostgresUrlVariable(): 'POSTGRES_URL' | 'POSTGRES_URL_PRODUCTION' {
   return process.env.USE_PRODUCTION_DB === 'true' ? 'POSTGRES_URL_PRODUCTION' : 'POSTGRES_URL';
@@ -116,13 +125,11 @@ export function getDatabaseClientConfig(
   }
 
   if (
-    process.env.NODE_ENV === 'production' &&
+    (process.env.NODE_ENV === 'production' || process.env.USE_PRODUCTION_DB === 'true') &&
     !local &&
     (typeof clientConfig.ssl !== 'object' || !clientConfig.ssl.rejectUnauthorized)
   ) {
-    throw new Error(
-      'Remote production PostgreSQL requires verified TLS: set DATABASE_CA or sslmode=verify-full'
-    );
+    throw new DatabaseTlsPolicyError();
   }
 
   return clientConfig;

@@ -59,6 +59,10 @@ async function insertProfile(owner: ProfileOwner, name: string): Promise<string>
   return row.id;
 }
 
+// DB-backed suite: under CI parallel load a cold worker can spend most of
+// Jest's 5s default timeout on module transforms and per-test setup/teardown.
+jest.setTimeout(60_000);
+
 describe('cloud-agent-settings router', () => {
   let createCallerForUser: typeof TestUtils.createCallerForUser;
   let ownerUser: User;
@@ -157,7 +161,7 @@ describe('cloud-agent-settings router', () => {
     otherUser = await insertTestUser({ google_user_email: 'settings-other@example.com' });
     organization = await createTestOrganization('Cloud settings org', ownerUser.id, 100000);
     await addUserToOrganization(organization.id, memberUser.id, 'member');
-  }, 30_000);
+  });
 
   afterEach(async () => {
     const userIds = [ownerUser.id, memberUser.id, otherUser.id];

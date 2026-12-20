@@ -1023,6 +1023,20 @@
       "when": 1797634000000,
       "tag": "0145_backchannel_logout_revocation_fence",
       "breakpoints": true
+    },
+    {
+      "idx": 146,
+      "version": "7",
+      "when": 1797634400000,
+      "tag": "0146_oidc_policy_gated_action",
+      "breakpoints": true
+    },
+    {
+      "idx": 147,
+      "version": "7",
+      "when": 1797634800000,
+      "tag": "0147_oidc_trust_policies_guards",
+      "breakpoints": true
     }
   ]
 }

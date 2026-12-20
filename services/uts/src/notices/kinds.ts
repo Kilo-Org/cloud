@@ -68,7 +68,7 @@ const NoticeDetailsSchema = z.object({
     .catch(undefined),
   /** The city from the network's location (Cloudflare), not from the client. */
   city: z.string().min(1).max(128).optional().catch(undefined),
-  credential: z.enum(['pat', 'bot_key']).optional().catch(undefined),
+  credential: z.enum(['pat', 'bot_key', 'oidc_policy']).optional().catch(undefined),
   /** A sign-in method or passkey change: what changed and how. */
   method: z.string().max(32).optional().catch(undefined),
   change: z.enum(['added', 'removed']).optional().catch(undefined),
@@ -142,15 +142,22 @@ function what(kind: NoticeKind, details: NoticeDetails): { title: string; line: 
         line: `The email address of your Kilo account was changed${by}. This notice goes to the previous and the new address.`,
       };
     case 'credential_created':
-      return details.credential === 'bot_key'
-        ? {
-            title: 'New organization bot key',
-            line: 'Your Kilo account created an organization bot key.',
-          }
-        : {
-            title: 'New personal access token',
-            line: 'A personal access token was created for your Kilo account.',
-          };
+      if (details.credential === 'bot_key') {
+        return {
+          title: 'New organization bot key',
+          line: 'Your Kilo account created an organization bot key.',
+        };
+      }
+      if (details.credential === 'oidc_policy') {
+        return {
+          title: 'New OIDC trust policy',
+          line: 'Your Kilo account added an OIDC trust policy for an organization service account.',
+        };
+      }
+      return {
+        title: 'New personal access token',
+        line: 'A personal access token was created for your Kilo account.',
+      };
     case 'device_sign_in_approved':
       return {
         title: 'Device sign-in approved',

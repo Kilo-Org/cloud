@@ -10,7 +10,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { JtiUse } from '../bff/client-auth';
-import type { IdentityStore } from '../db/client';
+import type { IdentityStore, UtsDb } from '../db/client';
 import {
   accounts,
   authorityHolds,
@@ -329,78 +329,115 @@ export async function listOidcPoliciesForOrg(
   return rows.map(toStoredPolicy);
 }
 
-export async function createOidcTrustPolicy(
-  store: IdentityStore,
+export type PreparedOidcTrustPolicyInput = {
+  orgId: string;
+  botUserId: string;
+  name: string;
+  issuer: string;
+  audience: string | null;
+  subjectPattern: string;
+  extraClaims: Record<string, string>;
+  maxTtlSeconds: number;
+  createdBy: string;
+};
+
+/** A request-level refusal of an OIDC trust policy input (validation or active-policy quota). */
+export class OidcTrustPolicyInputError extends Error {
+  override name = 'OidcTrustPolicyInputError';
+}
+
+/** Validates and normalizes a policy input without touching the identity store. */
+export function prepareOidcTrustPolicyInput(
   input: CreateOidcTrustPolicyInput
-): Promise<StoredOidcTrustPolicy> {
+): PreparedOidcTrustPolicyInput {
   if (!isServiceAccountUserId(input.botUserId)) {
-    throw new Error('OIDC trust policies can only be attached to managed service accounts');
+    throw new OidcTrustPolicyInputError(
+      'OIDC trust policies can only be attached to managed service accounts'
+    );
   }
   const rawIssuer = input.issuer.trim();
   if (!isAllowedOidcHttpsUrl(rawIssuer)) {
-    throw new Error('OIDC issuer must be a public HTTPS URL');
+    throw new OidcTrustPolicyInputError('OIDC issuer must be a public HTTPS URL');
   }
   const normalizedIssuer = new URL(rawIssuer).toString().replace(/\/+$/, '');
   if (!isValidOidcSubjectPattern(input.subjectPattern)) {
-    throw new Error('Invalid OIDC subject pattern');
+    throw new OidcTrustPolicyInputError('Invalid OIDC subject pattern');
   }
   const sanitizedExtraClaims = parseExtraClaims(input.extraClaims ?? {});
   if (
     !validateMultiTenantSubjectPinning(normalizedIssuer, input.subjectPattern, sanitizedExtraClaims)
   ) {
-    throw new Error(
+    throw new OidcTrustPolicyInputError(
       'Multi-tenant OIDC issuer requires a tenant-pinned subject pattern and immutable repository/project owner ID claims'
     );
   }
-  const maxTtlSeconds = Math.min(
-    UTS_OIDC_MAX_TTL_SECONDS,
-    Math.max(UTS_OIDC_MIN_TTL_SECONDS, input.maxTtlSeconds ?? UTS_OIDC_DEFAULT_TTL_SECONDS)
+  return {
+    orgId: input.orgId,
+    botUserId: input.botUserId,
+    name: input.name.trim(),
+    issuer: normalizedIssuer,
+    audience: input.audience?.trim() || null,
+    subjectPattern: input.subjectPattern,
+    extraClaims: sanitizedExtraClaims,
+    maxTtlSeconds: Math.min(
+      UTS_OIDC_MAX_TTL_SECONDS,
+      Math.max(UTS_OIDC_MIN_TTL_SECONDS, input.maxTtlSeconds ?? UTS_OIDC_DEFAULT_TTL_SECONDS)
+    ),
+    createdBy: input.createdBy,
+  };
+}
+
+/**
+ * Inserts a prepared policy in the caller's transaction, bound to the fresh Tier B gate pass
+ * issued for this create. The caller writes the matching audit event and notice before commit.
+ */
+export async function createOidcTrustPolicy(
+  tx: UtsDb,
+  input: PreparedOidcTrustPolicyInput & { gatePassId: string }
+): Promise<StoredOidcTrustPolicy> {
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtext('oidc_policy:' || ${input.botUserId}))`
   );
-  const inserted = await store.transaction(async db => {
-    await db.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext('oidc_policy:' || ${input.botUserId}))`
+  const existing = await tx
+    .select({ id: oidcTrustPolicies.id })
+    .from(oidcTrustPolicies)
+    .where(
+      and(eq(oidcTrustPolicies.botUserId, input.botUserId), eq(oidcTrustPolicies.status, 'active'))
     );
-    const existing = await db
-      .select({ id: oidcTrustPolicies.id })
-      .from(oidcTrustPolicies)
-      .where(
-        and(
-          eq(oidcTrustPolicies.botUserId, input.botUserId),
-          eq(oidcTrustPolicies.status, 'active')
-        )
-      );
-    if (existing.length >= 10) {
-      throw new Error('Maximum of 10 active OIDC trust policies per service account reached');
-    }
-    const { rows } = await db.execute(sql`
-      INSERT INTO uts.oidc_trust_policies (
-        org_id, bot_user_id, name, issuer, audience,
-        subject_pattern, extra_claims, max_ttl_seconds, created_by
-      )
-      VALUES (
-        ${input.orgId}, ${input.botUserId}, ${input.name.trim()}, ${normalizedIssuer},
-        ${input.audience?.trim() || null}, ${input.subjectPattern},
-        ${JSON.stringify(sanitizedExtraClaims)}::jsonb, ${maxTtlSeconds}, ${input.createdBy}
-      )
-      RETURNING
-        id,
-        org_id AS "orgId",
-        bot_user_id AS "botUserId",
-        name,
-        issuer,
-        audience,
-        subject_pattern AS "subjectPattern",
-        extra_claims AS "extraClaims",
-        max_ttl_seconds AS "maxTtlSeconds",
-        created_by AS "createdBy",
-        created_at::text AS "createdAt",
-        revoked_at::text AS "revokedAt",
-        revoked_by AS "revokedBy",
-        last_used_at::text AS "lastUsedAt",
-        status
-    `);
-    return rows[0] as typeof oidcTrustPolicies.$inferSelect | undefined;
-  });
+  if (existing.length >= 10) {
+    throw new OidcTrustPolicyInputError(
+      'Maximum of 10 active OIDC trust policies per service account reached'
+    );
+  }
+  const { rows } = await tx.execute(sql`
+    INSERT INTO uts.oidc_trust_policies (
+      org_id, bot_user_id, name, issuer, audience,
+      subject_pattern, extra_claims, max_ttl_seconds, created_by, gate_pass_id
+    )
+    VALUES (
+      ${input.orgId}, ${input.botUserId}, ${input.name}, ${input.issuer},
+      ${input.audience}, ${input.subjectPattern},
+      ${JSON.stringify(input.extraClaims)}::jsonb, ${input.maxTtlSeconds}, ${input.createdBy},
+      ${input.gatePassId}
+    )
+    RETURNING
+      id,
+      org_id AS "orgId",
+      bot_user_id AS "botUserId",
+      name,
+      issuer,
+      audience,
+      subject_pattern AS "subjectPattern",
+      extra_claims AS "extraClaims",
+      max_ttl_seconds AS "maxTtlSeconds",
+      created_by AS "createdBy",
+      created_at::text AS "createdAt",
+      revoked_at::text AS "revokedAt",
+      revoked_by AS "revokedBy",
+      last_used_at::text AS "lastUsedAt",
+      status
+  `);
+  const inserted = rows[0] as typeof oidcTrustPolicies.$inferSelect | undefined;
   if (!inserted) {
     throw new Error('Failed to create OIDC trust policy');
   }
@@ -448,40 +485,33 @@ function recordOidcPolicyTouch(policyId: string, at: number): void {
 }
 
 export async function revokeOidcTrustPolicy(
-  store: IdentityStore,
-  orgId: string,
-  policyId: string,
-  revokedBy: string
+  tx: UtsDb,
+  input: { orgId: string; policyId: string; revokedBy: string }
 ): Promise<boolean> {
-  const updated = await store.transaction(async tx => {
-    const rows = await tx
-      .update(oidcTrustPolicies)
-      .set({
-        status: 'revoked',
-        revokedAt: new Date().toISOString(),
-        revokedBy,
-      })
-      .where(
-        and(
-          eq(oidcTrustPolicies.id, policyId),
-          eq(oidcTrustPolicies.orgId, orgId),
-          eq(oidcTrustPolicies.status, 'active')
-        )
+  const { orgId, policyId, revokedBy } = input;
+  const rows = await tx
+    .update(oidcTrustPolicies)
+    .set({
+      status: 'revoked',
+      revokedAt: sql`now()`,
+      revokedBy,
+    })
+    .where(
+      and(
+        eq(oidcTrustPolicies.id, policyId),
+        eq(oidcTrustPolicies.orgId, orgId),
+        eq(oidcTrustPolicies.status, 'active')
       )
-      .returning({ id: oidcTrustPolicies.id });
-    if (rows.length > 0) {
-      // Publish a `grant` revocation entry keyed by `policyId` (used as `sid` on MCP tokens)
-      // so `requiresSession: true` verifiers stop revoked-policy tokens on the feed.
-      await tx.execute(sql`INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
-        VALUES ('grant', ${policyId}, ${grantFeedExpiry})
-        ON CONFLICT (kind, subject_id) DO NOTHING`);
-    }
-    return rows;
-  });
-  if (updated.length > 0) {
-    oidcPolicyTouchCache.delete(policyId);
-  }
-  return updated.length > 0;
+    )
+    .returning({ id: oidcTrustPolicies.id });
+  if (rows.length === 0) return false;
+  // Publish a `grant` revocation entry keyed by `policyId` (used as `sid` on MCP tokens)
+  // so `requiresSession: true` verifiers stop revoked-policy tokens on the feed.
+  await tx.execute(sql`INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
+    VALUES ('grant', ${policyId}, ${grantFeedExpiry})
+    ON CONFLICT (kind, subject_id) DO NOTHING`);
+  oidcPolicyTouchCache.delete(policyId);
+  return true;
 }
 
 function isOidcPolicyTouchDue(

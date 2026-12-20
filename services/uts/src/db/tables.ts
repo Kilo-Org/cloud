@@ -100,6 +100,7 @@ export const gatedAction = uts.enum('gated_action', [
   'device_approve',
   'third_party_approve',
   'bot_key_keep',
+  'oidc_policy_create',
 ]);
 export const grantStatus = uts.enum('grant_status', ['active', 'revoked']);
 export const noticeAttemptOutcome = uts.enum('notice_attempt_outcome', [
@@ -3443,8 +3444,18 @@ export const oidcTrustPolicies = uts.table(
     status: text()
       .notNull()
       .default(sql`'active'::text`),
+    gatePassId: uuid('gate_pass_id'),
+    gatePassAction: gatedAction('gate_pass_action')
+      .notNull()
+      .default(sql`'oidc_policy_create'::uts.gated_action`),
   },
   table => [
+    foreignKey({
+      columns: [table.gatePassId, table.createdBy, table.gatePassAction],
+      foreignColumns: [gatePasses.id, gatePasses.accountId, gatePasses.action],
+      name: 'oidc_trust_policies_gate_pass_fkey',
+    }).onDelete('set null'),
+    unique('oidc_trust_policies_gate_pass_key').on(table.gatePassId),
     index('oidc_trust_policies_org_bot_active_idx')
       .using('btree', table.orgId, table.botUserId)
       .where(sql`(status = 'active'::text)`),
@@ -3490,6 +3501,10 @@ export const oidcTrustPolicies = uts.table(
     check(
       'oidc_trust_policies_revocation_shape_check',
       sql`(((status = 'active'::text) AND (revoked_at IS NULL) AND (revoked_by IS NULL)) OR ((status = 'revoked'::text) AND (revoked_at IS NOT NULL) AND (revoked_by IS NOT NULL)))`
+    ),
+    check(
+      'oidc_trust_policies_gate_pass_action_check',
+      sql`(gate_pass_action = 'oidc_policy_create'::uts.gated_action)`
     ),
   ]
 );

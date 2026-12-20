@@ -1008,6 +1008,39 @@ describe('web account mirror batching', () => {
     expect(insert.params.some(value => Array.isArray(value) && value.length === 1001)).toBe(true);
   });
 
+  it('rejects reserved subjects even with no removals and preserves an existing recovery state', async () => {
+    const { tx, statements } = fixture({});
+    await expect(
+      syncMirrorCredentialRemovals(tx, {
+        environment: 'development',
+        actor: 'system:web',
+        subject: 'uts_reserved',
+        sourceVersion: 1,
+        account: { email: EMAIL, imported: true, recovery: true },
+        requirement: { kind: 'not_required' },
+        unmirrored: new Map(),
+        feedMode: 'conservative',
+        methods: [],
+        passkeys: [],
+      })
+    ).rejects.toMatchObject({ sqlState: '22023' });
+    await expect(
+      syncMirrorCredentialRemovals(tx, {
+        environment: 'development',
+        actor: 'system:web',
+        subject: SUBJECT,
+        sourceVersion: 1,
+        account: { email: EMAIL, imported: true, recovery: true },
+        requirement: { kind: 'not_required' },
+        unmirrored: new Map(),
+        feedMode: 'conservative',
+        methods: [],
+        passkeys: [],
+      })
+    ).resolves.toEqual({ recovery: true, feedEntries: undefined, receipts: undefined });
+    expect(statements).toHaveLength(0);
+  });
+
   it('rejects reserved subjects and invalid passkey lengths before any statement', async () => {
     const { tx } = fixture({});
     await expect(

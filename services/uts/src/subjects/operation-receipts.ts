@@ -91,7 +91,8 @@ export async function recordCredentialRemovalOperations(
   await tx.execute(sql`
     INSERT INTO ${subjectOperations} (operation_id, operation, target, source_version, feed_entries,
       expires_at, credential_target_ref, credential_recovery_required)
-    SELECT incoming.operation_id, ${input.operation}, ${input.target}, ${input.sourceVersion},
+    SELECT incoming.operation_id, ${input.operation}::uts.subject_operation,
+      ${input.target}::text, ${input.sourceVersion}::bigint,
       ${feedEntries}::jsonb, now() + interval '7 days',
       decode(incoming.credential_target_ref, 'hex'), incoming.recovery_required
     FROM unnest(

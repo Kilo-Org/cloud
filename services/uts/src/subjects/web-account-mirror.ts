@@ -802,13 +802,15 @@ export async function reconcileWebAccount(
     actor: operation.actor,
     subject,
     sourceVersion,
+    // A missing account was inserted above as an imported row with the snapshot's version,
+    // so the batch sees the same account state the sequential removals read inside the transaction.
     account: account
       ? {
           email: account.primaryEmail,
           imported: account.importedAt !== null,
           recovery: account.credentialRecoveryRequired,
         }
-      : null,
+      : { email, imported: true, recovery: false },
     requirement,
     unmirrored: authority.unmirrored,
     feedMode: mirrorFeedMode,
@@ -834,8 +836,8 @@ export async function reconcileWebAccount(
       // Past the early wait check this can only race the boundary: roll the whole snapshot
       // back (a committed receipt would poison the replay) and let the caller retry it.
       if (result.outcome === 'retry_later') rejectAuthorityEffect('40001');
-      if (result.outcome === 'refused') return conflict;
-      removalFeedEntries = result.feedEntries;
+      else if (result.outcome === 'refused') return conflict;
+      else removalFeedEntries = result.feedEntries;
     } else {
       removalFeedEntries = await feedEntriesOfTransaction(tx);
     }

@@ -330,17 +330,17 @@ export async function syncMirrorCredentialRemovals(
   input: MirrorCredentialRemovalInput
 ): Promise<MirrorCredentialRemovalResult> {
   const { subject } = input;
-  if (input.methods.length === 0 && input.passkeys.length === 0)
-    return { recovery: false, feedEntries: undefined, receipts: undefined };
   if (subject.startsWith('uts_')) rejectAuthorityEffect('22023');
   for (const passkey of input.passkeys) {
     if (passkey.credentialId.length < 16 || passkey.credentialId.length > 1023)
       rejectAuthorityEffect('22023');
   }
+  const accountRecovery = input.account?.recovery === true;
+  if (input.methods.length === 0 && input.passkeys.length === 0)
+    return { recovery: accountRecovery, feedEntries: undefined, receipts: undefined };
 
   const m = signInMethods;
   const k = passkeyCredentials;
-  const accountRecovery = input.account?.recovery === true;
   // One snapshot of the remaining methods before the batch delete, stepped forward removal by
   // removal below so every audit keeps the sequential attribution rules without per-row queries.
   let remainingState: MirrorRemainingState | undefined;

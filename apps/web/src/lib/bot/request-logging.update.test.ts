@@ -1,5 +1,5 @@
 const mockWhere = jest.fn<Promise<unknown>, [unknown]>();
-const mockSet = jest.fn((values: unknown) => ({ where: mockWhere }));
+const mockSet = jest.fn(() => ({ where: mockWhere }));
 const mockUpdate = jest.fn(() => ({ set: mockSet }));
 const mockCaptureException = jest.fn();
 const mockAfter = jest.fn();

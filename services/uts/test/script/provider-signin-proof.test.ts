@@ -325,9 +325,16 @@ describe('bounded CI diagnostics', () => {
 
   it('reads a small page and refuses an oversized one at the byte cap', async () => {
     await expect(readBoundedText(new Response('<main>ok</main>'))).resolves.toBe('<main>ok</main>');
+    await expect(readBoundedText(new Response('x'.repeat(MAX_PROOF_PAGE_BYTES)))).resolves.toBe(
+      'x'.repeat(MAX_PROOF_PAGE_BYTES)
+    );
     await expect(
       readBoundedText(new Response('x'.repeat(MAX_PROOF_PAGE_BYTES + 1)))
     ).resolves.toBeNull();
+  });
+
+  it('reads a missing body as empty text', async () => {
+    await expect(readBoundedText(new Response(null))).resolves.toBe('');
   });
 });
 

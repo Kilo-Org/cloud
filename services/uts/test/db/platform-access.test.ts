@@ -163,6 +163,23 @@ describe('the platform access check', () => {
     });
   });
 
+  it('reads audit partition grants and owners in one descendant-tree query', async () => {
+    await inRolledBackTransaction(async () => {
+      const statements: string[] = [];
+      const client = {
+        query: (text: string, values?: unknown[]) => {
+          statements.push(text);
+          return admin.query(text, values);
+        },
+      } as unknown as pg.Client;
+
+      const report = await checkPlatformAccess(client);
+      expect(statements.filter(statement => statement.includes('audit_events'))).toHaveLength(1);
+      expect(report.auditPartitionGrants).toEqual([]);
+      expect(report.auditPartitionOwners).toEqual([]);
+    });
+  });
+
   it('report grants at every level of a sub-partitioned audit partition tree', async () => {
     await inRolledBackTransaction(async () => {
       await admin.query('SET LOCAL ROLE uts_owner');

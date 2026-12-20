@@ -287,20 +287,14 @@ async function computePaidEligibility(
   }
 
   const enabled = new Set(enabledKeys.map(key => key.providerId));
-  const [modelProviders, policy, hasDirectByok, hasChatGptAvailable, claudeBilling] =
-    await Promise.all([
-      getModelUserByokProviders(modelId, enabled),
-      context.organizationId
-        ? context.loadMemberPolicy(context.organizationId)
-        : Promise.resolve(undefined),
-      hasDirectByokForModel({
-        context,
-        enabledProviderIds: enabled,
-        modelId,
-      }),
-      context.hasChatGptAvailableForModel(modelId),
-      context.resolveClaudeBillingForModel(modelId),
-    ]);
+  const [modelProviders, policy, hasChatGptAvailable, claudeBilling] = await Promise.all([
+    getModelUserByokProviders(modelId, enabled),
+    context.organizationId
+      ? context.loadMemberPolicy(context.organizationId)
+      : Promise.resolve(undefined),
+    context.hasChatGptAvailableForModel(modelId),
+    context.resolveClaudeBillingForModel(modelId),
+  ]);
   const decision = policy ? await getEffectiveModelDecision(policy, modelId) : undefined;
   // Like routing, a denial leaves no allowed provider for the model.
   const allowedProviders = decision
@@ -314,6 +308,16 @@ async function computePaidEligibility(
     enabledProviderIds: enabled,
     allowedProviders,
   });
+  // Keep the short-circuit: a model served by an enabled user key does not need
+  // the direct BYOK lookup, so it neither pays for the extra read nor inherits
+  // that lookup's failure surface.
+  const hasDirectByok =
+    !hasUserByokAvailable &&
+    (await hasDirectByokForModel({
+      context,
+      enabledProviderIds: enabled,
+      modelId,
+    }));
   const hasByokAvailable = hasUserByokAvailable || hasDirectByok;
   return withClaudeBilling(
     {

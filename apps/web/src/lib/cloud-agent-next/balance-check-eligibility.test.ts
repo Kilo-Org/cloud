@@ -698,6 +698,23 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
     expect(mockGetOrganizationByokProviderIds).not.toHaveBeenCalled();
   });
 
+  it('skips the direct BYOK lookup when an enabled user BYOK key serves the model', async () => {
+    mockGetModelUserByokProviders.mockResolvedValue(['anthropic']);
+    mockGetEnabledByokProviders.mockResolvedValue([
+      { providerId: 'anthropic', serveCatalogModels: false },
+    ]);
+    mockGetDirectByokModel.mockRejectedValue(new Error('direct BYOK lookup failed'));
+
+    expect(
+      await computeCloudAgentNextBalanceCheckEligibility({
+        fromDb: fakeDb,
+        user: fakeUser,
+        modelId: PAID_MODEL,
+      })
+    ).toEqual({ isFree: false, hasUserByokAvailable: true });
+    expect(mockGetDirectByokModel).not.toHaveBeenCalled();
+  });
+
   it('runs independent owner lookups concurrently when the owner has enabled BYOK keys', async () => {
     const pending: Array<() => void> = [];
     mockGetEnabledByokProviders.mockResolvedValue([

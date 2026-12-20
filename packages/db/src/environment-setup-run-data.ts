@@ -142,23 +142,23 @@ export const STALE_DRAFT_SETUP_RUN_STATUSES: readonly EnvironmentSetupRunStatus[
 });
 
 export function isOpenSetupRunStatus(status: EnvironmentSetupRunStatus): boolean {
-  return ENVIRONMENT_SETUP_RUN_STATUS_METADATA[status].lifecycle === 'open';
+  return ENVIRONMENT_SETUP_RUN_STATUS_METADATA[status]?.lifecycle === 'open';
 }
 
 export function isTerminalSetupRunStatus(status: EnvironmentSetupRunStatus): boolean {
-  return ENVIRONMENT_SETUP_RUN_STATUS_METADATA[status].lifecycle === 'terminal';
+  return ENVIRONMENT_SETUP_RUN_STATUS_METADATA[status]?.lifecycle === 'terminal';
 }
 
 export function isAgentWritableSetupRunStatus(status: EnvironmentSetupRunStatus): boolean {
-  return ENVIRONMENT_SETUP_RUN_STATUS_METADATA[status].agentWritable;
+  return ENVIRONMENT_SETUP_RUN_STATUS_METADATA[status]?.agentWritable === true;
 }
 
 export function isResumableSetupRunStatus(status: EnvironmentSetupRunStatus): boolean {
-  return ENVIRONMENT_SETUP_RUN_STATUS_METADATA[status].resumable;
+  return ENVIRONMENT_SETUP_RUN_STATUS_METADATA[status]?.resumable === true;
 }
 
 export function isStaleDraftSetupRunStatus(status: EnvironmentSetupRunStatus): boolean {
-  return ENVIRONMENT_SETUP_RUN_STATUS_METADATA[status].staleDraftEligible;
+  return ENVIRONMENT_SETUP_RUN_STATUS_METADATA[status]?.staleDraftEligible === true;
 }
 
 const targetSettingsSchema = z.object({

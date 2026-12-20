@@ -187,22 +187,43 @@ describe('env setup runs cleanup partial indexes', () => {
     const all = schema.ENVIRONMENT_SETUP_RUN_STATUSES;
     const open = schema.OPEN_SETUP_RUN_STATUSES;
     const terminal = schema.TERMINAL_SETUP_RUN_STATUSES;
+    const expectedOpen = [
+      'starting',
+      'running',
+      'needs_input',
+      'verifying',
+      'publish_conflict',
+      'failed',
+    ];
+    const expectedTerminal = ['published', 'reverted', 'cancelled'];
+    const expectedAbandonable = [
+      'starting',
+      'running',
+      'needs_input',
+      'verifying',
+      'publish_conflict',
+    ];
+    const expectedAgentWritable = ['running', 'needs_input', 'verifying'];
+    const expectedResumable = ['running', 'failed'];
+    const expectedStaleDraft = ['cancelled', 'failed', 'reverted'];
 
     expect([...open, ...terminal].sort()).toEqual([...all].sort());
     expect(open.filter(status => terminal.includes(status))).toEqual([]);
-    expect(open).toEqual(all.filter(status => schema.isOpenSetupRunStatus(status)));
-    expect(terminal).toEqual(all.filter(status => schema.isTerminalSetupRunStatus(status)));
+    expect([...open]).toEqual(expectedOpen);
+    expect([...terminal]).toEqual(expectedTerminal);
+    expect([...schema.ABANDONABLE_SETUP_RUN_STATUSES]).toEqual(expectedAbandonable);
+    expect([...schema.AGENT_WRITABLE_SETUP_RUN_STATUSES]).toEqual(expectedAgentWritable);
+    expect([...schema.RESUMABLE_SETUP_RUN_STATUSES]).toEqual(expectedResumable);
+    expect([...schema.STALE_DRAFT_SETUP_RUN_STATUSES]).toEqual(expectedStaleDraft);
     for (const status of all) {
+      expect(schema.isOpenSetupRunStatus(status)).toBe(expectedOpen.includes(status));
+      expect(schema.isTerminalSetupRunStatus(status)).toBe(expectedTerminal.includes(status));
       expect(schema.isOpenSetupRunStatus(status)).toBe(!schema.isTerminalSetupRunStatus(status));
       expect(schema.isAgentWritableSetupRunStatus(status)).toBe(
-        schema.AGENT_WRITABLE_SETUP_RUN_STATUSES.includes(status)
+        expectedAgentWritable.includes(status)
       );
-      expect(schema.isResumableSetupRunStatus(status)).toBe(
-        schema.RESUMABLE_SETUP_RUN_STATUSES.includes(status)
-      );
-      expect(schema.isStaleDraftSetupRunStatus(status)).toBe(
-        schema.STALE_DRAFT_SETUP_RUN_STATUSES.includes(status)
-      );
+      expect(schema.isResumableSetupRunStatus(status)).toBe(expectedResumable.includes(status));
+      expect(schema.isStaleDraftSetupRunStatus(status)).toBe(expectedStaleDraft.includes(status));
     }
   });
 

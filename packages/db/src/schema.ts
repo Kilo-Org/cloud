@@ -10916,6 +10916,9 @@ const SETUP_RUN_STATUS_SET: ReadonlySet<EnvironmentSetupRunStatus> = new Set(
 );
 
 function setupRunStatusLiterals(statuses: readonly EnvironmentSetupRunStatus[]): string {
+  if (statuses.length === 0) {
+    throw new Error('Environment setup run status list must not be empty');
+  }
   return statuses
     .map(status => {
       if (!SETUP_RUN_STATUS_SET.has(status)) {

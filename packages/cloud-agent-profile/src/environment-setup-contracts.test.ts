@@ -6,6 +6,10 @@ import {
   ENVIRONMENT_SETUP_RUN_STATUS_METADATA,
   OPEN_SETUP_RUN_STATUSES,
   TERMINAL_SETUP_RUN_STATUSES,
+  ABANDONABLE_SETUP_RUN_STATUSES,
+  AGENT_WRITABLE_SETUP_RUN_STATUSES,
+  RESUMABLE_SETUP_RUN_STATUSES,
+  STALE_DRAFT_SETUP_RUN_STATUSES,
   effectiveEgressAllowlist,
   evaluateCompletionGate,
   isAgentWritableSetupRunStatus,
@@ -18,6 +22,7 @@ import {
   mergeRequiredHosts,
   pendingRequestCount,
   type EnvironmentSetupCompletionGateInput,
+  type EnvironmentSetupRunStatus,
   type EnvironmentSetupVerification,
 } from './environment-setup-contracts';
 
@@ -75,7 +80,33 @@ describe('environment setup run statuses', () => {
     expect(isAgentWritableSetupRunStatus('starting')).toBe(false);
   });
 
-  it('partitions every status into open or terminal classifications', () => {
+  it('partitions every status into explicit open and terminal classifications', () => {
+    const expectedOpen = [
+      'starting',
+      'running',
+      'needs_input',
+      'verifying',
+      'publish_conflict',
+      'failed',
+    ];
+    const expectedTerminal = ['published', 'reverted', 'cancelled'];
+    const expectedAbandonable = [
+      'starting',
+      'running',
+      'needs_input',
+      'verifying',
+      'publish_conflict',
+    ];
+    const expectedAgentWritable = ['running', 'needs_input', 'verifying'];
+    const expectedResumable = ['running', 'failed'];
+    const expectedStaleDraft = ['cancelled', 'failed', 'reverted'];
+
+    expect([...OPEN_SETUP_RUN_STATUSES]).toEqual(expectedOpen);
+    expect([...TERMINAL_SETUP_RUN_STATUSES]).toEqual(expectedTerminal);
+    expect([...ABANDONABLE_SETUP_RUN_STATUSES]).toEqual(expectedAbandonable);
+    expect([...AGENT_WRITABLE_SETUP_RUN_STATUSES]).toEqual(expectedAgentWritable);
+    expect([...RESUMABLE_SETUP_RUN_STATUSES]).toEqual(expectedResumable);
+    expect([...STALE_DRAFT_SETUP_RUN_STATUSES]).toEqual(expectedStaleDraft);
     expect([...OPEN_SETUP_RUN_STATUSES, ...TERMINAL_SETUP_RUN_STATUSES].sort()).toEqual(
       [...ENVIRONMENT_SETUP_RUN_STATUSES].sort()
     );
@@ -83,14 +114,22 @@ describe('environment setup run statuses', () => {
       OPEN_SETUP_RUN_STATUSES.filter(status => TERMINAL_SETUP_RUN_STATUSES.includes(status))
     ).toEqual([]);
     for (const status of ENVIRONMENT_SETUP_RUN_STATUSES) {
-      const metadata = ENVIRONMENT_SETUP_RUN_STATUS_METADATA[status];
-      expect(isOpenSetupRunStatus(status)).toBe(metadata.lifecycle === 'open');
-      expect(isTerminalSetupRunStatus(status)).toBe(metadata.lifecycle === 'terminal');
+      expect(isOpenSetupRunStatus(status)).toBe(expectedOpen.includes(status));
+      expect(isTerminalSetupRunStatus(status)).toBe(expectedTerminal.includes(status));
       expect(isOpenSetupRunStatus(status)).toBe(!isTerminalSetupRunStatus(status));
-      expect(isAgentWritableSetupRunStatus(status)).toBe(metadata.agentWritable);
-      expect(isResumableSetupRunStatus(status)).toBe(metadata.resumable);
-      expect(isStaleDraftSetupRunStatus(status)).toBe(metadata.staleDraftEligible);
+      expect(isAgentWritableSetupRunStatus(status)).toBe(expectedAgentWritable.includes(status));
+      expect(isResumableSetupRunStatus(status)).toBe(expectedResumable.includes(status));
+      expect(isStaleDraftSetupRunStatus(status)).toBe(expectedStaleDraft.includes(status));
     }
+  });
+
+  it('treats unrecognized runtime statuses as non-matching instead of throwing', () => {
+    const unknown = 'future_status' as unknown as EnvironmentSetupRunStatus;
+    expect(isOpenSetupRunStatus(unknown)).toBe(false);
+    expect(isTerminalSetupRunStatus(unknown)).toBe(false);
+    expect(isAgentWritableSetupRunStatus(unknown)).toBe(false);
+    expect(isResumableSetupRunStatus(unknown)).toBe(false);
+    expect(isStaleDraftSetupRunStatus(unknown)).toBe(false);
   });
 
   it('keeps reference identity across package entrypoints', () => {

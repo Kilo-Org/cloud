@@ -12,6 +12,7 @@ import {
   STS_INTERNAL_READ_PROXY_AXIOM_READ,
   STS_INTERNAL_READ_PROXY_BILLING_READ,
   STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
+  STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ,
   STS_INTERNAL_READ_PROXY_POSTHOG_READ,
   STS_INTERNAL_READ_PROXY_PYLON_READ,
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
@@ -77,7 +78,7 @@ const LEDGER_UNAVAILABLE: InternalReadProxyManageResult = {
 };
 
 type WorkloadDataRoute = Readonly<{
-  service: 'axiom' | 'billing' | 'db' | 'posthog' | 'pylon' | 'sentry';
+  service: 'axiom' | 'billing' | 'db' | 'perf-profile' | 'posthog' | 'pylon' | 'sentry';
   scope: string;
   workloads: readonly string[];
 }>;
@@ -165,6 +166,19 @@ const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
     {
       service: 'pylon',
       scope: STS_INTERNAL_READ_PROXY_PYLON_READ.scope,
+      workloads: KWF_SCANNER_ONLY,
+    },
+  ]),
+  ...(
+    [
+      INTERNAL_READ_PROXY_PATHS.cloudflarePprof,
+      INTERNAL_READ_PROXY_PATHS.tracesWaterfall,
+    ] as const
+  ).map((path): readonly [string, WorkloadDataRoute] => [
+    path,
+    {
+      service: 'perf-profile',
+      scope: STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ.scope,
       workloads: KWF_SCANNER_ONLY,
     },
   ]),

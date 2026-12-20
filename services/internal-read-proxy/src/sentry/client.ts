@@ -22,7 +22,7 @@ import {
 } from '../upstream';
 
 export const SENTRY_ORG = 'anaconda-nq';
-const SENTRY_API_BASE = 'https://sentry.io/api/0';
+export const SENTRY_API_BASE = 'https://sentry.io/api/0';
 const SENTRY_MAX_BYTES = 2 * 1024 * 1024;
 /** Upstream read cap for `full` issue events, whose payloads far exceed the projected response. */
 export const SENTRY_FULL_UPSTREAM_MAX_BYTES = 8 * 1024 * 1024;

@@ -15,7 +15,7 @@ import {
   redactSensitive,
 } from '../upstream';
 
-const CF_ACCOUNT_ID = 'e115e769bcdd4c3d66af59d3332cb394';
+export const CF_ACCOUNT_ID = 'e115e769bcdd4c3d66af59d3332cb394';
 const CF_GRAPHQL_URL = 'https://api.cloudflare.com/client/v4/graphql';
 const CF_BILLABLE_USAGE_URL = `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/billable-usage`;
 const MAX_UPSTREAM_BYTES = 4 * 1024 * 1024;

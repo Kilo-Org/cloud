@@ -1268,7 +1268,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
   async admitWorkloadExecution(
     input: {
       workload: string;
-      service: 'axiom' | 'billing' | 'db' | 'posthog' | 'pylon' | 'sentry';
+      service: 'axiom' | 'billing' | 'db' | 'perf-profile' | 'posthog' | 'pylon' | 'sentry';
       notAfterMs?: number;
       admittedEvent?: AuditEvent;
       nowMs?: number;
@@ -1307,7 +1307,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
     input: {
       workload: string;
       leaseId: string;
-      service?: 'axiom' | 'billing' | 'db' | 'posthog' | 'pylon' | 'sentry';
+      service?: 'axiom' | 'billing' | 'db' | 'perf-profile' | 'posthog' | 'pylon' | 'sentry';
 
       outcomeEvent?: AuditEvent;
       notAfterMs?: number;

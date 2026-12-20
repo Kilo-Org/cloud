@@ -1,0 +1,449 @@
+import {
+  PERF_PROFILE_DEFAULT_TIMEOUT_MS,
+  PERF_PROFILE_MAX_TRACE_RECORDS,
+  PERF_PROFILE_WINDOW_MS,
+  InternalReadProxyPprofFlamegraphSchema,
+  InternalReadProxyPprofResultSchema,
+  InternalReadProxyTraceWaterfallResultSchema,
+  isAllowedSentryProjectSlug,
+  type InternalReadProxyPerfProfileRequest,
+  type InternalReadProxyPprofProfile,
+  type InternalReadProxyPprofResult,
+  type InternalReadProxyServiceError,
+  type InternalReadProxyTraceWaterfall,
+  type InternalReadProxyTraceWaterfallResult,
+  type PerfProfileRepo,
+} from '@kilocode/sts-contracts';
+import { withTimeoutSignal } from '@kilocode/worker-utils';
+import { CF_ACCOUNT_ID } from '../billing/cloudflare';
+import type { Env } from '../env';
+import {
+  compactRouteOutput,
+  encodeRouteOutput,
+  type RouteDeps,
+  type RouteExecutionOutput,
+  type RouteExecutor,
+  type WaitUntil,
+} from '../routes';
+import { SENTRY_API_BASE, SENTRY_ORG } from '../sentry/client';
+import {
+  UPSTREAM_UNAVAILABLE,
+  mapUpstreamStatus,
+  readBoundedResponse,
+  readRequiredProxySecret,
+  redactSensitive,
+} from '../upstream';
+import { decodePprofProfile } from './pprof';
+import { projectSentrySpans } from './traces';
+
+/**
+ * Server-pinned Cloudflare Workers profiled for each repository surface. The list is deliberately
+ * bounded to core production Workers so one request captures at most `MAX_PROFILES` (10 workers
+ * x CPU/heap) and never lets a caller choose an arbitrary Worker or account.
+ */
+export const PERF_PROFILE_CLOUDFLARE_TARGETS: Readonly<Record<PerfProfileRepo, readonly string[]>> =
+  {
+    'Kilo-Org/cloud': [
+      'cloud-agent-next',
+      'event-service',
+      'internal-read-proxy',
+      'notifications',
+      'o11y',
+      'session-ingest',
+      'session-sync',
+      'sts',
+      'usage-ingest',
+      'uts',
+    ],
+    'Kilo-Org/bouncer': [],
+    'Kilo-Org/kilocode': [],
+  };
+
+/** Server-pinned Sentry projects whose OTel spans form each repository's trace waterfall. */
+export const PERF_PROFILE_SENTRY_PROJECTS: Readonly<Record<PerfProfileRepo, readonly string[]>> = {
+  'Kilo-Org/cloud': ['kilocode-web', 'kilo-cloud-agent'],
+  'Kilo-Org/bouncer': [],
+  'Kilo-Org/kilocode': [],
+};
+
+const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+const MAX_PPROF_UPSTREAM_BYTES = 4 * 1024 * 1024;
+const MAX_SENTRY_UPSTREAM_BYTES = 4 * 1024 * 1024;
+const PROFILE_CAPTURE_DURATION_MS = 1_000;
+const PROFILE_CAPTURE_TIMEOUT_MS = 15_000;
+const SENTRY_TIMEOUT_MS = 15_000;
+const MAX_CONCURRENT_CAPTURES = 4;
+const SENTRY_SPAN_FIELDS = [
+  'span_id',
+  'parent_span_id',
+  'trace',
+  'description',
+  'op',
+  'duration',
+  'project.name',
+  'transaction',
+  'timestamp',
+  'code.filepath',
+  'code.lineno',
+] as const;
+const ENCODER = new TextEncoder();
+const DECODER = new TextDecoder('utf-8', { fatal: true });
+const PROFILE_KINDS = ['cpu', 'heap'] as const;
+type ProfileKind = (typeof PROFILE_KINDS)[number];
+
+type CaptureJob = { kind: ProfileKind; service: string };
+type CaptureOutcome =
+  | { ok: true; profile: InternalReadProxyPprofProfile }
+  | { error: InternalReadProxyServiceError; ok: false; skippable: boolean };
+
+function pprofUrl(worker: string): URL {
+  return new URL(
+    `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/workers/workers/${encodeURIComponent(worker)}/versions/latest-deployed/profile`
+  );
+}
+
+function isSkippableWorkerError(error: InternalReadProxyServiceError): boolean {
+  return (
+    error.status === 'not_found' ||
+    (error.status === 'query_error' && /^upstream_(400|404|422)$/.test(error.code))
+  );
+}
+
+async function capturePprofProfile(args: {
+  deadlineMs: number;
+  fetchImpl: typeof fetch;
+  job: CaptureJob;
+  outerSignal: AbortSignal;
+  token: string;
+}): Promise<CaptureOutcome> {
+  const timeoutMs = Math.min(PROFILE_CAPTURE_TIMEOUT_MS, args.deadlineMs - Date.now() - 1);
+  if (timeoutMs <= 0) {
+    return { error: { status: 'timeout' }, ok: false, skippable: false };
+  }
+  return await withTimeoutSignal(
+    timeoutMs,
+    async signal => {
+      try {
+        const response = await args.fetchImpl(pprofUrl(args.job.service), {
+          method: 'POST',
+          redirect: 'manual',
+          headers: {
+            Authorization: `Bearer ${args.token}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/octet-stream',
+            'User-Agent': 'kilo-internal-read-proxy/1.0',
+          },
+          body: JSON.stringify({
+            duration_ms: PROFILE_CAPTURE_DURATION_MS,
+            profile_type: args.job.kind,
+          }),
+          signal,
+        });
+        if (!response.ok) {
+          void response.body?.cancel().catch(() => undefined);
+          const error = mapUpstreamStatus(response.status, response.headers.get('Retry-After'));
+          return { error, ok: false, skippable: isSkippableWorkerError(error) };
+        }
+        const read = await readBoundedResponse(
+          response,
+          MAX_PPROF_UPSTREAM_BYTES,
+          args.deadlineMs
+        );
+        if (!read.ok) {
+          const error: InternalReadProxyServiceError =
+            signal.aborted || read.kind === 'timeout'
+              ? { status: 'timeout' }
+              : read.kind === 'unavailable'
+                ? UPSTREAM_UNAVAILABLE
+                : { status: 'response_too_large' };
+          return { error, ok: false, skippable: false };
+        }
+        if (signal.aborted) {
+          return { error: { status: 'timeout' }, ok: false, skippable: false };
+        }
+        const profile = await decodePprofProfile(
+          read.bytes,
+          args.job.kind,
+          args.job.service,
+          redactSensitive
+        );
+        if (profile === null) {
+          return { error: UPSTREAM_UNAVAILABLE, ok: false, skippable: false };
+        }
+        return { ok: true, profile };
+      } catch {
+        return {
+          error: signal.aborted ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE,
+          ok: false,
+          skippable: false,
+        };
+      }
+    },
+    args.outerSignal
+  );
+}
+
+function encodePprofOk(
+  startedAt: number,
+  profiles: readonly InternalReadProxyPprofProfile[]
+): RouteExecutionOutput {
+  const flamegraph = InternalReadProxyPprofFlamegraphSchema.safeParse({ profiles });
+  if (!flamegraph.success) {
+    return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
+  }
+  const durationMs = Math.max(0, Date.now() - startedAt);
+  const result: InternalReadProxyPprofResult = {
+    status: 'ok',
+    durationMs,
+    rowCount: flamegraph.data.profiles.length,
+    profiles: flamegraph.data.profiles,
+  };
+  const parsed = InternalReadProxyPprofResultSchema.safeParse(result);
+  if (!parsed.success || parsed.data.status !== 'ok') {
+    return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
+  }
+  const encodedBody = ENCODER.encode(JSON.stringify(parsed.data));
+  if (encodedBody.byteLength > MAX_RESPONSE_BYTES) {
+    return encodeRouteOutput({ status: 'response_too_large' }, MAX_RESPONSE_BYTES);
+  }
+  return compactRouteOutput(
+    { status: 'ok', durationMs: parsed.data.durationMs, rowCount: parsed.data.rowCount },
+    encodedBody
+  );
+}
+
+export async function connectCloudflarePprof(
+  env: Env,
+  deps: RouteDeps,
+  waitUntil: WaitUntil,
+  body: InternalReadProxyPerfProfileRequest
+): Promise<RouteExecutor | InternalReadProxyServiceError> {
+  const targets = PERF_PROFILE_CLOUDFLARE_TARGETS[body.repo];
+  if (targets.length === 0) return { status: 'not_found' };
+  const secret = await readRequiredProxySecret(env, 'IRP_CF_PPROF_READ_TOKEN', { waitUntil });
+  if (!secret.ok) return secret.refusal;
+  const token = secret.value;
+  const fetchImpl = deps.fetch ?? fetch;
+  const jobs: CaptureJob[] = targets.flatMap(service =>
+    PROFILE_KINDS.map(kind => ({ kind, service }))
+  );
+  return async ({ hardDeadlineMs }) => {
+    const startedAt = Date.now();
+    const timeoutMs = Math.min(
+      body.timeoutMs ?? PERF_PROFILE_DEFAULT_TIMEOUT_MS,
+      hardDeadlineMs - startedAt - 1
+    );
+    if (timeoutMs <= 0) return encodeRouteOutput({ status: 'timeout' }, MAX_RESPONSE_BYTES);
+    return await withTimeoutSignal(timeoutMs, async signal => {
+      const deadlineMs = startedAt + timeoutMs;
+      const profiles: InternalReadProxyPprofProfile[] = [];
+      let firstSkipped: InternalReadProxyServiceError | undefined;
+      for (let start = 0; start < jobs.length; start += MAX_CONCURRENT_CAPTURES) {
+        if (Date.now() >= deadlineMs - 5) {
+          return encodeRouteOutput({ status: 'timeout' }, MAX_RESPONSE_BYTES);
+        }
+        const batch = jobs.slice(start, start + MAX_CONCURRENT_CAPTURES);
+        const outcomes = await Promise.all(
+          batch.map(job =>
+            capturePprofProfile({
+              deadlineMs,
+              fetchImpl,
+              job,
+              outerSignal: signal,
+              token,
+            })
+          )
+        );
+        for (const outcome of outcomes) {
+          if (outcome.ok) {
+            profiles.push(outcome.profile);
+            continue;
+          }
+          if (outcome.skippable) {
+            firstSkipped ??= outcome.error;
+            continue;
+          }
+          return encodeRouteOutput(outcome.error, MAX_RESPONSE_BYTES);
+        }
+      }
+      if (profiles.length === 0) {
+        return encodeRouteOutput(
+          firstSkipped ?? { status: 'unavailable', retryAfterSeconds: 10 },
+          MAX_RESPONSE_BYTES
+        );
+      }
+      profiles.sort(
+        (left, right) =>
+          left.service.localeCompare(right.service) || left.kind.localeCompare(right.kind)
+      );
+      return encodePprofOk(startedAt, profiles);
+    });
+  };
+}
+
+function sentrySpansUrl(args: {
+  end: Date;
+  project: string;
+  start: Date;
+}): URL {
+  const url = new URL(
+    `${SENTRY_API_BASE}/organizations/${encodeURIComponent(SENTRY_ORG)}/events/`
+  );
+  url.searchParams.set('dataset', 'spans');
+  url.searchParams.set('project', args.project);
+  url.searchParams.set('start', args.start.toISOString());
+  url.searchParams.set('end', args.end.toISOString());
+  url.searchParams.set('per_page', '200');
+  url.searchParams.set('sort', '-timestamp');
+  for (const field of SENTRY_SPAN_FIELDS) url.searchParams.append('field', field);
+  return url;
+}
+
+type SentrySpansOutcome =
+  | { ok: true; value: unknown }
+  | { error: InternalReadProxyServiceError; ok: false };
+
+async function fetchSentrySpans(args: {
+  deadlineMs: number;
+  end: Date;
+  fetchImpl: typeof fetch;
+  outerSignal: AbortSignal;
+  project: string;
+  start: Date;
+  token: string;
+}): Promise<SentrySpansOutcome> {
+  const timeoutMs = Math.min(SENTRY_TIMEOUT_MS, args.deadlineMs - Date.now() - 1);
+  if (timeoutMs <= 0) return { error: { status: 'timeout' }, ok: false };
+  return await withTimeoutSignal(
+    timeoutMs,
+    async signal => {
+      try {
+        const response = await args.fetchImpl(
+          sentrySpansUrl({ end: args.end, project: args.project, start: args.start }),
+          {
+            method: 'GET',
+            redirect: 'manual',
+            headers: {
+              Authorization: `Bearer ${args.token}`,
+              'User-Agent': 'kilo-internal-read-proxy/1.0',
+              Accept: 'application/json',
+            },
+            signal,
+          }
+        );
+        if (!response.ok) {
+          void response.body?.cancel().catch(() => undefined);
+          return {
+            error: mapUpstreamStatus(response.status, response.headers.get('Retry-After')),
+            ok: false,
+          };
+        }
+        const read = await readBoundedResponse(
+          response,
+          MAX_SENTRY_UPSTREAM_BYTES,
+          args.deadlineMs
+        );
+        if (!read.ok) {
+          return {
+            error:
+              signal.aborted || read.kind === 'timeout'
+                ? { status: 'timeout' }
+                : read.kind === 'unavailable'
+                  ? UPSTREAM_UNAVAILABLE
+                  : { status: 'response_too_large' },
+            ok: false,
+          };
+        }
+        if (signal.aborted) return { error: { status: 'timeout' }, ok: false };
+        try {
+          return { ok: true, value: JSON.parse(DECODER.decode(read.bytes)) };
+        } catch {
+          return { error: UPSTREAM_UNAVAILABLE, ok: false };
+        }
+      } catch {
+        return {
+          error: signal.aborted ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE,
+          ok: false,
+        };
+      }
+    },
+    args.outerSignal
+  );
+}
+
+function encodeTraceWaterfallOk(
+  startedAt: number,
+  waterfall: InternalReadProxyTraceWaterfall
+): RouteExecutionOutput {
+  const durationMs = Math.max(0, Date.now() - startedAt);
+  const result: InternalReadProxyTraceWaterfallResult = {
+    status: 'ok',
+    durationMs,
+    rowCount: Math.min(waterfall.traces.length, PERF_PROFILE_MAX_TRACE_RECORDS),
+    traces: waterfall.traces,
+  };
+  const parsed = InternalReadProxyTraceWaterfallResultSchema.safeParse(result);
+  if (!parsed.success || parsed.data.status !== 'ok') {
+    return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
+  }
+  const encodedBody = ENCODER.encode(JSON.stringify(parsed.data));
+  if (encodedBody.byteLength > MAX_RESPONSE_BYTES) {
+    return encodeRouteOutput({ status: 'response_too_large' }, MAX_RESPONSE_BYTES);
+  }
+  return compactRouteOutput(
+    { status: 'ok', durationMs: parsed.data.durationMs, rowCount: parsed.data.rowCount },
+    encodedBody
+  );
+}
+
+export async function connectTraceWaterfall(
+  env: Env,
+  deps: RouteDeps,
+  waitUntil: WaitUntil,
+  body: InternalReadProxyPerfProfileRequest
+): Promise<RouteExecutor | InternalReadProxyServiceError> {
+  const configured = PERF_PROFILE_SENTRY_PROJECTS[body.repo];
+  const projects = configured.filter(project => isAllowedSentryProjectSlug(project));
+  if (projects.length === 0) return { status: 'not_found' };
+  const secret = await readRequiredProxySecret(env, 'IRP_SENTRY_READ_TOKEN', { waitUntil });
+  if (!secret.ok) return secret.refusal;
+  const token = secret.value;
+  const fetchImpl = deps.fetch ?? fetch;
+  const allowedProjects = new Set(projects);
+  return async ({ hardDeadlineMs }) => {
+    const startedAt = Date.now();
+    const timeoutMs = Math.min(
+      body.timeoutMs ?? PERF_PROFILE_DEFAULT_TIMEOUT_MS,
+      hardDeadlineMs - startedAt - 1
+    );
+    if (timeoutMs <= 0) return encodeRouteOutput({ status: 'timeout' }, MAX_RESPONSE_BYTES);
+    return await withTimeoutSignal(timeoutMs, async signal => {
+      const deadlineMs = startedAt + timeoutMs;
+      const end = new Date(startedAt);
+      const start = new Date(startedAt - PERF_PROFILE_WINDOW_MS[body.window]);
+      const outcomes = await Promise.all(
+        projects.map(project =>
+          fetchSentrySpans({
+            deadlineMs,
+            end,
+            fetchImpl,
+            outerSignal: signal,
+            project,
+            start,
+            token,
+          })
+        )
+      );
+      const payloads: unknown[] = [];
+      for (const outcome of outcomes) {
+        if (!outcome.ok) return encodeRouteOutput(outcome.error, MAX_RESPONSE_BYTES);
+        payloads.push(outcome.value);
+      }
+      const waterfall = projectSentrySpans(payloads, allowedProjects, redactSensitive);
+      if (waterfall === null) {
+        return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
+      }
+      return encodeTraceWaterfallOk(startedAt, waterfall);
+    });
+  };
+}

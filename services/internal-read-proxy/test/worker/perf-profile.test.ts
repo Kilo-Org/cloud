@@ -1,0 +1,503 @@
+import {
+  AuditEventSchema,
+  InternalReadProxyPprofResultSchema,
+  InternalReadProxyTraceWaterfallResultSchema,
+  INTERNAL_READ_PROXY_PATHS as PATHS,
+  PERF_PROFILE_MAX_PROFILES,
+  STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ,
+  type BundleResult,
+} from '@kilocode/sts-contracts';
+import {
+  createExecutionContext,
+  env,
+  runInDurableObject,
+  waitOnExecutionContext,
+} from 'cloudflare:test';
+import { describe, expect, it, vi } from 'vitest';
+import type { AuthDeps } from '../../src/auth';
+import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
+import { handleRequest } from '../../src/index';
+import { fakeAuthDeps } from './fake-auth';
+
+const CONFIG = readConfig(env);
+const PPROF_TOKEN_NAME = 'IRP_CF_PPROF_READ_TOKEN';
+const PPROF_TOKEN = ['cf', 'synthetic', 'only'].join('-');
+const SENTRY_TOKEN_NAME = 'IRP_SENTRY_READ_TOKEN';
+const SENTRY_TOKEN = ['sntryu', 'synthetic-only'].join('_');
+const SYNTHETIC_SYMBOL = ['leak', ['xaat', 'synthetic'].join('-')].join(' ');
+const SYNTHETIC_TOKEN_FRAGMENT = ['xaat', 'synthetic'].join('-');
+const STS_BEARER = 'sts-workload-jwt-token';
+const REQUEST_BODY = {
+  repo: 'Kilo-Org/cloud',
+  surfaceId: 'perf-profile-cloud',
+  window: '7d',
+  timeoutMs: 25_000,
+} as const;
+const ENCODER = new TextEncoder();
+
+let JTI = crypto.randomUUID();
+
+type StsOverrides = {
+  workload?: string;
+  jti?: string;
+  expOffsetSeconds?: number;
+};
+
+function stsVerifier(overrides: StsOverrides = {}) {
+  const workload = overrides.workload ?? 'kwf-scanner';
+  const verify = vi.fn(async (_input: string, route: { scope: string }) => {
+    const now = Math.floor(Date.now() / 1000);
+    return {
+      ok: true as const,
+      issuerKind: 'sts',
+      credential: 'access_token',
+      caller: { kind: 'service' as const, workload },
+      claims: {
+        iss: 'http://localhost:8825',
+        aud: 'internal-read-proxy',
+        sub: `service:${workload}`,
+        client_id: workload,
+        jti: overrides.jti ?? JTI,
+        iat: now,
+        exp: now + (overrides.expOffsetSeconds ?? 300),
+        env: 'development' as const,
+        scope: route.scope,
+      },
+    };
+  });
+  return {
+    verify,
+    warm: vi.fn(),
+    checkBrowserSession: vi.fn(async () => ({ ok: true as const })),
+    checkUtsTokenRecord: vi.fn(async () => ({ ok: true as const })),
+    checkUtsPatRecord: vi.fn(async () => ({ ok: true as const })),
+  } as unknown as AuthDeps['verifier'];
+}
+
+async function setup(
+  fetchUpstream: typeof fetch,
+  verifier: AuthDeps['verifier'],
+  secrets: Readonly<Record<string, string>> = {
+    [PPROF_TOKEN_NAME]: PPROF_TOKEN,
+    [SENTRY_TOKEN_NAME]: SENTRY_TOKEN,
+  }
+) {
+  JTI = crypto.randomUUID();
+  const bundle: BundleResult = {
+    status: 'ok',
+    workload: 'internal-read-proxy',
+    environment: 'development',
+    etag: '"0123456789abcdef"',
+    stale: false,
+    fetchedAt: new Date().toISOString(),
+    secrets: Object.fromEntries(
+      Object.entries(secrets).map(([name, value]) => [name, { value, version: 1 }])
+    ),
+    missing: [],
+  };
+  const testEnv: Env = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    ...env,
+    STS: {
+      getBundle: vi.fn(async () => bundle),
+      async mintTokens() {
+        throw new Error('unexpected STS mint');
+      },
+    },
+  };
+  const authDeps = fakeAuthDeps({ verifier });
+  return {
+    authDeps,
+    async post(path: string, body: unknown, bearer: string | null = STS_BEARER) {
+      const ctx = createExecutionContext();
+      const response = await handleRequest(
+        new Request(`https://read-proxy.test${path}`, {
+          method: 'POST',
+          headers: {
+            ...(bearer === null ? {} : { authorization: `Bearer ${bearer}` }),
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify(body),
+        }),
+        testEnv,
+        ctx,
+        { authDeps: () => authDeps, fetch: fetchUpstream }
+      );
+      const text = await response.text();
+      await waitOnExecutionContext(ctx);
+      return { status: response.status, text, body: JSON.parse(text) as unknown };
+    },
+  };
+}
+
+async function queryAudit(service: 'perf-profile', tokenId: string) {
+  const events = [];
+  const sources = [
+    tokenLedgerStub(env, CONFIG, service),
+    ...([0, 1, 2, 3] as const).map(shard => auditShardStub(env, CONFIG, shard)),
+  ];
+  for (const source of sources) {
+    const rows = await runInDurableObject(source, (_instance, state) =>
+      state.storage.sql
+        .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
+        .toArray()
+    );
+    for (const row of rows) {
+      const event = AuditEventSchema.parse(JSON.parse(row.event));
+      if (event.data.attributes.tokenId === tokenId && event.type.includes('.query.')) {
+        events.push(event);
+      }
+    }
+  }
+  events.sort((a, b) => a.time.localeCompare(b.time));
+  return events;
+}
+
+function varint(value: number | bigint): Uint8Array {
+  const bytes: number[] = [];
+  let remaining = BigInt(value);
+  while (remaining >= 0x80n) {
+    bytes.push(Number(remaining & 0x7fn) | 0x80);
+    remaining >>= 7n;
+  }
+  bytes.push(Number(remaining));
+  return new Uint8Array(bytes);
+}
+
+function concatBytes(...parts: readonly Uint8Array[]): Uint8Array {
+  const total = parts.reduce((sum, part) => sum + part.byteLength, 0);
+  const joined = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    joined.set(part, offset);
+    offset += part.byteLength;
+  }
+  return joined;
+}
+
+function fieldVarint(fieldNumber: number, value: number | bigint): Uint8Array {
+  return concatBytes(varint((fieldNumber << 3) | 0), varint(value));
+}
+
+function fieldBytes(fieldNumber: number, payload: Uint8Array): Uint8Array {
+  return concatBytes(varint((fieldNumber << 3) | 2), varint(payload.byteLength), payload);
+}
+
+function pprofProfile(kind: 'cpu' | 'heap', symbol: string, file: string): Uint8Array {
+  const strings = [
+    '',
+    kind === 'cpu' ? 'cpu' : 'alloc_space',
+    kind === 'cpu' ? 'nanoseconds' : 'bytes',
+    symbol,
+    file,
+  ];
+  const sampleType = concatBytes(fieldVarint(1, 1), fieldVarint(2, 2));
+  const sample = concatBytes(fieldVarint(1, 1), fieldVarint(2, 8_000_000));
+  const line = concatBytes(fieldVarint(1, 1), fieldVarint(2, 42));
+  const location = concatBytes(fieldVarint(1, 1), fieldBytes(4, line));
+  const fn = concatBytes(fieldVarint(1, 1), fieldVarint(2, 3), fieldVarint(4, 4));
+  return concatBytes(
+    fieldBytes(1, sampleType),
+    fieldBytes(2, sample),
+    fieldBytes(4, location),
+    fieldBytes(5, fn),
+    ...strings.map(value => fieldBytes(6, ENCODER.encode(value))),
+    fieldVarint(9, 1_766_188_800_000_000_000n)
+  );
+}
+
+async function gzip(bytes: Uint8Array): Promise<Uint8Array> {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const source = new ReadableStream<BufferSource>({
+    start(controller) {
+      controller.enqueue(copy);
+      controller.close();
+    },
+  });
+  return new Uint8Array(
+    await new Response(source.pipeThrough(new CompressionStream('gzip'))).arrayBuffer()
+  );
+}
+
+function workerOf(input: RequestInfo | URL): string {
+  const url = input instanceof URL ? input : new URL(typeof input === 'string' ? input : input.url);
+  return decodeURIComponent(url.pathname.split('/workers/workers/')[1]?.split('/')[0] ?? '');
+}
+
+function sentrySpansPayload(project: string): unknown {
+  if (project === 'kilocode-web') {
+    return {
+      data: [
+        {
+          trace: 'trace-1',
+          span_id: 'span-a',
+          parent_span_id: 'parent-0',
+          description: `db.query ${SENTRY_TOKEN} a@b.co`,
+          duration: 20,
+          'project.name': 'kilocode-web',
+          'code.filepath': 'apps/example/src/a@b.co/route.ts',
+          'code.lineno': 42,
+        },
+        {
+          trace: 'trace-1',
+          span_id: 'span-b',
+          description: 'db.query',
+          duration: 30,
+          'project.name': 'kilocode-web',
+        },
+      ],
+    };
+  }
+  return {
+    data: [
+      {
+        trace: 'trace-1',
+        span_id: 'span-c',
+        parent_span_id: 'span-a',
+        description: 'llm.call',
+        duration: 100,
+        'project.name': 'kilo-cloud-agent',
+        'code.filepath': 'services/cloud-agent/src/handler.ts',
+        'code.lineno': 7,
+      },
+      {
+        trace: 'trace-2',
+        span_id: 'span-evil',
+        description: 'must be dropped',
+        duration: 999,
+        'project.name': 'unprojected-project',
+      },
+    ],
+  };
+}
+
+describe('perf-profile IRP routes for kwf-scanner', () => {
+  it('captures bounded CPU/heap pprof flamegraphs from allowlisted Workers with redaction and audit', async () => {
+    const fetched: {
+      body: { duration_ms: number; profile_type: 'cpu' | 'heap' };
+      token: string | null;
+      url: string;
+    }[] = [];
+    const fetchUpstream = vi.fn<typeof fetch>(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const headers = new Headers(init?.headers);
+      const body = JSON.parse(String(init?.body)) as {
+        duration_ms: number;
+        profile_type: 'cpu' | 'heap';
+      };
+      fetched.push({ body, token: headers.get('Authorization'), url });
+      const file = 'apps/example/src/a@b.co/route.ts';
+      const gzipped = await gzip(pprofProfile(body.profile_type, SYNTHETIC_SYMBOL, file));
+      return new Response(gzipped, {
+        status: 200,
+        headers: { 'content-type': 'application/octet-stream' },
+      });
+    });
+    const verifier = stsVerifier();
+    const proxy = await setup(fetchUpstream, verifier);
+    const result = await proxy.post(PATHS.cloudflarePprof, REQUEST_BODY);
+    expect(result.status).toBe(200);
+    const parsed = InternalReadProxyPprofResultSchema.parse(result.body);
+    expect(parsed.status).toBe('ok');
+    if (parsed.status !== 'ok') throw new Error('expected ok');
+    expect(parsed.profiles).toHaveLength(PERF_PROFILE_MAX_PROFILES);
+    expect(parsed.rowCount).toBe(PERF_PROFILE_MAX_PROFILES);
+    expect(fetchUpstream).toHaveBeenCalledTimes(PERF_PROFILE_MAX_PROFILES);
+    expect(fetched.every(call => call.token === `Bearer ${PPROF_TOKEN}`)).toBe(true);
+    expect(fetched.every(call => call.url.includes('/workers/workers/'))).toBe(true);
+    expect(fetched.every(call => call.body.duration_ms === 1_000)).toBe(true);
+    expect(new Set(fetched.map(call => workerOf(call.url)))).toEqual(
+      new Set([
+        'cloud-agent-next',
+        'event-service',
+        'internal-read-proxy',
+        'notifications',
+        'o11y',
+        'session-ingest',
+        'session-sync',
+        'sts',
+        'usage-ingest',
+        'uts',
+      ])
+    );
+    expect(parsed.profiles.every(profile => profile.frames[0]?.symbol === 'leak [secret]')).toBe(
+      true
+    );
+    expect(
+      parsed.profiles.every(profile => profile.frames[0]?.file === 'apps/example/src/[email]/route.ts')
+    ).toBe(true);
+    expect(result.text).not.toContain(SENTRY_TOKEN);
+    expect(result.text).not.toContain(SYNTHETIC_TOKEN_FRAGMENT);
+    expect(result.text).not.toContain('a@b.co');
+    expect(verifier.verify).toHaveBeenCalledWith(
+      `Bearer ${STS_BEARER}`,
+      { issuer: 'sts', scope: STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ.scope },
+      expect.anything()
+    );
+    const events = await queryAudit('perf-profile', JTI);
+    expect(events.map(event => event.type)).toEqual([
+      'ai.kilo.internal_read_proxy.query.admitted',
+      'ai.kilo.internal_read_proxy.query.executed',
+    ]);
+    for (const event of events) {
+      expect(event.data.actor).toEqual({ kind: 'workload', id: 'kwf-scanner' });
+      expect(event.data.attributes).toMatchObject({
+        service: 'perf-profile',
+        operation: 'cloudflare.pprof',
+        target: 'cloudflare-pprof',
+      });
+    }
+    expect(events[0]?.data.attributes.requestPreview).toBe(
+      'cloudflare.pprof repo=Kilo-Org/cloud surface=perf-profile-cloud window=7d'
+    );
+  });
+
+  it('projects Sentry span rows into one merged redacted trace waterfall and audits traces.waterfall', async () => {
+    const urls: URL[] = [];
+    const fetchUpstream = vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      urls.push(url);
+      expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${SENTRY_TOKEN}`);
+      const project = url.searchParams.get('project') ?? '';
+      return Response.json(sentrySpansPayload(project));
+    });
+    const verifier = stsVerifier();
+    const proxy = await setup(fetchUpstream, verifier);
+    const result = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
+    expect(result.status).toBe(200);
+    const parsed = InternalReadProxyTraceWaterfallResultSchema.parse(result.body);
+    expect(parsed.status).toBe('ok');
+    if (parsed.status !== 'ok') throw new Error('expected ok');
+    expect(urls).toHaveLength(2);
+    for (const url of urls) {
+      expect(url.pathname).toBe('/api/0/organizations/anaconda-nq/events/');
+      expect(url.searchParams.get('dataset')).toBe('spans');
+      expect(url.searchParams.get('per_page')).toBe('200');
+      expect(url.searchParams.getAll('field')).toContain('span_id');
+    }
+    expect(parsed.traces).toHaveLength(1);
+    const trace = parsed.traces[0];
+    expect(trace?.traceId).toBe('trace-1');
+    expect(trace?.spans.map(span => span.name)).toEqual(['llm.call', 'db.query', 'db.query']);
+    const first = trace?.spans.find(span => span.spanId === 'span-a');
+    expect(first?.name).toBe('db.query [secret] [email]');
+    expect(first?.file).toBe('apps/example/src/[email]/route.ts');
+    expect(first?.line).toBe(42);
+    expect(first?.parentSpanId).toBe('parent-0');
+    expect(result.text).not.toContain(SENTRY_TOKEN);
+    expect(result.text).not.toContain('a@b.co');
+    expect(result.text).not.toContain('must be dropped');
+    expect(verifier.verify).toHaveBeenCalledWith(
+      `Bearer ${STS_BEARER}`,
+      { issuer: 'sts', scope: STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ.scope },
+      expect.anything()
+    );
+    const events = await queryAudit('perf-profile', JTI);
+    expect(events.map(event => event.type)).toEqual([
+      'ai.kilo.internal_read_proxy.query.admitted',
+      'ai.kilo.internal_read_proxy.query.executed',
+    ]);
+    expect(events[0]?.data.attributes).toMatchObject({
+      service: 'perf-profile',
+      operation: 'traces.waterfall',
+      target: 'sentry-traces',
+    });
+    expect(events[0]?.data.attributes.requestPreview).toBe(
+      'traces.waterfall repo=Kilo-Org/cloud surface=perf-profile-cloud window=7d'
+    );
+  });
+
+  it('refuses other workloads, missing bearers, and invalid bodies before upstream execution', async () => {
+    const fetchUpstream = vi.fn<typeof fetch>(async () => Response.json({}));
+    const wrongWorkload = await setup(fetchUpstream, stsVerifier({ workload: 'web' }));
+    const refused = await wrongWorkload.post(PATHS.cloudflarePprof, REQUEST_BODY);
+    expect(refused.status).toBe(401);
+    expect(refused.body).toEqual({ status: 'unauthorized' });
+    expect(fetchUpstream).not.toHaveBeenCalled();
+
+    const verifier = stsVerifier();
+    const proxy = await setup(fetchUpstream, verifier);
+    const missing = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY, null);
+    expect(missing.status).toBe(401);
+    expect(missing.body).toEqual({ status: 'unauthorized' });
+    const invalid = await proxy.post(PATHS.cloudflarePprof, {
+      ...REQUEST_BODY,
+      extra: 'not-allowed',
+    });
+    expect(invalid.status).toBe(400);
+    expect(invalid.body).toMatchObject({ status: 'invalid_request' });
+    expect(fetchUpstream).not.toHaveBeenCalled();
+    expect(verifier.verify).not.toHaveBeenCalled();
+  });
+
+  it('fails closed on missing credentials, malformed upstream payloads, upstream denial, and timeout', async () => {
+    const pprofBytes = await gzip(pprofProfile('cpu', 'symbol', 'apps/example/src/route.ts'));
+    const noPprof = await setup(
+      vi.fn<typeof fetch>(async () => new Response(pprofBytes)),
+      stsVerifier(),
+      { [SENTRY_TOKEN_NAME]: SENTRY_TOKEN }
+    );
+    const notConfigured = await noPprof.post(PATHS.cloudflarePprof, REQUEST_BODY);
+    expect(notConfigured.status).toBe(503);
+    expect(notConfigured.body).toEqual({ status: 'not_configured' });
+
+    const badPprof = await setup(
+      vi.fn<typeof fetch>(async () => new Response(Uint8Array.of(1, 2, 3, 4))),
+      stsVerifier()
+    );
+    const malformedPprof = await badPprof.post(PATHS.cloudflarePprof, REQUEST_BODY);
+    expect(malformedPprof.status).toBe(503);
+    expect(malformedPprof.body).toMatchObject({ status: 'unavailable' });
+
+    const badSentry = await setup(
+      vi.fn<typeof fetch>(async () => Response.json({ data: 'not-an-array' })),
+      stsVerifier()
+    );
+    const malformedTrace = await badSentry.post(PATHS.tracesWaterfall, REQUEST_BODY);
+    expect(malformedTrace.status).toBe(503);
+    expect(malformedTrace.body).toMatchObject({ status: 'unavailable' });
+
+    const denied = await setup(
+      vi.fn<typeof fetch>(async () => new Response(null, { status: 401 })),
+      stsVerifier()
+    );
+    const deniedTrace = await denied.post(PATHS.tracesWaterfall, REQUEST_BODY);
+    expect(deniedTrace.status).toBe(400);
+    expect(deniedTrace.body).toMatchObject({ status: 'query_error', code: 'upstream_denied' });
+
+    const hangingFetch = vi.fn<typeof fetch>((_input, init) => {
+      const { promise, reject } = Promise.withResolvers<Response>();
+      init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+      return promise;
+    });
+    const timedOut = await setup(hangingFetch, stsVerifier());
+    const timeoutResult = await timedOut.post(PATHS.cloudflarePprof, {
+      ...REQUEST_BODY,
+      timeoutMs: 1_000,
+    });
+    expect(timeoutResult.status).toBe(408);
+    expect(timeoutResult.body).toEqual({ status: 'timeout' });
+  });
+
+  it('enforces the workload single-flight lease with a 429 rate_limited refusal', async () => {
+    const fetchStarted = Promise.withResolvers<void>();
+    const releaseFetch = Promise.withResolvers<void>();
+    const fetchUpstream = vi.fn<typeof fetch>(async () => {
+      fetchStarted.resolve();
+      await releaseFetch.promise;
+      return Response.json(sentrySpansPayload('kilocode-web'));
+    });
+    const proxy = await setup(fetchUpstream, stsVerifier());
+    const first = proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
+    await fetchStarted.promise;
+    const second = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
+    expect(second.status).toBe(429);
+    expect(second.body).toEqual({ status: 'rate_limited', retryAfterSeconds: 2 });
+    releaseFetch.resolve();
+    const firstResult = await first;
+    expect(firstResult.status).toBe(200);
+  });
+});

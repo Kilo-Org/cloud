@@ -53,7 +53,7 @@ async function loadLiveDomainAuthorities(
     );
 }
 
-function organizationDomains(organizationId: SQLWrapper) {
+export function organizationSsoDomainsSql(organizationId: SQLWrapper) {
   return sql<
     string[]
   >`COALESCE((SELECT array_agg(${organization_sso_domains.domain} ORDER BY ${organization_sso_domains.domain}) FROM ${organization_sso_domains} WHERE ${organization_sso_domains.organization_id} = ${organizationId}), '{}'::text[])`;
@@ -72,11 +72,11 @@ async function loadOrganizationSsoRows(
     .select({
       id: organizations.id,
       deletedAt: organizations.deleted_at,
-      domains: organizationDomains(organizations.id),
+      domains: organizationSsoDomainsSql(organizations.id),
       parentOrganizationId: organizations.parent_organization_id,
       parentId: parentOrganizations.id,
       parentDeletedAt: parentOrganizations.deleted_at,
-      parentDomains: organizationDomains(parentOrganizations.id),
+      parentDomains: organizationSsoDomainsSql(parentOrganizations.id),
       parentParentOrganizationId: parentOrganizations.parent_organization_id,
       workosOrganizationId: organizations.external_org_id,
       parentWorkosOrganizationId: parentOrganizations.external_org_id,
@@ -130,6 +130,33 @@ export async function findEffectiveOrganizationSsoStatus(
   const canonicalOrganizationId = organizationId.toLowerCase();
   const rows = await loadOrganizationSsoRows(db, canonicalOrganizationId);
   return (await effectivePolicyForRows(db, rows, canonicalOrganizationId)).status;
+}
+
+/**
+ * Whether an interactive organization credential may act for its organization, evaluated from the
+ * organization row the caller already read. Domain authorities are read only when the organization
+ * or its parent claims a domain, so a non-SSO organization costs no extra query.
+ */
+export async function admitsInteractiveOrganizationCredentialFromRow(
+  db: OrganizationSsoDb,
+  params: {
+    organizationId: string;
+    organization: OrganizationSsoRow;
+    amr: readonly string[] | undefined;
+    tokenOrganizationId?: string | null;
+    ssoOrganizationId?: string;
+  }
+): Promise<boolean> {
+  const canonicalOrganizationId = params.organizationId.toLowerCase();
+  const policy = await effectivePolicyForRows(db, [params.organization], canonicalOrganizationId);
+  return admitsSsoPolicy(
+    policy,
+    interactiveSsoProof({
+      amr: params.amr,
+      tokenOrganizationId: params.tokenOrganizationId,
+      workosOrganizationId: params.ssoOrganizationId,
+    })
+  );
 }
 
 /**
@@ -202,11 +229,11 @@ export async function readOrganizationCredentialAccess(
     .select({
       id: organizations.id,
       deletedAt: organizations.deleted_at,
-      domains: organizationDomains(organizations.id),
+      domains: organizationSsoDomainsSql(organizations.id),
       parentOrganizationId: organizations.parent_organization_id,
       parentId: parentOrganizationsTable.id,
       parentDeletedAt: parentOrganizationsTable.deleted_at,
-      parentDomains: organizationDomains(parentOrganizationsTable.id),
+      parentDomains: organizationSsoDomainsSql(parentOrganizationsTable.id),
       parentParentOrganizationId: parentOrganizationsTable.parent_organization_id,
       workosOrganizationId: organizations.external_org_id,
       parentWorkosOrganizationId: parentOrganizationsTable.external_org_id,

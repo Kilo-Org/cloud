@@ -1,6 +1,7 @@
 import { and, eq, ne } from 'drizzle-orm';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
+import { ENVIRONMENT_LIMITS } from '@kilocode/cloud-agent-profile';
 import { environmentReferenceSchema } from '../../environment-build/reference.js';
 import { sandboxKindSchema } from '../../sandbox-placement.js';
 import { STORED_SANDBOX_PROVIDERS } from '../../sandbox-v1-catalog.js';
@@ -91,7 +92,10 @@ export const workspaceSpecPayloadSchema = z
     payer: workspacePayerSchema,
     /** The exact input that establishes the provider pin on first launch. */
     placement: workspacePlacementSchema,
-    repositories: z.array(workspaceRepositorySchema).max(100).default([]),
+    repositories: z
+      .array(workspaceRepositorySchema)
+      .max(ENVIRONMENT_LIMITS.MAX_REPOSITORIES)
+      .default([]),
     repositoryPolicy: isolatedRepositoryPolicy.optional(),
     repositoryAuthority: repositoryAuthoritySchema.optional(),
     environment: environmentReferenceSchema.nullable().default(null),

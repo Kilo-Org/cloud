@@ -1,6 +1,7 @@
 import { eq } from 'drizzle-orm';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
+import { ENVIRONMENT_LIMITS } from '@kilocode/cloud-agent-profile';
 import { isValidSandboxId } from '../../sandbox-id.js';
 import { parseControlPlaneCredential } from '../../sandbox-control/managed-credential.js';
 import {
@@ -59,7 +60,10 @@ const workspaceScmShape = z
     orgId: z.string().min(1).max(128).optional(),
     provider: z.enum(WORKSPACE_SCM_PROVIDERS),
     ...containedScmGrantFields,
-    additionalRepositories: z.array(containedScmAdditionalRepositorySchema).max(100).optional(),
+    additionalRepositories: z
+      .array(containedScmAdditionalRepositorySchema)
+      .max(ENVIRONMENT_LIMITS.MAX_REPOSITORIES)
+      .optional(),
   })
   .strict();
 

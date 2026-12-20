@@ -229,4 +229,16 @@ describe('environmentRepositoriesSchema', () => {
         .success
     ).toBe(true);
   });
+
+  it('accepts the maximum of 100 repositories', () => {
+    const repositories = Array.from({ length: 100 }, (_, index) => github(`acme/repo-${index}`));
+    expect(environmentRepositoriesSchema.safeParse(repositories).success).toBe(true);
+  });
+
+  it('rejects 101 repositories', () => {
+    const repositories = Array.from({ length: 101 }, (_, index) => github(`acme/repo-${index}`));
+    expect(errorMessages(repositories)).toEqual([
+      'An environment can have at most 100 repositories',
+    ]);
+  });
 });

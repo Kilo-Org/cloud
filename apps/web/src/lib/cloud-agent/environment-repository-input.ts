@@ -1,7 +1,7 @@
 import { canonicalGitLabCloneUrl } from '@kilocode/worker-utils/git-url';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
-import type { EnvironmentRepositoryEntry } from '@kilocode/cloud-agent-profile';
+import { ENVIRONMENT_LIMITS, type EnvironmentRepositoryEntry } from '@kilocode/cloud-agent-profile';
 import {
   buildGitLabCloneUrl,
   getGitLabInstanceUrlForOrganization,
@@ -19,7 +19,10 @@ export const createRepositorySchema = z.discriminatedUnion('platform', [
   }),
 ]);
 
-export const environmentRepositoryListSchema = z.array(createRepositorySchema).min(1).max(100);
+export const environmentRepositoryListSchema = z
+  .array(createRepositorySchema)
+  .min(1)
+  .max(ENVIRONMENT_LIMITS.MAX_REPOSITORIES);
 
 async function resolveGitLabInstanceUrl(
   userId: string,

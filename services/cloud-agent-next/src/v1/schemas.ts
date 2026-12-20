@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ENVIRONMENT_LIMITS } from '@kilocode/cloud-agent-profile';
 import {
   MAX_WORKTREE_CHANGES_FILES,
   worktreeChangesFileSchema,
@@ -65,7 +66,7 @@ export const createSandboxSchema = z
      * environment: branch overrides for repositories the environment already
      * contains; a named repository the environment lacks is refused.
      */
-    repositories: z.array(repositorySchema).max(100).optional(),
+    repositories: z.array(repositorySchema).max(ENVIRONMENT_LIMITS.MAX_REPOSITORIES).optional(),
     environmentId: z.uuid().optional(),
     profileId: z.uuid().optional(),
     idleTimeoutSeconds: z.int().min(60).max(1800).optional(),

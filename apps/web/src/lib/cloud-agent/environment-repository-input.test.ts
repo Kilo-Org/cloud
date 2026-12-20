@@ -133,3 +133,21 @@ describe('toEnvironmentRepositoryEntries', () => {
     expect(getUserInstanceUrl).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('environmentRepositoryListSchema', () => {
+  const repositories = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({
+      platform: 'github' as const,
+      fullName: `acme/repo-${index}`,
+    }));
+
+  test('accepts the maximum of 100 repositories', () => {
+    expect(subject.environmentRepositoryListSchema.safeParse(repositories(100)).success).toBe(true);
+  });
+
+  test('rejects 101 repositories', () => {
+    expect(subject.environmentRepositoryListSchema.safeParse(repositories(101)).success).toBe(
+      false
+    );
+  });
+});

@@ -7,10 +7,14 @@ import {
   getPullRequest,
   getReviewStatus,
   getFileLines,
+  invalidateTaskEvidenceCache,
   listChangedFiles,
   listChecks,
   listDiscussions,
   listInbox,
+  MAX_CACHED_TASK_EVIDENCE_ENTRIES,
+  resetTaskEvidenceCacheForTest,
+  TASK_EVIDENCE_CACHE_TTL_MS,
   INBOX_CURSOR_MAX_CHARS,
 } from './bitbucket-read';
 import { BitbucketReviewError } from './bitbucket-authorization';
@@ -331,6 +335,7 @@ async function waitUntil(predicate: () => boolean): Promise<void> {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  resetTaskEvidenceCacheForTest();
   mockGetBitbucketWorkspaceAccessTokenStatus.mockResolvedValue({
     status: 'connected',
     integrationId: 'intg_1',
@@ -1223,6 +1228,262 @@ describe('listDiscussions', () => {
     const error = await captureRejection(listDiscussions(ORG_OWNER, 'acme', 'repo', 12));
 
     expect(error.kind).toBe('not_found');
+  });
+
+  it('reuses cached task evidence across paginated discussion requests', async () => {
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const parsed = new URL(full);
+      if (parsed.pathname.endsWith('/pullrequests/12/comments')) {
+        if (parsed.searchParams.get('page') === '2') {
+          return jsonResponse({
+            pagelen: 50,
+            values: [
+              {
+                id: 201,
+                content: { raw: 'Second page root' },
+                created_on: '2026-09-02T14:00:00.000000+00:00',
+                user: { uuid: '{reviewer-uuid}', nickname: 'bob', display_name: 'Bob' },
+                deleted: false,
+              },
+            ],
+            next: null,
+          });
+        }
+        return jsonResponse({
+          ...commentFixture,
+          next: 'https://api.bitbucket.org/2.0/repositories/acme/repo/pullrequests/12/comments?pagelen=50&page=2',
+        });
+      }
+      if (parsed.pathname.endsWith('/pullrequests/12/tasks')) return jsonResponse(taskFixture);
+      return jsonResponse({ pagelen: 50, values: [], next: null });
+    });
+
+    const firstPage = await listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    const secondPage = await listDiscussions(
+      ORG_OWNER,
+      'acme',
+      'repo',
+      12,
+      firstPage.nextCursor ?? undefined
+    );
+
+    expect(firstPage.threads[0]).toMatchObject({
+      threadId: '101',
+      resolved: false,
+      taskCount: 1,
+    });
+    expect(secondPage.threads[0]).toMatchObject({
+      threadId: '201',
+      resolved: false,
+      taskCount: 0,
+    });
+    expect(
+      fetchMock.mock.calls.filter(call =>
+        new URL(String(call[0])).pathname.endsWith('/pullrequests/12/tasks')
+      )
+    ).toHaveLength(1);
+  });
+
+  it('expires cached task evidence after the TTL', async () => {
+    let now = 1_000_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+
+    await listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    await listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    expect(
+      fetchMock.mock.calls.filter(call =>
+        new URL(String(call[0])).pathname.endsWith('/pullrequests/12/tasks')
+      )
+    ).toHaveLength(1);
+
+    now += TASK_EVIDENCE_CACHE_TTL_MS + 1;
+    await listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    expect(
+      fetchMock.mock.calls.filter(call =>
+        new URL(String(call[0])).pathname.endsWith('/pullrequests/12/tasks')
+      )
+    ).toHaveLength(2);
+  });
+
+  it('evicts the oldest cached entry at the size bound', async () => {
+    for (let prId = 1; prId <= MAX_CACHED_TASK_EVIDENCE_ENTRIES + 1; prId++) {
+      await listDiscussions(ORG_OWNER, 'acme', 'repo', prId);
+    }
+    const firstPrTaskCalls = () =>
+      fetchMock.mock.calls.filter(call =>
+        new URL(String(call[0])).pathname.endsWith('/pullrequests/1/tasks')
+      );
+    expect(firstPrTaskCalls()).toHaveLength(1);
+
+    await listDiscussions(ORG_OWNER, 'acme', 'repo', 1);
+    expect(firstPrTaskCalls()).toHaveLength(2);
+  });
+
+  it('coalesces concurrent task-evidence walks for the same PR', async () => {
+    let commentsStarted = 0;
+    let tasksStarted = 0;
+    let releaseTasks!: () => void;
+    const tasksGate = new Promise<void>(resolve => {
+      releaseTasks = resolve;
+    });
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const pathname = new URL(full).pathname;
+      if (pathname.endsWith('/pullrequests/12/comments')) {
+        commentsStarted += 1;
+        return jsonResponse(commentFixture);
+      }
+      if (pathname.endsWith('/pullrequests/12/tasks')) {
+        tasksStarted += 1;
+        await tasksGate;
+        return jsonResponse(taskFixture);
+      }
+      return jsonResponse({ pagelen: 50, values: [], next: null });
+    });
+
+    const first = listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    const second = listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    await waitUntil(() => commentsStarted === 2 && tasksStarted === 1);
+    releaseTasks();
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+
+    expect(tasksStarted).toBe(1);
+    expect(firstResult.threads[0]).toMatchObject({ taskCount: 1 });
+    expect(secondResult.threads[0]).toMatchObject({ taskCount: 1 });
+  });
+
+  it('does not cache pre-invalidation evidence from an in-flight walk', async () => {
+    let taskCalls = 0;
+    let releaseFirstTask!: () => void;
+    const firstTaskGate = new Promise<void>(resolve => {
+      releaseFirstTask = resolve;
+    });
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const pathname = new URL(full).pathname;
+      if (pathname.endsWith('/pullrequests/12/comments')) return jsonResponse(commentFixture);
+      if (pathname.endsWith('/pullrequests/12/tasks')) {
+        taskCalls += 1;
+        if (taskCalls === 1) {
+          await firstTaskGate;
+          return jsonResponse({
+            pagelen: 100,
+            values: [
+              { id: 7, resolved_on: '2026-09-04T00:00:00.000000+00:00', comment: { id: 101 } },
+            ],
+            next: null,
+          });
+        }
+        return jsonResponse(taskFixture);
+      }
+      return jsonResponse({ pagelen: 50, values: [], next: null });
+    });
+
+    const first = listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    await waitUntil(() => taskCalls === 1);
+    invalidateTaskEvidenceCache(
+      {
+        accessToken: 'at-mock-token',
+        workspace: WORKSPACE,
+        owner: ORG_OWNER,
+        repository: {
+          uuid: '87654321-4321-4321-4321-210987654321',
+          slug: 'repo',
+          fullName: 'acme/repo',
+        },
+      },
+      12
+    );
+    releaseFirstTask();
+    await first;
+
+    const afterInvalidation = await listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+
+    expect(taskCalls).toBe(2);
+    expect(afterInvalidation.threads[0]).toMatchObject({
+      threadId: '101',
+      resolved: false,
+      taskCount: 1,
+    });
+  });
+
+  it('does not cache transient task-evidence failures', async () => {
+    let taskCalls = 0;
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const pathname = new URL(full).pathname;
+      if (pathname.endsWith('/pullrequests/12/comments')) return jsonResponse(commentFixture);
+      if (pathname.endsWith('/pullrequests/12/tasks')) {
+        taskCalls += 1;
+        if (taskCalls === 1) return new Response(null, { status: 500 });
+        return jsonResponse(taskFixture);
+      }
+      return jsonResponse({ pagelen: 50, values: [], next: null });
+    });
+
+    const error = await captureRejection(listDiscussions(ORG_OWNER, 'acme', 'repo', 12));
+    expect(error.kind).toBe('retryable');
+
+    const result = await listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    expect(taskCalls).toBe(2);
+    expect(result.threads[0]).toMatchObject({ threadId: '101', taskCount: 1 });
+  });
+
+  it('scopes cached task evidence by owner, repository identity, and PR id', async () => {
+    const otherOwner = {
+      type: 'organization' as const,
+      organizationId: 'org_2',
+      userId: 'user_2',
+    };
+
+    await listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    await listDiscussions(otherOwner, 'acme', 'repo', 12);
+    expect(
+      fetchMock.mock.calls.filter(call =>
+        new URL(String(call[0])).pathname.endsWith('/pullrequests/12/tasks')
+      )
+    ).toHaveLength(2);
+
+    mockReadCachedRepositories.mockResolvedValue({
+      status: 'available',
+      repositories: [
+        {
+          id: '99999999-9999-4999-8999-999999999999',
+          workspaceUuid: WORKSPACE.uuid,
+          name: 'repo',
+          fullName: 'acme/repo',
+          private: true,
+          defaultBranch: 'main',
+        },
+      ],
+      syncedAt: '2026-09-06T00:00:00.000Z',
+    });
+    await listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    expect(
+      fetchMock.mock.calls.filter(call =>
+        new URL(String(call[0])).pathname.endsWith('/pullrequests/12/tasks')
+      )
+    ).toHaveLength(3);
+
+    await listDiscussions(ORG_OWNER, 'acme', 'repo', 13);
+    expect(
+      fetchMock.mock.calls.filter(call =>
+        new URL(String(call[0])).pathname.endsWith('/pullrequests/13/tasks')
+      )
+    ).toHaveLength(1);
   });
 });
 

@@ -12,6 +12,7 @@ import {
   unresolveThread,
 } from './bitbucket-write';
 import { BITBUCKET_STALE_HEAD_REASON, BitbucketReviewError } from './bitbucket-authorization';
+import { listDiscussions, resetTaskEvidenceCacheForTest } from './bitbucket-read';
 
 const mockGetBitbucketWorkspaceAccessTokenStatus = jest.fn();
 const mockReadCachedRepositories = jest.fn();
@@ -209,6 +210,7 @@ async function drainTasks(): Promise<void> {
 beforeEach(() => {
   jest.clearAllMocks();
   mockRejectInlineWithNullRemaining = 0;
+  resetTaskEvidenceCacheForTest();
   mockGetBitbucketWorkspaceAccessTokenStatus.mockResolvedValue({
     status: 'connected',
     integrationId: 'intg_1',
@@ -951,6 +953,26 @@ describe('resolveThread', () => {
     const put = bitbucketCalls().find(call => call.init.method === 'PUT');
     expect(put?.url.pathname).toBe('/2.0/repositories/acme/repo/pullrequests/12/tasks/7');
     expect(JSON.parse(String(put?.init.body))).toEqual({ state: 'RESOLVED' });
+  });
+
+  it('invalidates cached task evidence for the PR when a thread task changes state', async () => {
+    await listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    await listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    const taskCalls = () =>
+      bitbucketCalls().filter(call => call.url.pathname.endsWith('/pullrequests/12/tasks'));
+    expect(taskCalls()).toHaveLength(1);
+
+    await resolveThread({
+      owner: ORG_OWNER,
+      workspace: 'acme',
+      repoSlug: 'repo',
+      prId: 12,
+      threadId: '101',
+    });
+    expect(taskCalls()).toHaveLength(2);
+
+    await listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    expect(taskCalls()).toHaveLength(3);
   });
 
   it('resolves the root comment task for a page-split fragment id', async () => {

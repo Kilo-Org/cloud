@@ -1305,7 +1305,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
         expect(response.status).toBe(404);
         await expect(response.json()).resolves.toMatchObject({
           error:
-            'No eligible provider can serve the selected model. Please enable provider: azure, openai',
+            'No eligible provider can serve the selected model. Select another model, update your provider routing settings, or ask an organization admin to enable provider: azure, openai.',
           error_type: ProxyErrorType.provider_not_allowed,
         });
         expect(mockedFetch).not.toHaveBeenCalled();

@@ -6,6 +6,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { handleRequest } from '../../src/http';
+import { sealContinuationV2 } from '../../src/signin/continuation-seal';
 import {
   approvalSession,
   deviceRenewalReturnTo,
@@ -491,6 +492,8 @@ function cookiePair(setCookie: string): string {
 /** The cookie of a continuation of the code BCDFGHJK (src/signin/device/continuation.ts). */
 const CONTINUATION_COOKIE =
   /^__Host-uts_device_([0-9a-f]{32})=BCDFGHJK; Path=\/; Max-Age=600; Secure; HttpOnly; SameSite=Lax$/;
+
+const SEALED_DEVICE_RETURN = /^\/device\?continuation=[A-Za-z0-9_-]{48}$/;
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -4189,7 +4192,7 @@ describe('email routes', () => {
     );
     // The email row holds the code sealed, never in clear.
     const stored = row.returnTo ?? '';
-    expect(stored).toMatch(/^\/device\?continuation=[A-Za-z0-9_-]{48}$/);
+    expect(stored).toMatch(SEALED_DEVICE_RETURN);
     expect(stored).not.toContain('BCDFGHJK');
     const token = new URLSearchParams(new URL(mail[0].link).hash.slice(1)).get('t') ?? '';
 
@@ -4294,7 +4297,7 @@ describe('email routes', () => {
       '/signin/email/start',
       methods
     );
-    expect(row.returnTo).toMatch(/^\/device\?continuation=[A-Za-z0-9_-]{48}$/);
+    expect(row.returnTo).toMatch(SEALED_DEVICE_RETURN);
     expect(row.returnTo).not.toContain('BCDFGHJK');
 
     // Another browser opens the link and confirms the other-browser warning.
@@ -4461,7 +4464,7 @@ describe('email routes', () => {
       `__Host-uts_recovery_${selector}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`
     );
     const emailBinder = setCookies(started).find(value => !value.includes('Max-Age=0'));
-    expect(stored).toMatch(/^\/device\?continuation=[A-Za-z0-9_-]{48}$/);
+    expect(stored).toMatch(SEALED_DEVICE_RETURN);
     expect(stored).not.toMatch(/CCCC-?DDDD/i);
     const linkPath = '/signin/email/link';
     const link = new URL(mail[0].link);
@@ -4535,23 +4538,27 @@ describe('email routes', () => {
   });
 
   it('opens a sealed code only on a finished sign-in, and strips it from every page way back', async () => {
-    const sealed = await sealedReturnPath(new Uint8Array(32), 'BCDFGHJK');
-    const byCode = methodsWith({
-      verifyEmailCode: async () => ({
-        outcome: 'signed_in',
-        returnTo: sealed,
-        signedIn: signedIn(),
-      }),
-    });
-    const signedInByCode = await handleEmailRequest(
-      post('/signin/email/code', 'email=a%40example.com&code=123456'),
-      '/signin/email/code',
-      byCode.methods
-    );
-    expect(signedInByCode?.headers.get('Location')).toMatch(/^\/device\?flow=[0-9a-f]{32}$/);
-    const codeCookies = setCookies(signedInByCode ?? new Response());
-    expect(codeCookies[0]).toMatch(/^__Host-uts_session=/);
-    expect(codeCookies.some(cookie => CONTINUATION_COOKIE.test(cookie))).toBe(true);
+    const key = new Uint8Array(32);
+    const sealed = await sealedReturnPath(key, 'BCDFGHJK');
+    const v2 = await sealContinuationV2(key, 'kilo-uts-device-continuation', 'BCDFGHJK');
+    for (const returnTo of [sealed, `/device?continuation=${v2}`]) {
+      const byCode = methodsWith({
+        verifyEmailCode: async () => ({
+          outcome: 'signed_in',
+          returnTo,
+          signedIn: signedIn(),
+        }),
+      });
+      const signedInByCode = await handleEmailRequest(
+        post('/signin/email/code', 'email=a%40example.com&code=123456'),
+        '/signin/email/code',
+        byCode.methods
+      );
+      expect(signedInByCode?.headers.get('Location')).toMatch(/^\/device\?flow=[0-9a-f]{32}$/);
+      const codeCookies = setCookies(signedInByCode ?? new Response());
+      expect(codeCookies[0]).toMatch(/^__Host-uts_session=/);
+      expect(codeCookies.some(cookie => CONTINUATION_COOKIE.test(cookie))).toBe(true);
+    }
 
     // A refusal's way back comes from the submitting form's validated return_to, never a sealed code.
     const locked = methodsWith({
@@ -4607,7 +4614,7 @@ describe('email routes', () => {
       ['/device', '', /^\/device$/],
       // A requested return path to the device page keeps no query: no code, no sealed value.
       ['/device?user_code=BCDF-GHJK', '', /^\/device$/],
-      ['/device?continuation=AAAA', 'BCDF-GHJK', /^\/device\?continuation=[A-Za-z0-9_-]{48}$/],
+      ['/device?continuation=AAAA', 'BCDF-GHJK', SEALED_DEVICE_RETURN],
     ] as const) {
       const { methods, calls } = methodsWith({
         startEmail: async () => ({

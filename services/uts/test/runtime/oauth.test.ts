@@ -1112,6 +1112,32 @@ describe('authorization endpoint', () => {
     expect(grants.calls).toEqual([]);
   });
 
+  it('returns an unsupported response_mode error in the default query mode for a first-party client', async () => {
+    const grants = fakeGrants();
+    let handedOff = false;
+    for (const response_mode of [['fragment'], ['query', 'query']]) {
+      const response = await call(
+        authorizeUrl({ ...base, response_mode }),
+        oauthDeps(grants.access, {
+          handoff: async () => {
+            handedOff = true;
+            return { status: 'denied' };
+          },
+        })
+      );
+      expect(response.status).toBe(302);
+      const location = redirectOf(response);
+      expect(`${location.origin}${location.pathname}`).toBe('http://127.0.0.1:4100/callback');
+      expect(location.searchParams.get('error')).toBe('invalid_request');
+      expect(location.searchParams.get('error_description')).toBe('response_mode must be query');
+      expect(location.searchParams.get('state')).toBe(base.state);
+      expect(location.searchParams.get('iss')).toBe(config.endpoints.issuer);
+      expect(location.searchParams.has('code')).toBe(false);
+    }
+    expect(handedOff).toBe(false);
+    expect(grants.calls).toEqual([]);
+  });
+
   it('shows an error without redirecting for a bad client or redirect URI', async () => {
     const deps = oauthDeps(fakeGrants().access, {
       handoff: approve,

@@ -16,6 +16,7 @@ vi.mock('../byoc/aws-credential-resolver.js', async importOriginal => ({
 }));
 
 import {
+  awsEc2BuildTargetSchema,
   invalidateAwsEc2BuildTargetRuntimeCache,
   MAX_RUNTIME_ACCESS_CACHE_ENTRIES,
   resolveAwsEc2EnvironmentBuildTarget,
@@ -192,6 +193,35 @@ afterEach(() => {
   invalidateAwsKiloRoleCache();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+describe('awsEc2BuildTargetSchema', () => {
+  const target = {
+    provider: 'aws-ec2' as const,
+    instance: 'aws-ec2-8g' as const,
+    credentialId: CREDENTIAL_ID,
+    baseImage: `aws-ec2-image:v1:${CREDENTIAL_ID}/${INSTALLATION}/${AMI}`,
+  };
+
+  it('accepts a matching base image', () => {
+    expect(awsEc2BuildTargetSchema.safeParse(target).success).toBe(true);
+  });
+
+  it.each([
+    ['credential mismatch', { ...target, credentialId: OTHER_CREDENTIAL_ID }],
+    ['wrong version', { ...target, baseImage: target.baseImage.replace(':v1:', ':v2:') }],
+    ['extra segment', { ...target, baseImage: `${target.baseImage}/${INSTALLATION}` }],
+    [
+      'non-UUID installation',
+      { ...target, baseImage: `aws-ec2-image:v1:${CREDENTIAL_ID}/not-a-uuid/${AMI}` },
+    ],
+    [
+      'invalid image id',
+      { ...target, baseImage: `aws-ec2-image:v1:${CREDENTIAL_ID}/${INSTALLATION}/not-an-ami` },
+    ],
+  ])('rejects %s', (_name, candidate) => {
+    expect(awsEc2BuildTargetSchema.safeParse(candidate).success).toBe(false);
+  });
 });
 
 describe('resolveAwsEc2EnvironmentBuildTarget', () => {

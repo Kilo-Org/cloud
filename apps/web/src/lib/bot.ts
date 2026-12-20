@@ -70,27 +70,8 @@ function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatfo
     // rejection from becoming unhandled.
     organizationRoleLookup?.catch(() => undefined);
     const user = await findUserById(kiloUserId);
-
-    if (!user) {
-      if (identity.platform === 'slack' || identity.platform === 'github') {
-        await retireBotActorLink({
-          integrationId: platformIntegration.id,
-          providerAccountId: identity.userId,
-          subject: kiloUserId,
-        });
-      }
-      await unlinkKiloUser(chatBot.getState(), identity);
-      await botPlatform.promptLinkAccount({
-        thread,
-        message,
-        identity,
-        platformIntegration,
-        state: chatBot.getState(),
-      });
-      return;
-    }
-
     const hasAccess =
+      !!user &&
       isBotUserAccountAvailable(user) &&
       (organizationRoleLookup
         ? await canKiloUserAccessPlatformIntegration(
@@ -100,7 +81,8 @@ function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatfo
             organizationRoleLookup
           )
         : await canKiloUserAccessPlatformIntegration(platformIntegration, user.id, user));
-    if (!hasAccess) {
+
+    if (!user || !hasAccess) {
       if (identity.platform === 'slack' || identity.platform === 'github') {
         await retireBotActorLink({
           integrationId: platformIntegration.id,

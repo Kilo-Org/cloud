@@ -23,6 +23,7 @@ import {
 } from './policy.js';
 import { environmentBuildTargetSchema } from './target.js';
 import { environmentScopeV1Schema, environmentScopeV2Schema } from './reference.js';
+import { recordedBillingAdmissionSchema } from '../shared/recorded-billing-admission.js';
 
 /**
  * Synchronous Durable SQLite access for one `EnvironmentBuild` DO. Every write
@@ -32,14 +33,8 @@ import { environmentScopeV1Schema, environmentScopeV2Schema } from './reference.
 export type BuildRow = typeof builds.$inferSelect;
 export type BuildPatch = Partial<Omit<BuildRow, 'id' | 'request_id' | 'created_at'>>;
 
-export const buildBillingAdmissionSchema = z
-  .object({
-    admitted: z.literal(true),
-    policy: z.enum(['charged', 'exempt', 'shadow']).optional(),
-    billingGeneration: z.string().min(1),
-  })
-  .strict();
-export type BuildBillingAdmission = z.infer<typeof buildBillingAdmissionSchema>;
+export const buildBillingAdmissionSchema = recordedBillingAdmissionSchema;
+export type BuildBillingAdmission = z.infer<typeof recordedBillingAdmissionSchema>;
 
 export function parseBuildBillingAdmission(value: string | null): BuildBillingAdmission | null {
   if (value === null) return null;

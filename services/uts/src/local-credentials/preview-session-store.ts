@@ -2,6 +2,7 @@ import {
   PreviewSessionBindingSchema,
   PreviewSessionClaimsSchema,
   PreviewSessionOwnerSchema,
+  UTS_PREVIEW_TICKET_AUDIENCE,
   previewTicketResource,
   type PreviewSessionIssueSchema,
 } from '@kilocode/uts-contracts';
@@ -82,7 +83,7 @@ function canPreview(
 const entry = and(
   eq(tickets.status, 'issued'),
   eq(tickets.purpose, 'preview'),
-  eq(tickets.audience, 'cloud-agent-preview'),
+  eq(tickets.audience, UTS_PREVIEW_TICKET_AUDIENCE),
   eq(tickets.clientId, 'kilo-web')
 );
 
@@ -188,7 +189,7 @@ export async function issuePreviewSession(
     attributes: {
       ticketRef,
       purpose: 'preview',
-      audience: 'cloud-agent-preview',
+      audience: UTS_PREVIEW_TICKET_AUDIENCE,
       grantId: parent.sessionId,
     },
   });

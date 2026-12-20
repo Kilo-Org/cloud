@@ -157,14 +157,31 @@ const waitProperty = {
 };
 
 /**
+ * How long the model waits for a tool, given the session fallback and what the
+ * model asked for.
+ *
+ * The model's answer wins in both directions: `false` backgrounds at once, and
+ * `true` waits under the session deadline, never the tool's zero. When the model
+ * says nothing, the tool's own `wait` decides whether to wait at all, and the
+ * deadline is the tool's `inlineFor`, then the session's, then the default.
+ */
+const waitDurationFor = (tool: Tool, session?: Duration.Input, asked?: boolean): Duration.Input => {
+  if ((asked ?? tool.wait) === false) {
+    return Duration.zero;
+  }
+  return asked === true
+    ? (session ?? defaultInlineFor)
+    : (tool.inlineFor ?? session ?? defaultInlineFor);
+};
+
+/**
  * Whether the model waits for this tool when it says nothing.
  *
- * The tool's own answer if it gave one. Otherwise it is read from the deadline:
- * a tool that waits no time at all is a tool nobody waits for.
+ * Derived from the same resolver the runtime uses, so the advertised schema
+ * default cannot disagree with the deadline a call actually gets.
  */
 const waitsFor = (tool: Tool, session?: Duration.Input): boolean =>
-  tool.wait ??
-  !Duration.isZero(Duration.fromInputUnsafe(tool.inlineFor ?? session ?? defaultInlineFor));
+  !Duration.isZero(Duration.fromInputUnsafe(waitDurationFor(tool, session)));
 
 /** One tool as the model is told it, with the field the harness adds to all of them. */
 const asOffered = (tool: Tool, session?: Duration.Input): ToolDefinition => ({
@@ -243,6 +260,7 @@ export {
   resolveTools,
   ToolFailure,
   ToolMissingError,
+  waitDurationFor,
   waitField,
   waitsFor,
   ToolRegistry,

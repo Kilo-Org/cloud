@@ -130,8 +130,9 @@ export const leaderboardModelProviderUsageReport: PublicReport<ModelProviderUsag
   loader: createPublicReportLoader({
     load: async () => {
       const { modelProviderRows } = await loadLeaderboardWindowUsage();
-      // An empty window means no day in it is complete yet; failing keeps the
-      // last good report in the in-process cache instead of caching nothing.
+      // An empty provider slice means no reportable provider rows passed the
+      // provider filters; failing keeps the last good report in the in-process
+      // cache instead of caching nothing.
       if (modelProviderRows.length === 0) {
         throw new Error('usage_daily has no built days in the leaderboard window');
       }

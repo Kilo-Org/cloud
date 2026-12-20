@@ -64,8 +64,8 @@ export function allowedInferenceProviders(
 export function inferenceProvidersNotAllowedResponse(inferenceProviders: readonly string[]) {
   const error =
     inferenceProviders.length > 0
-      ? `No eligible provider can serve the selected model. Please enable provider: ${inferenceProviders.join(', ')}`
-      : 'No eligible provider can serve the selected model.';
+      ? `No eligible provider can serve the selected model. Select another model, update your provider routing settings, or ask an organization admin to enable provider: ${inferenceProviders.join(', ')}.`
+      : 'No eligible provider can serve the selected model. Select another model or update your provider routing settings.';
   return NextResponse.json(
     {
       error: error,

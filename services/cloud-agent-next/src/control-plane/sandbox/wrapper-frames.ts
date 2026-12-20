@@ -13,6 +13,7 @@ import { type CloudWakeup, type CloudWakeupReply } from '../../shared/cloud-wake
 import { isRecord } from '../../shared/kilo-event.js';
 import { type ProviderAdapter } from '../../sandbox-control/provider.js';
 import { logger } from '../../logger.js';
+import { localCredentialIssuer } from '../../uts-local-credentials.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import { commandFailureDiagnostic } from '../../sandbox-control/command-failure-diagnostic.js';
 import {
@@ -967,7 +968,7 @@ export async function finishWrapperHello(
       ...(attachment?.cloudWakeups ? { cloudWakeups: true } : {}),
       ...runtimeHarnessField(attachment?.runtimeHarness),
     },
-    platform.env().RUNTIME_HANDLE_ISSUER === 'uts',
+    localCredentialIssuer(platform.env().RUNTIME_HANDLE_ISSUER) === 'uts',
     other => owners.pending.disconnect(other)
   );
   owners.pending.keepUploadsOn(ws);

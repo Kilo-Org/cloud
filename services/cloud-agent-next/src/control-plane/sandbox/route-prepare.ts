@@ -39,6 +39,8 @@ import {
 import type { BranchSelection } from '../../shared/branch-selection.js';
 import { PROVIDER_DESCRIPTORS } from '../../shared/sandbox-provider.js';
 import { logger } from '../../logger.js';
+import { localCredentialIssuer } from '../../uts-local-credentials.js';
+import { sandboxGrantSelected } from '../../uts-sandbox-grant.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import { getWorktreeCredentialContainment } from '../../sandbox-control/credential-containment.js';
 import { retireAcceptedHandlesSync } from './accepted-handles.js';
@@ -516,8 +518,8 @@ export async function runPrepare(
     (source.billingOrigin !== 'sandbox-v1' ||
       source.createdOnPlatform !== 'sandbox-v1' ||
       source.runtimeCredentialKind === 'uts-inference' ||
-      platform.env().RUNTIME_HANDLE_ISSUER !== 'uts' ||
-      platform.env().SANDBOX_GRANT_ISSUER !== 'uts' ||
+      localCredentialIssuer(platform.env().RUNTIME_HANDLE_ISSUER) !== 'uts' ||
+      !sandboxGrantSelected(platform.env()) ||
       source.allowSubagentSessions === true ||
       source.additionalHostedGitHubRepositories !== undefined ||
       Object.keys(source.mcpServers ?? {}).length > 0 ||
@@ -1089,7 +1091,7 @@ async function applyRouteEffects(
     await owners.sessions.bindLeases(next);
     await onWrapperConnected(routeContext(platform, storage, db, owners, next), restarted);
     if (
-      platform.env().RUNTIME_HANDLE_ISSUER === 'uts' &&
+      localCredentialIssuer(platform.env().RUNTIME_HANDLE_ISSUER) === 'uts' &&
       !restarted &&
       previous.connectionId !== null &&
       next.connectionId !== null &&

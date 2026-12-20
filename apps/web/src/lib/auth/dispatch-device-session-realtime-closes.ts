@@ -13,15 +13,12 @@ import 'server-only';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
-  claimDueDeviceSessionRealtimeCloses,
   purgeTerminalDeviceSessionRealtimeCloses,
   reclaimStaleDeviceSessionRealtimeCloses,
 } from '@kilocode/db/device-session-realtime-outbox';
-import { dispatchClaimedDeviceSessionRealtimeCloses } from './device-session-realtime';
+import { claimAndDispatchDeviceSessionRealtimeCloses } from './device-session-realtime';
 
 const DEFAULT_CLAIM_LIMIT = 100;
-/** Rows claimed per sub-batch, so a pass that hits its budget strands at most one sub-batch. */
-const CLAIM_SUB_BATCH_SIZE = 25;
 /** Wall-clock budget for one cron pass; each delivery has its own 5s timeout. */
 const DEFAULT_BUDGET_MS = 45_000;
 
@@ -48,26 +45,21 @@ export async function dispatchQueuedDeviceSessionRealtimeCloses(params?: {
   const deadlineAt = Date.now() + (params?.budgetMs ?? DEFAULT_BUDGET_MS);
   const reclaimed = await reclaimStaleDeviceSessionRealtimeCloses(db);
 
-  const counts = { delivered: 0, retried: 0, failed: 0 };
-  let claimedTotal = 0;
-  let remaining = params?.limit ?? DEFAULT_CLAIM_LIMIT;
-  while (remaining > 0 && Date.now() < deadlineAt) {
-    const claimed = await claimDueDeviceSessionRealtimeCloses(
-      db,
-      Math.min(CLAIM_SUB_BATCH_SIZE, remaining)
-    );
-    if (claimed.length === 0) break;
-    claimedTotal += claimed.length;
-    remaining -= claimed.length;
-    const batchCounts = await dispatchClaimedDeviceSessionRealtimeCloses(claimed, deadlineAt);
-    counts.delivered += batchCounts.delivered;
-    counts.retried += batchCounts.retried;
-    counts.failed += batchCounts.failed;
-  }
+  const counts = await claimAndDispatchDeviceSessionRealtimeCloses(
+    params?.limit ?? DEFAULT_CLAIM_LIMIT,
+    deadlineAt
+  );
 
   const purged =
     Date.now() < deadlineAt
       ? await purgeTerminalDeviceSessionRealtimeCloses(db)
       : { deliveredPurged: 0, failedPurged: 0 };
-  return { reclaimed: reclaimed.length, claimed: claimedTotal, ...counts, ...purged };
+  return {
+    reclaimed: reclaimed.length,
+    claimed: counts.claimed,
+    delivered: counts.delivered,
+    retried: counts.retried,
+    failed: counts.failed,
+    ...purged,
+  };
 }

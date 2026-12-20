@@ -361,7 +361,7 @@ test('the internet-facing load balancer terminates TLS on 443 and probes the hea
   assert.equal(listener.Protocol, 'HTTPS');
   assert.equal(listener.Port, 443);
   assert.deepEqual(listener.Certificates, [{ CertificateArn: ref('CertificateArn') }]);
-  assert.match(listener.SslPolicy, /^ELBSecurityPolicy-TLS13-1-2-/);
+  assert.equal(listener.SslPolicy, 'ELBSecurityPolicy-TLS13-1-3-CNSA2-INTEROP1-FIPS-PQ-2026-07');
   assert.deepEqual(listener.DefaultActions, [
     { Type: 'forward', TargetGroupArn: ref('TargetGroup') },
   ]);

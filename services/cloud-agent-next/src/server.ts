@@ -1,4 +1,8 @@
-import { resourceOriginOf, UtsEnvironmentSchema } from '@kilocode/uts-contracts';
+import {
+  resourceOriginOf,
+  UTS_PREVIEW_OPEN_PATH,
+  UtsEnvironmentSchema,
+} from '@kilocode/uts-contracts';
 import { registerAwsSetupRoutes } from './byoc/aws-setup-routes.js';
 import { registerAwsStackProxyRoute } from './aws-stack-proxy/route.js';
 import { Hono } from 'hono';
@@ -10,6 +14,7 @@ import { appRouter } from './router.js';
 import type { Env, TRPCContext } from './types.js';
 import type { HonoContext } from './hono-context.js';
 import { logger, withLogTags } from './logger.js';
+import { localCredentialIssuer } from './uts-local-credentials.js';
 import { validateStreamTicket, STREAM_TICKET_AUDIENCE } from './auth.js';
 import { validateKiloToken } from './validate-kilo-token.js';
 import { readCloudAgentNextSecret, readOptionalCloudAgentNextSecret } from './secrets.js';
@@ -60,7 +65,7 @@ import {
   type UtsSocketRecord,
 } from './uts-socket-revocation.js';
 import { isUtsTicket } from '@kilocode/worker-uts-auth/ticket';
-import { PREVIEW_OPEN_PATH, handlePreviewOpen, handlePreviewRequest } from './preview/route.js';
+import { handlePreviewOpen, handlePreviewRequest } from './preview/route.js';
 import { matchPreviewHost } from './preview/host.js';
 import { withoutPreviewMarkers } from './shared/preview-headers.js';
 import { redeemDiscordRunStream } from './bot-work-grant.js';
@@ -747,7 +752,7 @@ async function verifyRuntimeProxyIngress(
   facadeBase: string | null
 ) {
   if (
-    c.env.RUNTIME_HANDLE_ISSUER === 'uts' &&
+    localCredentialIssuer(c.env.RUNTIME_HANDLE_ISSUER) === 'uts' &&
     isUtsRuntimeHandle(handle) &&
     (!facadeBase || new URL(c.req.url).origin !== new URL(facadeBase).origin)
   ) {
@@ -1449,7 +1454,7 @@ function serve(incoming: Request, env: Env, ctx: ExecutionContext): Response | P
   if (matchPreviewHost(url.hostname, env.PREVIEW_HOST_SUFFIX) !== null) {
     return handlePreviewRequest(request, env, undefined, ctx);
   }
-  if (url.pathname === PREVIEW_OPEN_PATH) {
+  if (url.pathname === UTS_PREVIEW_OPEN_PATH) {
     return handlePreviewOpen(request, env, ctx);
   }
   if (

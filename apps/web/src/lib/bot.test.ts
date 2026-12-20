@@ -169,6 +169,7 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 
 import { resolveKiloUserId, unlinkKiloUser } from '@/lib/bot-identity';
+import { retireBotActorLink } from '@/lib/bot-grants';
 import { createGitHubAdapter } from '@chat-adapter/github';
 import { createLinearAdapter } from '@chat-adapter/linear';
 import { createSlackAdapter } from '@chat-adapter/slack';
@@ -196,6 +197,7 @@ const mockedStartBotAccessOrganizationRoleLookup = jest.mocked(
   startBotAccessOrganizationRoleLookup
 );
 const mockedFindUserById = jest.mocked(findUserById);
+const mockedRetireBotActorLink = jest.mocked(retireBotActorLink);
 const mockedProcessLinkedMessage = jest.mocked(processLinkedMessage);
 const mockState = getMockState();
 
@@ -400,6 +402,30 @@ describe('bot mention authorization', () => {
     mockSlackBotPlatform.canHandleMessage.mockReturnValue(true);
     mockSlackBotPlatform.promptLinkAccount.mockResolvedValue(undefined as never);
     await getBot('slack');
+  });
+
+  it('retires actor links, unlinks, and prompts when the linked user is missing', async () => {
+    const identity = { platform: 'slack', teamId: 'T123', userId: 'U123' };
+    const integration = { id: slackIntegrationId, owned_by_organization_id: 'org-1' };
+    mockSlackBotPlatform.getIdentity.mockResolvedValue(identity as never);
+    mockedGetPlatformIntegration.mockResolvedValue(integration as never);
+    mockedResolveKiloUserId.mockResolvedValue('kilo-user-1');
+    mockedFindUserById.mockResolvedValue(null as never);
+
+    await getMentionHandler()(makeThread(), makeMessage());
+
+    expect(mockedRetireBotActorLink).toHaveBeenCalledWith({
+      integrationId: slackIntegrationId,
+      providerAccountId: 'U123',
+      subject: 'kilo-user-1',
+    });
+    expect(mockedIsBotUserAccountAvailable).not.toHaveBeenCalled();
+    expect(mockedCanKiloUserAccessPlatformIntegration).not.toHaveBeenCalled();
+    expect(mockedUnlinkKiloUser).toHaveBeenCalledWith(mockState, identity);
+    expect(mockSlackBotPlatform.promptLinkAccount).toHaveBeenCalledWith(
+      expect.objectContaining({ identity, platformIntegration: integration })
+    );
+    expect(mockedProcessLinkedMessage).not.toHaveBeenCalled();
   });
 
   it('unlinks and prompts again when the linked user account is blocked or disabled', async () => {

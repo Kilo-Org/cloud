@@ -22,8 +22,11 @@ const { db } = require('@kilocode/web-shared/lib/drizzle') as {
     >;
   };
 };
-const { deleteStoredProjectCredential, ProjectCredentialReplacedError } =
-  require('./project-credential-lifecycle') as typeof ProjectCredentialLifecycle;
+const {
+  deleteStoredProjectCredential,
+  deleteStoredProjectTokenMetadataEntries,
+  ProjectCredentialReplacedError,
+} = require('./project-credential-lifecycle') as typeof ProjectCredentialLifecycle;
 
 type HarnessOptions = {
   metadata: Record<string, unknown>;
@@ -153,5 +156,68 @@ describe('deleteStoredProjectCredential', () => {
     ).rejects.toBeInstanceOf(ProjectCredentialReplacedError);
     expect(store.updates).toBe(0);
     expect(store.deletes).toBe(1);
+  });
+});
+
+describe('deleteStoredProjectTokenMetadataEntries', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('removes all named entries in one transaction and one update', async () => {
+    const { store } = createHarness({
+      metadata: {
+        auth_type: 'oauth',
+        project_tokens: {
+          '42': { token: 'glpat-fixture01' },
+          '43': { token: 'glpat-fixture02' },
+          '99': { token_id: 999 },
+        },
+      },
+    });
+
+    await deleteStoredProjectTokenMetadataEntries({
+      integrationId: 'integration-1',
+      projectIds: ['42', '43'],
+    });
+
+    expect(db.transaction).toHaveBeenCalledTimes(1);
+    expect(store.updates).toBe(1);
+    expect(store.metadata).toEqual({
+      auth_type: 'oauth',
+      project_tokens: { '99': { token_id: 999 } },
+    });
+  });
+
+  it('opens no transaction when no project is named', async () => {
+    const { store } = createHarness({
+      metadata: { auth_type: 'oauth', project_tokens: { '42': { token: 'x' } } },
+    });
+
+    await deleteStoredProjectTokenMetadataEntries({
+      integrationId: 'integration-1',
+      projectIds: [],
+    });
+
+    expect(db.transaction).not.toHaveBeenCalled();
+    expect(store.updates).toBe(0);
+  });
+
+  it('skips the update when no named entry matches live metadata', async () => {
+    const { store } = createHarness({
+      metadata: { auth_type: 'oauth', project_tokens: { '99': { token_id: 999 } } },
+    });
+
+    await deleteStoredProjectTokenMetadataEntries({
+      integrationId: 'integration-1',
+      projectIds: ['42', '43'],
+    });
+
+    expect(db.transaction).toHaveBeenCalledTimes(1);
+    expect(store.updates).toBe(0);
+    expect(store.metadata).toEqual({
+      auth_type: 'oauth',
+      project_tokens: { '99': { token_id: 999 } },
+    });
   });
 });

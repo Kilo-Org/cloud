@@ -35,10 +35,10 @@ import {
   isCliOrgPermissionPolicy,
   selectedCliOrgAuthority,
   selectedOrgAuthorityIsCurrent,
+  originalConnectionLive,
   selectedOrgSsoFromBrowser,
   selectedOrgSsoFromLockedBrowserSession,
   selectedOrgSsoRequirement,
-  type OrgProof,
 } from '../subjects/selected-sso';
 import { allowsRefreshGrant } from '../third-party/store';
 import { base64url } from '../token/credentials';
@@ -106,7 +106,6 @@ export async function issueCode(
       }
     | undefined;
   let sessionAuthTimeMatches = false;
-  let personalProof: OrgProof | null = null;
   if (browserSessionId !== null) {
     const [session] = await tx
       .select({
@@ -130,8 +129,6 @@ export async function issueCode(
     if (!session) return { outcome: 'access_denied' };
     browserSession = session;
     sessionAuthTimeMatches = session.authTimeMatches;
-    if (orgId === null && sessionAuthTimeMatches)
-      personalProof = personalSsoFromBrowser(session, sessionSso);
   }
   const mcp = scopes.includes(MCP_SCOPE);
   const mobile = orgId !== null && scopes.includes(MOBILE_SCOPE);
@@ -215,7 +212,21 @@ export async function issueCode(
   const proof =
     requiresProof && browserSession !== undefined && orgId !== null
       ? selectedOrgSsoFromLockedBrowserSession(authority, browserSession.id, orgId, browserSession)
-      : personalProof;
+      : !requiresProof && browserSession !== undefined && sessionAuthTimeMatches
+        ? personalSsoFromBrowser(browserSession, sessionSso)
+        : null;
+  // An SSO browser session carrying a stored connection must also carry its live approving
+  // proof: when the connection authority resolves to a non-live or non-matching answer (or the
+  // session has no organization to name), personalSsoFromBrowser drops the proof, so refuse here
+  // instead of issuing an SSO-asserted code without the connection it approved.
+  if (
+    !requiresProof &&
+    browserSession !== undefined &&
+    browserSession.amr.includes('sso') &&
+    browserSession.ssoConnectionId !== null &&
+    proof === null
+  )
+    return { outcome: 'access_denied' };
   if (requiresProof && (orgId === null || proof === null)) return { outcome: 'access_denied' };
   if (
     cliOrg?.kind === 'required' &&
@@ -311,7 +322,8 @@ export async function exchangeCode(
   input: ExchangeCodeInput,
   authority: OrgAuthorityAnswer | null,
   personal: PersonalGrantSso = noPersonalGrantSso,
-  prefetched?: Pick<OrgBinding, 'accountId' | 'orgId'> | null
+  prefetched?: Pick<OrgBinding, 'accountId' | 'orgId'> | null,
+  sessionSso?: OrgAuthority | null
 ): Promise<ExchangeResult> {
   const { binding, codeHash, clientId, grantId, refreshTokenHash } = input;
   const key = sql`${authorizationCodes.codeHash} = ${codeHash}`;
@@ -504,6 +516,25 @@ export async function exchangeCode(
     })
   ) {
     return { outcome: 'invalid_grant', feedEntries: [] };
+  }
+  // An organization-bound code keeps the approving session's WorkOS connection check even where
+  // the organization's SSO policy is optional. An unavailable session authority stays retryable
+  // inside `originalConnectionLive`; any other non-live session answer falls back to an
+  // organization-resolved authority that proves a live connection, matching device sessions.
+  if (code.orgId !== null) {
+    const effectiveSessionSso =
+      sessionSso?.kind === 'ok' || sessionSso?.kind === 'unavailable'
+        ? sessionSso
+        : authority?.kind === 'member' && authority.sso.kind === 'ok'
+          ? authority.sso
+          : sessionSso;
+    if (
+      !originalConnectionLive(effectiveSessionSso, {
+        connection: code.selectedSsoConnection,
+        organization: code.selectedSsoOrganization,
+      })
+    )
+      return { outcome: 'invalid_grant', feedEntries: [] };
   }
   if (binding.kind === 'first_party' && !(await consumeProof(tx, binding.proof))) {
     return { outcome: 'dpop_replay', feedEntries: [] };

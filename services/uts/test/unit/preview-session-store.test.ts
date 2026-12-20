@@ -1,6 +1,7 @@
 import { drizzle } from 'drizzle-orm/node-postgres';
+import type * as UtsContracts from '@kilocode/uts-contracts';
 import type pg from 'pg';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { UtsDb } from '../../src/db/client';
 import {
   inspectPreviewEntry,
@@ -214,5 +215,53 @@ describe('preview session SSO verification', () => {
     expect(audits).toHaveLength(2);
     expect(audits.some(q => q.params.includes('ai.kilo.uts.ticket.redeemed'))).toBe(true);
     expect(audits.some(q => q.params.includes('ai.kilo.uts.preview_session.issued'))).toBe(true);
+    expect(queries.some(q => q.params.includes('cloud-agent-preview'))).toBe(true);
+    expect(
+      audits.some(q =>
+        q.params.some(p => typeof p === 'string' && p.includes('"audience":"cloud-agent-preview"'))
+      )
+    ).toBe(true);
+  });
+
+  it('derives the matched and audited preview audience from the shared contract', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/uts-contracts', async importOriginal => ({
+      ...(await importOriginal<typeof UtsContracts>()),
+      UTS_PREVIEW_TICKET_AUDIENCE: 'sentinel-preview-audience',
+    }));
+    try {
+      const fresh = await import('../../src/local-credentials/preview-session-store');
+      const requestTime = '2026-12-19 12:00:00+00';
+      const expiry = 1_800_000_000;
+      const { db, queries } = database(query => {
+        if (query.text.includes('for update')) return [[requestTime, ACCOUNT, ORG, SESSION]];
+        if (query.text.includes('from "uts"."browser_sessions"'))
+          return [[SESSION, CONNECTION, WORKOS_ORG, requestTime, expiry]];
+        if (query.text.includes('update "uts"."tickets"')) return [['consumed']];
+        return fenceResponder(query);
+      });
+
+      await fresh.issuePreviewSession(
+        db,
+        'development',
+        HASH,
+        Buffer.alloc(32, 2),
+        binding,
+        authority
+      );
+
+      expect(queries.some(q => q.params.includes('sentinel-preview-audience'))).toBe(true);
+      const audits = queries.filter(q => q.text.includes('audit_events'));
+      expect(
+        audits.some(q =>
+          q.params.some(
+            p => typeof p === 'string' && p.includes('"audience":"sentinel-preview-audience"')
+          )
+        )
+      ).toBe(true);
+    } finally {
+      vi.doUnmock('@kilocode/uts-contracts');
+      vi.resetModules();
+    }
   });
 });

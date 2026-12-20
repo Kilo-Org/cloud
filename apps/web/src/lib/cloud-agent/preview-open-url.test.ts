@@ -1,3 +1,4 @@
+import type * as UtsContracts from '@kilocode/uts-contracts';
 import type {
   BrowserAuthority,
   BrowserAuthorityRead,
@@ -85,7 +86,12 @@ it('issues the ticket from a live primary authority naming the same handle', asy
   expect(mockReadAuthority).toHaveBeenCalledWith('synthetic-cookie', false);
   expect(mockMintTicket).toHaveBeenCalledWith(
     HANDLE,
-    expect.objectContaining({ purpose: 'preview', resource_id: `preview/${WORKTREE}/3000` })
+    expect.objectContaining({
+      scope: 'cloud-agent-next:preview',
+      purpose: 'preview',
+      resource: 'cloud-agent-preview',
+      resource_id: `preview/${WORKTREE}/3000`,
+    })
   );
   expect(result.url).toContain('https://worker.example.test/preview/open');
   expect(result.url).toContain(`ticket=${TICKET}`);
@@ -108,6 +114,32 @@ it('keeps a ws worker origin and its port on the open hop', () => {
   expect(url.pathname).toBe('/preview/open');
   expect(url.searchParams.get('ticket')).toBe(TICKET);
   expect(url.searchParams.get('path')).toBe('/app page?q=a&b=c#top');
+});
+
+it('derives the open hop path and ticket audience from the shared preview contract', async () => {
+  await jest.isolateModulesAsync(async () => {
+    try {
+      const actual = await jest.requireActual<typeof UtsContracts>('@kilocode/uts-contracts');
+      jest.doMock('@kilocode/uts-contracts', () => ({
+        ...actual,
+        UTS_PREVIEW_OPEN_PATH: '/sentinel/open',
+        UTS_PREVIEW_TICKET_AUDIENCE: 'sentinel-audience',
+      }));
+      const fresh = await import('./preview-open-url');
+
+      const openUrl = new URL(fresh.buildPreviewOpenUrl(TICKET));
+      expect(openUrl.pathname).toBe('/sentinel/open');
+
+      const result = await fresh.issuePreviewOpen(entry);
+      expect(mockMintTicket).toHaveBeenCalledWith(
+        HANDLE,
+        expect.objectContaining({ resource: 'sentinel-audience' })
+      );
+      expect(result.url).toContain('https://worker.example.test/sentinel/open');
+    } finally {
+      jest.dontMock('@kilocode/uts-contracts');
+    }
+  });
 });
 
 it('fails when the Worker URL is unset', () => {

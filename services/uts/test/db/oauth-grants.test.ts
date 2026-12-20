@@ -1130,13 +1130,20 @@ describe('code exchange', () => {
     const accountId = await insertAccount(owner);
     const { clientId, consentId } = await thirdPartyConsent(accountId);
     const ssoOrganization = `org_${randomUUID()}`;
+    const connection = `conn_${randomUUID()}`;
+    const ssoAppOrganization = randomUUID();
+    authorityFixture.connection(ssoAppOrganization, {
+      workosConnectionId: connection,
+      workosOrganizationId: ssoOrganization,
+    });
+    authorityFixture.domain(ssoAppOrganization, `${ssoAppOrganization.slice(0, 8)}.example.test`);
     const authTime = new Date();
     const session = await owner.query<{ id: string }>(
       `INSERT INTO uts.browser_sessions
          (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at, sso_connection_id, sso_organization_id)
        VALUES ($1, $2, $3, '{sso}', now() + interval '1 day', now() + interval '2 days', $4, $5)
        RETURNING id`,
-      [accountId, sha256(token()), authTime, `conn_${randomUUID()}`, ssoOrganization]
+      [accountId, sha256(token()), authTime, connection, ssoOrganization]
     );
     const code = token();
     const challenge = sha256(token()).toString('base64url');
@@ -1280,8 +1287,15 @@ describe('code exchange', () => {
     const accountId = await insertAccount(owner);
     const orgId = randomUUID();
     const ssoOrganization = `org_${randomUUID()}`;
+    const connection = `conn_${randomUUID()}`;
+    const ssoAppOrganization = randomUUID();
     authorityFixture.member(accountId, orgId, 'member');
     authorityFixture.policy(orgId, 'off');
+    authorityFixture.connection(ssoAppOrganization, {
+      workosConnectionId: connection,
+      workosOrganizationId: ssoOrganization,
+    });
+    authorityFixture.domain(ssoAppOrganization, `${ssoAppOrganization.slice(0, 8)}.example.test`);
     const { clientId, consentId } = await thirdPartyConsent(accountId, '{kilo-api:profile.read}');
     await owner.query('UPDATE uts.third_party_consents SET org_id = $2 WHERE id = $1', [
       consentId,
@@ -1293,7 +1307,7 @@ describe('code exchange', () => {
          (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at, sso_connection_id, sso_organization_id)
        VALUES ($1, $2, $3, '{sso}', now() + interval '1 day', now() + interval '2 days', $4, $5)
        RETURNING id`,
-      [accountId, sha256(token()), authTime, `conn_${randomUUID()}`, ssoOrganization]
+      [accountId, sha256(token()), authTime, connection, ssoOrganization]
     );
     const code = token();
     const challenge = sha256(token()).toString('base64url');
@@ -1313,6 +1327,15 @@ describe('code exchange', () => {
         amr: ['sso'],
       })
     ).toEqual({ outcome: 'issued', orgRole: 'member' });
+    // Legacy codes carry no selected proof; the exchange still stamps the browser session's
+    // SSO organization onto the family.
+    await owner.query(
+      `UPDATE uts.authorization_codes
+          SET selected_sso_connection = NULL, selected_sso_organization = NULL,
+              selected_sso_activation = NULL
+        WHERE code_hash = $1`,
+      [sha256(code)]
+    );
     const familyId = randomUUID();
     const exchanged = await grants.exchangeCode({
       environment,

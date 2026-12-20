@@ -302,6 +302,21 @@ async function firstNameByEmail(emails: string[]): Promise<Map<string, string>> 
   return new Map(result.rows.map(row => [row.email, firstNameFromName(row.name)]));
 }
 
+const BATCH_COUNTERS = {
+  notice: {
+    windows: 'noticeWindows',
+    sent: 'noticesSent',
+    skipped: 'noticesSkipped',
+    failed: 'noticesFailed',
+  },
+  cancellation: {
+    windows: 'cancellationWindows',
+    sent: 'cancellationsSent',
+    skipped: 'cancellationsSkipped',
+    failed: 'cancellationsFailed',
+  },
+} as const;
+
 export async function dispatchMaintenanceNotices(
   now: Date = new Date(),
   options: { maxSends?: number; sender?: MaintenanceNoticeSender } = {}
@@ -333,6 +348,74 @@ export async function dispatchMaintenanceNotices(
   let budget = maxSends;
   const limit = pLimit(8);
 
+  async function dispatchWindowBatch(
+    kind: MaintenanceWindowNotificationKind,
+    windows: MaintenanceWindow[]
+  ): Promise<void> {
+    const counters = BATCH_COUNTERS[kind];
+
+    for (const window of windows) {
+      if (budget <= 0) {
+        summary.batchLimitReached = true;
+        break;
+      }
+      summary[counters.windows]++;
+      const recipients =
+        kind === 'notice'
+          ? await noticeRecipients(window, budget, nowIso)
+          : await cancellationRecipients(window, budget, nowIso);
+      const names = await firstNameByEmail(recipients.map(row => row.recipient));
+      let failed = 0;
+      let claimed = 0;
+
+      await Promise.all(
+        recipients.map(recipient =>
+          limit(async () => {
+            if (claimed >= budget) return;
+            claimed++;
+            const outcome = await claimAndSend({
+              window,
+              organizationId: recipient.organizationId,
+              recipient: recipient.recipient,
+              kind,
+              firstName: names.get(recipient.recipient) ?? 'there',
+              sender,
+            });
+            if (outcome === 'sent') summary[counters.sent]++;
+            else if (outcome === 'skipped') summary[counters.skipped]++;
+            else {
+              summary[counters.failed]++;
+              failed++;
+            }
+          })
+        )
+      );
+
+      budget -= claimed;
+
+      const hasRemaining =
+        failed === 0
+          ? kind === 'notice'
+            ? await noticeRecipientsRemain(window)
+            : await cancellationRecipientsRemain(window, nowIso)
+          : true;
+      if (failed === 0 && !hasRemaining) {
+        await db
+          .update(maintenance_windows)
+          .set(
+            kind === 'notice'
+              ? { notices_completed_at: sql`now()` }
+              : { cancellations_completed_at: sql`now()` }
+          )
+          .where(eq(maintenance_windows.id, window.id));
+      }
+      if (budget <= 0 && hasRemaining) {
+        summary.batchLimitReached = true;
+        break;
+      }
+    }
+  }
+
   const dueNotices = await db
     .select()
     .from(maintenance_windows)
@@ -348,54 +431,7 @@ export async function dispatchMaintenanceNotices(
       )
     );
 
-  for (const window of dueNotices) {
-    if (budget <= 0) {
-      summary.batchLimitReached = true;
-      break;
-    }
-    summary.noticeWindows++;
-    const recipients = await noticeRecipients(window, budget, nowIso);
-    const names = await firstNameByEmail(recipients.map(row => row.recipient));
-    let failed = 0;
-    let claimed = 0;
-
-    await Promise.all(
-      recipients.map(recipient =>
-        limit(async () => {
-          if (claimed >= budget) return;
-          claimed++;
-          const outcome = await claimAndSend({
-            window,
-            organizationId: recipient.organizationId,
-            recipient: recipient.recipient,
-            kind: 'notice',
-            firstName: names.get(recipient.recipient) ?? 'there',
-            sender,
-          });
-          if (outcome === 'sent') summary.noticesSent++;
-          else if (outcome === 'skipped') summary.noticesSkipped++;
-          else {
-            summary.noticesFailed++;
-            failed++;
-          }
-        })
-      )
-    );
-
-    budget -= claimed;
-
-    const hasRemaining = failed === 0 ? await noticeRecipientsRemain(window) : true;
-    if (failed === 0 && !hasRemaining) {
-      await db
-        .update(maintenance_windows)
-        .set({ notices_completed_at: sql`now()` })
-        .where(eq(maintenance_windows.id, window.id));
-    }
-    if (budget <= 0 && hasRemaining) {
-      summary.batchLimitReached = true;
-      break;
-    }
-  }
+  await dispatchWindowBatch('notice', dueNotices);
 
   const cancelledWindows = await db
     .select()
@@ -407,54 +443,7 @@ export async function dispatchMaintenanceNotices(
       )
     );
 
-  for (const window of cancelledWindows) {
-    if (budget <= 0) {
-      summary.batchLimitReached = true;
-      break;
-    }
-    summary.cancellationWindows++;
-    const recipients = await cancellationRecipients(window, budget, nowIso);
-    const names = await firstNameByEmail(recipients.map(row => row.recipient));
-    let failed = 0;
-    let claimed = 0;
-
-    await Promise.all(
-      recipients.map(recipient =>
-        limit(async () => {
-          if (claimed >= budget) return;
-          claimed++;
-          const outcome = await claimAndSend({
-            window,
-            organizationId: recipient.organizationId,
-            recipient: recipient.recipient,
-            kind: 'cancellation',
-            firstName: names.get(recipient.recipient) ?? 'there',
-            sender,
-          });
-          if (outcome === 'sent') summary.cancellationsSent++;
-          else if (outcome === 'skipped') summary.cancellationsSkipped++;
-          else {
-            summary.cancellationsFailed++;
-            failed++;
-          }
-        })
-      )
-    );
-
-    budget -= claimed;
-
-    const hasRemaining = failed === 0 ? await cancellationRecipientsRemain(window, nowIso) : true;
-    if (failed === 0 && !hasRemaining) {
-      await db
-        .update(maintenance_windows)
-        .set({ cancellations_completed_at: sql`now()` })
-        .where(eq(maintenance_windows.id, window.id));
-    }
-    if (budget <= 0 && hasRemaining) {
-      summary.batchLimitReached = true;
-      break;
-    }
-  }
+  await dispatchWindowBatch('cancellation', cancelledWindows);
 
   return summary;
 }

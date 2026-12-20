@@ -440,7 +440,7 @@ describe('durable egress audit storage', () => {
       startAfter: chunkKey(124),
       limit: Math.ceil(((8_060 % 64) + 100 + 1) / 64),
     });
-    expect((list.mock.calls[0]?.[0] as DurableObjectListOptions).limit).toBeLessThanOrEqual(3);
+    expect(list.mock.calls[0]?.[0]?.limit).toBeLessThanOrEqual(3);
     expect(large.records.map(record => record.id)).toEqual(
       Array.from({ length: 100 }, (_, index) => 8_061 + index)
     );

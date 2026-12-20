@@ -152,7 +152,7 @@ jest.mock('@/lib/after-response', () => ({
   }),
 }));
 
-const mockCheckDiscordGuildMembership = jest.fn(async () => true);
+const mockCheckDiscordGuildMembership = jest.fn(async (..._args: unknown[]) => true);
 jest.mock('@/lib/integrations/discord-guild-membership', () => ({
   checkDiscordGuildMembership: (...args: unknown[]) => mockCheckDiscordGuildMembership(...args),
 }));
@@ -164,8 +164,8 @@ function makeUser(overrides: Partial<User> = {}): User {
   return {
     id: 'user-1',
     google_user_email: 'ada@acme.test',
-    google_user_name: 'Ada',
-    google_user_image_url: null,
+    google_user_name: 'Ada Lovelace',
+    google_user_image_url: '',
     hosted_domain: null,
     display_name_edited_at: null,
     avatar_edited_at: null,
@@ -200,7 +200,7 @@ describe('linkAccountToExistingUser Discord guild verification', () => {
       provider_account_id: 'discord-user-1',
       google_user_email: 'ada@acme.test',
       google_user_name: 'Ada',
-      google_user_image_url: null,
+      google_user_image_url: '',
       hosted_domain: null,
     });
 

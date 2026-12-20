@@ -2,9 +2,13 @@ import 'server-only';
 import { ClaudeBillingConnectionStatus } from '@kilocode/db/schema-types';
 import { markByokAvailable } from '@kilocode/web-shared/lib/ai-gateway/byok/available-model';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { isClaudeModel } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/claude-model';
+import { isLatestAliasId } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { isClaudeOperatorConfigured } from './operator';
 import { resolveClaudeBillingModel } from './routing';
 import { getGrantedClaudeBillingConnection, type ClaudeBillingOwner } from './store';
+
+const ANTHROPIC_MODEL_PREFIX = /^anthropic\//i;
 
 /**
  * Returns `models` with the Claude models a linked Claude organization pays for
@@ -22,11 +26,33 @@ export async function tagClaudeBillingByokModels<
   const granted = await getGrantedClaudeBillingConnection(owner, readDb);
   if (granted?.connection.status !== ClaudeBillingConnectionStatus.Connected) return models;
 
-  return await Promise.all(
-    models.map(async model => {
-      if (model.hasUserByokAvailable === true) return markByokAvailable(model);
-      const served = (await resolveClaudeBillingModel(model.id)) !== null;
-      return served ? markByokAvailable(model) : model;
-    })
-  );
+  const candidates: number[] = [];
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    if (model.hasUserByokAvailable === true) continue;
+    const id = model.id.trim();
+    if (isLatestAliasId(id) || (ANTHROPIC_MODEL_PREFIX.test(id) && isClaudeModel(id))) {
+      candidates.push(i);
+    }
+  }
+
+  const served =
+    candidates.length > 0
+      ? await Promise.all(candidates.map(index => resolveClaudeBillingModel(models[index].id)))
+      : [];
+
+  let result: T[] | null = null;
+  const annotate = (index: number) => {
+    result ??= models.slice();
+    result[index] = markByokAvailable(models[index]);
+  };
+
+  for (let i = 0; i < candidates.length; i++) {
+    if (served[i] !== null) annotate(candidates[i]);
+  }
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    if (model.hasUserByokAvailable === true && model.isFree !== false) annotate(i);
+  }
+  return result ?? models;
 }

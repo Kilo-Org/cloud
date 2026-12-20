@@ -55,6 +55,7 @@ const state = {
   revokeRows: [] as Row[],
   keepRows: [] as Row[],
   calls: [] as string[],
+  quotaQueries: [] as { sql: string; params: unknown[] }[],
 };
 
 function selectBuilder(fields: Record<string, unknown>) {
@@ -187,6 +188,12 @@ function execute(query: unknown) {
     state.calls.push('lock-org-keys');
     return Promise.resolve({ rows: [] });
   }
+  if (sql.includes('count(*)::int') && sql.includes('as live')) {
+    state.countQueries++;
+    state.calls.push('counts');
+    state.quotaQueries.push({ sql, params });
+    return Promise.resolve({ rows: [{ live: state.live, recent: state.recent }] });
+  }
   if (sql.includes('gate_passes')) {
     state.calls.push('insert-pass');
     return Promise.resolve({ rows: [{ id: CREATED_ID }] });
@@ -305,6 +312,7 @@ beforeEach(() => {
   state.revokeRows = [{ hash: Buffer.alloc(32, 3) }];
   state.keepRows = [{ id: KEY_ID }];
   state.calls = [];
+  state.quotaQueries = [];
 });
 
 describe('createPat', () => {
@@ -324,6 +332,20 @@ describe('createPat', () => {
       'insert-pat',
       'insert-notice',
     ]);
+  });
+
+  it('bounds live and hourly PAT counts with index-aligned subqueries', async () => {
+    await createPat(db, patInput, null);
+
+    expect(state.quotaQueries).toHaveLength(1);
+    const [{ sql: query, params }] = state.quotaQueries;
+    expect(query).toContain('from ( select 1 from "uts"."personal_access_tokens"');
+    expect(query.match(/limit \$/g)).toHaveLength(2);
+    expect(params).toContain(UTS_CREDENTIAL_LIVE_LIMIT);
+    expect(params).toContain(UTS_CREDENTIAL_CREATES_PER_HOUR);
+    expect(query).toContain('"status" = \'active\'');
+    expect(query).toContain('"expires_at" > now()');
+    expect(query).toContain('"created_at" > now() - interval \'1 hour\'');
   });
 
   it('reports limit_reached before rate_limited', async () => {
@@ -388,6 +410,21 @@ describe('createBotKey', () => {
       'insert-key',
       'insert-notice',
     ]);
+  });
+
+  it('bounds live and hourly bot key counts with index-aligned subqueries', async () => {
+    await createBotKey(db, botKeyInput, null);
+
+    expect(state.quotaQueries).toHaveLength(1);
+    const [{ sql: query, params }] = state.quotaQueries;
+    expect(query).toContain('from ( select 1 from "uts"."org_bot_keys"');
+    expect(query.match(/limit \$/g)).toHaveLength(2);
+    expect(params).toContain(UTS_CREDENTIAL_LIVE_LIMIT);
+    expect(params).toContain(UTS_CREDENTIAL_CREATES_PER_HOUR);
+    expect(query).toContain('"status" <> \'revoked\'');
+    expect(query).toContain('"expires_at" > now()');
+    expect(query).toContain("\"status\" in ('active', 'kept')");
+    expect(query).toContain('"created_at" > now() - interval \'1 hour\'');
   });
 
   it('reports limit_reached before rate_limited', async () => {

@@ -38,6 +38,7 @@ const botLapse = sql`now() - make_interval(hours => ${UTS_BOT_KEY_FLAGGED_GRACE_
 const pats = personalAccessTokens;
 const keys = orgBotKeys;
 const CreatedRow = z.object({ id: z.uuid(), createdAt: z.string(), expiresAt: z.string() });
+const QuotaCounts = z.object({ live: z.number(), recent: z.number() });
 type Holder = CredentialHolder;
 type Action = 'pat_create' | 'bot_key_create' | 'bot_key_keep';
 type GateCheck = 'recent_sign_in' | 'passkey';
@@ -210,15 +211,23 @@ export async function createPat(
     await auditGateRefusal(tx, input, held, 'pat_create');
     return { outcome: 'gate_required' };
   }
-  const [counts] = await tx
-    .select({
-      live: sql<number>`(count(*) filter (where ${pats.status} = 'active'
-        and ${pats.expiresAt} > ${now}))::int`,
-      recent: sql<number>`(count(*) filter (
-        where ${pats.createdAt} > now() - interval '1 hour'))::int`,
-    })
-    .from(pats)
-    .where(eq(pats.accountId, accountId));
+  const { rows: quotaRows } = await tx.execute(sql`
+    select
+      (select count(*)::int from (
+        select 1 from ${pats}
+        where ${pats.accountId} = ${accountId}
+          and ${pats.status} = 'active'
+          and ${pats.expiresAt} > ${now}
+        limit ${UTS_CREDENTIAL_LIVE_LIMIT}
+      ) live) as live,
+      (select count(*)::int from (
+        select 1 from ${pats}
+        where ${pats.accountId} = ${accountId}
+          and ${pats.createdAt} > now() - interval '1 hour'
+        limit ${UTS_CREDENTIAL_CREATES_PER_HOUR}
+      ) recent) as recent
+  `);
+  const counts = QuotaCounts.parse(quotaRows[0]);
   if (counts.live >= UTS_CREDENTIAL_LIVE_LIMIT) return { outcome: 'limit_reached' };
   if (counts.recent >= UTS_CREDENTIAL_CREATES_PER_HOUR) return { outcome: 'rate_limited' };
   const patScopes = [
@@ -297,16 +306,25 @@ export async function createBotKey(
   await tx.execute(
     sql`select pg_advisory_xact_lock(hashtextextended('uts.org_bot_keys:' || ${orgId}::uuid::text, 0))`
   );
-  const [counts] = await tx
-    .select({
-      live: sql<number>`(count(*) filter (where ${keys.expiresAt} > ${now}
-        and (${keys.status} in ('active', 'kept')
-          or (${keys.status} = 'flagged' and ${keys.flaggedAt} > ${botLapse}))))::int`,
-      recent: sql<number>`(count(*) filter (
-        where ${keys.createdAt} > now() - interval '1 hour'))::int`,
-    })
-    .from(keys)
-    .where(eq(keys.orgId, orgId));
+  const { rows: quotaRows } = await tx.execute(sql`
+    select
+      (select count(*)::int from (
+        select 1 from ${keys}
+        where ${keys.orgId} = ${orgId}
+          and ${keys.status} <> 'revoked'
+          and ${keys.expiresAt} > ${now}
+          and (${keys.status} in ('active', 'kept')
+            or (${keys.status} = 'flagged' and ${keys.flaggedAt} > ${botLapse}))
+        limit ${UTS_CREDENTIAL_LIVE_LIMIT}
+      ) live) as live,
+      (select count(*)::int from (
+        select 1 from ${keys}
+        where ${keys.orgId} = ${orgId}
+          and ${keys.createdAt} > now() - interval '1 hour'
+        limit ${UTS_CREDENTIAL_CREATES_PER_HOUR}
+      ) recent) as recent
+  `);
+  const counts = QuotaCounts.parse(quotaRows[0]);
   if (counts.live >= UTS_CREDENTIAL_LIVE_LIMIT) return { outcome: 'limit_reached' };
   if (counts.recent >= UTS_CREDENTIAL_CREATES_PER_HOUR) return { outcome: 'rate_limited' };
   const gatePassId = await insertPass(tx, accountId, held, 'bot_key_create', checks);

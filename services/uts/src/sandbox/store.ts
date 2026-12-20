@@ -30,6 +30,8 @@ import {
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
 import {
+  authorityAnswerVersion,
+  authorityVersionFenceSql,
   orgAuthorityIsMember,
   orgAuthorityRole,
   orgAuthorityUnavailable,
@@ -171,14 +173,7 @@ function sandboxGrantStore(
       if (input.orgId !== null) release();
       const authority = await resolveOrgAuthorityOrNull(ports, input.accountId, input.orgId);
       if (authority !== null && authority.kind === 'unavailable') orgAuthorityUnavailable();
-      const authorityVersion = authority === null ? undefined : authority.authorityVersion;
-      const stale =
-        authorityVersion === undefined
-          ? sql`false`
-          : sql`EXISTS (
-              SELECT 1 FROM uts.subject_operations
-              WHERE target = ${input.accountId} AND source_version > ${String(authorityVersion)}::bigint
-            )`;
+      const stale = authorityVersionFenceSql(input.accountId, authorityAnswerVersion(authority));
       const authorityOutcome = issueAuthorityOutcome(authority, input.scopes);
       const scopes = [...input.scopes];
       const eventId = crypto.randomUUID();
@@ -350,17 +345,10 @@ function sandboxGrantStore(
           if (located.length === 0) return { outcome: 'unknown_grant' };
         }
 
-        const authorityVersion =
-          authority === null || authority.kind === 'unavailable'
-            ? undefined
-            : authority.authorityVersion;
-        const stale =
-          authorityVersion === undefined
-            ? sql`false`
-            : sql`EXISTS (
-                SELECT 1 FROM uts.subject_operations
-                WHERE target = g.account_id AND source_version > ${String(authorityVersion)}::bigint
-              )`;
+        const stale = authorityVersionFenceSql(
+          sql`g.account_id`,
+          authorityAnswerVersion(authority)
+        );
         const authorityOutcome = mintAuthorityOutcome(authority, input.scope);
         const missingAuthority = authority === null;
         const tokenId = crypto.randomUUID();

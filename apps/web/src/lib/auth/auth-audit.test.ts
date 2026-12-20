@@ -258,6 +258,47 @@ describe('recordAuthEvent', () => {
     ]);
   });
 
+  test('hashes the email only when the post-response callback runs', async () => {
+    const scheduled: (() => Promise<void>)[] = [];
+    const readNextAuthSecret = jest.fn(async () => 'test-only-non-secret');
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock('@/lib/after-response', () => ({
+        runAfterResponse: async (work: () => Promise<void>) => {
+          scheduled.push(work);
+        },
+      }));
+      jest.doMock('@kilocode/web-shared/lib/drizzle', () => drizzle);
+      jest.doMock('@kilocode/web-shared/lib/tokens', () => ({ readNextAuthSecret }));
+      const deferred = await import('@/lib/auth/auth-audit');
+      deferred.setAuthActionSinkForTest(event => events.push(event));
+
+      await deferred.recordAuthEvent(request, {
+        action: 'auth.sign_in',
+        outcome: 'failure',
+        method: 'google',
+        failureReason: 'account_blocked',
+        email: 'Someone@Example.com',
+      });
+    });
+
+    expect(readNextAuthSecret).not.toHaveBeenCalled();
+    expect(await db.select().from(auth_audit_logs)).toEqual([]);
+    expect(events).toEqual([]);
+    expect(scheduled).toHaveLength(1);
+
+    await scheduled[0]!();
+
+    expect(readNextAuthSecret).toHaveBeenCalledTimes(1);
+    expect(await db.select().from(auth_audit_logs)).toEqual([
+      expect.objectContaining({
+        subject_email_hash: createHmac('sha256', 'test-only-non-secret')
+          .update('auth-audit-email:v1:someone@example.com')
+          .digest('base64url'),
+      }),
+    ]);
+    expect(events).toEqual([expect.objectContaining({ stored: true, persisted: true })]);
+  });
+
   test('answers without waiting on a blocked audit table, and gives up on the insert', async () => {
     const scheduled: (() => Promise<void>)[] = [];
     const captureException = jest.fn();

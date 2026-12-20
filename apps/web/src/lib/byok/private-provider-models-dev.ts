@@ -12,10 +12,7 @@ import {
   type ByokPrivateVertexEndpoint,
   type ReasoningOption,
 } from '@kilocode/db/schema-types';
-import {
-  parseAwsBedrockModelsDevModels,
-  selectAwsBedrockModelsDevModels,
-} from '@/lib/byok/private-provider-bedrock-models';
+import { selectAwsBedrockModelsDevModels } from '@/lib/byok/private-provider-bedrock-models';
 import {
   isUsableModelsDevModel,
   applyModelsDevPricing,
@@ -27,7 +24,6 @@ import {
   type ModelsDevCatalog,
   type ModelsDevModel,
   type ModelsDevProvider,
-  type RawModel,
 } from '@/lib/providers/direct-byok/models-dev';
 import {
   indexCatalogModelIdsByCanonicalId,
@@ -63,7 +59,9 @@ type Candidate = {
   /** The model's id in its models.dev provider entry. */
   sourceId: string;
   internalId: string;
-  raw: RawModel;
+  model: ModelsDevModel;
+  /** The id the imported RawModel uses when the provider's endpoint renames it. */
+  rawId?: string;
   endpoint?: ByokPrivateBedrockEndpoint | ByokPrivateVertexEndpoint;
 };
 
@@ -186,10 +184,11 @@ function isServedLikeProvider(provider: ModelsDevProvider, model: ModelsDevModel
 }
 
 function selectBedrockCandidates(provider: ModelsDevProvider): Candidate[] {
-  return parseAwsBedrockModelsDevModels(provider).map(({ raw, endpoint }) => ({
-    sourceId: raw.id,
-    internalId: raw.id,
-    raw,
+  return selectAwsBedrockModelsDevModels(provider).map(({ model, id, endpoint }) => ({
+    sourceId: id,
+    internalId: id,
+    model,
+    rawId: id,
     endpoint,
   }));
 }
@@ -202,7 +201,7 @@ function selectBedrockCandidates(provider: ModelsDevProvider): Candidate[] {
 function selectVertexCandidates(provider: ModelsDevProvider): Candidate[] {
   return selectGcpVertexModelsDevModels(provider).flatMap(({ model, endpoint }): Candidate[] => {
     const internalId = toVertexInternalId(model.id, endpoint);
-    return internalId ? [{ sourceId: model.id, internalId, raw: toRawModel(model), endpoint }] : [];
+    return internalId ? [{ sourceId: model.id, internalId, model, endpoint }] : [];
   });
 }
 
@@ -214,7 +213,7 @@ function selectVertexAnthropicCandidates(provider: ModelsDevProvider): Candidate
           {
             sourceId: model.id,
             internalId: model.id,
-            raw: toRawModel(model),
+            model,
             endpoint: 'raw-predict-messages',
           },
         ]
@@ -225,7 +224,7 @@ function selectVertexAnthropicCandidates(provider: ModelsDevProvider): Candidate
 function selectGenericCandidates(provider: ModelsDevProvider): Candidate[] {
   return Object.values(provider.models).flatMap(model =>
     isUsableModelsDevModel(model) && isServedLikeProvider(provider, model)
-      ? [{ sourceId: model.id, internalId: model.id, raw: toRawModel(model) }]
+      ? [{ sourceId: model.id, internalId: model.id, model }]
       : []
   );
 }
@@ -339,73 +338,17 @@ function parseProviderSummary(entry: unknown): ModelsDevProvider | null {
   return parsed.success ? parsed.data : null;
 }
 
-function* bedrockModelInternalIds(provider: ModelsDevProvider): Generator<string> {
-  for (const { id } of selectAwsBedrockModelsDevModels(provider)) yield id;
-}
-
-function* vertexModelInternalIds(provider: ModelsDevProvider): Generator<string> {
-  for (const { model, endpoint } of selectGcpVertexModelsDevModels(provider)) {
-    const internalId = toVertexInternalId(model.id, endpoint);
-    if (internalId) yield internalId;
-  }
-}
-
-function* vertexAnthropicModelInternalIds(provider: ModelsDevProvider): Generator<string> {
-  for (const model of Object.values(provider.models)) {
-    if (isUsableModelsDevModel(model) && VERTEX_MODEL_ID_PATTERN.test(model.id)) yield model.id;
-  }
-}
-
-function* genericModelInternalIds(provider: ModelsDevProvider): Generator<string> {
-  for (const model of Object.values(provider.models)) {
-    if (isUsableModelsDevModel(model) && isServedLikeProvider(provider, model)) yield model.id;
-  }
-}
-
-function countProviderModels(providerId: string, provider: ModelsDevProvider): number | null {
-  let internalIds: Iterable<string>;
-  switch (providerId) {
-    case AMAZON_BEDROCK_ID:
-      internalIds = bedrockModelInternalIds(provider);
-      break;
-    case GOOGLE_VERTEX_ID:
-      internalIds = vertexModelInternalIds(provider);
-      break;
-    case GOOGLE_VERTEX_ANTHROPIC_ID:
-      internalIds = vertexAnthropicModelInternalIds(provider);
-      break;
-    default:
-      if (!resolveGenericConnection(providerId, provider)) return null;
-      internalIds = genericModelInternalIds(provider);
-  }
-  const seen = new Set<string>();
-  let count = 0;
-  for (const internalId of internalIds) {
-    if (count >= MAX_LISTED_MODELS) break;
-    if (
-      seen.has(internalId) ||
-      internalId.length > BYOK_PRIVATE_MODEL_INTERNAL_ID_MAX_LENGTH ||
-      !toByokPrivateModelId(internalId)
-    ) {
-      continue;
-    }
-    seen.add(internalId);
-    count++;
-  }
-  return count > 0 ? count : null;
-}
-
 function computeProviderSummaries(catalog: ModelsDevCatalog): ModelsDevProviderSummary[] {
   const summaries: ModelsDevProviderSummary[] = [];
   for (const [id, entry] of Object.entries(catalog)) {
     const provider = parseProviderSummary(entry);
     if (!provider) continue;
-    const modelCount = countProviderModels(id, provider);
-    if (modelCount === null) continue;
+    const collected = collectCandidates(id, provider);
+    if (!collected) continue;
     summaries.push({
       id,
       name: (provider.name?.trim() || id).slice(0, BYOK_PRIVATE_PROVIDER_NAME_MAX_LENGTH),
-      model_count: modelCount,
+      model_count: collected.candidates.length,
     });
   }
   return summaries.sort(
@@ -754,7 +697,8 @@ export async function proposeByokPrivateProviderFromModelsDev(
   const ids = await assignPublicIds(candidates, catalogIds, options.isServableCatalogModelId);
 
   const models = candidates.map(
-    ({ raw, internalId, endpoint }, index): ImportedByokPrivateModel => {
+    ({ model, rawId, internalId, endpoint }, index): ImportedByokPrivateModel => {
+      const raw = { ...toRawModel(model), id: rawId ?? model.id };
       // models.dev states an unknown limit as 0 for some models; the defaults apply instead.
       const contextLength = positiveLimit(raw.context_length);
       const maxCompletionTokens = positiveLimit(raw.max_completion_tokens);

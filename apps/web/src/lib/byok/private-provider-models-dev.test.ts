@@ -307,6 +307,26 @@ describe('listModelsDevProvidersForPrivateProvider', () => {
     );
   });
 
+  test('counts only models a proposal would import', async () => {
+    const catalog = {
+      custom: {
+        name: 'Custom',
+        npm: '@ai-sdk/openai',
+        models: {
+          usable: { id: 'usable' },
+          deprecated: { id: 'deprecated', status: 'deprecated' },
+          noTools: { id: 'no-tools', tool_call: false },
+        },
+      },
+    };
+
+    expect(listModelsDevProvidersForPrivateProvider(catalog)).toEqual([
+      { id: 'custom', name: 'Custom', model_count: 1 },
+    ]);
+    const proposal = await proposeByokPrivateProviderFromModelsDev(catalog, 'custom', noCatalogIds);
+    expect(proposal?.definition.models.map(model => model.internal_id)).toEqual(['usable']);
+  });
+
   test('counts models without reading deep-parsed model fields or allocating raw models', () => {
     const ignoredField = () => {
       throw new Error('summary counting must not read pricing or reasoning options');

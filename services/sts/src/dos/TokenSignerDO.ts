@@ -188,7 +188,11 @@ export class TokenSignerDO extends DurableObject<Env> {
       const unrelayed = this.#audit.unrelayedCount();
       if (unrelayed > 0) {
         const delay = unrelayed >= TokenSignerDO.maxUnrelayedRows ? 1_000 : RELAY_DELAY_MS;
-        await this.#alarm.scheduleAt(Date.now() + delay);
+        try {
+          await this.#alarm.scheduleAt(Date.now() + delay);
+        } catch (error) {
+          console.warn('sts: relay alarm could not be set', { reason: errorName(error) });
+        }
       }
     });
   }

@@ -25,7 +25,7 @@ export { formatError } from './format-error.js';
 
 export { extractBearerToken } from './extract-bearer-token.js';
 
-export { sha256Hex } from './sha256.js';
+export { sha256Hex, sha384Hex, sha512Hex } from './sha256.js';
 
 export { createErrorHandler } from './error-handler.js';
 
@@ -214,7 +214,11 @@ export { chunkArray } from './chunk-array.js';
 
 export { webUrlHost } from './web-url-host.js';
 
-export { deriveCallbackToken, verifyCallbackToken } from './callback-token.js';
+export {
+  deriveCallbackToken,
+  deriveCallbackTokenV2,
+  verifyCallbackToken,
+} from './callback-token.js';
 export type { CallbackTokenParams, VerifyCallbackTokenParams } from './callback-token.js';
 
 export {

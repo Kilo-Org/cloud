@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { createBotKeyString, createPatString, hashSecret } from '@kilocode/verify';
+import { createBotKeyString, createPatString, hashSecret, secretReference } from '@kilocode/verify';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { FeedEntry } from '../../src/revocation/entries';
 import {
@@ -395,6 +395,26 @@ function breakChecksum(token: string): string {
 }
 
 describe('POST /webhooks/github/secret-scanning', () => {
+  it('computes exactly one SHA-256 digest per alert', async () => {
+    const pat = createPatString();
+    const tokenHash = await hashSecret(pat);
+    const { deps } = harness();
+    const digest = vi.spyOn(crypto.subtle, 'digest');
+    const response = await handleGithubSecretScanning(
+      await signedRequest(JSON.stringify([alert(pat)])),
+      deps
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual([
+      {
+        token_hash: tokenHash,
+        token_type: 'kilo_personal_access_token',
+        label: 'true_positive',
+      },
+    ]);
+    expect(digest).toHaveBeenCalledTimes(1);
+  });
+
   it('revokes leaked PATs and bot keys, publishes their feed entries, and labels them true_positive', async () => {
     const pat = createPatString();
     const bot = createBotKeyString();
@@ -414,6 +434,7 @@ describe('POST /webhooks/github/secret-scanning', () => {
     expect(revoked).toHaveLength(1);
     expect(revoked[0]?.map(leak => leak.kind)).toEqual(['pat', 'bot_key']);
     expect(Buffer.from(revoked[0]?.[0]?.hash ?? []).toString('hex')).toBe(await hashSecret(pat));
+    expect(revoked[0]?.[0]?.reference).toBe(await secretReference(pat));
     expect(revoked[0]?.[0]?.source).toBe('content');
     expect(published).toHaveLength(1);
     expect(published[0]?.map(entry => entry.kind)).toEqual(['pat', 'bot_key']);

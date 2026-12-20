@@ -34,6 +34,7 @@ import {
   verifyStepUpAssertion,
 } from './assertion';
 import { stepUpPasskeyFilter } from './hardware';
+import { isStaffStepUpPurpose } from './step-up-purpose';
 
 /**
  * `@simplewebauthn/server` and its ASN.1 parsers load on an isolate's first ceremony, not at its
@@ -68,7 +69,8 @@ const RP_NAME = 'Kilo';
 const STEP_UP_CONTEXT = UTS_PASSKEY_STEP_UP_CONTEXT_HEADER;
 
 function stepUpPurposeOf(request: Request): StepUpPurpose {
-  return request.headers.get(STEP_UP_CONTEXT) === 'staff' ? 'staff' : 'generic';
+  const value = request.headers.get(STEP_UP_CONTEXT);
+  return value !== null && isStaffStepUpPurpose(value) ? value : 'generic';
 }
 
 /** A passkey request body holds one authenticator response; a larger body is refused unread. */
@@ -209,9 +211,8 @@ export async function handlePasskeyOptions(
         : 'passkey_sign_in_challenge'
   );
   if (limited !== null) return limited;
-  const challenge = await newChallenge(
-    ceremony === 'step_up' && stepUpPurposeOf(request) === 'staff' ? 'staff' : undefined
-  );
+  const purpose = ceremony === 'step_up' ? stepUpPurposeOf(request) : 'generic';
+  const challenge = await newChallenge(purpose === 'generic' ? undefined : purpose);
 
   try {
     const created = await deps.signIn(async store =>
@@ -462,7 +463,7 @@ export async function handlePasskeyVerify(request: Request, deps: SignInDeps): P
   const purpose = body.ceremony === 'step_up' ? stepUpPurposeOf(request) : 'generic';
   const challenge = await challengeHashOf(
     body.response.response.clientDataJSON,
-    purpose === 'staff' ? 'staff' : undefined
+    purpose === 'generic' ? undefined : purpose
   );
   if (challenge === null) return refused('unknown_challenge');
   const session = { sessionTokenHash, challenge };

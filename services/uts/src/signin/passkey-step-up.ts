@@ -5,6 +5,7 @@ import { rateLimitedPage } from './flows';
 import { requestSession } from './handoff';
 import { anonymousWriteRetryAfter } from './limits';
 import { requestNetwork } from './network';
+import { staffStepUpPurposeForAdminPath } from './passkey/step-up-purpose';
 import {
   PRODUCTION_SECRETS_REAUTH_PATH,
   escapeHtml,
@@ -147,6 +148,7 @@ export async function handlePasskeyStepUpPage(
     returnTo,
     deps.config.relyingParty.rpId,
     recoveryHref(webOrigin, destination),
-    session.sessionId
+    session.sessionId,
+    staffStepUpPurposeForAdminPath(destination.pathname)
   );
 }

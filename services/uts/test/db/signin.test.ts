@@ -1086,7 +1086,7 @@ describe('passkey step-up', () => {
         )
       );
     let count = 1n;
-    const stepUp = async (purpose: 'staff' | 'generic') => {
+    const stepUp = async (purpose: 'staff:uts:keys.revoke-kid' | 'generic') => {
       const { hash } = await challenge('step_up', session.hash);
       const result = await signIn.completeStepUp({
         environment,
@@ -1126,9 +1126,15 @@ describe('passkey step-up', () => {
     expect(generic.age).toBeLessThan(5);
     await expect(mintStepUp()).resolves.toMatchObject({ outcome: 'step_up_required' });
 
-    // The staff ceremony writes its purpose beside the same fresh proof, which mints.
-    expect(await stepUp('staff')).toMatchObject({ outcome: 'completed', handleUpdated: true });
-    expect(await handle()).toMatchObject({ handle_amr: '{sso,passkey}', purpose: 'staff' });
+    // The staff ceremony writes its exact scope-bound purpose beside the same fresh proof.
+    expect(await stepUp('staff:uts:keys.revoke-kid')).toMatchObject({
+      outcome: 'completed',
+      handleUpdated: true,
+    });
+    expect(await handle()).toMatchObject({
+      handle_amr: '{sso,passkey}',
+      purpose: 'staff:uts:keys.revoke-kid',
+    });
     await expect(mintStepUp()).resolves.toMatchObject({ outcome: 'issued' });
 
     // A later generic step-up replaces the proof and clears the staff mark.
@@ -1141,7 +1147,7 @@ describe('passkey step-up', () => {
     const accountId = await insertAccount(owner);
     const session = await handleBrowserSession(accountId);
     await owner.query(
-      `UPDATE uts.browser_sessions SET handle_amr = '{sso,passkey}', handle_step_up_purpose = 'staff'
+      `UPDATE uts.browser_sessions SET handle_amr = '{sso,passkey}', handle_step_up_purpose = 'staff:uts:keys.revoke-kid'
        WHERE id = $1`,
       [session.id]
     );

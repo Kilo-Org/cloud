@@ -46,6 +46,7 @@ import {
   selectedCliOrgAuthority,
   selectedOrgSsoFromBrowser,
 } from '../subjects/selected-sso';
+import type { StaffStepUpPurpose } from './passkey/step-up-purpose';
 import { ssoRequiredForSignIn } from './identity-settlement';
 import { DeviceAuthorityPrefetchMissing, exchangeDeviceCode } from './device/exchange-store';
 import {
@@ -221,10 +222,11 @@ export type SignInResult =
   | { outcome: 'sso_required'; email: string };
 
 /**
- * What a step-up ceremony was started for: `staff` only on the staff step-up page, whose options
- * and verification both carry the purpose in the stored challenge hash.
+ * What a step-up ceremony was started for: a scope-bound staff purpose on the staff step-up page,
+ * whose options and verification both carry the purpose in the stored challenge hash, or the
+ * generic step-up that unlocks no staff scope.
  */
-export type StepUpPurpose = 'staff' | 'generic';
+export type StepUpPurpose = StaffStepUpPurpose | 'generic';
 
 export type StepUpInput = PasskeyUse & {
   environment: UtsEnvironment;

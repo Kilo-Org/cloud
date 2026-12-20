@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { buildBundle } from './build-bundle.mjs';
+import { buildBundle, parseSystemdUnits } from './build-bundle.mjs';
 import { signProxyRelease } from './sign-proxy-release.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -43,15 +43,16 @@ test('bundles the release layer and the runtime archives with a manifest that in
     assert.deepEqual(listed, files.map(name => './' + name).sort());
     assert.ok(
       listed.includes('./install') &&
+        listed.includes('./systemd-units.manifest') &&
         listed.includes('./stack-proxy.mjs') &&
         listed.includes('./proxy-claim.mjs') &&
         listed.includes('./proxy-updater.mjs') &&
-        listed.includes('./run-proxy') &&
-        listed.includes('./kilo-proxy-claim.service') &&
-        listed.includes('./kilo-proxy-signal.service') &&
-        listed.includes('./kilo-proxy-reclaim.timer') &&
-        listed.includes('./kilo-proxy-updater.timer')
+        listed.includes('./run-proxy')
     );
+    for (const { unit } of parseSystemdUnits(
+      readFileSync(new URL('./systemd-units.manifest', import.meta.url), 'utf8')
+    ))
+      assert.ok(listed.includes(`./${unit}`), unit);
     const unpacked = join(root, 'unpacked');
     execFileSync('mkdir', [unpacked]);
     execFileSync('tar', ['-xzf', output, '-C', unpacked]);

@@ -127,6 +127,8 @@ export {
   clearDefaultProfile,
   getDefaultProfile,
   getEffectiveDefaultProfileId,
+  resolveEffectiveDefaultProfileId,
+  type EffectiveDefaultProfileInput,
 } from './profile-service';
 
 // Composite profile creation (profile + vars + commands + default in one transaction)

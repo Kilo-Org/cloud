@@ -245,6 +245,7 @@ vi.mock('@kilocode/cloud-agent-profile', async importOriginal => {
   return {
     ...actual,
     getSandboxAllocationCandidates: getSandboxAllocationCandidatesMock,
+    loadEnvironmentForSession: vi.fn().mockResolvedValue({ status: 'none' }),
     mergeProfileConfiguration: vi.fn(),
   };
 });
@@ -419,14 +420,17 @@ function makeContext(doStub: ReturnType<typeof makeDoStub>): SessionRegistration
 
 const PARENT_SESSION_ID = 'workspace_11111111-1111-4111-8111-111111111111';
 
-function scopedChildContext(ctx: SessionRegistrationContext): SessionRegistrationContext {
+function scopedChildContext(
+  ctx: SessionRegistrationContext,
+  organizationId: string | null = null
+): SessionRegistrationContext {
   return {
     ...ctx,
     cloudAgentAuthority: {
       version: 1,
       ownerId: ctx.userId,
       parentSessionId: PARENT_SESSION_ID,
-      organizationId: null,
+      organizationId,
       authorizationId: '22222222-2222-4222-8222-222222222222',
       expiresAt: Math.floor(Date.now() / 1000) + 3600,
     },
@@ -4809,6 +4813,72 @@ describe('createSessionWithLedger admission ladder', () => {
     }
   );
 
+  it('replays a legacy scoped child fingerprint resolved from the parent origin for an organization-scoped credential', async () => {
+    const organizationId = 'org-abc';
+    const input: SessionCreateRequest = {
+      ...scopedChildRequest(),
+      finalization: { autoCommit: true, autoBranch: true },
+      options: {
+        operationKey: OPERATION_KEY,
+        kilocodeOrganizationId: organizationId,
+        createdOnPlatform: 'cloud-agent-web',
+      },
+      profile: {
+        resolvedProfileId: 'org-profile',
+        resolved: { setupCommands: ['org setup'] },
+      },
+    };
+    const parentOriginFingerprint = await sessionCreateIntentFingerprint({
+      ...input,
+      profile: { resolved: { setupCommands: ['personal setup'] } },
+    });
+    vi.mocked(mergeProfileConfiguration).mockResolvedValue({
+      resolvedProfileId: 'personal-profile',
+      setupCommands: ['personal setup'],
+    });
+    admitOperationMock.mockResolvedValueOnce({
+      admission: 'duplicate_settled',
+      row: makeLedgerRow({
+        status: 'completed',
+        organization_id: organizationId,
+        canonical_result: {
+          cloudAgentSessionId: SANDBOX_SESSION_ID,
+          kiloSessionId: KILO_SESSION_ID,
+          initialMessageId: INITIAL_MESSAGE_ID,
+          sandboxId: 'ses-0123456789abcdef',
+          sandboxProvider: 'cloudflare',
+          [SESSION_CREATE_WORKTREE_ENABLED_KEY]: false,
+          [SESSION_CREATE_FINALIZATION_VERSION_KEY]: 2,
+          [SESSION_CREATE_INTENT_FINGERPRINT_KEY]: parentOriginFingerprint,
+        },
+      }),
+    });
+    const doStub = makeDoStub();
+    const ctx = modernContext(
+      {
+        ...scopedChildContext(makeContext(doStub), organizationId),
+        legacyTokenOrganizationId: organizationId,
+      },
+      organizationId
+    );
+
+    await expect(runCreate(ctx, input)).resolves.toEqual({
+      cloudAgentSessionId: SANDBOX_SESSION_ID,
+      kiloSessionId: KILO_SESSION_ID,
+      replayed: true,
+    });
+
+    expect(mergeProfileConfiguration).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        owner: { type: 'organization', id: organizationId },
+        includePersonalDefault: true,
+      })
+    );
+    expect(createCliSessionMock).not.toHaveBeenCalled();
+    expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
+  });
+
   it.each([
     {
       name: 'the prompt',
@@ -6756,6 +6826,11 @@ describe('createSessionWithLedger worktree and ownership reconciliation', () => 
 });
 
 describe('createSessionWithLedger changed-intent rejection', () => {
+  const ORIGINAL_OPTIONS = {
+    operationKey: OPERATION_KEY,
+    kilocodeOrganizationId: 'org-abc',
+  };
+
   it.each([undefined, 'workflow', 'agent'] as const)(
     'preserves the pre-purpose ledger fingerprint without allowing purpose elevation (%s)',
     async githubAccessPurpose => {
@@ -6795,6 +6870,91 @@ describe('createSessionWithLedger changed-intent rejection', () => {
     }
   );
 
+  it.each([
+    [
+      'hosted CLI organization tenant',
+      { hostedTenant: { organizationId: ORIGINAL_OPTIONS.kilocodeOrganizationId } },
+      'cloud-agent-web',
+    ],
+    [
+      'legacy organization-bound token',
+      { legacyTokenOrganizationId: ORIGINAL_OPTIONS.kilocodeOrganizationId },
+      'cloud-agent-web',
+    ],
+    [
+      'UTS organization token',
+      { utsSessionReaderOrganizationId: ORIGINAL_OPTIONS.kilocodeOrganizationId },
+      'cloud-agent-web',
+    ],
+    [
+      'organization-bound bot work grant',
+      {
+        botWorkGrant: {
+          binding: {
+            grantId: '11111111-1111-4111-8111-111111111111',
+            subject: USER_ID,
+            target: 'installation:22222222-2222-4222-8222-222222222222',
+            organizationId: ORIGINAL_OPTIONS.kilocodeOrganizationId,
+            purpose: 'slack-bot',
+          },
+          platform: 'slack',
+          token: 'bot-token',
+        },
+      },
+      'slack',
+    ],
+  ] satisfies [string, Partial<SessionRegistrationContext>, string][])(
+    'replays a settled organization create for a %s with personal-default precedence',
+    async (_name, credentialContext, createdOnPlatform) => {
+      const request: SessionCreateRequest = {
+        ...makeRequest({
+          finalization: { autoCommit: true, autoBranch: true },
+          options: { ...ORIGINAL_OPTIONS, createdOnPlatform },
+        }),
+        profile: {
+          resolvedProfileId: 'org-profile',
+          resolved: { setupCommands: ['org setup'] },
+        },
+      };
+      const personalFingerprint = await sessionCreateIntentFingerprint({
+        ...request,
+        profile: { resolved: { setupCommands: ['personal setup'] } },
+      });
+      vi.mocked(mergeProfileConfiguration).mockResolvedValue({
+        resolvedProfileId: 'personal-profile',
+        setupCommands: ['personal setup'],
+      });
+      admitOperationMock.mockResolvedValueOnce({
+        admission: 'duplicate_settled',
+        row: makeLedgerRow({
+          status: 'completed',
+          organization_id: ORIGINAL_OPTIONS.kilocodeOrganizationId,
+          canonical_result: {
+            cloudAgentSessionId: SANDBOX_SESSION_ID,
+            kiloSessionId: KILO_SESSION_ID,
+            initialMessageId: INITIAL_MESSAGE_ID,
+            [SESSION_CREATE_INTENT_FINGERPRINT_KEY]: personalFingerprint,
+          },
+        }),
+      });
+      const doStub = makeDoStub();
+      const ctx: SessionRegistrationContext = { ...makeContext(doStub), ...credentialContext };
+
+      await expect(runCreate(ctx, request)).resolves.toMatchObject({
+        replayed: true,
+      });
+
+      expect(mergeProfileConfiguration).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          owner: { type: 'organization', id: ORIGINAL_OPTIONS.kilocodeOrganizationId },
+          includePersonalDefault: true,
+        })
+      );
+      expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
+    }
+  );
+
   beforeEach(() => {
     vi.clearAllMocks();
     getPgDbMock.mockReturnValue(makeDb([[{ email: 'test@example.com' }]]));
@@ -6808,11 +6968,6 @@ describe('createSessionWithLedger changed-intent rejection', () => {
     markReconcilePendingMock.mockResolvedValue({});
     recordOperationProgressMock.mockResolvedValue(undefined);
   });
-
-  const ORIGINAL_OPTIONS = {
-    operationKey: OPERATION_KEY,
-    kilocodeOrganizationId: 'org-abc',
-  };
 
   function originalRequest(): SessionCreateRequest {
     return makeRequest({

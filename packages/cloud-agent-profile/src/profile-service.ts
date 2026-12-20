@@ -471,16 +471,39 @@ export async function getDefaultProfile(
   return getProfile(db, profile.id, owner);
 }
 
+/** Inputs for the single effective-default precedence rule. */
+export type EffectiveDefaultProfileInput = {
+  personalDefaultProfileId?: string | null;
+  organizationDefaultProfileId?: string | null;
+  /** Defaults to true; organization-scoped credentials set false. */
+  includePersonalDefault?: boolean;
+};
+
+/**
+ * Resolve the effective default profile shared by profile listings and session
+ * preparation. A personal default takes precedence over the organization
+ * default unless the credential is organization-scoped.
+ */
+export function resolveEffectiveDefaultProfileId(
+  input: EffectiveDefaultProfileInput
+): string | null {
+  const personal = (input.includePersonalDefault ?? true) ? input.personalDefaultProfileId : null;
+  return personal ?? input.organizationDefaultProfileId ?? null;
+}
+
 /**
  * Get the effective default profile ID for a user in org context.
  * Personal default takes precedence over org default — a user-specific
- * preference overrides the org-wide baseline.
+ * preference overrides the org-wide baseline. Organization-scoped credentials
+ * pass `includePersonalDefault: false` so only the organization default applies.
  */
 export async function getEffectiveDefaultProfileId(
   db: WorkerDb,
   userId: string,
-  organizationId: string
+  organizationId: string,
+  options?: { includePersonalDefault?: boolean }
 ): Promise<string | null> {
+  const includePersonalDefault = options?.includePersonalDefault ?? true;
   // One ownership-filtered read: the partial unique indexes on (owner,
   // is_default) guarantee at most one default per owner, and the ordering
   // keeps the personal default ahead of the organization default.
@@ -490,10 +513,12 @@ export async function getEffectiveDefaultProfileId(
     .where(
       and(
         eq(agent_environment_profiles.is_default, true),
-        or(
-          eq(agent_environment_profiles.owned_by_user_id, userId),
-          eq(agent_environment_profiles.owned_by_organization_id, organizationId)
-        )
+        includePersonalDefault
+          ? or(
+              eq(agent_environment_profiles.owned_by_user_id, userId),
+              eq(agent_environment_profiles.owned_by_organization_id, organizationId)
+            )
+          : eq(agent_environment_profiles.owned_by_organization_id, organizationId)
       )
     )
     .orderBy(

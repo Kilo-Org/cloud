@@ -125,6 +125,21 @@ function environmentOwnerForSession(
     : { type: 'user', id: ctx.userId };
 }
 
+export type CredentialScopeContext = Pick<
+  TRPCContext,
+  'hostedTenant' | 'legacyTokenOrganizationId' | 'utsSessionReaderOrganizationId' | 'botWorkGrant'
+>;
+
+/** Credentials bound to one organization never apply the user's personal default. */
+export function isOrganizationScopedCredential(ctx: CredentialScopeContext): boolean {
+  return (
+    (ctx.hostedTenant !== undefined && ctx.hostedTenant.organizationId !== null) ||
+    ctx.legacyTokenOrganizationId !== undefined ||
+    ctx.utsSessionReaderOrganizationId !== undefined ||
+    (ctx.botWorkGrant !== undefined && ctx.botWorkGrant.binding.organizationId != null)
+  );
+}
+
 /**
  * The environment of the session's repository. It applies on the same origins
  * as the implicit profile defaults; other origins (for example code review and
@@ -258,7 +273,7 @@ function shouldResolveProfile(
 }
 
 async function resolveProfileForSessionCreateRequest(
-  ctx: Pick<TRPCContext, 'env' | 'userId'>,
+  ctx: Pick<TRPCContext, 'env' | 'userId'> & CredentialScopeContext,
   input: SessionCreateRequest,
   environment: EnvironmentSessionLayer | undefined,
   db?: WorkerDb
@@ -271,6 +286,7 @@ async function resolveProfileForSessionCreateRequest(
       profileId: input.profile?.id,
       owner,
       userId,
+      includePersonalDefault: !isOrganizationScopedCredential(ctx),
       repoFullName: repoFullNameForBindingLookup(input),
       platform:
         input.repository.type === 'gitlab'
@@ -444,7 +460,7 @@ async function loadUserSettingsForSession(
 }
 
 export async function resolveEffectiveSessionConfiguration(
-  ctx: Pick<TRPCContext, 'env' | 'userId'>,
+  ctx: Pick<TRPCContext, 'env' | 'userId'> & CredentialScopeContext,
   input: SessionCreateRequest,
   policy: ProfileResolutionPolicy,
   db?: WorkerDb,
@@ -674,6 +690,8 @@ type SessionCreationContext = Pick<
   | 'executionCtx'
   | 'internalServiceWorkload'
   | 'hostedTenant'
+  | 'legacyTokenOrganizationId'
+  | 'utsSessionReaderOrganizationId'
 > &
   Partial<Pick<TRPCContext, 'request' | 'utsPrepareBearer'>>;
 type EndpointValidator = (request: SessionCreateRequest) => void | Promise<void>;

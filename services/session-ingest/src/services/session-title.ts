@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { WorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { sessionTitleSchema } from '@kilocode/session-ingest-contracts';
+import { activeOrganizationAccessSql } from '@kilocode/worker-utils';
 
 import type { SessionEventDbRow } from '../session-events';
 import {
@@ -37,6 +38,7 @@ export async function applyReportedSessionTitle(
   const ownership = and(
     eq(cli_sessions_v2.session_id, params.sessionId),
     eq(cli_sessions_v2.kilo_user_id, params.kiloUserId),
+    activeOrganizationAccessSql(cli_sessions_v2.organization_id, params.kiloUserId),
     params.scope
   );
 

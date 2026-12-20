@@ -1,6 +1,7 @@
 import { exportJWK, generateKeyPair } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  JWKS_MAX_STALE_MS,
   JWKS_REFRESH_AFTER_MS,
   clearStsCache,
   clearUtsCache,
@@ -15,9 +16,12 @@ import {
   UTS_ISSUER,
   UTS_REGISTRY,
   bearer,
+  createIssuer,
   drain,
+  gate,
   harness,
   sign,
+  stsClaims,
   utsClaims,
   type Harness,
   type Issuer,
@@ -149,6 +153,23 @@ describe('positive UTS verification cache', () => {
     expect(subtleVerifyCount()).toBe(4);
   });
 
+  it('evicts the least recently used entry past the bounded capacity', async () => {
+    const tokens = await Promise.all(Array.from({ length: 257 }, () => sign(h.uts, utsClaims())));
+    for (const token of tokens.slice(0, 256)) {
+      expect(await verifyToken(token)).toMatchObject({ ok: true });
+    }
+    expect(subtleVerifyCount()).toBe(256);
+    // Touch the first entry so the second becomes the least recently used.
+    expect(await verifyToken(tokens[0]!)).toMatchObject({ ok: true });
+    expect(subtleVerifyCount()).toBe(256);
+    expect(await verifyToken(tokens[256]!)).toMatchObject({ ok: true });
+    expect(subtleVerifyCount()).toBe(257);
+    expect(await verifyToken(tokens[0]!)).toMatchObject({ ok: true });
+    expect(subtleVerifyCount()).toBe(257);
+    expect(await verifyToken(tokens[1]!)).toMatchObject({ ok: true });
+    expect(subtleVerifyCount()).toBe(258);
+  });
+
   it('returns fresh copies of claims and caller on cache hits', async () => {
     const token = await sign(h.uts, utsClaims({ act: { sub: 'agent-1' } }));
     const first = await verifyToken(token);
@@ -165,6 +186,23 @@ describe('positive UTS verification cache', () => {
 
     const second = await verifyToken(token);
     expect(second).toMatchObject({
+      ok: true,
+      credential: 'access_token',
+      claims: { sub: 'user-1', act: { sub: 'agent-1' } },
+      caller: { kind: 'user', subject: 'user-1', actor: { sub: 'agent-1' } },
+    });
+    expect(subtleVerifyCount()).toBe(1);
+    if (!second.ok || second.credential !== 'access_token' || second.caller.kind !== 'user') {
+      throw new Error('unexpected result');
+    }
+    second.claims.sub = 'mutated-again';
+    second.caller.subject = 'mutated-again';
+    if (second.caller.actor !== null && second.caller.actor !== undefined) {
+      second.caller.actor.sub = 'mutated-again';
+    }
+
+    const third = await verifyToken(token);
+    expect(third).toMatchObject({
       ok: true,
       credential: 'access_token',
       claims: { sub: 'user-1', act: { sub: 'agent-1' } },
@@ -199,19 +237,134 @@ describe('positive UTS verification cache', () => {
     expect(await verifyToken(token)).toMatchObject({ ok: true });
     expect(await verifyOther()).toMatchObject({ ok: true });
     expect(subtleVerifyCount()).toBe(2);
+
+    const stsToken = await sign(h.sts, stsClaims());
+    const stsRoute: Route = { issuer: 'sts', scope: SCOPE };
+    expect(await verifyToken(stsToken, stsRoute)).toMatchObject({ ok: true });
+    expect(subtleVerifyCount()).toBe(3);
+
     clearUtsCache();
     expect(await verifyToken(token)).toMatchObject({ ok: true });
     expect(await verifyOther()).toMatchObject({ ok: true });
-    expect(subtleVerifyCount()).toBe(4);
+    expect(subtleVerifyCount()).toBe(5);
+    // An STS cache hit does not repeat its Ed25519 check: clearUtsCache() leaves it intact.
+    expect(await verifyToken(stsToken, stsRoute)).toMatchObject({ ok: true });
+    expect(subtleVerifyCount()).toBe(5);
     await drain(background);
   });
 
-  it('expires a cache entry before the token exp', async () => {
+  it('caps a cache entry lifetime at five minutes', async () => {
     const token = await sign(h.uts, utsClaims());
     expect(await verifyToken(token)).toMatchObject({ ok: true });
     expect(subtleVerifyCount()).toBe(1);
-    advance(599_000);
+    advance(299_000);
+    expect(await verifyToken(token)).toMatchObject({ ok: true });
+    expect(subtleVerifyCount()).toBe(1);
+    advance(2_000);
     expect(await verifyToken(token)).toMatchObject({ ok: true });
     expect(subtleVerifyCount()).toBe(2);
+  });
+
+  it('expires a cache entry before the token exp', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const token = await sign(h.uts, utsClaims({ exp: now + 120 }));
+    expect(await verifyToken(token)).toMatchObject({ ok: true });
+    expect(subtleVerifyCount()).toBe(1);
+    // The entry expires at exp - 1 s (119 s), before the five-minute cap and before token exp.
+    advance(118_000);
+    expect(await verifyToken(token)).toMatchObject({ ok: true });
+    expect(subtleVerifyCount()).toBe(1);
+    advance(1_000);
+    expect(await verifyToken(token)).toMatchObject({ ok: true });
+    expect(subtleVerifyCount()).toBe(2);
+  });
+
+  it('invalidates a cached entry when its kid disappears from the key set', async () => {
+    const token = await sign(h.uts, utsClaims());
+    expect(await verifyToken(token)).toMatchObject({ ok: true });
+    expect(subtleVerifyCount()).toBe(1);
+    advance(JWKS_REFRESH_AFTER_MS);
+    const replacement = await createIssuer(UTS_ISSUER, 'uts-token-01-');
+    h.utsJwks.keys = [replacement.jwk, h.feedSigner.jwk];
+    // The due background refresh removes the cached kid while the cached entry is still inside
+    // its TTL.
+    expect(await verifyToken(await sign(h.uts, utsClaims()))).toMatchObject({ ok: true });
+    await drain(h.background);
+    expect(await verifyToken(token)).toMatchObject({
+      ok: false,
+      status: 401,
+      reason: 'unknown_kid',
+    });
+    expect(subtleVerifyCount()).toBe(2);
+  });
+
+  it('invalidates a cached entry when the key set is unavailable', async () => {
+    h.utsJwks.oldestAge = JWKS_MAX_STALE_MS / 1000 - 100;
+    const token = await sign(h.uts, utsClaims());
+    expect(await verifyToken(token)).toMatchObject({ ok: true });
+    expect(subtleVerifyCount()).toBe(1);
+    // The key set stops serving at t0 + 100 s while the token cache entry lives until t0 + 300 s.
+    h.utsJwks.mode = 'fail';
+    advance(150_000);
+    expect(await verifyToken(token)).toMatchObject({
+      ok: false,
+      status: 503,
+      reason: 'jwks_unavailable',
+    });
+    expect(subtleVerifyCount()).toBe(1);
+  });
+
+  it('does not start a second key-set fetch after revalidation confirms an unknown kid', async () => {
+    expect(await verifyToken(await sign(h.uts, utsClaims()))).toMatchObject({ ok: true });
+    advance(100_000);
+    const token = await sign(h.uts, utsClaims());
+    expect(await verifyToken(token)).toMatchObject({ ok: true });
+    // The key set loaded at t0 refreshes at t0 + 300 s while this entry lives until t0 + 400 s.
+    advance(200_000);
+    const replacement = await createIssuer(UTS_ISSUER, 'uts-token-01-');
+    h.utsJwks.keys = [replacement.jwk, h.feedSigner.jwk];
+    expect(h.utsJwks.calls).toBe(1);
+    expect(await verifyToken(token)).toMatchObject({
+      ok: false,
+      status: 401,
+      reason: 'unknown_kid',
+    });
+    expect(h.utsJwks.calls).toBe(2);
+  });
+
+  it('drops an in-flight revalidation invalidated by clearUtsCache()', async () => {
+    expect(await verifyToken(await sign(h.uts, utsClaims()))).toMatchObject({ ok: true });
+    advance(100_000);
+    const token = await sign(h.uts, utsClaims());
+    expect(await verifyToken(token)).toMatchObject({ ok: true });
+    expect(subtleVerifyCount()).toBe(2);
+    advance(200_000);
+    const held = gate();
+    h.utsJwks.gate = held;
+    const pending = verifyToken(token);
+    await vi.waitFor(() => expect(h.utsJwks.calls).toBe(2));
+    clearUtsCache();
+    held.release();
+    expect(await pending).toMatchObject({ ok: true });
+    expect(subtleVerifyCount()).toBe(3);
+    expect(h.utsJwks.calls).toBe(2);
+  });
+
+  it('drops an in-flight revalidation whose entry expires while waiting', async () => {
+    expect(await verifyToken(await sign(h.uts, utsClaims()))).toMatchObject({ ok: true });
+    advance(100_000);
+    const token = await sign(h.uts, utsClaims());
+    expect(await verifyToken(token)).toMatchObject({ ok: true });
+    expect(subtleVerifyCount()).toBe(2);
+    advance(200_000);
+    const held = gate();
+    h.utsJwks.gate = held;
+    const pending = verifyToken(token);
+    await vi.waitFor(() => expect(h.utsJwks.calls).toBe(2));
+    advance(101_000);
+    held.release();
+    expect(await pending).toMatchObject({ ok: true });
+    expect(subtleVerifyCount()).toBe(3);
+    expect(h.utsJwks.calls).toBe(2);
   });
 });

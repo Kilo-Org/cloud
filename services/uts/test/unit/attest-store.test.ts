@@ -16,6 +16,7 @@ type StoreOptions = {
   reservedRows?: Record<string, unknown>[];
   claimRows?: Record<string, unknown>[];
   claimSequence?: Record<string, unknown>[][];
+  statementErrors?: (Error | undefined)[];
   error?: Error;
 };
 
@@ -35,11 +36,15 @@ function claimInput(overrides: Partial<ClaimInput> = {}): ClaimInput {
 function fakeStore(options: StoreOptions = {}) {
   const calls: string[] = [];
   const statements: string[] = [];
+  const outcomes = { commits: 0, rollbacks: 0 };
   const claimSequence = options.claimSequence?.map(rows => [...rows]);
+  let statementIndex = 0;
   const db = {
     execute: async (query: SQL) => {
       calls.push('statement');
       statements.push(dialect.sqlToQuery(query).sql);
+      const statementError = options.statementErrors?.[statementIndex++];
+      if (statementError) throw statementError;
       if (options.error) throw options.error;
       return {
         rowCount: options.rowCount ?? 0,
@@ -70,10 +75,17 @@ function fakeStore(options: StoreOptions = {}) {
     },
     transaction: async <Result>(work: (db: UtsDb) => Promise<Result>): Promise<Result> => {
       calls.push('transaction');
-      return work(db);
+      try {
+        const result = await work(db);
+        outcomes.commits += 1;
+        return result;
+      } catch (error) {
+        outcomes.rollbacks += 1;
+        throw error;
+      }
     },
   } as unknown as IdentityStore;
-  return { calls, statements, store };
+  return { calls, statements, outcomes, store };
 }
 
 describe('identityStoreAttestations', () => {
@@ -358,5 +370,84 @@ describe('identityStoreAttestations', () => {
     const { calls, store } = fakeStore({ error });
     await expect(identityStoreAttestations(store).claim(claimInput())).rejects.toBe(error);
     expect(calls).toEqual(['transaction', 'statement']);
+  });
+
+  it('claims a Play code and reserves its decode budget in one transaction', async () => {
+    const { calls, statements, outcomes, store } = fakeStore({
+      claimSequence: [
+        [{ outcome: 'claimed', accountId: ACCOUNT, publicKey: null, signCount: null }],
+        [{ reserved: 3 }],
+      ],
+    });
+    const result = await identityStoreAttestations(store).claimPlayDecode(
+      claimInput(),
+      '198.51.100.10'
+    );
+    expect(result).toEqual({ outcome: 'claimed', accountId: ACCOUNT, storedKey: null });
+    expect(calls).toEqual(['transaction', 'statement', 'statement']);
+    expect(statements).toHaveLength(2);
+    expect(statements[0]).toMatch(/code_attestations/i);
+    expect(statements[1]).toMatch(/play_decode_budget/i);
+    expect(outcomes).toEqual({ commits: 1, rollbacks: 0 });
+  });
+
+  it('rolls back the claim and returns budget_exhausted when the Play decode budget is spent', async () => {
+    const { calls, outcomes, store } = fakeStore({
+      claimSequence: [
+        [{ outcome: 'claimed', accountId: ACCOUNT, publicKey: null, signCount: null }],
+        [{ reserved: 0 }],
+      ],
+    });
+    await expect(
+      identityStoreAttestations(store).claimPlayDecode(claimInput(), '198.51.100.10')
+    ).resolves.toEqual({ outcome: 'budget_exhausted' });
+    expect(calls).toEqual(['transaction', 'statement', 'statement']);
+    expect(outcomes).toEqual({ commits: 0, rollbacks: 1 });
+  });
+
+  it('rolls back the claim and returns budget_exhausted on a partial Play decode reservation', async () => {
+    const error = new IdentityStoreError('permanent', {
+      sqlState: '22012',
+      constraint: undefined,
+      table: undefined,
+      systemCode: undefined,
+    });
+    const { calls, outcomes, store } = fakeStore({
+      claimRows: [{ outcome: 'claimed', accountId: ACCOUNT, publicKey: null, signCount: null }],
+      statementErrors: [undefined, error],
+    });
+    await expect(identityStoreAttestations(store).claimPlayDecode(claimInput())).resolves.toEqual({
+      outcome: 'budget_exhausted',
+    });
+    expect(calls).toEqual(['transaction', 'statement', 'statement']);
+    expect(outcomes).toEqual({ commits: 0, rollbacks: 1 });
+  });
+
+  it('rolls back and propagates a non-22012 Play decode reservation error', async () => {
+    const error = new IdentityStoreError('retryable', {
+      sqlState: '40001',
+      constraint: undefined,
+      table: undefined,
+      systemCode: undefined,
+    });
+    const { outcomes, store } = fakeStore({
+      claimRows: [{ outcome: 'claimed', accountId: ACCOUNT, publicKey: null, signCount: null }],
+      statementErrors: [undefined, error],
+    });
+    await expect(identityStoreAttestations(store).claimPlayDecode(claimInput())).rejects.toBe(
+      error
+    );
+    expect(outcomes).toEqual({ commits: 0, rollbacks: 1 });
+  });
+
+  it('skips the Play decode reservation when the claim is not claimed', async () => {
+    const { calls, outcomes, store } = fakeStore({
+      claimRows: [{ outcome: 'attested', accountId: null, publicKey: null, signCount: null }],
+    });
+    await expect(identityStoreAttestations(store).claimPlayDecode(claimInput())).resolves.toEqual({
+      outcome: 'attested',
+    });
+    expect(calls).toEqual(['transaction', 'statement']);
+    expect(outcomes).toEqual({ commits: 1, rollbacks: 0 });
   });
 });

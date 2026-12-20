@@ -48,7 +48,8 @@ import type {
  * 3. Verify: App Attest in the Worker; Play Integrity through one `decodeIntegrityToken` call,
  *    after one decode of the code's account, of the client's network (the shared unknown-network
  *    budget when no connecting address is present), and of the whole exchange is reserved for
- *    today's Pacific day (a spent budget answers `slow_down` and releases the claim).
+ *    today's Pacific day in the same transaction as the claim (a spent budget rolls the claim
+ *    back and answers `slow_down`).
  * 4. Settle the claim (`settleCodeAttestation` in `src/attest/statements.ts`): attested, refused (the code is then
  *    dead), or released after a retryable failure.
  *
@@ -548,22 +549,19 @@ async function runGate(
     }
   }
 
-  const claim = await deps.store(store => store.claim(claimInput));
+  // The claim and its decode-budget reservation commit in one transaction before Google is
+  // asked; the reservation is never refunded, so a decode that fails or is refused still counts.
+  const claim = await deps.store(store => store.claimPlayDecode(claimInput, code.clientIp ?? null));
+  if (claim.outcome === 'budget_exhausted') {
+    console.error(JSON.stringify({ event: 'uts.attestation.play_decode_budget' }));
+    return oauthError('slow_down', 429, 'the daily device attestation budget is spent', {
+      'Retry-After': String(secondsUntilPacificMidnight(deps.now())),
+    });
+  }
   if (claim.outcome !== 'claimed') return responseForClaim(claim);
 
   let result: SettleInput['result'];
   try {
-    // The budget is reserved, and its transaction committed, before Google is asked; it is never
-    // refunded, so a decode that fails or is refused still counts.
-    if (
-      !(await deps.store(store => store.reservePlayDecode(claim.accountId, code.clientIp ?? null)))
-    ) {
-      await release();
-      console.error(JSON.stringify({ event: 'uts.attestation.play_decode_budget' }));
-      return oauthError('slow_down', 429, 'the daily device attestation budget is spent', {
-        'Retry-After': String(secondsUntilPacificMidnight(deps.now())),
-      });
-    }
     // Google's decode is an external HTTP call: never hold the store connection across it.
     releaseStore();
     result = settledResult(

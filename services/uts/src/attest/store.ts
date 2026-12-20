@@ -5,6 +5,7 @@ import {
   type IdentityStoreRun,
   type IdentityStoreSession,
   type WaitUntil,
+  statementFailure,
   withIdentityStore,
 } from '../db/client';
 import { countEmailStartPlayDecode } from '../signin/rate-store';
@@ -47,6 +48,8 @@ export type ClaimResult =
         | 'invalid_grant';
     };
 
+export type PlayClaimResult = ClaimResult | { outcome: 'budget_exhausted' };
+
 export type SettleInput = {
   environment: UtsEnvironment;
   codeHash: Uint8Array;
@@ -64,6 +67,13 @@ export type AppAttestKey = { publicKey: Uint8Array; signCount: number };
 
 export type AttestationStore = {
   claim(input: ClaimInput): Promise<ClaimResult>;
+  /**
+   * Claims a Play Integrity code exchange and reserves its decode budget in one transaction.
+   * When the claim is not `claimed`, no decode budget is touched. When the budget is spent (or a
+   * partial reservation raises SQLSTATE 22012), the transaction rolls the claim back and answers
+   * `budget_exhausted`.
+   */
+  claimPlayDecode(input: ClaimInput, clientIp?: string | null): Promise<PlayClaimResult>;
   settle(input: SettleInput): Promise<SettleOutcome>;
   /**
    * Reserves one Play Integrity decode of a claimed code exchange against its account's, its
@@ -104,9 +114,35 @@ export type AttestationAccess = {
 
 const ExemptRowSchema = z.object({ outcome: z.literal('exempt') });
 
+class PlayDecodeBudgetExhausted extends Error {
+  constructor() {
+    super('play decode budget exhausted');
+  }
+}
+
 export function identityStoreAttestations(store: IdentityStore): AttestationStore {
   return {
     claim: input => store.transaction(tx => claimCodeAttestation(tx, input)),
+    async claimPlayDecode(input, clientIp) {
+      try {
+        return await store.transaction(async tx => {
+          const claim = await claimCodeAttestation(tx, input);
+          if (claim.outcome !== 'claimed') return claim;
+          let reserved: boolean;
+          try {
+            reserved = await reservePlayDecode(tx, claim.accountId, clientIp, false);
+          } catch (error) {
+            if (statementFailure(error)?.sqlState !== '22012') throw error;
+            throw new PlayDecodeBudgetExhausted();
+          }
+          if (!reserved) throw new PlayDecodeBudgetExhausted();
+          return claim;
+        });
+      } catch (error) {
+        if (error instanceof PlayDecodeBudgetExhausted) return { outcome: 'budget_exhausted' };
+        throw error;
+      }
+    },
     settle: input => store.transaction(tx => settleCodeAttestation(tx, input)),
     reservePlayDecode: (accountId, clientIp) =>
       store.drizzle(db => reservePlayDecode(db, accountId, clientIp, true)),

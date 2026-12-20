@@ -174,6 +174,9 @@ export const exemptOnlyStore: AttestationAccess = work =>
     claim: async () => {
       throw new Error('unexpected attestation claim');
     },
+    claimPlayDecode: async () => {
+      throw new Error('unexpected attestation claimPlayDecode');
+    },
     settle: async () => {
       throw new Error('unexpected attestation settle');
     },

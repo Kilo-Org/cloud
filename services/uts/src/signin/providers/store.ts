@@ -678,7 +678,7 @@ export function identityStoreProviderSignIn(
     reserveExchangeAttempt: (state, binder, provider) =>
       store.drizzle(db => reserveExchangeAttempt(db, state, binder, provider)),
     consumeFlow: (state, binder, provider) =>
-      store.transaction(tx => consumeFlow(tx, state, binder, provider)),
+      store.drizzle(db => consumeFlow(db, state, binder, provider)),
     readRenewalSession: async tokenHash => {
       const sessionTarget =
         freshSso === null ? null : await store.drizzle(db => sessionAuthorityTarget(db, tokenHash));
@@ -844,9 +844,9 @@ export function identityStoreProviderSignIn(
       );
     },
     readEmailLink: linkHash => store.drizzle(db => readEmailLink(db, linkHash)),
-    beginSignUp: input => store.transaction(tx => beginSignUp(tx, input)),
+    beginSignUp: input => store.drizzle(db => beginSignUp(db, input)),
     readSignUp: (id, cookieHash) => store.drizzle(db => readSignUp(db, id, cookieHash)),
-    consumeSignUp: (id, cookieHash) => store.transaction(tx => consumeSignUp(tx, id, cookieHash)),
+    consumeSignUp: (id, cookieHash) => store.drizzle(db => consumeSignUp(db, id, cookieHash)),
     completeSignUp: async input => {
       const decision = await store.drizzle(db =>
         ssoRequiredForSignIn(db, freshSso, { kind: 'signup', id: input.id })

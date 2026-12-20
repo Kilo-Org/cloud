@@ -183,6 +183,47 @@ function verdictCacheStore(signal: AbortSignal, stop: AbortSignal): EnkryptVerdi
   };
 }
 
+type GuardrailRuntime = {
+  keepAlive(): Promise<void>;
+  recordUsage(): Promise<void>;
+  awaitVerdict(): Promise<EnkryptGuardrailVerdict>;
+  report(): Promise<EnkryptGuardrailReport | null>;
+  requestLogs(captureResponse?: boolean): Promise<EnkryptRequestLog[]>;
+};
+
+const SKIPPED_VERDICT: EnkryptGuardrailVerdict = { action: 'skip' };
+
+const SKIPPED_INPUT_GUARDRAIL: EnkryptInputGuardrail = Object.freeze({
+  awaitVerdict: async () => SKIPPED_VERDICT,
+  report: async () => null,
+  requestLogs: async () => [],
+});
+
+function failedGuardrailRuntime(error: unknown): GuardrailRuntime {
+  console.error('[enkrypt-guardrail] scan failed unexpectedly; request rejected', {
+    error: error instanceof Error ? error.message : String(error),
+  });
+  return {
+    keepAlive: () => Promise.resolve(),
+    recordUsage: () => Promise.resolve(),
+    async awaitVerdict() {
+      return { action: 'unavailable', reason: 'failed' };
+    },
+    async report() {
+      return {
+        settings: null,
+        verdict: 'unavailable',
+        unavailable_reason: 'failed',
+        added_latency_ms: null,
+        scans: [],
+      };
+    },
+    async requestLogs() {
+      return [];
+    },
+  };
+}
+
 /**
  * Starts the organization's input guardrail scans. A null scan (no organization, or the guardrail
  * is off) makes no Enkrypt call. Blocking detectors and log-only detectors are scanned separately,
@@ -209,211 +250,216 @@ function verdictCacheStore(signal: AbortSignal, stop: AbortSignal): EnkryptVerdi
  * `after()`.
  */
 export function startEnkryptInputGuardrail(
-  scan: Promise<EnkryptGuardrailRequest | null>,
+  scan: Promise<EnkryptGuardrailRequest | null> | null,
   signal: AbortSignal
 ): EnkryptInputGuardrail {
-  const requestLogs: Promise<EnkryptRequestLog>[] = [];
-  const captureResponse = Promise.withResolvers<boolean>();
-  const calls = countEnkryptCalls();
-  /** TTL renewals of the cached verdicts the scans found; nothing on the request path awaits them. */
-  const refreshes: Promise<void>[] = [];
-  let acquiredApiKey: string | undefined;
-  const prepared = scan.then(async resolved => {
-    if (!resolved) return null;
+  if (scan === null) return SKIPPED_INPUT_GUARDRAIL;
+
+  const activeRuntime = async (resolved: EnkryptGuardrailRequest): Promise<GuardrailRuntime> => {
     const limits = await getRuntimeEnkryptLimits();
     const deadline = AbortSignal.timeout(limits.timeout_ms);
     const stop = AbortSignal.any([signal, deadline]);
-    return {
-      ...splitScan(resolved),
-      limits,
-      deadline,
-      stop,
-      store: verdictCacheStore(signal, stop),
-    };
-  });
-  const runScan = async (
-    resolved: EnkryptGuardrailRequest | null,
-    context: NonNullable<Awaited<typeof prepared>>,
-    writes: CacheWrites
-  ): Promise<EnkryptCachedScanResult[]> => {
-    if (!resolved) return [];
-    const { limits, deadline, stop, store } = context;
-    // With a previously acquired key the scan planner can still report calls the deadline
-    // prevented, without another key read or an outbound scan.
-    const key =
-      deadline.aborted && !signal.aborted && acquiredApiKey !== undefined
-        ? { kind: 'ready' as const, value: acquiredApiKey }
-        : await readEnkryptApiKey(stop);
-    if (key.kind === 'failed') throw new Error('key_read_failed');
-    const { parts, config } = resolved;
-    if (
-      key.kind === 'aborted' &&
-      config.status === 'ready' &&
-      (parts.conversation.length > 0 || parts.system.length > 0 || parts.tools.length > 0)
-    ) {
-      const fields = { error: signal.aborted ? 'client_aborted' : 'key_read_timeout' };
-      if (signal.aborted) console.debug('[enkrypt-guardrail] input key read interrupted', fields);
-      else warnExceptInTest('[enkrypt-guardrail] input key read interrupted', fields);
-      return [
-        {
-          verdict:
-            config.blockingDetectors.length === 0
-              ? { action: 'allow' }
-              : { action: 'unavailable', reason: 'failed' },
-          usageRecords: [],
-          report: null,
-          cacheEntries: [],
+    const { blocking, logOnly } = splitScan(resolved);
+    const store = verdictCacheStore(signal, stop);
+    const requestLogs: Promise<EnkryptRequestLog>[] = [];
+    const captureResponse = Promise.withResolvers<boolean>();
+    const calls = countEnkryptCalls();
+    /** TTL renewals of the cached verdicts the scans found; nothing on the request path awaits them. */
+    const refreshes: Promise<void>[] = [];
+    let acquiredApiKey: string | undefined;
+    const runScan = async (
+      request: EnkryptGuardrailRequest | null,
+      writes: CacheWrites
+    ): Promise<EnkryptCachedScanResult[]> => {
+      if (!request) return [];
+      // With a previously acquired key the scan planner can still report calls the deadline
+      // prevented, without another key read or an outbound scan.
+      const key =
+        deadline.aborted && !signal.aborted && acquiredApiKey !== undefined
+          ? { kind: 'ready' as const, value: acquiredApiKey }
+          : await readEnkryptApiKey(stop);
+      if (key.kind === 'failed') throw new Error('key_read_failed');
+      const { parts, config } = request;
+      if (
+        key.kind === 'aborted' &&
+        config.status === 'ready' &&
+        (parts.conversation.length > 0 || parts.system.length > 0 || parts.tools.length > 0)
+      ) {
+        const fields = { error: signal.aborted ? 'client_aborted' : 'key_read_timeout' };
+        if (signal.aborted) console.debug('[enkrypt-guardrail] input key read interrupted', fields);
+        else warnExceptInTest('[enkrypt-guardrail] input key read interrupted', fields);
+        return [
+          {
+            verdict:
+              config.blockingDetectors.length === 0
+                ? { action: 'allow' }
+                : { action: 'unavailable', reason: 'failed' },
+            usageRecords: [],
+            report: null,
+            cacheEntries: [],
+          },
+        ];
+      }
+      const apiKey = key.kind === 'ready' ? key.value : undefined;
+      if (apiKey !== undefined) acquiredApiKey = apiKey;
+      return scanRequestWithVerdictCache(request, {
+        apiKey,
+        fetch: calls.fetch,
+        timeoutMs: limits.timeout_ms,
+        deadline,
+        signal,
+        maxScanCharacters: limits.max_scan_characters,
+        admitCall: () => enkryptCallRateLimiter.tryAcquire(limits.calls_per_minute),
+        store,
+        onCacheEntry: entry => writes.set(entry, rememberRequestVerdict(entry, store)),
+        onCacheHits: keys => refreshes.push(refreshRequestVerdicts(keys, store)),
+        requestLog: {
+          guardrail: 'input',
+          capture: entry => requestLogs.push(entry),
+          captureResponse: captureResponse.promise,
         },
-      ];
-    }
-    const apiKey = key.kind === 'ready' ? key.value : undefined;
-    if (apiKey !== undefined) acquiredApiKey = apiKey;
-    return scanRequestWithVerdictCache(resolved, {
-      apiKey,
-      fetch: calls.fetch,
-      timeoutMs: limits.timeout_ms,
-      deadline,
-      signal,
-      maxScanCharacters: limits.max_scan_characters,
-      admitCall: () => enkryptCallRateLimiter.tryAcquire(limits.calls_per_minute),
-      store,
-      onCacheEntry: entry => writes.set(entry, rememberRequestVerdict(entry, store)),
-      onCacheHits: keys => refreshes.push(refreshRequestVerdicts(keys, store)),
-      requestLog: {
-        guardrail: 'input',
-        capture: entry => requestLogs.push(entry),
-        captureResponse: captureResponse.promise,
-      },
-    });
-  };
-  const blockingWrites: CacheWrites = new Map();
-  const logOnlyWrites: CacheWrites = new Map();
-  const blockingResults = prepared
-    .then(context => (context ? runScan(context.blocking, context, blockingWrites) : []))
-    .catch((error: unknown): EnkryptCachedScanResult[] => {
-      console.error('[enkrypt-guardrail] scan failed unexpectedly; request rejected', {
-        error: error instanceof Error ? error.message : String(error),
       });
-      return [
-        {
-          verdict: { action: 'unavailable', reason: 'failed' },
-          usageRecords: [],
-          report: null,
-          cacheEntries: [],
-        },
-      ];
-    });
-  const logOnlyResults = prepared
-    .then(
-      async context => {
-        await blockingResults;
-        return context ? runScan(context.logOnly, context, logOnlyWrites) : [];
-      },
-      // The blocking result already logs and rejects a request whose scan could not be prepared.
-      () => []
-    )
-    .catch((error: unknown): EnkryptCachedScanResult[] => {
+    };
+    const blockingWrites: CacheWrites = new Map();
+    const logOnlyWrites: CacheWrites = new Map();
+    const blockingResults = runScan(blocking, blockingWrites).catch(
+      (error: unknown): EnkryptCachedScanResult[] => {
+        console.error('[enkrypt-guardrail] scan failed unexpectedly; request rejected', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return [
+          {
+            verdict: { action: 'unavailable', reason: 'failed' },
+            usageRecords: [],
+            report: null,
+            cacheEntries: [],
+          },
+        ];
+      }
+    );
+    const logOnlyResults = (async (): Promise<EnkryptCachedScanResult[]> => {
+      await blockingResults;
+      return runScan(logOnly, logOnlyWrites);
+    })().catch((error: unknown): EnkryptCachedScanResult[] => {
       console.error('[enkrypt-guardrail] log-only scan failed unexpectedly', {
         error: error instanceof Error ? error.message : String(error),
       });
       return [];
     });
-  /**
-   * The outcome of each result's cache writes, which started as each call finished. Settles once
-   * every write started, also when the scan threw after some had, so `after()` keeps them alive.
-   */
-  const resultWrites = async (
-    results: Promise<EnkryptCachedScanResult[]>,
-    writes: CacheWrites
-  ): Promise<VerdictCacheWrite[]> => {
-    const each = await results;
-    await Promise.all(writes.values());
-    return Promise.all(
-      each.map(async ({ cacheEntries }) =>
-        combinedWrite(
-          await Promise.all(cacheEntries.map(async entry => (await writes.get(entry)) ?? 'skipped'))
+    /**
+     * The outcome of each result's cache writes, which started as each call finished. Settles once
+     * every write started, also when the scan threw after some had, so `after()` keeps them alive.
+     */
+    const resultWrites = async (
+      results: Promise<EnkryptCachedScanResult[]>,
+      writes: CacheWrites
+    ): Promise<VerdictCacheWrite[]> => {
+      const each = await results;
+      await Promise.all(writes.values());
+      return Promise.all(
+        each.map(async ({ cacheEntries }) =>
+          combinedWrite(
+            await Promise.all(
+              cacheEntries.map(async entry => (await writes.get(entry)) ?? 'skipped')
+            )
+          )
         )
-      )
-    );
-  };
-  const cacheWrites = [
-    resultWrites(blockingResults, blockingWrites),
-    resultWrites(logOnlyResults, logOnlyWrites),
-  ];
-  for (const cacheWrite of cacheWrites) after(cacheWrite);
-  after(async () => {
-    await Promise.all([blockingResults, logOnlyResults]);
-    await Promise.all(refreshes);
-  });
-  let waitStartedAt: number | null = null;
-  let addedLatencyMs: number | null = null;
-  const logOnlyFinishedAt = logOnlyResults.then(() => performance.now());
-  /**
-   * The wait the guardrail added. A guardrail that only logs adds none, so this is its log-only
-   * scan time: from when the request awaited the verdict until the log-only scan finished. Settles
-   * once every scan has.
-   */
-  const latencyMs = async (): Promise<number | null> => {
-    const [context, finishedAt] = await Promise.all([
-      prepared.catch(() => null),
-      logOnlyFinishedAt,
-      blockingResults,
-    ]);
-    return context && !context.blocking && context.logOnly && waitStartedAt !== null
-      ? Math.max(0, Math.round(finishedAt - waitStartedAt))
-      : addedLatencyMs;
-  };
-  // The call counts are written as each call starts; this keeps the function alive until they are.
-  after(Promise.all([blockingResults, logOnlyResults]).then(calls.written, calls.written));
-  after(async () => {
-    const results = (await Promise.all([blockingResults, logOnlyResults])).flat();
-    await recordEnkryptUsageRecords(results.flatMap(result => result.usageRecords));
-  });
-  return {
-    async requestLogs(shouldCaptureResponse = true) {
-      captureResponse.resolve(shouldCaptureResponse);
-      await Promise.all([blockingResults, logOnlyResults]);
-      return Promise.all(requestLogs);
-    },
-    async awaitVerdict() {
-      const startedAt = performance.now();
-      waitStartedAt = startedAt;
-      const verdict = mostSevereVerdict((await blockingResults).map(result => result.verdict));
-      if (verdict.action === 'block') await cacheWrites[0];
-      addedLatencyMs = Math.round(performance.now() - startedAt);
-      return verdict;
-    },
-    async report() {
-      const [request, blocking, logOnly, [blockingWrites, logOnlyWrites], latency, limits] =
-        await Promise.all([
-          scan.catch(() => null),
+      );
+    };
+    const cacheWrites = [
+      resultWrites(blockingResults, blockingWrites),
+      resultWrites(logOnlyResults, logOnlyWrites),
+    ];
+    let waitStartedAt: number | null = null;
+    let addedLatencyMs: number | null = null;
+    const logOnlyFinishedAt = logOnlyResults.then(() => performance.now());
+    /**
+     * The wait the guardrail added. A guardrail that only logs adds none, so this is its log-only
+     * scan time: from when the request awaited the verdict until the log-only scan finished.
+     * Settles once every scan has.
+     */
+    const latencyMs = async (): Promise<number | null> => {
+      const finishedAt = await logOnlyFinishedAt;
+      await blockingResults;
+      return !blocking && logOnly && waitStartedAt !== null
+        ? Math.max(0, Math.round(finishedAt - waitStartedAt))
+        : addedLatencyMs;
+    };
+    return {
+      async keepAlive() {
+        await Promise.all([blockingResults, logOnlyResults]);
+        await Promise.all([...cacheWrites, ...refreshes, calls.written()]);
+      },
+      async recordUsage() {
+        const results = (await Promise.all([blockingResults, logOnlyResults])).flat();
+        await recordEnkryptUsageRecords(results.flatMap(result => result.usageRecords));
+      },
+      async requestLogs(shouldCaptureResponse = true) {
+        captureResponse.resolve(shouldCaptureResponse);
+        await Promise.all([blockingResults, logOnlyResults]);
+        return Promise.all(requestLogs);
+      },
+      async awaitVerdict() {
+        const startedAt = performance.now();
+        waitStartedAt = startedAt;
+        const verdict = mostSevereVerdict((await blockingResults).map(result => result.verdict));
+        if (verdict.action === 'block') await cacheWrites[0];
+        addedLatencyMs = Math.round(performance.now() - startedAt);
+        return verdict;
+      },
+      async report() {
+        const [
+          blockingResult,
+          logOnlyResult,
+          [blockingWriteResults, logOnlyWriteResults],
+          latency,
+        ] = await Promise.all([
           blockingResults,
           logOnlyResults,
           Promise.all(cacheWrites),
           latencyMs(),
-          prepared.then(
-            context => context?.limits ?? null,
-            () => null
-          ),
         ]);
-      const verdict = mostSevereVerdict(blocking.map(result => result.verdict));
-      const scanReports = (results: EnkryptCachedScanResult[], writes: VerdictCacheWrite[]) =>
-        results.flatMap(({ report }, index) =>
-          report ? [{ ...report, verdict_cache_write: writes[index] ?? 'skipped' }] : []
-        );
-      const scans = [
-        ...scanReports(blocking, blockingWrites),
-        ...scanReports(logOnly, logOnlyWrites),
-      ];
-      if (!request && verdict.action === 'skip') return null;
-      return {
-        settings: request && guardrailSettings(request.config),
-        verdict: verdict.action,
-        unavailable_reason: verdict.action === 'unavailable' ? verdict.reason : null,
-        added_latency_ms: latency,
-        ...(limits ? { deadline_ms: limits.timeout_ms } : {}),
-        scans,
-      };
+        const verdict = mostSevereVerdict(blockingResult.map(result => result.verdict));
+        const scanReports = (results: EnkryptCachedScanResult[], writes: VerdictCacheWrite[]) =>
+          results.flatMap(({ report }, index) =>
+            report ? [{ ...report, verdict_cache_write: writes[index] ?? 'skipped' }] : []
+          );
+        const scans = [
+          ...scanReports(blockingResult, blockingWriteResults),
+          ...scanReports(logOnlyResult, logOnlyWriteResults),
+        ];
+        return {
+          settings: guardrailSettings(resolved.config),
+          verdict: verdict.action,
+          unavailable_reason: verdict.action === 'unavailable' ? verdict.reason : null,
+          added_latency_ms: latency,
+          deadline_ms: limits.timeout_ms,
+          scans,
+        };
+      },
+    };
+  };
+
+  const runtime = scan
+    .then(resolved => (resolved ? activeRuntime(resolved) : null))
+    .catch((error: unknown) => failedGuardrailRuntime(error));
+
+  // Keep active scans, cache writes, refreshes, and call counts alive without allocating any
+  // per-request state when the scan resolves to null.
+  after(runtime.then(started => started?.keepAlive()));
+  after(runtime.then(started => started?.recordUsage()));
+  return {
+    async requestLogs(shouldCaptureResponse = true) {
+      const started = await runtime;
+      return started ? started.requestLogs(shouldCaptureResponse) : [];
+    },
+    async awaitVerdict() {
+      const started = await runtime;
+      return started ? started.awaitVerdict() : SKIPPED_VERDICT;
+    },
+    async report() {
+      const started = await runtime;
+      return started ? started.report() : null;
     },
   };
 }

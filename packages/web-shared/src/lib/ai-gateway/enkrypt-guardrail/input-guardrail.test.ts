@@ -1107,17 +1107,43 @@ describe('startEnkryptInputGuardrail', () => {
     });
   });
 
+  it('returns a shared no-op guardrail without registering after() work for a null scan', async () => {
+    const guardrail = startEnkryptInputGuardrail(null, signal);
+
+    expect(guardrail).toBe(startEnkryptInputGuardrail(null, signal));
+    expect(mockedAfter).not.toHaveBeenCalled();
+    expect(await guardrail.awaitVerdict()).toEqual({ action: 'skip' });
+    expect(await guardrail.report()).toBeNull();
+    expect(await guardrail.requestLogs()).toEqual([]);
+    expect(mockedScanRequest).not.toHaveBeenCalled();
+    expect(mockedRecordUsage).not.toHaveBeenCalled();
+  });
+
   it('skips the scan and records nothing without a guardrail', async () => {
     const guardrail = startEnkryptInputGuardrail(Promise.resolve(null), signal);
 
+    expect(mockedAfter.mock.calls.length).toBeLessThanOrEqual(2);
     expect(await guardrail.awaitVerdict()).toEqual({ action: 'skip' });
     await runAfterTasks();
 
+    expect(mockedAfter.mock.calls.length).toBeLessThanOrEqual(2);
     expect(mockedScanRequest).not.toHaveBeenCalled();
     expect(mockedRecordUsage).not.toHaveBeenCalled();
     expect(mockedRedisMget).not.toHaveBeenCalled();
     expect(mockedRedisSet).not.toHaveBeenCalled();
     expect(await guardrail.report()).toBeNull();
+  });
+
+  it('does not measure latency or record after() work for a null scan promise', async () => {
+    const now = jest.spyOn(performance, 'now');
+
+    const guardrail = startEnkryptInputGuardrail(Promise.resolve(null), signal);
+
+    expect(await guardrail.awaitVerdict()).toEqual({ action: 'skip' });
+    expect(await guardrail.report()).toBeNull();
+    expect(await guardrail.requestLogs()).toEqual([]);
+    await runAfterTasks();
+    expect(now).not.toHaveBeenCalled();
   });
 
   describe('with tools, system, and conversation parts', () => {

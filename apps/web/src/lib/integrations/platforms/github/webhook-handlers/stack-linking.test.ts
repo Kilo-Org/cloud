@@ -1,4 +1,4 @@
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { Client, db } from '@kilocode/web-shared/lib/drizzle';
 import {
   cli_sessions_v2,
   cloud_agent_worktrees,
@@ -49,6 +49,7 @@ type SessionSeed = {
   branch: string;
   headRef?: string | null;
   verified?: boolean;
+  updatedAt?: string;
 };
 
 type WorktreeSeed = {
@@ -213,6 +214,7 @@ describe('linkStackedPullRequestsFromWebhook', () => {
       pr_head_ref: seed.headRef === undefined ? seed.branch : seed.headRef,
       pr_head_sha: null,
       pr_link_verified_at: seed.verified === false ? null : '2026-10-01T00:00:00.000Z',
+      ...(seed.updatedAt === undefined ? {} : { updated_at: seed.updatedAt }),
     });
   }
 
@@ -232,6 +234,19 @@ describe('linkStackedPullRequestsFromWebhook', () => {
       stack_position: seed.stackPosition ?? null,
       stack_size: seed.stackSize ?? null,
     });
+  }
+
+  async function measureQueryCount<T>(
+    action: () => Promise<T>
+  ): Promise<{ result: T; queryCount: number }> {
+    const querySpy = jest.spyOn(Client.prototype, 'query');
+    try {
+      querySpy.mockClear();
+      const result = await action();
+      return { result, queryCount: querySpy.mock.calls.length };
+    } finally {
+      querySpy.mockRestore();
+    }
   }
 
   async function readCache(prNumber: number) {
@@ -964,5 +979,269 @@ describe('linkStackedPullRequestsFromWebhook', () => {
     expect(mockLogExceptInTest.mock.calls).toEqual([
       ['stack link: failed', { repo: GIT_URL, pr_number: 2202, error: 'Bad credentials' }],
     ]);
+  });
+
+  it('keeps database reads constant across eligible children and parent sessions', async () => {
+    const parentWorktree = unique('wt-parent-query');
+    await seedWorktree({ worktreeId: parentWorktree, userId: OWNER.userId });
+    for (let index = 0; index < 6; index += 1) {
+      const prNumber = 3001 + index;
+      const branch = `feature/parent-${index}`;
+      await seedSession({
+        sessionId: unique(`ses-parent-${index}`),
+        worktreeId: parentWorktree,
+        userId: OWNER.userId,
+        prNumber,
+        branch,
+      });
+      await seedCache({ userId: OWNER.userId, prNumber, branch });
+    }
+
+    async function seedMismatchedChild(index: number): Promise<void> {
+      const childWorktree = unique(`wt-child-query-${index}`);
+      await seedWorktree({
+        worktreeId: childWorktree,
+        userId: OWNER.userId,
+        parentWorktreeId: parentWorktree,
+        baseBranch: `feature/child-${index}`,
+      });
+      const prNumber = 3100 + index;
+      const branch = `feature/child-${index}`;
+      await seedSession({
+        sessionId: unique(`ses-child-query-${index}`),
+        worktreeId: childWorktree,
+        userId: OWNER.userId,
+        prNumber,
+        branch,
+      });
+      await seedCache({
+        userId: OWNER.userId,
+        prNumber,
+        branch,
+        baseRef: 'feature/does-not-match',
+      });
+    }
+
+    const { fetchImpl, calls } = fetchSequence([]);
+    const payload = makePayload({
+      prNumber: 3001,
+      headRef: 'feature/parent-0',
+      baseRef: 'main',
+    });
+    const link = () =>
+      linkStackedPullRequestsFromWebhook({
+        payload,
+        owner: OWNER,
+        installationId: '98765',
+        appType: 'standard',
+        fetchImpl,
+        sleep: async () => {},
+      });
+
+    await seedMismatchedChild(0);
+    const oneChild = await measureQueryCount(link);
+
+    for (let index = 1; index < 5; index += 1) {
+      await seedMismatchedChild(index);
+    }
+    const fiveChildren = await measureQueryCount(link);
+
+    expect(calls).toHaveLength(0);
+    expect(fiveChildren.queryCount).toBe(oneChild.queryCount);
+    expect(fiveChildren.queryCount).toBeLessThanOrEqual(8);
+  });
+
+  it('refreshes the parent cache after linking before linking its child', async () => {
+    const grandparentWorktree = unique('wt-grandparent');
+    const parentWorktree = unique('wt-parent-fresh');
+    const childWorktree = unique('wt-child-fresh');
+    await seedWorktree({ worktreeId: grandparentWorktree, userId: OWNER.userId });
+    await seedWorktree({
+      worktreeId: parentWorktree,
+      userId: OWNER.userId,
+      parentWorktreeId: grandparentWorktree,
+      baseBranch: 'feature/grandparent',
+    });
+    await seedWorktree({
+      worktreeId: childWorktree,
+      userId: OWNER.userId,
+      parentWorktreeId: parentWorktree,
+      baseBranch: 'feature/parent',
+    });
+    await seedSession({
+      sessionId: unique('ses-grandparent'),
+      worktreeId: grandparentWorktree,
+      userId: OWNER.userId,
+      prNumber: 3151,
+      branch: 'feature/grandparent',
+    });
+    await seedSession({
+      sessionId: unique('ses-parent-fresh'),
+      worktreeId: parentWorktree,
+      userId: OWNER.userId,
+      prNumber: 3152,
+      branch: 'feature/parent',
+    });
+    await seedSession({
+      sessionId: unique('ses-child-fresh'),
+      worktreeId: childWorktree,
+      userId: OWNER.userId,
+      prNumber: 3153,
+      branch: 'feature/child',
+    });
+    await seedCache({
+      userId: OWNER.userId,
+      prNumber: 3151,
+      branch: 'feature/grandparent',
+    });
+    await seedCache({
+      userId: OWNER.userId,
+      prNumber: 3152,
+      branch: 'feature/parent',
+      baseRef: 'feature/grandparent',
+    });
+    await seedCache({
+      userId: OWNER.userId,
+      prNumber: 3153,
+      branch: 'feature/child',
+      baseRef: 'feature/parent',
+    });
+
+    const { fetchImpl, calls } = fetchSequence([
+      stackResponse({
+        number: 77,
+        pullRequests: [{ number: 3151 }, { number: 3152 }],
+      }),
+      stackResponse({
+        number: 77,
+        pullRequests: [{ number: 3151 }, { number: 3152 }],
+      }),
+      stackResponse({
+        number: 77,
+        pullRequests: [{ number: 3151 }, { number: 3152 }, { number: 3153 }],
+      }),
+    ]);
+
+    await linkStackedPullRequestsFromWebhook({
+      payload: makePayload({
+        prNumber: 3152,
+        headRef: 'feature/parent',
+        baseRef: 'feature/grandparent',
+      }),
+      owner: OWNER,
+      installationId: '98765',
+      appType: 'standard',
+      fetchImpl,
+      sleep: async () => {},
+    });
+
+    expect(calls.map(call => `${call.init.method} ${call.url}`)).toEqual([
+      `POST https://api.github.com/repos/${REPO}/stacks`,
+      `GET https://api.github.com/repos/${REPO}/stacks/77`,
+      `POST https://api.github.com/repos/${REPO}/stacks/77/add`,
+    ]);
+    expect(JSON.parse(String(calls[2].init.body))).toEqual({ pull_requests: [3153] });
+    expect(await readCache(3153)).toMatchObject({
+      stack_number: 77,
+      stack_position: 3,
+      stack_size: 3,
+    });
+  });
+
+  it('keeps the newest eight verified sessions per worktree when batching', async () => {
+    const rootWorktree = unique('wt-root-cap');
+    const busyChildWorktree = unique('wt-child-busy');
+    const sparseChildWorktree = unique('wt-child-sparse');
+    await seedWorktree({ worktreeId: rootWorktree, userId: OWNER.userId });
+    await seedWorktree({
+      worktreeId: busyChildWorktree,
+      userId: OWNER.userId,
+      parentWorktreeId: rootWorktree,
+      baseBranch: 'feature/busy',
+    });
+    await seedWorktree({
+      worktreeId: sparseChildWorktree,
+      userId: OWNER.userId,
+      parentWorktreeId: rootWorktree,
+      baseBranch: 'feature/sparse',
+    });
+
+    // The sparse child's session is older than all of the busy child's sessions,
+    // so a single global LIMIT 8 would crowd it out of the batch.
+    await seedSession({
+      sessionId: unique('ses-sparse'),
+      worktreeId: sparseChildWorktree,
+      userId: OWNER.userId,
+      prNumber: 3300,
+      branch: 'feature/sparse',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    });
+    await seedCache({
+      userId: OWNER.userId,
+      prNumber: 3300,
+      branch: 'feature/sparse',
+      baseRef: 'feature/root',
+    });
+    for (let index = 0; index < 9; index += 1) {
+      const prNumber = 3210 + index;
+      const branch = `feature/busy-${index}`;
+      await seedSession({
+        sessionId: unique(`ses-busy-${index}`),
+        worktreeId: busyChildWorktree,
+        userId: OWNER.userId,
+        prNumber,
+        branch,
+        updatedAt: `2026-02-01T00:00:0${index}.000Z`,
+      });
+      await seedCache({
+        userId: OWNER.userId,
+        prNumber,
+        branch,
+        baseRef: 'feature/does-not-match',
+      });
+    }
+    await seedSession({
+      sessionId: unique('ses-root-cap'),
+      worktreeId: rootWorktree,
+      userId: OWNER.userId,
+      prNumber: 3200,
+      branch: 'feature/root',
+      updatedAt: '2026-03-01T00:00:00.000Z',
+    });
+    await seedCache({
+      userId: OWNER.userId,
+      prNumber: 3200,
+      branch: 'feature/root',
+    });
+
+    const { fetchImpl, calls } = fetchSequence([
+      stackResponse({
+        number: 88,
+        pullRequests: [{ number: 3200 }, { number: 3300 }],
+      }),
+    ]);
+
+    await linkStackedPullRequestsFromWebhook({
+      payload: makePayload({
+        prNumber: 3200,
+        headRef: 'feature/root',
+        baseRef: 'main',
+      }),
+      owner: OWNER,
+      installationId: '98765',
+      appType: 'standard',
+      fetchImpl,
+      sleep: async () => {},
+    });
+
+    expect(calls).toHaveLength(1);
+    expect(JSON.parse(String(calls[0].init.body))).toEqual({
+      pull_requests: [3200, 3300],
+    });
+    expect(await readCache(3300)).toMatchObject({
+      stack_number: 88,
+      stack_position: 2,
+      stack_size: 2,
+    });
   });
 });

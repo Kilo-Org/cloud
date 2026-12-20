@@ -40,17 +40,31 @@ const state = vi.hoisted(() => ({
   existingRows: [] as Record<string, unknown>[],
   active: true,
   revoked: false,
-  binding: null as { accountId: string; orgId: string | null } | null,
+  binding: null as {
+    accountId: string;
+    orgId: string | null;
+    ssoConnectionId?: string | null;
+  } | null,
   bindingCalls: [] as string[][],
   bindingImpl: null as
     | ((
         ids: readonly string[]
-      ) => Promise<Map<string, { accountId: string; orgId: string | null }>>)
+      ) => Promise<
+        Map<string, { accountId: string; orgId: string | null; ssoConnectionId?: string | null }>
+      >)
     | null,
   orgAuthority: null as unknown,
   resolveCalls: [] as { accountId: string; orgId: string | null }[],
   resolveImpl: null as ((accountId: string, orgId: string | null) => Promise<unknown>) | null,
+  ssoAuthority: null as unknown,
+  ssoCalls: [] as string[],
+  ssoImpl: null as ((connectionId: string) => Promise<unknown>) | null,
   botSource: null as Record<string, unknown> | null,
+  botSourceCalls: [] as { authority: unknown; sessionSso: unknown }[],
+  liveLease: null as Record<string, unknown> | null,
+  liveCalls: [] as { authority: unknown; purpose: unknown; sessionSso: unknown }[],
+  events: [] as string[],
+  activeTransactions: 0,
   automationPurpose: null as string | null,
   audit: [] as Record<string, unknown>[],
   verified: null as unknown,
@@ -134,7 +148,15 @@ vi.mock('../../src/db/client', async importOriginal => {
     ) => {
       const store = {
         drizzle: async <Result>(fn: (db: unknown) => Promise<Result>) => fn({}),
-        transaction: async <Result>(fn: (db: unknown) => Promise<Result>) => fn(tx),
+        transaction: async <Result>(fn: (db: unknown) => Promise<Result>) => {
+          state.events.push('transaction');
+          state.activeTransactions++;
+          try {
+            return await fn(tx);
+          } finally {
+            state.activeTransactions--;
+          }
+        },
       };
       return work(store);
     },
@@ -146,7 +168,10 @@ vi.mock('../../src/sso-authority/prefetch', () => ({
   workflowGrantBindings: async (_db: unknown, ids: readonly string[]) => {
     state.bindingCalls.push([...ids]);
     if (state.bindingImpl !== null) return state.bindingImpl(ids);
-    const bindings = new Map<string, { accountId: string; orgId: string | null }>();
+    const bindings = new Map<
+      string,
+      { accountId: string; orgId: string | null; ssoConnectionId?: string | null }
+    >();
     if (state.binding !== null) {
       for (const id of ids) bindings.set(id.toLowerCase(), state.binding);
     }
@@ -161,12 +186,59 @@ vi.mock('../../src/sso-authority/ports', async importOriginal => ({
     state.resolveCalls.push({ accountId, orgId });
     return state.resolveImpl === null ? state.orgAuthority : state.resolveImpl(accountId, orgId);
   },
+  ssoAuthorityForConnection: async (_sso: unknown, connectionId: string) => {
+    state.ssoCalls.push(connectionId);
+    state.events.push('sso');
+    return state.ssoImpl === null ? state.ssoAuthority : state.ssoImpl(connectionId);
+  },
 }));
 
-vi.mock('../../src/exchange/bot-runtime-authority', async importOriginal => ({
-  ...(await importOriginal<typeof BotAuthorityModule>()),
-  botRuntimeSource: async () => state.botSource,
-}));
+vi.mock('../../src/exchange/bot-runtime-authority', async importOriginal => {
+  const actual = await importOriginal<typeof BotAuthorityModule>();
+  return {
+    ...actual,
+    botRuntimeSource: async (
+      _tx: unknown,
+      _environment: string,
+      _grantId: string,
+      launchScope: string,
+      authority: unknown,
+      sessionSso: unknown
+    ) => {
+      state.botSourceCalls.push({ authority, sessionSso });
+      if (state.botSource === null) return null;
+      return actual.authorizeBotRuntimeAuthority(
+        authority as never,
+        launchScope,
+        state.botSource as never,
+        sessionSso as never
+      );
+    },
+    liveBotRuntimeLease: async (
+      _tx: unknown,
+      _environment: string,
+      _id: string,
+      authority: unknown,
+      purpose: string | undefined,
+      sessionSso: unknown
+    ) => {
+      state.liveCalls.push({ authority, purpose, sessionSso });
+      const row = state.liveLease;
+      if (row === null) return null;
+      if (
+        !actual.authorizeBotRuntimeAuthority(
+          authority as never,
+          row.scope as string,
+          row as never,
+          sessionSso as never
+        )
+      )
+        return null;
+      if (purpose !== undefined && row.purpose !== purpose) return null;
+      return { ...row };
+    },
+  };
+});
 
 vi.mock('../../src/exchange/automation-runtime-authority', async importOriginal => ({
   ...(await importOriginal<typeof AutomationAuthorityModule>()),
@@ -185,9 +257,24 @@ vi.mock('../../src/exchange/endpoint', () => ({
 }));
 
 const context = { waitUntil: () => undefined };
-const environment = 'development';
+const environment = 'development' as const;
 const issuer = 'https://uts.example.test';
 const pepper = { generation: 7, tag: new Uint8Array(32).fill(3) };
+const WORKOS_ORG = 'workos-org-1';
+const BOT_SCOPE = 'cloud-agent-next:slack.session.launch';
+
+function connectionAuthority(connectionIds: string[]) {
+  return {
+    kind: 'ok' as const,
+    appOrganizationId: randomUUID(),
+    orgName: 'Org',
+    workosOrganizationId: WORKOS_ORG,
+    workosConnectionIds: connectionIds,
+    workosConnectionId: connectionIds[0] ?? null,
+    verifiedDomains: [],
+    enforcement: 'optional' as const,
+  };
+}
 
 beforeEach(() => {
   state.queries.length = 0;
@@ -201,7 +288,15 @@ beforeEach(() => {
   state.orgAuthority = null;
   state.resolveCalls.length = 0;
   state.resolveImpl = null;
+  state.ssoAuthority = null;
+  state.ssoCalls.length = 0;
+  state.ssoImpl = null;
   state.botSource = null;
+  state.botSourceCalls.length = 0;
+  state.liveLease = null;
+  state.liveCalls.length = 0;
+  state.events.length = 0;
+  state.activeTransactions = 0;
   state.automationPurpose = null;
   state.audit.length = 0;
   state.verified = null;
@@ -227,6 +322,8 @@ describe('botRuntimeDelegations.register', () => {
       organizationId: null,
       purpose: BOT_LAUNCH_PURPOSES['cloud-agent-next:slack.session.launch'],
       target,
+      ssoConnectionId: null,
+      ssoOrganizationId: null,
     };
     state.existingRows = [{ id, launchIssuedAt: issuedAt.toISOString() }];
 
@@ -324,6 +421,260 @@ describe('botRuntimeDelegations.register', () => {
     expect(result).toEqual({ status: 'invalid_grant' });
     expect(state.queries).toEqual([]);
     expect(state.audit).toEqual([]);
+  });
+});
+
+describe('botRuntimeDelegations original connection liveness', () => {
+  function store() {
+    return botRuntimeDelegations(
+      'postgres://unused',
+      context,
+      {} as Parameters<typeof botRuntimeDelegations>[2]
+    );
+  }
+  function linkOf(grantId: string, subject: string, target: string) {
+    return BotRuntimeLinkSchema.parse({
+      grantId,
+      subject,
+      organizationId: null,
+      purpose: 'slack-bot',
+      target,
+    });
+  }
+  function sourceOf(subject: string, target: string, connectionId: string | null) {
+    return {
+      subject,
+      organizationId: null,
+      purpose: BOT_LAUNCH_PURPOSES[BOT_SCOPE],
+      target,
+      ssoConnectionId: connectionId,
+      ssoOrganizationId: connectionId === null ? null : WORKOS_ORG,
+    };
+  }
+  function leaseOf(
+    id: string,
+    grantId: string,
+    subject: string,
+    target: string,
+    connectionId: string | null,
+    issuedAt: Date
+  ) {
+    return {
+      ...sourceOf(subject, target, connectionId),
+      grantId,
+      scope: BOT_SCOPE,
+      issuedAt: issuedAt.toISOString(),
+      deadline: new Date(issuedAt.getTime() + 300_000).toISOString(),
+      pepperGeneration: pepper.generation,
+      id,
+    };
+  }
+  function registerArgs(
+    id: string,
+    grantId: string,
+    subject: string,
+    target: string,
+    issuedAt: Date
+  ) {
+    return {
+      environment,
+      id,
+      link: linkOf(grantId, subject, target),
+      scope: BOT_SCOPE,
+      issuedAt,
+      kid: 'launch-kid',
+      deadline: new Date(issuedAt.getTime() + 300_000),
+      pepper,
+      tokenIssuedAt: issuedAt,
+    };
+  }
+
+  it('prefetches a live original WorkOS connection authority before the register transaction', async () => {
+    const issuedAt = new Date(1_800_000_000_000);
+    const id = randomUUID();
+    const grantId = randomUUID();
+    const subject = 'account-1';
+    const target = `installation:${randomUUID()}`;
+    const authority = connectionAuthority(['conn-1']);
+    state.binding = { accountId: subject, orgId: null, ssoConnectionId: 'conn-1' };
+    state.ssoAuthority = authority;
+    state.botSource = sourceOf(subject, target, 'conn-1');
+    state.existingRows = [{ id, launchIssuedAt: issuedAt.toISOString() }];
+
+    const result = await store().register(registerArgs(id, grantId, subject, target, issuedAt));
+
+    expect(result).toMatchObject({
+      status: 'registered',
+      issued: { outcome: 'issued', grant_id: grantId },
+    });
+    expect(state.ssoCalls).toEqual(['conn-1']);
+    expect(state.botSourceCalls).toEqual([{ authority: null, sessionSso: authority }]);
+    expect(state.events.indexOf('sso')).toBe(0);
+    expect(state.events.indexOf('transaction')).toBeGreaterThan(0);
+  });
+
+  it('skips the WorkOS connection lookup when the grant names no connection', async () => {
+    const issuedAt = new Date(1_800_000_000_000);
+    const id = randomUUID();
+    const grantId = randomUUID();
+    const subject = 'account-1';
+    const target = `installation:${randomUUID()}`;
+    state.binding = { accountId: subject, orgId: null, ssoConnectionId: null };
+    state.ssoAuthority = connectionAuthority(['conn-1']);
+    state.botSource = sourceOf(subject, target, null);
+    state.existingRows = [{ id, launchIssuedAt: issuedAt.toISOString() }];
+
+    const result = await store().register(registerArgs(id, grantId, subject, target, issuedAt));
+
+    expect(result).toMatchObject({ status: 'registered' });
+    expect(state.ssoCalls).toEqual([]);
+    expect(state.botSourceCalls[0]?.sessionSso).toBeNull();
+  });
+
+  it('denies register when the original WorkOS connection is disabled or rotated', async () => {
+    const issuedAt = new Date(1_800_000_000_000);
+    const id = randomUUID();
+    const grantId = randomUUID();
+    const subject = 'account-1';
+    const target = `installation:${randomUUID()}`;
+    state.binding = { accountId: subject, orgId: null, ssoConnectionId: 'conn-1' };
+    state.ssoAuthority = connectionAuthority(['conn-other']);
+    state.botSource = sourceOf(subject, target, 'conn-1');
+
+    const result = await store().register(registerArgs(id, grantId, subject, target, issuedAt));
+
+    expect(result).toEqual({ status: 'invalid_grant' });
+    expect(state.audit).toEqual([]);
+    expect(state.botSourceCalls[0]?.sessionSso).toEqual(state.ssoAuthority);
+  });
+
+  it('rejects register with a retryable error when the original connection authority is unavailable', async () => {
+    const issuedAt = new Date(1_800_000_000_000);
+    const id = randomUUID();
+    const grantId = randomUUID();
+    const subject = 'account-1';
+    const target = `installation:${randomUUID()}`;
+    state.binding = { accountId: subject, orgId: null, ssoConnectionId: 'conn-1' };
+    state.ssoAuthority = { kind: 'unavailable' };
+    state.botSource = sourceOf(subject, target, 'conn-1');
+
+    await expect(
+      store().register(registerArgs(id, grantId, subject, target, issuedAt))
+    ).rejects.toMatchObject({
+      name: 'IdentityStoreError',
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+    expect(state.events.indexOf('sso')).toBe(0);
+    expect(state.events.indexOf('transaction')).toBeGreaterThan(0);
+  });
+
+  it('passes the prefetched original connection authority to inference token issuance', async () => {
+    const issuedAt = new Date(1_800_000_000_000);
+    const id = randomUUID();
+    const grantId = randomUUID();
+    const subject = 'account-1';
+    const target = `installation:${randomUUID()}`;
+    const authority = connectionAuthority(['conn-1']);
+    state.binding = { accountId: subject, orgId: null, ssoConnectionId: 'conn-1' };
+    state.ssoAuthority = authority;
+    state.liveLease = leaseOf(id, grantId, subject, target, 'conn-1', issuedAt);
+    state.existingRows = [{ id }];
+
+    const result = await store().issue({
+      environment,
+      id,
+      pepper,
+      issuedAt,
+      link: linkOf(grantId, subject, target),
+    });
+
+    expect(result).toMatchObject({
+      outcome: 'issued',
+      grant_id: grantId,
+      subject,
+    });
+    expect(state.ssoCalls).toEqual(['conn-1']);
+    expect(state.liveCalls).toEqual([
+      { authority: null, purpose: undefined, sessionSso: authority },
+    ]);
+    expect(state.events.indexOf('sso')).toBe(0);
+    expect(state.events.indexOf('transaction')).toBeGreaterThan(0);
+    expect(state.audit).toHaveLength(1);
+  });
+
+  it('skips the WorkOS connection lookup when issuing for a grant with no connection', async () => {
+    const issuedAt = new Date(1_800_000_000_000);
+    const id = randomUUID();
+    const grantId = randomUUID();
+    const subject = 'account-1';
+    const target = `installation:${randomUUID()}`;
+    state.binding = { accountId: subject, orgId: null, ssoConnectionId: null };
+    state.ssoAuthority = connectionAuthority(['conn-1']);
+    state.liveLease = leaseOf(id, grantId, subject, target, null, issuedAt);
+    state.existingRows = [{ id }];
+
+    const result = await store().issue({
+      environment,
+      id,
+      pepper,
+      issuedAt,
+      link: linkOf(grantId, subject, target),
+    });
+
+    expect(result).toMatchObject({ outcome: 'issued' });
+    expect(state.ssoCalls).toEqual([]);
+    expect(state.liveCalls[0]?.sessionSso).toBeNull();
+  });
+
+  it('denies inference token issuance when the original WorkOS connection is disabled', async () => {
+    const issuedAt = new Date(1_800_000_000_000);
+    const id = randomUUID();
+    const grantId = randomUUID();
+    const subject = 'account-1';
+    const target = `installation:${randomUUID()}`;
+    state.binding = { accountId: subject, orgId: null, ssoConnectionId: 'conn-1' };
+    state.ssoAuthority = connectionAuthority(['conn-other']);
+    state.liveLease = leaseOf(id, grantId, subject, target, 'conn-1', issuedAt);
+    state.existingRows = [{ id }];
+
+    const result = await store().issue({
+      environment,
+      id,
+      pepper,
+      issuedAt,
+      link: linkOf(grantId, subject, target),
+    });
+
+    expect(result).toBeNull();
+    expect(state.audit).toEqual([]);
+    expect(state.liveCalls[0]?.sessionSso).toEqual(state.ssoAuthority);
+  });
+
+  it('rejects inference token issuance with a retryable error when the connection authority is unavailable', async () => {
+    const issuedAt = new Date(1_800_000_000_000);
+    const id = randomUUID();
+    const grantId = randomUUID();
+    const subject = 'account-1';
+    const target = `installation:${randomUUID()}`;
+    state.binding = { accountId: subject, orgId: null, ssoConnectionId: 'conn-1' };
+    state.ssoAuthority = { kind: 'unavailable' };
+    state.liveLease = leaseOf(id, grantId, subject, target, 'conn-1', issuedAt);
+    state.existingRows = [{ id }];
+
+    await expect(
+      store().issue({
+        environment,
+        id,
+        pepper,
+        issuedAt,
+        link: linkOf(grantId, subject, target),
+      })
+    ).rejects.toMatchObject({
+      name: 'IdentityStoreError',
+      failure: 'retryable',
+      sqlState: '40001',
+    });
   });
 });
 

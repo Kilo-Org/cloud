@@ -3,8 +3,12 @@ import { getTableName, type SQL, sql } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
 import type { UtsDb } from '../../src/db/client';
-import { botRuntimeSource, liveBotRuntimeLease } from '../../src/exchange/bot-runtime-authority';
-import type { OrgAuthorityAnswer } from '../../src/sso-authority/ports';
+import {
+  authorizeBotRuntimeAuthority,
+  botRuntimeSource,
+  liveBotRuntimeLease,
+} from '../../src/exchange/bot-runtime-authority';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../../src/sso-authority/ports';
 
 const ORG = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const LAUNCH_SCOPE = 'cloud-agent-next:slack.session.launch';
@@ -170,6 +174,95 @@ function orgSource(): SourceRow {
   };
 }
 
+const WORKOS_ORG = 'workos-org-1';
+
+function connectionAuthority(connectionIds: string[]): OrgAuthority {
+  return {
+    kind: 'ok',
+    appOrganizationId: ORG,
+    orgName: 'Org',
+    workosOrganizationId: WORKOS_ORG,
+    workosConnectionIds: connectionIds,
+    workosConnectionId: connectionIds[0] ?? null,
+    verifiedDomains: [],
+    enforcement: 'optional',
+  };
+}
+
+function connectionSource(organizationId: string | null): SourceRow {
+  return {
+    ...orgSource(),
+    organizationId,
+    ssoConnectionId: 'conn-1',
+    ssoOrganizationId: WORKOS_ORG,
+  };
+}
+
+describe('authorizeBotRuntimeAuthority original connection liveness', () => {
+  it('denies a personal installation source whose authorizing connection is disabled or rotated', () => {
+    expect(
+      authorizeBotRuntimeAuthority(
+        null,
+        LAUNCH_SCOPE,
+        connectionSource(null),
+        connectionAuthority(['conn-other'])
+      )
+    ).toBeNull();
+  });
+
+  it('admits a personal installation source whose authorizing connection is live', () => {
+    expect(
+      authorizeBotRuntimeAuthority(
+        null,
+        LAUNCH_SCOPE,
+        connectionSource(null),
+        connectionAuthority(['conn-1'])
+      )
+    ).toEqual({
+      subject: 'account-1',
+      organizationId: null,
+      purpose: 'slack-bot',
+      target: 'workspace-1',
+    });
+  });
+
+  it('denies an optional-SSO organization source whose authorizing connection is disabled', () => {
+    expect(
+      authorizeBotRuntimeAuthority(
+        member('member'),
+        LAUNCH_SCOPE,
+        connectionSource(ORG),
+        connectionAuthority(['conn-other'])
+      )
+    ).toBeNull();
+  });
+
+  it('fails closed with a retryable error when the named connection authority is unavailable', () => {
+    const source = connectionSource(null);
+    const capture = (sessionSso: OrgAuthority | null) => {
+      try {
+        authorizeBotRuntimeAuthority(null, LAUNCH_SCOPE, source, sessionSso);
+      } catch (error) {
+        return error;
+      }
+      throw new Error('expected a retryable authority error');
+    };
+    for (const sessionSso of [null, { kind: 'unavailable' } as OrgAuthority]) {
+      expect(capture(sessionSso)).toMatchObject({
+        name: 'IdentityStoreError',
+        failure: 'retryable',
+        sqlState: '40001',
+      });
+    }
+  });
+
+  it('requires no connection authority when the source names no connection', () => {
+    expect(
+      authorizeBotRuntimeAuthority(member('owner'), LAUNCH_SCOPE, orgSource(), null)
+    ).not.toBeNull();
+  });
+});
+
 function sourceSelect(selectLogs: SelectRecord[]) {
   const record = selectLogs.find(log => log.keys.includes('ssoConnectionId'));
   expect(record).toBeDefined();
@@ -208,7 +301,7 @@ describe('botRuntimeSource query shape and authority fencing', () => {
     const { tx, selectLogs } = makeTx({ source: orgSource() });
 
     await expect(
-      botRuntimeSource(tx, 'production', grantId, LAUNCH_SCOPE, member('owner'), ISSUED_AT)
+      botRuntimeSource(tx, 'production', grantId, LAUNCH_SCOPE, member('owner'), null, ISSUED_AT)
     ).resolves.toMatchObject({ subject: 'account-1' });
 
     const joined = sourceSelect(selectLogs);

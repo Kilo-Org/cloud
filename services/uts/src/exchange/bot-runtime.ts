@@ -56,7 +56,9 @@ import {
 } from '../sso-authority/prefetch';
 import {
   resolveOrgAuthorityOrNull,
+  ssoAuthorityForConnection,
   type AuthorityPorts,
+  type OrgAuthority,
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
@@ -142,15 +144,23 @@ export function botRuntimeDelegations(
   function transaction<T>(work: (tx: UtsDb) => Promise<T>, store?: IdentityStore) {
     return usingStore(store, shared => shared.transaction(work));
   }
-  /** The grant owner's live membership, read before the transaction names it. */
+  /**
+   * The grant owner's live membership and original WorkOS connection authority, read before the
+   * transaction names them.
+   */
   async function authorityOf(
     store: IdentityStore,
     grantId: string
-  ): Promise<OrgAuthorityAnswer | null> {
+  ): Promise<{ authority: OrgAuthorityAnswer | null; sessionSso: OrgAuthority | null }> {
     const binding = await store.drizzle(db => workflowGrantBinding(db, grantId));
-    return binding === null
-      ? null
-      : await resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId);
+    if (binding === null) return { authority: null, sessionSso: null };
+    const [authority, sessionSso] = await Promise.all([
+      resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId),
+      binding.ssoConnectionId == null
+        ? Promise.resolve(null)
+        : ssoAuthorityForConnection(ports.sso, binding.ssoConnectionId),
+    ]);
+    return { authority, sessionSso };
   }
   /** The three memberships an automation source rests on, read before its transaction. */
   async function automationAuthorities(
@@ -207,14 +217,19 @@ export function botRuntimeDelegations(
       ? {
           authorities: await automationAuthorities(store, parsed.data),
           authority: null,
+          sessionSso: null,
         }
-      : { authorities: null, authority: await authorityOf(store, lease.grantId) };
+      : { authorities: null, ...(await authorityOf(store, lease.grantId)) };
   }
   /** What an already-read delegation lease rests on, without re-reading the lease row. */
   async function leaseAuthorityOf(store: IdentityStore, link: RuntimeLink) {
     return 'scope' in link
-      ? { authorities: await automationAuthorities(store, link), authority: null }
-      : { authorities: null, authority: await authorityOf(store, link.grantId) };
+      ? {
+          authorities: await automationAuthorities(store, link),
+          authority: null,
+          sessionSso: null,
+        }
+      : { authorities: null, ...(await authorityOf(store, link.grantId)) };
   }
   return {
     withStore,
@@ -226,7 +241,9 @@ export function botRuntimeDelegations(
             : Math.min(300, Math.floor((deadline.getTime() - tokenIssuedAt.getTime()) / 1000));
         if (lifetime !== null && lifetime < 1) return { status: 'invalid_grant' };
         const authorities = 'scope' in link ? await automationAuthorities(store, link) : null;
-        const authority = authorities === null ? await authorityOf(store, link.grantId) : null;
+        const resolved = authorities === null ? await authorityOf(store, link.grantId) : null;
+        const authority = resolved?.authority ?? null;
+        const sessionSso = resolved?.sessionSso ?? null;
         return store.transaction(async tx => {
           await lockBotRuntime(tx, environment, id);
           if ((await lockRuntimePepper(tx, environment)) !== pepper.generation) {
@@ -260,7 +277,14 @@ export function botRuntimeDelegations(
                 : await automationRuntimePurpose(tx, environment, source, authorities);
             if (automationPurpose === null) return { status: 'invalid_grant' };
           } else {
-            botSource = await botRuntimeSource(tx, environment, link.grantId, scope, authority);
+            botSource = await botRuntimeSource(
+              tx,
+              environment,
+              link.grantId,
+              scope,
+              authority,
+              sessionSso
+            );
             if (
               botSource === null ||
               botSource.subject !== link.subject ||
@@ -470,7 +494,14 @@ export function botRuntimeDelegations(
           const live =
             lease.authorities !== null
               ? await liveAutomationLease(tx, environment, id, lease.authorities)
-              : await liveBotRuntimeLease(tx, environment, id, lease.authority);
+              : await liveBotRuntimeLease(
+                  tx,
+                  environment,
+                  id,
+                  lease.authority,
+                  undefined,
+                  lease.sessionSso
+                );
           if (live === null) return null;
           const lifetime = Math.min(
             300,

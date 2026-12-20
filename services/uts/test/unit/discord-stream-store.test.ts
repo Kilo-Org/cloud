@@ -41,6 +41,7 @@ vi.mock('../../src/subjects/selected-sso', () => ({
   authorityForBoundRow: (_orgId: string | null, answer: unknown) => answer,
   orgAuthorityIsMember: () => true,
   orgAuthorityRole: () => null,
+  originalConnectionLive: () => true,
   selectedOrgAuthorityIsCurrent: () => true,
 }));
 
@@ -316,7 +317,8 @@ describe('Discord stream transaction batching', () => {
       ENVIRONMENT,
       RUN_ID,
       null,
-      'discord-bot'
+      'discord-bot',
+      undefined
     );
     expect(mocks.queries).toHaveLength(1);
     const text = normalized(mocks.queries[0]!.sql);

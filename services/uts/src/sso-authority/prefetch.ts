@@ -763,10 +763,14 @@ export async function readDiscordStreamTarget(
   return row ?? null;
 }
 
-/** The account and organization a bot-runtime run's work grant binds. */
+/** The account, organization, and original WorkOS connection a bot-runtime run's grant binds. */
 export async function botRunBinding(db: UtsDb, runId: string): Promise<OrgBinding | null> {
   const [row] = await db
-    .select({ accountId: workflowGrants.accountId, orgId: workflowGrants.orgId })
+    .select({
+      accountId: workflowGrants.accountId,
+      orgId: workflowGrants.orgId,
+      ssoConnectionId: workflowGrants.ssoConnectionId,
+    })
     .from(botRuntimeDelegations)
     .innerJoin(workflowGrants, eq(workflowGrants.id, botRuntimeDelegations.workGrantId))
     .where(sql`${botRuntimeDelegations.id} = ${runId}::uuid`);

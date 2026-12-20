@@ -10,6 +10,8 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { createOAuthState } from '@/lib/integrations/oauth-state';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import { TEST_SLACK_CREDENTIAL_KEYSET_JSON } from '@/lib/integrations/platforms/slack/credential-test-keyset';
+import { getSlackInstallationByTeamId } from '@/lib/integrations/slack-service';
+import type * as SlackServiceModule from '@/lib/integrations/slack-service';
 
 const mockInstallations = new Map<string, unknown>();
 const mockIdentityLinks = new Map<string, Set<string>>();
@@ -31,6 +33,7 @@ const mockUnlinkTeamKiloUsers = jest.fn(
 const mockLinearOrganizationId = { current: 'linear-workspace' };
 const mockSlackAccess = jest.fn();
 const mockConsumeProviderOAuthAttempt = jest.fn(async (_input: unknown) => true);
+const mockGetConflictingSlackInstallation = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
@@ -107,6 +110,14 @@ jest.mock('@/lib/integrations/provider-oauth-attempts', () => ({
   consumeProviderOAuthAttempt: (input: unknown) => mockConsumeProviderOAuthAttempt(input),
   cancelProviderOAuthAttempt: jest.fn(async () => true),
 }));
+jest.mock('@/lib/integrations/slack-service', () => {
+  const actual = jest.requireActual<typeof SlackServiceModule>('@/lib/integrations/slack-service');
+  return {
+    ...actual,
+    getConflictingSlackInstallation: (...args: unknown[]) =>
+      mockGetConflictingSlackInstallation(...args),
+  };
+});
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 
@@ -176,6 +187,7 @@ const existingSlackInstallation = {
   botUserId: 'U0EXISTING',
   teamName: 'Existing Team',
 };
+const NEW_SLACK_BOT_TOKEN = ['xoxb', 'new', 'token'].join('-');
 
 let owner: User;
 let otherOwner: User;
@@ -192,6 +204,15 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockConsumeProviderOAuthAttempt.mockResolvedValue(true);
   mockLinearOrganizationId.current = 'linear-workspace';
+  const actualSlackService = jest.requireActual<typeof SlackServiceModule>(
+    '@/lib/integrations/slack-service'
+  );
+  mockGetConflictingSlackInstallation.mockImplementation(
+    async (...args: unknown[]) =>
+      await actualSlackService.getConflictingSlackInstallation(
+        ...(args as Parameters<typeof actualSlackService.getConflictingSlackInstallation>)
+      )
+  );
 
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
@@ -468,8 +489,10 @@ describe('Slack install callback against the real integration row', () => {
     );
 
     expect(redirectPath(response)).toBe('/integrations/slack?success=installed');
-    expect(mockInstallations.get('T0NEWTEAM')).toMatchObject({
-      botToken: 'xoxb-new-token',
+    expect(mockSetInstallation).not.toHaveBeenCalled();
+    expect(mockInstallations.has('T0NEWTEAM')).toBe(false);
+    await expect(getSlackInstallationByTeamId('T0NEWTEAM')).resolves.toMatchObject({
+      botToken: NEW_SLACK_BOT_TOKEN,
       botUserId: 'U0BOT',
       teamName: 'New Workspace',
     });
@@ -518,7 +541,12 @@ describe('Slack install callback against the real integration row', () => {
         integration_status: INTEGRATION_STATUS.ACTIVE,
         metadata: expect.objectContaining({ model_slug: 'test/selected-model' }),
       });
-      expect(mockInstallations.get('T0TEAM')).toMatchObject({ botUserId: 'U0BOT' });
+      expect(mockSetInstallation).not.toHaveBeenCalled();
+      await expect(getSlackInstallationByTeamId('T0TEAM')).resolves.toMatchObject({
+        botToken: NEW_SLACK_BOT_TOKEN,
+        botUserId: 'U0BOT',
+        teamName: 'Acme Workspace',
+      });
     } finally {
       await db.delete(organizations).where(eq(organizations.id, organization.id));
     }
@@ -531,11 +559,21 @@ test.each(['slack', 'linear'] as const)(
     const installationId = platform === 'slack' ? 'T0TEAM' : 'linear-workspace';
     const firstWrite = Promise.withResolvers<void>();
     const releaseFirst = Promise.withResolvers<void>();
-    mockSetInstallation.mockImplementationOnce(async (id, installation) => {
-      mockInstallations.set(id, installation);
-      firstWrite.resolve();
-      await releaseFirst.promise;
-    });
+    if (platform === 'linear') {
+      mockSetInstallation.mockImplementationOnce(async (id, installation) => {
+        mockInstallations.set(id, installation);
+        firstWrite.resolve();
+        await releaseFirst.promise;
+      });
+    } else {
+      const delegate = mockGetConflictingSlackInstallation.getMockImplementation();
+      if (!delegate) throw new Error('Expected a default Slack conflict lookup implementation');
+      mockGetConflictingSlackInstallation.mockImplementationOnce(async (...args: unknown[]) => {
+        firstWrite.resolve();
+        await releaseFirst.promise;
+        return await delegate(...args);
+      });
+    }
     mockedGetUserFromAuth
       .mockResolvedValueOnce({ user: { id: owner.id }, authFailedResponse: null } as never)
       .mockResolvedValueOnce({ user: { id: otherOwner.id }, authFailedResponse: null } as never);
@@ -580,7 +618,13 @@ test.each(['slack', 'linear'] as const)(
     expect(redirectPath(contenderResponse)).toBe(
       `/integrations/${platform}?error=workspace_already_connected`
     );
-    expect(mockInstallations.get(installationId)).toBe(storedInstallation);
+    if (platform === 'linear') {
+      expect(mockSetInstallation).toHaveBeenCalled();
+      expect(mockInstallations.get(installationId)).toBe(storedInstallation);
+    } else {
+      expect(mockSetInstallation).not.toHaveBeenCalled();
+      expect(mockInstallations.has(installationId)).toBe(false);
+    }
     expect(mockDeleteInstallation).not.toHaveBeenCalled();
     expect(await findIntegration(owner.id, platform)).toMatchObject({
       platform_installation_id: installationId,

@@ -15,6 +15,7 @@ import { TEST_SLACK_CREDENTIAL_KEYSET_JSON } from '@/lib/integrations/platforms/
 import {
   exchangeSlackOAuthCode,
   getConflictingSlackInstallation,
+  getSlackInstallationByTeamId,
   SlackWorkspaceAlreadyConnectedError,
   upsertSlackInstallation,
 } from '@/lib/integrations/slack-service';
@@ -157,7 +158,7 @@ describe('GET /api/integrations/slack/callback', () => {
       );
 
       expectRedirectLocation(response, '/integrations/slack?success=installed');
-      expect(setInstallation).toHaveBeenCalledWith(TEAM_ID, INSTALLATION);
+      expect(setInstallation).not.toHaveBeenCalled();
       const [stored] = await db
         .select()
         .from(platform_integrations)
@@ -174,6 +175,11 @@ describe('GET /api/integrations/slack/callback', () => {
         .from(slack_oauth_credentials)
         .where(eq(slack_oauth_credentials.platform_integration_id, stored.id));
       expect(credentialRows).toHaveLength(1);
+      await expect(getSlackInstallationByTeamId(TEAM_ID)).resolves.toEqual({
+        botToken: INSTALLATION.botToken,
+        botUserId: 'U0BOT',
+        teamName: 'Acme Workspace',
+      });
     } finally {
       mockedUpsertSlackInstallation.mockReset();
       await db.delete(kilocode_users).where(eq(kilocode_users.id, USER_ID));
@@ -205,29 +211,7 @@ describe('GET /api/integrations/slack/callback', () => {
     expectRedirectLocation(response, '/integrations/slack?error=workspace_already_connected');
   });
 
-  test('restores the installation it replaced when the workspace is claimed after the check', async () => {
-    const previousInstallation = {
-      botToken: 'xoxb-prior-token',
-      botUserId: 'U0PRIOR',
-      teamName: 'Prior Workspace',
-    };
-    getInstallation.mockResolvedValue(previousInstallation);
-    mockedUpsertSlackInstallation.mockRejectedValue(
-      new SlackWorkspaceAlreadyConnectedError('Prior Workspace')
-    );
-    const state = await createProviderState();
-
-    const response = await callSlackCallback(
-      makeRequest(`/api/integrations/slack/callback?code=abc&state=${state}`)
-    );
-
-    expect(setInstallation).toHaveBeenCalledTimes(2);
-    expect(setInstallation).toHaveBeenLastCalledWith(TEAM_ID, previousInstallation);
-    expect(deleteInstallation).not.toHaveBeenCalled();
-    expectRedirectLocation(response, '/integrations/slack?error=workspace_already_connected');
-  });
-
-  test('drops only the installation it created when the workspace is claimed after the check', async () => {
+  test('leaves the legacy installation state untouched when the workspace is claimed after the check', async () => {
     mockedUpsertSlackInstallation.mockRejectedValue(
       new SlackWorkspaceAlreadyConnectedError('Acme Workspace')
     );
@@ -237,13 +221,13 @@ describe('GET /api/integrations/slack/callback', () => {
       makeRequest(`/api/integrations/slack/callback?code=abc&state=${state}`)
     );
 
-    expect(getInstallation).toHaveBeenCalledWith(TEAM_ID);
-    expect(deleteInstallation).toHaveBeenCalledTimes(1);
-    expect(deleteInstallation).toHaveBeenCalledWith(TEAM_ID);
+    expect(getInstallation).not.toHaveBeenCalled();
+    expect(setInstallation).not.toHaveBeenCalled();
+    expect(deleteInstallation).not.toHaveBeenCalled();
     expectRedirectLocation(response, '/integrations/slack?error=workspace_already_connected');
   });
 
-  test('puts back the installation it replaced when the integration write fails', async () => {
+  test('leaves the legacy installation state untouched and persists no row when the integration write fails', async () => {
     await insertTestUser({ id: USER_ID });
     try {
       const previousInstallation = {
@@ -271,6 +255,8 @@ describe('GET /api/integrations/slack/callback', () => {
       expectRedirectLocation(response, '/integrations/slack?error=installation_failed');
       expect(storedInstallations.get(TEAM_ID)).toEqual(previousInstallation);
       expect(storedInstallations.size).toBe(1);
+      expect(setInstallation).not.toHaveBeenCalled();
+      expect(deleteInstallation).not.toHaveBeenCalled();
       const stored = await db
         .select()
         .from(platform_integrations)

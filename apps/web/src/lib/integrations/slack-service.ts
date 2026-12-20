@@ -7,6 +7,7 @@ import { eq, and, isNull, or, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import type { Owner } from '@/lib/integrations/core/types';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
+import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
 import { getPlatformOAuthCallbackUrl } from '@/lib/integrations/oauth/urls';
 import { SLACK_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
@@ -589,6 +590,54 @@ export async function readSlackBotToken(
 export async function getSlackBotToken(integration: PlatformIntegration): Promise<string | null> {
   const read = await readSlackBotToken(integration);
   return read.status === 'available' ? read.token : null;
+}
+
+/**
+ * Resolve a Slack workspace installation exclusively from Postgres.
+ *
+ * The integration row and its encrypted credential are the single source of truth.
+ * A workspace resolves to the row holding it as its canonical installation id,
+ * falling back to a legacy row that records it only in `platform_account_id`.
+ * Missing, unhealthy, suspended, or credential-less rows yield `null`, so callers
+ * never act on a stale Redis copy.
+ */
+export async function getSlackInstallationByTeamId(
+  teamId: string
+): Promise<SlackInstallation | null> {
+  const [integration] = await db
+    .select()
+    .from(platform_integrations)
+    .where(
+      and(
+        eq(platform_integrations.platform, PLATFORM.SLACK),
+        recordsSlackWorkspaceCondition(teamId)
+      )
+    )
+    .orderBy(
+      sql`${platform_integrations.platform_installation_id} IS NULL`,
+      platform_integrations.id
+    )
+    .limit(1);
+
+  if (!integration || !isPlatformIntegrationHealthy(integration)) return null;
+
+  const botToken = await getSlackBotToken(integration);
+  if (!botToken) return null;
+
+  const metadata =
+    integration.metadata && typeof integration.metadata === 'object'
+      ? (integration.metadata as Record<string, unknown>)
+      : {};
+  const botUserId = typeof metadata.bot_user_id === 'string' ? metadata.bot_user_id : undefined;
+  const enterpriseId =
+    typeof metadata.enterprise_id === 'string' ? metadata.enterprise_id : undefined;
+
+  return {
+    botToken,
+    ...(botUserId ? { botUserId } : {}),
+    ...(integration.platform_account_login ? { teamName: integration.platform_account_login } : {}),
+    ...(enterpriseId ? { enterpriseId } : {}),
+  };
 }
 
 /**

@@ -100,6 +100,7 @@ import {
   deleteInstallationByTeamId,
   getMissingSlackScopes,
   getSlackBotToken,
+  getSlackInstallationByTeamId,
   invalidateSlackBotTokenCache,
   postSlackMessageByAccessToken,
   readSlackBotToken,
@@ -118,6 +119,7 @@ import {
 
 const owner = { type: 'user', id: 'user-1' } satisfies Owner;
 const orgOwner = { type: 'org', id: 'org-1' } satisfies Owner;
+const BOT_TOKEN = ['fixture', 'bot', 'token'].join('-');
 
 // The revoke path reports failures on purpose; no test may inherit that call count.
 afterEach(() => {
@@ -129,9 +131,12 @@ function buildSlackIntegration(overrides: Record<string, unknown> = {}) {
   return {
     id: 'integration-1',
     integration_status: 'active',
-    metadata: { access_token: 'xoxb-token' },
+    suspended_at: null,
+    auth_invalid_at: null,
+    metadata: { access_token: BOT_TOKEN, bot_user_id: 'U_BOT' },
     platform_installation_id: 'T123',
     platform_account_id: 'T123',
+    platform_account_login: 'Kilo Team',
     owned_by_user_id: owner.id,
     owned_by_organization_id: null,
     ...overrides,
@@ -479,6 +484,70 @@ describe('slack-service readSlackBotToken', () => {
     expect(read).toEqual({ status: 'unavailable', reason: 'owner_missing' });
     expect(mockGetSlackCredentialByIntegrationId).not.toHaveBeenCalled();
     expect(mockCaptureException).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('slack-service getSlackInstallationByTeamId', () => {
+  beforeEach(() => {
+    mockLimit.mockReset();
+    mockGetSlackCredentialByIntegrationId.mockReset();
+    mockDecryptSlackBotToken.mockReset();
+    mockGetSlackCredentialByIntegrationId.mockResolvedValue({ id: 'credential-1' });
+    mockDecryptSlackBotToken.mockReturnValue(BOT_TOKEN);
+  });
+
+  it('resolves the workspace installation from Postgres and its encrypted credential', async () => {
+    mockLimit.mockResolvedValue([buildSlackIntegration()]);
+
+    await expect(getSlackInstallationByTeamId('T123')).resolves.toEqual({
+      botToken: BOT_TOKEN,
+      botUserId: 'U_BOT',
+      teamName: 'Kilo Team',
+    });
+    expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledWith('integration-1');
+    expect(mockDecryptSlackBotToken).toHaveBeenCalledWith({ id: 'credential-1' }, owner);
+  });
+
+  it('returns null when no integration row records the workspace', async () => {
+    mockLimit.mockResolvedValue([]);
+
+    await expect(getSlackInstallationByTeamId('T_MISSING')).resolves.toBeNull();
+    expect(mockGetSlackCredentialByIntegrationId).not.toHaveBeenCalled();
+  });
+
+  it('returns null when the integration row is unhealthy', async () => {
+    mockLimit.mockResolvedValue([
+      buildSlackIntegration({
+        integration_status: 'suspended',
+        suspended_at: '2026-10-20T00:00:00.000Z',
+      }),
+    ]);
+
+    await expect(getSlackInstallationByTeamId('T123')).resolves.toBeNull();
+    expect(mockGetSlackCredentialByIntegrationId).not.toHaveBeenCalled();
+  });
+
+  it('returns null when the integration row is auth invalid', async () => {
+    mockLimit.mockResolvedValue([
+      buildSlackIntegration({ auth_invalid_at: '2026-10-20T00:00:00.000Z' }),
+    ]);
+
+    await expect(getSlackInstallationByTeamId('T123')).resolves.toBeNull();
+    expect(mockGetSlackCredentialByIntegrationId).not.toHaveBeenCalled();
+  });
+
+  it('returns null when the credential row is missing', async () => {
+    mockLimit.mockResolvedValue([buildSlackIntegration()]);
+    mockGetSlackCredentialByIntegrationId.mockResolvedValue(null);
+
+    await expect(getSlackInstallationByTeamId('T123')).resolves.toBeNull();
+  });
+
+  it('returns null when the credential row is revoked', async () => {
+    mockLimit.mockResolvedValue([buildSlackIntegration()]);
+    mockDecryptSlackBotToken.mockReturnValue(null);
+
+    await expect(getSlackInstallationByTeamId('T123')).resolves.toBeNull();
   });
 });
 

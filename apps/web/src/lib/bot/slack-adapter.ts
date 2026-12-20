@@ -1,4 +1,5 @@
 import { createSlackAdapter, type SlackAdapter } from '@chat-adapter/slack';
+import { getSlackInstallationByTeamId } from '@/lib/integrations/slack-service';
 import { SLACK_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { createProviderLogger } from '@/lib/bot/platforms/shared';
@@ -37,6 +38,9 @@ export async function getSlackAdapter() {
     logger: createProviderLogger('Slack'),
     webClientOptions: { logger: createSlackApiLogger() },
   });
+  // Postgres is the single source of truth for workspace installations, so
+  // webhook handling never depends on a Redis copy that can drift or be evicted.
+  adapter.getInstallation = installationId => getSlackInstallationByTeamId(installationId);
   cached = { clientSecret, signingSecret, encryptionKey, adapter };
   return adapter;
 }

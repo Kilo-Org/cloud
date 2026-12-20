@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import { z } from 'zod';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
+import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { getProfileOrganizations } from '@kilocode/web-shared/lib/organizations/organizations';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { validHttpsImageUrl } from '@/lib/user/profile-image-url';
@@ -21,7 +22,7 @@ import {
   type PagesMemberSearchBrowserSso,
 } from '@/lib/pages-auth/pages-member-search-proof';
 import { hasPagesVerifiedPrimaryAddress } from '@/lib/pages-auth/pages-verified-email';
-import { getUserAuthProviders } from '@/lib/user';
+import { getUserAuthProviders, getUserMailboxProofQuarantine } from '@/lib/user';
 
 const CodeExchangeSchema = z.object({
   code: z.string().min(1).max(2048),
@@ -234,11 +235,16 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
     return refuse(403, 'account_unavailable');
   }
 
-  const [organizations, providers] = await Promise.all([
+  const [organizations, providers, mailboxProof] = await Promise.all([
     getProfileOrganizations(user.id, { excludeAccessBlocked: true }),
     getUserAuthProviders(user.id),
+    getUserMailboxProofQuarantine(user.id),
   ]);
-  const verified = hasPagesVerifiedPrimaryAddress(user.google_user_email, providers);
+  const verified = hasPagesVerifiedPrimaryAddress(user.google_user_email, providers, {
+    quarantined: mailboxProof.quarantined,
+    handoffReceipts: mailboxProof.handoffReceipts,
+    servingProduction: utsBrowserSessionServingEnvironment() === 'production',
+  });
   const imageUrl = validHttpsImageUrl(user.google_user_image_url);
   const capabilities = pagesDirectoryCapabilities();
   const memberSearchProof = capabilities.includes('member_search')

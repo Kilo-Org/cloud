@@ -27,7 +27,7 @@ import {
   isPagesMemberSearchProofFor,
   verifyPagesMemberSearchProof,
 } from '@/lib/pages-auth/pages-member-search-proof';
-import { getUserAuthProviders } from '@/lib/user';
+import { getUserAuthProviders, getUserMailboxProofQuarantine } from '@/lib/user';
 import { POST } from './route';
 
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
@@ -49,6 +49,7 @@ jest.mock('@kilocode/web-shared/lib/user/uts-environment-transport', () => ({
 
 jest.mock('@/lib/user', () => ({
   getUserAuthProviders: jest.fn(),
+  getUserMailboxProofQuarantine: jest.fn(),
 }));
 
 jest.mock('@/lib/internal-api-auth', () => ({
@@ -60,6 +61,7 @@ jest.mock('@/lib/internal-api-auth', () => ({
 
 const mockedFindUserById = jest.mocked(findUserById);
 const mockedGetUserAuthProviders = jest.mocked(getUserAuthProviders);
+const mockedGetUserMailboxProofQuarantine = jest.mocked(getUserMailboxProofQuarantine);
 const mockedIsUserBlacklistedByDomain = jest.mocked(isUserBlacklistedByDomain);
 const mockedGetProfileOrganizations = jest.mocked(getProfileOrganizations);
 
@@ -111,12 +113,21 @@ function acceptSts() {
   );
 }
 
-/** Provider rows as the route reads them; `provider`, `email`, and `hosted_domain` matter. */
-const providerRows = (...rows: [provider: string, email: string, hostedDomain?: string | null][]) =>
-  rows.map(([provider, email, hosted_domain = null]) => ({
+/** Provider rows as the route reads them; proof fields default to a legacy proofless row. */
+const providerRows = (
+  ...rows: [
+    provider: string,
+    email: string,
+    hostedDomain?: string | null,
+    options?: { providerAccountId?: string; utsImportProof?: unknown },
+  ][]
+) =>
+  rows.map(([provider, email, hosted_domain = null, options]) => ({
     provider,
     email,
     hosted_domain,
+    provider_account_id: options?.providerAccountId ?? `${provider}-subject`,
+    uts_import_proof: options?.utsImportProof ?? null,
   })) as never;
 
 /**
@@ -209,6 +220,10 @@ beforeEach(() => {
   mockedGetUserAuthProviders.mockResolvedValue(
     providerRows(['google', 'ada@kilo.test', 'kilo.test'])
   );
+  mockedGetUserMailboxProofQuarantine.mockResolvedValue({
+    quarantined: false,
+    handoffReceipts: [],
+  });
 });
 
 afterEach(() => {
@@ -414,6 +429,117 @@ describe('POST /api/pages-auth/exchange', () => {
         expect(user).toEqual({ id: 'user-1', name: 'Ada Lovelace', image_url: null });
         expect('verified_email' in user).toBe(false);
       });
+    });
+
+    test('leaves the key out for a quarantined account while keeping the identity response', async () => {
+      mockedGetUserMailboxProofQuarantine.mockResolvedValueOnce({
+        quarantined: true,
+        handoffReceipts: [],
+      });
+
+      const response = await exchange({ code: await codeFor(), audience: PAGES_DEV, state: STATE });
+
+      expect(response.status).toBe(200);
+      const { user } = await response.json();
+      expect(user).toEqual({ id: 'user-1', name: 'Ada Lovelace', image_url: null });
+      expect('verified_email' in user).toBe(false);
+    });
+
+    test('leaves the key out when a handoff receipt withdrew the primary method', async () => {
+      mockedGetUserMailboxProofQuarantine.mockResolvedValueOnce({
+        quarantined: false,
+        handoffReceipts: [
+          {
+            provider: 'google',
+            providerAccountId: 'google-subject',
+            receiptAt: '2026-02-01T00:00:00.000Z',
+          },
+        ],
+      });
+
+      const response = await exchange({ code: await codeFor(), audience: PAGES_DEV, state: STATE });
+
+      expect(response.status).toBe(200);
+      const { user } = await response.json();
+      expect(user).toEqual({ id: 'user-1', name: 'Ada Lovelace', image_url: null });
+      expect('verified_email' in user).toBe(false);
+    });
+
+    const googleProof = {
+      provider: 'google',
+      providerAccountId: 'google-subject',
+      subject: 'google-subject',
+      issuer: 'https://accounts.google.com',
+      clientId: 'client',
+      verifiedEmail: 'ada@kilo.test',
+      googleHostedDomain: 'kilo.test',
+      observedAt: '2026-02-01T00:00:00.000Z',
+      sourceEnvironment: 'production',
+    };
+
+    test('carries verified_email for a valid import proof and rejects a malformed one', async () => {
+      mockedGetUserAuthProviders.mockResolvedValueOnce(
+        providerRows(['google', 'ada@kilo.test', 'kilo.test', { utsImportProof: googleProof }])
+      );
+      const verified = await exchange({
+        code: await codeFor(),
+        audience: PAGES_DEV,
+        state: STATE,
+      });
+      expect((await verified.json()).user.verified_email).toBe('ada@kilo.test');
+
+      mockedGetUserAuthProviders.mockResolvedValueOnce(
+        providerRows([
+          'google',
+          'ada@kilo.test',
+          'kilo.test',
+          { utsImportProof: { observedAt: googleProof.observedAt } },
+        ])
+      );
+      const malformed = await exchange({
+        code: await codeFor(),
+        audience: PAGES_DEV,
+        state: STATE,
+      });
+      const { user } = await malformed.json();
+      expect(user).toEqual({ id: 'user-1', name: 'Ada Lovelace', image_url: null });
+      expect('verified_email' in user).toBe(false);
+    });
+
+    test('leaves the key out for a non-production proof while serving production', async () => {
+      const saved = {
+        vercel: process.env.VERCEL,
+        environment: process.env.VERCEL_ENV,
+        target: process.env.VERCEL_TARGET_ENV,
+      };
+      process.env.VERCEL = '1';
+      process.env.VERCEL_ENV = 'production';
+      process.env.VERCEL_TARGET_ENV = 'production';
+      try {
+        mockedGetUserAuthProviders.mockResolvedValueOnce(
+          providerRows([
+            'google',
+            'ada@kilo.test',
+            'kilo.test',
+            { utsImportProof: { ...googleProof, sourceEnvironment: 'staging' } },
+          ])
+        );
+        const response = await exchange({
+          code: await codeFor(),
+          audience: PAGES_DEV,
+          state: STATE,
+        });
+        const { user } = await response.json();
+        expect(user).toEqual({ id: 'user-1', name: 'Ada Lovelace', image_url: null });
+        expect('verified_email' in user).toBe(false);
+      } finally {
+        if (saved.vercel === undefined) delete process.env.VERCEL;
+        else process.env.VERCEL = saved.vercel;
+        if (saved.environment === undefined) delete process.env.VERCEL_ENV;
+        else process.env.VERCEL_ENV = saved.environment;
+        if (saved.target === undefined) delete process.env.VERCEL_TARGET_ENV;
+        else process.env.VERCEL_TARGET_ENV = saved.target;
+      }
     });
   });
 

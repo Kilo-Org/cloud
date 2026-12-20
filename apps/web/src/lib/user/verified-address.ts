@@ -55,13 +55,13 @@ export type MailboxEnrollmentOptions = {
   handoffReceipts?: readonly MailboxHandoffReceipt[];
 };
 
-function subjectMatches(method: MailboxMethod, subject: string): boolean {
+export function subjectMatches(method: MailboxMethod, subject: string): boolean {
   if (subject === method.provider_account_id) return true;
   if (method.provider !== 'openai' && method.provider !== 'claude') return false;
   return method.provider_account_id.endsWith(`#${subject}`);
 }
 
-function withdrawnByHandoff(
+export function withdrawnByHandoff(
   method: MailboxMethod,
   proof: { observedAt: string } | null,
   receipts: readonly MailboxHandoffReceipt[]

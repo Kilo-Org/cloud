@@ -785,7 +785,7 @@ async function recordSignupImpactTracking(args: {
   }
 }
 
-type MailboxProofQuarantine = {
+export type MailboxProofQuarantine = {
   quarantined: boolean;
   handoffReceipts: MailboxHandoffReceipt[];
 };
@@ -841,6 +841,13 @@ async function readMailboxProofQuarantine(
     ),
     handoffReceipts: row?.handoff_receipts ?? [],
   };
+}
+
+/** Reads the UTS mailbox-proof quarantine state for a user. */
+export async function getUserMailboxProofQuarantine(
+  userId: string
+): Promise<MailboxProofQuarantine> {
+  return readMailboxProofQuarantine(db, userId);
 }
 
 export type MailboxStanding = { quarantined: boolean; verified: boolean };
@@ -932,6 +939,9 @@ export async function settleWorkosMethod(
   args: CreateOrUpdateUserArgs,
   { proof, workosConnectionId }: WorkosSettlementOptions
 ): Promise<WorkosSettlement> {
+  // Deleting provider rows cascades to handoff receipts and proof corrections, so read the
+  // mailbox-proof quarantine state before the delete.
+  const mailboxProof = await readMailboxProofQuarantine(tx, user.id);
   // oxlint-disable-next-line drizzle/credential-delete-owner -- workos-relink
   const removed = await tx
     .delete(user_auth_provider)
@@ -941,14 +951,23 @@ export async function settleWorkosMethod(
       provider_account_id: user_auth_provider.provider_account_id,
       email: user_auth_provider.email,
       hosted_domain: user_auth_provider.hosted_domain,
+      uts_import_proof: user_auth_provider.uts_import_proof,
     });
   const alreadyLinked = removed.some(
     row => row.provider === args.provider && row.provider_account_id === args.provider_account_id
   );
+  const servingProduction = utsBrowserSessionServingEnvironment() === 'production';
   const claimsUnprovenAccount =
     !alreadyLinked &&
     (removed.length === 0 ||
-      removed.some(row => !hasPagesVerifiedPrimaryAddress(user.google_user_email, [row])));
+      removed.some(
+        row =>
+          !hasPagesVerifiedPrimaryAddress(user.google_user_email, [row], {
+            quarantined: mailboxProof.quarantined,
+            handoffReceipts: mailboxProof.handoffReceipts,
+            servingProduction,
+          })
+      ));
   const validatedImageUrl = validHttpsImageUrl(args.google_user_image_url);
   const backfilledName =
     args.hosted_domain !== null

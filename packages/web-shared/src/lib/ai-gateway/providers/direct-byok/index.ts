@@ -16,6 +16,7 @@ import {
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { DIRECT_BYOK_PROVIDERS_META } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/direct-byok-meta';
 import { directByokProviderList } from './direct-byok-definitions';
+import { preloadDirectByokModelLists } from './model-list';
 import { formatModelId, modelIdPrefixOf } from './model-id';
 import {
   getEnabledByokProviders,
@@ -520,9 +521,10 @@ export async function findDirectByokCatalogModels(
 ): Promise<DirectByokCatalogModel[]> {
   const servedModelId = await resolveServedCatalogModelId(catalogModelId);
   if (servedModelId === null) return [];
+  const catalogProviders = providers.filter(hasCatalogData);
+  await preloadDirectByokModelLists(catalogProviders);
   const candidates = await Promise.all(
-    providers.map(async provider => {
-      if (!hasCatalogData(provider)) return [];
+    catalogProviders.map(async provider => {
       const model = getPrimaryCatalogModels(await provider.models()).get(servedModelId);
       return model ? [{ provider, model }] : [];
     })
@@ -589,6 +591,11 @@ async function getCatalogModeServing(
   isServingAllowed: DirectByokCatalogServingCheck
 ): Promise<DirectByokCatalogServing> {
   const providers = providersOfKeys(keys, { catalogMode: true });
+  const providerIds = new Set(providers.map(provider => provider.id));
+  const baseProviders = directByokProvidersForKeys(keys).filter(provider =>
+    providerIds.has(provider.id)
+  );
+  await preloadDirectByokModelLists([...providers, ...baseProviders]);
   const modelsByModelId: CatalogModeModels = new Map();
   const providerModels = await Promise.all(
     providers.map(provider => listCatalogModelsOfProvider(provider))
@@ -719,6 +726,11 @@ export async function getDirectByokModels(
 ): Promise<DirectByokModelListing[]> {
   // A catalog-mode key serves only catalog ids, so its bespoke models are not listed.
   const enabledProviders = providersOfKeys(keys, { catalogMode: false });
+  const providerIds = new Set(enabledProviders.map(provider => provider.id));
+  const baseProviders = directByokProvidersForKeys(keys).filter(provider =>
+    providerIds.has(provider.id)
+  );
+  await preloadDirectByokModelLists([...enabledProviders, ...baseProviders]);
   const modelsByProvider = await Promise.all(
     enabledProviders.map(async provider => ({ provider, models: await provider.models() }))
   );

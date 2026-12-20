@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { browserSessions } from '../../src/db/schema';
 import type { IdentityStore } from '../../src/db/client';
 import { identityStoreProviderSignIn } from '../../src/signin/providers/store';
-import type { SsoAuthority } from '../../src/sso-authority/ports';
+import type { CompleteFlowInput, ProviderIdentity } from '../../src/signin/providers/store';
+import type { OrgAuthority, SsoAuthority } from '../../src/sso-authority/ports';
 
 /**
  * The provider callback's pre-transaction reads: one shared account lookup, no probe of the
@@ -85,12 +86,20 @@ function bytes(fill: number) {
   return new Uint8Array(32).fill(fill);
 }
 
-function input(overrides: Record<string, unknown> = {}) {
+const WORKOS_IDENTITY: ProviderIdentity = {
+  subject: 'subject-1',
+  email: 'user@acme.example',
+  emailProven: true,
+  workosConnectionId: 'conn_identity',
+  workosOrganizationId: 'org_identity',
+};
+
+function input(overrides: Partial<CompleteFlowInput> = {}): CompleteFlowInput {
   return {
-    environment: 'development' as const,
+    environment: 'development',
     stateHash: bytes(1),
     binderHash: bytes(2),
-    provider: 'google' as const,
+    provider: 'google',
     identity: {
       subject: 'subject-1',
       email: 'user@acme.example',
@@ -110,32 +119,22 @@ function input(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function okAuthority(overrides: Record<string, unknown> = {}) {
-  return {
-    outcome: 'ok' as const,
-    appOrganizationId: ORG_ID,
-    orgName: 'Acme',
-    workosOrganizationId: 'org_identity',
-    workosConnectionIds: ['conn_identity'],
-    workosConnectionId: 'conn_identity',
-    verifiedDomains: ['acme.example'],
-    enforcement: 'required' as const,
-    ...overrides,
-  };
+const AUTHORITY_FIELDS = {
+  appOrganizationId: ORG_ID,
+  orgName: 'Acme',
+  workosOrganizationId: 'org_identity',
+  workosConnectionIds: ['conn_identity'],
+  workosConnectionId: 'conn_identity',
+  verifiedDomains: ['acme.example'],
+  enforcement: 'required' as const,
+};
+
+function okAuthority(overrides: Partial<typeof AUTHORITY_FIELDS> = {}) {
+  return { outcome: 'ok' as const, ...AUTHORITY_FIELDS, ...overrides };
 }
 
-function liveAuthority(overrides: Record<string, unknown> = {}) {
-  return {
-    kind: 'ok' as const,
-    appOrganizationId: ORG_ID,
-    orgName: 'Acme',
-    workosOrganizationId: 'org_identity',
-    workosConnectionIds: ['conn_identity'],
-    workosConnectionId: 'conn_identity',
-    verifiedDomains: ['acme.example'],
-    enforcement: 'required' as const,
-    ...overrides,
-  };
+function liveAuthority(): OrgAuthority {
+  return { kind: 'ok', ...AUTHORITY_FIELDS };
 }
 
 function deferred<T>() {
@@ -160,7 +159,7 @@ describe('completeFlow pre-transaction prefetch', () => {
     );
     const provider = identityStoreProviderSignIn(store, null, { freshSso: sso });
 
-    const result = await provider.completeFlow(input() as never);
+    const result = await provider.completeFlow(input());
 
     expect(result).toEqual({ outcome: 'invalid_state' });
     expect(queries).toEqual(['method']);
@@ -190,16 +189,7 @@ describe('completeFlow pre-transaction prefetch', () => {
     });
 
     const result = await provider.completeFlow(
-      input({
-        provider: 'workos',
-        identity: {
-          subject: 'subject-1',
-          email: 'user@acme.example',
-          emailProven: true,
-          workosConnectionId: 'conn_identity',
-          workosOrganizationId: 'org_identity',
-        },
-      }) as never
+      input({ provider: 'workos', identity: WORKOS_IDENTITY })
     );
 
     expect(result).toEqual({ outcome: 'invalid_state' });
@@ -231,16 +221,7 @@ describe('completeFlow pre-transaction prefetch', () => {
     });
 
     const result = await provider.completeFlow(
-      input({
-        provider: 'workos',
-        identity: {
-          subject: 'subject-1',
-          email: 'user@acme.example',
-          emailProven: true,
-          workosConnectionId: 'conn_identity',
-          workosOrganizationId: 'org_identity',
-        },
-      }) as never
+      input({ provider: 'workos', identity: WORKOS_IDENTITY })
     );
 
     expect(result).toEqual({ outcome: 'invalid_state' });
@@ -278,20 +259,14 @@ describe('completeFlow pre-transaction prefetch', () => {
     const result = await provider.completeFlow(
       input({
         provider: 'workos',
-        identity: {
-          subject: 'subject-1',
-          email: null,
-          emailProven: false,
-          workosConnectionId: 'conn_identity',
-          workosOrganizationId: 'org_identity',
-        },
+        identity: { ...WORKOS_IDENTITY, email: null, emailProven: false },
         cliOrgSso: {
           sessionId: SESSION_ID,
           orgId: ORG_ID,
           activation: ACTIVATION,
           sessionTokenHash: bytes(4),
         },
-      }) as never
+      })
     );
 
     expect(result).toEqual({ outcome: 'invalid_state' });
@@ -330,18 +305,7 @@ describe('completeFlow pre-transaction prefetch', () => {
       signInOrgAdmission: admission,
     });
 
-    const pending = provider.completeFlow(
-      input({
-        provider: 'workos',
-        identity: {
-          subject: 'subject-1',
-          email: 'user@acme.example',
-          emailProven: true,
-          workosConnectionId: 'conn_identity',
-          workosOrganizationId: 'org_identity',
-        },
-      }) as never
-    );
+    const pending = provider.completeFlow(input({ provider: 'workos', identity: WORKOS_IDENTITY }));
 
     expect(events).toEqual(['connection-authority', 'query:method']);
 
@@ -371,7 +335,7 @@ describe('completeFlow pre-transaction prefetch', () => {
     );
     const provider = identityStoreProviderSignIn(store, null, { freshSso: null });
 
-    await expect(provider.completeFlow(input() as never)).rejects.toMatchObject({
+    await expect(provider.completeFlow(input())).rejects.toMatchObject({
       name: 'IdentityStoreError',
       failure: 'retryable',
       sqlState: '40001',
@@ -396,13 +360,12 @@ describe('completeFlow pre-transaction prefetch', () => {
       input({
         provider: 'workos',
         identity: {
-          subject: 'subject-1',
+          ...WORKOS_IDENTITY,
           email: null,
           emailProven: false,
-          workosConnectionId: 'conn_identity',
           workosOrganizationId: null,
         },
-      }) as never
+      })
     );
 
     expect(result).toEqual({ outcome: 'authority_unavailable' });
@@ -420,17 +383,7 @@ describe('completeFlow pre-transaction prefetch', () => {
     const provider = identityStoreProviderSignIn(store, null, { freshSso: sso });
 
     const result = await provider.completeFlow(
-      input({
-        provider: 'workos',
-        identity: {
-          subject: 'subject-1',
-          email: 'user@acme.example',
-          emailProven: true,
-          workosConnectionId: 'conn_identity',
-          workosOrganizationId: 'org_identity',
-        },
-        authority: liveAuthority(),
-      }) as never
+      input({ provider: 'workos', identity: WORKOS_IDENTITY, authority: liveAuthority() })
     );
 
     expect(result).toEqual({ outcome: 'invalid_state' });
@@ -446,16 +399,7 @@ describe('completeFlow pre-transaction prefetch', () => {
     const provider = identityStoreProviderSignIn(store, null, { freshSso: sso });
 
     const result = await provider.completeFlow(
-      input({
-        provider: 'workos',
-        identity: {
-          subject: 'subject-1',
-          email: 'user@acme.example',
-          emailProven: true,
-          workosConnectionId: 'conn_identity',
-          workosOrganizationId: 'org_identity',
-        },
-      }) as never
+      input({ provider: 'workos', identity: WORKOS_IDENTITY })
     );
 
     expect(result).toEqual({ outcome: 'invalid_state' });
@@ -474,7 +418,7 @@ describe('completeFlow pre-transaction prefetch', () => {
     );
     const provider = identityStoreProviderSignIn(store, null, { freshSso: sso });
 
-    const result = await provider.completeFlow(input({ prefetchedMethod: method }) as never);
+    const result = await provider.completeFlow(input({ prefetchedMethod: method }));
 
     expect(result).toEqual({ outcome: 'invalid_state' });
     expect(queries).toEqual([]);
@@ -501,20 +445,14 @@ describe('completeFlow pre-transaction prefetch', () => {
       input({
         provider: 'workos',
         prefetchedMethod: method,
-        identity: {
-          subject: 'subject-1',
-          email: null,
-          emailProven: false,
-          workosConnectionId: 'conn_identity',
-          workosOrganizationId: 'org_identity',
-        },
+        identity: { ...WORKOS_IDENTITY, email: null, emailProven: false },
         cliOrgSso: {
           sessionId: SESSION_ID,
           orgId: ORG_ID,
           activation: ACTIVATION,
           sessionTokenHash: bytes(4),
         },
-      }) as never
+      })
     );
 
     expect(result).toEqual({ outcome: 'invalid_state' });

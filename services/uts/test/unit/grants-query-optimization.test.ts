@@ -1,12 +1,12 @@
-import { drizzle } from 'drizzle-orm/node-postgres';
 import type pg from 'pg';
 import { describe, expect, it, vi } from 'vitest';
-import { IdentityStoreError, type IdentityStore, type UtsDb } from '../../src/db/client';
+import { createUtsDb, IdentityStoreError } from '../../src/db/client';
+import type { IdentityStore, UtsDb } from '../../src/db/client';
 import { exchangeCode } from '../../src/grants/codes';
 import { grantAuthority } from '../../src/grants/refresh-queries';
-import { identityStoreGrants } from '../../src/grants/store';
-import type { ExchangeCodeInput } from '../../src/grants/store';
+import { identityStoreGrants, type ExchangeCodeInput } from '../../src/grants/store';
 import type { OrgAuthorityAnswer } from '../../src/sso-authority/ports';
+import { unavailableAuthorityPorts } from '../db/sso-stub';
 
 type Query = { text: string; params: readonly unknown[] };
 
@@ -34,9 +34,15 @@ function database(respond: (query: Query, index: number) => unknown[] | undefine
       return { rows, fields: [], command: 'SELECT', rowCount: rows.length, oid: 0 };
     },
   };
-  const db = drizzle({ client: client as unknown as pg.Client }) as unknown as UtsDb;
+  const db = createUtsDb(client as unknown as pg.Client);
   return { db, queries };
 }
+
+const fakeStore = (db: UtsDb, transaction = (work: (tx: UtsDb) => Promise<unknown>) => work(db)) =>
+  ({
+    drizzle: (work: (db: UtsDb) => Promise<unknown>) => work(db),
+    transaction,
+  }) as unknown as IdentityStore;
 
 const memberAuthority = (authorityVersion?: number): OrgAuthorityAnswer => ({
   kind: 'not_member',
@@ -186,11 +192,7 @@ describe('identityStoreGrants.exchangeCode prefetch', () => {
   it('skips the transaction when the code binding is absent', async () => {
     const transaction = vi.fn(async () => ({ outcome: 'invalid_grant', feedEntries: [] }));
     const { db, queries } = database(() => []);
-    const store = {
-      drizzle: async (work: (db: UtsDb) => Promise<unknown>) => work(db),
-      transaction,
-    } as unknown as IdentityStore;
-    const grants = identityStoreGrants(store, { sso: {} } as never);
+    const grants = identityStoreGrants(fakeStore(db, transaction), unavailableAuthorityPorts);
 
     const result = await grants.exchangeCode(exchangeInput());
 
@@ -208,11 +210,7 @@ describe('identityStoreGrants.exchangeCode prefetch', () => {
       if (text.includes('for update')) return [];
       throw new Error(`Unexpected query: ${query.text}`);
     });
-    const store = {
-      drizzle: async (work: (db: UtsDb) => Promise<unknown>) => work(db),
-      transaction: async (work: (tx: UtsDb) => Promise<unknown>) => work(db),
-    } as unknown as IdentityStore;
-    const grants = identityStoreGrants(store, { sso: {} } as never);
+    const grants = identityStoreGrants(fakeStore(db), unavailableAuthorityPorts);
 
     const result = await grants.exchangeCode(exchangeInput());
 

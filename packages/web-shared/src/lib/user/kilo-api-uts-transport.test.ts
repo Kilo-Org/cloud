@@ -21,9 +21,14 @@ import {
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stsServiceToken, stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { createVerifier } from '@kilocode/verify';
 import { KILO_API_UTS_SCOPES } from './kilo-api-bearer';
 import { kiloApiUtsTransport } from './kilo-api-uts-transport';
+import type * as UtsEnvironmentTransportModule from './uts-environment-transport';
 import {
+  UTS_ENVIRONMENT_TRANSPORT_CACHE_MAX_ENTRIES,
+  UTS_ENVIRONMENT_TRANSPORT_CACHE_TTL_MS,
+  invalidateUtsEnvironmentTransportCache,
   utsDeploymentEnvironment,
   utsEnvironmentTransportFor,
   workloadFeedFetch,
@@ -39,7 +44,25 @@ function environmentTransport(environment: UtsEnvironment) {
   return config.transport;
 }
 
+function loopbackStsUrl(port: number) {
+  const url = new URL(LOCAL_STS_ISSUER);
+  url.port = String(port);
+  return url.origin;
+}
+
+function isolatedTransportModule() {
+  let loaded: typeof UtsEnvironmentTransportModule | undefined;
+  jest.isolateModules(() => {
+    loaded = jest.requireActual<typeof UtsEnvironmentTransportModule>(
+      './uts-environment-transport'
+    );
+  });
+  if (loaded === undefined) throw new Error('isolated transport module did not load');
+  return loaded;
+}
+
 afterEach(() => {
+  invalidateUtsEnvironmentTransportCache();
   readToken.mockReset();
   readTokenFrom.mockReset();
   jest.restoreAllMocks();
@@ -275,5 +298,155 @@ describe('authenticated feed transport', () => {
     transport.prewarmFeedToken(waitUntil);
     expect(readTokenFrom).toHaveBeenCalledTimes(2);
     await Promise.all(background);
+  });
+});
+
+describe('process-wide UTS environment transport cache', () => {
+  test('shares configured sources across isolated module evaluations and normalizes development STS_URL', () => {
+    const unset = isolatedTransportModule().utsEnvironmentTransportFor('development', '');
+    const canonical = isolatedTransportModule().utsEnvironmentTransportFor(
+      'development',
+      LOCAL_STS_ISSUER
+    );
+    expect(unset.status).toBe('configured');
+    expect(canonical.status).toBe('configured');
+    if (unset.status !== 'configured' || canonical.status !== 'configured') return;
+
+    expect(canonical.transport).toBe(unset.transport);
+    expect(canonical.transport.jwks).toBe(unset.transport.jwks);
+    expect(canonical.transport.revocation).toBe(unset.transport.revocation);
+    expect(canonical.transport.bootstrap).toBe(unset.transport.bootstrap);
+
+    const loopback = utsEnvironmentTransportFor('development', loopbackStsUrl(9999));
+    expect(loopback.status).toBe('configured');
+    if (loopback.status !== 'configured') return;
+    expect(loopback.transport).not.toBe(unset.transport);
+    expect(loopback.transport.jwks).not.toBe(unset.transport.jwks);
+  });
+
+  test('verifiers built in separate bundle layers share one bootstrap trust cache', async () => {
+    readTokenFrom.mockResolvedValue(FEED_TOKEN);
+    const fetcher = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response('{}', { status: 200 }));
+    const firstLayer = isolatedTransportModule().utsEnvironmentTransportFor(
+      'development',
+      LOCAL_STS_ISSUER
+    );
+    const secondLayer = isolatedTransportModule().utsEnvironmentTransportFor('development', '');
+    expect(firstLayer.status).toBe('configured');
+    expect(secondLayer.status).toBe('configured');
+    if (firstLayer.status !== 'configured' || secondLayer.status !== 'configured') return;
+
+    const verifier = (transport: UtsEnvironmentTransportModule.UtsEnvironmentTransport) =>
+      createVerifier({
+        audience: 'kilo-api',
+        environment: 'development',
+        uts: {
+          issuer: transport.issuer,
+          jwks: transport.jwks,
+          revocation: transport.revocation,
+          bootstrap: transport.bootstrap,
+          scopeRegistry: transport.scopeRegistry,
+        },
+      });
+    const background: Promise<unknown>[] = [];
+    const waitUntil = (job: Promise<unknown>) => {
+      background.push(job);
+    };
+    verifier(firstLayer.transport).warm({ waitUntil, issuers: 'uts' });
+    verifier(secondLayer.transport).warm({ waitUntil, issuers: 'uts' });
+    await Promise.all(background);
+
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  test('expires cached transports after the finite TTL', () => {
+    let now = 1_000_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const first = environmentTransport('development');
+    now += UTS_ENVIRONMENT_TRANSPORT_CACHE_TTL_MS - 1;
+    expect(environmentTransport('development')).toBe(first);
+    now += 1;
+    expect(environmentTransport('development')).not.toBe(first);
+  });
+
+  test('bounds the cache with LRU eviction', () => {
+    let now = 1_000_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const url = (index: number) => loopbackStsUrl(10_000 + index);
+    const transports: ReturnType<typeof environmentTransport>[] = [];
+    for (let index = 0; index < UTS_ENVIRONMENT_TRANSPORT_CACHE_MAX_ENTRIES; index++) {
+      const config = utsEnvironmentTransportFor('development', url(index));
+      if (config.status !== 'configured') throw new Error(config.reason);
+      transports.push(config.transport);
+      now += 1;
+    }
+
+    // Refresh the first entry so the second is the least recently used.
+    const firstBefore = utsEnvironmentTransportFor('development', url(0));
+    expect(firstBefore.status).toBe('configured');
+    if (firstBefore.status !== 'configured') return;
+    expect(firstBefore.transport).toBe(transports[0]);
+    now += 1;
+    const extra = utsEnvironmentTransportFor(
+      'development',
+      url(UTS_ENVIRONMENT_TRANSPORT_CACHE_MAX_ENTRIES)
+    );
+    expect(extra.status).toBe('configured');
+
+    const firstAfter = utsEnvironmentTransportFor('development', url(0));
+    const secondAfter = utsEnvironmentTransportFor('development', url(1));
+    expect(firstAfter.status).toBe('configured');
+    expect(secondAfter.status).toBe('configured');
+    if (firstAfter.status !== 'configured' || secondAfter.status !== 'configured') return;
+    expect(firstAfter.transport).toBe(transports[0]);
+    expect(secondAfter.transport).not.toBe(transports[1]);
+  });
+
+  test('prunes expired entries before evicting live entries', () => {
+    let now = 1_000_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const url = (index: number) => loopbackStsUrl(20_000 + index);
+    const expired = utsEnvironmentTransportFor('development', url(0));
+    expect(expired.status).toBe('configured');
+    if (expired.status !== 'configured') return;
+
+    now += UTS_ENVIRONMENT_TRANSPORT_CACHE_TTL_MS - 1;
+    const live: ReturnType<typeof environmentTransport>[] = [];
+    for (let index = 1; index < UTS_ENVIRONMENT_TRANSPORT_CACHE_MAX_ENTRIES; index++) {
+      const config = utsEnvironmentTransportFor('development', url(index));
+      if (config.status !== 'configured') throw new Error(config.reason);
+      live.push(config.transport);
+    }
+
+    now += 1;
+    const fresh = utsEnvironmentTransportFor(
+      'development',
+      url(UTS_ENVIRONMENT_TRANSPORT_CACHE_MAX_ENTRIES)
+    );
+    expect(fresh.status).toBe('configured');
+    if (fresh.status !== 'configured') return;
+
+    const liveAfter = utsEnvironmentTransportFor('development', url(1));
+    expect(liveAfter.status).toBe('configured');
+    if (liveAfter.status !== 'configured') return;
+    expect(liveAfter.transport).toBe(live[0]);
+  });
+
+  test('never caches unconfigured results and explicit invalidation drops configured entries', () => {
+    const now = 1_000_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const first = environmentTransport('development');
+    for (let index = 0; index < UTS_ENVIRONMENT_TRANSPORT_CACHE_MAX_ENTRIES + 2; index++) {
+      expect(utsEnvironmentTransportFor(null, LOCAL_STS_ISSUER).status).toBe('unconfigured');
+      expect(utsEnvironmentTransportFor('development', STS_ISSUERS.production).status).toBe(
+        'unconfigured'
+      );
+    }
+    expect(environmentTransport('development')).toBe(first);
+
+    invalidateUtsEnvironmentTransportCache();
+    expect(environmentTransport('development')).not.toBe(first);
   });
 });

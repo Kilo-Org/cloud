@@ -230,6 +230,23 @@ void test('startup never treats a mutation dispatched by the server as replayabl
   assert.equal(calls.length, 2);
 });
 
+void test('raw HTTP errors classify and retry only the canonical retryable statuses', async () => {
+  const denied = mock(() => new Response('denied', { status: 403 }));
+  await assert.rejects(denied.client.me(), { code: 'http_error', status: 403, retryable: false });
+  assert.equal(denied.calls.length, 1);
+
+  for (const status of [429, 502, 503, 504]) {
+    let attempts = 0;
+    const { client, calls } = mock(() =>
+      ++attempts === 1
+        ? new Response('retry', { status, headers: { 'retry-after': '0' } })
+        : Response.json(me)
+    );
+    assert.deepEqual(await client.me(), me);
+    assert.equal(calls.length, 2);
+  }
+});
+
 void test('the same deadline aborts an in-flight readiness read and prevents a replay', async () => {
   let reads = 0;
   const { client, calls } = mock(call => {
@@ -1068,7 +1085,7 @@ void test('file uploads copy SharedArrayBuffer views and send ArrayBuffer views 
     url: api,
     token: 'fixture-use',
     fetch: async (input, init) => {
-      const url = new URL(input.toString());
+      const url = new URL(input instanceof Request ? input.url : input.toString());
       if (url.pathname === sandboxPath) return Response.json(sandbox);
       bodies.push(init?.body);
       return Response.json({ path: 'file.txt', bytes: 5 });

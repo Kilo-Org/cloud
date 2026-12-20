@@ -268,6 +268,24 @@ describe('signerKeysAnswer', () => {
     expect(read.reads).toEqual([T0, T0 + SIGNER_KEYS_COPY_MS]);
   });
 
+  it('backs off waiting for a reading shard exponentially up to a 250ms cap and clamps to the deadline', async () => {
+    const read = reader(async () => await new Promise<SignerAnswers['signers']>(() => undefined));
+    let now = T0;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const waits: number[] = [];
+    vi.spyOn(scheduler, 'wait').mockImplementation(async ms => {
+      waits.push(ms);
+      now += ms;
+    });
+    void signerKeysAnswer(cache, read);
+    const answered = await signerKeysAnswer(cache, read);
+    expect(answered.incompleteSigners).toHaveLength(UTS_SIGNER_COUNT);
+    expect(waits.length).toBeLessThanOrEqual(25);
+    expect(waits.slice(0, 7)).toEqual([5, 10, 20, 40, 80, 160, 250]);
+    expect(waits.every(ms => ms > 0 && ms <= 250)).toBe(true);
+    expect(waits.reduce((total, ms) => total + ms, 0)).toBe(SIGNER_READ_DEADLINE_MS);
+  });
+
   it('keeps the newer copy and keys when an older read finishes late', async () => {
     const { promise: oldAnswer, resolve: releaseOld } = Promise.withResolvers<void>();
     let call = 0;

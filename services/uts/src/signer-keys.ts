@@ -73,7 +73,8 @@ export const SIGNER_READ_DEADLINE_MS = 5 * 1000;
  */
 export const KEY_SET_SHARD_DEADLINE_MS = 8 * 1000;
 
-const WAIT_STEP_MS = 5;
+const WAIT_INITIAL_MS = 5;
+const WAIT_MAX_MS = 250;
 
 /**
  * A shard stores its held keys when any signer's kids change, and otherwise at most once per this
@@ -359,8 +360,12 @@ function answerFromHeld(cache: SignerKeysCache, now: number): SignerKeysAnswer {
  */
 async function waitForRead(cache: SignerKeysCache, startedAt: number): Promise<SignerKeysAnswer> {
   const deadline = startedAt + SIGNER_READ_DEADLINE_MS;
-  while (cache.read.status === 'reading' && Date.now() < deadline) {
-    await scheduler.wait(WAIT_STEP_MS);
+  let waitMs = WAIT_INITIAL_MS;
+  while (cache.read.status === 'reading') {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) break;
+    await scheduler.wait(Math.min(waitMs, remainingMs));
+    waitMs = Math.min(waitMs * 2, WAIT_MAX_MS);
   }
   if (cache.copy !== null && cache.copy.readAt >= startedAt) return cache.copy.answer;
   return answerFromHeld(cache, Date.now());

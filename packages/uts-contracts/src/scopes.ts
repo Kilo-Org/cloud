@@ -20,6 +20,7 @@ import {
   SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS,
   SESSION_INGEST_RUNTIME_WRITE_SCOPE,
 } from './session-ingest-runtime';
+import { UTS_ORG_ROLES, type UtsOrgRole } from './subjects';
 
 /**
  * The UTS scope registry (design 5.3): every scope a UTS token, a PAT or an org bot key can carry.
@@ -44,9 +45,8 @@ export const THIRD_PARTY_CLIENTS = 'third_party';
 /** The scoped browser permission to delete the caller's own personal session tree. */
 export const SESSION_INGEST_DELETE_SCOPE = 'session-ingest:sessions.delete-personal';
 
-/** The roles of an organization membership (`uts.org_role`). */
-export const UTS_ORG_ROLES = ['owner', 'admin', 'member', 'billing_manager'] as const;
-export type UtsOrgRole = (typeof UTS_ORG_ROLES)[number];
+/** The roles of an organization membership (`uts.org_role`); canonical in `./subjects`. */
+export { UTS_ORG_ROLES, type UtsOrgRole };
 
 export const INTERNAL_BOT_ORGANIZATION_ROLES = [
   'owner',

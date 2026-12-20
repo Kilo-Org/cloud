@@ -2,6 +2,7 @@ import {
   canManageOrganization,
   canManageOrganizationBilling,
   canManageOrganizationOwners,
+  ORGANIZATION_ROLES,
   type OrganizationRole,
 } from '@kilocode/app-shared/organizations';
 
@@ -26,10 +27,10 @@ import {
  */
 export function invitableRoles(role: OrganizationRole | undefined): OrganizationRole[] {
   if (canManageOrganizationOwners(role)) {
-    return ['owner', 'admin', 'member', 'billing_manager'];
+    return [...ORGANIZATION_ROLES];
   }
   if (canManageOrganization(role)) {
-    return ['admin', 'member', 'billing_manager'];
+    return ORGANIZATION_ROLES.filter(candidate => candidate !== 'owner');
   }
   if (canManageOrganizationBilling(role)) {
     return ['member'];
@@ -44,10 +45,10 @@ export function invitableRoles(role: OrganizationRole | undefined): Organization
  */
 export function assignableMemberRoles(role: OrganizationRole | undefined): OrganizationRole[] {
   if (canManageOrganizationOwners(role)) {
-    return ['owner', 'admin', 'member', 'billing_manager'];
+    return [...ORGANIZATION_ROLES];
   }
   if (canManageOrganization(role)) {
-    return ['admin', 'member', 'billing_manager'];
+    return ORGANIZATION_ROLES.filter(candidate => candidate !== 'owner');
   }
   return [];
 }

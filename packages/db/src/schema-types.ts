@@ -1402,7 +1402,7 @@ export type ContributorChampionTier =
 
 // --- Organization types ---
 
-export type OrganizationRole = 'owner' | 'admin' | 'member' | 'billing_manager';
+export { ORGANIZATION_ROLES, type OrganizationRole } from '@kilocode/app-shared/organizations';
 
 export const OrganizationPlanSchema = z.enum(['teams', 'enterprise']);
 

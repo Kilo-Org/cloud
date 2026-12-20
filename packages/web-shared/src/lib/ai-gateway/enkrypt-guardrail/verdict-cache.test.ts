@@ -4079,6 +4079,144 @@ describe('scanRequestWithVerdictCache', () => {
       hang.resolve();
       await scanning;
     });
+
+    it('flushes collected entries when the shared deadline aborts before its calls drain', async () => {
+      const deadline = new AbortController();
+      jest.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+      const firstEntry = Promise.withResolvers<void>();
+      const secondStarted = Promise.withResolvers<void>();
+      const hang = Promise.withResolvers<void>();
+      const batches: EnkryptVerdictCacheEntry[][] = [];
+      let made = 0;
+      const dependencies = deps(memoryStore());
+      dependencies.fetch = jest.fn(async () => {
+        made += 1;
+        if (made === 1) return enkryptResponse({ injection_attack: 0 });
+        secondStarted.resolve();
+        await hang.promise;
+        return enkryptResponse({ injection_attack: 0 });
+      }) as unknown as typeof fetch;
+
+      const scanning = scanRequestWithVerdictCache(makeRequest(conversation), {
+        ...dependencies,
+        onCacheEntry: () => firstEntry.resolve(),
+        onCacheEntries: entries => batches.push(entries),
+      });
+      await Promise.all([secondStarted.promise, firstEntry.promise]);
+      deadline.abort();
+
+      const newestFirst = keysFor(conversation).toReversed();
+      expect(batches).toEqual([allowed([newestFirst[0]!])]);
+      hang.resolve();
+      await scanning;
+    });
+
+    it('flushes entries collected after the deadline aborts without waiting for a hung sibling, coalescing entries settled together', async () => {
+      const deadline = new AbortController();
+      const allStarted = Promise.withResolvers<void>();
+      const releaseSettling = Promise.withResolvers<void>();
+      const hangThird = Promise.withResolvers<void>();
+      const twoReported = Promise.withResolvers<void>();
+      const batches: EnkryptVerdictCacheEntry[][] = [];
+      let started = 0;
+      let reported = 0;
+      const dependencies = deps(memoryStore(), undefined, 3);
+      dependencies.deadline = deadline.signal;
+      dependencies.fetch = jest.fn(async () => {
+        const index = ++started;
+        if (started === 3) allStarted.resolve();
+        if (index <= 2) {
+          await releaseSettling.promise;
+          throw new Error('aborted');
+        }
+        await hangThird.promise;
+        throw new Error('aborted');
+      }) as unknown as typeof fetch;
+
+      const scanning = scanRequestWithVerdictCache(makeRequest(conversation), {
+        ...dependencies,
+        onCacheEntry: () => {
+          reported += 1;
+          if (reported === 2) twoReported.resolve();
+        },
+        onCacheEntries: entries => batches.push(entries),
+      });
+      try {
+        await allStarted.promise;
+        deadline.abort();
+        expect(batches).toEqual([]);
+
+        releaseSettling.resolve();
+        await twoReported.promise;
+        await new Promise<void>(resolve => setImmediate(resolve));
+
+        const newestFirst = keysFor(conversation).toReversed();
+        expect(batches).toEqual([allowedBriefly([newestFirst[0]!, newestFirst[1]!])]);
+
+        hangThird.resolve();
+        await scanning;
+        expect(batches).toEqual([
+          allowedBriefly([newestFirst[0]!, newestFirst[1]!]),
+          allowedBriefly([newestFirst[2]!]),
+        ]);
+      } finally {
+        releaseSettling.resolve();
+        hangThird.resolve();
+        await scanning.catch(() => {});
+      }
+    });
+
+    it('drains in-flight calls and rejects when onCacheEntries throws on abort', async () => {
+      const controller = new AbortController();
+      const firstEntry = Promise.withResolvers<void>();
+      const secondStarted = Promise.withResolvers<void>();
+      const hang = Promise.withResolvers<void>();
+      let made = 0;
+      let settled = false;
+      const dependencies = deps(memoryStore());
+      dependencies.signal = controller.signal;
+      dependencies.fetch = jest.fn(async () => {
+        made += 1;
+        if (made === 1) return enkryptResponse({ injection_attack: 0 });
+        secondStarted.resolve();
+        await hang.promise;
+        return enkryptResponse({ injection_attack: 0 });
+      }) as unknown as typeof fetch;
+
+      const scanning = scanRequestWithVerdictCache(makeRequest(conversation), {
+        ...dependencies,
+        onCacheEntry: () => firstEntry.resolve(),
+        onCacheEntries: () => {
+          throw new Error('batch callback failed');
+        },
+      }).then(
+        () => {
+          settled = true;
+          return { ok: true as const };
+        },
+        error => {
+          settled = true;
+          return { ok: false as const, error };
+        }
+      );
+      try {
+        await Promise.all([firstEntry.promise, secondStarted.promise]);
+        controller.abort();
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(settled).toBe(false);
+
+        hang.resolve();
+        const outcome = await scanning;
+        expect(outcome.ok).toBe(false);
+        if (outcome.ok) throw new Error('expected rejection');
+        expect(outcome.error).toBeInstanceOf(Error);
+        expect((outcome.error as Error).message).toBe('batch callback failed');
+        expect(made).toBe(2);
+      } finally {
+        hang.resolve();
+        await scanning;
+      }
+    });
   });
 });
 

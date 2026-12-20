@@ -131,9 +131,10 @@ type ScanDependencies = EnkryptDetectDependencies & {
   onCacheEntry?: (entry: EnkryptVerdictCacheEntry) => void;
   /**
    * Called with the scan's collected cache entries in completion order: when the scan aborts
-   * (client disconnect or deadline), with the entries collected so far, and once after its
-   * in-flight calls drain, including after a mid-scan rejection. This lets a caller persist each
-   * batch in one pipelined round trip. Never called with an empty batch.
+   * (client disconnect or deadline) with the entries collected so far, as subsequent post-abort
+   * entries finish (coalesced per microtask turn so they do not stall behind hung siblings), and
+   * once after its in-flight calls drain, including after a mid-scan rejection. This lets a caller
+   * persist each batch in one pipelined round trip. Never called with an empty batch.
    */
   onCacheEntries?: (entries: EnkryptVerdictCacheEntry[]) => void;
   /**
@@ -1011,9 +1012,10 @@ function planTools(
  * next request rescans only the calls that did not finish. Its entry goes to `deps.onCacheEntry` as
  * soon as it finishes, and the part's result holds the same entry object. `deps.onCacheEntries`
  * receives the collected entries in batches: when the scan aborts (a client disconnect or the
- * deadline), with the entries collected so far, and once after the scan's in-flight calls drain,
- * including after a mid-scan rejection. A call the deadline leaves no time to start is not made,
- * and fails like one that ran out of time, but caches nothing, so the next request tries it again;
+ * deadline) with the entries collected so far, as post-abort calls finish (coalesced per microtask
+ * turn), and once after the scan's in-flight calls drain, including after a mid-scan rejection. A
+ * call the deadline leaves no time to start is not made, and fails like one that ran out of time,
+ * but caches nothing, so the next request tries it again;
  * see `isFailedAllow`. They all share one deadline, started before the lookups unless
  * `deps.deadline` is given, so the part results arrive within `deps.timeoutMs` plus the lookup.
  */
@@ -1021,9 +1023,10 @@ export async function scanRequestWithVerdictCache(
   { parts, ...request }: EnkryptGuardrailRequest,
   { store, onCacheEntry, onCacheEntries, onCacheHits, concurrency, ...deps }: ScanDependencies
 ): Promise<EnkryptCachedScanResult[]> {
+  const deadline = deps.deadline ?? AbortSignal.timeout(deps.timeoutMs);
   const scanDeps: EnkryptDetectDependencies = {
     ...deps,
-    deadline: deps.deadline ?? AbortSignal.timeout(deps.timeoutMs),
+    deadline,
   };
   const requestedConcurrency = concurrency ?? DEFAULT_SCAN_CONCURRENCY;
   const concurrencyLimit = Number.isFinite(requestedConcurrency)
@@ -1080,10 +1083,7 @@ export async function scanRequestWithVerdictCache(
   const results = new Map<EnkryptGuardrailScan, EnkryptGuardrailScanResult | null>();
   const entries = new Map<EnkryptGuardrailScan, EnkryptVerdictCacheEntry>();
   const pendingEntries: EnkryptVerdictCacheEntry[] = [];
-  const flushEntries = () => {
-    if (pendingEntries.length === 0) return;
-    onCacheEntries?.(pendingEntries.splice(0));
-  };
+  let postAbortFlushQueued = false;
   let blocked = plans.some(plan => plan.cachedBlock);
   let next = 0;
   const failure: { stopped: boolean; error: unknown } = { stopped: false, error: undefined };
@@ -1092,6 +1092,25 @@ export async function scanRequestWithVerdictCache(
       failure.stopped = true;
       failure.error = error;
     }
+  };
+  const flushEntries = () => {
+    if (pendingEntries.length === 0) return;
+    onCacheEntries?.(pendingEntries.splice(0));
+  };
+  const flushEntriesGuarded = () => {
+    try {
+      flushEntries();
+    } catch (error) {
+      fail(error);
+    }
+  };
+  const schedulePostAbortFlush = () => {
+    if (postAbortFlushQueued || pendingEntries.length === 0) return;
+    postAbortFlushQueued = true;
+    queueMicrotask(() => {
+      postAbortFlushQueued = false;
+      flushEntriesGuarded();
+    });
   };
   const emptyScans: Promise<void>[] = [];
   const worker = async () => {
@@ -1128,11 +1147,12 @@ export async function scanRequestWithVerdictCache(
         entries.set(scan, entry);
         pendingEntries.push(entry);
         onCacheEntry?.(entry);
+        if (deps.signal.aborted || deadline.aborted) schedulePostAbortFlush();
       }
     }
   };
-  deps.signal.addEventListener('abort', flushEntries, { once: true });
-  scanDeps.deadline.addEventListener('abort', flushEntries, { once: true });
+  deps.signal.addEventListener('abort', flushEntriesGuarded, { once: true });
+  deadline.addEventListener('abort', flushEntriesGuarded, { once: true });
   try {
     const workers = Array.from(
       { length: Math.min(concurrencyLimit, scanOrder.length) },
@@ -1147,10 +1167,10 @@ export async function scanRequestWithVerdictCache(
     await Promise.all(workers);
     await Promise.all(emptyScans);
   } finally {
-    deps.signal.removeEventListener('abort', flushEntries);
-    scanDeps.deadline.removeEventListener('abort', flushEntries);
+    deps.signal.removeEventListener('abort', flushEntriesGuarded);
+    deadline.removeEventListener('abort', flushEntriesGuarded);
   }
-  flushEntries();
+  flushEntriesGuarded();
   if (failure.stopped) throw failure.error;
   return plans.map(plan =>
     plan.finish(

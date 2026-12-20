@@ -112,6 +112,11 @@ function makeRequest(
     clientRequestId: null,
     parts: { tools, system, conversation },
     config,
+    creditReservation: {
+      reservationId: 'reservation-cache',
+      reservedMicrodollars: 0,
+      maxCalls: 32,
+    },
     ...overrides,
   };
 }

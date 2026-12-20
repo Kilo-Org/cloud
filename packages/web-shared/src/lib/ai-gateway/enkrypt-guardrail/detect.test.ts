@@ -139,6 +139,78 @@ describe('scanRequest', () => {
     expect(dependencies.fetch).not.toHaveBeenCalled();
   });
 
+  it('does not call Enkrypt and fails closed when the per-request call budget is exhausted', async () => {
+    const budget = { hasCapacity: jest.fn(() => false), consume: jest.fn() };
+    const admitCall = jest.fn(() => true);
+    const dependencies = deps(async () => detectResponse({ summary: {} }), {
+      budget,
+      admitCall,
+    });
+
+    const result = await scanRequest(makeScan(), dependencies);
+
+    expect(admitCall).not.toHaveBeenCalled();
+    expect(budget.consume).not.toHaveBeenCalled();
+    expect(dependencies.fetch).not.toHaveBeenCalled();
+    expect(result.verdict).toEqual({ action: 'unavailable', reason: 'failed' });
+    expect(result.report).toMatchObject({
+      scan: 'blocking',
+      decision: 'error_fail_closed',
+      error: 'call_budget_exceeded',
+      attempts: 0,
+    });
+    expect(result.usageRecords).toEqual([]);
+  });
+
+  it('logs without blocking when a log-only scan exhausts the call budget', async () => {
+    const dependencies = deps(async () => detectResponse({ summary: {} }), {
+      budget: { hasCapacity: () => false, consume: jest.fn() },
+    });
+
+    const result = await scanRequest(
+      makeScan({ config: { ...config, blockingDetectors: [] } }),
+      dependencies
+    );
+
+    expect(dependencies.fetch).not.toHaveBeenCalled();
+    expect(result.verdict).toEqual({ action: 'allow' });
+    expect(result.report).toMatchObject({
+      scan: 'log_only',
+      decision: 'error_logged',
+      error: 'call_budget_exceeded',
+      attempts: 0,
+    });
+    expect(result.usageRecords).toEqual([]);
+  });
+
+  it('does not consume the call budget or a rate-limit slot when the budget is exhausted', async () => {
+    const admitCall = jest.fn(() => true);
+    const dependencies = deps(async () => detectResponse({ summary: {} }), {
+      budget: { hasCapacity: () => false, consume: jest.fn() },
+      admitCall,
+    });
+
+    const result = await scanRequest(makeScan(), dependencies);
+
+    expect(admitCall).not.toHaveBeenCalled();
+    expect(dependencies.fetch).not.toHaveBeenCalled();
+    expect(result.report).toMatchObject({ error: 'call_budget_exceeded', attempts: 0 });
+  });
+
+  it('consumes the call budget only after the rate limit admits a call', async () => {
+    const consume = jest.fn();
+    const dependencies = deps(async () => detectResponse({ summary: {} }), {
+      budget: { hasCapacity: () => true, consume },
+      admitCall: () => false,
+    });
+
+    const result = await scanRequest(makeScan(), dependencies);
+
+    expect(consume).not.toHaveBeenCalled();
+    expect(dependencies.fetch).not.toHaveBeenCalled();
+    expect(result.report).toMatchObject({ error: 'rate_limited', attempts: 0 });
+  });
+
   it.each([
     ['an implausibly large', '1e40', MAX_ENKRYPT_CREDITS_PER_CALL],
     ['a negative', '-3', null],

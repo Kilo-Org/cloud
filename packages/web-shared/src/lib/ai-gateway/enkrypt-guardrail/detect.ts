@@ -146,6 +146,16 @@ export type EnkryptDetectDependencies = {
   /** The most text one call scans; longer text is rejected without a call. */
   maxScanCharacters: number;
   /**
+   * The request's per-request call budget, shared across its blocking and log-only scans. A scan
+   * checks capacity before taking a rate-limit slot and consumes only once that slot is acquired.
+   * A refused call is not made: blocking scans fail closed without caching, and log-only scans log
+   * without blocking.
+   */
+  budget?: {
+    hasCapacity(): boolean;
+    consume(): void;
+  };
+  /**
    * Whether the rate limit lets a call start now, counting it when it does. A call it refuses is
    * not made, and fails like a failure of Enkrypt. Without it, calls are not rate limited.
    */
@@ -168,6 +178,7 @@ type DetectError =
 type ScanError =
   | DetectError
   | 'rate_limited'
+  | 'call_budget_exceeded'
   | 'invalid_config'
   | 'missing_api_key'
   | 'request_too_large';
@@ -197,6 +208,7 @@ function isEnkryptFailure(error: ScanError): boolean {
     error !== 'invalid_config' &&
     error !== 'missing_api_key' &&
     error !== 'request_too_large' &&
+    error !== 'call_budget_exceeded' &&
     error !== 'http_401' &&
     error !== 'http_403'
   );
@@ -497,15 +509,22 @@ export async function scanRequest(
     const quiet = notStarted === 'timeout' && warnedTimeout(deps.deadline);
     return failedVerdict([], noTextSent(scope), { error: notStarted, latencyMs: 0, quiet });
   }
+  if (deps.budget && !deps.budget.hasCapacity()) {
+    return failedVerdict([], noTextSent(scope), {
+      error: 'call_budget_exceeded',
+      latencyMs: 0,
+    });
+  }
   if (deps.admitCall && !deps.admitCall()) {
     // The rate limiter warns once a minute when it starts refusing calls, so each refused call
-    // logs at debug level.
+    // logs at debug level. A rate-limited call consumes none of the per-request call budget.
     return failedVerdict([], noTextSent(scope), {
       error: 'rate_limited',
       latencyMs: 0,
       quiet: true,
     });
   }
+  deps.budget?.consume();
   const startedAt = performance.now();
   const requestLog: EnkryptRequestLog | undefined = deps.requestLog
     ? {

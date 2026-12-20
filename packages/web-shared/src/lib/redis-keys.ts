@@ -45,6 +45,17 @@ export const partnerUpstreamErrorRedisKey = (digest: string) =>
 export const enkryptCallsMinuteRedisKey = (minute: number) =>
   redisKey(`enkrypt:calls:v1:${minute}`);
 
+/**
+ * Expiring sorted-set entries of microdollars reserved by in-flight Enkrypt guardrail scans of one
+ * organization, one entry per request.
+ */
+export const enkryptReservedCreditsRedisKey = (organizationId: string) =>
+  redisKey(`enkrypt:reserved-credits:v2:${organizationId}`);
+
+/** Last organization balance observed by the Enkrypt credit reservation script. */
+export const enkryptReservedCreditsBalanceRedisKey = (organizationId: string) =>
+  redisKey(`enkrypt:reserved-credits-balance:v2:${organizationId}`);
+
 /** `digest` is a hex SHA-256 over the caller and session; see `auto-free-stickiness.ts`. */
 export const autoFreeStickyModelRedisKey = (digest: string) =>
   redisKey(`auto-free:sticky-model:v1:${digest}`);

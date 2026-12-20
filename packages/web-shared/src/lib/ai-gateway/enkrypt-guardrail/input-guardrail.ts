@@ -2,6 +2,9 @@ import 'server-only';
 
 import { after } from 'next/server';
 import {
+  ENKRYPT_MAX_CALLS_PER_REQUEST,
+  ENKRYPT_MIN_CALL_COST_MICRODOLLARS,
+  enkryptCallChargeMicrodollars,
   enkryptCreditsToMicrodollars,
   recordEnkryptUsage,
   recordEnkryptUsageBatch,
@@ -19,6 +22,7 @@ import {
   rememberRequestVerdicts,
   scanRequestWithVerdictCache,
   type EnkryptCachedScanResult,
+  type EnkryptCreditReservation,
   type EnkryptGuardrailRequest,
   type EnkryptVerdictCacheEntry,
   type EnkryptVerdictCacheStore,
@@ -29,6 +33,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/call-counter';
 import { getRuntimeEnkryptLimits } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/limits';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { releaseEnkryptCredits } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/credit-reservation';
 import {
   getDeferredRedisClient,
   getRedisClient,
@@ -235,6 +240,7 @@ function verdictCacheStore(signal: AbortSignal, stop: AbortSignal): EnkryptVerdi
 type GuardrailRuntime = {
   keepAlive(): Promise<void>;
   recordUsage(): Promise<void>;
+  releaseCredits(): Promise<void>;
   awaitVerdict(startedAt: number): Promise<EnkryptGuardrailVerdict>;
   report(): Promise<EnkryptGuardrailReport | null>;
   requestLogs(captureResponse?: boolean): Promise<EnkryptRequestLog[]>;
@@ -248,7 +254,10 @@ const SKIPPED_INPUT_GUARDRAIL: EnkryptInputGuardrail = Object.freeze({
   requestLogs: async () => [],
 });
 
-function failedGuardrailRuntime(error: unknown): GuardrailRuntime {
+function failedGuardrailRuntime(
+  error: unknown,
+  reservation?: { organizationId: string; reservation: EnkryptCreditReservation }
+): GuardrailRuntime {
   console.error('[enkrypt-guardrail] scan failed unexpectedly; request rejected', {
     error: error instanceof Error ? error.message : String(error),
   });
@@ -256,6 +265,10 @@ function failedGuardrailRuntime(error: unknown): GuardrailRuntime {
   return {
     keepAlive: () => Promise.resolve(),
     recordUsage: () => Promise.resolve(),
+    releaseCredits: () =>
+      reservation
+        ? releaseEnkryptCredits(reservation.organizationId, reservation.reservation, 0)
+        : Promise.resolve(),
     async awaitVerdict(startedAt) {
       addedLatencyMs = Math.round(performance.now() - startedAt);
       return { action: 'unavailable', reason: 'failed' };
@@ -318,6 +331,17 @@ export function startEnkryptInputGuardrail(
     const calls = countEnkryptCalls();
     /** TTL renewals of the cached verdicts the scans found; nothing on the request path awaits them. */
     const refreshes: Promise<void>[] = [];
+    const reservation = resolved.creditReservation;
+    let remainingCalls = reservation.maxCalls ?? ENKRYPT_MAX_CALLS_PER_REQUEST;
+    let attemptedCalls = 0;
+    const budget = {
+      hasCapacity: (): boolean => remainingCalls > 0,
+      consume: (): void => {
+        remainingCalls -= 1;
+        attemptedCalls += 1;
+      },
+    };
+    const admitCall = (): boolean => enkryptCallRateLimiter.tryAcquire(limits.calls_per_minute);
     let acquiredApiKey: string | undefined;
     const runScan = async (
       request: EnkryptGuardrailRequest | null,
@@ -361,7 +385,8 @@ export function startEnkryptInputGuardrail(
         deadline,
         signal,
         maxScanCharacters: limits.max_scan_characters,
-        admitCall: () => enkryptCallRateLimiter.tryAcquire(limits.calls_per_minute),
+        budget,
+        admitCall,
         store,
         onCacheEntries: entries => {
           const outcomes = rememberRequestVerdicts(entries, store);
@@ -455,6 +480,18 @@ export function startEnkryptInputGuardrail(
         const results = (await Promise.all([blockingResults, logOnlyResults])).flat();
         await recordEnkryptUsageRecords(results.flatMap(result => result.usageRecords));
       },
+      async releaseCredits() {
+        if (reservation.reservedMicrodollars <= 0) return;
+        const results = (await Promise.all([blockingResults, logOnlyResults])).flat();
+        const usageRecords = results.flatMap(result => result.usageRecords);
+        const spent =
+          usageRecords.reduce(
+            (total, usageRecord) => total + enkryptCallChargeMicrodollars(usageRecord.creditsCost),
+            0
+          ) +
+          Math.max(0, attemptedCalls - usageRecords.length) * ENKRYPT_MIN_CALL_COST_MICRODOLLARS;
+        await releaseEnkryptCredits(resolved.organizationId, reservation, spent);
+      },
       async requestLogs(shouldCaptureResponse = true) {
         captureResponse.resolve(shouldCaptureResponse);
         await Promise.all([blockingResults, logOnlyResults]);
@@ -500,14 +537,41 @@ export function startEnkryptInputGuardrail(
     };
   };
 
+  let pendingReservation: {
+    organizationId: string;
+    reservation: EnkryptCreditReservation;
+  } | null = null;
   const runtime = scan
-    .then(resolved => (resolved ? activeRuntime(resolved) : null))
-    .catch((error: unknown) => failedGuardrailRuntime(error));
+    .then(async resolved => {
+      if (!resolved) return null;
+      if (resolved.creditReservation.reservedMicrodollars > 0) {
+        pendingReservation = {
+          organizationId: resolved.organizationId,
+          reservation: resolved.creditReservation,
+        };
+      }
+      const started = await activeRuntime(resolved);
+      pendingReservation = null;
+      return started;
+    })
+    .catch((error: unknown) => {
+      const reservation = pendingReservation;
+      pendingReservation = null;
+      return failedGuardrailRuntime(error, reservation ?? undefined);
+    });
 
   // Keep active scans, cache writes, refreshes, and call counts alive without allocating any
   // per-request state when the scan resolves to null.
   after(runtime.then(started => started?.keepAlive()));
-  after(runtime.then(started => started?.recordUsage()));
+  after(
+    runtime.then(async started => {
+      if (!started) return;
+      // Settle the reservation before billing can post, so a later admission can reconcile the
+      // spent hold with a balance read that reflects the debit.
+      await started.releaseCredits();
+      await started.recordUsage();
+    })
+  );
   return {
     async requestLogs(shouldCaptureResponse = true) {
       const started = await runtime;

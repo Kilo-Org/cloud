@@ -97,8 +97,18 @@ export type EnkryptVerdictCacheStore = {
   refresh(keys: string[], options: { ex: number; minRemainingMs: number }): Promise<unknown>;
 };
 
+export type EnkryptCreditReservation = {
+  /** This request's unique, independently expiring reservation entry in Redis. */
+  reservationId: string;
+  /** Microdollars reserved in Redis for this request's scans; 0 when Redis was unavailable. */
+  reservedMicrodollars: number;
+  /** Most Enkrypt calls this request may make across its blocking and log-only scans. */
+  maxCalls: number;
+};
+
 export type EnkryptGuardrailRequest = EnkryptScanContext & {
   parts: RequestScanParts;
+  creditReservation: EnkryptCreditReservation;
 };
 
 type RequestPart = keyof RequestScanParts;

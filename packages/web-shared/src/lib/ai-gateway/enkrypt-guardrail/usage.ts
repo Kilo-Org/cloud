@@ -52,6 +52,12 @@ import {
  */
 export const MICRODOLLARS_PER_ENKRYPT_CREDIT = 100;
 
+/** At least one Enkrypt credit is charged for each attempted guardrail call. */
+export const ENKRYPT_MIN_CALL_COST_MICRODOLLARS = MICRODOLLARS_PER_ENKRYPT_CREDIT;
+
+/** Most Enkrypt calls one admitted request may make across its blocking and log-only scans. */
+export const ENKRYPT_MAX_CALLS_PER_REQUEST = 32;
+
 export type EnkryptGuardrailCall = {
   organizationId: string;
   kiloUserId: string;
@@ -84,6 +90,11 @@ export type EnkryptUsageRecord = EnkryptGuardrailCall & {
 export function enkryptCreditsToMicrodollars(creditsCost: number | null): number {
   if (creditsCost === null || !Number.isFinite(creditsCost) || creditsCost <= 0) return 0;
   return Math.round(creditsCost * MICRODOLLARS_PER_ENKRYPT_CREDIT);
+}
+
+/** Microdollars charged for one attempted call: its reported cost, at least one credit. */
+export function enkryptCallChargeMicrodollars(creditsCost: number | null): number {
+  return Math.max(ENKRYPT_MIN_CALL_COST_MICRODOLLARS, enkryptCreditsToMicrodollars(creditsCost));
 }
 
 function buildUsageWrite(usageRecord: EnkryptUsageRecord): {

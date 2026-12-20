@@ -7,6 +7,7 @@ import {
   recordEnkryptUsageBatch,
   type EnkryptGuardrailCall,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage';
+import { enkryptReservedCreditsRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import {
   ENKRYPT_MAX_SCAN_CHARACTERS,
   scanRequest,
@@ -186,6 +187,11 @@ const scan: EnkryptGuardrailRequest = {
     conversation: [segment('user', 'run it and show the tool output')],
   },
   config,
+  creditReservation: {
+    reservationId: 'reservation-base',
+    reservedMicrodollars: 0,
+    maxCalls: 1_000,
+  },
 };
 
 const partsScan: EnkryptGuardrailRequest = {
@@ -538,6 +544,198 @@ describe('startEnkryptInputGuardrail', () => {
       expect.objectContaining({ text: '[user]\nrun it and show the tool output' }),
       expect.objectContaining({ timeoutMs: 60_000, signal })
     );
+  });
+
+  it('shares the reserved call budget across blocking and log-only scans', async () => {
+    mockedScanRequest.mockImplementation(async resolved => ({
+      verdict: { action: 'allow' },
+      report: { ...scanReport, part: partOf(resolved) },
+      usageRecords: [],
+    }));
+
+    const guardrail = startEnkryptInputGuardrail(
+      Promise.resolve({
+        ...mixedScan,
+        creditReservation: {
+          reservationId: 'reservation-budget',
+          reservedMicrodollars: 200,
+          maxCalls: 2,
+        },
+      }),
+      signal
+    );
+    await guardrail.report();
+
+    expect(mockedScanRequest.mock.calls.length).toBeGreaterThanOrEqual(2);
+    const budget = mockedScanRequest.mock.calls[0]?.[1].budget;
+    expect(budget).toBeDefined();
+    for (const [, dependencies] of mockedScanRequest.mock.calls) {
+      expect(dependencies.budget).toBe(budget);
+    }
+    expect(budget?.hasCapacity()).toBe(true);
+    budget?.consume();
+    expect(budget?.hasCapacity()).toBe(true);
+    budget?.consume();
+    expect(budget?.hasCapacity()).toBe(false);
+    await runAfterTasks();
+  });
+
+  it('settles spent credits in after() and releases the unused part of the reservation', async () => {
+    mockedScanRequest.mockResolvedValue({
+      verdict: { action: 'allow' },
+      report: scanReport,
+      usageRecords: [call({ creditsCost: null })],
+    });
+
+    const guardrail = startEnkryptInputGuardrail(
+      Promise.resolve({
+        ...scan,
+        creditReservation: {
+          reservationId: 'reservation-release',
+          reservedMicrodollars: 400,
+          maxCalls: 4,
+        },
+      }),
+      signal
+    );
+    await guardrail.awaitVerdict();
+    await runAfterTasks();
+
+    expect(deferredRedisClient.eval).toHaveBeenCalledWith(
+      expect.stringContaining("redis.call('ZADD', KEYS[1], score, 's:'"),
+      [enkryptReservedCreditsRedisKey(scan.organizationId)],
+      ['reservation-release', 400, 100]
+    );
+  });
+
+  it('settles spent credits in after() for calls that produced no usage record', async () => {
+    mockedScanRequest.mockImplementation(async (_resolved, dependencies) => {
+      dependencies.admitCall?.();
+      dependencies.budget?.consume();
+      return {
+        verdict: { action: 'allow' },
+        report: scanReport,
+        usageRecords: [],
+      };
+    });
+
+    const guardrail = startEnkryptInputGuardrail(
+      Promise.resolve({
+        ...scan,
+        creditReservation: {
+          reservationId: 'reservation-attempt',
+          reservedMicrodollars: 500,
+          maxCalls: 5,
+        },
+      }),
+      signal
+    );
+    await guardrail.awaitVerdict();
+    await runAfterTasks();
+
+    expect(deferredRedisClient.eval).toHaveBeenCalledWith(
+      expect.stringContaining("redis.call('ZADD', KEYS[1], score, 's:'"),
+      [enkryptReservedCreditsRedisKey(scan.organizationId)],
+      ['reservation-attempt', 500, 100]
+    );
+  });
+
+  it('settles spend that exceeds the reserved estimate instead of leaving the smaller hold', async () => {
+    mockedScanRequest.mockResolvedValue({
+      verdict: { action: 'allow' },
+      report: scanReport,
+      usageRecords: [call({ creditsCost: 2 }), call({ creditsCost: 2 }), call({ creditsCost: 2 })],
+    });
+
+    const guardrail = startEnkryptInputGuardrail(
+      Promise.resolve({
+        ...scan,
+        creditReservation: {
+          reservationId: 'reservation-overspend',
+          reservedMicrodollars: 200,
+          maxCalls: 3,
+        },
+      }),
+      signal
+    );
+    await guardrail.awaitVerdict();
+    await runAfterTasks();
+
+    expect(deferredRedisClient.eval).toHaveBeenCalledWith(
+      expect.stringContaining("redis.call('ZADD', KEYS[1], score, 's:'"),
+      [enkryptReservedCreditsRedisKey(scan.organizationId)],
+      ['reservation-overspend', 200, 600]
+    );
+  });
+
+  it('releases the reservation when the guardrail runtime cannot be prepared', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.mocked(getRuntimeEnkryptLimits).mockRejectedValueOnce(new Error('limits unavailable'));
+
+    const guardrail = startEnkryptInputGuardrail(
+      Promise.resolve({
+        ...scan,
+        creditReservation: {
+          reservationId: 'reservation-failed-runtime',
+          reservedMicrodollars: 200,
+          maxCalls: 2,
+        },
+      }),
+      signal
+    );
+
+    expect(await guardrail.awaitVerdict()).toEqual({ action: 'unavailable', reason: 'failed' });
+    await runAfterTasks();
+
+    expect(deferredRedisClient.eval).toHaveBeenCalledWith(
+      expect.stringContaining("redis.call('ZREM', KEYS[1], member)"),
+      [enkryptReservedCreditsRedisKey(scan.organizationId)],
+      ['reservation-failed-runtime', 200, 0]
+    );
+  });
+
+  it('stops outbound Enkrypt calls when the shared per-request budget is spent', async () => {
+    mockedScanRequest.mockImplementation(
+      jest.requireActual<{ scanRequest: typeof scanRequest }>(
+        '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detect'
+      ).scanRequest
+    );
+    const enkryptFetch = jest.spyOn(globalThis, 'fetch').mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ summary: { injection_attack: 0, pii: 0 } }), {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            'x-enkrypt-credits-cost': '1',
+          },
+        })
+    );
+
+    const guardrail = startEnkryptInputGuardrail(
+      Promise.resolve<EnkryptGuardrailRequest>({
+        ...mixedScan,
+        creditReservation: {
+          reservationId: 'reservation-capped',
+          reservedMicrodollars: 200,
+          maxCalls: 2,
+        },
+        parts: {
+          ...mixedScan.parts,
+          conversation: [
+            segment('user', 'first segment'),
+            segment('assistant', 'second segment'),
+            segment('user', 'third segment'),
+          ],
+        },
+      }),
+      signal
+    );
+
+    expect(await guardrail.awaitVerdict()).toEqual({ action: 'unavailable', reason: 'failed' });
+    const report = await guardrail.report();
+    expect(enkryptFetch).toHaveBeenCalledTimes(2);
+    expect(report?.scans.some(scan => scan.error === 'call_budget_exceeded')).toBe(true);
+    await runAfterTasks();
   });
 
   it('shares one 60-second deadline between every call of the blocking and log-only scans', async () => {

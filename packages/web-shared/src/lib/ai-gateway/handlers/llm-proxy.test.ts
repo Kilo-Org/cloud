@@ -10845,6 +10845,7 @@ describe('Enkrypt input guardrail', () => {
     { balance: 0, route: 'free' },
     { balance: 0, route: 'byok' },
     { balance: 0, route: 'skipBalanceCheck' },
+    { balance: 0.000001, route: 'free' },
   ])(
     'rejects an input guardrail at organization balance $balance on a $route route',
     async ({ balance, route }) => {
@@ -10903,7 +10904,7 @@ describe('Enkrypt input guardrail', () => {
   it('scans and sends a free-model request when the organization is funded', async () => {
     setOrganization(
       { enkrypt: { input_guardrail: { enabled: true, detectors: blockingDetectors } } },
-      0.000001
+      0.0001
     );
     mockedGetProvider.mockResolvedValue(
       providerResult({

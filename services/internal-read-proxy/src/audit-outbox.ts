@@ -5,18 +5,21 @@ import {
   relayAudit,
   type AuditEvent,
 } from '@kilocode/sts-contracts';
+import {
+  advanceAuditWatermark,
+  assertSyncAuditEventFits,
+  insertAuditEvent,
+  pruneAuditEventsIfDue,
+  readAuditWatermark,
+  readOldestAuditEvent,
+  selectAuditEventRelayRows,
+  selectLatestAuditSeq,
+} from '@kilocode/worker-utils';
 
 export const AUDIT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 export const AUDIT_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 export const AUDIT_RELAY_DELAY_MS = 2_000;
 export const AUDIT_RELAY_RETRY_MS = 30_000;
-
-const PRUNE_BATCH_ROWS = 5_000;
-const PRUNE_MAX_BATCHES = 10;
-const MAX_SYNC_EVENT_BYTES = 50_000;
-// A JS string of < 12,500 UTF-16 code units encodes to at most 37,500 UTF-8 bytes (< 50,000).
-const FAST_SAFE_JSON_CHARS = 12_500;
-const ENCODER = new TextEncoder();
 
 export class AuditOutbox {
   readonly #storage: DurableObjectStorage;
@@ -77,19 +80,8 @@ export class AuditOutbox {
     try {
       const validated = this.#validateEvent(event);
       const json = JSON.stringify(validated);
-      if (
-        json.length >= FAST_SAFE_JSON_CHARS &&
-        ENCODER.encode(json).byteLength >= MAX_SYNC_EVENT_BYTES
-      ) {
-        throw new Error('audit event exceeds synchronous append size bound');
-      }
-      const { seq } = this.#storage.sql
-        .exec<{ seq: number }>(
-          'INSERT INTO audit_event (event, created_at) VALUES (?, ?) RETURNING seq',
-          json,
-          Date.now()
-        )
-        .one();
+      assertSyncAuditEventFits(json);
+      const seq = insertAuditEvent(this.#storage, json);
       this.#validatedFromSeq ??= seq;
       this.#latestSeq = seq;
     } catch (error) {
@@ -117,21 +109,10 @@ export class AuditOutbox {
     try {
       return await relayAudit<string>({
         store: {
-          nextRows: (afterSeq, limit) =>
-            this.#storage.sql
-              .exec<{ seq: number; event: string }>(
-                'SELECT seq, event FROM audit_event WHERE seq > ? ORDER BY seq ASC LIMIT ?',
-                afterSeq,
-                limit
-              )
-              .toArray(),
+          nextRows: (afterSeq, limit) => selectAuditEventRelayRows(this.#storage, afterSeq, limit),
           watermark: () => this.#watermark(),
           advanceWatermark: toSeq => {
-            this.#storage.sql.exec(
-              `INSERT INTO audit_watermark (id, relayed_seq) VALUES (1, ?)
-               ON CONFLICT (id) DO UPDATE SET relayed_seq = excluded.relayed_seq`,
-              toSeq
-            );
+            advanceAuditWatermark(this.#storage, toSeq);
             this.#relayedSeq = toSeq;
           },
         },
@@ -161,60 +142,21 @@ export class AuditOutbox {
   }
 
   hasPending(): boolean {
-    this.#latestSeq ??=
-      this.#storage.sql
-        .exec<{ seq: number }>('SELECT seq FROM audit_event ORDER BY seq DESC LIMIT 1')
-        .next().value?.seq ?? 0;
+    this.#latestSeq ??= selectLatestAuditSeq(this.#storage) ?? 0;
     return this.#latestSeq > this.#watermark();
   }
 
-  #oldestRow(): { seq: number; created_at: number } | undefined {
-    return this.#storage.sql
-      .exec<{ seq: number; created_at: number }>(
-        'SELECT seq, created_at FROM audit_event ORDER BY seq ASC LIMIT 1'
-      )
-      .next().value;
-  }
-
   oldestCreatedAt(): number | null {
-    return this.#oldestRow()?.created_at ?? null;
+    return readOldestAuditEvent(this.#storage)?.created_at ?? null;
   }
 
   pruneIfDue(nowMs: number): { due: boolean; moreToPruneNow: boolean } {
     try {
-      const last = this.#storage.sql
-        .exec<{ pruned_at: number }>('SELECT pruned_at FROM audit_prune WHERE id = 1')
-        .next().value;
-      if (last !== undefined && nowMs - last.pruned_at < AUDIT_PRUNE_INTERVAL_MS) {
-        return { due: false, moreToPruneNow: false };
-      }
-      const wm = this.#watermark();
-      const cutoff = nowMs - AUDIT_RETENTION_MS;
-      // The oldest row short-circuits the delete when nothing has expired or been relayed.
-      const oldest = this.#oldestRow();
-      if (oldest !== undefined && oldest.seq <= wm && oldest.created_at <= cutoff) {
-        for (let i = 0; i < PRUNE_MAX_BATCHES; i += 1) {
-          const deleted = this.#storage.sql
-            .exec<{ seq: number }>(
-              `DELETE FROM audit_event WHERE seq IN (
-                 SELECT seq FROM audit_event WHERE seq <= ? AND created_at <= ?
-                 ORDER BY seq ASC LIMIT ?
-               ) RETURNING seq`,
-              wm,
-              cutoff,
-              PRUNE_BATCH_ROWS
-            )
-            .toArray().length;
-          if (deleted < PRUNE_BATCH_ROWS) break;
-          if (i === PRUNE_MAX_BATCHES - 1) return { due: true, moreToPruneNow: true };
-        }
-      }
-      this.#storage.sql.exec(
-        `INSERT INTO audit_prune (id, pruned_at) VALUES (1, ?)
-         ON CONFLICT (id) DO UPDATE SET pruned_at = excluded.pruned_at`,
-        nowMs
-      );
-      return { due: true, moreToPruneNow: false };
+      const result = pruneAuditEventsIfDue(this.#storage, nowMs, {
+        retentionMs: AUDIT_RETENTION_MS,
+        pruneIntervalMs: AUDIT_PRUNE_INTERVAL_MS,
+      });
+      return { due: result.due, moreToPruneNow: result.moreToPruneNow };
     } catch (error) {
       this.invalidateCaches();
       throw error;
@@ -222,9 +164,6 @@ export class AuditOutbox {
   }
 
   #watermark(): number {
-    return (this.#relayedSeq ??=
-      this.#storage.sql
-        .exec<{ relayed_seq: number }>('SELECT relayed_seq FROM audit_watermark WHERE id = 1')
-        .next().value?.relayed_seq ?? 0);
+    return (this.#relayedSeq ??= readAuditWatermark(this.#storage));
   }
 }

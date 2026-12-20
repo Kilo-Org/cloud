@@ -285,7 +285,7 @@ function parseConcurrentIndex(text: string): ConcurrentIndexStatement {
     indexName,
     unique: /^CREATE\s+UNIQUE\b/i.test(text),
     ifNotExists: /\bIF\s+NOT\s+EXISTS\b/i.test(match[0]),
-    suffix: text.slice(match[0].length),
+    suffix: text.slice(match[0].length).trimEnd(),
     table: { qualifiedName: tableQualifiedName },
   };
 }
@@ -453,6 +453,21 @@ async function applyPartitionedCreateIndex(
       `Concurrent index creation on partitioned table ${table.qualifiedName} does not support sub-partitioned child ${nested.qualifiedName}`
     );
   }
+  if (partitions.length === 0) {
+    // With no partitions to scan, a plain index build is immediate and leaves the partitioned
+    // index valid. CREATE INDEX ... ON ONLY would stay invalid with nothing to attach.
+    if (parentExists) {
+      assertWithinWindow(lockDeadline);
+      // PostgreSQL rejects DROP INDEX CONCURRENTLY on partitioned indexes.
+      await client.query(`DROP INDEX IF EXISTS ${index.qualifiedName}`);
+    }
+    assertWithinWindow(lockDeadline);
+    await client.query({
+      text: `CREATE ${unique}INDEX ${ifNotExists}${quoteIdent(indexName)} ON ${table.qualifiedName}${index.suffix ?? ''}`,
+      queryMode: 'extended',
+    });
+    return;
+  }
   if (!parentExists) {
     assertWithinWindow(lockDeadline);
     await client.query({
@@ -506,6 +521,7 @@ async function applyConcurrentIndexMigration(
       const valid = await existingIndexValidity(client, index.qualifiedName);
       if (index.kind === 'drop') {
         if (valid === undefined) continue;
+        assertWithinWindow(lockDeadline);
         await client.query({ text: index.text, queryMode: 'extended' });
         continue;
       }
@@ -518,8 +534,10 @@ async function applyConcurrentIndexMigration(
         continue;
       }
       if (valid === false) {
+        assertWithinWindow(lockDeadline);
         await client.query(`DROP INDEX CONCURRENTLY IF EXISTS ${index.qualifiedName}`);
       }
+      assertWithinWindow(lockDeadline);
       await client.query({ text: index.text, queryMode: 'extended' });
     }
   } catch (error) {
@@ -670,6 +688,7 @@ export async function applyMigrations(
       const concurrent = drizzle && concurrentIndexStatements(drizzle);
       if (concurrent) {
         await applyConcurrentIndexMigration(client, concurrent, lockDeadline);
+        assertWithinWindow(lockDeadline);
         await client.query('INSERT INTO uts_migrations.applied (name, checksum) VALUES ($1, $2)', [
           migration.name,
           migration.checksum,

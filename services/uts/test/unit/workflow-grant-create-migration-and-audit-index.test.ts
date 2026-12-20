@@ -614,4 +614,45 @@ describe('audit_events provenance index', () => {
       'CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "idx_t_20261220" ON "uts"."t_20261220" USING btree ("c") WHERE (c IS NOT NULL);'
     );
   });
+
+  it('builds a valid index directly when a partitioned table has no partitions', async () => {
+    const migration = await migration0139();
+    const { client, queries, applied } = indexClient({
+      relkinds: { '"uts"."audit_events"': 'p' },
+      partitions: [],
+    });
+
+    await applyMigrations(client, [migration]);
+
+    expect(queries.map(query => query.text)).toContain(
+      `CREATE INDEX "${AUDIT_INDEX}" ON "uts"."audit_events" USING btree ("account_id","event_type","created_at") WHERE (account_id IS NOT NULL);`
+    );
+    expect(queries.some(query => query.text.startsWith('ALTER INDEX'))).toBe(false);
+    expect(applied).toEqual([{ name: migration.name, checksum: migration.checksum }]);
+  });
+
+  it('replaces an invalid partitioned index when a partitioned table has no partitions', async () => {
+    const migration = await migration0139();
+    const parentQualified = `"uts"."${AUDIT_INDEX}"`;
+    const { client, queries, applied } = indexClient({
+      relkinds: { '"uts"."audit_events"': 'p' },
+      partitions: [],
+      valid: { [parentQualified]: false },
+    });
+
+    await applyMigrations(client, [migration]);
+
+    const drop = queries.findIndex(
+      query => query.text === `DROP INDEX IF EXISTS ${parentQualified}`
+    );
+    const create = queries.findIndex(
+      query =>
+        query.text ===
+        `CREATE INDEX "${AUDIT_INDEX}" ON "uts"."audit_events" USING btree ("account_id","event_type","created_at") WHERE (account_id IS NOT NULL);`
+    );
+    expect(drop).toBeGreaterThan(-1);
+    expect(create).toBeGreaterThan(drop);
+    expect(queries.some(query => query.text.startsWith('DROP INDEX CONCURRENTLY'))).toBe(false);
+    expect(applied).toEqual([{ name: migration.name, checksum: migration.checksum }]);
+  });
 });

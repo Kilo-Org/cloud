@@ -148,6 +148,162 @@ describe('affiliate-events', () => {
     };
   }
 
+  it('dispatches claimed affiliate events through a bounded-concurrency worker pool', async () => {
+    const { dispatchQueuedAffiliateEvents, recordAffiliateAttributionAndQueueParentEvent } =
+      await import('@/lib/impact/affiliate-events');
+    const totalEvents = 5;
+
+    for (let index = 0; index < totalEvents; index += 1) {
+      const user = await insertTestUser();
+      await recordAffiliateAttributionAndQueueParentEvent({
+        userId: user.id,
+        provider: 'impact',
+        trackingId: `impact-click-concurrent-${index}`,
+        customerEmail: user.google_user_email,
+        eventDate: new Date('2026-04-09T10:00:00.000Z'),
+      });
+    }
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let blocking = true;
+    const releases: Array<() => void> = [];
+    let resolveAllStarted: (() => void) | null = null;
+    const allStarted = new Promise<void>(resolve => {
+      resolveAllStarted = resolve;
+    });
+    const successResponse = () =>
+      new Response(
+        JSON.stringify({
+          ActionId: '1000.2000.3000',
+          ActionUri: '/Advertisers/impact-account-sid/Actions/1000.2000.3000',
+        }),
+        { status: 200 }
+      );
+
+    global.fetch = jest.fn<typeof fetch>(() => {
+      if (!blocking) {
+        return Promise.resolve(successResponse());
+      }
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      return new Promise<Response>(resolve => {
+        releases.push(() => {
+          inFlight -= 1;
+          resolve(successResponse());
+        });
+        if (releases.length === totalEvents) {
+          resolveAllStarted?.();
+        }
+      });
+    });
+
+    const dispatchPromise = dispatchQueuedAffiliateEvents({ limit: totalEvents });
+    await Promise.race([allStarted, new Promise<void>(resolve => setTimeout(resolve, 2000))]);
+
+    const observedMaxInFlight = maxInFlight;
+    blocking = false;
+    while (releases.length > 0) {
+      releases.pop()!();
+    }
+
+    const summary = await dispatchPromise;
+    expect(observedMaxInFlight).toBeGreaterThan(1);
+    expect(observedMaxInFlight).toBeLessThanOrEqual(totalEvents);
+    expect(summary.claimed).toBe(totalEvents);
+    expect(summary.delivered).toBe(totalEvents);
+  });
+
+  it('reconciles a pending sale-reversal batch with one query per operation', async () => {
+    const { dispatchQueuedAffiliateEvents } = await import('@/lib/impact/affiliate-events');
+    const user = await insertTestUser();
+    const pendingCount = 4;
+
+    await db.insert(user_affiliate_events).values(
+      Array.from({ length: pendingCount }, (_, index) => {
+        const stripeChargeId = `ch_bulk_pending_${index}`;
+        return {
+          user_id: user.id,
+          provider: 'impact' as const,
+          event_type: 'sale' as const,
+          dedupe_key: `affiliate:impact:sale:${stripeChargeId}`,
+          delivery_state: 'delivered' as const,
+          payload_json: {
+            trackingId: 'impact-click-bulk',
+            customerId: user.id,
+            customerEmailHash: 'hashed-email',
+            orderId: `invoice-${stripeChargeId}`,
+            eventDate: '2026-04-09T10:05:00.000Z',
+            stripeChargeId,
+            impactActionId: '1000.2000.3000',
+          },
+          stripe_charge_id: stripeChargeId,
+          impact_action_id: '1000.2000.3000',
+        };
+      })
+    );
+    await db.insert(pending_impact_sale_reversals).values(
+      Array.from({ length: pendingCount }, (_, index) => {
+        const stripeChargeId = `ch_bulk_pending_${index}`;
+        return {
+          stripe_charge_id: stripeChargeId,
+          dispute_id: `dp_bulk_pending_${index}`,
+          amount: 29,
+          currency: 'usd',
+          event_date: new Date('2026-04-10T10:00:00.000Z').toISOString(),
+        };
+      })
+    );
+
+    const queryCounts = {
+      select: 0,
+      update: 0,
+      insert: 0,
+      delete: 0,
+      execute: 0,
+    };
+    const countingDatabase = new Proxy(db, {
+      get(target, property, receiver) {
+        if (typeof property === 'string' && property in queryCounts) {
+          const method = Reflect.get(target, property, receiver) as (...args: unknown[]) => unknown;
+          return (...args: unknown[]) => {
+            queryCounts[property as keyof typeof queryCounts] += 1;
+            return method.apply(target, args);
+          };
+        }
+        return Reflect.get(target, property, receiver);
+      },
+    }) as typeof db;
+
+    const summary = await dispatchQueuedAffiliateEvents({
+      database: countingDatabase,
+      limit: 0,
+    });
+
+    expect(queryCounts).toEqual({
+      select: 2,
+      update: 1,
+      insert: 1,
+      delete: 2,
+      execute: 3,
+    });
+    expect(summary).toEqual({
+      reclaimed: 0,
+      claimed: 0,
+      delivered: 0,
+      retried: 0,
+      failed: 0,
+      unblocked: 0,
+    });
+
+    const remainingPending = await db.select().from(pending_impact_sale_reversals);
+    expect(remainingPending).toHaveLength(0);
+    const reversalEvents = (await getUserAffiliateEvents(user.id)).filter(
+      row => row.event_type === 'sale_reversal'
+    );
+    expect(reversalEvents).toHaveLength(pendingCount);
+  });
+
   it('dedupe keys prevent duplicate parent and child rows', async () => {
     const user = await insertTestUser();
     const {

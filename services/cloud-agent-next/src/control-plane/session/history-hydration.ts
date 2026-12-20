@@ -529,6 +529,7 @@ export async function hydrateSessionHistory(input: {
           },
           queries: input.queries,
           partText: input.partText,
+          rootKiloSessionId: input.rootKiloSessionId ?? input.kiloSessionId,
           seed: true,
         });
         if (stored !== null) input.broadcast(stored);

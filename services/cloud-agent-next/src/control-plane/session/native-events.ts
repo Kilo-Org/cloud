@@ -67,6 +67,7 @@ export function persistSessionEvent(input: {
   event: SandboxControlSessionEventInput;
   queries: SessionEventQueries;
   partText: PartTextBuffer;
+  rootKiloSessionId?: string;
   seed?: boolean;
   /**
    * Called when the event only extends the in-memory text buffer: the returned row id names
@@ -198,6 +199,24 @@ export function persistSessionEvent(input: {
     const parsed = sessionSchema.safeParse(properties.info);
     if (!parsed.success) return liveOnly();
     entityId = `session/${parsed.data.id}`;
+    const info: Record<string, unknown> = { ...parsed.data };
+    const previous = queries.findByEntityId(entityId);
+    if (previous !== null) {
+      const priorInfo = record.safeParse(readNativeEventPayload(previous.payload)?.properties.info);
+      const priorParentID = priorInfo.success ? priorInfo.data.parentID : undefined;
+      if (typeof priorParentID === 'string' && priorParentID.length > 0) {
+        info.parentID = priorParentID;
+      } else {
+        delete info.parentID;
+      }
+    }
+    if (
+      parsed.data.id === input.rootKiloSessionId ||
+      (typeof info.parentID === 'string' && info.parentID === parsed.data.id)
+    ) {
+      delete info.parentID;
+    }
+    properties = { ...properties, info };
   } else if (type === 'session.status') {
     const parsed = z
       .object({ sessionID: z.string(), status: z.object({ type: z.string() }).passthrough() })

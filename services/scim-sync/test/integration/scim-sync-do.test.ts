@@ -1111,9 +1111,14 @@ describe('scheduling', () => {
   it('replaces a stale past alarm instead of treating it as armed', async () => {
     const target = stub('schedule-stale');
     const stale = Date.now() - STALE_ALARM_GRACE_MS - 1_000;
-    await runInDurableObject(target, (_instance, state) => state.storage.setAlarm(stale));
-
-    const armed = await target.ensureScheduled();
+    const armed = await runInDurableObject(target, async (instance, state) => {
+      const spy = vi.spyOn(state.storage, 'getAlarm').mockResolvedValueOnce(stale);
+      try {
+        return await instance.ensureScheduled();
+      } finally {
+        spy.mockRestore();
+      }
+    });
     expect(armed.armed).toBe(true);
     expect(armed.nextAlarmAt).toBeGreaterThan(Date.now());
     expect(await target.getStatus()).toMatchObject({ nextAlarmAt: armed.nextAlarmAt });

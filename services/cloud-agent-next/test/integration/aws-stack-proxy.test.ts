@@ -146,7 +146,14 @@ describe('AWS stack proxy DO', () => {
     const repository = 'Kilo-Org/cloud';
     const ref = 'refs/heads/main';
     const workflow = repository + '/.github/workflows/byoc-proxy-release.yml@' + ref;
-    const request = async (claims: Record<string, string>) => {
+    const request = async (
+      claims: Record<string, string>,
+      body: Record<string, unknown> = {
+        installation: installationId,
+        account: stack.accountId,
+        region: stack.region,
+      }
+    ) => {
       const token = await new SignJWT({
         iss: issuer,
         aud: 'byoc-proxy-health',
@@ -163,11 +170,7 @@ describe('AWS stack proxy DO', () => {
         new Request('https://example.com/internal/aws-stack-proxy/health', {
           method: 'POST',
           headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            installation: installationId,
-            account: stack.accountId,
-            region: stack.region,
-          }),
+          body: JSON.stringify(body),
         }),
         Object.assign({}, env, { ENVIRONMENT: 'production' }) as Env,
         createExecutionContext()
@@ -198,6 +201,14 @@ describe('AWS stack proxy DO', () => {
       'iss',
     ]) {
       expect((await request({ [field]: 'wrong' })).status).toBe(404);
+    }
+    for (const body of [
+      { installation: installationId, account: stack.accountId, region: 'us-west-2' },
+      { installation: installationId, account: '12345', region: stack.region },
+      { installation: 'not-a-uuid', account: stack.accountId, region: stack.region },
+      { installation: installationId, account: stack.accountId },
+    ]) {
+      expect((await request({}, body)).status).toBe(400);
     }
   });
 

@@ -7,6 +7,8 @@ import {
   AWS_STACK_PROXY_PROTOCOL_VERSION,
   awsStackProxyGitSignUrl,
   awsStackProxyMessageSchema,
+  awsStackProxyReleaseHealthRequestSchema,
+  awsStackProxyStackSchema,
   awsStackProxySupportsGitSigning,
   awsStackProxyWorkerMessageSchema,
 } from './aws-stack-proxy.js';
@@ -17,6 +19,34 @@ const ids = {
   allocationId: '22222222-2222-4222-8222-222222222222',
 };
 const commit = { base64: Buffer.from('tree commit').toString('base64') };
+
+describe('AWS stack proxy stack identity', () => {
+  const installation = ids.id;
+
+  it('accepts only a supported region and a twelve-digit account', () => {
+    expect(
+      awsStackProxyStackSchema.safeParse({ region: 'us-east-1', accountId: '123456789012' }).success
+    ).toBe(true);
+    for (const value of [
+      { region: 'us-west-2', accountId: '123456789012' },
+      { region: 'us-east-1', accountId: '12345' },
+      { region: 'us-east-1', accountId: '123456789012', extra: true },
+    ])
+      expect(awsStackProxyStackSchema.safeParse(value).success).toBe(false);
+  });
+
+  it('derives the release-health request from the canonical stack identity', () => {
+    const valid = { installation, account: '123456789012', region: 'us-east-1' };
+    expect(awsStackProxyReleaseHealthRequestSchema.parse(valid)).toEqual(valid);
+    for (const value of [
+      { ...valid, installation: 'not-a-uuid' },
+      { ...valid, account: '12345' },
+      { ...valid, region: 'us-west-2' },
+      { installation, account: valid.account },
+    ])
+      expect(awsStackProxyReleaseHealthRequestSchema.safeParse(value).success).toBe(false);
+  });
+});
 
 describe('AWS stack proxy signing protocol', () => {
   it('answers git_sign only at the signing protocol version or later', () => {

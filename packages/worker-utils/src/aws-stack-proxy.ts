@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { awsEc2InstanceIdSchema } from './aws-ec2';
+import { awsRegionSchema } from './aws-byoc';
+import { awsEc2AccountIdSchema, awsEc2InstanceIdSchema } from './aws-ec2';
 import { egressDomainSchema } from './egress-allowlist';
 import { EgressAuditRequestSchema } from './egress-audit';
 import {
@@ -107,6 +108,22 @@ export function awsStackProxySupportsGitSigning(protocolVersion: number): boolea
 }
 
 export const awsStackProxyInstallationIdSchema = z.uuid();
+
+/** The one AWS stack identity contract shared by the proxy route, its DO, and its clients. */
+export const awsStackProxyStackSchema = z
+  .object({ region: awsRegionSchema, accountId: awsEc2AccountIdSchema })
+  .strict();
+export type AwsStackProxyStack = z.infer<typeof awsStackProxyStackSchema>;
+
+/** The release-health route's wire payload, derived from the canonical stack identity. */
+export const awsStackProxyReleaseHealthRequestSchema = z.object({
+  installation: awsStackProxyInstallationIdSchema,
+  account: awsStackProxyStackSchema.shape.accountId,
+  region: awsStackProxyStackSchema.shape.region,
+});
+export type AwsStackProxyReleaseHealthRequest = z.infer<
+  typeof awsStackProxyReleaseHealthRequestSchema
+>;
 
 /** The template gives the proxy instance role this name, so its STS identity is predictable. */
 export function awsStackProxyRoleName(installationId: string): string {

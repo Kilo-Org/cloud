@@ -787,6 +787,7 @@ describe('Audited workload-oidc delegated broker exchange', () => {
   function fakeDelegationTx(options: {
     policyRows: Array<{ id: string; extraClaims: Record<string, string> }>;
     revokedRows?: Array<{ id: string }>;
+    authorityFenced?: boolean;
   }) {
     const executedSql: string[] = [];
     const policyLockModes: string[] = [];
@@ -801,6 +802,12 @@ describe('Audited workload-oidc delegated broker exchange', () => {
               if (Array.isArray(node)) return node.flatMap(item => collect(item, depth + 1));
               if (typeof node === 'object') {
                 const obj = node as Record<string, unknown>;
+                const nameSymbol = Object.getOwnPropertySymbols(obj).find(
+                  symbol => symbol.description === 'drizzle:Name'
+                );
+                if (nameSymbol) {
+                  return [String((obj as Record<PropertyKey, unknown>)[nameSymbol])];
+                }
                 const out: string[] = [];
                 if ('queryChunks' in obj) out.push(...collect(obj['queryChunks'], depth + 1));
                 if ('value' in obj) out.push(...collect(obj['value'], depth + 1));
@@ -808,7 +815,11 @@ describe('Audited workload-oidc delegated broker exchange', () => {
               }
               return [];
             };
-            executedSql.push(collect(query).join(' '));
+            const text = collect(query).join(' ');
+            executedSql.push(text);
+            if (text.includes('authority_fenced')) {
+              return { rows: [{ authority_fenced: options.authorityFenced === true }] };
+            }
             return { rows: [] };
           },
           select: () => ({
@@ -857,10 +868,36 @@ describe('Audited workload-oidc delegated broker exchange', () => {
     const { store, executedSql, policyLockModes } = fakeDelegationTx({
       policyRows: [{ id: 'pol-cc-1', extraClaims: { scope: KILO_MCP_CATALOG_READ_SCOPE } }],
     });
-    const res = await exchangeWorkloadOidcDelegated(store, baseInput);
+    const res = await exchangeWorkloadOidcDelegated(store, { ...baseInput, authorityVersion: 12 });
     expect(res.outcome).toBe('issued');
     expect(executedSql.some(s => s.includes('ai.kilo.uts.token.exchanged'))).toBe(true);
+    const fenceSql = executedSql.find(s => s.includes('authority_fenced'));
+    expect(fenceSql).toContain('authority_holds');
+    expect(fenceSql).toContain('subject_operations');
+    expect(fenceSql).toContain('12');
     expect(policyLockModes).toEqual(['share']);
+  });
+
+  it('fences a prepared authority hold or newer subject operation', async () => {
+    const fenced = fakeDelegationTx({
+      policyRows: [{ id: 'pol-cc-1', extraClaims: { scope: KILO_MCP_CATALOG_READ_SCOPE } }],
+      authorityFenced: true,
+    });
+    await expect(
+      exchangeWorkloadOidcDelegated(fenced.store, { ...baseInput, authorityVersion: 12 })
+    ).rejects.toMatchObject({ failure: 'retryable' });
+    expect(fenced.executedSql.some(s => s.includes('token.exchanged'))).toBe(false);
+
+    const held = fakeDelegationTx({
+      policyRows: [{ id: 'pol-cc-1', extraClaims: { scope: KILO_MCP_CATALOG_READ_SCOPE } }],
+      authorityFenced: true,
+    });
+    await expect(exchangeWorkloadOidcDelegated(held.store, baseInput)).rejects.toMatchObject({
+      failure: 'retryable',
+    });
+    const holdSql = held.executedSql.find(s => s.includes('authority_fenced'));
+    expect(holdSql).toContain('authority_holds');
+    expect(holdSql).not.toContain('subject_operations');
   });
 
   it('refuses and audits exchange_refused when policy is revoked, subject/kid is revoked, or service account is inactive', async () => {

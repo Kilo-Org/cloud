@@ -1529,7 +1529,12 @@ describe('touchOidcPolicyAndConsumeReplay CTE SQL', () => {
   function paramsOfQuery(query: unknown): unknown[] {
     const params: unknown[] = [];
     const walk = (node: unknown): void => {
-      if (typeof node === 'string') {
+      if (
+        typeof node === 'string' ||
+        typeof node === 'number' ||
+        typeof node === 'boolean' ||
+        node instanceof Uint8Array
+      ) {
         params.push(node);
         return;
       }
@@ -1819,7 +1824,14 @@ describe('touchOidcPolicyAndConsumeReplay CTE SQL', () => {
     expect(fencedStatements[1]).toContain('authority_holds');
     expect(fencedStatements[1]).toContain('subject_operations');
     expect(fencedStatements[1]).toContain('subject_tombstones');
+    expect(fencedStatements[1]).toContain("t.reason = 'account_deleted'");
+    expect(fencedStatements[1]).toContain(
+      "t.operation in ('revoke', 'credential_reset_sync', 'workos_relink_sync')"
+    );
+    expect(fencedStatements[1]).toContain('feed_expires_at > now()');
     expect(fencedStatements[1]).toContain('blocked_account');
+    expect(fencedStatements[1]).toContain('unblocked_account');
+    expect(fencedStatements[1]).toContain('u.revoked_at >= r.revoked_at');
     expect(fencedStatements[1]).toContain('revoked_before');
     expect(fencedQueries[1]!.params).toContain('42');
 

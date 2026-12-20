@@ -201,6 +201,8 @@ import {
   UTS_DEVICE_LIST_MAX,
   UTS_DEVICE_LIST_PATH,
 } from './browser-sessions';
+import { ticketMappingOfAudience, ticketMappingOfScope, UTS_TICKET_SCOPE_MAPPING } from './signin';
+import { UTS_PREVIEW_TICKET_AUDIENCE, UTS_PREVIEW_TICKET_SCOPE } from './preview-session';
 
 const THUMBPRINT = 'A'.repeat(43);
 
@@ -2962,5 +2964,17 @@ describe('OpenAI Web BYOK connect UTS callback relay contract', () => {
     expect(utsOpenAiWebConnectRedirectUri('development')).toBe(
       'http://localhost:8800/signin/oauth/openai/callback'
     );
+  });
+});
+
+describe('the ticket scope mapping', () => {
+  it('is the single authority for the preview ticket audience', () => {
+    expect(UTS_TICKET_SCOPE_MAPPING[UTS_PREVIEW_TICKET_SCOPE].audience).toBe(
+      UTS_PREVIEW_TICKET_AUDIENCE
+    );
+    expect(ticketMappingOfScope(UTS_PREVIEW_TICKET_SCOPE)?.audience).toBe(
+      UTS_PREVIEW_TICKET_AUDIENCE
+    );
+    expect(ticketMappingOfAudience(UTS_PREVIEW_TICKET_AUDIENCE)?.purpose).toBe('preview');
   });
 });

@@ -1,4 +1,7 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import type { MintRequest } from '@kilocode/sts-contracts';
+import { UTS_TICKET_SCOPE_MAPPING } from '@kilocode/uts-contracts';
 import { cloudAgentEntryTicketResource } from '@kilocode/worker-uts-auth/ticket';
 import { runWithFeedAuthWaitUntil } from '@kilocode/worker-uts-auth';
 import type * as UtsAuth from '@kilocode/worker-uts-auth';
@@ -139,6 +142,36 @@ describe('redeemUtsEntryTicket', () => {
       'cloud-agent-stream',
       'stream',
       resource,
+      true
+    );
+  });
+
+  it('derives the terminal audience from the canonical ticket scope mapping', () => {
+    const source = readFileSync(
+      fileURLToPath(new URL('./uts-entry-ticket.ts', import.meta.url).href),
+      'utf8'
+    );
+    expect(source).toContain("UTS_TICKET_SCOPE_MAPPING['cloud-agent-next:terminal'].audience");
+    expect(source).not.toMatch(/['"]cloud-agent-(?:stream|terminal|preview)['"]/);
+  });
+
+  it('redeems a terminal ticket with the canonical terminal audience', async () => {
+    const binding = redeemer();
+    const terminalTarget = {
+      purpose: 'terminal',
+      cloudAgentSessionId: SESSION,
+      ptyId: 'pty-1',
+    } as const;
+    await redeemUtsEntryTicket(
+      envOf({ ENVIRONMENT: 'development', UTS_TICKET_REDEEMER: binding }),
+      TICKET,
+      terminalTarget
+    );
+    expect(binding.redeem).toHaveBeenCalledWith(
+      TICKET,
+      UTS_TICKET_SCOPE_MAPPING['cloud-agent-next:terminal'].audience,
+      'terminal',
+      cloudAgentEntryTicketResource(terminalTarget),
       true
     );
   });

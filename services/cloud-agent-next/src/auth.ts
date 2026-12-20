@@ -1,3 +1,4 @@
+import { UTS_TICKET_SCOPE_MAPPING } from '@kilocode/uts-contracts';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import { previewTargetSchema } from './shared/preview-target.js';
@@ -58,8 +59,9 @@ const streamTicketPayloadSchema = z.object({
 
 type StreamTicketPayload = z.infer<typeof streamTicketPayloadSchema>;
 
-export const STREAM_TICKET_AUDIENCE = 'cloud-agent-stream';
-export const PREVIEW_TICKET_AUDIENCE = 'cloud-agent-preview';
+export const STREAM_TICKET_AUDIENCE = UTS_TICKET_SCOPE_MAPPING['cloud-agent-next:stream'].audience;
+export const PREVIEW_TICKET_AUDIENCE =
+  UTS_TICKET_SCOPE_MAPPING['cloud-agent-next:preview'].audience;
 export const PREVIEW_SESSION_AUDIENCE = 'cloud-agent-preview-session';
 
 /** The claims an entry ticket carries: who may open which target on which port. */

@@ -1,5 +1,6 @@
 import type { ServiceTokensExecutionContext } from '@kilocode/service-token-client';
 import { STS_UTS_TICKETS_REDEEM } from '@kilocode/sts-contracts/service-names';
+import { UTS_TICKET_SCOPE_MAPPING } from '@kilocode/uts-contracts';
 import { runWithFeedAuthWaitUntil, stsFeedAuthFromEnv } from '@kilocode/worker-uts-auth';
 import {
   cloudAgentEntryTicketResource,
@@ -9,7 +10,7 @@ import {
 import { STREAM_TICKET_AUDIENCE } from './auth.js';
 import type { Env } from './types.js';
 
-const TERMINAL_TICKET_AUDIENCE = 'cloud-agent-terminal';
+const TERMINAL_TICKET_AUDIENCE = UTS_TICKET_SCOPE_MAPPING['cloud-agent-next:terminal'].audience;
 
 type EntryTarget =
   | { purpose: 'stream'; cloudAgentSessionId: string }

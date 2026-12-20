@@ -4,9 +4,11 @@ import {
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { SubjectSchema } from './subjects';
+import { UTS_TICKET_SCOPE_MAPPING } from './signin';
 
-export const UTS_PREVIEW_TICKET_AUDIENCE = 'cloud-agent-preview';
 export const UTS_PREVIEW_TICKET_SCOPE = 'cloud-agent-next:preview';
+export const UTS_PREVIEW_TICKET_AUDIENCE =
+  UTS_TICKET_SCOPE_MAPPING[UTS_PREVIEW_TICKET_SCOPE].audience;
 
 /**
  * Endpoint path that multiplexes preview-session inspect and issue requests.

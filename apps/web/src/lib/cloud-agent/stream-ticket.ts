@@ -1,5 +1,6 @@
 import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
+import { UTS_TICKET_SCOPE_MAPPING } from '@kilocode/uts-contracts';
 import { readDedicatedOrNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import type { PreviewTarget } from '@cloud-agent-shared/preview-target';
 
@@ -33,9 +34,9 @@ function isWorktreePreviewTarget(target: PreviewTarget): target is WorktreePrevi
 function audienceForPurpose(purpose: StreamTicketPayload['purpose']): string {
   switch (purpose ?? 'stream') {
     case 'stream':
-      return 'cloud-agent-stream';
+      return UTS_TICKET_SCOPE_MAPPING['cloud-agent-next:stream'].audience;
     case 'preview':
-      return 'cloud-agent-preview';
+      return UTS_TICKET_SCOPE_MAPPING['cloud-agent-next:preview'].audience;
   }
 }
 

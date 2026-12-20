@@ -121,7 +121,7 @@ export type UtsTicketScopeMapping = {
  * mints no ticket. The mobile app's grant mints a stream ticket while it holds the session read
  * scope it reads that session with.
  */
-export const UTS_TICKET_SCOPE_MAPPING: Readonly<Record<string, UtsTicketScopeMapping>> = {
+export const UTS_TICKET_SCOPE_MAPPING = {
   'cloud-agent-next:stream': {
     purpose: 'stream',
     audience: 'cloud-agent-stream',
@@ -138,12 +138,12 @@ export const UTS_TICKET_SCOPE_MAPPING: Readonly<Record<string, UtsTicketScopeMap
     audience: 'cloud-agent-preview',
     service: 'cloud-agent-next',
   },
-};
+} as const satisfies Readonly<Record<string, UtsTicketScopeMapping>>;
 
 /** What `scope` mints, or null when it mints no browser-session ticket. */
 export function ticketMappingOfScope(scope: string): UtsTicketScopeMapping | null {
   return Object.hasOwn(UTS_TICKET_SCOPE_MAPPING, scope)
-    ? (UTS_TICKET_SCOPE_MAPPING[scope] ?? null)
+    ? (UTS_TICKET_SCOPE_MAPPING[scope as keyof typeof UTS_TICKET_SCOPE_MAPPING] ?? null)
     : null;
 }
 

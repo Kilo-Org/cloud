@@ -1,4 +1,5 @@
 import type { V1Auth } from './auth.js';
+import { PREVIEW_TICKET_AUDIENCE } from '../auth.js';
 import { assertWorkspaceEntitled } from './admission.js';
 import { getSandboxControlStub } from '../sandbox-control/stub.js';
 import { SignJWT } from 'jose';
@@ -10,8 +11,6 @@ import type { SandboxHandle } from './workspaces.js';
 import { V1Failure, invalid } from './errors.js';
 import { requireRunning } from './workspaces.js';
 
-/** The one audience and purpose the Worker's preview entry accepts. */
-const PREVIEW_AUDIENCE = 'cloud-agent-preview';
 const ENTRY_TTL_SECONDS = 60;
 /** The Worker hop that turns the ticket into a redirect to the preview host. */
 const PREVIEW_OPEN_PATH = '/preview/open';
@@ -87,7 +86,7 @@ export async function createPreview(
     .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
     .setIssuedAt(issuedAt)
     .setExpirationTime(expiresAt)
-    .setAudience(PREVIEW_AUDIENCE)
+    .setAudience(PREVIEW_TICKET_AUDIENCE)
     .sign(new TextEncoder().encode(secret));
   const url = new URL(PREVIEW_OPEN_PATH, env.WORKER_URL);
   url.searchParams.set('ticket', ticket);

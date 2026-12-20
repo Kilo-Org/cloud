@@ -1,7 +1,13 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import jwt from 'jsonwebtoken';
+import { UTS_TICKET_SCOPE_MAPPING } from '@kilocode/uts-contracts';
 import {
   mintPreviewSessionToken,
+  PREVIEW_SESSION_AUDIENCE,
+  PREVIEW_TICKET_AUDIENCE,
+  STREAM_TICKET_AUDIENCE,
   validatePreviewEntryTicket,
   validatePreviewSessionToken,
   validateStreamTicket,
@@ -441,5 +447,29 @@ describe('validateStreamTicket', () => {
       success: false,
       error: 'Ticket not active',
     });
+  });
+});
+
+describe('entry-ticket audiences', () => {
+  it('match the canonical ticket scope mapping', () => {
+    expect(STREAM_TICKET_AUDIENCE).toBe(
+      UTS_TICKET_SCOPE_MAPPING['cloud-agent-next:stream'].audience
+    );
+    expect(PREVIEW_TICKET_AUDIENCE).toBe(
+      UTS_TICKET_SCOPE_MAPPING['cloud-agent-next:preview'].audience
+    );
+    expect(PREVIEW_SESSION_AUDIENCE).toBe('cloud-agent-preview-session');
+  });
+
+  it('derive from the canonical ticket scope mapping instead of hardcoded literals', () => {
+    const source = (relativePath: string) =>
+      readFileSync(fileURLToPath(new URL(relativePath, import.meta.url).href), 'utf8');
+    const authSource = source('./auth.ts');
+    expect(authSource).toContain("UTS_TICKET_SCOPE_MAPPING['cloud-agent-next:stream'].audience");
+    expect(authSource).toContain("UTS_TICKET_SCOPE_MAPPING['cloud-agent-next:preview'].audience");
+    expect(authSource).not.toMatch(/['"]cloud-agent-(?:stream|terminal|preview)['"]/);
+    const previewsSource = source('./v1/previews.ts');
+    expect(previewsSource).toContain('PREVIEW_TICKET_AUDIENCE');
+    expect(previewsSource).not.toMatch(/['"]cloud-agent-(?:stream|terminal|preview)['"]/);
   });
 });

@@ -3767,6 +3767,13 @@
       "when": 1797685037513,
       "tag": "0537_coding_plan_subscriptions_byok_and_billing_sweep_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 538,
+      "version": "7",
+      "when": 1797732919501,
+      "tag": "0538_revert_microdollar_usage_metadata_auto_model_index",
+      "breakpoints": true
     }
   ]
 }

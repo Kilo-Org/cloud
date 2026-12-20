@@ -90,7 +90,7 @@ describe('session-ingest wrangler.jsonc', () => {
       { pattern: 'ingest.kilosessions.ai', zone_name: 'kilosessions.ai', custom_domain: true },
     ]);
     expect(production.workers_dev).toBeUndefined();
-    expect(production.preview_urls).toBeUndefined();
+    expect(production.preview_urls).toBe(false);
     expect(production.logpush).toBe(true);
     expect(production.observability).toEqual({
       enabled: true,

@@ -13,7 +13,7 @@ import { z } from 'zod';
 import { checkWidgetGrantRevocations } from '../auth';
 import { stsBrokerProof, readNotificationsSecret, secretsSource } from '../secrets';
 import { withDiagnosticStage } from './diagnostic-error';
-import { canonicalizeApnsDeviceToken, isValidApnsDeviceToken } from './apns-device-token';
+import { canonicalizeApnsDeviceToken } from './apns-device-token';
 import { sendLiveActivityApns, type ApnsCredentials } from './apns-live-activity';
 import { sendWidgetApns } from './apns-widget';
 import { deliverableRows, utsGrantLiveness, type DeliveryGrantRow } from './delivery-grants';
@@ -262,47 +262,37 @@ export function glanceableDeliveryDeps(
     );
     invalidateScopedActivity(target.userId, target.organizationId);
   };
-  const deleteScopedActivityRow = async (row: {
-    id: string;
-    token: string;
-    kind: UserActivityTokenKind;
-    updated_at: string;
-  }) => {
-    await withDiagnosticStage('activity_token_cleanup', () =>
-      getDbForCall()
-        .delete(user_activity_tokens)
-        .where(
-          and(
-            eq(user_activity_tokens.id, row.id),
-            eq(user_activity_tokens.token, row.token),
-            eq(user_activity_tokens.kind, row.kind),
-            eq(user_activity_tokens.updated_at, row.updated_at)
-          )
-        )
-    );
-  };
-  const normalizeStoredActivityRows = async (
-    userId: string,
-    organizationId: string | null,
+  const normalizeStoredActivityRows = (
     rows: readonly ScopedActivityTokenRow[]
-  ): Promise<CanonicalActivityTokenRow[]> => {
-    const normalized: CanonicalActivityTokenRow[] = [];
-    const seen = new Set<string>();
-    let retired = false;
+  ): CanonicalActivityTokenRow[] => {
+    const selected = new Map<string, CanonicalActivityTokenRow>();
     for (const row of rows) {
       const token = canonicalizeApnsDeviceToken(row.token);
-      const valid = isValidApnsDeviceToken(token);
-      if (valid && seen.has(token)) {
-        console.warn('Retiring duplicate persisted activity token', { kind: row.kind, id: row.id });
-        await deleteScopedActivityRow(row);
-        retired = true;
+      const candidate: CanonicalActivityTokenRow = {
+        ...row,
+        token,
+        storedToken: row.token,
+      };
+      const key = `${token}\u0000${row.sessionId ?? ''}`;
+      const current = selected.get(key);
+      if (current === undefined) {
+        selected.set(key, candidate);
         continue;
       }
-      if (valid) seen.add(token);
-      normalized.push({ ...row, token, storedToken: row.token });
+      const candidateGrant = candidate.grant_id !== null;
+      const currentGrant = current.grant_id !== null;
+      if (candidateGrant !== currentGrant) {
+        if (candidateGrant) selected.set(key, candidate);
+        continue;
+      }
+      if (
+        candidate.updated_at > current.updated_at ||
+        (candidate.updated_at === current.updated_at && candidate.id > current.id)
+      ) {
+        selected.set(key, candidate);
+      }
     }
-    if (retired) invalidateScopedActivity(userId, organizationId);
-    return normalized;
+    return [...selected.values()];
   };
 
   return {
@@ -440,11 +430,7 @@ export function glanceableDeliveryDeps(
         );
         invalidateScopedActivity(userId, organizationId);
       }
-      const live = await normalizeStoredActivityRows(
-        userId,
-        organizationId,
-        rows.filter(row => !row.expired)
-      );
+      const live = normalizeStoredActivityRows(rows.filter(row => !row.expired));
       remember(userId, live, 'token');
       for (const row of live) {
         iosTargets.set(row.token, {
@@ -536,9 +522,7 @@ export function glanceableDeliveryDeps(
       return accepted;
     },
     listIosActivityTokens: async (userId, organizationId) => {
-      const rows = await normalizeStoredActivityRows(
-        userId,
-        organizationId,
+      const rows = normalizeStoredActivityRows(
         (await loadScopedActivityTokens(userId, organizationId)).filter(
           row => row.kind === 'ios_activity' || row.kind === 'ios_push_to_start'
         )
@@ -605,9 +589,7 @@ export function glanceableDeliveryDeps(
       }
     },
     sendIosWidgetHints: async (userId, organizationId, isCurrent) => {
-      const rows = await normalizeStoredActivityRows(
-        userId,
-        organizationId,
+      const rows = normalizeStoredActivityRows(
         (await loadScopedActivityTokens(userId, organizationId)).filter(row => {
           if (row.kind !== 'ios_widget' || row.retired_at !== null) return false;
           if (row.grant_expires_at === null) return true;

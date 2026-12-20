@@ -194,6 +194,42 @@ describe('glanceableDeliveryDeps activity token cleanup', () => {
     }
   });
 
+  it('keeps session rows for different followed sessions that share one token', async () => {
+    const token = 'ab'.repeat(16);
+    fakeDb.rows = [
+      {
+        token: token.toUpperCase(),
+        sessionId: 'ses_first',
+        kind: 'ios_session_activity',
+        id: 'row-first',
+        updated_at: '2026-11-28T00:00:02.000Z',
+        superseded_at: null,
+        expired: false,
+      },
+      {
+        token,
+        sessionId: 'ses_second',
+        kind: 'ios_session_activity',
+        id: 'row-second',
+        updated_at: '2026-11-28T00:00:01.000Z',
+        superseded_at: null,
+        expired: false,
+      },
+    ];
+    const { env } = fakeEnv({ WORKER_ENV: 'production' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    try {
+      const result = await deps.listIosSessionActivityTokens?.('user-1', null);
+      expect(result).toEqual([
+        { token, sessionId: 'ses_first' },
+        { token, sessionId: 'ses_second' },
+      ]);
+    } finally {
+      fakeDb.rows = [];
+    }
+  });
+
   it('skips the delete query when no session rows are expired', async () => {
     fakeDb.rows = [
       {
@@ -380,7 +416,7 @@ describe('glanceableDeliveryDeps widget targets', () => {
     grant_id: string | null;
     updated_at: string;
     grant_revision?: number | null;
-    grant_expires_at?: string;
+    grant_expires_at?: string | null;
   }) {
     return {
       kind: 'ios_widget',
@@ -439,6 +475,45 @@ describe('glanceableDeliveryDeps widget targets', () => {
     ]);
     expect(checkWidgetGrantRevocations).toHaveBeenCalledOnce();
     expect(vi.mocked(checkWidgetGrantRevocations).mock.calls[0]?.[1]).toEqual(['new']);
+  });
+
+  it('keeps a grant-bound widget row ahead of a newer legacy spelling of its token', async () => {
+    const token = 'ab'.repeat(16);
+    fakeDb.rows = [
+      widgetRow({
+        id: 'row-legacy',
+        token: token.toUpperCase(),
+        grant_id: null,
+        grant_revision: null,
+        grant_expires_at: null,
+        updated_at: '2026-11-28T00:00:03.000Z',
+      }),
+      widgetRow({
+        id: 'row-grant',
+        token,
+        grant_id: 'new',
+        updated_at: '2026-11-28T00:00:01.000Z',
+      }),
+    ];
+    fakeDb.deleteCalls = 0;
+    vi.mocked(checkWidgetGrantRevocations).mockResolvedValue({
+      status: 'ok',
+      revoked: ['new'],
+      held: [],
+    });
+    const { env } = fakeEnv({ WORKER_ENV: 'development' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    try {
+      await deps.sendIosWidgetHints?.('user-1', null);
+    } finally {
+      fakeDb.rows = [];
+    }
+
+    expect(sendWidgetApns).not.toHaveBeenCalled();
+    expect(vi.mocked(checkWidgetGrantRevocations).mock.calls[0]?.[1]).toEqual(['new']);
+    expect(fakeDb.retired).toEqual([{ retired_at: expect.anything() }]);
+    expect(fakeDb.deleteCalls).toBe(0);
   });
 
   it('never delivers a grant row past its expiry', async () => {

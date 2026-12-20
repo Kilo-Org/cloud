@@ -38,10 +38,50 @@ export function storedActivityTokenIn(tokens: readonly string[]): SQL {
   return clauses.length === 1 ? clauses[0] : (or(...clauses) ?? sql`false`);
 }
 
+type StoredActivityTokenRow = {
+  id: string;
+  token: string;
+  sessionId: string | null;
+  grantId: string | null;
+  grantRevision: number | null;
+  retiredAt: string | null;
+  operationSequence: number;
+  updatedAt: string | null;
+};
+
+/**
+ * Which spelling's state survives when one session holds several spellings of a token.
+ * A grant-bound row outranks a legacy row regardless of age; within the same ownership
+ * class the newer grant revision, then the newer operation sequence, then a retirement,
+ * then the newest row wins.
+ */
+function outranksStoredActivityTokenRow(
+  left: StoredActivityTokenRow,
+  right: StoredActivityTokenRow
+): boolean {
+  const leftGrantBound = left.grantId !== null;
+  const rightGrantBound = right.grantId !== null;
+  if (leftGrantBound !== rightGrantBound) return leftGrantBound;
+  if (leftGrantBound) {
+    const leftRevision = left.grantRevision ?? Number.NEGATIVE_INFINITY;
+    const rightRevision = right.grantRevision ?? Number.NEGATIVE_INFINITY;
+    if (leftRevision !== rightRevision) return leftRevision > rightRevision;
+  }
+  if (left.operationSequence !== right.operationSequence) {
+    return left.operationSequence > right.operationSequence;
+  }
+  const leftRetired = left.retiredAt !== null;
+  const rightRetired = right.retiredAt !== null;
+  if (leftRetired !== rightRetired) return leftRetired;
+  const byTime = (left.updatedAt ?? '').localeCompare(right.updatedAt ?? '');
+  if (byTime !== 0) return byTime > 0;
+  return left.id.localeCompare(right.id) > 0;
+}
+
 /**
  * Fold legacy mixed-case spellings of one hex token into its canonical lowercase form.
- * A session that already has a row with the canonical spelling keeps one row; the newest
- * spelling wins so the surviving row matches the delivery ordering already in use.
+ * One row survives per session: a grant-bound row beats a legacy row, a tombstone keeps
+ * its ownership state, and the surviving row keeps the highest operation sequence seen.
  */
 export async function canonicalizeStoredActivityTokens(
   tx: DrizzleTransaction,
@@ -55,6 +95,10 @@ export async function canonicalizeStoredActivityTokens(
       id: user_activity_tokens.id,
       token: user_activity_tokens.token,
       sessionId: user_activity_tokens.session_id,
+      grantId: user_activity_tokens.grant_id,
+      grantRevision: user_activity_tokens.grant_revision,
+      retiredAt: user_activity_tokens.retired_at,
+      operationSequence: user_activity_tokens.operation_sequence,
       updatedAt: user_activity_tokens.updated_at,
     })
     .from(user_activity_tokens)
@@ -62,28 +106,38 @@ export async function canonicalizeStoredActivityTokens(
     .limit(LEGACY_TOKEN_ROW_LIMIT);
   if (rows.length === 0) return;
 
-  const sorted = [...rows].sort((left, right) => {
-    const byTime = (right.updatedAt ?? '').localeCompare(left.updatedAt ?? '');
-    return byTime !== 0 ? byTime : right.id.localeCompare(left.id);
-  });
-  const kept: typeof rows = [];
-  const duplicates: typeof rows = [];
-  const sessions = new Set<string | null>();
-  for (const row of sorted) {
-    if (sessions.has(row.sessionId)) {
-      duplicates.push(row);
+  const sessions = new Map<string | null, StoredActivityTokenRow[]>();
+  for (const row of rows) {
+    const group = sessions.get(row.sessionId);
+    if (group === undefined) {
+      sessions.set(row.sessionId, [row]);
     } else {
-      sessions.add(row.sessionId);
-      kept.push(row);
+      group.push(row);
     }
   }
-  for (const row of duplicates) {
-    await tx.delete(user_activity_tokens).where(eq(user_activity_tokens.id, row.id));
+
+  const removedIds: string[] = [];
+  const updates: Array<{ id: string; maxSequence: number }> = [];
+  for (const group of sessions.values()) {
+    let survivor = group[0]!;
+    let maxSequence = survivor.operationSequence;
+    for (const row of group.slice(1)) {
+      if (outranksStoredActivityTokenRow(row, survivor)) survivor = row;
+      if (row.operationSequence > maxSequence) maxSequence = row.operationSequence;
+    }
+    for (const row of group) {
+      if (row.id !== survivor.id) removedIds.push(row.id);
+    }
+    if (survivor.token !== canonical || survivor.operationSequence < maxSequence) {
+      updates.push({ id: survivor.id, maxSequence });
+    }
   }
-  for (const row of kept) {
-    if (row.token === canonical) continue;
+  if (removedIds.length > 0) {
+    await tx.delete(user_activity_tokens).where(inArray(user_activity_tokens.id, removedIds));
+  }
+  for (const update of updates) {
     await tx.execute(
-      sql`update "user_activity_tokens" set "token" = ${canonical} where "id" = ${row.id}`
+      sql`update "user_activity_tokens" set "token" = ${canonical}, "operation_sequence" = ${update.maxSequence} where "id" = ${update.id}`
     );
   }
 }

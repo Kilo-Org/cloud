@@ -287,12 +287,16 @@ gate. STS no longer grants these RSA secrets to the migrated workloads:
 Two workloads retain `AGENT_ENV_VARS_PRIVATE_KEY` temporarily after Phase 5B, so
 the shared key is not destroyed yet:
 
-- `cloud-agent-next` (`cloud-agent-env` only): pre-cutover `SessionDO`
-  (`registration.credentials`) and `SandboxDO` (`routes.credential_source`,
-  `network_secret_grants`) copied profile, MCP, and network secrets by value
-  before Phase 3/4. `cloud-agent-next` keeps a lazy fallback that logs
-  `[cloud-agent-kms] legacy_rsa_decrypt_used` on hit so retirement is gated on
-  zero live hits over the session retention window.
+- `cloud-agent-next` (`cloud-agent-env` DO snapshots only): pre-cutover
+  `SessionDO` (`registration.credentials`) and `SandboxDO`
+  (`routes.credential_source`, `network_secret_grants`) copied profile, MCP, and
+  network secrets by value before Phase 3/4. Fresh session admission and fresh
+  Postgres reads reject legacy RSA when `KMS_GCP` is bound; only opted-in DO
+  snapshot readers retain the fallback and log
+  `[cloud-agent-kms] legacy_rsa_decrypt_used` on hit. Because STS delivers the
+  full workload bundle, `AGENT_ENV_VARS_PRIVATE_KEY` stays in the
+  `cloud-agent-next` STS policy as an explicit temporary exception until zero
+  hits are observed over the session retention window.
 - `kiloclaw`: retains `AGENT_ENV_VARS_PRIVATE_KEY` and `GET /api/admin/public-key`
   until `google-setup` cuts over to the `apps/web` Cloud KMS endpoint and
   `ghcr.io/kilo-org/google-setup:v2`.

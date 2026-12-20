@@ -1078,7 +1078,12 @@ describe('scheduler (production migrations and real SQLite)', () => {
     const config = schedulerConfig('{"slots":1}');
     const [first] = await claimMany(db, config, 1, 'atomic-cause-1', NOW);
     if (!first) throw new Error('Expected the first claim');
-    expect(await deferChunk(db, first.id, first.token, NOW)).toBe('deferred');
+    // A non-exhausted block is deferred without recording a lane failure even when a
+    // failure class is supplied.
+    expect(await deferChunk(db, first.id, first.token, NOW, false, 'provider_unavailable')).toBe(
+      'deferred'
+    );
+    expect(sqlite.prepare('SELECT failure_class FROM run_lane_failures').all()).toEqual([]);
     const [second] = await claimMany(db, config, 1, 'atomic-cause-2', NOW + 1);
     if (!second) throw new Error('Expected the second claim');
     expect(second.attempts).toBe(SCHEDULER_MAX_PLATFORM_ATTEMPTS);
@@ -1125,10 +1130,100 @@ describe('scheduler (production migrations and real SQLite)', () => {
       'deferred'
     );
     expect(storedChunk(sqlite, claim.id)).toMatchObject({ status: 'pending', attempts: 0 });
+    expect(sqlite.prepare('SELECT failure_class FROM run_lane_failures').all()).toEqual([]);
 
     const [again] = await claimMany(db, config, 1, 'user-no-model-2', NOW + 2);
     if (!again) throw new Error('Expected the re-admitted user claim');
     expect(again.attempts).toBe(SCHEDULER_MAX_USER_ATTEMPTS);
+  });
+
+  it('commits an exhausted no-model-call block’s lane cause with its terminal transition', async () => {
+    insertRun(sqlite, 'no-model-cause');
+    await scheduleRunChunks(db, {
+      runId: 'no-model-cause',
+      entries: independentEntries(1),
+      repetitions: 1,
+      caseIds: ['case'],
+      chunkSize: 1,
+    });
+    sqlite
+      .prepare('UPDATE scheduler_chunks SET lease_reclaims = ?')
+      .run(SCHEDULER_MAX_NO_MODEL_REATTEMPTS);
+    const config = schedulerConfig('{"slots":1}');
+    const [claim] = await claimMany(db, config, 1, 'no-model-cause-1', NOW);
+    if (!claim) throw new Error('Expected the claim');
+
+    // Abort the terminal update: the cause INSERT must roll back with it, not survive as a
+    // lane failure for a block that is still queued.
+    sqlite.exec(`
+      CREATE TRIGGER reject_failed_no_model_chunk BEFORE UPDATE OF status ON scheduler_chunks
+      WHEN NEW.status = 'failed'
+      BEGIN SELECT RAISE(ABORT, 'chunk write failed'); END
+    `);
+    await expect(
+      deferNoModelCallChunk(db, claim.id, claim.token, NOW + 1, false, 'provider_unavailable')
+    ).rejects.toThrow('chunk write failed');
+    expect(storedChunk(sqlite, claim.id).status).toBe('queued');
+    expect(sqlite.prepare('SELECT failure_class FROM run_lane_failures').all()).toEqual([]);
+    sqlite.exec('DROP TRIGGER reject_failed_no_model_chunk');
+
+    expect(
+      await deferNoModelCallChunk(db, claim.id, claim.token, NOW + 2, false, 'provider_unavailable')
+    ).toBe('failed');
+    expect(storedChunk(sqlite, claim.id)).toMatchObject({
+      status: 'failed',
+      attempts: 0,
+      lease_reclaims: SCHEDULER_MAX_NO_MODEL_REATTEMPTS + 1,
+    });
+    expect(sqlite.prepare('SELECT failure_class FROM run_lane_failures').all()).toEqual([
+      { failure_class: 'provider_unavailable' },
+    ]);
+  });
+
+  it('keeps an existing lane failure and guards onlyQueued on deferred blocks', async () => {
+    insertRun(sqlite, 'shared-conflict', { purpose: 'user' });
+    await scheduleRunChunks(db, {
+      runId: 'shared-conflict',
+      entries: independentEntries(1),
+      repetitions: 1,
+      caseIds: ['case'],
+      chunkSize: 1,
+    });
+    const config = schedulerConfig('{"slots":1}');
+    const [claim] = await claimMany(db, config, 1, 'shared-conflict-1', NOW);
+    if (!claim) throw new Error('Expected the claim');
+    expect(await startChunk(db, claim.id, claim.token, NOW)).toBe(true);
+
+    // An active exhausted block ignored by onlyQueued must neither fail nor write a lane failure.
+    expect(await deferChunk(db, claim.id, claim.token, NOW + 1, true, 'provider_unavailable')).toBe(
+      'deferred'
+    );
+    expect(storedChunk(sqlite, claim.id).status).toBe('active');
+    expect(sqlite.prepare('SELECT failure_class FROM run_lane_failures').all()).toEqual([]);
+
+    // Pre-existing lane failure must be preserved via ON CONFLICT DO NOTHING.
+    sqlite
+      .prepare(`
+        INSERT INTO run_lane_failures
+          (run_id, model, variant, rep, chunk, shard, failed_at, failure_class)
+        VALUES (?, ?, ?, ?, ?, 0, ?, 'unknown')
+      `)
+      .run(
+        claim.run_id,
+        claim.model,
+        claim.variant,
+        claim.rep,
+        claim.chunk,
+        new Date(NOW).toISOString()
+      );
+
+    expect(
+      await deferChunk(db, claim.id, claim.token, NOW + 2, false, 'provider_unavailable')
+    ).toBe('failed');
+    expect(storedChunk(sqlite, claim.id).status).toBe('failed');
+    expect(sqlite.prepare('SELECT failure_class FROM run_lane_failures').all()).toEqual([
+      { failure_class: 'unknown' },
+    ]);
   });
 
   it('sweeps legacy exhausted pending chunks at a maintenance cadence', async () => {

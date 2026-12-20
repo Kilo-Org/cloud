@@ -539,6 +539,26 @@ describe('listSecurityFindings', () => {
     expect(byRepo.totalCount).toBe(1);
   });
 
+  it('projects only raw_data.updated_at on list rows', async () => {
+    const user = await insertTestUser();
+    const repoFullName = `test-org/raw-projection-${randomUUID()}`;
+    const created = await upsertSecurityFinding({
+      ...makeFinding(),
+      owner: { userId: user.id },
+      repoFullName,
+    });
+
+    const result = await listSecurityFindings({
+      owner: { userId: user.id },
+      repoFullName,
+    });
+
+    expect(result.findings).toHaveLength(1);
+    const finding = result.findings[0]!;
+    expect(finding.id).toBe(created.findingId);
+    expect(finding.raw_data).toEqual({ updated_at: rawDependabotAlertFixture.updated_at });
+  });
+
   it.each([
     ['safe_to_dismiss', 'dismiss'],
     ['needs_review', 'manual_review'],

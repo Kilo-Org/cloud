@@ -1,7 +1,18 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getSecurityAgentRepositorySyncState } from '@kilocode/db';
 import { security_findings, agent_configs } from '@kilocode/db/schema';
-import { eq, and, desc, count, sql, max, or, inArray, type SQL } from 'drizzle-orm';
+import {
+  eq,
+  and,
+  desc,
+  count,
+  sql,
+  max,
+  or,
+  inArray,
+  getTableColumns,
+  type SQL,
+} from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import type { SecurityFinding } from '@kilocode/db/schema';
 import {
@@ -574,9 +585,21 @@ export async function listSecurityFindings(
       orderByClause = [severityOrder, desc(security_findings.created_at)];
     }
 
+    // The list response nulls `raw_data`, but remediation freshness checks read
+    // `raw_data.updated_at`. Project only that field instead of transferring and
+    // parsing the full raw Dependabot alert JSONB for every page row.
+    const { raw_data: _rawData, ...findingColumns } = getTableColumns(security_findings);
+    const findingsWithRawUpdatedAt = {
+      ...findingColumns,
+      raw_data: sql<SecurityFinding['raw_data']>`CASE
+        WHEN ${security_findings.raw_data} IS NULL THEN NULL
+        ELSE jsonb_build_object('updated_at', ${security_findings.raw_data}->'updated_at')
+      END`,
+    };
+
     const [findings, countResult] = await Promise.all([
       db
-        .select()
+        .select(findingsWithRawUpdatedAt)
         .from(security_findings)
         .where(whereClause)
         .orderBy(...orderByClause)

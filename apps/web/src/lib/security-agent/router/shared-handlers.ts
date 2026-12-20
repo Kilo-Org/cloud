@@ -854,8 +854,9 @@ async function settleSecurityLedgerForTerminalCommand(params: {
 // only heavy field no list UI reads. The detail procedure `getFinding` still
 // returns it. The web detail dialog is fed from the list
 // and reads `analysis` and `remediationSummary` (including `latestAttempt`),
-// so both stay fully intact. The decorator needs the full row, so the SQL
-// select stays untouched and the response nulls `raw_data` after decoration.
+// so both stay fully intact. The list SQL projects only `raw_data.updated_at`
+// for remediation freshness checks, and the response nulls `raw_data` after
+// decoration.
 
 function toFindingListItem(
   finding: SecurityFindingWithRemediation

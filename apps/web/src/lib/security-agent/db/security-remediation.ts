@@ -99,8 +99,59 @@ function toIsoString(value: string | null): string | null {
   return value ? new Date(value).toISOString() : null;
 }
 
+// Explicit projections keep heavy `structured_result` JSONB,
+// `final_assistant_message`, and other columns discarded by serialization off
+// the wire.
+const REMEDIATION_SUMMARY_COLUMNS = {
+  id: security_remediations.id,
+  status: security_remediations.status,
+  latest_attempt_id: security_remediations.latest_attempt_id,
+  pr_url: security_remediations.pr_url,
+  pr_number: security_remediations.pr_number,
+  pr_draft: security_remediations.pr_draft,
+  pr_head_branch: security_remediations.pr_head_branch,
+  pr_base_branch: security_remediations.pr_base_branch,
+  failure_code: security_remediations.failure_code,
+  blocked_reason: security_remediations.blocked_reason,
+  outcome_summary: security_remediations.outcome_summary,
+  completed_at: security_remediations.completed_at,
+  updated_at: security_remediations.updated_at,
+};
+
+const REMEDIATION_ATTEMPT_SUMMARY_COLUMNS = {
+  id: security_remediation_attempts.id,
+  status: security_remediation_attempts.status,
+  origin: security_remediation_attempts.origin,
+  attempt_number: security_remediation_attempts.attempt_number,
+  requested_by_user_id: security_remediation_attempts.requested_by_user_id,
+  remediation_model_slug: security_remediation_attempts.remediation_model_slug,
+  branch_name: security_remediation_attempts.branch_name,
+  pr_url: security_remediation_attempts.pr_url,
+  pr_number: security_remediation_attempts.pr_number,
+  pr_draft: security_remediation_attempts.pr_draft,
+  pr_head_branch: security_remediation_attempts.pr_head_branch,
+  pr_base_branch: security_remediation_attempts.pr_base_branch,
+  failure_code: security_remediation_attempts.failure_code,
+  blocked_reason: security_remediation_attempts.blocked_reason,
+  last_error_redacted: security_remediation_attempts.last_error_redacted,
+  validation_evidence: security_remediation_attempts.validation_evidence,
+  risk_notes: security_remediation_attempts.risk_notes,
+  draft_reason: security_remediation_attempts.draft_reason,
+  cancellation_requested_at: security_remediation_attempts.cancellation_requested_at,
+  queued_at: security_remediation_attempts.queued_at,
+  launched_at: security_remediation_attempts.launched_at,
+  completed_at: security_remediation_attempts.completed_at,
+  created_at: security_remediation_attempts.created_at,
+  updated_at: security_remediation_attempts.updated_at,
+};
+
+type RemediationAttemptSummaryRow = Pick<
+  SecurityRemediationAttempt,
+  keyof typeof REMEDIATION_ATTEMPT_SUMMARY_COLUMNS
+>;
+
 function serializeAttempt(
-  attempt: SecurityRemediationAttempt | null | undefined
+  attempt: RemediationAttemptSummaryRow | null | undefined
 ): RemediationAttemptSummary | null {
   if (!attempt) return null;
   return {
@@ -139,8 +190,8 @@ export async function getLatestRemediationSummaries(
   const rows = await db
     .select({
       findingId: security_remediations.finding_id,
-      remediation: security_remediations,
-      attempt: security_remediation_attempts,
+      remediation: REMEDIATION_SUMMARY_COLUMNS,
+      attempt: REMEDIATION_ATTEMPT_SUMMARY_COLUMNS,
     })
     .from(security_remediations)
     .leftJoin(
@@ -175,7 +226,7 @@ export async function getRemediationAttemptHistory(
   findingId: string
 ): Promise<RemediationAttemptSummary[]> {
   const attempts = await db
-    .select()
+    .select(REMEDIATION_ATTEMPT_SUMMARY_COLUMNS)
     .from(security_remediation_attempts)
     .where(eq(security_remediation_attempts.finding_id, findingId))
     .orderBy(desc(security_remediation_attempts.attempt_number));

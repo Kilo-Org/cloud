@@ -17,7 +17,7 @@ import { getGrantedClaudeBillingConnection, type ClaudeBillingGrantedConnection 
 import { isClaudeOperatorConfigured } from './operator';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { resolveClaudeBillingModel } from './routing';
-import { tagClaudeBillingByokModels } from './byok-models';
+import { prepareClaudeBillingByokEligibility, tagClaudeBillingByokModels } from './byok-models';
 
 const owner = { kind: 'personal', kiloUserId: 'user-1' } as const;
 const models = [
@@ -43,6 +43,45 @@ function granted(row: ClaudeBillingConnectionRow | null): ClaudeBillingGrantedCo
       }
     : null;
 }
+
+describe('prepareClaudeBillingByokEligibility', () => {
+  beforeEach(() => {
+    jest.mocked(isClaudeOperatorConfigured).mockReset().mockReturnValue(true);
+    jest.mocked(resolveClaudeBillingModel).mockClear();
+    jest
+      .mocked(getGrantedClaudeBillingConnection)
+      .mockReset()
+      .mockResolvedValue(granted(connection(ClaudeBillingConnectionStatus.Connected)));
+  });
+
+  it('is inactive without the operator or a connected link', async () => {
+    jest.mocked(isClaudeOperatorConfigured).mockReturnValue(false);
+    await expect(prepareClaudeBillingByokEligibility(owner)).resolves.toEqual({
+      kind: 'inactive',
+    });
+    expect(getGrantedClaudeBillingConnection).not.toHaveBeenCalled();
+
+    jest.mocked(isClaudeOperatorConfigured).mockReturnValue(true);
+    jest.mocked(getGrantedClaudeBillingConnection).mockResolvedValue(null);
+    await expect(prepareClaudeBillingByokEligibility(owner)).resolves.toEqual({
+      kind: 'inactive',
+    });
+  });
+
+  it('tags served models from one prepared connection read', async () => {
+    const eligibility = await prepareClaudeBillingByokEligibility(owner);
+    expect(eligibility.kind).toBe('active');
+    expect(getGrantedClaudeBillingConnection).toHaveBeenCalledTimes(1);
+
+    if (eligibility.kind !== 'active') throw new Error('expected active eligibility');
+    await expect(
+      eligibility.tagModels([{ id: 'anthropic/claude-sonnet-4.6', isFree: true }])
+    ).resolves.toEqual([
+      { id: 'anthropic/claude-sonnet-4.6', hasUserByokAvailable: true, isFree: false },
+    ]);
+    expect(getGrantedClaudeBillingConnection).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('tagClaudeBillingByokModels', () => {
   beforeEach(() => {

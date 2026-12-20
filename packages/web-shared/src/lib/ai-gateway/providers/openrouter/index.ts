@@ -770,8 +770,10 @@ export async function getEnhancedOpenRouterModels({
    * final serialization boundary pass `false` to avoid doing it twice. */
   includeEnkrypt?: boolean;
 }): Promise<OpenRouterModelsResponse> {
-  const rawResponse = await getRawOpenRouterModels();
-  const inputs = await loadModelListInputs();
+  const [rawResponse, inputs] = await Promise.all([
+    getRawOpenRouterModels(),
+    loadModelListInputs(),
+  ]);
   const timeBucket = Math.floor(Date.now() / ENHANCED_CATALOG_TIME_BUCKET_MS);
   if (timeBucket !== enhancedCatalogTimeBucket) {
     enhancedCatalogCache.clear();

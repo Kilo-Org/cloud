@@ -67,6 +67,7 @@ export async function organizationMemberCatalog(params: {
       fromDb: params.fromDb ?? readDb,
       countryCode: params.countryCode,
       organizationBot: params.organizationBot === true,
+      includeEnkrypt: false,
     }
   ).then(async result => ({
     result,

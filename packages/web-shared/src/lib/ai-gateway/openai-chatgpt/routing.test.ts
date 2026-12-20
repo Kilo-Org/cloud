@@ -82,6 +82,7 @@ import {
   getOpenAiChatGptByokModelIds,
   openAiChatGptOwnerCandidates,
   OPENAI_ON_BEHALF_OF_TOKEN_HEADER,
+  prepareOpenAiChatGptByokEligibility,
   tagOpenAiChatGptByokModels,
   type OpenAiChatGptRoutingInput,
 } from './routing';
@@ -322,6 +323,42 @@ describe('openAiChatGptOwnerCandidates', () => {
     expect(
       openAiChatGptOwnerCandidates({ userId: null, organizationId: 'org-1', botId: 'bot-1' })
     ).toEqual([{ organizationId: 'org-1', scope: 'shared_services' }]);
+  });
+});
+
+describe('prepareOpenAiChatGptByokEligibility', () => {
+  it('is inactive before reading the stored connection when the partner key is missing', async () => {
+    process.env.OPENAI_CHATGPT_API_KEY = '';
+
+    await expect(prepareOpenAiChatGptByokEligibility(USER_OWNER)).resolves.toEqual({
+      kind: 'inactive',
+    });
+    expect(readOpenAiChatGptStoredConnection).not.toHaveBeenCalled();
+  });
+
+  it('is inactive without a usable connection', async () => {
+    jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue(null);
+
+    await expect(prepareOpenAiChatGptByokEligibility(USER_OWNER)).resolves.toEqual({
+      kind: 'inactive',
+    });
+  });
+
+  it('tags served models from one prepared connection read', async () => {
+    jest.mocked(isOpenAiModelServed).mockImplementation(async modelId => modelId === 'gpt-5-nano');
+
+    const eligibility = await prepareOpenAiChatGptByokEligibility(USER_OWNER);
+    expect(eligibility.kind).toBe('active');
+    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(1);
+
+    if (eligibility.kind !== 'active') throw new Error('expected active eligibility');
+    await expect(
+      eligibility.tagModels([{ id: 'openai/gpt-5-nano' }, { id: 'anthropic/claude-sonnet-5' }])
+    ).resolves.toEqual([
+      { id: 'openai/gpt-5-nano', hasUserByokAvailable: true, isFree: false },
+      { id: 'anthropic/claude-sonnet-5' },
+    ]);
+    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(1);
   });
 });
 

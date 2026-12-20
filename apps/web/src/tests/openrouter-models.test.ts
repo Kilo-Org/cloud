@@ -262,13 +262,28 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => {
   };
 });
 
-jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing', () => ({
-  tagOpenAiChatGptByokModels: jest.fn(async (_userId: string, models: unknown[]) => models),
-}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing', () => {
+  const tag = jest.fn(async (_owner: unknown, models: unknown[]) => models);
+  return {
+    tagOpenAiChatGptByokModels: tag,
+    prepareOpenAiChatGptByokEligibility: jest.fn(async (owner: unknown) => ({
+      kind: 'active' as const,
+      servedModelIds: async () => new Set<string>(),
+      tagModels: (models: unknown[]) => tag(owner, models),
+    })),
+  };
+});
 
-jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-models', () => ({
-  tagClaudeBillingByokModels: jest.fn(async (_owner: unknown, models: unknown[]) => models),
-}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-models', () => {
+  const tag = jest.fn(async (_owner: unknown, models: unknown[]) => models);
+  return {
+    tagClaudeBillingByokModels: tag,
+    prepareClaudeBillingByokEligibility: jest.fn(async (owner: unknown) => ({
+      kind: 'active' as const,
+      tagModels: (models: unknown[]) => tag(owner, models),
+    })),
+  };
+});
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache', () => ({
   getCachedRoutingTable: jest.fn(async () => null),

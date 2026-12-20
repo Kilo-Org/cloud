@@ -347,6 +347,26 @@ describe('auto models', () => {
     expect(catalogCalls[0]?.[1]).not.toHaveProperty('next');
   });
 
+  it('starts loading model-list inputs while the raw catalog fetch is still pending', async () => {
+    const response = Promise.withResolvers<Response>();
+    global.fetch = jest.fn(() => response.promise) as unknown as typeof fetch;
+    jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValueOnce({});
+
+    const pending = getEnhancedOpenRouterModels({ countryCode: null });
+
+    for (
+      let i = 0;
+      i < 20 && jest.mocked(getOpenRouterModelsMetadataFromDatabase).mock.calls.length === 0;
+      i++
+    ) {
+      await Promise.resolve();
+    }
+    expect(getOpenRouterModelsMetadataFromDatabase).toHaveBeenCalledTimes(1);
+
+    response.resolve(createMockResponse({ jsonData: cataloguePayload([buildModel()]) }));
+    await expect(pending).resolves.toMatchObject({ data: expect.any(Array) });
+  });
+
   it.each([undefined, { name: 'Current model', slug: 'vendor/current' }])(
     'validates raw upstream models with alias_target %j without falling back to unparsed data',
     async aliasTarget => {

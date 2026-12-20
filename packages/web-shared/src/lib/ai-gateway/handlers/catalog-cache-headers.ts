@@ -66,7 +66,7 @@ const CATALOG_RESPONSE_CACHE_PROTECTED_MAX = 48;
 interface SerializedCatalogBody {
   payload: string;
   contentLength: string;
-  etag: string;
+  etag?: string;
   expiresAt: number;
   revisionKey?: string;
   bodyId?: number;
@@ -358,6 +358,54 @@ export function catalogJsonResponse<T = unknown>(
     return new NextResponse<T>(null, { status, headers });
   }
   return new NextResponse<T>(payload, { status, headers });
+}
+
+/**
+ * The signed-in unpersonalized baseline catalog: its bodies are identical for
+ * callers proven to have no caller-specific edits, but they must never share
+ * the public cache namespace and must never carry a shared validator. This
+ * reuses the bounded serialization cache under its own private-base namespace,
+ * caches only the immutable serialized payload and length (no ETag), and
+ * returns fresh private, no-store headers with no Vary or ETag on every hit.
+ */
+export function privateBaselineCatalogJsonResponse<T>(
+  request: Request | undefined,
+  options: {
+    revisionKey: string;
+    buildBody: () => T;
+  }
+): NextResponse<T> {
+  const country = requestCountryCode(request?.headers) ?? '';
+  const key = `private-base\u0000${cacheKeySegment(country)}\u0000revision:${cacheKeySegment(options.revisionKey)}`;
+  const cached = readResponseCache(key);
+  let payload: string;
+  let contentLength: string;
+  if (cached !== undefined) {
+    payload = cached.payload;
+    contentLength = cached.contentLength;
+  } else {
+    payload = JSON.stringify(options.buildBody());
+    contentLength = String(Buffer.byteLength(payload));
+    const now = Date.now();
+    writeResponseCache(
+      key,
+      {
+        payload,
+        contentLength,
+        expiresAt: now + CATALOG_RESPONSE_CACHE_TTL_MS,
+        revisionKey: options.revisionKey,
+      },
+      now
+    );
+  }
+
+  const headers = new Headers(CATALOG_CACHE_HEADERS.perCaller);
+  headers.set('Content-Length', contentLength);
+  headers.set('Content-Type', 'application/json');
+  if (request?.method === 'HEAD') {
+    return new NextResponse<T>(null, { status: 200, headers });
+  }
+  return new NextResponse<T>(payload, { status: 200, headers });
 }
 
 /** Returns a bodyless response for HEAD while preserving status and headers. */

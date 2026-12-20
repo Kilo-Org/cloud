@@ -80,8 +80,12 @@ export async function getAvailableModelsForOrganization(
     countryCode,
     organizationBot = false,
     scopeProvidersToMember = false,
+    includeEnkrypt = true,
   }: {
     fromDb?: typeof db;
+    /** Fold Enkrypt benchmarks into the returned models. Callers that publish
+     * Enkrypt at a later composition boundary, or never need it, pass false. */
+    includeEnkrypt?: boolean;
     /** Scope inference_provider_ids to the member's policy for the dashboard summary. */
     scopeProvidersToMember?: boolean;
     /** An organization bot key: shared-services connections only, never a member's. */
@@ -103,7 +107,7 @@ export async function getAvailableModelsForOrganization(
   // change what a request may use. Threading `fromDb` would instead put the read on
   // the primary for list data alone.
   const [responseData, { byokKeys, directByokCatalogServing }] = await Promise.all([
-    getEnhancedOpenRouterModels({ countryCode, fromDb }),
+    getEnhancedOpenRouterModels({ countryCode, fromDb, includeEnkrypt: false }),
     getEnabledByokProviders(readDb, { type: 'organization', id: organizationId }).then(
       async byokKeys => ({
         byokKeys,
@@ -173,13 +177,14 @@ export async function getAvailableModelsForOrganization(
     isNonTrialEnterprise
   );
 
+  const data = appendLocalFakeDeterministicCatalogModels(availableModels);
+  if (!includeEnkrypt) {
+    return { ...responseData, data };
+  }
   const snapshot = await getEnkryptBenchmarks({ fromDb });
   return {
     ...responseData,
-    data: publishEnkryptModels(
-      appendLocalFakeDeterministicCatalogModels(availableModels),
-      snapshot
-    ),
+    data: publishEnkryptModels(data, snapshot),
   };
 }
 

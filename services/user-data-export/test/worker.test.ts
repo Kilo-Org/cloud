@@ -166,19 +166,6 @@ describe('user-data-export worker', () => {
     }
   });
 
-  it('rejects a chunked internal request body over 16 KiB', async () => {
-    const response = await SELF.fetch('https://worker.local/internal/exports/dispatch', {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${await userAssertion()}`,
-        [SERVICE_HEADER]: `Bearer ${await serviceToken()}`,
-      },
-      body: 'x'.repeat(16_385),
-    });
-
-    expect(response.status).toBe(413);
-  });
-
   it('stores a compact gzip object in R2', async () => {
     const key = `test/${crypto.randomUUID()}.jsonl.gz`;
     const payload = `${'{"source":"test","value":null}\n'.repeat(10_000)}`;

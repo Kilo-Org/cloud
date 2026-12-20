@@ -1,3 +1,4 @@
+import type { GcpFederatedBinding } from '@kilocode/encryption';
 import {
   workerBrokerProofFromEnv,
   workerSecretsFor,
@@ -47,7 +48,7 @@ type DevRsaPrivateKeyName =
   | 'USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY'
   | 'USER_GITHUB_APP_TOKEN_DECRYPT_PRIVATE_KEYS';
 
-export type DevRsaPrivateKeyEnv = { KMS_GCP?: unknown } & Partial<
+export type DevRsaPrivateKeyEnv = { KMS_GCP?: GcpFederatedBinding } & Partial<
   Record<DevRsaPrivateKeyName, DevSecretBinding>
 >;
 

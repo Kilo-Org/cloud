@@ -147,7 +147,7 @@ describe('GitLabCredentialCrypto envelope reads', () => {
       GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
       GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME,
       GITLAB_PROJECT_ACCESS_TOKEN_ENVELOPE_SCHEME,
-    ]) {
+    ] as const) {
       const aad = JSON.stringify({ scheme: legacyScheme });
       const ciphertext = encryptKeyedEnvelope(
         'glpat-legacy',

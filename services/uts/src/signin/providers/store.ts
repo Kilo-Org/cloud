@@ -178,6 +178,11 @@ export type CompleteFlowInput = {
    */
   authority?: OrgAuthority | null;
   /**
+   * The local account owning (provider, subject), read by the callback before its transaction;
+   * present when that read hit and no `resolve` step could have changed the row since.
+   */
+  prefetchedMethod?: { id: string; email: string | null; importedAt: string | null };
+  /**
    * The SSO admission of the account the sign-in would open a session for (WorkOS included),
    * resolved before the transaction; the settlement re-reads the account's domain under its lock.
    */
@@ -491,6 +496,14 @@ export type ProviderSignInStore = {
   claimWebLink?(input: ClaimWebLinkInput): Promise<ClaimWebLinkResult>;
   localSignInOwner(provider: FlowProvider | 'email', subject: string): Promise<string | undefined>;
   /**
+   * The local account owning (provider, subject), including the facts admission reads. Optional
+   * so minimal test stand-ins that only implement `localSignInOwner` still work.
+   */
+  localSignInOwnerAccount?: (
+    provider: FlowProvider | 'email',
+    subject: string
+  ) => Promise<{ id: string; email: string | null; importedAt: string | null } | undefined>;
+  /**
    * Settles one stored start once its mailer answered: a delivered start supersedes the
    * address's earlier pending codes, an undelivered one exhausts only itself so the code
    * already in the user's inbox stays valid.
@@ -681,33 +694,49 @@ export function identityStoreProviderSignIn(
     },
     completeFlow: async input => {
       const authorityPromise: Promise<OrgAuthority | null> =
-        input.provider === 'workos' &&
-        input.identity.workosConnectionId !== null &&
-        freshSso !== null
-          ? ssoAuthorityForConnection(freshSso, input.identity.workosConnectionId)
-          : Promise.resolve(null);
+        input.authority !== undefined
+          ? Promise.resolve(input.authority)
+          : input.provider === 'workos' &&
+              input.identity.workosConnectionId !== null &&
+              freshSso !== null
+            ? ssoAuthorityForConnection(freshSso, input.identity.workosConnectionId)
+            : Promise.resolve(null);
       const cliSessionTokenHash = input.cliOrgSso?.sessionTokenHash ?? null;
-      const prefetch = store.drizzle(async db => {
-        const [method] = await db
-          .select({
-            id: accounts.id,
-            email: accounts.primaryEmail,
-            importedAt: accounts.importedAt,
-          })
-          .from(signInMethods)
-          .innerJoin(accounts, eq(accounts.id, signInMethods.accountId))
-          .where(
-            and(
-              eq(signInMethods.provider, input.provider),
-              eq(signInMethods.providerSubject, input.identity.subject)
-            )
-          );
-        const session =
-          freshSso !== null && cliSessionTokenHash !== null
-            ? await sessionAuthorityTarget(db, cliSessionTokenHash)
-            : null;
-        return { method: method ?? null, session };
-      });
+      const needsSession = freshSso !== null && cliSessionTokenHash !== null;
+      const prefetchedMethod = input.prefetchedMethod;
+      const prefetch: Promise<{
+        method: { id: string; email: string | null; importedAt: string | null } | null;
+        session: Awaited<ReturnType<typeof sessionAuthorityTarget>> | null;
+      }> =
+        prefetchedMethod !== undefined && !needsSession
+          ? Promise.resolve({ method: prefetchedMethod, session: null })
+          : store.drizzle(async db => {
+              const method =
+                prefetchedMethod !== undefined
+                  ? prefetchedMethod
+                  : await (async () => {
+                      const [row] = await db
+                        .select({
+                          id: accounts.id,
+                          email: accounts.primaryEmail,
+                          importedAt: accounts.importedAt,
+                        })
+                        .from(signInMethods)
+                        .innerJoin(accounts, eq(accounts.id, signInMethods.accountId))
+                        .where(
+                          and(
+                            eq(signInMethods.provider, input.provider),
+                            eq(signInMethods.providerSubject, input.identity.subject)
+                          )
+                        );
+                      return row ?? null;
+                    })();
+              const session =
+                freshSso !== null && cliSessionTokenHash !== null
+                  ? await sessionAuthorityTarget(db, cliSessionTokenHash)
+                  : null;
+              return { method, session };
+            });
       const ssoDecisionPromise = prefetch.then(({ method }) =>
         ssoDecisionForAccount(freshSso, method)
       );
@@ -754,6 +783,21 @@ export function identityStoreProviderSignIn(
           .from(m)
           .where(and(eq(m.provider, provider), eq(m.providerSubject, subject)));
         return owner?.id;
+      }),
+    localSignInOwnerAccount: (provider, subject) =>
+      store.drizzle(async db => {
+        const [owner] = await db
+          .select({
+            id: accounts.id,
+            email: accounts.primaryEmail,
+            importedAt: accounts.importedAt,
+          })
+          .from(signInMethods)
+          .innerJoin(accounts, eq(accounts.id, signInMethods.accountId))
+          .where(
+            and(eq(signInMethods.provider, provider), eq(signInMethods.providerSubject, subject))
+          );
+        return owner ?? undefined;
       }),
 
     startEmail: async input => {

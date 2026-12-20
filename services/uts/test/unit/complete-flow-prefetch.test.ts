@@ -124,6 +124,20 @@ function okAuthority(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function liveAuthority(overrides: Record<string, unknown> = {}) {
+  return {
+    kind: 'ok' as const,
+    appOrganizationId: ORG_ID,
+    orgName: 'Acme',
+    workosOrganizationId: 'org_identity',
+    workosConnectionIds: ['conn_identity'],
+    workosConnectionId: 'conn_identity',
+    verifiedDomains: ['acme.example'],
+    enforcement: 'required' as const,
+    ...overrides,
+  };
+}
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason?: unknown) => void;
@@ -394,5 +408,117 @@ describe('completeFlow pre-transaction prefetch', () => {
     expect(result).toEqual({ outcome: 'authority_unavailable' });
     expect(queries).toEqual(['method']);
     expect(onUpdate).not.toHaveBeenCalled();
+  });
+
+  it('reuses a supplied connection authority without a second live lookup', async () => {
+    const queries: QueryKind[] = [];
+    const method: MethodRow = { id: 'acc-1', email: null, importedAt: null };
+    const sso = vi.fn<SsoAuthority>(async () => ({ outcome: 'not_found' as const }));
+    const { store, txCalls } = fakeStore(
+      fakeDb(queries, kind => (kind === 'method' ? [method] : []))
+    );
+    const provider = identityStoreProviderSignIn(store, null, { freshSso: sso });
+
+    const result = await provider.completeFlow(
+      input({
+        provider: 'workos',
+        identity: {
+          subject: 'subject-1',
+          email: 'user@acme.example',
+          emailProven: true,
+          workosConnectionId: 'conn_identity',
+          workosOrganizationId: 'org_identity',
+        },
+        authority: liveAuthority(),
+      }) as never
+    );
+
+    expect(result).toEqual({ outcome: 'invalid_state' });
+    expect(sso).not.toHaveBeenCalled();
+    expect(txCalls()).toBe(1);
+  });
+
+  it('resolves the connection authority live when none is supplied', async () => {
+    const queries: QueryKind[] = [];
+    const method: MethodRow = { id: 'acc-1', email: null, importedAt: null };
+    const sso = vi.fn<SsoAuthority>(async () => ({ outcome: 'not_found' as const }));
+    const { store } = fakeStore(fakeDb(queries, kind => (kind === 'method' ? [method] : [])));
+    const provider = identityStoreProviderSignIn(store, null, { freshSso: sso });
+
+    const result = await provider.completeFlow(
+      input({
+        provider: 'workos',
+        identity: {
+          subject: 'subject-1',
+          email: 'user@acme.example',
+          emailProven: true,
+          workosConnectionId: 'conn_identity',
+          workosOrganizationId: 'org_identity',
+        },
+      }) as never
+    );
+
+    expect(result).toEqual({ outcome: 'invalid_state' });
+    expect(sso).toHaveBeenCalledWith({
+      kind: 'connection',
+      workosConnectionId: 'conn_identity',
+    });
+  });
+
+  it('reuses a prefetched sign-in method without querying or opening a pre-transaction read', async () => {
+    const queries: QueryKind[] = [];
+    const method: MethodRow = { id: 'acc-1', email: 'user@acme.example', importedAt: null };
+    const sso = vi.fn<SsoAuthority>(async () => ({ outcome: 'not_found' as const }));
+    const { store, txCalls } = fakeStore(
+      fakeDb(queries, kind => (kind === 'method' ? [method] : []))
+    );
+    const provider = identityStoreProviderSignIn(store, null, { freshSso: sso });
+
+    const result = await provider.completeFlow(input({ prefetchedMethod: method }) as never);
+
+    expect(result).toEqual({ outcome: 'invalid_state' });
+    expect(queries).toEqual([]);
+    expect(txCalls()).toBe(1);
+  });
+
+  it('still reads a CLI session target for a prefetched method without joining the method again', async () => {
+    const queries: QueryKind[] = [];
+    const method: MethodRow = { id: 'acc-1', email: null, importedAt: null };
+    const session: SessionRow = { accountId: 'session-acc', connection: null };
+    const sso = vi.fn<SsoAuthority>(async () => ({ outcome: 'not_found' as const }));
+    const orgs = vi.fn(async () => ({
+      outcome: 'ok' as const,
+      organizations: [
+        { id: ORG_ID, name: 'Acme', role: 'member' as const, ssoEnforcement: 'required' as const },
+      ],
+    }));
+    const { store } = fakeStore(
+      fakeDb(queries, kind => (kind === 'method' ? [method] : [session]))
+    );
+    const provider = identityStoreProviderSignIn(store, null, { freshSso: sso, orgs });
+
+    const result = await provider.completeFlow(
+      input({
+        provider: 'workos',
+        prefetchedMethod: method,
+        identity: {
+          subject: 'subject-1',
+          email: null,
+          emailProven: false,
+          workosConnectionId: 'conn_identity',
+          workosOrganizationId: 'org_identity',
+        },
+        cliOrgSso: {
+          sessionId: SESSION_ID,
+          orgId: ORG_ID,
+          activation: ACTIVATION,
+          sessionTokenHash: bytes(4),
+        },
+      }) as never
+    );
+
+    expect(result).toEqual({ outcome: 'invalid_state' });
+    expect(queries).toEqual(['browser_sessions']);
+    expect(orgs).toHaveBeenCalledTimes(1);
   });
 });

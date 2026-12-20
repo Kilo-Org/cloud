@@ -294,7 +294,7 @@ if (isMemberMode) {
   }
 }
 
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 
 const gogHome = '/tmp/gogcli-home';
 // GOG_KEYRING_PASSWORD is NOT a secret. The 99designs/keyring file backend
@@ -469,7 +469,7 @@ if (!isMemberMode) {
             { stdio: 'pipe' }
           );
           console.log('Publisher role granted.');
-        } catch (retryErr) {
+        } catch {
           console.error(
             'Error: Still could not grant publisher role. Gmail push notifications will not work.'
           );
@@ -491,7 +491,9 @@ try {
   const [, jwtPayload] = token.split('.');
   const claims = JSON.parse(Buffer.from(jwtPayload, 'base64url').toString());
   pushUserId = claims.kiloUserId ?? claims.sub;
-} catch {}
+} catch {
+  // Ignore non-JWT or malformed token payload when reading optional push user ID.
+}
 
 if (!pushUserId) {
   console.warn('Warning: Could not extract userId from token. Skipping Pub/Sub setup.');

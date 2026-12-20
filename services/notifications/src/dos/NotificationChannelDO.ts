@@ -35,6 +35,7 @@ import { expoPushExtrasForPushData } from '../lib/push-message-extras';
 import { agentBriefingDispatchGate, pushIdempotencyTtlMs } from '../lib/agent-briefing-push';
 import { recordNotificationHistory } from '../lib/notification-history';
 import { toDiagnosticError, withDiagnosticStage } from '../lib/diagnostic-error';
+import { isStalePastAlarm, shouldReplaceAlarm } from '@kilocode/worker-utils';
 import { readNotificationsSecret } from '../secrets';
 
 type ReceiptCheckMessage = { ticketTokenPairs: TicketTokenPair[] };
@@ -264,7 +265,7 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
    */
   protected async requestAlarmAt(deadline: number): Promise<void> {
     const current = await this.ctx.storage.getAlarm();
-    if (current === null || deadline < current) {
+    if (shouldReplaceAlarm(current, deadline)) {
       await this.ctx.storage.setAlarm(deadline);
     }
   }
@@ -845,7 +846,7 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
   private async requestAcceptedBookkeepingRepair(): Promise<void> {
     const repairAt = Date.now() + RETRY_AFTER_MS;
     const currentAlarm = await this.ctx.storage.getAlarm();
-    if (currentAlarm === null || currentAlarm > repairAt) {
+    if (shouldReplaceAlarm(currentAlarm, repairAt)) {
       await this.ctx.storage.setAlarm(repairAt);
     }
   }
@@ -1043,7 +1044,8 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
   // (`alarm()`) reschedules to the earliest unexpired record across both
   // `idem:` and `rl:` prefixes.
   protected async ensureCleanupAlarm(refTs: number): Promise<void> {
-    if ((await this.ctx.storage.getAlarm()) === null) {
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || isStalePastAlarm(current)) {
       await this.ctx.storage.setAlarm(refTs + IDEM_TTL_MS);
     }
   }

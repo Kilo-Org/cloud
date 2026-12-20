@@ -1,3 +1,4 @@
+import { STALE_ALARM_GRACE_MS } from '@kilocode/worker-utils';
 import { env, runInDurableObject } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { describe, expect, it, vi } from 'vitest';
@@ -1105,6 +1106,22 @@ describe('scheduling', () => {
     const again = await target.ensureScheduled();
     expect(again.armed).toBe(false);
     expect(again.nextAlarmAt).toBe(armed.nextAlarmAt);
+  });
+
+  it('replaces a stale past alarm instead of treating it as armed', async () => {
+    const target = stub('schedule-stale');
+    const stale = Date.now() - STALE_ALARM_GRACE_MS - 1_000;
+    const armed = await runInDurableObject(target, async (instance, state) => {
+      const spy = vi.spyOn(state.storage, 'getAlarm').mockResolvedValueOnce(stale);
+      try {
+        return await instance.ensureScheduled();
+      } finally {
+        spy.mockRestore();
+      }
+    });
+    expect(armed.armed).toBe(true);
+    expect(armed.nextAlarmAt).toBeGreaterThan(Date.now());
+    expect(await target.getStatus()).toMatchObject({ nextAlarmAt: armed.nextAlarmAt });
   });
 
   it('always reschedules, even when the poll fails', async () => {

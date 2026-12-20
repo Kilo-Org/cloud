@@ -763,6 +763,19 @@ describe('PreviewTunnel browser liveness alarms', () => {
     expect(instance['armedAlarmAtMs']).toBe(early);
   });
 
+  it('recomputes the earliest browser deadline when the stored alarm is stale', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(ALARM_BASE);
+    const early = browserSocket(STREAM, { expiresAtMs: ALARM_BASE + 20_000 });
+    const { instance, ctx } = setupWithBrowsers([early]);
+    ctx.alarm = ALARM_BASE - 10 * 60_000;
+
+    await instance['armBrowserAlarm'](ALARM_BASE + 100_000);
+
+    expect(ctx.setAlarmCalls).toBe(1);
+    expect(ctx.alarm).toBe(ALARM_BASE + 20_000);
+  });
+
   it('only caches an armed alarm after storage.setAlarm succeeds', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(ALARM_BASE);

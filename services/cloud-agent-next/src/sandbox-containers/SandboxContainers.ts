@@ -10,7 +10,7 @@ import {
   getBillingContext,
   type BillingContext,
 } from '@kilocode/container-usage';
-import { withTimeout } from '@kilocode/worker-utils';
+import { shouldReplaceAlarm, withTimeout } from '@kilocode/worker-utils';
 import { DurableObject } from 'cloudflare:workers';
 import { markRetryable } from '../utils/retryable-registry.js';
 import { containerCapacityEnforced } from '../container-concurrency.js';
@@ -2242,7 +2242,7 @@ export class SandboxContainers extends DurableObject<Env> {
         if (entry.dueAtMs < earliestDueAtMs) earliestDueAtMs = entry.dueAtMs;
       }
       const alarm = await this.ctx.storage.getAlarm();
-      if (alarm === null || alarm > earliestDueAtMs) {
+      if (shouldReplaceAlarm(alarm, earliestDueAtMs)) {
         await this.ctx.storage.setAlarm(earliestDueAtMs);
       }
       return;

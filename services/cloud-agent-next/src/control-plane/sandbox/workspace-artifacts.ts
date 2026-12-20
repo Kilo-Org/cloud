@@ -30,6 +30,7 @@ import type { Platform } from './platform.js';
 import { deleteSandboxProcesses } from './sandbox-processes.js';
 import { workspaceArtifactOrphans, workspaceArtifacts } from './sqlite-schema.js';
 import { isSandboxV1Workspace, readWorkspaceSpec, requireLiveWorkspace } from './workspace-spec.js';
+import { shouldReplaceAlarm } from '@kilocode/worker-utils';
 
 const WORKSPACE_ARTIFACT_REVISION_KEY = 'workspace_artifacts_revision';
 const WORKSPACE_ARTIFACT_RESERVATION_PREFIX = 'workspace_artifact_reservation:';
@@ -619,7 +620,7 @@ async function scheduleWorkspaceArtifactOrphanSweep(
   if (sweepAt === null) return;
   // An upload must not push an earlier pending sweep alarm later.
   const existing = await storage.getAlarm();
-  if (existing !== null && existing <= sweepAt) return;
+  if (!shouldReplaceAlarm(existing, sweepAt)) return;
   await platform.reschedule();
 }
 

@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
+import { isStalePastAlarm, shouldReplaceAlarm } from '@kilocode/worker-utils';
 import { logger } from '../logger.js';
 import { isValidPreviewPort } from '../preview/host.js';
 import { readPreviewParentMarkers } from '../preview/socket-auth.js';
@@ -279,18 +280,33 @@ export class PreviewTunnel extends DurableObject<Env> {
 
   private async armBrowserAlarmNow(epoch: number, candidateAt?: number): Promise<void> {
     if (epoch !== this.alarmEpoch) return;
+    const now = Date.now();
     let next: number;
     if (candidateAt === undefined) {
       next = this.nextBrowserAlarm();
     } else {
-      if (this.armedAlarmAtMs !== null && this.armedAlarmAtMs <= candidateAt) return;
+      if (
+        this.armedAlarmAtMs !== null &&
+        this.armedAlarmAtMs <= candidateAt &&
+        !isStalePastAlarm(this.armedAlarmAtMs, now)
+      )
+        return;
       next = candidateAt;
     }
     if (!Number.isFinite(next)) return;
-    if (this.armedAlarmAtMs !== null && this.armedAlarmAtMs <= next) return;
+    if (
+      this.armedAlarmAtMs !== null &&
+      this.armedAlarmAtMs <= next &&
+      !isStalePastAlarm(this.armedAlarmAtMs, now)
+    )
+      return;
     const existing = await this.ctx.storage.getAlarm();
     if (epoch !== this.alarmEpoch) return;
-    if (existing !== null && existing <= next) {
+    if (existing !== null && isStalePastAlarm(existing, now)) {
+      next = Math.min(next, this.nextBrowserAlarm());
+      if (!Number.isFinite(next)) return;
+    }
+    if (existing !== null && !shouldReplaceAlarm(existing, next, now)) {
       this.armedAlarmAtMs = existing;
       return;
     }

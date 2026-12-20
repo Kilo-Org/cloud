@@ -10,6 +10,7 @@ import {
   toUsageRecordWireBody,
   type UsageRecordRequest,
 } from '@kilocode/usage-contracts';
+import { isStalePastAlarm } from '@kilocode/worker-utils';
 import { USAGE_WRITER_TIMEOUT_MS } from '@kilocode/worker-utils/usage-writer-client';
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
@@ -207,11 +208,12 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
   }
 
   private async scheduleAlarm(time: number): Promise<void> {
+    const now = Date.now();
     let alarm = this.scheduledAlarm;
-    if (alarm === undefined || (alarm !== null && alarm <= Date.now())) {
+    if (alarm === undefined || (alarm !== null && alarm <= now)) {
       alarm = await this.ctx.storage.getAlarm();
     }
-    if (alarm !== null && time >= alarm) {
+    if (alarm !== null && !isStalePastAlarm(alarm, now) && time >= alarm) {
       this.scheduledAlarm = alarm;
       return;
     }

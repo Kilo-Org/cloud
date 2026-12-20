@@ -220,6 +220,7 @@ type PendingRegistryCleanup = {
 const PENDING_REGISTRY_CLEANUP_KEY = 'pendingRegistryCleanup';
 const SKIP_PROVISION_RESERVATION_RELEASE_KEY = 'skipProvisionReservationRelease';
 const REGISTRY_CLEANUP_RETRY_MS = 60_000;
+const CLAIM_TTL_MS = 60_000;
 
 const JSON_LOG_STRING_ESCAPES: Record<string, string> = {
   '\b': '\\b',
@@ -262,6 +263,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
 
   private s: InstanceMutableState = createMutableState();
   private startInProgress = false;
+  private instanceReadyEmailClaimUntil = 0;
 
   // Kept as `loadState` for backward compat with tests that cast to access private methods.
   private async loadState(): Promise<void> {
@@ -3143,29 +3145,55 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
   }
 
   /**
-   * Atomically check-and-set the instance ready flag. Returns shouldNotify: true
-   * on the first call per provision lifecycle, false on all subsequent calls.
-   * Used by the controller checkin handler to trigger the one-time "instance
-   * ready" email.
+   * Atomically claim the one-time instance ready notification. Returns
+   * shouldNotify: true on the first call per provision lifecycle, false on all
+   * subsequent or concurrent calls. The flag is only persisted once the
+   * notification succeeds via confirmInstanceReadyEmailSent().
    */
   async tryMarkInstanceReady(): Promise<{
     shouldNotify: boolean;
     userId: string | null;
   }> {
     await this.loadState();
-    if (this.s.instanceReadyEmailSent) {
+    if (this.s.instanceReadyEmailSent || this.instanceReadyEmailClaimUntil > Date.now()) {
       return { shouldNotify: false, userId: this.s.userId };
     }
-
-    this.s.instanceReadyEmailSent = true;
-    await this.persist({ instanceReadyEmailSent: true });
 
     // If the instance was provisioned more than 6 hours ago, don't notify.
     if (this.s.provisionedAt && this.s.provisionedAt < Date.now() - 1000 * 60 * 60 * 6) {
+      this.s.instanceReadyEmailSent = true;
+      await this.persist({ instanceReadyEmailSent: true });
       return { shouldNotify: false, userId: this.s.userId };
     }
 
+    this.instanceReadyEmailClaimUntil = Date.now() + CLAIM_TTL_MS;
     return { shouldNotify: true, userId: this.s.userId };
+  }
+
+  /**
+   * Persist that the instance ready email was delivered and release the claim.
+   */
+  async confirmInstanceReadyEmailSent(): Promise<void> {
+    await this.loadState();
+    this.instanceReadyEmailClaimUntil = 0;
+    if (this.s.instanceReadyEmailSent) {
+      return;
+    }
+    const previous = this.s.instanceReadyEmailSent;
+    this.s.instanceReadyEmailSent = true;
+    try {
+      await this.persist({ instanceReadyEmailSent: true });
+    } catch (error) {
+      this.s.instanceReadyEmailSent = previous;
+      throw error;
+    }
+  }
+
+  /**
+   * Release a failed claim so a subsequent check-in retries the notification.
+   */
+  async releaseInstanceReadyEmailClaim(): Promise<void> {
+    this.instanceReadyEmailClaimUntil = 0;
   }
 
   async listVolumeSnapshots(): Promise<FlyVolumeSnapshot[]> {

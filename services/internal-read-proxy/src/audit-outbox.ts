@@ -14,6 +14,7 @@ import {
   readOldestAuditEvent,
   selectAuditEventRelayRows,
   selectLatestAuditSeq,
+  shouldReplaceAlarm,
 } from '@kilocode/worker-utils';
 
 export const AUDIT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
@@ -56,11 +57,11 @@ export class AuditOutbox {
         return;
       }
       const existing = await this.#storage.getAlarm();
-      if (existing === null || atMs < existing) {
+      if (shouldReplaceAlarm(existing, atMs, effectiveNow)) {
         await this.#storage.setAlarm(atMs);
-        this.#scheduledAlarmAt = atMs;
+        this.#scheduledAlarmAt = atMs > effectiveNow ? atMs : null;
       } else {
-        this.#scheduledAlarmAt = existing;
+        this.#scheduledAlarmAt = existing !== null && existing > effectiveNow ? existing : null;
       }
     };
     const next = this.#alarmChain.then(run, run);

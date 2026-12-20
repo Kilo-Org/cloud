@@ -1,3 +1,4 @@
+import { isStalePastAlarm } from '@kilocode/worker-utils';
 import { DurableObject } from 'cloudflare:workers';
 
 const CLEANUP_INTERVAL_MS = 3_600_000; // 1 hour
@@ -45,13 +46,14 @@ export class GmailPushIdempotency extends DurableObject {
 
     this.alarmCheckInFlight = (async () => {
       try {
+        const now = Date.now();
         const existing = await this.ctx.storage.getAlarm();
-        if (existing !== null) {
-          // Preserve any pre-existing alarm (future or overdue) instead of pushing it forward.
-          if (existing > Date.now()) this.alarmScheduledAt = existing;
+        if (existing !== null && !isStalePastAlarm(existing, now)) {
+          // Preserve any live pre-existing alarm (future or recently due) instead of pushing it forward.
+          if (existing > now) this.alarmScheduledAt = existing;
           return;
         }
-        const target = Date.now() + CLEANUP_INTERVAL_MS;
+        const target = now + CLEANUP_INTERVAL_MS;
         await this.ctx.storage.setAlarm(target);
         this.alarmScheduledAt = target;
       } finally {

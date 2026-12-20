@@ -8,12 +8,16 @@ import {
 import {
   advanceAuditWatermark,
   insertAuditEvent,
+  isStalePastAlarm,
   pruneAuditEventsIfDue,
   readAuditPruneAt,
   readAuditWatermark,
   recordAuditPrune,
+  scheduleAlarmAt as armAlarmAt,
   selectAuditEventRelayRows,
   selectLatestAuditSeq,
+  shouldReplaceAlarm,
+  STALE_ALARM_GRACE_MS,
 } from '@kilocode/worker-utils';
 import { and, asc, between, count, desc, eq, gt, lte, or, sql } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
@@ -864,12 +868,7 @@ export class AuditLog {
   }
 }
 
-/**
- * Grace window past which a stored past alarm is treated as abandoned (e.g. after Cloudflare
- * exhausted automatic alarm retries) and overwritten. Five minutes stays well past Cloudflare's
- * retry window so a live due alarm is never pushed back.
- */
-export const STALE_ALARM_GRACE_MS = 5 * 60 * 1000;
+export { isStalePastAlarm, shouldReplaceAlarm, STALE_ALARM_GRACE_MS };
 
 /**
  * Brings the object's alarm forward to `at`, never past a live earlier one; null leaves it.
@@ -881,10 +880,5 @@ export async function scheduleAlarmAt(
   at: number | null
 ): Promise<number> {
   if (at === null) return (await storage.getAlarm()) ?? 0;
-  const current = await storage.getAlarm();
-  if (current === null || current > at || current <= Date.now() - STALE_ALARM_GRACE_MS) {
-    await storage.setAlarm(at);
-    return at;
-  }
-  return current;
+  return armAlarmAt(storage, at);
 }

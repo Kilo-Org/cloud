@@ -39,6 +39,9 @@ const STORE_INSTANCE_NAME = 'kilo-mcp-oauth';
  */
 const PURGE_RETRY_INTERVAL_MS = 5 * 60 * 1000;
 
+/** Grace window before a stored alarm is treated as abandoned and replaced. */
+const STALE_ALARM_GRACE_MS = 5 * 60 * 1000;
+
 /**
  * Most expired rows deleted from each purgeable table per alarm turn. Kept
  * well below Cloudflare DO SQLite's 100 bound-parameter limit and small enough
@@ -104,7 +107,8 @@ export class KiloMcpOAuthStore
     this.db = drizzle(ctx.storage);
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.db, migrations);
-      if ((await ctx.storage.getAlarm()) === null) {
+      const scheduled = await ctx.storage.getAlarm();
+      if (scheduled === null || scheduled <= Date.now() - STALE_ALARM_GRACE_MS) {
         const next = this.earliestExpiryMs();
         if (next !== null) await ctx.storage.setAlarm(next);
       }
@@ -608,7 +612,10 @@ export class KiloMcpOAuthStore
     const at = Date.parse(expiresAtIso);
     if (!Number.isFinite(at)) return;
     const scheduled = await this.ctx.storage.getAlarm();
-    if (scheduled === null || at < scheduled) await this.ctx.storage.setAlarm(at);
+    const now = Date.now();
+    if (scheduled === null || scheduled > at || scheduled <= now - STALE_ALARM_GRACE_MS) {
+      await this.ctx.storage.setAlarm(at);
+    }
   }
 }
 

@@ -870,6 +870,8 @@ async function absorbRemainingDebt(
   let debt = params.debtMicrodollars;
   if (debt <= 0 || params.restored.length === 0) return;
   const refundDebts = await outstandingRefundDebts(tx, params.owner);
+  const consumedUpdates = new Map<string, number>();
+  const absorptionRows: (typeof credit_transactions.$inferInsert)[] = [];
   let unrelatedDebt = Math.max(
     0,
     debt - refundDebts.reduce((sum, refundDebt) => sum + refundDebt.amount, 0)
@@ -888,12 +890,7 @@ async function absorbRemainingDebt(
     if (absorbed <= 0) break;
     debt -= absorbed;
     if (lot.lotId) {
-      await tx
-        .update(credit_transactions)
-        .set({
-          consumed_microdollars: sql`${credit_transactions.consumed_microdollars} + ${absorbed}`,
-        })
-        .where(eq(credit_transactions.id, lot.lotId));
+      consumedUpdates.set(lot.lotId, (consumedUpdates.get(lot.lotId) ?? 0) + absorbed);
     }
     const coversUnrelated = Math.min(absorbed, unrelatedDebt);
     unrelatedDebt -= coversUnrelated;
@@ -901,7 +898,7 @@ async function absorbRemainingDebt(
     for (const refundDebt of refundDebts) {
       const share = Math.min(attributable, refundDebt.amount);
       if (share <= 0) continue;
-      await tx.insert(credit_transactions).values({
+      absorptionRows.push({
         kilo_user_id: params.holder.kilo_user_id,
         organization_id: params.holder.organization_id,
         source_transaction_id: lot.lotId,
@@ -918,6 +915,19 @@ async function absorbRemainingDebt(
       attributable -= share;
     }
   }
+  if (consumedUpdates.size > 0) {
+    const updates = [...consumedUpdates].map(([id, consumed]) => ({ id, consumed }));
+    await tx.execute(sql`
+      UPDATE ${credit_transactions} AS credit_transaction
+      SET consumed_microdollars = credit_transaction.consumed_microdollars + update_values.consumed
+      FROM jsonb_to_recordset(${JSON.stringify(updates)}::jsonb) AS update_values(
+        id uuid,
+        consumed bigint
+      )
+      WHERE credit_transaction.id = update_values.id
+    `);
+  }
+  await insertCreditTransactions(tx, absorptionRows);
 }
 
 export async function restoreCreditRefund(
@@ -984,32 +994,41 @@ export async function restoreCreditRefund(
     : debtRestored + (expired ? 0 : refund.retired_microdollars);
   let legacyRestored = 0;
   const restored: RestoredExposure[] = [];
+  const lotUpdates = new Map<string, { retired: number; consumed: number }>();
+  const restorationRows: (typeof credit_transactions.$inferInsert)[] = [];
   if (!expired && refund.retired_microdollars > 0) {
-    await tx
-      .update(credit_transactions)
-      .set({
-        retired_microdollars: Math.max(
-          0,
-          source.retired_microdollars - refund.retired_microdollars
-        ),
-        expiration_baseline_microdollars_used: baseline,
-      })
-      .where(eq(credit_transactions.id, source.id));
+    lotUpdates.set(source.id, {
+      retired: Math.max(0, source.retired_microdollars - refund.retired_microdollars),
+      consumed: source.consumed_microdollars,
+    });
     restored.push({
       lotId: source.id,
       exposure: refund.retired_microdollars,
       provenance: provenance(source),
     });
   }
-  for (const allocation of allocations) {
-    const principal = allocation.retired_microdollars + allocation.consumed_microdollars;
-    const [repaymentSource] = allocation.source_transaction_id
-      ? await tx
+  const repaymentSourceIds = [
+    ...new Set(
+      allocations
+        .map(allocation => allocation.source_transaction_id)
+        .filter((id): id is string => id !== null)
+    ),
+  ];
+  const repaymentSources =
+    repaymentSourceIds.length === 0
+      ? []
+      : await tx
           .select()
           .from(credit_transactions)
-          .where(eq(credit_transactions.id, allocation.source_transaction_id))
-          .limit(1)
-      : [];
+          .where(inArray(credit_transactions.id, repaymentSourceIds));
+  const repaymentSourcesById = new Map(
+    repaymentSources.map(repaymentSource => [repaymentSource.id, repaymentSource])
+  );
+  for (const allocation of allocations) {
+    const principal = allocation.retired_microdollars + allocation.consumed_microdollars;
+    const repaymentSource = allocation.source_transaction_id
+      ? repaymentSourcesById.get(allocation.source_transaction_id)
+      : undefined;
     const repaymentExpired =
       repaymentSource?.expiry_date !== null &&
       repaymentSource?.expiry_date !== undefined &&
@@ -1017,20 +1036,13 @@ export async function restoreCreditRefund(
     if (repaymentExpired) continue;
     const restorationId = crypto.randomUUID();
     if (repaymentSource) {
-      await tx
-        .update(credit_transactions)
-        .set({
-          retired_microdollars: Math.max(
-            0,
-            repaymentSource.retired_microdollars - allocation.retired_microdollars
-          ),
-          consumed_microdollars: Math.max(
-            0,
-            repaymentSource.consumed_microdollars - allocation.consumed_microdollars
-          ),
-          expiration_baseline_microdollars_used: baseline,
-        })
-        .where(eq(credit_transactions.id, repaymentSource.id));
+      const current = lotUpdates.get(repaymentSource.id) ?? {
+        retired: repaymentSource.retired_microdollars,
+        consumed: repaymentSource.consumed_microdollars,
+      };
+      current.retired = Math.max(0, current.retired - allocation.retired_microdollars);
+      current.consumed = Math.max(0, current.consumed - allocation.consumed_microdollars);
+      lotUpdates.set(repaymentSource.id, current);
       restored.push({
         lotId: repaymentSource.id,
         exposure: principal,
@@ -1040,14 +1052,12 @@ export async function restoreCreditRefund(
       legacyRestored += principal;
       restored.push({ lotId: restorationId, exposure: principal, provenance: LEGACY_PROVENANCE });
     }
-    await tx.insert(credit_transactions).values({
+    restorationRows.push({
       id: restorationId,
       kilo_user_id: source.kilo_user_id,
       organization_id: source.organization_id,
       source_transaction_id: allocation.id,
-      ...(repaymentSource
-        ? provenance(repaymentSource)
-        : { paid_credit_policy: 'legacy', expiry_date: null }),
+      ...(repaymentSource ? provenance(repaymentSource) : LEGACY_PROVENANCE),
       amount_microdollars: repaymentSource ? 0 : principal,
       retired_microdollars: repaymentSource ? allocation.retired_microdollars : 0,
       consumed_microdollars: repaymentSource ? allocation.consumed_microdollars : 0,
@@ -1060,6 +1070,28 @@ export async function restoreCreditRefund(
     });
     amount += principal;
   }
+  if (lotUpdates.size > 0) {
+    const updates = [...lotUpdates].map(([id, update]) => ({
+      id,
+      retired: update.retired,
+      consumed: update.consumed,
+      baseline,
+    }));
+    await tx.execute(sql`
+      UPDATE ${credit_transactions} AS credit_transaction
+      SET retired_microdollars = update_values.retired,
+          consumed_microdollars = update_values.consumed,
+          expiration_baseline_microdollars_used = update_values.baseline
+      FROM jsonb_to_recordset(${JSON.stringify(updates)}::jsonb) AS update_values(
+        id uuid,
+        retired bigint,
+        consumed bigint,
+        baseline bigint
+      )
+      WHERE credit_transaction.id = update_values.id
+    `);
+  }
+  await insertCreditTransactions(tx, restorationRows);
   const id = crypto.randomUUID();
   await tx.insert(credit_transactions).values({
     id,

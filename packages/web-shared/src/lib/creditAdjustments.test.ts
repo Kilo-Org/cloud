@@ -1509,4 +1509,440 @@ describe('batched owner-locked credit adjustments', () => {
     );
     expect(grantRescans).toHaveLength(0);
   });
+
+  it('batches refund restoration lot updates, preloads, and rows while keeping cumulative clamping', async () => {
+    const user = await insertTestUser({
+      total_microdollars_acquired: 1000,
+      microdollars_used: 100,
+    });
+    const baseLot = {
+      kilo_user_id: user.id,
+      original_baseline_microdollars_used: 100,
+      expiration_baseline_microdollars_used: 100,
+      paid_credit_policy: 'one_year',
+      credit_source: 'stripe',
+      is_free: false,
+    };
+    const [source, repDup, repActive, repExpired] = await db
+      .insert(credit_transactions)
+      .values([
+        {
+          ...baseLot,
+          amount_microdollars: 200,
+          expiry_date: laterDeadline,
+          retired_microdollars: 50,
+          consumed_microdollars: 12,
+        },
+        {
+          ...baseLot,
+          amount_microdollars: 300,
+          expiry_date: laterDeadline,
+          retired_microdollars: 15,
+          consumed_microdollars: 7,
+        },
+        {
+          ...baseLot,
+          amount_microdollars: 200,
+          expiry_date: laterDeadline,
+          retired_microdollars: 18,
+          consumed_microdollars: 9,
+        },
+        {
+          ...baseLot,
+          amount_microdollars: 150,
+          expiry_date: deadline,
+          retired_microdollars: 15,
+          consumed_microdollars: 11,
+        },
+      ])
+      .returning();
+    // Mark the past-deadline lot as already reconciled so only its expiry check affects restoration.
+    await db.insert(credit_transactions).values({
+      kilo_user_id: user.id,
+      amount_microdollars: 0,
+      is_free: false,
+      credit_category: 'credits_expired',
+      original_transaction_id: repExpired.id,
+      paid_credit_policy: 'one_year',
+      credit_source: 'stripe',
+      created_at: deadline,
+      original_baseline_microdollars_used: 100,
+    });
+    const [currentRefund] = await db
+      .insert(credit_transactions)
+      .values({
+        kilo_user_id: user.id,
+        source_transaction_id: source.id,
+        amount_microdollars: -100,
+        refund_principal_microdollars: -100,
+        retired_microdollars: 40,
+        is_free: false,
+        credit_category: 'restore-batched-refund',
+        created_at: '2029-01-01T00:00:00.000Z',
+        original_baseline_microdollars_used: 100,
+      })
+      .returning();
+    const allocationIds = {
+      dupFirst: crypto.randomUUID(),
+      dupSecond: crypto.randomUUID(),
+      sourceLot: crypto.randomUUID(),
+      expired: crypto.randomUUID(),
+      active: crypto.randomUUID(),
+      legacy: crypto.randomUUID(),
+    };
+    const allocationBase = {
+      kilo_user_id: user.id,
+      amount_microdollars: 0,
+      is_free: true,
+      credit_category: refundDebtAllocationCategory(currentRefund.id),
+      original_baseline_microdollars_used: 100,
+    };
+    await db.insert(credit_transactions).values([
+      {
+        ...allocationBase,
+        id: allocationIds.dupFirst,
+        source_transaction_id: repDup.id,
+        retired_microdollars: 10,
+        consumed_microdollars: 5,
+        created_at: '2029-01-02T00:00:00.000Z',
+      },
+      {
+        ...allocationBase,
+        id: allocationIds.dupSecond,
+        source_transaction_id: repDup.id,
+        retired_microdollars: 7,
+        consumed_microdollars: 3,
+        created_at: '2029-01-03T00:00:00.000Z',
+      },
+      {
+        ...allocationBase,
+        id: allocationIds.sourceLot,
+        source_transaction_id: source.id,
+        retired_microdollars: 5,
+        consumed_microdollars: 5,
+        created_at: '2029-01-04T00:00:00.000Z',
+      },
+      {
+        ...allocationBase,
+        id: allocationIds.expired,
+        source_transaction_id: repExpired.id,
+        retired_microdollars: 5,
+        consumed_microdollars: 5,
+        created_at: '2029-01-05T00:00:00.000Z',
+      },
+      {
+        ...allocationBase,
+        id: allocationIds.active,
+        source_transaction_id: repActive.id,
+        retired_microdollars: 6,
+        consumed_microdollars: 4,
+        created_at: '2029-01-06T00:00:00.000Z',
+      },
+      {
+        ...allocationBase,
+        id: allocationIds.legacy,
+        source_transaction_id: null,
+        retired_microdollars: 5,
+        consumed_microdollars: 0,
+        created_at: '2029-01-07T00:00:00.000Z',
+      },
+    ]);
+
+    const { countingDb, statements } = createQueryCountingDb();
+    const result = await countingDb.transaction(tx =>
+      restoreCreditRefund(tx as DrizzleTransaction, {
+        owner: { type: 'user', id: user.id },
+        sourceTransactionId: source.id,
+        refundTransactionId: currentRefund.id,
+        creditCategory: 'restore-batched-reversal',
+        description: 'Refund reversed',
+        now: afterDeadline,
+      })
+    );
+
+    expect(result.amountMicrodollars).toBe(90);
+    expect(await lotRow(source.id)).toMatchObject({
+      retired_microdollars: 5,
+      consumed_microdollars: 7,
+      expiration_baseline_microdollars_used: 100,
+    });
+    expect(await lotRow(repDup.id)).toMatchObject({
+      retired_microdollars: 0,
+      consumed_microdollars: 0,
+      expiration_baseline_microdollars_used: 100,
+    });
+    expect(await lotRow(repActive.id)).toMatchObject({
+      retired_microdollars: 12,
+      consumed_microdollars: 5,
+      expiration_baseline_microdollars_used: 100,
+    });
+    expect(await lotRow(repExpired.id)).toMatchObject({
+      retired_microdollars: 15,
+      consumed_microdollars: 11,
+    });
+    expect(await lotRow(result.creditTransactionId)).toMatchObject({
+      amount_microdollars: 85,
+      retired_microdollars: 85,
+      consumed_microdollars: 12,
+      expiration_baseline_microdollars_used: 100,
+    });
+
+    const rows = await db
+      .select()
+      .from(credit_transactions)
+      .where(eq(credit_transactions.kilo_user_id, user.id));
+    const restorations = rows.filter(row =>
+      row.credit_category?.startsWith('refund_debt_restored:')
+    );
+    expect(restorations).toHaveLength(5);
+    const restorationBySource = new Map(restorations.map(row => [row.source_transaction_id, row]));
+    expect(restorationBySource.has(allocationIds.expired)).toBe(false);
+    expect(restorationBySource.get(allocationIds.dupFirst)).toMatchObject({
+      amount_microdollars: 0,
+      retired_microdollars: 10,
+      consumed_microdollars: 5,
+      paid_credit_policy: 'one_year',
+      credit_source: 'stripe',
+      original_baseline_microdollars_used: 100,
+      expiration_baseline_microdollars_used: 100,
+    });
+    expect(
+      new Date(restorationBySource.get(allocationIds.dupFirst)!.expiry_date ?? '').toISOString()
+    ).toBe(laterDeadline);
+    expect(restorationBySource.get(allocationIds.sourceLot)).toMatchObject({
+      amount_microdollars: 0,
+      retired_microdollars: 5,
+      consumed_microdollars: 5,
+    });
+    expect(restorationBySource.get(allocationIds.legacy)).toMatchObject({
+      amount_microdollars: 5,
+      retired_microdollars: 0,
+      consumed_microdollars: 0,
+      paid_credit_policy: 'legacy',
+      credit_source: null,
+      expiry_date: null,
+    });
+
+    const singleLotSelects = statements.filter(
+      statement =>
+        /\bselect\b/i.test(statement) &&
+        statement.includes('from "credit_transactions"') &&
+        /"credit_transactions"\."id"\s*=/.test(statement)
+    );
+    expect(singleLotSelects).toHaveLength(0);
+    const batchedLotSelects = statements.filter(
+      statement =>
+        /\bselect\b/i.test(statement) &&
+        statement.includes('from "credit_transactions"') &&
+        /"credit_transactions"\."id"\s+in\s*\(/.test(statement)
+    );
+    expect(batchedLotSelects).toHaveLength(2);
+    const lotUpdates = statements.filter(
+      statement =>
+        /update\s+"credit_transactions"/i.test(statement) &&
+        statement.includes('retired_microdollars')
+    );
+    expect(lotUpdates).toHaveLength(1);
+    expect(lotUpdates[0]).toContain('jsonb_to_recordset');
+    expect(
+      statements.filter(statement => /insert\s+into\s+"credit_transactions"/i.test(statement))
+    ).toHaveLength(2);
+  });
+
+  it('batches restored-credit debt absorption updates and rows', async () => {
+    const user = await insertTestUser({
+      total_microdollars_acquired: 80,
+      microdollars_used: 180,
+    });
+    const sourceExpiry = '2030-08-01T00:00:00.000Z';
+    const baseLot = {
+      kilo_user_id: user.id,
+      original_baseline_microdollars_used: 180,
+      expiration_baseline_microdollars_used: 180,
+      paid_credit_policy: 'one_year',
+      credit_source: 'stripe',
+      is_free: false,
+    };
+    const [source, lotA, lotB] = await db
+      .insert(credit_transactions)
+      .values([
+        {
+          ...baseLot,
+          amount_microdollars: 120,
+          expiry_date: sourceExpiry,
+          retired_microdollars: 20,
+          consumed_microdollars: 0,
+        },
+        {
+          ...baseLot,
+          amount_microdollars: 60,
+          expiry_date: deadline,
+          retired_microdollars: 25,
+          consumed_microdollars: 15,
+        },
+        {
+          ...baseLot,
+          amount_microdollars: 60,
+          expiry_date: laterDeadline,
+          retired_microdollars: 20,
+          consumed_microdollars: 20,
+        },
+      ])
+      .returning();
+    const [currentRefund, otherRefund1, otherRefund2] = await db
+      .insert(credit_transactions)
+      .values([
+        {
+          kilo_user_id: user.id,
+          source_transaction_id: source.id,
+          amount_microdollars: -100,
+          refund_principal_microdollars: -100,
+          retired_microdollars: 20,
+          is_free: false,
+          credit_category: 'absorption-refund',
+          created_at: '2025-01-03T00:00:00.000Z',
+          original_baseline_microdollars_used: 180,
+        },
+        {
+          kilo_user_id: user.id,
+          source_transaction_id: null,
+          amount_microdollars: -30,
+          refund_principal_microdollars: -30,
+          retired_microdollars: 0,
+          is_free: false,
+          credit_category: 'absorption-other-refund-1',
+          created_at: '2025-01-01T00:00:00.000Z',
+          original_baseline_microdollars_used: 180,
+        },
+        {
+          kilo_user_id: user.id,
+          source_transaction_id: null,
+          amount_microdollars: -30,
+          refund_principal_microdollars: -30,
+          retired_microdollars: 0,
+          is_free: false,
+          credit_category: 'absorption-other-refund-2',
+          created_at: '2025-01-02T00:00:00.000Z',
+          original_baseline_microdollars_used: 180,
+        },
+      ])
+      .returning();
+    const allocationBase = {
+      kilo_user_id: user.id,
+      amount_microdollars: 0,
+      is_free: true,
+      credit_category: refundDebtAllocationCategory(currentRefund.id),
+      original_baseline_microdollars_used: 180,
+    };
+    await db.insert(credit_transactions).values([
+      {
+        ...allocationBase,
+        source_transaction_id: lotA.id,
+        retired_microdollars: 15,
+        consumed_microdollars: 10,
+        created_at: '2029-01-02T00:00:00.000Z',
+      },
+      {
+        ...allocationBase,
+        source_transaction_id: lotA.id,
+        retired_microdollars: 10,
+        consumed_microdollars: 5,
+        created_at: '2029-01-03T00:00:00.000Z',
+      },
+      {
+        ...allocationBase,
+        source_transaction_id: lotB.id,
+        retired_microdollars: 20,
+        consumed_microdollars: 20,
+        created_at: '2029-01-04T00:00:00.000Z',
+      },
+    ]);
+
+    const { countingDb, statements } = createQueryCountingDb();
+    const result = await countingDb.transaction(tx =>
+      restoreCreditRefund(tx as DrizzleTransaction, {
+        owner: { type: 'user', id: user.id },
+        sourceTransactionId: source.id,
+        refundTransactionId: currentRefund.id,
+        creditCategory: 'absorption-reversal',
+        description: 'Refund reversed',
+        now: beforeDeadline,
+      })
+    );
+
+    expect(result.amountMicrodollars).toBe(100);
+    expect(await lotRow(source.id)).toMatchObject({
+      retired_microdollars: 0,
+      consumed_microdollars: 20,
+      expiration_baseline_microdollars_used: 180,
+    });
+    expect(await lotRow(lotA.id)).toMatchObject({
+      retired_microdollars: 0,
+      consumed_microdollars: 40,
+      expiration_baseline_microdollars_used: 180,
+    });
+    expect(await lotRow(lotB.id)).toMatchObject({
+      retired_microdollars: 0,
+      consumed_microdollars: 40,
+      expiration_baseline_microdollars_used: 180,
+    });
+    expect(await lotRow(result.creditTransactionId)).toMatchObject({
+      amount_microdollars: 100,
+      retired_microdollars: 100,
+      consumed_microdollars: 0,
+      expiration_baseline_microdollars_used: 180,
+    });
+
+    const absorptionRows = await db
+      .select()
+      .from(credit_transactions)
+      .where(
+        inArray(credit_transactions.credit_category, [
+          refundDebtAllocationCategory(otherRefund1.id),
+          refundDebtAllocationCategory(otherRefund2.id),
+        ])
+      );
+    expect(absorptionRows).toHaveLength(3);
+    const findAbsorption = (sourceId: string, refundId: string) =>
+      absorptionRows.find(
+        row =>
+          row.source_transaction_id === sourceId &&
+          row.credit_category === refundDebtAllocationCategory(refundId)
+      );
+    const sourceAbsorption = findAbsorption(source.id, otherRefund1.id);
+    expect(sourceAbsorption).toMatchObject({
+      amount_microdollars: 0,
+      consumed_microdollars: 20,
+      is_free: true,
+      original_baseline_microdollars_used: 180,
+    });
+    expect(new Date(sourceAbsorption?.expiry_date ?? '').toISOString()).toBe(sourceExpiry);
+    expect(findAbsorption(lotB.id, otherRefund1.id)).toMatchObject({
+      amount_microdollars: 0,
+      consumed_microdollars: 10,
+    });
+    expect(findAbsorption(lotB.id, otherRefund2.id)).toMatchObject({
+      amount_microdollars: 0,
+      consumed_microdollars: 30,
+    });
+
+    const lotUpdates = statements.filter(
+      statement =>
+        /update\s+"credit_transactions"/i.test(statement) &&
+        statement.includes('retired_microdollars')
+    );
+    expect(lotUpdates).toHaveLength(1);
+    expect(lotUpdates[0]).toContain('jsonb_to_recordset');
+    const consumptionUpdates = statements.filter(
+      statement =>
+        /update\s+"credit_transactions"/i.test(statement) &&
+        statement.includes('consumed_microdollars') &&
+        !statement.includes('retired_microdollars')
+    );
+    expect(consumptionUpdates).toHaveLength(1);
+    expect(consumptionUpdates[0]).toContain('jsonb_to_recordset');
+    expect(
+      statements.filter(statement => /insert\s+into\s+"credit_transactions"/i.test(statement))
+    ).toHaveLength(3);
+  });
 });

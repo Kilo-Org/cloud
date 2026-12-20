@@ -212,12 +212,16 @@ describe('redeemTicket authority fence and live-source lookup', () => {
     const source = logs[2];
     expect(source?.kind).toBe('execute');
     if (source?.kind !== 'execute') throw new Error('missing source statement');
+    expect(source.params).toContain(ACCOUNT_ID);
     expect(source.params).toContain('7');
+    expect(source.params).toContain(GRANT_ID);
     expect(source.text).toMatch(/from uts\.authority_holds/);
     expect(source.text).toMatch(/uts\.subject_operations/);
+    expect(source.text).toContain('as fenced');
     expect(source.text).toContain('from (select 1) as anchor');
     expect(source.text).toContain('left join (');
     expect(source.text).toContain('as live on true');
+    expect(source.text).toContain('live.id =');
   });
 
   it('redeems a browser-session ticket through the combined browser lookup', async () => {
@@ -245,9 +249,13 @@ describe('redeemTicket authority fence and live-source lookup', () => {
     ]);
     const source = logs[2];
     if (source?.kind !== 'execute') throw new Error('missing source statement');
+    expect(source.params).toContain(ACCOUNT_ID);
+    expect(source.params).toContain(BROWSER_SESSION_ID);
+    expect(source.text).toContain('as fenced');
     expect(source.text).toContain('from (select 1) as anchor');
     expect(source.text).toContain('left join (');
     expect(source.text).toContain('as live on true');
+    expect(source.text).toContain('live.id =');
     expect(source.text).toMatch(/from "uts"\."revocations"/);
   });
 
@@ -283,6 +291,12 @@ describe('redeemTicket authority fence and live-source lookup', () => {
         });
         await expectRetryable(redeemTicket(tx, 'development', HASH, 'aud', 'preview', null, null));
         expect(logs.some(entry => entry.kind === 'update')).toBe(false);
+        const source = logs.find(
+          entry => entry.kind === 'execute' && entry.label.startsWith('source:')
+        );
+        if (source?.kind !== 'execute') throw new Error('missing source statement');
+        expect(source.text).toContain('as fenced');
+        expect(source.text).toContain('live.id =');
       }
     }
   });

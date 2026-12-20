@@ -1,5 +1,6 @@
 /* eslint-disable import/max-dependencies, max-lines, typescript-eslint/consistent-type-definitions -- One coordinator owns the settings watch, pairing watcher, transports, registry, and status; splitting it would spread a single state machine across modules. AGENTS.md prefers type over interface. */
 import { storage as extensionStorage } from '#imports';
+import { resolveExtensionApi } from '../extension-global-api';
 import { isTrustedExtensionSender } from '../extension-sender';
 import { createSerialAsyncChain } from '../serial-async-chain';
 import {
@@ -190,7 +191,10 @@ export const readLocalAgentsHostApis = (): LocalAgentsHostApis => {
     chrome?: LocalAgentGlobalScope;
     navigator?: { userAgent?: string };
   };
-  const apis = scope.browser ?? scope.chrome ?? {};
+  const alarms = resolveExtensionApi(scope, 'alarms');
+  const commands = resolveExtensionApi(scope, 'commands');
+  const runtime = resolveExtensionApi(scope, 'runtime');
+  const tabs = resolveExtensionApi(scope, 'tabs');
   const storage: LocalAgentStorageArea = {
     getItem: key => extensionStorage.getItem(key),
     removeItem: key => extensionStorage.removeItem(key),
@@ -203,17 +207,17 @@ export const readLocalAgentsHostApis = (): LocalAgentsHostApis => {
 
   return {
     availability: {
-      hasDebugger: apis.debugger !== undefined,
-      hasScripting: apis.scripting !== undefined,
-      hasTabGroups: apis.tabGroups !== undefined,
-      hasWebRequest: apis.webRequest !== undefined,
+      hasDebugger: resolveExtensionApi(scope, 'debugger') !== undefined,
+      hasScripting: resolveExtensionApi(scope, 'scripting') !== undefined,
+      hasTabGroups: resolveExtensionApi(scope, 'tabGroups') !== undefined,
+      hasWebRequest: resolveExtensionApi(scope, 'webRequest') !== undefined,
     },
     storage,
     userAgent: scope.navigator?.userAgent ?? '',
-    ...(apis.alarms === undefined ? {} : { alarms: apis.alarms }),
-    ...(apis.commands === undefined ? {} : { commands: apis.commands }),
-    ...(apis.runtime === undefined ? {} : { runtime: apis.runtime }),
-    ...(apis.tabs === undefined ? {} : { tabs: apis.tabs }),
+    ...(alarms === undefined ? {} : { alarms }),
+    ...(commands === undefined ? {} : { commands }),
+    ...(runtime === undefined ? {} : { runtime }),
+    ...(tabs === undefined ? {} : { tabs }),
     watch: storageWatch,
   };
 };

@@ -1113,6 +1113,26 @@ describe('admin.supportAccess viewAccess', () => {
     ).resolves.toEqual({ grantRequired: true, expiresAt: null });
   });
 
+  test('getActiveForOrganization excludes a soft-deleted parent grant for the child', async () => {
+    const admin = await insertRequester();
+    const { parent, child } = await parentOrgWithChild();
+    const caller = await stepUpCaller(admin.id);
+    const grant = await caller.admin.supportAccess.request({
+      organizationId: parent.id,
+      actionClass: 'support_read',
+      reason: 'investigating a customer report',
+    });
+    await db
+      .update(organizations)
+      .set({ deleted_at: new Date().toISOString() })
+      .where(eq(organizations.id, parent.id));
+
+    const active = await caller.admin.supportAccess.getActiveForOrganization({
+      organizationId: child.id,
+    });
+    expect(active.map(item => item.id)).not.toContain(grant.id);
+  });
+
   test('getActiveForOrganization includes a live parent grant for the child', async () => {
     const admin = await insertRequester();
     const { parent, child } = await parentOrgWithChild();

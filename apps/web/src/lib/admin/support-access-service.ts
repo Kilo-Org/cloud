@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { TRPCError } from '@trpc/server';
-import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   organizations,
@@ -769,29 +769,23 @@ export async function listUnreviewedEmergencyGrants(): Promise<SupportAccessGran
 export async function getActiveSupportGrantsForOrganization(
   organizationId: string
 ): Promise<SupportAccessGrant[]> {
-  const organizationIds = [organizationId];
-  const [target] = await db
-    .select({ parentOrganizationId: organizations.parent_organization_id })
-    .from(organizations)
-    .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
-    .limit(1);
-  if (target?.parentOrganizationId) {
-    const [liveParent] = await db
-      .select({ id: organizations.id })
-      .from(organizations)
-      .where(
-        and(eq(organizations.id, target.parentOrganizationId), isNull(organizations.deleted_at))
-      )
-      .limit(1);
-    if (liveParent) organizationIds.push(target.parentOrganizationId);
-  }
-
   return db
     .select()
     .from(support_access_grants)
     .where(
       and(
-        inArray(support_access_grants.organization_id, organizationIds),
+        or(
+          eq(support_access_grants.organization_id, organizationId),
+          sql`exists (
+            select 1
+            from organizations target
+            join organizations parent on parent.id = target.parent_organization_id
+            where target.id = ${organizationId}
+              and target.deleted_at is null
+              and parent.deleted_at is null
+              and parent.id = ${support_access_grants.organization_id}
+          )`
+        ),
         eq(support_access_grants.status, 'active'),
         sql`${support_access_grants.expires_at} > now()`
       )

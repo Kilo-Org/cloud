@@ -89,20 +89,34 @@ class GitLabListingBudget {
   readonly signal: AbortSignal;
   private readonly controller = new AbortController();
   private readonly context: string;
-  private readonly timer: NodeJS.Timeout;
+  private timer: NodeJS.Timeout;
   private retainedBytes = 0;
 
   constructor(context: string) {
     this.context = context;
-    this.timer = setTimeout(() => {
+    this.signal = this.controller.signal;
+    this.timer = this.startTimer();
+  }
+
+  private startTimer(): NodeJS.Timeout {
+    const timer = setTimeout(() => {
       this.controller.abort(
         new GitLabListingTimeoutError(
-          `GitLab pagination limit exceeded: ${context} did not finish within ${GITLAB_LISTING_TIMEOUT_MS / 1000} s`
+          `GitLab pagination limit exceeded: ${this.context} did not finish within ${GITLAB_LISTING_TIMEOUT_MS / 1000} s`
         )
       );
     }, GITLAB_LISTING_TIMEOUT_MS);
-    this.timer.unref?.();
-    this.signal = this.controller.signal;
+    timer.unref?.();
+    return timer;
+  }
+
+  /**
+   * Restarts the total-duration clock. A read that overlaps its first page with an identity
+   * lookup restarts the clock once the lookup settles, so the pages keep a full deadline.
+   */
+  restartDeadline(): void {
+    clearTimeout(this.timer);
+    this.timer = this.startTimer();
   }
 
   retain(bytes: number): void {
@@ -150,15 +164,8 @@ function checkGitLabPaginationBounds(page: number, itemCount: number, context: s
 
 export const GITLAB_USER_CACHE_MAX_ENTRIES = 200;
 export const GITLAB_USER_CACHE_TTL_MS = 60_000;
+export const GITLAB_USER_INFLIGHT_MAX_ENTRIES = 100;
 const GITLAB_MR_INFLIGHT_MAX_ENTRIES = 100;
-const MAX_GITLAB_DISCUSSION_PAGE_CONCURRENCY = 4;
-
-/**
- * Conservative retained-byte estimate for one discussion page: 100 notes at the maximum
- * rendered body length (up to three UTF-8 bytes per code unit). Used to size concurrent
- * reverse-paging waves to the remaining read budget.
- */
-const GITLAB_DISCUSSION_PAGE_BYTES_ESTIMATE = 100 * MAX_INLINE_COMMENT_BODY_CHARS * 3;
 
 type GitLabUserCacheEntry = { user: GitLabUser; expiresAt: number };
 
@@ -728,6 +735,9 @@ export async function fetchGitLabUser(
       headers: {
         Authorization: `Bearer ${accessToken}`,
       },
+      // Bounds the lookup, including a self-hosted host lookup, so one stalled request
+      // cannot keep its in-flight entry and credential alive indefinitely.
+      signal: AbortSignal.timeout(GITLAB_REQUEST_TIMEOUT_MS),
     });
 
     if (!response.ok) {
@@ -749,6 +759,11 @@ export async function fetchGitLabUser(
   })();
 
   gitLabUserInFlight.set(key, request);
+  while (gitLabUserInFlight.size > GITLAB_USER_INFLIGHT_MAX_ENTRIES) {
+    const oldestKey = gitLabUserInFlight.keys().next().value;
+    if (oldestKey === undefined || oldestKey === key) break;
+    gitLabUserInFlight.delete(oldestKey);
+  }
   try {
     return await request;
   } finally {
@@ -1835,7 +1850,8 @@ async function scanKiloReviewNotes(
   try {
     const firstPagePromise = fetchGitLab(notesUrl(1), { headers: requestHeaders }, budget);
     void firstPagePromise.catch(() => undefined);
-    const tokenUser = await tokenUserPromise;
+    const tokenUser = await withDeadline(tokenUserPromise, budget.signal);
+    budget.restartDeadline();
     let page = 1;
     let response = await firstPagePromise;
 
@@ -2056,7 +2072,8 @@ export async function hasMRNoteWithMarker(
   try {
     const firstPagePromise = fetchGitLab(notesUrl(1), { headers: requestHeaders }, budget);
     void firstPagePromise.catch(() => undefined);
-    const tokenUser = await tokenUserPromise;
+    const tokenUser = await withDeadline(tokenUserPromise, budget.signal);
+    budget.restartDeadline();
     let page = 1;
     let response = await firstPagePromise;
 
@@ -2232,30 +2249,17 @@ export async function fetchMRInlineComments(
   }
 
   // GitLab lists merge-request discussions oldest first and accepts no ordering parameter, so the
-  // read starts at the last page and walks back in bounded concurrent waves, consuming each page
-  // newest first. Each wave is sized to the remaining byte budget so a read never dispatches
-  // more pages than that budget can retain. That keeps the newest comments when the budget ends
-  // the read, as the GitHub adapter does with its newest-first request, and the returned comments
-  // are ordered newest first.
+  // read starts at the last page and walks back, consuming each page newest first. Pages are read
+  // one at a time so the retained-byte budget is enforced on every response before the next page
+  // is requested, which keeps the read from buffering pages past the budget. That keeps the
+  // newest comments when the budget ends the read, as the GitHub adapter does with its
+  // newest-first request, and the returned comments are ordered newest first.
   try {
     const oldestPage = await readDiscussionPage(1);
     checkGitLabPaginationBounds(totalPages, oldestPage.length, 'MR discussion listing');
-    let nextNewestPage = totalPages;
-    while (nextNewestPage >= 2 && !reachedByteLimit) {
-      const remainingBytes = MAX_MR_NOTE_BODY_BYTES - retainedNoteBytes;
-      const pagesAvailable = nextNewestPage - 1;
-      const affordablePages = Math.floor(remainingBytes / GITLAB_DISCUSSION_PAGE_BYTES_ESTIMATE);
-      const waveSize = Math.max(
-        1,
-        Math.min(MAX_GITLAB_DISCUSSION_PAGE_CONCURRENCY, pagesAvailable, affordablePages)
-      );
-      const pages = Array.from({ length: waveSize }, (_, index) => nextNewestPage - index);
-      const responses = await Promise.all(pages.map(page => readDiscussionPage(page)));
-      for (let index = 0; index < pages.length; index++) {
-        if (reachedByteLimit) break;
-        retainDiscussions([...responses[index]].reverse());
-      }
-      nextNewestPage -= pages.length;
+    for (let page = totalPages; page >= 2 && !reachedByteLimit; page--) {
+      const data = await readDiscussionPage(page);
+      retainDiscussions([...data].reverse());
     }
     if (!reachedByteLimit) {
       retainDiscussions([...oldestPage].reverse());

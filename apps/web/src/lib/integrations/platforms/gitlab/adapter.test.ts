@@ -37,6 +37,8 @@ import {
   invalidateGitLabUserCache,
   GITLAB_USER_CACHE_MAX_ENTRIES,
   GITLAB_USER_CACHE_TTL_MS,
+  GITLAB_USER_INFLIGHT_MAX_ENTRIES,
+  type GitLabUser,
   findKiloProjectAccessToken,
   findKiloReviewNote,
   observeKiloReviewNotes,
@@ -3357,6 +3359,81 @@ describe('fetchGitLabUser cache', () => {
       expect(mockFetch).toHaveBeenCalledTimes(3);
     }
   );
+
+  it('bounds the in-flight lookup map', async () => {
+    const resolvers: Array<(value: unknown) => void> = [];
+    mockFetch.mockImplementation(
+      () =>
+        new Promise(resolve => {
+          resolvers.push(resolve);
+        })
+    );
+    const pending: Array<Promise<GitLabUser>> = [];
+    for (let index = 0; index < GITLAB_USER_INFLIGHT_MAX_ENTRIES; index++) {
+      pending.push(fetchGitLabUser(`inflight-token-${index}`));
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    expect(mockFetch).toHaveBeenCalledTimes(GITLAB_USER_INFLIGHT_MAX_ENTRIES);
+
+    pending.push(fetchGitLabUser('inflight-token-overflow'));
+    await new Promise(resolve => setImmediate(resolve));
+    expect(mockFetch).toHaveBeenCalledTimes(GITLAB_USER_INFLIGHT_MAX_ENTRIES + 1);
+
+    // The oldest lookup was evicted from the in-flight map, so asking for it again starts
+    // a fresh request instead of retaining every stalled token indefinitely.
+    pending.push(fetchGitLabUser('inflight-token-0'));
+    await new Promise(resolve => setImmediate(resolve));
+    expect(mockFetch).toHaveBeenCalledTimes(GITLAB_USER_INFLIGHT_MAX_ENTRIES + 2);
+
+    for (const resolve of resolvers) resolve(gitLabUserResponse());
+    await Promise.all(pending);
+  });
+
+  it('ends a stalled token-user request at the request deadline', async () => {
+    const realTimeout = AbortSignal.timeout;
+    const timeoutSpy = jest
+      .spyOn(AbortSignal, 'timeout')
+      .mockImplementation(() => realTimeout.call(AbortSignal, 50));
+    mockFetch.mockImplementation((_url: string, init?: RequestInit) => {
+      const signal = init?.signal;
+      if (!signal) return Promise.resolve(gitLabUserResponse());
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    });
+
+    try {
+      await expect(fetchGitLabUser('stalled-token')).rejects.toMatchObject({
+        name: 'TimeoutError',
+      });
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+
+      await expect(fetchGitLabUser('stalled-token')).rejects.toMatchObject({
+        name: 'TimeoutError',
+      });
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+  });
+
+  it('bounds a stalled self-hosted host lookup with the request deadline', async () => {
+    const realTimeout = AbortSignal.timeout;
+    const timeoutSpy = jest
+      .spyOn(AbortSignal, 'timeout')
+      .mockImplementation(() => realTimeout.call(AbortSignal, 50));
+    mockLookup.mockImplementationOnce(() => new Promise(() => {}));
+
+    try {
+      await expect(
+        fetchGitLabUser('dns-token', 'https://gitlab.self-hosted.example')
+      ).rejects.toMatchObject({ name: 'TimeoutError' });
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+
+    expect(mockHttpsRequest).not.toHaveBeenCalled();
+  });
 });
 
 describe('Kilo review note scan scheduling', () => {
@@ -3444,14 +3521,67 @@ describe('Kilo review note scan scheduling', () => {
     });
     expect(mockFetch).toHaveBeenCalledTimes(3);
   });
+
+  it('gives the notes listing a full deadline after a slow identity lookup', async () => {
+    jest.useFakeTimers();
+    try {
+      mockFetch.mockImplementation((url: string, init?: RequestInit) => {
+        const path = new URL(String(url)).pathname;
+        const delayMs = path.endsWith('/api/v4/user') ? 20_000 : 12_000;
+        const signal = init?.signal;
+        return new Promise<unknown>((resolve, reject) => {
+          let timer: NodeJS.Timeout | undefined;
+          const onAbort = () => {
+            if (timer) clearTimeout(timer);
+            reject(signal?.reason);
+          };
+          timer = setTimeout(() => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve(
+              path.endsWith('/api/v4/user')
+                ? {
+                    ok: true,
+                    status: 200,
+                    json: async () => TOKEN_USER,
+                    headers: new Headers(),
+                  }
+                : {
+                    ok: true,
+                    status: 200,
+                    json: async () => [],
+                    headers: {
+                      get: (name: string) => (name.toLowerCase() === 'x-total-pages' ? '5' : null),
+                    },
+                  }
+            );
+          }, delayMs);
+          if (signal?.aborted) onAbort();
+          else signal?.addEventListener('abort', onAbort, { once: true });
+        });
+      });
+
+      const observation = observeKiloReviewNotes('slow-user-token', 'group/project', 7);
+      // The identity lookup takes 20 s and the five note pages take 12 s each, so the pages
+      // finish 68 s after the read started but 48 s after the lookup settled.
+      await jest.advanceTimersByTimeAsync(70_000);
+
+      await expect(observation).resolves.toEqual({
+        complete: true,
+        trustedNotes: [],
+        otherAuthorMarker: false,
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
 
-describe('concurrent MR discussion paging', () => {
+describe('sequential MR discussion paging', () => {
   beforeEach(() => {
     mockFetch.mockReset();
   });
 
-  it('pages discussions in bounded concurrent reverse waves and overlaps the user lookup', async () => {
+  it('walks discussions back one page at a time and overlaps the user lookup', async () => {
     type PendingRequest = { page: number | 'user'; resolve: (value: unknown) => void };
     const pending: PendingRequest[] = [];
     const discussionResponse = (page: number) => ({
@@ -3467,7 +3597,7 @@ describe('concurrent MR discussion paging', () => {
         }),
       ],
       headers: {
-        get: (name: string) => (name.toLowerCase() === 'x-total-pages' ? '5' : null),
+        get: (name: string) => (name.toLowerCase() === 'x-total-pages' ? '3' : null),
       },
     });
 
@@ -3494,17 +3624,15 @@ describe('concurrent MR discussion paging', () => {
     };
     resolvePage(1);
     await new Promise(resolve => setImmediate(resolve));
+    expect(pending.map(entry => entry.page)).toEqual([1, 3]);
 
-    const discussionPages = pending.map(entry => entry.page);
-    expect(discussionPages).toEqual([1, 5, 4, 3]);
-    resolvePage(5);
-    resolvePage(4);
     resolvePage(3);
     await new Promise(resolve => setImmediate(resolve));
-
-    expect(pending.some(entry => entry.page === 'user')).toBe(true);
+    // The newest page yielded an inline note, so the token lookup starts alongside page 2.
+    expect(pending).toHaveLength(4);
+    expect(pending.map(entry => entry.page)).toEqual(expect.arrayContaining(['user', 2]));
     expect(pending.filter(entry => entry.page === 'user')).toHaveLength(1);
-    expect(pending.some(entry => entry.page === 2)).toBe(true);
+    expect(pending.filter(entry => entry.page === 2)).toHaveLength(1);
 
     resolvePage(2);
     const userRequest = pending.find(entry => entry.page === 'user');
@@ -3517,6 +3645,53 @@ describe('concurrent MR discussion paging', () => {
     });
 
     const comments = await request;
-    expect(comments.map(comment => comment.id)).toEqual([5, 4, 3, 2, 1]);
+    expect(comments.map(comment => comment.id)).toEqual([3, 2, 1]);
+  });
+
+  it('stops before requesting older pages once a response exhausts the note budget', async () => {
+    const body = 'x'.repeat(MAX_INLINE_COMMENT_BODY_CHARS);
+    const noteCount = Math.ceil(MAX_MR_NOTE_BODY_BYTES / Buffer.byteLength(body));
+    const hugeDiscussion = {
+      id: 'd-huge',
+      individual_note: false,
+      notes: Array.from({ length: noteCount }, (_, index) => ({
+        id: index + 1,
+        body,
+        author: { id: 300, username: 'contributor', name: 'Author' },
+        system: false,
+        resolvable: true,
+        resolved: false,
+        position: {
+          old_path: 'src/file.ts',
+          new_path: 'src/file.ts',
+          old_line: null,
+          new_line: index + 1,
+        },
+      })),
+    };
+    mockFetch.mockImplementation((url: string) => {
+      if (String(url).endsWith('/api/v4/user')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => TOKEN_USER,
+          headers: new Headers(),
+        });
+      }
+      const page = Number(new URL(String(url)).searchParams.get('page') ?? '1');
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => (page === 5 ? [hugeDiscussion] : []),
+        headers: {
+          get: (name: string) => (name.toLowerCase() === 'x-total-pages' ? '5' : null),
+        },
+      });
+    });
+
+    const comments = await fetchMRInlineComments('prat-token', 'group/project', 10);
+
+    expect(comments).toHaveLength(noteCount);
+    expect(requestedDiscussionPages()).toEqual([1, 5]);
   });
 });

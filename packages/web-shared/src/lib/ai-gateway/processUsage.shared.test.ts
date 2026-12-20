@@ -1,8 +1,11 @@
 import { captureException, captureMessage } from '@sentry/nextjs';
 import type { Span } from '@sentry/nextjs';
 import {
+  appendResponseContent,
   computeUsageQuote,
   drainSseStream,
+  MAX_SSE_EVENT_BYTES,
+  MAX_USAGE_RESPONSE_CONTENT_CHARS,
   parseUsageWithRecovery,
   processSseUsageStream,
   readResponseText,
@@ -264,6 +267,52 @@ describe('drainSseStream', () => {
       expect(captureException).not.toHaveBeenCalled();
     }
   );
+
+  test('aborts and cancels an oversized delimiter-less SSE event', async () => {
+    jest.mocked(captureException).mockClear();
+    const stream = bodyArrivingAt([[100, `data: ${'x'.repeat(MAX_SSE_EVENT_BYTES)}`]]);
+    const reader = stream.getReader();
+    const cancel = jest.spyOn(reader, 'cancel');
+
+    const result = await drainSseStream(
+      { getReader: () => reader } as ReadableStream<Uint8Array>,
+      () => false,
+      { end: jest.fn() } as unknown as Span,
+      0,
+      'test.time_to_first_token_ms',
+      () => ({ messageId: 'message-id' })
+    );
+
+    expect(result.wasAborted).toBe(true);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(captureException).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'Unable to read upstream usage stream' }),
+      {
+        tags: { source: 'usage_stream_parsing' },
+        extra: { messageId: 'message-id', errorName: 'UsageSseEventTooLargeError' },
+      }
+    );
+  });
+
+  test('parses many valid events from a large chunk', async () => {
+    const eventCount = 10_000;
+    const stream = bodyArrivingAt([[100, 'data: x\n\n'.repeat(eventCount)]]);
+    let events = 0;
+
+    const result = await drainSseStream(
+      stream,
+      () => {
+        events++;
+        return false;
+      },
+      { end: jest.fn() } as unknown as Span,
+      0,
+      'test.time_to_first_token_ms'
+    );
+
+    expect(result.wasAborted).toBe(false);
+    expect(events).toBe(eventCount);
+  });
 });
 
 describe('processSseUsageStream', () => {
@@ -515,6 +564,30 @@ describe('readResponseText', () => {
     });
 
     await expect(readResponseText(body, 0)).rejects.toBe(error);
+  });
+
+  test('rejects an oversized body and cancels its reader', async () => {
+    const stream = bodyArrivingAt([
+      [100, '12345'],
+      [200, '67890'],
+    ]);
+    const reader = stream.getReader();
+    const cancel = jest.spyOn(reader, 'cancel');
+
+    await expect(
+      readResponseText({ getReader: () => reader } as ReadableStream<Uint8Array>, 0, 8)
+    ).rejects.toMatchObject({ name: 'UsageResponseBodyTooLargeError' });
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('appendResponseContent', () => {
+  test('stops appending once the response content cap is reached', () => {
+    const full = 'a'.repeat(MAX_USAGE_RESPONSE_CONTENT_CHARS);
+    const partial = full.slice(0, full.length - 2);
+
+    expect(appendResponseContent(partial, 'bcdef')).toBe(`${partial}bc`);
+    expect(appendResponseContent(full, 'more')).toBe(full);
   });
 });
 

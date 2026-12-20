@@ -601,6 +601,25 @@ function responseTiming(
 
 const isWhitespace = (text: string) => text.trim() === '';
 
+export const MAX_USAGE_RESPONSE_BODY_BYTES = 16 * 1024 * 1024;
+export const MAX_SSE_EVENT_BYTES = 4 * 1024 * 1024;
+export const MAX_USAGE_RESPONSE_CONTENT_CHARS = 64 * 1024;
+
+const SSE_FEED_SLICE_BYTES = 64 * 1024;
+
+function usageSizeLimitError(name: string, limit: number, unit: string): Error {
+  const error = new Error(`${name}: exceeded ${limit} ${unit} limit`);
+  error.name = name;
+  return error;
+}
+
+/** Appends generated text up to the response-content cap without concatenating once full. */
+export function appendResponseContent(current: string, addition: string): string {
+  if (!addition || current.length >= MAX_USAGE_RESPONSE_CONTENT_CHARS) return current;
+  const remaining = MAX_USAGE_RESPONSE_CONTENT_CHARS - current.length;
+  return current + (addition.length > remaining ? addition.slice(0, remaining) : addition);
+}
+
 function reportTimeToFirstToken(
   attribute: string,
   requestStartedAt: number | undefined,
@@ -635,14 +654,17 @@ export async function drainSseStream(
   streamProcessingSpan: Span,
   requestStartedAt: number | undefined,
   timeToFirstTokenAttribute: string,
-  getIds?: () => Record<string, string | null | undefined>
+  getIds?: () => Record<string, string | null | undefined>,
+  maxEventBytes = MAX_SSE_EVENT_BYTES
 ): Promise<{ wasAborted: boolean; malformedEventCount: number; timing: ResponseTiming }> {
   let firstOutputAt: number | null = null;
   let finalEventAt: number | null = null;
   let malformedEventCount = 0;
   let firstMalformedEventError: unknown;
+  let pendingEventBytes = 0;
   const sseStreamParser = createParser({
     onEvent(event) {
+      pendingEventBytes = 0;
       const now = performance.now();
       finalEventAt = now;
       let generatedOutput = false;
@@ -673,7 +695,15 @@ export async function drainSseStream(
         reachedEof = true;
         break;
       }
-      sseStreamParser.feed(decoder.decode(value, { stream: true }));
+      for (let offset = 0; offset < value.byteLength; offset += SSE_FEED_SLICE_BYTES) {
+        const end = Math.min(offset + SSE_FEED_SLICE_BYTES, value.byteLength);
+        const slice = value.subarray(offset, end);
+        if (pendingEventBytes + slice.byteLength > maxEventBytes) {
+          throw usageSizeLimitError('UsageSseEventTooLargeError', maxEventBytes, 'byte');
+        }
+        pendingEventBytes += slice.byteLength;
+        sseStreamParser.feed(decoder.decode(slice, { stream: true }));
+      }
     }
   } catch (error) {
     errorExceptInTest('[processUsage] treating stream processing error as aborted', error);
@@ -817,17 +847,27 @@ export type ReadResponseBody = { text: string; json: ParsedJson };
  */
 export async function readResponseText(
   stream: ReadableStream<Uint8Array>,
-  requestStartedAt: number | undefined
+  requestStartedAt: number | undefined,
+  maxBytes = MAX_USAGE_RESPONSE_BODY_BYTES
 ): Promise<{ text: string; timing: ResponseTiming }> {
   let firstChunkAt: number | null = null;
   let finalChunkAt: number | null = null;
   const reader = stream.getReader();
   const decoder = new TextDecoder();
   let text = '';
+  let totalBytes = 0;
+  let reachedEof = false;
   try {
     while (true) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) {
+        reachedEof = true;
+        break;
+      }
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        throw usageSizeLimitError('UsageResponseBodyTooLargeError', maxBytes, 'byte');
+      }
       const chunk = decoder.decode(value, { stream: true });
       if (!isWhitespace(chunk)) {
         finalChunkAt = performance.now();
@@ -837,6 +877,10 @@ export async function readResponseText(
     }
     text += decoder.decode();
   } finally {
+    if (!reachedEof) {
+      // A tee's cancellation waits for its sibling; accounting must not wait for it.
+      void reader.cancel().catch(() => undefined);
+    }
     reader.releaseLock();
   }
   return { text, timing: responseTiming(firstChunkAt, finalChunkAt, requestStartedAt) };

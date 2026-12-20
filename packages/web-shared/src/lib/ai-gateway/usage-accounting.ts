@@ -15,6 +15,7 @@ import type {
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import type { Provider, ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import {
+  appendResponseContent,
   computeOpenRouterCostFields,
   drainSseStream,
   parseJson,
@@ -166,7 +167,7 @@ async function parseMistralFimUsageFromStream(
     const choice = json.choices?.[0];
     const contentDelta = choice?.delta?.content ?? choice?.text;
     if (contentDelta) {
-      responseContent += contentDelta;
+      responseContent = appendResponseContent(responseContent, contentDelta);
     }
     return !!contentDelta;
   };

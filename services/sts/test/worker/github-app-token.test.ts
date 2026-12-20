@@ -2616,6 +2616,158 @@ dynamic:
     ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
   });
 
+  it('mints kwf-publisher for ci-kwf-deps-bump and denies it at the DO boundary for other workloads, repos, permissions, or limits', async () => {
+    const depsIndex = loadPolicies({
+      'ci-kwf-deps-bump.yaml': `
+workload: ci-kwf-deps-bump
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/kilo-workflow
+  repositoryId: '1318016543'
+  repositoryOwnerId: '201822503'
+  environment: kwf-deps-bump
+  refs: [refs/heads/main]
+  requireRefProtected: true
+  jobWorkflowRefs: [Kilo-Org/kilo-workflow/.github/workflows/weekly-deps-bump.yml@refs/heads/main]
+  directWorkflow: true
+  events: [schedule, workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kwf-publisher
+    repositories: [Kilo-Org/kilo-workflow]
+    permissions:
+      contents: write
+      pull_requests: write
+    maxPerHour: 4
+`,
+      'ci-other.yaml': `
+workload: ci-other
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: acme/maintainer
+  repositoryId: '900'
+  repositoryOwnerId: '902'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [${WORKFLOW}]
+  events: [push]
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/widgets]
+    permissions:
+      contents: write
+    maxPerHour: 4
+`,
+    });
+    const depsPolicy = depsIndex.get('production', 'ci-kwf-deps-bump');
+    const depsGrant = depsPolicy === null ? undefined : githubAppTokenGrant(depsPolicy);
+    if (depsGrant === undefined) throw new Error('no ci-kwf-deps-bump grant');
+
+    const syntheticOverride = (workload: string, grant: GithubAppTokenGrant): PolicyIndex => ({
+      ...depsIndex,
+      get: (_environment, name) => {
+        const policy = depsIndex.get('production', name);
+        return policy !== null && name === workload ? { ...policy, dynamic: [grant] } : policy;
+      },
+    });
+    const mintAs = async (
+      workload: string,
+      grant: GithubAppTokenGrant,
+      repositories: string[],
+      permissions: Record<string, 'read' | 'write'>
+    ) =>
+      await getGithubAppTokenStub(env, config).mint({
+        environment: config.environment,
+        policyIdentityDigest: await fixtureIdentityDigest(depsIndex, 'production', workload),
+        caller: {
+          workload,
+          identity: 'github',
+          channel: 'http',
+          run: {
+            jobWorkflowRef:
+              'Kilo-Org/kilo-workflow/.github/workflows/weekly-deps-bump.yml@refs/heads/main',
+            runId: '3001',
+            runAttempt: '1',
+          },
+        },
+        grant,
+        repositories,
+        permissions,
+        requestedAt: Date.now(),
+      });
+
+    GithubAppTokenDO.policyIndexOverride = syntheticOverride('ci-kwf-deps-bump', depsGrant);
+    const installed = fake();
+    const minted = await mintAs(
+      'ci-kwf-deps-bump',
+      depsGrant,
+      ['Kilo-Org/kilo-workflow'],
+      { contents: 'write', pull_requests: 'write' }
+    );
+    expect(minted.status).toBe('minted');
+    const lookup = installed.calls.find(call => call.method === 'GET');
+    expect(decodeJwt(lookup?.authorization?.slice('Bearer '.length) ?? '')).toMatchObject({
+      iss: PUB_CLIENT_ID,
+    });
+    const create = installed.calls.find(call => call.method === 'POST');
+    expect(create?.path).toBe(`/app/installations/${PUB_INSTALLATION_ID}/access_tokens`);
+    expect(create?.body).toEqual({
+      repositories: ['kilo-workflow'],
+      permissions: { contents: 'write', pull_requests: 'write' },
+    });
+
+    // A different GitHub workload holding a bypassed kwf-publisher grant is refused.
+    GithubAppTokenDO.policyIndexOverride = syntheticOverride('ci-other', depsGrant);
+    expect(
+      await mintAs('ci-other', depsGrant, ['Kilo-Org/kilo-workflow'], { contents: 'write' })
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+
+    // Another repository in grant and request is refused.
+    const otherRepoGrant: GithubAppTokenGrant = { ...depsGrant, repositories: ['Kilo-Org/cloud'] };
+    GithubAppTokenDO.policyIndexOverride = syntheticOverride('ci-kwf-deps-bump', otherRepoGrant);
+    expect(
+      await mintAs('ci-kwf-deps-bump', otherRepoGrant, ['Kilo-Org/cloud'], { contents: 'write' })
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+
+    // workflows or issues on ci-kwf-deps-bump are refused in the grant or the request.
+    for (const name of ['workflows', 'issues'] as const) {
+      const extraPermGrant: GithubAppTokenGrant = {
+        ...depsGrant,
+        permissions: { contents: 'write', pull_requests: 'write', [name]: 'write' },
+      };
+      GithubAppTokenDO.policyIndexOverride = syntheticOverride(
+        'ci-kwf-deps-bump',
+        extraPermGrant
+      );
+      expect(
+        await mintAs('ci-kwf-deps-bump', extraPermGrant, ['Kilo-Org/kilo-workflow'], {
+          contents: 'write',
+        }),
+        `${name} in grant`
+      ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+      expect(
+        await mintAs('ci-kwf-deps-bump', extraPermGrant, ['Kilo-Org/kilo-workflow'], {
+          [name]: 'write',
+        }),
+        `${name} in request`
+      ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+    }
+
+    // More than 4 mints/hour is refused even inside the general GitHub ceiling of 12.
+    const hourlyGrant: GithubAppTokenGrant = { ...depsGrant, maxPerHour: 5 };
+    GithubAppTokenDO.policyIndexOverride = syntheticOverride('ci-kwf-deps-bump', hourlyGrant);
+    expect(
+      await mintAs('ci-kwf-deps-bump', hourlyGrant, ['Kilo-Org/kilo-workflow'], {
+        contents: 'write',
+      })
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+  });
+
   it('denies kilo-env-sync at the DO boundary for multi-repo grants or non-actions_variables permissions', async () => {
     const envIndex = loadPolicies({
       'ci-env-sync-github.yaml': `

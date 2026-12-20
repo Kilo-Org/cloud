@@ -824,6 +824,104 @@ ${permissions}
     );
   });
 
+  it('admits kwf-publisher only for the pinned ci-kwf-deps-bump GitHub workload and refuses widening', () => {
+    const depsPolicy = (
+      workload = 'ci-kwf-deps-bump',
+      environment = 'kwf-deps-bump',
+      repositories = '[Kilo-Org/kilo-workflow]',
+      permissions = '      contents: write\n      pull_requests: write',
+      maxPerHour = 4,
+      events = '[schedule, workflow_dispatch]'
+    ) => `
+workload: ${workload}
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/kilo-workflow
+  repositoryId: '1318016543'
+  repositoryOwnerId: '201822503'
+  environment: ${environment}
+  refs: [refs/heads/main]
+  requireRefProtected: true
+  jobWorkflowRefs: [Kilo-Org/kilo-workflow/.github/workflows/weekly-deps-bump.yml@refs/heads/main]
+  directWorkflow: true
+  events: ${events}
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kwf-publisher
+    repositories: ${repositories}
+    permissions:
+${permissions}
+    maxPerHour: ${String(maxPerHour)}
+`;
+    expect(problems(depsPolicy())).toEqual([]);
+    expect(
+      loadPolicies({ 'ci-kwf-deps-bump.yaml': depsPolicy() }).get('production', 'ci-kwf-deps-bump')
+    ).toMatchObject({
+      workload: 'ci-kwf-deps-bump',
+      dynamic: [
+        {
+          grant: GITHUB_APP_TOKEN_GRANT,
+          installation: 'kwf-publisher',
+          repositories: ['Kilo-Org/kilo-workflow'],
+          permissions: { contents: 'write', pull_requests: 'write' },
+          maxPerHour: 4,
+        },
+      ],
+    });
+    expect(problems(depsPolicy('ci-other'))).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the kwf-publisher gcp-oidc workload`
+    );
+    expect(
+      problems(depsPolicy('ci-kwf-deps-bump', 'kwf-deps-bump', '[Kilo-Org/cloud]'))
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: ci-kwf-deps-bump is limited to Kilo-Org/kilo-workflow`
+    );
+    for (const name of ['workflows', 'issues']) {
+      expect(
+        problems(
+          depsPolicy(
+            'ci-kwf-deps-bump',
+            'kwf-deps-bump',
+            '[Kilo-Org/kilo-workflow]',
+            `      contents: write\n      pull_requests: write\n      ${name}: write`
+          )
+        ),
+        name
+      ).toContain(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: ci-kwf-deps-bump holds ${name} at no access only`
+      );
+    }
+    expect(
+      problems(
+        depsPolicy(
+          'ci-kwf-deps-bump',
+          'kwf-deps-bump',
+          '[Kilo-Org/kilo-workflow]',
+          '      contents: write\n      pull_requests: write',
+          5
+        )
+      )
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: ci-kwf-deps-bump allows at most 4 mints per hour`
+    );
+    expect(
+      PolicySchema.safeParse(
+        parse(
+          depsPolicy(
+            'ci-kwf-deps-bump',
+            'kwf-deps-bump',
+            '[Kilo-Org/kilo-workflow]',
+            '      contents: write\n      pull_requests: write',
+            4,
+            '[pull_request]'
+          )
+        )
+      ).success
+    ).toBe(false);
+  });
+
   it('admits checks and statuses read on kwf-readonly for a GCP workload and refuses writes and the minting key as a bundle secret', () => {
     const kwfPolicy = (installation: string, permissions: string, secrets: string) => `
 workload: kwf-fixer

@@ -2857,6 +2857,27 @@ describe('SandboxControlV2 cold-start alarm', () => {
     expect(armed.due).not.toBeNull();
     expect(armed.after).toBe(armed.due);
   });
+
+  it('keeps a due alarm when a past route deadline is re-armed on a cold start', async () => {
+    const provider = createFakeProvider();
+    const stub = await startAllocation(provider, { preparingRoute: 'waiting' });
+    await awaitStarting(provider, stub);
+    const outcome = await runInDurableObject(stub, async (instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      await db
+        .update(routesTable)
+        .set({ attempt_deadline_at: Date.now() - MINUTE })
+        .where(eq(routesTable.session_id, 'waiting'));
+      // The runtime clamps a past instant to now, so this is the due alarm.
+      await state.storage.setAlarm(Date.now() - MINUTE);
+      const due = await state.storage.getAlarm();
+      await restart(instance, state, fresh => installFakeProvider(fresh, provider.adapter));
+      return { due, after: await state.storage.getAlarm() };
+    });
+
+    expect(outcome.due).not.toBeNull();
+    expect(outcome.after).toBe(outcome.due);
+  }, 20_000);
 });
 
 describe('SandboxControlV2 pending alarm', () => {

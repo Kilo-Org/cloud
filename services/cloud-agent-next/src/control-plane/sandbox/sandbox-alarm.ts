@@ -437,7 +437,11 @@ export async function armSandboxAlarmOnColdStart(
   const existing = await storage.getAlarm();
   const at = firstAlarmAt(maintenanceAt, owners.status.alarmAt());
   const previous = storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
-  const keepEarlier = existing !== null && (at === null || existing <= at);
+  // Like a routine re-arm, never replace an alarm that is already due: a past
+  // deadline it was clamped to now would otherwise look earlier and push the
+  // due delivery later.
+  const keepEarlier =
+    existing !== null && (at === null || existing <= at || existing <= Date.now());
   saveMaintenanceAlarmAt(
     storage,
     keepEarlier
@@ -445,16 +449,15 @@ export async function armSandboxAlarmOnColdStart(
       : maintenanceAt
   );
   if (at === null) return;
-  if (existing === null || at < existing) {
-    await storage.setAlarm(at);
-    logAlarmSchedule({
-      entrypoint: 'SandboxControl',
-      objectName: platform.sandboxId,
-      source: 'cold_start',
-      alarmAt: at,
-      replacedAt: existing,
-    });
-  }
+  if (keepEarlier) return;
+  await storage.setAlarm(at);
+  logAlarmSchedule({
+    entrypoint: 'SandboxControl',
+    objectName: platform.sandboxId,
+    source: 'cold_start',
+    alarmAt: at,
+    replacedAt: existing,
+  });
 }
 
 /**

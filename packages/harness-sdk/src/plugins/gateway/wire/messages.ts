@@ -1,20 +1,21 @@
-import { createIs } from 'typia';
 import type { ModelUsage, StopReason } from '../../../core/model.js';
 import { toBody } from './messages-body.js';
 import { stopFrom, type Wire, type WirePart } from './wire.js';
-import { costOf, type CostFields, type Counts, set, type TokenCount } from './usage.js';
-
-/**
- * The shapes are matched structurally, not by a `type` discriminator: gateways
- * relay a dozen models and only agree on where the numbers sit, not on how the
- * frames are named. Extra fields are allowed; typia's `is` ignores them.
- */
-interface WireUsage extends CostFields {
-  input_tokens?: TokenCount | null;
-  output_tokens?: TokenCount | null;
-  cache_read_input_tokens?: TokenCount | null;
-  cache_creation_input_tokens?: TokenCount | null;
-}
+import { costOf, type Counts, set } from './usage.js';
+import {
+  type MessagesUsage,
+  isMessagesBlockEnd,
+  isMessagesCallArguments,
+  isMessagesCallStart,
+  isMessagesDelta,
+  isMessagesModel,
+  isMessagesRedacted,
+  isMessagesSignature,
+  isMessagesStart,
+  isMessagesStop,
+  isMessagesThinking,
+  isMessagesUsage,
+} from './events.js';
 
 /**
  * Why this shape says the model stopped. `pause_turn` is not mapped: nothing
@@ -45,74 +46,7 @@ const stopReasons: Readonly<Record<string, StopReason>> = {
 
 const asStop = stopFrom(stopReasons);
 
-interface DeltaEvent {
-  delta: { text: string };
-}
-
-/** A thinking block streams under its own field, so the two never collide. */
-interface ThinkingEvent {
-  delta: { thinking: string };
-}
-
-/**
- * The signature closes a thinking block. It arrives on its own event, with no
- * thinking on it, so it is read on its own and never mixed into the text.
- */
-interface SignatureEvent {
-  delta: { signature: string };
-}
-
-/**
- * Thinking the provider encrypted. Unlike a thinking block it arrives whole, at
- * the start of the block, and there is nothing to accumulate.
- */
-interface RedactedEvent {
-  content_block: { type: 'redacted_thinking'; data: string };
-}
-
-/** The block that opens a call. The arguments follow it, a fragment at a time. */
-interface CallStartEvent {
-  content_block: { type: 'tool_use'; id: string; name: string };
-}
-
-/** One fragment of the arguments, as text. This shape streams them as JSON. */
-interface CallArgumentsEvent {
-  delta: { partial_json: string };
-}
-
-/** The end of any block. It closes a call when one is open, and nothing when not. */
-interface BlockEndEvent {
-  type: 'content_block_stop';
-}
-
-interface UsageEvent {
-  usage: WireUsage;
-}
-
-/** `message_delta` carries the stop reason beside the output count. */
-interface StopEvent {
-  delta: { stop_reason: string };
-}
-
-/** `message_start` carries the input counts and `message_delta` the output count. */
-interface StartEvent {
-  message: UsageEvent;
-}
-
-/** A stream event is an edge, so it is validated before the package believes it. */
-const isDelta = createIs<DeltaEvent>();
-const isThinking = createIs<ThinkingEvent>();
-const isSignature = createIs<SignatureEvent>();
-const isRedacted = createIs<RedactedEvent>();
-const isCallStart = createIs<CallStartEvent>();
-const isCallArguments = createIs<CallArgumentsEvent>();
-const isBlockEnd = createIs<BlockEndEvent>();
-const isUsage = createIs<UsageEvent>();
-const isStop = createIs<StopEvent>();
-const isStart = createIs<StartEvent>();
-const isModel = createIs<{ message: { model: string } }>();
-
-const readUsage = (usage: WireUsage): Partial<ModelUsage> => {
+const readUsage = (usage: MessagesUsage): Partial<ModelUsage> => {
   const counts: Counts = {};
   set(counts, 'inputTokens', usage.input_tokens);
   set(counts, 'outputTokens', usage.output_tokens);
@@ -122,16 +56,16 @@ const readUsage = (usage: WireUsage): Partial<ModelUsage> => {
 };
 
 const toDelta = (event: unknown): WirePart | undefined => {
-  if (isDelta(event)) {
+  if (isMessagesDelta(event)) {
     return { kind: 'delta', text: event.delta.text };
   }
-  if (isThinking(event)) {
+  if (isMessagesThinking(event)) {
     return { kind: 'reasoning', text: event.delta.thinking };
   }
-  if (isSignature(event)) {
+  if (isMessagesSignature(event)) {
     return { kind: 'reasoning', text: '', signature: event.delta.signature };
   }
-  if (isRedacted(event)) {
+  if (isMessagesRedacted(event)) {
     return { kind: 'redacted', data: event.content_block.data };
   }
   return toCall(event);
@@ -139,27 +73,27 @@ const toDelta = (event: unknown): WirePart | undefined => {
 
 /** The three frames of a tool call, kept apart from the per-token path above. */
 const toCall = (event: unknown): WirePart | undefined => {
-  if (isCallStart(event)) {
+  if (isMessagesCallStart(event)) {
     return { kind: 'callStart', id: event.content_block.id, name: event.content_block.name };
   }
-  if (isCallArguments(event)) {
+  if (isMessagesCallArguments(event)) {
     return { kind: 'callArguments', text: event.delta.partial_json };
   }
-  return isBlockEnd(event) ? { kind: 'callEnd' } : undefined;
+  return isMessagesBlockEnd(event) ? { kind: 'callEnd' } : undefined;
 };
 
 const toUsage = (event: unknown): Partial<ModelUsage> | undefined => {
-  if (isStart(event)) {
+  if (isMessagesStart(event)) {
     return readUsage(event.message.usage);
   }
-  return isUsage(event) ? readUsage(event.usage) : undefined;
+  return isMessagesUsage(event) ? readUsage(event.usage) : undefined;
 };
 
 const toStop = (event: unknown): StopReason | undefined =>
-  isStop(event) ? asStop(event.delta.stop_reason) : undefined;
+  isMessagesStop(event) ? asStop(event.delta.stop_reason) : undefined;
 
 const toModel = (event: unknown): string | undefined =>
-  isModel(event) && event.message.model.length > 0 ? event.message.model : undefined;
+  isMessagesModel(event) && event.message.model.length > 0 ? event.message.model : undefined;
 
 const messagesWire: Wire = {
   path: '/api/gateway/v1/messages',

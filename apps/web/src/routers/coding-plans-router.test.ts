@@ -47,7 +47,11 @@ jest.mock('@kilocode/web-shared/lib/redis', () => {
     set: jest.fn(),
     del: jest.fn(),
   };
-  return { redisClient, getRedisClient: async () => redisClient };
+  return {
+    redisClient,
+    getRedisClient: async () => redisClient,
+    getReplicaReadRedisClient: async () => redisClient,
+  };
 });
 const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
   '@kilocode/web-shared/lib/redis'

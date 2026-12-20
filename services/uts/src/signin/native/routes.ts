@@ -356,9 +356,7 @@ export function scopeRefusal(
   ) {
     return refusal('invalid_scope', 'a requested scope needs an organization');
   }
-  let audiences = [...new Set(scopes.map(audienceOfScope))];
-  if (audiences.length > UTS_MAX_TOKENS_PER_CALL)
-    return refusal('invalid_target', 'the request names too many audiences');
+  let audiences: string[];
   if (body.resource !== undefined && body.resource.length > 0) {
     const named = audiencesOfResources(body.resource, deps.config.environment);
     if (
@@ -372,6 +370,10 @@ export function scopeRefusal(
       );
     }
     audiences = named;
+  } else {
+    audiences = [...new Set(scopes.map(audienceOfScope))];
+    if (audiences.length > UTS_MAX_TOKENS_PER_CALL)
+      return refusal('invalid_target', 'the request names too many audiences');
   }
   return { scopes, audiences };
 }

@@ -30,4 +30,28 @@ describe('native sign-in scope policy', () => {
       audiences: ['session-ingest'],
     });
   });
+
+  it('validates named resources against scopes without the scope audience cap', async () => {
+    const fixture = utsScopeEntry('session-ingest:sessions.diff');
+    if (fixture === null) throw new Error('missing fixture scope');
+    const resourceDeps = {
+      config: { environment: 'development' },
+      scopes: (scope: string) => ({ ...fixture, audience: scope.split(':')[0] }),
+    } as NativeSignInDeps;
+    const result = scopeRefusal(
+      {
+        client_id: 'kilo-mobile',
+        scope: Array.from({ length: 9 }, (_, index) => `service${index}:read`),
+        resource: ['urn:kilo:service:service0'],
+      },
+      resourceDeps
+    );
+    expect(result).toBeInstanceOf(Response);
+    const response = result as Response;
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      error: 'invalid_target',
+      error_description: 'each resource must name a Kilo service that a scope belongs to',
+    });
+  });
 });

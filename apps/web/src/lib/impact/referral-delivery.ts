@@ -80,10 +80,6 @@ export type ImpactAdvocateRewardRedemptionDispatchSummary = {
 
 export type AdverseReferralPaymentReason = 'chargeback' | 'refund' | 'fraud';
 
-function getDatabaseClient(database?: DatabaseClient): DatabaseClient {
-  return database ?? db;
-}
-
 function outboxBackoffDelayMs(attemptCount: number): number {
   const maxDelayMs = 60 * 60 * 1000;
   const initialDelayMs = 60 * 1000;
@@ -712,21 +708,17 @@ async function getImpactConversionReportById(
 }
 
 async function persistImpactConversionReportResult(params: {
-  reportId: string;
+  report: typeof impact_conversion_reports.$inferSelect;
   result: ImpactDispatchResult;
-  database?: DatabaseClient;
 }): Promise<void> {
-  const database = getDatabaseClient(params.database);
-  const existing = await getImpactConversionReportById(params.reportId, database);
-  if (!existing) return;
-
-  const attemptCount = existing.attempt_count + 1;
+  const { report } = params;
+  const attemptCount = report.attempt_count + 1;
   if (params.result.ok) {
     if ('skipped' in params.result) {
       logRewardBearingReferralConfigurationFailure({
-        conversionId: existing.conversion_id ?? undefined,
+        conversionId: report.conversion_id ?? undefined,
       });
-      await database
+      await db
         .update(impact_conversion_reports)
         .set({
           state: ImpactConversionReportState.Failed,
@@ -740,11 +732,11 @@ async function persistImpactConversionReportResult(params: {
             responseBody: params.result.responseBody ?? null,
           } satisfies Record<string, unknown>,
         })
-        .where(eq(impact_conversion_reports.id, params.reportId));
+        .where(eq(impact_conversion_reports.id, report.id));
       return;
     }
 
-    await database
+    await db
       .update(impact_conversion_reports)
       .set({
         state: ImpactConversionReportState.Delivered,
@@ -761,21 +753,21 @@ async function persistImpactConversionReportResult(params: {
             : {}),
         } satisfies Record<string, unknown>,
       })
-      .where(eq(impact_conversion_reports.id, params.reportId));
+      .where(eq(impact_conversion_reports.id, report.id));
     return;
   }
 
   const isTerminalFailure = params.result.failureKind === 'http_4xx';
   if (isTerminalFailure) {
     console.error('[impact-referrals] Impact conversion report failed permanently', {
-      reportId: params.reportId,
-      conversionId: existing.conversion_id,
+      reportId: report.id,
+      conversionId: report.conversion_id,
       statusCode: params.result.statusCode ?? null,
       failureKind: params.result.failureKind,
     });
   }
 
-  await database
+  await db
     .update(impact_conversion_reports)
     .set({
       state: isTerminalFailure
@@ -790,7 +782,7 @@ async function persistImpactConversionReportResult(params: {
         error: params.result.error ?? null,
       } satisfies Record<string, unknown>,
     })
-    .where(eq(impact_conversion_reports.id, params.reportId));
+    .where(eq(impact_conversion_reports.id, report.id));
 }
 
 export async function dispatchImpactConversionReportById(
@@ -824,7 +816,7 @@ export async function dispatchImpactConversionReportById(
   const payload = report.request_payload;
 
   const result = await sendImpactConversionPayload(payload);
-  await persistImpactConversionReportResult({ reportId: report.id, result });
+  await persistImpactConversionReportResult({ report, result });
   const outcome = result.ok
     ? 'delivered'
     : result.failureKind === 'http_4xx'

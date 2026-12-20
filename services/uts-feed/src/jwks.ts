@@ -42,8 +42,17 @@ export const KEY_SET_READ_GUARD_MS = 10 * 1000;
  * yet. Each isolate reads on its own; requests inside one isolate share its read through `read`.
  */
 const WAIT_STEP_MS = 5;
-/** At most this many public requests may wait on one origin fill; excess answers retryable. */
+/** At most this many requests may wait on one origin fill in each waiter pool; excess answers retryable. */
 export const KEY_SET_MAX_WAITERS = 64;
+
+/** Trust-boundary pools for requests waiting on a key-set read. */
+export type KeySetPool = 'public' | 'https' | 'rpc';
+
+type WaiterMap = Map<symbol, number>;
+
+function waiterPools(): Record<KeySetPool, WaiterMap> {
+  return { public: new Map(), https: new Map(), rpc: new Map() };
+}
 
 export type KeySetFailure =
   /** The read failed or timed out, or every signer failed; a later read can succeed. */
@@ -113,8 +122,8 @@ type FeedIsolate = {
   incompleteStartedAt: number;
   served: ServedSet | null;
   read: ReadState;
-  /** Requests currently waiting on another request's fill. */
-  waiters: number;
+  /** Requests currently waiting on another request's fill, with their slot deadlines, per pool. */
+  waiters: Record<KeySetPool, WaiterMap>;
 };
 
 let isolate: FeedIsolate | null = null;
@@ -338,10 +347,27 @@ function isolateFor(environment: UtsEnvironment): FeedIsolate {
       incompleteStartedAt: -1,
       served: null,
       read: { status: 'idle' },
-      waiters: 0,
+      waiters: waiterPools(),
     };
   }
   return isolate;
+}
+
+/**
+ * Takes one waiter slot in `pool`, sweeping slots whose deadline has passed when the pool is at
+ * capacity: a cancelled request on workerd may never run its `finally`.
+ */
+function acquireWaiterSlot(state: FeedIsolate, pool: KeySetPool, now: number): symbol | null {
+  const waiters = state.waiters[pool];
+  if (waiters.size >= KEY_SET_MAX_WAITERS) {
+    for (const [token, expiresAt] of waiters) {
+      if (expiresAt <= now) waiters.delete(token);
+    }
+  }
+  if (waiters.size >= KEY_SET_MAX_WAITERS) return null;
+  const token = Symbol();
+  waiters.set(token, now + KEY_SET_READ_GUARD_MS);
+  return token;
 }
 
 function okRead(set: ServedSet, now: number): KeySetRead {
@@ -366,7 +392,8 @@ function okRead(set: ServedSet, now: number): KeySetRead {
 export async function serveKeySet(
   mint: SignerKeysBinding,
   config: FeedConfig,
-  ctx: ExecutionContext
+  ctx: ExecutionContext,
+  pool: KeySetPool = 'public'
 ): Promise<KeySetRead> {
   if (config.feedRpcKey.status === 'misconfigured') return { status: 'unavailable' };
   const state = isolateFor(config.environment);
@@ -379,20 +406,20 @@ export async function serveKeySet(
     const pending = runRead(state, mint, config, now);
     ctx.waitUntil(pending);
     if (copy !== null && age < KEY_SET_MAX_SERVED_AGE_MS) return okRead(copy, now);
-    if (state.waiters >= KEY_SET_MAX_WAITERS) return { status: 'unavailable' };
-    state.waiters += 1;
+    const slot = acquireWaiterSlot(state, pool, now);
+    if (slot === null) return { status: 'unavailable' };
     try {
       await pending;
     } finally {
-      state.waiters -= 1;
+      state.waiters[pool].delete(slot);
     }
   } else if (state.read.status === 'reading' && age >= KEY_SET_MAX_SERVED_AGE_MS) {
-    if (state.waiters >= KEY_SET_MAX_WAITERS) return { status: 'unavailable' };
-    state.waiters += 1;
+    const slot = acquireWaiterSlot(state, pool, now);
+    if (slot === null) return { status: 'unavailable' };
     try {
       await waitForReads(state, now + KEY_SET_READ_GUARD_MS);
     } finally {
-      state.waiters -= 1;
+      state.waiters[pool].delete(slot);
     }
   }
   const at = Date.now();

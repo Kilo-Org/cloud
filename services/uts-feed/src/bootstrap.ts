@@ -1,6 +1,6 @@
 import type { KeySetAges } from '@kilocode/uts-contracts';
 import type { Env, FeedConfig } from './env';
-import { serveKeySet } from './jwks';
+import { serveKeySet, type KeySetPool } from './jwks';
 import {
   hasHeldList,
   serveHead,
@@ -37,9 +37,10 @@ export async function serveBootstrap(
   config: FeedConfig,
   ctx: ExecutionContext,
   https?: HttpsReadOptions,
-  owner?: string
+  owner?: string,
+  keySetPool: KeySetPool = 'public'
 ): Promise<BootstrapRead> {
-  const keySetPromise = serveKeySet(env.UTS_MINT, config, ctx);
+  const keySetPromise = serveKeySet(env.UTS_MINT, config, ctx, keySetPool);
   keySetPromise.catch(() => undefined);
   // On a head cache miss, ask for the list beside the head in the same call only while this
   // isolate holds no list: a cold isolate gets head and list in one round trip, while a warm

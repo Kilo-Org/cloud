@@ -16,7 +16,7 @@ import { FEED_HTTPS_OFF_RETRY_SECONDS, resetFeedVerifier } from '../../src/https
 import { resetIsolate } from '../../src/jwks';
 import { FeedReader } from '../../src/reader';
 import { FEED_HEAD_MAX_SERVED_AGE_MS, feedCacheKey, resetFeedFailures } from '../../src/revocation';
-import { TEST_STS_ISSUER, serveStsKeySet, stsToken } from './sts';
+import { TEST_STS_ISSUER, newStsSigner, serveStsKeySet, stsToken } from './sts';
 
 /** The HTTPS feed's STS issuer, the caller check and the conditional answers. */
 
@@ -364,6 +364,51 @@ describe('the caller check', () => {
     // Warm: the bootstrap head asked for no list, and the held list answered with no list call.
     expect(reads.headOptions).toEqual([undefined]);
     expect(reads.calls).toEqual(['list 0', 'head 0']);
+  });
+});
+
+describe('verifier cache isolation', () => {
+  it('keeps unknown-kid HTTPS traffic from blocking FeedReader RPC auth after an STS key rotation', async () => {
+    const sts = await serveStsKeySet();
+    const reads = feedReads();
+    const env = envOf({}, reads.binding);
+    const webHeaders = await bearer({ workload: 'web' });
+    expect((await get('/revocation/head', env, webHeaders)).status).toBe(200);
+
+    const readerCall = async (token: string) => {
+      const ctx = Object.assign(createExecutionContext(), { props: { caller: 'session-sync' } });
+      const reader = new FeedReader(ctx, env);
+      const result = await reader.head(undefined, token);
+      await waitOnExecutionContext(ctx);
+      return result;
+    };
+    const initialReaderToken = await stsToken({ workload: 'session-sync' });
+    expect(await readerCall(initialReaderToken)).toEqual({ status: 'ok', head });
+
+    // Unauthenticated HTTPS traffic with an unknown kid refreshes the STS set while STS is
+    // healthy, spending that surface's 5-minute unknown-kid cooldown.
+    const bogus = await newStsSigner();
+    const attack = await get('/revocation/head', env, {
+      Authorization: `Bearer ${await stsToken({ workload: 'web', signer: bogus })}`,
+    });
+    expect(attack.status).toBe(401);
+    const fetchedAfterAttack = sts.fetched.length;
+    expect(fetchedAfterAttack).toBeGreaterThanOrEqual(3);
+
+    // STS rotates keys while the HTTPS verifier is still in its unknown-kid cooldown: HTTPS
+    // traffic with the rotated key is refused without another STS fetch, while internal
+    // FeedReader RPC auth has its own cache and fetches the rotated set.
+    const rotated = await newStsSigner();
+    sts.setKeys([rotated.jwk]);
+    const blocked = await get('/revocation/head', env, {
+      Authorization: `Bearer ${await stsToken({ workload: 'web', signer: rotated })}`,
+    });
+    expect(blocked.status).toBe(401);
+    expect(sts.fetched).toHaveLength(fetchedAfterAttack);
+
+    const rotatedReaderToken = await stsToken({ workload: 'session-sync', signer: rotated });
+    expect(await readerCall(rotatedReaderToken)).toEqual({ status: 'ok', head });
+    expect(sts.fetched).toHaveLength(fetchedAfterAttack + 1);
   });
 });
 

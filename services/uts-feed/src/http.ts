@@ -71,7 +71,7 @@ function keySetHeaders(
 
 async function keySet(env: Env, ctx: ExecutionContext): Promise<Response> {
   const config = readConfig(env);
-  const read = await serveKeySet(env.UTS_MINT, config, ctx);
+  const read = await serveKeySet(env.UTS_MINT, config, ctx, 'public');
   switch (read.status) {
     case 'ok':
       return new Response(read.body, {
@@ -220,7 +220,7 @@ async function revocationFeed(
       });
     }
     case 'bootstrap': {
-      const read = await serveBootstrap(env, config, ctx, https);
+      const read = await serveBootstrap(env, config, ctx, https, undefined, 'https');
       if (read.status !== 'ok') return feedFailure(read);
       const body: UtsBootstrapWire = {
         jwks: read.jwks,

@@ -473,6 +473,45 @@ describe('syncMembershipRemoval', () => {
       expect(auditedTypes.has(type)).toBe(true);
   });
 
+  it('writes explicit deferred revocation feed entries in one combined INSERT', async () => {
+    setupRemoved(2);
+    await syncMembershipRemoval(tx, input('removed'));
+
+    const revocationsWrites = hoisted.queries.filter(
+      query => query.kind === 'execute' && /insert\s+into\s+"uts"\."revocations"/i.test(query.text)
+    );
+    const combined = revocationsWrites.filter(query => /'pat'/i.test(query.text));
+    expect(combined).toHaveLength(1);
+    const { text } = combined[0]!;
+    expect(text).toMatch(
+      /select 'pat'::uts\.revocation_kind, id, now\(\) \+ interval '15 minutes'/i
+    );
+    expect(text).toMatch(
+      /select 'grant'::uts\.revocation_kind, id, now\(\) \+ interval '20 minutes'/i
+    );
+    expect(text).toMatch(
+      /select 'workflow_grant'::uts\.revocation_kind, id, now\(\) \+ interval '20 minutes'/i
+    );
+    expect(text).toMatch(
+      /select 'runtime_lease'::uts\.revocation_kind, id, now\(\) \+ interval '20 minutes'/i
+    );
+    expect((text.match(/union all/gi) ?? []).length).toBe(3);
+    expect(text).toMatch(/on conflict \(kind, subject_id\) do nothing/i);
+    expect(
+      revocationsWrites.filter(
+        query => query !== combined[0] && !/'third_party_family'/i.test(query.text)
+      )
+    ).toEqual([]);
+
+    setupDemoted(2, 1);
+    await syncMembershipRemoval(tx, input('demoted'));
+    const demotedWrite = hoisted.queries.find(
+      query => query.kind === 'execute' && /insert\s+into\s+"uts"\."revocations"/i.test(query.text)
+    );
+    expect(demotedWrite?.text).toMatch(/select 'workflow_grant'/i);
+    expect(demotedWrite?.text).not.toMatch(/union all|'pat'|'grant'|'runtime_lease'/i);
+  });
+
   it('locks active org grants in parent-before-child order before the bulk update', async () => {
     setupRemoved(2);
     await syncMembershipRemoval(tx, input('removed'));

@@ -667,6 +667,27 @@ async function renderDeviceLookupInScope(
       read.deviceCodeId !== continuationOptions.typedDeviceCodeId
         ? 'link'
         : source;
+    // Both pending branches gate SSO the same way before rendering their approval page.
+    const pendingSsoGate = async (device: PendingDevice, noEligibleOrganization: boolean) => {
+      const ssoAvailable = await ssoAvailableFor(
+        deps,
+        effectiveSource,
+        device,
+        noEligibleOrganization
+      );
+      const redirect = await staleSsoRedirect(
+        request,
+        deps,
+        key,
+        device,
+        cookie,
+        normalized,
+        effectiveSource,
+        ssoAvailable,
+        noEligibleOrganization
+      );
+      return { ssoAvailable, redirect };
+    };
     switch (read.outcome) {
       case 'pending': {
         const client = identifyClient(read.clientId);
@@ -676,23 +697,7 @@ async function renderDeviceLookupInScope(
         // would only delay the same refusal.
         const organization = firstPartyOrganizationFor(deps, read);
         const noEligibleOrganization = organization !== undefined && !organization.eligible;
-        const ssoAvailable = await ssoAvailableFor(
-          deps,
-          effectiveSource,
-          read,
-          noEligibleOrganization
-        );
-        const redirect = await staleSsoRedirect(
-          request,
-          deps,
-          key,
-          read,
-          cookie,
-          normalized,
-          effectiveSource,
-          ssoAvailable,
-          noEligibleOrganization
-        );
+        const { ssoAvailable, redirect } = await pendingSsoGate(read, noEligibleOrganization);
         if (redirect !== null) return redirect;
         return deviceApprovalPage(
           formatUserCode(normalized),
@@ -744,23 +749,7 @@ async function renderDeviceLookupInScope(
         // An organization-only request with no eligible membership has no Approve to offer, so it
         // never shows the no-passkey recovery either.
         const noEligibleOrganization = !picker.allowPersonal && picker.organizations.length === 0;
-        const ssoAvailable = await ssoAvailableFor(
-          deps,
-          effectiveSource,
-          read,
-          noEligibleOrganization
-        );
-        const redirect = await staleSsoRedirect(
-          request,
-          deps,
-          key,
-          read,
-          cookie,
-          normalized,
-          effectiveSource,
-          ssoAvailable,
-          noEligibleOrganization
-        );
+        const { ssoAvailable, redirect } = await pendingSsoGate(read, noEligibleOrganization);
         if (redirect !== null) return redirect;
         // A choice proof authenticates the displayed set, so the browser only has to echo the
         // chosen proof, not every organization on the page.

@@ -261,4 +261,13 @@ describe('stripReviewSummaryFooter', () => {
 
     expect(stripReviewSummaryFooter(body)).toBe(body);
   });
+
+  it('handles repeated horizontal rules and large trailing whitespace in linear time', () => {
+    const body = `${'---\n'.repeat(20_000)}${'a'.repeat(2_500)}\n<!-- kilo-usage -->\n${' '.repeat(200_000)}`;
+    const startedAt = performance.now();
+
+    expect(stripReviewSummaryFooter(body)).toBe(body);
+
+    expect(performance.now() - startedAt).toBeLessThan(1_000);
+  });
 });

@@ -120,7 +120,12 @@ export function appendUsageFooter(
 }
 
 function findBackendFooterStart(body: string, markerIdx: number): number | null {
-  const beforeMarker = body.substring(0, markerIdx);
+  const trimmedBody = body.trimEnd();
+  if (trimmedBody.length - markerIdx > 2_000) {
+    return null;
+  }
+
+  const beforeMarker = trimmedBody.substring(0, markerIdx);
   const horizontalRuleMatches = Array.from(beforeMarker.matchAll(/^[ \t]*---[ \t]*$/gm));
 
   for (const horizontalRuleMatch of horizontalRuleMatches.reverse()) {
@@ -130,14 +135,19 @@ function findBackendFooterStart(body: string, markerIdx: number): number | null 
     }
 
     let footerContentStart = horizontalRuleIdx + horizontalRuleMatch[0].length;
-    if (body[footerContentStart] === '\n') {
+    if (trimmedBody[footerContentStart] === '\n') {
       footerContentStart += 1;
     }
 
-    const footerContent = body.substring(footerContentStart).trim();
-    if (footerContent.length > 2_000) {
-      continue;
+    while (footerContentStart < trimmedBody.length && /\s/.test(trimmedBody[footerContentStart]!)) {
+      footerContentStart += 1;
     }
+
+    if (trimmedBody.length - footerContentStart > 2_000) {
+      break;
+    }
+
+    const footerContent = trimmedBody.substring(footerContentStart);
     if (
       !footerContent.includes(USAGE_FOOTER_MARKER) &&
       !footerContent.includes(REVIEW_GUIDANCE_FOOTER_MARKER)

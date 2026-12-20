@@ -52,3 +52,61 @@ export type GitHubRepositoryAuthorizationFailureReason = z.infer<
 export type GitHubRepositoryAuthorizationResult = z.infer<
   typeof githubRepositoryAuthorizationResultSchema
 >;
+export type GitHubRateLimitBodySignal =
+  | 'primary_limit'
+  | 'secondary_limit'
+  | 'abuse_detection'
+  | 'too_many_requests'
+  | 'unavailable'
+  | 'none';
+
+export type GitHubAccessDenialSignal =
+  | 'installation_token_denied'
+  | 'personal_token_denied'
+  | 'none';
+
+export type GitHubInstallationDenialSignal = 'installation_suspended' | 'ip_allow_list' | 'none';
+
+function normalizeGitHubPhraseText(body: string): string {
+  return body.toLowerCase().replace(/\s+/g, ' ');
+}
+
+/** Classifies known provider phrases without retaining or returning the body. */
+export function classifyGitHubRateLimitBody(body: string): GitHubRateLimitBodySignal {
+  const normalized = normalizeGitHubPhraseText(body);
+
+  if (/\bsecondary[ -]?rate[ -]?limit\b/.test(normalized)) return 'secondary_limit';
+  if (/\babuse detection\b|\babuse[- ]?detected\b/.test(normalized)) {
+    return 'abuse_detection';
+  }
+  if (
+    /\b(?:api|primary)[ -]?rate[ -]?limit\b/.test(normalized) ||
+    /\brate[ -]?limit(?: has been| is)? (?:exceeded|reached)\b/.test(normalized) ||
+    /\b(?:exceeded|reached) (?:the )?(?:api|primary|rate[ -]?limit)\b/.test(normalized)
+  ) {
+    return 'primary_limit';
+  }
+  if (/\btoo many requests\b|\b429\b/.test(normalized)) return 'too_many_requests';
+  if (/\bunavailable\b/.test(normalized)) return 'unavailable';
+  return 'none';
+}
+
+/** Classifies GitHub's bounded permission-refusal phrases without retaining the body. */
+export function classifyGitHubAccessDenialBody(body: string): GitHubAccessDenialSignal {
+  const normalized = normalizeGitHubPhraseText(body);
+  if (/\bresource not accessible by integration\b/.test(normalized)) {
+    return 'installation_token_denied';
+  }
+  if (/\bresource not accessible by personal access token\b/.test(normalized)) {
+    return 'personal_token_denied';
+  }
+  return 'none';
+}
+
+/** Classifies installation-level refusal phrases without retaining the body. */
+export function classifyGitHubInstallationDenialBody(body: string): GitHubInstallationDenialSignal {
+  const normalized = normalizeGitHubPhraseText(body);
+  if (/\binstallation has been suspended\b/.test(normalized)) return 'installation_suspended';
+  if (/\bip allow list\b/.test(normalized)) return 'ip_allow_list';
+  return 'none';
+}

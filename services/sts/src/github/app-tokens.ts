@@ -6,6 +6,10 @@ import {
   GITHUB_RELAY_UPSTREAM_VALUE,
 } from '@kilocode/sts-contracts';
 import { fetchWithTimeout, readBoundedBody } from '@kilocode/worker-utils';
+import {
+  classifyGitHubInstallationDenialBody,
+  classifyGitHubRateLimitBody,
+} from '@kilocode/worker-utils/github-authorization';
 import { z } from 'zod';
 import { GITHUB_FETCH_TIMEOUT_MS } from '../constants';
 
@@ -82,14 +86,16 @@ export function classifyGithubFailure(
   message: string | undefined
 ): GithubAppTokenFailureCause {
   if (status !== 403 && status !== 429) return 'other';
-  const text = message?.toLowerCase() ?? '';
-  if (text.includes('secondary rate limit') || text.includes('abuse detection')) {
+  const text = message ?? '';
+  const rateLimit = classifyGitHubRateLimitBody(text);
+  if (rateLimit === 'secondary_limit' || rateLimit === 'abuse_detection') {
     return 'secondary_rate_limit';
   }
   if (status === 429) return 'rate_limit';
-  if (text.includes('installation has been suspended')) return 'installation_suspended';
-  if (text.includes('ip allow list')) return 'ip_allow_list';
-  if (text.includes('rate limit exceeded')) return 'rate_limit';
+  const installationDenial = classifyGitHubInstallationDenialBody(text);
+  if (installationDenial === 'installation_suspended') return 'installation_suspended';
+  if (installationDenial === 'ip_allow_list') return 'ip_allow_list';
+  if (rateLimit === 'primary_limit') return 'rate_limit';
   return 'forbidden';
 }
 

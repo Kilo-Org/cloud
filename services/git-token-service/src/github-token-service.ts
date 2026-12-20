@@ -3,6 +3,9 @@ import { Octokit } from '@octokit/rest';
 import { createHash } from 'node:crypto';
 import * as z from 'zod';
 import {
+  classifyGitHubAccessDenialBody,
+  classifyGitHubInstallationDenialBody,
+  classifyGitHubRateLimitBody,
   GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS,
   type GitHubBrokerRejectionProvenance,
 } from '@kilocode/worker-utils/github-authorization';
@@ -149,14 +152,16 @@ function classifyGitHubTokenFailure(
   message: string | undefined
 ): GitHubTokenFailureCause {
   if (status !== 403 && status !== 429) return 'other';
-  const text = message?.toLowerCase() ?? '';
-  if (text.includes('secondary rate limit') || text.includes('abuse detection')) {
+  const text = message ?? '';
+  const rateLimit = classifyGitHubRateLimitBody(text);
+  if (rateLimit === 'secondary_limit' || rateLimit === 'abuse_detection') {
     return 'secondary_rate_limit';
   }
   if (status === 429) return 'rate_limit';
-  if (text.includes('installation has been suspended')) return 'installation_suspended';
-  if (text.includes('ip allow list')) return 'ip_allow_list';
-  if (text.includes('rate limit exceeded')) return 'rate_limit';
+  const installationDenial = classifyGitHubInstallationDenialBody(text);
+  if (installationDenial === 'installation_suspended') return 'installation_suspended';
+  if (installationDenial === 'ip_allow_list') return 'ip_allow_list';
+  if (rateLimit === 'primary_limit') return 'rate_limit';
   return 'forbidden';
 }
 
@@ -650,7 +655,9 @@ export class GitHubTokenService {
       const reason =
         status === 404
           ? 'no_installation_found'
-          : (status === 403 && message === 'Resource not accessible by integration') ||
+          : (status === 403 &&
+                message !== undefined &&
+                classifyGitHubAccessDenialBody(message) === 'installation_token_denied') ||
               (status === 422 &&
                 message ===
                   'There is at least one repository that does not exist or is not accessible to the parent installation.')

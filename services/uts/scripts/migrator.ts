@@ -454,6 +454,7 @@ async function applyPartitionedCreateIndex(
     );
   }
   if (!parentExists) {
+    assertWithinWindow(lockDeadline);
     await client.query({
       text: `CREATE ${unique}INDEX ${ifNotExists}${quoteIdent(indexName)} ON ONLY ${table.qualifiedName}${index.suffix ?? ''}`,
       queryMode: 'extended',
@@ -468,14 +469,17 @@ async function applyPartitionedCreateIndex(
     const childQualifiedName = `${quoteIdent(partition.schema)}.${quoteIdent(childName)}`;
     const childValid = await existingIndexValidity(client, childQualifiedName);
     if (childValid === false) {
+      assertWithinWindow(lockDeadline);
       await client.query(`DROP INDEX CONCURRENTLY IF EXISTS ${childQualifiedName}`);
     }
     if (childValid !== true) {
+      assertWithinWindow(lockDeadline);
       await client.query({
-        text: `CREATE ${unique}INDEX CONCURRENTLY ${quoteIdent(childName)} ON ${partition.qualifiedName}${index.suffix ?? ''}`,
+        text: `CREATE ${unique}INDEX CONCURRENTLY ${ifNotExists}${quoteIdent(childName)} ON ${partition.qualifiedName}${index.suffix ?? ''}`,
         queryMode: 'extended',
       });
     }
+    assertWithinWindow(lockDeadline);
     await client.query({
       text: `ALTER INDEX ${index.qualifiedName} ATTACH PARTITION ${childQualifiedName}`,
       queryMode: 'extended',

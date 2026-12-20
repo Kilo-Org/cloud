@@ -593,4 +593,25 @@ describe('audit_events provenance index', () => {
       expect(name).toBe(name.toWellFormed());
     }
   });
+
+  it('preserves unique, IF NOT EXISTS, and the index suffix on partitioned child builds', async () => {
+    const migration: Migration = {
+      name: 'drizzle/9999_unique_partitioned_idx.sql',
+      sql: 'CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "idx" ON "uts"."t" USING btree ("c") WHERE (c IS NOT NULL);',
+      checksum: 'unique-partitioned',
+    };
+    const { client, queries } = indexClient({
+      relkinds: { '"uts"."t"': 'p' },
+      partitions: [{ schema: 'uts', name: 't_20261220', relkind: 'r' }],
+    });
+
+    await applyMigrations(client, [migration]);
+
+    expect(queries.map(query => query.text)).toContain(
+      'CREATE UNIQUE INDEX IF NOT EXISTS "idx" ON ONLY "uts"."t" USING btree ("c") WHERE (c IS NOT NULL);'
+    );
+    expect(queries.map(query => query.text)).toContain(
+      'CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "idx_t_20261220" ON "uts"."t_20261220" USING btree ("c") WHERE (c IS NOT NULL);'
+    );
+  });
 });

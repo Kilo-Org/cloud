@@ -14,9 +14,55 @@ export const BENCHMARK_ASSIGNMENT_HEADER = 'x-kilo-benchmark-assignment';
 export const BENCHMARK_ADMISSION_HEADER = 'x-kilo-benchmark-admission';
 export const BENCHMARK_USAGE_ID_HEADER = 'x-kilo-benchmark-usage-id';
 export const BENCHMARK_MODEL_REQUEST_ID_HEADER = 'x-kilo-benchmark-model-request-id';
+/** Admission facts the gateway always returns. */
+export const BENCHMARK_ADMISSION_HEADERS = [
+  BENCHMARK_ADMISSION_HEADER,
+  BENCHMARK_USAGE_ID_HEADER,
+  BENCHMARK_MODEL_REQUEST_ID_HEADER,
+] as const;
 
-export const BenchmarkInferenceApiSchema = z.enum(['chat/completions', 'messages', 'responses']);
+export const BENCHMARK_INFERENCE_APIS = ['chat/completions', 'messages', 'responses'] as const;
+export const BenchmarkInferenceApiSchema = z.enum(BENCHMARK_INFERENCE_APIS);
 export type BenchmarkInferenceApi = z.infer<typeof BenchmarkInferenceApiSchema>;
+
+/**
+ * Marks a reply the case-inference route originated as a terminal stop for the case. The
+ * runner's proxy trusts it only when the reply is not an admitted upstream one, so a provider
+ * that echoes the header can never pause a case. The reason travels here, never in body text:
+ * the runner does not parse provider or error bodies for this.
+ */
+export const BENCHMARK_CASE_STOP_HEADER = 'x-kilo-benchmark-stop';
+
+/**
+ * The narrow stop union: every value means "end this case without a paid retry". `no_payer`
+ * is the only money verdict, so a balance refusal is always distinguishable from a pause, a
+ * cancel, a dead generation, an infrastructure outage and a permanent model failure.
+ */
+export const BENCHMARK_CASE_STOP_REASONS = [
+  'paused',
+  'no_payer',
+  'cancelled',
+  'not_live',
+  // A per-case inference limit ended this generation: no grade, no unfunded pause, no
+  // failure streak and no retry.
+  'case_limit_exceeded',
+  // The Worker could not verify its own billing or gateway infrastructure before any
+  // provider call. Transient: no grade, no pause, no charge, no ledger clear; the lane is
+  // re-admitted normally. `costUsd` stays truthful so a caller can tell whether this attempt
+  // already billed.
+  'infra_unavailable',
+  // The Gateway refused before admission because its receiver is misconfigured. Do not retry.
+  'server_misconfigured',
+  // The exact model is permanently failed. Terminal for the pair without a new attempt or
+  // another permanent-failure vote.
+  'model_permanently_failed',
+] as const;
+export const BenchmarkCaseStopReasonSchema = z.enum(BENCHMARK_CASE_STOP_REASONS);
+export type BenchmarkCaseStopReason = z.infer<typeof BenchmarkCaseStopReasonSchema>;
+
+export function isBenchmarkCaseStopReason(value: unknown): value is BenchmarkCaseStopReason {
+  return BENCHMARK_CASE_STOP_REASONS.some(reason => reason === value);
+}
 
 export const BenchmarkCaseInvocationSchema = z.object({
   engineIdentity: z.string().min(1).max(128),

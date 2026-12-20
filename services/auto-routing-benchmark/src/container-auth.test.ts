@@ -1,7 +1,14 @@
 import { EventEmitter } from 'node:events';
 import type { ServerOptions } from 'node:http';
 import { PassThrough, Readable, Writable } from 'node:stream';
-import { DEFAULT_BENCHMARK_ORG_ID } from '@kilocode/auto-routing-contracts';
+import {
+  BENCHMARK_ADMISSION_HEADER,
+  BENCHMARK_CASE_INFERENCE_PATH,
+  BENCHMARK_CASE_STOP_HEADER,
+  BENCHMARK_CASE_STOP_REASONS,
+  BENCHMARK_INFERENCE_APIS,
+  DEFAULT_BENCHMARK_ORG_ID,
+} from '@kilocode/auto-routing-contracts';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { deciderCliPrompt } from './cli-runner';
 import { DECIDER_CASES, FRONTIER_CASES } from './datasets/decider-cases';
@@ -2791,4 +2798,50 @@ it.each([
 
   mocks.children[0].emit('close', 0);
   await running.done;
+});
+
+it('keeps the standalone container proxy aligned with the canonical wire contract', async () => {
+  const fetch = vi.fn<(url: string | URL, init?: RequestInit) => Promise<Response>>(
+    async () =>
+      new Response('{}', {
+        status: 200,
+        headers: {
+          'content-type': 'application/json',
+          [BENCHMARK_ADMISSION_HEADER]: 'admitted',
+        },
+      })
+  );
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const running = request('/run', { ...runBody, inferenceProxy: caseInferenceProxy });
+  await flushServer();
+
+  for (const api of BENCHMARK_INFERENCE_APIS) {
+    expect(await proxyRequest('POST', `/api/gateway/v1/${api}`, '{}')).toEqual({
+      status: 200,
+      body: '{}',
+    });
+    const [target] = fetch.mock.lastCall ?? [];
+    expect(String(target)).toBe(`https://worker.test${BENCHMARK_CASE_INFERENCE_PATH}/${api}`);
+  }
+
+  const reason = BENCHMARK_CASE_STOP_REASONS[0];
+  fetch.mockResolvedValueOnce(
+    new Response('{}', {
+      status: 409,
+      headers: {
+        'content-type': 'application/json',
+        [BENCHMARK_ADMISSION_HEADER]: 'refused',
+        [BENCHMARK_CASE_STOP_HEADER]: reason,
+      },
+    })
+  );
+  expect(await proxyRequest('POST', '/api/gateway/v1/chat/completions', '{}')).toEqual({
+    status: 409,
+    body: '{}',
+  });
+
+  mocks.children[0].emit('close', 0);
+  const result = await running.done;
+  expect(result.body).toMatchObject({ stop: { reason, status: 409 } });
 });

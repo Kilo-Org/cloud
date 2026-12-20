@@ -1,6 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  BENCHMARK_CASE_STOP_HEADER,
   BENCHMARK_CASE_STOP_REASONS,
+  BENCHMARK_INFERENCE_APIS,
+  BENCHMARK_ADMISSION_HEADERS,
+} from '@kilocode/auto-routing-contracts';
+import {
+  BENCHMARK_CASE_STOP_HEADER as RUNNER_CASE_STOP_HEADER,
+  BENCHMARK_CASE_STOP_REASONS as RUNNER_CASE_STOP_REASONS,
+  PROBE_GATEWAY_ENDPOINTS,
   BenchmarkCaseCancelledError,
   BenchmarkCaseNotStartedError,
   CONTAINER_SCOPE_HEADER,
@@ -1029,7 +1037,7 @@ const probeParams = {
 
 describe('trusted case stop', () => {
   it('lists exactly the reasons the Worker router emits', () => {
-    expect([...BENCHMARK_CASE_STOP_REASONS]).toEqual([
+    expect([...RUNNER_CASE_STOP_REASONS]).toEqual([
       'paused',
       'no_payer',
       'cancelled',
@@ -1038,6 +1046,15 @@ describe('trusted case stop', () => {
       'infra_unavailable',
       'server_misconfigured',
       'model_permanently_failed',
+    ]);
+    expect([...BENCHMARK_CASE_STOP_REASONS]).toEqual([...RUNNER_CASE_STOP_REASONS]);
+    expect(RUNNER_CASE_STOP_HEADER).toBe(BENCHMARK_CASE_STOP_HEADER);
+    expect(BENCHMARK_CASE_STOP_HEADER).toBe('x-kilo-benchmark-stop');
+    expect([...PROBE_GATEWAY_ENDPOINTS]).toEqual([...BENCHMARK_INFERENCE_APIS]);
+    expect([...BENCHMARK_ADMISSION_HEADERS]).toEqual([
+      'x-kilo-benchmark-admission',
+      'x-kilo-benchmark-usage-id',
+      'x-kilo-benchmark-model-request-id',
     ]);
   });
 

@@ -1,5 +1,9 @@
 import { Container } from '@cloudflare/containers';
-import { BENCHMARK_MODEL_REQUEST_ID_HEADER } from '@kilocode/auto-routing-contracts';
+import {
+  BENCHMARK_CASE_INFERENCE_PATH,
+  BENCHMARK_MODEL_REQUEST_ID_HEADER,
+  BenchmarkInferenceApiSchema,
+} from '@kilocode/auto-routing-contracts';
 import * as z from 'zod';
 import { withCallerCancellation } from './caller-cancellation';
 import { BENCHMARK_CASE_HEADER } from './case-inference-capability';
@@ -10,7 +14,6 @@ import {
   DECIDER_CLI_TIMEOUT_MS,
   PAID_GENERATION_HEADER,
   PROBE_BODY_MAX_BYTES,
-  PROBE_GATEWAY_ENDPOINTS,
   PROBE_RUNNER_HEADER,
   checkPaidCaseAdmission,
   containerScopeKey,
@@ -85,7 +88,7 @@ const CaseInferenceSchema = z.object({
 
 const ProbeRequestSchema = z.object({
   execution: PaidGenerationSchema,
-  endpoint: z.enum(PROBE_GATEWAY_ENDPOINTS),
+  endpoint: BenchmarkInferenceApiSchema,
   inference: CaseInferenceSchema,
   body: z.string().max(PROBE_BODY_MAX_BYTES),
   timeoutMs: z
@@ -97,8 +100,6 @@ const ProbeRequestSchema = z.object({
 });
 
 const CancelRequestSchema = z.object({ execution: PaidGenerationSchema });
-
-const CASE_INFERENCE_PATH = '/case-inference';
 
 function runnerState(state: string, status: number): Response {
   return Response.json(
@@ -836,7 +837,7 @@ export class BenchRunnerContainer extends Container<Env> {
       // The probe goes to the worker's case-inference route, never to a provider host: the
       // URL is built from the issued base and the fixed api, with the capability and the
       // signed invocation exactly as the CLI proxy sends them.
-      const target = new URL(`${CASE_INFERENCE_PATH}/${endpoint}`, inference.url);
+      const target = new URL(`${BENCHMARK_CASE_INFERENCE_PATH}/${endpoint}`, inference.url);
       // One id per actual probe model request. Repeated delivery of this same outbound
       // request keeps it, so a duplicated transport cannot admit twice; a new probe mints a
       // new one.

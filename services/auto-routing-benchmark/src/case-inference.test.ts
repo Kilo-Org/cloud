@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  BENCHMARK_ADMISSION_HEADERS,
+  BENCHMARK_CASE_INFERENCE_GATEWAY_PATH,
   BENCHMARK_CASE_INFERENCE_PATH,
+  BENCHMARK_CASE_STOP_HEADER as CONTRACT_CASE_STOP_HEADER,
+  BENCHMARK_CASE_STOP_REASONS as CONTRACT_CASE_STOP_REASONS,
   BENCHMARK_MODEL_REQUEST_ID_HEADER,
   type BenchmarkCaseInvocation,
 } from '@kilocode/auto-routing-contracts';
@@ -1143,6 +1147,16 @@ describe('trusted case stop marker', () => {
   it('keeps the Worker and runner stop vocabularies identical', () => {
     expect([...BENCHMARK_CASE_STOP_REASONS]).toEqual([...RUNNER_CASE_STOP_REASONS]);
     expect(BENCHMARK_CASE_STOP_HEADER).toBe(RUNNER_CASE_STOP_HEADER);
+    expect([...BENCHMARK_CASE_STOP_REASONS]).toEqual([...CONTRACT_CASE_STOP_REASONS]);
+    expect(BENCHMARK_CASE_STOP_HEADER).toBe(CONTRACT_CASE_STOP_HEADER);
+    expect(CASE_INFERENCE_GATEWAY_PATH).toBe(
+      `/api/gateway/v1${BENCHMARK_CASE_INFERENCE_GATEWAY_PATH}`
+    );
+    expect([...BENCHMARK_ADMISSION_HEADERS]).toEqual([
+      'x-kilo-benchmark-admission',
+      'x-kilo-benchmark-usage-id',
+      'x-kilo-benchmark-model-request-id',
+    ]);
   });
 });
 

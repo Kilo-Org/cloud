@@ -298,6 +298,7 @@ describe('Code Reviewer analytics router', () => {
         repository,
         trackedPrsOrMrs: 5,
         estimatedImpactPoints: 9,
+        highImpactChanges: 2,
         criticalFindings: 1,
         warningFindings: 2,
         suggestionFindings: 2,
@@ -310,6 +311,7 @@ describe('Code Reviewer analytics router', () => {
         limitedData: false,
         trackedPrs: 5,
         estimatedImpactPoints: 9,
+        highImpactPrs: 2,
         prsWithoutCriticalFindings: 4,
       }),
     ]);

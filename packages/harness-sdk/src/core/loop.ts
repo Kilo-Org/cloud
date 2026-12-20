@@ -162,6 +162,7 @@ const answering = (round: Round, calls: ReturnType<typeof callsIn>): Effect.Effe
     const results = yield* runCalls(round.wiring, calls);
     yield* collect(round.wiring, round.exchange, yield* resultsTurn(round.wiring, results));
     const completed = round.completed + 1;
+    yield* Ref.set(round.wiring.rounds, completed);
     const again = yield* mayContinue(round.wiring, completed);
     const events = results.map((result): ModelEvent => ({ kind: 'toolResult', result }));
     return Stream.concat(

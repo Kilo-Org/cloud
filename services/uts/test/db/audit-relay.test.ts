@@ -1,6 +1,6 @@
-import { encodeAuditBatch, type AuditBatch } from '@kilocode/sts-contracts';
+import { encodeAuditBatch, type AuditBatch, type AuditEvent } from '@kilocode/sts-contracts';
 import type pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   identityStoreOutbox,
   maintainAuditPartitions,
@@ -8,7 +8,12 @@ import {
   partitionRunwayDays,
   unrelayedAges,
 } from '../../src/audit/outbox';
-import { auditStreamName, relayShard, type AuditOutbox } from '../../src/audit/relay';
+import {
+  auditStreamName,
+  relayShard,
+  type AuditOutbox,
+  type OutboxRead,
+} from '../../src/audit/relay';
 import {
   IdentityStore,
   IdentityStoreError,
@@ -380,5 +385,334 @@ describe('the relay watermark advance', () => {
       ).rejects.toThrow('expected 2 to be less than or equal to 1');
     });
     expect(sink.events).toEqual([]);
+  }, 35_000);
+});
+
+describe('the single-statement relay advanceAndRead', () => {
+  let island: TestDatabase;
+  let islandApp: pg.Client;
+  let islandOwner: pg.Client;
+  let relayOutbox: AuditOutbox;
+
+  beforeAll(async () => {
+    island = await TestDatabase.create();
+    islandApp = await island.connect('uts_app_a');
+    islandOwner = await island.connectAsOwner();
+    relayOutbox = identityStoreOutbox(new IdentityStore(islandApp));
+  });
+  afterAll(() => island.drop());
+
+  beforeEach(async () => {
+    await islandOwner.query('DELETE FROM uts.audit_events');
+    await islandOwner.query(
+      `UPDATE uts.audit_relay_watermarks
+       SET last_txid = '0', last_id = 0, last_seq = 0, updated_at = now()`
+    );
+  });
+
+  type EventRow = { event: AuditEvent; id: bigint; txid: bigint; shard: number };
+
+  /** Inserts audit rows until `count` of them landed in `shard`. */
+  async function insertShardRows(shard: number, count: number): Promise<EventRow[]> {
+    const rows: EventRow[] = [];
+    while (rows.length < count) {
+      const event = auditEvent();
+      const row = await insertAudit(islandApp, event);
+      if (row.shard === shard) rows.push({ event, ...row });
+    }
+    return rows;
+  }
+
+  /** Waits until every row currently in `shard` is below the server-wide transaction horizon. */
+  async function waitFinal(shard: number): Promise<void> {
+    await vi.waitFor(
+      async () => {
+        const result = await islandOwner.query<{ pending: boolean }>(
+          `SELECT count(*) FILTER (
+             WHERE NOT (txid < pg_snapshot_xmin(pg_current_snapshot()))
+           ) > 0 AS pending
+           FROM uts.audit_events WHERE shard = $1`,
+          [shard]
+        );
+        expect(result.rows[0].pending).toBe(false);
+      },
+      { timeout: 30_000, interval: 200 }
+    );
+  }
+
+  async function watermarkSeq(shard: number): Promise<bigint> {
+    const result = await islandOwner.query<{ last_seq: bigint }>(
+      'SELECT last_seq FROM uts.audit_relay_watermarks WHERE shard = $1',
+      [shard]
+    );
+    return result.rows[0].last_seq;
+  }
+
+  function advanceAndRead(
+    out: AuditOutbox,
+    shard: number,
+    fromSeq: bigint,
+    to: { txid: bigint; id: bigint; seq: bigint },
+    limit = 500
+  ): Promise<OutboxRead | false> {
+    if (out.advanceAndRead === undefined) throw new Error('advanceAndRead is not defined');
+    return out.advanceAndRead(shard, fromSeq, to, limit);
+  }
+
+  async function advanceReadState(
+    out: AuditOutbox,
+    shard: number,
+    fromSeq: bigint,
+    to: { txid: bigint; id: bigint; seq: bigint },
+    limit = 500
+  ): Promise<string> {
+    try {
+      await advanceAndRead(out, shard, fromSeq, to, limit);
+    } catch (error) {
+      if (error instanceof IdentityStoreError && error.sqlState !== undefined) {
+        return error.sqlState;
+      }
+      throw error;
+    }
+    throw new Error('expected advanceAndRead to fail');
+  }
+
+  it('moves the watermark and returns the next batch parsed in one statement', async () => {
+    const shard = 0;
+    const rows = await insertShardRows(shard, 4);
+    await waitFinal(shard);
+
+    const first = rows[0];
+    const read = await advanceAndRead(
+      relayOutbox,
+      shard,
+      0n,
+      { txid: first.txid, id: first.id, seq: 1n },
+      500
+    );
+    expect(read).not.toBe(false);
+    if (read === false || read.status !== 'rows') {
+      throw new Error('expected advanceAndRead to return the next rows');
+    }
+    expect(read.watermarkSeq).toBe(1n);
+    expect(read.rows.map(row => ({ txid: row.txid, id: row.id, eventId: row.event.id }))).toEqual(
+      rows.slice(1).map(row => ({
+        txid: row.txid,
+        id: row.id,
+        eventId: row.event.id,
+      }))
+    );
+    expect(await watermarkSeq(shard)).toBe(1n);
+
+    const last = rows[3];
+    const empty = await advanceAndRead(
+      relayOutbox,
+      shard,
+      1n,
+      { txid: last.txid, id: last.id, seq: 4n },
+      500
+    );
+    expect(empty).toEqual({ status: 'empty', waitingBehindHorizon: false });
+    expect(await watermarkSeq(shard)).toBe(4n);
+  }, 35_000);
+
+  it('reports a committed row waiting behind an open transaction', async () => {
+    const shard = 1;
+    const rows = await insertShardRows(shard, 1);
+    await waitFinal(shard);
+
+    const open = await island.connect('uts_app_a');
+    await open.query('BEGIN');
+    try {
+      let held;
+      do {
+        held = await insertAudit(open, auditEvent());
+      } while (held.shard !== shard);
+      const later = await insertShardRows(shard, 1);
+
+      const read = await advanceAndRead(
+        relayOutbox,
+        shard,
+        0n,
+        { txid: rows[0].txid, id: rows[0].id, seq: 1n },
+        500
+      );
+      expect(read).toEqual({ status: 'empty', waitingBehindHorizon: true });
+      expect(await watermarkSeq(shard)).toBe(1n);
+
+      await open.query('ROLLBACK');
+      await vi.waitFor(
+        async () => {
+          const next = await relayOutbox.read(shard, 500);
+          expect(next.status === 'rows' ? next.rows.map(row => row.event.id) : []).toEqual([
+            later[0].event.id,
+          ]);
+        },
+        { timeout: 30_000, interval: 200 }
+      );
+    } finally {
+      await open.query('ROLLBACK').catch(() => undefined);
+    }
+  }, 35_000);
+
+  it('returns false when the watermark moved before the move-and-read', async () => {
+    const shard = 2;
+    const rows = await insertShardRows(shard, 2);
+    await waitFinal(shard);
+
+    expect(
+      await relayOutbox.advance(shard, 0n, {
+        txid: rows[0].txid,
+        id: rows[0].id,
+        seq: 1n,
+      })
+    ).toBe(true);
+    const stale = await advanceAndRead(
+      relayOutbox,
+      shard,
+      0n,
+      { txid: rows[1].txid, id: rows[1].id, seq: 2n },
+      500
+    );
+    expect(stale).toBe(false);
+    expect(await watermarkSeq(shard)).toBe(1n);
+  }, 35_000);
+
+  it('returns false for a runner queued behind a concurrent row lock', async () => {
+    const shard = 3;
+    const rows = await insertShardRows(shard, 2);
+    await waitFinal(shard);
+    const second = await island.connect('uts_app_b');
+    const secondOutbox = identityStoreOutbox(new IdentityStore(second));
+    const pids = await Promise.all(
+      [islandApp, second].map(
+        async client =>
+          (await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0].pid
+      )
+    );
+    const blocked = (pid: number) =>
+      vi.waitFor(
+        async () => {
+          const { rows: waiting } = await islandOwner.query<{ blocked: boolean }>(
+            'SELECT cardinality(pg_blocking_pids($1)) > 0 AS blocked',
+            [pid]
+          );
+          expect(waiting[0].blocked).toBe(true);
+        },
+        { timeout: 600, interval: 5 }
+      );
+
+    const target = { txid: rows[0].txid, id: rows[0].id, seq: 1n };
+    await islandOwner.query('BEGIN');
+    const attempts: Promise<unknown>[] = [];
+    try {
+      await islandOwner.query(
+        'SELECT shard FROM uts.audit_relay_watermarks WHERE shard = $1 FOR UPDATE',
+        [shard]
+      );
+      attempts.push(advanceAndRead(relayOutbox, shard, 0n, target, 500));
+      await blocked(pids[0]);
+      attempts.push(advanceAndRead(secondOutbox, shard, 0n, target, 500));
+      await blocked(pids[1]);
+    } finally {
+      await islandOwner.query('ROLLBACK');
+    }
+    const [firstResult, secondResult] = await Promise.all(attempts);
+    expect(firstResult).toEqual({
+      status: 'rows',
+      watermarkSeq: 1n,
+      rows: [
+        {
+          txid: rows[1].txid,
+          id: rows[1].id,
+          event: expect.objectContaining({ id: rows[1].event.id }),
+        },
+      ],
+    });
+    expect(secondResult).toBe(false);
+    expect(await watermarkSeq(shard)).toBe(1n);
+  }, 35_000);
+
+  it('classifies missing shard, non-final and skipped targets as 22023', async () => {
+    const shard = 5;
+    const rows = await insertShardRows(shard, 2);
+    await waitFinal(shard);
+
+    expect(
+      await advanceReadState(relayOutbox, 99, 0n, {
+        txid: rows[0].txid,
+        id: rows[0].id,
+        seq: 1n,
+      })
+    ).toBe(INVALID_PARAMETER);
+    expect(
+      await advanceReadState(relayOutbox, shard, 0n, {
+        txid: rows[1].txid,
+        id: rows[1].id,
+        seq: 1n,
+      })
+    ).toBe(INVALID_PARAMETER);
+
+    const open = await island.connect('uts_app_a');
+    await open.query('BEGIN');
+    try {
+      let held;
+      do {
+        held = await insertAudit(open, auditEvent());
+      } while (held.shard !== shard);
+      expect(
+        await advanceReadState(relayOutbox, shard, 0n, {
+          txid: held.txid,
+          id: held.id,
+          seq: 1n,
+        })
+      ).toBe(INVALID_PARAMETER);
+    } finally {
+      await open.query('ROLLBACK');
+    }
+
+    expect(await watermarkSeq(shard)).toBe(0n);
+    const moved = await advanceAndRead(
+      relayOutbox,
+      shard,
+      0n,
+      { txid: rows[0].txid, id: rows[0].id, seq: 1n },
+      500
+    );
+    expect(moved).toMatchObject({ status: 'rows', watermarkSeq: 1n });
+  }, 35_000);
+
+  it('bounds a blocked watermark row lock to 1s without leaking the session setting', async () => {
+    const shard = 6;
+    const rows = await insertShardRows(shard, 1);
+    await waitFinal(shard);
+    const lockTimeout = async () =>
+      (await islandApp.query<{ lock: string }>("SELECT current_setting('lock_timeout') AS lock"))
+        .rows[0].lock;
+    const before = await lockTimeout();
+
+    await islandOwner.query('BEGIN');
+    try {
+      await islandOwner.query(
+        'SELECT shard FROM uts.audit_relay_watermarks WHERE shard = $1 FOR UPDATE',
+        [shard]
+      );
+      await expect(
+        advanceAndRead(relayOutbox, shard, 0n, { txid: rows[0].txid, id: rows[0].id, seq: 1n }, 500)
+      ).rejects.toMatchObject({ failure: 'retryable', sqlState: '55P03' });
+    } finally {
+      await islandOwner.query('ROLLBACK');
+    }
+
+    expect(await lockTimeout()).toBe(before);
+    const moved = await advanceAndRead(
+      relayOutbox,
+      shard,
+      0n,
+      { txid: rows[0].txid, id: rows[0].id, seq: 1n },
+      500
+    );
+    expect(moved).toEqual({ status: 'empty', waitingBehindHorizon: false });
+    expect(await watermarkSeq(shard)).toBe(1n);
   }, 35_000);
 });

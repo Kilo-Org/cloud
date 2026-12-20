@@ -1,8 +1,9 @@
 import { z } from 'zod';
+import { Es384PublicJwkSchema } from './assertion-keys';
 
 /**
  * Secrets-manager (Infisical JWT Auth) contracts shared by STS and UTS: login endpoints, production
- * coordinates, login claims, and the ES256 key/JWKS shapes both services publish.
+ * coordinates, login claims, and the key/JWKS shapes both services publish.
  */
 
 /** Path under an issuer origin that publishes its manager (Infisical JWT Auth) login key set. */
@@ -77,16 +78,21 @@ export type ManagerPublicJwk = z.infer<typeof ManagerPublicJwkSchema>;
 export const ManagerPrivateJwkSchema = ManagerPublicJwkSchema.extend({ d: z.string().min(1) });
 export type ManagerPrivateJwk = z.infer<typeof ManagerPrivateJwkSchema>;
 
-/** One published manager login key; strict so private key material (`d`) is never accepted. */
-export const ManagerJwkSchema = z.strictObject({
-  kty: z.literal('EC'),
-  crv: z.literal('P-256'),
-  x: z.string().min(1),
-  y: z.string().min(1),
-  kid: z.string().min(1),
-  alg: z.literal(MANAGER_LOGIN_ALGORITHM),
-  use: z.literal('sig'),
-});
+const managerKeyMetadata = { kid: z.string().min(1), use: z.literal('sig') };
+const P256Coordinate = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+
+/** Public JWKS readers accept P-384 ahead of rotation. Stored keys and Infisical login stay ES256. */
+export const ManagerJwkSchema = z.discriminatedUnion('alg', [
+  z.strictObject({
+    ...managerKeyMetadata,
+    kty: z.literal('EC'),
+    crv: z.literal('P-256'),
+    alg: z.literal(MANAGER_LOGIN_ALGORITHM),
+    x: P256Coordinate,
+    y: P256Coordinate,
+  }),
+  Es384PublicJwkSchema.extend(managerKeyMetadata),
+]);
 export type ManagerJwk = z.infer<typeof ManagerJwkSchema>;
 
 /** Empty until the first login JWT is signed, which creates the key. */

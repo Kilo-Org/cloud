@@ -15,7 +15,7 @@ import {
   type EnvironmentSetupTargetSettings,
   type EnvironmentSetupVerification,
 } from '@kilocode/db/schema';
-import { and, desc, eq, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, desc, eq, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { egressDomainSchema, type EgressMode } from '@kilocode/worker-utils/egress-allowlist';
 import { randomUUID } from 'node:crypto';
@@ -1847,13 +1847,8 @@ export async function cleanupSetupRuns(db: WorkerDb, now: Date): Promise<Cleanup
     })
     .where(
       and(
-        inArray(runs.status, [
-          'starting',
-          'running',
-          'needs_input',
-          'verifying',
-          'publish_conflict',
-        ]),
+        // Keep status predicates literal so PostgreSQL can match the partial indexes.
+        sql`${runs.status} IN ('starting', 'running', 'needs_input', 'verifying', 'publish_conflict')`,
         lt(runs.updated_at, abandonedBefore)
       )
     )
@@ -1869,7 +1864,10 @@ export async function cleanupSetupRuns(db: WorkerDb, now: Date): Promise<Cleanup
       }),
     })
     .where(
-      and(inArray(runs.status, [...OPEN_SETUP_RUN_STATUSES]), isNull(runs.draft_environment_id))
+      and(
+        sql`${runs.status} IN ('starting', 'running', 'needs_input', 'verifying', 'publish_conflict', 'failed')`,
+        isNull(runs.draft_environment_id)
+      )
     );
 
   const staleDraftRows = await db
@@ -1882,8 +1880,9 @@ export async function cleanupSetupRuns(db: WorkerDb, now: Date): Promise<Cleanup
     .innerJoin(environments, eq(environments.id, runs.draft_environment_id))
     .where(
       and(
-        inArray(runs.status, ['cancelled', 'failed', 'reverted']),
+        sql`${runs.status} IN ('cancelled', 'failed', 'reverted')`,
         lt(runs.updated_at, staleDraftBefore),
+        isNotNull(runs.draft_environment_id),
         eq(environments.is_draft, true)
       )
     );
@@ -1940,7 +1939,7 @@ export async function cleanupSetupRuns(db: WorkerDb, now: Date): Promise<Cleanup
     })
     .where(
       and(
-        eq(runs.status, 'published'),
+        sql`${runs.status} = 'published'`,
         isNotNull(sql`${runs.data}->>'previous_configuration'`),
         lt(runs.completed_at, previousBefore)
       )

@@ -138,7 +138,7 @@ src/lib/security-reviews/
 - Cloudflare Worker configured in `services/security-sync/wrangler.jsonc`
 - Cron `0 */6 * * *` dispatches sync messages for enabled owner configurations to the `security-sync-jobs` queue
 - Cron `15 * * * *` runs the security notification sweep
-- Scheduled runs emit scheduled-job observability events
+- The `scheduled()` handler (dispatch and notification sweep) emits scheduled-job observability events; queue consumers do not
 
 ---
 
@@ -258,7 +258,7 @@ The Cloudflare Worker in `services/security-sync` owns the scheduled sync path:
 
 1. The `0 */6 * * *` cron selects enabled `security_scan` owner configurations (`agent_configs` with `platform = 'github'` and `is_enabled = true`)
 2. It enqueues sync messages for each owner on the `security-sync-jobs` queue
-3. Queue consumers sync each owner's repositories and record results through scheduled-job observability
+3. Queue consumers sync each owner's repositories and record results through structured logs and security command/ledger transitions
 4. The `15 * * * *` cron runs the security notification sweep
 
 ---

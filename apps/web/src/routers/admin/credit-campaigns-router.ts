@@ -15,6 +15,7 @@ import {
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { and, count, desc, eq } from 'drizzle-orm';
+import { invalidatePromoCapCache } from '@kilocode/web-shared/lib/promotionalCredits';
 import {
   CREDIT_CAMPAIGN_SLUG_FORMAT,
   credit_categoryForSlug,
@@ -281,6 +282,7 @@ export const creditCampaignsRouter = createTRPCRouter({
         }
         return { previous: existing, row: updated };
       });
+      invalidatePromoCapCache(row.credit_category);
       await recordAdminAction(ctx, {
         action: 'credit_campaign.update',
         target: null,

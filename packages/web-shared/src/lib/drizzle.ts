@@ -25,6 +25,13 @@ import { attachDatabasePool } from '@vercel/functions';
 import { parseIPv6 } from '@kilocode/web-shared/lib/cloudflare-ip';
 import { firstForwardedHop } from '@kilocode/web-shared/lib/http/forwarded-hop';
 export const { Client, Pool } = pg;
+
+declare global {
+  // Registered by promotionalCredits.ts so test database cleanup can clear its
+  // process-wide exhausted-cap cache without importing that module (which pulls
+  // server-only dependencies into every test worker).
+  var __kilocodeInvalidatePromoCapCache: (() => void) | undefined;
+}
 const { VERCEL_REGION, NODE_ENV } = process.env;
 
 // Environment validation. A missing required variable fails at module load through
@@ -969,6 +976,9 @@ export async function cleanupDbForTest({
    */
   onVacuumAttempt?: (attempt: CleanupVacuumAttempt) => void | Promise<void>;
 } = {}): Promise<void> {
+  // Clear the promo cap cache only if promotionalCredits has been loaded in
+  // this process; no import here so unrelated test files stay isolated.
+  globalThis.__kilocodeInvalidatePromoCapCache?.();
   // Use primary for test cleanup to ensure consistency
   const emptied = await primaryDb.transaction(async tx => {
     const { rows: roots } = await tx.execute<{ name: string }>(drizzleSql`

@@ -1,8 +1,12 @@
 import { describe, it, expect, jest, afterEach } from '@jest/globals';
 import {
+  GRANT_MSG_CAP_REACHED,
   GRANT_MSG_UNEXPECTED_FAILURE,
+  PROMO_CAP_CACHE_MAX_ENTRIES,
+  PROMO_CAP_CACHE_TTL_MS,
   grantCreditForCategory,
   grantCreditForCategoryConfig,
+  invalidatePromoCapCache,
   redeemSelfServicePromoCode,
   SELF_SERVICE_PROMO_REDEMPTION_DISABLED_MESSAGE,
 } from '@kilocode/web-shared/lib/promotionalCredits';
@@ -22,6 +26,7 @@ describe('grantCreditForCategory', () => {
 
   afterEach(() => {
     jest.restoreAllMocks();
+    invalidatePromoCapCache();
   });
 
   it('should refuse user redemption while the kill switch is off', async () => {
@@ -732,5 +737,389 @@ describe('grantCreditForCategory', () => {
       .from(credit_transactions)
       .where(eq(credit_transactions.credit_category, 'COUNT_QUERY_TEST'));
     expect(rows).toHaveLength(0);
+  });
+
+  it.each([0, -1])(
+    'rejects total_redemptions_allowed=%i without opening a transaction',
+    async cap => {
+      const user = await insertTestUser();
+      const category = `NON_POSITIVE_CAP_${cap}_${crypto.randomUUID()}`;
+      const transaction = jest.spyOn(db, 'transaction');
+
+      const result = await grantCreditForCategoryConfig(
+        { organization: null, user },
+        { credit_category: category, counts_as_selfservice: false },
+        { credit_category: category, amount_usd: 10, total_redemptions_allowed: cap }
+      );
+
+      expect(result.success).toBe(false);
+      expect(result.message).toContain(GRANT_MSG_CAP_REACHED);
+      expect(transaction).not.toHaveBeenCalled();
+      const rows = await db
+        .select({ id: credit_transactions.id })
+        .from(credit_transactions)
+        .where(eq(credit_transactions.credit_category, category));
+      expect(rows).toHaveLength(0);
+    }
+  );
+
+  it('rejects a non-positive cap before locking or querying a caller transaction', async () => {
+    const user = await insertTestUser();
+    const category = `NON_POSITIVE_CALLER_TX_${crypto.randomUUID()}`;
+    const execute = jest.fn(async () => {
+      throw new Error('execute should not run');
+    });
+    const select = jest.fn(() => {
+      throw new Error('select should not run');
+    });
+
+    const result = await db.transaction(async tx => {
+      const guardedTx = new Proxy(tx, {
+        get(target, prop, receiver) {
+          if (prop === 'execute') return execute;
+          if (prop === 'select') return select;
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      return grantCreditForCategoryConfig(
+        { organization: null, user },
+        {
+          credit_category: category,
+          counts_as_selfservice: false,
+          dbOrTx: guardedTx as never,
+        },
+        { credit_category: category, amount_usd: 10, total_redemptions_allowed: 0 }
+      );
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.message).toContain(GRANT_MSG_CAP_REACHED);
+    expect(execute).not.toHaveBeenCalled();
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it('uses a bounded LIMIT query when checking a capped category', async () => {
+    const user = await insertTestUser();
+    const category = `BOUNDED_CAP_${crypto.randomUUID()}`;
+    await db.insert(credit_transactions).values(
+      [1, 2].map(() => ({
+        id: crypto.randomUUID(),
+        kilo_user_id: user.id,
+        amount_microdollars: 1_000_000,
+        is_free: true,
+        credit_category: category,
+      }))
+    );
+
+    const limits: number[] = [];
+    const executedSql: string[] = [];
+    const wrapBuilder = (builder: object): object =>
+      new Proxy(builder, {
+        get(b, p, r) {
+          if (p === 'limit') {
+            const limitFn = Reflect.get(b, p, r) as (n: number) => object;
+            return (n: number) => {
+              limits.push(n);
+              return limitFn.call(b, n);
+            };
+          }
+          if (p === 'then') {
+            const toSQL = Reflect.get(b, 'toSQL', b) as (() => { sql: string }) | undefined;
+            if (typeof toSQL === 'function') executedSql.push(toSQL.call(b).sql);
+          }
+          const value = Reflect.get(b, p, r);
+          if (typeof value !== 'function') return value;
+          return (...args: unknown[]) => {
+            const next = value.apply(b, args);
+            return next &&
+              typeof next === 'object' &&
+              typeof (next as { limit?: unknown }).limit === 'function'
+              ? wrapBuilder(next)
+              : next;
+          };
+        },
+      });
+    const result = await db.transaction(async tx => {
+      const recordingTx = new Proxy(tx, {
+        get(target, prop, receiver) {
+          if (prop === 'select') {
+            return (...args: unknown[]) => {
+              const selectFn = target.select.bind(target) as unknown as (...a: unknown[]) => object;
+              return wrapBuilder(selectFn(...args));
+            };
+          }
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      return grantCreditForCategoryConfig(
+        { organization: null, user },
+        {
+          credit_category: category,
+          counts_as_selfservice: false,
+          dbOrTx: recordingTx as never,
+        },
+        { credit_category: category, amount_usd: 10, total_redemptions_allowed: 2 }
+      );
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.message).toContain(GRANT_MSG_CAP_REACHED);
+    expect(limits).toContain(2);
+    const finalSql = executedSql.join('\n');
+    expect(finalSql).toMatch(/select\s+count\(\*\)\s+from\s*\(\s*select\s+1\s+from/i);
+    expect(finalSql).toMatch(/limit\s+\$\d+/i);
+    expect(finalSql).not.toMatch(/"id"/i);
+  });
+
+  it('caches exhausted redemption caps after commit and skips the transaction', async () => {
+    const category = `EXHAUSTED_CACHE_${crypto.randomUUID()}`;
+    const promo = { credit_category: category, amount_usd: 10, total_redemptions_allowed: 1 };
+    const options = { credit_category: category, counts_as_selfservice: false };
+    const firstUser = await insertTestUser();
+    const secondUser = await insertTestUser();
+
+    const first = await grantCreditForCategoryConfig(
+      { organization: null, user: firstUser },
+      options,
+      promo
+    );
+    expect(first.success).toBe(true);
+
+    const transaction = jest.spyOn(db, 'transaction');
+    const second = await grantCreditForCategoryConfig(
+      { organization: null, user: secondUser },
+      options,
+      promo
+    );
+    expect(second.success).toBe(false);
+    expect(second.message).toContain(GRANT_MSG_CAP_REACHED);
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
+  it('bypasses a cached reached cap when total_redemptions_allowed is raised', async () => {
+    const category = `CAP_RAISED_${crypto.randomUUID()}`;
+    const options = { credit_category: category, counts_as_selfservice: false };
+    const seedUser = await insertTestUser();
+    await db.insert(credit_transactions).values({
+      id: crypto.randomUUID(),
+      kilo_user_id: seedUser.id,
+      amount_microdollars: 1_000_000,
+      is_free: true,
+      credit_category: category,
+    });
+    const capOne = { credit_category: category, amount_usd: 10, total_redemptions_allowed: 1 };
+    const capTwo = { credit_category: category, amount_usd: 10, total_redemptions_allowed: 2 };
+
+    const denied = await grantCreditForCategoryConfig(
+      { organization: null, user: await insertTestUser() },
+      options,
+      capOne
+    );
+    expect(denied.success).toBe(false);
+    expect(denied.message).toContain(GRANT_MSG_CAP_REACHED);
+
+    const cacheSpy = jest.spyOn(db, 'transaction');
+    const cachedDenied = await grantCreditForCategoryConfig(
+      { organization: null, user: await insertTestUser() },
+      options,
+      capOne
+    );
+    expect(cachedDenied.success).toBe(false);
+    expect(cacheSpy).not.toHaveBeenCalled();
+    cacheSpy.mockRestore();
+
+    const granted = await grantCreditForCategoryConfig(
+      { organization: null, user: await insertTestUser() },
+      options,
+      capTwo
+    );
+    expect(granted.success).toBe(true);
+
+    const afterRaiseSpy = jest.spyOn(db, 'transaction');
+    const deniedAgain = await grantCreditForCategoryConfig(
+      { organization: null, user: await insertTestUser() },
+      options,
+      capTwo
+    );
+    expect(deniedAgain.success).toBe(false);
+    expect(deniedAgain.message).toContain(GRANT_MSG_CAP_REACHED);
+    expect(afterRaiseSpy).not.toHaveBeenCalled();
+  });
+
+  it('expires cached exhausted caps after the TTL', async () => {
+    const category = `CACHE_TTL_${crypto.randomUUID()}`;
+    const promo = { credit_category: category, amount_usd: 10, total_redemptions_allowed: 1 };
+    const options = { credit_category: category, counts_as_selfservice: false };
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+
+    const first = await grantCreditForCategoryConfig(
+      { organization: null, user: await insertTestUser() },
+      options,
+      promo
+    );
+    expect(first.success).toBe(true);
+    now.mockReturnValue(1_000_000 + PROMO_CAP_CACHE_TTL_MS + 1);
+
+    const transaction = jest.spyOn(db, 'transaction');
+    const second = await grantCreditForCategoryConfig(
+      { organization: null, user: await insertTestUser() },
+      options,
+      promo
+    );
+    expect(second.success).toBe(false);
+    expect(second.message).toContain(GRANT_MSG_CAP_REACHED);
+    expect(transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('evicts the least-recently-used exhausted cap entry when the cache is full', async () => {
+    const prefix = `CACHE_LRU_${crypto.randomUUID()}_`;
+    const categories = Array.from(
+      { length: PROMO_CAP_CACHE_MAX_ENTRIES },
+      (_, index) => `${prefix}${index}`
+    );
+    const user = await insertTestUser();
+    const promoFor = (category: string) => ({
+      credit_category: category,
+      amount_usd: 10,
+      total_redemptions_allowed: 1,
+    });
+    const optionsFor = (category: string) => ({
+      credit_category: category,
+      counts_as_selfservice: false,
+    });
+
+    await db.insert(credit_transactions).values(
+      categories.map(category => ({
+        id: crypto.randomUUID(),
+        kilo_user_id: user.id,
+        amount_microdollars: 1_000_000,
+        is_free: true,
+        credit_category: category,
+      }))
+    );
+    for (const category of categories) {
+      const result = await grantCreditForCategoryConfig(
+        { organization: null, user },
+        optionsFor(category),
+        promoFor(category)
+      );
+      expect(result.success).toBe(false);
+    }
+
+    // Touch the oldest entry so it becomes most recently used.
+    await grantCreditForCategoryConfig(
+      { organization: null, user },
+      optionsFor(categories[0]),
+      promoFor(categories[0])
+    );
+
+    const extraCategory = `${prefix}extra`;
+    await db.insert(credit_transactions).values({
+      id: crypto.randomUUID(),
+      kilo_user_id: user.id,
+      amount_microdollars: 1_000_000,
+      is_free: true,
+      credit_category: extraCategory,
+    });
+    await grantCreditForCategoryConfig(
+      { organization: null, user },
+      optionsFor(extraCategory),
+      promoFor(extraCategory)
+    );
+
+    const transaction = jest.spyOn(db, 'transaction');
+    await grantCreditForCategoryConfig(
+      { organization: null, user },
+      optionsFor(categories[0]),
+      promoFor(categories[0])
+    );
+    expect(transaction).not.toHaveBeenCalled();
+    await grantCreditForCategoryConfig(
+      { organization: null, user },
+      optionsFor(categories[1]),
+      promoFor(categories[1])
+    );
+    expect(transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('invalidates a cached exhausted cap explicitly', async () => {
+    const category = `CACHE_INVALIDATE_${crypto.randomUUID()}`;
+    const promo = { credit_category: category, amount_usd: 10, total_redemptions_allowed: 1 };
+    const options = { credit_category: category, counts_as_selfservice: false };
+    const first = await grantCreditForCategoryConfig(
+      { organization: null, user: await insertTestUser() },
+      options,
+      promo
+    );
+    expect(first.success).toBe(true);
+
+    await db.delete(credit_transactions).where(eq(credit_transactions.credit_category, category));
+    invalidatePromoCapCache(category);
+
+    const transaction = jest.spyOn(db, 'transaction');
+    const second = await grantCreditForCategoryConfig(
+      { organization: null, user: await insertTestUser() },
+      options,
+      promo
+    );
+    expect(second.success).toBe(true);
+    expect(transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips exhausted-cap cache reads and writes for caller-supplied transactions', async () => {
+    const category = `CALLER_TX_CACHE_${crypto.randomUUID()}`;
+    const promo = { credit_category: category, amount_usd: 10, total_redemptions_allowed: 1 };
+    const options = { credit_category: category, counts_as_selfservice: false };
+    const seedUser = await insertTestUser();
+    await db.insert(credit_transactions).values({
+      id: crypto.randomUUID(),
+      kilo_user_id: seedUser.id,
+      amount_microdollars: 1_000_000,
+      is_free: true,
+      credit_category: category,
+    });
+
+    // A cap failure inside a caller-owned transaction must not populate the cache.
+    const callerDenied = await db.transaction(tx =>
+      grantCreditForCategoryConfig(
+        { organization: null, user: seedUser },
+        { ...options, dbOrTx: tx },
+        promo
+      )
+    );
+    expect(callerDenied.success).toBe(false);
+    expect(callerDenied.message).toContain(GRANT_MSG_CAP_REACHED);
+    const writeCheck = jest.spyOn(db, 'transaction');
+    await grantCreditForCategoryConfig({ organization: null, user: seedUser }, options, promo);
+    expect(writeCheck).toHaveBeenCalledTimes(1);
+    writeCheck.mockRestore();
+
+    // The owned-path call above primed the cache. A caller transaction must
+    // still query instead of taking the cache shortcut.
+    let selectCalls = 0;
+    await db.transaction(async tx => {
+      const recordingTx = new Proxy(tx, {
+        get(target, prop, receiver) {
+          if (prop === 'select') {
+            return (...args: unknown[]) => {
+              selectCalls += 1;
+              const selectFn = target.select.bind(target) as unknown as (
+                ...a: unknown[]
+              ) => unknown;
+              return selectFn(...args);
+            };
+          }
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      await grantCreditForCategoryConfig(
+        { organization: null, user: seedUser },
+        { ...options, dbOrTx: recordingTx as never },
+        promo
+      );
+    });
+    expect(selectCalls).toBeGreaterThanOrEqual(1);
   });
 });

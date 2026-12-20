@@ -308,6 +308,36 @@ describe('creditCampaigns.update', () => {
       })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
+
+  it('invalidates the promo cap cache for the updated campaign category', async () => {
+    const caller = await createSessionCallerForUser(creditManager.id);
+    const campaign = await caller.admin.creditCampaigns.create(
+      makeValidInput({ slug: 'cacheinvalidate', total_redemptions_allowed: 1 })
+    );
+
+    expect(await grantCreditCampaignBonus(nonAdmin, campaign.slug)).toEqual({ granted: true });
+    expect(await grantCreditCampaignBonus(plainAdmin, campaign.slug)).toEqual({
+      granted: false,
+      reason: 'capped',
+    });
+
+    // Remove the redemption row directly; an admin update must invalidate the
+    // cached exhausted cap so a later redemption is evaluated against the DB.
+    await db
+      .delete(credit_transactions)
+      .where(eq(credit_transactions.credit_category, campaign.credit_category));
+    await caller.admin.creditCampaigns.update({
+      id: campaign.id,
+      amount_usd: 5,
+      credit_expiry_hours: 48,
+      campaign_ends_at: null,
+      total_redemptions_allowed: 1,
+      active: true,
+      description: 'cache invalidation',
+    });
+
+    expect(await grantCreditCampaignBonus(nonAdmin, campaign.slug)).toEqual({ granted: true });
+  });
 });
 
 describe('creditCampaigns.setActive', () => {

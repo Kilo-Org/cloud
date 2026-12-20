@@ -5,7 +5,7 @@ import {
   isAnthropicUserProfileRoute,
   resolveGatewayAnthropicUserProfile,
 } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/gateway';
-import { extractPromptInfo } from '@kilocode/web-shared/lib/ai-gateway/extractPromptInfo';
+import { createRequestPromptInfoResolver } from '@kilocode/web-shared/lib/ai-gateway/extractPromptInfo';
 import { resolveRequestPricing } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing';
 import { createAutoFreePinLifecycle } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
 import { determineFallbackFeature } from '@kilocode/web-shared/lib/ai-gateway/determineFallbackFeature';
@@ -248,9 +248,14 @@ export async function handleLlmProxyRequest(
   const legacyResponse = await legacyModelResponse(requestedModelLowerCased, 'direct');
   if (legacyResponse) return legacyResponse;
 
+  const promptInfoResolver = createRequestPromptInfoResolver(requestBodyParsed);
   const feature = validateFeatureHeader(
     request.headers.get(FEATURE_HEADER) ||
-      determineFallbackFeature(requestBodyParsed, request.headers.get('user-agent'))
+      determineFallbackFeature(
+        requestBodyParsed,
+        request.headers.get('user-agent'),
+        promptInfoResolver
+      )
   );
 
   // An unauthenticated caller has no balance, allowance, or payer. Type it as
@@ -560,7 +565,7 @@ export async function handleLlmProxyRequest(
     byokProviderIds: route.userByok?.map(byok => byok.providerId) ?? null,
   });
 
-  const promptInfo = extractPromptInfo(requestBodyParsed);
+  const promptInfo = promptInfoResolver.getPromptInfo();
   const requestStartDate = new Date(requestStartedAtMs);
   const bouncerUsageFields = {
     occurredAt: requestStartDate,

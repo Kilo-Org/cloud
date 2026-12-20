@@ -29,6 +29,8 @@ import { isOpenAiModelServed, lookupOpenAiModelSupport } from './served-models';
 import { OPENAI_CHATGPT_PROVIDER_ID } from './provider-id';
 import { OPENAI_CHATGPT_API_URL, readOpenAiChatGptPartnerKey } from './upstream';
 
+export { openAiChatGptOwnerKey };
+
 /**
  * Routing for the delegated "Sign in with ChatGPT" connection. When a person
  * has an enabled connection, an eligible OpenAI model is served by api.openai.com
@@ -201,6 +203,11 @@ function reportedReason(
 function isOpenAiChatGptModel(requestedModel: string): boolean {
   const model = requestedModel.trim().toLowerCase();
   return OPENAI_MODEL_PREFIX.test(model) && !isGptOssModel(model);
+}
+
+/** Whether an already-resolved catalog model id can be served by the ChatGPT connection. */
+export function isOpenAiChatGptModelId(modelId: string): boolean {
+  return isOpenAiChatGptModel(modelId);
 }
 
 /**

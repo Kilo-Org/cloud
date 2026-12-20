@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import { byokOnlyIneligibleCandidates } from './byok-only-candidates';
 import {
+  invalidateClaudeBillingEligibilityCache,
+  invalidateOpenAiChatGptEligibilityCache,
+} from './connection-eligibility-cache';
+import {
   getModelNonTrainingProviderSlugsIndex,
   getProviderSlugsForModel,
   getProviderSlugsForModels,
@@ -295,6 +299,8 @@ beforeEach(() => {
   jest.mocked(isModelAllowedForProviderKey).mockReset().mockResolvedValue(true);
   jest.mocked(getProviderSlugsForModels).mockReset();
   jest.mocked(getProviderSlugsForModel).mockReset();
+  invalidateOpenAiChatGptEligibilityCache();
+  invalidateClaudeBillingEligibilityCache();
   memoizedKeys = undefined;
   readStoredKeys.mockReset().mockResolvedValue(stored([]));
   isNonTrialEnterprise.mockReset().mockResolvedValue(true);
@@ -426,6 +432,88 @@ describe('BYOK-only candidates with OpenRouter enabled', () => {
     await expect(byokOnlyIneligibleCandidates(personal, async () => [alias])).resolves.toEqual([
       alias,
     ]);
+  });
+
+  it('skips ChatGPT lookups when no ineligible candidate is an OpenAI model', async () => {
+    jest.mocked(getOpenAiChatGptByokModelIds).mockResolvedValue(new Set([CLAUDE]));
+    await expect(
+      byokOnlyIneligibleCandidates({ ...personal, apiKind: 'responses' }, async () => [CLAUDE])
+    ).resolves.toEqual([CLAUDE]);
+    expect(getOpenAiChatGptByokModelIds).not.toHaveBeenCalled();
+    expect(tagClaudeBillingByokModels).not.toHaveBeenCalled();
+  });
+
+  it('skips Claude lookups when no ineligible candidate is a Claude model', async () => {
+    jest
+      .mocked(tagClaudeBillingByokModels)
+      .mockImplementation(async (_owner, models) =>
+        models.map(model => ({ ...model, hasUserByokAvailable: true }))
+      );
+    await expect(
+      byokOnlyIneligibleCandidates({ ...personal, apiKind: 'messages' }, async () => [GPT])
+    ).resolves.toEqual([GPT]);
+    expect(getOpenAiChatGptByokModelIds).not.toHaveBeenCalled();
+    expect(tagClaudeBillingByokModels).not.toHaveBeenCalled();
+  });
+
+  it('classifies alias candidates by their resolved targets before connection lookups', async () => {
+    const gptAlias = '~openai/gpt-latest';
+    const claudeAlias = '~anthropic/claude-latest';
+    jest
+      .mocked(resolveOpenRouterModelAlias)
+      .mockImplementation(async id => (id === gptAlias ? GPT : id === claudeAlias ? CLAUDE : id));
+    jest
+      .mocked(getOpenAiChatGptByokModelIds)
+      .mockImplementation(async (_owner, ids) => new Set(ids));
+    jest
+      .mocked(tagClaudeBillingByokModels)
+      .mockImplementation(async (_owner, models) =>
+        models.map(model => ({ ...model, hasUserByokAvailable: true }))
+      );
+
+    await expect(
+      byokOnlyIneligibleCandidates({ ...personal, apiKind: 'responses' }, async () => [gptAlias])
+    ).resolves.toEqual([]);
+    expect(getOpenAiChatGptByokModelIds).toHaveBeenCalledWith(expect.anything(), [gptAlias]);
+
+    await expect(
+      byokOnlyIneligibleCandidates({ ...personal, apiKind: 'messages' }, async () => [claudeAlias])
+    ).resolves.toEqual([]);
+    expect(tagClaudeBillingByokModels).toHaveBeenCalledWith(expect.anything(), [
+      { id: claudeAlias, hasUserByokAvailable: false },
+    ]);
+  });
+
+  it('reuses cached ChatGPT eligibility for repeated auto-routing checks', async () => {
+    jest.mocked(getOpenAiChatGptByokModelIds).mockResolvedValue(new Set([GPT]));
+    const run = () =>
+      byokOnlyIneligibleCandidates({ ...personal, apiKind: 'responses' }, async () => [GPT]);
+
+    await expect(run()).resolves.toEqual([]);
+    await expect(run()).resolves.toEqual([]);
+    expect(getOpenAiChatGptByokModelIds).toHaveBeenCalledTimes(1);
+
+    invalidateOpenAiChatGptEligibilityCache();
+    await expect(run()).resolves.toEqual([]);
+    expect(getOpenAiChatGptByokModelIds).toHaveBeenCalledTimes(2);
+  });
+
+  it('reuses cached Claude eligibility for repeated auto-routing checks', async () => {
+    jest
+      .mocked(tagClaudeBillingByokModels)
+      .mockImplementation(async (_owner, models) =>
+        models.map(model => ({ ...model, hasUserByokAvailable: true }))
+      );
+    const run = () =>
+      byokOnlyIneligibleCandidates({ ...personal, apiKind: 'messages' }, async () => [CLAUDE]);
+
+    await expect(run()).resolves.toEqual([]);
+    await expect(run()).resolves.toEqual([]);
+    expect(tagClaudeBillingByokModels).toHaveBeenCalledTimes(1);
+
+    invalidateClaudeBillingEligibilityCache();
+    await expect(run()).resolves.toEqual([]);
+    expect(tagClaudeBillingByokModels).toHaveBeenCalledTimes(2);
   });
 });
 

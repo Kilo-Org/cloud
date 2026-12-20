@@ -36,6 +36,7 @@ import {
 } from './owner';
 import { specificRefusalCodesFor } from './refusal';
 import { classifyConnectionConnectorColumns, type ConnectionConnector } from '../connector';
+import { invalidateClaudeBillingEligibilityCache } from '../connection-eligibility-cache';
 
 export type { ClaudeBillingOwner } from './owner';
 
@@ -202,6 +203,7 @@ export async function activateClaudeBillingGrant(
     .update(claude_billing_connection_grants)
     .set({ payer_connection_id: payerConnectionId, created_by: createdBy, removed_at: null })
     .where(claudeBillingGrantOwnerWhere(owner));
+  invalidateClaudeBillingEligibilityCache();
 }
 
 /**
@@ -423,6 +425,7 @@ async function retireClaudeBillingConnection(
       last_refusal_at: null,
     })
     .where(eq(claude_billing_connections.id, connectionId));
+  invalidateClaudeBillingEligibilityCache();
 }
 
 /**
@@ -442,6 +445,7 @@ async function writePayerOwnerColumns(
       updated_at: sql`clock_timestamp()`,
     })
     .where(eq(claude_billing_connections.id, connectionId));
+  invalidateClaudeBillingEligibilityCache();
 }
 
 async function freeClaudeBillingOwnerColumns(
@@ -509,6 +513,7 @@ export async function insertClaudeBillingProfile(
     }
   }
   await activateClaudeBillingGrant(owner, row.id, createdBy, onDb);
+  invalidateClaudeBillingEligibilityCache();
   return row;
 }
 
@@ -530,7 +535,7 @@ export async function shareClaudeBillingConnection(
   createdBy: string,
   onDb: DrizzleConnection = db
 ): Promise<ClaudeBillingConnectionRow> {
-  return await withClaudeBillingPayerLock(
+  const result = await withClaudeBillingPayerLock(
     sourceOwner,
     async (tx, source) => {
       if (!source || source.connection.status !== ClaudeBillingConnectionStatus.Connected) {
@@ -615,6 +620,8 @@ export async function shareClaudeBillingConnection(
     },
     onDb
   );
+  invalidateClaudeBillingEligibilityCache();
+  return result;
 }
 
 async function deletePersonalAnthropicByokKey(
@@ -688,7 +695,7 @@ export async function removeClaudeBillingGrant(
   owner: ClaudeBillingOwner,
   onDb: DrizzleConnection = db
 ): Promise<UnreferencedClaudeBillingPayer | null> {
-  return await withClaudeBillingPayerLock(
+  const result = await withClaudeBillingPayerLock(
     owner,
     async (tx, connection) => {
       if (!connection) return null;
@@ -703,6 +710,7 @@ export async function removeClaudeBillingGrant(
         .update(claude_billing_connection_grants)
         .set({ removed_at: new Date().toISOString() })
         .where(claudeBillingGrantOwnerWhere(owner));
+      invalidateClaudeBillingEligibilityCache();
       const remaining = await selectNextActiveGrant(tx, connection.connection.id);
 
       if (!remaining) {
@@ -722,10 +730,13 @@ export async function removeClaudeBillingGrant(
         .update(claude_billing_connections)
         .set({ updated_at: sql`clock_timestamp()` })
         .where(eq(claude_billing_connections.id, connection.connection.id));
+      invalidateClaudeBillingEligibilityCache();
       return null;
     },
     onDb
   );
+  invalidateClaudeBillingEligibilityCache();
+  return result;
 }
 
 function ownerToInput(owner: ClaudeBillingOwner): ClaudeBillingOwnerInput {
@@ -1036,6 +1047,7 @@ export async function removeUserClaudeBillingGrants(
       }
     }
   });
+  invalidateClaudeBillingEligibilityCache();
 }
 
 /**
@@ -1071,6 +1083,7 @@ async function updateConnectedClaudeBillingConnection(
         extraWhere
       )
     );
+  invalidateClaudeBillingEligibilityCache();
 }
 
 /**

@@ -1,12 +1,18 @@
 import { isVirtualAutoModelId } from '@kilocode/auto-routing-contracts';
 import { kiloRoutesExhaustedFor } from './kilo-routes-exhausted';
 import { tagClaudeBillingByokModels } from './claude-billing/byok-models';
-import { claudeBillingSupportsApiKind } from './claude-billing/routing';
+import { claudeBillingSupportsApiKind, resolveClaudeBillingModel } from './claude-billing/routing';
 import {
-  catalogKeyServes,
-  chatGptCandidateIds,
-  type GatewaySettingsRouting,
-} from './gateway-settings-candidates';
+  getCachedClaudeBillingServedModelIds,
+  getCachedOpenAiChatGptByokModelIds,
+} from './connection-eligibility-cache';
+import { catalogKeyServes, type GatewaySettingsRouting } from './gateway-settings-candidates';
+import {
+  getOpenAiChatGptByokModelIds,
+  isOpenAiChatGptModelId,
+  openAiChatGptOwnerCandidates,
+  openAiChatGptOwnerKey,
+} from './openai-chatgpt/routing';
 import { autoProviderPreferences, resolveModelProviderAccess } from './model-provider-access';
 import { byokOnlyProvidersForModel } from './providers/byok-only-providers';
 import { getByokOnlyProvidersConfig } from './providers/byok-only-providers-config';
@@ -139,18 +145,58 @@ export async function byokOnlyIneligibleCandidates(
   const ineligible = ids.filter((_, index) => denied[index]);
   // Auto Free and anonymous requests never use the caller's keys or connections.
   if (!ineligible.length || !caller || !routing.loadStoredByokKeys) return ineligible;
-  const [chatGpt, claude] = await Promise.all([
-    chatGptCandidateIds(caller, routing.apiKind, ineligible),
+  const targetById = new Map(ids.map((id, index) => [id, targets[index]]));
+  const chatGptCandidates =
+    routing.apiKind === 'responses' || routing.apiKind === null
+      ? ineligible.filter(id => {
+          const target = targetById.get(id);
+          return target !== undefined && isOpenAiChatGptModelId(target);
+        })
+      : [];
+  const claudeCandidates =
     routing.apiKind === null || claudeBillingSupportsApiKind(routing.apiKind)
-      ? tagClaudeBillingByokModels(
-          organizationId
-            ? { kind: 'organization', organizationId }
-            : { kind: 'personal', kiloUserId: caller.userId },
-          ineligible.map(id => ({ id, hasUserByokAvailable: false }))
+      ? (
+          await Promise.all(
+            ineligible.map(async id => {
+              const target = targetById.get(id);
+              return target !== undefined && (await resolveClaudeBillingModel(target)) !== null
+                ? id
+                : null;
+            })
+          )
+        ).filter((id): id is string => id !== null)
+      : [];
+  const [chatGpt, claude] = await Promise.all([
+    chatGptCandidates.length > 0
+      ? Promise.all(
+          openAiChatGptOwnerCandidates(caller).map(owner =>
+            getCachedOpenAiChatGptByokModelIds(
+              openAiChatGptOwnerKey(owner),
+              chatGptCandidates,
+              () => getOpenAiChatGptByokModelIds(owner, chatGptCandidates)
+            )
+          )
+        ).then(results => new Set(results.flatMap(served => [...(served ?? [])])))
+      : new Set<string>(),
+    claudeCandidates.length > 0
+      ? getCachedClaudeBillingServedModelIds(
+          organizationId ? `org:${organizationId}` : `user:${caller.userId}`,
+          claudeCandidates,
+          async () => {
+            const candidates: { id: string; hasUserByokAvailable?: boolean }[] =
+              claudeCandidates.map(id => ({ id, hasUserByokAvailable: false }));
+            const tagged = await tagClaudeBillingByokModels(
+              organizationId
+                ? { kind: 'organization', organizationId }
+                : { kind: 'personal', kiloUserId: caller.userId },
+              candidates
+            );
+            return new Set(
+              tagged.filter(model => model.hasUserByokAvailable === true).map(model => model.id)
+            );
+          }
         )
-      : null,
+      : Promise.resolve(new Set<string>()),
   ]);
-  return ineligible.filter(
-    (id, index) => !chatGpt.includes(id) && !claude?.[index].hasUserByokAvailable
-  );
+  return ineligible.filter(id => !chatGpt.has(id) && !claude.has(id));
 }

@@ -74,12 +74,17 @@ function answers(overrides: Partial<RoutingUsageHourlyFixture>) {
   });
 }
 
-type ReadOptions = { as?: TestUser; start?: string | null; rows?: UsageRows };
+type ReadOptions = {
+  as?: TestUser;
+  start?: string | null;
+  rows?: UsageRows;
+  includeOrganizationIds?: string[];
+};
 
 /** The answer rows of a read, scoped and filtered as `queryUsage` scopes it. */
 async function readAnswerRows(
   filters: Record<string, unknown> = {},
-  { as = user, start = WINDOW.start, rows }: ReadOptions = {}
+  { as = user, start = WINDOW.start, rows, includeOrganizationIds }: ReadOptions = {}
 ) {
   const parsed = UsageAnalyticsFiltersSchema.parse({
     startDate: WINDOW.start,
@@ -87,8 +92,8 @@ async function readAnswerRows(
     granularity: 'day',
     ...filters,
   });
-  const ids = await resolveNumericIds(db, scopeIdsToResolve(parsed, as.id));
-  const scope = scopeConditions(parsed, as.id, ids);
+  const ids = await resolveNumericIds(db, scopeIdsToResolve(parsed, as.id, includeOrganizationIds));
+  const scope = scopeConditions(parsed, as.id, ids, includeOrganizationIds);
   if (!scope) throw new Error('empty scope');
   const conditions = (mode: UsageReadMode) => [...scope, ...dimensionConditions(parsed, mode)];
   const source = savingsRowSource(start)(
@@ -197,17 +202,20 @@ describe('savingsRowSource', () => {
       autoAnswerCount: 1,
       autoAnswerCost: 8,
     });
-    const costs = async (filters: Record<string, unknown>, as = user) =>
-      (await readAnswers(filters, { as })).map(row => row[4]);
+    const costs = async (
+      filters: Record<string, unknown>,
+      as = user,
+      includeOrganizationIds?: string[]
+    ) => (await readAnswers(filters, { as, includeOrganizationIds })).map(row => row[4]);
 
     expect(await costs({})).toEqual([1]);
-    expect(await costs({ personalScope: 'include-orgs' })).toEqual([1, 2]);
+    expect(await costs({ personalScope: 'include-orgs' }, user, [orgA.id])).toEqual([1, 2]);
     const orgWide = { organizationId: orgA.id, viewAs: 'org-wide' };
     expect(await costs(orgWide)).toEqual([2, 4]);
     expect(await costs({ organizationId: orgA.id })).toEqual([2]);
     expect(await costs({ ...orgWide, autoModels: [EFFICIENT] })).toEqual([2]);
     expect(await costs({ organizationIds: [orgA.id, orgB.id] })).toEqual([2, 4, 8]);
-    expect(await costs({ personalScope: 'include-orgs' }, other)).toEqual([4, 8]);
+    expect(await costs({ personalScope: 'include-orgs' }, other, [orgB.id])).toEqual([8]);
   });
 
   test('applies the read scope on every rollup segment', async () => {

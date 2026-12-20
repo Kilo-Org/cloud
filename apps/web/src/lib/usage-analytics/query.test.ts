@@ -1,12 +1,18 @@
 import { describe, expect, test } from '@jest/globals';
+import { sql } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
 import {
   planRollupSegments,
   rollupReadCoverage,
+  scopeConditions,
+  scopeIdsToResolve,
   splitAtBuiltEnd,
+  type NumericIds,
   type RollupSegment,
 } from '@/lib/usage-analytics/query';
 import { USAGE_HOURLY_START } from '@/lib/usage-hourly-rollup';
+import { UsageAnalyticsFiltersSchema } from '@/routers/usage-analytics-schemas';
 
 const HOUR_MS = 60 * 60 * 1000;
 const NOW_MS = Date.parse('2026-12-15T12:30:00.000Z');
@@ -169,5 +175,48 @@ describe('planRollupSegments', () => {
     const window = { start: '2026-11-10T00:00:00.000Z', end: '2026-11-10T00:00:00.000Z' };
 
     expect(planRollupSegments(window, new Set(['2026-11-10']))).toEqual([]);
+  });
+});
+
+describe('scopeConditions include-orgs', () => {
+  const dialect = new PgDialect();
+  const ids: NumericIds = {
+    users: new Map([['user-1', 7]]),
+    organizations: new Map([
+      ['org-a', 11],
+      ['org-b', 12],
+    ]),
+  };
+  const filters = UsageAnalyticsFiltersSchema.parse({
+    startDate: '2026-11-10T00:00:00.000Z',
+    endDate: '2026-11-11T00:00:00.000Z',
+    granularity: 'day',
+    personalScope: 'include-orgs',
+  });
+
+  function scopeSql(includeOrganizationIds?: readonly string[]) {
+    const conditions = scopeConditions(filters, 'user-1', ids, includeOrganizationIds);
+    if (!conditions) throw new Error('Expected scope conditions');
+    return dialect.sqlToQuery(sql.join(conditions, sql` AND `));
+  }
+
+  test('resolves and filters the included organizations', () => {
+    expect(scopeIdsToResolve(filters, 'user-1', ['org-a', 'org-a'])).toEqual({
+      userIds: ['user-1'],
+      organizationIds: ['org-a'],
+    });
+
+    const query = scopeSql(['org-a']);
+    expect(query.sql).toContain('u.organization_numeric_id IS NULL');
+    expect(query.sql).toContain('u.organization_numeric_id = ANY');
+    expect(query.params).toContainEqual([11]);
+  });
+
+  test('fails closed to personal usage when the included organizations are empty or unknown', () => {
+    for (const includeOrganizationIds of [undefined, [], ['unknown-org']] as const) {
+      const query = scopeSql(includeOrganizationIds);
+      expect(query.sql).toContain('u.organization_numeric_id IS NULL');
+      expect(query.sql).not.toContain('u.organization_numeric_id = ANY');
+    }
   });
 });

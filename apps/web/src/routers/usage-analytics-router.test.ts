@@ -22,6 +22,7 @@ import {
   recordUsageHours,
   type UsageHourlyFixture,
 } from '@/tests/helpers/usage-hourly.helper';
+import type * as OrganizationSsoPolicyModule from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   BreakdownInputSchema,
   CostSourceSchema,
@@ -33,6 +34,25 @@ import {
   UsageAnalyticsFiltersSchema,
   usageAnalyticsRouter,
 } from './usage-analytics-router';
+
+type ResolveOrganizationSsoPolicies =
+  typeof OrganizationSsoPolicyModule.resolveEffectiveOrganizationSsoPolicies;
+const mockResolveEffectiveOrganizationSsoPolicies = jest.fn<
+  ReturnType<ResolveOrganizationSsoPolicies>,
+  Parameters<ResolveOrganizationSsoPolicies>
+>();
+
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => {
+  const actual = jest.requireActual<typeof OrganizationSsoPolicyModule>(
+    '@kilocode/web-shared/lib/organizations/organization-sso-policy'
+  );
+  return {
+    ...actual,
+    resolveEffectiveOrganizationSsoPolicies: (
+      ...args: Parameters<ResolveOrganizationSsoPolicies>
+    ) => mockResolveEffectiveOrganizationSsoPolicies(...args),
+  };
+});
 
 const createCaller = createCallerFactory(usageAnalyticsRouter);
 
@@ -93,6 +113,12 @@ beforeEach(async () => {
   jest.spyOn(console, 'log').mockImplementation(() => undefined);
   jest.spyOn(Date, 'now').mockReturnValue(Date.parse(NOW));
   clearUsageCoverageCacheForTest();
+  mockResolveEffectiveOrganizationSsoPolicies.mockReset();
+  mockResolveEffectiveOrganizationSsoPolicies.mockImplementation(
+    jest.requireActual<typeof OrganizationSsoPolicyModule>(
+      '@kilocode/web-shared/lib/organizations/organization-sso-policy'
+    ).resolveEffectiveOrganizationSsoPolicies
+  );
   await recordUsageHours(BUILT_FROM, BUILT_UNTIL);
   user = await insertTestUser();
   other = await insertTestUser();
@@ -1065,6 +1091,76 @@ describe('scopes', () => {
 
   test('include-orgs reads all of the caller usage', async () => {
     await expect(summaryRequests({ personalScope: 'include-orgs' })).resolves.toBe(135);
+  });
+
+  test('include-orgs omits usage of a revoked organization membership', async () => {
+    await db.execute(
+      sql`DELETE FROM organization_memberships WHERE organization_id = ${orgB.id} AND kilo_user_id = ${user.id}`
+    );
+
+    await expect(summaryRequests({ personalScope: 'include-orgs' })).resolves.toBe(131);
+  });
+
+  test('include-orgs omits usage of a soft-deleted organization', async () => {
+    await db.update(organizations).set({ deleted_at: NOW }).where(eq(organizations.id, orgB.id));
+
+    await expect(summaryRequests({ personalScope: 'include-orgs' })).resolves.toBe(131);
+  });
+
+  test('include-orgs omits an SSO-required organization the credential does not satisfy', async () => {
+    await db.insert(organization_sso_domains).values({
+      organization_id: orgB.id,
+      domain: `personal-scope-sso-${crypto.randomUUID()}.example.test`,
+    });
+    try {
+      await expect(summaryRequests({ personalScope: 'include-orgs' })).resolves.toBe(131);
+      await expect(
+        createCaller({
+          user,
+          browserSso: { ssoOrganizationId: orgA.id },
+        }).getSummary({ ...baseInput, personalScope: 'include-orgs' })
+      ).resolves.toMatchObject({ requestCount: 131 });
+      await expect(
+        createCaller({
+          user,
+          browserSso: { ssoOrganizationId: orgB.id },
+        }).getSummary({ ...baseInput, personalScope: 'include-orgs' })
+      ).resolves.toMatchObject({ requestCount: 135 });
+      await expect(
+        utsCallerFor(user, { utsInteractiveSso: { amr: undefined } }).getSummary({
+          ...baseInput,
+          personalScope: 'include-orgs',
+        })
+      ).resolves.toMatchObject({ requestCount: 131 });
+      await expect(
+        utsCallerFor(user, { utsInteractiveSso: { amr: ['sso'] } }).getSummary({
+          ...baseInput,
+          personalScope: 'include-orgs',
+        })
+      ).resolves.toMatchObject({ requestCount: 135 });
+    } finally {
+      await db
+        .delete(organization_sso_domains)
+        .where(eq(organization_sso_domains.organization_id, orgB.id));
+    }
+  });
+
+  test('include-orgs reads only personal usage for a personal-only credential', async () => {
+    const personalOnly = createCaller({ user, utsPersonalScopeOnly: true as const });
+
+    await expect(
+      personalOnly.getSummary({ ...baseInput, personalScope: 'include-orgs' })
+    ).resolves.toMatchObject({ requestCount: 1 });
+  });
+
+  test('include-orgs fails closed when the SSO policy lookup fails', async () => {
+    mockResolveEffectiveOrganizationSsoPolicies.mockRejectedValueOnce(
+      new Error('policy lookup failed')
+    );
+
+    await expect(summaryRequests({ personalScope: 'include-orgs' })).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
   });
 
   test('an organization in self view reads only the caller usage in it', async () => {

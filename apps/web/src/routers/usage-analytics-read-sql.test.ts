@@ -317,7 +317,12 @@ async function insertTestUserWithNumericId(user: typeof OWNER): Promise<TestUser
 /** Replaces the generated organization ids, the only ids that differ between runs. */
 function stable(statement: Statement): Statement {
   const replace = (value: unknown): unknown => {
-    if (Array.isArray(value)) return value.map(replace);
+    if (Array.isArray(value)) {
+      const mapped = value.map(replace);
+      return mapped.every(item => item === '<organization>' || item === '<sales-demo-organization>')
+        ? mapped.sort()
+        : mapped;
+    }
     if (value === ids.organizationId) return '<organization>';
     if (value === ids.demoId) return '<sales-demo-organization>';
     return value;

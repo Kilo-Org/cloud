@@ -8,6 +8,19 @@ import {
   ensureOrganizationAccess,
   ensureOrganizationsAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  callerRoleFields,
+  selectCallerRoleRows,
+} from '@kilocode/web-shared/lib/organizations/effective-membership';
+import {
+  admitsSsoPolicy,
+  browserSsoProof,
+  interactiveSsoProof,
+  NO_SSO_PROOF,
+  resolveEffectiveOrganizationSsoPolicies,
+  type EffectiveOrganizationSsoPolicy,
+  type SsoProof,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { getPostgresErrorCode } from '@/lib/db-errors';
 import { timedUsageQuery } from '@/lib/usage-query';
 import { getUsageCoverage, type UsageCoverage } from '@/lib/usage-analytics/coverage';
@@ -41,6 +54,61 @@ import type { UsageAnalyticsFilters } from '@/routers/usage-analytics-schemas';
 /** True when the filters target one or more organizations (vs personal usage). */
 export function isOrgScope(filters: UsageAnalyticsFilters): boolean {
   return Boolean(filters.organizationId) || (filters.organizationIds?.length ?? 0) > 0;
+}
+
+/** True when the filters read the caller's personal usage plus its organizations' usage. */
+function isPersonalIncludeOrgs(filters: UsageAnalyticsFilters): boolean {
+  return !isOrgScope(filters) && filters.personalScope === 'include-orgs';
+}
+
+function ssoProofForUsageAnalytics(ctx: TRPCContext): SsoProof {
+  if (ctx.userBearerFamily === 'uts') {
+    if (ctx.utsInteractiveSso === undefined) return NO_SSO_PROOF;
+    return interactiveSsoProof({
+      amr: ctx.utsInteractiveSso.amr,
+      tokenOrganizationId: ctx.signedOrganizationId,
+      workosOrganizationId: ctx.utsInteractiveSso.ssoOrganizationId,
+    });
+  }
+  if (ctx.browserSso !== undefined) {
+    return browserSsoProof({
+      kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
+      workosOrganizationId: ctx.browserSso.workosOrganizationId,
+    });
+  }
+  return NO_SSO_PROOF;
+}
+
+/**
+ * The live organizations whose usage a personal `include-orgs` read may return:
+ * the caller's effective memberships (direct or inherited) whose SSO policy
+ * admits the credential. A personal-only credential gets none, and a policy
+ * lookup failure fails closed instead of exposing organization-attributed usage.
+ */
+async function resolveIncludeOrganizationIds(
+  ctx: TRPCContext,
+  filters: UsageAnalyticsFilters
+): Promise<string[] | undefined> {
+  if (!isPersonalIncludeOrgs(filters)) return undefined;
+  if (ctx.utsPersonalScopeOnly === true) return [];
+  const rows = await selectCallerRoleRows(ctx.user.id, () => sql`true`, callerRoleFields);
+  const organizationIds = [...new Set(rows.map(row => row.organizationId))].sort();
+  if (organizationIds.length === 0) return [];
+  const canonicalIds = organizationIds.map(id => id.toLowerCase());
+  let policies: Map<string, EffectiveOrganizationSsoPolicy>;
+  try {
+    policies = await resolveEffectiveOrganizationSsoPolicies(canonicalIds);
+  } catch {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Organization SSO policy is unavailable',
+    });
+  }
+  const proof = ssoProofForUsageAnalytics(ctx);
+  return organizationIds.filter(id => {
+    const policy = policies.get(id.toLowerCase());
+    return policy !== undefined && admitsSsoPolicy(policy, proof);
+  });
 }
 
 export async function ensureScopeAccess(
@@ -212,7 +280,12 @@ function partialHistoryMessage(filters: UsageAnalyticsFilters, coverage: UsageCo
  * organizations.
  */
 export type UsagePlan =
-  | { mode: 'rollup'; window: HourWindow; builtEnd: string }
+  | {
+      mode: 'rollup';
+      window: HourWindow;
+      builtEnd: string;
+      includeOrganizationIds?: string[];
+    }
   | { mode: 'live'; window: HourWindow; organizationIds: string[] };
 
 /**
@@ -235,9 +308,12 @@ export async function authorizeAndPlan(
   route: string
 ): Promise<UsagePlan | null> {
   const organizationIds = scopeOrganizationIds(filters);
-  const salesDemo = await alongsideAccess(
+  const [salesDemo, includeOrganizationIds] = await alongsideAccess(
     ensureScopeAccess(ctx, filters),
-    organizationIds ? isSalesDemoScope(organizationIds) : false
+    Promise.all([
+      organizationIds ? isSalesDemoScope(organizationIds) : Promise.resolve(false),
+      resolveIncludeOrganizationIds(ctx, filters),
+    ] as const)
   );
   if (organizationIds && salesDemo) {
     const window = resolveHourWindow(filters, liveUsageCoverage(Date.now()));
@@ -271,7 +347,7 @@ export async function authorizeAndPlan(
     }
   }
   const window = resolveHourWindow(filters, coverage);
-  return window && { mode: 'rollup', window, builtEnd };
+  return window && { mode: 'rollup', window, builtEnd, includeOrganizationIds };
 }
 
 /**
@@ -356,8 +432,13 @@ export async function queryUsage(
       snapshot: true,
     },
     async (tx, { timeoutMs }) => {
-      const ids = await resolveNumericIds(tx, scopeIdsToResolve(filters, ctx.user.id));
-      const scope = scopeConditions(filters, ctx.user.id, ids);
+      const includeOrganizationIds =
+        plan.mode === 'rollup' ? plan.includeOrganizationIds : undefined;
+      const ids = await resolveNumericIds(
+        tx,
+        scopeIdsToResolve(filters, ctx.user.id, includeOrganizationIds)
+      );
+      const scope = scopeConditions(filters, ctx.user.id, ids, includeOrganizationIds);
       if (!scope) return [];
       const conditions = (mode: UsageReadMode) => [...scope, ...dimensionConditions(filters, mode)];
       const rows = await planRows(tx, filters, groupsByHour, plan, ctx.user.id);

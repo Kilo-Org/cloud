@@ -3,6 +3,7 @@ import { eq, inArray } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   organizations,
+  spend_alert_settings,
   user_notification_preferences,
   user_push_tokens,
 } from '@kilocode/db/schema';
@@ -271,6 +272,24 @@ describe('spendAlertRouter', () => {
       .from(user_notification_preferences)
       .where(eq(user_notification_preferences.user_id, billingManager.id));
     expect(preferences).toEqual([]);
+  });
+
+  it('canonicalizes organization UUID casing across save and get', async () => {
+    const caller = await createCallerForUser(billingManager.id);
+
+    await caller.spendAlerts.save({
+      organizationId: organization.id.toUpperCase(),
+      enabled: false,
+      rules: VALID_RULES,
+    });
+    const fetched = await caller.spendAlerts.get({ organizationId: organization.id.toUpperCase() });
+    expect(fetched).toMatchObject({ scope: 'organization', enabled: false, canManage: true });
+
+    const rows = await db
+      .select({ scopeKey: spend_alert_settings.scope_key })
+      .from(spend_alert_settings)
+      .where(eq(spend_alert_settings.organization_id, organization.id));
+    expect(rows).toEqual([{ scopeKey: `org:${organization.id}` }]);
   });
 
   it('preserves a viewer’s notification opt-out when saving push rules', async () => {

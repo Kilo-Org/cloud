@@ -70,6 +70,15 @@ describe('spend alert scope keys', () => {
     expect(parseSpendAlertScopeKey('user:')).toBeNull();
     expect(parseSpendAlertScopeKey('')).toBeNull();
   });
+
+  it('canonicalizes valid organization UUIDs to lowercase', () => {
+    expect(organizationScopeKey('3F2504E0-4F89-11D3-9A0C-0305E82C3301')).toBe(
+      'org:3f2504e0-4f89-11d3-9a0c-0305e82c3301'
+    );
+    expect(personalScopeKey('3F2504E0-4F89-11D3-9A0C-0305E82C3301')).toBe(
+      'user:3F2504E0-4F89-11D3-9A0C-0305E82C3301'
+    );
+  });
 });
 
 describe('spend alert push derivation', () => {
@@ -450,6 +459,41 @@ describe('saveSpendAlertSettings', () => {
     const stored = await readSpendAlertSettings(db, scope);
     expect(stored.rules.filter(rule => rule.kind === 'threshold')).toHaveLength(1);
     expect(stored.rules.filter(rule => rule.kind === 'anomaly')).toHaveLength(1);
+  });
+
+  it('deduplicates organization settings saved with mixed-case UUIDs', async () => {
+    const user = await insertTestUser();
+    const organization = await createOrganization('Spend alert mixed-case org', user.id);
+    const rules = [
+      ruleConfig({ kind: 'threshold', thresholdMicrodollars: 2_000_000, windowHours: 24 }),
+      ruleConfig({ kind: 'anomaly', multiplierBasisPoints: 150 }),
+    ];
+    try {
+      await saveSpendAlertSettings(
+        db,
+        { type: 'organization', organizationId: organization.id.toUpperCase() },
+        { enabled: true, rules }
+      );
+      await saveSpendAlertSettings(
+        db,
+        { type: 'organization', organizationId: organization.id },
+        { enabled: false, rules }
+      );
+
+      const rows = await db
+        .select({ scopeKey: spend_alert_settings.scope_key })
+        .from(spend_alert_settings)
+        .where(eq(spend_alert_settings.organization_id, organization.id));
+      expect(rows).toEqual([{ scopeKey: organizationScopeKey(organization.id) }]);
+
+      const stored = await readSpendAlertSettings(db, {
+        type: 'organization',
+        organizationId: organization.id.toUpperCase(),
+      });
+      expect(stored.enabled).toBe(false);
+    } finally {
+      await db.delete(organizations).where(eq(organizations.id, organization.id));
+    }
   });
 });
 

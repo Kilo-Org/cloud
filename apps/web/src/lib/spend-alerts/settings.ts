@@ -11,7 +11,12 @@ import {
 } from '@kilocode/db/schema';
 import { ORGANIZATION_SPEND_ALERT_RECIPIENT_ROLES } from '@kilocode/app-shared/organizations';
 import type { DrizzleTransaction, db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
-import { spendAlertScopeKey, type SpendAlertScope } from './scope';
+import {
+  canonicalOrganizationId,
+  isOrganizationId,
+  spendAlertScopeKey,
+  type SpendAlertScope,
+} from './scope';
 import { readSpendTotals } from './spend';
 
 /**
@@ -33,6 +38,7 @@ export {
   organizationScopeKey,
   spendAlertScopeKey,
   parseSpendAlertScopeKey,
+  canonicalOrganizationId,
   type SpendAlertScope,
 } from './scope';
 
@@ -249,7 +255,8 @@ export async function writeSpendAlertSettings(
       .values({
         scope_key: scopeKey,
         kilo_user_id: scope.type === 'personal' ? scope.userId : null,
-        organization_id: scope.type === 'organization' ? scope.organizationId : null,
+        organization_id:
+          scope.type === 'organization' ? canonicalOrganizationId(scope.organizationId) : null,
         enabled: input.enabled,
       })
       .onConflictDoUpdate({
@@ -340,19 +347,6 @@ export async function authorizedBillingContacts(
   return contacts.get(organizationId) ?? { userIds: [], emails: [] };
 }
 
-const ORGANIZATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/**
- * Postgres returns `uuid` columns in canonical lowercase. Normalize valid UUID
- * inputs to the same casing for map keys and lookups, so an uppercase scope id
- * does not miss rows the database returned in lowercase.
- */
-export function canonicalOrganizationId(organizationId: string): string {
-  return ORGANIZATION_ID_PATTERN.test(organizationId)
-    ? organizationId.toLowerCase()
-    : organizationId;
-}
-
 /**
  * Resolves {@link authorizedBillingContacts} for a batch of organization ids in
  * one query. The result is keyed by canonical organization id (valid UUIDs
@@ -374,9 +368,7 @@ export async function authorizedBillingContactsForOrganizations(
     contactsByOrganizationId.set(canonicalId, { userIds: [], emails: [] });
   }
 
-  const validOrganizationIds = [...organizationIdSet].filter(organizationId =>
-    ORGANIZATION_ID_PATTERN.test(organizationId)
-  );
+  const validOrganizationIds = [...organizationIdSet].filter(isOrganizationId);
   if (validOrganizationIds.length === 0) return contactsByOrganizationId;
 
   const recipientUserIds = database

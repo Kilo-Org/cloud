@@ -388,6 +388,164 @@ describe('impact advocate', () => {
     });
   });
 
+  it('sends register participant requests with sanitized payloads and logs before serialization', async () => {
+    process.env.IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID = '52766';
+    process.env.IMPACT_ADVOCATE_TENANT_ALIAS = 'tenant-alias';
+    process.env.IMPACT_ADVOCATE_AUTH_TOKEN = 'secret';
+    process.env.IMPACT_ADVOCATE_ACCOUNT_SID = 'impact-account-sid';
+    process.env.IMPACT_ADVOCATE_KILO_PASS_WIDGET_ID = 'p/52766/w/referrerWidget';
+    process.env.IMPACT_ADVOCATE_DEBUG_LOGGING = 'true';
+    const events: string[] = [];
+    const logSpy = jest.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+      events.push(`log:${typeof args[1] === 'string' ? args[1] : ''}`);
+    });
+    const fetchMock = jest
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response('{"ok":true}', { status: 201 }));
+    global.fetch = fetchMock;
+
+    const { sendImpactAdvocateRegisterParticipantPayload } = await import('@/lib/impact/advocate');
+    const payload = {
+      id: 'referee@example.com',
+      accountId: 'referee@example.com',
+      email: 'referee@example.com',
+      cookies: 'opaque-cookie-value',
+      locale: 'en-US',
+      programId: '51699',
+      customFields: {
+        toJSON: () => {
+          events.push('stringify');
+          return {};
+        },
+      },
+    } as unknown as Parameters<typeof sendImpactAdvocateRegisterParticipantPayload>[0];
+    const result = await sendImpactAdvocateRegisterParticipantPayload(payload);
+
+    expect(result).toEqual({ ok: true, statusCode: 201, responseBody: '{"ok":true}' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      'https://app.referralsaasquatch.com/api/v1/tenant-alias/open/account/referee%40example.com/user/referee%40example.com'
+    );
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({
+      method: 'PUT',
+      headers: {
+        Authorization: 'Basic ' + Buffer.from('impact-account-sid:secret').toString('base64'),
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        id: 'referee@example.com',
+        accountId: 'referee@example.com',
+        email: 'referee@example.com',
+        cookies: 'opaque-cookie-value',
+        locale: 'en_US',
+        customFields: {},
+      }),
+    });
+    const requestLogIndex = events.findIndex(event =>
+      event.includes('[impact-advocate] sending register participant request')
+    );
+    expect(requestLogIndex).toBeGreaterThanOrEqual(0);
+    expect(events.indexOf('stringify')).toBeGreaterThan(requestLogIndex);
+    const loggedData = JSON.stringify(logSpy.mock.calls);
+    expect(loggedData).not.toContain('referee@example.com');
+    expect(loggedData).not.toContain('opaque-cookie-value');
+    expect(loggedData).not.toContain('impact-account-sid');
+  });
+
+  it('classifies unconfigured, HTTP, and network failures through the shared dispatch pipeline', async () => {
+    process.env.IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID = '';
+    process.env.IMPACT_ADVOCATE_TENANT_ALIAS = '';
+    process.env.IMPACT_ADVOCATE_AUTH_TOKEN = '';
+    process.env.IMPACT_ADVOCATE_ACCOUNT_SID = '';
+    process.env.IMPACT_ADVOCATE_KILO_PASS_WIDGET_ID = '';
+    const fetchMock = jest.fn<typeof fetch>();
+    global.fetch = fetchMock;
+
+    const {
+      sendImpactAdvocateRegisterParticipantPayload,
+      sendImpactAdvocateRewardLookupPayload,
+      sendImpactAdvocateRewardRedemptionPayload,
+    } = await import('@/lib/impact/advocate');
+
+    await expect(
+      sendImpactAdvocateRewardLookupPayload({ accountId: 'user@example.com' })
+    ).resolves.toEqual({
+      ok: false,
+      failureKind: 'http_4xx',
+      error: 'Impact Advocate is unconfigured',
+    });
+    await expect(
+      sendImpactAdvocateRegisterParticipantPayload({
+        id: 'referee@example.com',
+        accountId: 'referee@example.com',
+        email: 'referee@example.com',
+        cookies: 'opaque-cookie-value',
+      })
+    ).resolves.toEqual({
+      ok: false,
+      failureKind: 'http_4xx',
+      error: 'Impact Advocate is unconfigured',
+    });
+    await expect(
+      sendImpactAdvocateRewardRedemptionPayload({
+        rewardId: 'reward-123',
+        amount: 1,
+        unit: 'MONTH',
+      })
+    ).resolves.toEqual({
+      ok: false,
+      failureKind: 'http_4xx',
+      error: 'Impact Advocate is unconfigured',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    process.env.IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID = '52766';
+    process.env.IMPACT_ADVOCATE_KILO_PASS_WIDGET_ID = 'p/52766/w/referrerWidget';
+    process.env.IMPACT_ADVOCATE_TENANT_ALIAS = 'tenant-alias';
+    process.env.IMPACT_ADVOCATE_AUTH_TOKEN = 'secret';
+    process.env.IMPACT_ADVOCATE_ACCOUNT_SID = 'impact-account-sid';
+    jest.resetModules();
+    const configured = await import('@/lib/impact/advocate');
+    fetchMock
+      .mockResolvedValueOnce(new Response('server error', { status: 500 }))
+      .mockResolvedValueOnce(new Response('not found', { status: 404 }))
+      .mockRejectedValueOnce(new Error('socket hang up'));
+
+    await expect(
+      configured.sendImpactAdvocateRewardLookupPayload({ accountId: 'user@example.com' })
+    ).resolves.toEqual({
+      ok: false,
+      failureKind: 'http_5xx',
+      statusCode: 500,
+      responseBody: 'server error',
+    });
+    await expect(
+      configured.sendImpactAdvocateRewardRedemptionPayload({
+        rewardId: 'reward-123',
+        amount: 1,
+        unit: 'MONTH',
+      })
+    ).resolves.toEqual({
+      ok: false,
+      failureKind: 'http_4xx',
+      statusCode: 404,
+      responseBody: 'not found',
+    });
+    await expect(
+      configured.sendImpactAdvocateRegisterParticipantPayload({
+        id: 'referee@example.com',
+        accountId: 'referee@example.com',
+        email: 'referee@example.com',
+        cookies: 'opaque-cookie-value',
+      })
+    ).resolves.toEqual({
+      ok: false,
+      failureKind: 'network',
+      error: 'socket hang up',
+    });
+  });
+
   it('strips legacy programId and normalises locale at send time', async () => {
     const { sanitizeRegisterParticipantPayloadForWire } = await import('@/lib/impact/advocate');
 

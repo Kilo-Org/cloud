@@ -83,7 +83,13 @@ describe('shared tool part detail contract', () => {
         partId: 'prt_1',
         callId: 'call_1',
       })
-    ).toMatchObject({ messageId: 'msg_1', partId: 'prt_1', callId: 'call_1' });
+    ).toMatchObject({
+      sessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+      kiloSessionId: 'ses_12345678901234567890123456',
+      messageId: 'msg_1',
+      partId: 'prt_1',
+      callId: 'call_1',
+    });
   });
 
   test('accepts canonical v1 and v2 wire results', () => {

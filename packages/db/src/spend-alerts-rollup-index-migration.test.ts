@@ -10,6 +10,11 @@
  *    duplicated `0255_*` prefixes; the table is already dropped by
  *    0255_drop_repository_customizations.sql, so replaying the drop fails.
  *
+ * The follow-up retirement migration must stay a no-op until the release that
+ * stopped querying `spend_alert_hourly` and its covering index is promoted:
+ * `deploy-production.yml` applies migrations before promotion, while the
+ * serving release still depends on both objects.
+ *
  * Like `migration-journal.test.ts` this reads generated files only, so it
  * needs no database and runs in the DB-less `workspace-tests` matrix. It
  * locates the migration by tag rather than journal position — the pattern
@@ -44,18 +49,14 @@ function readRollupMigration(tag = INDEX_MIGRATION_TAG): { tag: string; sql: str
 }
 
 describe('spend-alert rollup covering index migration', () => {
-  it('retires the covering index outside the transaction without blocking usage writes', () => {
+  it('defers retiring spend_alert_hourly and its covering index until after promotion', () => {
     const { sql } = readRollupMigration('retire_spend_alert_hourly');
-    const statements = sql.split('--> statement-breakpoint').map(statement => statement.trim());
-    const drop = statements.indexOf(`DROP INDEX CONCURRENTLY IF EXISTS "${INDEX_NAME}";`);
-    const begin = statements.indexOf('BEGIN;');
-    expect(statements[0]).toBe('COMMIT;');
-    expect(drop).toBeGreaterThan(0);
-    expect(begin).toBeGreaterThan(drop);
-    // A failed table drop must roll back with the journal write. Do not remove
-    // unexpected dependent objects, or disable row security separately.
-    expect(statements.indexOf('DROP TABLE IF EXISTS "spend_alert_hourly";')).toBeGreaterThan(begin);
-    expect(sql).not.toMatch(/CASCADE|ALTER TABLE|DROP INDEX (?!CONCURRENTLY)/i);
+    // Comments may explain the deferral; the executable SQL must be a no-op.
+    const executable = sql.replace(/--.*$/gm, '').trim();
+    expect(executable).toBe('SELECT 1;');
+    expect(executable).not.toMatch(
+      /DROP TABLE|DROP INDEX|ALTER TABLE|lock_timeout|\bCOMMIT\b|\bBEGIN\b/i
+    );
   });
 
   it('builds the covering index concurrently over the scanned columns in order', () => {

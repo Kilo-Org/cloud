@@ -21,7 +21,11 @@ import { factoryProviderCallUnsettled } from './factory-allocation-evidence.js';
 import type { Platform } from './platform.js';
 import type { StoredProviderPin } from './provider-adapters.js';
 import { defaultPin, readProviderPin } from './provider-pin.js';
-import { readWorkspaceSpec, requiresExactWorkspaceStop } from './workspace-spec.js';
+import {
+  readWorkspaceSpec,
+  requiresExactWorkspaceStop,
+  WORKSPACE_HARNESS_KILO2,
+} from './workspace-spec.js';
 import type { WorkspaceStopState } from './workspace-stop.js';
 
 const RUNTIME_HARNESS_KEY = 'runtime_harness';
@@ -113,8 +117,14 @@ export function createProviderRuntime(
       use(stored);
       return stored;
     },
-    /** The runtime harness the sandbox's first allocation fixed, if one did. */
+    /**
+     * The runtime harness the sandbox's workspace fixes, else the one its first allocation fixed.
+     * The workspace spec wins because a sandbox_v1 workspace must never fall back to Kilo v1.
+     */
     async harness(): Promise<RuntimeHarness | undefined> {
+      if (readWorkspaceSpec(db)?.harness === WORKSPACE_HARNESS_KILO2) {
+        return WORKSPACE_HARNESS_KILO2;
+      }
       return z
         .enum(RUNTIME_HARNESSES)
         .optional()

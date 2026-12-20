@@ -7,6 +7,7 @@ import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
 import migrations from './drizzle/migrations.js';
 import type { StoredProviderPin } from './provider-adapters.js';
 import { createProviderRuntime } from './provider-runtime.js';
+import { adoptWorkspaceSpec } from './workspace-spec.js';
 
 const SANDBOX_ID = 'ses-abcdef';
 
@@ -27,7 +28,12 @@ function adapter(id: string): ProviderAdapter {
 async function fixture() {
   const sqlite = new DatabaseSync(':memory:');
   onTestFinished(() => sqlite.close());
+  const kv = new Map<string, unknown>();
   const storage = {
+    get: async (key: string) => kv.get(key),
+    put: async (key: string, value: unknown) => {
+      kv.set(key, value);
+    },
     sql: {
       exec(query: string, ...params: SQLInputValue[]) {
         const statement = sqlite.prepare(query);
@@ -69,7 +75,7 @@ async function fixture() {
       timers: () => CONTROL_PLANE_TIMERS.sandbox,
       idleTimeoutMs: () => 60_000,
     });
-  return { sqlite, runtime, storedPin };
+  return { db, sqlite, runtime, storedPin, kv };
 }
 
 describe('provider runtime state', () => {
@@ -192,5 +198,43 @@ describe('provider runtime state', () => {
     expect(provider.adapter()).toBe(defaultAdapter);
     expect(provider.adapter()).toBe(defaultAdapter);
     expect(builds).toBe(1);
+  });
+
+  it('prefers the workspace spec harness over a stale stored runtime harness', async () => {
+    const f = await fixture();
+    f.kv.set('runtime_harness', 'kilo');
+    adoptWorkspaceSpec(f.db, {
+      workspaceId: 'wrk-1',
+      contract: 'sandbox_v1',
+      origin: null,
+      spec: {
+        mode: 'blank',
+        directory: '/workspace',
+        owner: { userId: 'user-1', orgId: null },
+        provider: 'kilo-managed',
+        providerBinding: null,
+        allocation: SANDBOX_ID,
+        payer: { type: 'user', id: 'user-1' },
+        placement: {},
+        repositories: [],
+        environment: null,
+        environmentSetupCommandCount: 0,
+        environmentId: null,
+        profileId: null,
+        label: null,
+        idleTimeoutMs: null,
+      },
+    });
+    const provider = f.runtime(next => adapter(next.provider));
+
+    await expect(provider.harness()).resolves.toBe('kilo2');
+  });
+
+  it('falls back to the stored runtime harness when the workspace spec has no pin', async () => {
+    const f = await fixture();
+    f.kv.set('runtime_harness', 'kilo');
+    const provider = f.runtime(next => adapter(next.provider));
+
+    await expect(provider.harness()).resolves.toBe('kilo');
   });
 });

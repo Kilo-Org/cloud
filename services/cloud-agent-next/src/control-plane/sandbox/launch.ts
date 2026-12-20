@@ -409,7 +409,7 @@ export async function runCreate(
         sandboxKind: pin.sandboxKind,
         sandboxId: platform.sandboxId,
       };
-      const harness = await runtimeHarness(platform, db, owners, pin.provider, cohort);
+      const harness = await runtimeHarness(platform, owners, pin.provider, cohort);
       const credential = generateSandboxCredential();
       const selection = selectStartup(platform.env(), pin.provider, cohort, harness);
       const createDeadline =
@@ -1085,14 +1085,10 @@ async function resumePreparationAfterStop(platform: Platform, owners: LaunchOwne
  */
 async function runtimeHarness(
   platform: Platform,
-  db: LaunchDatabase,
   owners: LaunchOwners,
   provider: AgentSandboxProvider,
   cohort: StartupCohortContext
 ): Promise<RuntimeHarness> {
-  // The workspace spec pins the harness. A sandbox_v1 workspace must never fall
-  // back to Kilo v1 because it has no chat yet.
-  if (readWorkspaceSpec(db)?.harness === 'kilo2') return 'kilo2';
   const stored = await owners.provider.harness();
   if (stored !== undefined) return stored;
   return (await owners.wrapper.expected()) === undefined

@@ -9,6 +9,7 @@ const mockFetchGitHubInstallationDetails = jest.fn();
 const mockReadGitHubChangedPaths = jest.fn();
 const mockRecheckGitHub = jest.fn();
 const mockResolveGitHub = jest.fn();
+const mockCreateGitHubThreadResolutionClient = jest.fn();
 const mockReadGitLabChangedPaths = jest.fn();
 const mockRecheckGitLab = jest.fn();
 const mockResolveGitLab = jest.fn();
@@ -62,6 +63,8 @@ jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
 }));
 
 jest.mock('@/lib/provider-review/github-thread-resolution', () => ({
+  createGitHubThreadResolutionClient: (...args: unknown[]) =>
+    mockCreateGitHubThreadResolutionClient(...args),
   readGitHubChangedPaths: (...args: unknown[]) => mockReadGitHubChangedPaths(...args),
   recheckGitHubCandidate: (...args: unknown[]) => mockRecheckGitHub(...args),
   resolveGitHubThread: (...args: unknown[]) => mockResolveGitHub(...args),
@@ -182,6 +185,7 @@ beforeEach(() => {
   mockFetchGitHubInstallationDetails.mockResolvedValue({
     permissions: { pull_requests: 'write' },
   });
+  mockCreateGitHubThreadResolutionClient.mockResolvedValue({ shared: true });
   mockReadGitHubChangedPaths.mockResolvedValue(new Set(['src/a.ts']));
   mockRecheckGitHub.mockResolvedValue({
     ok: true,
@@ -338,6 +342,7 @@ describe('resolveConfirmedReviewThreads', () => {
     );
     expect(mockRecheckGitHub).not.toHaveBeenCalled();
     expect(mockResolveGitHub).not.toHaveBeenCalled();
+    expect(mockCreateGitHubThreadResolutionClient).not.toHaveBeenCalled();
     expect(mockLog).toHaveBeenCalledWith(
       'code_review_thread_resolution_candidate_rejected',
       expect.objectContaining({ reason: 'not_in_binding' })
@@ -438,6 +443,36 @@ describe('resolveConfirmedReviewThreads', () => {
     expect(mockLog).toHaveBeenCalledWith(
       'code_review_thread_resolution_candidate_rejected',
       expect.objectContaining({ reason: 'duplicate_candidate' })
+    );
+  });
+
+  it('reuses one GitHub client for the candidate write and ambiguous reread', async () => {
+    const sharedClient = { shared: true };
+    mockCreateGitHubThreadResolutionClient.mockResolvedValue(sharedClient);
+    mockResolveGitHub.mockRejectedValueOnce(new Error('socket hang up'));
+
+    await resolveConfirmedReviewThreads(params());
+
+    expect(mockCreateGitHubThreadResolutionClient).toHaveBeenCalledTimes(1);
+    expect(mockCreateGitHubThreadResolutionClient).toHaveBeenCalledWith({
+      installationId: 'inst-1',
+      appType: 'standard',
+      repositoryId: 123,
+    });
+    expect(mockReadGitHubChangedPaths).toHaveBeenCalledWith(
+      expect.objectContaining({ client: sharedClient })
+    );
+    expect(mockRecheckGitHub).toHaveBeenCalledTimes(2);
+    expect(mockRecheckGitHub).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ client: sharedClient })
+    );
+    expect(mockRecheckGitHub).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ client: sharedClient })
+    );
+    expect(mockResolveGitHub).toHaveBeenCalledWith(
+      expect.objectContaining({ client: sharedClient })
     );
   });
 

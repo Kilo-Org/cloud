@@ -24,11 +24,16 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
+import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
 import { useTRPC } from '@/lib/trpc/utils';
+
+const MAX_OPT_IN_DURATION_DAYS = 30;
+const MAX_OPT_IN_DURATION_MS = MAX_OPT_IN_DURATION_DAYS * 24 * 60 * 60 * 1000;
 
 export default function RequestLoggingOptInsContent() {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
+  const { canExportApiRequestLogs, isPermissionResolved, isError, refetch } = useAdminPermissions();
   const listOptions = trpc.admin.requestLoggingOptIns.list.queryOptions();
   const { data: optIns, isLoading } = useQuery(listOptions);
   const [targetType, setTargetType] = useState<'account' | 'organization'>('account');
@@ -45,8 +50,25 @@ export default function RequestLoggingOptInsContent() {
     optIns?.filter(entry => !entry.expires_at || new Date(entry.expires_at).getTime() > now)
       .length ?? 0;
   const isAtLimit = activeOptInCount >= 10;
+  const startsAtTime = startsAt === '' ? null : Date.parse(startsAt);
+  const expiresAtTime = expiresAt === '' ? null : Date.parse(expiresAt);
+  const expiryError =
+    expiresAt === ''
+      ? 'Choose an end date.'
+      : expiresAtTime === null || Number.isNaN(expiresAtTime)
+        ? 'Enter a valid end date.'
+        : expiresAtTime <= now
+          ? 'End date must be in the future.'
+          : expiresAtTime > now + MAX_OPT_IN_DURATION_MS
+            ? `End date must be within ${MAX_OPT_IN_DURATION_DAYS} days.`
+            : null;
+  const isExpiryInvalid = expiryError !== null;
   const isStartAfterEnd =
-    startsAt !== '' && expiresAt !== '' && new Date(startsAt) >= new Date(expiresAt);
+    startsAtTime !== null &&
+    expiresAtTime !== null &&
+    !Number.isNaN(startsAtTime) &&
+    !Number.isNaN(expiresAtTime) &&
+    startsAtTime >= expiresAtTime;
 
   const invalidateList = () => queryClient.invalidateQueries({ queryKey: listOptions.queryKey });
   const createMutation = useMutation(
@@ -80,7 +102,7 @@ export default function RequestLoggingOptInsContent() {
 
   function handleCreate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (isLoading || isAtLimit || isStartAfterEnd || createMutation.isPending) {
+    if (isLoading || isAtLimit || isExpiryInvalid || isStartAfterEnd || createMutation.isPending) {
       return;
     }
     createMutation.mutate({
@@ -89,7 +111,7 @@ export default function RequestLoggingOptInsContent() {
       reason,
       errors_only: scope === 'errors_only',
       starts_at: startsAt ? new Date(startsAt).toISOString() : undefined,
-      expires_at: expiresAt ? new Date(expiresAt).toISOString() : undefined,
+      expires_at: new Date(expiresAt).toISOString(),
     });
   }
 
@@ -103,6 +125,50 @@ export default function RequestLoggingOptInsContent() {
     if (value === 'all' || value === 'errors_only') {
       setScope(value);
     }
+  }
+
+  if (isError) {
+    return (
+      <Card className="w-full max-w-xl">
+        <CardHeader>
+          <CardTitle>Could not check API request log export access</CardTitle>
+          <CardDescription>The permission check request failed.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Button
+            variant="outline"
+            onClick={() => {
+              void refetch();
+            }}
+          >
+            Retry
+          </Button>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (!isPermissionResolved) {
+    return (
+      <Card className="w-full max-w-xl">
+        <CardContent className="text-muted-foreground py-8 text-center text-sm">
+          Checking API request log export access...
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (!canExportApiRequestLogs) {
+    return (
+      <Card className="w-full max-w-xl">
+        <CardHeader>
+          <CardTitle>API request log export access required</CardTitle>
+          <CardDescription>
+            Ask a superadmin to grant API request log exporter permission on the Admins page.
+          </CardDescription>
+        </CardHeader>
+      </Card>
+    );
   }
 
   return (
@@ -188,16 +254,23 @@ export default function RequestLoggingOptInsContent() {
               </p>
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="expires-at">End date (optional, local time)</Label>
+              <Label htmlFor="expires-at">End date (required, local time)</Label>
               <Input
                 id="expires-at"
                 type="datetime-local"
                 value={expiresAt}
                 onChange={event => setExpiresAt(event.target.value)}
                 aria-describedby="expires-at-help"
+                aria-invalid={isExpiryInvalid}
               />
-              <p id="expires-at-help" className="text-muted-foreground text-sm">
-                Leave blank for no expiration.
+              <p
+                id="expires-at-help"
+                className={
+                  isExpiryInvalid ? 'text-destructive text-sm' : 'text-muted-foreground text-sm'
+                }
+              >
+                {expiryError ??
+                  `Logs stop automatically. Maximum ${MAX_OPT_IN_DURATION_DAYS} days.`}
               </p>
             </div>
             <Button
@@ -205,6 +278,7 @@ export default function RequestLoggingOptInsContent() {
               disabled={
                 isLoading ||
                 isAtLimit ||
+                isExpiryInvalid ||
                 isStartAfterEnd ||
                 createMutation.isPending ||
                 !targetId.trim() ||

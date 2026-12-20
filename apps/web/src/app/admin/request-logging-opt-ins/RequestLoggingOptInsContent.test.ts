@@ -17,6 +17,16 @@ const mockOptIns = Array.from({ length: 10 }, (_, index) => ({
   expires_at: index === 0 ? new Date(startTime + 5_000).toISOString() : null,
 }));
 
+let mockCanExportApiRequestLogs = true;
+
+jest.mock('@/app/admin/useAdminPermissions', () => ({
+  useAdminPermissions: () => ({
+    canExportApiRequestLogs: mockCanExportApiRequestLogs,
+    isPermissionResolved: true,
+    isError: false,
+    refetch: jest.fn(),
+  }),
+}));
 jest.mock('@tanstack/react-query', () => ({
   useQuery: () => ({ data: mockOptIns, isLoading: false }),
   useQueryClient: () => ({ invalidateQueries: jest.fn() }),
@@ -53,6 +63,7 @@ describe('RequestLoggingOptInsContent expiry', () => {
   let Content: typeof RequestLoggingOptInsContentComponent;
 
   beforeEach(async () => {
+    mockCanExportApiRequestLogs = true;
     jest.useFakeTimers({ now: startTime });
     const requireFromNext = createRequire(require.resolve('next/package.json'));
     const { window, document } = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
@@ -102,14 +113,17 @@ describe('RequestLoggingOptInsContent expiry', () => {
   it('releases capacity after expiration without user interaction or a query update', () => {
     const targetId = container.querySelector<HTMLInputElement>('#target-id');
     const reason = container.querySelector<HTMLTextAreaElement>('#reason');
+    const expiresAt = container.querySelector<HTMLInputElement>('#expires-at');
     const submit = container.querySelector<HTMLButtonElement>('button[type="submit"]');
-    if (!targetId || !reason || !submit) throw new Error('Opt-in form missing');
+    if (!targetId || !reason || !expiresAt || !submit) throw new Error('Opt-in form missing');
     targetId.type = 'text';
+    expiresAt.type = 'text';
 
     act(() => {
       for (const [input, value] of [
         [targetId, 'new-account'],
         [reason, 'Investigate request failures'],
+        [expiresAt, '2026-11-03T12:00'],
       ] as const) {
         const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')?.set;
         if (!setter) throw new Error('Input value setter missing');
@@ -167,6 +181,60 @@ describe('RequestLoggingOptInsContent expiry', () => {
     expect(container.querySelector('#starts-at-help')?.textContent).toBe(
       'Leave blank to start immediately.'
     );
+  });
+
+  it('requires a future end date within 30 days', () => {
+    act(() => jest.advanceTimersByTime(10_000));
+    const targetId = container.querySelector<HTMLInputElement>('#target-id');
+    const reason = container.querySelector<HTMLTextAreaElement>('#reason');
+    const expiresAt = container.querySelector<HTMLInputElement>('#expires-at');
+    const submit = container.querySelector<HTMLButtonElement>('button[type="submit"]');
+    if (!targetId || !reason || !expiresAt || !submit) throw new Error('Opt-in form missing');
+    const setValue = (input: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')?.set;
+      if (!setter) throw new Error('Input value setter missing');
+      setter.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    for (const input of [targetId, expiresAt]) input.type = 'text';
+
+    act(() => {
+      setValue(targetId, 'new-account');
+      setValue(reason, 'Investigate request failures');
+    });
+
+    expect(submit.disabled).toBe(true);
+    expect(container.querySelector('#expires-at-help')?.textContent).toBe('Choose an end date.');
+
+    act(() => setValue(expiresAt, '2026-11-01T12:00'));
+    expect(submit.disabled).toBe(true);
+    expect(container.querySelector('#expires-at-help')?.textContent).toBe(
+      'End date must be in the future.'
+    );
+
+    act(() => setValue(expiresAt, '2026-12-05T12:00'));
+    expect(submit.disabled).toBe(true);
+    expect(container.querySelector('#expires-at-help')?.textContent).toBe(
+      'End date must be within 30 days.'
+    );
+
+    act(() => setValue(expiresAt, '2026-11-03T12:00'));
+    expect(submit.disabled).toBe(false);
+    expect(container.querySelector('#expires-at-help')?.textContent).toBe(
+      'Logs stop automatically. Maximum 30 days.'
+    );
+  });
+
+  it('requires API request log exporter permission', () => {
+    mockCanExportApiRequestLogs = false;
+    try {
+      act(() => root.render(createElement(Content)));
+
+      expect(container.textContent).toContain('API request log export access required');
+      expect(container.querySelector('#target-id')).toBeNull();
+    } finally {
+      mockCanExportApiRequestLogs = true;
+    }
   });
 
   it('shows when each opt-in starts', () => {

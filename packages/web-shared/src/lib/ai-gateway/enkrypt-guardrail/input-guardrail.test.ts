@@ -491,6 +491,23 @@ describe('startEnkryptInputGuardrail', () => {
     );
   });
 
+  it('reads the Enkrypt API key once for the blocking and log-only scans', async () => {
+    const readKey = jest.fn(async () => 'test-enkrypt-key');
+    installServerSecretRead(readKey);
+    mockedScanRequest.mockResolvedValue({
+      verdict: { action: 'allow' },
+      report: scanReport,
+      usageRecords: [],
+    });
+
+    const guardrail = startEnkryptInputGuardrail(Promise.resolve(mixedScan), signal);
+    await guardrail.awaitVerdict();
+    await runAfterTasks();
+
+    expect(mockedScanRequest).toHaveBeenCalledTimes(2);
+    expect(readKey).toHaveBeenCalledTimes(1);
+  });
+
   it('shares one 60-second deadline between every call of the blocking and log-only scans', async () => {
     const timeout = jest.spyOn(AbortSignal, 'timeout');
     mockedScanRequest.mockImplementation(async resolved => ({

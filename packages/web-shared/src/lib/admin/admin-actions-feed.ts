@@ -242,7 +242,7 @@ export async function sendAdminActionsFeed(payload: AdminActionsFeedPayload): Pr
   if (!webhookUrl.trim()) return;
   try {
     await sendAdminSlackNotification(adminActionsFeedMessage(payload), {
-      webhookName: ADMIN_ACTIONS_FEED_WEBHOOK_SECRET,
+      webhookUrl,
     });
   } catch (error) {
     reportFeedFailure(error);

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { ai_gateway_metadata_cache } from '@kilocode/db/schema';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import {
   isOpenAiModelServed,
@@ -35,6 +36,21 @@ describe('isOpenAiModelServed', () => {
     else process.env.OPENAI_CHATGPT_API_KEY = originalApiKey;
     resetServedModelIdsCache();
     jest.restoreAllMocks();
+  });
+
+  it('uses a supplied partner key without reading the secret store', async () => {
+    const read = jest.fn(async () => 'env-key');
+    installServerSecretRead(read);
+    try {
+      await db.insert(ai_gateway_metadata_cache).values({
+        url: openAiServedModelsMetadataSource.url,
+        data: { object: 'list', data: [{ id: 'gpt-5.6-luna' }] },
+      });
+      await expect(lookupOpenAiModelSupport('gpt-5.6-luna', 'resolved-key')).resolves.toBe(true);
+    } finally {
+      delete globalThis.__kilocodeServerSecretRead;
+    }
+    expect(read).not.toHaveBeenCalled();
   });
 
   it('asks the delegated upstream for its model list', async () => {

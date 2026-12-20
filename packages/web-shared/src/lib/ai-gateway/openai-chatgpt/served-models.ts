@@ -101,13 +101,21 @@ export const openAiServedModelsMetadataSource: MetadataSource<Set<string>> = {
   parse: parseServedModelIds,
 };
 
-async function fetchServedModelIds(): Promise<Set<string> | null> {
+async function fetchServedModelIds(partnerKey: string): Promise<Set<string> | null> {
   const stored = await readStoredMetadata(openAiServedModelsMetadataSource, readDb);
   if (stored) return stored;
 
   try {
+    // Use the key the caller already resolved instead of reading the secret
+    // store again for the live fetch headers.
+    const source: MetadataSource<Set<string>> = {
+      ...openAiServedModelsMetadataSource,
+      headers: () => ({
+        authorization: providerApiKeyHeaderValue(partnerKey, 'bearer'),
+      }),
+    };
     return (
-      await fetchMetadata(openAiServedModelsMetadataSource, {
+      await fetchMetadata(source, {
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       })
     ).data;
@@ -129,18 +137,28 @@ async function fetchServedModelIds(): Promise<Set<string> | null> {
  * `REQUEST_TIMEOUT_MS` only when no usable row exists; the metadata cache is the
  * only request path.
  */
-export async function isOpenAiModelServed(modelId: string): Promise<boolean> {
-  return (await lookupOpenAiModelSupport(modelId)) ?? true;
+export async function isOpenAiModelServed(
+  modelId: string,
+  partnerKey?: string | null
+): Promise<boolean> {
+  return (await lookupOpenAiModelSupport(modelId, partnerKey)) ?? true;
 }
 
-/** Null means the list is unavailable. A billing decision must distinguish that from a match. */
-export async function lookupOpenAiModelSupport(modelId: string): Promise<boolean | null> {
-  if ((await readOpenAiChatGptPartnerKey()) === null) return null;
+/**
+ * Null means the list is unavailable. A billing decision must distinguish that from a match.
+ * Pass an already-resolved `partnerKey` to avoid reading the partner secret again.
+ */
+export async function lookupOpenAiModelSupport(
+  modelId: string,
+  partnerKey?: string | null
+): Promise<boolean | null> {
+  const key = partnerKey === undefined ? await readOpenAiChatGptPartnerKey() : partnerKey;
+  if (key === null) return null;
 
   if (!cachedModelIds || Date.now() >= cacheExpiresAt) {
     if (Date.now() < failureExpiresAt) return null;
 
-    inFlight ??= fetchServedModelIds()
+    inFlight ??= fetchServedModelIds(key)
       .then(ids => {
         if (ids) {
           cachedModelIds = ids;

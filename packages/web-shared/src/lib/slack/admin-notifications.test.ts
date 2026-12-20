@@ -53,6 +53,25 @@ describe('sendAdminSlackNotification', () => {
     );
   });
 
+  it('posts to a pre-resolved webhook URL without reading the secret store', async () => {
+    const fetchSpy = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValue(new Response('ok', { status: 200 }));
+    const read = jest.fn(async () => WEBHOOK_URL);
+    installServerSecretRead(read);
+
+    await sendAdminSlackNotification(
+      { text: 'Test' },
+      { webhookUrl: 'https://hooks.slack.com/services/resolved/url' }
+    );
+
+    expect(read).not.toHaveBeenCalled();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'https://hooks.slack.com/services/resolved/url',
+      expect.anything()
+    );
+  });
+
   it('does not access the legacy webhook URL when selected by STS', async () => {
     const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(new Response('ok'));
     const readEnv = jest.fn(() => WEBHOOK_URL);

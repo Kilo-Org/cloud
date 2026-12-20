@@ -231,6 +231,19 @@ describe('sendAdminActionsFeed', () => {
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
+  test('reads the feed webhook secret once per post', async () => {
+    const read = jest.fn(async (_name: string, _envValue: string) => WEBHOOK_URL);
+    installServerSecretRead(read);
+    try {
+      await sendAdminActionsFeed(adminActionsFeedPayload(input()));
+    } finally {
+      const globalWithReader = globalThis as { __kilocodeServerSecretRead?: unknown };
+      delete globalWithReader.__kilocodeServerSecretRead;
+    }
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+    expect(read.mock.calls.map(([name]) => name)).toEqual([ADMIN_ACTIONS_FEED_WEBHOOK_SECRET]);
+  });
+
   test('is a silent no-op when the selected secret is not provisioned', async () => {
     installServerSecretRead(async () => {
       throw new Error('missing');

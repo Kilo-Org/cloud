@@ -188,10 +188,12 @@ export async function PrefetchedBitbucketIntegrationDetails({
   error?: string;
 }) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const deadlineAt = Date.now() + BITBUCKET_STATUS_PREFETCH_TIMEOUT_MS;
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     const prefetch = (async () => {
       const ctx = await createTRPCContext();
+      if (Date.now() >= deadlineAt) return;
       const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
       await queryClient.query(
         trpc.organizations.bitbucket.getStatus.queryOptions({ organizationId })

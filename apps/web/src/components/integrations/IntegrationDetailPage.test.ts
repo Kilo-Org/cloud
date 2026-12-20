@@ -133,4 +133,30 @@ describe('PrefetchedBitbucketIntegrationDetails', () => {
       jest.useRealTimers();
     }
   });
+
+  it('skips the status query when context creation outlives the deadline', async () => {
+    jest.useFakeTimers();
+    mockCreateTRPCContext.mockImplementationOnce(
+      () =>
+        new Promise<unknown>(resolve => {
+          setTimeout(() => resolve({ user: { id: 'user-1' } }), 1600);
+        })
+    );
+    try {
+      const PrefetchedBitbucketIntegrationDetails = await loadHelper();
+      const pending = PrefetchedBitbucketIntegrationDetails({ organizationId: 'org-1' });
+
+      await jest.advanceTimersByTimeAsync(1500);
+      const node = await pending;
+      await jest.advanceTimersByTimeAsync(100);
+      await Promise.resolve();
+
+      expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
+      expect(mockGetBitbucketStatus).not.toHaveBeenCalled();
+      expect(hydratedQueryData(node, STATUS_QUERY_KEY)).toBeUndefined();
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

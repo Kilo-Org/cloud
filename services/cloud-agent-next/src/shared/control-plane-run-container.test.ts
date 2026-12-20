@@ -1,3 +1,4 @@
+import { RUNTIME_HARNESSES as CANONICAL_RUNTIME_HARNESSES } from '@kilocode/session-ingest-contracts';
 import { CloudAgentRunContainerSchema } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import { describe, expect, it } from 'vitest';
 import * as z from 'zod';
@@ -5,6 +6,7 @@ import {
   CONTROL_PLANE_RUN_CONTAINER_PROVIDERS,
   controlPlaneRunContainerSchema,
 } from './control-plane-protocol.js';
+import { RUNTIME_HARNESSES } from './control-plane-runtime-contract.js';
 
 /** The run-container fields the Session DO accepted before sandbox size tiers. */
 const previousRunContainerSchema = z
@@ -19,7 +21,7 @@ const previousRunContainerSchema = z
     snapshotId: z.string().min(1).max(128).optional(),
     runtimeBuildId: z.string().min(1).max(128).optional(),
     startSource: z.enum(['image', 'snapshot']).optional(),
-    runtimeHarness: z.enum(['kilo', 'kilo2']).optional(),
+    runtimeHarness: z.enum(RUNTIME_HARNESSES).optional(),
   })
   .strict();
 
@@ -46,6 +48,19 @@ describe('controlPlaneRunContainerSchema', () => {
     expect(CONTROL_PLANE_RUN_CONTAINER_PROVIDERS).toEqual(
       CloudAgentRunContainerSchema.shape.provider.options
     );
+  });
+
+  it('mirrors the canonical runtime harness set', () => {
+    expect(RUNTIME_HARNESSES).toEqual(CANONICAL_RUNTIME_HARNESSES);
+    for (const runtimeHarness of RUNTIME_HARNESSES) {
+      expect(
+        CloudAgentRunContainerSchema.safeParse({ ...validContainer, runtimeHarness }).success
+      ).toBe(true);
+    }
+    expect(
+      CloudAgentRunContainerSchema.safeParse({ ...validContainer, runtimeHarness: 'unknown' })
+        .success
+    ).toBe(false);
   });
 
   it('accepts a container that worker-utils accepts', () => {

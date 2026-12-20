@@ -148,7 +148,9 @@ export class DeviceAuthorityPrefetchMissing extends Error {
   constructor(
     readonly accountId: string,
     readonly orgId: string | null,
-    readonly requireSsoAuthority: boolean
+    readonly requireSsoAuthority: boolean,
+    /** The rolled-back transaction's start time, so a retry keeps its time snapshot. */
+    readonly readAt?: string
   ) {
     super('the device grant authority was not prefetched');
   }
@@ -158,7 +160,8 @@ export async function exchangeDeviceCode(
   tx: UtsDb,
   input: DeviceExchangeInput,
   authority: OrgAuthorityAnswer | null,
-  personal: PersonalGrantSso = noPersonalGrantSso
+  personal: PersonalGrantSso = noPersonalGrantSso,
+  readAt?: string
 ): Promise<DeviceExchangeResult> {
   const { environment, deviceCodeHash, clientId, firstParty, refreshTokenHash } = input;
   requireInputs(environment, deviceCodeHash, clientId, refreshTokenHash);
@@ -208,6 +211,7 @@ export async function exchangeDeviceCode(
     early: boolean;
     proofSpent: boolean;
     updated: boolean;
+    readAt: string;
   }>(sql`
     WITH current_row AS (
       SELECT
@@ -251,12 +255,14 @@ export async function exchangeDeviceCode(
       c.live,
       c.early,
       c.proof_spent AS "proofSpent",
-      exists (select 1 from polled) AS "updated"
+      exists (select 1 from polled) AS "updated",
+      now()::text AS "readAt"
     FROM current_row c
   `);
   const initial = initialRows[0];
   if (!initial || initial.clientId !== clientId)
     return { outcome: 'invalid_grant', feedEntries: [] };
+  const attemptAt = readAt ?? initial.readAt;
   const initialRetry = initial.status === 'consumed';
   let proofRejected = false;
   let heldSubject: string | null = null;
@@ -390,7 +396,8 @@ export async function exchangeDeviceCode(
       stored.accountId,
       retry,
       authority,
-      personal
+      personal,
+      attemptAt
     );
   }
   const { clientClass, device, grantId, proof } = firstParty;
@@ -450,7 +457,8 @@ export async function exchangeDeviceCode(
   if (orgId !== null) {
     // The approval committed after the authority pre-read: roll back and resolve it again, so an
     // organization-bound code is never redeemed as a personal grant.
-    if (authority === null) throw new DeviceAuthorityPrefetchMissing(accountId, orgId, false);
+    if (authority === null)
+      throw new DeviceAuthorityPrefetchMissing(accountId, orgId, false, attemptAt);
     const granted = await grantAuthority(tx, accountId, authority);
     if (!granted.active) return { outcome: 'invalid_grant', feedEntries: [] };
     orgRole = granted.role;
@@ -476,7 +484,7 @@ export async function exchangeDeviceCode(
     ((stored.selectedSsoConnection !== null && personal.sessionSso === null) ||
       personal.bindingMissing === true)
   )
-    throw new DeviceAuthorityPrefetchMissing(accountId, null, false);
+    throw new DeviceAuthorityPrefetchMissing(accountId, null, false, attemptAt);
   // A personal device code has no organization authority to re-check, so its selected proof
   // and the account's primary-email domain are checked here instead, before the code is
   // consumed or any grant is inserted (src/grants/personal-sso.ts).
@@ -595,7 +603,8 @@ async function exchangeThirdPartyDeviceCode(
   accountId: string | null,
   reused: boolean,
   authority: OrgAuthorityAnswer | null,
-  personal: PersonalGrantSso = noPersonalGrantSso
+  personal: PersonalGrantSso = noPersonalGrantSso,
+  attemptAt?: string
 ): Promise<DeviceExchangeResult> {
   const { environment, clientId, refreshTokenHash } = input;
   if (reused) {
@@ -651,8 +660,12 @@ async function exchangeThirdPartyDeviceCode(
         eq(familyTable.status, 'active'),
         gt(familyTable.expiresAt, sql`clock_timestamp()`),
         eq(thirdPartyClients.status, 'active'),
-        // A live metadata admission does not expire while redemption waits for quota.
-        gt(thirdPartyClients.cacheExpiresAt, now),
+        // A live metadata admission does not expire while redemption waits for quota, including
+        // when the missing authority forced a retry in a fresh transaction.
+        gt(
+          thirdPartyClients.cacheExpiresAt,
+          attemptAt === undefined ? now : sql`${attemptAt}::timestamptz`
+        ),
         declaresDeviceGrant,
         eq(thirdPartyConsents.status, 'active')
       )
@@ -671,7 +684,8 @@ async function exchangeThirdPartyDeviceCode(
     throw new DeviceAuthorityPrefetchMissing(
       accountId,
       orgId,
-      family.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)
+      family.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE),
+      attemptAt
     );
   }
   if (family.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)) {
@@ -719,7 +733,7 @@ async function exchangeThirdPartyDeviceCode(
     ((family.connection !== null && personal.sessionSso === null) ||
       personal.bindingMissing === true)
   )
-    throw new DeviceAuthorityPrefetchMissing(accountId, null, false);
+    throw new DeviceAuthorityPrefetchMissing(accountId, null, false, attemptAt);
   // A personal third-party family has no organization authority to re-check, so its stored
   // proof and the account's primary-email domain are checked here instead, before the code
   // is consumed or any refresh token is created (src/grants/personal-sso.ts).

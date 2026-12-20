@@ -536,6 +536,12 @@ export type SignInPorts = {
   freshSso?: SsoAuthority | null;
   freshOrgs?: OrgsDirectory | null;
   personalDomainSsoMode?: PersonalDomainSsoMode;
+  /**
+   * Whether one store instance remembers its session authority lookups for the duration of a
+   * single request. `signInAccess` enables it by default; direct long-lived store instances must
+   * opt in because they outlive a request.
+   */
+  sessionSsoMemo?: boolean;
 };
 
 /**
@@ -553,7 +559,9 @@ export function signInAccess(
     session === undefined
       ? work => withIdentityStore(connectionString, context, work)
       : session.access;
-  return work => run(store => work(identityStoreSignIn(store, sso, ports)));
+  const requestPorts =
+    ports.sessionSsoMemo === undefined ? { ...ports, sessionSsoMemo: true } : ports;
+  return work => run(store => work(identityStoreSignIn(store, sso, requestPorts)));
 }
 
 /** Every sign-in statement over one identity-store connection. */
@@ -565,6 +573,53 @@ export function identityStoreSignIn(
   const freshSso = ports.freshSso ?? sso;
   const orgs = ports.freshOrgs ?? null;
   const personalMode = ports.personalDomainSsoMode ?? 'observe';
+  const SESSION_SSO_MEMO_MAX = 16;
+  const SESSION_SSO_MEMO_TTL_MS = 5000;
+  type SessionTarget = { accountId: string; connection: string | null };
+  type SessionSsoMemoEntry = {
+    expiresAt: number;
+    target?: SessionTarget | null;
+    sso?: OrgAuthority | null;
+  };
+  type SessionLookup = {
+    missing: boolean;
+    target: SessionTarget | null;
+    sso: OrgAuthority | null | undefined;
+  };
+  const sessionSsoMemo = new Map<string, SessionSsoMemoEntry>();
+  const sessionSsoMemoEnabled = ports.sessionSsoMemo === true;
+  const sessionSsoMemoKey = (sessionTokenHash: Uint8Array): string =>
+    Buffer.from(sessionTokenHash).toString('hex');
+  const sessionSsoMemoEntry = (key: string): SessionSsoMemoEntry | undefined => {
+    if (!sessionSsoMemoEnabled) return undefined;
+    const entry = sessionSsoMemo.get(key);
+    if (entry === undefined) return undefined;
+    if (entry.expiresAt <= Date.now()) {
+      sessionSsoMemo.delete(key);
+      return undefined;
+    }
+    return entry;
+  };
+  const rememberSessionSso = (key: string, patch: Partial<SessionSsoMemoEntry>): void => {
+    if (!sessionSsoMemoEnabled) return;
+    const existing = sessionSsoMemo.get(key);
+    const active = existing !== undefined && existing.expiresAt > Date.now() ? existing : undefined;
+    if (existing !== undefined && active === undefined) sessionSsoMemo.delete(key);
+    if (active === undefined) {
+      while (sessionSsoMemo.size >= SESSION_SSO_MEMO_MAX) {
+        const oldest = sessionSsoMemo.keys().next().value;
+        if (oldest === undefined) break;
+        sessionSsoMemo.delete(oldest);
+      }
+    }
+    sessionSsoMemo.set(key, {
+      ...(active ?? { expiresAt: Date.now() + SESSION_SSO_MEMO_TTL_MS }),
+      ...patch,
+    });
+  };
+  const forgetSessionSso = (sessionTokenHash: Uint8Array): void => {
+    sessionSsoMemo.delete(sessionSsoMemoKey(sessionTokenHash));
+  };
   const personalSsoOf = (binding: OrgBinding | null): Promise<PersonalGrantSso> =>
     freshSso === null
       ? Promise.resolve({
@@ -592,19 +647,69 @@ export function identityStoreSignIn(
     if (freshSso === null) return undefined;
     return connection === null ? null : await ssoAuthorityForConnection(freshSso, connection);
   };
+  /**
+   * The active browser session row's identity and stored connection, read once per request when
+   * memoization is on. A null row means the pre-read confirmed no active session for this token.
+   */
+  const sessionTargetFor = async (sessionTokenHash: Uint8Array): Promise<SessionTarget | null> => {
+    if (freshSso === null) return null;
+    const key = sessionSsoMemoKey(sessionTokenHash);
+    const cached = sessionSsoMemoEntry(key);
+    if (cached?.target !== undefined) return cached.target;
+    const target = await store.drizzle(db => sessionAuthorityTarget(db, sessionTokenHash));
+    rememberSessionSso(key, { target });
+    return target;
+  };
+  /**
+   * The live connection authority for one session token. Unavailable answers are never remembered,
+   * so a failed authority read remains retryable within the same request.
+   */
+  const sessionSsoForTarget = async (
+    sessionTokenHash: Uint8Array,
+    connection: string | null
+  ): Promise<OrgAuthority | null | undefined> => {
+    if (freshSso === null) return undefined;
+    const key = sessionSsoMemoKey(sessionTokenHash);
+    const cached = sessionSsoMemoEntry(key);
+    if (cached?.sso !== undefined) return cached.sso;
+    const sso = await sessionSsoOf(connection);
+    if (sso !== undefined && (sso === null || sso.kind !== 'unavailable')) {
+      rememberSessionSso(key, { sso });
+    }
+    return sso;
+  };
+  const sessionLookup = async (sessionTokenHash: Uint8Array): Promise<SessionLookup> => {
+    if (freshSso === null) return { missing: false, target: null, sso: undefined };
+    const target = await sessionTargetFor(sessionTokenHash);
+    if (target === null) return { missing: true, target: null, sso: null };
+    const sso = await sessionSsoForTarget(sessionTokenHash, target.connection);
+    return { missing: false, target, sso };
+  };
   const sessionAuthorities = async (
     sessionTokenHash: Uint8Array,
     orgId: string | null,
     requireSsoAuthority?: boolean
   ) => {
-    const target =
-      freshSso === null
-        ? null
-        : await store.drizzle(db => sessionAuthorityTarget(db, sessionTokenHash));
-    return Promise.all([
-      authorityFor(target?.accountId ?? null, orgId, requireSsoAuthority),
-      sessionSsoOf(target?.connection ?? null),
+    if (freshSso === null) {
+      return {
+        missing: false,
+        authority: await authorityFor(null, orgId, requireSsoAuthority),
+        sessionSso: undefined as OrgAuthority | null | undefined,
+      };
+    }
+    const target = await sessionTargetFor(sessionTokenHash);
+    if (target === null) {
+      return {
+        missing: true,
+        authority: null as OrgAuthorityAnswer | null,
+        sessionSso: null as OrgAuthority | null | undefined,
+      };
+    }
+    const [authority, sessionSso] = await Promise.all([
+      authorityFor(target.accountId, orgId, requireSsoAuthority),
+      sessionSsoForTarget(sessionTokenHash, target.connection),
     ]);
+    return { missing: false, authority, sessionSso };
   };
   /**
    * The live authority of the session's stored WorkOS connection, resolved before the
@@ -616,16 +721,23 @@ export function identityStoreSignIn(
     sessionTokenHash: Uint8Array | null
   ): Promise<OrgAuthority | null | undefined> => {
     if (sessionTokenHash === null || freshSso === null) return undefined;
-    const target = await store.drizzle(db => sessionAuthorityTarget(db, sessionTokenHash));
-    return sessionSsoOf(target?.connection ?? null);
+    return (await sessionLookup(sessionTokenHash)).sso;
   };
   return {
     readSession: async (sessionTokenHash, selectedOrganization, options) => {
-      const [authority, sessionSso] = await sessionAuthorities(
+      const { missing, authority, sessionSso } = await sessionAuthorities(
         sessionTokenHash,
         selectedOrganization?.organizationId ?? null,
         selectedOrganization?.requireSso
       );
+      if (missing) return null;
+      if (selectedOrganization === undefined)
+        return store.drizzle(db =>
+          readIssuerBrowserSession(db, sessionTokenHash, undefined, authority, {
+            renew: options?.renew,
+            sessionSso,
+          })
+        );
       return store.transaction(tx =>
         readIssuerBrowserSession(tx, sessionTokenHash, selectedOrganization, authority, {
           renew: options?.renew,
@@ -634,8 +746,9 @@ export function identityStoreSignIn(
       );
     },
     cliOrgPreflight: async (sessionTokenHash, orgId, options) => {
-      const [authority, sessionSso] = await sessionAuthorities(sessionTokenHash, orgId);
-      return store.transaction(async tx => {
+      const { missing, authority, sessionSso } = await sessionAuthorities(sessionTokenHash, orgId);
+      if (missing) return { kind: 'anonymous' };
+      return store.drizzle(async tx => {
         const session = await readIssuerBrowserSession(tx, sessionTokenHash, undefined, null, {
           // A cross-site GET /authorize preflight is a passive read: it renews only when the
           // caller proved a same-origin POST.
@@ -669,16 +782,18 @@ export function identityStoreSignIn(
             };
       });
     },
-    endSession: (environment, sessionTokenHash) =>
-      store.transaction(tx => endIssuerBrowserSession(tx, environment, sessionTokenHash)),
+    endSession: (environment, sessionTokenHash) => {
+      forgetSessionSso(sessionTokenHash);
+      return store.transaction(tx => endIssuerBrowserSession(tx, environment, sessionTokenHash));
+    },
 
     createChallenge: async input => {
       const sessionSso =
         input.ceremony === 'sign_in' ? undefined : await sessionSsoFor(input.sessionTokenHash);
       return store.transaction(tx => createChallenge(tx, input, sessionSso));
     },
-    createEmailChallenge: input => store.transaction(tx => createEmailChallenge(tx, input)),
-    consumeEmailChallenge: input => store.transaction(tx => consumeEmailChallenge(tx, input)),
+    createEmailChallenge: input => store.drizzle(db => createEmailChallenge(db, input)),
+    consumeEmailChallenge: input => store.drizzle(db => consumeEmailChallenge(db, input)),
     countEmailNetworkStart: clientIp => store.drizzle(db => countEmailNetworkStart(db, clientIp)),
     countEmailStartAttestationAttempt: clientIp =>
       store.drizzle(db => countEmailStartAttestationAttempt(db, clientIp)),
@@ -688,10 +803,14 @@ export function identityStoreSignIn(
       return store.drizzle(db => readAssertion(db, input, sessionSso));
     },
     completeSignIn: async input => {
-      const decision = await store.drizzle(db =>
-        ssoRequiredForSignIn(db, freshSso, { kind: 'passkey', passkeyId: input.passkeyId })
-      );
-      return await store.transaction(tx => completeSignIn(tx, input, decision));
+      try {
+        const decision = await store.drizzle(db =>
+          ssoRequiredForSignIn(db, freshSso, { kind: 'passkey', passkeyId: input.passkeyId })
+        );
+        return await store.transaction(tx => completeSignIn(tx, input, decision));
+      } finally {
+        sessionSsoMemo.clear();
+      }
     },
     completeStepUp: async input => {
       const sessionSso = await sessionSsoFor(input.sessionTokenHash);
@@ -702,8 +821,9 @@ export function identityStoreSignIn(
       return store.transaction(tx => createSecretCrudConfirmation(tx, input, sessionSso));
     },
     readSecretCrudConfirmation: async input => {
-      const sessionSso = await sessionSsoFor(input.sessionTokenHash);
-      return store.transaction(tx => readSecretCrudConfirmation(tx, input, sessionSso));
+      const lookup = await sessionLookup(input.sessionTokenHash);
+      if (lookup.missing) return { outcome: 'no_session' };
+      return store.drizzle(db => readSecretCrudConfirmation(db, input, lookup.sso));
     },
     completeSecretCrudConfirmation: async input => {
       const sessionSso = await sessionSsoFor(input.sessionTokenHash);
@@ -720,10 +840,9 @@ export function identityStoreSignIn(
 
     createDeviceCode: input => store.transaction(tx => createDeviceCode(tx, input)),
     readDeviceEntrySession: async (sessionTokenHash, rpId) => {
-      const sessionSso = await sessionSsoFor(sessionTokenHash);
-      return store.transaction(tx =>
-        readDeviceEntrySession(tx, sessionTokenHash, rpId, sessionSso)
-      );
+      const lookup = await sessionLookup(sessionTokenHash);
+      if (lookup.missing) return null;
+      return store.drizzle(db => readDeviceEntrySession(db, sessionTokenHash, rpId, lookup.sso));
     },
     readDeviceCode: async entry => {
       // A live page needs the code's organization; a terminal lookup (no session, expired,
@@ -737,18 +856,20 @@ export function identityStoreSignIn(
         return store.transaction(tx => readDeviceCode(tx, entry, null, undefined));
       }
       // The session's stored connection authority is independent of the code target read, so
-      // resolve both together when an active session exists.
-      const [target, sessionSso] = await Promise.all([
-        store.drizzle(db => deviceCodeAuthorityTarget(db, entry)),
+      // resolve both together; authority follows the target directly rather than waiting for the
+      // session connection's authority first.
+      const [authority, sessionSso] = await Promise.all([
+        store
+          .drizzle(db => deviceCodeAuthorityTarget(db, entry))
+          .then(target => (target === null ? null : authorityFor(target.accountId, target.orgId))),
         sessionSsoOf(sessionTarget.connection),
       ]);
-      let authority = target === null ? null : await authorityFor(target.accountId, target.orgId);
       try {
         return await store.transaction(tx => readDeviceCode(tx, entry, authority, sessionSso));
       } catch (error) {
         if (!(error instanceof DeviceAuthorityPrefetchMissing)) throw error;
-        authority = await authorityFor(error.accountId, error.orgId);
-        return store.transaction(tx => readDeviceCode(tx, entry, authority, sessionSso));
+        const retryAuthority = await authorityFor(error.accountId, error.orgId);
+        return store.transaction(tx => readDeviceCode(tx, entry, retryAuthority, sessionSso));
       }
     },
     decideDeviceCode: async input => {
@@ -766,8 +887,11 @@ export function identityStoreSignIn(
             : target.orgId;
       const requireSso =
         input.thirdParty?.consent.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) === true;
-      let authority = await authorityFor(target?.accountId ?? null, orgId, requireSso);
-      const sessionSso = await sessionSsoFor(input.sessionTokenHash);
+      const [initialAuthority, sessionSso] = await Promise.all([
+        authorityFor(target?.accountId ?? null, orgId, requireSso),
+        target !== null ? sessionSsoOf(target.connection) : sessionSsoFor(input.sessionTokenHash),
+      ]);
+      let authority = initialAuthority;
       try {
         return await store.transaction(tx => decideDeviceCode(tx, input, authority, sessionSso));
       } catch (error) {
@@ -777,29 +901,28 @@ export function identityStoreSignIn(
       }
     },
     exchangeDeviceCode: async input => {
-      // An approval that commits after the pre-read can add an organization or SSO proof.
-      // Resolve the new binding once, outside the rolled-back transaction.
-      const binding = await store.drizzle(db =>
-        deviceFamilyBinding(db, input.deviceCodeHash, input.clientId)
-      );
-      let [authority, personal] = await Promise.all([
-        binding === null
-          ? Promise.resolve<OrgAuthorityAnswer | null>(null)
-          : authorityFor(binding.accountId, binding.orgId, binding.requireSsoAuthority),
-        personalSsoOf(binding),
-      ]);
+      // Pending, denied, expired, unknown and consumed-reuse polls answer before any authority is
+      // needed, so no binding is read up front. An approved code rolls back with
+      // DeviceAuthorityPrefetchMissing when its organization or personal SSO answers are still
+      // missing; resolve them once outside the rolled-back transaction and retry.
+      let authority: OrgAuthorityAnswer | null = null;
+      let personal = await personalSsoOf(null);
       try {
         return await store.transaction(tx => exchangeDeviceCode(tx, input, authority, personal));
       } catch (error) {
         if (!(error instanceof DeviceAuthorityPrefetchMissing)) throw error;
-        const retryBinding = await store.drizzle(db =>
-          deviceFamilyBinding(db, input.deviceCodeHash, input.clientId)
+        if (error.orgId !== null) {
+          authority = await authorityFor(error.accountId, error.orgId, error.requireSsoAuthority);
+        } else {
+          const binding = await store.drizzle(db =>
+            deviceFamilyBinding(db, input.deviceCodeHash, input.clientId)
+          );
+          authority = null;
+          personal = await personalSsoOf(binding);
+        }
+        return await store.transaction(tx =>
+          exchangeDeviceCode(tx, input, authority, personal, error.readAt)
         );
-        [authority, personal] = await Promise.all([
-          authorityFor(error.accountId, error.orgId, error.requireSsoAuthority),
-          personalSsoOf(retryBinding),
-        ]);
-        return await store.transaction(tx => exchangeDeviceCode(tx, input, authority, personal));
       }
     },
   };

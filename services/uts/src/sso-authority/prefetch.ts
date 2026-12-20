@@ -563,10 +563,14 @@ export async function sessionAuthorityTarget(db: UtsDb, tokenHash: Uint8Array) {
 export async function deviceCodeAuthorityTarget(
   db: UtsDb,
   input: { userCodeHash: Uint8Array; sessionTokenHash: Uint8Array; clientIp: string | null }
-): Promise<{ accountId: string; orgId: string | null } | null> {
+): Promise<{ accountId: string; orgId: string | null; connection: string | null } | null> {
   const session = browserSessions;
   const [row] = await db
-    .select({ accountId: session.accountId, orgId: deviceCodes.orgId })
+    .select({
+      accountId: session.accountId,
+      orgId: deviceCodes.orgId,
+      connection: session.ssoConnectionId,
+    })
     .from(deviceCodes)
     .innerJoin(
       session,

@@ -3,7 +3,7 @@ import { UTS_GRANT_TYPES, utsScopeEntry } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { identityStoreAttestations } from '../../src/attest/store';
-import { IdentityStore } from '../../src/db/client';
+import { IdentityStore, type UtsDb } from '../../src/db/client';
 import { personalGrantRefOf } from '../../src/grants/personal-sso';
 import {
   type DeviceContext,
@@ -86,19 +86,22 @@ function ssoDomain() {
   return { orgId, domain, proof };
 }
 
-/** A store whose first binding pre-read misses an approval that commits before the transaction. */
-function stalePreReadStore(real: IdentityStore): IdentityStore {
-  let preRead = true;
-  return new Proxy(real, {
+/** A store that counts the binding reads its sign-in statements make outside transactions. */
+function drizzleCountingStore(real: IdentityStore): { store: IdentityStore; reads: () => number } {
+  let reads = 0;
+  const store = new Proxy(real, {
     get(target, property) {
-      if (property === 'drizzle' && preRead) {
-        preRead = false;
-        return async () => null;
-      }
       const value = Reflect.get(target, property, target);
+      if (property === 'drizzle') {
+        return async (work: (db: UtsDb) => PromiseLike<unknown>) => {
+          reads++;
+          return await target.drizzle(work);
+        };
+      }
       return typeof value === 'function' ? value.bind(target) : value;
     },
   });
+  return { store, reads: () => reads };
 }
 
 type BrowserProof = { workosConnectionId: string; workosOrganizationId: string | null };
@@ -891,20 +894,21 @@ describe('personal device-code exchange domain SSO', () => {
     expect(codeRows.rows).toEqual([{ status: 'approved' }]);
   });
 
-  it('re-reads the binding for a personal device code approved after pre-read', async () => {
+  it('resolves the personal binding once after an approved exchange rolls back', async () => {
     const accountId = await insertAccountWithEmail(`user-${randomUUID()}@plain.example`);
     const { code } = await approvedPersonalDeviceCode(
       enforceSignIn,
       await browserSession(accountId)
     );
-    const racing = identityStoreSignIn(
-      stalePreReadStore(new IdentityStore(app)),
-      authorityFixture.sso,
-      { freshOrgs: authorityFixture.orgs, personalDomainSsoMode: 'enforce' }
-    );
+    const counted = drizzleCountingStore(new IdentityStore(app));
+    const racing = identityStoreSignIn(counted.store, authorityFixture.sso, {
+      freshOrgs: authorityFixture.orgs,
+      personalDomainSsoMode: 'enforce',
+    });
     const grantId = randomUUID();
     expect(await racing.exchangeDeviceCode(deviceExchangeInput(code, grantId))).toMatchObject({
       outcome: 'issued',
     });
+    expect(counted.reads()).toBe(1);
   });
 });

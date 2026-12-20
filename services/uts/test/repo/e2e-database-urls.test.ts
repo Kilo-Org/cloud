@@ -52,3 +52,13 @@ describe.each(['bff-e2e.ts', 'clients-e2e.ts', 'subjects-e2e.ts'])('scripts/%s',
     expect(source).not.toMatch(/process\.env\.UTS_E2E_(ADMIN|APP|READER)_URL/);
   });
 });
+
+describe('scripts/clients-e2e.ts exchange diagnostics', () => {
+  it('does not query statistics for the dropped exchange_delegated_token function', () => {
+    const source = readFileSync(join(process.cwd(), 'scripts', 'clients-e2e.ts'), 'utf8');
+    expect(source).not.toContain('pg_stat_user_functions');
+    expect(source).not.toContain('exchange_delegated_token');
+    expect(source).not.toContain('exchangeStatements');
+    expect(source).not.toContain('exchangeCalls');
+  });
+});

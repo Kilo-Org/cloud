@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   webhookBodySchema,
+  invalidateWebhookBodySchemaCache,
   parseStoredWebhookBodySchema,
   unsupportedPatternPaths,
   validateWebhookBody,
@@ -313,6 +314,138 @@ describe('fixed URL validation with standard JSON Schema', () => {
     for (const url of urls)
       expect(validateWebhookBody(schema, JSON.stringify({ url }))).toEqual({ valid: true });
     expect(validateWebhookBody(schema, '{"url":"https://example.com/unknown"}').valid).toBe(false);
+  });
+});
+
+describe('schema cache and in-place payload normalization', () => {
+  beforeEach(() => {
+    invalidateWebhookBodySchemaCache();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    invalidateWebhookBodySchemaCache();
+  });
+
+  it('reuses compiled validators across calls', () => {
+    const schema = webhookBodySchema.parse({ type: 'string' });
+    expect(validateWebhookBody(schema, '"ok"')).toEqual({ valid: true });
+    const setPrototypeOf = vi.spyOn(Object, 'setPrototypeOf');
+    expect(validateWebhookBody(schema, '"ok"')).toEqual({ valid: true });
+    expect(setPrototypeOf).not.toHaveBeenCalled();
+  });
+
+  it('expires cached validators after the TTL', () => {
+    vi.useFakeTimers();
+    const schema = webhookBodySchema.parse({ type: 'string' });
+    expect(validateWebhookBody(schema, '"ok"')).toEqual({ valid: true });
+    vi.advanceTimersByTime(24 * 60 * 60 * 1000);
+    const setPrototypeOf = vi.spyOn(Object, 'setPrototypeOf');
+    expect(validateWebhookBody(schema, '"ok"')).toEqual({ valid: true });
+    expect(setPrototypeOf).toHaveBeenCalled();
+  });
+
+  it('bounds the cache with LRU eviction', () => {
+    const schemaFor = (index: number) => ({ type: 'string', title: `schema-${index}` });
+    for (let index = 0; index < 64; index++) {
+      expect(validateWebhookBody(schemaFor(index), '"ok"')).toEqual({ valid: true });
+    }
+    // Refresh entry 0 so the next insertion evicts entry 1 instead.
+    expect(validateWebhookBody(schemaFor(0), '"ok"')).toEqual({ valid: true });
+    expect(validateWebhookBody(schemaFor(64), '"ok"')).toEqual({ valid: true });
+    const setPrototypeOf = vi.spyOn(Object, 'setPrototypeOf');
+    expect(validateWebhookBody(schemaFor(0), '"ok"')).toEqual({ valid: true });
+    expect(setPrototypeOf).not.toHaveBeenCalled();
+    expect(validateWebhookBody(schemaFor(1), '"ok"')).toEqual({ valid: true });
+    expect(setPrototypeOf).toHaveBeenCalled();
+  });
+
+  it('returns defensive copies of unsupported pattern paths', () => {
+    const stored = parseStoredWebhookBodySchema({
+      type: 'object',
+      properties: { event: { type: 'string', pattern: '^(a+)+$' } },
+    });
+    const first = validateWebhookBody(stored, '{"event":"value"}');
+    expect(first).toEqual({ valid: true, unsupportedPatterns: ['/properties/event/pattern'] });
+    if (!first.valid) return;
+    first.unsupportedPatterns?.push('/tampered');
+    expect(validateWebhookBody(stored, '{"event":"value"}')).toEqual({
+      valid: true,
+      unsupportedPatterns: ['/properties/event/pattern'],
+    });
+  });
+
+  it('invalidates cached entries explicitly', () => {
+    const schema = webhookBodySchema.parse({ type: 'string' });
+    expect(validateWebhookBody(schema, '"ok"')).toEqual({ valid: true });
+    invalidateWebhookBodySchemaCache();
+    const setPrototypeOf = vi.spyOn(Object, 'setPrototypeOf');
+    expect(validateWebhookBody(schema, '"ok"')).toEqual({ valid: true });
+    expect(setPrototypeOf).toHaveBeenCalled();
+  });
+
+  it('caches parsed stored schemas but never caches invalid ones', () => {
+    const stored = { type: 'string' };
+    const first = parseStoredWebhookBodySchema(stored);
+    expect(parseStoredWebhookBodySchema(stored)).toBe(first);
+    expect(() => parseStoredWebhookBodySchema({ type: 'made-up' })).toThrow();
+    expect(() => parseStoredWebhookBodySchema({ type: 'made-up' })).toThrow();
+  });
+
+  it('does not let invalid schema values collide with cached valid entries', () => {
+    parseStoredWebhookBodySchema({ type: 'string' });
+    parseStoredWebhookBodySchema({ const: null });
+    parseStoredWebhookBodySchema({ enum: [null] });
+    expect(() => parseStoredWebhookBodySchema({ type: 'string', invalidKey: undefined })).toThrow();
+    expect(() => parseStoredWebhookBodySchema({ type: 'string', fn: () => {} })).toThrow();
+    expect(() => parseStoredWebhookBodySchema({ const: NaN })).toThrow();
+    expect(() => parseStoredWebhookBodySchema({ const: Infinity })).toThrow();
+    expect(() => parseStoredWebhookBodySchema({ enum: [undefined] })).toThrow();
+    expect(() => parseStoredWebhookBodySchema({ toJSON: () => ({ type: 'string' }) })).toThrow();
+    const cachedStringConst = parseStoredWebhookBodySchema({ const: 'x' });
+    const boxedConst = parseStoredWebhookBodySchema({ const: new String('x') });
+    expect(boxedConst).not.toBe(cachedStringConst);
+  });
+
+  it('does not let invalid validator schemas collide with cached valid entries', () => {
+    validateWebhookBody({ type: 'string' }, '"ok"');
+    const valid = { type: 'string' };
+    const invalid = { type: 'string', toJSON: () => ({ type: 'string' }) };
+    // Bypasses the cache for the toJSON object, recompiling rather than reusing the entry.
+    const setPrototypeOf = vi.spyOn(Object, 'setPrototypeOf');
+    expect(validateWebhookBody(invalid, '"ok"')).toEqual({ valid: true });
+    expect(setPrototypeOf).toHaveBeenCalled();
+    setPrototypeOf.mockClear();
+    expect(validateWebhookBody(valid, '"ok"')).toEqual({ valid: true });
+    expect(setPrototypeOf).not.toHaveBeenCalled();
+  });
+
+  it('does not mutate caller-supplied schema objects', () => {
+    const schema = {
+      type: 'object',
+      properties: { name: { type: 'string' } },
+      required: ['name'],
+    };
+    const properties = schema.properties;
+    const nameSchema = schema.properties.name;
+    expect(validateWebhookBody(schema, '{"name":"ok"}')).toEqual({ valid: true });
+    expect(Object.getPrototypeOf(schema)).toBe(Object.prototype);
+    expect(schema.properties).toBe(properties);
+    expect(schema.properties.name).toBe(nameSchema);
+  });
+
+  it('null-prototypes freshly parsed payloads in place while preserving arrays', () => {
+    const parsed = JSON.parse('{"outer":{"items":[{"value":1}]},"list":[1,{"x":true}]}');
+    vi.spyOn(JSON, 'parse').mockReturnValue(parsed);
+    const schema = webhookBodySchema.parse({ type: 'object' });
+    expect(validateWebhookBody(schema, 'ignored')).toEqual({ valid: true });
+    expect(Object.getPrototypeOf(parsed)).toBeNull();
+    expect(Object.getPrototypeOf(parsed.outer)).toBeNull();
+    expect(Object.getPrototypeOf(parsed.outer.items[0])).toBeNull();
+    expect(Object.getPrototypeOf(parsed.list[1])).toBeNull();
+    expect(Array.isArray(parsed.outer.items)).toBe(true);
+    expect(Object.getPrototypeOf(parsed.outer.items)).toBe(Array.prototype);
   });
 });
 

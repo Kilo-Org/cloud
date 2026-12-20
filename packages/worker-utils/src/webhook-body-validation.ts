@@ -144,6 +144,21 @@ function createSchemaParser(patternSchema: z.ZodType<string>): z.ZodType<SchemaN
   return recursiveSchema;
 }
 
+// Null-prototype a freshly parsed JSON document in place. The payload is unshared, so no copy
+// is needed; iterate so a deeply nested payload cannot overflow this step's call stack.
+function nullPrototypeJsonObjectsInPlace(value: unknown): void {
+  if (value === null || typeof value !== 'object') return;
+  const pending: object[] = [value];
+  while (pending.length) {
+    const current = pending.pop();
+    if (!current) break;
+    if (!Array.isArray(current)) Object.setPrototypeOf(current, null);
+    for (const child of Object.values(current as Record<string, unknown>)) {
+      if (child !== null && typeof child === 'object') pending.push(child);
+    }
+  }
+}
+
 // The validator uses `in` and property reads. Null prototypes give JSON own-key semantics.
 // Iterate so a deeply nested payload cannot overflow this normalization step's call stack.
 function normalizeJsonObjects(value: Record<string, unknown>): Record<string, unknown>;
@@ -223,12 +238,142 @@ const storedSchemaParser: z.ZodType<WebhookBodySchema> = boundedSchema
   .transform(value => normalizeJsonObjects(value))
   .pipe(createSchemaParser(storedPattern));
 
+const CACHE_MAX_ENTRIES = 64;
+const CACHE_TTL_MS = 5 * 60 * 1000;
+
+type ValidatorCacheEntry = {
+  validator: Validator | null;
+  unsupportedPatterns: string[];
+  expiresAt: number;
+};
+
+type StoredSchemaCacheEntry = {
+  schema: WebhookBodySchema;
+  expiresAt: number;
+};
+
+const validatorCache = new Map<string, ValidatorCacheEntry>();
+const storedSchemaCache = new Map<string, StoredSchemaCacheEntry>();
+
+const MAX_CACHE_KEY_NODES = 2048;
+const MAX_CACHE_KEY_DEPTH = 32;
+
+function strictJsonValueKey(
+  value: unknown,
+  active: Set<object>,
+  state: { nodes: number },
+  depth: number
+): string | null {
+  if (++state.nodes > MAX_CACHE_KEY_NODES || depth > MAX_CACHE_KEY_DEPTH) return null;
+  if (value === null) return 'null';
+  if (typeof value === 'string' || typeof value === 'boolean') return JSON.stringify(value);
+  if (typeof value === 'number') return Number.isFinite(value) ? JSON.stringify(value) : null;
+  if (typeof value !== 'object') return null; // undefined, function, symbol, bigint
+  const object = value as Record<string, unknown>;
+  if (active.has(object)) return null;
+  if (Array.isArray(value)) {
+    if (typeof object.toJSON === 'function') return null;
+    active.add(object);
+    try {
+      const keys = Object.keys(value);
+      if (keys.length !== value.length) return null;
+      for (const key of keys) {
+        if (!/^(0|[1-9]\d*)$/.test(key) || Number(key) >= value.length) return null;
+      }
+      const parts: string[] = [];
+      for (let index = 0; index < value.length; index++) {
+        const descriptor = Object.getOwnPropertyDescriptor(value, index);
+        if (!descriptor || !('value' in descriptor)) return null;
+        const child = strictJsonValueKey(descriptor.value, active, state, depth + 1);
+        if (child === null) return null;
+        parts.push(child);
+      }
+      return `[${parts.join(',')}]`;
+    } finally {
+      active.delete(object);
+    }
+  }
+  const prototype: unknown = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return null; // boxed primitives, etc.
+  if (typeof object.toJSON === 'function') return null;
+  if (
+    Object.getOwnPropertySymbols(value).some(sym =>
+      Object.prototype.propertyIsEnumerable.call(value, sym)
+    )
+  ) {
+    return null;
+  }
+  active.add(object);
+  try {
+    const parts: string[] = [];
+    for (const key of Object.keys(value)) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      if (!descriptor || !('value' in descriptor)) return null;
+      const child = strictJsonValueKey(descriptor.value, active, state, depth + 1);
+      if (child === null) return null;
+      parts.push(`${JSON.stringify(key)}:${child}`);
+    }
+    return `{${parts.join(',')}}`;
+  } finally {
+    active.delete(object);
+  }
+}
+
+function cacheKeyFor(value: unknown): string | null {
+  try {
+    return strictJsonValueKey(value, new Set(), { nodes: 0 }, 0);
+  } catch {
+    return null;
+  }
+}
+
+function cacheGet<T extends { expiresAt: number }>(
+  cache: Map<string, T>,
+  key: string
+): T | undefined {
+  const entry = cache.get(key);
+  if (!entry) return undefined;
+  if (Date.now() >= entry.expiresAt) {
+    cache.delete(key);
+    return undefined;
+  }
+  // Refresh recency for LRU eviction.
+  cache.delete(key);
+  cache.set(key, entry);
+  return entry;
+}
+
+function cacheSet<T extends { expiresAt: number }>(cache: Map<string, T>, key: string, entry: T) {
+  cache.delete(key);
+  cache.set(key, entry);
+  while (cache.size > CACHE_MAX_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
+
+/** Clears cached compiled validators and parsed stored schemas. */
+export function invalidateWebhookBodySchemaCache(): void {
+  validatorCache.clear();
+  storedSchemaCache.clear();
+}
+
 /**
  * Parses a schema read back from storage. Schemas written before a pattern policy change stay
  * loadable; `validateWebhookBody` reports the patterns that policy no longer accepts.
  */
 export function parseStoredWebhookBodySchema(value: unknown): WebhookBodySchema {
-  return storedSchemaParser.parse(value);
+  const key = cacheKeyFor(value);
+  if (key !== null) {
+    const cached = cacheGet(storedSchemaCache, key);
+    if (cached) return cached.schema;
+  }
+  const parsed = storedSchemaParser.parse(value);
+  if (key !== null) {
+    cacheSet(storedSchemaCache, key, { schema: parsed, expiresAt: Date.now() + CACHE_TTL_MS });
+  }
+  return parsed;
 }
 
 const SUBSCHEMA_KEYWORDS = ['items', 'additionalProperties', 'not'] as const;
@@ -288,17 +433,33 @@ export function validateWebhookBody(
 ): WebhookBodyValidation {
   let body: unknown;
   try {
-    body = normalizeJsonObjects(JSON.parse(rawBody));
+    body = JSON.parse(rawBody);
+    nullPrototypeJsonObjectsInPlace(body);
   } catch {
     return { valid: false, issues: [{ path: '/', message: 'Body must be valid JSON' }] };
   }
-  const normalized = normalizeJsonObjects(schema);
-  // A schema stored before the current writer accepted it is not applied as a filter, because
-  // dropping a keyword can change what its `not`, `anyOf` or `oneOf` parent means.
-  const unsupportedPatterns = unsupportedPatternPaths(normalized);
-  if (unsupportedPatterns.length > 0) return { valid: true, unsupportedPatterns };
+  const cacheKey = cacheKeyFor(schema);
+  let entry = cacheKey === null ? undefined : cacheGet(validatorCache, cacheKey);
+  if (!entry) {
+    const normalized = normalizeJsonObjects(schema);
+    // A schema stored before the current writer accepted it is not applied as a filter, because
+    // dropping a keyword can change what its `not`, `anyOf` or `oneOf` parent means.
+    const unsupportedPatterns = unsupportedPatternPaths(normalized);
+    entry = {
+      validator:
+        unsupportedPatterns.length > 0
+          ? null
+          : new Validator(normalized satisfies Schema, '2020-12', true),
+      unsupportedPatterns,
+      expiresAt: Date.now() + CACHE_TTL_MS,
+    };
+    if (cacheKey !== null) cacheSet(validatorCache, cacheKey, entry);
+  }
+  if (entry.validator === null) {
+    return { valid: true, unsupportedPatterns: [...entry.unsupportedPatterns] };
+  }
   // Short circuit bounds diagnostics and never include payload values in errors.
-  const result = new Validator(normalized satisfies Schema, '2020-12', true).validate(body);
+  const result = entry.validator.validate(body);
   return result.valid
     ? { valid: true }
     : {

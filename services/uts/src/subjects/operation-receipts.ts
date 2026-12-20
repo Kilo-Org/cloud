@@ -59,12 +59,16 @@ export async function replayCredentialOperation(
   const [receipt] = await tx
     .select({
       ref: subjectOperations.credentialTargetRef,
-      digest: subjectOperations.requestDigest,
       recovery: subjectOperations.credentialRecoveryRequired,
+      ...(digest === undefined ? {} : { digest: subjectOperations.requestDigest }),
     })
     .from(subjectOperations)
     .where(eq(subjectOperations.operationId, operationId));
-  if (!receipt.ref?.equals(ref) || (digest !== undefined && !receipt.digest?.equals(digest)))
+  // The column is named only when compared: the import role holds no grant on it.
+  if (
+    !receipt.ref?.equals(ref) ||
+    (digest !== undefined && !('digest' in receipt && receipt.digest?.equals(digest)))
+  )
     rejectAuthorityEffect('22023');
   const feedEntries =
     filterBlocked === false ? entries : await replayFeedEntries(tx, target, entries, status);

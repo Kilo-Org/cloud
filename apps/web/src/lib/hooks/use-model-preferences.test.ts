@@ -327,6 +327,37 @@ describe('useModelFavorites', () => {
     expect(api().favorites).toEqual(serverFavorites);
   });
 
+  it('only refetches the org-less preferences query when favorites change', async () => {
+    const { useModelPreferences: useModelPreferencesHookImport } =
+      await import('./use-model-preferences');
+    const orgQueryKey = [...GET_KEY, { input: { organizationId: 'org-1' } }];
+    function CombinedProbe() {
+      currentApi = useModelFavorites();
+      useModelPreferencesHookImport('org-1');
+      return null;
+    }
+    await act(async () => {
+      root.render(
+        createElement(QueryClientProvider, { client: queryClient }, createElement(CombinedProbe))
+      );
+    });
+    await settle();
+    await flushUntil(() => queryClient.getQueryState(orgQueryKey)?.status === 'success');
+    await flushUntil(() => api().favorites.length === SERVER_FAVORITES.length);
+    mockGet.mockClear();
+
+    await settle(() => api().addFavorite({ model: 'openai/gpt-5' }));
+    await flushUntil(() => mockGet.mock.calls.length >= 1);
+    await settle();
+    expect(mockGet).toHaveBeenCalledTimes(1);
+
+    mockGet.mockClear();
+    await settle(() => api().removeFavorite({ model: 'openai/gpt-5' }));
+    await flushUntil(() => mockGet.mock.calls.length >= 1);
+    await settle();
+    expect(mockGet).toHaveBeenCalledTimes(1);
+  });
+
   it('does not read when disabled and returns a stable empty list', async () => {
     await renderProbe({ enabled: false });
     expect(mockGet).not.toHaveBeenCalled();

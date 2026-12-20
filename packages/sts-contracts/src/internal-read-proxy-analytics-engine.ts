@@ -1,5 +1,8 @@
 import { z } from 'zod';
-import { InternalReadProxyServiceErrorSchema } from './internal-read-proxy';
+import {
+  INTERNAL_READ_PROXY_MAX_RESULT_ROWS,
+  InternalReadProxyServiceErrorSchema,
+} from './internal-read-proxy';
 
 export const INTERNAL_READ_PROXY_AE_ALLOWED_DATASETS = [
   'auto_routing_classifier_metrics_v2',
@@ -13,7 +16,7 @@ export const INTERNAL_READ_PROXY_AE_ALLOWED_DATASETS = [
 
 export const InternalReadProxyAeSqlRequestSchema = z.strictObject({
   sql: z.string().trim().min(1).max(16_384),
-  maxRows: z.number().int().min(1).max(1_000).optional(),
+  maxRows: z.number().int().min(1).max(INTERNAL_READ_PROXY_MAX_RESULT_ROWS).optional(),
   timeoutMs: z.number().int().min(1_000).max(30_000).optional(),
 });
 
@@ -29,8 +32,10 @@ export const InternalReadProxyAeSqlResultSchema = z
     z.strictObject({
       status: z.literal('ok'),
       columns: z.array(InternalReadProxyAeColumnSchema).max(INTERNAL_READ_PROXY_AE_MAX_COLUMNS),
-      rows: z.array(z.array(z.unknown()).max(INTERNAL_READ_PROXY_AE_MAX_COLUMNS)).max(1_000),
-      rowCount: z.number().int().min(0).max(1_000),
+      rows: z
+        .array(z.array(z.unknown()).max(INTERNAL_READ_PROXY_AE_MAX_COLUMNS))
+        .max(INTERNAL_READ_PROXY_MAX_RESULT_ROWS),
+      rowCount: z.number().int().min(0).max(INTERNAL_READ_PROXY_MAX_RESULT_ROWS),
       truncated: z.boolean(),
       durationMs: z.number().int().nonnegative(),
     }),

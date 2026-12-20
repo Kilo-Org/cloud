@@ -681,9 +681,7 @@ describe('idle workspace disk checkpoint', () => {
         readWorkspaceSnapshotAllocation(sandboxDb(ctx))
       );
     const deletion = () =>
-      runInDurableObject(test.sandbox, (_instance, ctx) =>
-        ctx.storage.kv.get<{ generation: string }>('retained_workspace_deletion')
-      );
+      runInDurableObject(test.sandbox, instance => instance['owners'].teardown.retained());
 
     const first = await test.start();
     const prepared = (await test.sandbox.getAllocationState()).allocationId;

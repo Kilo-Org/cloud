@@ -153,6 +153,31 @@ it('keeps the original bytes when reading the append target fails', async () => 
   expect(await fs.readdir(workspace)).toEqual(['file.txt']);
 });
 
+it('opens an append target once to derive its size and mode', async () => {
+  const destination = path.join(workspace, 'file.txt');
+  await fs.writeFile(destination, 'base');
+  await fs.chmod(destination, 0o755);
+  const libc = loadLibc();
+  if (libc === null) return;
+  const realOpenat = libc.openat.bind(libc);
+  let opens = 0;
+  const openat = spyOn(libc, 'openat').mockImplementation(
+    (dirfd: number, name: Buffer, flags: number, mode: number) => {
+      if (name.toString('utf8').replace(/\0+$/, '') === 'file.txt') opens += 1;
+      return realOpenat(dirfd, name, flags, mode);
+    }
+  );
+  try {
+    const end = stageWrite(service(), 'append-once', '-tail', 'append');
+    expect(end()).toMatchObject({ ok: true, result: { size: 9 } });
+    expect(opens).toBe(1);
+  } finally {
+    openat.mockRestore();
+  }
+  expect(await fs.readFile(destination, 'utf8')).toBe('base-tail');
+  expect((await fs.stat(destination)).mode & 0o777).toBe(0o755);
+});
+
 it('publishes an append with the mode its target already has', async () => {
   const destination = path.join(workspace, 'run.sh');
   await fs.writeFile(destination, '#!/bin/sh\n');
@@ -752,6 +777,39 @@ describe('files', () => {
     } finally {
       readdirSpy.mockRestore();
     }
+    expect(fsSync.existsSync(tree)).toBe(false);
+    expect(await fs.readFile(path.join(outside, 'secret.txt'), 'utf8')).toBe('outside secret');
+  });
+
+  it('removes entries directly and opens each directory once', async () => {
+    const tree = path.join(workspace, 'tree');
+    await fs.mkdir(path.join(tree, 'nested'), { recursive: true });
+    await fs.symlink(outside, path.join(workspace, 'link'));
+    const libc = loadLibc();
+    if (libc === null) return;
+    const realOpenat = libc.openat.bind(libc);
+    const opens = new Map<string, number>();
+    const openatSpy = spyOn(libc, 'openat').mockImplementation(
+      (dirfd: number, name: Buffer, flags: number, mode: number) => {
+        const key = name.toString('utf8').replace(/\0+$/, '');
+        opens.set(key, (opens.get(key) ?? 0) + 1);
+        return realOpenat(dirfd, name, flags, mode);
+      }
+    );
+    const readdirSpy = spyOn(fsSync, 'readdirSync');
+    try {
+      const files = service();
+      expect(plain(await files.operate(op({ op: 'remove', path: 'link' }))).ok).toBe(true);
+      expect(plain(await files.operate(op({ op: 'remove', path: 'tree' }))).ok).toBe(true);
+      expect(opens.get('link') ?? 0).toBe(0);
+      expect(opens.get('tree')).toBe(1);
+      expect(opens.get('nested')).toBe(1);
+      expect(readdirSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      openatSpy.mockRestore();
+      readdirSpy.mockRestore();
+    }
+    expect(fsSync.existsSync(path.join(workspace, 'link'))).toBe(false);
     expect(fsSync.existsSync(tree)).toBe(false);
     expect(await fs.readFile(path.join(outside, 'secret.txt'), 'utf8')).toBe('outside secret');
   });

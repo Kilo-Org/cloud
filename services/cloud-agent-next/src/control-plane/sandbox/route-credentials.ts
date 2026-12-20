@@ -25,6 +25,7 @@ import {
 import { PROVIDER_DESCRIPTORS } from '../../shared/sandbox-provider.js';
 import { getManagedOutboundContainerId } from '../../sandbox-id.js';
 import { logger } from '../../logger.js';
+import { localCredentialIssuer } from '../../uts-local-credentials.js';
 import {
   runtimeProxyHandleGrantId,
   sameRuntimeProxyControlBinding,
@@ -1054,7 +1055,7 @@ async function ensureRouteCredentialsCurrent(
   const fence = runtimeProxyFenceFor(platform, owners, state);
   const handles = view ?? (await loadAcceptedHandles(storage));
   if (!(await isAdoptedScopeAtFence(storage, db, grant, fence, handles))) return;
-  if (platform.env().RUNTIME_HANDLE_ISSUER === 'uts' && fence !== null) {
+  if (localCredentialIssuer(platform.env().RUNTIME_HANDLE_ISSUER) === 'uts' && fence !== null) {
     const entries = handles.listForScope(scopeGrantId(grant), fence);
     if (!entries.some(entry => entry.fence.connectionId === fence.connectionId)) {
       const maintained = await maintainAdoptedScopeHandle(
@@ -1310,7 +1311,8 @@ function readyRuntimeRetryAt(
   state: AllocationState
 ): number | null {
   const readyRetry =
-    platform.env().RUNTIME_HANDLE_ISSUER === 'uts' && state.kind === 'connected'
+    localCredentialIssuer(platform.env().RUNTIME_HANDLE_ISSUER) === 'uts' &&
+    state.kind === 'connected'
       ? cred.readyRetry.read()
       : undefined;
   return readyRetry !== undefined && readyRetry.connectionId === state.connectionId
@@ -1328,7 +1330,11 @@ function launchReadyRuntimeRefresh(
   owners: CredentialOwners,
   state: AllocationState
 ): void {
-  if (platform.env().RUNTIME_HANDLE_ISSUER !== 'uts' || state.kind !== 'connected') return;
+  if (
+    localCredentialIssuer(platform.env().RUNTIME_HANDLE_ISSUER) !== 'uts' ||
+    state.kind !== 'connected'
+  )
+    return;
   const pending = cred.readyRetry.read();
   if (
     pending === undefined ||
@@ -1546,7 +1552,8 @@ async function sendSessionPrepareWithPerSessionHandle(
     if (
       member === undefined ||
       runtimeProxyHandleGrantId(member.handle) !== runtimeProxyHandleGrantId(handle) ||
-      (platform.env().RUNTIME_HANDLE_ISSUER === 'uts' && member.handle !== handle)
+      (localCredentialIssuer(platform.env().RUNTIME_HANDLE_ISSUER) === 'uts' &&
+        member.handle !== handle)
     ) {
       try {
         await cred.bind({
@@ -1801,7 +1808,7 @@ function claimAdoptedScopeHandle(
     const staleFence =
       candidate !== null &&
       (!sameRuntimeProxyControlBinding(input.mintFence, fence) ||
-        (platform.env().RUNTIME_HANDLE_ISSUER === 'uts' &&
+        (localCredentialIssuer(platform.env().RUNTIME_HANDLE_ISSUER) === 'uts' &&
           input.mintFence.connectionId !== fence.connectionId));
     if (staleFence) candidate = null;
     const canonical = await selectCanonicalForScope(
@@ -1829,7 +1836,7 @@ function claimAdoptedScopeHandle(
       candidateDigest = await digestRuntimeProxyHandle(candidate.handle);
       const present = acceptedDigests.has(candidateDigest);
       const liveCount =
-        platform.env().RUNTIME_HANDLE_ISSUER === 'uts'
+        localCredentialIssuer(platform.env().RUNTIME_HANDLE_ISSUER) === 'uts'
           ? entries.filter(entry => entry.fence.connectionId === fence.connectionId).length
           : entries.length;
       if (!present && liveCount >= ACCEPTED_HANDLES_MAX) {
@@ -2132,7 +2139,7 @@ function runtimeProxyFenceFor(
     return null;
   }
   const connectionOrdinal =
-    platform.env().RUNTIME_HANDLE_ISSUER === 'uts'
+    localCredentialIssuer(platform.env().RUNTIME_HANDLE_ISSUER) === 'uts'
       ? owners.wrapper.connectionOrdinal(connectionId)
       : undefined;
   return {

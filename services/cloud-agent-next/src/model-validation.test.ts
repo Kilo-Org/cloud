@@ -711,7 +711,7 @@ describe('modern model validation trust boundary', () => {
     [401, 'FORBIDDEN'],
     [404, 'SERVICE_UNAVAILABLE'],
     [302, 'SERVICE_UNAVAILABLE'],
-  ])(
+  ] as const)(
     'keeps runtime credentials on the trusted override route without fallback or skip for HTTP %s',
     async (status, expectedCode) => {
       const bearer = await token();

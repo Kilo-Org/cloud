@@ -8,7 +8,7 @@ The relay copies audit batches from Cloudflare Queues into a locked R2 archive a
 2. Conditionally create `streams/<stream>/batches/<first>-<last>-<sha256>.gz` in R2. The sequence fields are fixed-width decimal; the hash identifies the canonical batch content. A batch that arrives twice has one archive object. Existing objects are not rewritten, and batches do not wait for preceding sequences.
 3. Send each original event to Axiom with its CloudEvent `id` and `_time` from the event timestamp. Normally ack only once Axiom confirms all events in the batch.
 
-There is no Durable Object call on the delivery path. Cloudflare scales queue consumers independently, and each invocation works on at most ten messages concurrently. The dead-letter queue runs the same writer. R2 or Axiom failures leave messages unacked for the queue's normal retry policy. Invalid envelopes or cross-producer messages go to create-only `dead-letter/unknown/` custody instead of either sink; those messages are acked only after custody is confirmed. Legacy messages retain their raw bytes, but C4 refusals retain only metadata. None of these delivery paths pages.
+Delivery does call a Durable Object: before acking, each invocation persists every succeeded batch's ack receipt in one RegistryDO RPC. A final-DLQ delivery whose R2 custody write fails can also admit a durable StreamDO backup row. Cloudflare still scales queue consumers independently, and each invocation works on at most ten messages concurrently. The dead-letter queue runs the same writer. R2 or Axiom failures leave messages unacked for the queue's normal retry policy. Invalid envelopes or cross-producer messages go to create-only `dead-letter/unknown/` custody instead of either sink; those messages are acked only after custody is confirmed. Legacy messages retain their raw bytes, but C4 refusals retain only metadata. None of these delivery paths pages.
 
 On the last DLQ delivery, if the R2 write still fails the relay preserves the exact bytes before acking: an exact create-only write under the dead-letter key, else a durable StreamDO backup row that the shared alarm later flushes to R2. Only when neither proves custody does it ack with a distinct `audit_relay.batch_delivery_lost` log. If R2 retention is confirmed and only Axiom fails, the relay logs `audit_relay.dead_letter_axiom_owed` and acks: R2 is the source of record for any later, separately approved Axiom re-ingest. A redelivery whose content digest differs from the receipt already acked for its `(stream, fromSeq, toSeq)` range is quarantined as `ack_conflict` without folding the watermark or replacing the original receipt.
 
@@ -132,11 +132,18 @@ Workers OIDC token for a short-lived Infisical access token. STS grants no Infis
    exporter. The production bucket lock is bucket-wide today; if it is ever narrowed to
    `streams/` and `dead-letter/`, add `infisical-audit/` to the rule in the same change.
 
-Each run writes the previous complete UTC hour as
-`infisical-audit/hourly/<YYYY-MM-DDTHH>-<sha256>.jsonl.gz`, and reconciles the two most recent
-closed UTC days as 24 exact parts under `infisical-audit/daily/<YYYY-MM-DD>/hour-HH-<sha256>.jsonl.gz`
-plus one `manifest-<sha256>.json` listing each part key, event count and digest. The run holds one
-hour in memory at a time; a day is never merged into a large object. Keys carry the SHA-256 of
+Each run writes the previous complete UTC hour. A normal hour is one object at
+`infisical-audit/hourly/<YYYY-MM-DDTHH>-<sha256>.jsonl.gz`. A dense hour (one whose whole-hour
+fetch fails permanently or exhausts the run budget) switches to 5-minute slices archived at
+`infisical-audit/hourly-slices/<YYYY-MM-DDTHH>/<MM>-<sha256>.jsonl.gz` and finalizes as an hour
+manifest at `infisical-audit/hourly/<YYYY-MM-DDTHH>-manifest-<sha256>.json` listing the slice keys
+and gaps. The exporter also reconciles the two most recent closed UTC days as 24 exact hourly parts
+under `infisical-audit/daily/<YYYY-MM-DD>/hour-HH-<sha256>.jsonl.gz` plus one
+`manifest-<sha256>.json` listing each part key, event count and digest. A dense daily hour uses the
+same slice fallback, archiving 5-minute slices at
+`infisical-audit/daily/<YYYY-MM-DD>/hour-HH-slice-<MM>-<sha256>.jsonl.gz` and an hour manifest at
+`infisical-audit/daily/<YYYY-MM-DD>/hour-HH-manifest-<sha256>.json`. The run holds one hour or
+slice in memory at a time; a day is never merged into a large object. Keys carry the SHA-256 of
 their body (the manifest's own digest) and the write is create-only, so a retry writes nothing and
 can never rewrite an object. The checkpoint lives in the `AUDIT_REGISTRY` Durable Object, records
 each part's exact key/digest and the last Axiom-delivered digest, and advances only after both the
@@ -173,8 +180,9 @@ shape as the drain query above:
 ```
 
 The exported events are in `kilo-audit` as `ai.kilo.infisical.audit_log`. In R2 (dashboard or
-`wrangler r2 object list`), `infisical-audit/hourly/`, `infisical-audit/daily/` and the resumable
-`infisical-audit/daily-parts/` gain objects as windows complete.
+`wrangler r2 object list`), `infisical-audit/hourly/`, `infisical-audit/hourly-slices/` and
+`infisical-audit/daily/` gain objects as windows complete. Resumable progress lives in the
+`AUDIT_REGISTRY` Durable Object cursor, not under an R2 prefix.
 
 ## Configuration and local checks
 

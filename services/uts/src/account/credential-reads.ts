@@ -183,27 +183,6 @@ export async function readPatsWithProof(
   return row;
 }
 
-export async function readPats(
-  db: UtsDb,
-  input: AccountSession & { orgId: string | null },
-  sessionSso?: OrgAuthority | null
-) {
-  // The holder's original WorkOS connection must still be live, exactly as the issuer read
-  // enforces for the browser session itself; projecting it from the same holder CTE keeps
-  // session liveness, SSO proof, and PAT listing in one statement and one snapshot.
-  const row = await readPatsWithProof(db, input);
-  if (row === undefined) return undefined;
-  if (
-    sessionSso !== undefined &&
-    !originalConnectionLive(sessionSso, {
-      connection: row.selectedSsoConnection,
-      organization: row.selectedSsoOrganization,
-    })
-  )
-    return undefined;
-  return { pats: row.pats };
-}
-
 /** What a bot-key list answered: the keys, or the caller the session or policy refused. */
 export type BotKeyRead =
   | { outcome: 'listed'; keys: unknown }

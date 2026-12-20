@@ -4,7 +4,6 @@ import type { IdentityStore, UtsDb } from '../../src/db/client';
 import {
   lockAccountSession,
   readBotKeys,
-  readPats,
   validateOrgSession,
 } from '../../src/account/credential-reads';
 import { identityStoreAccount } from '../../src/account/store';
@@ -120,89 +119,6 @@ beforeEach(() => {
   state.executes = 0;
   state.executed = [];
   state.selected = [];
-});
-
-describe('readPats', () => {
-  it('runs one query and returns the PAT list for a live SSO proof', async () => {
-    state.rows = [
-      {
-        selectedSsoConnection: 'conn_1',
-        selectedSsoOrganization: 'org_1',
-        pats: [{ id: 'pat_1' }],
-      },
-    ];
-    state.holderRows = [{ selectedSsoConnection: 'conn_1', selectedSsoOrganization: 'org_1' }];
-
-    const result = await readPats(db, INPUT, LIVE_AUTHORITY);
-
-    expect(result).toEqual({ pats: [{ id: 'pat_1' }] });
-    expect(state.queries).toBe(1);
-  });
-
-  it('runs one query when no session SSO proof is passed', async () => {
-    state.rows = [
-      {
-        selectedSsoConnection: 'conn_1',
-        selectedSsoOrganization: 'org_1',
-        pats: [{ id: 'pat_1' }],
-      },
-    ];
-
-    const result = await readPats(db, INPUT);
-
-    expect(result).toEqual({ pats: [{ id: 'pat_1' }] });
-    expect(state.queries).toBe(1);
-  });
-
-  it('returns undefined without an SSO error when the holder has no row', async () => {
-    const result = await readPats(db, INPUT, null);
-
-    expect(result).toBeUndefined();
-    expect(state.queries).toBe(1);
-  });
-
-  it('returns undefined when the projected SSO connection mismatches', async () => {
-    state.rows = [
-      {
-        selectedSsoConnection: 'conn_other',
-        selectedSsoOrganization: 'org_1',
-        pats: [{ id: 'pat_1' }],
-      },
-    ];
-    state.holderRows = [{ selectedSsoConnection: 'conn_other', selectedSsoOrganization: 'org_1' }];
-
-    const result = await readPats(db, INPUT, LIVE_AUTHORITY);
-
-    expect(result).toBeUndefined();
-  });
-
-  it('raises orgAuthorityUnavailable for an SSO-bound session with no authority', async () => {
-    state.rows = [
-      {
-        selectedSsoConnection: 'conn_1',
-        selectedSsoOrganization: 'org_1',
-        pats: [{ id: 'pat_1' }],
-      },
-    ];
-    state.holderRows = [{ selectedSsoConnection: 'conn_1', selectedSsoOrganization: 'org_1' }];
-
-    await expect(readPats(db, INPUT, null)).rejects.toThrow();
-  });
-
-  it('returns the PAT list for a session with no bound SSO connection', async () => {
-    state.rows = [
-      {
-        selectedSsoConnection: null,
-        selectedSsoOrganization: null,
-        pats: [{ id: 'pat_1' }],
-      },
-    ];
-
-    const result = await readPats(db, INPUT, null);
-
-    expect(result).toEqual({ pats: [{ id: 'pat_1' }] });
-    expect(state.queries).toBe(1);
-  });
 });
 
 describe('validateOrgSession', () => {

@@ -316,3 +316,173 @@ describe('detectToolCallArgumentErrors across provider accumulators', () => {
     });
   });
 });
+
+describe('detectToolCallArgumentErrors JSON Schema regex sanitization', () => {
+  const call = (args: unknown) => stream({ id: 'call-1', name: 'get_weather', args });
+
+  test('ignores client pattern regexes instead of rejecting arguments on them', () => {
+    invalidateCompiledToolSchemaCache();
+    const schema = {
+      type: 'object',
+      properties: { value: { type: 'string', pattern: '^a+$' } },
+      required: ['value'],
+    };
+
+    expect(
+      detectToolCallArgumentErrors(call({ value: 'bbb' }), requestWithSchema(schema))
+    ).toBeNull();
+    expect(detectToolCallArgumentErrors(call({ value: 7 }), requestWithSchema(schema))).toEqual({
+      invalid_tool_call_arguments: [
+        expect.objectContaining({ tool_name: 'get_weather', kind: 'schema_mismatch' }),
+      ],
+    });
+  });
+
+  test('drops patternProperties and additionalProperties together', () => {
+    invalidateCompiledToolSchemaCache();
+    const schema = {
+      type: 'object',
+      patternProperties: { '^x_': { type: 'string' } },
+      additionalProperties: false,
+    };
+
+    expect(detectToolCallArgumentErrors(call({ y: 1 }), requestWithSchema(schema))).toBeNull();
+  });
+
+  test('skips validation for regex keywords in non-monotonic not contexts', () => {
+    invalidateCompiledToolSchemaCache();
+    const schema = {
+      type: 'object',
+      properties: { value: { type: 'string' } },
+      not: { properties: { value: { pattern: '^a+$' } } },
+    };
+
+    expect(
+      detectToolCallArgumentErrors(call({ value: 'aaa' }), requestWithSchema(schema))
+    ).toBeNull();
+    expect(detectToolCallArgumentErrors(call({ value: 7 }), requestWithSchema(schema))).toBeNull();
+  });
+
+  test('skips validation when a root $ref is used inside a non-monotonic context', () => {
+    invalidateCompiledToolSchemaCache();
+    const schema = {
+      type: 'object',
+      properties: { a: { type: 'string', pattern: '^foo$' }, b: { not: { $ref: '#' } } },
+    };
+
+    expect(
+      detectToolCallArgumentErrors(call({ a: 'foo', b: { a: 'bar' } }), requestWithSchema(schema))
+    ).toBeNull();
+    expect(
+      detectToolCallArgumentErrors(call({ a: 7, b: { a: 'bar' } }), requestWithSchema(schema))
+    ).toBeNull();
+  });
+
+  test('skips validation for risky reference constructs with regex keywords', () => {
+    invalidateCompiledToolSchemaCache();
+    const schema = {
+      type: 'object',
+      $anchor: 'tool',
+      properties: { value: { type: 'string', pattern: '^a+$' } },
+    };
+
+    expect(
+      detectToolCallArgumentErrors(call({ value: 'bbb' }), requestWithSchema(schema))
+    ).toBeNull();
+    expect(detectToolCallArgumentErrors(call({ value: 7 }), requestWithSchema(schema))).toBeNull();
+  });
+
+  test.each([
+    [
+      'non-standard ref to a default annotation',
+      {
+        type: 'object',
+        properties: { value: { $ref: '#/default' } },
+        default: { type: 'string', pattern: '^a+$' },
+      },
+    ],
+    [
+      'percent-encoded ref segments',
+      {
+        type: 'object',
+        $defs: { a: { default: { type: 'string', pattern: '^a+$' } } },
+        properties: { value: { $ref: '#/$defs/a%2Fdefault' } },
+      },
+    ],
+    [
+      'array-valued $defs indexed by ref',
+      {
+        type: 'object',
+        $defs: [{ type: 'string', pattern: '^a+$' }],
+        properties: { value: { $ref: '#/$defs/0' } },
+      },
+    ],
+  ])('skips validation for %s pointing at regex keywords', (_name, schema) => {
+    invalidateCompiledToolSchemaCache();
+    expect(
+      detectToolCallArgumentErrors(call({ value: 'bbb' }), requestWithSchema(schema))
+    ).toBeNull();
+    expect(detectToolCallArgumentErrors(call({ value: 7 }), requestWithSchema(schema))).toBeNull();
+  });
+
+  test('preserves tool parameters literally named pattern and patternProperties', () => {
+    invalidateCompiledToolSchemaCache();
+    const schema = {
+      type: 'object',
+      properties: {
+        pattern: { type: 'string' },
+        patternProperties: { type: 'number' },
+      },
+      required: ['pattern'],
+    };
+
+    expect(
+      detectToolCallArgumentErrors(
+        call({ pattern: 'ok', patternProperties: 1 }),
+        requestWithSchema(schema)
+      )
+    ).toBeNull();
+    expect(detectToolCallArgumentErrors(call({ pattern: 7 }), requestWithSchema(schema))).toEqual({
+      invalid_tool_call_arguments: [
+        expect.objectContaining({ tool_name: 'get_weather', kind: 'schema_mismatch' }),
+      ],
+    });
+  });
+
+  test('does not mutate the caller-supplied schema', () => {
+    invalidateCompiledToolSchemaCache();
+    const schema = {
+      type: 'object',
+      properties: { value: { type: 'string', pattern: '^a+$' } },
+      patternProperties: { '^x_': { type: 'string' } },
+      additionalProperties: false,
+    };
+    const snapshot = JSON.parse(JSON.stringify(schema));
+
+    detectToolCallArgumentErrors(call({ value: 'aaa' }), requestWithSchema(schema));
+
+    expect(schema).toEqual(snapshot);
+  });
+
+  test('skips validation for pattern hidden behind an own __proto__ schema key', () => {
+    invalidateCompiledToolSchemaCache();
+    const schema = JSON.parse(
+      '{"type":"object","properties":{"value":{"type":"string","__proto__":{"pattern":"^(a+)+$"}}}}'
+    );
+
+    expect(
+      detectToolCallArgumentErrors(call({ value: 'b' }), requestWithSchema(schema))
+    ).toBeNull();
+    expect(detectToolCallArgumentErrors(call({ value: 7 }), requestWithSchema(schema))).toBeNull();
+  });
+
+  test('skips validation for patternProperties hidden behind an own __proto__ schema key', () => {
+    invalidateCompiledToolSchemaCache();
+    const schema = JSON.parse(
+      '{"type":"object","__proto__":{"patternProperties":{"^(a+)+$":{"type":"string"}}}}'
+    );
+
+    expect(detectToolCallArgumentErrors(call({ a: 1 }), requestWithSchema(schema))).toBeNull();
+    expect(detectToolCallArgumentErrors(call({ b: 1 }), requestWithSchema(schema))).toBeNull();
+  });
+});

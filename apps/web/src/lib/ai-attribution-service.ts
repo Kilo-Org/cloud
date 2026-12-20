@@ -193,7 +193,7 @@ type AIAttributionTrackerParams = {
 /**
  * Fetches AI attribution events for a specific file from the AI Attribution Worker.
  * Returns an array of attribution events, each containing ordered line hashes.
- * This is the preferred method for flexible retention calculation using LCS.
+ * This is the preferred method for flexible retention calculation using ordered line hashes.
  *
  * @param params - The file identification parameters
  * @returns Array of attribution events with ordered line hashes
@@ -230,7 +230,8 @@ export async function getFileAttributionEvents(
 }
 
 /**
- * Returns the specific indices in the file that match the AI history using LCS.
+ * Returns the specific indices in the file that match the AI history using a greedy
+ * in-order line-hash matcher with a bounded forward lookahead.
  * This is used by the Attribution Bitmap approach to "paint" which file lines
  * are AI-attributed.
  *
@@ -289,7 +290,8 @@ function getAttributedIndices(
 
 /**
  * Creates a flexible AI attribution tracker using the Attribution Bitmap approach.
- * This tracker is resilient to line insertions, deletions, shifts, and reordering.
+ * This tracker tolerates line insertions, deletions, and shifts, but does not handle
+ * AI lines reordered out of sequence.
  *
  * The key insight is to track which **file indices** are AI-attributed rather than
  * counting matches. Each attribution event "paints" indices on a bitmap (Set).
@@ -297,7 +299,8 @@ function getAttributedIndices(
  *
  * Benefits:
  * - Idempotent: If two events match the same line, it's only counted once
- * - Reordering resilient: If user moves AI code, each event finds its lines
+ * - Insertion/deletion tolerant: Inserted user lines are skipped within the lookahead window
+ *   and deleted AI lines are skipped; reordered AI lines are not re-matched
  * - Accurate coverage: Answers "Is this line backed by any AI history?"
  */
 export function createFlexibleAIAttributionTracker(params: AIAttributionTrackerParams) {
@@ -352,7 +355,7 @@ export function createFlexibleAIAttributionTracker(params: AIAttributionTrackerP
      *
      * Instead of counting matches per event and summing, we:
      * 1. Create a Set (bitmap) of file indices
-     * 2. For each attribution event, find which file indices match via LCS
+     * 2. For each attribution event, find which file indices match via greedy lookahead
      * 3. "Paint" those indices onto the bitmap
      * 4. The bitmap size is the total AI lines (guaranteed ≤ file size)
      */

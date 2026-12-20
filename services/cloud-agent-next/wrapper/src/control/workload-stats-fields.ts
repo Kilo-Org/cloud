@@ -1,9 +1,14 @@
+import type { WorkloadStatsFields } from '../../../src/shared/control-diagnostics.js';
 import type { WorkloadStats } from './workload-cgroup.js';
 
-type StatsFields = Record<string, number | boolean>;
+/**
+ * Every shared field is required at the call site (its value may be undefined)
+ * so adding or renaming one in the schema makes the mapper fail to compile.
+ */
+type StatsFieldInput = WorkloadStatsFields & Record<keyof WorkloadStatsFields, unknown>;
 
-function definedFields(entries: Record<string, number | boolean | undefined>): StatsFields {
-  const fields: StatsFields = {};
+function definedFields(entries: StatsFieldInput): WorkloadStatsFields {
+  const fields: Record<string, number | boolean> = {};
   for (const [key, value] of Object.entries(entries)) {
     if (value !== undefined) fields[key] = value;
   }
@@ -19,7 +24,7 @@ export function workloadStatsFields(input: {
   parent: WorkloadStats;
   tools: WorkloadStats;
   server: WorkloadStats;
-}): StatsFields {
+}): WorkloadStatsFields {
   const { parent, tools, server } = input;
   return definedFields({
     oomKills: parent.oomKills,

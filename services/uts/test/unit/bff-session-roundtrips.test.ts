@@ -303,8 +303,9 @@ describe('browser authorization-code exchange round trips', () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]?.kind).toBe('select');
     expect(calls[0]?.tables).toEqual(
-      expect.arrayContaining(['authorization_codes', 'browser_sessions', 'accounts'])
+      expect.arrayContaining(['authorization_codes', 'browser_sessions'])
     );
+    expect(calls[0]?.tables).not.toContain('accounts');
     expect(calls[0]?.lock).toContain('authorization_codes');
     expect(calls[0]?.lock).toContain('browser_sessions');
     expect(calls.some(call => call.kind === 'insert')).toBe(false);
@@ -321,9 +322,6 @@ describe('browser authorization-code exchange round trips', () => {
             handleNewerThanCode: false,
             sessionLive: true,
             handleMatches: true,
-            accountActive: true,
-            accountHeld: false,
-            stepAt: null,
           },
         ];
       }
@@ -349,7 +347,7 @@ describe('browser authorization-code exchange round trips', () => {
     expect(calls.some(call => call.text.includes('UPDATE uts.authorization_codes'))).toBe(false);
   });
 
-  it('folds standing and step-up lookup into the session lock and updates both rows in one CTE', async () => {
+  it('reads standing and step-up after the session lock and updates both rows in one CTE', async () => {
     let selects = 0;
     const updatedRows = [
       {
@@ -372,14 +370,19 @@ describe('browser authorization-code exchange round trips', () => {
       if (call.kind === 'select') {
         selects++;
         if (selects === 1) return [{ ...codeRow, status: 'issued' }];
+        if (selects === 2)
+          return [
+            {
+              session: {
+                ...projection,
+                handleAuthTime: '2026-01-01T00:00:01.000Z',
+              },
+              at: AT,
+              handleNewerThanCode: false,
+            },
+          ];
         return [
           {
-            session: {
-              ...projection,
-              handleAuthTime: '2026-01-01T00:00:01.000Z',
-            },
-            at: AT,
-            handleNewerThanCode: false,
             accountActive: true,
             accountHeld: false,
             stepAt: '2026-01-01T00:00:03.000Z',
@@ -393,10 +396,19 @@ describe('browser authorization-code exchange round trips', () => {
     const result = await exchangeWebCode(tx, codeInput, null);
 
     expect(result).toMatchObject({ outcome: 'issued', amr: ['pwd', 'passkey'] });
-    const sessionSelect = calls.filter(call => call.kind === 'select')[1];
+    const selectCalls = calls.filter(call => call.kind === 'select');
+    const sessionSelect = selectCalls[1];
+    const standingSelect = selectCalls[2];
     expect(sessionSelect?.lock).toContain('browser_sessions');
-    expect(sessionSelect?.projection).toContain('step_ups');
-    expect(sessionSelect?.projection).toContain('authority_holds');
+    expect(sessionSelect?.projection).not.toContain('step_ups');
+    expect(sessionSelect?.projection).not.toContain('authority_holds');
+    expect(standingSelect?.tables).toEqual(['accounts']);
+    expect(standingSelect?.projection).toContain('step_ups');
+    expect(standingSelect?.projection).toContain('authority_holds');
+    expect(standingSelect?.lock).toBe('');
+    expect(selectCalls.indexOf(standingSelect!)).toBeGreaterThan(
+      selectCalls.indexOf(sessionSelect!)
+    );
     const cte = calls.find(
       call => call.kind === 'execute' && call.text.includes('WITH consumed_code')
     );

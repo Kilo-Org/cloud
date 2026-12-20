@@ -190,8 +190,6 @@ export async function exchangeWebCode(
         code: ExchangeCode;
         session: BrowserSessionProjection;
         at: string;
-        standing: AccountStanding;
-        stepAt: string | null;
         sessionValid: boolean;
       }
     | undefined;
@@ -231,18 +229,9 @@ export async function exchangeWebCode(
         handleNewerThanCode: sql<boolean>`${lockedSession.handleAuthTime} IS NOT NULL AND ${lockedSession.handleAuthTime} > ${lockedCode.createdAt}::timestamptz`,
         sessionLive: sql<boolean>`(${recoverySessionLive ?? sql`true`}) IS TRUE`,
         handleMatches: sql<boolean>`${lockedSession.handleHash} = ${handleHash}`,
-        accountActive: sql<boolean>`${accounts.status} = 'active'`,
-        accountHeld: accountHeldSql,
-        stepAt: sql<string | null>`(SELECT max(${stepUps.completedAt})::text
-          FROM uts.step_ups
-          WHERE ${stepUps.accountId} = ${lockedCode.accountId}
-            AND ${stepUps.browserSessionId} = ${lockedSession.id}
-            AND ${stepUps.completedAt} > ${lockedCode.authTime}
-            AND ${stepUps.completedAt} <= ${lockedCode.createdAt})`,
       })
       .from(lockedCode)
       .innerJoin(lockedSession, eq(lockedSession.id, lockedCode.browserSessionId))
-      .innerJoin(accounts, eq(accounts.id, lockedCode.accountId))
       .where(and(recoveryCodePredicates, recoverySessionPredicates))
       .for('update', { of: [lockedCode, lockedSession] });
     if (row === undefined) return { outcome: 'invalid_grant' };
@@ -262,8 +251,6 @@ export async function exchangeWebCode(
       code: row.code,
       session: row.session,
       at: row.at,
-      standing: standingOf(row.accountActive, row.accountHeld),
-      stepAt: row.stepAt,
       sessionValid:
         row.sessionLive &&
         !row.handleNewerThanCode &&
@@ -308,39 +295,21 @@ export async function exchangeWebCode(
   }
 
   let session: BrowserSessionProjection;
-  let standing: AccountStanding;
   let at: string;
-  let stepAt: string | null;
   if (recovered !== undefined) {
     if (!recovered.sessionValid) return { outcome: 'invalid_grant' };
     session = recovered.session;
-    standing = recovered.standing;
     at = recovered.at;
-    stepAt = recovered.stepAt;
   } else {
-    // Folds account standing and, when this exchange rotates the handle, the step-up timestamp
-    // into the locked session statement. The lock takes a fresh READ COMMITTED snapshot after
-    // the code's own row lock. The alias keeps `FOR UPDATE OF` unqualified, as PostgreSQL requires.
+    // The alias keeps `FOR UPDATE OF` unqualified, as PostgreSQL requires.
     const lockedSession = alias(browserSessions, 'browser_sessions');
-    const stepAtSql = retry
-      ? sql<string | null>`null::text`
-      : sql<string | null>`(SELECT max(${stepUps.completedAt})::text
-          FROM uts.step_ups
-          WHERE ${stepUps.accountId} = ${code.accountId}
-            AND ${stepUps.browserSessionId} = ${lockedSession.id}
-            AND ${stepUps.completedAt} > ${code.authTime}
-            AND ${stepUps.completedAt} <= ${code.createdAt})`;
     const [locked] = await tx
       .select({
         session: browserSessionColumns(lockedSession),
         at: sql<string>`now()::text`,
         handleNewerThanCode: sql<boolean>`${lockedSession.handleAuthTime} IS NOT NULL AND ${lockedSession.handleAuthTime} > ${code.createdAt}::timestamptz`,
-        accountActive: sql<boolean>`${accounts.status} = 'active'`,
-        accountHeld: accountHeldSql,
-        stepAt: stepAtSql,
       })
       .from(lockedSession)
-      .innerJoin(accounts, eq(accounts.id, lockedSession.accountId))
       .where(
         and(
           eq(lockedSession.id, code.browserSessionId),
@@ -356,9 +325,7 @@ export async function exchangeWebCode(
     if (!locked) return { outcome: 'invalid_grant' };
     if (locked.handleNewerThanCode) return { outcome: 'invalid_grant' };
     session = locked.session;
-    standing = standingOf(locked.accountActive, locked.accountHeld);
     at = locked.at;
-    stepAt = locked.stepAt;
   }
   // The code, its session and its proof are valid here, so a prepared hold that masks an
   // otherwise active account answers its own retryable refusal and the code stays unconsumed: the
@@ -380,6 +347,28 @@ export async function exchangeWebCode(
   if (!roleAllowsScopes(chosen.scopes, orgAuthorityRole(authority))) {
     return { outcome: 'invalid_scope' };
   }
+  // A separate statement after the session row lock takes a fresh READ COMMITTED snapshot: a
+  // prepared hold or step-up that committed while this transaction waited for the row lock is
+  // visible here, where folding it into the locking statement would have read the pre-wait
+  // snapshot. On a code retry the handle is not rotated, so no step-up timestamp is folded.
+  const stepAtSql = retry
+    ? sql<string | null>`null::text`
+    : sql<string | null>`(SELECT max(${stepUps.completedAt})::text
+        FROM uts.step_ups
+        WHERE ${stepUps.accountId} = ${code.accountId}
+          AND ${stepUps.browserSessionId} = ${session.id}
+          AND ${stepUps.completedAt} > ${code.authTime}
+          AND ${stepUps.completedAt} <= ${code.createdAt})`;
+  const [account] = await tx
+    .select({
+      accountActive: sql<boolean>`${accounts.status} = 'active'`,
+      accountHeld: accountHeldSql,
+      stepAt: stepAtSql,
+    })
+    .from(accounts)
+    .where(eq(accounts.id, code.accountId));
+  const standing = standingOf(account?.accountActive, account?.accountHeld);
+  const stepAt = account?.stepAt ?? null;
   if (standing === 'held') return { outcome: 'account_held' };
   if (standing !== 'active') return { outcome: 'invalid_grant' };
   let live = session;

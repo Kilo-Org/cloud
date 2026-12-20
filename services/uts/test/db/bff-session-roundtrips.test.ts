@@ -38,6 +38,29 @@ async function dbNow(): Promise<Date> {
   return rows[0].now;
 }
 
+async function insertSubjectOperation(accountId: string, version: number) {
+  await owner.query(
+    `INSERT INTO uts.subject_operations
+       (operation_id, operation, target, source_version, feed_entries, created_at, expires_at)
+     VALUES ($1, 'membership_sync', $2, $3, '[]'::jsonb, now(), now() + interval '7 days')`,
+    [randomUUID(), accountId, version]
+  );
+}
+
+function memberAuthority(organizationId: string, authorityVersion: number) {
+  return {
+    kind: 'member' as const,
+    organization: {
+      id: organizationId,
+      name: 'example',
+      role: 'member' as const,
+      ssoEnforcement: 'off' as const,
+    },
+    sso: { kind: 'not_checked' as const },
+    authorityVersion,
+  };
+}
+
 async function insertSession(
   accountId: string,
   handle?: string,
@@ -64,6 +87,45 @@ async function insertSession(
   return { id: rows[0].id, tokenHash };
 }
 
+async function insertRecoveryCode(
+  accountId: string,
+  sessionId: string,
+  code: string,
+  challenge: string
+) {
+  await owner.query(
+    `INSERT INTO uts.authorization_codes (code_hash, client_id, client_kind, account_id,
+       browser_session_id, redirect_uri, scopes, code_challenge, auth_time, amr, created_at,
+       expires_at, status, consumed_at, grant_id)
+     VALUES ($1, $2, 'first_party', $3, $4, $5, '{uts:browser-session.read}', $6,
+       now() - interval '60 seconds', '{oauth}', now() - interval '10 seconds',
+       now() + interval '40 seconds', 'consumed', now() - interval '5 seconds', $7)`,
+    [sha256(code), KILO_WEB_CLIENT_ID, accountId, sessionId, REDIRECT, challenge, randomUUID()]
+  );
+}
+
+function recoveryInput(
+  accountId: string,
+  code: string,
+  challenge: string,
+  handleHash: Buffer,
+  freshAfter: Date,
+  assertionUse = assertion()
+): WebCodeInput {
+  return {
+    environment: 'development',
+    codeHash: sha256(code),
+    clientId: KILO_WEB_CLIENT_ID,
+    redirectUri: REDIRECT,
+    codeChallenge: challenge,
+    assertion: assertionUse,
+    handleHash,
+    scopes: null,
+    resources: null,
+    recovery: { subject: accountId, freshAfter },
+  };
+}
+
 describe('selected-organization issuer read', () => {
   it('executes the fence and live snapshot statements without a SQL syntax error', async () => {
     const accountId = await insertAccount(owner);
@@ -88,6 +150,30 @@ describe('selected-organization issuer read', () => {
       )
     );
     expect(missing).toBeNull();
+  });
+
+  it('executes the versioned fence branch and refuses a stale authority version', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await insertSession(accountId);
+    const organizationId = randomUUID();
+    const read = (authorityVersion: number) =>
+      store.transaction(tx =>
+        readIssuerBrowserSession(
+          tx,
+          session.tokenHash,
+          { organizationId, requireSso: false },
+          memberAuthority(organizationId, authorityVersion),
+          { renew: false }
+        )
+      );
+
+    expect(await read(5)).toMatchObject({ sessionId: session.id, accountId });
+    await insertSubjectOperation(accountId, 7);
+    await expect(read(6)).rejects.toMatchObject({
+      name: 'IdentityStoreError',
+      failure: 'retryable',
+    });
+    expect(await read(7)).toMatchObject({ sessionId: session.id, accountId });
   });
 });
 
@@ -172,32 +258,20 @@ describe('browser authorization-code exchange', () => {
     const session = await insertSession(accountId, handle, 20);
     const code = token();
     const challenge = sha256(token()).toString('base64url');
-    await owner.query(
-      `INSERT INTO uts.authorization_codes (code_hash, client_id, client_kind, account_id,
-         browser_session_id, redirect_uri, scopes, code_challenge, auth_time, amr, created_at,
-         expires_at, status, consumed_at, grant_id)
-       VALUES ($1, $2, 'first_party', $3, $4, $5, '{uts:browser-session.read}', $6,
-         now() - interval '60 seconds', '{oauth}', now() - interval '10 seconds',
-         now() + interval '40 seconds', 'consumed', now() - interval '5 seconds', $7)`,
-      [sha256(code), KILO_WEB_CLIENT_ID, accountId, session.id, REDIRECT, challenge, randomUUID()]
-    );
+    await insertRecoveryCode(accountId, session.id, code, challenge);
     const freshAfter = new Date((await dbNow()).getTime() - 120_000);
     const refusedUse = assertion();
     const refused = await store.transaction(tx =>
       exchangeWebCode(
         tx,
-        {
-          environment: 'development',
-          codeHash: sha256(code),
-          clientId: KILO_WEB_CLIENT_ID,
-          redirectUri: REDIRECT,
-          codeChallenge: sha256(token()).toString('base64url'),
-          assertion: refusedUse,
-          handleHash: sha256(handle),
-          scopes: null,
-          resources: null,
-          recovery: { subject: accountId, freshAfter },
-        },
+        recoveryInput(
+          accountId,
+          code,
+          sha256(token()).toString('base64url'),
+          sha256(handle),
+          freshAfter,
+          refusedUse
+        ),
         null
       )
     );
@@ -211,21 +285,85 @@ describe('browser authorization-code exchange', () => {
     const accepted = await store.transaction(tx =>
       exchangeWebCode(
         tx,
-        {
-          environment: 'development',
-          codeHash: sha256(code),
-          clientId: KILO_WEB_CLIENT_ID,
-          redirectUri: REDIRECT,
-          codeChallenge: challenge,
-          assertion: assertion(),
-          handleHash: sha256(handle),
-          scopes: null,
-          resources: null,
-          recovery: { subject: accountId, freshAfter },
-        },
+        recoveryInput(accountId, code, challenge, sha256(handle), freshAfter),
         null
       )
     );
     expect(accepted.outcome).toBe('issued');
+  });
+
+  it.each(['revoked', 'expired'] as const)(
+    'rejects recovery for a %s session after spending the assertion',
+    async state => {
+      const accountId = await insertAccount(owner);
+      const handle = token();
+      const session = await insertSession(accountId, handle, 20);
+      const code = token();
+      const challenge = sha256(token()).toString('base64url');
+      await insertRecoveryCode(accountId, session.id, code, challenge);
+      if (state === 'revoked') {
+        await owner.query(
+          `UPDATE uts.browser_sessions
+           SET status = 'revoked', revoked_at = now(), revoke_reason = 'sign_out'
+           WHERE id = $1`,
+          [session.id]
+        );
+      } else {
+        await owner.query(
+          `UPDATE uts.browser_sessions SET idle_expires_at = now() - interval '1 second'
+           WHERE id = $1`,
+          [session.id]
+        );
+      }
+      const freshAfter = new Date((await dbNow()).getTime() - 120_000);
+      const use = assertion();
+      const result = await store.transaction(tx =>
+        exchangeWebCode(
+          tx,
+          recoveryInput(accountId, code, challenge, sha256(handle), freshAfter, use),
+          null
+        )
+      );
+      expect(result).toEqual({ outcome: 'invalid_grant' });
+      const spent = await owner.query<{ count: string }>(
+        'SELECT count(*)::text AS count FROM uts.dpop_proofs WHERE jti = $1',
+        [use.jti]
+      );
+      expect(spent.rows[0].count).toBe('1');
+      const stored = await owner.query<{ status: string }>(
+        'SELECT status FROM uts.authorization_codes WHERE code_hash = $1',
+        [sha256(code)]
+      );
+      expect(stored.rows[0].status).toBe('consumed');
+    }
+  );
+
+  it('rejects a consumed recovery code replayed with a different handle', async () => {
+    const accountId = await insertAccount(owner);
+    const handle = token();
+    const session = await insertSession(accountId, handle, 20);
+    const code = token();
+    const challenge = sha256(token()).toString('base64url');
+    await insertRecoveryCode(accountId, session.id, code, challenge);
+    const freshAfter = new Date((await dbNow()).getTime() - 120_000);
+    const use = assertion();
+    const result = await store.transaction(tx =>
+      exchangeWebCode(
+        tx,
+        recoveryInput(accountId, code, challenge, sha256(token()), freshAfter, use),
+        null
+      )
+    );
+    expect(result).toEqual({ outcome: 'invalid_grant' });
+    const spent = await owner.query<{ count: string }>(
+      'SELECT count(*)::text AS count FROM uts.dpop_proofs WHERE jti = $1',
+      [use.jti]
+    );
+    expect(spent.rows[0].count).toBe('1');
+    const stored = await owner.query<{ handle_hash: Buffer }>(
+      'SELECT handle_hash FROM uts.browser_sessions WHERE id = $1',
+      [session.id]
+    );
+    expect(Buffer.from(stored.rows[0].handle_hash).equals(sha256(handle))).toBe(true);
   });
 });

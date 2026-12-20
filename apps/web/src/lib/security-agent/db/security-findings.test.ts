@@ -1171,6 +1171,31 @@ describe('deleteFindingsByRepository', () => {
     );
   });
 
+  it('rolls back deletes when the audit insert fails', async () => {
+    const user = await insertTestUser();
+    const repo = `test-org/bulk-delete-rollback-${randomUUID()}`;
+    const [finding] = await db
+      .insert(security_findings)
+      .values(findingRow(user.id, repo, 'rollback'))
+      .returning({ id: security_findings.id });
+    const findingId = finding!.id;
+    const invalidActor = { ...actor, email: 'not-an-email' } as typeof actor;
+
+    await expect(
+      deleteFindingsByRepository({
+        owner: { userId: user.id },
+        repoFullName: repo,
+        actor: invalidActor,
+      })
+    ).rejects.toThrow();
+
+    const remaining = await db
+      .select({ id: security_findings.id })
+      .from(security_findings)
+      .where(eq(security_findings.id, findingId));
+    expect(remaining).toEqual([{ id: findingId }]);
+  });
+
   it('reports zero and writes no audit event when the repository has no findings', async () => {
     const user = await insertTestUser();
     const repo = `test-org/bulk-delete-empty-${randomUUID()}`;

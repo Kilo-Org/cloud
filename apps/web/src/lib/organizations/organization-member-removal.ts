@@ -10,6 +10,7 @@ import {
   organizations,
   shared_cloud_agent_sessions,
 } from '@kilocode/db/schema';
+import { AUTHORITY_HOLD_CHUNK_SIZE } from '@kilocode/uts-contracts';
 import {
   ORGANIZATION_MANAGE_ROLES,
   ORGANIZATION_PARENT_ACCESS_ROLES,
@@ -49,6 +50,15 @@ type MembershipRemovalResult = {
   /** Present when live child organizations inherited from the removed parent role lost access. */
   revokedOrganizationIds?: readonly Organization['id'][];
 };
+
+export class OrganizationMembershipRemovalLimitError extends Error {
+  constructor() {
+    super(
+      `Cannot remove more than ${AUTHORITY_HOLD_CHUNK_SIZE} organization memberships in a single removal`
+    );
+    this.name = 'OrganizationMembershipRemovalLimitError';
+  }
+}
 
 export type InheritedMembershipRemoval = {
   organizationId: Organization['id'];
@@ -166,6 +176,9 @@ export async function removeUserFromOrganization(
         membership.role,
         { excludeOrganizationIds: options.excludeChildOrganizationIds }
       );
+      if (holding && inheritedRemovals.length + 1 > AUTHORITY_HOLD_CHUNK_SIZE) {
+        throw new OrganizationMembershipRemovalLimitError();
+      }
       const revokedChildOrganizationIds = inheritedRemovals
         .filter(removal => removal.change === 'removed')
         .map(removal => removal.organizationId);
@@ -344,26 +357,26 @@ export async function removeUserFromOrganization(
             tx,
             membership.organizationId,
             userId,
-            membership.role
+            membership.role,
+            { excludeOrganizationIds: options.excludeChildOrganizationIds }
           );
-          const effects: UserAuthorityEvent[] = [
-            await membershipRemovedEvent(
-              tx,
-              organizationMembershipRemoval(membership.organizationId, userId, removedBy)
+          const removals = [
+            organizationMembershipRemoval(membership.organizationId, userId, removedBy),
+            ...inheritedRemovals.map(inherited =>
+              organizationMembershipRemoval(
+                inherited.organizationId,
+                userId,
+                removedBy,
+                inherited.change
+              )
             ),
           ];
-          for (const inherited of inheritedRemovals) {
-            effects.push(
-              await membershipRemovedEvent(
-                tx,
-                organizationMembershipRemoval(
-                  inherited.organizationId,
-                  userId,
-                  removedBy,
-                  inherited.change
-                )
-              )
-            );
+          if (removals.length > AUTHORITY_HOLD_CHUNK_SIZE) {
+            throw new OrganizationMembershipRemovalLimitError();
+          }
+          const effects: UserAuthorityEvent[] = [];
+          for (const removal of removals) {
+            effects.push(await membershipRemovedEvent(tx, removal));
           }
           return {
             mutation: ['membership-removed', membership.organizationId, membership.role],

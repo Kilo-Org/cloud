@@ -38,7 +38,10 @@ import {
   getBalanceForOrganizationUser,
   ingestOrganizationTokenUsage,
 } from '@kilocode/web-shared/lib/organizations/organization-usage';
-import { removeUserFromOrganization } from './organization-member-removal';
+import {
+  OrganizationMembershipRemovalLimitError,
+  removeUserFromOrganization,
+} from './organization-member-removal';
 import { invalidateOrganizationSessionAccess } from '@/lib/session-ingest-client';
 import { closeCloudAgentOrgStreams } from '@/lib/cloud-agent-next/cloud-agent-internal-api';
 import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
@@ -817,6 +820,82 @@ describe('removeUserFromOrganization', () => {
         },
       })),
     });
+  });
+
+  test('held plan and apply both exclude supplied child organizations', async () => {
+    const owner = await insertTestUser();
+    const member = await insertTestUser();
+    authoritySubjects.push(member.id);
+    const parent = await createOrganization('Held exclusion parent', owner.id);
+    const excludedChild = await createChild('Held excluded child', parent.id, owner.id);
+    const revokedChild = await createChild('Held revoked child', parent.id, owner.id);
+    await addUserToOrganization(parent.id, member.id, 'admin');
+    await enrollHeldSubject(member.id);
+
+    await expect(
+      withAuthority(() =>
+        removeUserFromOrganization(parent.id, member.id, owner.id, undefined, false, {
+          excludeChildOrganizationIds: [excludedChild.id],
+        })
+      )
+    ).resolves.toMatchObject({ rowCount: 1 });
+
+    await expect(membershipOf(parent.id, member.id)).resolves.toEqual([]);
+    const [intent] = await db
+      .select({
+        phase: uts_web_authority_intents.phase,
+        request: uts_web_authority_intents.request,
+      })
+      .from(uts_web_authority_intents)
+      .where(eq(uts_web_authority_intents.subject, member.id));
+    expect(intent?.phase).toBe('committed');
+    expect(intent?.request).toMatchObject({
+      subject: member.id,
+      predecessor_version: 40,
+      effects: [parent.id, revokedChild.id].map((organizationId, index) => ({
+        kind: 'membership-removed',
+        body: {
+          actor: `user:${owner.id}`,
+          org_id: organizationId,
+          change: 'removed',
+          notify: [owner.id],
+          subject: member.id,
+          source_version: 41 + index,
+        },
+      })),
+    });
+  });
+
+  test('rejects a held removal when inherited children exceed the effect chunk size', async () => {
+    const owner = await insertTestUser();
+    const member = await insertTestUser();
+    authoritySubjects.push(member.id);
+    const parent = await createOrganization('Held limit parent', owner.id);
+    const children = await db
+      .insert(organizations)
+      .values(
+        Array.from({ length: 64 }, (_, index) => ({
+          name: `Held limit child ${index}`,
+          parent_organization_id: parent.id,
+        }))
+      )
+      .returning({ id: organizations.id });
+    expect(children).toHaveLength(64);
+    await addUserToOrganization(parent.id, member.id, 'admin');
+    await enrollHeldSubject(member.id);
+
+    await expect(
+      withAuthority(() => removeUserFromOrganization(parent.id, member.id, owner.id))
+    ).rejects.toBeInstanceOf(OrganizationMembershipRemovalLimitError);
+
+    await expect(membershipOf(parent.id, member.id)).resolves.toEqual([{ role: 'admin' }]);
+    await expect(authorityRows(member.id)).resolves.toEqual([]);
+    await expect(
+      db
+        .select({ id: uts_web_authority_intents.intent_id })
+        .from(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, member.id))
+    ).resolves.toEqual([]);
   });
 
   describe('membership-removed authority event', () => {

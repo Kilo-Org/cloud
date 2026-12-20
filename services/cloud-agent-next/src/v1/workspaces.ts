@@ -869,7 +869,7 @@ async function managedGitHubCredential(
     accessPurpose: 'workflow' as const,
     allowUserAuthorization: false,
   };
-  const rpcAuth = await gitTokenRpcAuth(env, 'cloud-agent');
+  const rpcAuth = await gitTokenRpcAuth(env, 'getCloudAgentAuthForRepo');
   const result = await (rpcAuth === undefined
     ? env.GIT_TOKEN_SERVICE.getCloudAgentAuthForRepo(params)
     : env.GIT_TOKEN_SERVICE.getCloudAgentAuthForRepo(params, rpcAuth));
@@ -906,7 +906,7 @@ export async function gitCredential(
       repositoryUrl: cloneUrl,
       ...(auth.principal.orgId === null ? {} : { orgId: auth.principal.orgId }),
     };
-    const rpcAuth = await gitTokenRpcAuth(env, 'cloud-agent');
+    const rpcAuth = await gitTokenRpcAuth(env, 'getGitLabToken');
     const token = await (rpcAuth === undefined
       ? env.GIT_TOKEN_SERVICE.getGitLabToken(gitLabParams)
       : env.GIT_TOKEN_SERVICE.getGitLabToken(gitLabParams, rpcAuth));

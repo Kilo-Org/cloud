@@ -8,6 +8,7 @@ import {
   type AwsStackProxyMessage,
   type AwsStackProxyWorkerMessage,
 } from '@kilocode/worker-utils/aws-stack-proxy';
+import { GIT_TOKEN_RPC_SCM_REDEMPTION_METHODS } from '@kilocode/sts-contracts';
 import type { AwsEgressProof } from '../egress/aws-egress-identity.js';
 import type { AwsScmAdmission } from '../egress/aws-scm-admission.js';
 import type {
@@ -173,7 +174,11 @@ async function decideScm(
     message.body.base64 = '';
     body = { contentType: message.body.contentType, body: decoded };
   }
-  const rpcAuth = await gitTokenRpcAuth(env, 'cloud-agent', ctx);
+  const rpcAuth = await gitTokenRpcAuth(
+    env,
+    GIT_TOKEN_RPC_SCM_REDEMPTION_METHODS[admission.authority.provider],
+    ctx
+  );
   const redeemed = await redeemScmCapabilityHeaders(
     {
       method: message.method,

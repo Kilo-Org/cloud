@@ -454,6 +454,45 @@ export const STS_USER_DATA_EXPORT_DOWNLOAD = stsScope('user-data-export', 'inter
 /** These scopes authenticate Web as the caller, not the user or organization it acts for. */
 export const STS_GIT_TOKEN_SERVICE_AUDIENCE = 'git-token-service';
 
+/**
+ * The canonical Git token service RPC authorization routes and their STS permissions. Every
+ * receiver, test proxy and Cloud Agent caller derives its permission from this table.
+ */
+export const GIT_TOKEN_RPC_SCOPES = {
+  'tokens.read': STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ,
+  'cloud-agent': STS_GIT_TOKEN_SERVICE_RPC_CLOUD_AGENT,
+} as const;
+export type GitTokenRpcRoute = keyof typeof GIT_TOKEN_RPC_SCOPES;
+
+/** The trailing `auth` argument index each Git token service RPC method expects. */
+export const GIT_TOKEN_RPC_METHODS = {
+  getTokenForRepo: { route: 'tokens.read', authIndex: 1 },
+  getTokenForRepositoryId: { route: 'tokens.read', authIndex: 1 },
+  getToken: { route: 'tokens.read', authIndex: 4 },
+  getRepositoryToken: { route: 'tokens.read', authIndex: 4 },
+  getTokenForIntegration: { route: 'tokens.read', authIndex: 1 },
+  authorizeCloudAgentGitHubRepo: { route: 'cloud-agent', authIndex: 1 },
+  listHostedWorkspaceGitHubRepositories: { route: 'cloud-agent', authIndex: 1 },
+  resolveHostedWorkspaceGitHubRepositories: { route: 'cloud-agent', authIndex: 1 },
+  getCloudAgentAuthForRepo: { route: 'cloud-agent', authIndex: 1 },
+  issueGitHubSessionCapability: { route: 'cloud-agent', authIndex: 1 },
+  redeemGitHubSessionCapability: { route: 'cloud-agent', authIndex: 1 },
+  getGitLabToken: { route: 'cloud-agent', authIndex: 1 },
+  getBitbucketToken: { route: 'cloud-agent', authIndex: 1 },
+  issueBitbucketSessionCapability: { route: 'cloud-agent', authIndex: 1 },
+  redeemBitbucketSessionCapability: { route: 'cloud-agent', authIndex: 1 },
+  issueGitLabSessionCapability: { route: 'cloud-agent', authIndex: 1 },
+  redeemGitLabSessionCapability: { route: 'cloud-agent', authIndex: 1 },
+} as const satisfies Record<string, { route: GitTokenRpcRoute; authIndex: number }>;
+export type GitTokenRpcMethod = keyof typeof GIT_TOKEN_RPC_METHODS;
+
+/** The redemption RPC each SCM provider uses; all three share the `cloud-agent` route. */
+export const GIT_TOKEN_RPC_SCM_REDEMPTION_METHODS = {
+  github: 'redeemGitHubSessionCapability',
+  gitlab: 'redeemGitLabSessionCapability',
+  bitbucket: 'redeemBitbucketSessionCapability',
+} as const satisfies Record<string, GitTokenRpcMethod>;
+
 export const STS_GIT_TOKEN_SERVICE_ROUTES = {
   '/internal/github-user-authorizations/disconnect': stsScope(
     STS_GIT_TOKEN_SERVICE_AUDIENCE,

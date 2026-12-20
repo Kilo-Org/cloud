@@ -903,7 +903,7 @@ async function assertHostedGitHubRepositoryAccess(input: {
   };
   const resolve = async () => {
     try {
-      const rpcAuth = await gitTokenRpcAuth(env, 'cloud-agent');
+      const rpcAuth = await gitTokenRpcAuth(env, 'resolveHostedWorkspaceGitHubRepositories');
       const request =
         rpcAuth === undefined
           ? binding?.resolveHostedWorkspaceGitHubRepositories?.(params)

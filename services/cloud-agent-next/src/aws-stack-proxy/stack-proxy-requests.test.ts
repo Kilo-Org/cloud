@@ -160,7 +160,7 @@ describe('AWS stack proxy SCM request', () => {
       return undefined;
     });
     const reply = await answerStackProxyRequest(env, grant, message, ctx);
-    expect(gitTokenRpcAuthMock).toHaveBeenCalledWith(env, 'cloud-agent', ctx);
+    expect(gitTokenRpcAuthMock).toHaveBeenCalledWith(env, 'redeemGitHubSessionCapability', ctx);
     expect(message.body.base64).toBe('');
     expect(redeemScmCapabilityHeadersMock).toHaveBeenCalledWith(
       {

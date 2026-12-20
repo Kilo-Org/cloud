@@ -26,6 +26,15 @@ const issued = z.object({ expires_at: z.string() });
 /** The one ticket lifetime in SQL. */
 export const ticketLifetimeInterval = sql`make_interval(secs => ${UTS_TICKET_LIFETIME_SECONDS})`;
 
+/** The only client/audience/purpose/scope tuple a scoped ticket may target. */
+export const scopedTicketTargetAllowed = (
+  input: Pick<IssueScopeTicketInput, 'clientId' | 'audience' | 'purpose' | 'scope'>
+): boolean =>
+  input.clientId === 'kilo-mobile' &&
+  input.audience === 'cloud-agent-stream' &&
+  input.purpose === 'stream' &&
+  input.scope === 'kilo-api:cloud-agent.sessions.read';
+
 export function issueGrantTicket(
   tx: UtsDb,
   input: IssueTicketInput,
@@ -65,13 +74,7 @@ async function issue(
   authority: OrgAuthorityAnswer | null,
   personal: PersonalGrantSso
 ): Promise<IssueScopeTicketResult> {
-  if (
-    scoped &&
-    (input.clientId !== 'kilo-mobile' ||
-      input.audience !== 'cloud-agent-stream' ||
-      input.purpose !== 'stream' ||
-      scoped.scope !== 'kilo-api:cloud-agent.sessions.read')
-  ) {
+  if (scoped && !scopedTicketTargetAllowed(scoped)) {
     return { outcome: 'invalid_target' };
   }
   const [row] = await tx

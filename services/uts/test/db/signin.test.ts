@@ -3545,6 +3545,15 @@ describe('one-time tickets', () => {
     // The statement admits only the mobile stream tuple, whatever the app login passes: another
     // client (even one whose grant holds the scope), audience, purpose or scope mints nothing.
     const cli = await firstPartyGrant(accountId, ['gateway:models.read', STREAM_SCOPE]);
+    const countTickets = () =>
+      owner
+        .query<{ count: number }>(
+          'SELECT count(*)::int AS count FROM uts.tickets WHERE account_id = $1',
+          [accountId]
+        )
+        .then(result => result.rows[0].count);
+    const auditsBeforeInvalid = await auditTypes(accountId);
+    const ticketsBeforeInvalid = await countTickets();
     for (const [overrides, from] of [
       [{ clientId: 'kilo-cli' }, cli],
       [{ audience: 'cloud-agent-terminal', purpose: 'terminal' }, grant],
@@ -3554,6 +3563,8 @@ describe('one-time tickets', () => {
     ] as const) {
       expect(await issue(overrides, from)).toEqual({ outcome: 'invalid_target' });
     }
+    expect(await auditTypes(accountId)).toEqual(auditsBeforeInvalid);
+    expect(await countTickets()).toBe(ticketsBeforeInvalid);
     // An organization ticket needs an active membership, at mint and at redemption.
     const orgId = randomUUID();
     expect(await issue({ orgId })).toEqual({ outcome: 'org_denied' });

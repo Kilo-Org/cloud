@@ -15,7 +15,7 @@ import {
   ssoAuthorityForConnection,
   type AuthorityPorts,
 } from '../sso-authority/ports';
-import { issueGrantTicket, issueScopedGrantTicket } from './issue';
+import { issueGrantTicket, issueScopedGrantTicket, scopedTicketTargetAllowed } from './issue';
 import { redeemTicket } from './redeem';
 
 /** One-time tickets and their audit rows are committed in the same transaction. */
@@ -151,12 +151,7 @@ export function identityStoreTickets(
       );
     },
     async issueForScope(input) {
-      if (
-        input.clientId !== 'kilo-mobile' ||
-        input.audience !== 'cloud-agent-stream' ||
-        input.purpose !== 'stream' ||
-        input.scope !== 'kilo-api:cloud-agent.sessions.read'
-      ) {
+      if (!scopedTicketTargetAllowed(input)) {
         return { outcome: 'invalid_target' };
       }
       const prefetched = await issueAuthority(input, input.orgId);

@@ -14,6 +14,7 @@ export const WORKERS_UNIT_TEST_FILES = [
   'test/unit/scheduled.test.ts',
   'test/unit/security-principal.test.ts',
   'test/unit/signer-keys.test.ts',
+  'test/unit/signin-native-scope.test.ts',
   'test/unit/signin-providers.test.ts',
   'test/unit/signup-ja4.test.ts',
   'test/unit/sts-callers.test.ts',

@@ -930,13 +930,10 @@ async function authorize(
   ) {
     return refuse('invalid_target', 'resource must be the UTS issuer');
   }
-  let audiences = [...new Set(scopes.map(audienceOfScope))];
-  if (audiences.length > UTS_MAX_TOKENS_PER_CALL) {
-    return refuse('invalid_target', 'the authorization names too many audiences');
-  }
   if (canonicalResources.length > 16) {
     return refuse('invalid_target', 'the authorization names too many resources');
   }
+  let audiences: string[];
   if (canonicalResources.length > 0) {
     const named = audiencesOfResources(canonicalResources, deps.config.environment);
     if (
@@ -950,6 +947,11 @@ async function authorize(
       );
     }
     audiences = named;
+  } else {
+    audiences = [...new Set(scopes.map(audienceOfScope))];
+    if (audiences.length > UTS_MAX_TOKENS_PER_CALL) {
+      return refuse('invalid_target', 'the authorization names too many audiences');
+    }
   }
 
   // RFC 9449 section 10: a first-party code is bound to the DPoP key of its later token request.
@@ -1079,6 +1081,44 @@ async function authorize(
   let oidc: PendingAuthorization['oidc'];
   let oidcReauthCookieToSet: string | null = null;
   let clearOidcReauth = false;
+  let resolvedReauthFreshAfterMs: number | null = null;
+  /**
+   * The fresh-after stamp shared by `prompt=login`, `prompt=create`, `max_age=0` and `acr_values`
+   * step-up: a sealed cookie bound to this client, challenge and purpose, or a fresh stamp sealed
+   * into a cookie attached to an interaction response. A combined request reads and seals once.
+   */
+  const reauthFreshAfterMs = async (nowMs: number, purpose: string): Promise<number | Response> => {
+    if (resolvedReauthFreshAfterMs !== null) return resolvedReauthFreshAfterMs;
+    const sealKey = deps.sealKey;
+    if (sealKey?.status !== 'on') {
+      return refuse(
+        'temporarily_unavailable',
+        'the authorization service is temporarily unavailable'
+      );
+    }
+    const stamped = await readOidcReauthStamp(
+      effectiveRequest,
+      sealKey.key,
+      client.clientId,
+      challenge.value,
+      nowMs,
+      purpose
+    );
+    if (stamped !== null) {
+      clearOidcReauth = true;
+      resolvedReauthFreshAfterMs = stamped;
+    } else {
+      resolvedReauthFreshAfterMs = nowMs;
+      oidcReauthCookieToSet ??= await oidcReauthSetCookie(
+        sealKey.key,
+        client.clientId,
+        challenge.value,
+        nowMs,
+        purpose
+      );
+    }
+    return resolvedReauthFreshAfterMs;
+  };
   if (oidcRequested) {
     const nonceParam = params.one('nonce');
     if (
@@ -1130,35 +1170,12 @@ async function authorize(
         // creation a live session must not skip: stamp an AES-GCM sealed HttpOnly cookie
         // bound to `(clientId, codeChallenge)` when showing the sign-in page, so only a browser
         // that returned from THIS endpoint's own sign-in prompt with a newer `auth_time` passes.
-        if (deps.sealKey?.status !== 'on') {
-          return refuse(
-            'temporarily_unavailable',
-            'the authorization service is temporarily unavailable'
-          );
-        }
-        const sealKey = deps.sealKey.key;
-        const stampPurpose = promptCreate ? OIDC_CREATE_REAUTH_PURPOSE : OIDC_REAUTH_PURPOSE;
-        const stamped = await readOidcReauthStamp(
-          effectiveRequest,
-          sealKey,
-          client.clientId,
-          challenge.value,
+        const freshAfter = await reauthFreshAfterMs(
           nowMs,
-          stampPurpose
+          promptCreate ? OIDC_CREATE_REAUTH_PURPOSE : OIDC_REAUTH_PURPOSE
         );
-        if (stamped !== null) {
-          oidcFreshAfterMs = stamped;
-          clearOidcReauth = true;
-        } else {
-          oidcFreshAfterMs = nowMs;
-          oidcReauthCookieToSet = await oidcReauthSetCookie(
-            sealKey,
-            client.clientId,
-            challenge.value,
-            nowMs,
-            stampPurpose
-          );
-        }
+        if (freshAfter instanceof Response) return freshAfter;
+        oidcFreshAfterMs = freshAfter;
       }
     }
     if (maxAge !== null && maxAge > 0) {
@@ -1203,36 +1220,12 @@ async function authorize(
     if (oidc?.promptNone === true) {
       stepUp = { acr: requiredAcr, afterMs: nowMs };
     } else {
-      if (deps.sealKey?.status !== 'on') {
-        return refuse(
-          'temporarily_unavailable',
-          'the authorization service is temporarily unavailable'
-        );
-      }
-      const reauthKey = deps.sealKey.key;
-      const stepUpStampPurpose =
-        oidc?.promptCreate === true ? OIDC_CREATE_REAUTH_PURPOSE : OIDC_REAUTH_PURPOSE;
-      const stamped = await readOidcReauthStamp(
-        effectiveRequest,
-        reauthKey,
-        client.clientId,
-        challenge.value,
+      const freshAfter = await reauthFreshAfterMs(
         nowMs,
-        stepUpStampPurpose
+        oidc?.promptCreate === true ? OIDC_CREATE_REAUTH_PURPOSE : OIDC_REAUTH_PURPOSE
       );
-      if (stamped !== null) {
-        stepUp = { acr: requiredAcr, afterMs: stamped };
-        clearOidcReauth = true;
-      } else {
-        stepUp = { acr: requiredAcr, afterMs: nowMs };
-        oidcReauthCookieToSet ??= await oidcReauthSetCookie(
-          reauthKey,
-          client.clientId,
-          challenge.value,
-          nowMs,
-          stepUpStampPurpose
-        );
-      }
+      if (freshAfter instanceof Response) return freshAfter;
+      stepUp = { acr: requiredAcr, afterMs: freshAfter };
     }
   }
   /**

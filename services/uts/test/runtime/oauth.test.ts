@@ -1090,6 +1090,28 @@ describe('authorization endpoint', () => {
     expect(grants.calls).toEqual([]);
   });
 
+  it('validates named resources against scopes without the scope audience cap', async () => {
+    const policy = testScopes('gateway:models.read');
+    if (policy === null) throw new Error('missing fixture scope');
+    const scopes = Array.from({ length: 9 }, (_, index) => `service${index}:read`);
+    const grants = fakeGrants();
+    const response = await call(
+      authorizeUrl({
+        ...base,
+        scope: scopes.join(' '),
+        resource: 'urn:kilo:service:service0',
+      }),
+      oauthDeps(grants.access, {
+        scopes: scope => ({ ...policy, audience: scope.split(':')[0] }),
+      })
+    );
+    expect(redirectOf(response).searchParams.get('error')).toBe('invalid_target');
+    expect(redirectOf(response).searchParams.get('error_description')).toBe(
+      'each resource must name a Kilo service that a scope belongs to'
+    );
+    expect(grants.calls).toEqual([]);
+  });
+
   it('shows an error without redirecting for a bad client or redirect URI', async () => {
     const deps = oauthDeps(fakeGrants().access, {
       handoff: approve,

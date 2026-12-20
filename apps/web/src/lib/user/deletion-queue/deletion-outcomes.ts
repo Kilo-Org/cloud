@@ -21,7 +21,10 @@ import { lockGitHubIdentityWrites } from '@kilocode/db/github-identity';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { anonymizeCloudUserData } from '@/lib/user';
-import { lockAccountErasure } from '@/lib/user/account-erasure-lock';
+import {
+  clearBlockedByReferencesInTransaction,
+  lockAccountErasure,
+} from '@/lib/user/account-erasure-lock';
 import {
   prepareOpenAiIdentityHasher,
   type PreparedOpenAiIdentityHasher,
@@ -174,7 +177,10 @@ async function persistAnonymizeSuccessTx(params: {
     }
 
     await tx.execute(sql.raw(`SET LOCAL statement_timeout = ${Math.floor(timeoutMs)}`));
-    await lockAccountErasure(tx);
+    await lockAccountErasure(tx, userId);
+    // Clear cross-user `blocked_by` references before any user row lock or GitHub
+    // identity lock; anonymizeCloudUserData skips this once per transaction.
+    await clearBlockedByReferencesInTransaction(tx, userId);
     // GitHub identity writers take this lock before the user row. Keep the same order.
     await lockGitHubIdentityWrites(tx, userId);
     const [user] = await tx

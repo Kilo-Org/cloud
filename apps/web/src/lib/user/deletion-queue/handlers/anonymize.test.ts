@@ -1,10 +1,12 @@
 import { and, eq, inArray } from 'drizzle-orm';
 import {
   cloud_agent_code_reviews,
+  kilocode_users,
   user_deletion_activity,
   user_deletion_audit_events,
   user_deletion_requests,
   user_deletion_steps,
+  user_notification_history,
   webhook_events_v2,
   type UserDeletionRequest,
   type UserDeletionStep,
@@ -33,6 +35,7 @@ import { handleAnonymize } from '@/lib/user/deletion-queue/handlers/anonymize';
 import type { DeletionHandlerContext } from '@/lib/user/deletion-queue/deletion-types';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import * as ClaudeProfileDeletion from '@/lib/claude-billing/delete';
+import * as CloudAgentPendingUploads from '@/lib/r2/cloud-agent-pending-uploads';
 
 jest.mock('@/lib/user', () => ({
   anonymizeCloudUserData: jest.fn(async () => undefined),
@@ -42,6 +45,10 @@ jest.mock('@/lib/claude-billing/delete', () => {
   const actual = jest.requireActual<typeof ClaudeProfileDeletion>('@/lib/claude-billing/delete');
   return { ...actual, deleteUserClaudeProfiles: jest.fn(actual.deleteUserClaudeProfiles) };
 });
+
+jest.mock('@/lib/r2/cloud-agent-pending-uploads', () => ({
+  purgeUserPendingUploads: jest.fn(async () => undefined),
+}));
 
 jest.mock('@/lib/user/owned-by-user-batch-delete', () => {
   const actual = jest.requireActual(
@@ -55,6 +62,7 @@ jest.mock('@/lib/user/owned-by-user-batch-delete', () => {
 
 const anonymizeCloudUserDataMock = jest.mocked(anonymizeCloudUserData);
 const deleteOwnedByUserIdPageMock = jest.mocked(deleteOwnedByUserIdPage);
+const purgeUserPendingUploadsMock = jest.mocked(CloudAgentPendingUploads.purgeUserPendingUploads);
 
 describe('handleAnonymize', () => {
   beforeEach(async () => {
@@ -72,6 +80,8 @@ describe('handleAnonymize', () => {
       (jest.requireActual('@/lib/user/owned-by-user-batch-delete') as typeof OwnedByUserBatchDelete)
         .deleteOwnedByUserIdPage
     );
+    purgeUserPendingUploadsMock.mockReset();
+    purgeUserPendingUploadsMock.mockImplementation(async () => undefined);
   });
 
   it.each([true, false])(
@@ -179,6 +189,115 @@ describe('handleAnonymize', () => {
     expect(outcome).toEqual({ kind: 'succeeded', progress: { processed_count: 4 } });
     expect(await countOwnedWebhookEvents(user.id)).toBe(0);
     expect(await countOwnedCodeReviews(user.id)).toBe(0);
+  });
+
+  it('pre-drains bulky rows and blocked_by links before returning succeeded', async () => {
+    const { user, request, step, claimToken } = await prepareRunningAnonymize(
+      `anon-predrain-${crypto.randomUUID()}@example.com`
+    );
+    const blocked = await insertTestUser({
+      google_user_email: `anon-blocked-${crypto.randomUUID()}@example.com`,
+    });
+    await db
+      .update(kilocode_users)
+      .set({ blocked_by_kilo_user_id: user.id, blocked_reason: 'abuse' })
+      .where(eq(kilocode_users.id, blocked.id));
+    await db.insert(user_notification_history).values({
+      user_id: user.id,
+      category: 'chatMessages',
+      push_type: 'chat.message',
+      payload: { type: 'chat.message' },
+      fallback_title: 'Kilo',
+      fallback_body: 'New message',
+      idempotency_key: `anon-predrain-${crypto.randomUUID()}`,
+      dedupe_bucket: Math.floor(Date.now() / 3_600_000),
+    });
+
+    const outcome = await handleAnonymize({
+      request,
+      step,
+      context: handlerContext(request.id, claimToken),
+    });
+
+    expect(outcome).toEqual({ kind: 'succeeded', progress: { processed_count: 2 } });
+    expect(
+      await db
+        .select({ id: user_notification_history.id })
+        .from(user_notification_history)
+        .where(eq(user_notification_history.user_id, user.id))
+    ).toHaveLength(0);
+    const [updated] = await db
+      .select({ blockedBy: kilocode_users.blocked_by_kilo_user_id })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, blocked.id));
+    expect(updated?.blockedBy).toBeNull();
+  });
+
+  it('does not purge uploads when the claim was lost before the purge', async () => {
+    const { request, step, claimToken } = await prepareRunningAnonymize(
+      `anon-claim-lost-${crypto.randomUUID()}@example.com`
+    );
+    await db
+      .update(user_deletion_steps)
+      .set({ claim_token: crypto.randomUUID() })
+      .where(eq(user_deletion_steps.id, step.id));
+
+    const outcome = await handleAnonymize({
+      request,
+      step,
+      context: handlerContext(request.id, claimToken),
+    });
+
+    expect(outcome).toEqual({
+      kind: 'retry',
+      errorCode: 'claim_lost',
+      httpStatusClass: 'error',
+    });
+    expect(purgeUserPendingUploadsMock).not.toHaveBeenCalled();
+  });
+
+  it('purges uploads before the final remaining-time check', async () => {
+    const { user, request, step, claimToken } = await prepareRunningAnonymize(
+      `anon-purge-before-time-${crypto.randomUUID()}@example.com`
+    );
+    let remaining = 60_000;
+    purgeUserPendingUploadsMock.mockImplementationOnce(async () => {
+      remaining = 5_000;
+    });
+
+    const outcome = await handleAnonymize({
+      request,
+      step,
+      context: { ...handlerContext(request.id, claimToken), remainingMs: () => remaining },
+    });
+
+    expect(outcome.kind).toBe('continue');
+    expect(purgeUserPendingUploadsMock).toHaveBeenCalledWith(user.id);
+  });
+
+  it('returns retry when the claim is lost while purging uploads', async () => {
+    const { request, step, claimToken } = await prepareRunningAnonymize(
+      `anon-claim-lost-purge-${crypto.randomUUID()}@example.com`
+    );
+    purgeUserPendingUploadsMock.mockImplementationOnce(async () => {
+      await db
+        .update(user_deletion_steps)
+        .set({ claim_token: crypto.randomUUID() })
+        .where(eq(user_deletion_steps.id, step.id));
+    });
+
+    const outcome = await handleAnonymize({
+      request,
+      step,
+      context: handlerContext(request.id, claimToken),
+    });
+
+    expect(outcome).toEqual({
+      kind: 'retry',
+      errorCode: 'claim_lost',
+      httpStatusClass: 'error',
+    });
+    expect(purgeUserPendingUploadsMock).toHaveBeenCalledTimes(1);
   });
 
   it('returns continue after a committed page when the claim is out of time', async () => {

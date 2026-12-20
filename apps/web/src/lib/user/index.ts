@@ -212,7 +212,10 @@ import {
   web_session_revoked_sessions,
   web_session_signout_attempts,
 } from '@kilocode/db/schema';
-import { lockAccountErasure } from '@/lib/user/account-erasure-lock';
+import {
+  clearBlockedByReferencesInTransaction,
+  lockAccountErasure,
+} from '@/lib/user/account-erasure-lock';
 import { eq, and, inArray, isNotNull, isNull, sql, or, ne, notExists } from 'drizzle-orm';
 import { allow_fake_login, IS_DEVELOPMENT } from '@kilocode/web-shared/lib/constants';
 import {
@@ -275,8 +278,11 @@ import { hasPagesVerifiedPrimaryAddress } from '@/lib/pages-auth/pages-verified-
 import { deleteUserBrowserAuthorities } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { hasProvenPrimaryAddress, type MailboxHandoffReceipt } from '@/lib/user/verified-address';
 import {
+  clearBlockedByUserIdPage,
   deleteAllOwnedByUserIdPages,
+  deleteOwnedByUserIdPage,
   OWNED_BY_USER_DELETE_PAGE_SIZE,
+  OWNED_BY_USER_DELETE_TABLES,
 } from '@/lib/user/owned-by-user-batch-delete';
 import { extractEmailDomain } from '@/lib/email-domain';
 import { purgeUserPendingUploads } from '@/lib/r2/cloud-agent-pending-uploads';
@@ -2218,7 +2224,12 @@ export async function anonymizeCloudUserData(
   hashOpenAiIdentity: PreparedOpenAiIdentityHasher | null = null
 ): Promise<AnonymizeCloudUserDataResult> {
   const deletedDeviceSessionIds: string[] = [];
-  await lockAccountErasure(tx);
+  await lockAccountErasure(tx, userId);
+  // Clear cross-user `blocked_by` references before any user row lock or GitHub
+  // identity lock. The global fallback lock is part of the erasure lock tier, so
+  // taking it before the user row avoids a row-lock deadlock if references
+  // appeared after lockAccountErasure's pre-check.
+  await clearBlockedByReferencesInTransaction(tx, userId);
   // GitHub identity writers take this lock before the user row. Keep the same order.
   await lockGitHubIdentityWrites(tx, userId);
   const [user] = await tx
@@ -2525,10 +2536,6 @@ export async function anonymizeCloudUserData(
   await tx
     .delete(organization_membership_removals)
     .where(eq(organization_membership_removals.kilo_user_id, userId));
-  await tx
-    .update(kilocode_users)
-    .set({ blocked_by_kilo_user_id: null })
-    .where(eq(kilocode_users.blocked_by_kilo_user_id, userId));
   // Anonymize removed_by references where this user removed others
   await tx
     .update(organization_membership_removals)
@@ -2880,8 +2887,21 @@ export async function anonymizeCloudUserData(
   await tx.delete(bot_requests).where(eq(bot_requests.created_by, userId));
   // Delete the private objects first: the ledger rows are the only handle the
   // reaper has on them, so dropping the rows alone strands the objects in the
-  // bucket after the account is gone.
-  await purgeUserPendingUploads(userId);
+  // bucket after the account is gone. The queue handler and softDeleteUser
+  // purge them before this transaction; direct callers still get a residual sweep.
+  const [livePendingUpload] = await tx
+    .select({ id: cloud_agent_pending_uploads.id })
+    .from(cloud_agent_pending_uploads)
+    .where(
+      and(
+        eq(cloud_agent_pending_uploads.kilo_user_id, userId),
+        inArray(cloud_agent_pending_uploads.status, ['pending', 'linked', 'released'])
+      )
+    )
+    .limit(1);
+  if (livePendingUpload) {
+    await purgeUserPendingUploads(userId);
+  }
   await tx
     .delete(cloud_agent_pending_uploads)
     .where(eq(cloud_agent_pending_uploads.kilo_user_id, userId));
@@ -3352,6 +3372,28 @@ export async function anonymizeCloudUserData(
   return { deletedDeviceSessionIds };
 }
 
+async function clearBlockedByLinksForErasure(userId: string): Promise<void> {
+  while (
+    (await db.transaction(tx =>
+      clearBlockedByUserIdPage(tx, userId, OWNED_BY_USER_DELETE_PAGE_SIZE)
+    )) > 0
+  ) {
+    // Drain remaining links one bounded page at a time.
+  }
+}
+
+async function drainOwnedByUserTablesForErasure(userId: string): Promise<void> {
+  for (const table of OWNED_BY_USER_DELETE_TABLES) {
+    while (
+      (await db.transaction(tx =>
+        deleteOwnedByUserIdPage(tx, table, userId, OWNED_BY_USER_DELETE_PAGE_SIZE)
+      )) > 0
+    ) {
+      // Drain remaining rows one bounded page at a time.
+    }
+  }
+}
+
 /** Drops the device sessions an erasure deleted and closes their realtime channels without re-inserting outbox rows for the erased user. */
 async function releaseErasedDeviceSessions(userId: string, sessionIds: string[]): Promise<void> {
   if (sessionIds.length === 0) return;
@@ -3378,9 +3420,15 @@ export async function softDeleteUser(userId: string) {
     ] as const;
     await runHeldWebAuthorityMutation({
       subject: userId,
-      beforeApply: () => deleteUserClaudeProfiles(userId),
+      async beforeApply() {
+        await deleteUserClaudeProfiles(userId);
+        await purgeUserPendingUploads(userId);
+        await drainOwnedByUserTablesForErasure(userId);
+        await clearBlockedByLinksForErasure(userId);
+      },
       async plan(tx) {
-        await lockAccountErasure(tx);
+        await lockAccountErasure(tx, userId);
+        await clearBlockedByReferencesInTransaction(tx, userId);
         await lockGitHubIdentityWrites(tx, userId);
         const [current] = await tx
           .select({
@@ -3406,6 +3454,9 @@ export async function softDeleteUser(userId: string) {
   }
 
   await deleteUserClaudeProfiles(userId);
+  await purgeUserPendingUploads(userId);
+  await drainOwnedByUserTablesForErasure(userId);
+  await clearBlockedByLinksForErasure(userId);
   erasedDeviceSessionIds =
     (await withWebAuthorityWriter(async tx => {
       const erased = await anonymizeCloudUserData(tx, userId, true, hashOpenAiIdentity);

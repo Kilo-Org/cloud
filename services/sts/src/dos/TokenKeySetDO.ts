@@ -611,14 +611,11 @@ export class TokenKeySetDO extends DurableObject<Env> {
       // Only the public fields are copied, each checked by the closed schema; a malformed key
       // fails the build like a shard that did not answer.
       for (const key of outcome.value.keys) {
-        const parsed = PublicTokenJwkSchema.safeParse({
-          kty: key.kty,
-          crv: key.crv,
-          x: key.x,
-          kid: key.kid,
-          alg: key.alg,
-          use: key.use,
-        });
+        const parsed = PublicTokenJwkSchema.safeParse(
+          key.kty === 'AKP'
+            ? { kty: key.kty, pub: key.pub, kid: key.kid, alg: key.alg, use: key.use }
+            : { kty: key.kty, crv: key.crv, x: key.x, kid: key.kid, alg: key.alg, use: key.use }
+        );
         if (!parsed.success) {
           console.warn('sts: token key set could not be built', { outcome: 'malformed_key' });
           return null;

@@ -61,7 +61,7 @@ export async function withWebAuthorityReadiness<T>(
     await lockWebAuthoritySenderFence(tx);
     if (signal.aborted) return undefined;
     const exclude = allowed
-      ? sql`WHERE ${uts_web_authority_intents.intent_id} <> ${allowed.intentId}`
+      ? sql`AND ${uts_web_authority_intents.intent_id} <> ${allowed.intentId}`
       : sql``;
     // Start the monotonic budget before reading the primary clock. The DB floors
     // that clock to milliseconds, so subtract one millisecond conservatively.
@@ -79,7 +79,12 @@ export async function withWebAuthorityReadiness<T>(
           WHERE NOT ${retiredWebAuthorityRow('q')}
             AND q.dead_reason IS DISTINCT FROM 'credential_recovery_required'
         ) OR
-        EXISTS (SELECT 1 FROM ${uts_web_authority_intents} ${exclude})
+        EXISTS (
+          SELECT 1 FROM ${uts_web_authority_intents}
+          WHERE NOT (${uts_web_authority_intents.phase} = 'committed'
+            AND ${uts_web_authority_intents.recovery_required})
+          ${exclude}
+        )
       ) AS settled, txid_current()::text AS generation,
         (floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint + ${heartbeatWindowMs})::text AS accept_by
     `);

@@ -1743,7 +1743,7 @@ describe('queue', () => {
             },
             // Past the consumer's configured retry cap: the delivery that
             // dead-letters the message.
-            attempts: 4,
+            attempts: 13,
             ack,
             retry,
           },

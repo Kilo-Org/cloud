@@ -853,8 +853,8 @@ export async function queue(
   }
 }
 
-/** `max_retries` 3 means the fourth delivery is the last one before the dead-letter queue. */
-const QUEUE_DELIVERY_ATTEMPTS = 4;
+/** `max_retries` 12 means the thirteenth delivery is the last one before the dead-letter queue. */
+const QUEUE_DELIVERY_ATTEMPTS = 13;
 
 async function abandonPendingDiffProof(env: Env, msg: IngestQueueMessage): Promise<void> {
   await getSessionIngestDO(env, {

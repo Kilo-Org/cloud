@@ -84,6 +84,19 @@ function nvidiaModel(): OpenRouterModel {
   };
 }
 
+function countedSlugModel(slug: string, onSlugAccess: () => void): OpenRouterModel {
+  const model = { ...nvidiaModel(), slug };
+  Object.defineProperty(model, 'slug', {
+    enumerable: true,
+    configurable: true,
+    get() {
+      onSlugAccess();
+      return slug;
+    },
+  });
+  return model;
+}
+
 describe('injectVercelModels under OpenRouter providers', () => {
   test('matches a Vercel free override without treating the standard variant as shared', async () => {
     const standard = nvidiaModel();
@@ -267,6 +280,87 @@ describe('injectVercelModels under OpenRouter providers', () => {
       new Map([[MODEL_SLUG, vercelModelId]])
     );
     expect(providerModelData[1]?.models[0]?.slug).toBe(MODEL_SLUG);
+  });
+
+  test('keeps variants sharing a slug and merges repeated endpoints of one provider', async () => {
+    const policy = { training: false, retainsPrompts: false, canPublish: false };
+    const standard = nvidiaModel();
+    const free = nvidiaModel();
+    if (!standard.endpoint || !free.endpoint) throw new Error('Expected provider endpoints');
+    standard.endpoint.variant = 'standard';
+    standard.endpoint.is_free = false;
+    standard.endpoint.data_policy = { training: false, retainsPrompts: false };
+    free.endpoint.variant = 'free';
+    free.endpoint.data_policy = { training: false, retainsPrompts: false };
+    const data: ProviderModelData = [
+      { provider: provider('nvidia', 'NVIDIA', policy), models: [standard, free] },
+    ];
+
+    await injectSnapshotModels(
+      {
+        [MODEL_SLUG]: {
+          id: MODEL_SLUG,
+          name: standard.name,
+          endpoints: [
+            {
+              provider_name: 'nvidia',
+              has_no_training: true,
+              has_zdr: true,
+              inference_regions: [{ geo_region: 'eu' }],
+            },
+            {
+              provider_name: 'nvidia',
+              has_no_training: false,
+              has_zdr: false,
+              inference_regions: [{ geo_region: 'us' }],
+            },
+          ],
+        },
+      },
+      data
+    );
+
+    expect(data[0]?.models).toEqual([standard, free]);
+    expect(standard.endpoint?.data_policy).toEqual({ training: true, retainsPrompts: true });
+    expect(free.endpoint?.data_policy).toEqual({ training: false, retainsPrompts: false });
+    expect(standard.endpoint?.vercel_inference_regions).toEqual(['us', 'eu']);
+  });
+
+  test('scales linearly with provider models and repeated endpoints', async () => {
+    async function countSlugAccesses(size: number) {
+      let accesses = 0;
+      const onSlugAccess = () => {
+        accesses += 1;
+      };
+      const models = Array.from({ length: size }, (_, index) =>
+        countedSlugModel(index === size - 1 ? MODEL_SLUG : `nvidia/filler-${index}`, onSlugAccess)
+      );
+      const data: ProviderModelData = [
+        {
+          provider: provider('nvidia', 'NVIDIA', {
+            training: false,
+            retainsPrompts: false,
+            canPublish: false,
+          }),
+          models,
+        },
+      ];
+      const endpoints: Endpoint[] = Array.from({ length: size }, () => ({
+        provider_name: 'nvidia',
+      }));
+
+      await injectSnapshotModels(
+        { [MODEL_SLUG]: { id: MODEL_SLUG, name: 'NVIDIA Nemotron 3 Super', endpoints } },
+        data
+      );
+      return accesses;
+    }
+
+    const small = await countSlugAccesses(24);
+    const large = await countSlugAccesses(48);
+
+    expect(small).toBeGreaterThan(0);
+    expect(large / small).toBeLessThan(3);
   });
 });
 

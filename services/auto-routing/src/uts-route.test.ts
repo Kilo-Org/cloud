@@ -134,7 +134,10 @@ describe('the auto-routing protected-resource metadata', () => {
 
   it('keeps the STS document when either document leaves the published shape', async () => {
     const fixture = await createUtsFixture('production');
-    const malformed = Response.json({ resource: 'https://auto-routing.kiloapps.io' });
+    const malformed = Response.json({
+      resource: 'https://auto-routing.kiloapps.io',
+      authorization_servers: [],
+    });
     const response = await autoRoutingProtectedResourceMetadata(
       bindings({
         ...STS_ENV,

@@ -42,15 +42,16 @@ describe('GET /.well-known/oauth-protected-resource', () => {
     const expectedScopes = Object.values(KILO_API_UTS_SCOPES).filter(
       scope => utsScopeEntry(scope)?.issuance === 'grant'
     );
-    expect(metadata.scopes_supported).toEqual(expectedScopes);
-    for (const scope of metadata.scopes_supported) {
+    const scopes = metadata.scopes_supported ?? [];
+    expect(scopes).toEqual(expectedScopes);
+    for (const scope of scopes) {
       const entry = utsScopeEntry(scope);
       expect(entry?.issuance).toBe('grant');
       expect(entry?.allowedClients.length).toBeGreaterThan(0);
     }
 
-    expect(metadata.scopes_supported).not.toContain(KILO_API_UTS_SCOPES.codeReviewsDispatch);
-    expect(metadata.scopes_supported).not.toContain(KILO_API_UTS_SCOPES.usageAnalyticsSelfRead);
+    expect(scopes).not.toContain(KILO_API_UTS_SCOPES.codeReviewsDispatch);
+    expect(scopes).not.toContain(KILO_API_UTS_SCOPES.usageAnalyticsSelfRead);
   });
 
   test('returns 404 without storing when the verifier is not configured', async () => {

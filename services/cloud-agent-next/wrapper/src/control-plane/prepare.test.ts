@@ -1704,6 +1704,41 @@ describe('createPreparationManager', () => {
     expect(harness.gitCalls).toContainEqual(['update-ref', lastKnownRemoteRef(branch), resolved]);
   });
 
+  it('skips seeding the durable ref when the generated branch exceeds the durable-ref bounds', async () => {
+    const resolved = 'b'.repeat(40);
+    const scopeId = 's'.repeat(250);
+    const branch = `session/${scopeId}`;
+    const harness = createHarness();
+    harness.setGit(args => {
+      if (args[0] === 'rev-parse' && args.includes(`refs/remotes/origin/${branch}^{commit}`)) {
+        return { stdout: `${resolved}\n`, stderr: '', exitCode: 0 };
+      }
+      if (args[0] === 'merge-base') return result(0);
+      return result(0);
+    });
+    const spec = routeSpec({
+      git: { url: 'https://github.com/acme/repo.git' },
+      kilo: {
+        scopeId,
+        token: 'kilo-token-1',
+        targets: {
+          backendBaseUrl: 'https://backend.test',
+          providerBaseUrl: 'https://provider.test',
+          sessionIngestBaseUrl: 'https://ingest.test',
+        },
+      },
+    });
+
+    await harness.manager.prepare(spec);
+
+    expect(lastFrame(harness.frames)).toEqual({
+      type: 'session.ready',
+      sessionId: spec.sessionId,
+      workspace: 'cloned',
+    });
+    expect(harness.gitCalls.some(args => args[0] === 'update-ref')).toBe(false);
+  });
+
   it('accepts a managed GitHub author in the frame and configures it after checkout', async () => {
     const harness = createHarness();
     const author = { name: 'Managed GitHub Author', email: 'author@example.com' };

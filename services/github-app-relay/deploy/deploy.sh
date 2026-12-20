@@ -231,6 +231,11 @@ else
   sudo touch "\$absent"
 fi
 backup_if_present "\${CADDY_DIR}/Caddyfile" "\${OPT_DIR}/Caddyfile.previous"
+backup_if_present "\${OPT_DIR}/server.mjs" "\${OPT_DIR}/server.mjs.previous"
+backup_if_present "\${SYSTEMD_DIR}/github-app-relay.service" "\${OPT_DIR}/github-app-relay.service.previous"
+if sudo test -f "\$LEGACY_UNIT"; then
+  backup_if_present "\$LEGACY_UNIT" "\$LEGACY_BACKUP"
+fi
 if ! sudo bash startup.sh --prepare-caddy || ! caddy validate --config Caddyfile --adapter caddyfile >/dev/null; then
   restore_caddy
   exit 1
@@ -243,12 +248,6 @@ if sudo cmp -s "\$caddy_unit" "\$caddy_backup" &&
   pid="\$(systemctl show -p MainPID --value caddy)" &&
   sudo test "/proc/\$pid/exe" -ef /usr/local/bin/caddy; then
   caddy_action=reload
-fi
-
-backup_if_present "\${OPT_DIR}/server.mjs" "\${OPT_DIR}/server.mjs.previous"
-backup_if_present "\${SYSTEMD_DIR}/github-app-relay.service" "\${OPT_DIR}/github-app-relay.service.previous"
-if sudo test -f "\$LEGACY_UNIT"; then
-  backup_if_present "\$LEGACY_UNIT" "\$LEGACY_BACKUP"
 fi
 
 check_loopback_health() {

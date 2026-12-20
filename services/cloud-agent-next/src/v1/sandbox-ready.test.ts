@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../types.js';
 import type { V1Auth } from './auth.js';
-import { requireReady } from './sandbox-ready.js';
+import { controlError, requireReady } from './sandbox-ready.js';
 import { refreshSandbox, type SandboxHandle } from './workspaces.js';
 import type * as WorkspacePeer from './workspace-peer.js';
 import type * as AdmissionModule from './admission.js';
@@ -9,6 +9,7 @@ import { getPgDb } from '../db/pg.js';
 import { hashToSandboxId } from '../sandbox-id.js';
 import { getV1WorkspaceControl } from './workspace-peer.js';
 import { V1Failure } from './errors.js';
+import { CONTROL_REFUSAL_STATUS } from '../shared/control-refusal-status.js';
 import {
   assertWorkspaceEntitled,
   loadWorkspaceDeletionForOwner,
@@ -461,5 +462,47 @@ describe('deletion intent recorded outside the workspace DO', () => {
     await expect(
       refreshSandbox(env, { ...auth, factory } as unknown as V1Auth, handle)
     ).rejects.toMatchObject({ status: 409, code: 'workspace_deleting' });
+  });
+});
+
+describe('controlError refusal status mapping', () => {
+  it.each([
+    ['workspace_not_ready', 409, 'workspace_not_ready'],
+    ['capacity', 429, 'capacity'],
+    ['not_ready', 409, 'sandbox_not_running'],
+    ['sandbox_not_running', 409, 'sandbox_not_running'],
+    ['quota_exceeded', 403, 'quota_exceeded'],
+    ['container_limit_reached', 403, 'quota_exceeded'],
+    ['invalid_path', 400, 'invalid_path'],
+    ['payload_too_large', 413, 'payload_too_large'],
+    ['not_found', 404, 'not_found'],
+    ['idempotency_conflict', 409, 'idempotency_conflict'],
+    ['conflict', 409, 'conflict'],
+    ['idempotency_in_progress', 409, 'idempotency_in_progress'],
+  ] as const)('maps %s to HTTP %i as %s', (code, status, expectedCode) => {
+    const failure = controlError({ code, message: 'refused', retryable: false });
+    expect(failure).toMatchObject({ status, code: expectedCode });
+  });
+
+  it('uses the shared refusal status table for workspace_not_ready and capacity', () => {
+    for (const code of ['workspace_not_ready', 'capacity']) {
+      const failure = controlError({ code, message: 'refused', retryable: false });
+      expect(failure.status).toBe(CONTROL_REFUSAL_STATUS[code]);
+    }
+  });
+
+  it('preserves retryable on mapped refusals and falls back for unmapped codes', () => {
+    const capacity = controlError({ code: 'capacity', message: 'busy', retryable: true });
+    expect(capacity).toMatchObject({ status: 429, options: { retryable: true } });
+
+    const retryable = controlError({ code: 'unknown_failure', message: 'later', retryable: true });
+    expect(retryable).toMatchObject({
+      status: 503,
+      code: 'unknown_failure',
+      options: { retryable: true, retryAfterSeconds: 2 },
+    });
+
+    const terminal = controlError({ code: 'unknown_failure', message: 'never', retryable: false });
+    expect(terminal).toMatchObject({ status: 400, code: 'unknown_failure' });
   });
 });

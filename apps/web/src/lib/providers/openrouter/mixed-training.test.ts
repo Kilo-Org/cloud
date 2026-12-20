@@ -189,12 +189,11 @@ test('the snapshot excludes Contributor from both warnings and restricts only ma
   const select = jest.spyOn(readDb, 'select').mockImplementationOnce(unavailable);
   expect((await prepare('other/model')).provider).toBeUndefined();
 
-  // A stale snapshot still restricts the models it knew about, while free variants never
+  // A stale snapshot cannot safely allow collection on paid models. Free variants never
   // qualify for a relaxed warning, so their caller's preferences still apply.
   clock.mockReturnValue(Date.now() + 60_000);
   select.mockImplementationOnce(unavailable).mockImplementationOnce(unavailable);
-  expect((await prepare(id)).provider).toEqual({ data_collection: 'deny' });
-  expect((await prepare('other/model')).provider).toBeUndefined();
+  expect((await prepare('other/model')).provider).toEqual({ data_collection: 'deny' });
   expect((await prepare('other/model:free')).provider).toBeUndefined();
   expect((await prepare('openrouter/free')).provider).toBeUndefined();
   expect((await prepare('stealth/model-alpha')).provider).toBeUndefined();

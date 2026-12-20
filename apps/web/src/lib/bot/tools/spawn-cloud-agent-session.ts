@@ -15,13 +15,12 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { RunSessionInput } from '@/lib/cloud-agent-next/run-session';
 import { INSUFFICIENT_CREDITS_RESPONSE } from '@/lib/cloud-agent-next/run-session';
 import {
-  getGitLabTokenForOrganization,
-  getGitLabTokenForUser,
-  getGitLabInstanceUrlForOrganization,
-  getGitLabInstanceUrlForUser,
   buildGitLabCloneUrl,
-  validateGitLabRepoAccessForOrganization,
-  validateGitLabRepoAccessForUser,
+  getGitLabInstanceUrlFromIntegration,
+  getGitLabTokenForIntegration,
+  loadGitLabIntegrationForOrganization,
+  loadGitLabIntegrationForUser,
+  validateGitLabRepoAccessForIntegration,
 } from '@/lib/cloud-agent/gitlab-integration-helpers';
 import {
   GitLabInstanceUrlError,
@@ -153,18 +152,31 @@ export default async function spawnCloudAgentSession(
   const kilocodeOrganizationId = owner.type === 'org' ? owner.id : undefined;
 
   if (args.gitlabProject) {
-    // Start the instance lookup before awaiting the bot user so the two
-    // independent reads overlap; normalize here so URL errors are captured.
-    const instanceUrlResultPromise = (
+    const gitlabProject = args.gitlabProject;
+    // Start the connection lookup before awaiting the bot user so the two
+    // independent reads overlap.
+    const integrationResultPromise = (
       owner.type === 'org'
-        ? getGitLabInstanceUrlForOrganization(owner.id).then(url => {
-            normalizeGitLabInstanceUrl(url);
-            return url;
-          })
-        : getGitLabInstanceUrlForUser(owner.id)
-    )
-      .then(url => ({ ok: true as const, url }))
-      .catch(error => ({ ok: false as const, error }));
+        ? loadGitLabIntegrationForOrganization(owner.id)
+        : loadGitLabIntegrationForUser(owner.id)
+    ).then(
+      integration => ({ ok: true as const, integration }),
+      error => ({ ok: false as const, error })
+    );
+    const instanceUrlResultPromise = integrationResultPromise.then(result => {
+      if (!result.ok) {
+        return result;
+      }
+      try {
+        const url = getGitLabInstanceUrlFromIntegration(result.integration);
+        if (owner.type === 'org') {
+          normalizeGitLabInstanceUrl(url);
+        }
+        return { ok: true as const, url };
+      } catch (error) {
+        return { ok: false as const, error };
+      }
+    });
 
     let gitLabActorUserId: string;
     if (owner.type === 'org') {
@@ -183,22 +195,33 @@ export default async function spawnCloudAgentSession(
       gitLabActorUserId = owner.id;
     }
 
-    const validationResultPromise = (
+    const gitLabActor =
       owner.type === 'org'
-        ? validateGitLabRepoAccessForOrganization(owner.id, gitLabActorUserId, args.gitlabProject)
-        : validateGitLabRepoAccessForUser(owner.id, args.gitlabProject)
-    ).then(
-      value => ({ ok: true as const, value }),
-      error => ({ ok: false as const, error })
-    );
-    const tokenResultPromise = (
-      owner.type === 'org'
-        ? getGitLabTokenForOrganization(owner.id, gitLabActorUserId)
-        : getGitLabTokenForUser(owner.id)
-    ).then(
-      value => ({ ok: true as const, value }),
-      error => ({ ok: false as const, error })
-    );
+        ? { userId: gitLabActorUserId, organizationId: owner.id }
+        : { userId: owner.id };
+
+    const validationResultPromise = integrationResultPromise.then(result => {
+      if (!result.ok) {
+        return result;
+      }
+      return validateGitLabRepoAccessForIntegration(
+        result.integration,
+        gitLabActor,
+        gitlabProject
+      ).then(
+        value => ({ ok: true as const, value }),
+        error => ({ ok: false as const, error })
+      );
+    });
+    const tokenResultPromise = integrationResultPromise.then(result => {
+      if (!result.ok) {
+        return result;
+      }
+      return getGitLabTokenForIntegration(result.integration, gitLabActor).then(
+        value => ({ ok: true as const, value }),
+        error => ({ ok: false as const, error })
+      );
+    });
 
     const [instanceUrlResult, validationResult, tokenResult] = await Promise.all([
       instanceUrlResultPromise,
@@ -239,7 +262,7 @@ export default async function spawnCloudAgentSession(
     let projectAuthorization;
     try {
       projectAuthorization = await authorizeGitLabProject({
-        project: args.gitlabProject,
+        project: gitlabProject,
         projectInstanceUrl: instanceUrl,
         organizationOwned: owner.type === 'org',
         requesterUserId: options?.requesterUserId ?? (owner.type === 'user' ? owner.id : undefined),
@@ -264,12 +287,12 @@ export default async function spawnCloudAgentSession(
       };
     }
 
-    const gitUrl = buildGitLabCloneUrl(args.gitlabProject, instanceUrl);
+    const gitUrl = buildGitLabCloneUrl(gitlabProject, instanceUrl);
 
     const isSelfHosted = !/^https?:\/\/(www\.)?gitlab\.com(\/|$)/i.test(instanceUrl);
     console.log(
       '[KiloBot] GitLab session - project:',
-      args.gitlabProject,
+      gitlabProject,
       'instance:',
       isSelfHosted ? 'self-hosted' : 'gitlab.com'
     );

@@ -120,6 +120,145 @@ describe('gitlab-integration-helpers', () => {
     });
   });
 
+  describe('connection-based GitLab helpers', () => {
+    it('loads organization and user connections through their owner-scoped lookups', async () => {
+      const organization = buildGitLabIntegration({ id: 'org-integration' });
+      const user = buildGitLabIntegration({ id: 'user-integration' });
+      mockGetIntegrationForOrganization.mockResolvedValue(organization);
+      mockGetGitLabIntegration.mockResolvedValue(user);
+
+      const { loadGitLabIntegrationForOrganization, loadGitLabIntegrationForUser } =
+        await import('./gitlab-integration-helpers');
+
+      await expect(loadGitLabIntegrationForOrganization('org-123')).resolves.toBe(organization);
+      await expect(loadGitLabIntegrationForUser('user-123')).resolves.toBe(user);
+      expect(mockGetIntegrationForOrganization).toHaveBeenCalledWith('org-123', 'gitlab');
+      expect(mockGetGitLabIntegration).toHaveBeenCalledWith({ type: 'user', id: 'user-123' });
+    });
+
+    it('validates a never-synced loaded connection and persists fetched repositories with its actor credential', async () => {
+      const integration = buildGitLabIntegration({
+        metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
+        repositories: [],
+        repositories_synced_at: null,
+      });
+      const fetched = [
+        { id: 7, name: 'Project', full_name: 'Org/Subgroup/Project', private: false },
+      ];
+      mockGetValidGitLabToken.mockResolvedValue('actor-token');
+      mockFetchGitLabProjects.mockResolvedValue(fetched);
+
+      const { validateGitLabRepoAccessForIntegration } =
+        await import('./gitlab-integration-helpers');
+      const result = await validateGitLabRepoAccessForIntegration(
+        integration,
+        { userId: 'actor-1', organizationId: 'org-1' },
+        'org/subgroup/project'
+      );
+
+      expect(result).toBe(true);
+      expect(mockGetValidGitLabToken).toHaveBeenCalledWith(integration, {
+        userId: 'actor-1',
+        organizationId: 'org-1',
+      });
+      expect(mockFetchGitLabProjects).toHaveBeenCalledWith(
+        'actor-token',
+        'https://gitlab.example.com'
+      );
+      expect(mockUpdateRepositoriesForIntegration).toHaveBeenCalledWith('integration-1', fetched);
+    });
+
+    it('reports organization-scoped validation failures through the classified repository error', async () => {
+      const integration = buildGitLabIntegration({
+        repositories: [],
+        repositories_synced_at: null,
+      });
+      const { GitLabProjectsFetchError } =
+        await import('@/lib/integrations/platforms/gitlab/adapter');
+      mockGetValidGitLabToken.mockResolvedValue('actor-token');
+      mockFetchGitLabProjects.mockRejectedValue(
+        new GitLabProjectsFetchError(429, 'GitLab projects fetch failed: 429')
+      );
+
+      const { validateGitLabRepoAccessForIntegration } =
+        await import('./gitlab-integration-helpers');
+
+      await expect(
+        validateGitLabRepoAccessForIntegration(
+          integration,
+          { userId: 'actor-1', organizationId: 'org-1' },
+          'org/project'
+        )
+      ).rejects.toMatchObject({
+        name: 'GitLabRepositoriesFetchError',
+        failure: { kind: 'gitlab_status', gitlabStatus: 429 },
+      });
+      expect(mockLogExceptInTest).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(jest.mocked(mockLogExceptInTest).mock.calls[0]![0])).toEqual({
+        event: 'gitlab.repositories_fetch_failed',
+        kind: 'gitlab_status',
+        gitlabStatus: 429,
+        retryable: true,
+      });
+    });
+
+    it('propagates personal validation failures without organization failure reporting', async () => {
+      const integration = buildGitLabIntegration({
+        repositories: [],
+        repositories_synced_at: null,
+      });
+      mockGetValidGitLabToken.mockResolvedValue('actor-token');
+      mockFetchGitLabProjects.mockRejectedValue(new Error('socket hang up'));
+
+      const { validateGitLabRepoAccessForIntegration } =
+        await import('./gitlab-integration-helpers');
+
+      await expect(
+        validateGitLabRepoAccessForIntegration(integration, { userId: 'user-1' }, 'group/project')
+      ).rejects.toThrow('socket hang up');
+      expect(mockLogExceptInTest).not.toHaveBeenCalled();
+    });
+
+    it('keeps missing and unhealthy connections unavailable without fetching repositories', async () => {
+      const unhealthy = buildGitLabIntegration({
+        integration_status: INTEGRATION_STATUS.SUSPENDED,
+        suspended_at: '2026-06-25 18:00:00+00',
+        repositories: [{ id: 1, name: 'project', full_name: 'group/project', private: false }],
+      });
+
+      const { getGitLabInstanceUrlFromIntegration, validateGitLabRepoAccessForIntegration } =
+        await import('./gitlab-integration-helpers');
+
+      expect(getGitLabInstanceUrlFromIntegration(null)).toBe('https://gitlab.com');
+      await expect(
+        validateGitLabRepoAccessForIntegration(null, { userId: 'user-1' }, 'group/project')
+      ).resolves.toBe(false);
+      await expect(
+        validateGitLabRepoAccessForIntegration(unhealthy, { userId: 'user-1' }, 'group/project')
+      ).resolves.toBe(false);
+      expect(mockFetchGitLabProjects).not.toHaveBeenCalled();
+    });
+
+    it('resolves tokens and instance URLs from a loaded connection', async () => {
+      const integration = buildGitLabIntegration({
+        metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
+      });
+      mockGetValidGitLabToken.mockResolvedValue('loaded-token');
+
+      const { getGitLabInstanceUrlFromIntegration, getGitLabTokenForIntegration } =
+        await import('./gitlab-integration-helpers');
+
+      await expect(getGitLabTokenForIntegration(integration, { userId: 'actor-1' })).resolves.toBe(
+        'loaded-token'
+      );
+      expect(mockGetValidGitLabToken).toHaveBeenCalledWith(integration, { userId: 'actor-1' });
+      await expect(
+        getGitLabTokenForIntegration(null, { userId: 'actor-1' })
+      ).resolves.toBeUndefined();
+      expect(getGitLabInstanceUrlFromIntegration(integration)).toBe('https://gitlab.example.com');
+    });
+  });
+
   describe('getGitLabInstanceUrlForUser', () => {
     it('should return default URL when no integration exists', async () => {
       mockGetGitLabIntegration.mockResolvedValue(null);

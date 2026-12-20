@@ -302,7 +302,7 @@ describe('discord stream request prefetch', () => {
   });
 
   it('prefetches /issue with one joined query and reuses one Postgres client', async () => {
-    mocks.rows = [{ accountId: 'acc-1', orgId: ORG_ID }];
+    mocks.rows = [{ runId: RUN_ID, accountId: 'acc-1', orgId: ORG_ID }];
     const d = deps();
     d.verify.mockResolvedValue({ status: 'verified', workload: 'web' });
 
@@ -331,6 +331,20 @@ describe('discord stream request prefetch', () => {
     expect(d.orgs).toHaveBeenCalledTimes(1);
     expect(d.validateLink).toHaveBeenCalledTimes(1);
     expect(mocks.issueDiscordStreamTicket).toHaveBeenCalledTimes(1);
+    expect(mocks.readDiscordStreamLink).toHaveBeenCalledWith(
+      expect.anything(),
+      'development',
+      { runId: RUN_ID },
+      expect.anything()
+    );
+    expect(mocks.issueDiscordStreamTicket).toHaveBeenCalledWith(
+      expect.anything(),
+      'development',
+      { runId: RUN_ID, reference: REF },
+      expect.any(Buffer),
+      GRANT_ID,
+      expect.anything()
+    );
   });
 
   it('refuses /issue without a run binding before authority, lookup or transaction', async () => {
@@ -359,7 +373,7 @@ describe('discord stream request prefetch', () => {
   });
 
   it('prefetches /redeem with one joined live query and one Postgres client', async () => {
-    mocks.rows = [{ accountId: 'acc-1', orgId: ORG_ID }];
+    mocks.rows = [{ runId: RUN_ID, accountId: 'acc-1', orgId: ORG_ID }];
     const d = deps();
     d.verify.mockResolvedValue({ status: 'verified', workload: 'cloud-agent-next' });
 
@@ -389,6 +403,20 @@ describe('discord stream request prefetch', () => {
     expect(d.orgs).toHaveBeenCalledTimes(1);
     expect(d.validateLink).toHaveBeenCalledTimes(1);
     expect(mocks.redeemDiscordStreamTicket).toHaveBeenCalledTimes(1);
+    expect(mocks.readDiscordStreamLink).toHaveBeenCalledWith(
+      expect.anything(),
+      'development',
+      { runId: RUN_ID },
+      expect.anything()
+    );
+    expect(mocks.redeemDiscordStreamTicket).toHaveBeenCalledWith(
+      expect.anything(),
+      'development',
+      expect.any(Buffer),
+      RUN_ID,
+      GRANT_ID,
+      expect.anything()
+    );
   });
 
   it('refuses /redeem for non-live tickets before authority or transaction', async () => {

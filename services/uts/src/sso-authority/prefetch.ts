@@ -642,6 +642,8 @@ export async function deviceFamilyBinding(
   };
 }
 
+export type DiscordStreamBinding = OrgBinding & { runId: string };
+
 /**
  * The account and organization a Discord stream reference or live ticket names, read in one
  * joined lookup before its transaction. A consumed, superseded or expired ticket answers null
@@ -650,10 +652,14 @@ export async function deviceFamilyBinding(
 export async function discordStreamBinding(
   db: UtsDb,
   input: { reference: string } | { ticketHash: Uint8Array; runId: string }
-): Promise<OrgBinding | null> {
+): Promise<DiscordStreamBinding | null> {
   if ('reference' in input) {
     const [row] = await db
-      .select({ accountId: workflowGrants.accountId, orgId: workflowGrants.orgId })
+      .select({
+        runId: discordRunStreams.runId,
+        accountId: workflowGrants.accountId,
+        orgId: workflowGrants.orgId,
+      })
       .from(discordRunStreams)
       .innerJoin(botRuntimeDelegations, eq(botRuntimeDelegations.id, discordRunStreams.runId))
       .innerJoin(workflowGrants, eq(workflowGrants.id, botRuntimeDelegations.workGrantId))
@@ -661,7 +667,11 @@ export async function discordStreamBinding(
     return row ?? null;
   }
   const [row] = await db
-    .select({ accountId: workflowGrants.accountId, orgId: workflowGrants.orgId })
+    .select({
+      runId: discordRunStreamTickets.runId,
+      accountId: workflowGrants.accountId,
+      orgId: workflowGrants.orgId,
+    })
     .from(discordRunStreamTickets)
     .innerJoin(botRuntimeDelegations, eq(botRuntimeDelegations.id, discordRunStreamTickets.runId))
     .innerJoin(workflowGrants, eq(workflowGrants.id, botRuntimeDelegations.workGrantId))

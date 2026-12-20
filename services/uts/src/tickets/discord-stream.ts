@@ -83,7 +83,7 @@ export async function handleDiscordStream(
           );
           const link = await session.access(store =>
             store.transaction(tx =>
-              readDiscordStreamLink(tx, environment, { reference }, authority)
+              readDiscordStreamLink(tx, environment, { runId: binding.runId }, authority)
             )
           );
           if (!link) return invalid();
@@ -94,7 +94,14 @@ export async function handleDiscordStream(
           const hash = byteaParameter(await sha256(ticket));
           const accepted = await session.access(store =>
             store.transaction(tx =>
-              issueDiscordStreamTicket(tx, environment, reference, hash, link.grantId, authority)
+              issueDiscordStreamTicket(
+                tx,
+                environment,
+                { runId: binding.runId, reference },
+                hash,
+                link.grantId,
+                authority
+              )
             )
           );
           return accepted ? jsonResponse({ ticket }, 200) : invalid();
@@ -116,7 +123,7 @@ export async function handleDiscordStream(
           );
           const link = await session.access(store =>
             store.transaction(tx =>
-              readDiscordStreamLink(tx, environment, { hash, runId }, authority)
+              readDiscordStreamLink(tx, environment, { runId: binding.runId }, authority)
             )
           );
           if (!link) return invalid();
@@ -125,7 +132,14 @@ export async function handleDiscordStream(
           if (valid !== 'valid') return valid === 'invalid' ? invalid() : temporarilyUnavailable();
           const row = await session.access(store =>
             store.transaction(tx =>
-              redeemDiscordStreamTicket(tx, environment, hash, runId, link.grantId, authority)
+              redeemDiscordStreamTicket(
+                tx,
+                environment,
+                hash,
+                binding.runId,
+                link.grantId,
+                authority
+              )
             )
           );
           return row ? jsonResponse(discordStreamTarget.parse(row), 200) : invalid();

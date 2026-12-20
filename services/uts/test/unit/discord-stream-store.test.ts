@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   liveBotRuntimeLease: vi.fn(),
   lockSelectedOrgAuthority: vi.fn(),
   writeSessionAudit: vi.fn(),
+  selects: 0,
   queries: [] as { sql: string; params: unknown[] }[],
   executeResults: [] as unknown[],
   selectResults: [] as unknown[][],
@@ -76,6 +77,7 @@ function selectBuilder() {
 
 const tx = {
   select() {
+    mocks.selects++;
     return selectBuilder();
   },
   execute(query: SQL) {
@@ -94,6 +96,7 @@ beforeEach(() => {
   mocks.liveBotRuntimeLease.mockReset().mockResolvedValue(LIVE);
   mocks.lockSelectedOrgAuthority.mockReset();
   mocks.writeSessionAudit.mockReset().mockResolvedValue(undefined);
+  mocks.selects = 0;
   mocks.queries.length = 0;
   mocks.executeResults.length = 0;
   mocks.selectResults.length = 0;
@@ -220,6 +223,24 @@ describe('Discord stream transaction batching', () => {
     );
   });
 
+  it('issues a pre-resolved ticket with zero reference SELECT lookups', async () => {
+    mocks.executeResults.push({ rows: [{ issued: true, superseded: 0 }], rowCount: 1 });
+
+    const issued = await issueDiscordStreamTicket(
+      tx,
+      ENVIRONMENT,
+      { runId: RUN_ID, reference: REF },
+      HASH,
+      GRANT_ID,
+      null
+    );
+
+    expect(issued).toBe(true);
+    expect(mocks.selects).toBe(0);
+    expect(mocks.queries).toHaveLength(1);
+    expect(normalized(mocks.queries[0]!.sql)).toMatch(/and reference =/);
+  });
+
   it('does not delete or supersede tickets when issuance is refused', async () => {
     mocks.selectResults.push([{ runId: RUN_ID }]);
     mocks.executeResults.push({ rows: [{ issued: false, superseded: 0 }], rowCount: 1 });
@@ -289,6 +310,22 @@ describe('Discord stream transaction batching', () => {
       purpose: 'discord-bot',
       target: LIVE.target,
     });
+    expect(mocks.liveBotRuntimeLease).toHaveBeenCalledWith(tx, ENVIRONMENT, RUN_ID, null);
+    expect(mocks.lockSelectedOrgAuthority).not.toHaveBeenCalled();
+  });
+
+  it('reads a pre-resolved stream link without a lookup SELECT', async () => {
+    const link = await readDiscordStreamLink(tx, ENVIRONMENT, { runId: RUN_ID }, null);
+
+    expect(link).toEqual({
+      grantId: GRANT_ID,
+      subject: SUBJECT,
+      organizationId: null,
+      purpose: 'discord-bot',
+      target: LIVE.target,
+    });
+    expect(mocks.selects).toBe(0);
+    expect(mocks.queries).toHaveLength(0);
     expect(mocks.liveBotRuntimeLease).toHaveBeenCalledWith(tx, ENVIRONMENT, RUN_ID, null);
     expect(mocks.lockSelectedOrgAuthority).not.toHaveBeenCalled();
   });

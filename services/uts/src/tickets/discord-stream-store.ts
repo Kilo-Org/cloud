@@ -96,24 +96,34 @@ export async function registerDiscordStreamRun(
 export async function readDiscordStreamLink(
   tx: UtsDb,
   environment: string,
-  input: { reference: string } | { hash: Buffer; runId: string },
+  input: { reference: string } | { hash: Buffer; runId: string } | { runId: string },
   authority: OrgAuthorityAnswer | null
 ) {
-  const [target] =
-    'reference' in input
-      ? await tx.select({ runId: runs.runId }).from(runs).where(eq(runs.reference, input.reference))
-      : await tx
-          .select({ runId: streamTickets.runId })
-          .from(streamTickets)
-          .where(
-            and(
-              eq(streamTickets.ticketHash, input.hash),
-              eq(streamTickets.runId, input.runId),
-              liveTicket()
-            )
-          );
-  if (!target) return null;
-  const live = await liveRun(tx, environment, target.runId, authority);
+  let runId: string;
+  if ('reference' in input) {
+    const [target] = await tx
+      .select({ runId: runs.runId })
+      .from(runs)
+      .where(eq(runs.reference, input.reference));
+    if (!target) return null;
+    runId = target.runId;
+  } else if ('hash' in input) {
+    const [target] = await tx
+      .select({ runId: streamTickets.runId })
+      .from(streamTickets)
+      .where(
+        and(
+          eq(streamTickets.ticketHash, input.hash),
+          eq(streamTickets.runId, input.runId),
+          liveTicket()
+        )
+      );
+    if (!target) return null;
+    runId = target.runId;
+  } else {
+    runId = input.runId;
+  }
+  const live = await liveRun(tx, environment, runId, authority);
   if (!live) return null;
   return {
     grantId: live.grantId,
@@ -127,19 +137,28 @@ export async function readDiscordStreamLink(
 export async function issueDiscordStreamTicket(
   tx: UtsDb,
   environment: string,
-  reference: string,
+  target: string | { runId: string; reference?: string },
   hash: Buffer,
   rootId: string,
   authority: OrgAuthorityAnswer | null
 ) {
-  const [target] = await tx
-    .select({ runId: runs.runId })
-    .from(runs)
-    .where(eq(runs.reference, reference));
-  if (!target) return false;
-  await lockBotRuntime(tx, environment, target.runId);
-  const live = await liveRun(tx, environment, target.runId, authority);
+  let runId: string;
+  let reference: string | undefined;
+  if (typeof target === 'string') {
+    const [row] = await tx
+      .select({ runId: runs.runId })
+      .from(runs)
+      .where(eq(runs.reference, target));
+    if (!row) return false;
+    runId = row.runId;
+  } else {
+    runId = target.runId;
+    reference = target.reference;
+  }
+  await lockBotRuntime(tx, environment, runId);
+  const live = await liveRun(tx, environment, runId, authority);
   if (!live || live.grantId !== rootId.toLowerCase()) return false;
+  const referenceFilter = reference === undefined ? sql`` : sql`AND reference = ${reference}`;
   const {
     rows: [result],
   } = await tx.execute<{ issued: boolean; superseded: number }>(sql`
@@ -147,17 +166,18 @@ export async function issueDiscordStreamTicket(
       SELECT clock_timestamp() AS at
     ), issued AS (
       INSERT INTO ${streamTickets} (ticket_hash, run_id, expires_at)
-      SELECT ${hash}::bytea, ${target.runId}::uuid, least(${live.deadline}::timestamptz, timing.at + interval '60 seconds')
+      SELECT ${hash}::bytea, ${runId}::uuid, least(${live.deadline}::timestamptz, timing.at + interval '60 seconds')
       FROM ${runs}
       CROSS JOIN timing
-      WHERE run_id = ${target.runId}::uuid
+      WHERE run_id = ${runId}::uuid
+        ${referenceFilter}
         AND payer_id = ${live.subject}
         AND payer_org IS NOT DISTINCT FROM ${live.organizationId}::uuid
       RETURNING ticket_hash
     ), deleted AS (
       DELETE FROM ${streamTickets} AS existing
       USING timing
-      WHERE existing.run_id = ${target.runId}::uuid
+      WHERE existing.run_id = ${runId}::uuid
         AND existing.ticket_hash <> ${hash}::bytea
         AND EXISTS (SELECT 1 FROM issued)
         AND (
@@ -170,7 +190,7 @@ export async function issueDiscordStreamTicket(
       UPDATE ${streamTickets} AS existing
       SET superseded_at = timing.at
       FROM timing
-      WHERE existing.run_id = ${target.runId}::uuid
+      WHERE existing.run_id = ${runId}::uuid
         AND existing.ticket_hash <> ${hash}::bytea
         AND EXISTS (SELECT 1 FROM issued)
         AND existing.consumed_at IS NULL
@@ -191,7 +211,7 @@ export async function issueDiscordStreamTicket(
     attributes: {
       ticketRef: hash.toString('base64url').slice(0, 8),
       purpose: 'discord-stream',
-      runId: target.runId,
+      runId,
       grantId: live.grantId,
       org: live.organizationId,
       superseded: result.superseded ?? 0,

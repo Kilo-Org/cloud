@@ -1,7 +1,6 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import type OpenAI from 'openai';
 import { ReasoningDetailType } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/reasoning-details';
-import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import { removeUnsupportedFields } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
 import type {
   GatewayRequest,
@@ -235,32 +234,55 @@ function hasCacheableMessagesContent(message: Anthropic.MessageParam) {
 export const CACHE_CONTROL_NODE_BUDGET = 100_000;
 
 function containsCacheControl(value: unknown): boolean {
-  const pending: unknown[] = [value];
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const pending: object[] = [value];
   let visited = 0;
   while (pending.length > 0) {
-    const current = pending.pop();
+    const current = pending.pop()!;
     visited += 1;
-    let children: readonly unknown[];
+    let childCount: number;
     if (Array.isArray(current)) {
-      children = current;
-    } else if (isRecord(current)) {
+      childCount = current.length;
+      // Bounds the queued frontier and, through it, the total visited work. An over-budget
+      // payload returns `true` so the caller skips the transformation.
+      if (visited + pending.length + childCount > CACHE_CONTROL_NODE_BUDGET) {
+        return true;
+      }
+      for (const child of current) {
+        if (typeof child === 'object' && child !== null) {
+          pending.push(child);
+        } else {
+          visited += 1;
+        }
+      }
+    } else {
+      const record = current as Record<string, unknown>;
       if (
-        Object.hasOwn(current, 'cache_control') ||
-        Object.hasOwn(current, 'prompt_cache_breakpoint')
+        Object.hasOwn(record, 'cache_control') ||
+        Object.hasOwn(record, 'prompt_cache_breakpoint')
       ) {
         return true;
       }
-      children = Object.values(current);
-    } else {
-      continue;
-    }
-    // Bounds the queued frontier and, through it, the total visited work. An over-budget payload
-    // returns `true` so the caller skips the transformation.
-    if (visited + pending.length + children.length > CACHE_CONTROL_NODE_BUDGET) {
-      return true;
-    }
-    for (const child of children) {
-      pending.push(child);
+      childCount = 0;
+      for (const key in record) {
+        if (Object.hasOwn(record, key)) {
+          childCount += 1;
+        }
+      }
+      if (visited + pending.length + childCount > CACHE_CONTROL_NODE_BUDGET) {
+        return true;
+      }
+      for (const key in record) {
+        if (!Object.hasOwn(record, key)) continue;
+        const child = record[key];
+        if (typeof child === 'object' && child !== null) {
+          pending.push(child);
+        } else {
+          visited += 1;
+        }
+      }
     }
   }
   return false;

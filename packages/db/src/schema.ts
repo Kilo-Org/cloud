@@ -8288,6 +8288,15 @@ export const cli_sessions_v2 = pgTable(
       .where(isNotNull(table.cloud_agent_session_id)),
     index('IDX_cli_sessions_v2_organization_id').on(table.organization_id),
     index('IDX_cli_sessions_v2_user_updated').on(table.kilo_user_id, table.updated_at),
+    // Supports the user deletion leaf-session batch query
+    // (`loadLeafSessions`), which filters by `kilo_user_id`, excludes child
+    // sessions, and orders by `session_id` with `LIMIT`. The primary key leads
+    // with `session_id`, so without this index PostgreSQL scans, heap-fetches,
+    // and sorts all of a user's remaining sessions on every batch. Built
+    // concurrently — `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_user_session')
+      .on(table.kilo_user_id, table.session_id)
+      .concurrently(),
     index('IDX_cli_sessions_v2_user_activity')
       .on(table.kilo_user_id, sql`coalesce(${table.last_activity_at}, ${table.created_at})`)
       .concurrently(),

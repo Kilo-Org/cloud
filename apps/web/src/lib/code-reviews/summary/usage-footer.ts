@@ -5,6 +5,7 @@
 
 const USAGE_FOOTER_MARKER = '<!-- kilo-usage -->';
 const REVIEW_GUIDANCE_FOOTER_MARKER = '<!-- kilo-review-guidance -->';
+const WHITESPACE_REGEX = /\s/;
 
 type UsageFooterData = {
   model: string;
@@ -139,7 +140,10 @@ function findBackendFooterStart(body: string, markerIdx: number): number | null 
       footerContentStart += 1;
     }
 
-    while (footerContentStart < trimmedBody.length && /\s/.test(trimmedBody[footerContentStart]!)) {
+    while (
+      footerContentStart < trimmedBody.length &&
+      WHITESPACE_REGEX.test(trimmedBody.charAt(footerContentStart))
+    ) {
       footerContentStart += 1;
     }
 

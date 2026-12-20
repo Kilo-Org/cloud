@@ -136,13 +136,11 @@ import {
 } from '@/lib/byok/private-provider-upstream';
 import { testByokPrivateProvider } from '@/lib/byok/private-provider-test';
 import {
+  loadModelsDevCatalogForPrivateProvider,
   loadModelsDevProvidersForPrivateProvider,
   proposeByokPrivateProviderFromModelsDev,
 } from '@/lib/byok/private-provider-models-dev';
-import {
-  loadModelsDevCatalog,
-  loadModelsDevPricingCatalog,
-} from '@/lib/providers/direct-byok/models-dev';
+import { loadModelsDevPricingCatalog } from '@/lib/providers/direct-byok/models-dev';
 import {
   findPrivateProviderCredentialsChange,
   findPrivateProviderModelsUrlChange,
@@ -1498,7 +1496,7 @@ export const byokRouter = createTRPCRouter({
       await rejectUnavailablePrivateProviders(organizationId);
 
       const [catalog, pricingCatalog] = await Promise.all([
-        loadModelsDevCatalog(),
+        loadModelsDevCatalogForPrivateProvider(),
         loadModelsDevPricingCatalog(),
       ]);
       const proposal = await proposeByokPrivateProviderFromModelsDev(catalog, modelsDevProviderId, {

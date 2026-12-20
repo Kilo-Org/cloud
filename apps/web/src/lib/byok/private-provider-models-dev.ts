@@ -414,6 +414,67 @@ function computeProviderSummaries(catalog: ModelsDevCatalog): ModelsDevProviderS
   );
 }
 
+export const MODELS_DEV_CATALOG_CACHE_TTL_MS = 5 * 60_000;
+
+type LoadedCatalogCacheEntry = {
+  catalog: ModelsDevCatalog;
+  expiresAt: number;
+};
+
+// A single parsed catalog is retained so private-provider requests share its identity, letting
+// the canonical ID index cache hit instead of rebuilding on every proposal. Invalidation prevents
+// an in-flight load from repopulating the cache after a refresh.
+let loadedCatalogCache: LoadedCatalogCacheEntry | null = null;
+let loadedCatalogInFlight: {
+  generation: number;
+  promise: Promise<ModelsDevCatalog>;
+} | null = null;
+let loadedCatalogGeneration = 0;
+
+/** Drops the cached models.dev catalog, including any in-flight load's result. */
+export function invalidateModelsDevCatalogCache() {
+  loadedCatalogGeneration += 1;
+  loadedCatalogCache = null;
+  loadedCatalogInFlight = null;
+}
+
+/**
+ * The stored models.dev catalog, shared across private-provider requests so repeated proposals
+ * reuse the parsed catalog and its canonical ID index. Concurrent loads share one read, and
+ * rejected loads are not cached.
+ */
+export async function loadModelsDevCatalogForPrivateProvider(
+  loadCatalog: () => Promise<ModelsDevCatalog> = loadModelsDevCatalog
+): Promise<ModelsDevCatalog> {
+  const now = Date.now();
+  if (loadedCatalogCache) {
+    if (loadedCatalogCache.expiresAt > now) return loadedCatalogCache.catalog;
+    loadedCatalogCache = null;
+  }
+  const generation = loadedCatalogGeneration;
+  const inFlight = loadedCatalogInFlight;
+  if (inFlight && inFlight.generation === generation) {
+    return inFlight.promise;
+  }
+  const promise = loadCatalog();
+  const inFlightEntry = { generation, promise };
+  loadedCatalogInFlight = inFlightEntry;
+  try {
+    const catalog = await promise;
+    if (generation === loadedCatalogGeneration) {
+      loadedCatalogCache = {
+        catalog,
+        expiresAt: Date.now() + MODELS_DEV_CATALOG_CACHE_TTL_MS,
+      };
+    }
+    return catalog;
+  } finally {
+    if (loadedCatalogInFlight === inFlightEntry) {
+      loadedCatalogInFlight = null;
+    }
+  }
+}
+
 export const MODELS_DEV_PROVIDER_SUMMARIES_CACHE_MAX_ENTRIES = 16;
 export const MODELS_DEV_PROVIDER_SUMMARIES_CACHE_TTL_MS = 5 * 60_000;
 
@@ -506,7 +567,7 @@ export function listModelsDevProvidersForPrivateProvider(
  * Concurrent loads share one catalog read, and rejected loads are not cached.
  */
 export async function loadModelsDevProvidersForPrivateProvider(
-  loadCatalog: () => Promise<ModelsDevCatalog> = loadModelsDevCatalog
+  loadCatalog: () => Promise<ModelsDevCatalog> = loadModelsDevCatalogForPrivateProvider
 ): Promise<ModelsDevProviderSummary[]> {
   const now = Date.now();
   if (loadedProviderSummaryCache) {
@@ -537,6 +598,71 @@ export async function loadModelsDevProvidersForPrivateProvider(
       loadedProviderSummaryInFlight = null;
     }
   }
+}
+
+export const MODELS_DEV_CANONICAL_ID_INDEX_CACHE_MAX_ENTRIES = 16;
+export const MODELS_DEV_CANONICAL_ID_INDEX_CACHE_TTL_MS = 5 * 60_000;
+
+type CanonicalIdIndexCacheEntry = {
+  index: ReadonlyMap<string, string>;
+  expiresAt: number;
+  catalogRef: WeakRef<ModelsDevCatalog>;
+};
+
+// Keyed weakly by catalog so catalogs are collected once their caller drops them, and ordered
+// oldest to newest so the cache stays bounded to MODELS_DEV_CANONICAL_ID_INDEX_CACHE_MAX_ENTRIES.
+let canonicalIdIndexCache = new WeakMap<ModelsDevCatalog, CanonicalIdIndexCacheEntry>();
+const canonicalIdIndexCacheOrder = new Set<CanonicalIdIndexCacheEntry>();
+
+function touchCanonicalIdIndexCacheEntry(entry: CanonicalIdIndexCacheEntry) {
+  canonicalIdIndexCacheOrder.delete(entry);
+  canonicalIdIndexCacheOrder.add(entry);
+}
+
+function pruneExpiredCanonicalIdIndexCacheEntries(now: number) {
+  for (const entry of canonicalIdIndexCacheOrder) {
+    if (entry.expiresAt > now) continue;
+    canonicalIdIndexCacheOrder.delete(entry);
+    const catalog = entry.catalogRef.deref();
+    if (catalog) canonicalIdIndexCache.delete(catalog);
+  }
+}
+
+/** Drops every cached models.dev canonical ID index. */
+export function invalidateModelsDevCanonicalIdIndexCache() {
+  canonicalIdIndexCache = new WeakMap();
+  canonicalIdIndexCacheOrder.clear();
+}
+
+function catalogModelIdsByCanonicalId(catalog: ModelsDevCatalog): ReadonlyMap<string, string> {
+  const now = Date.now();
+  const cached = canonicalIdIndexCache.get(catalog);
+  if (cached) {
+    if (cached.expiresAt > now) {
+      touchCanonicalIdIndexCacheEntry(cached);
+      return cached.index;
+    }
+    canonicalIdIndexCache.delete(catalog);
+    canonicalIdIndexCacheOrder.delete(cached);
+  }
+  const index = indexCatalogModelIdsByCanonicalId(catalog);
+  pruneExpiredCanonicalIdIndexCacheEntries(now);
+  if (canonicalIdIndexCacheOrder.size >= MODELS_DEV_CANONICAL_ID_INDEX_CACHE_MAX_ENTRIES) {
+    const oldest = canonicalIdIndexCacheOrder.values().next().value;
+    if (oldest) {
+      canonicalIdIndexCacheOrder.delete(oldest);
+      const oldestCatalog = oldest.catalogRef.deref();
+      if (oldestCatalog) canonicalIdIndexCache.delete(oldestCatalog);
+    }
+  }
+  const entry: CanonicalIdIndexCacheEntry = {
+    index,
+    expiresAt: now + MODELS_DEV_CANONICAL_ID_INDEX_CACHE_TTL_MS,
+    catalogRef: new WeakRef(catalog),
+  };
+  canonicalIdIndexCache.set(catalog, entry);
+  canonicalIdIndexCacheOrder.add(entry);
+  return index;
 }
 
 /**
@@ -623,7 +749,7 @@ export async function proposeByokPrivateProviderFromModelsDev(
 
   const catalogIds = mapModelsDevModelsToCatalogIds(
     provider,
-    indexCatalogModelIdsByCanonicalId(catalog)
+    catalogModelIdsByCanonicalId(catalog)
   );
   const ids = await assignPublicIds(candidates, catalogIds, options.isServableCatalogModelId);
 

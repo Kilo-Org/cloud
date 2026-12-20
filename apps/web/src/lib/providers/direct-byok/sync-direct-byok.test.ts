@@ -360,6 +360,30 @@ describe('indexCatalogModelIdsByCanonicalId', () => {
     expect(indexCatalogModelIdsByCanonicalId({}).size).toBe(0);
     jest.restoreAllMocks();
   });
+
+  test('reads only model ids and ignores other model fields', () => {
+    const ignoredField = () => {
+      throw new Error('canonical ID indexing must not read pricing or reasoning options');
+    };
+    const index = indexCatalogModelIdsByCanonicalId({
+      openrouter: {
+        models: {
+          'z-ai/glm-5.2': {
+            id: 'z-ai/glm-5.2',
+            canonical_model_id: 'zhipuai/glm-5.2',
+            get cost() {
+              return ignoredField();
+            },
+            get reasoning_options() {
+              return ignoredField();
+            },
+          },
+        },
+      },
+    });
+
+    expect(Object.fromEntries(index)).toEqual({ 'zhipuai/glm-5.2': 'z-ai/glm-5.2' });
+  });
 });
 
 describe('syncDirectByokModels database snapshots', () => {

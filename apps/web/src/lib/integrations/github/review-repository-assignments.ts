@@ -6,7 +6,7 @@ import {
   organizations,
   platform_integrations,
 } from '@kilocode/db/schema';
-import { and, eq, inArray, isNull, or } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { platformIntegrationHealthSql } from '@/lib/integrations/core/health';
 import type { PlatformIntegration } from '@kilocode/db/schema';
@@ -160,6 +160,83 @@ export async function findGitHubReviewRepositoryAssignment(
 }
 
 /**
+ * Whether the organization is in the review family of the workflow holder. The
+ * predicate mirrors `getGitHubReviewOrganizationFamily`: a live holder belongs
+ * to its own family, and to its live root's family when its parent is live.
+ */
+function organizationInReviewFamilySql(holderOrganizationId: SQL, organizationId: SQL): SQL {
+  return sql`EXISTS (
+    SELECT 1
+    FROM organizations holder
+    WHERE holder.id = ${holderOrganizationId}
+      AND holder.deleted_at IS NULL
+      AND (
+        ${organizationId} = holder.id
+        OR EXISTS (
+          SELECT 1
+          FROM organizations root
+          WHERE root.id = COALESCE(holder.parent_organization_id, holder.id)
+            AND root.deleted_at IS NULL
+            AND (
+              ${organizationId} = root.id
+              OR EXISTS (
+                SELECT 1
+                FROM organizations child
+                WHERE child.id = ${organizationId}
+                  AND child.parent_organization_id = root.id
+                  AND child.deleted_at IS NULL
+              )
+            )
+        )
+      )
+  )`;
+}
+
+function reviewAssignmentWorkflowFamilySql(): SQL {
+  return sql`EXISTS (
+    SELECT 1
+    FROM platform_integrations workflow
+    WHERE workflow.github_installation_id = ${github_review_repository_assignments.github_installation_id}
+      AND workflow.platform = ${PLATFORM.GITHUB}
+      AND workflow.github_connection_role = 'workflow'
+      AND workflow.owned_by_organization_id IS NOT NULL
+      AND ${organizationInReviewFamilySql(
+        sql`workflow.owned_by_organization_id`,
+        sql`${github_review_repository_assignments.organization_id}`
+      )}
+  )`;
+}
+
+/**
+ * Whether the organization has any repository delegated to it on one of these
+ * installations. Runtime authorization uses it to admit an agent-only row for
+ * code review work, and nothing else.
+ */
+export async function hasGitHubReviewRepositoryAssignmentForOrganizationOnInstallations(
+  githubInstallationIds: readonly string[],
+  organizationId: string,
+  repositoryId?: number,
+  client: AssignmentDb = db
+): Promise<boolean> {
+  if (githubInstallationIds.length === 0) return false;
+  const [assignment] = await client
+    .select({ id: github_review_repository_assignments.id })
+    .from(github_review_repository_assignments)
+    .where(
+      and(
+        inArray(github_review_repository_assignments.github_installation_id, githubInstallationIds),
+        eq(github_review_repository_assignments.organization_id, organizationId),
+        repositoryId === undefined
+          ? undefined
+          : eq(github_review_repository_assignments.repository_id, repositoryId),
+        reviewAssignmentWorkflowFamilySql()
+      )
+    )
+    .limit(1);
+  return assignment !== undefined;
+}
+
+/**
  * Whether the organization has any repository delegated to it on this
  * installation. Runtime authorization uses it to admit an agent-only row for
  * code review work, and nothing else.
@@ -170,21 +247,12 @@ export async function hasGitHubReviewRepositoryAssignmentForOrganization(
   repositoryId?: number,
   client: AssignmentDb = db
 ): Promise<boolean> {
-  const [assignment] = await client
-    .select({ id: github_review_repository_assignments.id })
-    .from(github_review_repository_assignments)
-    .where(
-      and(
-        eq(github_review_repository_assignments.github_installation_id, githubInstallationId),
-        eq(github_review_repository_assignments.organization_id, organizationId),
-        repositoryId === undefined
-          ? undefined
-          : eq(github_review_repository_assignments.repository_id, repositoryId)
-      )
-    )
-    .limit(1);
-  if (assignment === undefined) return false;
-  return isOrganizationInGitHubReviewFamily(githubInstallationId, organizationId, client);
+  return hasGitHubReviewRepositoryAssignmentForOrganizationOnInstallations(
+    [githubInstallationId],
+    organizationId,
+    repositoryId,
+    client
+  );
 }
 
 /**
@@ -235,27 +303,53 @@ export async function resolveReviewRoutingIntegration(
   ) {
     return { status: 'workflow' };
   }
-  const assignment = await findGitHubReviewRepositoryAssignment(
-    workflowIntegration.github_installation_id,
-    repositoryId,
-    client
-  );
-  if (!assignment || assignment.organization_id === workflowIntegration.owned_by_organization_id) {
+  const [assignment] = await client
+    .select({
+      assignmentOrganizationId: github_review_repository_assignments.organization_id,
+      inFamily: sql<boolean>`${organizationInReviewFamilySql(
+        sql`${workflowIntegration.owned_by_organization_id}`,
+        sql`${github_review_repository_assignments.organization_id}`
+      )}`,
+      integration: platform_integrations,
+    })
+    .from(github_review_repository_assignments)
+    .leftJoin(
+      platform_integrations,
+      and(
+        eq(
+          platform_integrations.owned_by_organization_id,
+          github_review_repository_assignments.organization_id
+        ),
+        eq(platform_integrations.platform, PLATFORM.GITHUB),
+        eq(
+          platform_integrations.github_installation_id,
+          github_review_repository_assignments.github_installation_id
+        ),
+        inArray(platform_integrations.github_connection_role, ['workflow', 'agent_only']),
+        platformIntegrationHealthSql()
+      )
+    )
+    .where(
+      and(
+        eq(
+          github_review_repository_assignments.github_installation_id,
+          workflowIntegration.github_installation_id
+        ),
+        eq(github_review_repository_assignments.repository_id, repositoryId)
+      )
+    )
+    .limit(1);
+  if (
+    !assignment ||
+    assignment.assignmentOrganizationId === workflowIntegration.owned_by_organization_id
+  ) {
     return { status: 'workflow' };
   }
-  const family = await getGitHubReviewOrganizationFamily(
-    workflowIntegration.owned_by_organization_id,
-    client
-  );
-  if (!family?.organizationIds.includes(assignment.organization_id)) {
+  if (!assignment.inFamily) {
     return { status: 'unavailable' };
   }
-  const integration = await getHealthyOrganizationLinkForInstallation(
-    assignment.organization_id,
-    workflowIntegration.github_installation_id,
-    client
-  );
-  return integration ? { status: 'assigned', integration } : { status: 'unavailable' };
+  const integration = assignment.integration as unknown as PlatformIntegration | null;
+  return integration?.id ? { status: 'assigned', integration } : { status: 'unavailable' };
 }
 
 export async function deleteGitHubReviewRepositoryAssignmentsForInstallation(
@@ -316,13 +410,15 @@ export async function isOrganizationInGitHubReviewFamily(
       and(
         eq(platform_integrations.github_installation_id, githubInstallationId),
         eq(platform_integrations.platform, PLATFORM.GITHUB),
-        eq(platform_integrations.github_connection_role, 'workflow')
+        eq(platform_integrations.github_connection_role, 'workflow'),
+        organizationInReviewFamilySql(
+          sql`${platform_integrations.owned_by_organization_id}`,
+          sql`${organizationId}`
+        )
       )
     )
     .limit(1);
-  if (!holder?.organizationId) return false;
-  const family = await getGitHubReviewOrganizationFamily(holder.organizationId, client);
-  return family?.organizationIds.includes(organizationId) ?? false;
+  return holder !== undefined;
 }
 
 export async function assignGitHubReviewRepository(input: {

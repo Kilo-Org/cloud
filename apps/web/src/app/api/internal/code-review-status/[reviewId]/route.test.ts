@@ -6389,13 +6389,13 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         total_tokens_out: null,
       });
       mockGetCodeReviewById.mockResolvedValue(review);
-      mockGetLatestCodeReviewAttempt.mockResolvedValue({
-        id: 'attempt-analytics',
-        attempt_number: 1,
-        status: 'running',
-        cloud_agent_session_id: 'agent-session',
-        analytics_enabled_at_dispatch: true,
-      });
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(
+        makeAttempt({
+          id: 'attempt-analytics',
+          session_id: 'agent-session',
+          analytics_enabled_at_dispatch: true,
+        })
+      );
       mockFinalizeCompletedCodeReviewWithAnalytics.mockResolvedValue({
         outcome: 'applied',
         committedUsage: {

@@ -211,6 +211,65 @@ type UsageTriggeredBonusExecutionPlan = {
   welcomePromoAccountContext: MonthlyWelcomePromoAccountContext | null;
 };
 
+async function loadIssuanceItemsForBonus(
+  db: DrizzleConnection,
+  params: { issuanceId: string }
+): Promise<{
+  baseItem: UsageTriggeredBonusExecutionPlan['baseItem'];
+  alreadyIssuedItem: boolean;
+}> {
+  // Base and bonus-like issuance items are checked in one read.
+  const issuanceItems = await db
+    .select({
+      id: kilo_pass_issuance_items.id,
+      kind: kilo_pass_issuance_items.kind,
+      creditTransactionId: kilo_pass_issuance_items.credit_transaction_id,
+      amountUsd: kilo_pass_issuance_items.amount_usd,
+    })
+    .from(kilo_pass_issuance_items)
+    .where(
+      and(
+        eq(kilo_pass_issuance_items.kilo_pass_issuance_id, params.issuanceId),
+        inArray(kilo_pass_issuance_items.kind, [
+          KiloPassIssuanceItemKind.Base,
+          ...KILO_PASS_BONUS_LIKE_ITEM_KINDS,
+        ])
+      )
+    );
+
+  const baseItemRow = issuanceItems.find(row => row.kind === KiloPassIssuanceItemKind.Base);
+  const baseItem = baseItemRow
+    ? {
+        id: baseItemRow.id,
+        creditTransactionId: baseItemRow.creditTransactionId,
+        amountUsd: baseItemRow.amountUsd,
+      }
+    : null;
+  const alreadyIssuedItem = issuanceItems.some(row => row.kind !== KiloPassIssuanceItemKind.Base);
+
+  return { baseItem, alreadyIssuedItem };
+}
+
+async function hasGooglePlayBaseRefund(
+  db: DrizzleConnection,
+  params: { kiloUserId: string; baseCreditTransactionId: string }
+): Promise<boolean> {
+  const refundRows = await db
+    .select({ id: credit_transactions.id })
+    .from(credit_transactions)
+    .where(
+      and(
+        eq(credit_transactions.kilo_user_id, params.kiloUserId),
+        like(
+          credit_transactions.credit_category,
+          `kilo-pass-store-refund:google_play:%:base:${params.baseCreditTransactionId}`
+        )
+      )
+    )
+    .limit(1);
+  return refundRows.length > 0;
+}
+
 type UserThresholdSnapshot = {
   microdollarsUsed: number;
   kiloPassThreshold: number | null;
@@ -275,51 +334,16 @@ async function loadUsageTriggeredBonusExecutionPlan(
     };
   }
 
-  // Base and bonus-like issuance items are checked in one read.
-  const issuanceItems = await db
-    .select({
-      id: kilo_pass_issuance_items.id,
-      kind: kilo_pass_issuance_items.kind,
-      creditTransactionId: kilo_pass_issuance_items.credit_transaction_id,
-      amountUsd: kilo_pass_issuance_items.amount_usd,
-    })
-    .from(kilo_pass_issuance_items)
-    .where(
-      and(
-        eq(kilo_pass_issuance_items.kilo_pass_issuance_id, issuance.issuanceId),
-        inArray(kilo_pass_issuance_items.kind, [
-          KiloPassIssuanceItemKind.Base,
-          ...KILO_PASS_BONUS_LIKE_ITEM_KINDS,
-        ])
-      )
-    );
-
-  const baseItemRow = issuanceItems.find(row => row.kind === KiloPassIssuanceItemKind.Base);
-  const baseItem = baseItemRow
-    ? {
-        id: baseItemRow.id,
-        creditTransactionId: baseItemRow.creditTransactionId,
-        amountUsd: baseItemRow.amountUsd,
-      }
-    : null;
-  const alreadyIssuedItem = issuanceItems.some(row => row.kind !== KiloPassIssuanceItemKind.Base);
+  const { baseItem, alreadyIssuedItem } = await loadIssuanceItemsForBonus(db, {
+    issuanceId: issuance.issuanceId,
+  });
 
   let hasGooglePlayRefund = false;
   if (subscription.paymentProvider === KiloPassPaymentProvider.GooglePlay && baseItem != null) {
-    const refundRows = await db
-      .select({ id: credit_transactions.id })
-      .from(credit_transactions)
-      .where(
-        and(
-          eq(credit_transactions.kilo_user_id, params.kiloUserId),
-          like(
-            credit_transactions.credit_category,
-            `kilo-pass-store-refund:google_play:%:base:${baseItem.creditTransactionId}`
-          )
-        )
-      )
-      .limit(1);
-    hasGooglePlayRefund = refundRows.length > 0;
+    hasGooglePlayRefund = await hasGooglePlayBaseRefund(db, {
+      kiloUserId: params.kiloUserId,
+      baseCreditTransactionId: baseItem.creditTransactionId,
+    });
   }
 
   let welcomePromoAccountContext: MonthlyWelcomePromoAccountContext | null = null;
@@ -438,8 +462,6 @@ export async function maybeIssueKiloPassBonusFromUsageThreshold(params: {
   const thresholdSnapshot = await loadUserThresholdSnapshot(db, { kiloUserId });
   if (!thresholdSnapshot || !isThresholdMet(thresholdSnapshot)) return;
 
-  const preloadedPlan = await loadUsageTriggeredBonusExecutionPlan(db, { kiloUserId });
-
   await db.transaction(async tx => {
     const userRows = await tx
       .select({
@@ -454,10 +476,7 @@ export async function maybeIssueKiloPassBonusFromUsageThreshold(params: {
     const lockedUser = userRows[0];
     if (!lockedUser || !isThresholdMet(lockedUser)) return;
 
-    const plan =
-      lockedUser.kiloPassThreshold === thresholdSnapshot.kiloPassThreshold
-        ? preloadedPlan
-        : await loadUsageTriggeredBonusExecutionPlan(tx, { kiloUserId });
+    const plan = await loadUsageTriggeredBonusExecutionPlan(tx, { kiloUserId });
 
     await maybeIssueBonusFromUsageThreshold(tx, {
       plan,

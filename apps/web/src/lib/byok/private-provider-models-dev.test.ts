@@ -13,9 +13,12 @@ import {
   toPrivateProviderForm,
 } from './private-provider-form';
 import {
+  invalidateModelsDevCanonicalIdIndexCache,
   invalidateModelsDevProviderSummariesCache,
   listModelsDevProvidersForPrivateProvider,
   loadModelsDevProvidersForPrivateProvider,
+  MODELS_DEV_CANONICAL_ID_INDEX_CACHE_MAX_ENTRIES,
+  MODELS_DEV_CANONICAL_ID_INDEX_CACHE_TTL_MS,
   MODELS_DEV_PROVIDER_SUMMARIES_CACHE_MAX_ENTRIES,
   MODELS_DEV_PROVIDER_SUMMARIES_CACHE_TTL_MS,
   proposeByokPrivateProviderFromModelsDev,
@@ -1004,6 +1007,86 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
     expect(
       definition.models.find(model => model.internal_id === 'global.anthropic.claude-sonnet-5')?.id
     ).toBe('anthropic/claude-sonnet-5');
+  });
+});
+
+describe('models.dev canonical ID index cache', () => {
+  beforeEach(() => {
+    invalidateModelsDevCanonicalIdIndexCache();
+  });
+
+  function countingCatalog(reads: { count: number }) {
+    return {
+      ...CATALOG,
+      get openrouter() {
+        reads.count += 1;
+        return CATALOG.openrouter;
+      },
+    };
+  }
+
+  test('reuses the canonical ID index for repeated proposals on the same catalog', async () => {
+    const reads = { count: 0 };
+    const catalog = countingCatalog(reads);
+    const first = await proposeByokPrivateProviderFromModelsDev(catalog, 'anthropic', noCatalogIds);
+    const second = await proposeByokPrivateProviderFromModelsDev(
+      catalog,
+      'anthropic',
+      noCatalogIds
+    );
+
+    expect(reads.count).toBe(1);
+    expect(second).toEqual(first);
+  });
+
+  test('rebuilds the canonical ID index after TTL expiration or explicit invalidation', async () => {
+    const reads = { count: 0 };
+    const catalog = countingCatalog(reads);
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      await proposeByokPrivateProviderFromModelsDev(catalog, 'anthropic', noCatalogIds);
+      expect(reads.count).toBe(1);
+
+      await proposeByokPrivateProviderFromModelsDev(catalog, 'anthropic', noCatalogIds);
+      expect(reads.count).toBe(1);
+
+      now.mockReturnValue(1_000_000 + MODELS_DEV_CANONICAL_ID_INDEX_CACHE_TTL_MS + 1);
+      await proposeByokPrivateProviderFromModelsDev(catalog, 'anthropic', noCatalogIds);
+      expect(reads.count).toBe(2);
+
+      invalidateModelsDevCanonicalIdIndexCache();
+      await proposeByokPrivateProviderFromModelsDev(catalog, 'anthropic', noCatalogIds);
+      expect(reads.count).toBe(3);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  test('evicts the least recently used canonical ID index at max capacity', async () => {
+    const catalogs = Array.from(
+      { length: MODELS_DEV_CANONICAL_ID_INDEX_CACHE_MAX_ENTRIES + 1 },
+      () => {
+        const reads = { count: 0 };
+        return { catalog: countingCatalog(reads), reads };
+      }
+    );
+    const max = MODELS_DEV_CANONICAL_ID_INDEX_CACHE_MAX_ENTRIES;
+    for (let index = 0; index < max; index++) {
+      await proposeByokPrivateProviderFromModelsDev(
+        catalogs[index].catalog,
+        'anthropic',
+        noCatalogIds
+      );
+    }
+    // Touch the first entry so the second becomes least recently used.
+    await proposeByokPrivateProviderFromModelsDev(catalogs[0].catalog, 'anthropic', noCatalogIds);
+    await proposeByokPrivateProviderFromModelsDev(catalogs[max].catalog, 'anthropic', noCatalogIds);
+
+    await proposeByokPrivateProviderFromModelsDev(catalogs[1].catalog, 'anthropic', noCatalogIds);
+    expect(catalogs[1].reads.count).toBe(2);
+
+    await proposeByokPrivateProviderFromModelsDev(catalogs[0].catalog, 'anthropic', noCatalogIds);
+    expect(catalogs[0].reads.count).toBe(1);
   });
 });
 

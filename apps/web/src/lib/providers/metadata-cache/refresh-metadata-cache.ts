@@ -28,7 +28,10 @@ import { openRouterProvidersSource } from '@/lib/providers/openrouter/sync-provi
 import { openRouterZdrSource } from '@/lib/providers/openrouter/endpoint-retention';
 import { openRouterProviderModelsSource } from '@/lib/providers/openrouter/fetch-provider-models';
 import { modelsDevCatalogSource } from '@/lib/providers/direct-byok/models-dev';
-import { invalidateModelsDevProviderSummariesCache } from '@/lib/byok/private-provider-models-dev';
+import {
+  invalidateModelsDevCanonicalIdIndexCache,
+  invalidateModelsDevProviderSummariesCache,
+} from '@/lib/byok/private-provider-models-dev';
 import { directByokMetadataSources } from '@/lib/providers/direct-byok/sync-direct-byok';
 import { parseIsoTimestamp } from '@/lib/providers/sync-state';
 
@@ -125,7 +128,10 @@ async function refreshSource(
         updated_at: sql`now()`,
       },
     });
-  if (source.url === modelsDevCatalogSource.url) invalidateModelsDevProviderSummariesCache();
+  if (source.url === modelsDevCatalogSource.url) {
+    invalidateModelsDevProviderSummariesCache();
+    invalidateModelsDevCanonicalIdIndexCache();
+  }
   return true;
 }
 

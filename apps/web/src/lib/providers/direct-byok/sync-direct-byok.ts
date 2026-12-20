@@ -123,6 +123,15 @@ function isPreferredCatalogModelId(candidate: string, current: string, canonical
   return candidate === canonicalId || candidate.length < current.length;
 }
 
+const CatalogModelIdSchema = z.object({
+  id: z.string(),
+  canonical_model_id: z.string().optional().catch(undefined),
+});
+
+const CatalogMappingProviderSchema = z.object({
+  models: z.record(z.string(), CatalogModelIdSchema),
+});
+
 // models.dev keys its `openrouter` provider by OpenRouter model ID, so its canonical IDs translate
 // the models.dev vendor namespace (`zhipuai/glm-5.2`) into the catalog's (`z-ai/glm-5.2`).
 export function indexCatalogModelIdsByCanonicalId(
@@ -134,7 +143,7 @@ export function indexCatalogModelIdsByCanonicalId(
     console.warn('[sync-direct-byok-providers] models.dev catalog missing openrouter entry');
     return index;
   }
-  for (const model of Object.values(ModelsDevProviderSchema.parse(entry).models)) {
+  for (const model of Object.values(CatalogMappingProviderSchema.parse(entry).models)) {
     const canonicalId = model.canonical_model_id;
     // Variants such as `:free` are routing options of a catalog model, not separate models.
     if (!canonicalId || model.id.includes(':')) continue;

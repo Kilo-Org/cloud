@@ -539,6 +539,71 @@ export async function loadModelsDevProvidersForPrivateProvider(
   }
 }
 
+export const MODELS_DEV_CANONICAL_ID_INDEX_CACHE_MAX_ENTRIES = 16;
+export const MODELS_DEV_CANONICAL_ID_INDEX_CACHE_TTL_MS = 5 * 60_000;
+
+type CanonicalIdIndexCacheEntry = {
+  index: ReadonlyMap<string, string>;
+  expiresAt: number;
+  catalogRef: WeakRef<ModelsDevCatalog>;
+};
+
+// Keyed weakly by catalog so catalogs are collected once their caller drops them, and ordered
+// oldest to newest so the cache stays bounded to MODELS_DEV_CANONICAL_ID_INDEX_CACHE_MAX_ENTRIES.
+let canonicalIdIndexCache = new WeakMap<ModelsDevCatalog, CanonicalIdIndexCacheEntry>();
+const canonicalIdIndexCacheOrder = new Set<CanonicalIdIndexCacheEntry>();
+
+function touchCanonicalIdIndexCacheEntry(entry: CanonicalIdIndexCacheEntry) {
+  canonicalIdIndexCacheOrder.delete(entry);
+  canonicalIdIndexCacheOrder.add(entry);
+}
+
+function pruneExpiredCanonicalIdIndexCacheEntries(now: number) {
+  for (const entry of canonicalIdIndexCacheOrder) {
+    if (entry.expiresAt > now) continue;
+    canonicalIdIndexCacheOrder.delete(entry);
+    const catalog = entry.catalogRef.deref();
+    if (catalog) canonicalIdIndexCache.delete(catalog);
+  }
+}
+
+/** Drops every cached models.dev canonical ID index. */
+export function invalidateModelsDevCanonicalIdIndexCache() {
+  canonicalIdIndexCache = new WeakMap();
+  canonicalIdIndexCacheOrder.clear();
+}
+
+function catalogModelIdsByCanonicalId(catalog: ModelsDevCatalog): ReadonlyMap<string, string> {
+  const now = Date.now();
+  const cached = canonicalIdIndexCache.get(catalog);
+  if (cached) {
+    if (cached.expiresAt > now) {
+      touchCanonicalIdIndexCacheEntry(cached);
+      return cached.index;
+    }
+    canonicalIdIndexCache.delete(catalog);
+    canonicalIdIndexCacheOrder.delete(cached);
+  }
+  const index = indexCatalogModelIdsByCanonicalId(catalog);
+  pruneExpiredCanonicalIdIndexCacheEntries(now);
+  if (canonicalIdIndexCacheOrder.size >= MODELS_DEV_CANONICAL_ID_INDEX_CACHE_MAX_ENTRIES) {
+    const oldest = canonicalIdIndexCacheOrder.values().next().value;
+    if (oldest) {
+      canonicalIdIndexCacheOrder.delete(oldest);
+      const oldestCatalog = oldest.catalogRef.deref();
+      if (oldestCatalog) canonicalIdIndexCache.delete(oldestCatalog);
+    }
+  }
+  const entry: CanonicalIdIndexCacheEntry = {
+    index,
+    expiresAt: now + MODELS_DEV_CANONICAL_ID_INDEX_CACHE_TTL_MS,
+    catalogRef: new WeakRef(catalog),
+  };
+  canonicalIdIndexCache.set(catalog, entry);
+  canonicalIdIndexCacheOrder.add(entry);
+  return index;
+}
+
 /**
  * Public model ids: a model that models.dev maps to a Kilo catalog model keeps that id when
  * private providers may serve it, and no earlier model has it; every other model gets the id of
@@ -623,7 +688,7 @@ export async function proposeByokPrivateProviderFromModelsDev(
 
   const catalogIds = mapModelsDevModelsToCatalogIds(
     provider,
-    indexCatalogModelIdsByCanonicalId(catalog)
+    catalogModelIdsByCanonicalId(catalog)
   );
   const ids = await assignPublicIds(candidates, catalogIds, options.isServableCatalogModelId);
 

@@ -1,5 +1,7 @@
 import type { ToolPart } from '../opencode';
 
+export * from '../web-search-proxy';
+
 export type ToolDetailField = { key: string; value: string };
 
 export type ToolDetailSummary = {
@@ -44,8 +46,8 @@ type ToolDetailCacheEntry = {
   maxLength: number;
   status: ToolPart['state']['status'];
   input: Record<string, unknown>;
-  output?: string;
-  error?: string;
+  output?: string | undefined;
+  error?: string | undefined;
   expiresAt: number;
   detail: ToolDetail;
 };
@@ -184,8 +186,8 @@ function resolveName(
   isLabel: boolean;
 } {
   if (tool === 'mcp') {
-    const serverName = typeof input.server_name === 'string' ? input.server_name : undefined;
-    const toolName = typeof input.tool_name === 'string' ? input.tool_name : undefined;
+    const serverName = typeof input['server_name'] === 'string' ? input['server_name'] : undefined;
+    const toolName = typeof input['tool_name'] === 'string' ? input['tool_name'] : undefined;
     if (serverName?.trim() && toolName?.trim()) {
       return { name: `${serverName}/${toolName}`, isLabel: false };
     }
@@ -195,27 +197,27 @@ function resolveName(
 }
 
 function resolveArguments(tool: string, input: Record<string, unknown>): Record<string, unknown> {
-  if (tool === 'mcp' && isRecord(input.arguments)) {
-    return input.arguments;
+  if (tool === 'mcp' && isRecord(input['arguments'])) {
+    return input['arguments'];
   }
   return input;
 }
 
 function questionSummary(input: Record<string, unknown>): string | undefined {
-  const questions = input.questions;
+  const questions = input['questions'];
   let question: string | undefined;
   if (Array.isArray(questions) && isRecord(questions[0])) {
-    const firstQuestion = questions[0].question;
+    const firstQuestion = questions[0]['question'];
     if (typeof firstQuestion === 'string' && firstQuestion.trim().length > 0) {
       question = firstQuestion;
     }
   }
   if (
     question === undefined &&
-    typeof input.question === 'string' &&
-    input.question.trim().length > 0
+    typeof input['question'] === 'string' &&
+    input['question'].trim().length > 0
   ) {
-    question = input.question;
+    question = input['question'];
   }
   return question === undefined ? undefined : capSummarySource(question);
 }
@@ -254,7 +256,7 @@ function summaryArguments(
   input: Record<string, unknown>,
   args: Record<string, unknown>
 ): Record<string, unknown> {
-  if (tool === 'mcp' && !isRecord(input.arguments)) return {};
+  if (tool === 'mcp' && !isRecord(input['arguments'])) return {};
   return args;
 }
 
@@ -288,9 +290,9 @@ export function buildToolDetailSummary(part: Pick<ToolPart, 'tool' | 'state'>): 
 }
 
 function formatQuestionOption(option: unknown): string | undefined {
-  if (!isRecord(option) || typeof option.label !== 'string') return undefined;
-  const description = typeof option.description === 'string' ? option.description : '';
-  return description.trim().length > 0 ? `${option.label} — ${description}` : option.label;
+  if (!isRecord(option) || typeof option['label'] !== 'string') return undefined;
+  const description = typeof option['description'] === 'string' ? option['description'] : '';
+  return description.trim().length > 0 ? `${option['label']} — ${description}` : option['label'];
 }
 
 function formatQuestionOptions(options: unknown): string | undefined {
@@ -303,7 +305,7 @@ function formatQuestionOptions(options: unknown): string | undefined {
 
 function buildQuestionFields(input: Record<string, unknown>): ToolDetailField[] {
   const fields: ToolDetailField[] = [];
-  const questions = input.questions;
+  const questions = input['questions'];
   if (Array.isArray(questions)) {
     // The sheet renders one flat label/value list, so with two or more
     // questions an unprefixed `options` row reads as if it belonged to every
@@ -314,23 +316,23 @@ function buildQuestionFields(input: Record<string, unknown>): ToolDetailField[] 
       const entry: unknown = questions[index];
       if (!isRecord(entry)) continue;
       const ordinal = numbered ? ` ${index + 1}` : '';
-      if (typeof entry.header === 'string' && entry.header.trim().length > 0) {
-        fields.push({ key: `header${ordinal}`, value: entry.header });
+      if (typeof entry['header'] === 'string' && entry['header'].trim().length > 0) {
+        fields.push({ key: `header${ordinal}`, value: entry['header'] });
       }
-      if (typeof entry.question === 'string' && entry.question.trim().length > 0) {
-        fields.push({ key: `question${ordinal}`, value: entry.question });
+      if (typeof entry['question'] === 'string' && entry['question'].trim().length > 0) {
+        fields.push({ key: `question${ordinal}`, value: entry['question'] });
       }
-      const options = formatQuestionOptions(entry.options);
+      const options = formatQuestionOptions(entry['options']);
       if (options !== undefined) {
         fields.push({ key: `options${ordinal}`, value: options });
       }
     }
     return fields;
   }
-  if (typeof input.question === 'string' && input.question.trim().length > 0) {
-    fields.push({ key: 'question', value: input.question });
+  if (typeof input['question'] === 'string' && input['question'].trim().length > 0) {
+    fields.push({ key: 'question', value: input['question'] });
   }
-  const options = formatQuestionOptions(input.options);
+  const options = formatQuestionOptions(input['options']);
   if (options !== undefined) {
     fields.push({ key: 'options', value: options });
   }

@@ -66,6 +66,41 @@ describe('web search tool runtime', () => {
     });
   });
 
+  it('accepts nullable result fields and omits them from the compact output', async () => {
+    const fetchMock = vi.fn<FetchLike>().mockResolvedValue(
+      jsonResponse(200, {
+        results: [
+          {
+            publishedDate: null,
+            text: null,
+            title: null,
+            url: 'https://example.org/nullable',
+          },
+          {
+            publishedDate: '2020-01-01',
+            text: 'ok',
+            title: '',
+            url: 'https://example.org/empty-title',
+          },
+        ],
+      })
+    );
+
+    const result = await executeWebSearchToolCall(webSearchCall('nullable'), {
+      ...context(fetchMock),
+    });
+
+    expect(result).toStrictEqual({
+      ok: true,
+      value: {
+        results: [
+          { url: 'https://example.org/nullable' },
+          { publishedDate: '2020-01-01', text: 'ok', url: 'https://example.org/empty-title' },
+        ],
+      },
+    });
+  });
+
   it('requires a query', async () => {
     const fetchMock = vi.fn<FetchLike>();
     const result = await executeWebSearchToolCall(webSearchCall('  '), {

@@ -1,5 +1,12 @@
 import { Effect } from 'effect';
 import { type HttpResponse, type Tool, type ToolCall, ToolFailure } from '@kilocode/harness-sdk';
+import {
+  buildWebSearchProxyRequestBody,
+  formatWebSearchProxyResponse,
+  WEB_SEARCH_PROXY_PATH,
+  webSearchProxyErrorSchema,
+  webSearchProxyResponseSchema,
+} from '@kilocode/app-shared/tool-detail';
 import { onlineManager } from '@tanstack/react-query';
 import { z } from 'zod';
 
@@ -28,8 +35,6 @@ import {
 
 export const WEB_SEARCH_TOOL_NAME = 'web_search';
 
-const MAX_RESULTS = 5;
-const MAX_SNIPPET_CHARS = 1200;
 const SEARCH_TIMEOUT = '15 seconds';
 
 const description =
@@ -73,19 +78,6 @@ const UNREADABLE_RESULTS =
   'Tell the person the search did not come back.';
 
 const argumentsSchema = z.object({ query: z.string().trim().min(1) });
-
-const resultsSchema = z.object({
-  results: z.array(
-    z.object({
-      url: z.string(),
-      title: z.string().nullish(),
-      publishedDate: z.string().nullish(),
-      text: z.string().nullish(),
-    })
-  ),
-});
-
-const errorSchema = z.object({ error: z.string() });
 
 /**
  * What one attempt took from the account. `admit` takes both slots before the
@@ -176,26 +168,14 @@ function parsedBody<T>(text: string, schema: z.ZodType<T>): T | undefined {
 }
 
 function resultsBody(text: string): Attempt {
-  const parsed = parsedBody(text, resultsSchema);
+  const parsed = parsedBody(text, webSearchProxyResponseSchema);
   if (parsed === undefined) {
     return { ok: false, charge: 'answered', reason: 'Web search returned an invalid response.' };
   }
-  /* JSON.stringify leaves out an undefined field, so an absent title or date
-     costs the model nothing. */
-  const results = parsed.results.slice(0, MAX_RESULTS).map(result => ({
-    url: result.url,
-    title: result.title ?? undefined,
-    publishedDate: result.publishedDate ?? undefined,
-    text: result.text?.slice(0, MAX_SNIPPET_CHARS),
-  }));
   return {
     ok: true,
     charge: 'answered',
-    body: JSON.stringify(
-      results.length === 0
-        ? { message: 'No results found. Try a different query.', results }
-        : { results }
-    ),
+    body: JSON.stringify(formatWebSearchProxyResponse(parsed.results)),
   };
 }
 
@@ -213,18 +193,14 @@ async function postSearch({
   signal,
 }: SearchRequest): Promise<HttpResponse | undefined> {
   try {
-    return await chatFetch(`${API_BASE_URL}/api/exa/search`, {
+    return await chatFetch(`${API_BASE_URL}${WEB_SEARCH_PROXY_PATH}`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
         ...(organizationId === undefined ? {} : { 'x-kilocode-organizationid': organizationId }),
       },
-      body: JSON.stringify({
-        query,
-        numResults: MAX_RESULTS,
-        contents: { text: { maxCharacters: MAX_SNIPPET_CHARS } },
-      }),
+      body: JSON.stringify(buildWebSearchProxyRequestBody(query)),
       signal,
     });
   } catch {
@@ -284,7 +260,7 @@ async function attempt(query: string, context: AttemptContext): Promise<Attempt>
     return { ok: false, charge: 'sent', reason: ALLOWANCE_EXHAUSTED };
   }
   if (!response.ok) {
-    const detail = parsedBody(await response.text(), errorSchema);
+    const detail = parsedBody(await response.text(), webSearchProxyErrorSchema);
     return {
       ok: false,
       charge: 'sent',

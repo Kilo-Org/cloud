@@ -4,9 +4,9 @@ import { type WaitUntil, withIdentityStore } from '../db/client';
 import { accounts, deviceSessions, refreshGrants } from '../db/schema';
 import { resolveOrgAuthorityOrNull, type AuthorityPorts } from '../sso-authority/ports';
 import {
-  authorityAnswerFenced,
+  authorityAnswerVersion,
+  membershipAuthorityFenced,
   selectedOrgAuthorityIsCurrent,
-  subjectAuthorityHeld,
 } from './selected-sso';
 
 export function selectedOrganizationMobileCurrent(
@@ -25,10 +25,11 @@ export function selectedOrganizationMobileCurrent(
     return withIdentityStore(connectionString, ctx, store =>
       store.transaction(async tx => {
         // The user's own hold and the local account answer first: a prepared credential removal
-        // makes the grant not current at once, and a blocked account never is.
-        if (await subjectAuthorityHeld(tx, subject)) return { current: false };
-        // Read-only current check: a fenced (stale) answer reads as not current, never throws.
-        if (await authorityAnswerFenced(tx, subject, authority)) return { current: false };
+        // makes the grant not current at once, and a blocked account never is. The hold and the
+        // authority-version fence run together after the shared subject lock.
+        if (await membershipAuthorityFenced(tx, subject, authorityAnswerVersion(authority))) {
+          return { current: false };
+        }
         const [source] = await tx
           .select({
             connection: refreshGrants.selectedSsoConnection,

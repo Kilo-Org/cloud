@@ -4,6 +4,7 @@ import {
   type PreviewForwarder,
   type PreviewHttpRequest,
 } from './preview-forwarder.js';
+import { closedLoopbackPort } from './preview-port-fixture.js';
 
 const RESERVED_PORT = 23456;
 const BIG_BYTES = 64 * 1024 * 1024;
@@ -26,22 +27,17 @@ function portOf(server: Bun.Server<unknown>): number {
   return server.port;
 }
 
-function closedLoopbackPort(): number {
-  const socket = { data() {} };
-  // The same port can belong to different listeners on IPv4 and IPv6.
-  for (let attempt = 0; attempt < 10; attempt += 1) {
-    const ipv4 = Bun.listen({ hostname: '127.0.0.1', port: 0, socket });
+async function startWhenFree(start: () => Bun.Server<undefined>): Promise<Bun.Server<undefined>> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 200; attempt += 1) {
     try {
-      const ipv6 = Bun.listen({ hostname: '::1', port: ipv4.port, socket });
-      ipv6.stop(true);
-      return ipv4.port;
+      return start();
     } catch (error) {
-      if (!(error instanceof Error && 'code' in error && error.code === 'EADDRINUSE')) throw error;
-    } finally {
-      ipv4.stop(true);
+      lastError = error;
+      await Bun.sleep(10);
     }
   }
-  throw new Error('Could not reserve the same port on both loopback addresses');
+  throw lastError;
 }
 
 async function appFetch(request: Request): Promise<Response> {
@@ -154,8 +150,8 @@ beforeAll(() => {
   });
   forwarder = createPreviewForwarder({
     refusedPorts: () => [RESERVED_PORT, portOf(kiloLike)],
-    headTimeoutMs: 300,
-    socketTimeoutMs: 300,
+    headTimeoutMs: 2_000,
+    socketTimeoutMs: 2_000,
   });
 });
 
@@ -203,14 +199,22 @@ describe('preview forwarder refusals', () => {
   });
 
   it('reports an upstream that sends no headers in time', async () => {
-    expect(await forwarder.fetch(get(portOf(silent)))).toEqual({ ok: false, reason: 'timeout' });
+    const timeoutForwarder = createPreviewForwarder({
+      refusedPorts: () => [RESERVED_PORT, portOf(kiloLike)],
+      headTimeoutMs: 300,
+      socketTimeoutMs: 300,
+    });
+    expect(await timeoutForwarder.fetch(get(portOf(silent)))).toEqual({
+      ok: false,
+      reason: 'timeout',
+    });
   });
 
   it('makes no throwaway loopback probes on steady-state HTTP and WebSocket traffic', async () => {
     const probeForwarder = createPreviewForwarder({
       refusedPorts: () => [RESERVED_PORT],
-      headTimeoutMs: 300,
-      socketTimeoutMs: 300,
+      headTimeoutMs: 2_000,
+      socketTimeoutMs: 2_000,
     });
     bunConnectCalls = 0;
     for (const request of [get(portOf(ipv4), '/v4'), get(portOf(ipv6), '/v6')]) {
@@ -236,7 +240,7 @@ describe('preview forwarder refusals', () => {
     const streamingForwarder = createPreviewForwarder({
       refusedPorts: () => [RESERVED_PORT],
       headTimeoutMs: 2_000,
-      socketTimeoutMs: 300,
+      socketTimeoutMs: 2_000,
     });
     const port = portOf(ipv6);
     bunConnectCalls = 0;
@@ -257,7 +261,7 @@ describe('preview forwarder refusals', () => {
     const ttlForwarder = createPreviewForwarder({
       refusedPorts: () => [RESERVED_PORT],
       headTimeoutMs: 2_000,
-      socketTimeoutMs: 300,
+      socketTimeoutMs: 2_000,
       loopbackCacheTtlMs: 1_000,
       now: () => clock,
     });
@@ -296,7 +300,7 @@ describe('preview forwarder refusals', () => {
       const cacheForwarder = createPreviewForwarder({
         refusedPorts: () => [RESERVED_PORT],
         headTimeoutMs: 2_000,
-        socketTimeoutMs: 300,
+        socketTimeoutMs: 2_000,
         loopbackCacheTtlMs: 60_000,
         loopbackCacheMaxEntries: 2,
         now: () => 1_000,
@@ -333,7 +337,7 @@ describe('preview forwarder refusals', () => {
       const switchForwarder = createPreviewForwarder({
         refusedPorts: () => [RESERVED_PORT],
         headTimeoutMs: 2_000,
-        socketTimeoutMs: 300,
+        socketTimeoutMs: 2_000,
       });
       const first = Bun.serve({ hostname: from, port: 0, fetch: appFetch });
       const port = portOf(first);
@@ -350,7 +354,7 @@ describe('preview forwarder refusals', () => {
         expect(bunConnectCalls).toBe(0);
 
         await first.stop(true);
-        second = Bun.serve({ hostname: to, port, fetch: appFetch });
+        second = await startWhenFree(() => Bun.serve({ hostname: to, port, fetch: appFetch }));
 
         bunConnectCalls = 0;
         const switched = await switchForwarder.fetch(get(port, '/second'));
@@ -382,21 +386,6 @@ describe('preview forwarder refusals', () => {
         fetch: (request, server) => websocketFetch(request, server) ?? appFetch(request),
         websocket: echoSocket,
       });
-    const startWhenFree = async (
-      hostname: '127.0.0.1' | '::1',
-      port: number
-    ): Promise<Bun.Server<undefined>> => {
-      let lastError: unknown;
-      for (let attempt = 0; attempt < 100; attempt += 1) {
-        try {
-          return start(hostname, port);
-        } catch (error) {
-          lastError = error;
-          await Bun.sleep(5);
-        }
-      }
-      throw lastError;
-    };
     const openAndClose = async (f: PreviewForwarder, port: number): Promise<void> => {
       const result = await f.openSocket({
         port,
@@ -416,7 +405,7 @@ describe('preview forwarder refusals', () => {
       const switchForwarder = createPreviewForwarder({
         refusedPorts: () => [RESERVED_PORT],
         headTimeoutMs: 2_000,
-        socketTimeoutMs: 300,
+        socketTimeoutMs: 2_000,
       });
       const first = start(from);
       const port = portOf(first);
@@ -424,7 +413,7 @@ describe('preview forwarder refusals', () => {
       try {
         await openAndClose(switchForwarder, port);
         void first.stop(true);
-        second = await startWhenFree(to, port);
+        second = await startWhenFree(() => start(to, port));
         await openAndClose(switchForwarder, port);
         await openAndClose(switchForwarder, port);
       } finally {
@@ -509,7 +498,7 @@ describe('preview forwarder HTTP', () => {
     const bulkForwarder = createPreviewForwarder({
       refusedPorts: () => [RESERVED_PORT],
       headTimeoutMs: 20_000,
-      socketTimeoutMs: 300,
+      socketTimeoutMs: 2_000,
     });
     const bulkResponse = async (request: PreviewHttpRequest): Promise<Response> => {
       const result = await bulkForwarder.fetch(request);

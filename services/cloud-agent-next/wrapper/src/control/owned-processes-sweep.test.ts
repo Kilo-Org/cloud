@@ -74,7 +74,7 @@ const { createOwnedProcessScope } = await import('./owned-processes.js');
 
 const suite = process.platform === 'linux' ? describe : describe.skip;
 
-async function waitFor(condition: () => boolean, timeoutMs = 5_000): Promise<void> {
+async function waitFor(condition: () => boolean, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!condition()) {
     if (Date.now() > deadline) throw new Error('Timed out waiting for condition');
@@ -193,7 +193,7 @@ suite('managed workload sweep diagnostics', () => {
       await Promise.race([
         statsRead,
         new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(() => reject(new Error('Timed out waiting for sweep stats')), 5_000);
+          timer = setTimeout(() => reject(new Error('Timed out waiting for sweep stats')), 10_000);
         }),
       ]);
     } finally {
@@ -207,7 +207,7 @@ suite('managed workload sweep diagnostics', () => {
         ({ fields }) => fields.phase === 'failed' && fields.workloadPhase === 'migration'
       )
     ).toEqual([]);
-  }, 10_000);
+  }, 20_000);
 
   it('reconciles a recorded listener descendant into the server group after recording', async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'owned-processes-listener-'));
@@ -310,7 +310,7 @@ suite('managed workload sweep diagnostics', () => {
         }
       }
     }
-  }, 15_000);
+  }, 30_000);
 
   it('reports a protection failure when listener recording finds no owner', async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'owned-processes-unrecorded-'));

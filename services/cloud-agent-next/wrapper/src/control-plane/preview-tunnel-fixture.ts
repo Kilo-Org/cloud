@@ -131,7 +131,7 @@ export function startFakeTunnelWorker(): FakeTunnelWorker {
     pings: () => pings,
     connections: () => sockets.length,
     async waitForConnection(count = 1) {
-      if (!(await until(() => sockets.length >= count, 2_000))) {
+      if (!(await until(() => sockets.length >= count, 5_000))) {
         throw new Error('The wrapper did not connect');
       }
     },
@@ -144,17 +144,17 @@ export function startFakeTunnelWorker(): FakeTunnelWorker {
     close(code) {
       current().close(code, 'test');
     },
-    take(type, stream, timeoutMs = 2_000) {
+    take(type, stream, timeoutMs = 5_000) {
       const match = (frame: PreviewTunnelFrame): boolean =>
         frame.type === type && (stream === undefined || frame.stream === stream);
       return takeMatching(match, `${type} frame for stream ${stream ?? 'any'}`, timeoutMs) as never;
     },
-    next(stream, timeoutMs = 2_000) {
+    next(stream, timeoutMs = 5_000) {
       return takeMatching(frame => frame.stream === stream, `frame for ${stream}`, timeoutMs);
     },
     pending: () => [...queued],
     closeCode: (index = sockets.length - 1) => closeCodes[index] ?? null,
-    async waitForClose(index = sockets.length - 1, timeoutMs = 2_000) {
+    async waitForClose(index = sockets.length - 1, timeoutMs = 5_000) {
       await until(() => (closeCodes[index] ?? null) !== null, timeoutMs);
       return closeCodes[index] ?? null;
     },

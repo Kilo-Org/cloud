@@ -333,6 +333,40 @@ describe('fetchGitLabCredential', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
+  it('uses a pre-resolved forge bearer without minting another', async () => {
+    const bearerMock = jest.mocked(gitLabForgeBearer);
+    bearerMock.mockClear();
+    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValueOnce(
+      jsonResponse({
+        status: 'available',
+        token: 'project-token',
+        instanceUrl: 'https://gitlab.example.com',
+        glabIsOAuth2: false,
+      })
+    );
+
+    await expect(
+      fetchGitLabCredential(
+        { userId: 'user-1' },
+        {
+          credential: 'project-exact',
+          integrationId: '22222222-2222-4222-8222-222222222222',
+          projectId: '42',
+        },
+        'runtime',
+        undefined,
+        { kind: 'token', token: 'resolved-proof', actor: { userId: 'user-1' } }
+      )
+    ).resolves.toEqual({
+      status: 'available',
+      token: 'project-token',
+      instanceUrl: 'https://gitlab.example.com',
+      glabIsOAuth2: false,
+    });
+    expect(bearerMock).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('does not retry after the caller signal aborts', async () => {
     const controller = new AbortController();
     const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(async () => {

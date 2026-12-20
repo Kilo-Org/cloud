@@ -64,7 +64,6 @@ export const INTERNAL_READ_PROXY_SERVICES = [
   'billing',
   'posthog',
   'pylon',
-  'perf-profile',
 ] as const satisfies readonly InternalReadProxyKnownService[];
 export type InternalReadProxyService = (typeof INTERNAL_READ_PROXY_SERVICES)[number];
 export const InternalReadProxyServiceSchema = z.enum(INTERNAL_READ_PROXY_SERVICES);
@@ -73,6 +72,22 @@ export function isInternalReadProxyServiceEnabled(
   service: InternalReadProxyKnownService
 ): service is InternalReadProxyService {
   return InternalReadProxyServiceSchema.safeParse(service).success;
+}
+
+/** Known services served only to authenticated STS workload tokens, never staff service tokens. */
+export const INTERNAL_READ_PROXY_WORKLOAD_ONLY_SERVICES = [
+  'perf-profile',
+] as const satisfies readonly InternalReadProxyKnownService[];
+export type InternalReadProxyWorkloadOnlyService =
+  (typeof INTERNAL_READ_PROXY_WORKLOAD_ONLY_SERVICES)[number];
+export const InternalReadProxyWorkloadOnlyServiceSchema = z.enum(
+  INTERNAL_READ_PROXY_WORKLOAD_ONLY_SERVICES
+);
+
+export function isInternalReadProxyWorkloadOnlyService(
+  service: InternalReadProxyKnownService
+): service is InternalReadProxyWorkloadOnlyService {
+  return InternalReadProxyWorkloadOnlyServiceSchema.safeParse(service).success;
 }
 
 export const INTERNAL_READ_PROXY_SERVICE_LABELS: Readonly<

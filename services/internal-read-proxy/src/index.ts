@@ -19,6 +19,7 @@ import {
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
   UTS_STAFF_AUTHORIZATION_HEADER,
   isInternalReadProxyServiceEnabled,
+  isInternalReadProxyWorkloadOnlyService,
   type InternalReadProxyKnownService,
   type InternalReadProxyManageResult,
   type InternalReadProxyTokenSummary,
@@ -615,7 +616,11 @@ export async function handleRequest(
 
   // --- Data-plane routes (`Bearer kilo_irp_<service>_...`, or STS workload JWT on admitted routes) ---
   const route = findRoute(url.pathname);
-  if (route !== undefined && isInternalReadProxyServiceEnabled(route.service)) {
+  if (
+    route !== undefined &&
+    (isInternalReadProxyServiceEnabled(route.service) ||
+      isInternalReadProxyWorkloadOnlyService(route.service))
+  ) {
     const { service, operation } = route;
     const rawToken = extractBearer(request, 'authorization');
     // STS workload branch: a non-`kilo_irp_` bearer reaches workload verification ONLY on routes
@@ -834,6 +839,9 @@ export async function handleRequest(
           }
         },
       });
+    }
+    if (isInternalReadProxyWorkloadOnlyService(service)) {
+      return jsonResponse({ status: 'unauthorized' }, 401);
     }
     if (
       rawToken === null ||

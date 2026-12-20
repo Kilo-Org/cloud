@@ -429,6 +429,29 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     );
   });
 
+  it.each([PATHS.cloudflarePprof, PATHS.tracesWaterfall])(
+    'rejects staff service tokens on %s',
+    async path => {
+      const fetchUpstream = vi.fn<typeof fetch>(async () => Response.json({}));
+      const verifier = stsVerifier();
+      const proxy = await setup(fetchUpstream, verifier);
+      const subject = `perf-profile-test-${crypto.randomUUID()}`;
+      const minted = await tokenLedgerStub(env, CONFIG, 'perf-profile').mint({
+        subject,
+        service: 'perf-profile',
+        name: 'Staff token',
+        ttlDays: 7,
+        permissionGeneration: 1,
+      });
+      if (minted.status !== 'minted') throw new Error(`expected minted, got ${minted.status}`);
+      const result = await proxy.post(path, REQUEST_BODY, minted.token);
+      expect(result.status).toBe(401);
+      expect(result.body).toEqual({ status: 'unauthorized' });
+      expect(fetchUpstream).not.toHaveBeenCalled();
+      expect(verifier.verify).not.toHaveBeenCalled();
+    }
+  );
+
   it('refuses other workloads, missing bearers, and invalid bodies before upstream execution', async () => {
     const fetchUpstream = vi.fn<typeof fetch>(async () => Response.json({}));
     const wrongWorkload = await setup(fetchUpstream, stsVerifier({ workload: 'web' }));
@@ -501,7 +524,7 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     expect(timeoutResult.body).toEqual({ status: 'timeout' });
   });
 
-  it('enforces the workload single-flight lease with a 429 rate_limited refusal', async () => {
+  it('enforces the 1-active-lease perf-profile single-flight cap with a 429 rate_limited refusal', async () => {
     const fetchStarted = Promise.withResolvers<void>();
     const releaseFetch = Promise.withResolvers<void>();
     const fetchUpstream = vi.fn<typeof fetch>(async (input, init) => {

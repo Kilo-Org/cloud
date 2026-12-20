@@ -9,6 +9,7 @@ import {
   INTERNAL_READ_PROXY_TOKEN_PATTERN,
   isInternalReadProxyAuditEvent,
   isInternalReadProxyServiceEnabled,
+  isInternalReadProxyWorkloadOnlyService,
 } from './internal-read-proxy';
 import {
   InternalReadProxyCloudflarePprofRequestSchema,
@@ -65,8 +66,10 @@ const SPAN = {
 describe('perf-profile internal read proxy contracts', () => {
   it('registers the perf-profile service, operation, path, and scope under internal-read-proxy', () => {
     expect(INTERNAL_READ_PROXY_KNOWN_SERVICES).toContain('perf-profile');
-    expect(INTERNAL_READ_PROXY_SERVICES).toContain('perf-profile');
-    expect(isInternalReadProxyServiceEnabled('perf-profile')).toBe(true);
+    expect(INTERNAL_READ_PROXY_SERVICES).not.toContain('perf-profile');
+    expect(isInternalReadProxyServiceEnabled('perf-profile')).toBe(false);
+    expect(isInternalReadProxyWorkloadOnlyService('perf-profile')).toBe(true);
+    expect(isInternalReadProxyWorkloadOnlyService('sentry')).toBe(false);
     expect(INTERNAL_READ_PROXY_OPERATIONS['perf-profile']).toEqual([
       'cloudflare.pprof',
       'traces.waterfall',

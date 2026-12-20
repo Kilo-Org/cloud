@@ -13,6 +13,12 @@ import { WrapperBootstrapError } from './bootstrap-error.js';
 
 const GIT_ERROR_OUTPUT_MAX_BYTES = 4_096;
 
+// One owner for the "missing remote ref" refusal git prints when a fetch names
+// a branch or ref the remote does not have. Callers previously matched divergent
+// subsets of these phrasings, so the same refusal could classify differently.
+export const MISSING_REMOTE_REF_PATTERN =
+  /(?:couldn['’]t|could not|cannot|can't|unable to) find remote ref|no such remote ref|remote ref .*?(?:not found|does not exist)/i;
+
 // One owner for the "real HTTP 429 status token" shape: it drives both the
 // git_rate_limited subtype and the provenance's http field, so a change to one
 // cannot silently desynchronise the other.
@@ -269,6 +275,11 @@ export function gitOperationError(
     ...(classification.matcher === 'unmatched' ? { gitFailureEvidence: provenance } : {}),
     retryable: true,
   });
+}
+
+/** Whether git's combined output reports the requested remote ref does not exist. */
+export function isMissingRemoteRef(result: ExecResult): boolean {
+  return MISSING_REMOTE_REF_PATTERN.test(`${result.stderr}\n${result.stdout}`);
 }
 
 export function formatGitFailure(error: WrapperBootstrapError): string {

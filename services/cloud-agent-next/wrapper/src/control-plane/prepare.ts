@@ -47,7 +47,12 @@ import {
   type ProcessSpawn,
 } from '../utils.js';
 import { WrapperBootstrapError, workspaceBootstrapError } from '../bootstrap-error.js';
-import { formatGitResultFailure, gitOperationError, type GitRouteClass } from '../git-errors.js';
+import {
+  formatGitResultFailure,
+  gitOperationError,
+  isMissingRemoteRef,
+  type GitRouteClass,
+} from '../git-errors.js';
 import {
   additionalHostCredentials,
   credentialFreeGitUrl,
@@ -996,11 +1001,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         );
         signal.throwIfAborted();
         if (fetched.exitCode !== 0) {
-          const missing =
-            /couldn't find remote ref|remote ref does not exist|could not find remote ref/i.test(
-              `${fetched.stderr}\n${fetched.stdout}`
-            );
-          if (missing) {
+          if (isMissingRemoteRef(fetched)) {
             throw workspaceBootstrapError(
               'base_branch_missing',
               `Base branch \`${baseBranch}\` has not been pushed`,

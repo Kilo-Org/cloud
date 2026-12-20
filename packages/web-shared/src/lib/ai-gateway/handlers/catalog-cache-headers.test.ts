@@ -6,6 +6,7 @@ import {
   catalogJsonResponse,
   catalogRevisionKey,
   invalidateCatalogResponseCache,
+  privateBaselineCatalogJsonResponse,
 } from './catalog-cache-headers';
 
 function request(headers?: Record<string, string>, method = 'GET') {
@@ -314,6 +315,153 @@ describe('catalogJsonResponse', () => {
 
     invalidateCatalogResponseCache(snapshot);
     catalogJsonResponse(request(), body, { cacheScope: 'shared', revisionKey });
+    expect(stringifySpy).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('privateBaselineCatalogJsonResponse', () => {
+  beforeEach(() => {
+    jest.restoreAllMocks();
+    invalidateCatalogResponseCache();
+  });
+
+  test('caches only the serialized payload and length, without an ETag or shared headers', async () => {
+    const expectedLength = String(
+      Buffer.byteLength(JSON.stringify({ data: [{ id: 'personal-base' }] }))
+    );
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+    const hashSpy = jest.spyOn(crypto, 'createHash');
+    const buildBody = jest.fn(() => ({ data: [{ id: 'personal-base' }] }));
+
+    const first = privateBaselineCatalogJsonResponse(request(), {
+      revisionKey: 'private-revision',
+      buildBody,
+    });
+    const length = first.headers.get('Content-Length');
+
+    expect(first.status).toBe(200);
+    expect(first.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(first.headers.get('Vary')).toBeNull();
+    expect(first.headers.get('ETag')).toBeNull();
+    expect(length).toBe(expectedLength);
+    await expect(first.json()).resolves.toEqual({ data: [{ id: 'personal-base' }] });
+    expect(buildBody).toHaveBeenCalledTimes(1);
+
+    const second = privateBaselineCatalogJsonResponse(request(), {
+      revisionKey: 'private-revision',
+      buildBody,
+    });
+    expect(second.status).toBe(200);
+    expect(second.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(second.headers.get('Vary')).toBeNull();
+    expect(second.headers.get('ETag')).toBeNull();
+    expect(second.headers.get('Content-Length')).toBe(length);
+    await expect(second.json()).resolves.toEqual({ data: [{ id: 'personal-base' }] });
+    expect(buildBody).toHaveBeenCalledTimes(1);
+    expect(stringifySpy).toHaveBeenCalledTimes(1);
+    expect(hashSpy).not.toHaveBeenCalled();
+
+    const conditional = privateBaselineCatalogJsonResponse(request({ 'If-None-Match': '*' }), {
+      revisionKey: 'private-revision',
+      buildBody,
+    });
+    expect(conditional.status).toBe(200);
+    expect(conditional.headers.get('ETag')).toBeNull();
+    await expect(conditional.json()).resolves.toEqual({ data: [{ id: 'personal-base' }] });
+    expect(buildBody).toHaveBeenCalledTimes(1);
+  });
+
+  test('returns HEAD headers and Content-Length with an empty body', async () => {
+    const buildBody = jest.fn(() => ({ data: ['head'] }));
+    const get = privateBaselineCatalogJsonResponse(request(), {
+      revisionKey: 'private-head',
+      buildBody,
+    });
+    const head = privateBaselineCatalogJsonResponse(request(undefined, 'HEAD'), {
+      revisionKey: 'private-head',
+      buildBody,
+    });
+
+    expect(head.status).toBe(200);
+    expect(await head.text()).toBe('');
+    expect(head.headers.get('Content-Length')).toBe(get.headers.get('Content-Length'));
+    expect(head.headers.get('Content-Type')).toBe('application/json');
+    expect(head.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(head.headers.get('Vary')).toBeNull();
+    expect(head.headers.get('ETag')).toBeNull();
+    expect(buildBody).toHaveBeenCalledTimes(1);
+  });
+
+  test('isolates private entries from shared entries and namespaces them by country and revision', async () => {
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+    const shared = catalogJsonResponse(
+      request(),
+      { data: ['shared'] },
+      {
+        cacheScope: 'shared',
+        revisionKey: 'same-revision',
+      }
+    );
+    const privateUs = privateBaselineCatalogJsonResponse(request(), {
+      revisionKey: 'same-revision',
+      buildBody: () => ({ data: ['private-us'] }),
+    });
+    const privateUsAgain = privateBaselineCatalogJsonResponse(request(), {
+      revisionKey: 'same-revision',
+      buildBody: () => ({ data: ['private-us-other'] }),
+    });
+    const privateCu = privateBaselineCatalogJsonResponse(request({ 'x-vercel-ip-country': 'cu' }), {
+      revisionKey: 'same-revision',
+      buildBody: () => ({ data: ['private-cu'] }),
+    });
+    const privateCuUpper = privateBaselineCatalogJsonResponse(
+      request({ 'x-vercel-ip-country': 'CU' }),
+      { revisionKey: 'same-revision', buildBody: () => ({ data: ['private-cu-other'] }) }
+    );
+    const privateOtherRevision = privateBaselineCatalogJsonResponse(request(), {
+      revisionKey: 'other-revision',
+      buildBody: () => ({ data: ['private-other'] }),
+    });
+
+    expect(shared.headers.get('ETag')).toMatch(/^"[0-9a-f]{64}"$/);
+    expect(privateUs.headers.get('ETag')).toBeNull();
+    expect(stringifySpy).toHaveBeenCalledTimes(4);
+    await expect(shared.json()).resolves.toEqual({ data: ['shared'] });
+    await expect(privateUs.json()).resolves.toEqual({ data: ['private-us'] });
+    await expect(privateUsAgain.json()).resolves.toEqual({ data: ['private-us'] });
+    await expect(privateCu.json()).resolves.toEqual({ data: ['private-cu'] });
+    await expect(privateCuUpper.json()).resolves.toEqual({ data: ['private-cu'] });
+    await expect(privateOtherRevision.json()).resolves.toEqual({ data: ['private-other'] });
+
+    const sharedAgain = catalogJsonResponse(
+      request(),
+      { data: ['shared-other'] },
+      {
+        cacheScope: 'shared',
+        revisionKey: 'same-revision',
+      }
+    );
+    await expect(sharedAgain.json()).resolves.toEqual({ data: ['shared'] });
+    expect(stringifySpy).toHaveBeenCalledTimes(4);
+  });
+
+  test('invalidates private entries by revision key', () => {
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+    privateBaselineCatalogJsonResponse(request(), {
+      revisionKey: 'private-revision',
+      buildBody: () => ({ data: ['first'] }),
+    });
+    privateBaselineCatalogJsonResponse(request(), {
+      revisionKey: 'private-revision',
+      buildBody: () => ({ data: ['second'] }),
+    });
+    expect(stringifySpy).toHaveBeenCalledTimes(1);
+
+    invalidateCatalogResponseCache('private-revision');
+    privateBaselineCatalogJsonResponse(request(), {
+      revisionKey: 'private-revision',
+      buildBody: () => ({ data: ['third'] }),
+    });
     expect(stringifySpy).toHaveBeenCalledTimes(2);
   });
 });

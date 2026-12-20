@@ -603,8 +603,22 @@ describe('organization model producer publication', () => {
       getEnhancedOpenRouterModels: jest.Mock;
     }>('@kilocode/web-shared/lib/ai-gateway/providers/openrouter');
     const { db } = jest.requireMock<typeof Drizzle>('@kilocode/web-shared/lib/drizzle');
-    expect(getEnhancedOpenRouterModels).toHaveBeenCalledWith({ countryCode: 'CU', fromDb: db });
+    expect(getEnhancedOpenRouterModels).toHaveBeenCalledWith({
+      countryCode: 'CU',
+      fromDb: db,
+      includeEnkrypt: false,
+    });
     expect(mockCustom).toHaveBeenCalledWith('fixture-org', ['fixture-group'], 'CU');
+  });
+
+  it('skips Enkrypt publication when the caller handles the final serialization boundary', async () => {
+    await producer.getAvailableModelsForOrganization('fixture-org', subject, 'member', {
+      countryCode: null,
+      includeEnkrypt: false,
+    });
+
+    expect(mockReadRows).not.toHaveBeenCalled();
+    expect(mockReplicaRows).not.toHaveBeenCalled();
   });
 
   it('does not freshen new score content with an old mismatched verification', async () => {

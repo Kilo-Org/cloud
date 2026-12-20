@@ -5,16 +5,11 @@ import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway
 import { withoutUnservableByokOnlyModels } from '@kilocode/web-shared/lib/ai-gateway/catalog-visibility';
 import { getGatewayCatalogAuth, resolveGatewayBearer } from './gateway-bearer';
 import { authorizeBotCatalog } from './bot-catalog-auth';
-import { getDirectByokModels } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
-import { getEnabledByokProviders } from '@kilocode/web-shared/lib/ai-gateway/byok';
-import { organizationMemberCatalog, usableCustomRouters } from './organization-catalog';
-import { tagPersonalByokAvailability } from './personal-catalog';
+import { organizationMemberCatalog } from './organization-catalog';
+import { preparePersonalModelList } from './personal-catalog';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import type { ModelStatsLoadClient } from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
-import {
-  addAutoRoutingModels,
-  addCustomRouterModels,
-} from '@kilocode/web-shared/lib/ai-gateway/auto-routing-models';
+import { addAutoRoutingModels } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-models';
 import { appendLocalFakeDeterministicCatalogModels } from '@kilocode/web-shared/lib/ai-gateway/local-fake-llm';
 import { requestCountryCode } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
 import {
@@ -26,6 +21,7 @@ import {
   catalogJsonResponse,
   catalogRevisionKey,
   hasNonAnonymousAuthorization,
+  privateBaselineCatalogJsonResponse,
   withoutHeadBody,
   type CatalogCacheScope,
 } from '@kilocode/web-shared/lib/ai-gateway/handlers/catalog-cache-headers';
@@ -77,31 +73,10 @@ export async function getPersonalModelList(params: {
   fromDb?: ModelStatsLoadClient;
   endpoint?: string;
 }): Promise<OpenRouterModelsResponse> {
-  const { user, countryCode, fromDb = readDb, endpoint = 'openrouter/models' } = params;
-  const data = await getEnhancedOpenRouterModels({ countryCode, fromDb, includeEnkrypt: false });
-  if (!Array.isArray(data.data)) {
-    return data;
-  }
-  const [enabledKeys, customRouters] = await Promise.all([
-    getEnabledByokProviders(readDb, { type: 'user', id: user.id }),
-    usableCustomRouters({ userId: user.id, organizationId: null, endpoint }),
-  ]);
-  const [byokModels, modelsWithByokAvailability] = await Promise.all([
-    getDirectByokModels(enabledKeys),
-    tagPersonalByokAvailability(user.id, data.data, enabledKeys),
-  ]);
-  const models = await addAutoRoutingModels(
-    await withoutUnservableByokOnlyModels(modelsWithByokAvailability)
-  );
-  const snapshot = await getEnkryptBenchmarks({ fromDb });
-  return {
-    data: publishEnkryptModels(
-      appendLocalFakeDeterministicCatalogModels(
-        addCustomRouterModels(models.concat(byokModels), customRouters)
-      ),
-      snapshot
-    ),
-  };
+  const prepared = await preparePersonalModelList(params);
+  if (prepared.kind === 'passthrough') return prepared.response;
+  const snapshot = await getEnkryptBenchmarks({ fromDb: params.fromDb ?? readDb });
+  return { data: publishEnkryptModels(prepared.models, snapshot) };
 }
 
 /**
@@ -177,15 +152,36 @@ export async function handleModelsRequest(
       );
     }
 
-    const personal = await getPersonalModelList({
+    const prepared = await preparePersonalModelList({
       user: auth.user,
       countryCode,
       fromDb: readDb,
       endpoint: 'openrouter/models',
     });
+    if (prepared.kind === 'passthrough') {
+      return catalogJsonResponse(request, prepared.response, { cacheScope: 'perCaller' });
+    }
+    const snapshot = await getEnkryptBenchmarks({ fromDb: readDb });
+    if (prepared.kind === 'unpersonalized') {
+      const revisionKey = catalogRevisionKey(
+        'openrouter/models:personal-base',
+        prepared.catalog,
+        ...prepared.revisionParts,
+        snapshot,
+        enkryptSnapshotRevision(snapshot)
+      );
+      return privateBaselineCatalogJsonResponse(request, {
+        revisionKey,
+        buildBody: () => ({ data: publishEnkryptModels(prepared.models, snapshot) }),
+      });
+    }
     // A body derived for the calling user: it must never populate a shared
     // cache entry.
-    return catalogJsonResponse(request, personal, { cacheScope: 'perCaller' });
+    return catalogJsonResponse(
+      request,
+      { data: publishEnkryptModels(prepared.models, snapshot) },
+      { cacheScope: 'perCaller' }
+    );
   } catch (error) {
     captureException(error, {
       tags: { endpoint: 'openrouter/models' },

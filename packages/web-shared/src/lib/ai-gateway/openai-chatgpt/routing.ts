@@ -369,6 +369,73 @@ async function eligibleUpstreamModelForOwner(
   return { kind: 'eligible', upstreamModel, stored };
 }
 
+/** A catalog entry whose BYOK tag one of the eligibility helpers may rewrite. */
+type ByokTagModel = { id: string; hasUserByokAvailable?: boolean; isFree?: boolean };
+
+/**
+ * The request-scoped ChatGPT BYOK eligibility of one owner. Preparation reads
+ * the connection once so a caller can start it while other catalog work runs,
+ * then tag the settled model list without reading the connection again. No
+ * stored credential leaves this module.
+ */
+export type OpenAiChatGptByokEligibility =
+  | { kind: 'inactive' }
+  | {
+      kind: 'active';
+      servedModelIds(candidateModelIds: readonly string[]): Promise<Set<string>>;
+      tagModels<T extends ByokTagModel>(models: T[]): Promise<T[]>;
+    };
+
+function servedModelIdsForCandidates(candidateModelIds: readonly string[]): Promise<Set<string>> {
+  return Promise.all(
+    candidateModelIds.map(async modelId => {
+      const upstreamModel = await resolveOpenAiChatGptUpstreamModel(modelId);
+      if (!upstreamModel) return null;
+      return (await isOpenAiModelServed(upstreamModel)) ? modelId : null;
+    })
+  ).then(tagged => new Set(tagged.filter((id): id is string => id !== null)));
+}
+
+function tagModelsWithServedModelIds<T extends ByokTagModel>(
+  models: T[],
+  byokModelIds: ReadonlySet<string>
+): T[] {
+  return models.map(model =>
+    model.hasUserByokAvailable === true || byokModelIds.has(model.id)
+      ? markByokAvailable(model)
+      : model
+  );
+}
+
+/**
+ * Resolves whether an owner's ChatGPT connection can tag any catalog models.
+ * Returns `inactive` when the deployment has no partner key or the owner has
+ * no usable connection; an unreadable connection fails every request it takes,
+ * so it tags nothing: automatic routing reads these ids as servable and must
+ * not pick a model only that connection serves.
+ */
+export async function prepareOpenAiChatGptByokEligibility(
+  owner: OpenAiChatGptOwner
+): Promise<OpenAiChatGptByokEligibility> {
+  // Same order as routing: an unconfigured deployment cannot tag anything, so it
+  // must not read and decrypt the stored row to find that out.
+  if ((await readOpenAiChatGptPartnerKey()) === null) return { kind: 'inactive' };
+
+  const stored = await readServableStoredConnection(owner);
+  // A connection that cannot serve tags nothing, like a missing one.
+  if (!stored || 'kind' in stored) return { kind: 'inactive' };
+
+  const eligibility: Extract<OpenAiChatGptByokEligibility, { kind: 'active' }> = {
+    kind: 'active',
+    servedModelIds: servedModelIdsForCandidates,
+    async tagModels(models) {
+      const byokModelIds = await servedModelIdsForCandidates(models.map(model => model.id));
+      return tagModelsWithServedModelIds(models, byokModelIds);
+    },
+  };
+  return eligibility;
+}
+
 /**
  * The catalog model ids an enabled ChatGPT connection can serve, for the models
  * list's BYOK tag. Returns null when the usable connection is not there, so the
@@ -381,24 +448,8 @@ export async function getOpenAiChatGptByokModelIds(
   owner: OpenAiChatGptOwner,
   candidateModelIds: readonly string[]
 ): Promise<Set<string> | null> {
-  // Same order as routing: an unconfigured deployment cannot tag anything, so it
-  // must not read and decrypt the stored row to find that out.
-  if ((await readOpenAiChatGptPartnerKey()) === null) return null;
-
-  // An unreadable connection fails every request it takes, so it tags nothing: automatic routing
-  // reads these ids as servable and must not pick a model only that connection serves.
-  const stored = await readServableStoredConnection(owner);
-  // A connection that cannot serve tags nothing, like a missing one.
-  if (!stored || 'kind' in stored) return null;
-
-  const tagged = await Promise.all(
-    candidateModelIds.map(async modelId => {
-      const upstreamModel = await resolveOpenAiChatGptUpstreamModel(modelId);
-      if (!upstreamModel) return null;
-      return (await isOpenAiModelServed(upstreamModel)) ? modelId : null;
-    })
-  );
-  return new Set(tagged.filter((id): id is string => id !== null));
+  const eligibility = await prepareOpenAiChatGptByokEligibility(owner);
+  return eligibility.kind === 'active' ? eligibility.servedModelIds(candidateModelIds) : null;
 }
 
 /**
@@ -413,16 +464,8 @@ export async function getOpenAiChatGptByokModelIds(
 export async function tagOpenAiChatGptByokModels<
   T extends { id: string; hasUserByokAvailable?: boolean; isFree?: boolean },
 >(owner: OpenAiChatGptOwner, models: T[]): Promise<T[]> {
-  const byokModelIds = await getOpenAiChatGptByokModelIds(
-    owner,
-    models.map(model => model.id)
-  );
-  if (!byokModelIds) return models;
-  return models.map(model =>
-    model.hasUserByokAvailable === true || byokModelIds.has(model.id)
-      ? markByokAvailable(model)
-      : model
-  );
+  const eligibility = await prepareOpenAiChatGptByokEligibility(owner);
+  return eligibility.kind === 'active' ? eligibility.tagModels(models) : models;
 }
 
 function normalizeReasoningEffort(

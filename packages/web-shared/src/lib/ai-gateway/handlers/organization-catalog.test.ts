@@ -82,6 +82,12 @@ describe('organizationMemberCatalog', () => {
 
     catalogDeferred.resolve(catalogResult);
     await expect(pending).resolves.toEqual({ ...catalogResult, data: [{ id: 'composed' }] });
+    expect(getAvailableModelsForOrganization).toHaveBeenCalledWith(
+      'org-1',
+      { type: 'member', kiloUserId: 'user-1' },
+      'member',
+      expect.objectContaining({ includeEnkrypt: false })
+    );
     expect(addCustomRouterModels).toHaveBeenCalledWith(
       [{ id: 'model-1' }, { id: 'auto-1' }] as never,
       customRouters as never

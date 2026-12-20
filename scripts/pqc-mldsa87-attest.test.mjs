@@ -3,14 +3,16 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   ATTESTATION_ALGORITHM,
   ATTESTATION_DIGEST_ALGORITHM,
   ATTESTATION_DOMAIN,
+  LOCAL_OFFLINE_KEY_VERSION,
   ML_DSA_87_SIGNATURE_BYTES,
+  buildAttestationPayload,
   computeSha512Hex,
   parseMlDsa87PublicKey,
   signArtifactLocally,
@@ -78,7 +80,47 @@ describe('CNSA 2.0 SHA-512 + ML-DSA-87 release/SBOM attestation', () => {
     assert.equal(envelope.algorithm, ATTESTATION_ALGORITHM);
     assert.equal(envelope.digestAlgorithm, ATTESTATION_DIGEST_ALGORITHM);
     assert.equal(envelope.domain, ATTESTATION_DOMAIN);
+    assert.equal(envelope.kmsKeyVersion, LOCAL_OFFLINE_KEY_VERSION);
     assert.equal(Buffer.from(envelope.signatureBase64, 'base64').length, ML_DSA_87_SIGNATURE_BYTES);
+
+    // Non-hex subjectSha rejected early
+    assert.throws(() =>
+      buildAttestationPayload({
+        artifactName: 'runtime.tar.zst',
+        sha512: envelope.sha512,
+        subjectSha: 'not-a-git-sha',
+        createdAt: envelope.createdAt,
+        kmsKeyVersion: LOCAL_OFFLINE_KEY_VERSION,
+      })
+    );
+
+    // Envelope header and unattested extra-field rejections
+    assert.equal(
+      verifyAttestationEnvelope({ ...envelope, version: 2 }, artifactBytes, publicKey).reason,
+      'unsupported_version'
+    );
+    assert.equal(
+      verifyAttestationEnvelope({ ...envelope, domain: 'other-v1' }, artifactBytes, publicKey)
+        .reason,
+      'invalid_domain'
+    );
+    assert.equal(
+      verifyAttestationEnvelope({ ...envelope, algorithm: 'EdDSA' }, artifactBytes, publicKey)
+        .reason,
+      'unsupported_algorithm'
+    );
+    assert.equal(
+      verifyAttestationEnvelope(
+        { ...envelope, digestAlgorithm: 'SHA-256' },
+        artifactBytes,
+        publicKey
+      ).reason,
+      'unsupported_digest_algorithm'
+    );
+    assert.equal(
+      verifyAttestationEnvelope({ ...envelope, unattested: true }, artifactBytes, publicKey).reason,
+      'unexpected_envelope_fields'
+    );
 
     const valid = verifyAttestationEnvelope(envelope, artifactBytes, publicKey, {
       expectedArtifactName: 'runtime-linux-arm64.tar.zst',
@@ -207,24 +249,66 @@ describe('CNSA 2.0 SHA-512 + ML-DSA-87 release/SBOM attestation', () => {
       );
       assert.match(verifyOut, /^OK ml-dsa-87 sha512=[0-9a-f]{128} key=/);
 
+      // Default --expected-name binds to basename fail-closed
+      const renamedFile = path.join(tmpDir, 'renamed-sbom.cyclonedx.json');
+      fs.copyFileSync(artifactFile, renamedFile);
+      const renamedRun = spawnSync(
+        process.execPath,
+        [CLI_PATH, 'verify', renamedFile, '--attestation', attestFile, '--pubkey', pubFile],
+        { encoding: 'utf8' }
+      );
+      assert.equal(renamedRun.status, 1);
+      assert.match(renamedRun.stderr, /ATTESTATION FAILED \(artifact_name_mismatch\)/);
+
+      // Tampered artifact exits non-zero and reports digest_mismatch
+      fs.writeFileSync(artifactFile, Buffer.concat([KMS_VECTOR_ARTIFACT, Buffer.from('x')]));
+      const tamperedRun = spawnSync(
+        process.execPath,
+        [CLI_PATH, 'verify', artifactFile, '--attestation', attestFile, '--pubkey', pubFile],
+        { encoding: 'utf8' }
+      );
+      assert.equal(tamperedRun.status, 1);
+      assert.match(tamperedRun.stderr, /ATTESTATION FAILED \(digest_mismatch\)/);
+
+      // assemble rejects unattested extra keys in meta.json
+      const badMetaFile = path.join(tmpDir, 'bad-meta.json');
+      const parsedMeta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+      fs.writeFileSync(badMetaFile, JSON.stringify({ ...parsedMeta, extraField: 'injected' }));
+      const badAssemble = spawnSync(
+        process.execPath,
+        [
+          CLI_PATH,
+          'assemble',
+          '--meta',
+          badMetaFile,
+          '--signature-file',
+          sigFile,
+          '--out',
+          path.join(tmpDir, 'bad-attest.json'),
+        ],
+        { encoding: 'utf8' }
+      );
+      assert.equal(badAssemble.status, 1);
+      assert.match(badAssemble.stderr, /Unexpected field\(s\) in meta file: extraField/);
+
       // Mistyped security flags must fail closed instead of silently skipping checks
-      assert.throws(() => {
-        execFileSync(
-          process.execPath,
-          [
-            CLI_PATH,
-            'verify',
-            artifactFile,
-            '--attestation',
-            attestFile,
-            '--pubkey',
-            pubFile,
-            '--expected-artifact-name',
-            'cloud-sbom.cyclonedx.json',
-          ],
-          { encoding: 'utf8', stdio: 'pipe' }
-        );
-      });
+      const unknownFlagRun = spawnSync(
+        process.execPath,
+        [
+          CLI_PATH,
+          'verify',
+          artifactFile,
+          '--attestation',
+          attestFile,
+          '--pubkey',
+          pubFile,
+          '--expected-artifact-name',
+          'cloud-sbom.cyclonedx.json',
+        ],
+        { encoding: 'utf8' }
+      );
+      assert.equal(unknownFlagRun.status, 1);
+      assert.match(unknownFlagRun.stderr, /Unknown flag --expected-artifact-name/);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

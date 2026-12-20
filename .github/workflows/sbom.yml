@@ -46,6 +46,9 @@ jobs:
           upload-artifact: true
           artifact-name: cloud-sbom-${{ github.sha }}
 
+      # Writes the bare basename so downstream verifiers run
+      # `sha512sum --check --strict cloud-sbom.cyclonedx.json.sha512` from the
+      # directory holding both downloaded artifacts.
       - name: Compute CNSA 2.0 SHA-512 digest for source SBOM
         run: sha512sum cloud-sbom.cyclonedx.json > cloud-sbom.cyclonedx.json.sha512
 

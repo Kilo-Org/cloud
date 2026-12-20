@@ -21,9 +21,26 @@ export const ML_DSA_87_SIGNATURE_BYTES = 4627;
 
 export const DEFAULT_KMS_KEY_VERSION =
   'projects/kilocode/locations/global/keyRings/kilo-pqc-signing/cryptoKeys/release-mldsa87/cryptoKeyVersions/1';
+export const LOCAL_OFFLINE_KEY_VERSION = 'local-offline-ml-dsa-87';
 
 const HEX_SHA512_RE = /^[0-9a-f]{128}$/;
+const GIT_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
+const STREAM_CHUNK_BYTES = 1024 * 1024;
+
+const ALLOWED_META_KEYS = new Set([
+  'version',
+  'domain',
+  'algorithm',
+  'digestAlgorithm',
+  'artifactName',
+  'sha512',
+  'subjectSha',
+  'createdAt',
+  'kmsKeyVersion',
+]);
+
+const ALLOWED_ENVELOPE_KEYS = new Set([...ALLOWED_META_KEYS, 'signatureBase64']);
 
 /**
  * Compute lowercase hexadecimal SHA-512 digest of `bytes`.
@@ -32,6 +49,28 @@ const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
  */
 export function computeSha512Hex(bytes) {
   return crypto.createHash('sha512').update(bytes).digest('hex');
+}
+
+/**
+ * Stream a file in 1 MiB chunks to compute its lowercase hexadecimal SHA-512 digest
+ * without buffering multi-gigabyte release archives in memory.
+ * @param {string} filePath
+ * @returns {string}
+ */
+export function computeFileSha512Hex(filePath) {
+  const hash = crypto.createHash('sha512');
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const chunk = Buffer.allocUnsafe(STREAM_CHUNK_BYTES);
+    while (true) {
+      const bytesRead = fs.readSync(fd, chunk, 0, chunk.length, null);
+      if (bytesRead === 0) break;
+      hash.update(bytesRead === chunk.length ? chunk : chunk.subarray(0, bytesRead));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest('hex');
 }
 
 /**
@@ -61,8 +100,8 @@ export function buildAttestationPayload(input) {
   if (typeof sha512 !== 'string' || !HEX_SHA512_RE.test(sha512)) {
     throw new TypeError('sha512 must be a 128-character lowercase hex SHA-512 digest');
   }
-  if (typeof subjectSha !== 'string' || subjectSha.length === 0 || subjectSha.includes('\n')) {
-    throw new TypeError('subjectSha must be a non-empty single-line string');
+  if (typeof subjectSha !== 'string' || !GIT_SHA_RE.test(subjectSha)) {
+    throw new TypeError('subjectSha must be a 40- or 64-character lowercase hex git commit SHA');
   }
   if (typeof createdAt !== 'string' || !ISO_TIMESTAMP_RE.test(createdAt)) {
     throw new TypeError('createdAt must be an ISO-8601 UTC timestamp');
@@ -130,7 +169,7 @@ export function parseMlDsa87PublicKey(publicKeyInput) {
 export function signArtifactLocally(input) {
   const sha512 = computeSha512Hex(input.artifactBytes);
   const createdAt = input.createdAt ?? new Date().toISOString();
-  const kmsKeyVersion = input.kmsKeyVersion ?? DEFAULT_KMS_KEY_VERSION;
+  const kmsKeyVersion = input.kmsKeyVersion ?? LOCAL_OFFLINE_KEY_VERSION;
   const payload = buildAttestationPayload({
     artifactName: input.artifactName,
     sha512,
@@ -163,18 +202,39 @@ export function signArtifactLocally(input) {
 }
 
 /**
- * Verify a CNSA 2.0 `SHA-512` + `ML-DSA-87` attestation envelope against raw artifact bytes.
+ * Verify a CNSA 2.0 `SHA-512` + `ML-DSA-87` attestation envelope against a precomputed lowercase
+ * hex SHA-512 digest (for streaming verification of large release archives).
  * Returns `{ ok: true, sha512, kmsKeyVersion }` or `{ ok: false, reason, detail }`.
  * @param {unknown} envelope
- * @param {Buffer | Uint8Array} artifactBytes
+ * @param {string} actualSha512
  * @param {string | Buffer | crypto.KeyObject} publicKeyInput
  * @param {{ expectedArtifactName?: string }} [options]
  */
-export function verifyAttestationEnvelope(envelope, artifactBytes, publicKeyInput, options = {}) {
-  if (!envelope || typeof envelope !== 'object') {
+export function verifyAttestationEnvelopeDigest(
+  envelope,
+  actualSha512,
+  publicKeyInput,
+  options = {}
+) {
+  if (typeof actualSha512 !== 'string' || !HEX_SHA512_RE.test(actualSha512)) {
+    return {
+      ok: false,
+      reason: 'invalid_digest',
+      detail: 'actualSha512 must be a 128-character lowercase hex SHA-512 digest',
+    };
+  }
+  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) {
     return { ok: false, reason: 'invalid_envelope', detail: 'Envelope must be a JSON object' };
   }
   const rec = /** @type {Record<string, unknown>} */ (envelope);
+  const unknownKeys = Object.keys(rec).filter(k => !ALLOWED_ENVELOPE_KEYS.has(k));
+  if (unknownKeys.length > 0) {
+    return {
+      ok: false,
+      reason: 'unexpected_envelope_fields',
+      detail: `Unexpected unattested field(s) in envelope: ${unknownKeys.join(', ')}`,
+    };
+  }
   if (rec.version !== ATTESTATION_VERSION) {
     return {
       ok: false,
@@ -249,7 +309,6 @@ export function verifyAttestationEnvelope(envelope, artifactBytes, publicKeyInpu
     };
   }
 
-  const actualSha512 = computeSha512Hex(artifactBytes);
   const expectedBuf = Buffer.from(/** @type {string} */ (rec.sha512), 'hex');
   const actualBuf = Buffer.from(actualSha512, 'hex');
   if (expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
@@ -297,6 +356,23 @@ export function verifyAttestationEnvelope(envelope, artifactBytes, publicKeyInpu
     sha512: actualSha512,
     kmsKeyVersion: /** @type {string} */ (rec.kmsKeyVersion),
   };
+}
+
+/**
+ * Verify a CNSA 2.0 `SHA-512` + `ML-DSA-87` attestation envelope against raw artifact bytes.
+ * Returns `{ ok: true, sha512, kmsKeyVersion }` or `{ ok: false, reason, detail }`.
+ * @param {unknown} envelope
+ * @param {Buffer | Uint8Array} artifactBytes
+ * @param {string | Buffer | crypto.KeyObject} publicKeyInput
+ * @param {{ expectedArtifactName?: string }} [options]
+ */
+export function verifyAttestationEnvelope(envelope, artifactBytes, publicKeyInput, options = {}) {
+  return verifyAttestationEnvelopeDigest(
+    envelope,
+    computeSha512Hex(artifactBytes),
+    publicKeyInput,
+    options
+  );
 }
 
 function defaultPublicKeyPath() {
@@ -352,7 +428,7 @@ function runCli(argv) {
   if (command === 'digest') {
     const { positional } = parseFlags(rest, 'digest', [], 1);
     const [filePath] = positional;
-    const digest = computeSha512Hex(fs.readFileSync(filePath));
+    const digest = computeFileSha512Hex(filePath);
     process.stdout.write(`${digest}  ${path.basename(filePath)}\n`);
     return 0;
   }
@@ -374,7 +450,7 @@ function runCli(argv) {
     const artifactName = flags.get('artifact-name') ?? path.basename(filePath);
     const createdAt = flags.get('created-at') ?? new Date().toISOString();
     const kmsKeyVersion = flags.get('kms-key-version') ?? DEFAULT_KMS_KEY_VERSION;
-    const sha512 = computeSha512Hex(fs.readFileSync(filePath));
+    const sha512 = computeFileSha512Hex(filePath);
     const payload = buildAttestationPayload({
       artifactName,
       sha512,
@@ -412,14 +488,48 @@ function runCli(argv) {
     if (!metaPath || !sigPath || !outPath) {
       throw new Error('assemble requires --meta, --signature-file, and --out');
     }
-    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    const rawMeta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    if (!rawMeta || typeof rawMeta !== 'object' || Array.isArray(rawMeta)) {
+      throw new Error('meta file must contain a JSON object');
+    }
+    const unknownMetaKeys = Object.keys(rawMeta).filter(k => !ALLOWED_META_KEYS.has(k));
+    if (unknownMetaKeys.length > 0) {
+      throw new Error(`Unexpected field(s) in meta file: ${unknownMetaKeys.join(', ')}`);
+    }
+    if (
+      rawMeta.version !== ATTESTATION_VERSION ||
+      rawMeta.domain !== ATTESTATION_DOMAIN ||
+      rawMeta.algorithm !== ATTESTATION_ALGORITHM ||
+      rawMeta.digestAlgorithm !== ATTESTATION_DIGEST_ALGORITHM
+    ) {
+      throw new Error('meta file header fields do not match CNSA 2.0 ML-DSA-87 / SHA-512 v1');
+    }
+    // Validate every canonical signed field before writing the envelope.
+    buildAttestationPayload({
+      artifactName: rawMeta.artifactName,
+      sha512: rawMeta.sha512,
+      subjectSha: rawMeta.subjectSha,
+      createdAt: rawMeta.createdAt,
+      kmsKeyVersion: rawMeta.kmsKeyVersion,
+    });
     const sig = fs.readFileSync(sigPath);
     if (sig.length !== ML_DSA_87_SIGNATURE_BYTES) {
       throw new Error(
         `Expected ${ML_DSA_87_SIGNATURE_BYTES}-byte ML-DSA-87 signature, got ${sig.length}`
       );
     }
-    const envelope = { ...meta, signatureBase64: sig.toString('base64') };
+    const envelope = {
+      version: ATTESTATION_VERSION,
+      domain: ATTESTATION_DOMAIN,
+      algorithm: ATTESTATION_ALGORITHM,
+      digestAlgorithm: ATTESTATION_DIGEST_ALGORITHM,
+      artifactName: rawMeta.artifactName,
+      sha512: rawMeta.sha512,
+      subjectSha: rawMeta.subjectSha,
+      createdAt: rawMeta.createdAt,
+      kmsKeyVersion: rawMeta.kmsKeyVersion,
+      signatureBase64: sig.toString('base64'),
+    };
     fs.writeFileSync(outPath, `${JSON.stringify(envelope, null, 2)}\n`);
     return 0;
   }
@@ -437,11 +547,12 @@ function runCli(argv) {
       throw new Error('verify requires --attestation <attestation.json>');
     }
     const pubkeyPath = flags.get('pubkey') ?? defaultPublicKeyPath();
-    const expectedArtifactName = flags.get('expected-name');
+    // Fail-closed: bind artifactName to the verified file's basename unless explicitly overridden.
+    const expectedArtifactName = flags.get('expected-name') ?? path.basename(filePath);
     const envelope = JSON.parse(fs.readFileSync(attestationPath, 'utf8'));
-    const artifactBytes = fs.readFileSync(filePath);
+    const actualSha512 = computeFileSha512Hex(filePath);
     const pubkeyPem = fs.readFileSync(pubkeyPath, 'utf8');
-    const result = verifyAttestationEnvelope(envelope, artifactBytes, pubkeyPem, {
+    const result = verifyAttestationEnvelopeDigest(envelope, actualSha512, pubkeyPem, {
       expectedArtifactName,
     });
     if (!result.ok) {

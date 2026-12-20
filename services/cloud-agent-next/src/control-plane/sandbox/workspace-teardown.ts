@@ -1,6 +1,7 @@
 import { withTimeout } from '@kilocode/worker-utils';
 import type { CredentialContainmentRequirements } from '../../sandbox-control/credential-containment.js';
 import {
+  COMPACT_STOP_PREFIX,
   factoryProviderCallUnsettled,
   recordFactoryAllocationStop,
 } from './factory-allocation-evidence.js';
@@ -65,7 +66,8 @@ const RETAINED_WORKSPACE_RELEASE_KEY = 'retained_workspace_release';
 const WORKSPACE_INTERACTIVE_KEY = 'workspace_interactive';
 const WORKSPACE_RESET_KEY = 'workspace_reset';
 const WORKSPACE_DELETION_RETRY_AT_KEY = 'workspace_deletion_retry_at';
-const FACTORY_STOP_RECEIPT_BATCH_SIZE = 128;
+const WORKSPACE_STOP_PRUNE_BATCH_SIZE = 128;
+const WORKSPACE_STOP_PRUNE_PREFIXES = [FACTORY_EXPLICIT_STOP_PREFIX, COMPACT_STOP_PREFIX];
 /** Bounds re-reads of the retained disk while an allocation change settles. */
 const WORKTREE_DELETION_TARGET_READ_LIMIT = 5;
 /** Bounded retry of an unattended release: 15 s, doubling to 5 minutes. */
@@ -345,24 +347,24 @@ async function workspaceDeletionPending(
   return journal?.resourcesCleaned !== true || !journal.destroyed;
 }
 
-export function pruneDeletedFactoryStopReceipts(
+export function pruneDeletedWorkspaceStopRecords(
   storage: DurableObjectStorage,
   db: TeardownDatabase
 ): void {
   const workspace = readWorkspaceSpec(db);
   if (!requiresExactWorkspaceStop(workspace) || workspace.desiredState !== 'deleted') return;
   storage.transactionSync(() => {
-    const entries = [
-      ...storage.kv.list({
-        prefix: FACTORY_EXPLICIT_STOP_PREFIX,
-        limit: FACTORY_STOP_RECEIPT_BATCH_SIZE,
-      }),
-    ];
-    for (const [key] of entries) storage.kv.delete(key);
+    let remaining = WORKSPACE_STOP_PRUNE_BATCH_SIZE;
+    for (const prefix of WORKSPACE_STOP_PRUNE_PREFIXES) {
+      const entries = [...storage.kv.list({ prefix, limit: remaining })];
+      for (const [key] of entries) storage.kv.delete(key);
+      remaining -= entries.length;
+      if (remaining === 0) break;
+    }
   });
 }
 
-/** When the alarm retries workspace deletion or prunes its fenced stop receipts. */
+/** When the alarm retries workspace deletion or prunes its fenced stop records. */
 export async function workspaceDeletionRetryAt(
   storage: DurableObjectStorage,
   db: TeardownDatabase,
@@ -370,10 +372,13 @@ export async function workspaceDeletionRetryAt(
 ): Promise<number | null> {
   const workspace = readWorkspaceSpec(db);
   if (workspace?.desiredState !== 'deleted') return null;
-  const [stopReceipt] = requiresExactWorkspaceStop(workspace)
-    ? storage.kv.list({ prefix: FACTORY_EXPLICIT_STOP_PREFIX, limit: 1 })
-    : [];
-  return stopReceipt !== undefined || (await workspaceDeletionPending(storage, workspace))
+  const hasStopRecords =
+    requiresExactWorkspaceStop(workspace) &&
+    WORKSPACE_STOP_PRUNE_PREFIXES.some(prefix => {
+      const [record] = storage.kv.list({ prefix, limit: 1 });
+      return record !== undefined;
+    });
+  return hasStopRecords || (await workspaceDeletionPending(storage, workspace))
     ? (owners.teardown.retryAt() ?? owners.teardown.nextRetryAt())
     : null;
 }

@@ -2071,6 +2071,30 @@ describe('sandbox v1 workspace spec', () => {
     }
   );
 
+  it('drains compacted stop markers after isolated workspace deletion even without receipts', async () => {
+    const { stub, provider } = await adoptedStub(isolatedRepositoryWorkspace);
+    const prefix = 'isolated-allocation-stopped:';
+    await runInDurableObject(stub, (_, state) => {
+      for (let index = 0; index < 129; index++) state.storage.kv.put(prefix + index, true);
+    });
+    const count = () =>
+      runInDurableObject(stub, (_, state) => [...state.storage.kv.list({ prefix })].length);
+    await alarmAt(stub);
+    await expect(count()).resolves.toBe(129);
+
+    await expect(
+      stub.deleteWorkspaceSandbox({ workspaceId: WORKSPACE_ID, kiloUserId: USER_ID })
+    ).resolves.toEqual({ deleted: true, cleanup: 'complete' });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await expect(count()).resolves.toBe(1);
+
+    await evictDurableObject(stub);
+    await installTestDoubles(stub, provider);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await expect(count()).resolves.toBe(0);
+    expect(await runDurableObjectAlarm(stub)).toBe(false);
+  });
+
   it('releases only the exact Factory claim that still belongs to one attempt', async () => {
     const grantId = crypto.randomUUID();
     const { stub } = await adoptedStub({ factoryGrantId: grantId });

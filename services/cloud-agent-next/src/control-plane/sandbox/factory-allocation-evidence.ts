@@ -1,7 +1,7 @@
 import { ProviderCreationError } from '../../sandbox-control/provider.js';
 
 const PREFIX = 'factory-allocation-evidence:';
-const COMPACT_STOP_PREFIX = 'isolated-allocation-stopped:';
+export const COMPACT_STOP_PREFIX = 'isolated-allocation-stopped:';
 const MAX_ALLOCATIONS = 256;
 const MAX_PENDING_CALLS = 16;
 export const FACTORY_EVIDENCE_ENABLED = 'factory-allocation-evidence-enabled';

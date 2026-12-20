@@ -68,7 +68,7 @@ import {
 } from './workspace-prepare.js';
 import { readWorkspacePrepareGrant } from './workspace-grant.js';
 import {
-  pruneDeletedFactoryStopReceipts,
+  pruneDeletedWorkspaceStopRecords,
   resumeWorkspaceTeardown,
   workspaceDeletionRetryAt,
   type TeardownOwners,
@@ -195,7 +195,7 @@ export async function runSandboxAlarm(
           platform,
           backoff,
           SANDBOX_ALARM_OBLIGATIONS.workspaceDeletion,
-          () => pruneDeletedFactoryStopReceipts(storage, db)
+          () => pruneDeletedWorkspaceStopRecords(storage, db)
         );
         await runAlarmObligation(
           platform,

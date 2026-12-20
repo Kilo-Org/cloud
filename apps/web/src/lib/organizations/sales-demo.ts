@@ -92,33 +92,37 @@ export function salesDemoMemberAvatarUrl(email: string): string {
  */
 export async function ensureSalesDemoUsers(txn: DrizzleTransaction): Promise<string[]> {
   const ids: string[] = [];
+  const values: Array<typeof kilocode_users.$inferInsert> = [];
   for (let n = 1; n <= SALES_DEMO_MEMBER_COUNT; n++) {
     const id = salesDemoMemberId(n);
     const email = salesDemoMemberEmail(n);
     const name = salesDemoMemberName(n);
     const imageUrl = salesDemoMemberAvatarUrl(email);
     const padded = String(n).padStart(2, '0');
-    await txn
-      .insert(kilocode_users)
-      .values({
-        id,
-        google_user_email: email,
-        google_user_name: name,
-        google_user_image_url: imageUrl,
-        stripe_customer_id: `cus_sales_demo_${padded}`,
-        normalized_email: email,
-      })
-      .onConflictDoUpdate({
-        target: kilocode_users.id,
-        set: {
-          google_user_email: email,
-          google_user_name: name,
-          google_user_image_url: imageUrl,
-          normalized_email: email,
-        },
-      });
+    values.push({
+      id,
+      google_user_email: email,
+      google_user_name: name,
+      google_user_image_url: imageUrl,
+      stripe_customer_id: `cus_sales_demo_${padded}`,
+      normalized_email: email,
+    });
     ids.push(id);
   }
+
+  await txn
+    .insert(kilocode_users)
+    .values(values)
+    .onConflictDoUpdate({
+      target: kilocode_users.id,
+      set: {
+        google_user_email: sql`excluded.google_user_email`,
+        google_user_name: sql`excluded.google_user_name`,
+        google_user_image_url: sql`excluded.google_user_image_url`,
+        normalized_email: sql`excluded.normalized_email`,
+      },
+    });
+
   return ids;
 }
 
@@ -299,7 +303,7 @@ export async function restoreSalesDemoOrganization(args: {
   const now = new Date();
   const oneYearFromNow = new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000);
 
-  await txn
+  const [reloadedOrg] = await txn
     .update(organizations)
     .set({
       total_microdollars_acquired: 0,
@@ -311,19 +315,14 @@ export async function restoreSalesDemoOrganization(args: {
       free_trial_end_at: oneYearFromNow.toISOString(),
       settings: demoOrganizationSettings(now),
     })
-    .where(eq(organizations.id, organizationId));
+    .where(eq(organizations.id, organizationId))
+    .returning();
 
   const demoIds = await ensureSalesDemoUsers(txn);
 
   await txn
     .delete(organization_user_limits)
     .where(eq(organization_user_limits.organization_id, organizationId));
-
-  const [reloadedOrg] = await txn
-    .select()
-    .from(organizations)
-    .where(eq(organizations.id, organizationId))
-    .limit(1);
 
   if (!reloadedOrg) {
     throw new Error(`Organization ${organizationId} not found after reset`);

@@ -51,6 +51,29 @@ function bodyOf(...chunks: Uint8Array[]): ReadableStream<Uint8Array> {
   });
 }
 
+function dataFrames(stream: number, chunks: readonly Uint8Array[]): PreviewTunnelFrame[] {
+  return chunks.map((bytes): PreviewTunnelFrame => ({ type: 'data', stream, bytes }));
+}
+
+function expectSentFrames(
+  actual: readonly PreviewTunnelFrame[],
+  expected: readonly PreviewTunnelFrame[]
+): void {
+  expect(actual).toHaveLength(expected.length);
+  for (const [index, frame] of actual.entries()) {
+    const wanted = expected[index]!;
+    if (frame.type === 'data' && wanted.type === 'data') {
+      const sameBytes = Buffer.from(frame.bytes).equals(Buffer.from(wanted.bytes));
+      expect({ ...frame, bytes: sameBytes ? 'same' : 'different' }).toEqual({
+        ...wanted,
+        bytes: 'same',
+      });
+    } else {
+      expect(frame).toEqual(wanted);
+    }
+  }
+}
+
 describe('HttpTunnelStream', () => {
   it('treats response data over the credit as a violation while the browser does not read', async () => {
     const { port } = fakePort();
@@ -440,7 +463,7 @@ describe('RequestBodyPipeline', () => {
     const pipeline = new RequestBodyPipeline(bodyOf(...chunks, tail));
     pipeline.attach(first);
     await flush();
-    expect(firstPort.sent).toEqual(chunks.map(bytes => ({ type: 'data', stream: 1, bytes })));
+    expectSentFrames(firstPort.sent, dataFrames(1, chunks));
 
     pipeline.detach();
     first.fail();
@@ -448,12 +471,12 @@ describe('RequestBodyPipeline', () => {
     const second = new HttpTunnelStream(2, secondPort.port, 'POST');
     pipeline.attach(second);
     await flush();
-    expect(secondPort.sent).toEqual(chunks.map(bytes => ({ type: 'data', stream: 2, bytes })));
+    expectSentFrames(secondPort.sent, dataFrames(2, chunks));
 
     second.onFrame({ type: 'credit', stream: 2, bytes: 1 });
     await flush();
-    expect(secondPort.sent).toEqual([
-      ...chunks.map(bytes => ({ type: 'data', stream: 2, bytes })),
+    expectSentFrames(secondPort.sent, [
+      ...dataFrames(2, chunks),
       { type: 'data', stream: 2, bytes: tail },
       { type: 'end', stream: 2 },
     ]);

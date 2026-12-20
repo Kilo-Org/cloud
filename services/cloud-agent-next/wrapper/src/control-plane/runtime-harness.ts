@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { CLOUD_AGENT_RULES_DIRECTORY_SEGMENTS } from '../../../src/shared/cloud-agent-rules.js';
 import { selectedRuntimeCli } from '../../../src/shared/runtime-distribution.js';
 import {
   CLOUD_WEB_SEARCH_DISABLED_ENV,
@@ -101,7 +102,7 @@ export function kilo2RuntimeEnvironment(env: Record<string, string>): Record<str
     config.instructions = [
       ...new Set([
         ...z.array(z.string()).parse(config.instructions ?? []),
-        path.join(env.HOME, '.kilocode', 'rules', '*.md'),
+        path.join(env.HOME, ...CLOUD_AGENT_RULES_DIRECTORY_SEGMENTS, '*.md'),
       ]),
     ];
     const skills = z

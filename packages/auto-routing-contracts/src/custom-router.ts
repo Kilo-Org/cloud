@@ -4,14 +4,21 @@ import { OwnerIdentityShape, OwnerTypeSchema, type OwnerType } from './owner';
 import { ClassifierSubtaskTypeSchema, ClassifierTaskTypeSchema } from './taxonomy';
 import { VariantSchema } from './reasoning';
 import { addDuplicateKeyIssues } from './duplicate-keys';
-import { KILO_AUTO_MODEL_NAMESPACE_PREFIX, isVirtualAutoModelId } from './virtual-auto-model';
+import {
+  CUSTOM_ROUTER_MODEL_PREFIX,
+  ORG_CUSTOM_ROUTER_MODEL_PREFIX,
+  RESERVED_USER_CUSTOM_ROUTER_SLUG,
+} from '@kilocode/app-shared/organizations/model-access';
+import { isVirtualAutoModelId } from './virtual-auto-model';
 import { BenchmarkProfileFailureClassSchema, BenchmarkProfileFailureSchema } from './benchmark';
 
 // ADR 0005: docs/adr/0005-custom-auto-routers.md
 
-export const RESERVED_USER_CUSTOM_ROUTER_SLUG = 'org';
-export const CUSTOM_ROUTER_MODEL_PREFIX = `${KILO_AUTO_MODEL_NAMESPACE_PREFIX}custom/`;
-export const ORG_CUSTOM_ROUTER_MODEL_PREFIX = `${CUSTOM_ROUTER_MODEL_PREFIX}${RESERVED_USER_CUSTOM_ROUTER_SLUG}/`;
+export {
+  CUSTOM_ROUTER_MODEL_PREFIX,
+  ORG_CUSTOM_ROUTER_MODEL_PREFIX,
+  RESERVED_USER_CUSTOM_ROUTER_SLUG,
+};
 export const MAX_CUSTOM_ROUTERS_PER_OWNER = 10;
 export const MAX_CUSTOM_ROUTER_ENTRIES = 20;
 export const MAX_CUSTOM_ROUTER_NAME_LENGTH = 100;

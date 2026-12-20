@@ -10,6 +10,12 @@ import {
 } from '@kilocode/app-shared/code-review';
 import { RESERVED_AGENT_SLUGS } from '@kilocode/app-shared/agent-profile';
 import { AUDIT_REGION_TAGS } from '@kilocode/app-shared/organizations';
+import {
+  CUSTOM_ROUTER_MODEL_PREFIX,
+  KILO_AUTO_MODEL_NAMESPACE_PREFIX,
+  ORG_CUSTOM_ROUTER_MODEL_PREFIX,
+  RESERVED_CUSTOM_LLM_PUBLIC_ID_PREFIXES,
+} from '@kilocode/app-shared/organizations/model-access';
 import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import type { EnkryptDetectorId } from '@kilocode/usage-contracts';
 import * as z from 'zod';
@@ -1399,11 +1405,8 @@ export const OrganizationPlanSchema = z.enum(['teams', 'enterprise']);
 
 export type OrganizationPlan = z.infer<typeof OrganizationPlanSchema>;
 
-export const ORGANIZATION_AUTO_MODEL_ID = 'kilo-auto/org';
+export const ORGANIZATION_AUTO_MODEL_ID = `${KILO_AUTO_MODEL_NAMESPACE_PREFIX}org`;
 export const MAX_ORGANIZATION_AUTO_ROUTES = 100;
-// Custom router model ID prefixes from @kilocode/auto-routing-contracts (ADR 0005).
-const CUSTOM_ROUTER_MODEL_PREFIX = 'kilo-auto/custom/';
-const ORG_CUSTOM_ROUTER_MODEL_PREFIX = 'kilo-auto/custom/org/';
 
 const OrganizationAutoModelRouteSlugSchema = z
   .string()
@@ -4321,9 +4324,6 @@ export const GatewayModelIdSchema = z
   .string()
   .trim()
   .regex(/^[a-z0-9./:~-]+$/, 'Model IDs may only contain lowercase letters, digits, and . / : ~ -');
-
-/** Kilo-owned model namespaces; mirrors the prefixes in web-shared `model-utils.ts`. */
-const RESERVED_CUSTOM_LLM_PUBLIC_ID_PREFIXES = ['kilo/', 'kilo-auto/', 'kilocode/'];
 
 /** `:` selects a gateway variant and `~` an OpenRouter alias, so neither may appear. */
 export const CustomLlmPublicIdSchema = GatewayModelIdSchema.refine(

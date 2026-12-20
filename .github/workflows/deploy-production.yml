@@ -511,5 +511,3 @@ jobs:
     uses: ./.github/workflows/byoc-proxy-release.yml
     with:
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
-    secrets:
-      PROXY_TARGETS: ${{ secrets.PROXY_TARGETS }}

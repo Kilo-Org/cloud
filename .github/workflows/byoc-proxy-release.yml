@@ -6,9 +6,6 @@ on:
       source_sha:
         required: true
         type: string
-    secrets:
-      PROXY_TARGETS:
-        required: false
   # A separate runner can recover even after hard cancellation or loss of the deploy runner.
   workflow_run:
     workflows: [Deploy to Production]

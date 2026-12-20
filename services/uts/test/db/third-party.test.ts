@@ -16,7 +16,12 @@ import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { maintainRows } from '../../src/audit/outbox';
-import { createUtsDb, IdentityStore, type UtsDb } from '../../src/db/client';
+import {
+  createUtsDb,
+  IdentityStore,
+  type IdentityStoreTransactionOptions,
+  type UtsDb,
+} from '../../src/db/client';
 import { exchangeCode } from '../../src/grants/codes';
 import { maintainThirdPartyClients } from '../../src/grants/maintenance';
 import {
@@ -188,9 +193,9 @@ async function ageDeviceCode(id: string, minutes: number) {
 }
 
 /**
- * A store whose pre-read answers a missing family, as an approval that commits between the
- * pre-read and the statement does: the statement sees the family and must ask again, not treat it
- * as a personal grant.
+ * A store that approves a pending code just before its first redemption transaction, as an
+ * approval that commits after the polling statement began: the transaction sees the family and
+ * must ask for authority again, not treat it as a personal grant.
  */
 class ApprovalAfterPrefetch extends IdentityStore {
   #raced = false;
@@ -201,13 +206,15 @@ class ApprovalAfterPrefetch extends IdentityStore {
     this.#approve = approve;
   }
 
-  override async drizzle<Result>(work: (db: UtsDb) => PromiseLike<Result>): Promise<Result> {
-    const result = await super.drizzle(work);
-    if (!this.#raced && result === null) {
+  override async transaction<Result>(
+    work: (tx: UtsDb) => PromiseLike<Result>,
+    options?: IdentityStoreTransactionOptions
+  ): Promise<Result> {
+    if (!this.#raced) {
       this.#raced = true;
       await this.#approve();
     }
-    return result;
+    return super.transaction(work, options);
   }
 }
 
@@ -761,7 +768,7 @@ describe('third-party device approval and redemption', () => {
     ).toEqual({ outcome: 'invalid_grant', feedEntries: [] });
   });
 
-  it('resolves the organization of an approval that committed after the pre-read, once', async () => {
+  it('resolves the organization of an approval that committed after the exchange began, once', async () => {
     const accountId = await insertAccount(owner);
     const sessionTokenHash = await browserSession(accountId);
     const clientId = await client(true);

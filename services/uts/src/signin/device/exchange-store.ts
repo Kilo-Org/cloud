@@ -623,6 +623,24 @@ async function exchangeThirdPartyDeviceCode(
     };
   }
   if (accountId === null) return { outcome: 'invalid_grant', feedEntries: [] };
+  if (personal.bindingMissing === true) {
+    // The caller deferred authority resolution until an approved code was found. Read the
+    // family's organization before taking the issuance lock so a missing authority is resolved
+    // outside a transaction that is waiting on the quota lock, without changing the
+    // issuance-lock-before-family-lock order the locked select below keeps.
+    const [pending] = await tx
+      .select({ orgId: thirdPartyGrantFamilies.orgId, scopes: thirdPartyGrantFamilies.scopes })
+      .from(thirdPartyGrantFamilies)
+      .where(and(eq(thirdPartyGrantFamilies.id, id), eq(thirdPartyGrantFamilies.status, 'active')));
+    if (pending !== undefined) {
+      const orgId = pending.orgId;
+      throw new DeviceAuthorityPrefetchMissing(
+        accountId,
+        orgId,
+        orgId !== null && pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)
+      );
+    }
+  }
   // Approval can hold the issuance lock while waiting for consent withdrawal, which locks families.
   const allowed = await grantIssuanceAllowed(tx, accountId, clientId, id);
 

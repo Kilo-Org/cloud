@@ -12,17 +12,15 @@
 
 import { z } from 'zod';
 
+import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '../cloud-agent';
+
 export const WORKTREE_REVIEW_MESSAGE_VERSION = 1;
 export const MAX_WORKTREE_REVIEW_COMMENTS = 50;
 export const MAX_WORKTREE_REVIEW_COMMENT_LENGTH = 4_000;
 export const MAX_WORKTREE_REVIEW_SELECTION_LINES = 100;
 export const MAX_WORKTREE_REVIEW_QUOTE_BYTES = 12_000;
-/**
- * The prompt cap a Cloud Agent accepts. Mirrors `CLOUD_AGENT_PROMPT_MAX_LENGTH`
- * (`@kilocode/cloud-agent-sdk/limits`), which cannot be imported here: that
- * package builds on this one.
- */
-export const MAX_WORKTREE_REVIEW_PROMPT_LENGTH = 100_000;
+/** The prompt cap a Cloud Agent accepts, derived from the shared constant. */
+export const MAX_WORKTREE_REVIEW_PROMPT_LENGTH = CLOUD_AGENT_PROMPT_MAX_LENGTH;
 
 export const WORKTREE_REVIEW_PROMPT_INTRO =
   'Please address the following worktree review feedback as one review. ' +

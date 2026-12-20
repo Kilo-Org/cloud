@@ -1,11 +1,10 @@
 /**
  * Maximum prompt length (in characters) accepted by the cloud agent.
  *
- * Mirrors the server-side cap in `services/cloud-agent-next/src/schema.ts`
- * (`Limits.MAX_PROMPT_LENGTH`). Every client enforces the same limit so a
- * composer never silently drops text the worker would have accepted.
+ * Re-exported from `@kilocode/app-shared/cloud-agent` so the client SDK, the
+ * worktree review serializer, and the worker schema share one source of truth.
  */
-export const CLOUD_AGENT_PROMPT_MAX_LENGTH = 100_000;
+export { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/app-shared/cloud-agent';
 
 /**
  * Longest single preparation step-output delta accepted on the wire, in

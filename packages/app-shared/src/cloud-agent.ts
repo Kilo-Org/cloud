@@ -63,6 +63,13 @@ export function cloudAgentFileLabel(path: string): string {
   return relative === '' ? '.' : relative;
 }
 
+/**
+ * Maximum prompt length (in characters) accepted by the cloud agent. Shared
+ * by worktree review serialization, the client SDK, and the worker request
+ * schemas so every surface enforces the same cap.
+ */
+export const CLOUD_AGENT_PROMPT_MAX_LENGTH = 100_000;
+
 export const SANDBOX_UNREACHABLE_MESSAGE = 'The sandbox service did not respond. Try again.';
 
 /** The stable failure-responsibility taxonomy shared across services. */

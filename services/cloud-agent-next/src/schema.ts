@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/app-shared/cloud-agent';
 import type { MCPServerConfig } from './persistence/types.js';
 
 export * from './shared/agent-modes.js';
@@ -16,7 +17,7 @@ export const AgentVariantSchema = z.string().min(1).max(50);
 
 // === Limits ===
 export const Limits = {
-  MAX_PROMPT_LENGTH: 100_000, // 100KB
+  MAX_PROMPT_LENGTH: CLOUD_AGENT_PROMPT_MAX_LENGTH,
   MAX_ENV_VARS,
   MAX_ENV_VAR_KEY_LENGTH: 128, // Env var keys are typically short identifiers
   MAX_ENV_VAR_VALUE_LENGTH: 4096, // Env var values can be longer (connection strings, etc.)

@@ -201,6 +201,21 @@ describe('admin.requestLoggingOptIns', () => {
     }
   );
 
+  it('accepts an expiry near the 30-day limit', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+    const expiresAt = futureIso(29);
+
+    const created = await caller.admin.requestLoggingOptIns.create({
+      target_type: 'account',
+      target_id: nonAdmin.id,
+      reason: 'Investigate errors',
+      expires_at: expiresAt,
+    });
+
+    expect(created.expires_at).toBe(expiresAt);
+    expect(await getRequestLoggingOptIns()).toEqual([created]);
+  });
+
   it('rejects a missing expiry without persisting an opt-in or success audit', async () => {
     const caller = await createSessionCallerForUser(admin.id);
 

@@ -35,13 +35,17 @@ export default function RequestLoggingOptInsContent() {
   const queryClient = useQueryClient();
   const { canExportApiRequestLogs, isPermissionResolved, isError, refetch } = useAdminPermissions();
   const listOptions = trpc.admin.requestLoggingOptIns.list.queryOptions();
-  const { data: optIns, isLoading } = useQuery(listOptions);
+  const { data: optIns, isLoading } = useQuery({
+    ...listOptions,
+    enabled: isPermissionResolved && canExportApiRequestLogs,
+  });
   const [targetType, setTargetType] = useState<'account' | 'organization'>('account');
   const [targetId, setTargetId] = useState('');
   const [scope, setScope] = useState<'all' | 'errors_only'>('all');
   const [reason, setReason] = useState('');
   const [startsAt, setStartsAt] = useState('');
   const [expiresAt, setExpiresAt] = useState('');
+  const [expiryTouched, setExpiryTouched] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const now = useNowTicker(10_000);
   const optInCount = optIns?.length ?? 0;
@@ -63,6 +67,7 @@ export default function RequestLoggingOptInsContent() {
             ? `End date must be within ${MAX_OPT_IN_DURATION_DAYS} days.`
             : null;
   const isExpiryInvalid = expiryError !== null;
+  const showExpiryError = expiryTouched && isExpiryInvalid;
   const isStartAfterEnd =
     startsAtTime !== null &&
     expiresAtTime !== null &&
@@ -83,6 +88,7 @@ export default function RequestLoggingOptInsContent() {
         setReason('');
         setStartsAt('');
         setExpiresAt('');
+        setExpiryTouched(false);
         void invalidateList();
       },
       onError: error => toast.error(error.message || 'Request logging could not be enabled.'),
@@ -102,6 +108,7 @@ export default function RequestLoggingOptInsContent() {
 
   function handleCreate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    setExpiryTouched(true);
     if (isLoading || isAtLimit || isExpiryInvalid || isStartAfterEnd || createMutation.isPending) {
       return;
     }
@@ -260,17 +267,19 @@ export default function RequestLoggingOptInsContent() {
                 type="datetime-local"
                 value={expiresAt}
                 onChange={event => setExpiresAt(event.target.value)}
+                onBlur={() => setExpiryTouched(true)}
                 aria-describedby="expires-at-help"
-                aria-invalid={isExpiryInvalid}
+                aria-invalid={showExpiryError}
               />
               <p
                 id="expires-at-help"
                 className={
-                  isExpiryInvalid ? 'text-destructive text-sm' : 'text-muted-foreground text-sm'
+                  showExpiryError ? 'text-destructive text-sm' : 'text-muted-foreground text-sm'
                 }
               >
-                {expiryError ??
-                  `Logs stop automatically. Maximum ${MAX_OPT_IN_DURATION_DAYS} days.`}
+                {showExpiryError
+                  ? expiryError
+                  : `Logs stop automatically. Maximum ${MAX_OPT_IN_DURATION_DAYS} days.`}
               </p>
             </div>
             <Button

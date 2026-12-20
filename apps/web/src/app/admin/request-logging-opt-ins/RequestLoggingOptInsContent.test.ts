@@ -18,17 +18,22 @@ const mockOptIns = Array.from({ length: 10 }, (_, index) => ({
 }));
 
 let mockCanExportApiRequestLogs = true;
+let mockIsPermissionResolved = true;
+const mockQueryOptions: Array<{ enabled?: boolean }> = [];
 
 jest.mock('@/app/admin/useAdminPermissions', () => ({
   useAdminPermissions: () => ({
     canExportApiRequestLogs: mockCanExportApiRequestLogs,
-    isPermissionResolved: true,
+    isPermissionResolved: mockIsPermissionResolved,
     isError: false,
     refetch: jest.fn(),
   }),
 }));
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: () => ({ data: mockOptIns, isLoading: false }),
+  useQuery: (options: { enabled?: boolean }) => {
+    mockQueryOptions.push(options);
+    return { data: mockOptIns, isLoading: false };
+  },
   useQueryClient: () => ({ invalidateQueries: jest.fn() }),
   useMutation: () => ({ isPending: false, mutate: jest.fn() }),
 }));
@@ -64,6 +69,8 @@ describe('RequestLoggingOptInsContent expiry', () => {
 
   beforeEach(async () => {
     mockCanExportApiRequestLogs = true;
+    mockIsPermissionResolved = true;
+    mockQueryOptions.length = 0;
     jest.useFakeTimers({ now: startTime });
     const requireFromNext = createRequire(require.resolve('next/package.json'));
     const { window, document } = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
@@ -204,6 +211,15 @@ describe('RequestLoggingOptInsContent expiry', () => {
     });
 
     expect(submit.disabled).toBe(true);
+    expect(container.querySelector('#expires-at')?.getAttribute('aria-invalid')).not.toBe('true');
+    expect(container.querySelector('#expires-at-help')?.textContent).toBe(
+      'Logs stop automatically. Maximum 30 days.'
+    );
+
+    act(() => {
+      expiresAt.dispatchEvent(new Event('focusout', { bubbles: true }));
+    });
+    expect(container.querySelector('#expires-at')?.getAttribute('aria-invalid')).toBe('true');
     expect(container.querySelector('#expires-at-help')?.textContent).toBe('Choose an end date.');
 
     act(() => setValue(expiresAt, '2026-11-01T12:00'));
@@ -226,14 +242,28 @@ describe('RequestLoggingOptInsContent expiry', () => {
   });
 
   it('requires API request log exporter permission', () => {
+    expect(mockQueryOptions[0]?.enabled).toBe(true);
     mockCanExportApiRequestLogs = false;
     try {
       act(() => root.render(createElement(Content)));
 
       expect(container.textContent).toContain('API request log export access required');
       expect(container.querySelector('#target-id')).toBeNull();
+      expect(mockQueryOptions.at(-1)?.enabled).toBe(false);
     } finally {
       mockCanExportApiRequestLogs = true;
+    }
+  });
+
+  it('does not request opt-ins while API request log export permission is unresolved', () => {
+    mockIsPermissionResolved = false;
+    try {
+      act(() => root.render(createElement(Content)));
+
+      expect(container.textContent).toContain('Checking API request log export access...');
+      expect(mockQueryOptions.at(-1)?.enabled).toBe(false);
+    } finally {
+      mockIsPermissionResolved = true;
     }
   });
 

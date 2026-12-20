@@ -29,4 +29,21 @@ describe('noticesAccess', () => {
       { operationDeadlineMillis: 60_000 }
     );
   });
+
+  it('keeps the original three-argument call when no options are passed', async () => {
+    withIdentityStore.mockReset();
+    withIdentityStore.mockImplementation(
+      async (_connectionString: string, _context: unknown, work: (store: unknown) => unknown) =>
+        work({})
+    );
+    const context = { waitUntil: () => undefined };
+    const result = await noticesAccess('test-connection', context)(async () => 'ok');
+    expect(result).toBe('ok');
+    expect(withIdentityStore).toHaveBeenCalledWith(
+      'test-connection',
+      context,
+      expect.any(Function)
+    );
+    expect(withIdentityStore.mock.calls[0]).toHaveLength(3);
+  });
 });

@@ -430,11 +430,10 @@ export function identityStoreNotices(store: IdentityStore): NoticeStore {
 
 /** Each call opens one identity-store connection for its work and closes it in the background. */
 export function noticesAccess(connectionString: string, context: WaitUntil): NoticesAccess {
-  return (work, options) =>
-    withIdentityStore(
-      connectionString,
-      context,
-      store => work(identityStoreNotices(store)),
-      options
-    );
+  return (work, options) => {
+    const run = (store: IdentityStore) => work(identityStoreNotices(store));
+    return options === undefined
+      ? withIdentityStore(connectionString, context, run)
+      : withIdentityStore(connectionString, context, run, options);
+  };
 }

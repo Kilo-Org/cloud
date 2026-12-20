@@ -25,6 +25,7 @@ export function useNewSessionPrefill(): NewSessionPrefill {
     prefillVariant?: string | string[];
     prefillPrompt?: string | string[];
     prefillTodoTitle?: string | string[];
+    prefillStackOnWorktreeId?: string | string[];
     todoId?: string | string[];
   }>();
 
@@ -35,6 +36,7 @@ export function useNewSessionPrefill(): NewSessionPrefill {
     prefillVariant,
     prefillPrompt,
     prefillTodoTitle,
+    prefillStackOnWorktreeId,
     todoId,
   } = raw;
 
@@ -47,6 +49,7 @@ export function useNewSessionPrefill(): NewSessionPrefill {
         prefillVariant,
         prefillPrompt,
         prefillTodoTitle,
+        prefillStackOnWorktreeId,
         todoId,
       }),
     [
@@ -56,6 +59,7 @@ export function useNewSessionPrefill(): NewSessionPrefill {
       prefillVariant,
       prefillPrompt,
       prefillTodoTitle,
+      prefillStackOnWorktreeId,
       todoId,
     ]
   );

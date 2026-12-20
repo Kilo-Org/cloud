@@ -154,10 +154,13 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'cliSessionsV2.getSharedSession': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cliSessionsV2.getWithRuntimeState': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cliSessionsV2.list': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cliSessionsV2.listWorkspaces': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cliSessionsV2.recentRepositories': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cliSessionsV2.search': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cliSessionsV2.workspaceSummaries': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cloudAgentNext.getSandboxStatus': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cloudAgentNext.getSession': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cloudAgentNext.getStackedWorkspaceSource': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cloudAgentNext.getWorkspaceSnapshotRecovery': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cloudAgentNext.getWorktreeChanges': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cloudAgentNext.getWorktreeFile': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
@@ -168,6 +171,8 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'organizations.cloudAgentNext.getSandboxStatus': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'organizations.cloudAgentNext.getSession': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'organizations.cloudAgentNext.getSessionMessagesPage': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'organizations.cloudAgentNext.getStackedWorkspaceSource':
+    KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'organizations.cloudAgentNext.getWorkspaceSnapshotRecovery':
     KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'organizations.cloudAgentNext.getWorktreeChanges': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
@@ -192,7 +197,9 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'cloudAgentNext.rejectQuestion': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.releasePendingUploads': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.removeWorkspaceSnapshot': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'cloudAgentNext.restackWorktreeBranch': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.sendMessage': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'cloudAgentNext.syncWorktreeBranch': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudEnvironments.build': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudEnvironments.cancelBuild': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'organizations.cloudAgentNext.answerPermission': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
@@ -211,7 +218,9 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'organizations.cloudAgentNext.releasePendingUploads': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'organizations.cloudAgentNext.removeWorkspaceSnapshot':
     KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'organizations.cloudAgentNext.restackWorktreeBranch': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'organizations.cloudAgentNext.sendMessage': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'organizations.cloudAgentNext.syncWorktreeBranch': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   // kilo-api:code-reviews.read
   'codeReviews.analytics.getDashboard': KILO_API_UTS_SCOPES.codeReviewsRead,
   'codeReviews.get': KILO_API_UTS_SCOPES.codeReviewsRead,

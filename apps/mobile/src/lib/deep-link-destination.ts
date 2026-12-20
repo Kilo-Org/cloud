@@ -60,6 +60,7 @@ export const SESSION_ROUTE_SIBLINGS: readonly string[] = [
   'model-picker',
   'profile-picker',
   'repo-picker',
+  'workspace-picker',
 ];
 
 /** The session family's group-stripped prefix, as an indexed link carries it. */

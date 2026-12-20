@@ -18,6 +18,7 @@ import {
   type ModePickerBridge,
   type ProfilePickerBridge,
   type RepoPickerBridge,
+  type WorkspacePickerBridge,
 } from './picker-bridge';
 
 export type RouteKey = string;
@@ -46,6 +47,7 @@ type SlotValue = {
   instancePicker: InstancePickerBridge;
   folderPicker: FolderPickerBridge;
   profilePicker: ProfilePickerBridge;
+  workspacePicker: WorkspacePickerBridge;
   prFileNav: Set<FileNavigatorListener>;
   prDiffSelection: DiffSelection;
 };
@@ -63,6 +65,7 @@ const slots: RegistrySlots = {
   instancePicker: new Map<RouteKey, InstancePickerBridge>(),
   folderPicker: new Map<RouteKey, FolderPickerBridge>(),
   profilePicker: new Map<RouteKey, ProfilePickerBridge>(),
+  workspacePicker: new Map<RouteKey, WorkspacePickerBridge>(),
   prFileNav: new Map<RouteKey, Set<FileNavigatorListener>>(),
   prDiffSelection: new Map<RouteKey, DiffSelection>(),
 };
@@ -98,6 +101,7 @@ export const branchPickerSlot = createSlot('branchPicker');
 export const instancePickerSlot = createSlot('instancePicker');
 export const folderPickerSlot = createSlot('folderPicker');
 export const profilePickerSlot = createSlot('profilePicker');
+export const workspacePickerSlot = createSlot('workspacePicker');
 export const prFileNavSlot = createSlot('prFileNav');
 export const prDiffSelectionSlot = createSlot('prDiffSelection');
 

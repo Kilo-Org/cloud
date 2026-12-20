@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- The shared prepare core owns the retry fingerprint, safe-retry row, stacked-workspace inputs, and the create mutation in one flow. */
 // The React-free core of the two in-app create controls: the new-session form
 // (`useNewSessionCreator`) and the Continue clone (`useContinueCloudCreate`).
 //
@@ -10,6 +11,7 @@
 // session an action starts is the same session the form would start.
 
 import { generateMessageId } from '@kilocode/cloud-agent-sdk/message-id';
+import { type CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
 
 import { type AgentMode } from '@/components/agents/mode-normalize';
 import { cloudPrepareFailureMessage } from '@/components/agents/cloud-prepare-error-display';
@@ -64,6 +66,10 @@ export type PrepareAgentSessionInput =
       autoCommit?: boolean;
       attachments?: AgentAttachmentWire;
       organizationId?: string;
+      /** Stack the session on an existing workspace, reusing its repository. */
+      stackOnWorktreeId?: CloudAgentWorktreeId;
+      /** The parent branch the stack started from. */
+      baseBranch?: string;
     }
   | {
       kind: 'continue';
@@ -307,6 +313,8 @@ type PrepareSessionSharedFields = PrepareSessionRepositoryFields & {
   envVars?: Record<string, string>;
   setupCommands?: string[];
   attachments?: AgentAttachmentWire;
+  stackOnWorktreeId?: CloudAgentWorktreeId;
+  baseBranch?: string;
 };
 
 /**
@@ -378,6 +386,15 @@ function newIntentFingerprint(
     input.requestedEnvironment !== undefined
       ? { environmentId: input.requestedEnvironment.id }
       : {};
+  // A stacked intent is a different intent: appended only when present so a
+  // non-stacked session keeps the exact fingerprint the deployed app stored.
+  const stacked =
+    input.stackOnWorktreeId !== undefined
+      ? {
+          stackOnWorktreeId: input.stackOnWorktreeId,
+          ...(input.baseBranch !== undefined ? { baseBranch: input.baseBranch } : {}),
+        }
+      : {};
   return JSON.stringify({
     prompt: input.prompt,
     mode: input.mode,
@@ -391,6 +408,7 @@ function newIntentFingerprint(
     ...inlineOverrides,
     ...setupCommands,
     ...environment,
+    ...stacked,
   });
 }
 
@@ -437,8 +455,16 @@ function prepareSessionBody(
   };
   // Carry the branch only when the shared writer actually wrote a repository
   // field, so a Bitbucket row missing its uuids sends neither field nor branch.
-  if (setRepositoryField(body, input.repository ?? null)) {
+  // A stacked session sends `stackOnWorktreeId` and `baseBranch` instead; the
+  // schema forbids an upstream branch beside a stacked workspace.
+  if (setRepositoryField(body, input.repository ?? null) && input.stackOnWorktreeId === undefined) {
     setUpstreamBranch(body, input.repository ?? null);
+  }
+  if (input.stackOnWorktreeId !== undefined) {
+    body.stackOnWorktreeId = input.stackOnWorktreeId;
+    if (input.baseBranch !== undefined) {
+      body.baseBranch = input.baseBranch;
+    }
   }
   if (input.profileId) {
     body.profileId = input.profileId;

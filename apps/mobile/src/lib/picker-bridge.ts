@@ -124,6 +124,24 @@ export type InstancePickerBridge = {
 };
 
 /**
+ * The workspace a new session can stack on. `worktreeId` is the server's
+ * worktree identity; `name` is the row's display label and `branch` is the
+ * parent branch the new session's base will follow.
+ */
+export type StackedWorkspaceTarget = {
+  worktreeId: string;
+  name: string;
+  branch: string | null;
+};
+
+/** Bridge for the new-session workspace picker route. */
+export type WorkspacePickerBridge = {
+  organizationId: string | undefined;
+  currentWorktreeId: string | null;
+  onSelect: (target: StackedWorkspaceTarget) => void;
+};
+
+/**
  * Bridge for the new-session profile picker. `selectedOverrideProfileId` is the
  * pick the form already holds (null for the effective default), and
  * `repoBindingProfileId` is the base layer when the caller knows the target

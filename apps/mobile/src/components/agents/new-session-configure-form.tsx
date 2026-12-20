@@ -162,6 +162,7 @@ export function NewSessionConfigureForm({
   onOpenRepoDefaults,
   accountSection,
   environmentSection,
+  stackedWorkspaceSection,
   autoCommit,
   onAutoCommitChange,
   isSpawningRemote,
@@ -383,6 +384,8 @@ export function NewSessionConfigureForm({
       ) : null}
 
       {!isRemote && !isCloneEntry && repositoryRegionSettled ? environmentSection : null}
+
+      {!isRemote && !isCloneEntry && repositoryRegionSettled ? stackedWorkspaceSection : null}
 
       {/*
         Everything below the repository section waits for that section's final

@@ -1,4 +1,4 @@
-import { type RefObject } from 'react';
+import { type ReactNode, type RefObject } from 'react';
 
 import {
   type NewSessionRepository,
@@ -113,6 +113,8 @@ export type NewSessionConfigureFormProps = {
   selectedRepo: string;
   /** The route's organization scope; `undefined` is a personal session. */
   organizationId: string | undefined;
+  /** The Stacked workspace choose/preflight block, rendered under the repository. */
+  stackedWorkspaceSection?: ReactNode;
   // Environment profile (Cloud Agent only).
   profile: EffectiveAgentProfile | null;
   isProfileLoading: boolean;

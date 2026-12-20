@@ -303,6 +303,21 @@ export function redirectSystemPath({
     if (creditsPackPrices) {
       return `/(app)/credits-pack-prices-fixture?state=${creditsPackPrices[1]}`;
     }
+    // Dev-only stacked-workspace states (`dev/stacked-workspace-fixture?state=`):
+    // the query picks the branch-actions, picker or preflight state, so it is
+    // forwarded to the `(auth)` fixture route.
+    const stackedWorkspaceFixture =
+      /(?:^|\/)dev\/stacked-workspace-fixture(?:\/(actions-happy|actions-conflict|picker-happy|preflight-unpushed))?\/?(\?.*)?$/.exec(
+        path
+      );
+    if (stackedWorkspaceFixture) {
+      const pathState = stackedWorkspaceFixture[1];
+      const query = stackedWorkspaceFixture[2] ?? '';
+      if (pathState !== undefined && query === '') {
+        return `/(auth)/stacked-workspace-fixture?state=${pathState}`;
+      }
+      return `/(auth)/stacked-workspace-fixture${query}`;
+    }
   }
   if (handleAppActionPath({ path, initial })) {
     return null;

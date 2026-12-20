@@ -6,10 +6,20 @@ import { type Href, useLocalSearchParams, usePreventRemove, useRouter } from 'ex
 import { useActionSheet } from '@expo/react-native-action-sheet';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { type KiloSessionId, type RemoteModelOverride } from '@kilocode/cloud-agent-sdk';
+import {
+  type CloudAgentWorktreeId,
+  cloudAgentWorktreeIdSchema,
+} from '@kilocode/session-ingest-contracts';
 
 import { EnvironmentSheet } from '@/components/agents/environment-sheet';
 import { NewSessionCloudEnvironmentRow } from '@/components/agents/new-session-cloud-environment-row';
 import { NewSessionConfigureForm } from '@/components/agents/new-session-configure-form';
+import { NewSessionStackedWorkspaceSection } from '@/components/agents/new-session-stacked-workspace-section';
+import { useStackedWorkspaceSource } from '@/components/agents/use-stacked-workspace-source';
+import {
+  canStartStackedWorkspaceSession,
+  stackedWorkspaceBlockedReason,
+} from '@/components/agents/stacked-workspace-preflight';
 import {
   isStoredRepoSelectionGone,
   resetSelectedBranchOverrides,
@@ -112,8 +122,12 @@ import {
 } from '@/lib/persist/drafts';
 import { useDraftFlushOnBackground } from '@/lib/persist/use-draft-flush';
 import { useFencedDraftLoad, useRemoteSpawnDraftCleanup } from '@/lib/persist/use-draft-load';
-import { type InstancePickerInstance, type ModelPickerSelection } from '@/lib/picker-bridge';
-import { profilePickerSlot, UNFENCED_ROUTE_KEY } from '@/lib/route-registry';
+import {
+  type InstancePickerInstance,
+  type ModelPickerSelection,
+  type StackedWorkspaceTarget,
+} from '@/lib/picker-bridge';
+import { profilePickerSlot, UNFENCED_ROUTE_KEY, workspacePickerSlot } from '@/lib/route-registry';
 import { startPlanRefusal } from '@/lib/remote-spawn-admission';
 import {
   followLiveRunOn,
@@ -329,6 +343,7 @@ export function NewSessionScreenBody() {
     todoId,
     todoTitle,
     repo: routePrefillRepo,
+    stackOnWorktreeId: routePrefillStackWorktreeId,
   } = useNewSessionPrefill();
   const [sharePrefillText] = useState<string | null>(() =>
     shareId ? (peekSharePayload(shareId)?.text ?? null) : (routePrefillPrompt ?? null)
@@ -497,6 +512,27 @@ export function NewSessionScreenBody() {
     storedRepo: repositoryDraft.settled ? repositoryDraft.value : null,
   });
 
+  // Stacked workspace selection: a route prefill seeds it once on mount, then
+  // the form owns the pick and the picker reports changes back through the slot.
+  const [stackedTarget, setStackedTarget] = useState<StackedWorkspaceTarget | null>(() =>
+    !isCloneEntry && routePrefillStackWorktreeId
+      ? {
+          worktreeId: routePrefillStackWorktreeId,
+          name: routePrefillStackWorktreeId,
+          branch: null,
+        }
+      : null
+  );
+  const {
+    preflight: stackedPreflight,
+    isFetching: isFetchingStackedSource,
+    refetch: refetchStackedSource,
+  } = useStackedWorkspaceSource({
+    worktreeId: stackedTarget?.worktreeId ?? null,
+    organizationId,
+    enabled: !isCloneEntry && stackedTarget !== null,
+  });
+
   // The branch pick belongs to THIS screen, not to the repository section: the
   // section unmounts when the run target becomes a remote instance, and
   // clearing there would silently drop the user's pick while the repository
@@ -532,6 +568,7 @@ export function NewSessionScreenBody() {
   });
   const [environmentSheetOpen, setEnvironmentSheetOpen] = useState(false);
   const isCloudTarget = runOnInstance === null && !computerTargetSelected;
+  const stackedActive = !isCloneEntry && isCloudTarget && stackedTarget !== null;
   const environmentSelection = sessionEnvironment.selection;
   const selectedEnvironmentId = sessionEnvironment.environment?.id ?? null;
   const environmentBlocked =
@@ -576,6 +613,27 @@ export function NewSessionScreenBody() {
     },
     [isCloneEntry, repositoryDraftKey, setSelectedRepo, userId]
   );
+
+  // A stacked workspace's parent repository is the only valid target. Seed the
+  // matching repository row once the preflight resolves so Start is not left
+  // asking for a repository the person already chose through the workspace.
+  useEffect(() => {
+    if (!stackedActive || stackedPreflight.status !== 'ready') {
+      return;
+    }
+    const source = stackedPreflight.source;
+    const match = repositories.find(
+      repository =>
+        repository.platform === source.platform && repository.fullName === source.repository
+    );
+    if (!match) {
+      return;
+    }
+    const key = `${match.platform}:${match.fullName}`;
+    if (selectedRepo !== key) {
+      handleRepoChange(key);
+    }
+  }, [handleRepoChange, repositories, selectedRepo, stackedActive, stackedPreflight]);
 
   // A selection its provider's complete list does not contain belongs to a
   // repository that is no longer connected (or to another scope's list): the
@@ -641,6 +699,31 @@ export function NewSessionScreenBody() {
     });
     pushOnce('/(app)/agent-chat/profile-picker' as Href);
   }, [organizationId, overrideProfileId, pushOnce]);
+
+  const handleOpenWorkspacePicker = useCallback(() => {
+    workspacePickerSlot.set(UNFENCED_ROUTE_KEY, {
+      organizationId,
+      currentWorktreeId: stackedTarget?.worktreeId ?? null,
+      onSelect: target => {
+        setStackedTarget(target);
+      },
+    });
+    pushOnce('/(app)/agent-chat/workspace-picker' as Href);
+  }, [organizationId, pushOnce, stackedTarget]);
+
+  const stackedWorkspaceSection = isCloneEntry ? undefined : (
+    <NewSessionStackedWorkspaceSection
+      target={stackedTarget}
+      preflight={stackedPreflight}
+      isRetrying={isFetchingStackedSource}
+      disabled={isCreating || isSubmitting}
+      onOpenPicker={handleOpenWorkspacePicker}
+      onClear={() => {
+        setStackedTarget(null);
+      }}
+      onRetry={refetchStackedSource}
+    />
+  );
 
   const handleOpenRepoDefaults = useCallback(() => {
     // The composer's own Stack, so Back returns here with the draft instead of
@@ -831,6 +914,18 @@ export function NewSessionScreenBody() {
     [manualCommands]
   );
 
+  const parsedStackedWorktreeId =
+    stackedActive && stackedPreflight.status === 'ready'
+      ? cloudAgentWorktreeIdSchema.safeParse(stackedPreflight.source.worktreeId)
+      : null;
+  const stackedWorktreeId: CloudAgentWorktreeId | undefined = parsedStackedWorktreeId?.success
+    ? parsedStackedWorktreeId.data
+    : undefined;
+  const stackedBaseBranch =
+    stackedActive && stackedPreflight.status === 'ready'
+      ? stackedPreflight.source.branch
+      : undefined;
+
   const { createSessionFromDraft, promptRef } = useNewSessionCreator({
     attachments,
     mode,
@@ -851,6 +946,8 @@ export function NewSessionScreenBody() {
     setupCommands,
     todoId,
     todoTitle,
+    stackOnWorktreeId: stackedWorktreeId,
+    baseBranch: stackedBaseBranch,
   });
 
   // Seed the route-owned prompt state from the restored draft once the load
@@ -1241,7 +1338,9 @@ export function NewSessionScreenBody() {
   // A lapsed organization plan blocks Start exactly like a missing
   // precondition does: the explanation is already on screen, so the button
   // must not keep the primary fill over it.
-  const isStartDisabled = resolveStartDisabled() || planRefusal !== null || environmentBlocked;
+  const stackedBlocksStart = stackedActive && !canStartStackedWorkspaceSession(stackedPreflight);
+  const isStartDisabled =
+    resolveStartDisabled() || planRefusal !== null || environmentBlocked || stackedBlocksStart;
 
   // The repository section's own settle state, separated from the repository
   // count exactly as the extension separates provider connect from repo count.
@@ -1306,6 +1405,7 @@ export function NewSessionScreenBody() {
 
   let startBlockedReason: string | null = null;
   let startBlockedAction: { label: string; onPress: () => void; isBusy?: boolean } | null = null;
+  const stackedBlocked = stackedActive ? stackedWorkspaceBlockedReason(stackedPreflight) : null;
   // `connect-provider` is not mapped here: the repository section's connect card
   // already names that step and carries its own button, so the footer leaves
   // the reason empty instead of repeating the prompt.
@@ -1314,6 +1414,37 @@ export function NewSessionScreenBody() {
     // environment blocks the start the same way the web's picker does. Its own
     // row states it too; the footer names the action the person must take.
     startBlockedReason = t('agentChat.environment.selectEnvironmentToStart');
+  } else if (stackedBlocked !== null) {
+    switch (stackedBlocked.kind) {
+      case 'checking': {
+        startBlockedReason = t('agentChat.stackedWorkspace.preflightChecking');
+        break;
+      }
+      case 'unpushed': {
+        startBlockedReason = t('agentChat.stackedWorkspace.preflightUnpushed', {
+          branch: stackedBlocked.branch,
+        });
+        break;
+      }
+      case 'refused': {
+        startBlockedReason =
+          stackedBlocked.message || t('agentChat.stackedWorkspace.preflightRefused');
+        break;
+      }
+      case 'error': {
+        startBlockedReason =
+          stackedBlocked.message || t('agentChat.stackedWorkspace.preflightError');
+        startBlockedAction = {
+          label: t('common.retry'),
+          onPress: refetchStackedSource,
+          isBusy: isFetchingStackedSource,
+        };
+        break;
+      }
+      default: {
+        break;
+      }
+    }
   } else if (runOnInstance === null && computerTargetSelected) {
     startBlockedReason = stripInlineCodeMarkers(
       t('agentChat.instancePicker.noCliInstancesDescription')
@@ -1555,6 +1686,7 @@ export function NewSessionScreenBody() {
         onOpenRepoDefaults={handleOpenRepoDefaults}
         accountSection={accountSection}
         environmentSection={environmentSection}
+        stackedWorkspaceSection={stackedWorkspaceSection}
         autoCommit={autoCommit}
         onAutoCommitChange={setAutoCommit}
         isStartDisabled={isStartDisabled}

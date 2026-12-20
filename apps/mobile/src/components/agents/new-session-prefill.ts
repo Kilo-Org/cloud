@@ -13,6 +13,8 @@ export type NewSessionPrefillParams = {
   todoId?: string;
   /** The to-do's title, carried so the create can name the session without a fetch. */
   todoTitle?: string;
+  /** The workspace whose branch and repository the new session stacks on. */
+  stackOnWorktreeId?: string;
 };
 
 export type NewSessionPrefill = {
@@ -24,6 +26,7 @@ export type NewSessionPrefill = {
   prompt?: string;
   todoId?: string;
   todoTitle?: string;
+  stackOnWorktreeId?: string;
 };
 
 function isValidOwnerRepo(value: string): boolean {
@@ -106,6 +109,9 @@ export function appendNewSessionPrefill(base: string, params: NewSessionPrefillP
   }
   if (params.todoTitle) {
     entries.push(['prefillTodoTitle', params.todoTitle]);
+  }
+  if (params.stackOnWorktreeId) {
+    entries.push(['prefillStackOnWorktreeId', params.stackOnWorktreeId]);
   }
 
   if (entries.length === 0) {
@@ -225,6 +231,7 @@ export function readNewSessionPrefill(
   const rawPrompt = getFirstParam(raw, 'prefillPrompt');
   const rawTodoId = getFirstParam(raw, 'todoId');
   const rawTodoTitle = getFirstParam(raw, 'prefillTodoTitle');
+  const rawStackOnWorktreeId = getFirstParam(raw, 'prefillStackOnWorktreeId');
 
   return {
     mode: normalizeAgentMode(rawMode || undefined),
@@ -234,7 +241,20 @@ export function readNewSessionPrefill(
     ...(rawPrompt.trim() ? { prompt: rawPrompt } : {}),
     ...(rawTodoId ? { todoId: rawTodoId } : {}),
     ...(rawTodoTitle.trim() ? { todoTitle: rawTodoTitle } : {}),
+    ...(rawStackOnWorktreeId ? { stackOnWorktreeId: rawStackOnWorktreeId } : {}),
   };
+}
+
+/** Build the new-session route for stacking on an existing workspace. */
+export function buildStackedNewSessionHref(input: {
+  organizationId?: string | null;
+  worktreeId: string;
+}): string {
+  let href = '/(app)/agent-chat/new';
+  if (input.organizationId) {
+    href = `${href}?organizationId=${encodeURIComponent(input.organizationId)}`;
+  }
+  return appendNewSessionPrefill(href, { stackOnWorktreeId: input.worktreeId });
 }
 
 /**

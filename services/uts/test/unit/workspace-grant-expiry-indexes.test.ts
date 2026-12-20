@@ -2,15 +2,10 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { is } from 'drizzle-orm';
 import { IndexedColumn, getTableConfig } from 'drizzle-orm/pg-core';
-import type pg from 'pg';
 import { describe, expect, it } from 'vitest';
-import {
-  DRIZZLE_DIR,
-  applyMigrations,
-  loadMigrations,
-  type Migration,
-} from '../../scripts/migrator';
+import { DRIZZLE_DIR, applyMigrations, type Migration } from '../../scripts/migrator';
 import { workspaceSidebarGrants, worktreeRuntimeGrants } from '../../src/db/tables';
+import { fakeMigrationClient as fakeClient, loadDrizzleMigration } from '../migration-support';
 
 const WORKTREE_INDEX = 'worktree_runtime_grants_deadline_idx';
 const SIDEBAR_INDEX = 'workspace_sidebar_grants_expires_idx';
@@ -19,53 +14,8 @@ const STATEMENTS = [
   `CREATE INDEX CONCURRENTLY "${SIDEBAR_INDEX}" ON "uts"."workspace_sidebar_grants" USING btree ("expires_at");`,
 ];
 
-type RecordedQuery = { text: string; values?: unknown[] };
-
-function fakeClient(
-  options: { valid?: Record<string, boolean | undefined>; failOnCreate?: boolean } = {}
-): {
-  client: pg.Client;
-  queries: RecordedQuery[];
-  applied: { name: string; checksum: string }[];
-} {
-  const queries: RecordedQuery[] = [];
-  const applied: { name: string; checksum: string }[] = [];
-  const query = async (
-    config: string | { text: string; values?: unknown[] },
-    values?: unknown[]
-  ) => {
-    const text = typeof config === 'string' ? config : config.text;
-    const params = typeof config === 'string' ? values : config.values;
-    queries.push({ text, values: params });
-    if (text.includes("to_regclass('uts_migrations.applied')")) {
-      return { rows: [{ present: true }] };
-    }
-    if (text.startsWith('SELECT name, checksum FROM uts_migrations.applied')) {
-      return { rows: applied.map(row => ({ ...row })) };
-    }
-    if (text.includes('FROM pg_catalog.pg_index')) {
-      const value = options.valid?.[params?.[0] as string];
-      return { rows: value === undefined ? [] : [{ valid: value }] };
-    }
-    if (text.startsWith('INSERT INTO uts_migrations.applied')) {
-      applied.push({ name: params?.[0] as string, checksum: params?.[1] as string });
-      return { rows: [] };
-    }
-    if (options.failOnCreate && text.startsWith('CREATE INDEX CONCURRENTLY')) {
-      throw new Error('interrupted index build');
-    }
-    return { rows: [] };
-  };
-  return { client: { query } as unknown as pg.Client, queries, applied };
-}
-
 async function migration0137(): Promise<Migration> {
-  const migrations = await loadMigrations();
-  const migration = migrations.find(({ name }) =>
-    name.startsWith('drizzle/0137_workspace_grant_expiry_indexes.sql')
-  );
-  if (!migration) throw new Error('0137 migration is missing from the Drizzle manifest');
-  return migration;
+  return await loadDrizzleMigration('0137_workspace_grant_expiry_indexes.sql');
 }
 
 function expectExpiryIndex(

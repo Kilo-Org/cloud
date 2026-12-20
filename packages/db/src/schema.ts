@@ -1031,6 +1031,14 @@ export const user_data_exports = pgTable(
     index('IDX_user_data_exports_email_lease_expiry')
       .on(table.email_lease_expires_at, table.id)
       .where(sql`${table.email_status} = 'sending'`),
+    // The notification sweep selects ready exports whose email is pending or
+    // has an expired sending lease, ordered by (completed_at, id) LIMIT 100.
+    // The ready expiry index covers every ready export and does not order by
+    // completed_at, so without this the sweep scans the ready window and sorts.
+    index('IDX_user_data_exports_ready_pending_email')
+      .on(table.completed_at, table.id)
+      .where(sql`${table.status} = 'ready' AND ${table.email_status} IN ('pending', 'sending')`)
+      .concurrently(),
     check(
       'user_data_exports_status_check',
       sql`${table.status} IN ('queued', 'processing', 'finalizing', 'ready', 'failed', 'expired')`

@@ -55,6 +55,15 @@ function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatfo
     }
 
     if (!kiloUserId) {
+      const authorization = await botPlatform.authorizeBotActions?.({
+        thread,
+        message,
+        platformIntegration,
+        requireActorWriteAccess: true,
+      });
+      if (authorization && !authorization.allowed) {
+        return;
+      }
       await botPlatform.promptLinkAccount({
         thread,
         message,
@@ -94,6 +103,15 @@ function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatfo
         });
       }
       await unlinkKiloUser(chatBot.getState(), identity);
+      const authorization = await botPlatform.authorizeBotActions?.({
+        thread,
+        message,
+        platformIntegration,
+        requireActorWriteAccess: true,
+      });
+      if (authorization && !authorization.allowed) {
+        return;
+      }
       await botPlatform.promptLinkAccount({
         thread,
         message,

@@ -41,6 +41,11 @@ const mockSlackBotPlatform = {
   getIdentity: jest.fn(),
   isEnabledForBot: jest.fn(() => true),
   canHandleMessage: jest.fn(() => true),
+  authorizeBotActions: jest.fn(
+    async (): Promise<{ allowed: true } | { allowed: false; markdown: string }> => ({
+      allowed: true,
+    })
+  ),
   promptLinkAccount: jest.fn(async () => undefined),
   withAuthContext: jest.fn(async ({ fn }: { fn: () => Promise<unknown> }) => await fn()),
   getConversationContext: jest.fn(async () => ''),
@@ -497,6 +502,7 @@ describe('bot mention authorization', () => {
     mockSlackBotPlatform.getIdentity.mockReset();
     mockSlackBotPlatform.isEnabledForBot.mockReturnValue(true);
     mockSlackBotPlatform.canHandleMessage.mockReturnValue(true);
+    mockSlackBotPlatform.authorizeBotActions.mockResolvedValue({ allowed: true });
     mockSlackBotPlatform.promptLinkAccount.mockResolvedValue(undefined as never);
     await getBot('slack');
   });
@@ -600,6 +606,55 @@ describe('bot mention authorization', () => {
       'kilo-user-1',
       user
     );
+  });
+
+  it('suppresses link prompts for unlinked actors without repository write access', async () => {
+    const identity = { platform: 'slack', teamId: 'T123', userId: 'U123' };
+    const integration = { id: slackIntegrationId, owned_by_organization_id: 'org-1' };
+    const thread = makeThread();
+    const message = makeMessage();
+    mockSlackBotPlatform.getIdentity.mockResolvedValue(identity as never);
+    mockedGetPlatformIntegration.mockResolvedValue(integration as never);
+    mockedResolveKiloUserId.mockResolvedValue(null);
+    mockSlackBotPlatform.authorizeBotActions.mockResolvedValue({
+      allowed: false,
+      markdown: 'You need write access to this repository.',
+    });
+
+    await getMentionHandler()(thread, message);
+
+    expect(mockSlackBotPlatform.authorizeBotActions).toHaveBeenCalledWith({
+      thread,
+      message,
+      platformIntegration: integration,
+      requireActorWriteAccess: true,
+    });
+    expect(mockSlackBotPlatform.promptLinkAccount).not.toHaveBeenCalled();
+    expect(mockedProcessLinkedMessage).not.toHaveBeenCalled();
+  });
+
+  it('still unlinks deauthorized actors when repository write access suppresses the link prompt', async () => {
+    const identity = { platform: 'slack', teamId: 'T123', userId: 'U123' };
+    const integration = { id: slackIntegrationId, owned_by_organization_id: 'org-1' };
+    mockSlackBotPlatform.getIdentity.mockResolvedValue(identity as never);
+    mockedGetPlatformIntegration.mockResolvedValue(integration as never);
+    mockedResolveKiloUserId.mockResolvedValue('kilo-user-1');
+    mockedFindUserById.mockResolvedValue(null as never);
+    mockSlackBotPlatform.authorizeBotActions.mockResolvedValue({
+      allowed: false,
+      markdown: 'You need write access to this repository.',
+    });
+
+    await getMentionHandler()(makeThread(), makeMessage());
+
+    expect(mockedRetireBotActorLink).toHaveBeenCalledWith({
+      integrationId: slackIntegrationId,
+      providerAccountId: 'U123',
+      subject: 'kilo-user-1',
+    });
+    expect(mockedUnlinkKiloUser).toHaveBeenCalledWith(mockState, identity);
+    expect(mockSlackBotPlatform.promptLinkAccount).not.toHaveBeenCalled();
+    expect(mockedProcessLinkedMessage).not.toHaveBeenCalled();
   });
 
   it('loads the linked user and organization membership role concurrently', async () => {

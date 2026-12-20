@@ -300,6 +300,46 @@ describe('authorizeGitHubRepository', () => {
     expect(fetchPermission).not.toHaveBeenCalled();
   });
 
+  test('requireActorWriteAccess checks permissions for personally owned integrations', async () => {
+    const fetchPermission = createFetchPermission('read');
+
+    const result = await authorizeGitHubRepository({
+      platformIntegration: createIntegration({
+        owned_by_organization_id: null,
+        owned_by_user_id: 'user_1',
+      }),
+      repository: 'acme/personal',
+      actorLogin: 'octocat',
+      requireActorWriteAccess: true,
+      fetchPermission,
+    });
+
+    expect(result.allowed).toBe(false);
+    expect(fetchPermission).toHaveBeenCalledWith(
+      '98765',
+      'acme',
+      'personal',
+      'octocat',
+      'standard',
+      'pi_github_1'
+    );
+  });
+
+  test('requireActorWriteAccess rejects a missing login despite a matching thread repository', async () => {
+    const fetchPermission = createFetchPermission('none');
+
+    const result = await authorizeGitHubRepository({
+      platformIntegration: createIntegration(),
+      repository: 'acme/thread-repo',
+      threadRepository: 'ACME/Thread-Repo',
+      requireActorWriteAccess: true,
+      fetchPermission,
+    });
+
+    expect(result.allowed).toBe(false);
+    expect(fetchPermission).not.toHaveBeenCalled();
+  });
+
   describe('chat integration repositories', () => {
     test.each(['slack', 'linear'] as const)(
       'allows an organization-owned %s integration without a linked GitHub identity',

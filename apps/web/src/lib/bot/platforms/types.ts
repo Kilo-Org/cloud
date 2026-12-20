@@ -54,6 +54,11 @@ export type BotPlatform = {
     thread: Thread;
     message: Message;
     platformIntegration: PlatformIntegration;
+    /**
+     * Require proof that the actor can write to the repository, even for
+     * personally owned integrations that normally skip permission lookups.
+     */
+    requireActorWriteAccess?: boolean;
   }): Promise<{ allowed: true } | { allowed: false; markdown: string }>;
   promptLinkAccount(params: {
     thread: Thread;

@@ -363,19 +363,28 @@ export async function authorizeGitHubRepository(params: {
   repository: string | null | undefined;
   threadRepository?: string | null;
   actorLogin?: string;
+  requireActorWriteAccess?: boolean;
   fetchPermission?: FetchRepositoryPermission;
   retryDelayMs?: number;
 }): Promise<GitHubRepositoryAuthorization> {
   const { platformIntegration, repository, threadRepository, actorLogin } = params;
+  const requireActorWriteAccess = params.requireActorWriteAccess === true;
 
   if (platformIntegration.platform !== PLATFORM.GITHUB) return { allowed: true };
-  // Personally owned GitHub integrations stay owner-controlled.
-  if (!platformIntegration.owned_by_organization_id) return { allowed: true };
+  // Personally owned GitHub integrations stay owner-controlled unless caller
+  // requires actor write access (for example before posting a link prompt).
+  if (!requireActorWriteAccess && !platformIntegration.owned_by_organization_id) {
+    return { allowed: true };
+  }
 
   if (!repository) return notAllowed(null);
 
   if (!actorLogin) {
-    if (threadRepository && isSameRepository(repository, threadRepository)) {
+    if (
+      !requireActorWriteAccess &&
+      threadRepository &&
+      isSameRepository(repository, threadRepository)
+    ) {
       return { allowed: true };
     }
     return notAllowed(repository);

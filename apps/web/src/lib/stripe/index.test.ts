@@ -270,6 +270,8 @@ function mockChargeInvoice(
       )
     );
   return {
+    charges,
+    payments,
     mockRestore() {
       charges.mockRestore();
       payments.mockRestore();
@@ -1823,12 +1825,15 @@ describe('processStripePaymentEventHook', () => {
           object: 'charge',
           amount_refunded: 1900,
           created: 1712743200,
+          payment_intent: 'pi_invoice_context',
         } as unknown as Stripe.Charge,
         previous_attributes: {},
       },
     };
 
     await processStripePaymentEventHook(event);
+    expect(retrieveSpy.payments).toHaveBeenCalledTimes(1);
+    expect(retrieveSpy.charges).not.toHaveBeenCalled();
     retrieveSpy.mockRestore();
 
     const reward = await db.query.impact_referral_rewards.findFirst({
@@ -1862,6 +1867,7 @@ describe('processStripePaymentEventHook', () => {
           id: 'ch_kilo_pass_referral_fraud',
           object: 'charge',
           created: 1712743200,
+          payment_intent: 'pi_invoice_context',
           fraud_details: { stripe_report: 'fraudulent' },
         } as unknown as Stripe.Charge,
         previous_attributes: {},
@@ -1869,6 +1875,8 @@ describe('processStripePaymentEventHook', () => {
     };
 
     await processStripePaymentEventHook(event);
+    expect(retrieveSpy.payments).toHaveBeenCalledTimes(1);
+    expect(retrieveSpy.charges).not.toHaveBeenCalled();
     retrieveSpy.mockRestore();
 
     const reward = await db.query.impact_referral_rewards.findFirst({
@@ -3959,6 +3967,64 @@ describe('handleSuccessfulChargeWithPayment (org/user routing & side-effects)', 
     }
   });
 
+  test('invoice.paid resolves the settled invoice charge once across bouncer and auto top-up', async () => {
+    await cleanupDbForTest();
+
+    const user = await insertTestUser();
+    const chargeId = `ch_invoice_charge_once_${Math.random()}`;
+    await db.insert(auto_top_up_configs).values({
+      owned_by_user_id: user.id,
+      stripe_payment_method_id: `pm_invoice_charge_once_${Math.random()}`,
+      amount_cents: 5000,
+      attempt_started_at: new Date().toISOString(),
+    });
+
+    const invoicePayments = jest.spyOn(client.invoicePayments, 'list').mockResolvedValue({
+      ...sampleInvoicePayments(chargeId),
+      lastResponse: { headers: {}, requestId: 'req_invoice_charge_once', statusCode: 200 },
+    } as unknown as Stripe.Response<Stripe.ApiList<Stripe.InvoicePayment>>);
+    const retrieveSpy = jest
+      .spyOn(client.charges, 'retrieve')
+      .mockResolvedValue(sampleStripeChargeResponse(sampleStripeCharge({ id: chargeId })));
+    const processTopUpMock = processTopUp as jest.MockedFunction<typeof processTopUp>;
+    processTopUpMock.mockResolvedValueOnce(true);
+
+    try {
+      await processStripePaymentEventHook({
+        ...baseStripeEvent(),
+        type: 'invoice.paid',
+        data: {
+          object: {
+            id: `in_invoice_charge_once_${Math.random()}`,
+            object: 'invoice',
+            amount_paid: 5000,
+            created: SERVICE_FEE_ACTIVATION_UNIX_SECONDS - 1,
+            customer: user.stripe_customer_id,
+            metadata: {
+              type: 'auto-topup',
+              kiloUserId: user.id,
+              amountCents: '5000',
+              serviceFeePrincipalMinor: '5000',
+            },
+          } as unknown as Stripe.Invoice,
+          previous_attributes: {},
+        },
+      });
+
+      expect(invoicePayments).toHaveBeenCalledTimes(1);
+      expect(processTopUpMock).toHaveBeenCalledWith(
+        expect.objectContaining({ id: user.id }),
+        5000,
+        { type: 'stripe', stripe_payment_id: chargeId },
+        expect.objectContaining({ isAutoTopUp: true })
+      );
+    } finally {
+      processTopUpMock.mockRestore();
+      retrieveSpy.mockRestore();
+      invoicePayments.mockRestore();
+    }
+  });
+
   test('credits trusted principal, not gross charge or invoice amount', async () => {
     await cleanupDbForTest();
 
@@ -4619,6 +4685,12 @@ describe('handleSuccessfulChargeWithPayment (org/user routing & side-effects)', 
       } as Stripe.Event;
       try {
         await processStripePaymentEventHook(event);
+        expect(provider.payments).toHaveBeenCalledTimes(1);
+        if (type === 'charge.dispute.created') {
+          expect(provider.charges).toHaveBeenCalledTimes(1);
+        } else {
+          expect(provider.charges).not.toHaveBeenCalled();
+        }
         const observed = await db.query.kilo_pass_org_agreements.findFirst({
           where: eq(kilo_pass_org_agreements.id, pending.agreementId),
         });
@@ -4628,6 +4700,12 @@ describe('handleSuccessfulChargeWithPayment (org/user routing & side-effects)', 
         );
         expect(observed?.payment_review_required_at).not.toBeNull();
         await processStripePaymentEventHook(event);
+        expect(provider.payments).toHaveBeenCalledTimes(2);
+        if (type === 'charge.dispute.created') {
+          expect(provider.charges).toHaveBeenCalledTimes(2);
+        } else {
+          expect(provider.charges).not.toHaveBeenCalled();
+        }
         const replayed = await db.query.kilo_pass_org_agreements.findFirst({
           where: eq(kilo_pass_org_agreements.id, pending.agreementId),
         });

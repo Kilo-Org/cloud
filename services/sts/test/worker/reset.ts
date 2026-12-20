@@ -73,7 +73,7 @@ export async function resetSecretCrudObject(stub: DurableObjectStub): Promise<vo
 
 /** The key ring goes too, so each test starts from a signer that has never generated a key. */
 export async function resetTokenSignerObject(stub: DurableObjectStub): Promise<void> {
-  await resetObject(stub, [], ['token-key-ring']);
+  await resetObject(stub, [], ['token-key-ring', 'audit-relay-next-at']);
 }
 
 /** The key-set object has no tables: its documents and alarm go, then the instance. */

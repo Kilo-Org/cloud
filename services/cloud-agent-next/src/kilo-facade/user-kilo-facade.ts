@@ -72,6 +72,7 @@ import {
 } from './native-routes.js';
 import { type PublicCloudAgentExtensionEvent } from './cloud-agent-extension-events.js';
 import { hasDuplicateQueryParameters } from '../shared/http-query.js';
+import { isRetryableExecutionErrorCode } from '../shared/execution-error-codes.js';
 import {
   projectPublicListedSession,
   projectPublicSession,
@@ -490,6 +491,9 @@ function isExactSessionAbort(method: string, kiloPath: string, routePath: string
 function promptAdmissionError(
   result: Extract<SessionMessageAdmissionResult, { success: false }>
 ): Response {
+  if (isRetryableExecutionErrorCode(result.code)) {
+    return facadeError(503, result.code, result.error);
+  }
   switch (result.code) {
     case 'BAD_REQUEST':
       return facadeError(400, 'KILO_PROMPT_ADMISSION_REJECTED', result.error);
@@ -511,12 +515,6 @@ function promptAdmissionError(
         'KILO_BILLING_UNAVAILABLE',
         'Cloud Agent cannot verify compute billing right now'
       );
-    case 'SANDBOX_CONNECT_FAILED':
-    case 'WORKSPACE_SETUP_FAILED':
-    case 'KILO_SERVER_FAILED':
-    case 'WRAPPER_START_FAILED':
-    case 'WRAPPER_FINALIZING':
-      return facadeError(503, result.code, result.error);
     case 'INTERNAL':
       return facadeError(500, 'KILO_PROMPT_ADMISSION_FAILED', result.error);
   }

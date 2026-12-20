@@ -2,6 +2,9 @@ import type { WorkspaceFailureSubtype } from '@kilocode/worker-utils/cloud-agent
 import { z } from 'zod';
 import type { RuntimeSkillInput } from './runtime-profile.js';
 import { findReservedEnvVarName } from './runtime-environment.js';
+import type { WrapperReadyErrorCode } from './execution-error-codes.js';
+
+export type { WrapperReadyErrorCode } from './execution-error-codes.js';
 
 export type { WorkspaceFailureSubtype } from '@kilocode/worker-utils/cloud-agent-failure';
 
@@ -261,12 +264,7 @@ export const WRAPPER_READY_ERROR_DETAIL_MAX_LENGTH = 8_192;
 export type WrapperSessionReadyErrorResponse = {
   status: 'error';
   error: {
-    code:
-      | 'INVALID_REQUEST'
-      | 'WRAPPER_FINALIZING'
-      | 'WORKSPACE_RECONCILIATION_FAILED'
-      | 'WORKSPACE_SETUP_FAILED'
-      | 'KILO_SERVER_FAILED';
+    code: WrapperReadyErrorCode;
     subtype?: WorkspaceFailureSubtype;
     message: string;
     detail?: string;

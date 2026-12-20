@@ -17,6 +17,7 @@ import {
   StartSessionOutput,
   StartSessionInput,
   SyncWorktreeBranchInput,
+  TransientErrorResponse,
   branchNameSchema,
 } from './schemas.js';
 import { parseCanonicalBitbucketCloneUrl } from '../types.js';
@@ -1469,6 +1470,46 @@ describe('stacked workspace inputs', () => {
         githubRepo: 'acme/repo',
         baseBranch: 'feat/parent',
         baseSha: 'abc123',
+      }).success
+    ).toBe(false);
+  });
+});
+
+describe('TransientErrorResponse', () => {
+  it('accepts the retryable WRAPPER_FINALIZING transient code', () => {
+    expect(
+      TransientErrorResponse.parse({
+        error: 'WRAPPER_FINALIZING',
+        message: 'Wrapper is finalizing',
+        retryable: true,
+      })
+    ).toEqual({
+      error: 'WRAPPER_FINALIZING',
+      message: 'Wrapper is finalizing',
+      retryable: true,
+    });
+  });
+
+  it('accepts every canonical retryable execution error code', () => {
+    for (const error of [
+      'SANDBOX_CONNECT_FAILED',
+      'WORKSPACE_SETUP_FAILED',
+      'KILO_SERVER_FAILED',
+      'WRAPPER_START_FAILED',
+      'WRAPPER_FINALIZING',
+    ] as const) {
+      expect(
+        TransientErrorResponse.parse({ error, message: 'Retry later', retryable: true })
+      ).toEqual({ error, message: 'Retry later', retryable: true });
+    }
+  });
+
+  it('rejects a non-retryable error code', () => {
+    expect(
+      TransientErrorResponse.safeParse({
+        error: 'BAD_REQUEST',
+        message: 'Invalid',
+        retryable: true,
       }).success
     ).toBe(false);
   });

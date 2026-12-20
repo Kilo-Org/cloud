@@ -462,6 +462,22 @@ describe('throwAdmissionError', () => {
       cause: { error: 'SANDBOX_CONNECT_FAILED', retryable: true },
     });
   });
+
+  it('maps every retryable execution error code to SERVICE_UNAVAILABLE', () => {
+    for (const code of [
+      'SANDBOX_CONNECT_FAILED',
+      'WORKSPACE_SETUP_FAILED',
+      'KILO_SERVER_FAILED',
+      'WRAPPER_START_FAILED',
+      'WRAPPER_FINALIZING',
+    ] as const) {
+      expect(capture({ success: false, code, error: 'transient' })).toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'transient',
+        cause: { error: code, retryable: true },
+      });
+    }
+  });
 });
 
 describe('preflightRuntimeAuthorizationRecovery', () => {

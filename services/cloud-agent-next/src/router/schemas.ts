@@ -54,6 +54,7 @@ import {
 import { GetEgressAuditInputSchema } from '../shared/egress-audit.js';
 import { mcpServersRecordSchema } from '../shared/prepare-session-limits.js';
 import { bitbucketReviewTargetSchema } from '../shared/bitbucket-review-target.js';
+import { RETRYABLE_EXECUTION_ERROR_CODES } from '../shared/execution-error-codes.js';
 
 export { GetEgressAuditResponseSchema as GetEgressAuditOutput } from '../shared/egress-audit.js';
 export type { GetEgressAuditResponse } from '../shared/egress-audit.js';
@@ -1636,12 +1637,7 @@ export type QueueAckResponse = ExecutionResponse;
  */
 export const TransientErrorResponse = z.object({
   error: z
-    .enum([
-      'SANDBOX_CONNECT_FAILED',
-      'WORKSPACE_SETUP_FAILED',
-      'KILO_SERVER_FAILED',
-      'WRAPPER_START_FAILED',
-    ])
+    .enum(RETRYABLE_EXECUTION_ERROR_CODES)
     .describe('Error code indicating the type of transient failure'),
   message: z.string().describe('Human-readable error message'),
   retryable: z.literal(true).describe('Indicates this error is retryable'),

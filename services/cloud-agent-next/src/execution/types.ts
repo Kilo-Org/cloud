@@ -10,6 +10,7 @@ import type { UserId } from '../types/ids.js';
 import type { AgentMode } from '../schema.js';
 import type { Attachments } from '../router/schemas.js';
 import type { GateThreshold } from '@kilocode/app-shared/code-review';
+import type { RetryableResultCode } from '../shared/execution-error-codes.js';
 
 /** Mode of execution - passed directly to kilocode CLI */
 export type ExecutionMode = AgentMode;
@@ -117,16 +118,7 @@ export type SubmittedSessionMessageRequest = {
   botId?: string;
 } & QueueExecutionTurnCommand;
 
-/**
- * Retryable error codes that map to 503 Service Unavailable.
- * These match the TransientErrorResponse schema.
- */
-export type RetryableResultCode =
-  | 'SANDBOX_CONNECT_FAILED'
-  | 'WORKSPACE_SETUP_FAILED'
-  | 'KILO_SERVER_FAILED'
-  | 'WRAPPER_START_FAILED'
-  | 'WRAPPER_FINALIZING';
+export type { RetryableResultCode } from '../shared/execution-error-codes.js';
 
 // Keep aligned with the customer-safe schemas in trpc-error.ts and cloud-agent-sdk.
 export type CustomerBillingFailure = {

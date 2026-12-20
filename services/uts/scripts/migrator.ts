@@ -239,6 +239,11 @@ type ConcurrentIndexStatement = {
   kind: 'create' | 'drop';
   text: string;
   qualifiedName: string;
+  indexName?: string;
+  unique?: boolean;
+  ifNotExists?: boolean;
+  suffix?: string;
+  table?: { qualifiedName: string };
 };
 
 function unquoteIdent(identifier: string): string {
@@ -267,7 +272,22 @@ function parseConcurrentIndex(text: string): ConcurrentIndexStatement {
         : undefined;
   const qualifiedName =
     schema === undefined ? quoteIdent(indexName) : `${quoteIdent(schema)}.${quoteIdent(indexName)}`;
-  return { kind: 'create', text, qualifiedName };
+  const tableSchema = tableSecond !== undefined ? unquoteIdent(tableFirst) : schema;
+  const tableName = unquoteIdent(tableSecond ?? tableFirst);
+  const tableQualifiedName =
+    tableSchema === undefined
+      ? quoteIdent(tableName)
+      : `${quoteIdent(tableSchema)}.${quoteIdent(tableName)}`;
+  return {
+    kind: 'create',
+    text,
+    qualifiedName,
+    indexName,
+    unique: /^CREATE\s+UNIQUE\b/i.test(text),
+    ifNotExists: /\bIF\s+NOT\s+EXISTS\b/i.test(match[0]),
+    suffix: text.slice(match[0].length).trimEnd(),
+    table: { qualifiedName: tableQualifiedName },
+  };
 }
 
 function parseConcurrentDropIndex(text: string): ConcurrentIndexStatement {
@@ -335,6 +355,153 @@ async function existingIndexValidity(
   return rows[0]?.valid;
 }
 
+async function relationKind(client: pg.Client, qualifiedName: string): Promise<string | undefined> {
+  const { rows } = await client.query<{ relkind: string }>(
+    `SELECT c.relkind AS relkind
+     FROM pg_catalog.pg_class c
+     WHERE c.oid = pg_catalog.to_regclass($1)`,
+    [qualifiedName]
+  );
+  return rows[0]?.relkind;
+}
+
+async function partitionTables(
+  client: pg.Client,
+  qualifiedName: string
+): Promise<{ schema: string; name: string; qualifiedName: string; relkind: string }[]> {
+  const { rows } = await client.query<{ schema: string; name: string; relkind: string }>(
+    `SELECT n.nspname AS schema, c.relname AS name, c.relkind AS relkind
+     FROM pg_catalog.pg_inherits i
+     JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid
+     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+     WHERE i.inhparent = pg_catalog.to_regclass($1)
+     ORDER BY c.relname COLLATE "C"`,
+    [qualifiedName]
+  );
+  return rows.map(row => ({
+    schema: row.schema,
+    name: row.name,
+    qualifiedName: `${quoteIdent(row.schema)}.${quoteIdent(row.name)}`,
+    relkind: row.relkind,
+  }));
+}
+
+const MAX_IDENTIFIER_BYTES = 63;
+const PARTITION_INDEX_HASH_LENGTH = 12;
+
+function truncateUtf8(value: string, maxBytes: number): string {
+  let result = '';
+  let bytes = 0;
+  for (const character of value) {
+    const size = Buffer.byteLength(character, 'utf8');
+    if (bytes + size > maxBytes) break;
+    result += character;
+    bytes += size;
+  }
+  return result;
+}
+
+function partitionIndexName(indexName: string, partitionName: string): string {
+  const unstripped = `${indexName}_${partitionName}`;
+  if (Buffer.byteLength(unstripped, 'utf8') <= MAX_IDENTIFIER_BYTES) return unstripped;
+  const hash = createHash('sha256')
+    .update(indexName)
+    .update('\0')
+    .update(partitionName)
+    .digest('hex')
+    .slice(0, PARTITION_INDEX_HASH_LENGTH);
+  const suffix = `_${hash}`;
+  const prefixBudget = MAX_IDENTIFIER_BYTES - Buffer.byteLength(suffix, 'utf8');
+  return `${truncateUtf8(unstripped, prefixBudget)}${suffix}`;
+}
+
+async function partitionHasAttachedIndex(
+  client: pg.Client,
+  parentIndex: string,
+  partition: string
+): Promise<boolean> {
+  const { rows } = await client.query<{ attached: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1
+       FROM pg_catalog.pg_inherits i
+       JOIN pg_catalog.pg_index x ON x.indexrelid = i.inhrelid
+       WHERE i.inhparent = pg_catalog.to_regclass($1)
+         AND x.indrelid = pg_catalog.to_regclass($2)
+     ) AS attached`,
+    [parentIndex, partition]
+  );
+  return rows[0]?.attached === true;
+}
+
+async function applyPartitionedCreateIndex(
+  client: pg.Client,
+  index: ConcurrentIndexStatement,
+  lockDeadline: number | undefined,
+  parentExists: boolean
+): Promise<void> {
+  const table = index.table;
+  const indexName = index.indexName;
+  if (table === undefined || indexName === undefined) {
+    throw new MigrationStateError('Invalid CREATE INDEX CONCURRENTLY statement');
+  }
+  const unique = index.unique === true ? 'UNIQUE ' : '';
+  const ifNotExists = index.ifNotExists === true ? 'IF NOT EXISTS ' : '';
+  const partitions = await partitionTables(client, table.qualifiedName);
+  const nested = partitions.find(partition => partition.relkind === 'p');
+  if (nested !== undefined) {
+    throw new MigrationStateError(
+      `Concurrent index creation on partitioned table ${table.qualifiedName} does not support sub-partitioned child ${nested.qualifiedName}`
+    );
+  }
+  if (partitions.length === 0) {
+    // With no partitions to scan, a plain index build is immediate and leaves the partitioned
+    // index valid. CREATE INDEX ... ON ONLY would stay invalid with nothing to attach.
+    if (parentExists) {
+      assertWithinWindow(lockDeadline);
+      // PostgreSQL rejects DROP INDEX CONCURRENTLY on partitioned indexes.
+      await client.query(`DROP INDEX IF EXISTS ${index.qualifiedName}`);
+    }
+    assertWithinWindow(lockDeadline);
+    await client.query({
+      text: `CREATE ${unique}INDEX ${ifNotExists}${quoteIdent(indexName)} ON ${table.qualifiedName}${index.suffix ?? ''}`,
+      queryMode: 'extended',
+    });
+    return;
+  }
+  if (!parentExists) {
+    assertWithinWindow(lockDeadline);
+    await client.query({
+      text: `CREATE ${unique}INDEX ${ifNotExists}${quoteIdent(indexName)} ON ONLY ${table.qualifiedName}${index.suffix ?? ''}`,
+      queryMode: 'extended',
+    });
+  }
+  for (const partition of partitions) {
+    assertWithinWindow(lockDeadline);
+    if (await partitionHasAttachedIndex(client, index.qualifiedName, partition.qualifiedName)) {
+      continue;
+    }
+    const childName = partitionIndexName(indexName, partition.name);
+    const childQualifiedName = `${quoteIdent(partition.schema)}.${quoteIdent(childName)}`;
+    const childValid = await existingIndexValidity(client, childQualifiedName);
+    if (childValid === false) {
+      assertWithinWindow(lockDeadline);
+      await client.query(`DROP INDEX CONCURRENTLY IF EXISTS ${childQualifiedName}`);
+    }
+    if (childValid !== true) {
+      assertWithinWindow(lockDeadline);
+      await client.query({
+        text: `CREATE ${unique}INDEX CONCURRENTLY ${ifNotExists}${quoteIdent(childName)} ON ${partition.qualifiedName}${index.suffix ?? ''}`,
+        queryMode: 'extended',
+      });
+    }
+    assertWithinWindow(lockDeadline);
+    await client.query({
+      text: `ALTER INDEX ${index.qualifiedName} ATTACH PARTITION ${childQualifiedName}`,
+      queryMode: 'extended',
+    });
+  }
+}
+
 async function applyConcurrentIndexMigration(
   client: pg.Client,
   indexes: readonly ConcurrentIndexStatement[],
@@ -354,13 +521,23 @@ async function applyConcurrentIndexMigration(
       const valid = await existingIndexValidity(client, index.qualifiedName);
       if (index.kind === 'drop') {
         if (valid === undefined) continue;
+        assertWithinWindow(lockDeadline);
         await client.query({ text: index.text, queryMode: 'extended' });
         continue;
       }
       if (valid === true) continue;
+      if (
+        index.table !== undefined &&
+        (await relationKind(client, index.table.qualifiedName)) === 'p'
+      ) {
+        await applyPartitionedCreateIndex(client, index, lockDeadline, valid === false);
+        continue;
+      }
       if (valid === false) {
+        assertWithinWindow(lockDeadline);
         await client.query(`DROP INDEX CONCURRENTLY IF EXISTS ${index.qualifiedName}`);
       }
+      assertWithinWindow(lockDeadline);
       await client.query({ text: index.text, queryMode: 'extended' });
     }
   } catch (error) {
@@ -511,6 +688,7 @@ export async function applyMigrations(
       const concurrent = drizzle && concurrentIndexStatements(drizzle);
       if (concurrent) {
         await applyConcurrentIndexMigration(client, concurrent, lockDeadline);
+        assertWithinWindow(lockDeadline);
         await client.query('INSERT INTO uts_migrations.applied (name, checksum) VALUES ($1, $2)', [
           migration.name,
           migration.checksum,

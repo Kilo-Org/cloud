@@ -53,6 +53,9 @@ const MATCHER_CASES: ReadonlyArray<readonly [string, boolean]> = [
   ['/api/%74rpc/admin.users.list', true],
   ['/foo%20bar.png', true],
   ['/favicon.ico', false],
+  ['/favicon.ico.bak', true],
+  ['/favicon.ico/%2e%2e/admin', true],
+  ['/faviconXico', true],
   ['/_next/static/chunk.js', false],
   ['/_next/static/%2e%2e/%2e%2e/admin/users', true],
   ['/_next/image?url=%2Flogo.png', false],
@@ -190,6 +193,8 @@ describe('proxy matcher', () => {
 
   test('accepts the query separately from the pathname', () => {
     expect(proxyMatcherMatches('/api/profile', '?source=vscode')).toBe(true);
+    expect(proxyMatcherMatches('/api/profile', '?source=&source=vscode')).toBe(true);
+    expect(proxyMatcherMatches('/api/profile', '?source=vscode&source=')).toBe(true);
     expect(proxyMatcherMatches('/api/profile', 'foo=1')).toBe(false);
     expect(proxyMatcherMatches('/api/webhooks/github', '?source=vscode')).toBe(false);
   });

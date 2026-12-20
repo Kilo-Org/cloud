@@ -1115,6 +1115,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `PROXY_KEY_ID` | `github-env:byoc-proxy-production` | — | `prod-2026-12` | Public identifier for the BYOC proxy release signing key. |
 | `PROXY_RELEASE_BUCKET` | `github-env:byoc-proxy-production` | — | `byoc-proxy-releases-b62f2c8628ebbf70` | S3 bucket for BYOC proxy release artifacts. |
 | `PROXY_RELEASE_ROLE` | `github-env:byoc-proxy-production` | — | `arn:aws:iam::481448018896:role/byoc-proxy-production-release` | IAM role ARN assumed when publishing BYOC proxy releases. |
+| `PROXY_SIGNING_KEY` | `github-env:byoc-proxy-production` | — | `arn:aws:kms:us-east-1:481448018896:key/7f9f2f1a-76c0-48f0-b8c…` | Public AWS KMS key ARN used to sign BYOC proxy release manifests in `byoc-proxy-production`. |
 | `PROXY_STATE_BUCKET` | `github-env:byoc-proxy-production` | — | `byoc-proxy-state-b62f2c8628ebbf70` | S3 bucket for BYOC proxy release state. |
 | `PROXY_WORKER_ORIGIN` | `github-env:byoc-proxy-production` | — | `https://cloud-agent-next.kilosessions.ai` | Cloud Agent Worker origin used by the BYOC proxy. |
 | `R2_ACCOUNT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `e115e769bcdd4c3d66af59d3332cb394` | Production non-secret Vercel config for R2_ACCOUNT_ID. |

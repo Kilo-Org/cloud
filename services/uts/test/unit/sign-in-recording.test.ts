@@ -2,7 +2,8 @@ import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
 import type { UtsDb } from '../../src/db/client';
-import { recordBrowserSignIn, recordDeviceSignIn } from '../../src/notices/sign-in';
+import { recordDeviceSignIn } from '../../src/notices/sign-in';
+import { openBrowserSession } from '../../src/signin/identity-settlement';
 
 /**
  * Sign-in recording must take the session columns its callers already hold and write the whole
@@ -11,13 +12,13 @@ import { recordBrowserSignIn, recordDeviceSignIn } from '../../src/notices/sign-
 
 const dialect = new PgDialect();
 
-function fakeTx() {
+function fakeTx(rows: unknown[] = []) {
   const queries: { sql: string; params: unknown[] }[] = [];
   const selects: unknown[][] = [];
   const tx = {
     execute: async (query: SQL) => {
       queries.push(dialect.sqlToQuery(query));
-      return { rows: [], fields: [], rowCount: 0, command: 'WITH' };
+      return { rows, fields: [], rowCount: rows.length, command: 'WITH' };
     },
     select: (...args: unknown[]) => {
       selects.push(args);
@@ -42,17 +43,18 @@ const deviceRow: Parameters<typeof recordDeviceSignIn>[1] = {
   city: 'Berlin',
 };
 
-const browserRow: Parameters<typeof recordBrowserSignIn>[1] = {
+const browserSession = {
   id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
   accountId: deviceRow.accountId,
-  tokenHash: Buffer.alloc(32, 1),
-  deviceKeyHash: Buffer.alloc(32, 2),
-  amr: ['oauth'],
-  userAgent: 'Mozilla/5.0 (Macintosh) Firefox/140.0',
-  clientIp: '203.0.113.9',
-  asn: 3215,
-  country: 'FR',
-  city: 'Paris',
+  environment: 'development' as const,
+  network: {
+    userAgent: 'Mozilla/5.0 (Macintosh) Firefox/140.0',
+    clientIp: '203.0.113.9',
+    asn: 3215,
+    country: 'FR',
+    city: 'Paris',
+  },
+  sessionTokenHash: new Uint8Array(32).fill(1),
 };
 
 describe('sign-in recording', () => {
@@ -90,14 +92,17 @@ describe('sign-in recording', () => {
     });
   });
 
-  it('records a browser sign-in, keeping the client label out of the notice', async () => {
-    const { tx, queries, selects } = fakeTx();
-    await recordBrowserSignIn(tx, browserRow);
+  it('records a browser sign-in through the session insert', async () => {
+    const { tx, queries, selects } = fakeTx([
+      { id: browserSession.id, auth_time: new Date('2026-01-01T00:00:00Z') },
+    ]);
+    await openBrowserSession(tx, browserSession, browserSession.accountId, 'oauth', {});
 
     expect(selects).toEqual([]);
     expect(queries).toHaveLength(2);
     const [compiled, prune] = queries;
-    expect(compiled.sql).toContain('WITH baseline AS');
+    expect(compiled.sql).toMatch(/with inserted_session as/i);
+    expect(compiled.sql).toContain('inserted_sign_in AS');
     expect(prune.sql).toContain('DELETE FROM');
     const details = compiled.params.find(
       value => typeof value === 'string' && value.startsWith('{"sessionKind"')
@@ -114,9 +119,8 @@ describe('sign-in recording', () => {
     expect(JSON.stringify(parsed)).not.toContain('Mozilla');
   });
 
-  it('skips both guarded cases with zero queries', async () => {
+  it('skips a widget grant with zero queries', async () => {
     const { tx, queries, selects } = fakeTx();
-    await recordBrowserSignIn(tx, { ...browserRow, tokenHash: null });
     await recordDeviceSignIn(tx, {
       ...deviceRow,
       parentGrantId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',

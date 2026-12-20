@@ -1567,14 +1567,15 @@ after the deploy ("Production sign-in providers") prove the provider side.
 Design 5.13 and 8.4; migration `0010_notices.sql`, code in `src/notices/`.
 
 **Sign-in recording.** Every new session records a sign-in in the transaction that creates it,
-through the TypeScript notice writers in `src/notices/sign-in.ts`: `recordBrowserSignIn`, called
-from the browser sign-in settlement (`src/signin/identity-settlement.ts`), for a browser session
-(the device is `device_key_hash`, which the web BFF sets from the browser's per-install key; NULL
-counts as a new device every time), and `recordDeviceSignIn`, called from the first-party code
-exchange (`src/grants/codes.ts`) and the device exchange (`src/signin/device/exchange-store.ts`),
-for a device sign-in (the device is the grant's DPoP key, the network comes from its device
-session). The writers upsert `uts.known_devices` and
-`uts.known_networks` and write `uts.sign_ins`, which keeps the newest 50 sign-ins per account. A
+through the TypeScript notice helpers in `src/notices/sign-in.ts`. The browser sign-in settlement
+(`src/signin/identity-settlement.ts`, `openBrowserSession`) composes `browserSignInHistoryCtes`
+into the `INSERT` that opens the browser session, so the history, network and notice writes happen
+atomically with the session and only when the insert succeeds; every browser sign-in counts as a
+new device. Device sign-ins use `recordDeviceSignIn`, called from the first-party code exchange
+(`src/grants/codes.ts`) and the device exchange (`src/signin/device/exchange-store.ts`), where the
+device is the grant's DPoP key and the network comes from its device session. The device writer
+upserts `uts.known_devices` and `uts.known_networks`; both paths write `uts.sign_ins`, which keeps
+the newest 50 sign-ins per account. A
 network is `as<number>` when the autonomous system is known, else the /24 (IPv4) or /48 (IPv6)
 prefix; a row unseen for 90 days counts as new again. The `new_device_network` notice fires only
 when both the device and the network are new: a new address in a known autonomous system, or a

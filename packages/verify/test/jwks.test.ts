@@ -5,6 +5,7 @@ import {
   UTS_JWKS_OLDEST_READ_AT_HEADER,
   UTS_TOKEN_KID_PREFIX as CanonicalUtsTokenKidPrefix,
 } from '@kilocode/sts-contracts';
+import { exportJWK, generateKeyPair } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   JWKS_FETCH_TIMEOUT_MS,
@@ -77,6 +78,22 @@ async function verifyWith(issuer: Issuer): Promise<VerifyResult> {
 }
 
 const verify = () => verifyWith(h.sts);
+
+it('skips mismatched algorithm metadata and private AKP material', async () => {
+  const modern = await generateKeyPair('ML-DSA-87', { extractable: true });
+  const classical = await generateKeyPair('EdDSA', { extractable: true });
+  const akp = await exportJWK(modern.publicKey);
+  const okp = await exportJWK(classical.publicKey);
+  const keys = [
+    { ...akp, kid: 'wrong-akp', alg: 'EdDSA' },
+    { ...okp, kid: 'wrong-okp', alg: 'ML-DSA-87' },
+    { ...akp, kid: 'unspecified', alg: undefined },
+    { ...(await exportJWK(modern.privateKey)), kid: 'private' },
+    { ...akp, kid: 'valid', alg: 'ML-DSA-87' },
+  ];
+  const imported = await importKeySet({ keys }, 'sts');
+  expect([...imported.tokenKeys.keys()]).toEqual(['valid']);
+});
 
 describe('foreign STS issuer key set', () => {
   it('refuses a foreign-iss token without fetching another key set', async () => {

@@ -1,4 +1,5 @@
 import {
+  ACCESS_TOKEN_ALGORITHMS,
   ACCESS_TOKEN_TYPE,
   SECRET_CRUD_PATHS,
   STS_SECRET_CRUD,
@@ -78,11 +79,11 @@ async function verifyWorkloadToken(
   tokenJwks: readonly TokenJwk[]
 ): Promise<boolean> {
   try {
-    const jwks = createLocalJWKSet({ keys: [...tokenJwks] as never[] });
+    const jwks = createLocalJWKSet({ keys: [...tokenJwks] });
     const { payload } = await jwtVerify(token, jwks, {
       issuer: config.issuer,
       audience: STS_SECRET_CRUD.audience,
-      algorithms: ['EdDSA'],
+      algorithms: [...ACCESS_TOKEN_ALGORITHMS],
       clockTolerance: 60,
       typ: ACCESS_TOKEN_TYPE,
     });

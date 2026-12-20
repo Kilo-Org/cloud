@@ -1,4 +1,5 @@
 import {
+  MlDsa87PublicJwkSchema,
   signerOfTokenKid,
   UTS_FEED_KID_PREFIX,
   UTS_SIGNER_COUNT,
@@ -63,8 +64,7 @@ export function feedOfFeedKid(kid: string): number | null {
   return index.success ? index.data : null;
 }
 
-/** One public key of the UTS key set (RFC 8037 OKP key, RFC 7517 members). */
-export const UtsPublicJwkSchema = z.strictObject({
+const Ed25519PublicJwkSchema = z.strictObject({
   kty: z.literal('OKP'),
   crv: z.literal('Ed25519'),
   x: Base64Url32Schema,
@@ -72,6 +72,10 @@ export const UtsPublicJwkSchema = z.strictObject({
   alg: z.literal('EdDSA'),
   use: z.literal('sig'),
 });
+export const UtsPublicJwkSchema = z.discriminatedUnion('kty', [
+  Ed25519PublicJwkSchema,
+  MlDsa87PublicJwkSchema,
+]);
 export type UtsPublicJwk = z.infer<typeof UtsPublicJwkSchema>;
 
 function uniqueKids(keys: readonly UtsPublicJwk[]): boolean {

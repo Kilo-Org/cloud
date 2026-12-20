@@ -1,5 +1,5 @@
 import {
-  ACCESS_TOKEN_ALGORITHM,
+  ACCESS_TOKEN_ALGORITHMS,
   FEED_HEAD_TYPE,
   FEED_INLINE_LIST_MAX_BYTES,
   FEED_SHARD_COUNT,
@@ -19,7 +19,7 @@ import {
   type CallScope,
   type Liveness,
 } from './flight';
-import { decodeJws, hasJwsExtension, verifyEd25519, type DecodedJws } from './jws';
+import { decodeJws, hasJwsExtension, verifySignature, type DecodedJws } from './jws';
 import { withTimeoutSignal } from './timeout';
 
 export {
@@ -161,7 +161,7 @@ export type OpenedFeed = {
 };
 
 const FeedHeadHeaderSchema = z.looseObject({
-  alg: z.literal(ACCESS_TOKEN_ALGORITHM),
+  alg: z.enum(ACCESS_TOKEN_ALGORITHMS),
   typ: z.literal(FEED_HEAD_TYPE),
   kid: z.string().startsWith(UTS_FEED_KID_PREFIX),
 });
@@ -179,7 +179,7 @@ export async function verifyFeedHead(
   const header = FeedHeadHeaderSchema.parse(jws.header);
   const key = feedKey(header.kid);
   if (key === null) throw new Error('feed head signed under an unknown feed key');
-  if (!(await verifyEd25519(key, jws))) throw new Error('feed head signature does not verify');
+  if (!(await verifySignature(key, jws))) throw new Error('feed head signature does not verify');
   const payload = FeedHeadPayloadSchema.parse(jws.payload);
   return {
     issuedAt: payload.iat,

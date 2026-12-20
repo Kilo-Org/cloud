@@ -52,7 +52,7 @@ import { getBundleStub, getSecretCrudStub } from '../../src/dos/stubs';
 import type { CrudEntry, ManagerEntry } from '../../src/infisical/client';
 import { signManagerAssertion } from '../../src/infisical/sign-manager-assertion';
 import { loadPolicies } from '../../src/policy/load';
-import type { TokenJwk } from '../../src/tokens/key-ring';
+import { PublicTokenJwkSchema, type TokenJwk } from '../../src/tokens/key-ring';
 import { handleSecretCrudRequest } from '../../src/secret-crud/http';
 import {
   axiomMaxSeqApl,
@@ -3618,19 +3618,11 @@ describe('secret-crud serve flow', () => {
     expect(reads).toBe(0);
   });
 
-  it('HTTP route accepts case-insensitive Bearer schemes and extra spaces on both credential headers', async () => {
-    const { publicKey, privateKey } = await generateKeyPair('Ed25519', { extractable: true });
+  it.each(['EdDSA', 'ML-DSA-87'] as const)('accepts %s with Bearer casing and spacing variants', async alg => {
+    const { publicKey, privateKey } = await generateKeyPair(alg, { extractable: true });
     const exported = await exportJWK(publicKey);
-    if (exported.x === undefined) throw new Error('workload key has no x');
     const kid = 'sts-http-bearer-scheme-1';
-    const workloadJwk: TokenJwk = {
-      kty: 'OKP',
-      crv: 'Ed25519',
-      x: exported.x,
-      kid,
-      alg: ACCESS_TOKEN_ALGORITHM,
-      use: 'sig',
-    };
+    const workloadJwk = PublicTokenJwkSchema.parse({ ...exported, kid, alg, use: 'sig' });
     const nowSeconds = Math.floor(Date.now() / 1000);
     const workloadToken = await new SignJWT({
       iss: config.issuer,
@@ -3645,7 +3637,7 @@ describe('secret-crud serve flow', () => {
       jti: 'http-bearer-scheme',
     })
       .setProtectedHeader({
-        alg: ACCESS_TOKEN_ALGORITHM,
+        alg,
         typ: ACCESS_TOKEN_TYPE,
         kid,
       })

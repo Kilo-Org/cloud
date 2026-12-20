@@ -20,7 +20,7 @@ import {
 } from '../env';
 import { signJwksSnapshot } from '../jwks-snapshot';
 import { callWithDeadline, deadlineFailureReason } from '../rpc';
-import type { TokenJwk } from '../tokens/key-ring';
+import { PublicTokenJwkSchema, type TokenJwk } from '../tokens/key-ring';
 import { doCapabilityRefused, mintDoCapability } from './capability-auth';
 import { getTokenKeySetId, getTokenSignerStub, tokenSignerObjectName } from './stubs';
 import type { TokenJwks } from './TokenSignerDO';
@@ -56,16 +56,6 @@ type PersistedJwksSnapshot = z.infer<typeof PersistedJwksSnapshotSchema>;
  * for a while, and each keeps its own document instead of rebuilding on every alternating read.
  */
 const KEPT_LISTS = 2;
-
-/** Exactly the public fields of one published key; a stored key with any other field fails. */
-const PublicTokenJwkSchema = z.strictObject({
-  kty: z.literal('OKP'),
-  crv: z.literal('Ed25519'),
-  x: z.string().min(1),
-  kid: z.string().min(1),
-  alg: z.literal(ACCESS_TOKEN_ALGORITHM),
-  use: z.literal('sig'),
-});
 
 const KeySetDocumentSchema = z.strictObject({
   keys: z.array(PublicTokenJwkSchema).max(TOKEN_SIGNER_SHARDS * 16),

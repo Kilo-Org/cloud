@@ -5246,5 +5246,24 @@
       "notifications": "హెచ్చరికలు|నోటిఫికేషన్లు",
       "privacy": "గోప్యత|విశ్లేషణలు|ట్రాకింగ్"
     }
+  },
+  "codingPlans": {
+    "title": "కోడింగ్ ప్లాన్‌లు",
+    "profileSubtitle": "మీ కోడింగ్ ప్లాన్ సబ్‌స్క్రిప్షన్‌లను వీక్షించండి",
+    "intro": "Kilo క్రెడిట్‌లతో చెల్లించే ప్రొవైడర్ ప్లాన్‌లు.",
+    "emptyTitle": "కోడింగ్ ప్లాన్‌లు లేవు",
+    "emptyDescription": "మీరు సబ్‌స్క్రైబ్ చేసే కోడింగ్ ప్లాన్‌లు ఇక్కడ కనిపిస్తాయి.",
+    "sectionLive": "క్రియాశీల ప్లాన్‌లు",
+    "sectionEnded": "ముగిసిన ప్లాన్‌లు",
+    "statusCanceled": "రద్దు చేయబడింది",
+    "priceMonthly": "నెలకు {{amount}}",
+    "priceForDays": "ప్రతి {{days}} రోజులకు {{amount}}",
+    "billingDateEndedAt": "ముగిసిన తేదీ",
+    "billingDateGraceExpires": "గ్రేస్ ముగుస్తుంది",
+    "billingDateAccessEnds": "యాక్సెస్ ముగుస్తుంది",
+    "billingDateRenewsAt": "పునరుద్ధరణ తేదీ",
+    "attentionPastDue": "{{date}} లోపు చెల్లింపు రికవరీ అవసరం.",
+    "attentionPendingCancellation": "{{date}} వరకు యాక్సెస్ క్రియాశీలంగా ఉంటుంది.",
+    "staleRefresh": "మీ కోడింగ్ ప్లాన్‌లను రిఫ్రెష్ చేయలేకపోయాము."
   }
 }

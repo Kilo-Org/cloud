@@ -5620,5 +5620,24 @@
       "notifications": "rhybuddion|hysbysiadau gwthio",
       "privacy": "dadansoddeg|olrhain"
     }
+  },
+  "codingPlans": {
+    "title": "Cynlluniau Codio",
+    "profileSubtitle": "Gweld eich tanysgrifiadau i Gynlluniau Codio",
+    "intro": "Cynlluniau darparwyr a delir â Chredydau Kilo.",
+    "emptyTitle": "Dim Cynlluniau Codio",
+    "emptyDescription": "Bydd Cynlluniau Codio rydych yn tanysgrifio iddynt yn ymddangos yma.",
+    "sectionLive": "Cynlluniau gweithredol",
+    "sectionEnded": "Cynlluniau sydd wedi dod i ben",
+    "statusCanceled": "Wedi'i ganslo",
+    "priceMonthly": "{{amount}} y mis",
+    "priceForDays": "{{amount}} bob {{days}} diwrnod",
+    "billingDateEndedAt": "Daeth i ben ar",
+    "billingDateGraceExpires": "Daw'r cyfnod gras i ben",
+    "billingDateAccessEnds": "Daw mynediad i ben",
+    "billingDateRenewsAt": "Adnewyddir ar",
+    "attentionPastDue": "Mae angen adfer y taliad cyn {{date}}.",
+    "attentionPendingCancellation": "Bydd mynediad yn parhau'n weithredol hyd at {{date}}.",
+    "staleRefresh": "Ni ellid adnewyddu eich Cynlluniau Codio."
   }
 }

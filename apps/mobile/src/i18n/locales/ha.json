@@ -5244,5 +5244,24 @@
       "notifications": "sanarwa|faɗakarwa",
       "privacy": "nazari|bibiyar bayanai|sirri"
     }
+  },
+  "codingPlans": {
+    "title": "Tsare-tsaren Coding",
+    "profileSubtitle": "Duba rajistocin ku na Tsare-tsaren Coding",
+    "intro": "Tsare-tsaren masu bayarwa da ake biya da Kilo Credits.",
+    "emptyTitle": "Babu Tsare-tsaren Coding",
+    "emptyDescription": "Tsare-tsaren Coding da kuka yi rajista da su za su bayyana a nan.",
+    "sectionLive": "Tsare-tsare masu aiki",
+    "sectionEnded": "Tsare-tsaren da suka ƙare",
+    "statusCanceled": "An soke",
+    "priceMonthly": "{{amount}} a kowane wata",
+    "priceForDays": "{{amount}} kowane {{days}} kwanaki",
+    "billingDateEndedAt": "An ƙare a",
+    "billingDateGraceExpires": "Lokacin jinkiri ya ƙare",
+    "billingDateAccessEnds": "Damar shiga ta ƙare",
+    "billingDateRenewsAt": "Ana sabunta shi a",
+    "attentionPastDue": "Ana buƙatar sake biyan kuɗi kafin {{date}}.",
+    "attentionPendingCancellation": "Damar shiga za ta kasance tana aiki har zuwa {{date}}.",
+    "staleRefresh": "Ba a iya sabunta Tsare-tsaren Coding ɗinku ba."
   }
 }

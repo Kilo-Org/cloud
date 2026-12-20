@@ -5244,5 +5244,24 @@
       "notifications": "সতর্কতা|পুশ বিজ্ঞপ্তি",
       "privacy": "বিশ্লেষণ|ট্র্যাকিং|গোপনীয়তা"
     }
+  },
+  "codingPlans": {
+    "title": "কোডিং প্ল্যান",
+    "profileSubtitle": "আপনার কোডিং প্ল্যান সাবস্ক্রিপশন দেখুন",
+    "intro": "Kilo Credits দিয়ে পরিশোধিত প্রোভাইডার প্ল্যান।",
+    "emptyTitle": "কোনো কোডিং প্ল্যান নেই",
+    "emptyDescription": "আপনি যে কোডিং প্ল্যানে সাবস্ক্রাইব করবেন তা এখানে দেখা যাবে।",
+    "sectionLive": "সক্রিয় প্ল্যান",
+    "sectionEnded": "সমাপ্ত প্ল্যান",
+    "statusCanceled": "বাতিল",
+    "priceMonthly": "প্রতি মাসে {{amount}}",
+    "priceForDays": "প্রতি {{days}} দিনে {{amount}}",
+    "billingDateEndedAt": "সমাপ্ত হয়েছে",
+    "billingDateGraceExpires": "গ্রেসের মেয়াদ শেষ",
+    "billingDateAccessEnds": "অ্যাক্সেস শেষ হবে",
+    "billingDateRenewsAt": "নবায়ন হবে",
+    "attentionPastDue": "{{date}}-এর আগে পেমেন্ট পুনরুদ্ধার প্রয়োজন।",
+    "attentionPendingCancellation": "{{date}} পর্যন্ত অ্যাক্সেস সক্রিয় থাকবে।",
+    "staleRefresh": "আপনার কোডিং প্ল্যান রিফ্রেশ করা যায়নি।"
   }
 }

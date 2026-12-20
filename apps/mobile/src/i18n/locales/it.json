@@ -5338,5 +5338,24 @@
       "notifications": "avvisi|notifiche push",
       "privacy": "analisi|tracciamento"
     }
+  },
+  "codingPlans": {
+    "title": "Piani Coding",
+    "profileSubtitle": "Visualizza i tuoi abbonamenti ai Piani Coding",
+    "intro": "Piani dei provider pagati con Kilo Credits.",
+    "emptyTitle": "Nessun Piano Coding",
+    "emptyDescription": "I Piani Coding a cui ti abboni appariranno qui.",
+    "sectionLive": "Piani attivi",
+    "sectionEnded": "Piani terminati",
+    "statusCanceled": "Annullato",
+    "priceMonthly": "{{amount}} al mese",
+    "priceForDays": "{{amount}} ogni {{days}} giorni",
+    "billingDateEndedAt": "Terminato il",
+    "billingDateGraceExpires": "Scadenza periodo di tolleranza",
+    "billingDateAccessEnds": "Accesso termina",
+    "billingDateRenewsAt": "Rinnovo il",
+    "attentionPastDue": "È necessario ripristinare il pagamento entro il {{date}}.",
+    "attentionPendingCancellation": "L'accesso rimane attivo fino al {{date}}.",
+    "staleRefresh": "Impossibile aggiornare i tuoi Piani Coding."
   }
 }

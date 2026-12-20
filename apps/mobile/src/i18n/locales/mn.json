@@ -5244,5 +5244,24 @@
       "notifications": "мэдэгдэл|сануулга",
       "privacy": "дүн шинжилгээ|мөрдөх|нууцлал"
     }
+  },
+  "codingPlans": {
+    "title": "Кодчилолын төлөвлөгөө",
+    "profileSubtitle": "Кодчилолын төлөвлөгөөний захиалгаа харах",
+    "intro": "Нийлүүлэгчийн төлөвлөгөөг Kilo Credits-ээр төлдөг.",
+    "emptyTitle": "Кодчилолын төлөвлөгөө байхгүй",
+    "emptyDescription": "Таны захиалсан кодчилолын төлөвлөгөө энд харагдана.",
+    "sectionLive": "Идэвхтэй төлөвлөгөө",
+    "sectionEnded": "Дууссан төлөвлөгөө",
+    "statusCanceled": "Цуцалсан",
+    "priceMonthly": "{{amount}} сард",
+    "priceForDays": "{{amount}} {{days}} хоног тутам",
+    "billingDateEndedAt": "Дууссан",
+    "billingDateGraceExpires": "Хөнгөлөлтийн хугацаа дуусна",
+    "billingDateAccessEnds": "Хандалт дуусна",
+    "billingDateRenewsAt": "Дахин сунгагдана",
+    "attentionPastDue": "{{date}}-аас өмнө төлбөрөө нөхөх шаардлагатай.",
+    "attentionPendingCancellation": "Хандалт {{date}} хүртэл идэвхтэй хэвээр байна.",
+    "staleRefresh": "Кодчилолын төлөвлөгөөг шинэчлэх боломжгүй."
   }
 }

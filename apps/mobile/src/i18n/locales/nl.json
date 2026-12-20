@@ -5244,5 +5244,24 @@
       "notifications": "waarschuwingen|pushmeldingen",
       "privacy": "analyse|volgen|gegevens"
     }
+  },
+  "codingPlans": {
+    "title": "Codingplannen",
+    "profileSubtitle": "Bekijk je abonnementen op Codingplannen",
+    "intro": "Providerplannen betaald met Kilo Credits.",
+    "emptyTitle": "Geen Codingplannen",
+    "emptyDescription": "Codingplannen waarop je bent geabonneerd, verschijnen hier.",
+    "sectionLive": "Actieve plannen",
+    "sectionEnded": "Beëindigde plannen",
+    "statusCanceled": "Geannuleerd",
+    "priceMonthly": "{{amount}} per maand",
+    "priceForDays": "{{amount}} elke {{days}} dagen",
+    "billingDateEndedAt": "Beëindigd op",
+    "billingDateGraceExpires": "Respijttermijn verloopt",
+    "billingDateAccessEnds": "Toegang eindigt",
+    "billingDateRenewsAt": "Wordt verlengd op",
+    "attentionPastDue": "Betaling moet vóór {{date}} worden hersteld.",
+    "attentionPendingCancellation": "Toegang blijft actief tot en met {{date}}.",
+    "staleRefresh": "Kon je Codingplannen niet vernieuwen."
   }
 }

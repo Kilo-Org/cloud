@@ -5244,5 +5244,24 @@
       "notifications": "bildirishnomalar|ogohlantirishlar",
       "privacy": "tahlil|kuzatuv"
     }
+  },
+  "codingPlans": {
+    "title": "Kodlash rejalari",
+    "profileSubtitle": "Kodlash rejasi obunalaringizni ko'ring",
+    "intro": "Provayder rejalari Kilo kreditlari bilan to'lanadi.",
+    "emptyTitle": "Kodlash rejalari yo'q",
+    "emptyDescription": "Siz obuna bo'lgan Kodlash rejalari shu yerda ko'rinadi.",
+    "sectionLive": "Faol rejalar",
+    "sectionEnded": "Tugagan rejalar",
+    "statusCanceled": "Bekor qilingan",
+    "priceMonthly": "oyiga {{amount}}",
+    "priceForDays": "har {{days}} kunda {{amount}}",
+    "billingDateEndedAt": "Tugagan sana",
+    "billingDateGraceExpires": "Imtiyoz muddati tugaydi",
+    "billingDateAccessEnds": "Kirish tugaydi",
+    "billingDateRenewsAt": "Yangilanadi",
+    "attentionPastDue": "{{date}} gacha to'lovni tiklash kerak.",
+    "attentionPendingCancellation": "Kirish {{date}} gacha faol bo'lib qoladi.",
+    "staleRefresh": "Kodlash rejalaringizni yangilab bo'lmadi."
   }
 }

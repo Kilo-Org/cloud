@@ -5158,5 +5158,24 @@
       "notifications": "makluman|amaran|pemberitahuan",
       "privacy": "analitik|penjejakan"
     }
+  },
+  "codingPlans": {
+    "title": "Pelan Pengekodan",
+    "profileSubtitle": "Lihat langganan Pelan Pengekodan anda",
+    "intro": "Pelan penyedia dibayar dengan Kredit Kilo.",
+    "emptyTitle": "Tiada Pelan Pengekodan",
+    "emptyDescription": "Pelan Pengekodan yang anda langgan akan dipaparkan di sini.",
+    "sectionLive": "Pelan aktif",
+    "sectionEnded": "Pelan tamat",
+    "statusCanceled": "Dibatalkan",
+    "priceMonthly": "{{amount}} sebulan",
+    "priceForDays": "{{amount}} setiap {{days}} hari",
+    "billingDateEndedAt": "Tamat pada",
+    "billingDateGraceExpires": "Tempoh tangguh tamat",
+    "billingDateAccessEnds": "Akses tamat",
+    "billingDateRenewsAt": "Diperbaharui pada",
+    "attentionPastDue": "Pemulihan pembayaran diperlukan sebelum {{date}}.",
+    "attentionPendingCancellation": "Akses kekal aktif sehingga {{date}}.",
+    "staleRefresh": "Tidak dapat menyegarkan Pelan Pengekodan anda."
   }
 }

@@ -5338,5 +5338,24 @@
       "notifications": "obavijesti|upozorenja",
       "privacy": "analitika|praćenje"
     }
+  },
+  "codingPlans": {
+    "title": "Planovi kodiranja",
+    "profileSubtitle": "Pregledajte svoje pretplate na planove kodiranja",
+    "intro": "Planovi provajdera plaćeni Kilo kreditima.",
+    "emptyTitle": "Nema planova kodiranja",
+    "emptyDescription": "Planovi kodiranja na koje se pretplatite pojavit će se ovdje.",
+    "sectionLive": "Aktivni planovi",
+    "sectionEnded": "Završeni planovi",
+    "statusCanceled": "Otkazano",
+    "priceMonthly": "{{amount}} mjesečno",
+    "priceForDays": "{{amount}} svakih {{days}} dana",
+    "billingDateEndedAt": "Završeno",
+    "billingDateGraceExpires": "Grejs period ističe",
+    "billingDateAccessEnds": "Pristup prestaje",
+    "billingDateRenewsAt": "Obnavlja se",
+    "attentionPastDue": "Potrebno je izmirenje uplate prije {{date}}.",
+    "attentionPendingCancellation": "Pristup ostaje aktivan do {{date}}.",
+    "staleRefresh": "Nije moguće osvježiti vaše planove kodiranja."
   }
 }

@@ -5244,5 +5244,24 @@
       "notifications": "alertak|jakinarazpenak|abisuak",
       "privacy": "estatistikak|jarraipena|pribatutasuna"
     }
+  },
+  "codingPlans": {
+    "title": "Kodeketa-planak",
+    "profileSubtitle": "Ikusi zure Kodeketa-planetako harpidetzak",
+    "intro": "Kilo Kreditoekin ordaintzen diren hornitzaileen planak.",
+    "emptyTitle": "Ez dago Kodeketa-planik",
+    "emptyDescription": "Harpidetzen zaren Kodeketa-planak hemen agertuko dira.",
+    "sectionLive": "Plan aktiboak",
+    "sectionEnded": "Amaitutako planak",
+    "statusCanceled": "Ezeztatuta",
+    "priceMonthly": "{{amount}} hilabetean",
+    "priceForDays": "{{amount}} {{days}} egunetik behin",
+    "billingDateEndedAt": "Amaitze-data",
+    "billingDateGraceExpires": "Grazia amaitzen da",
+    "billingDateAccessEnds": "Sarbidea amaitzen da",
+    "billingDateRenewsAt": "Berritzen da",
+    "attentionPastDue": "Ordainketa berreskuratu behar da {{date}} baino lehen.",
+    "attentionPendingCancellation": "Sarbidea aktibo mantenduko da {{date}} arte.",
+    "staleRefresh": "Ezin izan dira zure Kodeketa-planak freskatu."
   }
 }

@@ -5432,5 +5432,24 @@
       "notifications": "alertas|avisos|notificações",
       "privacy": "análise de dados|rastreamento|privacidade"
     }
+  },
+  "codingPlans": {
+    "title": "Planos de Programação",
+    "profileSubtitle": "Ver suas assinaturas de Planos de Programação",
+    "intro": "Planos de provedores pagos com Kilo Credits.",
+    "emptyTitle": "Nenhum Plano de Programação",
+    "emptyDescription": "Os Planos de Programação que você assinar aparecerão aqui.",
+    "sectionLive": "Planos ativos",
+    "sectionEnded": "Planos encerrados",
+    "statusCanceled": "Cancelado",
+    "priceMonthly": "{{amount}} por mês",
+    "priceForDays": "{{amount}} a cada {{days}} dias",
+    "billingDateEndedAt": "Encerrado em",
+    "billingDateGraceExpires": "Carência expira",
+    "billingDateAccessEnds": "Acesso termina",
+    "billingDateRenewsAt": "Renova em",
+    "attentionPastDue": "É necessário regularizar o pagamento antes de {{date}}.",
+    "attentionPendingCancellation": "O acesso permanece ativo até {{date}}.",
+    "staleRefresh": "Não foi possível atualizar seus Planos de Programação."
   }
 }

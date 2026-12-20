@@ -5244,5 +5244,24 @@
       "notifications": "ಎಚ್ಚರಿಕೆಗಳು|ಅಧಿಸೂಚನೆಗಳು",
       "privacy": "ಗೌಪ್ಯತೆ|ವಿಶ್ಲೇಷಣೆ|ಚಟುವಟಿಕೆಗಳ ನಿಗಾ"
     }
+  },
+  "codingPlans": {
+    "title": "ಕೋಡಿಂಗ್ ಯೋಜನೆಗಳು",
+    "profileSubtitle": "ನಿಮ್ಮ ಕೋಡಿಂಗ್ ಯೋಜನೆ ಚಂದಾದಾರಿಕೆಗಳನ್ನು ವೀಕ್ಷಿಸಿ",
+    "intro": "ಕಿಲೋ ಕ್ರೆಡಿಟ್‌ಗಳಿಂದ ಪಾವತಿಸಲಾದ ಪ್ರೊವೈಡರ್ ಯೋಜನೆಗಳು.",
+    "emptyTitle": "ಕೋಡಿಂಗ್ ಯೋಜನೆಗಳಿಲ್ಲ",
+    "emptyDescription": "ನೀವು ಚಂದಾದಾರರಾಗಿರುವ ಕೋಡಿಂಗ್ ಯೋಜನೆಗಳು ಇಲ್ಲಿ ಕಾಣಿಸಿಕೊಳ್ಳುತ್ತವೆ.",
+    "sectionLive": "ಸಕ್ರಿಯ ಯೋಜನೆಗಳು",
+    "sectionEnded": "ಅಂತ್ಯಗೊಂಡ ಯೋಜನೆಗಳು",
+    "statusCanceled": "ರದ್ದುಗೊಳಿಸಲಾಗಿದೆ",
+    "priceMonthly": "ತಿಂಗಳಿಗೆ {{amount}}",
+    "priceForDays": "ಪ್ರತಿ {{days}} ದಿನಗಳಿಗೆ {{amount}}",
+    "billingDateEndedAt": "ಅಂತ್ಯಗೊಂಡಿದ್ದು",
+    "billingDateGraceExpires": "ಗ್ರೇಸ್ ಅವಧಿ ಮುಗಿಯುತ್ತದೆ",
+    "billingDateAccessEnds": "ಪ್ರವೇಶ ಕೊನೆಗೊಳ್ಳುತ್ತದೆ",
+    "billingDateRenewsAt": "ನವೀಕರಣವಾಗುತ್ತದೆ",
+    "attentionPastDue": "{{date}} ಮೊದಲು ಪಾವತಿ ಮರುಪಡೆಯುವಿಕೆ ಅಗತ್ಯವಿದೆ.",
+    "attentionPendingCancellation": "{{date}} ವರೆಗೆ ಪ್ರವೇಶ ಸಕ್ರಿಯವಾಗಿರುತ್ತದೆ.",
+    "staleRefresh": "ನಿಮ್ಮ ಕೋಡಿಂಗ್ ಯೋಜನೆಗಳನ್ನು ರಿಫ್ರೆಶ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ."
   }
 }

@@ -5244,5 +5244,24 @@
       "notifications": "avisos|alertas|notificacións",
       "privacy": "analítica|seguimento"
     }
+  },
+  "codingPlans": {
+    "title": "Plans de programación",
+    "profileSubtitle": "Ver as túas subscricións aos plans de programación",
+    "intro": "Plans de provedores pagados con Kilo Credits.",
+    "emptyTitle": "Non hai plans de programación",
+    "emptyDescription": "Os plans de programación aos que te subscribas aparecerán aquí.",
+    "sectionLive": "Plans activos",
+    "sectionEnded": "Plans finalizados",
+    "statusCanceled": "Cancelado",
+    "priceMonthly": "{{amount}} ao mes",
+    "priceForDays": "{{amount}} cada {{days}} días",
+    "billingDateEndedAt": "Finalizado o",
+    "billingDateGraceExpires": "Expira o período de graza",
+    "billingDateAccessEnds": "O acceso remata",
+    "billingDateRenewsAt": "Renóvase o",
+    "attentionPastDue": "Cómpre recuperar o pagamento antes de {{date}}.",
+    "attentionPendingCancellation": "O acceso permanece activo ata {{date}}.",
+    "staleRefresh": "Non se puideron actualizar os teus plans de programación."
   }
 }

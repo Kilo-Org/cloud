@@ -5244,5 +5244,24 @@
       "notifications": "notifikationer|advarsler|pushbeskeder",
       "privacy": "analyse|sporing"
     }
+  },
+  "codingPlans": {
+    "title": "Kodeplaner",
+    "profileSubtitle": "Se dine abonnementer på kodeplaner",
+    "intro": "Udbyderplaner betalt med Kilo Credits.",
+    "emptyTitle": "Ingen kodeplaner",
+    "emptyDescription": "Kodeplaner, du abonnerer på, vises her.",
+    "sectionLive": "Aktive planer",
+    "sectionEnded": "Afsluttede planer",
+    "statusCanceled": "Annulleret",
+    "priceMonthly": "{{amount}} om måneden",
+    "priceForDays": "{{amount}} hver {{days}} dage",
+    "billingDateEndedAt": "Afsluttet den",
+    "billingDateGraceExpires": "Fristen udløber",
+    "billingDateAccessEnds": "Adgangen slutter",
+    "billingDateRenewsAt": "Fornyes den",
+    "attentionPastDue": "Betaling skal genoprettes før {{date}}.",
+    "attentionPendingCancellation": "Adgangen er fortsat aktiv indtil {{date}}.",
+    "staleRefresh": "Kunne ikke opdatere dine kodeplaner."
   }
 }

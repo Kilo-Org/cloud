@@ -5244,5 +5244,24 @@
       "notifications": "izexwayiso|izaziso",
       "privacy": "ukuhlaziya|ukulandelela"
     }
+  },
+  "codingPlans": {
+    "title": "Izinhlelo zokubhala amakhodi",
+    "profileSubtitle": "Buka izibhaliso zakho zezinhlelo zokubhala amakhodi",
+    "intro": "Izinhlelo zomhlinzeki ezikhokhwa ngama-Kilo Credits.",
+    "emptyTitle": "Azikho izinhlelo zokubhala amakhodi",
+    "emptyDescription": "Izinhlelo zokubhala amakhodi ozibhaliselayo zizovela lapha.",
+    "sectionLive": "Izinhlelo ezisebenzayo",
+    "sectionEnded": "Izinhlelo eziphelile",
+    "statusCanceled": "Kukhanseliwe",
+    "priceMonthly": "{{amount}} ngenyanga",
+    "priceForDays": "{{amount}} njalo ezinsukwini ezingu-{{days}}",
+    "billingDateEndedAt": "Kuphele ngo",
+    "billingDateGraceExpires": "Isikhathi somusa siphela",
+    "billingDateAccessEnds": "Ukufinyelela kuphela",
+    "billingDateRenewsAt": "Kuvuselelwa ngo",
+    "attentionPastDue": "Kudingeka ukubuyiselwa kwenkokhelo ngaphambi kwe-{{date}}.",
+    "attentionPendingCancellation": "Ukufinyelela kuhlala kusebenza kuze kube {{date}}.",
+    "staleRefresh": "Asikwazanga ukuvuselela izinhlelo zakho zokubhala amakhodi."
   }
 }

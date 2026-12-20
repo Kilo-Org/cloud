@@ -5157,5 +5157,24 @@
       "notifications": "ការជូនដំណឹង|ការដាស់តឿន",
       "privacy": "ការវិភាគ|ការតាមដាន"
     }
+  },
+  "codingPlans": {
+    "title": "គម្រោងសរសេរកូដ",
+    "profileSubtitle": "មើលការជាវគម្រោងសរសេរកូដរបស់អ្នក",
+    "intro": "គម្រោងរបស់អ្នកផ្តល់សេវាដែលបង់ដោយ Kilo Credits។",
+    "emptyTitle": "គ្មានគម្រោងសរសេរកូដ",
+    "emptyDescription": "គម្រោងសរសេរកូដដែលអ្នកជាវនឹងបង្ហាញនៅទីនេះ។",
+    "sectionLive": "គម្រោងសកម្ម",
+    "sectionEnded": "គម្រោងដែលបានបញ្ចប់",
+    "statusCanceled": "បានបោះបង់",
+    "priceMonthly": "{{amount}} ក្នុងមួយខែ",
+    "priceForDays": "{{amount}} រៀងរាល់ {{days}} ថ្ងៃ",
+    "billingDateEndedAt": "បានបញ្ចប់នៅ",
+    "billingDateGraceExpires": "រយៈពេលអនុគ្រោះផុតកំណត់",
+    "billingDateAccessEnds": "ការចូលប្រើបញ្ចប់",
+    "billingDateRenewsAt": "បន្តជាវនៅ",
+    "attentionPastDue": "ត្រូវការទូទាត់ប្រាក់ឡើងវិញមុន {{date}}។",
+    "attentionPendingCancellation": "ការចូលប្រើនៅតែសកម្មរហូតដល់ {{date}}។",
+    "staleRefresh": "មិនអាចផ្ទុកឡើងវិញគម្រោងសរសេរកូដរបស់អ្នកបានទេ។"
   }
 }

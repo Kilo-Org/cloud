@@ -90,6 +90,11 @@ export function auditInsertRow(eventId: string, input: AuditWrite, time: string)
   };
 }
 
+/** Builds one audit event's JSON envelope for inserts batched inside another statement's CTE. */
+export function auditEventJson(eventId: string, input: AuditWrite, time: string): string {
+  return auditInsertRow(eventId, input, time).event;
+}
+
 const AUDIT_INSERT_PREFIX = sql`INSERT INTO ${auditEvents} (event_id, event_type, account_id, event) VALUES `;
 const FIRST_ROW_OPEN = new StringChunk(['(']);
 const NEXT_ROW_OPEN = new StringChunk([', (']);

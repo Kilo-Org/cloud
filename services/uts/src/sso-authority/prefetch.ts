@@ -393,10 +393,26 @@ export async function thirdPartyBindingByToken(
       };
 }
 
-/** The account and organization a sandbox grant binds. */
-export async function sandboxGrantBinding(db: UtsDb, grantId: string): Promise<OrgBinding | null> {
+/** The account, organization and terminal state a sandbox grant binds before its transaction. */
+export type SandboxGrantBinding = OrgBinding & {
+  status: 'active' | 'ended';
+  expired: boolean;
+  allowedScopes: string[];
+};
+
+/** The account, organization and terminal state a sandbox grant binds. */
+export async function sandboxGrantBinding(
+  db: UtsDb,
+  grantId: string
+): Promise<SandboxGrantBinding | null> {
   const [row] = await db
-    .select({ accountId: sandboxGrants.accountId, orgId: sandboxGrants.orgId })
+    .select({
+      accountId: sandboxGrants.accountId,
+      orgId: sandboxGrants.orgId,
+      status: sandboxGrants.status,
+      expired: sql<boolean>`${sandboxGrants.expiresAt} <= clock_timestamp()`,
+      allowedScopes: sandboxGrants.allowedScopes,
+    })
     .from(sandboxGrants)
     .where(eq(sandboxGrants.id, grantId));
   return row ?? null;

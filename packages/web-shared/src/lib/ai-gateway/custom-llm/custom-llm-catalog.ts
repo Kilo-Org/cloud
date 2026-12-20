@@ -2,6 +2,11 @@ import 'server-only';
 import { custom_llm2, type CustomLlm2 } from '@kilocode/db/schema';
 import { CustomLlmDefinitionSchema, type CustomLlmDefinition } from '@kilocode/db/schema-types';
 import { claimReportWindow } from '@kilocode/web-shared/lib/ai-gateway/report-window';
+import {
+  createCachedFetch,
+  readCachedWithSource,
+  type CachedFetchGetter,
+} from '@kilocode/web-shared/lib/cached-fetch';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { captureException } from '@sentry/nextjs';
 
@@ -132,55 +137,39 @@ type CustomLlmCatalog = CustomLlmMaps & {
   available: boolean;
 };
 
-const UNAVAILABLE_CATALOG: CustomLlmCatalog = {
+const EMPTY_CATALOG: CustomLlmMaps = {
   byId: new Map(),
   partnersById: new Map(),
-  available: false,
 };
 
-let cache: (CustomLlmMaps & { at: number }) | null = null;
-let inFlight: Promise<CustomLlmMaps> | null = null;
-let lastFailureAt: number | null = null;
-
 async function loadCustomLlmsById(): Promise<CustomLlmMaps> {
-  try {
-    const byId = new Map<string, CustomLlm>();
-    const partnersById = new Map<string, PartnerCustomLlm>();
-    for (const customLlm of await readAllCustomLlmRows()) {
-      const key = customLlm.public_id.toLowerCase();
-      if (isPartnerCustomLlm(customLlm)) partnersById.set(key, customLlm);
-      else byId.set(key, customLlm);
-    }
-    cache = { byId, partnersById, at: Date.now() };
-    lastFailureAt = null;
-    return { byId, partnersById };
-  } catch (error) {
-    lastFailureAt = Date.now();
-    console.error('Failed to load custom LLMs', error);
-    captureException(error, { tags: { source: 'custom_llm_catalog' } });
-    throw error;
+  const byId = new Map<string, CustomLlm>();
+  const partnersById = new Map<string, PartnerCustomLlm>();
+  for (const customLlm of await readAllCustomLlmRows()) {
+    const key = customLlm.public_id.toLowerCase();
+    if (isPartnerCustomLlm(customLlm)) partnersById.set(key, customLlm);
+    else byId.set(key, customLlm);
   }
+  return { byId, partnersById };
 }
+
+function createCustomLlmCatalogCache(): CachedFetchGetter<CustomLlmMaps> {
+  return createCachedFetch<CustomLlmMaps>(loadCustomLlmsById, CACHE_TTL_MS, EMPTY_CATALOG, {
+    name: 'customLlmCatalog',
+    failureBackoffMs: FAILURE_RETRY_MS,
+    onRefreshFailure: ({ error }) => {
+      console.error('Failed to load custom LLMs', error);
+      captureException(error, { tags: { source: 'custom_llm_catalog' } });
+    },
+  });
+}
+
+let cachedCustomLlmCatalog = createCustomLlmCatalogCache();
 
 /** A failed refresh serves the previous value; with nothing cached the catalog is unavailable. */
 async function getCustomLlmCatalog(): Promise<CustomLlmCatalog> {
-  if (cache && Date.now() - cache.at < CACHE_TTL_MS) {
-    return { ...cache, available: true };
-  }
-  if (lastFailureAt !== null && Date.now() - lastFailureAt < FAILURE_RETRY_MS) {
-    return cache ? { ...cache, available: true } : UNAVAILABLE_CATALOG;
-  }
-  if (!inFlight) {
-    const load = loadCustomLlmsById().finally(() => {
-      if (inFlight === load) inFlight = null;
-    });
-    inFlight = load;
-  }
-  try {
-    return { ...(await inFlight), available: true };
-  } catch {
-    return cache ? { ...cache, available: true } : UNAVAILABLE_CATALOG;
-  }
+  const { value, coldDefault } = await readCachedWithSource(cachedCustomLlmCatalog);
+  return { ...value, available: !coldDefault };
 }
 
 /**
@@ -210,9 +199,7 @@ export async function requireCustomLlmsById(): Promise<ReadonlyMap<string, Custo
 
 /** Tests insert rows directly; production relies on `CACHE_TTL_MS` expiry. */
 export function resetCustomLlmCacheForTest() {
-  cache = null;
-  inFlight = null;
-  lastFailureAt = null;
+  cachedCustomLlmCatalog = createCustomLlmCatalogCache();
 }
 
 /** A custom LLM for the id, or null when there is none or the catalog is unavailable. */

@@ -7,7 +7,7 @@ import {
   kilocode_users,
   organization_memberships,
 } from '@kilocode/db/schema';
-import { and, asc, eq, inArray, isNull, lte, not, like, or, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, not, like, or, sql } from 'drizzle-orm';
 import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { z } from 'zod';
 import type { QueueOwner, SecurityAgentConfig, SecurityFindingAnalysis } from '../types.js';
@@ -129,58 +129,111 @@ export async function getSecurityAgentConfigForOwner(
   return parseSecurityConfig(rows[0]?.config);
 }
 
-export async function discoverDueOwners(db: WorkerDb, limit: number): Promise<QueueOwner[]> {
-  const rows = await db
-    .selectDistinct({
-      owned_by_organization_id: security_analysis_queue.owned_by_organization_id,
-      owned_by_user_id: security_analysis_queue.owned_by_user_id,
-    })
-    .from(security_analysis_queue)
-    .leftJoin(
-      security_analysis_owner_state,
-      or(
-        and(
-          sql`${security_analysis_queue.owned_by_organization_id} IS NOT NULL`,
-          eq(
-            security_analysis_queue.owned_by_organization_id,
-            security_analysis_owner_state.owned_by_organization_id
-          )
-        ),
-        and(
-          sql`${security_analysis_queue.owned_by_user_id} IS NOT NULL`,
-          eq(
-            security_analysis_queue.owned_by_user_id,
-            security_analysis_owner_state.owned_by_user_id
-          )
-        )
-      )
-    )
-    .where(
-      and(
-        eq(security_analysis_queue.queue_status, 'queued'),
-        lte(
-          sql`coalesce(${security_analysis_queue.next_retry_at}, '-infinity'::timestamptz)`,
-          sql`now()`
-        ),
-        or(
-          isNull(security_analysis_owner_state.blocked_until),
-          lte(security_analysis_owner_state.blocked_until, sql`now()`)
-        )
-      )
-    )
-    .orderBy(
-      asc(security_analysis_queue.owned_by_organization_id),
-      asc(security_analysis_queue.owned_by_user_id)
-    )
-    .limit(limit);
+type DueOwnerRow = { owner_id: string };
 
-  const owners: QueueOwner[] = [];
-  for (const row of rows) {
-    if (row.owned_by_organization_id) {
-      owners.push({ type: 'org', id: row.owned_by_organization_id });
-    } else if (row.owned_by_user_id) {
-      owners.push({ type: 'user', id: row.owned_by_user_id });
-    }
+export async function discoverDueOwners(db: WorkerDb, limit: number): Promise<QueueOwner[]> {
+  if (limit <= 0) return [];
+
+  const orgRows = await db.execute<DueOwnerRow>(sql`
+    WITH RECURSIVE due_org_owners AS (
+      (
+        SELECT q.owned_by_organization_id AS owner_id, 1 AS depth
+        FROM security_analysis_queue AS q
+        WHERE q.queue_status = 'queued'
+          AND q.owned_by_organization_id IS NOT NULL
+          AND coalesce(q.next_retry_at, '-infinity'::timestamptz) <= now()
+          AND NOT EXISTS (
+            SELECT 1
+            FROM security_analysis_owner_state AS s
+            WHERE s.owned_by_organization_id = q.owned_by_organization_id
+              AND s.blocked_until > now()
+          )
+        ORDER BY q.owned_by_organization_id ASC,
+          coalesce(q.next_retry_at, '-infinity'::timestamptz) ASC
+        LIMIT 1
+      )
+      UNION ALL
+      SELECT next_owner.owner_id, current_owner.depth + 1
+      FROM due_org_owners AS current_owner
+      CROSS JOIN LATERAL (
+        SELECT q.owned_by_organization_id AS owner_id
+        FROM security_analysis_queue AS q
+        WHERE q.queue_status = 'queued'
+          AND q.owned_by_organization_id > current_owner.owner_id
+          AND coalesce(q.next_retry_at, '-infinity'::timestamptz) <= now()
+          AND NOT EXISTS (
+            SELECT 1
+            FROM security_analysis_owner_state AS s
+            WHERE s.owned_by_organization_id = q.owned_by_organization_id
+              AND s.blocked_until > now()
+          )
+        ORDER BY q.owned_by_organization_id ASC,
+          coalesce(q.next_retry_at, '-infinity'::timestamptz) ASC
+        LIMIT 1
+      ) AS next_owner
+      WHERE current_owner.depth < ${limit}
+    )
+    SELECT owner_id::text AS owner_id
+    FROM due_org_owners
+    ORDER BY due_org_owners.owner_id ASC
+    LIMIT ${limit}
+  `);
+
+  const owners: QueueOwner[] = orgRows.rows.map(row => ({
+    type: 'org',
+    id: row.owner_id,
+  }));
+
+  const remaining = limit - owners.length;
+  if (remaining <= 0) return owners;
+
+  const userRows = await db.execute<DueOwnerRow>(sql`
+    WITH RECURSIVE due_user_owners AS (
+      (
+        SELECT q.owned_by_user_id AS owner_id, 1 AS depth
+        FROM security_analysis_queue AS q
+        WHERE q.queue_status = 'queued'
+          AND q.owned_by_user_id IS NOT NULL
+          AND coalesce(q.next_retry_at, '-infinity'::timestamptz) <= now()
+          AND NOT EXISTS (
+            SELECT 1
+            FROM security_analysis_owner_state AS s
+            WHERE s.owned_by_user_id = q.owned_by_user_id
+              AND s.blocked_until > now()
+          )
+        ORDER BY q.owned_by_user_id ASC,
+          coalesce(q.next_retry_at, '-infinity'::timestamptz) ASC
+        LIMIT 1
+      )
+      UNION ALL
+      SELECT next_owner.owner_id, current_owner.depth + 1
+      FROM due_user_owners AS current_owner
+      CROSS JOIN LATERAL (
+        SELECT q.owned_by_user_id AS owner_id
+        FROM security_analysis_queue AS q
+        WHERE q.queue_status = 'queued'
+          AND q.owned_by_user_id > current_owner.owner_id
+          AND coalesce(q.next_retry_at, '-infinity'::timestamptz) <= now()
+          AND NOT EXISTS (
+            SELECT 1
+            FROM security_analysis_owner_state AS s
+            WHERE s.owned_by_user_id = q.owned_by_user_id
+              AND s.blocked_until > now()
+          )
+        ORDER BY q.owned_by_user_id ASC,
+          coalesce(q.next_retry_at, '-infinity'::timestamptz) ASC
+        LIMIT 1
+      ) AS next_owner
+      WHERE current_owner.depth < ${remaining}
+    )
+    SELECT owner_id
+    FROM due_user_owners
+    ORDER BY due_user_owners.owner_id ASC
+    LIMIT ${remaining}
+  `);
+
+  for (const row of userRows.rows) {
+    owners.push({ type: 'user', id: row.owner_id });
   }
   return owners;
 }

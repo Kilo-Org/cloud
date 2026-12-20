@@ -1,9 +1,86 @@
 import type { ByokOnlyProvidersConfig } from '@kilocode/db/schema-types';
-import { remainingOnlyProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
-import { resolveByokOnlyProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
 import { getByokOnlyProvidersConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config';
 import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
-import { withoutVirtualProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
+import { VIRTUAL_PROVIDER } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
+import { normalizeInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
+
+/** A BYOK-only rule compiled once per request for synchronous model/provider evaluation. */
+export type CompiledByokOnlyRule = {
+  includes: readonly string[];
+  excludes: readonly string[] | undefined;
+  providers: ReadonlySet<string>;
+};
+
+/** The compiled rules for both caller kinds: all rules, and those included for enterprises. */
+export type CompiledByokOnlyRules = {
+  all: readonly CompiledByokOnlyRule[];
+  nonTrialEnterprise: readonly CompiledByokOnlyRule[];
+};
+
+/** Compiles the configured rules once so every model in a request reuses the same sets. */
+export function compileByokOnlyRules(config: ByokOnlyProvidersConfig): CompiledByokOnlyRules {
+  const all: CompiledByokOnlyRule[] = [];
+  const nonTrialEnterprise: CompiledByokOnlyRule[] = [];
+  for (const rule of config.rules) {
+    const compiled: CompiledByokOnlyRule = {
+      includes: rule.includes,
+      excludes: rule.excludes,
+      providers: new Set(rule.providers.map(provider => normalizeInferenceProviderId(provider))),
+    };
+    all.push(compiled);
+    if (rule.includePaidEnterprise) nonTrialEnterprise.push(compiled);
+  }
+  return { all, nonTrialEnterprise };
+}
+
+/** Whether the routes include at least one provider a BYOK-only rule can apply to. */
+export function hasNonVirtualProvider(
+  eligibleProviderRoutes: Iterable<string> | undefined
+): boolean {
+  if (!eligibleProviderRoutes) return false;
+  for (const provider of eligibleProviderRoutes) {
+    if (provider !== VIRTUAL_PROVIDER.slug) return true;
+  }
+  return false;
+}
+
+function matchesModel(rule: CompiledByokOnlyRule, modelId: string): boolean {
+  return (
+    rule.includes.some(substring => modelId.includes(substring)) &&
+    !rule.excludes?.some(substring => modelId.includes(substring))
+  );
+}
+
+function isProviderCovered(
+  rules: readonly CompiledByokOnlyRule[],
+  modelId: string,
+  provider: string
+): boolean {
+  const normalizedProviderId = normalizeInferenceProviderId(provider);
+  for (const rule of rules) {
+    if (rule.providers.has(normalizedProviderId) && matchesModel(rule, modelId)) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether compiled BYOK-only rules block every known eligible provider. Synchronous and
+ * allocation-free per model so a whole catalog can be evaluated in one tick.
+ */
+export function isExhaustedByByokOnlyRules(
+  rules: readonly CompiledByokOnlyRule[],
+  modelId: string,
+  eligibleProviderRoutes: Iterable<string> | undefined
+): boolean {
+  if (!eligibleProviderRoutes) return false;
+  let hasNonVirtual = false;
+  for (const provider of eligibleProviderRoutes) {
+    if (provider === VIRTUAL_PROVIDER.slug) continue;
+    hasNonVirtual = true;
+    if (!isProviderCovered(rules, modelId, provider)) return false;
+  }
+  return hasNonVirtual;
+}
 
 /**
  * Whether BYOK-only rules block every known eligible provider. Catalog and Auto checks deliberately
@@ -15,28 +92,30 @@ export function kiloRoutesExhaustedFor(
 ) {
   let config: Promise<ByokOnlyProvidersConfig> | undefined;
   let reportedConfig: ByokOnlyProvidersConfig | undefined;
+  let compiled: CompiledByokOnlyRules | undefined;
   return async (
     modelId: string,
     eligibleProviderRoutes: Iterable<string> | undefined
   ): Promise<boolean> => {
     if (!eligibleProviderRoutes) return false;
-    const only = withoutVirtualProvider([...eligibleProviderRoutes]);
-    if (only.length === 0) return false;
+    const routes =
+      Array.isArray(eligibleProviderRoutes) || eligibleProviderRoutes instanceof Set
+        ? eligibleProviderRoutes
+        : Array.from(eligibleProviderRoutes);
+    if (!hasNonVirtualProvider(routes)) return false;
     const byokOnlyProvidersConfig = await (config ??= getByokOnlyProvidersConfig());
     if (onConfigLoaded && reportedConfig !== byokOnlyProvidersConfig) {
       reportedConfig = byokOnlyProvidersConfig;
       onConfigLoaded(byokOnlyProvidersConfig);
     }
-    const exhaustedBy = (nonTrialEnterprise: boolean) =>
-      remainingOnlyProviders(
-        only,
-        resolveByokOnlyProviders(byokOnlyProvidersConfig, modelId, nonTrialEnterprise)
-      )?.length === 0;
-    if (!exhaustedBy(false)) return false;
+    const rules = (compiled ??= compileByokOnlyRules(byokOnlyProvidersConfig));
+    if (!isExhaustedByByokOnlyRules(rules.all, modelId, routes)) return false;
     // A custom LLM routes to its own upstream, which the rules do not cover.
     if (await isCustomLlm(modelId)) return false;
     // A non-trial enterprise is subject to the fewest rules.
-    if (exhaustedBy(true)) return true;
+    if (isExhaustedByByokOnlyRules(rules.nonTrialEnterprise, modelId, routes)) {
+      return true;
+    }
     return !(await isNonTrialEnterprise());
   };
 }

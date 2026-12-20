@@ -1,57 +1,71 @@
-'use client';
+import { Suspense } from 'react';
+import * as Sentry from '@sentry/nextjs';
+import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
+import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
+import { TRPCError } from '@trpc/server';
+import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
+import { rootRouter } from '@/routers/root-router';
+import { PersonalBYOKPageClient } from './PersonalBYOKPageClient';
 
-import { useState } from 'react';
-import { PageLayout } from '@/components/PageLayout';
-import { BYOKKeysManager } from '@/components/organizations/byok/BYOKKeysManager';
-import { OpenAiChatGptCard } from '@/components/organizations/byok/OpenAiChatGptCard';
-import { ClaudeBillingCard } from '@/components/organizations/byok/ClaudeBillingCard';
-import { ByokKiloCreditsFallbackCard } from '@/components/organizations/byok/ByokKiloCreditsFallbackCard';
-import { ByokPropagationNote } from '@/components/organizations/byok/ByokPropagationNote';
-import type { SignInMethodChallenge } from '@/components/profile/SignInMethodCodeDialog';
+/** A slow backend must not hold the page; the client loads what the server did not. */
+const BYOK_PAGE_PREFETCH_TIMEOUT_MS = 1500;
 
-export default function PersonalBYOKPage() {
-  const [codeChallenge, setCodeChallenge] = useState<SignInMethodChallenge | null>(null);
+function reportPrefetchError(error: unknown) {
+  // Auth refusals are expected for signed-out requests; the client handles its
+  // own sign-in redirect.
+  if (error instanceof TRPCError && (error.code === 'UNAUTHORIZED' || error.code === 'FORBIDDEN')) {
+    return;
+  }
+  Sentry.captureException(error);
+}
+
+export default async function PersonalBYOKPage() {
+  await getUserFromAuthOrRedirect();
+
+  // Seed the keys, connections, and fallback queries so the loaded page paints
+  // on first render instead of flashing loading skeletons. A failed or slow
+  // prefetch is non-fatal: the client queries still fetch and retry.
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const deadlineAt = Date.now() + BYOK_PAGE_PREFETCH_TIMEOUT_MS;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const prefetch = (async () => {
+      const ctx = await createTRPCContext();
+      if (Date.now() >= deadlineAt) return;
+      const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
+      const personalInput = {};
+      const scopedInput = { organizationId: undefined };
+      const results = await Promise.allSettled([
+        queryClient.query(trpc.byok.list.queryOptions(personalInput)),
+        queryClient.query(trpc.byok.listSupportedModels.queryOptions()),
+        queryClient.query(trpc.byok.listCatalogModeSupportedModels.queryOptions()),
+        queryClient.query(trpc.byok.privateProvidersEnabled.queryOptions(personalInput)),
+        queryClient.query(trpc.openAiChatGpt.status.queryOptions(personalInput)),
+        queryClient.query(trpc.claudeBilling.status.queryOptions(scopedInput)),
+        queryClient.query(trpc.byok.getKiloCreditsFallback.queryOptions(scopedInput)),
+      ]);
+      for (const result of results) {
+        if (result.status === 'rejected') reportPrefetchError(result.reason);
+      }
+    })();
+    await Promise.race([
+      prefetch,
+      new Promise(resolve => {
+        timeout = setTimeout(resolve, BYOK_PAGE_PREFETCH_TIMEOUT_MS);
+      }),
+    ]);
+  } catch (error) {
+    reportPrefetchError(error);
+  } finally {
+    clearTimeout(timeout);
+  }
 
   return (
-    <PageLayout title="Bring Your Own Key">
-      <div className="mx-auto flex w-full max-w-4xl flex-col gap-8">
-        <header className="space-y-2">
-          <h1 className="type-title">Bring Your Own Key</h1>
-          <p className="type-body text-muted-foreground max-w-prose">
-            Add provider API keys billed directly by each provider, or use your own ChatGPT or
-            Claude subscription for eligible requests.
-          </p>
-          <ByokPropagationNote />
-        </header>
-
-        <BYOKKeysManager />
-
-        <section className="@container space-y-3">
-          <header className="space-y-1">
-            <h2 className="type-heading">Direct connections</h2>
-            <p className="type-body text-muted-foreground">
-              Use a ChatGPT or Claude subscription you already pay for instead of an API key.
-            </p>
-          </header>
-          <div className="grid gap-4 *:only:col-span-full @3xl:grid-cols-2">
-            <OpenAiChatGptCard
-              codeChallenge={codeChallenge}
-              onCodeChallengeChange={setCodeChallenge}
-            />
-            <ClaudeBillingCard />
-          </div>
-        </section>
-
-        <section className="space-y-3">
-          <header className="space-y-1">
-            <h2 className="type-heading">Fallback behavior</h2>
-            <p className="type-body text-muted-foreground">
-              Choose what happens when your keys and connections cannot serve a request.
-            </p>
-          </header>
-          <ByokKiloCreditsFallbackCard />
-        </section>
-      </div>
-    </PageLayout>
+    <HydrationBoundary state={dehydrate(queryClient)}>
+      <Suspense>
+        <PersonalBYOKPageClient />
+      </Suspense>
+    </HydrationBoundary>
   );
 }

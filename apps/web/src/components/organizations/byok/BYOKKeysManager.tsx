@@ -54,6 +54,7 @@ import {
 import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/provider-id';
 import { getCodingPlanManagedKeyLabel } from '@/components/subscriptions/coding-plans/coding-plan-provider';
 import { BYOKRoutingPreview } from '@/components/organizations/byok/BYOKRoutingPreview';
+import { formatByokDate } from '@/lib/byok/format-date';
 import {
   ADD_BYOK_PROVIDERS,
   BYOK_PROVIDERS,
@@ -292,7 +293,7 @@ function KeyPriorityControls({
           id={reorderButtonId(keyId, 'up')}
           variant="secondary"
           size="sm"
-          className="size-9 p-0 aria-disabled:opacity-50 @2xl:size-8 pointer-coarse:size-11"
+          className="size-9 p-0 aria-disabled:opacity-50 @2xl:size-8 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
           onClick={() => {
             if (!saving) onMove('up');
           }}
@@ -306,7 +307,7 @@ function KeyPriorityControls({
           id={reorderButtonId(keyId, 'down')}
           variant="secondary"
           size="sm"
-          className="size-9 p-0 aria-disabled:opacity-50 @2xl:size-8 pointer-coarse:size-11"
+          className="size-9 p-0 aria-disabled:opacity-50 @2xl:size-8 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
           onClick={() => {
             if (!saving) onMove('down');
           }}
@@ -985,7 +986,7 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
                           <span className="@2xl:hidden" aria-hidden="true">
                             Created{' '}
                           </span>
-                          {new Date(key.created_at).toLocaleDateString()}
+                          {formatByokDate(key.created_at)}
                         </td>
                         <td role="cell" className="@2xl:table-cell @2xl:p-4">
                           <div className="flex items-center gap-3">

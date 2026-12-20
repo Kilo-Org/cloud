@@ -17,6 +17,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { ClaudeLogo } from '@/components/auth/ClaudeLogo';
+import { formatByokDate } from '@/lib/byok/format-date';
 import type { ClaudeBillingOwnerInput } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import type { ClaudeBillingStatus } from '@/routers/claude-billing-router';
 import { claudeBillingOutcomeParam } from '@/lib/claude-billing/constants';
@@ -202,9 +203,7 @@ export function ClaudeBillingCardView({
             <p className="type-body text-muted-foreground">{copy.description}</p>
             {connected && (status.connectedAt || status.sharedWith.length > 0) ? (
               <p className="type-body text-muted-foreground">
-                {status.connectedAt
-                  ? `Linked on ${new Date(status.connectedAt).toLocaleDateString()}.`
-                  : null}
+                {status.connectedAt ? `Linked on ${formatByokDate(status.connectedAt)}.` : null}
                 {status.connectedAt && status.sharedWith.length > 0 ? ' ' : null}
                 {status.sharedWith.length > 0
                   ? `Shared with ${status.sharedWith.join(', ')}.`

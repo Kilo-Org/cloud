@@ -35,17 +35,17 @@ jest.mock('@/components/organizations/byok/ByokPropagationNote', () => ({
     createElement('p', { 'data-testid': 'propagation-note' }, 'Propagation note'),
 }));
 
-const { default: PersonalBYOKPage } = require('./page') as {
-  default: () => React.ReactElement;
+const { PersonalBYOKPageClient } = require('./PersonalBYOKPageClient') as {
+  PersonalBYOKPageClient: () => React.ReactElement;
 };
 
 function renderPage() {
-  const html = renderToStaticMarkup(createElement(PersonalBYOKPage));
+  const html = renderToStaticMarkup(createElement(PersonalBYOKPageClient));
   const { document } = parseHTML(`<!doctype html><html><body>${html}</body></html>`);
   return { html, document };
 }
 
-describe('PersonalBYOKPage', () => {
+describe('PersonalBYOKPageClient', () => {
   it('keeps the page title on PageLayout and constrains the content to a max-w-4xl column', () => {
     const { document } = renderPage();
     expect(document.querySelector('[data-page-title="Bring Your Own Key"]')).not.toBeNull();

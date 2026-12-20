@@ -241,6 +241,10 @@ describe('BYOK key priorities', () => {
     );
     expect(up?.disabled).toBe(true);
     expect(down?.disabled).toBe(false);
+    expect(up?.className).toContain('pointer-coarse:min-h-11');
+    expect(up?.className).toContain('pointer-coarse:min-w-11');
+    expect(up?.className).not.toContain('pointer-coarse:size-11');
+    expect(container.textContent).toContain('1/1/2026');
     expect(
       container.textContent?.includes('This key order applies to all organization members.')
     ).toBe(!!organizationId);

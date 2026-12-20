@@ -10,7 +10,7 @@ import type { Minted } from '../grants/store';
 import type { FeedEntry } from '../revocation/entries';
 import {
   resolveOrgAuthority,
-  ssoAuthorityForConnection,
+  sessionSsoAuthority,
   type AuthorityPorts,
   type OrgAuthority,
   type OrgAuthorityAnswer,
@@ -196,9 +196,7 @@ async function sessionSsoOf(
   target: { connection: string | null } | null
 ): Promise<OrgAuthority | null | undefined> {
   if (target === null) return undefined;
-  return target.connection === null
-    ? null
-    : await ssoAuthorityForConnection(ports.sso, target.connection);
+  return await sessionSsoAuthority(ports.sso, target.connection);
 }
 
 /** Every browser-session statement over one identity-store connection. */

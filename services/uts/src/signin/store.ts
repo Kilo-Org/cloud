@@ -16,7 +16,7 @@ import {
 } from '../sso-authority/prefetch';
 import {
   resolveOrgAuthorityOrNull,
-  ssoAuthorityForConnection,
+  sessionSsoAuthority,
   type OrgAuthority,
   type OrgAuthorityAnswer,
   type OrgsDirectory,
@@ -627,7 +627,7 @@ export function identityStoreSignIn(
     connection: string | null
   ): Promise<OrgAuthority | null | undefined> => {
     if (freshSso === null) return undefined;
-    return connection === null ? null : await ssoAuthorityForConnection(freshSso, connection);
+    return await sessionSsoAuthority(freshSso, connection);
   };
   const sessionSsoMemo =
     ports.memoizeSessionSso === true ? new Map<string, SessionSsoMemoBucket>() : null;
@@ -712,14 +712,10 @@ export function identityStoreSignIn(
     if (cached !== undefined) return await cached;
     let sso: Promise<OrgAuthority | null | undefined>;
     if (knownTarget !== undefined) {
-      const connection = knownTarget?.connection ?? null;
-      sso =
-        connection === null
-          ? Promise.resolve(null)
-          : ssoAuthorityForConnection(freshSso, connection);
+      sso = sessionSsoAuthority(freshSso, knownTarget?.connection ?? null);
     } else {
       sso = sessionTargetInSlot(sessionTokenHash, slot).then(target =>
-        target?.connection == null ? null : ssoAuthorityForConnection(freshSso, target.connection)
+        sessionSsoAuthority(freshSso, target?.connection ?? null)
       );
     }
     const tracked = sso.then(

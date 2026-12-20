@@ -181,6 +181,18 @@ export async function ssoAuthorityForConnection(
   return orgAuthorityOf(await sso({ kind: 'connection', workosConnectionId }));
 }
 
+/**
+ * The live authority of a WorkOS connection a session was minted under, or `null` when the
+ * session names no connection. Callers keep their own handling for a missing target or an
+ * unbound SSO port.
+ */
+export async function sessionSsoAuthority(
+  sso: SsoAuthority,
+  connection: string | null
+): Promise<OrgAuthority | null> {
+  return connection === null ? null : await ssoAuthorityForConnection(sso, connection);
+}
+
 /** The authority of one app organization, as Web answers it. */
 export async function ssoAuthorityForOrganization(
   sso: SsoAuthority,

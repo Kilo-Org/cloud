@@ -15,12 +15,12 @@ import {
 } from '../oidc-exchange/store';
 import type { FeedEntry } from '../revocation/entries';
 import {
+  type AuthorityPorts,
   type OrgAuthority,
-  type OrgsDirectory,
-  type SsoAuthority,
-  orgAuthorityOf,
   orgMembershipOf,
+  sessionSsoAuthority,
   ssoAuthorityForConnection,
+  ssoAuthorityForOrganization,
 } from '../sso-authority/ports';
 import { accountSessionTarget } from '../sso-authority/prefetch';
 import { originalConnectionLive } from '../subjects/selected-sso';
@@ -232,82 +232,68 @@ const PatListSchema = z.array(PatJsonSchema);
 const BotKeyListSchema = z.array(BotKeyJsonSchema);
 
 /** The live authorities a bot-key action is fenced on: Web's organization list and SSO policy. */
-export type AccountPorts = {
-  orgs: OrgsDirectory;
-  sso: SsoAuthority;
-};
+export type AccountPorts = AuthorityPorts;
 
 /**
  * What the live organization check admitted: the policy's authority when SSO is required, and
  * the membership read's `authorityVersion`, which the write fences inside its transaction so a
  * membership change committed after this prefetch cannot be acted on.
  */
-type Admission =
+type Admission<Denied extends string> =
   | { kind: 'allowed'; sso: OrgAuthority | null; authorityVersion?: number }
-  | { kind: 'not_org_admin' | 'org_sso_required' | 'unavailable' };
+  | { kind: Denied | 'org_sso_required' | 'unavailable' };
+
+type BotKeyAdmission = Admission<'not_org_admin'>;
+type PatAdmission = Admission<'org_denied'>;
 
 /**
  * Whether the caller may act for `orgId` now: Web's live organization list must name an active
- * owner or admin membership, and an organization whose policy requires SSO must serve an
- * authority the session's own WorkOS proof can match. Read before the transaction, so a demotion
- * or a policy change between the BFF's check and this request is refused, and a list that failed
- * is a retry rather than a guess. No organization mirror is read.
+ * membership (an owner or admin for a bot key, any role for a PAT), and an organization whose
+ * policy requires SSO must serve an authority the session's own WorkOS proof can match. Read
+ * before the transaction, so a demotion or a policy change between the BFF's check and this
+ * request is refused, and a list that failed is a retry rather than a guess. No organization
+ * mirror is read.
  */
-async function botKeyAdmission(
+async function orgAdmission<Denied extends string>(
   ports: AccountPorts,
   accountId: string,
-  orgId: string
-): Promise<Admission> {
+  orgId: string,
+  denied: Denied,
+  requireAdmin: boolean
+): Promise<Admission<Denied>> {
   const membership = await orgMembershipOf(ports.orgs, accountId, orgId);
   if (membership.kind === 'unavailable') return { kind: 'unavailable' };
-  if (membership.kind !== 'ok') return { kind: 'not_org_admin' };
+  if (membership.kind !== 'ok') return { kind: denied };
   const { organization } = membership;
   const version =
     membership.authorityVersion === undefined
       ? {}
       : { authorityVersion: membership.authorityVersion };
-  if (organization.role !== 'owner' && organization.role !== 'admin')
-    return { kind: 'not_org_admin' };
+  if (requireAdmin && organization.role !== 'owner' && organization.role !== 'admin')
+    return { kind: denied };
   if (organization.ssoEnforcement !== 'required') return { kind: 'allowed', sso: null, ...version };
-  const authority = orgAuthorityOf(
-    await ports.sso({ kind: 'organization', appOrganizationId: orgId })
-  );
+  const authority = await ssoAuthorityForOrganization(ports.sso, orgId);
   if (authority.kind === 'unavailable') return { kind: 'unavailable' };
   if (authority.kind !== 'ok') return { kind: 'org_sso_required' };
   return { kind: 'allowed', sso: authority, ...version };
 }
 
-/** What the live organization check admitted for an org-bound PAT: any active membership. */
-type PatAdmission =
-  | { kind: 'allowed'; sso: OrgAuthority | null; authorityVersion?: number }
-  | { kind: 'org_denied' | 'org_sso_required' | 'unavailable' };
+/** Whether the caller may act for a bot key's organization: an active owner or admin membership. */
+function botKeyAdmission(
+  ports: AccountPorts,
+  accountId: string,
+  orgId: string
+): Promise<BotKeyAdmission> {
+  return orgAdmission(ports, accountId, orgId, 'not_org_admin', true);
+}
 
-/**
- * Whether the caller may mint an org-bound PAT now: Web's live organization list must name an
- * active membership (any role, unlike a bot key's owner/admin), and an organization whose policy
- * requires SSO must serve an authority the session's own WorkOS proof can match. Read before the
- * transaction and failed closed, exactly as `botKeyAdmission` does.
- */
-async function patAdmission(
+/** Whether the caller may mint an org-bound PAT: any active membership in the organization. */
+function patAdmission(
   ports: AccountPorts,
   accountId: string,
   orgId: string
 ): Promise<PatAdmission> {
-  const membership = await orgMembershipOf(ports.orgs, accountId, orgId);
-  if (membership.kind === 'unavailable') return { kind: 'unavailable' };
-  if (membership.kind !== 'ok') return { kind: 'org_denied' };
-  const { organization } = membership;
-  const version =
-    membership.authorityVersion === undefined
-      ? {}
-      : { authorityVersion: membership.authorityVersion };
-  if (organization.ssoEnforcement !== 'required') return { kind: 'allowed', sso: null, ...version };
-  const authority = orgAuthorityOf(
-    await ports.sso({ kind: 'organization', appOrganizationId: orgId })
-  );
-  if (authority.kind === 'unavailable') return { kind: 'unavailable' };
-  if (authority.kind !== 'ok') return { kind: 'org_sso_required' };
-  return { kind: 'allowed', sso: authority, ...version };
+  return orgAdmission(ports, accountId, orgId, 'org_denied', false);
 }
 
 type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
@@ -336,11 +322,7 @@ async function sessionSsoOf(
   session: AccountSession
 ): Promise<OrgAuthority | null | undefined> {
   const target = await store.drizzle(db => accountSessionTarget(db, session));
-  return target === null
-    ? undefined
-    : target.connection === null
-      ? null
-      : await ssoAuthorityForConnection(ports.sso, target.connection);
+  return target === null ? undefined : await sessionSsoAuthority(ports.sso, target.connection);
 }
 
 export function identityStoreAccount(store: IdentityStore, ports: AccountPorts): AccountStore {

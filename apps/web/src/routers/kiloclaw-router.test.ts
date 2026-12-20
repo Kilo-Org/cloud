@@ -1176,7 +1176,10 @@ describe('kiloclawRouter getGoogleSetupCommand', () => {
     }
   });
 
-  it('rejects non-interactive API-key callers (e.g. sandbox runtime keys) from minting setup tokens', async () => {
+  it.each([
+    ['bare runtime bearer token', undefined],
+    ['device-session bearer token', '11111111-1111-4111-8111-111111111111'],
+  ])('rejects %s from minting setup tokens without a browser session', async (_label, deviceSessionId) => {
     await cleanupDbForTest();
     const user = await insertTestUser({ api_token_pepper: 'setup-runtime-reject-pepper' });
     const instanceId = await createActivePersonalInstance(user.id);
@@ -1188,7 +1191,7 @@ describe('kiloclawRouter getGoogleSetupCommand', () => {
       trial_ends_at: new Date(Date.now() + 86400000).toISOString(),
     });
     await expect(
-      createCaller({ user, authViaToken: true, deviceSessionId: undefined }).getGoogleSetupCommand()
+      createCaller({ user, authViaToken: true, deviceSessionId }).getGoogleSetupCommand()
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 });

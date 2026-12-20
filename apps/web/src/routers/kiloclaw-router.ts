@@ -4139,10 +4139,10 @@ export const kiloclawRouter = createTRPCRouter({
   }),
 
   getGoogleSetupCommand: clawAccessProcedure.query(async ({ ctx }) => {
-    if (ctx.authViaToken && !ctx.deviceSessionId) {
+    if (ctx.authViaToken) {
       throw new TRPCError({
         code: 'FORBIDDEN',
-        message: 'Google setup requires an interactive browser or device session',
+        message: 'Google setup requires an authenticated browser session',
       });
     }
     const isDev = process.env.NODE_ENV === 'development';
@@ -4170,7 +4170,7 @@ export const kiloclawRouter = createTRPCRouter({
         const origin =
           parsed.protocol === 'https:'
             ? parsed.origin
-            : `http://127.0.0.1:${parsed.port || process.env.PORT || '3000'}`;
+            : `http://127.0.0.1:${process.env.PORT || parsed.port || '3000'}`;
         appFlag = ` --app-url=${origin}`;
       } else if (APP_URL !== 'https://app.kilo.ai') {
         appFlag = ` --app-url=${APP_URL}`;

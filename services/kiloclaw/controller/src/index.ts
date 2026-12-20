@@ -359,7 +359,7 @@ export async function startController(env: NodeJS.ProcessEnv = process.env): Pro
   });
   pairingCache = pc;
 
-  let gogInstallFailed = false;
+  let gogInstallSucceeded = false;
 
   const googleOAuthTokenProvider = new GoogleOAuthTokenProvider({
     getApiKey: () => env.KILOCODE_API_KEY ?? '',
@@ -367,8 +367,8 @@ export async function startController(env: NodeJS.ProcessEnv = process.env): Pro
     getSandboxId: () => env.KILOCLAW_SANDBOX_ID ?? '',
     getCheckinUrl: () => env.KILOCLAW_CHECKIN_URL ?? '',
     migrateLegacy: async () => {
-      if (gogInstallFailed) {
-        return { attempted: false, migrated: false, reason: 'gog_install_failed' };
+      if (!gogInstallSucceeded) {
+        return { attempted: false, migrated: false, reason: 'gog_install_not_ready' };
       }
       return await migrateLegacyGoogleCredentialsToBroker({
         apiKey: env.KILOCODE_API_KEY ?? '',
@@ -546,12 +546,13 @@ export async function startController(env: NodeJS.ProcessEnv = process.env): Pro
 
   try {
     writeGogCredentials(env as Record<string, string | undefined>);
+    gogInstallSucceeded = true;
   } catch {
-    gogInstallFailed = true;
+    gogInstallSucceeded = false;
     console.error('[gog] Failed to install config archive');
   }
 
-  if (!gogInstallFailed) {
+  if (gogInstallSucceeded) {
     try {
       const migrationResult = await migrateLegacyGoogleCredentialsToBroker({
         apiKey: env.KILOCODE_API_KEY ?? '',
@@ -603,7 +604,7 @@ export async function startController(env: NodeJS.ProcessEnv = process.env): Pro
   try {
     await supervisor.start();
     pc.start();
-    if (!gogInstallFailed && gmailWatchSupervisor && googleAccountEmail) {
+    if (gogInstallSucceeded && gmailWatchSupervisor && googleAccountEmail) {
       await gmailWatchSupervisor.start();
       startWatchRenewal(googleAccountEmail);
       console.log('[controller] Gmail watch process started');

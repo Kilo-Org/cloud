@@ -1,5 +1,7 @@
+import { unstable_doesMiddlewareMatch } from 'next/experimental/testing/server';
 import { NextRequest, type NextFetchEvent } from 'next/server';
 import { config, proxy } from '@/proxy';
+import { EDITOR_SOURCE_COOKIE_NAME } from '@/lib/editorSource.client';
 import { PROXY_MATCHER, proxyMatcherMatches } from './proxy-matcher';
 type EnvKey = 'VERCEL' | 'ADMIN_ALLOWED_NETWORKS';
 const ENV_KEYS: EnvKey[] = ['VERCEL', 'ADMIN_ALLOWED_NETWORKS'];
@@ -17,7 +19,23 @@ afterEach(() => {
   }
 });
 
-const MATCHER_CASES = [
+const HOT_NON_BROWSER_API_PATHS = [
+  '/api/profile',
+  '/api/profile/balance',
+  '/api/marketplace/agents',
+  '/api/marketplace/mcps',
+  '/api/marketplace/modes',
+  '/api/marketplace/plugins',
+  '/api/marketplace/skills',
+  '/api/defaults',
+  '/api/user',
+  '/api/kilo-chat/token',
+  '/api/kilo-chat/event-token',
+  '/api/upload-cli-session-blob-v2',
+  '/api/models/stats',
+] as const;
+
+const MATCHER_CASES: ReadonlyArray<readonly [string, boolean]> = [
   ['/api', true],
   ['/api/trpc/admin.users.list', true],
   ['/api/trpc/foo,admin.users.list.png', true],
@@ -35,6 +53,9 @@ const MATCHER_CASES = [
   ['/api/%74rpc/admin.users.list', true],
   ['/foo%20bar.png', true],
   ['/favicon.ico', false],
+  ['/favicon.ico.bak', true],
+  ['/favicon.ico/%2e%2e/admin', true],
+  ['/faviconXico', true],
   ['/_next/static/chunk.js', false],
   ['/_next/static/%2e%2e/%2e%2e/admin/users', true],
   ['/_next/image?url=%2Flogo.png', false],
@@ -92,12 +113,38 @@ const MATCHER_CASES = [
   ['/api/models/live?probe=%20', false],
   ['/api/gateway/v1/models?x=1', false],
   ['/discord/webhook?token=abc', false],
+  // Existing exclusions stay excluded even with an editor `source` query.
+  ['/api/webhooks/github?source=vscode', false],
+  ['/api/gateway/v1/models?source=vscode', false],
+  ['/api/models/up?source=vscode', false],
+  // Hot non-browser API routes: excluded, but `?source=` re-enables the proxy
+  // (for `withKiloEditorCookie`) on these paths only.
+  ...HOT_NON_BROWSER_API_PATHS.flatMap(path => [
+    [path, false] as const,
+    [`${path}/`, false] as const,
+    [`${path}?foo=1&bar=%20`, false] as const,
+    [`${path}?foo=%20`, false] as const,
+    [`${path}?source=vscode`, true] as const,
+    [`${path}?foo=1&source=vscode`, true] as const,
+    [`${path}?source=`, false] as const,
+  ]),
+  ['/site.webmanifest', false],
+  ['/site.webmanifest?foo=1&bar=%20', false],
+  ['/site.webmanifest?foo=%20', false],
+  ['/site.webmanifest?source=vscode', true],
+  ['/site.webmanifest?foo=1&source=vscode', true],
+  ['/site.webmanifest?source=', false],
+  ['/site.webmanifest/', true],
+  ['/site.webmanifest.bak', true],
+  ['/site%2ewebmanifest', true],
   // Percent-encoded paths never take a bypass, even under excluded prefixes.
   ['/api/gateway/%2e%2e/%2e%2e/admin/users', true],
   ['/api/internal/%2e%2e/trpc/admin.users.list', true],
   ['/api/chat/webhooks/%2e%2e/admin', true],
   ['/api/organizations/org%2F..%2Fadmin/models', true],
   ['/api/avatars/%2e%2e/admin', true],
+  ['/api/%70rofile', true],
+  ['/api/profile/%2e%2e/admin', true],
   ['/discord/%77ebhook', true],
   ['/discord/webhook%2F..%2Fadmin', true],
   // Strict boundaries: prefix-adjacent and non-rewrite routes still run.
@@ -112,7 +159,15 @@ const MATCHER_CASES = [
   ['/api/auth/session', true],
   ['/api/auth/callback/apple', true],
   ['/api/code-reviews/up-other', true],
-  ['/api/models/stats', true],
+  ['/api/profile/usage', true],
+  ['/api/profile/redeem-promocode', true],
+  ['/api/users/notifications', true],
+  ['/api/marketplace/unknown', true],
+  ['/api/marketplace/agents/extra', true],
+  ['/api/kilo-chat/token/extra', true],
+  ['/api/upload-cli-session-blob-v2-other', true],
+  ['/api/models/stats/model-name', true],
+  ['/api/models/stats-other', true],
   ['/api/cloud-agent/dispatch-health-other', true],
   ['/discord/webhook-other', true],
   ['/discord/webhook/extra', true],
@@ -129,32 +184,27 @@ const MATCHER_CASES = [
   ['/api/organizations/org-1/user-tokens', true],
   ['/api/organizations/org-1/models-other', true],
   ['/api/organizations/org-1/models/extra', true],
-] as const;
-
-/**
- * Compile a Next.js `config.matcher` entry to a RegExp the way Next's
- * path-to-regexp handling treats the shapes used here: `:path*` segments,
- * literal prefixes, and raw regex groups such as `((?!...).*)`.
- */
-function matcherEntryToRegExp(entry: string): RegExp {
-  if (entry.includes(':path*')) {
-    const base = entry.replace(/\/:path\*$/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return new RegExp(`^${base}(?:/.*)?$`);
-  }
-  if (entry.includes('(')) return new RegExp(`^${entry}$`);
-  return new RegExp(`^${entry.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
-}
+];
 
 describe('proxy matcher', () => {
   test.each(MATCHER_CASES)('%s runs the proxy: %s', (pathname, expected) => {
     expect(proxyMatcherMatches(pathname)).toBe(expected);
   });
 
+  test('accepts the query separately from the pathname', () => {
+    expect(proxyMatcherMatches('/api/profile', '?source=vscode')).toBe(true);
+    expect(proxyMatcherMatches('/api/profile', '?source=&source=vscode')).toBe(true);
+    expect(proxyMatcherMatches('/api/profile', '?source=vscode&source=')).toBe(true);
+    expect(proxyMatcherMatches('/api/profile', 'foo=1')).toBe(false);
+    expect(proxyMatcherMatches('/api/webhooks/github', '?source=vscode')).toBe(false);
+  });
+
   test('compiled config.matcher entries agree with proxyMatcherMatches', () => {
-    const compiled = (config.matcher as string[]).map(matcherEntryToRegExp);
     for (const [pathname, expected] of MATCHER_CASES) {
-      const cleanPathname = pathname.split('?')[0];
-      const compiledMatches = compiled.some(pattern => pattern.test(cleanPathname));
+      const compiledMatches = unstable_doesMiddlewareMatch({
+        config,
+        url: `http://localhost${pathname}`,
+      });
       expect({ pathname, compiledMatches }).toEqual({ pathname, compiledMatches: expected });
       expect(proxyMatcherMatches(pathname)).toBe(compiledMatches);
     }
@@ -173,7 +223,7 @@ describe('proxy matcher', () => {
     expect(config.matcher).toContain('/admin/:path*');
   });
 
-  test('AI Gateway, M2M, and S2S exclusions appear in both matcher entries', () => {
+  test('AI Gateway, M2M, S2S, and hot non-browser exclusions appear in both matcher entries', () => {
     const [apiEntry, , catchAllEntry] = PROXY_MATCHER;
     for (const fragment of [
       'avatars(?:/[^%]*)?$',
@@ -193,12 +243,51 @@ describe('proxy matcher', () => {
       'code-reviews/up/?$',
       'models/(?:up|live)/?$',
       'cloud-agent/dispatch-health/?$',
+      'profile(?:/balance)?/?$',
+      'marketplace/(?:agents|mcps|modes|plugins|skills)/?$',
+      'defaults/?$',
+      'user/?$',
+      'kilo-chat/(?:event-)?token/?$',
+      'upload-cli-session-blob-v2/?$',
+      'models/stats/?$',
     ]) {
       expect(apiEntry).toContain(fragment);
       expect(catchAllEntry).toContain(`api/${fragment}`);
     }
     expect(apiEntry).not.toContain('discord/webhook');
     expect(catchAllEntry).toContain('discord/webhook/?$');
+    expect(apiEntry).not.toContain('site\\.webmanifest');
+    expect(catchAllEntry).toContain('site\\.webmanifest$');
+    expect(PROXY_MATCHER[3]).toEqual({
+      source:
+        '/((?:api/(?:profile(?:/balance)?|marketplace/(?:agents|mcps|modes|plugins|skills)|defaults|user|kilo-chat/(?:event-)?token|upload-cli-session-blob-v2|models/stats)/?|site\\.webmanifest)$)',
+      has: [{ type: 'query', key: 'source' }],
+    });
+  });
+});
+
+describe('proxy editor cookie on hot non-browser paths', () => {
+  const event = {} as NextFetchEvent;
+  const cookiePaths = [...HOT_NON_BROWSER_API_PATHS, '/site.webmanifest'];
+
+  async function run(pathname: string) {
+    const request = Object.assign(new NextRequest(`http://localhost:3000${pathname}`), {
+      nextauth: { token: null },
+    });
+    return proxy(request, event);
+  }
+
+  test.each(cookiePaths)('sets the editor cookie on %s?source=vscode', async pathname => {
+    const response = await run(`${pathname}?source=vscode`);
+    const cookies = response?.headers.getSetCookie() ?? [];
+    expect(cookies.some(cookie => cookie.startsWith(`${EDITOR_SOURCE_COOKIE_NAME}=vscode`))).toBe(
+      true
+    );
+  });
+
+  test.each(cookiePaths)('writes no editor cookie for empty source on %s', async pathname => {
+    const response = await run(`${pathname}?source=`);
+    expect(response?.headers.getSetCookie() ?? []).toEqual([]);
   });
 });
 

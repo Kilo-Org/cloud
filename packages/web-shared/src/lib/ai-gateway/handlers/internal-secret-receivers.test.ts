@@ -221,6 +221,31 @@ it('case inference keeps its not-configured answer for an empty delivered secret
   expect(handleLlmProxyRequest).not.toHaveBeenCalled();
 });
 
+it('case inference passes the parsed inner request without rebuilding a body stream', async () => {
+  installServerSecretRead(installedRead);
+  const request = await caseInferenceRequest(DELIVERED);
+  const stringify = jest.spyOn(JSON, 'stringify');
+  let response: Response;
+  try {
+    response = await handleBenchmarkCaseInference(request);
+  } finally {
+    stringify.mockRestore();
+  }
+  expect(response.status).toBe(200);
+  expect(
+    stringify.mock.calls.filter(
+      ([value]) => typeof value === 'object' && value !== null && 'messages' in value
+    )
+  ).toEqual([]);
+
+  const [[rebuilt, options]] = jest.mocked(handleLlmProxyRequest).mock.calls;
+  expect(rebuilt.body).toBeNull();
+  expect(options?.parsedBody).toEqual({
+    model: 'openai/gpt-4o',
+    messages: [{ role: 'user', content: 'hi' }],
+  });
+});
+
 describe('denied-models service-token admission', () => {
   const issuer = STS_ISSUERS.production;
   const scope = STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ.scope;

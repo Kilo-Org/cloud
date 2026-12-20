@@ -94,4 +94,11 @@ describe('benchmark gateway rebuilt proxy request', () => {
     // The signed request is what the proxy bills: the rebuild must not reshape it.
     expect(await rebuilt.text()).toBe(JSON.stringify(CASE_BODY));
   });
+
+  it('omits the body when the caller supplies none', async () => {
+    const rebuilt = rebuildBenchmarkProxyRequest('chat/completions', undefined, '203.0.113.7');
+
+    expect(rebuilt.body).toBeNull();
+    await expect(rebuilt.text()).resolves.toBe('');
+  });
 });

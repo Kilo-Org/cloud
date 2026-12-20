@@ -239,9 +239,7 @@ async function countPendingNotifications(
     ...(organizationIds.length > 0
       ? [inArray(security_findings.owned_by_organization_id, organizationIds)]
       : []),
-    ...(userIds.length > 0
-      ? [inArray(security_findings.owned_by_user_id, userIds)]
-      : [])
+    ...(userIds.length > 0 ? [inArray(security_findings.owned_by_user_id, userIds)] : [])
   );
   if (!ownerCondition) return 0;
   const result = await db.execute<{ count: number }>(sql`

@@ -884,10 +884,13 @@ export async function deleteFindingsByRepository(params: {
     const { owner, repoFullName } = params;
     const ownerConverted = toOwner(owner);
 
-    const conditions: SQL = and(
+    const conditions = and(
       ownerFindingPredicate(ownerConverted),
       eq(security_findings.repo_full_name, repoFullName)
-    )!;
+    );
+    if (!conditions) {
+      throw new Error('Failed to build finding delete predicate');
+    }
 
     const ownerForAudit = toSecurityFindingAuditOwner(ownerConverted);
     const ownerKeyPart = ownerAuditKeyPart(ownerConverted);

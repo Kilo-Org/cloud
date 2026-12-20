@@ -95,9 +95,10 @@ describe('GrafanaContainer start secret tracking', () => {
     expect(storage.get(GRAFANA_CONTAINER_SECRET_FINGERPRINT_KEY)).toBe(
       await fingerprintGrafanaProxySecret('current-key')
     );
-    expect(
-      (container as unknown as { envVars?: Record<string, string> }).envVars?.GF_SECURITY_SECRET_KEY
-    ).toBe('current-key');
+    const envVars = (container as unknown as { envVars?: Record<string, string> }).envVars;
+    expect(envVars?.GF_SECURITY_SECRET_KEY).toBe('current-key');
+    expect(envVars?.GRAFANA_PROXY_SECRET).toBe(await deriveGrafanaProxySecret('current-key'));
+    expect(envVars?.GRAFANA_PROXY_SECRET_HEADER).toBe(GRAFANA_PROXY_SECRET_HEADER);
     expect(forwarded).toHaveLength(1);
     expect(forwarded[0]!.headers.get(GRAFANA_PROXY_SECRET_HEADER)).toBe(
       await deriveGrafanaProxySecret('current-key')
@@ -140,6 +141,9 @@ describe('GrafanaContainer start secret tracking', () => {
     expect(storage.get(GRAFANA_CONTAINER_SECRET_FINGERPRINT_KEY)).toBe(
       await fingerprintGrafanaProxySecret('new-key')
     );
+    const envVars = (container as unknown as { envVars?: Record<string, string> }).envVars;
+    expect(envVars?.GRAFANA_PROXY_SECRET).toBe(await deriveGrafanaProxySecret('new-key'));
+    expect(envVars?.GRAFANA_PROXY_SECRET_HEADER).toBe(GRAFANA_PROXY_SECRET_HEADER);
   });
 
   it('updates the start key for a container that exited with a code without stopping it', async () => {

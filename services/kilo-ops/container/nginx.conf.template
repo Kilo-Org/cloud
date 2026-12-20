@@ -1,5 +1,5 @@
 # The only listener exposed to the Worker. Each proxied request must carry the
-# shared header whose value is derived from GF_SECURITY_SECRET_KEY; Grafana
+# shared header injected by the Worker into the container environment; Grafana
 # itself listens on 127.0.0.1:3001 and trusts auth.proxy only from the source
 # address this proxy binds to (127.0.0.2).
 worker_processes 1;
@@ -28,7 +28,7 @@ http {
     listen 3000;
 
     location / {
-      if ($http_x_kilo_ops_proxy_secret != "__PROXY_SECRET__") {
+      if ($http___PROXY_HEADER_VAR__ != "__PROXY_SECRET__") {
         return 403;
       }
 
@@ -41,7 +41,7 @@ http {
       proxy_set_header X-Real-IP $remote_addr;
       proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
       proxy_set_header X-Forwarded-Proto $scheme;
-      proxy_set_header X-Kilo-Ops-Proxy-Secret "";
+      proxy_set_header __PROXY_HEADER_NAME__ "";
       proxy_buffering off;
       proxy_read_timeout 300s;
     }

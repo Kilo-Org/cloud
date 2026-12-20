@@ -58,21 +58,23 @@ describe('container reverse proxy', () => {
     expect(nginxTemplate).toMatch(/proxy_pass\s+http:\/\/127\.0\.0\.1:3001;/);
     expect(nginxTemplate).toMatch(/proxy_bind\s+127\.0\.0\.2;/);
     expect(nginxTemplate).toMatch(
-      /if \(\$http_x_kilo_ops_proxy_secret != "__PROXY_SECRET__"\) \{\s*return 403;/
+      /if \(\$http___PROXY_HEADER_VAR__ != "__PROXY_SECRET__"\) \{\s*return 403;/
     );
-    expect(nginxTemplate).toMatch(/proxy_set_header X-Kilo-Ops-Proxy-Secret "";/);
+    expect(nginxTemplate).toMatch(/proxy_set_header __PROXY_HEADER_NAME__ "";/);
 
     const guardIndex = nginxTemplate.indexOf('!= "__PROXY_SECRET__"');
     expect(guardIndex).toBeGreaterThan(-1);
     expect(guardIndex).toBeLessThan(nginxTemplate.indexOf('proxy_pass'));
   });
 
-  it('derives the header from the Grafana secret when the container starts', () => {
-    expect(entrypoint).toContain('if [ -z "${GF_SECURITY_SECRET_KEY:-}" ]; then');
-    expect(entrypoint).toContain(
-      `printf '%s' "kilo-ops-grafana-proxy:\${GF_SECURITY_SECRET_KEY}" | sha256sum`
-    );
-    expect(entrypoint).toContain('sed "s/__PROXY_SECRET__/${proxy_secret}/g"');
+  it('renders the proxy secret and header from the Worker-injected environment', () => {
+    expect(entrypoint).toContain('if [ -z "${GRAFANA_PROXY_SECRET:-}" ]; then');
+    expect(entrypoint).toContain('if [ -z "${GRAFANA_PROXY_SECRET_HEADER:-}" ]; then');
+    expect(entrypoint).not.toContain('sha256sum');
+    expect(entrypoint).toContain("tr '[:upper:]-' '[:lower:]_'");
+    expect(entrypoint).toContain('s/__PROXY_SECRET__/${GRAFANA_PROXY_SECRET}/g');
+    expect(entrypoint).toContain('s/__PROXY_HEADER_VAR__/${proxy_header_var}/g');
+    expect(entrypoint).toContain('s/__PROXY_HEADER_NAME__/${GRAFANA_PROXY_SECRET_HEADER}/g');
     expect(entrypoint).toContain('exec /run.sh');
   });
 });

@@ -8,7 +8,7 @@ import {
 } from './proxy-secret';
 
 describe('deriveGrafanaProxySecret', () => {
-  it('matches the SHA-256 derivation performed by the container entrypoint', async () => {
+  it('derives the SHA-256 proxy header value from the Grafana secret', async () => {
     const expected = createHash('sha256')
       .update('kilo-ops-grafana-proxy:synthetic-key')
       .digest('hex');

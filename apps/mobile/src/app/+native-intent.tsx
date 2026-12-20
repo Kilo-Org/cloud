@@ -318,6 +318,20 @@ export function redirectSystemPath({
       }
       return `/(auth)/compute-charges-fixture${query ? `?${query}` : ''}`;
     }
+    // Dev-only Coding Plans list states (`kiloapp:///dev/coding-plans-fixture?state=happy`
+    // or `.../coding-plans-fixture/<state>`): the fixture renders each fixed answer state.
+    const codingPlansFixture =
+      /(?:^|\/)dev\/coding-plans-fixture(?:\/(happy|empty|loading|error))?\/?(?:\?([^#]*))?(?:#.*)?$/.exec(
+        path
+      );
+    if (codingPlansFixture) {
+      const state = codingPlansFixture[1];
+      const query = codingPlansFixture[2];
+      if (state !== undefined) {
+        return `/(auth)/coding-plans-fixture?state=${state}`;
+      }
+      return `/(auth)/coding-plans-fixture${query ? `?${query}` : ''}`;
+    }
   }
   if (handleAppActionPath({ path, initial })) {
     return null;

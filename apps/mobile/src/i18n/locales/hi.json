@@ -5245,5 +5245,24 @@
       "notifications": "सूचनाएँ|अलर्ट|पुश सूचनाएँ",
       "privacy": "विश्लेषण|ट्रैकिंग"
     }
+  },
+  "codingPlans": {
+    "title": "कोडिंग प्लान",
+    "profileSubtitle": "अपने कोडिंग प्लान सब्सक्रिप्शन देखें",
+    "intro": "Kilo Credits से भुगतान किए गए प्रदाता प्लान।",
+    "emptyTitle": "कोई कोडिंग प्लान नहीं",
+    "emptyDescription": "आपके द्वारा सब्सक्राइब किए गए कोडिंग प्लान यहाँ दिखाई देंगे।",
+    "sectionLive": "सक्रिय प्लान",
+    "sectionEnded": "समाप्त प्लान",
+    "statusCanceled": "रद्द किया गया",
+    "priceMonthly": "{{amount}} प्रति माह",
+    "priceForDays": "{{amount}} हर {{days}} दिन में",
+    "billingDateEndedAt": "समाप्त होने की तिथि",
+    "billingDateGraceExpires": "ग्रेस समाप्त होने की तिथि",
+    "billingDateAccessEnds": "एक्सेस समाप्त होने की तिथि",
+    "billingDateRenewsAt": "नवीनीकरण की तिथि",
+    "attentionPastDue": "{{date}} से पहले भुगतान बहाली आवश्यक है।",
+    "attentionPendingCancellation": "{{date}} तक एक्सेस सक्रिय रहेगा।",
+    "staleRefresh": "आपके कोडिंग प्लान रीफ्रेश नहीं हो सके।"
   }
 }

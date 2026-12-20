@@ -5338,5 +5338,24 @@
       "notifications": "alerte|notificări",
       "privacy": "statistici|urmărire"
     }
+  },
+  "codingPlans": {
+    "title": "Planuri de codare",
+    "profileSubtitle": "Vizualizați abonamentele la planurile de codare",
+    "intro": "Planuri ale furnizorilor plătite cu Kilo Credits.",
+    "emptyTitle": "Niciun plan de codare",
+    "emptyDescription": "Planurile de codare la care vă abonați vor apărea aici.",
+    "sectionLive": "Planuri active",
+    "sectionEnded": "Planuri încheiate",
+    "statusCanceled": "Anulat",
+    "priceMonthly": "{{amount}} pe lună",
+    "priceForDays": "{{amount}} la fiecare {{days}} zile",
+    "billingDateEndedAt": "Încheiat pe",
+    "billingDateGraceExpires": "Perioada de grație expiră",
+    "billingDateAccessEnds": "Accesul se încheie",
+    "billingDateRenewsAt": "Se reînnoiește pe",
+    "attentionPastDue": "Este necesară recuperarea plății înainte de {{date}}.",
+    "attentionPendingCancellation": "Accesul rămâne activ până la {{date}}.",
+    "staleRefresh": "Nu am putut actualiza planurile de codare."
   }
 }

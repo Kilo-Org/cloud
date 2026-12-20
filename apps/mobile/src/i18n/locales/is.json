@@ -5244,5 +5244,24 @@
       "notifications": "viðvaranir|tilkynningar|ýtitilkynningar",
       "privacy": "notkunargreining|rakning"
     }
+  },
+  "codingPlans": {
+    "title": "Kóðunaráætlanir",
+    "profileSubtitle": "Skoða áskriftir þínar að kóðunaráætlunum",
+    "intro": "Áætlanir þjónustuveitna greiddar með Kilo Credits.",
+    "emptyTitle": "Engar kóðunaráætlanir",
+    "emptyDescription": "Kóðunaráætlanir sem þú áskrifast að birtast hér.",
+    "sectionLive": "Virkar áætlanir",
+    "sectionEnded": "Loknar áætlanir",
+    "statusCanceled": "Aflýst",
+    "priceMonthly": "{{amount}} á mánuði",
+    "priceForDays": "{{amount}} á {{days}} daga fresti",
+    "billingDateEndedAt": "Lauk",
+    "billingDateGraceExpires": "Greiðslufrestur rennur út",
+    "billingDateAccessEnds": "Aðgangur rennur út",
+    "billingDateRenewsAt": "Endurnýjast",
+    "attentionPastDue": "Greiðslu þarf að bæta úr fyrir {{date}}.",
+    "attentionPendingCancellation": "Aðgangur er áfram virkur til og með {{date}}.",
+    "staleRefresh": "Ekki tókst að uppfæra kóðunaráætlanirnar þínar."
   }
 }

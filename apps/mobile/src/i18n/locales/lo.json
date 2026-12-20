@@ -5161,5 +5161,24 @@
       "notifications": "ແຈ້ງເຕືອນ|ຂໍ້ຄວາມແຈ້ງເຕືອນ",
       "privacy": "ການວິເຄາະ|ການຕິດຕາມ"
     }
+  },
+  "codingPlans": {
+    "title": "ແຜນຂຽນໂຄດ",
+    "profileSubtitle": "ເບິ່ງການສະໝັກແຜນຂຽນໂຄດຂອງທ່ານ",
+    "intro": "ແຜນຂອງຜູ້ໃຫ້ບໍລິການທີ່ຊຳລະດ້ວຍ Kilo Credits.",
+    "emptyTitle": "ບໍ່ມີແຜນຂຽນໂຄດ",
+    "emptyDescription": "ແຜນຂຽນໂຄດທີ່ທ່ານສະໝັກຈະສະແດງຢູ່ນີ້.",
+    "sectionLive": "ແຜນທີ່ໃຊ້ງານຢູ່",
+    "sectionEnded": "ແຜນທີ່ສິ້ນສຸດແລ້ວ",
+    "statusCanceled": "ຍົກເລີກແລ້ວ",
+    "priceMonthly": "{{amount}} ຕໍ່ເດືອນ",
+    "priceForDays": "{{amount}} ທຸກໆ {{days}} ມື້",
+    "billingDateEndedAt": "ສິ້ນສຸດເມື່ອ",
+    "billingDateGraceExpires": "ໄລຍະຜ່ອນຜັນໝົດອາຍຸ",
+    "billingDateAccessEnds": "ການເຂົ້າເຖິງສິ້ນສຸດ",
+    "billingDateRenewsAt": "ຕໍ່ອາຍຸເມື່ອ",
+    "attentionPastDue": "ຕ້ອງຟື້ນຟູການຊຳລະກ່ອນ {{date}}.",
+    "attentionPendingCancellation": "ການເຂົ້າເຖິງຍັງໃຊ້ງານໄດ້ຈົນເຖິງ {{date}}.",
+    "staleRefresh": "ບໍ່ສາມາດຣີເຟຣຊແຜນຂຽນໂຄດຂອງທ່ານໄດ້."
   }
 }

@@ -465,7 +465,7 @@ export async function discardPostHog(): Promise<void> {
 
 /**
  * Await every discard that began before this call, then wait for the SDK's
- * 100 ms persistence debounce (`PERSIST_DEBOUNCE_MS` in `dist/storage.js`),
+ * 100 ms persistence debounce (`PERSIST_DEBOUNCE_MS` in `dist/storage.js`),
  * then unseal storage so a later `initPostHog()` can persist again.
  * Capturing the chain tail at call time guarantees every pending debounced
  * write from the old client has fired against the sealed sink and been

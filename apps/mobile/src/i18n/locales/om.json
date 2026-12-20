@@ -5244,5 +5244,24 @@
       "notifications": "beeksisa|akeekkachiisa",
       "privacy": "iccitii|xiinxala|hordoffii"
     }
+  },
+  "codingPlans": {
+    "title": "Karoorawwan Koodingii",
+    "profileSubtitle": "Galbiiwwan Karoora Koodingii kee ilaali",
+    "intro": "Karoora dhiyeessitootaa Kilo Credits tiin kaffalaman.",
+    "emptyTitle": "Karoorawwan Koodingii Hin Jiru",
+    "emptyDescription": "Karoorawwan Koodingii ati galmattu asitti mul'atu.",
+    "sectionLive": "Karoorawwan Hojii Irra Jiran",
+    "sectionEnded": "Karoorawwan Xumuraman",
+    "statusCanceled": "Haqame",
+    "priceMonthly": "{{amount}} ji'a tokkoof",
+    "priceForDays": "{{amount}} guyyaa {{days}} keessatti",
+    "billingDateEndedAt": "Xumurame",
+    "billingDateGraceExpires": "Eeyyamni Xumurama",
+    "billingDateAccessEnds": "Arganni Xumurama",
+    "billingDateRenewsAt": "Haaromsama",
+    "attentionPastDue": "Kaffaltiin deebi'ee dhiyaachuun {{date}} dura barbaachisa.",
+    "attentionPendingCancellation": "Arganni hanga {{date}}tti hojiirra jiraata.",
+    "staleRefresh": "Karoorawwan Koodingii kee haaromsuu hin dandeenye."
   }
 }

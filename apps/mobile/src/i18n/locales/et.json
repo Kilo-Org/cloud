@@ -5244,5 +5244,24 @@
       "notifications": "märguanded|tõuketeavitused",
       "privacy": "analüütika|jälgimine"
     }
+  },
+  "codingPlans": {
+    "title": "Koodimisplaanid",
+    "profileSubtitle": "Vaata oma koodimisplaanide tellimusi",
+    "intro": "Pakkuja plaanid, mille eest tasutakse Kilo krediitidega.",
+    "emptyTitle": "Koodimisplaane pole",
+    "emptyDescription": "Teie tellitud koodimisplaanid kuvatakse siin.",
+    "sectionLive": "Aktiivsed plaanid",
+    "sectionEnded": "Lõppenud plaanid",
+    "statusCanceled": "Tühistatud",
+    "priceMonthly": "{{amount}} kuus",
+    "priceForDays": "{{amount}} iga {{days}} päeva järel",
+    "billingDateEndedAt": "Lõppes",
+    "billingDateGraceExpires": "Armuaeg lõpeb",
+    "billingDateAccessEnds": "Juurdepääs lõpeb",
+    "billingDateRenewsAt": "Uueneb",
+    "attentionPastDue": "Makse tuleb taastada enne {{date}}.",
+    "attentionPendingCancellation": "Juurdepääs jääb aktiivseks kuni {{date}}.",
+    "staleRefresh": "Koodimisplaane ei õnnestunud värskendada."
   }
 }

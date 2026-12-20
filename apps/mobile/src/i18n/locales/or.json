@@ -5244,5 +5244,24 @@
       "notifications": "ସୂଚନା|ସତର୍କତା|ବିଜ୍ଞପ୍ତି",
       "privacy": "ଗୋପନୀୟତା|ବିଶ୍ଳେଷଣ|ଅନୁସରଣ"
     }
+  },
+  "codingPlans": {
+    "title": "କୋଡିଂ ଯୋଜନା",
+    "profileSubtitle": "ଆପଣଙ୍କ କୋଡିଂ ଯୋଜନା ସବସ୍କ୍ରିପସନ୍ ଦେଖନ୍ତୁ",
+    "intro": "ପ୍ରୋଭାଇଡର୍ ଯୋଜନାଗୁଡ଼ିକ କିଲୋ କ୍ରେଡିଟ୍ ରେ ଦିଆଯାଏ।",
+    "emptyTitle": "କୋଡିଂ ଯୋଜନା ନାହିଁ",
+    "emptyDescription": "ଆପଣ ସବସ୍କ୍ରାଇବ୍ କରୁଥିବା କୋଡିଂ ଯୋଜନାଗୁଡ଼ିକ ଏଠାରେ ଦେଖାଯିବ।",
+    "sectionLive": "ସକ୍ରିୟ ଯୋଜନା",
+    "sectionEnded": "ସମାପ୍ତ ଯୋଜନା",
+    "statusCanceled": "ବାତିଲ୍",
+    "priceMonthly": "{{amount}} ପ୍ରତି ମାସ",
+    "priceForDays": "{{amount}} ପ୍ରତି {{days}} ଦିନ",
+    "billingDateEndedAt": "ସମାପ୍ତ ତାରିଖ",
+    "billingDateGraceExpires": "ଗ୍ରେସ୍ ସମାପ୍ତି ତାରିଖ",
+    "billingDateAccessEnds": "ପ୍ରବେଶ ସମାପ୍ତି ତାରିଖ",
+    "billingDateRenewsAt": "ନବୀକରଣ ତାରିଖ",
+    "attentionPastDue": "{{date}} ପୂର୍ବରୁ ଦେୟ ପୁନରୁଦ୍ଧାର ଆବଶ୍ୟକ।",
+    "attentionPendingCancellation": "{{date}} ପର୍ଯ୍ୟନ୍ତ ପ୍ରବେଶ ସକ୍ରିୟ ରହିବ।",
+    "staleRefresh": "ଆପଣଙ୍କ କୋଡିଂ ଯୋଜନାଗୁଡ଼ିକୁ ରିଫ୍ରେସ୍ କରାଯାଇପାରିଲା ନାହିଁ।"
   }
 }

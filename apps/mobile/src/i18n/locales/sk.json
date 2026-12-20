@@ -5432,5 +5432,24 @@
       "notifications": "upozornenia|oznámenia",
       "privacy": "analytika|sledovanie"
     }
+  },
+  "codingPlans": {
+    "title": "Plány kódovania",
+    "profileSubtitle": "Zobraziť vaše predplatné plánov kódovania",
+    "intro": "Plány poskytovateľov platené kreditmi Kilo Credits.",
+    "emptyTitle": "Žiadne plány kódovania",
+    "emptyDescription": "Plány kódovania, ktoré si predplatíte, sa zobrazia tu.",
+    "sectionLive": "Aktívne plány",
+    "sectionEnded": "Ukončené plány",
+    "statusCanceled": "Zrušené",
+    "priceMonthly": "{{amount}} mesačne",
+    "priceForDays": "{{amount}} každých {{days}} dní",
+    "billingDateEndedAt": "Skončilo dňa",
+    "billingDateGraceExpires": "Ochranná lehota vyprší",
+    "billingDateAccessEnds": "Prístup skončí",
+    "billingDateRenewsAt": "Obnoví sa dňa",
+    "attentionPastDue": "Pred {{date}} je potrebné obnoviť platbu.",
+    "attentionPendingCancellation": "Prístup zostáva aktívny do {{date}}.",
+    "staleRefresh": "Nepodarilo sa obnoviť vaše plány kódovania."
   }
 }

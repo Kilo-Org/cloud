@@ -5244,5 +5244,24 @@
       "notifications": "خبرتیاوې|فوري خبرتیاوې",
       "privacy": "شننه|تعقیب|محرمیت"
     }
+  },
+  "codingPlans": {
+    "title": "د کوډ کولو پلانونه",
+    "profileSubtitle": "خپل د کوډ کولو پلان ګډونونه وګورئ",
+    "intro": "د عرضه کوونکي پلانونه چې د Kilo Credits په واسطه تادیه کیږي.",
+    "emptyTitle": "د کوډ کولو پلانونه نشته",
+    "emptyDescription": "د کوډ کولو هغه پلانونه چې تاسو ورته ګډون کوئ دلته به ښکاره شي.",
+    "sectionLive": "فعال پلانونه",
+    "sectionEnded": "پای شوي پلانونه",
+    "statusCanceled": "لغوه شوی",
+    "priceMonthly": "{{amount}} په میاشت کې",
+    "priceForDays": "{{amount}} هر {{days}} ورځې",
+    "billingDateEndedAt": "د پای نېټه",
+    "billingDateGraceExpires": "د ګریس پای نېټه",
+    "billingDateAccessEnds": "د لاسرسي پای نېټه",
+    "billingDateRenewsAt": "د تجدید نېټه",
+    "attentionPastDue": "د {{date}} څخه مخکې د تادیې بیا ترلاسه کول اړین دي.",
+    "attentionPendingCancellation": "لاسرسی تر {{date}} پورې فعال پاتې کیږي.",
+    "staleRefresh": "ستاسو د کوډ کولو پلانونه تازه نه شول."
   }
 }

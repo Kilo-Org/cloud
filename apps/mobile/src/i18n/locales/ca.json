@@ -5338,5 +5338,24 @@
       "notifications": "avisos|alertes|notificacions",
       "privacy": "analítica|seguiment"
     }
+  },
+  "codingPlans": {
+    "title": "Plans de programació",
+    "profileSubtitle": "Consulta les teves subscripcions als plans de programació",
+    "intro": "Plans de proveïdor pagats amb Kilo Credits.",
+    "emptyTitle": "No hi ha plans de programació",
+    "emptyDescription": "Els plans de programació als quals et subscriguis apareixeran aquí.",
+    "sectionLive": "Plans actius",
+    "sectionEnded": "Plans finalitzats",
+    "statusCanceled": "Cancel·lat",
+    "priceMonthly": "{{amount}} al mes",
+    "priceForDays": "{{amount}} cada {{days}} dies",
+    "billingDateEndedAt": "Finalitzat el",
+    "billingDateGraceExpires": "El període de gràcia expira",
+    "billingDateAccessEnds": "L'accés finalitza",
+    "billingDateRenewsAt": "Es renova el",
+    "attentionPastDue": "Cal regularitzar el pagament abans del {{date}}.",
+    "attentionPendingCancellation": "L'accés continua actiu fins al {{date}}.",
+    "staleRefresh": "No s'han pogut actualitzar els teus plans de programació."
   }
 }

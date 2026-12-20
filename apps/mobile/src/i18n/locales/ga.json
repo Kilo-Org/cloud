@@ -5526,5 +5526,24 @@
       "notifications": "foláirimh|fógraí",
       "privacy": "anailísíocht|rianú"
     }
+  },
+  "codingPlans": {
+    "title": "Pleananna Códaithe",
+    "profileSubtitle": "Féach ar do shíntiúis le haghaidh Pleananna Códaithe",
+    "intro": "Pleananna soláthraithe a íoctar le Kilo Credits.",
+    "emptyTitle": "Gan Pleananna Códaithe",
+    "emptyDescription": "Beidh Pleananna Códaithe a chuireann tú síntiús orthu le feiceáil anseo.",
+    "sectionLive": "Pleananna gníomhacha",
+    "sectionEnded": "Pleananna críochnaithe",
+    "statusCanceled": "Cealaithe",
+    "priceMonthly": "{{amount}} sa mhí",
+    "priceForDays": "{{amount}} gach {{days}} lá",
+    "billingDateEndedAt": "Críochnaithe ar",
+    "billingDateGraceExpires": "Críochnaíonn an tréimhse chairde",
+    "billingDateAccessEnds": "Tagann deireadh leis an rochtain",
+    "billingDateRenewsAt": "Athnuaitear ar",
+    "attentionPastDue": "Teastaíonn aisghabháil íocaíochta roimh {{date}}.",
+    "attentionPendingCancellation": "Fanfaidh an rochtain ghníomhach go dtí {{date}}.",
+    "staleRefresh": "Níorbh fhéidir do Phleananna Códaithe a athnuachan."
   }
 }

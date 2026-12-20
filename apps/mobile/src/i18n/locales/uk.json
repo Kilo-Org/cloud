@@ -5432,5 +5432,24 @@
       "notifications": "сповіщення|пуш-сповіщення",
       "privacy": "аналітика|відстеження"
     }
+  },
+  "codingPlans": {
+    "title": "Плани кодування",
+    "profileSubtitle": "Перегляньте свої підписки на плани кодування",
+    "intro": "Плани провайдерів, оплачувані кредитами Kilo.",
+    "emptyTitle": "Немає планів кодування",
+    "emptyDescription": "Плани кодування, на які ви підписані, з’являться тут.",
+    "sectionLive": "Активні плани",
+    "sectionEnded": "Завершені плани",
+    "statusCanceled": "Скасовано",
+    "priceMonthly": "{{amount}} на місяць",
+    "priceForDays": "{{amount}} кожні {{days}} днів",
+    "billingDateEndedAt": "Завершено",
+    "billingDateGraceExpires": "Пільговий період спливає",
+    "billingDateAccessEnds": "Доступ завершується",
+    "billingDateRenewsAt": "Поновлюється",
+    "attentionPastDue": "Необхідно відновити оплату до {{date}}.",
+    "attentionPendingCancellation": "Доступ залишатиметься активним до {{date}}.",
+    "staleRefresh": "Не вдалося оновити ваші плани кодування."
   }
 }

@@ -5432,5 +5432,24 @@
       "notifications": "opozorila|potisna obvestila",
       "privacy": "analitika|sledenje"
     }
+  },
+  "codingPlans": {
+    "title": "Načrti za kodiranje",
+    "profileSubtitle": "Prikažite svoje naročnine na načrte za kodiranje",
+    "intro": "Ponudnikovi načrti, plačani s Kilo Credits.",
+    "emptyTitle": "Ni načrtov za kodiranje",
+    "emptyDescription": "Načrti za kodiranje, na katere se naročite, bodo prikazani tukaj.",
+    "sectionLive": "Aktivni načrti",
+    "sectionEnded": "Končani načrti",
+    "statusCanceled": "Odpovedano",
+    "priceMonthly": "{{amount}} na mesec",
+    "priceForDays": "{{amount}} vsakih {{days}} dni",
+    "billingDateEndedAt": "Končano dne",
+    "billingDateGraceExpires": "Odlog poteče",
+    "billingDateAccessEnds": "Dostop se konča",
+    "billingDateRenewsAt": "Obnovi se dne",
+    "attentionPastDue": "Plačilo je treba poravnati pred {{date}}.",
+    "attentionPendingCancellation": "Dostop ostane aktiven do {{date}}.",
+    "staleRefresh": "Načrtov za kodiranje ni bilo mogoče osvežiti."
   }
 }

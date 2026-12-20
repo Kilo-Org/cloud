@@ -5244,5 +5244,24 @@
       "notifications": "ескертулер|хабарландырулар",
       "privacy": "талдау|қадағалау"
     }
+  },
+  "codingPlans": {
+    "title": "Кодтау жоспарлары",
+    "profileSubtitle": "Кодтау жоспары жазылымдарыңызды қараңыз",
+    "intro": "Провайдер жоспарлары Kilo Credits арқылы төленеді.",
+    "emptyTitle": "Кодтау жоспарлары жоқ",
+    "emptyDescription": "Жазылған кодтау жоспарларыңыз осында көрсетіледі.",
+    "sectionLive": "Белсенді жоспарлар",
+    "sectionEnded": "Аяқталған жоспарлар",
+    "statusCanceled": "Бас тартылған",
+    "priceMonthly": "{{amount}} айына",
+    "priceForDays": "{{amount}} әр {{days}} күн сайын",
+    "billingDateEndedAt": "Аяқталған күні",
+    "billingDateGraceExpires": "Қосымша мерзім аяқталады",
+    "billingDateAccessEnds": "Қолжетімділік аяқталады",
+    "billingDateRenewsAt": "Жаңартылатын күні",
+    "attentionPastDue": "{{date}} дейін төлемді қалпына келтіру қажет.",
+    "attentionPendingCancellation": "Қолжетімділік {{date}} дейін белсенді болып қалады.",
+    "staleRefresh": "Кодтау жоспарларыңызды жаңарту мүмкін болмады."
   }
 }

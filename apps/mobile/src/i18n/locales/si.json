@@ -5244,5 +5244,24 @@
       "notifications": "ඇඟවීම්|දැනුම්දීම්",
       "privacy": "විශ්ලේෂණ|ලුහුබැඳීම"
     }
+  },
+  "codingPlans": {
+    "title": "කේතීකරණ සැලසුම්",
+    "profileSubtitle": "ඔබගේ කේතීකරණ සැලසුම් දායකත්වයන් බලන්න",
+    "intro": "Kilo Credits වලින් ගෙවන සැපයුම්කරු සැලසුම්.",
+    "emptyTitle": "කේතීකරණ සැලසුම් නැත",
+    "emptyDescription": "ඔබ දායක වන කේතීකරණ සැලසුම් මෙහි දිස්වනු ඇත.",
+    "sectionLive": "ක්‍රියාකාරී සැලසුම්",
+    "sectionEnded": "අවසන් වූ සැලසුම්",
+    "statusCanceled": "අවලංගු කරන ලදි",
+    "priceMonthly": "මසකට {{amount}}",
+    "priceForDays": "දින {{days}} කට වරක් {{amount}}",
+    "billingDateEndedAt": "අවසන් වූයේ",
+    "billingDateGraceExpires": "ග්‍රේස් කාලය අවසන් වේ",
+    "billingDateAccessEnds": "ප්‍රවේශය අවසන් වේ",
+    "billingDateRenewsAt": "නැවත අලුත් වන්නේ",
+    "attentionPastDue": "{{date}} ට පෙර ගෙවීම් ප්‍රකෘතිමත් කිරීම අවශ්‍යයි.",
+    "attentionPendingCancellation": "{{date}} දක්වා ප්‍රවේශය සක්‍රීයව පවතී.",
+    "staleRefresh": "ඔබගේ කේතීකරණ සැලසුම් නැවුම් කිරීමට නොහැකි විය."
   }
 }

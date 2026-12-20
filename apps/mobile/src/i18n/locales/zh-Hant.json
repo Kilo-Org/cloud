@@ -5157,5 +5157,24 @@
       "notifications": "提醒|推播|通知",
       "privacy": "分析|追蹤|隱私"
     }
+  },
+  "codingPlans": {
+    "title": "Coding 方案",
+    "profileSubtitle": "查看你的 Coding 方案訂閱",
+    "intro": "以 Kilo Credits 付款的供應商方案。",
+    "emptyTitle": "沒有 Coding 方案",
+    "emptyDescription": "你訂閱的 Coding 方案會顯示在這裡。",
+    "sectionLive": "啟用中的方案",
+    "sectionEnded": "已結束的方案",
+    "statusCanceled": "已取消",
+    "priceMonthly": "每月 {{amount}}",
+    "priceForDays": "每 {{days}} 天 {{amount}}",
+    "billingDateEndedAt": "結束於",
+    "billingDateGraceExpires": "寬限期到期",
+    "billingDateAccessEnds": "使用權限結束",
+    "billingDateRenewsAt": "續訂於",
+    "attentionPastDue": "必須在 {{date}} 前恢復付款。",
+    "attentionPendingCancellation": "使用權限會持續有效至 {{date}}。",
+    "staleRefresh": "無法重新整理你的 Coding 方案。"
   }
 }

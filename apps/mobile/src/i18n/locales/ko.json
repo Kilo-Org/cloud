@@ -5155,5 +5155,24 @@
       "notifications": "알림|푸시 알림",
       "privacy": "분석|추적|개인정보"
     }
+  },
+  "codingPlans": {
+    "title": "코딩 플랜",
+    "profileSubtitle": "코딩 플랜 구독 보기",
+    "intro": "Kilo Credits로 결제하는 제공자 플랜입니다.",
+    "emptyTitle": "코딩 플랜 없음",
+    "emptyDescription": "구독 중인 코딩 플랜이 여기에 표시됩니다.",
+    "sectionLive": "활성 플랜",
+    "sectionEnded": "종료된 플랜",
+    "statusCanceled": "취소됨",
+    "priceMonthly": "월 {{amount}}",
+    "priceForDays": "{{days}}일마다 {{amount}}",
+    "billingDateEndedAt": "종료일",
+    "billingDateGraceExpires": "유예 기간 만료",
+    "billingDateAccessEnds": "액세스 종료",
+    "billingDateRenewsAt": "갱신일",
+    "attentionPastDue": "{{date}} 전에 결제를 복구해야 합니다.",
+    "attentionPendingCancellation": "{{date}}까지 액세스가 유지됩니다.",
+    "staleRefresh": "코딩 플랜을 새로고침하지 못했습니다."
   }
 }

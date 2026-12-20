@@ -5244,5 +5244,24 @@
       "notifications": "ծանուցումներ|ազդանշաններ",
       "privacy": "վերլուծություն|հետևում"
     }
+  },
+  "codingPlans": {
+    "title": "Կոդավորման պլաններ",
+    "profileSubtitle": "Դիտել ձեր Կոդավորման պլանների բաժանորդագրությունները",
+    "intro": "Մատակարարների պլաններ, որոնք վճարվում են Kilo Credits-ով։",
+    "emptyTitle": "Կոդավորման պլաններ չկան",
+    "emptyDescription": "Կոդավորման պլանները, որոնց բաժանորդագրվում եք, կհայտնվեն այստեղ։",
+    "sectionLive": "Ակտիվ պլաններ",
+    "sectionEnded": "Ավարտված պլաններ",
+    "statusCanceled": "Չեղարկված",
+    "priceMonthly": "{{amount}} ամսական",
+    "priceForDays": "{{amount}}՝ {{days}} օրը մեկ",
+    "billingDateEndedAt": "Ավարտվել է",
+    "billingDateGraceExpires": "Արտոնյալ ժամկետը լրանում է",
+    "billingDateAccessEnds": "Հասանելիությունը դադարում է",
+    "billingDateRenewsAt": "Երկարաձգվում է",
+    "attentionPastDue": "Մինչև {{date}} անհրաժեշտ է վերականգնել վճարումը։",
+    "attentionPendingCancellation": "Հասանելիությունը ակտիվ է մինչև {{date}}։",
+    "staleRefresh": "Չհաջողվեց թարմացնել ձեր Կոդավորման պլանները։"
   }
 }

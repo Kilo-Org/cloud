@@ -5156,5 +5156,24 @@
       "notifications": "提醒|推送|通知",
       "privacy": "数据分析|跟踪|隐私"
     }
+  },
+  "codingPlans": {
+    "title": "编程计划",
+    "profileSubtitle": "查看你的编程计划订阅",
+    "intro": "使用 Kilo Credits 支付的服务商计划。",
+    "emptyTitle": "没有编程计划",
+    "emptyDescription": "你订阅的编程计划将显示在这里。",
+    "sectionLive": "生效中的计划",
+    "sectionEnded": "已结束的计划",
+    "statusCanceled": "已取消",
+    "priceMonthly": "每月 {{amount}}",
+    "priceForDays": "每 {{days}} 天 {{amount}}",
+    "billingDateEndedAt": "结束于",
+    "billingDateGraceExpires": "宽限期结束",
+    "billingDateAccessEnds": "访问结束",
+    "billingDateRenewsAt": "续订于",
+    "attentionPastDue": "需在 {{date}} 前恢复付款。",
+    "attentionPendingCancellation": "访问权限持续有效至 {{date}}。",
+    "staleRefresh": "无法刷新你的编程计划。"
   }
 }

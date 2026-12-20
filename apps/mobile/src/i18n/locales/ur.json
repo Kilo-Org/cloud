@@ -5244,5 +5244,24 @@
       "notifications": "اطلاعات|الرٹس|نوٹیفکیشن",
       "privacy": "تجزیات|ٹریکنگ|رازداری"
     }
+  },
+  "codingPlans": {
+    "title": "کوڈنگ پلانز",
+    "profileSubtitle": "اپنی کوڈنگ پلان سبسکرپشنز دیکھیں",
+    "intro": "پرووائیڈر پلانز جن کی ادائیگی Kilo Credits سے ہوتی ہے۔",
+    "emptyTitle": "کوئی کوڈنگ پلان نہیں",
+    "emptyDescription": "آپ جن کوڈنگ پلانز کو سبسکرائب کرتے ہیں وہ یہاں ظاہر ہوں گے۔",
+    "sectionLive": "فعال پلانز",
+    "sectionEnded": "ختم شدہ پلانز",
+    "statusCanceled": "منسوخ",
+    "priceMonthly": "{{amount}} فی ماہ",
+    "priceForDays": "{{amount}} ہر {{days}} دن بعد",
+    "billingDateEndedAt": "ختم ہونے کی تاریخ",
+    "billingDateGraceExpires": "گریس ختم ہونے کی تاریخ",
+    "billingDateAccessEnds": "رسائی ختم ہونے کی تاریخ",
+    "billingDateRenewsAt": "تجدید کی تاریخ",
+    "attentionPastDue": "{{date}} سے پہلے ادائیگی کی بحالی درکار ہے۔",
+    "attentionPendingCancellation": "رسائی {{date}} تک فعال رہے گی۔",
+    "staleRefresh": "آپ کے کوڈنگ پلانز ریفریش نہیں ہو سکے۔"
   }
 }

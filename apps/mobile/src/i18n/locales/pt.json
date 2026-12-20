@@ -5432,5 +5432,24 @@
       "notifications": "alertas|avisos|notificações",
       "privacy": "análise de dados|rastreio|privacidade"
     }
+  },
+  "codingPlans": {
+    "title": "Planos de Codificação",
+    "profileSubtitle": "Ver suas assinaturas dos Planos de Codificação",
+    "intro": "Planos de provedores pagos com Kilo Credits.",
+    "emptyTitle": "Nenhum plano de codificação",
+    "emptyDescription": "Os Planos de Codificação que você assinar aparecerão aqui.",
+    "sectionLive": "Planos ativos",
+    "sectionEnded": "Planos encerrados",
+    "statusCanceled": "Cancelado",
+    "priceMonthly": "{{amount}} por mês",
+    "priceForDays": "{{amount}} a cada {{days}} dias",
+    "billingDateEndedAt": "Encerrado em",
+    "billingDateGraceExpires": "Carência expira",
+    "billingDateAccessEnds": "Acesso termina",
+    "billingDateRenewsAt": "Renova em",
+    "attentionPastDue": "É necessário regularizar o pagamento antes de {{date}}.",
+    "attentionPendingCancellation": "O acesso permanece ativo até {{date}}.",
+    "staleRefresh": "Não foi possível atualizar seus Planos de Codificação."
   }
 }

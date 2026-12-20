@@ -5432,5 +5432,24 @@
       "notifications": "alerty|powiadomienia",
       "privacy": "analityka|śledzenie|prywatność"
     }
+  },
+  "codingPlans": {
+    "title": "Plany kodowania",
+    "profileSubtitle": "Zobacz swoje subskrypcje planów kodowania",
+    "intro": "Plany dostawców opłacane za pomocą Kilo Credits.",
+    "emptyTitle": "Brak planów kodowania",
+    "emptyDescription": "Subskrybowane plany kodowania pojawią się tutaj.",
+    "sectionLive": "Aktywne plany",
+    "sectionEnded": "Zakończone plany",
+    "statusCanceled": "Anulowano",
+    "priceMonthly": "{{amount}} miesięcznie",
+    "priceForDays": "{{amount}} co {{days}} dni",
+    "billingDateEndedAt": "Zakończono dnia",
+    "billingDateGraceExpires": "Okres karencji wygasa",
+    "billingDateAccessEnds": "Dostęp kończy się",
+    "billingDateRenewsAt": "Odnawia się dnia",
+    "attentionPastDue": "Wymagane uregulowanie płatności przed {{date}}.",
+    "attentionPendingCancellation": "Dostęp pozostaje aktywny do {{date}}.",
+    "staleRefresh": "Nie udało się odświeżyć planów kodowania."
   }
 }

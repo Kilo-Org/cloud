@@ -5432,5 +5432,24 @@
       "notifications": "оповещения|пуш-уведомления",
       "privacy": "аналитика|отслеживание"
     }
+  },
+  "codingPlans": {
+    "title": "Тарифы для программирования",
+    "profileSubtitle": "Просмотр подписок на тарифы для программирования",
+    "intro": "Тарифы провайдеров, оплачиваемые кредитами Kilo.",
+    "emptyTitle": "Нет тарифов для программирования",
+    "emptyDescription": "Тарифы для программирования, на которые вы подписаны, появятся здесь.",
+    "sectionLive": "Активные тарифы",
+    "sectionEnded": "Завершённые тарифы",
+    "statusCanceled": "Отменён",
+    "priceMonthly": "{{amount}} в месяц",
+    "priceForDays": "{{amount}} каждые {{days}} дней",
+    "billingDateEndedAt": "Завершено",
+    "billingDateGraceExpires": "Льготный период истекает",
+    "billingDateAccessEnds": "Доступ закончится",
+    "billingDateRenewsAt": "Продлевается",
+    "attentionPastDue": "Необходимо восстановить оплату до {{date}}.",
+    "attentionPendingCancellation": "Доступ остаётся активным до {{date}}.",
+    "staleRefresh": "Не удалось обновить ваши тарифы для программирования."
   }
 }

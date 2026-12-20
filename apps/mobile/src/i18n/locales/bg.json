@@ -5244,5 +5244,24 @@
       "notifications": "уведомления|сигнали|известия",
       "privacy": "анализи|проследяване"
     }
+  },
+  "codingPlans": {
+    "title": "Планове за програмиране",
+    "profileSubtitle": "Прегледайте абонаментите си за планове за програмиране",
+    "intro": "Планове на доставчици, заплащани с Kilo Credits.",
+    "emptyTitle": "Няма планове за програмиране",
+    "emptyDescription": "Плановете за програмиране, за които се абонирате, ще се показват тук.",
+    "sectionLive": "Активни планове",
+    "sectionEnded": "Приключили планове",
+    "statusCanceled": "Отменен",
+    "priceMonthly": "{{amount}} на месец",
+    "priceForDays": "{{amount}} на всеки {{days}} дни",
+    "billingDateEndedAt": "Приключи на",
+    "billingDateGraceExpires": "Гратисният период изтича",
+    "billingDateAccessEnds": "Достъпът приключва",
+    "billingDateRenewsAt": "Подновява се на",
+    "attentionPastDue": "Необходимо е възстановяване на плащането преди {{date}}.",
+    "attentionPendingCancellation": "Достъпът остава активен до {{date}}.",
+    "staleRefresh": "Не успяхме да обновим плановете ви за програмиране."
   }
 }

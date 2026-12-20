@@ -5244,5 +5244,24 @@
       "notifications": "ማንቂያዎች|ማሳወቂያዎች",
       "privacy": "ትንታኔ|ክትትል"
     }
+  },
+  "codingPlans": {
+    "title": "የኮድ እቅዶች",
+    "profileSubtitle": "የእርስዎን የኮድ እቅድ ምዝገባዎች ይመልከቱ",
+    "intro": "በኪሎ ክሬዲቶች የሚከፈሉ የአቅራቢ እቅዶች።",
+    "emptyTitle": "ምንም የኮድ እቅዶች የሉም",
+    "emptyDescription": "የሚመዘገቡት የኮድ እቅዶች እዚህ ይታያሉ።",
+    "sectionLive": "ንቁ እቅዶች",
+    "sectionEnded": "ያለቁ እቅዶች",
+    "statusCanceled": "ተሰርዟል",
+    "priceMonthly": "{{amount}} በወር",
+    "priceForDays": "{{amount}} በየ{{days}} ቀናት",
+    "billingDateEndedAt": "ያበቃበት ቀን",
+    "billingDateGraceExpires": "የእፎይታ ጊዜ ያበቃል",
+    "billingDateAccessEnds": "መዳረሻ ያበቃል",
+    "billingDateRenewsAt": "የሚታደስበት ቀን",
+    "attentionPastDue": "ክፍያ መልሶ ማግኘት ከ{{date}} በፊት ያስፈልጋል።",
+    "attentionPendingCancellation": "መዳረሻ እስከ {{date}} ድረስ ንቁ ሆኖ ይቆያል።",
+    "staleRefresh": "የእርስዎን የኮድ እቅዶች ማደስ አልተቻለም።"
   }
 }

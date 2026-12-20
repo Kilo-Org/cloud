@@ -14,13 +14,12 @@ import java.net.URL
 import java.security.KeyStore
 import java.util.UUID
 import java.util.concurrent.TimeUnit
-import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 
 internal object HomeWidgetStore {
-  private const val ALIAS = "kilo-home-widget-context"
+  private const val LEGACY_ALIAS_V1 = "kilo-home-widget-context"
+  private const val ALIAS_V2 = "kilo-home-widget-context-v2"
   private const val WORK = "kilo-home-widget-refresh"
   private const val REVOCATIONS = "kilo-home-widget-revocations"
   private const val DEFAULT_REFRESH_MS = 1_800_000L
@@ -34,27 +33,38 @@ internal object HomeWidgetStore {
   /** A missing key and a JSON null are both "no value"; `optString` would return the literal "null". */
   private fun JSONObject.text(key: String): String? = if (isNull(key)) null else optString(key, null)
   private fun JSONObject.number(key: String): Long? = if (isNull(key)) null else getLong(key)
-  private fun key(): SecretKey {
-    val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-    (store.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+  private fun keyStore(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+  private fun existingKey(alias: String): SecretKey? = keyStore().getKey(alias, null) as? SecretKey
+  private fun keyV2(): SecretKey {
+    existingKey(ALIAS_V2)?.let { return it }
     return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
-      init(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+      init(KeyGenParameterSpec.Builder(ALIAS_V2, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+        .setKeySize(HomeWidgetEnvelope.AES_KEY_SIZE_BITS)
         .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
     }.generateKey()
   }
   private fun readProtected(context: Context, name: String): JSONObject? {
-    val encrypted = prefs(context).getString(name, null) ?: return null
-    val bytes = Base64.decode(encrypted, Base64.NO_WRAP)
-    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-    cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
-    return JSONObject(String(cipher.doFinal(bytes, 12, bytes.size - 12), Charsets.UTF_8))
+    val store = prefs(context)
+    val encrypted = store.getString(name, null) ?: return null
+    val opened = HomeWidgetEnvelope.open(
+      stored = encrypted,
+      keyV2 = ::keyV2,
+      keyV1 = { existingKey(LEGACY_ALIAS_V1) },
+      decodeBase64 = { Base64.decode(it, Base64.NO_WRAP) },
+    ) ?: return null
+    val parsed = JSONObject(opened.plaintext)
+    if (opened.migratedFromLegacy && store.edit().putString(name, protect(parsed)).commit()) {
+      val hasOtherLegacy = listOf("protectedContext", "protectedRevocations").any { keyName ->
+        keyName != name && store.getString(keyName, null)?.startsWith(HomeWidgetEnvelope.V2_PREFIX) == false
+      }
+      if (!hasOtherLegacy) {
+        runCatching { keyStore().deleteEntry(LEGACY_ALIAS_V1) }
+      }
+    }
+    return parsed
   }
-  private fun protect(value: JSONObject): String {
-    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-    cipher.init(Cipher.ENCRYPT_MODE, key())
-    val encrypted = cipher.iv + cipher.doFinal(value.toString().toByteArray(Charsets.UTF_8))
-    return Base64.encodeToString(encrypted, Base64.NO_WRAP)
-  }
+  private fun protect(value: JSONObject): String =
+    HomeWidgetEnvelope.seal(value.toString(), keyV2()) { Base64.encodeToString(it, Base64.NO_WRAP) }
 
   @Synchronized fun config(context: Context): JSONObject? =
     try { readProtected(context, "protectedContext") } catch (_: Exception) { null }

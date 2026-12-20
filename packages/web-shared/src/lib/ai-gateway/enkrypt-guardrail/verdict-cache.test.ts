@@ -449,6 +449,51 @@ describe('verdictCacheKey', () => {
 });
 
 describe('scanRequestWithVerdictCache', () => {
+  it('hashes the detector config once per request across every part', async () => {
+    const stringify = jest.spyOn(JSON, 'stringify');
+    const store = memoryStore();
+    const request = makeRequest(conversation, {}, { tools, system });
+
+    const results = await scanRequestWithVerdictCache(request, deps(store));
+
+    const configSerializations = stringify.mock.calls.filter(
+      ([value]) =>
+        typeof value === 'object' &&
+        value !== null &&
+        'detectors' in value &&
+        'blockingDetectors' in value
+    );
+    expect(configSerializations).toHaveLength(1);
+    const keys = results.flatMap(result => result.cacheEntries.map(entry => entry.key));
+    const segmentsByPart: Record<Part, RequestSegment[]> = {
+      tools: tools.flatMap(definition => definition.segments),
+      system,
+      conversation,
+    };
+    for (const part of parts) {
+      for (const key of keysFor(segmentsByPart[part], {}, part)) expect(keys).toContain(key);
+    }
+  });
+
+  it('does not hash the detector config when the cache is off', async () => {
+    const stringify = jest.spyOn(JSON, 'stringify');
+    const request = makeRequest(conversation, {}, { tools, system });
+
+    const results = await scanRequestWithVerdictCache(request, deps(null));
+
+    const configSerializations = stringify.mock.calls.filter(
+      ([value]) =>
+        typeof value === 'object' &&
+        value !== null &&
+        'detectors' in value &&
+        'blockingDetectors' in value
+    );
+    expect(configSerializations).toHaveLength(0);
+    for (const result of results) {
+      expect(result.cacheEntries).toEqual([]);
+    }
+  });
+
   it('scans each segment in a call of its own on a miss and returns an allow entry for each', async () => {
     const store = memoryStore();
     const dependencies = deps(store);

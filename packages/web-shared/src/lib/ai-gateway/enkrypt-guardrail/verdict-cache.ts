@@ -160,10 +160,19 @@ export function verdictCacheKey(
   part: RequestPart,
   text: string
 ): string {
+  return unitVerdictCacheKey(organizationId, part, configHash(config), text);
+}
+
+function unitVerdictCacheKey(
+  organizationId: string,
+  part: RequestPart,
+  configDigest: Buffer,
+  text: string
+): string {
   const keyPrefix = `enkrypt-guardrail:verdict:v${VERDICT_CACHE_VERSION}:${organizationId}:${part}:`;
   const hash = createHash('sha256')
     .update(keyPrefix)
-    .update(configHash(config))
+    .update(configDigest)
     .update(`${text.length}:`)
     .update(text, 'utf16le')
     .digest('hex');
@@ -199,7 +208,12 @@ type CachedVerdict = EnkryptVerdictCacheEntry['verdict'];
  * The verdict cache of a request, when it is used: with a store and a ready configuration. `hits`
  * collects the keys of the allows its lookups found.
  */
-type VerdictCache = { store: EnkryptVerdictCacheStore; config: ReadyConfig; hits: Set<string> };
+type VerdictCache = {
+  store: EnkryptVerdictCacheStore;
+  config: ReadyConfig;
+  configDigest: Buffer;
+  hits: Set<string>;
+};
 
 /** A unit and its verdict cache key, or null when the cache is not used. */
 type KeyedUnit = ScanUnit & { key: string | null };
@@ -216,7 +230,9 @@ function keyedUnits(
 ): KeyedUnit[] {
   return scanUnits(segments, maxScanCharacters).map(unit => ({
     ...unit,
-    key: cache ? verdictCacheKey(request, cache.config, part, unit.text) : null,
+    key: cache
+      ? unitVerdictCacheKey(request.organizationId, part, cache.configDigest, unit.text)
+      : null,
   }));
 }
 
@@ -982,7 +998,9 @@ export async function scanRequestWithVerdictCache(
     : DEFAULT_SCAN_CONCURRENCY;
   const { config } = request;
   const cache =
-    store && config.status === 'ready' ? { store, config, hits: new Set<string>() } : null;
+    store && config.status === 'ready'
+      ? { store, config, configDigest: configHash(config), hits: new Set<string>() }
+      : null;
   const [tools, system, conversation] = await Promise.all([
     parts.tools.length > 0 ? planTools(parts.tools, request, cache, deps.maxScanCharacters) : null,
     parts.system.length > 0

@@ -1,5 +1,6 @@
 import 'server-only';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { waitUntil } from '@vercel/functions';
 import { eq, and, asc, inArray, isNull, ne, or, gt, sql } from 'drizzle-orm';
 import {
   ensurableInternalBotAccount,
@@ -114,10 +115,18 @@ export async function withWebAuthorityWriter<T>(
       return { kind: 'written' as const, value: await work(tx), operations };
     });
     if (attempt.kind === 'written') {
-      // Invalidate any in-flight same-request auth reuse at the DB commit boundary, before
-      // foreground authority delivery can stall on remote I/O.
+      // Invalidate any in-flight same-request auth reuse at the DB commit boundary.
       bumpBrowserSessionReadEpoch();
-      await pushCommittedWebAuthority(attempt.operations);
+      if (attempt.operations.length > 0) {
+        // The outbox rows are committed and the cron drain backs delivery, so remote UTS latency
+        // must not stall this request. Keep a rejection handler so background failures never
+        // surface as unhandled rejections.
+        waitUntil(
+          pushCommittedWebAuthority(attempt.operations).catch(error =>
+            console.warn('[uts-web-authority] background committed effects delivery failed', error)
+          )
+        );
+      }
       return attempt.value;
     }
     await sleep(attempt.waitMs, undefined, { signal: deadline });

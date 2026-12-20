@@ -371,6 +371,42 @@ describe('sandbox grant issue and mint', () => {
     });
   });
 
+  it('retries a mint while a prepared hold masks an active account, then mints once it aborts', async () => {
+    const accountId = `user-${randomBytes(6).toString('hex')}`;
+    const orgId = randomUUID();
+    await owner.query('INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2)', [
+      accountId,
+      `${randomBytes(4).toString('hex')}-mint-held@example.com`,
+    ]);
+    authorityFixture.member(accountId, orgId, 'member');
+    const issued = await store.issue(input({ accountId, orgId }));
+    if (issued.outcome !== 'issued') throw new Error('expected issued');
+    await owner.query(
+      `INSERT INTO uts.authority_holds (intent_id, subject, predecessor_version, last_version,
+         batch_digest, state, saved_status)
+       VALUES ($1, $2, 0, 1, decode(repeat('03', 32), 'hex'), 'prepared', 'active')`,
+      [randomUUID(), accountId]
+    );
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1`,
+      [accountId]
+    );
+    await expect(store.mint({ grantId: issued.grantId, scope: SCOPES[0] })).rejects.toMatchObject({
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+    await owner.query(
+      `UPDATE uts.authority_holds SET state = 'aborted', resolved_at = now() WHERE subject = $1`,
+      [accountId]
+    );
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'active', blocked_at = NULL WHERE id = $1`,
+      [accountId]
+    );
+    const minted = await store.mint({ grantId: issued.grantId, scope: SCOPES[0] });
+    expect(minted.outcome).toBe('issued');
+  });
+
   it('puts an ended grant on the revocation feed until 10 minutes after its expiry', async () => {
     const issued = await store.issue(input({ ttlSeconds: 600 }));
     if (issued.outcome !== 'issued') throw new Error('expected issued');

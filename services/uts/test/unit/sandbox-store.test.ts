@@ -154,6 +154,7 @@ function mintRow(overrides: Record<string, unknown> = {}) {
     expired: false,
     account_status: 'active',
     held: false,
+    hold_saved_status: null,
     stale: false,
     reset_pending: false,
     issued_at: 1_800_000_000,
@@ -570,6 +571,34 @@ describe('sandbox grant store mint', () => {
       denied.store.mint({ grantId: GRANT_ID, scope: 'kilo-api:profile.read' })
     ).resolves.toEqual({ outcome: 'membership_denied' });
     expect(denied.transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a prepared hold masking an active account instead of refusing it as inactive', async () => {
+    const masked = mintStore({
+      binding: { accountId: ACCOUNT, orgId: ORG },
+      ports: deniedAuthorityPorts(),
+      respond: (_text, _params, index) =>
+        index === 1
+          ? [mintRow({ account_status: 'blocked', held: true, hold_saved_status: 'active' })]
+          : [],
+    });
+    await expect(
+      masked.store.mint({ grantId: GRANT_ID, scope: 'kilo-api:profile.read' })
+    ).rejects.toMatchObject(fenced);
+    expect(masked.transaction).toHaveBeenCalledTimes(1);
+    expect(masked.statements[1]?.text).toContain('saved_status');
+
+    const blockedBeforeHold = mintStore({
+      binding: { accountId: ACCOUNT, orgId: ORG },
+      ports: deniedAuthorityPorts(),
+      respond: (_text, _params, index) =>
+        index === 1
+          ? [mintRow({ account_status: 'blocked', held: true, hold_saved_status: 'blocked' })]
+          : [],
+    });
+    await expect(
+      blockedBeforeHold.store.mint({ grantId: GRANT_ID, scope: 'kilo-api:profile.read' })
+    ).resolves.toEqual({ outcome: 'account_inactive' });
   });
 
   it('preserves refusal precedence and retryable fencing errors', async () => {

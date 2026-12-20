@@ -151,6 +151,7 @@ function mintTransaction(
       expired: boolean;
       account_status: string | null;
       held: boolean;
+      hold_saved_status: string | null;
       stale: boolean;
       reset_pending: boolean;
       issued_at: number;
@@ -173,10 +174,8 @@ function mintTransaction(
         g.status::text AS status,
         g.expires_at <= timing.now_ts AS expired,
         a.status::text AS account_status,
-        EXISTS (
-          SELECT 1 FROM uts.authority_holds
-          WHERE subject = g.account_id AND state = 'prepared'
-        ) AS held,
+        h.intent_id IS NOT NULL AS held,
+        h.saved_status::text AS hold_saved_status,
         ${stale} AS stale,
         coalesce(
           to_timestamp(floor(extract(epoch from timing.now_ts))::integer) <= a.revoked_before::timestamptz,
@@ -190,11 +189,17 @@ function mintTransaction(
       FROM locked AS g
       CROSS JOIN timing
       LEFT JOIN uts.accounts AS a ON a.id = g.account_id
+      LEFT JOIN uts.authority_holds AS h
+        ON h.subject = g.account_id AND h.state = 'prepared'
     `);
     if (grant === undefined) return { outcome: 'unknown_grant' };
     if (grant.status !== 'active' || grant.expired !== false) return { outcome: 'grant_ended' };
     if (!grant.allowed_scopes.includes(input.scope)) return { outcome: 'scope_not_granted' };
-    if (grant.account_status !== 'active') return { outcome: 'account_inactive' };
+    // A prepared hold masks an active account as blocked; its fence below answers retryable
+    // instead of turning that transient hold into a terminal refusal.
+    const maskedByPreparedHold = grant.held === true && grant.hold_saved_status === 'active';
+    if (grant.account_status !== 'active' && !maskedByPreparedHold)
+      return { outcome: 'account_inactive' };
     authorityForBoundRow(grant.org_id, authority);
     if (grant.held === true || grant.stale === true) orgAuthorityUnavailable();
     if (!orgAuthorityIsMember(authority)) return { outcome: 'membership_denied' };
@@ -411,7 +416,7 @@ function sandboxGrants(
       const { binding } = first;
       const authority = await resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId);
       // mintTransaction applies the authority answer after the database refusal checks, so a
-      // stale or held grant still retries and an inactive account still refuses first.
+      // stale or held grant retries and an account blocked outside a hold still refuses first.
       return run(store => mintTransaction(store, binding, authority, input, environment));
     },
     end(input) {

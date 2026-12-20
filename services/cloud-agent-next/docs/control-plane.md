@@ -1169,10 +1169,10 @@ unexpired active reservations, whose declared bytes are charged separately) must
 quota. A replacement charges the full new object size whenever pending bytes exist, because the
 replaced object stays in R2 as a queued orphan until swept. Exceeding the byte quota with committed
 bytes alone returns `quota_exceeded` (route `413`), which the wrapper treats as a permanent skip
-until the file changes. Exceeding it only because of queued orphan bytes, or having at most
-`WORKSPACE_ARTIFACT_MAX_ACTIVE_RESERVATIONS` (8) unexpired uploads in flight, returns `busy`
-(route `429`), which the wrapper treats as a backoff until the sweep frees the orphans. The Worker
-streams the request body to R2 with the declared SHA-256 and
+until the file changes. Exceeding it only because of queued orphan or in-flight upload bytes, or
+having at least `WORKSPACE_ARTIFACT_MAX_ACTIVE_RESERVATIONS` (8) unexpired uploads in flight, returns
+`busy` (route `429`), which the wrapper treats as a backoff until the sweep frees the orphans. The
+Worker streams the request body to R2 with the declared SHA-256 and
 `onlyIf: { etagDoesNotMatch: '*' }`, verifies the stored size equals `Content-Length`, then calls
 `commitWorkspaceArtifact`. A failed stream calls `releaseWorkspaceArtifactReservation`, which frees
 the in-flight slot and leaves the orphan row for the sweep.

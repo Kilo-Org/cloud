@@ -13,15 +13,7 @@
 import 'server-only';
 
 import { z } from 'zod';
-import { and, eq, exists, isNull } from 'drizzle-orm';
-import { organization_memberships, platform_integrations } from '@kilocode/db/schema';
 import { BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE } from '@kilocode/uts-contracts';
-import { db } from '@kilocode/web-shared/lib/drizzle';
-import {
-  BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE,
-  BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
-} from '@kilocode/worker-utils/bitbucket-workspace-access-token';
-import { BitbucketWorkspaceAccessTokenMetadataSchema } from '@/lib/integrations/platforms/bitbucket/metadata';
 import {
   hasForgeGrantMetadataKey,
   isUnenrolledGitForgeFallbackEnabled,
@@ -35,7 +27,6 @@ import {
   ProviderReviewError,
   type ProviderReviewErrorKind,
 } from '@kilocode/app-shared/provider-review';
-import { BITBUCKET_WORKSPACE_ACCESS_TOKEN_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { toUnenrolledGitTokenPath } from '@kilocode/worker-utils/git-token-assertion';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
 import { gitTokenServiceAuth } from '@/lib/integrations/platforms/git-token-service-auth';
@@ -215,21 +206,6 @@ export type BitbucketRepositoryAccess = BitbucketWorkspaceAccess & {
   repository: BitbucketRepositoryIdentity;
 };
 
-/**
- * The audience the review layer mints its internal service token for when it
- * asks the git-token-service to release the workspace access token. The
- * git-token-service holds the private credential key — the web process stores
- * the token only as a public-key envelope — so the release endpoint is the
- * only path that can hand a usable Bitbucket token to this layer. The
- * endpoint (POST {GIT_TOKEN_SERVICE_API_URL}/internal/bitbucket/workspace-access-token)
- * mirrors the GitLab credential broker: it verifies this operation-specific
- * audience, re-resolves the integration for the org, decrypts the credential,
- * and re-checks the workspace identity before answering. The audience string
- * lives in @kilocode/worker-utils/internal-service-token-audiences next to the
- * endpoint so both sides import one constant.
- */
-export { BITBUCKET_WORKSPACE_ACCESS_TOKEN_AUDIENCE };
-
 const BITBUCKET_WORKSPACE_ACCESS_TOKEN_RELEASE_PATH = '/internal/bitbucket/workspace-access-token';
 const BITBUCKET_WORKSPACE_ACCESS_TOKEN_RESPONSE_MAX_BYTES = 16_384;
 const BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUEST_TIMEOUT_MS = 30_000;
@@ -260,70 +236,6 @@ function resolveWorkspaceGrantFromRow(
   const subjectUserId = row.parsedMetadata.workflowGrantSubjectId ?? row.createdByUserId;
   if (!subjectUserId) return { kind: 'refused' };
   return { kind: 'bound', grantId: row.parsedMetadata.workflowGrantId, subjectUserId };
-}
-
-/**
- * The grant state of the exact live workspace integration. The caller cannot select a different
- * grant subject or use consent from another workspace.
- *
- * A metadata object without the `workflowGrantId` key never carried a binding: the connection
- * never enrolled, so the caller (any member of the owning organization) may keep the pre-enrolment
- * STS + Ed25519 assertion. A present key — malformed or mismatched, including a subject that is
- * neither the connector nor the recorded consent subject — is refused.
- *
- * A bound grant is one organization consent, as GitLab's is: any active member of the owning
- * organization releases the workspace token as the grant's recorded subject, which is what the
- * token service verifies. A caller outside the organization is refused before any mint.
- */
-async function resolveWorkspaceGrant(input: {
-  userId: string;
-  organizationId: string;
-  integrationId: string;
-  expectedWorkspace: BitbucketWorkspace;
-}): Promise<BitbucketWorkspaceGrant> {
-  const membership = exists(
-    db
-      .select({ id: organization_memberships.id })
-      .from(organization_memberships)
-      .where(
-        and(
-          eq(organization_memberships.organization_id, input.organizationId),
-          eq(organization_memberships.kilo_user_id, input.userId)
-        )
-      )
-  );
-  const [row] = await db
-    .select({
-      metadata: platform_integrations.metadata,
-      createdByUserId: platform_integrations.created_by_user_id,
-      member: membership,
-    })
-    .from(platform_integrations)
-    .where(
-      and(
-        eq(platform_integrations.id, input.integrationId),
-        eq(platform_integrations.owned_by_organization_id, input.organizationId),
-        eq(platform_integrations.platform_account_id, input.expectedWorkspace.uuid),
-        eq(platform_integrations.platform_account_login, input.expectedWorkspace.slug),
-        eq(platform_integrations.integration_status, 'active'),
-        isNull(platform_integrations.auth_invalid_at),
-        eq(platform_integrations.platform, BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM),
-        eq(
-          platform_integrations.integration_type,
-          BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
-        )
-      )
-    )
-    .limit(1);
-  if (!row) return { kind: 'refused' };
-  const parsed = BitbucketWorkspaceAccessTokenMetadataSchema.safeParse(row.metadata);
-  return resolveWorkspaceGrantFromRow({
-    metadata: row.metadata,
-    parsedMetadata: parsed.success ? parsed.data : null,
-    createdByUserId: row.createdByUserId,
-    member: row.member === true,
-    integrationEligible: true,
-  });
 }
 
 const BitbucketWorkspaceAccessTokenReleaseResultSchema = z.discriminatedUnion('status', [
@@ -499,23 +411,6 @@ async function releaseBitbucketWorkspaceAccessToken(input: {
   } catch {
     return { status: 'temporarily_unavailable' };
   }
-}
-
-export async function fetchBitbucketWorkspaceAccessToken(input: {
-  userId: string;
-  organizationId: string;
-  integrationId: string;
-  expectedWorkspace: BitbucketWorkspace;
-}): Promise<BitbucketWorkspaceAccessTokenReleaseResult> {
-  if (!GIT_TOKEN_SERVICE_API_URL) return { status: 'temporarily_unavailable' };
-
-  let grant: BitbucketWorkspaceGrant;
-  try {
-    grant = await resolveWorkspaceGrant(input);
-  } catch {
-    return { status: 'temporarily_unavailable' };
-  }
-  return releaseBitbucketWorkspaceAccessToken({ ...input, grant });
 }
 
 function releaseFailureToReviewError(status: BitbucketWorkspaceAccessTokenReleaseResult['status']) {

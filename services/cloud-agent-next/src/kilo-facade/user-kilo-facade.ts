@@ -4,6 +4,7 @@ import { logger } from '../logger.js';
 import {
   cloudAgentWorktreeIdSchema,
   MAX_KILO_SDK_MESSAGE_HISTORY_PAGE_SIZE,
+  sessionIdSchema,
   validateKiloSdkMessagesCursor,
   type CloudAgentRootSessionsPage,
 } from '@kilocode/session-ingest-contracts';
@@ -239,7 +240,7 @@ function parseRootSessionRoute(kiloPath: string): {
 }
 
 function isSessionIngestKiloSessionId(kiloSessionId: string): boolean {
-  return kiloSessionId.startsWith('ses_') && kiloSessionId.length === 30;
+  return sessionIdSchema.safeParse(kiloSessionId).success;
 }
 
 function missingRootKiloSessionResponse(): Response {

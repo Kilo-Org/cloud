@@ -151,6 +151,7 @@ function mintRow(overrides: Record<string, unknown> = {}) {
     held: false,
     stale: false,
     reset_pending: false,
+    outcome: 'issued',
     issued_at: 1_800_000_000,
     expires_at: 1_800_003_600,
     ...overrides,
@@ -336,16 +337,15 @@ describe('sandbox grant store mint', () => {
     expect(outOfScope.ports.orgs).not.toHaveBeenCalled();
   });
 
-  it('locks the subject shared and reads the grant in one consolidated statement', async () => {
+  it('locks the subject shared and folds decision and audit into one guarded statement', async () => {
     const { store, statements } = mintStore({
       binding: { accountId: ACCOUNT, orgId: ORG },
       authorityVersion: 42,
       respond: (_text, _params, index) => (index === 1 ? [mintRow()] : []),
     });
 
-    await expect(
-      store.mint({ grantId: GRANT_ID, scope: 'kilo-api:profile.read' })
-    ).resolves.toMatchObject({
+    const result = await store.mint({ grantId: GRANT_ID, scope: 'kilo-api:profile.read' });
+    expect(result).toMatchObject({
       outcome: 'issued',
       grantId: GRANT_ID,
       accountId: ACCOUNT,
@@ -354,20 +354,65 @@ describe('sandbox grant store mint', () => {
       expiresAt: 1_800_003_600,
     });
 
-    expect(statements).toHaveLength(3);
+    expect(statements).toHaveLength(2);
     const lock = statements[0];
     expect(lock?.text).toContain('pg_advisory_xact_lock_shared');
     expect(lock?.text).toContain('uts.subject:');
     expect(lock?.text).not.toMatch(/pg_advisory_xact_lock\s*\(/);
     expect(lock?.text).not.toContain('uts.sandbox_grants');
 
-    const read = statements[1];
-    expect(read?.text).toMatch(/WITH\s+locked\s+AS\s+MATERIALIZED/i);
-    expect(read?.text).toContain('FOR SHARE');
-    expect(read?.text).toContain('uts.accounts');
-    expect(read?.text).toContain('uts.authority_holds');
-    expect(read?.text).toContain('uts.subject_operations');
-    expect(read?.text.match(/clock_timestamp\(\)/g)).toHaveLength(1);
+    const combined = statements[1];
+    expect(combined?.text).toMatch(/WITH\s+locked\s+AS\s+MATERIALIZED/i);
+    expect(combined?.text).toContain('FOR SHARE');
+    expect(combined?.text).toContain('uts.accounts');
+    expect(combined?.text).toContain('uts.authority_holds');
+    expect(combined?.text).toContain('uts.subject_operations');
+    expect(combined?.text.match(/clock_timestamp\(\)/g)).toHaveLength(1);
+    expect(combined?.text).toMatch(/decision\s+AS\s+MATERIALIZED/i);
+    expect(combined?.text).toContain('INSERT INTO uts.audit_events');
+    expect(combined?.text).toMatch(/FROM decision\s+WHERE decision\.outcome = 'issued'/);
+    expect(combined?.text).toContain('decision.account_id');
+    expect(combined?.text).not.toContain('jsonb_strip_nulls');
+    expect(combined?.text).toContain("WHEN decision.org_id IS NULL THEN '{}'::jsonb");
+    expect(combined?.text).toContain("jsonb_build_object('org', decision.org_id::text)");
+
+    const eventJson = combined?.params.find(
+      param =>
+        typeof param === 'string' && param.includes('"type":"ai.kilo.uts.sandbox_token.issued"')
+    );
+    expect(typeof eventJson).toBe('string');
+    const parsed = JSON.parse(String(eventJson));
+    expect(parsed).toMatchObject({
+      id: expect.any(String),
+      type: 'ai.kilo.uts.sandbox_token.issued',
+      data: {
+        classUid: 6003,
+        activityId: 1,
+        outcome: 'success',
+        actor: { kind: 'workload', id: 'cloud-agent-next' },
+        attributes: {
+          grantType: 'sandbox_grant',
+          tokenRefs: [result.outcome === 'issued' ? result.tokenId : ''],
+          scopes: ['kilo-api:profile.read'],
+          audiences: ['kilo-api'],
+        },
+      },
+    });
+    expect(parsed.data.attributes).not.toHaveProperty('org');
+    expect(parsed.data.attributes).not.toHaveProperty('grantId');
+    expect(parsed.data.attributes).not.toHaveProperty('expiresAt');
+  });
+
+  it('denies a role-limited scope on an org-less grant', async () => {
+    const scope = 'ai-attribution:identity.read';
+    const { store, statements } = mintStore({
+      binding: { accountId: ACCOUNT, orgId: null, allowedScopes: [scope] },
+      respond: (_text, _params, index) => (index === 1 ? [mintRow({ org_id: null })] : []),
+    });
+
+    await store.mint({ grantId: GRANT_ID, scope });
+
+    expect(statements[1]?.params).toContain('scope_denied');
   });
 
   it('omits the subject_operations fence when authority carries no version', async () => {
@@ -397,7 +442,7 @@ describe('sandbox grant store mint', () => {
       store.mint({ grantId: GRANT_ID, scope: 'kilo-api:profile.read' })
     ).resolves.toMatchObject({ outcome: 'issued', accountId: ACCOUNT, orgId: null });
 
-    expect(statements).toHaveLength(3);
+    expect(statements).toHaveLength(2);
     const lock = statements[0];
     expect(lock?.text).toContain('uts.sandbox_grants');
     expect(lock?.text).toContain('pg_advisory_xact_lock_shared');
@@ -415,37 +460,58 @@ describe('sandbox grant store mint', () => {
     expect(statements).toHaveLength(1);
   });
 
-  it('preserves refusal precedence and retryable fencing errors', async () => {
+  it('preserves refusal precedence in the SQL decision and maps retryable fencing', async () => {
     const inactive = mintStore({
       binding: { accountId: ACCOUNT, orgId: ORG },
       authorityVersion: 42,
       respond: (_text, _params, index) =>
-        index === 1 ? [mintRow({ account_status: 'blocked', held: true, stale: true })] : [],
+        index === 1 ? [mintRow({ outcome: 'account_inactive' })] : [],
     });
     await expect(
       inactive.store.mint({ grantId: GRANT_ID, scope: 'kilo-api:profile.read' })
     ).resolves.toEqual({ outcome: 'account_inactive' });
     expect(inactive.statements).toHaveLength(2);
 
+    const decisionSql = inactive.statements[1]?.text ?? '';
+    const ordered = [
+      "WHEN status IS DISTINCT FROM 'active' OR expired THEN 'grant_ended'",
+      "WHEN NOT scope_granted THEN 'scope_not_granted'",
+      "WHEN account_status IS DISTINCT FROM 'active' THEN 'account_inactive'",
+      "THEN 'fenced'",
+      "THEN 'membership_denied'",
+      "THEN 'sso_required'",
+      "= 'scope_denied' THEN 'scope_not_granted'",
+      "WHEN reset_pending THEN 'reset_pending'",
+      "WHEN expires_at <= issued_at THEN 'grant_ended'",
+      "ELSE 'issued'",
+    ];
+    for (const marker of ordered) expect(decisionSql).toContain(marker);
+    for (let index = 1; index < ordered.length; index += 1) {
+      expect(decisionSql.indexOf(ordered[index - 1]!)).toBeLessThan(
+        decisionSql.indexOf(ordered[index]!)
+      );
+    }
+
     const held = mintStore({
       binding: { accountId: ACCOUNT, orgId: ORG },
       authorityVersion: 42,
-      respond: (_text, _params, index) => (index === 1 ? [mintRow({ held: true })] : []),
+      respond: (_text, _params, index) => (index === 1 ? [mintRow({ outcome: 'fenced' })] : []),
     });
     await expect(
       held.store.mint({ grantId: GRANT_ID, scope: 'kilo-api:profile.read' })
     ).rejects.toMatchObject(fenced);
     expect(held.statements).toHaveLength(2);
 
-    const stale = mintStore({
+    const pending = mintStore({
       binding: { accountId: ACCOUNT, orgId: ORG },
       authorityVersion: 42,
-      respond: (_text, _params, index) => (index === 1 ? [mintRow({ stale: true })] : []),
+      respond: (_text, _params, index) =>
+        index === 1 ? [mintRow({ outcome: 'reset_pending' })] : [],
     });
     await expect(
-      stale.store.mint({ grantId: GRANT_ID, scope: 'kilo-api:profile.read' })
-    ).rejects.toMatchObject(fenced);
-    expect(stale.statements).toHaveLength(2);
+      pending.store.mint({ grantId: GRANT_ID, scope: 'kilo-api:profile.read' })
+    ).resolves.toEqual({ outcome: 'reset_pending' });
+    expect(pending.statements).toHaveLength(2);
   });
 });
 

@@ -522,6 +522,19 @@ describe('sandbox grant issue and mint', () => {
     });
   });
 
+  it('refuses a role-limited scope on an org-less grant at mint', async () => {
+    const scope = 'ai-attribution:identity.read';
+    const issued = await store.issue(input({ orgId: null }));
+    if (issued.outcome !== 'issued') throw new Error('expected issued');
+    await owner.query(
+      'UPDATE uts.sandbox_grants SET allowed_scopes = ARRAY[$2::text] WHERE id = $1',
+      [issued.grantId, scope]
+    );
+    expect(await store.mint({ grantId: issued.grantId, scope })).toEqual({
+      outcome: 'scope_not_granted',
+    });
+  });
+
   it('returns the same feed entry on concurrent bound ends but audits only one transition', async () => {
     const binding = input();
     const issued = await store.issue(binding);

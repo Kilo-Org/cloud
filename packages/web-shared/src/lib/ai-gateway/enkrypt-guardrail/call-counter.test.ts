@@ -15,7 +15,10 @@ import {
   getRedisClient,
   type RedisClient,
 } from '@kilocode/web-shared/lib/redis';
-import { enkryptCallsMinuteRedisKey } from '@kilocode/web-shared/lib/redis-keys';
+import {
+  enkryptCallsMinuteRedisKey,
+  enkryptOrganizationCallsMinuteRedisKey,
+} from '@kilocode/web-shared/lib/redis-keys';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { Redis } from '@upstash/redis';
 
@@ -101,6 +104,18 @@ describe('Enkrypt call counter', () => {
       ENKRYPT_CALL_COUNT_TTL_SECONDS,
     ]);
     expect(pipelines()).toBe(2);
+  });
+
+  it('records calls in both the global and organization buckets in one round trip', async () => {
+    const { store, counts, pipelines } = memoryStore();
+
+    await expect(
+      recordEnkryptCalls(new Map([[MINUTE_OF_NOW, 2]]), store, 'org-a')
+    ).resolves.toEqual(new Map([[MINUTE_OF_NOW, 2]]));
+
+    expect(counts.get(enkryptCallsMinuteRedisKey(MINUTE_OF_NOW))).toBe(2);
+    expect(counts.get(enkryptOrganizationCallsMinuteRedisKey('org-a', MINUTE_OF_NOW))).toBe(2);
+    expect(pipelines()).toBe(1);
   });
 
   it('writes nothing without calls', async () => {
@@ -285,6 +300,25 @@ describe('Enkrypt call rate limiter', () => {
     const get = jest.fn(async (key: string) => values[key] ?? null);
     return { store: { get }, get, values };
   }
+
+  it('isolates the limit and shared count of each organization', async () => {
+    const now = NOW;
+    const organizationAKey = enkryptOrganizationCallsMinuteRedisKey('org-a', MINUTE_OF_NOW);
+    const organizationBKey = enkryptOrganizationCallsMinuteRedisKey('org-b', MINUTE_OF_NOW);
+    const { store, get } = rateStore({ [organizationAKey]: '2' });
+    const limiter = createEnkryptCallRateLimiter(store, () => now);
+
+    expect(limiter.tryAcquire(2, 'org-a')).toBe(true);
+    await flushPromises();
+    expect(get).toHaveBeenCalledWith(organizationAKey);
+    expect(limiter.tryAcquire(2, 'org-a')).toBe(false);
+
+    expect(limiter.tryAcquire(2, 'org-b')).toBe(true);
+    await flushPromises();
+    expect(get).toHaveBeenCalledWith(organizationBKey);
+    expect(limiter.tryAcquire(2, 'org-b')).toBe(true);
+    expect(limiter.tryAcquire(2, 'org-b')).toBe(false);
+  });
 
   it('admits calls up to the limit within a minute, counting its own', async () => {
     let now = NOW;

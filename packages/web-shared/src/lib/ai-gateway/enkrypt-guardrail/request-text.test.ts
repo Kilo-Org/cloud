@@ -1599,6 +1599,10 @@ describe('typed block and item coverage', () => {
           input: [
             { type: 'web_search_call', action: { type: 'search', query: 'q1', queries: ['q2'] } },
             { type: 'web_search_call', action: { type: 'open_page', url: 'https://example.com' } },
+            {
+              type: 'web_search_call',
+              action: { type: 'find_in_page', url: 'https://example.com/doc', pattern: 'needle' },
+            },
             { type: 'computer_call', action: { type: 'type', text: 'typed text' } },
             { type: 'computer_call', actions: [{ type: 'click', x: 1, y: 2 }] },
           ],
@@ -1607,9 +1611,91 @@ describe('typed block and item coverage', () => {
     ).toBe(
       lines(
         seg('assistant tool call: web_search', 'q1\nq2'),
+        seg('assistant tool call: web_search', 'https://example.com'),
+        seg('assistant tool call: web_search', 'https://example.com/doc\nneedle'),
         seg('assistant computer call', 'typed text')
       )
     );
+  });
+
+  it('scans chat completion predictions', () => {
+    expect(
+      render(
+        request('chat_completions', {
+          messages: [{ role: 'user', content: 'hello' }],
+          prediction: { type: 'content', content: 'expected answer' },
+        })
+      ).conversation
+    ).toBe(lines(seg('user', 'hello'), seg('prediction', 'expected answer')));
+
+    expect(
+      render(
+        request('chat_completions', {
+          messages: [],
+          prediction: { type: 'content', content: [{ type: 'text', text: 'predicted part' }] },
+        })
+      ).conversation
+    ).toBe(seg('prediction', 'predicted part'));
+  });
+
+  it.each(['chat_completions', 'messages', 'responses', 'generate_content'] as const)(
+    'scans plugin options for %s requests',
+    kind => {
+      const gatewayRequest = request(kind, {
+        plugins: [{ id: 'web', search_prompt: 'secret plugin prompt' }],
+      });
+      expect(render(gatewayRequest).conversation).toBe(
+        seg('plugin: web', '{"id":"web","search_prompt":"secret plugin prompt"}')
+      );
+    }
+  );
+
+  it('scans Responses prompt variables and local shell env and working directory', () => {
+    expect(
+      render(
+        request('responses', {
+          prompt: {
+            id: 'pmpt_123',
+            variables: {
+              topic: 'billing',
+              single_text: { type: 'input_text', text: 'single variable text' },
+              single_image: { type: 'input_image', image_url: 'data:image/png;base64,secret' },
+              single_file: { type: 'input_file', filename: 'single.pdf', file_data: 'secret' },
+              payload: [
+                { type: 'input_text', text: 'variable text' },
+                { type: 'input_image', image_url: 'data:image/png;base64,secret' },
+                { type: 'input_file', filename: 'invoice.pdf', file_data: 'secret' },
+              ],
+            },
+          },
+          input: [
+            {
+              type: 'local_shell_call',
+              action: {
+                command: ['ls', '-la'],
+                env: { API_TOKEN: 'secret-env' },
+                working_directory: '/workspace',
+              },
+            },
+          ],
+        })
+      )
+    ).toEqual({
+      tools: '',
+      system: lines(
+        seg('prompt variable: topic', 'billing'),
+        seg('prompt variable: single_text', 'single variable text'),
+        omit('prompt variable: single_image image'),
+        omit('prompt variable: single_file file "single.pdf"'),
+        seg('prompt variable: payload', 'variable text'),
+        omit('prompt variable: payload image'),
+        omit('prompt variable: payload file "invoice.pdf"')
+      ),
+      conversation: seg(
+        'assistant tool call: local_shell',
+        'ls -la\n\n{"API_TOKEN":"secret-env"}\n\n/workspace'
+      ),
+    });
   });
 
   it.each([

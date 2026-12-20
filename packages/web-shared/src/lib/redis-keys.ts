@@ -45,6 +45,10 @@ export const partnerUpstreamErrorRedisKey = (digest: string) =>
 export const enkryptCallsMinuteRedisKey = (minute: number) =>
   redisKey(`enkrypt:calls:v1:${minute}`);
 
+/** Enkrypt guardrail calls started in one minute by one organization. */
+export const enkryptOrganizationCallsMinuteRedisKey = (organizationId: string, minute: number) =>
+  redisKey(`enkrypt:organization-calls:v1:${organizationId}:${minute}`);
+
 /** `digest` is a hex SHA-256 over the caller and session; see `auto-free-stickiness.ts`. */
 export const autoFreeStickyModelRedisKey = (digest: string) =>
   redisKey(`auto-free:sticky-model:v1:${digest}`);

@@ -14,6 +14,7 @@ import type {
   GatewayResponsesRequest,
   MessageWithReasoning,
   OpenRouterChatCompletionRequest,
+  OpenRouterPlugin,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 
 type Text = string | null | undefined;
@@ -266,7 +267,12 @@ function chatCompletionsParts(body: OpenRouterChatCompletionRequest): ScanPieces
       ...chatResponseFormatPieces(body.response_format),
     ],
     system: body.messages.slice(0, instructions).flatMap(chatMessageItems),
-    conversation: body.messages.slice(instructions).flatMap(chatMessageItems),
+    conversation: [
+      ...body.messages.slice(instructions).flatMap(chatMessageItems),
+      ...(body.prediction
+        ? [chatContentPieces('prediction', body.prediction.content as string | ChatContentPart[])]
+        : []),
+    ],
   };
 }
 
@@ -664,16 +670,27 @@ function responsesItemPieces(item: OpenAI.Responses.ResponseInputItem): Piece[] 
           (item.results ?? []).map(result => result.text)
         ),
       ];
-    case 'web_search_call':
-      return item.action.type === 'search'
-        ? [
-            toolCall(
-              'assistant',
-              'web_search',
-              [item.action.query, ...(item.action.queries ?? [])].join('\n')
-            ),
-          ]
-        : [];
+    case 'web_search_call': {
+      const action = item.action as {
+        type: string;
+        query?: string;
+        queries?: string[];
+        url?: string;
+        pattern?: string;
+      };
+      if (action.type === 'search') {
+        return [
+          toolCall('assistant', 'web_search', [action.query, ...(action.queries ?? [])].join('\n')),
+        ];
+      }
+      if (action.type === 'open_page') {
+        return [toolCall('assistant', 'web_search', action.url)];
+      }
+      if (action.type === 'find_in_page') {
+        return [toolCall('assistant', 'web_search', [action.url, action.pattern].join('\n'))];
+      }
+      return [toolCall('assistant', 'web_search', jsonText(action))];
+    }
     case 'computer_call':
       return [
         piece('assistant computer call', [
@@ -692,8 +709,19 @@ function responsesItemPieces(item: OpenAI.Responses.ResponseInputItem): Piece[] 
           output.type === 'image' ? [omitted('code interpreter result image')] : []
         ),
       ];
-    case 'local_shell_call':
-      return [toolCall('assistant', 'local_shell', item.action.command.join(' '))];
+    case 'local_shell_call': {
+      const action = item.action as typeof item.action & {
+        env?: Record<string, string>;
+        working_directory?: string;
+      };
+      return [
+        piece('assistant tool call: local_shell', [
+          action.command.join(' '),
+          jsonText(action.env),
+          action.working_directory,
+        ]),
+      ];
+    }
     case 'shell_call':
       return [toolCall('assistant', 'shell', item.action.commands.join('\n'))];
     case 'apply_patch_call':
@@ -754,10 +782,25 @@ function isInstructionItem(item: OpenAI.Responses.ResponseInputItem): boolean {
     : false;
 }
 
+function responsesPromptVariableItems(name: string, value: unknown): Item[] {
+  const header = `prompt variable: ${name}`;
+  const partPieces = (part: unknown): Piece[] => {
+    if (typeof part === 'string') return [piece(header, [part])];
+    if (part === null || typeof part !== 'object') return [];
+    const pieces = responsesPartPieces(header, part as ResponsesMessagePart);
+    return pieces.length > 0 ? pieces : [piece(header, [jsonText(part)])];
+  };
+  if (typeof value === 'string') return [[piece(header, [value])]];
+  if (Array.isArray(value)) return [value.flatMap(partPieces)];
+  if (value !== null && typeof value === 'object') return [partPieces(value)];
+  return [];
+}
+
 function responsesParts(body: GatewayResponsesRequest): ScanPieces {
   const { input } = body;
   const items = typeof input === 'string' ? [] : (input ?? []);
   const instructions = leadingInstructionCount(items, isInstructionItem);
+  const prompt = (body as { prompt?: { variables?: Record<string, unknown> } | null }).prompt;
   return {
     tools: [
       ...(body.tools ?? []).flatMap(responsesToolDefinitionItems),
@@ -765,6 +808,9 @@ function responsesParts(body: GatewayResponsesRequest): ScanPieces {
     ],
     system: [
       [piece('instructions', [body.instructions])],
+      ...Object.entries(prompt?.variables ?? {}).flatMap(([name, value]) =>
+        responsesPromptVariableItems(name, value)
+      ),
       ...items.slice(0, instructions).map(responsesItemPieces),
     ],
     conversation:
@@ -887,17 +933,29 @@ type Item = Piece[];
 /** Pieces grouped by the tool definition or item they came from. */
 type ScanPieces = { tools: ToolPieces[]; system: Item[]; conversation: Item[] };
 
+function pluginItems(plugins: OpenRouterPlugin[] | undefined): Item[] {
+  return (plugins ?? []).map(plugin => [
+    piece(plugin.id ? `plugin: ${plugin.id}` : 'plugin', [jsonText(plugin)]),
+  ]);
+}
+
 function scanPieces(request: GatewayRequest): ScanPieces {
-  switch (request.kind) {
-    case 'chat_completions':
-      return chatCompletionsParts(request.body);
-    case 'messages':
-      return messagesParts(request.body);
-    case 'responses':
-      return responsesParts(request.body);
-    case 'generate_content':
-      return generateContentParts(request.body);
-  }
+  const parts = (() => {
+    switch (request.kind) {
+      case 'chat_completions':
+        return chatCompletionsParts(request.body);
+      case 'messages':
+        return messagesParts(request.body);
+      case 'responses':
+        return responsesParts(request.body);
+      case 'generate_content':
+        return generateContentParts(request.body);
+    }
+  })();
+  return {
+    ...parts,
+    conversation: [...parts.conversation, ...pluginItems(request.body.plugins)],
+  };
 }
 
 export const SEGMENT_SEPARATOR = '\n\n';

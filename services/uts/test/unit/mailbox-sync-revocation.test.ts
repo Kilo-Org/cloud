@@ -499,10 +499,10 @@ describe('revokeFirstPartyGrants', () => {
     expect(queries.some(query => query.text.includes('idle_expires_at'))).toBe(true);
 
     expect(result).toEqual([
-      { id: 'parent', root: true, sessionAmr: ['email_code'] },
-      { id: 'widget', root: false, sessionAmr: ['email_code'] },
-      { id: 'other', root: true, sessionAmr: ['sso'] },
-      { id: 'orphan-widget', root: true, sessionAmr: ['sso'] },
+      { id: 'parent', accountId: SUBJECT, root: true, sessionAmr: ['email_code'] },
+      { id: 'widget', accountId: SUBJECT, root: false, sessionAmr: ['email_code'] },
+      { id: 'other', accountId: SUBJECT, root: true, sessionAmr: ['sso'] },
+      { id: 'orphan-widget', accountId: SUBJECT, root: true, sessionAmr: ['sso'] },
     ]);
 
     const audits = queries.filter(query =>

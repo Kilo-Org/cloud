@@ -34,6 +34,7 @@ type RevokeReason = NonNullable<typeof refreshGrants.$inferSelect.revokeReason>;
 
 export type FirstPartyGrantRevocation = {
   id: string;
+  accountId: string;
   root: boolean;
   sessionAmr: string[];
 };
@@ -169,6 +170,7 @@ export async function revokeFirstPartyGrants(
   }
   return rows.map(row => ({
     id: row.id,
+    accountId: row.account_id,
     root: row.matched && (row.parent_grant_id === null || !seeds.has(row.parent_grant_id)),
     sessionAmr: row.session_amr ?? [],
   }));

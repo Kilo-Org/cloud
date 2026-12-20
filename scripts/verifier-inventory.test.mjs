@@ -297,16 +297,6 @@ const EXCEPTIONS = {
       'subtle.timingSafeEqual(a, b)',
     ],
   },
-  'packages/uts-contracts/src/feed-rpc-auth.ts': {
-    reason:
-      'Definition of the uts-feed to uts pairwise caller HMAC proof: UTS verifies a proof uts-feed mints under dedicated pairwise Worker keys without introducing an STS bootstrap cycle; it admits no inbound Kilo API credential, so it is not a phase 4 verifier',
-    signals: { primitive: 1 },
-    pins: [
-      'export async function verifyFeedRpcProof(',
-      'constantTimeEqual(',
-      'subtle.timingSafeEqual(a, b)',
-    ],
-  },
   'packages/encryption/src/timing-safe-equal.ts': {
     reason: 'Definition of timingSafeEqual',
     signals: { primitive: 1 },

@@ -1,3 +1,4 @@
+import { constantTimeEqual } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import { UtsEnvironmentSchema } from './environment';
 import {
@@ -120,16 +121,6 @@ async function sign(
     `v1\nUtsFeedRpc\n${entrypoint}\n${method}\n${environment}\n${caller}\n${bucket}`
   );
   return new Uint8Array(await crypto.subtle.sign('HMAC', key, message));
-}
-
-function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false;
-  // Workers supplies this extension; standard Web Crypto does not.
-  const subtle = crypto.subtle as { timingSafeEqual?: (a: Uint8Array, b: Uint8Array) => boolean };
-  if (typeof subtle.timingSafeEqual === 'function') return subtle.timingSafeEqual(a, b);
-  let difference = 0;
-  for (let i = 0; i < a.length; i++) difference |= (a[i] ?? 0) ^ (b[i] ?? 0);
-  return difference === 0;
 }
 
 /** Mints a proof for a single RPC target using an already-imported non-extractable HMAC key. */

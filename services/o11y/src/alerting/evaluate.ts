@@ -44,7 +44,7 @@ import { queryQueueBacklog } from './queue-backlog-query';
 import { queryUsageQueueBacklog } from './usage-queue-backlog-query';
 import { evaluateDeadLetterQueueAlert } from './dead-letter-queue-evaluate';
 import { queryDeadLetterQueue } from './dead-letter-queue-query';
-import { ENKRYPT_DEAD_LETTER_QUEUE_NAME } from './dead-letter-queue';
+import { DEAD_LETTER_QUEUE_NAMES } from './dead-letter-queue';
 
 /**
  * Compute the burn rate from an observed bad-event fraction and the SLO.
@@ -1098,28 +1098,19 @@ export async function evaluateAlerts(env: Env, ctx?: SecretsExecutionContext): P
         return new Error('usage_queue_backlog evaluation', { cause: err });
       }
     })(),
-    (async () => {
-      try {
-        await withIoSlot(ioLimiter, () =>
-          evaluateDeadLetterQueueAlert(env, undefined, (e, queueName) =>
-            queryDeadLetterQueue(e, fetch, queueName, ctx)
-          )
-        );
-      } catch (err) {
-        return new Error('dead_letter_queue evaluation', { cause: err });
-      }
-    })(),
-    (async () => {
-      try {
-        await withIoSlot(ioLimiter, () =>
-          evaluateDeadLetterQueueAlert(env, ENKRYPT_DEAD_LETTER_QUEUE_NAME, (e, queueName) =>
-            queryDeadLetterQueue(e, fetch, queueName, ctx)
-          )
-        );
-      } catch (err) {
-        return new Error('enkrypt_dead_letter_queue evaluation', { cause: err });
-      }
-    })(),
+    ...DEAD_LETTER_QUEUE_NAMES.map(queueName =>
+      (async () => {
+        try {
+          await withIoSlot(ioLimiter, () =>
+            evaluateDeadLetterQueueAlert(env, queueName, (e, name) =>
+              queryDeadLetterQueue(e, fetch, name, ctx)
+            )
+          );
+        } catch (err) {
+          return new Error(`dead_letter_queue evaluation (${queueName})`, { cause: err });
+        }
+      })()
+    ),
   ]);
   for (const err of infrastructureErrors) {
     if (err) errors.push(err);

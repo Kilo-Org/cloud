@@ -44,9 +44,9 @@ function queryNamedDeadLetterQueue(
 }
 
 /**
- * The DLQ has no consumer, so its backlog only grows when messages dead-letter. The stored mark is
- * the lowest backlog seen since the last alert; a backlog above it means new arrivals, which alert
- * at most once per cooldown of DEAD_LETTER_QUEUE_SEVERITY. Each DLQ keeps its own mark and cooldown.
+ * A DLQ backlog records messages that exhausted their retries. The stored mark is the lowest
+ * backlog seen since the last alert; a backlog above it means new arrivals, which alert at most
+ * once per cooldown of DEAD_LETTER_QUEUE_SEVERITY. Each DLQ keeps its own mark and cooldown.
  */
 export async function evaluateDeadLetterQueueAlert(
   env: DeadLetterQueueEnv,

@@ -927,16 +927,21 @@ export async function handleKiloPassInvoicePaid(params: {
       }
 
       if (cadence === KiloPassCadence.Yearly) {
-        const paidAtSeconds =
-          invoice.status_transitions?.paid_at ?? invoice.created ?? invoice.period_start ?? null;
-        if (paidAtSeconds === null) {
+        // Anchor the next monthly base grant to the same service-period basis as the
+        // invoice issue month. Using paid_at would skip a month or drift across a
+        // month boundary when payment lands after the service period starts (e.g. a
+        // Dec 31 service period paid Jan 1), filling a December cron header that
+        // collides with the next annual renewal's December invoice header.
+        const servicePeriodStartSeconds =
+          getSubscriptionLineItemPeriodStart(invoice) ?? invoice.created ?? null;
+        if (servicePeriodStartSeconds === null) {
           throw new Error(
-            `Invoice ${invoice.id} missing paid_at/created/period_start timestamps (required for yearly next_yearly_issue_at scheduling)`
+            `Invoice ${invoice.id} missing subscription service period start timestamp (required for yearly next_yearly_issue_at scheduling)`
           );
         }
 
-        const paidAt = dayjs.unix(paidAtSeconds).utc();
-        const nextDueAtIso = paidAt.add(1, 'month').toISOString();
+        const servicePeriodStart = dayjs.unix(servicePeriodStartSeconds).utc();
+        const nextDueAtIso = servicePeriodStart.add(1, 'month').toISOString();
 
         const existingNextYearlyIssueAt = existingSubscription?.next_yearly_issue_at ?? null;
         const nextYearlyIssueAtToSet =

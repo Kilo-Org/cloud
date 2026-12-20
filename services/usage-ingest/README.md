@@ -700,22 +700,21 @@ Enkrypt and Exa fallback on the dedicated tagged queue.
 ### What it watches
 
 The o11y Worker's every-minute cron (`services/o11y/src/alerting/`) reads the
-realtime backlog of each production DLQ: `usage-ingest-processing-dlq-eu` and the
-dedicated tagged queue's `usage-ingest-enkrypt-dlq-eu` (Enkrypt and Exa fallback). A DLQ has no consumer, so
-its backlog is exactly the dead-lettered messages still retained, and it only grows
-when a message dead-letters. That backlog is the authoritative signal.
+realtime backlog of every unconsumed production DLQ declared in `services/*/wrangler.jsonc`,
+including the usage-ingest DLQs (`usage-ingest-processing-dlq-eu`, the hedge
+queue's `usage-ingest-processing-dlq`, and the dedicated tagged queue's
+`usage-ingest-enkrypt-dlq-eu`). A DLQ retains messages that exhausted every
+retry; its backlog is the authoritative signal.
 
-o11y finds each queue by exact name on each run (`DEAD_LETTER_QUEUE_NAME` and
-`ENKRYPT_DEAD_LETTER_QUEUE_NAME` in
+o11y finds each queue by exact name on each run (`DEAD_LETTER_QUEUE_NAMES` in
 `services/o11y/src/alerting/dead-letter-queue.ts`), then calls the Queues metrics
 API, using its existing `O11Y_CF_CONTAINERS_API_TOKEN` with Queues Read. Each DLQ
 has its own alert state and cooldown, and a failed lookup of one does not skip the
-other. Tests in this service fail if either name drifts from its consumer's
-`dead_letter_queue` in `wrangler.jsonc`. On an EU/global routing rollback, change the shared
-DLQ in both places; the tagged pair stays in EU, so `ENKRYPT_DEAD_LETTER_QUEUE_NAME` stays
-unchanged. The hedge
-queue's global DLQ, `usage-ingest-processing-dlq`, is not
-watched by this alert.
+other. Tests in this service and usage-ingest fail if any watched name drifts
+from `dead_letter_queue` in `services/*/wrangler.jsonc`, or if an unconsumed
+production DLQ is added without being watched. On an EU/global routing rollback, change the
+shared DLQ in both places; the tagged pair stays in EU, so
+`ENKRYPT_DEAD_LETTER_QUEUE_NAME` stays unchanged.
 
 It alerts when the backlog rises above the lowest backlog seen since the last
 alert: the first dead letter, more dead letters, or new ones after a replay or
@@ -1442,7 +1441,7 @@ jurisdiction was a latency experiment, not a residency requirement, so hedged co
 stored outside the EU jurisdiction are accepted. Cloudflare requires a DLQ to share
 its source queue's [jurisdiction](https://developers.cloudflare.com/queues/configuration/data-location/#dead-letter-queues),
 so the hedge consumer dead-letters into the global DLQ, which queue preparation keeps
-at maximum [retention](#retention). The dead-letter alert does not watch
+at maximum [retention](#retention). The dead-letter alert watches
 `usage-ingest-processing-dlq`; see [Dead-letter alert](#dead-letter-alert).
 
 The hedge consumer stays attached, with batch 1, timeout 0, 20 retries, retry delay 60 and

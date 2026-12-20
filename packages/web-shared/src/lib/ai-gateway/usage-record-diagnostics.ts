@@ -2,6 +2,7 @@ import 'server-only';
 
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { pool } from '@kilocode/web-shared/lib/drizzle';
+import { isSecretUnavailableError } from '@kilocode/web-shared/lib/server-secret';
 import { getVercelExecutionRegion } from '@kilocode/worker-utils/vercel-execution-region';
 import { CLASSIFICATION_SOURCE_CODES, ROUTING_OUTCOME_CODES } from '@kilocode/usage-contracts';
 import type { RoutingUsageMetadata } from '@kilocode/usage-contracts';
@@ -260,7 +261,7 @@ function eventLoopLagMs() {
 
 export type UsageRecordTiming = {
   usageId: string;
-  outcome: 'recorded' | 'duplicate' | 'not_recorded';
+  outcome: 'recorded' | 'duplicate' | 'not_recorded' | 'unavailable';
   totalMs: number;
   phases: UsageRecordPhase[];
   poolBefore: PoolGauges;
@@ -335,6 +336,60 @@ type PostgresErrorShape = {
 
 function stringOrNull(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+const DATABASE_UNAVAILABLE_CODES: Record<string, true> = {
+  // PostgreSQL connection exception class (`08xxx`) is matched by prefix below.
+  // Server shutdown, cannot-connect-now, and connection-limit failures.
+  '57P01': true,
+  '57P02': true,
+  '57P03': true,
+  '57P04': true,
+  '57P05': true,
+  '57P06': true,
+  '53300': true,
+  '53400': true,
+  // Node network errors surfaced through `pg`.
+  ECONNREFUSED: true,
+  ECONNRESET: true,
+  ECONNABORTED: true,
+  EPIPE: true,
+  ETIMEDOUT: true,
+  ENOTFOUND: true,
+  EAI_AGAIN: true,
+  EHOSTUNREACH: true,
+  ENETUNREACH: true,
+};
+
+const DATABASE_UNAVAILABLE_MESSAGE =
+  /timeout exceeded when trying to connect|connection terminated unexpectedly|connection terminated due to connection timeout/i;
+
+/**
+ * Whether a usage write failed because a required dependency (STS for the database
+ * URL, or the PostgreSQL connection itself) is unavailable. Such a failure is not
+ * resolvable by an immediate in-handler retry; the HTTP writer reports it as a
+ * retryable 503 so the queue applies backoff instead of burning retry budget.
+ */
+export function isDependencyUnavailableError(error: unknown): boolean {
+  if (isSecretUnavailableError(error)) return true;
+  let current: unknown = error;
+  for (let depth = 0; depth < 8 && current instanceof Error; depth++) {
+    const candidate = current as Error & { code?: unknown };
+    if (
+      typeof candidate.code === 'string' &&
+      (candidate.code.startsWith('08') || DATABASE_UNAVAILABLE_CODES[candidate.code] === true)
+    ) {
+      return true;
+    }
+    // Drizzle wraps driver failures in `Failed query: <SQL>\nparams: <values>`, whose
+    // message includes user-controlled prompt and parameter text. Only the cause or
+    // another non-wrapper error may match on message.
+    const isDrizzleWrapper =
+      candidate.name === 'DrizzleQueryError' || candidate.message.startsWith('Failed query:');
+    if (!isDrizzleWrapper && DATABASE_UNAVAILABLE_MESSAGE.test(candidate.message)) return true;
+    current = candidate.cause;
+  }
+  return false;
 }
 
 export function describeDatabaseError(error: unknown): DatabaseErrorDescription {

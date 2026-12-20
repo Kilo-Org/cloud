@@ -3530,12 +3530,11 @@ describe('Kilo review note scan scheduling', () => {
         const delayMs = path.endsWith('/api/v4/user') ? 20_000 : 12_000;
         const signal = init?.signal;
         return new Promise<unknown>((resolve, reject) => {
-          let timer: NodeJS.Timeout | undefined;
           const onAbort = () => {
-            if (timer) clearTimeout(timer);
+            clearTimeout(timer);
             reject(signal?.reason);
           };
-          timer = setTimeout(() => {
+          const timer = setTimeout(() => {
             signal?.removeEventListener('abort', onAbort);
             resolve(
               path.endsWith('/api/v4/user')

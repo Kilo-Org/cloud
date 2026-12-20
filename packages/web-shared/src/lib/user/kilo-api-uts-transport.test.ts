@@ -361,13 +361,25 @@ describe('process-wide UTS environment transport cache', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
-  test('expires cached transports after the finite TTL', () => {
+  test('expires cached transports after being idle for the finite TTL', () => {
     let now = 1_000_000;
     jest.spyOn(Date, 'now').mockImplementation(() => now);
     const first = environmentTransport('development');
     now += UTS_ENVIRONMENT_TRANSPORT_CACHE_TTL_MS - 1;
     expect(environmentTransport('development')).toBe(first);
-    now += 1;
+    now += UTS_ENVIRONMENT_TRANSPORT_CACHE_TTL_MS;
+    expect(environmentTransport('development')).not.toBe(first);
+  });
+
+  test('keeps active transports warm by sliding the idle TTL', () => {
+    let now = 1_000_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const first = environmentTransport('development');
+    for (let cycle = 0; cycle < 4; cycle++) {
+      now += UTS_ENVIRONMENT_TRANSPORT_CACHE_TTL_MS - 1;
+      expect(environmentTransport('development')).toBe(first);
+    }
+    now += UTS_ENVIRONMENT_TRANSPORT_CACHE_TTL_MS;
     expect(environmentTransport('development')).not.toBe(first);
   });
 

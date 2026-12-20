@@ -172,6 +172,9 @@ export function utsEnvironmentTransportFor(
   const cached = entries.get(cacheKey);
   if (cached !== undefined && now < cached.expiresAt) {
     cached.lastAccess = now;
+    // Sliding expiry: active entries keep their source identity, so long-lived verifiers never
+    // lose the trust caches keyed by those sources. Only idle entries expire.
+    cached.expiresAt = now + UTS_ENVIRONMENT_TRANSPORT_CACHE_TTL_MS;
     return cached.config;
   }
   if (cached !== undefined) entries.delete(cacheKey);

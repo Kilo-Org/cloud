@@ -5,6 +5,7 @@ import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import {
   accounts,
+  browserSessions,
   refreshGrants,
   thirdPartyClients,
   thirdPartyConsents,
@@ -24,6 +25,7 @@ import {
   orgAuthorityUnavailable,
   selectedOrgAuthorityIsCurrent,
   selectedOrgSsoFromBrowser,
+  selectedOrgSsoFromLockedBrowserSession,
   selectedOrgSsoRequirement,
 } from '../subjects/selected-sso';
 import { base64url } from '../token/credentials';
@@ -57,6 +59,7 @@ export async function selectedOrgMcpGrantIsCurrent(
     return false;
   const family = alias(thirdPartyGrantFamilies, 'family');
   const client = alias(thirdPartyClients, 'client');
+  const browser = alias(browserSessions, 'browser');
   const consent = thirdPartyConsents;
   const token = thirdPartyRefreshTokens;
   const scopes = [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE];
@@ -73,54 +76,95 @@ export async function selectedOrgMcpGrantIsCurrent(
           .for('share', { of: [client] })
           .as('locked_client')
       : client;
-  const sourceQuery = tx
+  const filters = and(
+    eq(family.id, grantId),
+    eq(family.accountId, accountId),
+    eq(family.clientId, clientId),
+    eq(family.orgId, orgId),
+    eq(family.scopes, scopes),
+    eq(family.status, 'active'),
+    sql`now() < ${family.expiresAt}`,
+    sql`(${token.familyId} is null or now() < ${token.idleExpiresAt})`,
+    eq(clientSource.status, 'active'),
+    eq(consent.status, 'active'),
+    eq(consent.accountId, accountId),
+    eq(consent.clientId, clientId),
+    eq(consent.orgId, orgId),
+    eq(consent.scopes, scopes)
+  );
+  const proof = {
+    browserId: family.selectedSsoBrowserSessionId,
+    connection: family.selectedSsoConnection,
+    organization: family.selectedSsoOrganization,
+    activation: consent.selectedSsoActivation,
+  };
+  if (options?.lock === 'update') {
+    const [source] = await tx
+      .select({
+        ...proof,
+        authTime: sql<string>`date_trunc('milliseconds', ${family.authTime})::text`,
+      })
+      .from(family)
+      .innerJoin(clientSource, eq(clientSource.clientId, family.clientId))
+      .innerJoin(consent, eq(consent.id, family.consentId))
+      .leftJoin(token, eq(token.familyId, family.id))
+      .innerJoin(accounts, and(eq(accounts.id, family.accountId), eq(accounts.status, 'active')))
+      .where(filters)
+      .for('update', { of: [family] });
+    if (!source || source.browserId === null) return false;
+    const browserProof = await selectedOrgSsoFromBrowser(
+      tx,
+      authority,
+      source.browserId,
+      accountId,
+      source.authTime,
+      orgId
+    );
+    return (
+      browserProof !== null &&
+      browserProof.connection === source.connection &&
+      browserProof.organization === source.organization &&
+      browserProof.activation === source.activation
+    );
+  }
+  const [source] = await tx
     .select({
-      browserId: family.selectedSsoBrowserSessionId,
-      connection: family.selectedSsoConnection,
-      organization: family.selectedSsoOrganization,
-      activation: consent.selectedSsoActivation,
-      authTime: sql<string>`date_trunc('milliseconds', ${family.authTime})::text`,
+      ...proof,
+      sessionConnection: browser.ssoConnectionId,
+      sessionOrganization: browser.ssoOrganizationId,
+      sessionActivation: browser.selectedSsoActivation,
+      sessionAuthTimeMatches: sql<boolean>`date_trunc('milliseconds', ${browser.authTime}) = date_trunc('milliseconds', ${family.authTime})`,
+      sessionAmr: browser.amr,
     })
     .from(family)
     .innerJoin(clientSource, eq(clientSource.clientId, family.clientId))
     .innerJoin(consent, eq(consent.id, family.consentId))
     .leftJoin(token, eq(token.familyId, family.id))
     .innerJoin(accounts, and(eq(accounts.id, family.accountId), eq(accounts.status, 'active')))
-    .where(
+    .innerJoin(
+      browser,
       and(
-        eq(family.id, grantId),
-        eq(family.accountId, accountId),
-        eq(family.clientId, clientId),
-        eq(family.orgId, orgId),
-        eq(family.scopes, scopes),
-        eq(family.status, 'active'),
-        sql`now() < ${family.expiresAt}`,
-        sql`(${token.familyId} is null or now() < ${token.idleExpiresAt})`,
-        eq(clientSource.status, 'active'),
-        eq(consent.status, 'active'),
-        eq(consent.accountId, accountId),
-        eq(consent.clientId, clientId),
-        eq(consent.orgId, orgId),
-        eq(consent.scopes, scopes)
+        eq(browser.id, family.selectedSsoBrowserSessionId),
+        eq(browser.accountId, accountId),
+        eq(browser.status, 'active'),
+        sql`now() < least(${browser.expiresAt}, ${browser.idleExpiresAt})`
       )
-    );
-  const [source] = await (options?.lock === 'update'
-    ? sourceQuery.for('update', { of: [family] })
-    : sourceQuery.for('share', { of: [family, client] }));
+    )
+    .where(filters)
+    .for('share', { of: [family, client, browser], noWait: true });
   if (!source || source.browserId === null) return false;
-  const browser = await selectedOrgSsoFromBrowser(
-    tx,
-    authority,
-    source.browserId,
-    accountId,
-    source.authTime,
-    orgId
-  );
+  const browserProof = selectedOrgSsoFromLockedBrowserSession(authority, source.browserId, orgId, {
+    ssoConnectionId: source.sessionConnection,
+    ssoOrganizationId: source.sessionOrganization,
+    selectedSsoActivation: source.sessionActivation,
+    authTimeMatches: source.sessionAuthTimeMatches,
+    amr: source.sessionAmr,
+  });
   return (
-    browser !== null &&
-    browser.connection === source.connection &&
-    browser.organization === source.organization &&
-    browser.activation === source.activation
+    browserProof !== null &&
+    browserProof.connection === source.connection &&
+    browserProof.organization === source.organization &&
+    browserProof.activation === source.activation
   );
 }
 

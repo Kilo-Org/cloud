@@ -16,7 +16,7 @@ const GRANT = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 const CLIENT = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
 const SUBJECT = 'dev:subject';
 
-type Query = { kind: 'select' | 'execute'; table: string; sql: string };
+type Query = { kind: 'select' | 'execute'; table: string; sql: string; tables: string[] };
 
 const state = vi.hoisted(() => ({
   events: [] as string[],
@@ -26,7 +26,6 @@ const state = vi.hoisted(() => ({
   held: false,
   authorityVersionRows: [] as Record<string, unknown>[],
   grantRows: [] as Record<string, unknown>[],
-  browserRows: [] as Record<string, unknown>[],
   queries: [] as Query[],
   orgsResponse: {} as unknown,
   ssoResponse: {} as unknown,
@@ -40,7 +39,6 @@ vi.mock('../../src/db/client', async importOriginal => {
   const respondSelect = (table: string): Record<string, unknown>[] => {
     if (table === 'subject_operations') return state.authorityVersionRows;
     if (table === 'third_party_grant_families') return state.grantRows;
-    if (table === 'browser_sessions') return state.browserRows;
     return [];
   };
   function selectBuilder() {
@@ -79,9 +77,9 @@ vi.mock('../../src/db/client', async importOriginal => {
         const compiled = dialect.sqlToQuery(condition ?? sql`true`);
         let table = tables[0] ?? '';
         if (tables.includes('subject_operations')) table = 'subject_operations';
-        else if (tables.includes('browser_sessions')) table = 'browser_sessions';
         else if (tables.includes('family')) table = 'third_party_grant_families';
-        state.queries.push({ kind: 'select', table, sql: compiled.sql });
+        else if (tables.includes('browser_sessions')) table = 'browser_sessions';
+        state.queries.push({ kind: 'select', table, sql: compiled.sql, tables: [...tables] });
         return Promise.resolve(respondSelect(table)).then(onFulfilled, onRejected);
       },
     };
@@ -90,12 +88,14 @@ vi.mock('../../src/db/client', async importOriginal => {
   const tx = {
     execute: async (query: SQL) => {
       const compiled = dialect.sqlToQuery(query);
-      state.queries.push({ kind: 'execute', table: '', sql: compiled.sql });
+      state.queries.push({ kind: 'execute', table: '', sql: compiled.sql, tables: [] });
       if (compiled.sql.toLowerCase().includes('pg_try_advisory_xact_lock_shared')) {
         return { rows: [{ locked: state.locked }] };
       }
       if (compiled.sql.includes('authority_holds')) {
-        return { rows: [{ fenced: state.held }] };
+        const versionFenced =
+          compiled.sql.includes('subject_operations') && state.authorityVersionRows.length > 0;
+        return { rows: [{ fenced: state.held || versionFenced }] };
       }
       return { rows: [] };
     },
@@ -187,14 +187,11 @@ function setLiveGrant() {
       connection: CONNECTION,
       organization: WORKOS_ORGANIZATION,
       activation: 'activation',
-      authTime: '2026-01-01 00:00:00.000+00',
-    },
-  ];
-  state.browserRows = [
-    {
-      connection: CONNECTION,
-      organization: WORKOS_ORGANIZATION,
-      activation: 'activation',
+      sessionConnection: CONNECTION,
+      sessionOrganization: WORKOS_ORGANIZATION,
+      sessionActivation: 'activation',
+      sessionAuthTimeMatches: true,
+      sessionAmr: ['sso'],
     },
   ];
 }
@@ -207,7 +204,6 @@ beforeEach(() => {
   state.held = false;
   state.authorityVersionRows = [];
   state.grantRows = [];
-  state.browserRows = [];
   state.queries.length = 0;
   state.orgsResponse = {};
   state.ssoResponse = {};
@@ -264,26 +260,36 @@ describe('selectedOrganizationMcpCurrent', () => {
     expect(state.events).toEqual([]);
   });
 
-  it('runs the shared subject lock, prepared hold, single version fence and grant checks in order', async () => {
+  it('acquires the shared subject lock, fuses hold and version fencing, and joins the browser session in the grant check', async () => {
     setMemberAuthority(5);
     setLiveGrant();
 
     await expect(port()(request)).resolves.toEqual({ current: true });
 
     expect(state.transactionCalls).toBe(1);
-    expect(state.queries.filter(query => query.table === 'subject_operations')).toHaveLength(1);
     const lock = state.queries.findIndex(query =>
       query.sql.toLowerCase().includes('pg_try_advisory_xact_lock_shared')
     );
-    const hold = state.queries.findIndex(query => query.sql.includes('authority_holds'));
-    const fence = state.queries.findIndex(query => query.table === 'subject_operations');
-    const grant = state.queries.findIndex(query => query.table === 'third_party_grant_families');
-    const browser = state.queries.findIndex(query => query.table === 'browser_sessions');
+    const fence = state.queries.findIndex(
+      query =>
+        query.kind === 'execute' &&
+        query.sql.includes('authority_holds') &&
+        query.sql.includes('subject_operations')
+    );
+    const grants = state.queries.filter(query => query.table === 'third_party_grant_families');
+    const grant = state.queries.findIndex(
+      query =>
+        query.table === 'third_party_grant_families' &&
+        query.tables.some(name => name === 'browser' || name === 'browser_sessions')
+    );
     expect(lock).toBeGreaterThan(-1);
-    expect(hold).toBeGreaterThan(lock);
-    expect(fence).toBeGreaterThan(hold);
+    expect(fence).toBeGreaterThan(lock);
     expect(grant).toBeGreaterThan(fence);
-    expect(browser).toBeGreaterThan(grant);
+    expect(grants).toHaveLength(1);
+    expect(
+      state.queries.filter(query => query.kind === 'select' && query.table === 'subject_operations')
+    ).toHaveLength(0);
+    expect(state.queries.filter(query => query.table === 'browser_sessions')).toHaveLength(0);
   });
 
   it('returns not current when a newer subject operation fences the authority version', async () => {
@@ -294,7 +300,14 @@ describe('selectedOrganizationMcpCurrent', () => {
     await expect(port()(request)).resolves.toEqual({ current: false });
 
     expect(state.transactionCalls).toBe(1);
-    expect(state.queries.filter(query => query.table === 'subject_operations')).toHaveLength(1);
+    expect(
+      state.queries.some(
+        query => query.kind === 'execute' && query.sql.includes('subject_operations')
+      )
+    ).toBe(true);
+    expect(
+      state.queries.filter(query => query.kind === 'select' && query.table === 'subject_operations')
+    ).toHaveLength(0);
     expect(
       state.queries.filter(query => query.table === 'third_party_grant_families')
     ).toHaveLength(0);
@@ -322,7 +335,7 @@ describe('selectedOrganizationMcpCurrent', () => {
 
     expect(state.dbOpened).toBe(1);
     expect(state.transactionCalls).toBe(1);
-    expect(state.queries.filter(query => query.table === 'subject_operations')).toHaveLength(0);
+    expect(state.queries.filter(query => query.sql.includes('subject_operations'))).toHaveLength(0);
     expect(
       state.queries.filter(query => query.table === 'third_party_grant_families')
     ).toHaveLength(1);

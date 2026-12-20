@@ -37,6 +37,12 @@ export const CONSENT_OUTCOME_ACTIONS = ['accepted', 'optional_changed', 'revoked
 export const NOTIFICATION_PERMISSION_OUTCOMES = ['granted', 'denied'] as const;
 export const NOTIFICATION_TOKEN_ACTIONS = ['registered', 'unregistered'] as const;
 
+// Browser extension event vocabularies (shared by the extension producer and
+// the analytics catalog so payload drift fails schema validation).
+export const EXTENSION_SIGN_IN_SOURCES = ['device_auth', 'stored_session', 'uts'] as const;
+export const EXTENSION_SIGN_OUT_REASONS = ['explicit', 'expired'] as const;
+export const EXTENSION_AGENT_MODES = ['safe', 'dangerous', 'agents'] as const;
+
 /**
  * Single authority for the app cold-start outcome vocabulary. The mobile
  * producer (apps/mobile/src/lib/startup-timing.ts) imports `StartupOutcome`
@@ -119,6 +125,14 @@ export const APP_STARTUP_EVENT = 'app_startup';
 export const CLAW_WEATHER_LOCATION_SELECTED_EVENT = 'claw_weather_location_selected';
 export const CLAW_WEATHER_LOCATION_SKIPPED_EVENT = 'claw_weather_location_skipped';
 
+// Browser extension events. The extension re-exports these constants so its
+// existing imports stay unchanged while the catalog remains the single source.
+export const EXTENSION_SIGNED_IN_EVENT = 'extension_signed_in';
+export const EXTENSION_SIGNED_OUT_EVENT = 'extension_signed_out';
+export const CONVERSATION_CREATED_EVENT = 'conversation_created';
+/** Daily heartbeat: at most one per signed-in user per local day, on panel open. */
+export const EXTENSION_ACTIVE_EVENT = 'extension_active';
+
 /** AppsFlyer-only mirrored event (raw string at the auth call site). */
 export const LOGIN_EVENT = 'login';
 
@@ -179,11 +193,17 @@ export const ANALYTICS_EVENT_SCHEMAS = {
       via: z.enum(SESSION_OPENED_VIA),
     })
     .strict(),
+  // Mobile sends `{ surface }`; the browser extension sends `{ mode }`. Both
+  // wire shapes are accepted, but an empty or unknown-key payload is rejected.
   [MESSAGE_SENT_EVENT]: z
     .object({
-      surface: z.enum(ANALYTICS_SURFACES),
+      surface: z.enum(ANALYTICS_SURFACES).optional(),
+      mode: z.enum(EXTENSION_AGENT_MODES).optional(),
     })
-    .strict(),
+    .strict()
+    .refine(payload => payload.surface !== undefined || payload.mode !== undefined, {
+      message: 'message_sent requires surface or mode',
+    }),
   // Accepted-phase metadata, not a terminal outcome (recorded exclusion).
   [SESSION_CREATED_EVENT]: z
     .object({
@@ -229,6 +249,24 @@ export const ANALYTICS_EVENT_SCHEMAS = {
 
   [CLAW_WEATHER_LOCATION_SELECTED_EVENT]: z.object({}).strict(),
   [CLAW_WEATHER_LOCATION_SKIPPED_EVENT]: z.object({}).strict(),
+
+  // --- browser extension events ---
+  [EXTENSION_SIGNED_IN_EVENT]: z
+    .object({
+      source: z.enum(EXTENSION_SIGN_IN_SOURCES),
+    })
+    .strict(),
+  [EXTENSION_SIGNED_OUT_EVENT]: z
+    .object({
+      reason: z.enum(EXTENSION_SIGN_OUT_REASONS),
+    })
+    .strict(),
+  [CONVERSATION_CREATED_EVENT]: z
+    .object({
+      mode: z.enum(EXTENSION_AGENT_MODES).optional(),
+    })
+    .strict(),
+  [EXTENSION_ACTIVE_EVENT]: z.object({}).strict(),
 
   // AppsFlyer-only mirrored auth event (no properties today).
   [LOGIN_EVENT]: z.object({}).strict(),

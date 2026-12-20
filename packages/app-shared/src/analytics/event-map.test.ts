@@ -11,6 +11,13 @@ import {
   CLAW_WEATHER_LOCATION_SKIPPED_EVENT,
   CODE_REVIEW_SETTLED_EVENT,
   CONSENT_OUTCOME_EVENT,
+  CONVERSATION_CREATED_EVENT,
+  EXTENSION_ACTIVE_EVENT,
+  EXTENSION_AGENT_MODES,
+  EXTENSION_SIGNED_IN_EVENT,
+  EXTENSION_SIGNED_OUT_EVENT,
+  EXTENSION_SIGN_IN_SOURCES,
+  EXTENSION_SIGN_OUT_REASONS,
   FEEDBACK_SUBMITTED_EVENT,
   KILO_PASS_PURCHASE_COMPLETED_EVENT,
   KILO_PASS_PURCHASE_FAILED_EVENT,
@@ -55,6 +62,10 @@ const ALL_EVENT_CONSTANTS = [
   APP_STARTUP_EVENT,
   CLAW_WEATHER_LOCATION_SELECTED_EVENT,
   CLAW_WEATHER_LOCATION_SKIPPED_EVENT,
+  EXTENSION_SIGNED_IN_EVENT,
+  EXTENSION_SIGNED_OUT_EVENT,
+  CONVERSATION_CREATED_EVENT,
+  EXTENSION_ACTIVE_EVENT,
   LOGIN_EVENT,
   LOGOUT_EVENT,
   CONSENT_OUTCOME_EVENT,
@@ -179,6 +190,65 @@ describe('phase classification', () => {
       );
       expect(schema.safeParse({ phase: 'accepted' }).success).toBe(false);
     }
+  });
+});
+
+describe('message_sent dual-client payload contract', () => {
+  const schema = ANALYTICS_EVENT_SCHEMAS[MESSAGE_SENT_EVENT];
+
+  it('accepts the mobile surface payload', () => {
+    expect(schema.safeParse({ surface: 'cloud-agent' }).success).toBe(true);
+    expect(schema.safeParse({ surface: 'remote-session' }).success).toBe(true);
+  });
+
+  it('accepts the browser extension mode payload', () => {
+    for (const mode of EXTENSION_AGENT_MODES) {
+      expect(schema.safeParse({ mode }).success, `mode=${mode}`).toBe(true);
+    }
+  });
+
+  it('rejects empty, invalid, unknown, and privacy-prohibited payloads', () => {
+    expect(schema.safeParse({}).success).toBe(false);
+    expect(schema.safeParse({ surface: 'bogus' }).success).toBe(false);
+    expect(schema.safeParse({ mode: 'bogus' }).success).toBe(false);
+    expect(schema.safeParse({ mode: 'safe', unexpected_key: 'x' }).success).toBe(false);
+    expect(schema.safeParse({ surface: 'cloud-agent', email: 'a@b.co' }).success).toBe(false);
+  });
+});
+
+describe('browser extension event schemas', () => {
+  it('accepts every runtime extension payload', () => {
+    for (const source of EXTENSION_SIGN_IN_SOURCES) {
+      expect(
+        ANALYTICS_EVENT_SCHEMAS[EXTENSION_SIGNED_IN_EVENT].safeParse({ source }).success,
+        `source=${source}`
+      ).toBe(true);
+    }
+    for (const reason of EXTENSION_SIGN_OUT_REASONS) {
+      expect(
+        ANALYTICS_EVENT_SCHEMAS[EXTENSION_SIGNED_OUT_EVENT].safeParse({ reason }).success,
+        `reason=${reason}`
+      ).toBe(true);
+    }
+    expect(ANALYTICS_EVENT_SCHEMAS[CONVERSATION_CREATED_EVENT].safeParse({}).success).toBe(true);
+    expect(
+      ANALYTICS_EVENT_SCHEMAS[CONVERSATION_CREATED_EVENT].safeParse({ mode: 'agents' }).success
+    ).toBe(true);
+    expect(ANALYTICS_EVENT_SCHEMAS[EXTENSION_ACTIVE_EVENT].safeParse({}).success).toBe(true);
+  });
+
+  it('rejects invalid enum values, unknown keys, and privacy keys', () => {
+    const signedInSchema = ANALYTICS_EVENT_SCHEMAS[EXTENSION_SIGNED_IN_EVENT];
+    const signedOutSchema = ANALYTICS_EVENT_SCHEMAS[EXTENSION_SIGNED_OUT_EVENT];
+    const createdSchema = ANALYTICS_EVENT_SCHEMAS[CONVERSATION_CREATED_EVENT];
+    const activeSchema = ANALYTICS_EVENT_SCHEMAS[EXTENSION_ACTIVE_EVENT];
+
+    expect(signedInSchema.safeParse({ source: 'bogus' }).success).toBe(false);
+    expect(signedInSchema.safeParse({ source: 'uts', email: 'a@b.co' }).success).toBe(false);
+    expect(signedOutSchema.safeParse({ reason: 'bogus' }).success).toBe(false);
+    expect(createdSchema.safeParse({ mode: 'bogus' }).success).toBe(false);
+    expect(createdSchema.safeParse({ unexpected_key: 'x' }).success).toBe(false);
+    expect(activeSchema.safeParse({ email: 'a@b.co' }).success).toBe(false);
   });
 });
 

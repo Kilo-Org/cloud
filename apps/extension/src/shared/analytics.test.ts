@@ -1,4 +1,12 @@
 /* eslint-disable max-lines */
+import {
+  ANALYTICS_EVENT_SCHEMAS,
+  CONVERSATION_CREATED_EVENT as SHARED_CONVERSATION_CREATED_EVENT,
+  EXTENSION_ACTIVE_EVENT as SHARED_EXTENSION_ACTIVE_EVENT,
+  EXTENSION_SIGNED_IN_EVENT as SHARED_EXTENSION_SIGNED_IN_EVENT,
+  EXTENSION_SIGNED_OUT_EVENT as SHARED_EXTENSION_SIGNED_OUT_EVENT,
+  MESSAGE_SENT_EVENT as SHARED_MESSAGE_SENT_EVENT,
+} from '@kilocode/app-shared/analytics';
 import { describe, expect, it, vi } from 'vitest';
 
 interface MockClient {
@@ -37,8 +45,11 @@ import {
   ANALYTICS_LAST_ACTIVE_DAY_STORAGE_KEY,
   ANALYTICS_OPT_OUT_STORAGE_KEY,
   ANALYTICS_SURFACE,
+  CONVERSATION_CREATED_EVENT,
   EXTENSION_ACTIVE_EVENT,
+  EXTENSION_SIGNED_IN_EVENT,
   EXTENSION_SIGNED_OUT_EVENT,
+  MESSAGE_SENT_EVENT,
   captureDailyActive,
   captureEvent,
   getFirefoxUsageDataGranted,
@@ -761,6 +772,39 @@ describe('analytics user reset', () => {
       await resetAnalyticsUser({ reason: 'explicit' });
       expect(mocks.clients).toHaveLength(0);
     });
+  });
+});
+
+describe('shared analytics event contract', () => {
+  it('re-exports the canonical event names from @kilocode/app-shared/analytics', () => {
+    expect({
+      CONVERSATION_CREATED_EVENT,
+      EXTENSION_ACTIVE_EVENT,
+      EXTENSION_SIGNED_IN_EVENT,
+      EXTENSION_SIGNED_OUT_EVENT,
+      MESSAGE_SENT_EVENT,
+    }).toStrictEqual({
+      CONVERSATION_CREATED_EVENT: SHARED_CONVERSATION_CREATED_EVENT,
+      EXTENSION_ACTIVE_EVENT: SHARED_EXTENSION_ACTIVE_EVENT,
+      EXTENSION_SIGNED_IN_EVENT: SHARED_EXTENSION_SIGNED_IN_EVENT,
+      EXTENSION_SIGNED_OUT_EVENT: SHARED_EXTENSION_SIGNED_OUT_EVENT,
+      MESSAGE_SENT_EVENT: SHARED_MESSAGE_SENT_EVENT,
+    });
+  });
+
+  it('validates every runtime extension payload against the shared event schemas', () => {
+    const payloads = [
+      [MESSAGE_SENT_EVENT, { mode: 'safe' }],
+      [CONVERSATION_CREATED_EVENT, {}],
+      [CONVERSATION_CREATED_EVENT, { mode: 'agents' }],
+      [EXTENSION_SIGNED_IN_EVENT, { source: 'device_auth' }],
+      [EXTENSION_SIGNED_OUT_EVENT, { reason: 'expired' }],
+      [EXTENSION_ACTIVE_EVENT, {}],
+    ] as const;
+
+    for (const [name, payload] of payloads) {
+      expect(ANALYTICS_EVENT_SCHEMAS[name].safeParse(payload).success, name).toBe(true);
+    }
   });
 });
 

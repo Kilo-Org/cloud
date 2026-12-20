@@ -11,10 +11,29 @@ import { briefingHasActivity } from '@kilocode/app-shared/agent-briefing';
 import { briefingContexts, assertBriefingSourcesAccessible, emptySummary } from './store';
 import { collectBriefingSnapshot } from './evidence';
 import { nextBriefingTime, latestScheduledBriefingWindow } from './schedule';
-import { reconcileBriefingCharge, runBriefingSummary } from './summary';
+import { reconcileBriefingCharges, runBriefingSummary } from './summary';
 
 /** Lets an in-flight success write land before the sweep expires a running generation. */
 const RUNNING_EXPIRY_GRACE_MS = 2 * 60_000;
+export const BRIEFING_EXPIRED_SNAPSHOT_BATCH_SIZE = 100;
+const BRIEFING_EXPIRED_SNAPSHOT_MAX_BATCHES = 100;
+
+async function pruneExpiredBriefingSnapshots(iso: string): Promise<void> {
+  for (let batch = 0; batch < BRIEFING_EXPIRED_SNAPSHOT_MAX_BATCHES; batch += 1) {
+    const result = await db.execute<{ id: string }>(sql`
+      DELETE FROM ${agent_briefing_snapshots}
+      WHERE id = ANY(ARRAY(
+        SELECT id FROM ${agent_briefing_snapshots}
+        WHERE expires_at <= ${iso}::timestamptz
+        ORDER BY expires_at ASC
+        LIMIT ${BRIEFING_EXPIRED_SNAPSHOT_BATCH_SIZE}
+        FOR UPDATE SKIP LOCKED
+      ))
+      RETURNING id
+    `);
+    if ((result.rowCount ?? result.rows.length) < BRIEFING_EXPIRED_SNAPSHOT_BATCH_SIZE) return;
+  }
+}
 
 export async function sweepAgentBriefings(now = new Date()) {
   const iso = now.toISOString();
@@ -180,12 +199,15 @@ export async function sweepAgentBriefings(now = new Date()) {
     }
   }
   const charges = await db
-    .select()
+    .select({ id: agent_briefing_snapshots.id })
     .from(agent_briefing_snapshots)
     .where(lte(agent_briefing_snapshots.next_charge_check_at, iso))
     .orderBy(asc(agent_briefing_snapshots.next_charge_check_at))
     .limit(100);
-  for (const row of charges) await reconcileBriefingCharge(row);
+  await reconcileBriefingCharges(
+    charges.map(row => row.id),
+    iso
+  );
   const notifications = await db
     .select()
     .from(agent_briefing_snapshots)
@@ -233,7 +255,7 @@ export async function sweepAgentBriefings(now = new Date()) {
       console.error('Agent briefing notification dispatch failed', { reportId: row.id });
     }
   }
-  await db.delete(agent_briefing_snapshots).where(lte(agent_briefing_snapshots.expires_at, iso));
+  await pruneExpiredBriefingSnapshots(iso);
   return { scheduledUsers: due.length, capturedReports: captured };
 }
 

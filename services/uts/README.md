@@ -843,10 +843,13 @@ It replaces the web app's `/api/internal/bot-token` and its shared
   `src/bot-token/production-policies.ts` to stay under Cloudflare's 5,120-byte text-binding cap).
   Absent or `[]`: the route answers `404 not_found`. A value that breaks a load rule keeps it off
   and logs `uts.bot_token.misconfigured` with the rules it breaks. The workloads the policies name
-  are the route's whole caller allow-list. Production names 33 policies: the auto-routing benchmark,
-  Bouncer Watch (Gateway inference and its own organization's model catalog, 10 minutes), the ten
-  per-job CI bots (each its `bot-internal-<slug>` account in the Kilo organization with Gateway
-  inference alone, 10 minutes, or the bench workloads' full hour), and 21 per-workload KWF policies;
+  are the route's whole caller allow-list. Production names 16 policies: the auto-routing benchmark
+  (four destination scopes, 10 minutes), Bouncer Watch (Gateway inference and its own
+  organization's model catalog, 10 minutes), the ten per-job CI bots (each its
+  `bot-internal-<slug>` account in the Kilo organization with Gateway inference alone, 10 minutes,
+  or the bench workloads' full hour), and four workflow bot policies for the end-to-end runner,
+  scanner, fixer and publisher workloads (Gateway inference alone, 15 minutes; the runner and
+  scanner share one bot account);
   `test/repo/worker-configs.test.ts` pins all of them and checks every configured list.
 - **Policy.** One entry per workload and bot account:
 
@@ -1714,9 +1717,20 @@ statement wrote.
   `/internal/authority/credential-reset`, `/internal/authority/workos-relink` and
   `/internal/authority/membership-removed`: `uts:authority.sync`.
 
-Production admits the web app on exactly the two identity-import scopes above
-(`uts:accounts.import`, `uts:accounts.read`). This change opens no additional `/internal/` route.
-The other gates govern Web authority writes, bot tokens, and broker exchanges separately.
+In production, `internalAdmission` in `src/sts-callers.ts` admits the `web` workload, with a
+matching token scope, to the identity, authority and subject-operation routes above, and also to
+`/internal/selected-organization-grants/mobile/current` and
+`/internal/selected-organization-grants/mcp/current` (`uts:selected-organization-grants.current`),
+`/internal/signup-ja4` (`uts:signup-ja4.write`), `/internal/discord-stream/issue`
+(`uts:discord-stream.issue`), `/internal/grants/live` (`uts:grants.live.read`, also admitting the
+`notifications` workload), `/internal/internal-bot-account` (`uts:ci-bot-account.provision`),
+`/internal/work-grants/revoke` (`uts:work-grant.revoke`), and
+`/internal/workflow-grants/migrate-git-forge` and its `/revoke` route
+(`uts:workflow-grant.migrate-git-forge`). The production staff-write scopes `uts:keys.revoke-kid`
+(`/internal/keys/revoke-kid`) and `uts:recovery.clear` (`/internal/recovery/clear`) are likewise
+admitted only for the `web` workload in production, on top of the operator's stepped-up session
+check. Bot-token mint is gated separately by `BOT_TOKEN_POLICIES` and `uts:bot-token.mint`
+(Bot-token mint), and broker exchanges by `UTS_EXCHANGE_POLICY`.
 
 The deployed token check uses `@kilocode/verify`. A missing identity-store binding or unavailable
 dependency is not a negative account check. The local development entry also accepts a stand-in
@@ -2181,14 +2195,20 @@ admission.
 
 ### Runtime secrets
 
-The runtime secrets (`UTS_SECRET_NAMES` in `src/secrets.ts`: `DEVICE_USER_CODE_KEY`,
-`SIGNIN_EMAIL_HASH_KEY`, `SIGNIN_<PROVIDER>_CLIENT_SECRET` for Google, OpenAI, Anaconda, GitHub,
-GitLab, Discord and LinkedIn, `SIGNIN_APPLE_PRIVATE_KEY`, `SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY`,
-`SIGNIN_WORKOS_API_KEY`, `UTS_MAILGUN_SENDING_KEY`, `UTS_TURNSTILE_SECRET_KEY` and
-`UTS_RUNTIME_DELEGATION_PEPPER`) come only from the
-UTS STS bundle, `/workloads/uts` of the environment, over the `STS` binding (`SecretsBroker`,
-caller `uts`, policy `services/sts/policy/uts.yaml`). In production the five names that duplicate a
-Web credential — `SIGNIN_OPENAI_CLIENT_SECRET`, `SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY`,
+The STS bundle's runtime-secret names (`UTS_SECRET_NAMES` in `src/secret-names.ts`, 18 names:
+`DEVICE_USER_CODE_KEY`, `SIGNIN_EMAIL_HASH_KEY`, `SIGNIN_<PROVIDER>_CLIENT_SECRET` for Google,
+OpenAI, Anaconda, GitHub, GitLab, Discord and LinkedIn, `SIGNIN_APPLE_PRIVATE_KEY`,
+`SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY`, `SIGNIN_WORKOS_API_KEY`, `UTS_MAILGUN_SENDING_KEY`,
+`UTS_TURNSTILE_SECRET_KEY`, `UTS_RUNTIME_DELEGATION_PEPPER`, `CLIENT_GEO_HASH_KEY`,
+`UTS_DO_RPC_HMAC_KEY` and `UTS_DO_RPC_HMAC_KEY_PREVIOUS`) live in `/workloads/uts` of the
+environment and are read over the `STS` binding (`SecretsBroker`, caller `uts`, policy
+`services/sts/policy/uts.yaml`). The two DO RPC HMAC keys (`src/dos/rpc-auth.ts`) also read direct
+Worker secrets of the same names: a valid direct value wins over the bundle and needs no bundle
+read, a malformed direct value fails closed, and the bundle is read only when both direct values
+are absent. The feed entrypoints' `UTS_FEED_RPC_HMAC_KEY` and
+`UTS_FEED_RPC_HMAC_KEY_PREVIOUS` are separate direct Worker secrets, never in the STS bundle
+("The SignerKeys entrypoint and the key-set shards"). In production the five names that duplicate
+a Web credential — `SIGNIN_OPENAI_CLIENT_SECRET`, `SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY`,
 `UTS_MAILGUN_SENDING_KEY`, `SIGNIN_WORKOS_API_KEY` and `SIGNIN_LINKEDIN_CLIENT_SECRET` — are
 references to their canonical `/shared` rows, approved per name by the policy's `aliases`; every
 other name is a plain row of `/workloads/uts`.
@@ -2196,10 +2216,10 @@ other name is a plain row of `/workloads/uts`.
 revalidates it in the background after 4 minutes, waits for STS only on a cold isolate or past the
 5-minute cache life, and serves the held copy for up to 24 hours while STS fails.
 
-No code reads the legacy Worker secrets of the same names. They stay set, unread, until the change
-that deletes them. `test/repo` fails a deployed block that does not bind its own environment's STS
-as caller `uts`, or that sets `SECRETS_SOURCE`, the removed source switch. A development run reads
-its local bundle instead (Local development).
+No code reads the legacy Worker secrets of the other STS bundle names. They stay set, unread,
+until the change that deletes them. `test/repo` fails a deployed block that does not bind its own
+environment's STS as caller `uts`, or that sets `SECRETS_SOURCE`, the removed source switch. A
+development run reads its local bundle instead (Local development).
 
 The client holds the whole bundle in every request isolate that reads it. Once the policy grants
 `UTS_HYPERDRIVE_SWITCH_TOKEN`, that token, which can edit every Hyperdrive config in the account,
@@ -2258,6 +2278,13 @@ secrets have no Worker secret (Production sign-in providers).
 | `WEBAUTHN_ANDROID_ORIGINS` | var | Comma-separated `android:apk-key-hash:<sha256 of the signing certificate>` origins the native Android passkey sign-in accepts, and only that route. Production lists the two release certificates `apps/web/public/.well-known/assetlinks.json` publishes (upload key, then release key) |
 | `KILO_WEB_CLIENT_JWKS` | var | A JSON string `{"keys":[…]}` of public Ed25519 client keys for `kilo-web`: `kty: OKP`, `crv: Ed25519`, `alg: EdDSA`, `use: sig`, `x` in unpadded base64url, and `kid` equal to `kilo-web-` plus the RFC 7638 SHA-256 thumbprint. Production publishes one public key; UTS accepts up to two for rotation. The matching private JWK (with `d`) is `UTS_KILO_WEB_CLIENT_KEY` in the environment's `/workloads/web` STS bundle, never a UTS var or secret. |
 | `UTS_CLIENT_ATTESTERS` | var | Optional. A JSON object from each trusted client attester's `iss` (an HTTPS URL) to its public key set `{"keys":[…]}`: one or two keys with distinct `kid`s, each either `kty: OKP`, `crv: Ed25519`, `alg: EdDSA` or `kty: EC`, `crv: P-256`, `alg: ES256`, with no private members (`src/attest/client-attestation.ts`). Set and valid, the token endpoint accepts the `OAuth-Client-Attestation` / `OAuth-Client-Attestation-PoP` header pair (draft-ietf-oauth-attestation-based-client-auth-11) and the metadata lists `attest_jwt_client_auth`; unset or invalid, both headers are refused with `invalid_client` and nothing is listed. The mobile `attestation_type` form parameters are unaffected. |
+| `DO_JURISDICTION` | var | `eu` in production, pinning the Durable Objects to the EU jurisdiction; `none` only in development (local unscoped). Required, and must match `UTS_ENVIRONMENT`. |
+| `UTS_STAFF_ACCOUNT_IDS` | var | Comma-separated app account ids on the platform-admin staff list; gates staff-only scope mints and both staff-only routes (emergency signing-key removal and credential-recovery clear). Absent or empty refuses every staff mint and both routes; production names three operator account ids. |
+| `SANDBOX_V1_ENABLED_IDS` | var | Comma-separated account ids, organization ids or `*` that may mint a `/v1` Sandbox API personal access token; absent or empty keeps `/v1` sandbox credentials off. Production sets the Kilo organization id `9d278969-5453-4ae3-a51f-a8d2274a7b56`. |
+| `UTS_PERSONAL_DOMAIN_SSO_MODE` | var | `observe` (the default) logs personal grants whose primary-email domain requires SSO they do not prove; `enforce` refuses them. Production sets `observe`. |
+| `LOGIN_ROTATION` | var | `on` runs the identity-store login rotation job from the minute cron; absent or `off` keeps it off. Production sets `off` (its `STS_ROTATION` binding and policy are not deployed). |
+| `BOT_TOKEN_POLICIES` | var | JSON array of bot-token policies, or `bundled:production` (production only) for the 16 reviewed policies in `src/bot-token/production-policies.ts`; absent or `[]` makes `/internal/bot-tokens` answer `404 not_found`. Production sets `bundled:production`. |
+| `WORKFLOW_TOKEN_POLICIES` | var | JSON array of workflow token policies (`workload`, `purpose`, `scopes`); absent leaves the workflow token routes closed with 404. Production grants the `web` workload the six `git-forge` scopes. |
 | `DEVICE_USER_CODE_KEY` | runtime secret | 32 random bytes in base64url, the HMAC key of RFC 8628 user codes; unset or malformed, the device grant is not served and every other route works (a malformed value logs `uts.signin.misconfigured` with the name on each device page request). Generate it once and put it in the environment's `/workloads/uts` folder |
 | `SIGNIN_GITHUB_CLIENT_ID`, `SIGNIN_GOOGLE_CLIENT_ID`, `SIGNIN_GITLAB_CLIENT_ID`, `SIGNIN_DISCORD_CLIENT_ID`, `SIGNIN_LINKEDIN_CLIENT_ID` | var | The OAuth client ids of the GitHub, Google, GitLab, Discord and LinkedIn sign-in registrations of the environment. Production sets all five (Production sign-in providers) |
 | `SIGNIN_OPENAI_CLIENT_ID`, `SIGNIN_ANACONDA_CLIENT_ID`, `SIGNIN_ANTHROPIC_CLIENT_ID`, `SIGNIN_ANTHROPIC_ASSERTION_{AUDIENCE,ISSUER,SUBJECT,KEY_ID}` | var | Production only: the Web app's own OpenAI and Claude registrations and Claude federation identifiers, and UTS's own Anaconda client (Production sign-in providers) |
@@ -2886,7 +2913,9 @@ maintenance (`maintainProviderSignInRows` in `src/signin/providers/maintenance.t
 
 | Rows | When | Why that is safe |
 |---|---|---|
-| `webauthn_challenges`, `device_codes`, `tickets`, `step_ups` | 1 hour past their lifetime (5 minutes, 10 minutes, 60 seconds, 10 minutes), used or not | No statement accepts them after their lifetime |
+| `webauthn_challenges`, `tickets`, `step_ups` | 1 hour past their lifetime (5 minutes, 60 seconds, 10 minutes), used or not | No statement accepts them after their lifetime |
+| `device_codes` | 1 hour past its 10-minute lifetime, used or not | No statement accepts one after its lifetime; deleting an expired unredeemed code also revokes its active `third_party_grant_families` row with `revoke_reason` `session_ended`, without writing a revocation-feed entry |
+| `secret_crud_confirmations` | 1 hour past its 5-minute lifetime, used or not | No statement accepts an expired confirmation; its approval code lives at most 5 minutes |
 | `account_user_code_failures`, `network_user_code_failures` | 1 hour after the window's first wrong code | The next wrong code after the hour starts a new window anyway |
 | `browser_sessions` | 1 day after the session ended (idle end, absolute end or revocation), unless a row still refers to one of its gate passes (a passkey, PAT, bot key, CI trust policy, third-party consent or device code); cascades to its challenges, codes, step-ups and passes | An ended session never answers again; a credential's foreign key would refuse the cascade, so only such a session stays, one per credential. A pass nothing refers to, such as a device approval's once its code is deleted, keeps nothing. A kept session gets `cleanup_kept_at` and is looked at again a day later, so a call reads about a 1,440th of the kept sessions rather than all of them |
 

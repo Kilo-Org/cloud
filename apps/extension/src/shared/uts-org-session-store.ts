@@ -158,10 +158,7 @@ export async function writeOrgSession(
   await storePool.withStore(environment, database =>
     writeStoreRecord(database, objectStore, key, checked, signal)
   );
-  /* A rotation is not a state change; only a cleared grant re-prompts the panel. */
-  if (record === undefined) {
-    notify(environment, identity);
-  }
+  notify(environment, identity);
 }
 
 /** A retire-and-persist record never shares the key of the live grant it could not revoke. */

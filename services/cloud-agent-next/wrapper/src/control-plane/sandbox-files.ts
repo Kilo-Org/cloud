@@ -2020,12 +2020,10 @@ export class SandboxFiles {
     try {
       await this.waitHook(resolved);
       const leaf = resolved.segments.at(-1) as string;
-      const type = this.entryTypeAt(pin.parentFd, leaf);
-      if (type === null) throw new SandboxFileError('ENOENT', 'The path does not exist');
-      if (type === 'directory')
-        this.removeTree(pin.parentFd, leaf, 0, { remaining: this.maxTreeEntries });
-      else if (this.libc().unlinkat(pin.parentFd, cstring(leaf), 0) !== 0)
-        throw new SandboxFileError('EACCES', 'The path was not removed');
+      const removed = this.removeEntryAt(pin.parentFd, leaf, 0, {
+        remaining: this.maxTreeEntries,
+      });
+      if (removed === 'missing') throw new SandboxFileError('ENOENT', 'The path does not exist');
       return ok(requestId, null);
     } catch (error) {
       return refuse(requestId, sandboxFileError(error));
@@ -2035,46 +2033,52 @@ export class SandboxFiles {
   }
 
   /**
-   * Bounded recursive delete. Every level opens its directory with
-   * `O_DIRECTORY|O_NOFOLLOW`, so a symlink is removed as a link and never
-   * traversed.
+   * Bounded recursive delete. Unlinking is attempted first so files and
+   * symlinks never need a probe and links are never followed. A directory is
+   * opened once with `O_DIRECTORY|O_NOFOLLOW`, its listing is consumed from
+   * that descriptor, and the same descriptor is used to recurse before the
+   * directory itself is removed.
    */
-  private removeTree(
+  private removeEntryAt(
     parentFd: number,
     name: string,
     depth: number,
     budget: { remaining: number }
-  ): void {
-    if (depth > (this.options.maxDepth ?? 64))
-      throw new SandboxFileError('EACCES', 'The directory tree is too deep');
-    const dirFd = this.openDirAt(parentFd, name);
-    try {
-      const children = fs.readdirSync(this.dirFdPath(dirFd), { withFileTypes: true });
-      if (children.length > budget.remaining)
-        throw new SandboxFileError('EACCES', 'The directory tree has too many entries');
-      budget.remaining -= children.length;
-      const listedNames = new Set(children.map(child => child.name));
-      for (const child of children) {
-        // dirent.isDirectory() never follows a symlink; anything else is
-        // unlinked directly, and only a failed unlink (a DT_UNKNOWN directory)
-        // falls back to classifying the entry with the listing we already have.
-        if (child.isDirectory()) {
-          this.removeTree(dirFd, child.name, depth + 1, budget);
-          continue;
-        }
-        if (this.libc().unlinkat(dirFd, cstring(child.name), 0) === 0) continue;
-        const inspected = this.inspectEntryAt(dirFd, child.name, listedNames);
-        if (inspected?.type === 'directory') {
-          this.removeTree(dirFd, child.name, depth + 1, budget);
-          continue;
-        }
-        throw new SandboxFileError('EACCES', 'The path was not removed');
+  ): 'removed' | 'missing' {
+    const libc = this.libc();
+    if (libc.unlinkat(parentFd, cstring(name), 0) === 0) return 'removed';
+    if (errnoCode(libc.errno()) === 'ENOENT') return 'missing';
+    const dirFd = libc.openat(
+      parentFd,
+      cstring(name),
+      O_RDONLY | this.flags.O_DIRECTORY | this.flags.O_NOFOLLOW | this.flags.O_CLOEXEC,
+      0
+    );
+    if (dirFd >= 0) {
+      try {
+        if (depth > (this.options.maxDepth ?? 64))
+          throw new SandboxFileError('EACCES', 'The directory tree is too deep');
+        const children = fs.readdirSync(this.dirFdPath(dirFd));
+        if (children.length > budget.remaining)
+          throw new SandboxFileError('EACCES', 'The directory tree has too many entries');
+        budget.remaining -= children.length;
+        for (const child of children) this.removeEntryAt(dirFd, child, depth + 1, budget);
+      } finally {
+        fs.closeSync(dirFd);
       }
-    } finally {
-      fs.closeSync(dirFd);
+      if (libc.unlinkat(parentFd, cstring(name), this.flags.AT_REMOVEDIR) !== 0) {
+        const code = errnoCode(libc.errno());
+        if (code === 'ENOENT') return 'missing';
+        if (code === 'EACCES' || code === 'EPERM')
+          throw new SandboxFileError('EACCES', 'The path was not removed');
+        throw new SandboxFileError('ENOTEMPTY', 'The directory was not removed');
+      }
+      return 'removed';
     }
-    if (this.libc().unlinkat(parentFd, cstring(name), this.flags.AT_REMOVEDIR) !== 0)
-      throw new SandboxFileError('ENOTEMPTY', 'The directory was not removed');
+    if (errnoCode(libc.errno()) === 'ENOENT') return 'missing';
+    const entry = this.entryTypeAt(parentFd, name);
+    if (entry === null) return 'missing';
+    throw new SandboxFileError('EACCES', 'The path was not removed');
   }
 
   private async rename(
@@ -2231,14 +2235,18 @@ export class SandboxFiles {
    * permissions instead of sampling them before the merge.
    */
   private mergeAppend(state: WriteState): { size: number; mode: number } | null {
-    const entry = this.entryTypeAt(state.parentFd, state.leaf);
-    if (entry === null) return null;
-    if (entry !== 'file') throw new SandboxFileError('ELOOP', 'The path is not a regular file');
-    const fd = this.openLeafAt(
+    const fd = this.libc().openat(
       state.parentFd,
-      state.leaf,
-      O_RDONLY | this.flags.O_NOFOLLOW | this.flags.O_NONBLOCK
+      cstring(state.leaf),
+      O_RDONLY | this.flags.O_NOFOLLOW | this.flags.O_NONBLOCK | this.flags.O_CLOEXEC,
+      0
     );
+    if (fd < 0) {
+      const entry = this.entryTypeAt(state.parentFd, state.leaf);
+      if (entry === null) return null;
+      if (entry !== 'file') throw new SandboxFileError('ELOOP', 'The path is not a regular file');
+      throw new SandboxFileError('EACCES', 'The path could not be opened');
+    }
     try {
       const stat = fs.fstatSync(fd);
       if (!stat.isFile()) throw new SandboxFileError('ELOOP', 'The path is not a regular file');

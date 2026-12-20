@@ -5,7 +5,11 @@ import {
   activeOrganizationJoinCondition,
   organizationMembershipJoinCondition,
 } from '@kilocode/worker-utils/organization-membership';
-import { cloudAgentWorktreeIdSchema, WORKSPACE_DELETING } from '@kilocode/session-ingest-contracts';
+import {
+  cloudAgentSessionIdSchema,
+  cloudAgentWorktreeIdSchema,
+  WORKSPACE_DELETING,
+} from '@kilocode/session-ingest-contracts';
 import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
 import type { TRPC_ERROR_CODE_KEY } from '@trpc/server/rpc';
@@ -196,9 +200,10 @@ export async function createWorktreeChat({
     });
   }
 
+  const sourceCloudAgentSessionId = source.cloudAgentSessionId;
   if (
-    !source.cloudAgentSessionId?.startsWith('workspace_') ||
-    !z.uuid().safeParse(source.cloudAgentSessionId.slice('workspace_'.length)).success ||
+    sourceCloudAgentSessionId === null ||
+    !cloudAgentSessionIdSchema.safeParse(sourceCloudAgentSessionId).success ||
     !cloudAgentWorktreeIdSchema.safeParse(source.worktreeId).success
   ) {
     throw new TRPCError({
@@ -245,7 +250,7 @@ export async function createWorktreeChat({
     );
     const input = {
       sourceKiloSessionId: source.kiloSessionId,
-      sourceCloudAgentSessionId: source.cloudAgentSessionId,
+      sourceCloudAgentSessionId,
       operationKey,
       ...(organizationId ? { kilocodeOrganizationId: organizationId } : {}),
       clientProvenance: 'browser' as const,

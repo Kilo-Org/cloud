@@ -4,6 +4,7 @@ import {
   kiloSdkUserMessageSchema,
   kiloSdkPartSchema,
   sessionIdSchema,
+  cloudAgentSessionIdSchema as canonicalCloudAgentSessionIdSchema,
   kilo2ConversationSourceSchema,
   kilo2MessageSchema,
   customerBillingFailureSchema,
@@ -225,7 +226,7 @@ export const cloudMessagePartSchema = z.preprocess(
 );
 
 export const cloudSessionMessagesPageInputSchema = z.object({
-  sessionId: z.string().pipe(z.templateLiteral(['workspace_', z.uuid()])),
+  sessionId: z.string().pipe(canonicalCloudAgentSessionIdSchema),
   kiloSessionId: sessionIdSchema.optional(),
   cursor: z.string().min(1).optional(),
   limit: z.number().int().min(1).max(100).optional(),

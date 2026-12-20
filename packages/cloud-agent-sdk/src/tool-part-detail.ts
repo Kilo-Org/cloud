@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  cloudAgentSessionIdSchema,
   kilo2ConversationSourceSchema,
   kilo2MessageSchema,
   sessionIdSchema,
@@ -21,7 +22,7 @@ export {
 const nativeId = z.string().min(1).max(256);
 
 export const cloudToolPartDetailInputSchema = z.object({
-  sessionId: z.string().pipe(z.templateLiteral(['workspace_', z.uuid()])),
+  sessionId: z.string().pipe(cloudAgentSessionIdSchema),
   kiloSessionId: sessionIdSchema.optional(),
   messageId: nativeId,
   partId: nativeId,

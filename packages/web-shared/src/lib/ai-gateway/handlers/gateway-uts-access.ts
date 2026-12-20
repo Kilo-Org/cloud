@@ -23,6 +23,7 @@ import {
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { BENCHMARK_BOT_GRANT } from '../../user/benchmark-bot-grant';
+import { WORKSPACE_SESSION_ID_PREFIX } from '@kilocode/worker-utils/cloud-agent-authority';
 import type { GatewayInteractiveSso } from './gateway-interactive-sso';
 import { z } from 'zod';
 
@@ -285,7 +286,8 @@ export async function decideGatewayUtsAccess(
   const { actor, clientId, org, subject } = result.caller;
   const { claims } = result;
   if (claims.automation_runtime === true) {
-    const workspace = claims.sid === undefined ? undefined : `workspace_${claims.sid}`;
+    const workspace =
+      claims.sid === undefined ? undefined : `${WORKSPACE_SESSION_ID_PREFIX}${claims.sid}`;
     if (
       !automation ||
       scope !== SCOPE ||
@@ -423,7 +425,7 @@ export async function decideGatewayUtsAccess(
       !claims.sid ||
       !z.uuid().safeParse(claims.workflow_root).success ||
       claims.workflow_root === claims.sid ||
-      claims.target !== `workspace_${claims.sid}`
+      claims.target !== `${WORKSPACE_SESSION_ID_PREFIX}${claims.sid}`
     ) {
       return insufficientScope('bot_runtime_shape');
     }
@@ -449,7 +451,7 @@ export async function decideGatewayUtsAccess(
       subject,
       organizationId: org,
       leaseId: claims.sid,
-      target: `workspace_${claims.sid}`,
+      target: `${WORKSPACE_SESSION_ID_PREFIX}${claims.sid}`,
       ...(purpose.data === undefined ? {} : { purpose: purpose.data }),
     } as const;
   }

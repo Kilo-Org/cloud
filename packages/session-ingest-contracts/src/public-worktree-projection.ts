@@ -1,18 +1,35 @@
+import {
+  CLOUD_AGENT_PATH_ID_PREFIX_PATTERN,
+  CLOUD_AGENT_WORKSPACE_KIND_PATTERN,
+  LOWERCASE_UUID_PATTERN,
+  WORKTREE_ID_PREFIX_PATTERN,
+} from './cloud-agent-ids';
+
+const KNOWN_PATH_ROOT_PATTERN = new RegExp(
+  String.raw`^\/workspace\/(?:(?:[^/]+\/){1,2}` +
+    CLOUD_AGENT_WORKSPACE_KIND_PATTERN +
+    String.raw`\/` +
+    CLOUD_AGENT_PATH_ID_PREFIX_PATTERN +
+    String.raw`[^/]+|app)(?=\/|$)`
+);
+
 export function projectKnownCloudAgentPath(
   path: string,
   publicDirectory: string
 ): string | undefined {
-  const root =
-    /^\/workspace\/(?:(?:[^/]+\/){1,2}(?:sessions|worktrees)\/(?:ses_|sess_|agent_|workspace_|worktree_)[^/]+|app)(?=\/|$)/.exec(
-      path
-    )?.[0];
+  const root = KNOWN_PATH_ROOT_PATTERN.exec(path)?.[0];
   if (!root || path.split('/').includes('..')) return undefined;
   return publicDirectory + path.slice(root.length);
 }
 
-const PRIVATE_DIRECTORY_PATTERN =
-  /^\/.*\/worktrees\/worktree_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const WORKTREE_MARKER_PATTERN = /\/worktrees\/worktree_/i;
+const PRIVATE_DIRECTORY_PATTERN = new RegExp(
+  String.raw`^\/.*\/worktrees\/${WORKTREE_ID_PREFIX_PATTERN}${LOWERCASE_UUID_PATTERN}$`,
+  'i'
+);
+const WORKTREE_MARKER_PATTERN = new RegExp(
+  String.raw`\/worktrees\/${WORKTREE_ID_PREFIX_PATTERN}`,
+  'i'
+);
 
 function isPrivateWorktreeDirectory(directory: unknown): directory is string {
   return typeof directory === 'string' && PRIVATE_DIRECTORY_PATTERN.test(directory);

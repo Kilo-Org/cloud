@@ -1,3 +1,5 @@
+import { isInteractiveSessionOrigin } from './control-plane-permission.js';
+
 export const CONTROL_PLANE_TIMER_OVERRIDE_ENV = 'CONTROL_PLANE_TIMER_DIVISOR';
 
 const MINUTE_MS = 60_000;
@@ -273,9 +275,7 @@ export function sandboxIdlePolicyForOrigins(origins: readonly unknown[]): Sandbo
   // `idle_timeout_ms` still wins over both policies.
   if (origins.some(origin => origin === 'sandbox-v1')) return 'unattended';
   return origins.length === 0 ||
-    origins.some(
-      origin => origin === 'cloud-agent-web' || origin === 'desktop' || origin === 'agent-manager'
-    )
+    origins.some(origin => typeof origin === 'string' && isInteractiveSessionOrigin(origin))
     ? 'interactive'
     : 'unattended';
 }

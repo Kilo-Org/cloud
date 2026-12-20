@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { and, eq, inArray } from 'drizzle-orm';
+import { inArray } from 'drizzle-orm';
 import {
   organization_sso_domains,
   organizations,
@@ -157,12 +157,7 @@ afterEach(async () => {
   if (organizationIds.length > 0) {
     await db
       .delete(uts_web_authority_versions)
-      .where(
-        and(
-          eq(uts_web_authority_versions.stream, 'organization'),
-          inArray(uts_web_authority_versions.subject, organizationIds)
-        )
-      );
+      .where(inArray(uts_web_authority_versions.subject, organizationIds));
     // A child's `parent_organization_id` is a RESTRICT reference, so break the links first.
     await db
       .update(organizations)

@@ -134,7 +134,7 @@ export type SsoDomainAuthoritySnapshot =
   | {
       status: 'misconfigured';
       domain: string;
-      reason: 'ambiguous_domain' | 'conflicting_child_policy';
+      reason: 'ambiguous_domain' | 'conflicting_child_policy' | 'invalid_domain';
     }
   | {
       status: 'required';
@@ -157,7 +157,11 @@ export async function resolveSsoAuthoritySnapshotForDomain(
 ): Promise<SsoDomainAuthoritySnapshot> {
   const normalizedDomain = normalizeSsoDomain(domain);
   if (!normalizedDomain) {
-    return { status: 'not_required', domain: domain.trim().toLowerCase() };
+    return {
+      status: 'misconfigured',
+      domain: domain.trim().toLowerCase(),
+      reason: 'invalid_domain',
+    };
   }
 
   const rows = await dbOrTx
@@ -185,9 +189,6 @@ export async function resolveSsoAuthoritySnapshotForDomain(
     return { status: 'not_required', domain: normalizedDomain };
   }
   if (authority.status === 'misconfigured') {
-    if (authority.reason === 'invalid_domain') {
-      return { status: 'not_required', domain: normalizedDomain };
-    }
     return { status: 'misconfigured', domain: normalizedDomain, reason: authority.reason };
   }
   const sourceRow = rows.find(row => row.id === authority.sourceOrganizationId);

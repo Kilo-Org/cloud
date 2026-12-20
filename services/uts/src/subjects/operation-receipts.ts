@@ -106,15 +106,16 @@ export async function replayOperation(
   if (repeated === null) return null;
   if (input.rejectReplayed) rejectAuthorityEffect('22023');
   const ops = subjectOperations;
+  const { ref, requestDigest } = input.credential ?? {};
+  // The column is read only when compared: the import role holds no grant on it.
   const [receipt] = await tx
     .select({
       ref: ops.credentialTargetRef,
-      digest: ops.requestDigest,
       recovery: ops.credentialRecoveryRequired,
+      digest: requestDigest === undefined ? sql<Buffer | null>`NULL` : ops.requestDigest,
     })
     .from(ops)
     .where(eq(ops.operationId, input.operationId));
-  const { ref, requestDigest } = input.credential ?? {};
   if (ref !== undefined && !receipt.ref?.equals(ref)) rejectAuthorityEffect('22023');
   if (requestDigest !== undefined && !receipt.digest?.equals(requestDigest))
     rejectAuthorityEffect('22023');

@@ -15,7 +15,8 @@ import { IdentityStore, createUtsDb } from '../../src/db/client';
 import { type DeviceContext, type GrantStore, identityStoreGrants } from '../../src/grants/store';
 import { signInWithMethod } from '../../src/signin/identity-settlement';
 import { importAccountRows } from '../../src/subjects/account-import';
-import { requiredSsoOrganization } from '../../src/subjects/credential-authority';
+import { identityRef, requiredSsoOrganization } from '../../src/subjects/credential-authority';
+import { syncCredentialRemoval } from '../../src/subjects/credential-removal';
 import { maintainSubjectOperationRows } from '../../src/subjects/maintenance-store';
 import {
   RETRY_AFTER_SECONDS,
@@ -3604,5 +3605,47 @@ describe('browser-session feed entries under uts_import', () => {
     expect(
       fresh.feedEntries.some(entry => entry.kind === 'session' && entry.id === sessionId)
     ).toBe(true);
+  });
+});
+
+describe('operation receipts under uts_import', () => {
+  it('replays a credential-removal receipt without reading request_digest', async () => {
+    const subject = await insertAccount(owner);
+    const operationId = randomUUID();
+    const providerSubject = randomUUID();
+    const ref = identityRef('google', providerSubject);
+    await owner.query(
+      `INSERT INTO uts.subject_operations (operation_id, operation, target, source_version,
+         feed_entries, expires_at, credential_target_ref, credential_recovery_required)
+       VALUES ($1, 'credential_removal_sync', $2, 2, '[]'::jsonb, now() + interval '7 days', $3, false)`,
+      [operationId, subject, ref]
+    );
+    // Mirror reconciliation runs `syncCredentialRemoval` directly under `uts_import`.
+    const importerStore = new IdentityStore(await db.connect('uts_import'));
+    const result = await importerStore.transaction(tx =>
+      syncCredentialRemoval(
+        tx,
+        {
+          environment,
+          workload,
+          mirrorReconciliation: true,
+          request: {
+            operation_id: operationId,
+            subject,
+            actor,
+            source_version: 2,
+            credential: {
+              kind: 'identity',
+              provider: 'google',
+              provider_subject: providerSubject,
+            },
+            assurance: { kind: 'not_attested' },
+          },
+        },
+        undefined,
+        { kind: 'not_required' }
+      )
+    );
+    expect(result).toEqual({ outcome: 'already_applied', feedEntries: [] });
   });
 });

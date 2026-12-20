@@ -24,16 +24,12 @@ import {
 } from '../db/schema';
 import { recordThirdPartyFamilyRevocations } from '../grants/end';
 import { grantFeedCutoff } from '../grants/limits';
-import { grantFeedExpiry, type FeedEntry } from '../revocation/entries';
+import { grantFeedExpiry } from '../revocation/entries';
 import { feedEntriesOfTransaction } from '../revocation/store';
-import { lockAccount, lockSubject } from './authority-locks';
-import {
-  beginAuthorityEffect,
-  rejectAuthorityEffect,
-  restoreHeldAccount,
-  settleAuthorityEffect,
-} from './held-effects';
-import { recordOperation, replayCredentialOperation } from './operation-receipts';
+import { lockAccount } from './authority-locks';
+import { rejectAuthorityEffect, restoreHeldAccount } from './held-effects';
+import { recordOperation } from './operation-receipts';
+import { beginCredentialOperation, settleSyncResult } from './sync-operation';
 import { botKeyStopsAt, flagBotKeys, revokePatsDeferred } from './revoke-store';
 import type { MembershipRemovalInput, SyncRow } from './store';
 
@@ -63,12 +59,16 @@ export async function syncMembershipRemoval(
   const ref = createHash('sha256')
     .update(JSON.stringify([orgId, change, actor, notify]))
     .digest();
-  await lockSubject(tx, subject);
-  const effect = await beginAuthorityEffect(tx, {
+  const { effect, replay } = await beginCredentialOperation(tx, {
     subject,
     operationId,
     workload,
     kind: effectKind,
+    operation,
+    sourceVersion: version,
+    ref,
+    filterBlocked: false,
+    rejectRefusedReplay: true,
     body: {
       operation_id: operationId,
       subject,
@@ -79,34 +79,18 @@ export async function syncMembershipRemoval(
       notify,
     },
   });
-  if (effect.kind === 'replay')
-    return effect.outcome === 'refused'
-      ? rejectAuthorityEffect('22023')
-      : { outcome: effect.outcome, feedEntries: effect.feedEntries };
-  const settle = async (result: {
-    outcome: 'applied' | 'already_applied' | 'no_subject';
-    feedEntries: FeedEntry[];
-  }) => {
-    if (effect.kind === 'held')
-      await settleAuthorityEffect(tx, { subject, operationId, effectKind, hold: effect, result });
-    return result;
-  };
-  const replay = await replayCredentialOperation(tx, operationId, operation, subject, version, {
-    effect,
-    effectKind,
-    ref,
-    filterBlocked: false,
-    settle: false,
-  });
-  if (replay !== null)
-    return settle({ outcome: 'already_applied', feedEntries: replay.feedEntries });
+  if (replay !== null) return replay;
   const [account] = await lockAccount(tx, subject, 'update');
   if (!account) {
     await recordOperation(tx, operationId, operation, subject, version, [], {
       ref,
       recoveryRequired: false,
     });
-    return settle({ outcome: 'no_subject', feedEntries: [] });
+    return settleSyncResult(
+      tx,
+      { subject, operationId, effectKind, effect },
+      { outcome: 'no_subject', feedEntries: [] }
+    );
   }
   if (effect.kind === 'held') await restoreHeldAccount(tx, subject, effect.intentId);
 
@@ -607,5 +591,9 @@ export async function syncMembershipRemoval(
     recoveryRequired: false,
   });
   const changed = Object.values(counts).some(count => count !== 0);
-  return settle({ outcome: changed ? 'applied' : 'already_applied', feedEntries });
+  return settleSyncResult(
+    tx,
+    { subject, operationId, effectKind, effect },
+    { outcome: changed ? 'applied' : 'already_applied', feedEntries }
+  );
 }

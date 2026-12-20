@@ -1,5 +1,6 @@
 import {
   INTERNAL_READ_PROXY_AE_MAX_COLUMNS,
+  INTERNAL_READ_PROXY_MAX_RESULT_ROWS,
   InternalReadProxyAeColumnSchema,
   InternalReadProxyAeSqlRequestSchema,
 } from '@kilocode/sts-contracts';
@@ -127,7 +128,7 @@ async function executeQueryWithSignal(
   deadlineMs: number,
   signal: AbortSignal
 ): Promise<RouteExecutionOutput> {
-  const maxRows = body.maxRows ?? 1_000;
+  const maxRows = body.maxRows ?? INTERNAL_READ_PROXY_MAX_RESULT_ROWS;
   const redactMemo = new Map<string, string>();
   try {
     const response = await fetchImpl(AE_SQL_URL, {

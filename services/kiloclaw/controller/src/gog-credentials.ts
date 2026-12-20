@@ -134,7 +134,7 @@ function installGogArchive(tarballBase64: string, configDir: string) {
     fs.writeFileSync(archive, unpacked, { mode: 0o600 });
     // Minimal env keeps container secrets out of the tar subprocess; services/kiloclaw globally
     // augments NodeJS.ProcessEnv with deployment-only keys that tar does not read.
-    const tarEnv = { PATH: process.env.PATH, LC_ALL: 'C' } as NodeJS.ProcessEnv;
+    const tarEnv = { PATH: process.env.PATH, LC_ALL: 'C' } as unknown as NodeJS.ProcessEnv;
     const options = {
       encoding: 'utf8' as const,
       env: tarEnv,

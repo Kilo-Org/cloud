@@ -133,4 +133,24 @@ describe('resolveModelProviderAccess', () => {
       effectiveProviderConfig: { only: ['openai'], data_collection: 'deny' },
     });
   });
+
+  it('uses a request-scoped policy decision without re-evaluating the policy', async () => {
+    const getModelDecision = jest.fn(async (_model: string): Promise<EffectiveModelDecision> => ({
+      allowed: true,
+    }));
+
+    await expect(access({ getModelDecision })).resolves.toMatchObject({
+      groupDecision: { allowed: true },
+    });
+    expect(getModelDecision).toHaveBeenCalledWith(MODEL);
+    expect(getEffectiveModelDecision).not.toHaveBeenCalled();
+  });
+
+  it('passes a batched provider lookup to the policy decision', async () => {
+    const providerLookup = jest.fn(async () => new Set(['openai']));
+
+    await access({ providerLookup });
+
+    expect(getEffectiveModelDecision).toHaveBeenCalledWith(policy, MODEL, providerLookup);
+  });
 });

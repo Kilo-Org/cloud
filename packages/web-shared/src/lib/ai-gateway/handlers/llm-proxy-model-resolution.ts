@@ -60,6 +60,7 @@ import {
   gatewaySettingsIneligibleCandidates,
   type GatewaySettingsRouting,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates';
+import { createBatchedProviderLookup } from '@kilocode/web-shared/lib/ai-gateway/model-provider-access';
 import { isLatestAliasId } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { isNonTrialEnterpriseOrganization } from '@kilocode/web-shared/lib/organizations/non-trial-enterprise';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
@@ -244,12 +245,20 @@ async function builtInRouteDenials(
   ctx: ModelResolutionContext,
   routing: GatewaySettingsRouting | null,
   candidateIds: () => Promise<readonly string[]>,
-  free = false
+  free = false,
+  memo?: PolicyEvaluationMemo
 ) {
+  const sharedPolicy = memo
+    ? {
+        getModelDecision: memo.getDecision,
+        ...(memo.providerLookup && { providerLookup: memo.providerLookup }),
+      }
+    : {};
   // With OpenRouter off, the Vercel eligibility check already applies BYOK-only rules.
   if (routing) {
+    const routingWithPolicy = { ...routing, ...sharedPolicy };
     return gatewaySettingsIneligibleCandidates(
-      free ? { ...routing, loadStoredByokKeys: null } : routing,
+      free ? { ...routingWithPolicy, loadStoredByokKeys: null } : routingWithPolicy,
       await candidateIds()
     );
   }
@@ -260,6 +269,7 @@ async function builtInRouteDenials(
       policy: await ctx.organizationGroupPolicyPromise,
       effectivePrivacy: ctx.effectivePrivacy,
       requestProvider: ctx.request.body.provider,
+      ...sharedPolicy,
       caller:
         caller.kind === 'signed-in'
           ? { userId: caller.user.id, organizationId: caller.organizationId, botId: caller.botId }
@@ -277,11 +287,14 @@ async function autoRoutingDenials(
     memo?: PolicyEvaluationMemo
   ) => Promise<string[]>,
   fromPrivacy: (options: PrivacyCandidateOptions) => Promise<string[]>,
-  fromRoutes: () => Promise<string[]>
+  fromRoutes: (memo?: PolicyEvaluationMemo) => Promise<string[]>,
+  candidateIds: () => Promise<readonly string[]>
 ): Promise<string[]> {
   const groupPolicy = await ctx.organizationGroupPolicyPromise;
   const checkPrivacy = isDataCollectionExplicitlyDisallowed(ctx.effectivePrivacy);
-  const memo = groupPolicy && checkPrivacy ? createPolicyEvaluationMemo(groupPolicy) : undefined;
+  const memo = groupPolicy
+    ? createPolicyEvaluationMemo(groupPolicy, createBatchedProviderLookup(candidateIds))
+    : undefined;
   const [deniedFromPolicy, deniedFromPrivacy, deniedFromGatewaySettings, configuredUnavailable] =
     await Promise.all([
       groupPolicy ? fromPolicy(groupPolicy, memo) : [],
@@ -294,7 +307,7 @@ async function autoRoutingDenials(
             memo,
           })
         : [],
-      fromRoutes(),
+      fromRoutes(memo),
       getConfiguredUnavailableModelIdSet(),
     ]);
   return [
@@ -419,7 +432,15 @@ async function resolveAutoModelId(
         void getTableCandidateIds();
         return collectDataCollectionRequiredAutoRoutingModelIds(router, options);
       },
-      async () => builtInRouteDenials(ctx, await getGatewaySettingsRouting(), getTableCandidateIds)
+      async memo =>
+        builtInRouteDenials(
+          ctx,
+          await getGatewaySettingsRouting(),
+          getTableCandidateIds,
+          false,
+          memo
+        ),
+      getTableCandidateIds
     );
     const result = await fetchEfficientAutoDecision({
       ...decisionRequest(ctx, owner),
@@ -443,7 +464,9 @@ async function resolveAutoModelId(
           ? deniedAutoRoutingCandidates(policy, pick, memo)
           : deniedAutoRoutingCandidates(policy, pick),
       options => dataCollectionRequiredAutoRoutingCandidates(pick, options),
-      async () => builtInRouteDenials(ctx, await getGatewaySettingsRouting(), async () => pick)
+      async memo =>
+        builtInRouteDenials(ctx, await getGatewaySettingsRouting(), async () => pick, false, memo),
+      async () => pick
     );
     // Configured unavailability can include models other than this pick.
     return pickDenied.includes(decision.model) ? null : decision;
@@ -474,15 +497,20 @@ async function resolveAutoModelId(
                 ? deniedAutoRoutingCandidates(policy, servedIds, memo)
                 : deniedAutoRoutingCandidates(policy, servedIds),
             options => dataCollectionRequiredAutoRoutingCandidates(servedIds, options),
-            async () => {
+            async memo => {
               const routing = await getGatewaySettingsRouting();
               if (!routing) return [];
               // Check pins and live targets separately; denying an alias would block a usable pin.
               return gatewaySettingsIneligibleCandidates(
-                routing,
+                {
+                  ...routing,
+                  ...(memo && { getModelDecision: memo.getDecision }),
+                  ...(memo?.providerLookup && { providerLookup: memo.providerLookup }),
+                },
                 servedIds.filter(id => !isLatestAliasId(id))
               );
-            }
+            },
+            async () => servedIds
           )
         );
         return candidateIds.filter((_, index) => denied.has(servedIds[index]));

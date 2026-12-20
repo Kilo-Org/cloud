@@ -4,6 +4,7 @@ import { decryptKeyedEnvelope } from '@kilocode/encryption';
 import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_SCHEME,
   BitbucketWorkspaceAccessTokenCredentialRowSchema,
+  buildBitbucketOrganizationCredentialLockKey,
   buildBitbucketWorkspaceAccessTokenAad,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -18,7 +19,7 @@ import {
   platform_access_token_credentials,
   platform_integrations,
 } from '@kilocode/db/schema';
-import { and, eq, isNotNull } from 'drizzle-orm';
+import { and, eq, isNotNull, sql } from 'drizzle-orm';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import type * as OrganizationAuditLogsModule from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 
@@ -153,6 +154,36 @@ function mockSuccessfulProviderValidation(
     });
 }
 
+async function assertCredentialLocksAvailable(organizationId: string, userId: string) {
+  await db.transaction(async tx => {
+    await tx.execute(sql`SET LOCAL lock_timeout = '1000ms'`);
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${buildBitbucketOrganizationCredentialLockKey(organizationId)}, 0))`
+    );
+    const [actor] = await tx
+      .select({ id: kilocode_users.id })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, userId))
+      .for('update');
+    const [organization] = await tx
+      .select({ id: organizations.id })
+      .from(organizations)
+      .where(eq(organizations.id, organizationId))
+      .for('update');
+    const [membership] = await tx
+      .select({ id: organization_memberships.id })
+      .from(organization_memberships)
+      .where(
+        and(
+          eq(organization_memberships.organization_id, organizationId),
+          eq(organization_memberships.kilo_user_id, userId)
+        )
+      )
+      .for('update');
+    if (!actor || !organization || !membership) throw new Error('Expected authorization rows');
+  });
+}
+
 describe('Bitbucket Workspace Access Token credentials', () => {
   beforeEach(() => {
     mockCreateAuditLog.mockImplementation(actualCreateAuditLog);
@@ -208,6 +239,56 @@ describe('Bitbucket Workspace Access Token credentials', () => {
     });
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(createWorkflowGrant).not.toHaveBeenCalled();
+  });
+
+  it('mints connect and rotation grants and retires disconnect grants without holding credential locks', async () => {
+    const actor = await insertTestUser();
+    const organization = await createTestOrganization('Lock-free Grants Organization', actor.id, 0);
+    const connectGrantId = crypto.randomUUID();
+    mockSuccessfulProviderValidation();
+    let connectMintSawUnlocked = false;
+    const connected = await connectBitbucketWorkspaceAccessToken({
+      organizationId: organization.id,
+      actorUserId: actor.id,
+      accessToken: ACCESS_TOKEN,
+      createWorkflowGrant: async () => {
+        await assertCredentialLocksAvailable(organization.id, actor.id);
+        connectMintSawUnlocked = true;
+        return connectGrantId;
+      },
+    });
+    expect(connectMintSawUnlocked).toBe(true);
+
+    mockSuccessfulProviderValidation();
+    const rotateGrantId = crypto.randomUUID();
+    let rotateMintSawUnlocked = false;
+    const rotated = await rotateBitbucketWorkspaceAccessToken({
+      organizationId: organization.id,
+      actorUserId: actor.id,
+      integrationId: connected.integrationId,
+      accessToken: ACCESS_TOKEN,
+      createWorkflowGrant: async () => {
+        await assertCredentialLocksAvailable(organization.id, actor.id);
+        rotateMintSawUnlocked = true;
+        return rotateGrantId;
+      },
+    });
+    expect(rotateMintSawUnlocked).toBe(true);
+    expect(rotated.credentialVersion).toBe(2);
+
+    let retireSawUnlocked = false;
+    await disconnectBitbucketWorkspaceAccessToken({
+      organizationId: organization.id,
+      actorUserId: actor.id,
+      integrationId: connected.integrationId,
+      authority: 'member',
+      retireWorkflowGrant: async grantId => {
+        expect(grantId).toBe(rotateGrantId);
+        await assertCredentialLocksAvailable(organization.id, actor.id);
+        retireSawUnlocked = true;
+      },
+    });
+    expect(retireSawUnlocked).toBe(true);
   });
 
   it('atomically connects an organization workspace with encrypted credentials, initialized cache, and audit', async () => {

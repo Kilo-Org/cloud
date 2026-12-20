@@ -2,10 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   UTS_ENDPOINTS,
   UTS_FEED_LIST_BODY_LIMIT,
+  encodeBase64Url,
+  feedKid,
   feedListHash,
   type FeedReadsBinding,
 } from '@kilocode/uts-contracts';
-import type { FeedConfig } from '../../src/env';
+import { serveBootstrap } from '../../src/bootstrap';
+import type { Env, FeedConfig } from '../../src/env';
 import {
   HTTPS_MAX_HELD_LIST_BYTES,
   MAX_LIST_SLOTS_PER_WORKLOAD,
@@ -51,6 +54,114 @@ describe('encodedListForHash', () => {
     const first = encodedListForHash(hash, new Uint8Array(new TextEncoder().encode('{"v":1}')));
     const second = encodedListForHash(hash, new Uint8Array(new TextEncoder().encode('{"v":1}')));
     expect(second).toBe(first);
+  });
+
+  it('returns oversized encodings without caching them or evicting existing entries', () => {
+    resetFeedFailures();
+    const smallHash = 's'.repeat(64);
+    const small = encodedListForHash(smallHash, new Uint8Array([1]));
+    const hugeBytes = new Uint8Array(Math.ceil((HTTPS_MAX_HELD_LIST_BYTES * 3) / 4) + 3);
+    const hugeHash = 'h'.repeat(64);
+    const first = encodedListForHash(hugeHash, hugeBytes);
+    expect(first.length).toBeGreaterThan(HTTPS_MAX_HELD_LIST_BYTES);
+    expect(encodedListForHash(smallHash, new Uint8Array([2]))).toBe(small);
+    const otherHuge = new Uint8Array(hugeBytes.length).fill(7);
+    expect(encodedListForHash(hugeHash, otherHuge)).not.toBe(first);
+    expect(encodedListForHash(smallHash, new Uint8Array([3]))).toBe(small);
+  });
+
+  it('evicts oldest encodings under byte pressure', () => {
+    resetFeedFailures();
+    const bytesA = new Uint8Array(300_000).fill(1);
+    const bytesB = new Uint8Array(300_000).fill(2);
+    const hashA = 'a'.repeat(64);
+    const hashB = 'b'.repeat(64);
+    const encA = encodedListForHash(hashA, bytesA);
+    const encB = encodedListForHash(hashB, bytesB);
+    expect(encA.length + encB.length).toBeGreaterThan(HTTPS_MAX_HELD_LIST_BYTES);
+    expect(encodedListForHash(hashB, new Uint8Array([9]))).toBe(encB);
+    expect(encodedListForHash(hashA, new Uint8Array([9]))).not.toBe(encA);
+  });
+});
+
+describe('serveBootstrap encoding', () => {
+  const VERSION = { id: 'test-version-0001', tag: '', timestamp: '' };
+  function feedKeysOf(feed: number) {
+    return [0, 1].map(slot => {
+      const x = `${String(feed)}${String(slot)}${'D'.repeat(41)}`;
+      return { kty: 'OKP', crv: 'Ed25519', x, kid: feedKid(feed, x), alg: 'EdDSA', use: 'sig' };
+    });
+  }
+  function keySetAnswer() {
+    const kid = `uts-token-00-${'A'.repeat(43)}`;
+    const keys = [{ kty: 'OKP', crv: 'Ed25519', x: 'A'.repeat(43), kid, alg: 'EdDSA', use: 'sig' }];
+    return {
+      status: 'answered',
+      answer: {
+        signers: Array.from({ length: 16 }, (_, index) =>
+          index === 0
+            ? { signer: 0, status: 'ok', readAt: Date.now(), keys }
+            : { signer: index, status: 'unavailable' }
+        ),
+        feeds: [
+          { feed: 0, status: 'ok', readAt: Date.now(), keys: feedKeysOf(0) },
+          { feed: 1, status: 'unavailable' },
+        ],
+      },
+    };
+  }
+  function headFor(listHash: string, issuedAt: number) {
+    return [
+      encodeBase64Url(new TextEncoder().encode('{"alg":"EdDSA"}')),
+      encodeBase64Url(
+        new TextEncoder().encode(JSON.stringify({ iat: issuedAt, list_hash: listHash }))
+      ),
+      'bootstrap-head',
+    ].join('.');
+  }
+
+  it('does not encode or cache the list on an RPC bootstrap read', async () => {
+    resetFeedFailures();
+    const priorBytes = new Uint8Array([1]);
+    const cached = ['a', 'b', 'c', 'd'].map(label => {
+      const hash = label.repeat(64);
+      return { hash, encoded: encodedListForHash(hash, priorBytes) };
+    });
+    const text = JSON.stringify({ v: 1, entries: [] });
+    const listHash = await feedListHash(new Uint8Array(new TextEncoder().encode(text)));
+    const issuedAt = Math.floor(Date.now() / 1000);
+    const pending: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) {
+        pending.push(promise);
+      },
+      passThroughOnException() {},
+      props: {},
+    } as unknown as ExecutionContext;
+    const env: Env = {
+      UTS_ENVIRONMENT: 'development',
+      UTS_MINT: { signerKeys: async () => keySetAnswer() },
+      UTS_FEED_READS: {
+        head: async () => ({
+          status: 'ok',
+          head: headFor(listHash, issuedAt),
+          listHash,
+          issuedAt,
+        }),
+        list: async (_feed: number, hash: string) =>
+          hash === listHash ? { status: 'ok', list: text } : { status: 'not_found' },
+      } as unknown as FeedReadsBinding,
+      CF_VERSION_METADATA: VERSION,
+    };
+    const read = await serveBootstrap(env, config, ctx);
+    await Promise.all(pending);
+    expect(read.status).toBe('ok');
+    if (read.status !== 'ok') throw new Error(read.status);
+    expect(read.listHash).toBe(listHash);
+    expect(new TextDecoder().decode(read.list)).toBe(text);
+    // The RPC bootstrap returned raw bytes and must not have filled the encoding cache, which
+    // would have evicted the oldest of the four cached entries.
+    expect(encodedListForHash(cached[0]!.hash, new Uint8Array([9]))).toBe(cached[0]!.encoded);
   });
 });
 

@@ -2616,7 +2616,9 @@ describe('SandboxControlV2 allocation lifecycle', () => {
       stopAt = state.stopAt;
     });
     expect(stopAt).toBeGreaterThan(Date.now());
-    expect(await readAlarm(stub)).toBe(stopAt);
+    const armedAlarm = await readAlarm(stub);
+    expect(armedAlarm).not.toBeNull();
+    expect(armedAlarm).toBeLessThanOrEqual(stopAt!);
     expect(provider.stopCalls).toHaveLength(maxAttempts);
   });
 

@@ -18,6 +18,7 @@ import {
   SESSION_SYNC_LIVE_PURPOSE,
   sessionSyncLiveResourceSchema,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
+import { CONNECT_DEADLINE_MS, OPERATION_DEADLINE_MS } from '../db/client';
 import type { UtsConfig } from '../env';
 import { windowRetryAfter } from '../windows';
 import { requestFirstPartyClient } from '../oauth/clients';
@@ -238,6 +239,36 @@ export type TicketRedeemResult =
   | { status: 'refused' | 'invalid_ticket' | 'unavailable' | 'failed' };
 
 /**
+ * At most this many ticket redemptions of one isolate may reach the identity store at once; the
+ * rest answer `unavailable` without opening a primary PostgreSQL connection.
+ */
+export const TICKET_REDEEM_IN_FLIGHT_CAP = 32;
+
+/**
+ * How long a redemption holds its in-flight slot at most: twice the combined connect and
+ * operation deadline of one identity-store call. Workers cancels work that outlives its request
+ * without running `finally`, so a lease older than this no longer counts; keeping it past the
+ * store deadline means a slow redemption cannot release its slot while it may still hold a
+ * primary PostgreSQL connection.
+ */
+export const TICKET_REDEEM_LEASE_MS = 2 * (CONNECT_DEADLINE_MS + OPERATION_DEADLINE_MS);
+
+/**
+ * In-flight ticket redemptions of one isolate, as plain data: each lease is keyed by a number and
+ * names when it started.
+ */
+export type TicketRedeemLimiter = {
+  leases: Map<number, number>;
+  nextLease: number;
+};
+
+export function ticketRedeemLimiter(): TicketRedeemLimiter {
+  return { leases: new Map(), nextLease: 0 };
+}
+
+const TICKET_REDEEM_LIMITER = ticketRedeemLimiter();
+
+/**
  * Redeems `ticket` for `audience` on behalf of the binding caller `caller` (null: no props). The
  * caller names the purpose and the resource (null: none) it opens, so a ticket minted for another
  * stream, terminal or download of the same service redeems nothing and stays usable for its own.
@@ -249,7 +280,9 @@ export async function redeemTicket(
   audience: unknown,
   purpose: unknown,
   resource: unknown,
-  includeSourceExpiry = false
+  includeSourceExpiry = false,
+  limiter: TicketRedeemLimiter = TICKET_REDEEM_LIMITER,
+  now: number = Date.now()
 ): Promise<TicketRedeemResult> {
   const redeemers = TICKET_REDEEMERS[deps.config.environment];
   // An own property only: a name such as `constructor` is on every object's prototype.
@@ -272,6 +305,15 @@ export async function redeemTicket(
   }
   if (typeof ticket !== 'string' || !isRandomCredential(ticket))
     return { status: 'invalid_ticket' };
+  // A redemption whose Workers request was cancelled may never run its `finally`; drop its lapsed
+  // lease before admission so it cannot permanently occupy a slot.
+  for (const [lease, startedAt] of limiter.leases) {
+    if (now - startedAt >= TICKET_REDEEM_LEASE_MS) limiter.leases.delete(lease);
+  }
+  if (limiter.leases.size >= TICKET_REDEEM_IN_FLIGHT_CAP) return { status: 'unavailable' };
+  const lease = limiter.nextLease;
+  limiter.nextLease += 1;
+  limiter.leases.set(lease, now);
   try {
     const ticketHash = await sha256(ticket);
     const result = await deps.tickets(store =>
@@ -303,5 +345,7 @@ export async function redeemTicket(
     return {
       status: classifyFailure(error, 'tickets_redeem') === 'retryable' ? 'unavailable' : 'failed',
     };
+  } finally {
+    limiter.leases.delete(lease);
   }
 }

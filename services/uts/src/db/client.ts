@@ -327,7 +327,7 @@ export class IdentityStore {
 export type WaitUntil = { waitUntil(promise: Promise<unknown>): void };
 
 /** How long a connect may take: `pg`'s own timeout cannot end a hung Workers socket. */
-const CONNECT_DEADLINE_MS = 5000;
+export const CONNECT_DEADLINE_MS = 5000;
 /**
  * How long one request's whole operation may run before its client is ended and the caller
  * gets a retryable refusal: an established socket that never answers is bounded here, not

@@ -5,13 +5,21 @@ import { callerOf } from '../callers';
 import { readConfig, type Env } from '../env';
 import { identityStoreBinding } from '../grants/binding';
 import { stsOrgsDirectory, stsSsoAuthority } from '../sso-authority/sts';
-import { TICKET_REDEEMERS, type TicketRedeemResult, redeemTicket } from './routes';
+import {
+  TICKET_REDEEMERS,
+  type TicketRedeemResult,
+  redeemTicket,
+  ticketRedeemLimiter,
+} from './routes';
 import { ticketAccess } from './store';
 
 const ticketRedeemerRpcReceiver = createInternalRpcReceiver({
   receiver: 'uts',
   audience: STS_UTS_TICKETS_REDEEM.audience,
 });
+
+/** One isolate's ticket redemption bulkhead, shared by every call this entrypoint serves. */
+const ticketRedeemLimiterForIsolate = ticketRedeemLimiter();
 
 const ticketRedeemRoute = {
   label: 'TicketRedeemer.redeem',
@@ -76,7 +84,8 @@ export class TicketRedeemer extends WorkerEntrypoint<Env> {
       audience,
       purpose,
       resource,
-      includeSourceExpiry === true
+      includeSourceExpiry === true,
+      ticketRedeemLimiterForIsolate
     );
   }
 }

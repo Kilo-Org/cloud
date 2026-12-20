@@ -670,6 +670,35 @@ describe('createUtsAuthGate', () => {
     }
   });
 
+  it('omits resource_metadata from an insufficient_scope challenge when no origin is configured', async () => {
+    const fixture = await createUtsFixture();
+    const gate = createUtsAuthGate({
+      resourceOriginOf: () => null,
+      routes: { read: { scopes: [READ], tenant: 'personal' } },
+      scopeRegistry: fixtureScopeRegistry({ [READ]: { allowedClients: [FIXTURE_CLIENT] } }),
+    });
+    const env: UserBearerEnv = { environment: 'development', feed: fixture.feed };
+    const token = await fixture.mint({
+      aud: AUDIENCE,
+      scope: READ,
+      sub: 'user-1',
+      client_id: 'kilo-mobile',
+    });
+    const result = await gate.decide({ authorization: `Bearer ${token}` }, 'read', env, () => {});
+    expect(result).toMatchObject({
+      kind: 'refused',
+      status: 403,
+      code: 'insufficient_scope',
+      reason: 'client_not_allowed',
+    });
+    if (result.kind !== 'refused') throw new Error('expected refusal');
+    expect(result.response.headers.get('www-authenticate')).toBe(
+      `Bearer error="insufficient_scope", scope="${READ}"`
+    );
+    expect(result.response.headers.get('cache-control')).toBe('no-store');
+    expect(await result.response.json()).toEqual({ error: 'insufficient_scope' });
+  });
+
   it('binds each concurrent PAT lookup to its own request env', async () => {
     const fixtureA = await createUtsFixture();
     const fixtureB = await createUtsFixture();

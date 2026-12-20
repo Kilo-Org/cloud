@@ -9,6 +9,7 @@ import type { User } from '@kilocode/db/schema';
 import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getGatewayUserFromAuth, resolveGatewayBearer } from './gateway-bearer';
+import { primeBouncerDecide } from '@kilocode/web-shared/lib/bouncer/client';
 import { withGatewayOAuthChallenge } from '@kilocode/web-shared/lib/ai-gateway/oauth-discovery';
 import { sentryRootSpan } from '@kilocode/web-shared/lib/getRootSpan';
 import { validateFeatureHeader, FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
@@ -184,6 +185,7 @@ export async function handleUsageEndpointRequest<Body>(
   const requestStartedAt = performance.now();
   const requestStartedAtMs = Date.now();
 
+  primeBouncerDecide();
   const ipAddress = rawClientIp(request);
   // Like chat, cap the account before reading the body or resolving the account.
   const gatewayBearer = await resolveGatewayBearer(request.headers);

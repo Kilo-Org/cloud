@@ -15,6 +15,7 @@ import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { sentryRootSpan } from '@kilocode/web-shared/lib/getRootSpan';
 import { applyUpstreamErrorPolicy } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-policy';
 import { getGatewayUserFromAuth } from './gateway-bearer';
+import { primeBouncerDecide } from '@kilocode/web-shared/lib/bouncer/client';
 import { withGatewayOAuthChallenge } from '@kilocode/web-shared/lib/ai-gateway/oauth-discovery';
 import {
   invalidRequestResponse,
@@ -104,6 +105,7 @@ const FIMRequestBody = z.object({
 export async function handleFimCompletionsRequest(request: NextRequest) {
   const requestStartedAt = performance.now();
   const requestStartedAtMs = Date.now();
+  primeBouncerDecide();
   const requesBodyTextPromise = request.text();
 
   const authSpan = startInactiveSpan({ name: 'auth-check' });

@@ -164,6 +164,38 @@ afterEach(() => {
 });
 
 describe('createBouncerAuth', () => {
+  it('primes held tokens and refusals synchronously without another read or timer', async () => {
+    jest.useFakeTimers();
+    const h = harness('kilocode-ai-gateway', GATEWAY_SCOPES, { preload: true });
+    await jest.advanceTimersByTimeAsync(0);
+    h.getHeld.mockReturnValueOnce({ status: 'token', token: TOKEN });
+    h.getHeld.mockReturnValueOnce({ status: 'unavailable', error: denied() });
+    h.auth.prime('bouncer:decide');
+    h.auth.prime('bouncer:decide');
+    expect(h.getHeld).toHaveBeenCalledTimes(2);
+    expect(jest.getTimerCount()).toBe(0);
+    expect(h.waitUntil).not.toHaveBeenCalled();
+    expect(h.read).not.toHaveBeenCalled();
+  });
+
+  it('shares one cold prime and warms usage only after decide succeeds', async () => {
+    jest.useFakeTimers();
+    const h = harness('kilocode-ai-gateway', GATEWAY_SCOPES);
+    const mint = Promise.withResolvers<string>();
+    h.read.mockResolvedValue(TOKEN).mockReturnValueOnce(mint.promise);
+    h.auth.prime('bouncer:decide');
+    h.auth.prime('bouncer:decide');
+    await jest.advanceTimersByTimeAsync(1);
+    expect(h.read).toHaveBeenCalledTimes(1);
+    mint.resolve(TOKEN);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(h.read.mock.calls.map(([target]) => target.scope)).toEqual([
+      'bouncer:decide',
+      'bouncer:usage.write',
+    ]);
+    expect(h.skipJitter).toHaveBeenCalledTimes(1);
+  });
+
   it('never reads a scope the app is not granted', async () => {
     const h = harness('kilocode-ai-gateway', GATEWAY_SCOPES);
     h.read.mockResolvedValue(TOKEN);

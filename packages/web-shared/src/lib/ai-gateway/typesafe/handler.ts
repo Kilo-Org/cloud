@@ -2,6 +2,7 @@ import { after, NextResponse, type NextRequest } from 'next/server';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { z } from 'zod';
 import { getGatewayUserFromAuth, resolveGatewayBearer } from '../handlers/gateway-bearer';
+import { primeBouncerDecide } from '@kilocode/web-shared/lib/bouncer/client';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
   resolveOrganizationDefaultModelDecision,
@@ -167,6 +168,7 @@ export async function handleSystemOneRequest(request: NextRequest) {
   const startedAt = performance.now();
   const startedAtMs = Date.now();
   const ipAddress = rawClientIp(request);
+  primeBouncerDecide();
   // Resolve the bearer first: the limiter keys a verified UTS subject by account, not by address.
   const gatewayBearer = await resolveGatewayBearer(request.headers, 'system-one');
   const accountRateLimited = await gatewayAccountRateLimitRejection(

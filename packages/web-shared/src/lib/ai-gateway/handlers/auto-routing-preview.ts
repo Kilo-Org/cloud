@@ -44,7 +44,7 @@ import {
   rawClientIp,
 } from '@kilocode/web-shared/lib/bouncer/inference';
 import { signedInBouncerRequest } from '@kilocode/web-shared/lib/bouncer/request';
-import { usageEventWireBody } from '@kilocode/web-shared/lib/bouncer/client';
+import { primeBouncerDecide, usageEventWireBody } from '@kilocode/web-shared/lib/bouncer/client';
 import { FEATURE_HEADER, validateFeatureHeader } from '@kilocode/web-shared/lib/feature-detection';
 
 const PREVIEW_BODY_BYTES = 64 * 1024;
@@ -207,6 +207,7 @@ export async function prepareAutoRoutingPreview(request: Request) {
     return { kind: 'error', response: previewError(401, 'unauthorized') } as const;
   }
   try {
+    primeBouncerDecide();
     const gatewayBearer = await resolveGatewayBearer(request.headers);
     const ipAddress = rawClientIp(request);
     const floodRejection = await gatewayAccountRateLimitRejection(

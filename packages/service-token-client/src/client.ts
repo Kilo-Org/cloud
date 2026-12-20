@@ -116,6 +116,8 @@ export type ServiceTokensOptions = {
    * whose calls carry one token each anyway.
    */
   batchWindowMs?: number;
+  /** Start renewal at least this long before the serving cutoff, capped at half the usable lifetime. */
+  minRenewalLeadMs?: number;
   /**
    * Wakes every waiting read as soon as any call's answer lands, instead of leaving a read that
    * waits on another read's attempt to its next poll. Only for runtimes whose promises outlive the
@@ -234,7 +236,10 @@ export function createServiceTokens(
   transport: MintTransport,
   options: ServiceTokensOptions
 ): HeldServiceTokens {
-  const { attemptTimeoutMs } = options;
+  const { attemptTimeoutMs, minRenewalLeadMs = 0 } = options;
+  if (!Number.isFinite(minRenewalLeadMs) || minRenewalLeadMs < 0) {
+    throw new RangeError('minRenewalLeadMs must be finite and non-negative');
+  }
   const batchWindowMs = options.batchWindowMs ?? MINT_BATCH_WINDOW_MS;
   if (!Number.isFinite(batchWindowMs) || batchWindowMs < 0 || batchWindowMs >= attemptTimeoutMs) {
     throw new RangeError('batchWindowMs must be a finite number in [0, attemptTimeoutMs)');
@@ -382,7 +387,11 @@ export function createServiceTokens(
     const expiresAtMs = outcome.token.expiresAt * 1000;
     const usableUntil = expiresAtMs - HELD_TOKEN_MARGIN_SECONDS * 1000;
     // Measured from receipt against `exp`, so it needs no `iat` and survives a skewed clock.
-    const renewAt = Math.min(at + (expiresAtMs - at) * SERVICE_TOKEN_RENEW_FRACTION, usableUntil);
+    const lead = Math.min(minRenewalLeadMs, Math.max(0, usableUntil - at) / 2);
+    const renewAt = Math.min(
+      at + (expiresAtMs - at) * SERVICE_TOKEN_RENEW_FRACTION,
+      usableUntil - lead
+    );
     entry.held = { token: outcome.token.token, renewAt, usableUntil };
     entry.readSinceMint = false;
   }

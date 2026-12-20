@@ -356,10 +356,17 @@ export function createBouncerAuth(options: BouncerAuthOptions): BouncerAuth {
 
   return {
     prime(scope) {
-      if (!options.scopes.includes(scope)) return;
+      if (!options.scopes.includes(scope) || inflight.has(scope)) return;
+      if (resolved !== null) {
+        const held = resolved.getHeld({ audience: 'bouncer', scope }, ctx);
+        if (held.status !== 'not_held') return;
+      }
       const transport = load();
-      void transport.catch(() => undefined);
       const reading = readScope(transport, scope);
+      void reading.then(
+        () => warmSiblings(scope),
+        () => undefined
+      );
       // Skip first-mint jitter only when `reading` actually started a cold mint (`waited`),
       // matching `headers()`, so a warm `prime()` never leaves the one-shot skip armed for
       // a later unrelated exchange.

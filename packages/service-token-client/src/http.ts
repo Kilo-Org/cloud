@@ -52,6 +52,7 @@ export type HttpServiceTokensOptions = {
    * default.
    */
   batchWindowMs?: number;
+  minRenewalLeadMs?: number;
   /**
    * Hears of every mint answer this client already parsed, so a caller that counts mints (the
    * Bouncer transport) need not read and parse the response body a second time. It fires once per
@@ -243,6 +244,7 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
     {
       attemptTimeoutMs: HTTP_ATTEMPT_TIMEOUT_MS,
       batchWindowMs: options.batchWindowMs ?? MINT_BATCH_WINDOW_MS,
+      minRenewalLeadMs: options.minRenewalLeadMs ?? 0,
       // Node and Vercel keep a promise alive across requests, so a waiting read wakes on the answer.
       notifyWaiters: true,
     }

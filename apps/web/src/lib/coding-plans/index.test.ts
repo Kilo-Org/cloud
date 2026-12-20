@@ -24,6 +24,7 @@ import {
   replaceManualCredentialRevocation,
 } from '@/lib/coding-plans/revocation';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { reconcileCreditExpirationsInTransaction } from '@kilocode/db/credit-expiration';
 import {
   TEST_BYOK_DATA_KEY,
   isFakeByokKmsRequest,
@@ -41,6 +42,16 @@ import {
   credit_transactions,
   kilocode_users,
 } from '@kilocode/db/schema';
+
+jest.mock('@kilocode/db/credit-expiration', () => {
+  const actual = jest.requireActual('@kilocode/db/credit-expiration');
+  return {
+    ...actual,
+    reconcileCreditExpirationsInTransaction: jest.fn((...args: unknown[]) =>
+      actual.reconcileCreditExpirationsInTransaction(...args)
+    ),
+  };
+});
 
 const PLAN_ID = 'minimax-token-plan-plus';
 const MAX_PLAN_ID = 'minimax-token-plan-max';
@@ -567,6 +578,21 @@ describe('coding plans', () => {
     expect(outcomes.filter(result => result.status === 'fulfilled')).toHaveLength(1);
     expect(updatedUser.microdollars_used).toBe(COST_MICRODOLLARS);
     expect(subscriptions).toHaveLength(1);
+  });
+
+  it('checks credit expirations only when due during subscription', async () => {
+    const user = await createUserWithBalance(COST_MICRODOLLARS);
+    await seedInventoryKey('due-check-key', BYTEPLUS_PLAN_ID, BYTEPLUS_PROVIDER_ID);
+    jest.mocked(reconcileCreditExpirationsInTransaction).mockClear();
+
+    await subscribeToCodingPlan(user.id, BYTEPLUS_PLAN_ID, 'due-check');
+
+    expect(reconcileCreditExpirationsInTransaction).toHaveBeenCalledWith(
+      { type: 'user', id: user.id },
+      expect.anything(),
+      expect.any(Date),
+      { onlyIfDue: true }
+    );
   });
 
   it('cannot activate a coding plan with expired principal before any balance page is viewed', async () => {

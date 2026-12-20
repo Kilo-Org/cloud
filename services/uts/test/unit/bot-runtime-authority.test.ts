@@ -3,8 +3,12 @@ import { getTableName, type SQL, sql } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
 import type { UtsDb } from '../../src/db/client';
-import { botRuntimeSource, liveBotRuntimeLease } from '../../src/exchange/bot-runtime-authority';
-import type { OrgAuthorityAnswer } from '../../src/sso-authority/ports';
+import {
+  authorizeBotRuntimeAuthority,
+  botRuntimeSource,
+  liveBotRuntimeLease,
+} from '../../src/exchange/bot-runtime-authority';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../../src/sso-authority/ports';
 
 const ORG = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const LAUNCH_SCOPE = 'cloud-agent-next:slack.session.launch';
@@ -208,7 +212,7 @@ describe('botRuntimeSource query shape and authority fencing', () => {
     const { tx, selectLogs } = makeTx({ source: orgSource() });
 
     await expect(
-      botRuntimeSource(tx, 'production', grantId, LAUNCH_SCOPE, member('owner'), ISSUED_AT)
+      botRuntimeSource(tx, 'production', grantId, LAUNCH_SCOPE, member('owner'), null, ISSUED_AT)
     ).resolves.toMatchObject({ subject: 'account-1' });
 
     const joined = sourceSelect(selectLogs);
@@ -275,7 +279,7 @@ describe('liveBotRuntimeLease query shape', () => {
     });
 
     await expect(
-      liveBotRuntimeLease(tx, 'production', id, member('owner', 7), 'slack-bot')
+      liveBotRuntimeLease(tx, 'production', id, member('owner', 7), null, 'slack-bot')
     ).resolves.toMatchObject({ subject: 'account-1', grantId, pepperGeneration: 3 });
 
     expect(selectLogs).toHaveLength(1);
@@ -316,5 +320,81 @@ describe('liveBotRuntimeLease query shape', () => {
     await expect(liveBotRuntimeLease(tx, 'production', id, member('owner', 7))).resolves.toBeNull();
 
     expect(selectLogs).toHaveLength(1);
+  });
+});
+
+function connectionAuthority(connections: readonly string[], organization: string): OrgAuthority {
+  return {
+    kind: 'ok',
+    appOrganizationId: ORG,
+    orgName: 'Org',
+    workosOrganizationId: organization,
+    workosConnectionIds: connections,
+    workosConnectionId: connections[0] ?? null,
+    verifiedDomains: [],
+    enforcement: 'off',
+  };
+}
+
+function personalSource(ssoConnectionId: string | null): SourceRow {
+  return {
+    subject: 'account-1',
+    organizationId: null,
+    purpose: 'slack-bot',
+    target: 'workspace-1',
+    ssoConnectionId,
+    ssoOrganizationId: 'workos-org-1',
+  };
+}
+
+describe('authorizeBotRuntimeAuthority original connection liveness', () => {
+  it('admits a personal source whose original WorkOS connection is live', () => {
+    expect(
+      authorizeBotRuntimeAuthority(
+        null,
+        LAUNCH_SCOPE,
+        personalSource('conn-1'),
+        connectionAuthority(['conn-1'], 'workos-org-1')
+      )
+    ).toMatchObject({ subject: 'account-1', organizationId: null, purpose: 'slack-bot' });
+  });
+
+  it('denies a personal source whose original WorkOS connection was disabled or rotated', () => {
+    expect(
+      authorizeBotRuntimeAuthority(
+        null,
+        LAUNCH_SCOPE,
+        personalSource('conn-1'),
+        connectionAuthority(['conn-2'], 'workos-org-1')
+      )
+    ).toBeNull();
+  });
+
+  it('denies an optional-SSO organization source whose original connection is dead', () => {
+    expect(
+      authorizeBotRuntimeAuthority(
+        member('member'),
+        LAUNCH_SCOPE,
+        { ...orgSource(), ssoConnectionId: 'conn-1', ssoOrganizationId: 'workos-org-1' },
+        connectionAuthority(['conn-2'], 'workos-org-1')
+      )
+    ).toBeNull();
+  });
+
+  it('fails closed when a source names a connection but its authority was not resolved', () => {
+    expect(() =>
+      authorizeBotRuntimeAuthority(null, LAUNCH_SCOPE, personalSource('conn-1'), null)
+    ).toThrow();
+    expect(() =>
+      authorizeBotRuntimeAuthority(null, LAUNCH_SCOPE, personalSource('conn-1'), {
+        kind: 'unavailable',
+      })
+    ).toThrow();
+  });
+
+  it('leaves a source with no original connection unaffected', () => {
+    expect(
+      authorizeBotRuntimeAuthority(null, LAUNCH_SCOPE, personalSource(null), null)
+    ).toMatchObject({ subject: 'account-1', organizationId: null, purpose: 'slack-bot' });
   });
 });

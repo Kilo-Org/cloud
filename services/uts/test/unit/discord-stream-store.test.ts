@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   lockBotRuntime: vi.fn(),
   liveBotRuntimeLease: vi.fn(),
   lockSelectedOrgAuthority: vi.fn(),
+  originalConnectionLive: vi.fn(),
   writeSessionAudit: vi.fn(),
   queries: [] as { sql: string; params: unknown[] }[],
   selectQueries: [] as {
@@ -41,6 +42,7 @@ vi.mock('../../src/subjects/selected-sso', () => ({
   authorityForBoundRow: (_orgId: string | null, answer: unknown) => answer,
   orgAuthorityIsMember: () => true,
   orgAuthorityRole: () => null,
+  originalConnectionLive: mocks.originalConnectionLive,
   selectedOrgAuthorityIsCurrent: () => true,
 }));
 
@@ -161,6 +163,7 @@ beforeEach(() => {
   mocks.lockBotRuntime.mockReset().mockResolvedValue(undefined);
   mocks.liveBotRuntimeLease.mockReset().mockResolvedValue(LIVE);
   mocks.lockSelectedOrgAuthority.mockReset();
+  mocks.originalConnectionLive.mockReset().mockReturnValue(true);
   mocks.writeSessionAudit.mockReset().mockResolvedValue(undefined);
   mocks.queries.length = 0;
   mocks.selectQueries.length = 0;
@@ -303,11 +306,20 @@ describe('Discord stream transaction batching', () => {
   it('issues a ticket from a resolved run without re-reading discord_run_streams by reference', async () => {
     mocks.executeResults.push({ rows: [{ issued: true, superseded: 1 }], rowCount: 1 });
 
-    const issued = await issueDiscordStreamTicket(tx, ENVIRONMENT, REF, HASH, GRANT_ID, null, {
-      runId: RUN_ID,
-      payerId: SUBJECT,
-      payerOrg: null,
-    });
+    const issued = await issueDiscordStreamTicket(
+      tx,
+      ENVIRONMENT,
+      REF,
+      HASH,
+      GRANT_ID,
+      null,
+      null,
+      {
+        runId: RUN_ID,
+        payerId: SUBJECT,
+        payerOrg: null,
+      }
+    );
 
     expect(issued).toBe(true);
     expect(mocks.lockBotRuntime).toHaveBeenCalledWith(tx, ENVIRONMENT, RUN_ID);
@@ -315,6 +327,7 @@ describe('Discord stream transaction batching', () => {
       tx,
       ENVIRONMENT,
       RUN_ID,
+      null,
       null,
       'discord-bot'
     );
@@ -404,6 +417,31 @@ describe('Discord stream transaction batching', () => {
     expect(redeemed).toBeNull();
     expect(mocks.queries).toHaveLength(1);
     expect(mocks.writeSessionAudit).not.toHaveBeenCalled();
+  });
+
+  it('denies a prefetched target whose original WorkOS connection is no longer live', () => {
+    mocks.originalConnectionLive.mockReturnValue(false);
+    const link = verifyDiscordStreamTarget(
+      {
+        runId: RUN_ID,
+        grantId: GRANT_ID,
+        subject: SUBJECT,
+        organizationId: null,
+        purpose: 'discord-bot',
+        scope: LEASE_ROW.scope,
+        target: LIVE.target,
+        ssoConnectionId: 'conn-1',
+        ssoOrganizationId: 'org-workos-1',
+      },
+      null,
+      { kind: 'absent' }
+    );
+
+    expect(link).toBeNull();
+    expect(mocks.originalConnectionLive).toHaveBeenCalledWith(
+      { kind: 'absent' },
+      { connection: 'conn-1', organization: 'org-workos-1' }
+    );
   });
 
   it('verifies a prefetched target through the shared authority check', () => {

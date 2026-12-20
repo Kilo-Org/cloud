@@ -39,6 +39,9 @@
     "traces": { "enabled": false },
   },
   "logpush": true,
+  // Preview URLs would expose live and older versions bound to production resources
+  // outside the ingest.kilosessions.ai custom domain's WAF and Access controls.
+  "preview_urls": false,
   "routes": [
     {
       "pattern": "ingest.kilosessions.ai",

@@ -27,6 +27,7 @@ import { lockSsoDomain, lockSubject } from './authority-locks';
 import {
   containCredentialRecovery,
   lockMailboxes,
+  mailboxConflicts,
   mailboxDomain,
   remainingMethods,
   type SsoRequirement,
@@ -495,15 +496,8 @@ async function syncMailboxRows(
   const changed =
     account !== undefined && account.email !== email && BigInt(account.version) <= before;
   if (changed || unconfirmed) {
-    const [held] = await tx
-      .select({ subject: a.id })
-      .from(a)
-      .where(and(eq(a.primaryEmail, email), ne(a.id, subject)));
-    const [method] = await tx
-      .select({ subject: m.accountId })
-      .from(m)
-      .where(and(eq(m.provider, 'email'), eq(m.providerSubject, email), ne(m.accountId, subject)));
-    if (held || method) return emailTaken;
+    const conflicts = await mailboxConflicts(tx, subject, email);
+    if (conflicts.holder || conflicts.otherMethod) return emailTaken;
   }
   let feedEntries: FeedEntry[] = [];
   let settled = false;

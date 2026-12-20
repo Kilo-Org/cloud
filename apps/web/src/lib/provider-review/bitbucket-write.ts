@@ -102,6 +102,9 @@ const BitbucketTaskWriteSchema = z.object({
 /** The task collection walk when resolving a thread: bound the page follow. */
 const MAX_TASK_COLLECTION_PAGES = 10;
 
+/** How many inline comments one review submission keeps in flight at once. */
+const SUBMIT_REVIEW_INLINE_CONCURRENCY = 5;
+
 function prPath(access: BitbucketRepositoryAccess, prId: number): string {
   return `/2.0/repositories/${encodeURIComponent(access.workspace.slug)}/${encodeURIComponent(access.repository.slug)}/pullrequests/${prId}`;
 }
@@ -218,25 +221,49 @@ export async function submitReview(
   const access = await targetAccess(target);
   let inlineCommitted = false;
   try {
-    for (const comment of target.comments ?? []) {
-      try {
-        await requestBitbucketJson(access, `${prPath(access, target.prId)}/comments`, {
-          method: 'POST',
-          body: {
-            content: { raw: comment.body },
-            inline: buildInlinePosition(comment),
-          },
-        });
-      } catch (error) {
-        // A rejection after an earlier comment committed is a partial
-        // apply: the deterministic kind would settle the ledger row failed
-        // and let a key-rotating retry re-post the committed comments.
-        throw inlineCommitted
-          ? new BitbucketReviewError('retryable', BITBUCKET_INLINE_PARTIAL_APPLY_REASON)
-          : error;
-      }
+    const comments = target.comments ?? [];
+    const postInline = (comment: ProviderReviewInlineComment) =>
+      requestBitbucketJson(access, `${prPath(access, target.prId)}/comments`, {
+        method: 'POST',
+        body: {
+          content: { raw: comment.body },
+          inline: buildInlinePosition(comment),
+        },
+      });
+
+    // Post the first inline comment on its own: a deterministic rejection
+    // stops the batch before any sibling is launched, preserving the
+    // non-retryable error and avoiding orphaned comments.
+    if (comments.length > 0) {
+      await postInline(comments[0]);
       inlineCommitted = true;
     }
+
+    if (comments.length > 1) {
+      let nextIndex = 1;
+      let firstInlineError: unknown = null;
+      const postInlineBatch = async (): Promise<void> => {
+        while (firstInlineError === null) {
+          const index = nextIndex;
+          nextIndex += 1;
+          if (index >= comments.length) return;
+          try {
+            await postInline(comments[index]);
+            inlineCommitted = true;
+          } catch (error) {
+            // Stop scheduling new comments, but keep awaiting the requests
+            // already in flight so any committed comment is observed before
+            // deciding whether the failure is a partial apply.
+            if (firstInlineError === null) firstInlineError = error;
+            return;
+          }
+        }
+      };
+      const workers = Math.min(SUBMIT_REVIEW_INLINE_CONCURRENCY, comments.length - 1);
+      await Promise.all(Array.from({ length: workers }, () => postInlineBatch()));
+      if (firstInlineError !== null) throw firstInlineError;
+    }
+
     const accountId = await ownAccountId(access);
     const state =
       target.event === 'approve'
@@ -261,11 +288,27 @@ export async function submitReview(
     // Once an inline comment is live, every later failure — mid-batch or
     // the state/summary step — is a partial apply: reconcile, never settle
     // failed (see BITBUCKET_INLINE_PARTIAL_APPLY_REASON).
-    if (inlineCommitted && !classified.retryable) {
+    if (inlineCommitted) {
       throw new BitbucketReviewError('retryable', BITBUCKET_INLINE_PARTIAL_APPLY_REASON);
     }
     throw classified;
   }
+}
+
+/** One page of the PR's task collection for a thread's comment. */
+async function fetchCommentTaskPage(
+  access: BitbucketRepositoryAccess,
+  prId: number,
+  cursor: string | undefined
+): Promise<Awaited<ReturnType<typeof fetchPage>>> {
+  return fetchPage(
+    access,
+    `${prPath(access, prId)}/tasks`,
+    `bitbucket-tasks:${access.repository.fullName}#${prId}`,
+    cursor,
+    repositoryPathGuard(access),
+    { pagelen: 100 }
+  );
 }
 
 /**
@@ -281,7 +324,8 @@ async function findCommentTask(
   access: BitbucketRepositoryAccess,
   prId: number,
   commentId: number,
-  predicate: (task: z.infer<typeof BitbucketTaskWriteSchema>) => boolean
+  predicate: (task: z.infer<typeof BitbucketTaskWriteSchema>) => boolean,
+  firstPageResult?: PromiseSettledResult<Awaited<ReturnType<typeof fetchPage>>>
 ): Promise<{
   task: z.infer<typeof BitbucketTaskWriteSchema> | null;
   sawTaskForComment: boolean;
@@ -293,14 +337,13 @@ async function findCommentTask(
   let exhausted = true;
   try {
     for (let pageIndex = 0; pageIndex < MAX_TASK_COLLECTION_PAGES; pageIndex++) {
-      const page = await fetchPage(
-        access,
-        `${prPath(access, prId)}/tasks`,
-        `bitbucket-tasks:${access.repository.fullName}#${prId}`,
-        cursor,
-        repositoryPathGuard(access),
-        { pagelen: 100 }
-      );
+      let page: Awaited<ReturnType<typeof fetchPage>>;
+      if (pageIndex === 0 && firstPageResult) {
+        if (firstPageResult.status === 'rejected') throw firstPageResult.reason;
+        page = firstPageResult.value;
+      } else {
+        page = await fetchCommentTaskPage(access, prId, cursor);
+      }
       for (const value of page.values) {
         const parsed = BitbucketTaskWriteSchema.safeParse(value);
         if (!parsed.success) continue;
@@ -385,16 +428,22 @@ async function setThreadTaskState(
   const access = await targetAccess(target);
   try {
     // The comment fetch is an existence check only: a missing comment 404s
-    // into a non-retryable not_found before the task walk runs.
-    BitbucketCommentWriteSchema.parse(
-      await requestBitbucketJson(access, `${prPath(access, target.prId)}/comments/${commentId}`)
-    );
+    // into a non-retryable not_found before the task walk runs. It overlaps
+    // only the first task-page fetch; later pages wait for the comment check
+    // so a missing comment never starts the full collection walk.
+    const [commentResult, firstTaskPageResult] = await Promise.allSettled([
+      requestBitbucketJson(access, `${prPath(access, target.prId)}/comments/${commentId}`),
+      fetchCommentTaskPage(access, target.prId, undefined),
+    ]);
+    if (commentResult.status === 'rejected') throw commentResult.reason;
+    BitbucketCommentWriteSchema.parse(commentResult.value);
 
     const { task, sawTaskForComment, exhausted } = await findCommentTask(
       access,
       target.prId,
       commentId,
-      matches
+      matches,
+      firstTaskPageResult
     );
     if (!task) {
       if (!exhausted) {

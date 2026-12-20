@@ -18,10 +18,7 @@ import { webUrlHost } from '@kilocode/worker-utils';
 
 type ToolStatus = 'pending' | 'running' | 'completed' | 'error';
 
-type ToolPart = {
-  tool: string;
-  state: { status: ToolStatus; input: Record<string, unknown> };
-};
+const EMPTY_RECORD: Record<string, unknown> = Object.freeze({});
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -29,17 +26,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isToolStatus(value: unknown): value is ToolStatus {
   return value === 'pending' || value === 'running' || value === 'completed' || value === 'error';
-}
-
-function readToolPart(raw: unknown): ToolPart | null {
-  if (!isRecord(raw) || raw.type !== 'tool' || typeof raw.tool !== 'string') return null;
-  const rawState = raw.state;
-  if (!isRecord(rawState)) return null;
-  const status = rawState.status;
-  if (!isToolStatus(status)) return null;
-  const input = rawState.input;
-  if (input !== undefined && !isRecord(input)) return null;
-  return { tool: raw.tool, state: { status, input: input ?? {} } };
 }
 
 export type SessionLiveSummaryState = SessionLiveSummary;
@@ -104,16 +90,10 @@ function changesFromSnapshot(data: unknown): SessionLiveChanges | null {
     if (!isRecord(entry) || typeof entry.file !== 'string') return null;
     const additions = entry.additions;
     const deletions = entry.deletions;
-    if (
-      additions !== undefined &&
-      (typeof additions !== 'number' || !Number.isFinite(additions))
-    ) {
+    if (additions !== undefined && (typeof additions !== 'number' || !Number.isFinite(additions))) {
       return null;
     }
-    if (
-      deletions !== undefined &&
-      (typeof deletions !== 'number' || !Number.isFinite(deletions))
-    ) {
+    if (deletions !== undefined && (typeof deletions !== 'number' || !Number.isFinite(deletions))) {
       return null;
     }
     added += Math.max(0, additions ?? 0);
@@ -137,8 +117,11 @@ export function failureKindForAssistantError(name: string): SessionLiveFailureKi
 
 /** The failure kind an errored tool part reports, or null when it did not fail. */
 export function failureKindForToolPart(raw: unknown): SessionLiveFailureKind | null {
-  const tool = readToolPart(raw);
-  if (tool === null || tool.state.status !== 'error') return null;
+  if (!isRecord(raw) || raw.type !== 'tool' || typeof raw.tool !== 'string') return null;
+  const rawState = raw.state;
+  if (!isRecord(rawState) || rawState.status !== 'error') return null;
+  const input = rawState.input;
+  if (input !== undefined && !isRecord(input)) return null;
   return 'tool';
 }
 
@@ -161,43 +144,66 @@ export function foldSessionLiveSummary(
   let changes = state.changes;
   let failure: SessionLiveSummaryState['failure'] = state.failure;
   let batchStatus: string | null = null;
+  let lastStepTool: string | null = null;
+  let lastStepInput: Record<string, unknown> = EMPTY_RECORD;
+  let lastStepIsThinking = false;
+  let hasTodoInput = false;
+  let lastTodoInput: Record<string, unknown> = EMPTY_RECORD;
+  let hasDiff = false;
+  let lastDiffData: unknown;
+  const callerBusy = isBusy(status);
+  let lastPendingError: unknown;
+  let extraPendingErrors: unknown[] | null = null;
 
   for (const item of batch) {
     switch (item.type) {
       case 'part': {
-        const tool = readToolPart(item.data);
-        if (tool !== null) {
-          const { tool: name, state: toolState } = tool;
-          const input = toolState.input;
-          if (name.toLowerCase() === 'todowrite') plan = sessionLivePlan(input);
-          if (toolState.status === 'pending' || toolState.status === 'running') {
-            step = sessionLiveToolStep(name, input, webUrlHost);
-          } else if (toolState.status === 'error') {
-            failure = { kind: 'tool' };
+        const data = item.data;
+        if (!isRecord(data)) break;
+        const partType = data.type;
+        if (partType === 'tool') {
+          const name = data.tool;
+          const rawState = data.state;
+          if (typeof name !== 'string' || !isRecord(rawState)) break;
+          const toolStatus = rawState.status;
+          if (!isToolStatus(toolStatus)) break;
+          const rawInput = rawState.input;
+          if (rawInput !== undefined && !isRecord(rawInput)) break;
+          const input = rawInput ?? EMPTY_RECORD;
+          if (name.length === 9 && name.toLowerCase() === 'todowrite') {
+            hasTodoInput = true;
+            lastTodoInput = input;
           }
-          break;
-        }
-        if (
-          isRecord(item.data) &&
-          item.data.type === 'reasoning' &&
-          isBusy(status ?? batchStatus)
-        ) {
-          step = { verb: 'thinking', target: null };
+          if (toolStatus === 'pending' || toolStatus === 'running') {
+            lastStepTool = name;
+            lastStepInput = input;
+            lastStepIsThinking = false;
+          } else if (toolStatus === 'error' && !callerBusy) {
+            failure = { kind: 'tool' };
+            lastPendingError = undefined;
+            extraPendingErrors = null;
+          }
+        } else if (partType === 'reasoning' && isBusy(status ?? batchStatus)) {
+          lastStepTool = null;
+          lastStepIsThinking = true;
         }
         break;
       }
       case 'message': {
+        if (callerBusy) break;
         const data = item.data;
         if (isRecord(data) && data.role === 'assistant' && data.error !== undefined) {
-          const parsedError = sdkAssistantErrorSchema.safeParse(data.error);
-          if (parsedError.success) {
-            failure = { kind: failureKindForAssistantError(parsedError.data.name) };
+          if (lastPendingError !== undefined) {
+            if (extraPendingErrors === null) extraPendingErrors = [lastPendingError];
+            else extraPendingErrors.push(lastPendingError);
           }
+          lastPendingError = data.error;
         }
         break;
       }
       case 'session_diff': {
-        changes = changesFromSnapshot(item.data);
+        hasDiff = true;
+        lastDiffData = item.data;
         break;
       }
       case 'session_status': {
@@ -206,11 +212,19 @@ export function foldSessionLiveSummary(
         break;
       }
       case 'session_close': {
+        if (callerBusy) break;
         const reason = (item.data as { reason?: unknown } | null)?.reason;
         // `superseded` hands the turn off to a queued follow-up, so it reports no
         // failure, the same as `completed`.
-        if (reason === 'error') failure = { kind: 'other' };
-        else if (reason === 'interrupted') failure = { kind: 'cancelled' };
+        if (reason === 'error') {
+          failure = { kind: 'other' };
+          lastPendingError = undefined;
+          extraPendingErrors = null;
+        } else if (reason === 'interrupted') {
+          failure = { kind: 'cancelled' };
+          lastPendingError = undefined;
+          extraPendingErrors = null;
+        }
         break;
       }
       default:
@@ -218,11 +232,36 @@ export function foldSessionLiveSummary(
     }
   }
 
+  if (lastStepTool !== null) {
+    step = sessionLiveToolStep(lastStepTool, lastStepInput, webUrlHost);
+  } else if (lastStepIsThinking) {
+    step = { verb: 'thinking', target: null };
+  }
+  if (hasTodoInput) plan = sessionLivePlan(lastTodoInput);
+  if (hasDiff) changes = changesFromSnapshot(lastDiffData);
+
   // A new turn clears the failure of the turn before it.
   const effectiveStatus = status ?? batchStatus;
-  return isBusy(effectiveStatus)
-    ? { step, plan, changes, failure: null }
-    : { step, plan, changes, failure };
+  if (isBusy(effectiveStatus)) {
+    return { step, plan, changes, failure: null };
+  }
+
+  if (lastPendingError !== undefined) {
+    const parsedError = sdkAssistantErrorSchema.safeParse(lastPendingError);
+    if (parsedError.success) {
+      failure = { kind: failureKindForAssistantError(parsedError.data.name) };
+    } else if (extraPendingErrors !== null) {
+      for (let i = extraPendingErrors.length - 1; i >= 0; i--) {
+        const earlier = sdkAssistantErrorSchema.safeParse(extraPendingErrors[i]);
+        if (earlier.success) {
+          failure = { kind: failureKindForAssistantError(earlier.data.name) };
+          break;
+        }
+      }
+    }
+  }
+
+  return { step, plan, changes, failure };
 }
 
 /** At most one live-summary persist per window; the newest value wins after it. */

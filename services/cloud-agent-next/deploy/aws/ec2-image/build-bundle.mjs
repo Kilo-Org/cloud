@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, createPublicKey } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { createReadStream, readFileSync } from 'node:fs';
 import { copyFile, link, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -15,6 +15,41 @@ const updaterEntry = fileURLToPath(
   new URL('../../../../sandbox-egress/src/proxy-updater.ts', image)
 );
 
+export const SYSTEMD_UNITS_MANIFEST = 'systemd-units.manifest';
+const UNIT_FILE = /^[A-Za-z0-9][A-Za-z0-9._@-]*\.(service|timer)$/;
+const UNIT_MODE = new Set(['enable', 'install-only']);
+
+/** Parse the two-column systemd unit manifest and reject any entry drift. */
+export function parseSystemdUnits(content, source = SYSTEMD_UNITS_MANIFEST) {
+  const units = [];
+  const seen = new Set();
+  for (const [index, raw] of content.split(/\r?\n/).entries()) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const parts = line.split(/\s+/);
+    if (parts.length !== 2) throw new Error(`${source}:${index + 1}: expected "<unit> <mode>"`);
+    const [unit, mode] = parts;
+    if (!UNIT_FILE.test(unit))
+      throw new Error(`${source}:${index + 1}: invalid unit filename: ${unit}`);
+    if (!UNIT_MODE.has(mode)) throw new Error(`${source}:${index + 1}: unknown mode: ${mode}`);
+    if (seen.has(unit)) throw new Error(`${source}:${index + 1}: duplicate unit: ${unit}`);
+    seen.add(unit);
+    units.push({ unit, mode });
+  }
+  if (units.length === 0) throw new Error(`${source}: no systemd units listed`);
+  if (!units.some(({ mode }) => mode === 'enable'))
+    throw new Error(`${source}: no enabled systemd units listed`);
+  return units;
+}
+
+const manifestSource = readFileSync(new URL(SYSTEMD_UNITS_MANIFEST, image), 'utf8');
+/** Every systemd unit in the manifest with its enablement mode. */
+export const SYSTEMD_UNITS = parseSystemdUnits(manifestSource);
+/** Systemd units enabled at boot, in manifest order. */
+export const ENABLED_SYSTEMD_UNITS = SYSTEMD_UNITS.filter(({ mode }) => mode === 'enable').map(
+  ({ unit }) => unit
+);
+
 /** Every file of the release layer, installed by `install` on a base image build host. */
 export const BUNDLE_FILES = [
   'install',
@@ -25,17 +60,8 @@ export const BUNDLE_FILES = [
   'release-keys.json',
   'sysctl-kilo-proxy.conf',
   'timesyncd.conf',
-  'kilo-role.service',
-  'kilo-proxy.service',
-  'kilo-proxy-dns.service',
-  'kilo-proxy-resolver.service',
-  'kilo-proxy-claim.service',
-  'kilo-proxy-signal.service',
-  'kilo-proxy-reclaim.service',
-  'kilo-proxy-reclaim.timer',
-  'kilo-proxy-updater.service',
-  'kilo-proxy-updater.timer',
-  'kilo-sandbox.service',
+  SYSTEMD_UNITS_MANIFEST,
+  ...SYSTEMD_UNITS.map(({ unit }) => unit),
 ];
 export const RUNTIME_FILES = ['launch-document.mjs', 'sandbox-launch.mjs'];
 const BUILT_FILES = ['stack-proxy.mjs', 'proxy-claim.mjs', 'proxy-updater.mjs'];

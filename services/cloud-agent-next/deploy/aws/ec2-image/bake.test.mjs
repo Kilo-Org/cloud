@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -89,7 +89,7 @@ test('a base bake launches a tagged builder in the bake network and prints the i
     assert.doesNotMatch(launch, /--iam-instance-profile/);
     assert.match(
       readFileSync(join(root, 'user-data'), 'utf8'),
-      /runcmd:\n  - \[\/bin\/sh, \/run\/kilo-bake\.sh\]\n$/
+      /runcmd:\n {2}- \[\/bin\/sh, \/run\/kilo-bake\.sh\]\n$/
     );
     const image = calls.split('\n').find(line => line.includes('create-image'));
     const digest = createHash('sha256')
@@ -133,6 +133,72 @@ test('a release bake stages the bundle and passes the builder instance profile',
     assert.ok(
       image.includes(`{Key=kilo:bake-run,Value=1234-2},{Key=kilo:bundle-sha256,Value=${digest}}`)
     );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a release bake verifies the bundled manifest and enables only its enable subset', () => {
+  const root = mkdtempSync(join(tmpdir(), 'bake-test-'));
+  try {
+    fakeAws(root);
+    const bundle = join(root, 'bundle.tar.gz');
+    writeFileSync(bundle, 'bundle');
+    const result = run(root, ['release', 'ami-0base', bundle], {
+      KILO_BAKE_BUCKET: 'release-bucket',
+      KILO_BAKE_INSTANCE_PROFILE: 'builder-profile',
+      KILO_BAKE_RUN_TAG: '1234-3',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const script = readFileSync(join(root, 'user-data'), 'utf8')
+      .split('\n')
+      .filter(line => line.startsWith('      '))
+      .map(line => line.slice(6))
+      .join('\n');
+    const lines = script.split('\n');
+    const start = lines.indexOf('enabled_units=""');
+    const end = lines.findIndex(
+      (line, index) => index > start && line.startsWith('systemctl is-enabled ')
+    );
+    assert.ok(start >= 0 && end > start, 'bake emits manifest-driven unit verification');
+    const verification = lines.slice(start, end + 1).join('\n');
+    const manifest = readFileSync(new URL('./systemd-units.manifest', import.meta.url), 'utf8');
+    const units = manifest
+      .trim()
+      .split('\n')
+      .map(line => {
+        const [unit, mode] = line.split(/\s+/);
+        return { unit, mode };
+      });
+
+    const unpack = join(root, 'unpack');
+    const systemd = join(root, 'systemd');
+    const bin = join(root, 'bin');
+    mkdirSync(unpack);
+    mkdirSync(systemd);
+    mkdirSync(bin);
+    writeFileSync(join(unpack, 'systemd-units.manifest'), manifest);
+    const log = join(root, 'systemctl.log');
+    const systemctl = join(bin, 'systemctl');
+    writeFileSync(systemctl, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\n`);
+    chmodSync(systemctl, 0o755);
+    for (const { unit } of units) writeFileSync(join(systemd, unit), '');
+    const check = [
+      `PATH='${bin}':"$PATH"`,
+      `unpack='${unpack}'`,
+      verification.replaceAll('/etc/systemd/system/', `${systemd}/`),
+    ].join('\n');
+
+    execFileSync('sh', ['-eu', '-c', check]);
+    assert.equal(
+      readFileSync(log, 'utf8').trim(),
+      `is-enabled ${units
+        .filter(({ mode }) => mode === 'enable')
+        .map(({ unit }) => unit)
+        .join(' ')}`
+    );
+    rmSync(join(systemd, 'kilo-role.service'));
+    assert.throws(() => execFileSync('sh', ['-eu', '-c', check]));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

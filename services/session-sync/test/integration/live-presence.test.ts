@@ -690,8 +690,9 @@ describe('live presence', () => {
     await heartbeat(runner, 'expired-instance');
     await runInDurableObject(stub, async (_instance, state) => {
       for (const ws of state.getWebSockets()) {
-        const saved = ws.deserializeAttachment() as { ticket: { exp: number } };
+        const saved = ws.deserializeAttachment() as { ticket: { exp: number; iat: number } };
         saved.ticket.exp = Math.floor(Date.now() / 1000) - 1;
+        saved.ticket.iat = saved.ticket.exp - 60;
         ws.serializeAttachment(saved);
       }
       await state.storage.setAlarm(Date.now() + 1);
@@ -1203,6 +1204,8 @@ describe('live instance commands', () => {
   it.each([
     { metadata: 'corrupt', closeCode: 1008 },
     { metadata: 'closed', closeCode: 1000 },
+    { metadata: 'invalid-lifetime', closeCode: 1008 },
+    { metadata: 'cross-audience', closeCode: 1008 },
   ])(
     'closes $metadata native sockets on reconstruction and prunes their routing state',
     async ({ metadata, closeCode }) => {
@@ -1213,11 +1216,32 @@ describe('live instance commands', () => {
       await controller.next('command_status');
       await runInDurableObject(stub, (_instance, state) => {
         for (const ws of state.getWebSockets()) {
-          const saved = ws.deserializeAttachment() as { ticket: { role: string }; closed: boolean };
-          if (saved.ticket.role === 'runner') {
-            ws.serializeAttachment(
-              metadata === 'closed' ? { ...saved, closed: true } : { corrupt: true }
-            );
+          const saved = ws.deserializeAttachment() as {
+            ticket: Record<string, unknown> & {
+              role: string;
+              exp: number;
+              iat: number;
+              sessionID?: string;
+            };
+            closed: boolean;
+          };
+          if (saved.ticket.role !== 'runner') continue;
+          if (metadata === 'closed') {
+            ws.serializeAttachment({ ...saved, closed: true });
+          } else if (metadata === 'invalid-lifetime') {
+            ws.serializeAttachment({
+              ...saved,
+              ticket: { ...saved.ticket, iat: saved.ticket.exp },
+            });
+          } else if (metadata === 'cross-audience') {
+            const ticket = { ...saved.ticket };
+            delete ticket.sessionID;
+            ws.serializeAttachment({
+              ...saved,
+              ticket: { ...ticket, aud: 'session-relay', sessionID: newSessionID() },
+            });
+          } else {
+            ws.serializeAttachment({ corrupt: true });
           }
         }
       });

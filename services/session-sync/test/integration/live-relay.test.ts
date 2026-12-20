@@ -105,7 +105,10 @@ function setSocketExpiry(instance: unknown, state: DurableObjectState, exp: numb
       .object({ ticket: z.object({ exp: z.number() }).passthrough() })
       .passthrough()
       .parse(ws.deserializeAttachment());
-    relay.saveAttachment(ws, { ...attachment, ticket: { ...attachment.ticket, exp } });
+    relay.saveAttachment(ws, {
+      ...attachment,
+      ticket: { ...attachment.ticket, iat: exp - 60, exp },
+    });
   }
 }
 
@@ -2008,7 +2011,7 @@ it('recomputes cached socket deadlines when persisting a live attachment rejects
     const relay = instance as unknown as {
       attachments: Map<
         WebSocket,
-        { ticket: { exp: number }; reauthNotified: boolean; closed: boolean }
+        { ticket: { exp: number; iat: number }; reauthNotified: boolean; closed: boolean }
       >;
       earliestViewerExpAt: number | null;
       earliestReauthAt: number | null;
@@ -2022,6 +2025,7 @@ it('recomputes cached socket deadlines when persisting a live attachment rejects
     });
     const exp = Math.floor(Date.now() / 1000) + 120;
     attachment.ticket.exp = exp;
+    attachment.ticket.iat = exp - 120;
     attachment.reauthNotified = true;
     expect(() => relay.saveAttachment(ws, attachment)).toThrow(
       'Socket closed during attachment persistence'
@@ -2332,9 +2336,15 @@ it('contains a failed raw replay send, closes that viewer, and still schedules c
   expect((await closed).code).toBe(1011);
 });
 
-it.each(['invalid', 'closed', 'deserialize-throws'] as const)(
-  'closes a native socket with %s attachment metadata during real constructor reconstruction',
-  async corruption => {
+it.each([
+  { corruption: 'invalid', closeCode: 1008 },
+  { corruption: 'closed', closeCode: 1000 },
+  { corruption: 'deserialize-throws', closeCode: 1008 },
+  { corruption: 'invalid-lifetime', closeCode: 1008 },
+  { corruption: 'cross-audience', closeCode: 1008 },
+] as const)(
+  'closes a native socket with $corruption attachment metadata during real constructor reconstruction',
+  async ({ corruption, closeCode }) => {
     const fixture = await setup();
     const viewer = await fixture.connect('viewer');
     const closed = whenClosed(viewer.ws);
@@ -2345,6 +2355,26 @@ it.each(['invalid', 'closed', 'deserialize-throws'] as const)(
       if (corruption === 'closed') {
         const saved = server.deserializeAttachment() as Record<string, unknown>;
         server.serializeAttachment({ ...saved, closed: true });
+      }
+      if (corruption === 'invalid-lifetime') {
+        const saved = server.deserializeAttachment() as {
+          ticket: { exp: number; iat: number };
+        };
+        server.serializeAttachment({
+          ...saved,
+          ticket: { ...saved.ticket, iat: saved.ticket.exp },
+        });
+      }
+      if (corruption === 'cross-audience') {
+        const saved = server.deserializeAttachment() as {
+          ticket: Record<string, unknown> & { sessionID?: string };
+        };
+        const ticket = { ...saved.ticket };
+        delete ticket.sessionID;
+        server.serializeAttachment({
+          ...saved,
+          ticket: { ...ticket, aud: 'session-presence' },
+        });
       }
       const reading =
         corruption === 'deserialize-throws'
@@ -2367,7 +2397,7 @@ it.each(['invalid', 'closed', 'deserialize-throws'] as const)(
         reading?.mockRestore();
       }
     });
-    expect((await closed).code).toBe(corruption === 'closed' ? 1000 : 1008);
+    expect((await closed).code).toBe(closeCode);
   }
 );
 

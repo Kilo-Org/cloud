@@ -104,7 +104,7 @@ export function authorityAnswerVersion(answer: OrgAuthorityAnswer | null): numbe
 
 /** The newer-operation predicate for an already locked subject. */
 export function authorityVersionFenceSql(
-  subject: string,
+  subject: string | SQL,
   authorityVersion: number | undefined
 ): SQL {
   if (authorityVersion === undefined) return sql<boolean>`false`;

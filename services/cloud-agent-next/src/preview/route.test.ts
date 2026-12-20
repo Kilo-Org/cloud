@@ -1919,22 +1919,21 @@ describe('preview proxy lookup parallelization and coalescing', () => {
       );
       expect(evict).toHaveBeenCalledTimes(1);
 
-      // Upstream 503 evicts the affected org entry without flushing unrelated entries.
+      // Upstream 503 drops the target lookup but keeps the unrelated org cache entry.
       fetchUpstream.mockResolvedValueOnce(new Response('unavailable', { status: 503 }));
       expect((await handlePreviewRequest(workspaceProxyRequest(token), env, deps)).status).toBe(
         503
       );
-      expect(evict).toHaveBeenCalledTimes(2);
-      expect(evict).toHaveBeenLastCalledWith(env, { userId: 'user-1', orgId }, credential);
+      expect(evict).toHaveBeenCalledTimes(1);
 
-      // Thrown upstream fetch evicts the affected org entry.
+      // Thrown upstream fetch also keeps the org cache entry.
       fetchUpstream.mockRejectedValueOnce(new Error('upstream reset'));
       expect((await handlePreviewRequest(workspaceProxyRequest(token), env, deps)).status).toBe(
         503
       );
-      expect(evict).toHaveBeenCalledTimes(3);
+      expect(evict).toHaveBeenCalledTimes(1);
 
-      // Cached allocation-fence mismatch evicts the affected org entry before retrying live.
+      // Cached allocation-fence mismatch still retries live without evicting org decisions.
       expect((await handlePreviewRequest(workspaceProxyRequest(token), env, deps)).status).toBe(
         200
       );
@@ -1953,14 +1952,14 @@ describe('preview proxy lookup parallelization and coalescing', () => {
       expect(
         (await handlePreviewRequest(workspaceProxyRequest(replacedToken), env, deps)).status
       ).toBe(200);
-      expect(evict).toHaveBeenCalledTimes(4);
+      expect(evict).toHaveBeenCalledTimes(1);
 
       // Credential revalidation outage evicts the affected org entry.
       proof.mockRejectedValueOnce(new Error('auth outage'));
       expect(
         (await handlePreviewRequest(workspaceProxyRequest(replacedToken), env, deps)).status
       ).toBe(503);
-      expect(evict).toHaveBeenCalledTimes(5);
+      expect(evict).toHaveBeenCalledTimes(2);
 
       // Personal sandboxes without organizationId skip org cache eviction.
       const personalToken = workspaceToken({
@@ -1972,7 +1971,7 @@ describe('preview proxy lookup parallelization and coalescing', () => {
       expect(
         (await handlePreviewRequest(workspaceProxyRequest(personalToken), env, deps)).status
       ).toBe(503);
-      expect(evict).toHaveBeenCalledTimes(5);
+      expect(evict).toHaveBeenCalledTimes(2);
       expect(clear).not.toHaveBeenCalled();
     } finally {
       proof.mockRestore();

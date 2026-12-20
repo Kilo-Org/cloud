@@ -1153,7 +1153,8 @@ async function handleProxy(
       break;
     }
     if (lookup.fromCache && attempt === 0) {
-      invalidatePreviewRequestLookup(previewTargetId(claims) ?? undefined, deps, env, claims);
+      // The allocation fence moved; target state changed, not org SSO/membership.
+      invalidatePreviewProxyLookup(previewTargetId(claims) ?? undefined, deps);
       lookup = await resolveProxyAccessAndTarget(claims, env, deps, expiresAtMs, false);
       continue;
     }
@@ -1170,14 +1171,16 @@ async function handleProxy(
       upstreamRequest(request, claims.port, forwarded, coordinates, expiresAtMs, parentSession)
     );
   } catch (error) {
-    invalidatePreviewRequestLookup(previewTargetId(claims) ?? undefined, deps, env, claims);
+    // Upstream transport failures do not change org SSO/membership state.
+    invalidatePreviewProxyLookup(previewTargetId(claims) ?? undefined, deps);
     logger
       .withFields({ error: errorMessage(error), provider: coordinates.provider })
       .warn('Preview upstream fetch failed');
     return fixed(503, PREVIEW_UNAVAILABLE_TEXT, true);
   }
   if (response.status === 502 || response.status === 503) {
-    invalidatePreviewRequestLookup(previewTargetId(claims) ?? undefined, deps, env, claims);
+    // Upstream 502/503 does not change org SSO/membership state; keep the shared org cache.
+    invalidatePreviewProxyLookup(previewTargetId(claims) ?? undefined, deps);
   }
   const sanitized = sanitizedResponse(response, claims.port, url.origin, secure);
   if (socketCheck === undefined || sanitized.status !== 101 || sanitized.webSocket == null) {

@@ -164,13 +164,21 @@ async function getChannelInfo(channelId: string): Promise<ChannelInfoResult> {
   if (pending) return pending.promise;
 
   const token = Symbol();
-  const promise = fetchChannelInfo(validatedChannelId).then(result => {
-    if (inFlightChannelInfoRequests.get(validatedChannelId)?.token === token) {
-      inFlightChannelInfoRequests.delete(validatedChannelId);
-      if (result.ok) cacheChannelInfo(validatedChannelId, result.channel);
+  const promise = fetchChannelInfo(validatedChannelId).then(
+    result => {
+      if (inFlightChannelInfoRequests.get(validatedChannelId)?.token === token) {
+        inFlightChannelInfoRequests.delete(validatedChannelId);
+        if (result.ok) cacheChannelInfo(validatedChannelId, result.channel);
+      }
+      return result;
+    },
+    error => {
+      if (inFlightChannelInfoRequests.get(validatedChannelId)?.token === token) {
+        inFlightChannelInfoRequests.delete(validatedChannelId);
+      }
+      throw error;
     }
-    return result;
-  });
+  );
   inFlightChannelInfoRequests.set(validatedChannelId, { promise, token });
 
   return promise;

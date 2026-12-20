@@ -400,6 +400,31 @@ describe('Discord channel info cache', () => {
     expect(channelRequests).toEqual([VALID_CHANNEL_ID]);
   });
 
+  it('retries a channel lookup after an in-flight request rejects', async () => {
+    const { channelRequests } = mockDiscordApi();
+    const originalReader = globalThis.__kilocodeServerSecretRead;
+    installServerSecretRead(
+      Object.assign(
+        async () => {
+          throw new Error('secret read failed');
+        },
+        { fromSts: () => false }
+      )
+    );
+    try {
+      await expect(getDiscordConversationContext(eventContext)).rejects.toThrow(
+        'Discord bot credentials unavailable'
+      );
+      expect(channelRequests).toHaveLength(0);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = originalReader;
+    }
+
+    const recovered = await getDiscordConversationContext(eventContext);
+    expect(recovered.channel?.name).toBe('general');
+    expect(channelRequests).toEqual([VALID_CHANNEL_ID]);
+  });
+
   it('invalidates a single channel or the whole cache', async () => {
     const { channelRequests } = mockDiscordApi();
     const otherChannelId = makeChannelId(1);

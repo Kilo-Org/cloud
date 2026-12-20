@@ -10,7 +10,15 @@ import {
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { JtiUse } from '../bff/client-auth';
 import type { IdentityStore } from '../db/client';
-import { dpopProofs, oidcTrustPolicies, revocations } from '../db/tables';
+import {
+  accounts,
+  authorityHolds,
+  dpopProofs,
+  oidcTrustPolicies,
+  revocations,
+  subjectOperations,
+  subjectTombstones,
+} from '../db/tables';
 import type { DpopProof } from '../oauth/dpop';
 import { lockSubjectShared } from '../subjects/authority-locks';
 import { grantFeedExpiry } from '../revocation/entries';
@@ -528,6 +536,8 @@ export interface OidcPolicyReplayOutcome {
   active: boolean;
   dpopConsumed: boolean;
   assertionConsumed: boolean;
+  authorityFenced: boolean;
+  subjectRevoked: boolean;
 }
 
 function buildOidcPolicyReplayQuery(
@@ -582,9 +592,11 @@ function buildOidcPolicyReplayQuery(
 
 /**
  * Verifies that `policyId` is still active, conditionally refreshes its throttled `last_used_at`
- * metadata, and records single-use replay markers in `uts.dpop_proofs` in one PostgreSQL CTE
- * round trip. Inactive policies consume neither marker. A recorded DPoP proof blocks the client
- * assertion marker in the same statement.
+ * metadata, and records single-use replay markers in `uts.dpop_proofs`. Runs inside a transaction
+ * under the subject's shared advisory lock and performs a fresh post-lock check of prepared
+ * authority holds, newer subject operations, tombstones, subject/blocked-account revocations, and
+ * account standing before touching or consuming any marker. A fenced or revoked subject consumes
+ * neither marker. A recorded DPoP proof blocks the client assertion marker in the same statement.
  *
  * When the guarded touch updates no row, liveness is re-checked in a separate statement so a
  * concurrent revocation committed while the UPDATE waited on the row is observed rather than
@@ -594,51 +606,117 @@ export async function touchOidcPolicyAndConsumeReplay(
   store: IdentityStore,
   policyId: string,
   input: {
+    botUserId: string;
+    authorityVersion?: number;
     lastUsedAt?: string | null;
     dpopProof?: DpopProof;
     jtiUse?: JtiUse;
-  } = {}
+  }
 ): Promise<OidcPolicyReplayOutcome> {
   const now = Date.now();
   const shouldTouch = isOidcPolicyTouchDue(policyId, input.lastUsedAt, now);
   const markers = { dpopProof: input.dpopProof, jtiUse: input.jtiUse };
-  const run = async (query: SQL): Promise<OidcPolicyReplayOutcome> => {
-    const { rows } = await store.drizzle(db =>
-      db.execute<{
+
+  return await store.transaction(async tx => {
+    await lockSubjectShared(tx, input.botUserId);
+    const { rows: stateRows } = await tx.execute<{
+      authority_fenced: boolean;
+      subject_revoked: boolean;
+    }>(sql`
+      select
+        (
+          exists (
+            select 1 from ${authorityHolds} h
+            where h.subject = ${input.botUserId} and h.state = 'prepared'
+          )
+          or ${
+            input.authorityVersion === undefined
+              ? sql`false`
+              : sql`exists (
+                  select 1 from ${subjectOperations} so
+                  where so.target = ${input.botUserId}
+                    and so.source_version > ${String(input.authorityVersion)}::bigint
+                )`
+          }
+        ) as authority_fenced,
+        (
+          exists (
+            select 1 from ${subjectTombstones} t
+            where t.subject = ${input.botUserId}
+          )
+          or exists (
+            select 1 from ${revocations} r
+            where r.subject_id = ${input.botUserId}
+              and r.kind in ('subject', 'blocked_account')
+          )
+          or exists (
+            select 1 from ${accounts} a
+            where a.id = ${input.botUserId}
+              and (a.status <> 'active' or a.revoked_before is not null)
+          )
+        ) as subject_revoked
+    `);
+    const state = stateRows[0];
+    if (state?.authority_fenced === true || state?.subject_revoked === true) {
+      return {
+        active: false,
+        dpopConsumed: false,
+        assertionConsumed: false,
+        authorityFenced: state.authority_fenced === true,
+        subjectRevoked: state.subject_revoked === true,
+      };
+    }
+
+    const run = async (query: SQL): Promise<OidcPolicyReplayOutcome> => {
+      const { rows } = await tx.execute<{
         active: boolean;
         dpop_consumed: boolean;
         assertion_consumed: boolean;
-      }>(query)
-    );
-    const row = rows[0];
-    return {
-      active: row?.active === true,
-      dpopConsumed: row?.dpop_consumed === true,
-      assertionConsumed: row?.assertion_consumed === true,
+      }>(query);
+      const row = rows[0];
+      return {
+        active: row?.active === true,
+        dpopConsumed: row?.dpop_consumed === true,
+        assertionConsumed: row?.assertion_consumed === true,
+        authorityFenced: false,
+        subjectRevoked: false,
+      };
     };
-  };
 
-  let outcome: OidcPolicyReplayOutcome;
-  if (shouldTouch) {
-    outcome = await run(
-      buildOidcPolicyReplayQuery(
-        sql`
-          with touched_policy as (
-            update ${oidcTrustPolicies}
-            set last_used_at = now()
-            where id = ${policyId}
-              and status = 'active'
-              and (last_used_at is null or last_used_at < now() - interval '1 hour')
-            returning id
-          ),
-          policy_active as (
-            select id from touched_policy
+    let outcome: OidcPolicyReplayOutcome;
+    if (shouldTouch) {
+      outcome = await run(
+        buildOidcPolicyReplayQuery(
+          sql`
+            with touched_policy as (
+              update ${oidcTrustPolicies}
+              set last_used_at = now()
+              where id = ${policyId}
+                and status = 'active'
+                and (last_used_at is null or last_used_at < now() - interval '1 hour')
+              returning id
+            ),
+            policy_active as (
+              select id from touched_policy
+            )
+          `,
+          markers
+        )
+      );
+      if (!outcome.active) {
+        outcome = await run(
+          buildOidcPolicyReplayQuery(
+            sql`
+              with policy_active as (
+                select id from ${oidcTrustPolicies}
+                where id = ${policyId} and status = 'active'
+              )
+            `,
+            markers
           )
-        `,
-        markers
-      )
-    );
-    if (!outcome.active) {
+        );
+      }
+    } else {
       outcome = await run(
         buildOidcPolicyReplayQuery(
           sql`
@@ -651,23 +729,11 @@ export async function touchOidcPolicyAndConsumeReplay(
         )
       );
     }
-  } else {
-    outcome = await run(
-      buildOidcPolicyReplayQuery(
-        sql`
-          with policy_active as (
-            select id from ${oidcTrustPolicies}
-            where id = ${policyId} and status = 'active'
-          )
-        `,
-        markers
-      )
-    );
-  }
-  if (!outcome.active) {
-    oidcPolicyTouchCache.delete(policyId);
-  } else if (shouldTouch) {
-    recordOidcPolicyTouch(policyId, now);
-  }
-  return outcome;
+    if (!outcome.active) {
+      oidcPolicyTouchCache.delete(policyId);
+    } else if (shouldTouch) {
+      recordOidcPolicyTouch(policyId, now);
+    }
+    return outcome;
+  });
 }

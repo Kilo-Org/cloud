@@ -1,5 +1,4 @@
 import {
-  KILO_MCP_AUDIENCE,
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
   UTS_CLIENT_AUTHENTICATION_JWT_TYPE,
@@ -52,18 +51,22 @@ export function isWorkloadExtAuthScope(scope: string): scope is WorkloadExtAuthS
 
 /**
  * Per-policy scope opt-in gate:
- * - Existing policies (no MCP `scope` pin in `extraClaims`) authorize only `kilo-gateway:inference`.
- * - Minting `kilo-mcp:catalog.read` or `kilo-mcp:catalog.invoke` requires the matched trust policy
- *   to explicitly opt in via `extraClaims.scope` containing that exact scope token.
+ * - A policy whose `extraClaims.scope` names any Kilo workload/MCP scope treats that claim as an
+ *   explicit allowlist across every workload scope (gateway inference and MCP alike).
+ * - Existing policies without `extraClaims.scope`, or with only customer-defined non-Kilo values,
+ *   authorize only `kilo-gateway:inference` and refuse MCP scopes.
  */
 export function policyAllowsWorkloadScope(
   policy: Pick<StoredOidcTrustPolicy, 'extraClaims'>,
   scope: WorkloadExtAuthScope
 ): boolean {
-  if (scope === WORKLOAD_OIDC_ALLOWED_SCOPE) return true;
   const pinnedScope = policy.extraClaims['scope'];
-  if (typeof pinnedScope !== 'string' || pinnedScope.trim() === '') return false;
-  return pinnedScope.trim().split(/\s+/).includes(scope);
+  const pinnedScopes =
+    typeof pinnedScope === 'string' ? pinnedScope.trim().split(/\s+/).filter(Boolean) : [];
+  if (pinnedScopes.some(token => isWorkloadExtAuthScope(token))) {
+    return pinnedScopes.includes(scope);
+  }
+  return scope === WORKLOAD_OIDC_ALLOWED_SCOPE;
 }
 
 /** RFC 8707: whether `resources` name the exact target for `scope` in `environment`. */
@@ -146,10 +149,14 @@ export type SignWorkloadInferenceToken = (claims: {
 
 export type ServiceAccountActiveStatus = 'active' | 'inactive' | 'unavailable';
 
+export type ServiceAccountActiveAnswer =
+  | ServiceAccountActiveStatus
+  | { status: ServiceAccountActiveStatus; authorityVersion?: number };
+
 export type IsServiceAccountActive = (
   orgId: string,
   botUserId: string
-) => Promise<ServiceAccountActiveStatus>;
+) => Promise<ServiceAccountActiveAnswer>;
 
 export async function exchangeWorkloadOidcToken(params: {
   store: IdentityStore;
@@ -305,15 +312,6 @@ export async function mintForTrustPolicies(params: {
     };
   }
 
-  // Start the active service-account check in parallel with JWKS fetch & JWT verification once
-  // the request names a bot-sa- ID with at least one active policy for this issuer. Its outcome
-  // is ignored on failed JWT paths and its rejection is always caught so no oracle or unhandled
-  // rejection is possible.
-  const speculativeOrgId = firstPolicy.orgId;
-  const speculativeActiveCheck: Promise<ServiceAccountActiveStatus> = Promise.resolve()
-    .then(() => isServiceAccountActive(speculativeOrgId, params.serviceAccountId))
-    .catch(() => 'unavailable' as const);
-
   // Always verify strictly against each stored policy's trusted issuer URL.
   let matchedPolicy: StoredOidcTrustPolicy | null = null;
   let matchedPayload: VerifiedOidcJwt['payload'] | null = null;
@@ -377,25 +375,28 @@ export async function mintForTrustPolicies(params: {
     if (!matchOidcSubject(policy.subjectPattern, outcome.jwt.payload.sub)) {
       continue;
     }
-    // On MCP targets, `extraClaims.scope` acts as a whitespace-delimited opt-in allowlist matched
-    // token-wise against the verified token's `scope` claim (failing closed if missing/unmatched).
-    // On the default gateway inference target, keep full strict `matchOidcExtraClaims` semantics
-    // on every key (including customer-defined `extraClaims.scope` restrictions).
-    if (targetScope !== WORKLOAD_OIDC_ALLOWED_SCOPE) {
-      const { scope: pinnedScope, ...strictExtraClaims } = policy.extraClaims;
+    // A policy whose `extraClaims.scope` names any Kilo workload/MCP scope treats it as a
+    // whitespace-delimited allowlist checked token-wise against the verified token's `scope`
+    // claim (failing closed if missing/unmatched). Policies without such a pin keep full strict
+    // `matchOidcExtraClaims` semantics on every key (including customer-defined `scope` values).
+    const pinnedScope = policy.extraClaims['scope'];
+    const pinnedScopes =
+      typeof pinnedScope === 'string' ? pinnedScope.trim().split(/\s+/).filter(Boolean) : [];
+    const pinsKiloScope = pinnedScopes.some(token => isWorkloadExtAuthScope(token));
+    if (pinsKiloScope) {
+      const strictExtraClaims = { ...policy.extraClaims };
+      delete strictExtraClaims['scope'];
       if (!matchOidcExtraClaims(strictExtraClaims, outcome.jwt.payload)) {
         continue;
       }
-      if (pinnedScope !== undefined) {
-        const rawScope = outcome.jwt.payload['scope'];
-        const tokenScopes =
-          typeof rawScope === 'string'
-            ? rawScope.trim().split(/\s+/).filter(Boolean)
-            : Array.isArray(rawScope)
-              ? rawScope.filter((entry): entry is string => typeof entry === 'string')
-              : [];
-        if (!tokenScopes.includes(targetScope)) continue;
-      }
+      const rawScope = outcome.jwt.payload['scope'];
+      const tokenScopes =
+        typeof rawScope === 'string'
+          ? rawScope.trim().split(/\s+/).filter(Boolean)
+          : Array.isArray(rawScope)
+            ? rawScope.filter((entry): entry is string => typeof entry === 'string')
+            : [];
+      if (!tokenScopes.includes(targetScope)) continue;
     } else if (!matchOidcExtraClaims(policy.extraClaims, outcome.jwt.payload)) {
       continue;
     }
@@ -435,12 +436,15 @@ export async function mintForTrustPolicies(params: {
     Math.max(UTS_OIDC_MIN_TTL_SECONDS, requestedTtl)
   );
 
-  const accountStatus =
-    matchedPolicy.orgId === speculativeOrgId
-      ? await speculativeActiveCheck
-      : await Promise.resolve()
-          .then(() => isServiceAccountActive(matchedPolicy.orgId, matchedPolicy.botUserId))
-          .catch(() => 'unavailable' as const);
+  let accountAnswer: ServiceAccountActiveAnswer;
+  try {
+    accountAnswer = await isServiceAccountActive(matchedPolicy.orgId, matchedPolicy.botUserId);
+  } catch {
+    accountAnswer = 'unavailable';
+  }
+  const accountStatus = typeof accountAnswer === 'string' ? accountAnswer : accountAnswer.status;
+  const authorityVersion =
+    typeof accountAnswer === 'string' ? undefined : accountAnswer.authorityVersion;
   if (accountStatus === 'unavailable') {
     return {
       ok: false,
@@ -473,10 +477,28 @@ export async function mintForTrustPolicies(params: {
     jtiUse = resolved;
   }
   const replay = await touchOidcPolicyAndConsumeReplay(store, matchedPolicy.id, {
+    botUserId: matchedPolicy.botUserId,
+    authorityVersion,
     lastUsedAt: matchedPolicy.lastUsedAt,
     dpopProof,
     jtiUse,
   });
+  if (replay.authorityFenced) {
+    return {
+      ok: false,
+      status: 503,
+      error: 'temporarily_unavailable',
+      description: 'Service account authority is changing',
+    };
+  }
+  if (replay.subjectRevoked) {
+    return {
+      ok: false,
+      status: authFailure.status,
+      error: authFailure.error,
+      description: 'Service account is revoked or deleted',
+    };
+  }
   if (!replay.active) {
     return {
       ok: false,
@@ -509,7 +531,7 @@ export async function mintForTrustPolicies(params: {
     aud: targetAudience,
     scope: targetScope,
     expiresInSeconds: ttl,
-    ...(targetAudience === KILO_MCP_AUDIENCE ? { sid: matchedPolicy.id } : {}),
+    sid: matchedPolicy.id,
   });
 
   return {

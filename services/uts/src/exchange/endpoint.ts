@@ -412,7 +412,9 @@ export async function handleTokenExchange(
     const workloadExchange = deps.workloadOidcExchange;
     const orgId = claims.org;
     try {
-      const accountStatus = await workloadExchange.isServiceAccountActive(orgId, claims.sub);
+      const accountAnswer = await workloadExchange.isServiceAccountActive(orgId, claims.sub);
+      const accountStatus =
+        typeof accountAnswer === 'string' ? accountAnswer : accountAnswer.status;
       if (accountStatus === 'unavailable') return temporarilyUnavailable();
       stored = await workloadExchange.withStore(store =>
         exchangeWorkloadOidcDelegated(store, {

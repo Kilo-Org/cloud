@@ -252,8 +252,13 @@ export async function handleClientCredentialsGrant(
 function serviceAccountStatus(deps: OAuthDeps): IsServiceAccountActive {
   return async (orgId, botUserId) => {
     const membership = await orgMembershipOf(deps.ports.orgs, botUserId, orgId);
-    if (membership.kind === 'unavailable') return 'unavailable';
-    return membership.kind === 'ok' ? 'active' : 'inactive';
+    if (membership.kind === 'unavailable') return { status: 'unavailable' };
+    return {
+      status: membership.kind === 'ok' ? 'active' : 'inactive',
+      ...(membership.authorityVersion === undefined
+        ? {}
+        : { authorityVersion: membership.authorityVersion }),
+    };
   };
 }
 

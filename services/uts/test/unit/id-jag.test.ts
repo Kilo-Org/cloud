@@ -1,6 +1,7 @@
 import {
   UTS_ACCOUNT_AUDIENCE,
   UTS_DPOP_ALGORITHMS,
+  UTS_JWT_TOKEN_TYPE_URN,
   resourceOfAudience,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
@@ -9,6 +10,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { DpopCheck } from '../../src/oauth/dpop';
 import { authorizationServerMetadata } from '../../src/metadata/authorization-server';
 import { paramsOf } from '../../src/oauth/params';
+import { exchangeWorkloadOidcToken } from '../../src/oidc-exchange/endpoint';
 import { handleIdJagGrant } from '../../src/oidc-exchange/http-handler';
 import { exchangeIdJagAssertion } from '../../src/oidc-exchange/id-jag';
 import { clearOidcJwksCache, type JwkKey } from '../../src/oidc-exchange/ssrf-jwks';
@@ -143,41 +145,69 @@ function queryParts(query: unknown): { text: string; params: unknown[] } {
  * The identity store as the grant sees it: the trust-policy select and the combined CTE that
  * checks liveness, touches `last_used_at`, and consumes replay markers in `dpop_proofs`.
  */
-function fakeStore(rows: unknown[], proofs = new Set<string>()) {
+function fakeStore(
+  rows: unknown[],
+  proofs = new Set<string>(),
+  options: {
+    authorityFenced?: boolean;
+    subjectRevoked?: boolean;
+    /** Simulated newest `uts.subject_operations.source_version` for the subject. */
+    latestSubjectOperationVersion?: number;
+  } = {}
+) {
   const reads = { selects: 0 };
-  const store = {
-    drizzle: async (work: (db: unknown) => Promise<unknown>) =>
-      work({
-        select: () => ({
-          from: () => ({
-            where: async () => {
-              reads.selects++;
-              return rows;
-            },
-          }),
-        }),
-        execute: async (query: unknown) => {
-          const { text, params } = queryParts(query);
-          if (rows.length === 0) {
-            return { rows: [{ active: false, dpop_consumed: false, assertion_consumed: false }] };
-          }
-          let dpopConsumed = true;
-          if (text.includes('from dpop_consumed')) {
-            const jktIndex = params.findIndex(param => param instanceof Uint8Array);
-            const jkt = params[jktIndex] as Uint8Array;
-            const jti = params[jktIndex + 1] as string;
-            const key = `${base64Url(jkt)}:${jti}`;
-            if (proofs.has(key)) {
-              dpopConsumed = false;
-            } else {
-              proofs.add(key);
-            }
-          }
-          return {
-            rows: [{ active: true, dpop_consumed: dpopConsumed, assertion_consumed: true }],
-          };
+  const db = {
+    select: () => ({
+      from: () => ({
+        where: async () => {
+          reads.selects++;
+          return rows;
         },
       }),
+    }),
+    execute: async (query: unknown) => {
+      const { text, params } = queryParts(query);
+      if (text.includes('pg_advisory_xact_lock_shared')) return { rows: [] };
+      if (text.includes('authority_fenced')) {
+        const authorityVersionParam = params.find(
+          param => typeof param === 'string' && /^\d+$/.test(param)
+        );
+        const newerSubjectOperation =
+          options.latestSubjectOperationVersion !== undefined &&
+          authorityVersionParam !== undefined &&
+          options.latestSubjectOperationVersion > Number(authorityVersionParam);
+        return {
+          rows: [
+            {
+              authority_fenced: options.authorityFenced === true || newerSubjectOperation,
+              subject_revoked: options.subjectRevoked === true,
+            },
+          ],
+        };
+      }
+      if (rows.length === 0) {
+        return { rows: [{ active: false, dpop_consumed: false, assertion_consumed: false }] };
+      }
+      let dpopConsumed = true;
+      if (text.includes('from dpop_consumed')) {
+        const jktIndex = params.findIndex(param => param instanceof Uint8Array);
+        const jkt = params[jktIndex] as Uint8Array;
+        const jti = params[jktIndex + 1] as string;
+        const key = `${base64Url(jkt)}:${jti}`;
+        if (proofs.has(key)) {
+          dpopConsumed = false;
+        } else {
+          proofs.add(key);
+        }
+      }
+      return {
+        rows: [{ active: true, dpop_consumed: dpopConsumed, assertion_consumed: true }],
+      };
+    },
+  };
+  const store = {
+    drizzle: async (work: (db: unknown) => Promise<unknown>) => work(db),
+    transaction: async (work: (db: unknown) => Promise<unknown>) => work(db),
   } as never;
   return { store, reads };
 }
@@ -249,8 +279,53 @@ describe('ID-JAG JWT bearer grant', () => {
         aud: 'kilo-gateway',
         scope: 'kilo-gateway:inference',
         expiresInSeconds: 300,
+        sid: 'pol-idjag',
       },
     ]);
+  });
+
+  it('refuses gateway inference when the trust policy only opts into an MCP scope', async () => {
+    const assertion = await idJag({
+      resource: GATEWAY_RESOURCE,
+      scope: 'kilo-gateway:inference',
+    });
+    const result = await exchangeIdJagAssertion({
+      store: fakeStore([policy({ extraClaims: { scope: 'kilo-mcp:catalog.read' } })]).store,
+      utsIssuer: UTS_ISSUER,
+      environment: 'production',
+      request: {
+        assertion,
+        clientId: BOT,
+        resources: [GATEWAY_RESOURCE],
+        dpop: VALID_DPOP,
+      },
+      isServiceAccountActive: async () => 'active',
+      signInferenceToken: async () => 'never',
+      fetchImpl: jwksFetcher().fetcher,
+    });
+    expect(result).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
+  });
+
+  it('refuses a workload OIDC exchange whose token scope matches an MCP-only policy pin but targets the gateway', async () => {
+    let signCalls = 0;
+    const token = await idJag({ scope: 'kilo-mcp:catalog.read' }, { typ: 'JWT' });
+    const result = await exchangeWorkloadOidcToken({
+      store: fakeStore([policy({ extraClaims: { scope: 'kilo-mcp:catalog.read' } })]).store,
+      utsIssuer: UTS_ISSUER,
+      request: {
+        subjectToken: token,
+        subjectTokenType: UTS_JWT_TOKEN_TYPE_URN,
+        serviceAccountId: BOT,
+      },
+      isServiceAccountActive: async () => 'active',
+      signInferenceToken: async () => {
+        signCalls++;
+        return 'never';
+      },
+      fetchImpl: jwksFetcher().fetcher,
+    });
+    expect(result).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
+    expect(signCalls).toBe(0);
   });
 
   it('refuses an ID-JAG from an issuer no trust policy of the client names, without a JWKS fetch', async () => {
@@ -475,6 +550,72 @@ describe('ID-JAG token response', () => {
         expires_in: 300,
         scope: 'kilo-gateway:inference',
       });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it('propagates a versioned membership answer through the handler and fences newer subject operations', async () => {
+    const signs: unknown[] = [];
+    const depsFor = (authorityVersion: number) =>
+      ({
+        config: { endpoints: { issuer: UTS_ISSUER }, environment: 'production' },
+        sign: async (_grantId: string, claims: unknown[]) => {
+          signs.push(...claims);
+          return { status: 'signed', tokens: ['minted-token'] };
+        },
+        ports: {
+          orgs: async () => ({
+            outcome: 'ok',
+            organizations: [{ id: ORG_ID }],
+            authority_version: authorityVersion,
+          }),
+        },
+      }) as never;
+    const { fetcher } = jwksFetcher();
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = fetcher;
+    try {
+      const fencedProofs = new Set<string>();
+      const fencedResponse = await handleIdJagGrant(
+        new Request(`${UTS_ISSUER}/token`, {
+          method: 'POST',
+          headers: { DPoP: await dpopProof() },
+        }),
+        paramsOf(
+          new URLSearchParams([
+            ['assertion', await idJag()],
+            ['client_id', BOT],
+          ])
+        ),
+        depsFor(42),
+        async work =>
+          work(fakeStore([policy()], fencedProofs, { latestSubjectOperationVersion: 43 }).store)
+      );
+      expect(fencedResponse.status).toBe(503);
+      expect(await fencedResponse.json()).toMatchObject({ error: 'temporarily_unavailable' });
+      expect(signs).toEqual([]);
+      expect(fencedProofs.size).toBe(0);
+
+      const matchingProofs = new Set<string>();
+      const matchingResponse = await handleIdJagGrant(
+        new Request(`${UTS_ISSUER}/token`, {
+          method: 'POST',
+          headers: { DPoP: await dpopProof() },
+        }),
+        paramsOf(
+          new URLSearchParams([
+            ['assertion', await idJag()],
+            ['client_id', BOT],
+          ])
+        ),
+        depsFor(43),
+        async work =>
+          work(fakeStore([policy()], matchingProofs, { latestSubjectOperationVersion: 43 }).store)
+      );
+      expect(matchingResponse.status).toBe(200);
+      expect(signs).toHaveLength(1);
+      expect(matchingProofs.size).toBe(1);
     } finally {
       globalThis.fetch = realFetch;
     }

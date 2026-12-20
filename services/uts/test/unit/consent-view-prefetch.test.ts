@@ -344,13 +344,16 @@ describe('consent view pre-read', () => {
     const fake = fakeStore({ queries, rows: { reusable_consent_id: 'consent-1' } });
     const thirdParty = identityStoreThirdParty(fake.store, orgs, null);
 
-    const view = await thirdParty.readConsentView(input({ reusableConsent: { orgId: null } }));
+    const view = await thirdParty.readConsentView(
+      input({ reusableConsent: { orgId: null }, exactConsentedOrganizations: false })
+    );
 
     expect(view.reusableConsentId).toBe('consent-1');
     expect(view.organizations).toEqual([]);
     expect(fake.executeCalls()).toBe(1);
     expect(queries[0]).toContain('reusable_consent_id');
     expect(queries[0]).toContain('"scopes" @>');
+    expect(queries[0]).toContain('"selected_sso_activation" IS NULL');
     expect(orgs).not.toHaveBeenCalled();
   });
 
@@ -389,16 +392,26 @@ describe('consent view pre-read', () => {
   it('loads the directory only after no reusable consent is found and releases first', async () => {
     const events: string[] = [];
     const queryGate = deferred<void>();
-    const orgs = vi.fn<OrgsDirectory>(async () => {
+    const orgsGate = deferred<UtsOrgsListResponse>();
+    const orgs = vi.fn<OrgsDirectory>(() => {
       events.push('orgs:start');
-      return orgsList();
+      return orgsGate.promise;
     });
     const fake = fakeStore({ events, queryGate: queryGate.promise });
     const { session, releases } = releaseSession(fake.store);
     const access = thirdPartyAccess('unused', { waitUntil: () => {} }, orgs, null, session);
 
+    let settled = false;
     const pending = access(store =>
       store.readConsentView(input({ reusableConsent: { orgId: null } }))
+    );
+    void pending.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      }
     );
     await flush();
     expect(events).toEqual(['query:start']);
@@ -406,9 +419,13 @@ describe('consent view pre-read', () => {
     expect(orgs).not.toHaveBeenCalled();
 
     queryGate.resolve();
-    const view = await pending;
+    await flush();
     expect(releases()).toBe(1);
     expect(events).toEqual(['query:start', 'query:end', 'orgs:start']);
+    expect(settled).toBe(false);
+
+    orgsGate.resolve(orgsList());
+    const view = await pending;
     expect(view.reusableConsentId).toBeNull();
     expect(view.organizations).toEqual([{ id: ORG_ID, name: 'Acme', lastConsented: false }]);
   });

@@ -649,6 +649,7 @@ function identityStoreThirdPartyWithRunner(
             AND ${thirdPartyConsents.scopes} @> ${sql.param(input.scopes)}::text[]
             AND ${thirdPartyConsents.serviceAccountId} IS NULL
             AND ${sameResources(input.resources)}
+            AND ${thirdPartyConsents.selectedSsoActivation} IS NULL
             AND ${thirdPartyConsents.requiresReview} = false
             AND ${thirdPartyConsents.status} = 'active'
           ORDER BY ${thirdPartyConsents.grantedAt} DESC

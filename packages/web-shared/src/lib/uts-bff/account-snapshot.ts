@@ -71,6 +71,7 @@ import {
 import {
   continuityContextFromEnv,
   createUtsImportContinuityReader,
+  peekUtsImportContinuityRegistrations,
   type UtsImportContinuityReader,
 } from './account-import-provider-registration';
 import { MAILBOX_OBSERVATION_WINDOW_MS, utsAuthMethodProofSchema } from './auth-method-proof';
@@ -355,12 +356,14 @@ export async function loadWebAccountMirrors(
   options?: WebAccountMirrorOptions
 ): Promise<WebMirrorAccountRead[]> {
   if (userIds.length === 0) return [];
+  const knownRegistrations =
+    continuityRegistrations ?? peekUtsImportContinuityRegistrations(readContinuity);
   const continuity: ContinuityContext = {
     ...continuityContextFromEnv(process.env, {
       openai: OPENAI_ISSUER,
       claude: CLAUDE_OIDC_ISSUER,
     }),
-    ...(continuityRegistrations === undefined ? {} : { uts: continuityRegistrations }),
+    ...(knownRegistrations === undefined ? {} : { uts: knownRegistrations }),
   };
   const unqualified: string[] = [];
   const results = new Map<string, WebMirrorAccountRead>();
@@ -438,10 +441,14 @@ async function readQualifiedSnapshot(
   mode: 'manual' | 'bulk',
   readContinuity: UtsImportContinuityReader
 ): Promise<AccountSnapshotResult> {
-  const continuity = continuityContextFromEnv(process.env, {
-    openai: OPENAI_ISSUER,
-    claude: CLAUDE_OIDC_ISSUER,
-  });
+  const knownRegistrations = peekUtsImportContinuityRegistrations(readContinuity);
+  const continuity: ContinuityContext = {
+    ...continuityContextFromEnv(process.env, {
+      openai: OPENAI_ISSUER,
+      claude: CLAUDE_OIDC_ISSUER,
+    }),
+    ...(knownRegistrations === undefined ? {} : { uts: knownRegistrations }),
+  };
   const first = await readSnapshot(userId, mode, continuity);
   if (first.outcome !== 'needs_registration') return first;
   const result = await readContinuity();

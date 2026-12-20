@@ -51,6 +51,12 @@ export async function ensureScopeAccess(
   // it. A named scope is decided by the organization checks below.
   if (!filters.organizationId && (filters.organizationIds?.length ?? 0) === 0) {
     assertSignedOrganizationScope(ctx, undefined);
+    if (ctx.utsPersonalScopeOnly === true && filters.personalScope !== 'personal-only') {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+    }
   }
 
   const userId = ctx.user.id;

@@ -15,6 +15,7 @@ import {
 } from '@/lib/usage-analytics/query';
 import {
   authorizeAndPlan,
+  ensureScopeAccess,
   queryUsage,
   stringValue,
   toSafeNumber,
@@ -59,6 +60,27 @@ beforeEach(async () => {
 afterEach(() => {
   jest.restoreAllMocks();
   clearUsageCoverageCacheForTest();
+});
+
+describe('ensureScopeAccess', () => {
+  test('a personal-only grant refuses include-orgs but keeps personal-only', async () => {
+    const user = await insertTestUser();
+    const filters = UsageAnalyticsFiltersSchema.parse({
+      startDate: '2026-11-10T00:00:00.000Z',
+      endDate: '2026-11-11T00:00:00.000Z',
+      granularity: 'day',
+      personalScope: 'include-orgs',
+    });
+    const ctx = { user, utsPersonalScopeOnly: true as const };
+
+    await expect(ensureScopeAccess(ctx, filters)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(
+      ensureScopeAccess(ctx, { ...filters, personalScope: 'personal-only' })
+    ).resolves.toBeUndefined();
+  });
 });
 
 describe('queryUsage', () => {

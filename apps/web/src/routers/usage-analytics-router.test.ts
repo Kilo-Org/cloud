@@ -1205,6 +1205,36 @@ describe('scopes', () => {
     });
     expect(orgCoverage).toHaveProperty('historyIncomplete');
   });
+  test('a personal-only grant refuses include-orgs but keeps personal-only', async () => {
+    const personalGrant = createCaller({
+      user,
+      userBearerFamily: 'uts' as const,
+      utsPersonalScopeOnly: true as const,
+    });
+
+    await expect(
+      personalGrant.getSummary({ ...baseInput, personalScope: 'include-orgs' })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(
+      personalGrant.getBreakdown({
+        ...baseInput,
+        dimension: 'organization',
+        metric: 'requests',
+        limit: 100,
+        personalScope: 'include-orgs',
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(
+      personalGrant.getSummary({ ...baseInput, personalScope: 'personal-only' })
+    ).resolves.toMatchObject({ requestCount: 1 });
+  });
+
   test('reads the organization usage spelled in either case', async () => {
     const lowerSummary = await callerFor().getSummary({
       ...baseInput,

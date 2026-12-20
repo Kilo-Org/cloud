@@ -67,6 +67,8 @@ const AUDIENCE = 'cloud-agent-next';
 /** Short bounded cache so repeated revalidation does not query Postgres on every check. */
 export const ACCOUNT_REVALIDATION_CACHE_TTL_MS = 2_000;
 export const ACCOUNT_REVALIDATION_CACHE_MAX_ENTRIES = 256;
+export const ORG_REVALIDATION_CACHE_TTL_MS = 2_000;
+export const ORG_REVALIDATION_CACHE_MAX_ENTRIES = 256;
 
 type GateEnv = UserBearerEnv & {
   workerEnv: Env;
@@ -591,12 +593,97 @@ export async function authenticateV1(
   };
 }
 
+type CachedOrgRevalidation = { expiresAt: number };
+
+const orgRevalidationCache = new Map<string, CachedOrgRevalidation>();
+const orgRevalidationInflight = new Map<string, Promise<UtsAuthOrgDecision>>();
+/** Bumped whenever an admitted cache entry would be stale, so in-flight writes cannot repopulate it. */
+let orgRevalidationEpoch = 0;
+
+export function clearOrgRevalidationCache(): void {
+  orgRevalidationEpoch += 1;
+  orgRevalidationCache.clear();
+  orgRevalidationInflight.clear();
+}
+
+function orgRevalidationKey(
+  gateEnv: GateEnv,
+  userId: string,
+  orgId: string,
+  proof: UtsAuthOrgProof
+): string {
+  return JSON.stringify([gateEnv.workerEnv.HYPERDRIVE.connectionString, userId, orgId, proof]);
+}
+
+function readCachedOrgRevalidation(key: string, expiresAtMs: number): boolean {
+  const entry = orgRevalidationCache.get(key);
+  if (entry === undefined) return false;
+  const now = Date.now();
+  if (entry.expiresAt <= now || expiresAtMs <= now) {
+    orgRevalidationCache.delete(key);
+    return false;
+  }
+  orgRevalidationCache.delete(key);
+  orgRevalidationCache.set(key, entry);
+  return true;
+}
+
+function writeCachedOrgRevalidation(key: string, expiresAtMs: number | undefined): void {
+  const now = Date.now();
+  const expiresAt = Math.min(now + ORG_REVALIDATION_CACHE_TTL_MS, expiresAtMs ?? Infinity);
+  orgRevalidationCache.delete(key);
+  if (expiresAt <= now) return;
+  while (orgRevalidationCache.size >= ORG_REVALIDATION_CACHE_MAX_ENTRIES) {
+    const oldest = orgRevalidationCache.keys().next().value;
+    if (oldest === undefined) break;
+    orgRevalidationCache.delete(oldest);
+  }
+  orgRevalidationCache.set(key, { expiresAt });
+}
+
+async function authorizePreviewOrganization(
+  gateEnv: GateEnv,
+  input: { userId: string; orgId: string; proof: UtsAuthOrgProof },
+  options: { fresh: boolean; expiresAtMs: number | undefined }
+): Promise<UtsAuthOrgDecision> {
+  const epoch = orgRevalidationEpoch;
+  const key = orgRevalidationKey(gateEnv, input.userId, input.orgId, input.proof);
+  if (!options.fresh) {
+    if (readCachedOrgRevalidation(key, options.expiresAtMs ?? Infinity)) return 'admitted';
+    const inflight = orgRevalidationInflight.get(key);
+    if (inflight !== undefined) return inflight;
+  }
+  const lookup = (async (): Promise<UtsAuthOrgDecision> => {
+    const decision = await authorizeOrganization(gateEnv, input);
+    if (decision !== 'admitted') {
+      orgRevalidationCache.delete(key);
+      if (options.fresh) {
+        // A fresh denial invalidates any older lookup that is still in flight for this key.
+        orgRevalidationEpoch += 1;
+        orgRevalidationInflight.delete(key);
+      }
+      return decision;
+    }
+    if (orgRevalidationEpoch === epoch) writeCachedOrgRevalidation(key, options.expiresAtMs);
+    return decision;
+  })();
+  if (options.fresh) return lookup;
+  orgRevalidationInflight.set(key, lookup);
+  lookup
+    .finally(() => {
+      if (orgRevalidationInflight.get(key) === lookup) orgRevalidationInflight.delete(key);
+    })
+    .catch(() => {});
+  return lookup;
+}
+
 /** Recheck the verified credential that issued a single-use preview ticket. */
 export async function revalidatePreviewCredential(
   env: Env,
   principal: V1Principal,
   credential: V1Auth['previewCredential'],
-  ctx?: HonoExecutionContext
+  ctx?: HonoExecutionContext,
+  options?: { fresh?: boolean }
 ): Promise<boolean> {
   if (
     credential.kind === 'workflow' ||
@@ -608,6 +695,7 @@ export async function revalidatePreviewCredential(
   if (env.UTS_FEED === undefined) {
     throw authenticationUnavailable();
   }
+  const fresh = options?.fresh !== false;
   const gateEnv = gateEnvOf(env, ctx);
   const waitUntil = waitFor(ctx);
   const checked =
@@ -616,13 +704,13 @@ export async function revalidatePreviewCredential(
           { sub: principal.userId, patId: credential.patId },
           gateEnv,
           waitUntil,
-          'refresh'
+          fresh ? 'refresh' : undefined
         )
       : await v1AuthGate.checkTokenRecord(
           { sub: principal.userId, ...credential },
           gateEnv,
           waitUntil,
-          'refresh'
+          fresh ? 'refresh' : undefined
         );
   if (!checked.ok && checked.status === 503) {
     throw authenticationUnavailable();
@@ -647,11 +735,15 @@ export async function revalidatePreviewCredential(
             tokenOrganizationId: credential.org ?? null,
             ssoOrganizationId: credential.sso_org ?? null,
           };
-    const orgDecision = await authorizeOrganization(gateEnv, {
-      userId: principal.userId,
-      orgId: principal.orgId,
-      proof,
-    });
+    const orgDecision = await authorizePreviewOrganization(
+      gateEnv,
+      {
+        userId: principal.userId,
+        orgId: principal.orgId,
+        proof,
+      },
+      { fresh, expiresAtMs: credential.exp * 1000 }
+    );
     if (orgDecision === 'unavailable') {
       throw new V1Failure(
         503,

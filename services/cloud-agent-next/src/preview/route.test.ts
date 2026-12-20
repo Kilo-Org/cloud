@@ -1179,7 +1179,13 @@ describe('sandbox v1 preview entry', () => {
         deps
       );
       expect(liveRes.status).toBe(200);
-      expect(proof).toHaveBeenLastCalledWith(env, { userId: 'user-1', orgId }, shortPat, undefined);
+      expect(proof).toHaveBeenLastCalledWith(
+        env,
+        { userId: 'user-1', orgId },
+        shortPat,
+        undefined,
+        { fresh: false }
+      );
 
       // Revoked PAT: subsequent HTTP request and WebSocket upgrade fail closed with 401.
       proof.mockResolvedValue(false);
@@ -2693,6 +2699,116 @@ describe('upgraded preview WebSocket revalidation', () => {
       proof.mockRestore();
       vi.unstubAllGlobals();
       vi.useRealTimers();
+    }
+  });
+
+  it('revalidates proxied HTTP subresources non-fresh and WebSocket upgrades fresh', async () => {
+    const generation = 'allocation-1';
+    const credential = {
+      kind: 'pat' as const,
+      patId: 'pat-fresh-1',
+      exp: Math.floor(Date.now() / 1000) + 300,
+    };
+    const target: ResolvedPreviewTarget = {
+      status: 'ok',
+      coordinates: FENCE,
+      allocationGeneration: generation,
+    };
+    const pairs = stubPreviewUpgradeRuntime();
+    const { deps, fetchUpstream } = fixture({ workspaceTarget: target });
+    const upstreamSocket = new FakePreviewSocket();
+    const proof = vi.spyOn(sandboxAuth, 'revalidatePreviewCredential').mockResolvedValue(true);
+    try {
+      const token = workspaceToken({ allocationGeneration: generation, credential });
+      expect((await handlePreviewRequest(workspaceProxyRequest(token), env, deps)).status).toBe(
+        200
+      );
+      expect(proof).toHaveBeenLastCalledWith(
+        env,
+        { userId: 'user-1', orgId: null },
+        credential,
+        undefined,
+        { fresh: false }
+      );
+      fetchUpstream.mockResolvedValueOnce(upgradedResponse(upstreamSocket));
+      const upgrade = await handlePreviewRequest(
+        new Request(`${WORKTREE_ORIGIN}/ws`, {
+          headers: {
+            Cookie: `${PREVIEW_HOST_COOKIE_NAME}=${token}`,
+            Origin: WORKTREE_ORIGIN,
+            Upgrade: 'websocket',
+            Connection: 'Upgrade',
+          },
+        }),
+        env,
+        deps
+      );
+      expect(upgrade.status).toBe(101);
+      expect(pairs).toHaveLength(1);
+      expect(proof).toHaveBeenLastCalledWith(
+        env,
+        { userId: 'user-1', orgId: null },
+        credential,
+        undefined
+      );
+    } finally {
+      proof.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('does not share an in-flight non-fresh HTTP revalidation with a fresh WebSocket upgrade', async () => {
+    const pairs = stubPreviewUpgradeRuntime();
+    const generation = 'allocation-1';
+    const credential = {
+      kind: 'pat' as const,
+      patId: 'pat-fresh-isolation',
+      exp: Math.floor(Date.now() / 1000) + 300,
+    };
+    const target: ResolvedPreviewTarget = {
+      status: 'ok',
+      coordinates: FENCE,
+      allocationGeneration: generation,
+    };
+    const { deps, fetchUpstream } = fixture({ workspaceTarget: target });
+    const upstreamSocket = new FakePreviewSocket();
+    const first = deferred<boolean>();
+    const second = deferred<boolean>();
+    let calls = 0;
+    const proof = vi.spyOn(sandboxAuth, 'revalidatePreviewCredential').mockImplementation(() => {
+      calls += 1;
+      return calls === 1 ? first.promise : second.promise;
+    });
+    const token = workspaceToken({ allocationGeneration: generation, credential });
+    try {
+      const http = handlePreviewRequest(workspaceProxyRequest(token), env, deps);
+      await vi.waitFor(() => expect(proof).toHaveBeenCalledTimes(1));
+      expect(proof.mock.calls[0]?.[4]).toEqual({ fresh: false });
+
+      fetchUpstream.mockResolvedValueOnce(upgradedResponse(upstreamSocket));
+      const upgrade = handlePreviewRequest(
+        new Request(`${WORKTREE_ORIGIN}/ws`, {
+          headers: {
+            Cookie: `${PREVIEW_HOST_COOKIE_NAME}=${token}`,
+            Origin: WORKTREE_ORIGIN,
+            Upgrade: 'websocket',
+            Connection: 'Upgrade',
+          },
+        }),
+        env,
+        deps
+      );
+      await vi.waitFor(() => expect(proof).toHaveBeenCalledTimes(2));
+      expect(proof.mock.calls[1]).toHaveLength(4);
+
+      second.resolve(true);
+      expect((await upgrade).status).toBe(101);
+      expect(pairs).toHaveLength(1);
+      first.resolve(true);
+      expect((await http).status).toBe(200);
+    } finally {
+      proof.mockRestore();
+      vi.unstubAllGlobals();
     }
   });
 });

@@ -1,4 +1,4 @@
-import { revalidatePreviewCredential } from '../v1/auth.js';
+import { clearOrgRevalidationCache, revalidatePreviewCredential } from '../v1/auth.js';
 import { V1Failure } from '../v1/errors.js';
 import { TRPCError } from '@trpc/server';
 import { PreviewTicketTargetSchema, UTS_PREVIEW_SESSION_PREFIX } from '@kilocode/uts-contracts';
@@ -163,6 +163,11 @@ type CachedProxyLookup = {
   targetGlobalEpoch: number;
 };
 
+type CredentialInflightEntry = {
+  promise: Promise<CredentialOutcome>;
+  fresh: boolean;
+};
+
 type AccessInflightEntry = {
   promise: Promise<ProxyLookupOutcome>;
   targetId: string | null;
@@ -175,7 +180,7 @@ type AccessInflightEntry = {
 type PreviewLookupState = {
   cache: Map<string, CachedProxyLookup>;
   accessInflight: Map<string, AccessInflightEntry>;
-  credentialInflight: Map<string, Promise<CredentialOutcome>>;
+  credentialInflight: Map<string, CredentialInflightEntry>;
   epoch: number;
 };
 
@@ -220,6 +225,7 @@ function previewLookupState(deps: PreviewRouteDeps): PreviewLookupState {
  */
 export function invalidatePreviewProxyLookup(targetId?: string, deps?: PreviewRouteDeps): void {
   invalidateUtsPreviewSessionCache(targetId);
+  if (targetId === undefined) clearOrgRevalidationCache();
   if (deps === undefined) {
     if (targetId === undefined) {
       previewLookupGlobalEpoch += 1;
@@ -414,6 +420,7 @@ function revalidatePreviewCredentialCoalesced(
   claims: PreviewEntryClaims | PreviewClaims,
   env: Env,
   deps: PreviewRouteDeps,
+  fresh: boolean,
   ctx?: SecretsExecutionContext
 ): Promise<CredentialOutcome> {
   const credential = claims.credential;
@@ -421,31 +428,32 @@ function revalidatePreviewCredentialCoalesced(
   const state = previewLookupState(deps);
   const key = credentialLookupKey(claims, env);
   const existing = state.credentialInflight.get(key);
-  if (existing !== undefined) return existing;
-  const created = (async (): Promise<CredentialOutcome> => {
-    try {
-      const valid = await revalidatePreviewCredential(
-        env,
-        {
+  if (existing !== undefined && (existing.fresh || !fresh)) return existing.promise;
+  const created: CredentialInflightEntry = {
+    fresh,
+    promise: (async (): Promise<CredentialOutcome> => {
+      try {
+        const principal = {
           userId: claims.userId,
           orgId: claims.organizationId ?? null,
-        },
-        credential,
-        ctx
-      );
-      return valid ? { status: 'ok' } : { status: 'denied' };
-    } catch (error) {
-      if (error instanceof V1Failure && error.status === 403) return { status: 'forbidden' };
-      return { status: 'unavailable' };
-    }
-  })();
+        };
+        const valid = fresh
+          ? await revalidatePreviewCredential(env, principal, credential, ctx)
+          : await revalidatePreviewCredential(env, principal, credential, ctx, { fresh: false });
+        return valid ? { status: 'ok' } : { status: 'denied' };
+      } catch (error) {
+        if (error instanceof V1Failure && error.status === 403) return { status: 'forbidden' };
+        return { status: 'unavailable' };
+      }
+    })(),
+  };
   state.credentialInflight.set(key, created);
-  created
+  created.promise
     .finally(() => {
       if (state.credentialInflight.get(key) === created) state.credentialInflight.delete(key);
     })
     .catch(() => {});
-  return created;
+  return created.promise;
 }
 
 function fixed(status: number, message: string, retryAfter = false): Response {
@@ -730,7 +738,7 @@ async function handleEntry(
     if (claims.credential !== undefined) {
       if (claims.worktreeId === undefined || claims.allocationGeneration === undefined)
         return entryResponse(401, 'Preview ticket is missing or invalid');
-      const outcome = await revalidatePreviewCredentialCoalesced(claims, env, deps, ctx);
+      const outcome = await revalidatePreviewCredentialCoalesced(claims, env, deps, true, ctx);
       if (outcome.status === 'denied')
         return entryResponse(401, 'Preview ticket is missing or invalid');
       if (outcome.status === 'forbidden') return entryResponse(403, 'Preview access denied');
@@ -1031,9 +1039,21 @@ async function handleProxy(
           kid: parentCredential.kid,
         };
       }
-      credentialOutcome = revalidatePreviewCredentialCoalesced(tokenClaims, env, deps, ctx);
+      credentialOutcome = revalidatePreviewCredentialCoalesced(
+        tokenClaims,
+        env,
+        deps,
+        websocket,
+        ctx
+      );
       socketCheck = async () => {
-        const outcome = await revalidatePreviewCredentialCoalesced(tokenClaims, env, deps, ctx);
+        const outcome = await revalidatePreviewCredentialCoalesced(
+          tokenClaims,
+          env,
+          deps,
+          true,
+          ctx
+        );
         if (outcome.status === 'ok') return 'live';
         if (outcome.status === 'unavailable') return 'unavailable';
         return 'revoked';

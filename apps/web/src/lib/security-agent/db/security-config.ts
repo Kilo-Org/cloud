@@ -9,6 +9,7 @@ import {
   enrollWorkGrants,
   lockWorkGrantAuthorizer,
   MissingPreEnrolledWorkGrantsError,
+  previewWorkGrantAuthorizer,
   publishWorkGrantRetirements,
   reconcileWorkGrants,
   retireUnusedWorkGrants,
@@ -18,7 +19,11 @@ import {
 } from '@/lib/agent-config/db/unattended-work-grants';
 import { randomUUID } from 'node:crypto';
 import type { Owner } from '@/lib/code-reviews/core';
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import {
+  db,
+  type DrizzleConnection,
+  type DrizzleTransaction,
+} from '@kilocode/web-shared/lib/drizzle';
 import { createSecurityAgentCommand, type SecurityAgentCommandOwner } from '@kilocode/db';
 import { agent_configs } from '@kilocode/db/schema';
 import type { WorkGrantRetirement } from '@kilocode/db/unattended-work-grants';
@@ -243,6 +248,7 @@ export async function saveSecurityAgentConfigWithRevision(params: {
   isEnabled?: boolean;
   workGrant?: {
     enroll: EnrollWorkGrant;
+    preflight?: (connection: DrizzleConnection, config: SecurityAgentConfig) => Promise<void>;
     integration: (tx: DrizzleTransaction, config: SecurityAgentConfig) => Promise<string>;
   };
   enqueueAnalysis?: { owner: SecurityReviewOwner; minSeverity: AutoAnalysisMinSeverity };
@@ -272,6 +278,13 @@ export async function saveSecurityAgentConfigWithRevision(params: {
     authorizesWork
       ? params.workGrant
       : undefined;
+  const preflightWorkGrant = async () => {
+    if (!workGrant) return;
+    await assertGitHubAutomationCanBeEnabled(params.owner, db);
+    await previewWorkGrantAuthorizer(db, params.createdBy);
+    await workGrant.preflight?.(db, fullConfig);
+  };
+  await preflightWorkGrant();
   const targetConfigId = existingConfig?.id ?? randomUUID();
   const workGrantTarget: WorkGrantTarget = `security-config:${targetConfigId}`;
   const preEnrolled: PreEnrolledWorkGrants | undefined = workGrant
@@ -358,6 +371,7 @@ export async function saveSecurityAgentConfigWithRevision(params: {
       outcome = await runTransaction(preEnrolled);
     } catch (error) {
       if (error instanceof MissingPreEnrolledWorkGrantsError && workGrant && preEnrolled) {
+        await preflightWorkGrant();
         await addPreEnrolledWorkGrants(workGrant.enroll, preEnrolled, error.targets);
         outcome = await runTransaction(preEnrolled);
       } else {

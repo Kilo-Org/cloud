@@ -4,6 +4,7 @@ import { computeDatabaseUrl } from '@kilocode/db';
 import {
   agent_configs,
   github_app_installations,
+  kilocode_users,
   organizations,
   platform_integrations,
   web_browser_authorities,
@@ -934,6 +935,131 @@ it('records and publishes unused pre-enrolled grants when a deferred settlement 
       [firstTarget]: firstGrantId,
     });
   } finally {
+    env.restore();
+    if (fixture.configId) await cleanupReviewFixtures({ ...fixture, bindingHash });
+  }
+});
+
+it('rejects a gone authorizer before minting review work grants', async () => {
+  const { reviewWorkGrantConsent } = await import('./work-grant-consent');
+  const { setAgentEnabledForOwner } = await import('../agent-config/db/agent-configs');
+  const user = await insertTestUser();
+  const owner = { type: 'user' as const, id: user.id };
+  const { ctx, bindingHash } = await reviewBrowserContext(user);
+  // Publishing browser authority refuses a gone account, so retire the account after publishing.
+  await db
+    .update(kilocode_users)
+    .set({ blocked_reason: 'soft-deleted at 2026-12-20T00:00:00.000Z' })
+    .where(eq(kilocode_users.id, user.id));
+  const env = jest.replaceProperty(process, 'env', {
+    ...process.env,
+    CODE_REVIEW_WORK_GRANT_ISSUER: 'uts',
+  });
+  const fixture = {
+    configId: '',
+    integrationIds: [] as string[],
+    installationIds: [] as string[],
+  };
+  try {
+    const integration = await insertGitHubIntegration(user.id, [651]);
+    fixture.integrationIds.push(integration.integrationId);
+    fixture.installationIds.push(integration.installationId);
+    fixture.configId = await insertReviewConfig({
+      userId: user.id,
+      config: { repository_selection_mode: 'all' },
+      isEnabled: false,
+    });
+    const consent = reviewWorkGrantConsent(ctx, owner, 'github', 'enable');
+    if (!consent) throw new Error('Missing Review consent fixture');
+
+    await expect(
+      setAgentEnabledForOwner(owner, 'code_review', 'github', true, consent)
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(mockCreateWorkflowGrant).not.toHaveBeenCalled();
+    const saved = await db.query.agent_configs.findFirst({
+      where: eq(agent_configs.id, fixture.configId),
+    });
+    expect(saved).toMatchObject({ is_enabled: false });
+  } finally {
+    env.restore();
+    if (fixture.configId) await cleanupReviewFixtures({ ...fixture, bindingHash });
+  }
+});
+
+it('skips installation previews when a scope save leaves the selection unchanged', async () => {
+  const { reviewWorkGrantConsent } = await import('./work-grant-consent');
+  const user = await insertTestUser();
+  const owner = { type: 'user' as const, id: user.id };
+  const { ctx, bindingHash } = await reviewBrowserContext(user);
+  const env = jest.replaceProperty(process, 'env', {
+    ...process.env,
+    CODE_REVIEW_WORK_GRANT_ISSUER: 'uts',
+  });
+  const fixture = {
+    configId: '',
+    integrationIds: [] as string[],
+    installationIds: [] as string[],
+  };
+  const select = jest.spyOn(db, 'select');
+  try {
+    const integration = await insertGitHubIntegration(user.id, [701]);
+    fixture.integrationIds.push(integration.integrationId);
+    fixture.installationIds.push(integration.installationId);
+    const config = { repository_selection_mode: 'selected', selected_repository_ids: [701] };
+    fixture.configId = await insertReviewConfig({ userId: user.id, config, isEnabled: true });
+    const consent = reviewWorkGrantConsent(ctx, owner, 'github', 'scope');
+    const prepare = consent?.prepare;
+    if (!prepare) throw new Error('Missing Review consent prepare fixture');
+
+    select.mockClear();
+    await prepare({ config });
+
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(mockCreateWorkflowGrant).not.toHaveBeenCalled();
+  } finally {
+    select.mockRestore();
+    env.restore();
+    if (fixture.configId) await cleanupReviewFixtures({ ...fixture, bindingHash });
+  }
+});
+
+it('skips installation previews and enrollment when an enabled scope save has invalid stored selection', async () => {
+  const { reviewWorkGrantConsent } = await import('./work-grant-consent');
+  const user = await insertTestUser();
+  const owner = { type: 'user' as const, id: user.id };
+  const { ctx, bindingHash } = await reviewBrowserContext(user);
+  const env = jest.replaceProperty(process, 'env', {
+    ...process.env,
+    CODE_REVIEW_WORK_GRANT_ISSUER: 'uts',
+  });
+  const fixture = {
+    configId: '',
+    integrationIds: [] as string[],
+    installationIds: [] as string[],
+  };
+  const select = jest.spyOn(db, 'select');
+  try {
+    const integration = await insertGitHubIntegration(user.id, [702]);
+    fixture.integrationIds.push(integration.integrationId);
+    fixture.installationIds.push(integration.installationId);
+    fixture.configId = await insertReviewConfig({
+      userId: user.id,
+      config: { repository_selection_mode: 'invalid' },
+      isEnabled: true,
+    });
+    const consent = reviewWorkGrantConsent(ctx, owner, 'github', 'scope');
+    const prepare = consent?.prepare;
+    if (!prepare) throw new Error('Missing Review consent prepare fixture');
+
+    select.mockClear();
+    await prepare({
+      config: { repository_selection_mode: 'selected', selected_repository_ids: [702] },
+    });
+
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(mockCreateWorkflowGrant).not.toHaveBeenCalled();
+  } finally {
+    select.mockRestore();
     env.restore();
     if (fixture.configId) await cleanupReviewFixtures({ ...fixture, bindingHash });
   }

@@ -6,7 +6,15 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { agent_configs, kilocode_users, work_grant_root_retirements } from '@kilocode/db/schema';
 import type { ReviewWorkGrantConsent } from '@/lib/code-reviews/work-grant-consent';
 import { and, eq } from 'drizzle-orm';
-import type { PreEnrolledWorkGrants, WorkGrantTarget } from './unattended-work-grants';
+import { captureException } from '@sentry/nextjs';
+import {
+  addPreEnrolledWorkGrants,
+  retireUnusedWorkGrants,
+  type PreEnrolledWorkGrants,
+  type WorkGrantTarget,
+} from './unattended-work-grants';
+
+jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 
 import {
   resetCodeReviewConfigForOwner,
@@ -28,6 +36,125 @@ async function seedConfig(userId: string, platform: string, config: Record<strin
     created_by: userId,
   });
 }
+
+it('keeps existing pre-enrolled grants and skips re-enrolling them', async () => {
+  const existingTarget = `review-installation:${randomUUID()}` as WorkGrantTarget;
+  const missingTarget = `review-installation:${randomUUID()}` as WorkGrantTarget;
+  const existingGrant = { id: 'existing-grant', authorizer: 'authorizer' };
+  const preEnrolled: PreEnrolledWorkGrants = new Map([[existingTarget, existingGrant]]);
+  const requested: WorkGrantTarget[] = [];
+
+  await addPreEnrolledWorkGrants(
+    async target => {
+      requested.push(target);
+      return { id: `grant-${requested.length}`, authorizer: 'authorizer' };
+    },
+    preEnrolled,
+    [existingTarget, missingTarget, missingTarget]
+  );
+
+  expect(requested).toEqual([missingTarget]);
+  expect(preEnrolled.get(existingTarget)).toBe(existingGrant);
+  expect(preEnrolled.get(missingTarget)).toEqual({ id: 'grant-1', authorizer: 'authorizer' });
+});
+
+it('reports a failed retirement outbox insert instead of swallowing it', async () => {
+  const target = null as unknown as WorkGrantTarget;
+  const preEnrolled: PreEnrolledWorkGrants = new Map([
+    [target, { id: randomUUID(), authorizer: 'authorizer' }],
+  ]);
+  const capture = jest.mocked(captureException);
+  capture.mockClear();
+  const fetchSpy = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(new Response(null, { status: 204 }));
+  try {
+    await retireUnusedWorkGrants(preEnrolled, new Set());
+    expect(capture).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        tags: { operation: 'unattended-work-grants', step: 'record-unused-retirement' },
+        extra: { targets: [target] },
+      })
+    );
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});
+
+it('reports failed retirement revokes for unused pre-enrolled grants', async () => {
+  const target = `review-installation:${randomUUID()}` as WorkGrantTarget;
+  const grantId = randomUUID();
+  const preEnrolled: PreEnrolledWorkGrants = new Map([
+    [target, { id: grantId, authorizer: 'authorizer' }],
+  ]);
+  const capture = jest.mocked(captureException);
+  capture.mockClear();
+  const fetchSpy = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(new Response(null, { status: 500 }));
+  try {
+    await retireUnusedWorkGrants(preEnrolled, new Set());
+    expect(capture).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        tags: { operation: 'unattended-work-grants', step: 'publish-unused-retirement' },
+        extra: expect.objectContaining({ failed: 1, recorded: true, targets: [target] }),
+      })
+    );
+  } finally {
+    fetchSpy.mockRestore();
+    await db
+      .delete(work_grant_root_retirements)
+      .where(eq(work_grant_root_retirements.grant_id, grantId));
+  }
+});
+
+it('records failed unused retirements when the initial outbox insert fails', async () => {
+  const target = `review-installation:${randomUUID()}` as WorkGrantTarget;
+  const grantId = randomUUID();
+  const preEnrolled: PreEnrolledWorkGrants = new Map([
+    [target, { id: grantId, authorizer: 'authorizer' }],
+  ]);
+  const capture = jest.mocked(captureException);
+  capture.mockClear();
+  const insert = jest.spyOn(db, 'insert');
+  insert.mockImplementationOnce(() => {
+    throw new Error('outbox insert failed');
+  });
+  const fetchSpy = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(new Response(null, { status: 500 }));
+  try {
+    await retireUnusedWorkGrants(preEnrolled, new Set());
+    expect(insert).toHaveBeenCalledTimes(2);
+    expect(
+      await db.query.work_grant_root_retirements.findFirst({
+        where: eq(work_grant_root_retirements.grant_id, grantId),
+      })
+    ).toMatchObject({ grant_id: grantId, target });
+    expect(capture).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        tags: { operation: 'unattended-work-grants', step: 'record-unused-retirement' },
+        extra: { targets: [target] },
+      })
+    );
+    expect(capture).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        tags: { operation: 'unattended-work-grants', step: 'publish-unused-retirement' },
+        extra: expect.objectContaining({ failed: 1, recorded: true, targets: [target] }),
+      })
+    );
+  } finally {
+    insert.mockRestore();
+    fetchSpy.mockRestore();
+    await db
+      .delete(work_grant_root_retirements)
+      .where(eq(work_grant_root_retirements.grant_id, grantId));
+  }
+});
 
 async function readConfig(userId: string, platform: string) {
   return db.query.agent_configs.findFirst({

@@ -1,8 +1,10 @@
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { randomUUID } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   agent_configs,
+  github_app_installations,
+  platform_integrations,
   security_agent_commands,
   work_grant_root_retirements,
   type User,
@@ -110,6 +112,87 @@ it('rolls back enablement when the issuer refuses enrollment', async () => {
     })
   ).rejects.toThrow('Issuer refused work enrollment');
   expect(await readEnabled()).toBeNull();
+});
+
+it('rejects a gone authorizer before enrolling a security work grant', async () => {
+  const blocked = await insertTestUser({
+    blocked_reason: 'soft-deleted at 2026-12-20T00:00:00.000Z',
+  });
+  const enroll = jest.fn(async () => ({ id: randomUUID(), authorizer: blocked.id }));
+  await expect(
+    saveSecurityAgentConfigWithRevision({
+      owner: { type: 'user', id: blocked.id, userId: blocked.id },
+      config: { auto_analysis_enabled: true },
+      isEnabled: true,
+      createdBy: blocked.id,
+      expectedRevision: null,
+      workGrant: { enroll, integration: async () => randomUUID() },
+    })
+  ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  expect(enroll).not.toHaveBeenCalled();
+});
+
+it('runs the integration preflight before enrolling a security work grant', async () => {
+  const enroll = jest.fn(async () => ({ id: randomUUID(), authorizer: user.id }));
+  const preflight = jest.fn(async () => {
+    throw new Error('Integration preflight refused');
+  });
+  await expect(
+    saveSecurityAgentConfigWithRevision({
+      owner: owner(),
+      config: { auto_analysis_enabled: true },
+      isEnabled: true,
+      createdBy: user.id,
+      expectedRevision: null,
+      workGrant: { enroll, preflight, integration: async () => randomUUID() },
+    })
+  ).rejects.toThrow('Integration preflight refused');
+  expect(preflight).toHaveBeenCalledTimes(1);
+  expect(enroll).not.toHaveBeenCalled();
+  expect(await readEnabled()).toBeNull();
+});
+
+it('rejects an agent-only GitHub connection before enrolling a security work grant', async () => {
+  const installationId = randomUUID();
+  const integrationId = randomUUID();
+  const installationNumber = String(randomInt(100_000_000_000, 999_999_999_999));
+  const enroll = jest.fn(async () => ({ id: randomUUID(), authorizer: user.id }));
+  await db.insert(github_app_installations).values({
+    id: installationId,
+    installation_id: installationNumber,
+    github_app_type: 'standard',
+    lifecycle_state: 'active',
+  });
+  await db.insert(platform_integrations).values({
+    id: integrationId,
+    owned_by_user_id: user.id,
+    platform: 'github',
+    integration_type: 'app',
+    integration_status: 'active',
+    github_connection_role: 'agent_only',
+    github_app_type: 'standard',
+    github_installation_id: installationId,
+    platform_installation_id: installationNumber,
+  });
+  try {
+    await expect(
+      saveSecurityAgentConfigWithRevision({
+        owner: owner(),
+        config: { auto_analysis_enabled: true },
+        isEnabled: true,
+        createdBy: user.id,
+        expectedRevision: null,
+        workGrant: { enroll, integration: async () => integrationId },
+      })
+    ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(enroll).not.toHaveBeenCalled();
+    expect(await readEnabled()).toBeNull();
+  } finally {
+    await db.delete(platform_integrations).where(eq(platform_integrations.id, integrationId));
+    await db
+      .delete(github_app_installations)
+      .where(eq(github_app_installations.id, installationId));
+  }
 });
 
 it('enrolls outside the transaction and retires the grant when the transaction rejects', async () => {

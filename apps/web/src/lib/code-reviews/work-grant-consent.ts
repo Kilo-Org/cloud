@@ -5,6 +5,7 @@ import {
   enrollWorkGrants,
   lockWorkGrantAuthorizer,
   lockWorkGrantIntegration,
+  previewWorkGrantAuthorizer,
   previewWorkGrantIntegration,
   reconcileWorkGrants,
   workGrantEnrollment,
@@ -13,6 +14,7 @@ import {
   type WorkGrantTarget,
 } from '@/lib/agent-config/db/unattended-work-grants';
 import type { Owner } from '@/lib/integrations/core/types';
+import { assertGitHubAutomationCanBeEnabled } from '@/lib/integrations/github/sharing-compatibility';
 import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrations';
 import { ownerCondition } from '@/lib/integrations/db/predicates';
 import { getBitbucketCodeReviewerReadiness } from '@/lib/integrations/platforms/bitbucket/workspace-access-token-repository-cache';
@@ -190,6 +192,12 @@ export function reviewWorkGrantConsent(
   if (!enroll) return undefined;
   const prepare: NonNullable<ReviewWorkGrantConsent['prepare']> = async input => {
     const preEnrolled: PreEnrolledWorkGrants = new Map();
+    const preflight = async () => {
+      await previewWorkGrantAuthorizer(db, ctx.user.id);
+      if (platform === 'github' && input.isEnabled === true) {
+        await assertGitHubAutomationCanBeEnabled(owner, db, 'code_review');
+      }
+    };
     const [existing] = await db
       .select()
       .from(agent_configs)
@@ -207,15 +215,13 @@ export function reviewWorkGrantConsent(
     let targets: WorkGrantTarget[] = [];
     if (nextEnabled) {
       try {
-        const installations = await reviewInstallations(db, owner, platform, false);
         const next = selection(
           input.config !== undefined ? input.config : existing?.config,
           platform
         );
         const before = existing?.is_enabled ? selection(existing.config, platform) : undefined;
-        if (intent === 'scope' && existing?.is_enabled && sameSelection(before ?? null, next)) {
-          targets = [];
-        } else {
+        if (!(intent === 'scope' && existing?.is_enabled && sameSelection(before ?? null, next))) {
+          const installations = await reviewInstallations(db, owner, platform, false);
           targets = desiredReviewWorkGrants({
             installations,
             platform,
@@ -231,12 +237,14 @@ export function reviewWorkGrantConsent(
       }
     }
     if (targets.length) {
+      await preflight();
       const enrolled = await enrollWorkGrants(enroll, targets);
       for (const [target, grant] of enrolled) preEnrolled.set(target, grant);
     }
     return {
       preEnrolled,
       enroll: async missing => {
+        await preflight();
         await addPreEnrolledWorkGrants(enroll, preEnrolled, missing);
       },
     };

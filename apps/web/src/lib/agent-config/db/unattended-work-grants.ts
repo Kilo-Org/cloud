@@ -28,6 +28,7 @@ import {
   WorkGrantRootRevokeSchema,
   type WorkflowGrantRequest,
 } from '@kilocode/uts-contracts';
+import { captureException } from '@sentry/nextjs';
 import {
   db,
   type DrizzleConnection,
@@ -130,15 +131,50 @@ async function publishUnusedWorkGrantRetirements(
   retirements: readonly WorkGrantRetirement[]
 ): Promise<void> {
   if (!retirements.length) return;
+  const targets = retirements.map(retirement => retirement.target);
+  let recorded = true;
   try {
     await recordWorkGrantRetirements(retirements);
   } catch (error) {
+    recorded = false;
     console.warn('Could not record unused pre-enrolled work-grant retirements', error);
+    captureException(error, {
+      tags: { operation: 'unattended-work-grants', step: 'record-unused-retirement' },
+      extra: { targets },
+    });
   }
   try {
-    await publishWorkGrantRetirements(retirements);
+    const failed = await publishWorkGrantRetirementsDetailed(retirements);
+    if (failed.length) {
+      if (!recorded) {
+        // The outbox insert failed and the revoke failed too: retry recording the failed
+        // retirements so the drain can retry them instead of losing the live grant.
+        try {
+          await recordWorkGrantRetirements(failed);
+          recorded = true;
+        } catch (error) {
+          console.warn('Could not record failed unused work-grant retirements', error);
+          captureException(error, {
+            tags: { operation: 'unattended-work-grants', step: 'record-unused-retirement' },
+            extra: { targets: failed.map(retirement => retirement.target) },
+          });
+        }
+      }
+      captureException(new Error('Could not publish unused pre-enrolled work-grant retirements'), {
+        tags: { operation: 'unattended-work-grants', step: 'publish-unused-retirement' },
+        extra: {
+          failed: failed.length,
+          recorded,
+          targets: failed.map(retirement => retirement.target),
+        },
+      });
+    }
   } catch (error) {
     console.warn('Could not publish unused pre-enrolled work-grant retirements', error);
+    captureException(error, {
+      tags: { operation: 'unattended-work-grants', step: 'publish-unused-retirement' },
+      extra: { recorded, targets },
+    });
   }
 }
 
@@ -171,7 +207,9 @@ export async function addPreEnrolledWorkGrants(
   preEnrolled: PreEnrolledWorkGrants,
   targets: readonly WorkGrantTarget[]
 ): Promise<void> {
-  const added = await enrollWorkGrants(enroll, targets);
+  const missing = targets.filter(target => !preEnrolled.has(target));
+  if (!missing.length) return;
+  const added = await enrollWorkGrants(enroll, missing);
   for (const [target, grant] of added) preEnrolled.set(target, grant);
 }
 
@@ -211,16 +249,32 @@ function unauthorized() {
   return new TRPCError({ code: 'UNAUTHORIZED', message: 'Sign in again to authorize automation.' });
 }
 
+async function readWorkGrantAuthorizer(
+  connection: DrizzleConnection,
+  userId: string,
+  lock: boolean
+): Promise<void> {
+  const query = connection
+    .select({ blockedReason: kilocode_users.blocked_reason })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, userId));
+  const [user] = lock ? await query.for('share') : await query;
+  if (!user || isGoneOrDeletingBlockedReason(user.blockedReason)) throw unauthorized();
+}
+
 export async function lockWorkGrantAuthorizer(
   tx: DrizzleTransaction,
   userId: string
 ): Promise<void> {
-  const [user] = await tx
-    .select({ blockedReason: kilocode_users.blocked_reason })
-    .from(kilocode_users)
-    .where(eq(kilocode_users.id, userId))
-    .for('share');
-  if (!user || isGoneOrDeletingBlockedReason(user.blockedReason)) throw unauthorized();
+  await readWorkGrantAuthorizer(tx, userId, true);
+}
+
+/** Unlocked preflight read used only to reject an authorizer before pre-enrolling grants. */
+export async function previewWorkGrantAuthorizer(
+  connection: DrizzleConnection,
+  userId: string
+): Promise<void> {
+  await readWorkGrantAuthorizer(connection, userId, false);
 }
 
 export function workGrantEnrollment(
@@ -416,9 +470,9 @@ export async function drainPendingWorkGrantRevocations() {
   };
 }
 
-export async function publishWorkGrantRetirements(
+async function publishWorkGrantRetirementsDetailed(
   pending: readonly WorkGrantRetirement[]
-): Promise<number> {
+): Promise<WorkGrantRetirement[]> {
   const settled = await Promise.allSettled(pending.map(grant => revokePendingWorkGrants([grant])));
   const failed = pending.filter((_, i) => settled[i].status === 'rejected');
   if (failed.length) {
@@ -433,7 +487,13 @@ export async function publishWorkGrantRetirements(
       )
       .catch(() => console.warn('Could not back off pending work-grant retirements'));
   }
-  return failed.length;
+  return failed;
+}
+
+export async function publishWorkGrantRetirements(
+  pending: readonly WorkGrantRetirement[]
+): Promise<number> {
+  return (await publishWorkGrantRetirementsDetailed(pending)).length;
 }
 
 export async function revokePendingWorkGrants(

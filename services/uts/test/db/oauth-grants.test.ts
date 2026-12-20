@@ -1327,6 +1327,15 @@ describe('code exchange', () => {
         amr: ['sso'],
       })
     ).toEqual({ outcome: 'issued', orgRole: 'member' });
+    // Legacy codes carry no selected proof; the exchange still stamps the browser session's
+    // SSO organization onto the family.
+    await owner.query(
+      `UPDATE uts.authorization_codes
+          SET selected_sso_connection = NULL, selected_sso_organization = NULL,
+              selected_sso_activation = NULL
+        WHERE code_hash = $1`,
+      [sha256(code)]
+    );
     const familyId = randomUUID();
     const exchanged = await grants.exchangeCode({
       environment,

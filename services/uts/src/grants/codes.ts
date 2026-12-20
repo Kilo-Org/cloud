@@ -215,15 +215,15 @@ export async function issueCode(
       : !requiresProof && browserSession !== undefined && sessionAuthTimeMatches
         ? personalSsoFromBrowser(browserSession, sessionSso)
         : null;
-  // An SSO browser session must carry its live approving proof: when the connection authority
-  // resolves to a non-live or non-matching answer, personalSsoFromBrowser drops the proof, so
-  // refuse here instead of issuing an SSO-asserted code without the connection it approved.
+  // An SSO browser session carrying a stored connection must also carry its live approving
+  // proof: when the connection authority resolves to a non-live or non-matching answer (or the
+  // session has no organization to name), personalSsoFromBrowser drops the proof, so refuse here
+  // instead of issuing an SSO-asserted code without the connection it approved.
   if (
     !requiresProof &&
     browserSession !== undefined &&
     browserSession.amr.includes('sso') &&
     browserSession.ssoConnectionId !== null &&
-    browserSession.ssoOrganizationId !== null &&
     proof === null
   )
     return { outcome: 'access_denied' };

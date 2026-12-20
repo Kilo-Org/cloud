@@ -763,6 +763,37 @@ describe('personal code exchange domain SSO', () => {
     );
     expect(stored.rows).toEqual([]);
   });
+
+  it('refuses to issue a personal code when the SSO session has a connection but no organization', async () => {
+    const { domain, proof } = ssoDomain();
+    const accountId = await insertAccountWithEmail(`employee@${domain}`);
+    const session = await browserSession(accountId, {
+      workosConnectionId: proof.workosConnectionId,
+      workosOrganizationId: null,
+    });
+    const codeHash = sha256(token());
+    const challenge = sha256(token()).toString('base64url');
+    const outcome = await observeGrants.issueCode({
+      environment,
+      codeHash,
+      client: { kind: 'first_party', clientId: 'kilo-cli', dpopJkt: randomBytes(32) },
+      accountId,
+      browserSessionId: session.id,
+      redirectUri: 'http://127.0.0.1:4100/callback',
+      audiences: ['gateway'],
+      scopes: ['gateway:models.read'],
+      orgId: null,
+      codeChallenge: challenge,
+      authTime: session.authTime,
+      amr: session.amr,
+    });
+    expect(outcome).toEqual({ outcome: 'access_denied' });
+    const stored = await owner.query(
+      'SELECT selected_sso_connection FROM uts.authorization_codes WHERE code_hash = $1',
+      [codeHash]
+    );
+    expect(stored.rows).toEqual([]);
+  });
 });
 
 describe('personal widget exchange domain SSO', () => {

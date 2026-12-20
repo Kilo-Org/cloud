@@ -364,6 +364,15 @@ describe('codes browser session query reuse', () => {
     ).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
   });
 
+  it('issueCode refuses an SSO browser session whose stored connection has no organization', async () => {
+    state.browserRow = browserRow({ ssoOrganizationId: null });
+
+    const result = await issueCode(fakeTx(), issueInput(), optionalAuthority(), liveSessionSso());
+
+    expect(result).toEqual({ outcome: 'access_denied' });
+    expect(state.authCodeInsert).toBeNull();
+  });
+
   const nonLiveSessionSso: Array<[string, OrgAuthority | null]> = [
     ['absent', { kind: 'absent' }],
     ['misconfigured', { kind: 'misconfigured', reason: 'connection_organization_mismatch' }],

@@ -16,7 +16,7 @@ import {
 } from '../../db/schema';
 import type { Env, UtsConfig } from '../../env';
 import { identityStoreBinding } from '../../grants/binding';
-import { endGrant, revokeThirdPartyFamilies } from '../../grants/end';
+import { revokeFirstPartyGrants, revokeThirdPartyFamilies } from '../../grants/end';
 import { FeedEntriesSchema } from '../../revocation/entries';
 import { feedPublisher } from '../../revocation/publish';
 import { feedEntriesOfTransaction, verifiedFeedEntries } from '../../revocation/store';
@@ -136,17 +136,18 @@ export async function applyBackchannelLogout(
         .where(browserPredicate)
         .returning({ id: browserSessions.id, accountId: browserSessions.accountId });
       browserSessionCount = revokedBrowsers.length;
-      const liveGrants = await tx
-        .select({ id: refreshGrants.id, accountId: refreshGrants.accountId })
-        .from(refreshGrants)
-        .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))
-        .where(and(eq(refreshGrants.status, 'active'), devicePredicate));
-      for (const grant of liveGrants) {
-        if ((await endGrant(tx, 'first_party', grant.id, 'session_ended', 'credential')) !== null) {
-          deviceGrantCount++;
-          affectedAccounts.add(grant.accountId);
-        }
-      }
+      const grantMatches = sql`EXISTS (
+        SELECT 1 FROM ${deviceSessions}
+        WHERE ${devicePredicate} AND ${deviceSessions.id} = ${refreshGrants.deviceSessionId}
+      )`;
+      const revokedGrants = await revokeFirstPartyGrants(
+        tx,
+        grantMatches,
+        'session_ended',
+        'credential'
+      );
+      deviceGrantCount += revokedGrants.filter(grant => grant.root).length;
+      for (const grant of revokedGrants) affectedAccounts.add(grant.accountId);
       const revokedDevices = await tx
         .update(deviceSessions)
         .set({ status: 'revoked', revokedAt: now, revokeReason: 'session_ended' })
@@ -170,7 +171,8 @@ export async function applyBackchannelLogout(
             provider: 'openai',
             scope: 'session',
             browserSessions: revokedBrowsers.filter(row => row.accountId === accountId).length,
-            deviceGrants: liveGrants.filter(row => row.accountId === accountId).length,
+            deviceGrants: revokedGrants.filter(row => row.accountId === accountId && row.root)
+              .length,
           },
         });
       }

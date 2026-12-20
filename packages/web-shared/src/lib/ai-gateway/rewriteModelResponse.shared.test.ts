@@ -1,9 +1,12 @@
-import { beforeEach, describe, test, expect } from '@jest/globals';
+import { beforeEach, describe, test, expect, jest } from '@jest/globals';
 import {
   forwardErrorResponse,
   rewriteErrorBodyIds,
   rewriteJsonResponse,
+  rewriteResponseMetadata,
   type RequestLogCapture,
+  type ResponseUsageContext,
+  type ResponseMetadata,
 } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
 
 function params(response: Response, mutate: (body: { value?: number }) => void) {
@@ -181,5 +184,53 @@ describe('forwardErrorResponse', () => {
       ids
     );
     expect(await forwarded.text()).toBe('[{"generationId":"gen"}]');
+  });
+});
+
+describe('rewriteResponseMetadata', () => {
+  const context = {
+    requested_model: 'openai/gpt-5',
+    provider: 'openrouter',
+    api_kind: 'chat_completions',
+    is_free: false,
+    user_byok: false,
+    pricing: null,
+  } satisfies ResponseUsageContext;
+
+  test.each([
+    ['provider_metadata', { provider_metadata: { gateway: { cost: '0.25' } } }],
+    ['providerMetadata', { providerMetadata: { gateway: { cost: '0.25' } } }],
+  ] as const)(
+    'strips the %s metadata and generationId, rewrites the model, and does not log',
+    (_name, fields) => {
+      const debug = jest.spyOn(console, 'debug').mockImplementation(() => {});
+      try {
+        const value: ResponseMetadata = {
+          model: 'upstream/model',
+          generationId: 'gen-upstream',
+          ...fields,
+        };
+
+        rewriteResponseMetadata(value, context);
+
+        expect(value).toEqual({ model: context.requested_model });
+        expect(debug).not.toHaveBeenCalled();
+      } finally {
+        debug.mockRestore();
+      }
+    }
+  );
+
+  test('keeps an exempt model while stripping provider metadata and generationId', () => {
+    const value: ResponseMetadata = {
+      model: 'upstream/model',
+      generationId: 'gen-upstream',
+      provider_metadata: { gateway: { cost: '0.25' } },
+      providerMetadata: { gateway: { cost: '0.25' } },
+    };
+
+    rewriteResponseMetadata(value, { ...context, requested_model: 'openrouter/auto' });
+
+    expect(value).toEqual({ model: 'upstream/model' });
   });
 });

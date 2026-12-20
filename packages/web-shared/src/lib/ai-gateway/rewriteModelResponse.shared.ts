@@ -173,7 +173,6 @@ export function rewriteResponseMetadata(value: ResponseMetadata, context: Respon
     value.model = context.requested_model;
   }
   if (value.provider_metadata !== undefined || value.providerMetadata !== undefined) {
-    console.debug('[rewriteModelResponse] removing upstream provider metadata');
     delete value.provider_metadata;
     delete value.providerMetadata;
   }
@@ -458,6 +457,7 @@ export function rewriteSseStream({
     capture?.setReadError(error, capturedChunks?.length ? capturedChunks.join('') : undefined);
   };
   let keepAlive: FirstByteKeepAlive | null = null;
+  let progressInterval: ReturnType<typeof setInterval> | undefined;
   const stream = new ReadableStream<string>({
     async start(streamController) {
       const reader = response.body?.getReader();
@@ -474,7 +474,7 @@ export function rewriteSseStream({
       let terminalEvent: string | undefined;
       let generationId: string | undefined;
       let eventCount = 0;
-      const progressInterval = setInterval(() => {
+      progressInterval = setInterval(() => {
         logExceptInTest('[rewriteModelResponse] stream progress', { eventCount });
       }, STREAM_PROGRESS_LOG_INTERVAL_MS);
       const writer: SseEventWriter = {
@@ -563,6 +563,7 @@ export function rewriteSseStream({
       }
     },
     cancel() {
+      clearInterval(progressInterval);
       streamObserver?.onCancel();
       keepAlive?.stop();
       settleReadError(new Error('response stream was cancelled'));

@@ -156,8 +156,12 @@ async function processGatewayMessage(event: ForwardedGatewayEvent) {
 
   const cleanedText = stripDiscordBotMention(content, event.botUserId);
 
-  // Resolve user mentions to display names
-  const resolvedText = await replaceDiscordUserMentionsWithNames(cleanedText, guildId);
+  // Resolve user mentions to display names, reusing gateway payload names
+  const resolvedText = await replaceDiscordUserMentionsWithNames(
+    cleanedText,
+    guildId,
+    message.mentions
+  );
 
   // Add processing reaction
   await addDiscordReaction(channelId, messageId, PROCESSING_EMOJI);

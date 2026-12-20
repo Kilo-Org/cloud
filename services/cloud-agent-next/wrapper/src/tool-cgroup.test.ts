@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { readFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
+  PROC_READ_CONCURRENCY,
   isKiloServerProcess,
   isTrustedKiloServerExe,
   pidStillMatches,
@@ -205,6 +207,86 @@ describe('readProcessEntries', () => {
 
   it('does no filesystem work for an empty pid list', async () => {
     expect((await readProcessEntries(join(makeTempDir(), 'missing'), [])).size).toBe(0);
+  });
+
+  it('bounds peak in-flight readFile concurrency to PROC_READ_CONCURRENCY', async () => {
+    const processes: FakeProcess[] = Array.from({ length: 48 }, (_, index) => ({
+      pid: 1000 + index,
+      ppid: 1,
+      argv: ['worker'],
+    }));
+    const procRoot = makeProcRoot(processes);
+    let inFlight = 0;
+    let peak = 0;
+    const trackedReadFile = async (path: string): Promise<string> => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      try {
+        await new Promise(resolve => setTimeout(resolve, 1));
+        return await readFile(path, 'utf8');
+      } finally {
+        inFlight -= 1;
+      }
+    };
+    const table = await readProcessEntries(
+      procRoot,
+      processes.map(process => process.pid),
+      { readFile: trackedReadFile }
+    );
+    expect(table.size).toBe(processes.length);
+    expect(peak).toBeLessThanOrEqual(PROC_READ_CONCURRENCY);
+    expect(peak).toBe(PROC_READ_CONCURRENCY);
+  });
+
+  it('honors a custom concurrency limit', async () => {
+    const processes: FakeProcess[] = Array.from({ length: 20 }, (_, index) => ({
+      pid: 2000 + index,
+      ppid: 1,
+      argv: ['worker'],
+    }));
+    const procRoot = makeProcRoot(processes);
+    let inFlight = 0;
+    let peak = 0;
+    const table = await readProcessEntries(
+      procRoot,
+      processes.map(process => process.pid),
+      {
+        concurrency: 3,
+        readFile: async path => {
+          inFlight += 1;
+          peak = Math.max(peak, inFlight);
+          try {
+            await new Promise(resolve => setTimeout(resolve, 1));
+            return await readFile(path, 'utf8');
+          } finally {
+            inFlight -= 1;
+          }
+        },
+      }
+    );
+    expect(table.size).toBe(processes.length);
+    expect(peak).toBeLessThanOrEqual(3);
+    expect(peak).toBe(3);
+  });
+
+  it('deduplicates pids and skips processes that exit mid-read', async () => {
+    const procRoot = makeProcRoot([
+      { pid: 10, ppid: 1, argv: ['live'] },
+      { pid: 11, ppid: 1, argv: ['gone'] },
+    ]);
+    const statReads = new Map<string, number>();
+    const table = await readProcessEntries(procRoot, [10, 10, 11], {
+      concurrency: 2,
+      readFile: async path => {
+        statReads.set(path, (statReads.get(path) ?? 0) + 1);
+        if (path.endsWith('/11/stat')) {
+          throw new Error('ENOENT');
+        }
+        return readFile(path, 'utf8');
+      },
+    });
+    expect([...table.keys()]).toEqual([10]);
+    expect(statReads.get(join(procRoot, '10', 'stat'))).toBe(1);
   });
 
   it('reads listening socket inodes for the requested port only', async () => {

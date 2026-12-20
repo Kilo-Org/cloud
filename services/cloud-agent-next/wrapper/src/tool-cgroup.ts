@@ -26,19 +26,37 @@ export type ProcessEntry = {
   startTime?: string;
 };
 
-async function readProcessEntry(procRoot: string, pid: number): Promise<ProcessEntry | undefined> {
+/** Maximum number of /proc entries read concurrently to bound open descriptors. */
+export const PROC_READ_CONCURRENCY = 16;
+
+export type ProcessReadOptions = {
+  concurrency?: number;
+  readFile?: (path: string) => Promise<string>;
+  readLink?: (path: string) => Promise<string>;
+};
+
+const defaultReadFile = (path: string) => readFile(path, 'utf8');
+const defaultReadLink = (path: string) => readlink(path);
+
+async function readProcessEntry(
+  procRoot: string,
+  pid: number,
+  options: ProcessReadOptions = {}
+): Promise<ProcessEntry | undefined> {
+  const read = options.readFile ?? defaultReadFile;
+  const readLink = options.readLink ?? defaultReadLink;
   try {
-    const stat = await readFile(join(procRoot, String(pid), 'stat'), 'utf8');
+    const stat = await read(join(procRoot, String(pid), 'stat'));
     // Format: `pid (comm) state ppid ...` — comm may contain spaces/parens.
     const afterComm = stat.slice(stat.lastIndexOf(')') + 2);
     const fields = afterComm.trim().split(/\s+/);
     const ppid = parseInt(fields[1], 10);
     if (isNaN(ppid)) return undefined;
     const startTime = fields[19];
-    const cmdline = await readFile(join(procRoot, String(pid), 'cmdline'), 'utf8');
+    const cmdline = await read(join(procRoot, String(pid), 'cmdline'));
     let exe: string | undefined;
     try {
-      exe = await readlink(join(procRoot, String(pid), 'exe'));
+      exe = await readLink(join(procRoot, String(pid), 'exe'));
     } catch {
       exe = undefined;
     }
@@ -57,19 +75,32 @@ async function readProcessEntry(procRoot: string, pid: number): Promise<ProcessE
 /** Reads only the requested process entries, avoiding a container-wide /proc scan. */
 export async function readProcessEntries(
   procRoot: string,
-  pids: Iterable<number>
+  pids: Iterable<number>,
+  options: ProcessReadOptions = {}
 ): Promise<Map<number, ProcessEntry>> {
   const table = new Map<number, ProcessEntry>();
   const uniquePids = [...new Set(pids)];
-  const entries = await Promise.all(uniquePids.map(pid => readProcessEntry(procRoot, pid)));
-  for (const entry of entries) {
-    if (entry) table.set(entry.pid, entry);
-  }
+  const requested = options.concurrency ?? PROC_READ_CONCURRENCY;
+  const concurrency =
+    Number.isFinite(requested) && requested >= 1 ? Math.floor(requested) : PROC_READ_CONCURRENCY;
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < uniquePids.length) {
+      const pid = uniquePids[next++];
+      const entry = await readProcessEntry(procRoot, pid, options);
+      if (entry) table.set(entry.pid, entry);
+    }
+  };
+  const workers = Math.min(concurrency, uniquePids.length);
+  await Promise.all(Array.from({ length: workers }, () => worker()));
   return table;
 }
 
 /** Async so the periodic sweep never blocks the wrapper's single event-loop thread. */
-export async function readProcessTable(procRoot: string): Promise<Map<number, ProcessEntry>> {
+export async function readProcessTable(
+  procRoot: string,
+  options: ProcessReadOptions = {}
+): Promise<Map<number, ProcessEntry>> {
   let names: string[];
   try {
     names = await readdir(procRoot);
@@ -77,7 +108,7 @@ export async function readProcessTable(procRoot: string): Promise<Map<number, Pr
     return new Map();
   }
   const pids = names.filter(name => /^\d+$/.test(name)).map(name => parseInt(name, 10));
-  return readProcessEntries(procRoot, pids);
+  return readProcessEntries(procRoot, pids, options);
 }
 
 /** Socket inodes listening on `port` in this proc root's TCP tables. */

@@ -23,3 +23,16 @@ export const CLOUD_AGENT_CONTAINER_SKUS = Object.fromEntries(
     SANDBOX_USAGE_SKUS[className],
   ])
 ) as ContainerSkus;
+
+const USAGE_SERVICE_ROOT = 'cloud-agent-next';
+
+export function usageServiceForSandboxClass(
+  sandboxClassName: keyof typeof SANDBOX_USAGE_SKUS
+): string {
+  const suffix = sandboxClassName.replace(/([a-z])([A-Z])/g, '$1-$2').toLowerCase();
+  return `${USAGE_SERVICE_ROOT}-${suffix}`;
+}
+
+export const CODE_REVIEW_CONTAINERS_BILLING_SERVICE = usageServiceForSandboxClass(
+  'SandboxContainersCodeReview'
+);

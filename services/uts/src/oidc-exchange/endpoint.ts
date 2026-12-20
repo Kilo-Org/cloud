@@ -11,7 +11,6 @@ import {
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import type { IdentityStore } from '../db/client';
-import { consumeJtiUse, consumeProof } from '../grants/refresh-queries';
 import type { JtiUse } from '../bff/client-auth';
 import type { DpopProof } from '../oauth/dpop';
 import { audiencesOfResources, resourceTargetMismatch, targetMismatch } from '../oauth/params';
@@ -20,7 +19,7 @@ import { type JwksDocument, fetchIssuerJwks } from './ssrf-jwks';
 import {
   type StoredOidcTrustPolicy,
   listActiveOidcPoliciesForBot,
-  touchOidcPolicyLastUsed,
+  touchOidcPolicyAndConsumeReplay,
 } from './store';
 import {
   type VerifiedOidcJwt,
@@ -445,10 +444,14 @@ export async function mintForTrustPolicies(params: {
     };
   }
 
-  const stillActive = await touchOidcPolicyLastUsed(store, matchedPolicy.id, {
+  const { dpopProof, assertionReplay } = params;
+  const jtiUse = assertionReplay ? await assertionReplay(matchedPayload) : undefined;
+  const replay = await touchOidcPolicyAndConsumeReplay(store, matchedPolicy.id, {
     lastUsedAt: matchedPolicy.lastUsedAt,
+    dpopProof,
+    jtiUse,
   });
-  if (!stillActive) {
+  if (!replay.active) {
     return {
       ok: false,
       status: authFailure.status,
@@ -456,9 +459,7 @@ export async function mintForTrustPolicies(params: {
       description: 'OIDC trust policy is no longer active',
     };
   }
-
-  const { dpopProof, assertionReplay } = params;
-  if (dpopProof && !(await store.drizzle(db => consumeProof(db, dpopProof)))) {
+  if (dpopProof && !replay.dpopConsumed) {
     return {
       ok: false,
       status: 400,
@@ -466,16 +467,13 @@ export async function mintForTrustPolicies(params: {
       description: 'the DPoP proof was used before',
     };
   }
-  if (assertionReplay) {
-    const jtiUse = await assertionReplay(matchedPayload);
-    if (!(await store.drizzle(db => consumeJtiUse(db, jtiUse)))) {
-      return {
-        ok: false,
-        status: 401,
-        error: 'invalid_client',
-        description: 'the client assertion jti was used before',
-      };
-    }
+  if (jtiUse && !replay.assertionConsumed) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'invalid_client',
+      description: 'the client assertion jti was used before',
+    };
   }
 
   const targetAudience = audienceOfScope(targetScope);

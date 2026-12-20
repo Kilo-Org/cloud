@@ -104,9 +104,44 @@ function policy(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function queryParts(query: unknown): { text: string; params: unknown[] } {
+  const texts: string[] = [];
+  const params: unknown[] = [];
+  const walk = (node: unknown): void => {
+    if (typeof node === 'string') {
+      params.push(node);
+      return;
+    }
+    if (typeof node === 'number' || typeof node === 'boolean' || node instanceof Uint8Array) {
+      params.push(node);
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item);
+      return;
+    }
+    if (node && typeof node === 'object') {
+      const obj = node as Record<string, unknown>;
+      if ('queryChunks' in obj) {
+        walk(obj.queryChunks);
+        return;
+      }
+      if (Array.isArray(obj.value) && obj.value.every(part => typeof part === 'string')) {
+        texts.push(obj.value.join(''));
+        return;
+      }
+      if ('value' in obj) {
+        params.push(obj.value);
+      }
+    }
+  };
+  walk(query);
+  return { text: texts.join(''), params };
+}
+
 /**
- * The identity store as the grant sees it: the trust-policy select, the `last_used_at` touch, and
- * the `dpop_proofs` insert, whose conflict on `(jkt, jti)` `proofs` stands in for.
+ * The identity store as the grant sees it: the trust-policy select and the combined CTE that
+ * checks liveness, touches `last_used_at`, and consumes replay markers in `dpop_proofs`.
  */
 function fakeStore(rows: unknown[], proofs = new Set<string>()) {
   const reads = { selects: 0 };
@@ -121,21 +156,27 @@ function fakeStore(rows: unknown[], proofs = new Set<string>()) {
             },
           }),
         }),
-        update: () => ({
-          set: () => ({ where: () => ({ returning: async () => [{ id: 'pol-idjag' }] }) }),
-        }),
-        insert: () => ({
-          values: (row: { jkt: Buffer; jti: string }) => ({
-            onConflictDoNothing: () => ({
-              returning: async () => {
-                const key = `${row.jkt.toString('base64url')}:${row.jti}`;
-                if (proofs.has(key)) return [];
-                proofs.add(key);
-                return [{ jti: row.jti }];
-              },
-            }),
-          }),
-        }),
+        execute: async (query: unknown) => {
+          const { text, params } = queryParts(query);
+          if (rows.length === 0) {
+            return { rows: [{ active: false, dpop_consumed: false, assertion_consumed: false }] };
+          }
+          let dpopConsumed = true;
+          if (text.includes('from dpop_consumed')) {
+            const jktIndex = params.findIndex(param => param instanceof Uint8Array);
+            const jkt = params[jktIndex] as Uint8Array;
+            const jti = params[jktIndex + 1] as string;
+            const key = `${base64Url(jkt)}:${jti}`;
+            if (proofs.has(key)) {
+              dpopConsumed = false;
+            } else {
+              proofs.add(key);
+            }
+          }
+          return {
+            rows: [{ active: true, dpop_consumed: dpopConsumed, assertion_consumed: true }],
+          };
+        },
       }),
   } as never;
   return { store, reads };

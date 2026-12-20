@@ -6,6 +6,7 @@ import {
   clearOidcPolicyTouchCache,
   listOidcPoliciesForOrg,
   revokeOidcTrustPolicy,
+  touchOidcPolicyAndConsumeReplay,
   touchOidcPolicyLastUsed,
 } from '../../src/oidc-exchange/store';
 import {
@@ -473,6 +474,9 @@ describe('External OIDC JWT verification (ES256)', () => {
       drizzle: async (fn: (db: unknown) => Promise<unknown>) =>
         fn({
           select: () => ({ from: () => ({ where: async () => policyRows }) }),
+          execute: async () => ({
+            rows: [{ active: true, dpop_consumed: true, assertion_consumed: true }],
+          }),
           update: () => ({
             set: () => ({
               where: () => ({ returning: async () => [{ id: 'pol-2' }] }),
@@ -629,6 +633,9 @@ describe('External OIDC JWT verification (ES256)', () => {
       drizzle: async (fn: (db: unknown) => Promise<unknown>) =>
         fn({
           select: () => ({ from: () => ({ where: async () => policyRows }) }),
+          execute: async () => ({
+            rows: [{ active: true, dpop_consumed: true, assertion_consumed: true }],
+          }),
           update: () => ({
             set: () => ({
               where: () => ({ returning: async () => [{ id: 'pol-1' }] }),
@@ -692,6 +699,9 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
     return {
       drizzle: async (fn: (db: unknown) => Promise<unknown>) =>
         fn({
+          execute: async () => ({
+            rows: [{ active: true, dpop_consumed: true, assertion_consumed: true }],
+          }),
           update: () => ({
             set: () => ({
               where: () => ({ returning: async () => [{ id: 'ok' }] }),
@@ -965,6 +975,137 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
     });
     expect(calls).toBe(1);
   });
+
+  it('batches policy liveness, touch, and replay consumption into one store.drizzle round trip', async () => {
+    clearOidcJwksCache();
+    clearOidcPolicyTouchCache();
+    const issuer = 'https://oidc-single-roundtrip.example.com';
+    const { keyPair, publicJwk } = await generateSigningKey('k1');
+    const now = Math.floor(Date.now() / 1000);
+    const token = await signJwt({
+      keyPair,
+      kid: 'k1',
+      issuer,
+      subject: 'repo:acme/app:main',
+      audience: utsIssuer,
+      now,
+    });
+    const { fetcher } = fetcherForJwks(issuer, () => [publicJwk]);
+    let drizzleCalls = 0;
+    let executeCalls = 0;
+    const store = {
+      drizzle: async (work: (db: unknown) => Promise<unknown>) => {
+        drizzleCalls++;
+        return work({
+          execute: async () => {
+            executeCalls++;
+            return {
+              rows: [{ active: true, dpop_consumed: true, assertion_consumed: true }],
+            };
+          },
+          update: () => ({
+            set: () => ({ where: () => ({ returning: async () => [{ id: 'pol-single' }] }) }),
+          }),
+          insert: () => ({
+            values: () => ({
+              onConflictDoNothing: () => ({
+                returning: async () => [{ jti: 'dpop-proof-jti-0001' }],
+              }),
+            }),
+          }),
+        });
+      },
+    } as never;
+    const result = await mintForTrustPolicies({
+      store,
+      utsIssuer,
+      token,
+      serviceAccountId: botUserId,
+      policies: [makePolicy({ id: 'pol-single', issuer })],
+      verify: { requireIat: true },
+      dpopProof: {
+        jkt: new Uint8Array(32).fill(1),
+        jti: 'dpop-proof-jti-0001',
+        iat: now,
+      },
+      assertionReplay: async () => ({
+        jkt: new Uint8Array(32).fill(2),
+        jti: 'assertion-jti-0000001',
+        expiresAt: new Date(Date.now() + 3_600_000),
+      }),
+      signInferenceToken: async () => 'minted-jwt',
+      isServiceAccountActive: async () => 'active',
+      fetchImpl: fetcher,
+    });
+
+    expect(result).toMatchObject({ ok: true, policyId: 'pol-single' });
+    expect(drizzleCalls).toBe(1);
+    expect(executeCalls).toBe(1);
+  });
+
+  it('returns authFailure when the batched policy check reports an inactive policy', async () => {
+    clearOidcJwksCache();
+    clearOidcPolicyTouchCache();
+    const issuer = 'https://oidc-inactive-batch.example.com';
+    const { keyPair, publicJwk } = await generateSigningKey('k1');
+    const now = Math.floor(Date.now() / 1000);
+    const token = await signJwt({
+      keyPair,
+      kid: 'k1',
+      issuer,
+      subject: 'repo:acme/app:main',
+      audience: utsIssuer,
+      now,
+    });
+    const { fetcher } = fetcherForJwks(issuer, () => [publicJwk]);
+    let assertionCalls = 0;
+    const store = {
+      drizzle: async (work: (db: unknown) => Promise<unknown>) =>
+        work({
+          execute: async () => ({
+            rows: [{ active: false, dpop_consumed: false, assertion_consumed: false }],
+          }),
+          insert: () => ({
+            values: () => ({
+              onConflictDoNothing: () => ({ returning: async () => [] }),
+            }),
+          }),
+        }),
+    } as never;
+    const result = await mintForTrustPolicies({
+      store,
+      utsIssuer,
+      token,
+      serviceAccountId: botUserId,
+      policies: [makePolicy({ id: 'pol-inactive-batch', issuer })],
+      verify: { requireIat: true },
+      dpopProof: {
+        jkt: new Uint8Array(32).fill(1),
+        jti: 'dpop-proof-jti-0001',
+        iat: now,
+      },
+      assertionReplay: async () => {
+        assertionCalls++;
+        return {
+          jkt: new Uint8Array(32).fill(2),
+          jti: 'assertion-jti-0000001',
+          expiresAt: new Date(Date.now() + 3_600_000),
+        };
+      },
+      authFailure: { status: 401, error: 'invalid_client' },
+      signInferenceToken: async () => 'never',
+      isServiceAccountActive: async () => 'active',
+      fetchImpl: fetcher,
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      status: 401,
+      error: 'invalid_client',
+      description: 'OIDC trust policy is no longer active',
+    });
+    expect(assertionCalls).toBe(1);
+  });
 });
 
 describe('workload OIDC exchange of an ID-JAG', () => {
@@ -1163,6 +1304,133 @@ describe('touchOidcPolicyLastUsed throttling', () => {
 
     await touchOidcPolicyLastUsed(store, 'pol-revoked-local');
     expect(calls.updates).toBe(2);
+  });
+});
+
+describe('touchOidcPolicyAndConsumeReplay CTE SQL', () => {
+  afterEach(() => clearOidcPolicyTouchCache());
+
+  function mockStore(statements: string[]) {
+    const db = drizzle.mock({
+      logger: { logQuery: (statement: string) => statements.push(statement) },
+    });
+    return {
+      drizzle: async <Result>(work: (db: UtsDb) => PromiseLike<Result>) => {
+        try {
+          const result = await work(db as unknown as UtsDb);
+          if (result && typeof result === 'object' && 'rows' in result) return result;
+          return { rows: [] } as unknown as Result;
+        } catch {
+          return { rows: [] } as unknown as Result;
+        }
+      },
+    } as unknown as IdentityStore;
+  }
+
+  it('batches liveness, throttled touch, and gated replay inserts into one CTE statement', async () => {
+    clearOidcPolicyTouchCache();
+    const statements: string[] = [];
+    const result = await touchOidcPolicyAndConsumeReplay(mockStore(statements), 'pol-cte', {
+      lastUsedAt: null,
+      dpopProof: {
+        jkt: new Uint8Array(32).fill(1),
+        jti: 'dpop-proof-jti-0001',
+        iat: 1_700_000_000,
+      },
+      jtiUse: {
+        jkt: new Uint8Array(32).fill(2),
+        jti: 'assertion-jti-0000001',
+        expiresAt: new Date('2030-01-01T00:00:00Z'),
+      },
+    });
+
+    expect(result).toEqual({ active: false, dpopConsumed: false, assertionConsumed: false });
+    expect(statements).toHaveLength(1);
+    const statement = statements[0]!;
+    expect(statement).toContain('update');
+    expect(statement).toContain('touched_policy');
+    expect(statement).toContain('and exists (select 1 from dpop_consumed)');
+    expect(statement).toContain('where exists (select 1 from policy_active)');
+    expect(statement).toContain('on conflict (jkt, jti) do nothing');
+    expect(statement).toContain('to_timestamp(');
+    expect(statement).toContain("interval '121 seconds'");
+  });
+
+  it('omits the guarded UPDATE when the policy was touched within the last hour', async () => {
+    clearOidcPolicyTouchCache();
+    const statements: string[] = [];
+    await touchOidcPolicyAndConsumeReplay(mockStore(statements), 'pol-recent', {
+      lastUsedAt: new Date().toISOString(),
+      dpopProof: {
+        jkt: new Uint8Array(32).fill(1),
+        jti: 'dpop-proof-jti-0001',
+        iat: 1_700_000_000,
+      },
+    });
+
+    expect(statements).toHaveLength(1);
+    const statement = statements[0]!;
+    expect(statement).not.toContain('update');
+    expect(statement).not.toContain('touched_policy');
+    expect(statement).toContain('policy_active');
+    expect(statement).toContain('from dpop_consumed');
+  });
+
+  it('records a due touch in the cache and invalidates it when the policy is inactive', async () => {
+    clearOidcPolicyTouchCache();
+    const calls = { updates: 0, selects: 0, executes: 0 };
+    let active = true;
+    const store = {
+      drizzle: async <Result>(work: (db: UtsDb) => PromiseLike<Result>) => {
+        const result = await work({
+          execute: async () => {
+            calls.executes++;
+            return {
+              rows: [{ active, dpop_consumed: true, assertion_consumed: true }],
+            };
+          },
+          update: () => ({
+            set: () => ({
+              where: () => ({
+                returning: async () => {
+                  calls.updates++;
+                  return [{ id: 'pol-cache' }];
+                },
+              }),
+            }),
+          }),
+          select: () => ({
+            from: () => ({
+              where: async () => {
+                calls.selects++;
+                return [{ id: 'pol-cache' }];
+              },
+            }),
+          }),
+        } as unknown as UtsDb);
+        return result;
+      },
+    } as unknown as IdentityStore;
+
+    expect(await touchOidcPolicyAndConsumeReplay(store, 'pol-cache', { lastUsedAt: null })).toEqual(
+      {
+        active: true,
+        dpopConsumed: true,
+        assertionConsumed: true,
+      }
+    );
+    expect(await touchOidcPolicyLastUsed(store, 'pol-cache')).toBe(true);
+    expect(calls.updates).toBe(0);
+    expect(calls.selects).toBe(1);
+
+    active = false;
+    expect(await touchOidcPolicyAndConsumeReplay(store, 'pol-cache')).toEqual({
+      active: false,
+      dpopConsumed: true,
+      assertionConsumed: true,
+    });
+    expect(await touchOidcPolicyLastUsed(store, 'pol-cache')).toBe(true);
+    expect(calls.updates).toBe(1);
   });
 });
 

@@ -658,6 +658,9 @@ export async function prepareSlackInstallation(
  * An organization connection holds a shared bot token and model policy, so moving
  * it to another Slack workspace is refused unless the caller passes
  * `allowWorkspaceRebind` after verifying organization-management authority.
+ *
+ * When passed a caller-owned transaction, the cached bot token is not invalidated
+ * until the caller commits, so the caller must invalidate it after commit.
  */
 export async function upsertSlackInstallation(
   input: SlackInstallationInput,
@@ -771,7 +774,9 @@ async function writeSlackInstallation(
 
         return updated;
       });
-      invalidateSlackBotTokenCache(existing.id);
+      // A caller-owned transaction has not committed yet: its caller invalidates
+      // after commit, so a concurrent read cannot cache the pre-write token.
+      if (database === db) invalidateSlackBotTokenCache(existing.id);
       return updated;
     } catch (error) {
       if (isSlackWorkspaceUniqueViolation(error)) {
@@ -805,7 +810,7 @@ async function writeSlackInstallation(
 
       return created;
     });
-    invalidateSlackBotTokenCache(created.id);
+    if (database === db) invalidateSlackBotTokenCache(created.id);
     return created;
   } catch (error) {
     if (isSlackWorkspaceUniqueViolation(error)) {

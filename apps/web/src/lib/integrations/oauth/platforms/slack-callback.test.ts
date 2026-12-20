@@ -3,6 +3,7 @@ process.env.NEXTAUTH_SECRET ||= 'test-nextauth-secret';
 const mockEnsureMemberOrganizationAccess = jest.fn();
 const mockConsumeProviderOAuthAttempt = jest.fn();
 const mockUpsertSlackInstallation = jest.fn();
+const mockInvalidateSlackBotTokenCache = jest.fn();
 const mockExchangeSlackOAuthCode = jest.fn();
 const mockCaptureException = jest.fn();
 const mockCaptureMessage = jest.fn();
@@ -56,6 +57,7 @@ jest.mock('@/lib/integrations/slack-service', () => {
     SlackWorkspaceAlreadyConnectedError,
     exchangeSlackOAuthCode: (...args: unknown[]) => mockExchangeSlackOAuthCode(...args),
     getConflictingSlackInstallation: jest.fn(async () => null),
+    invalidateSlackBotTokenCache: (...args: unknown[]) => mockInvalidateSlackBotTokenCache(...args),
     prepareSlackInstallation: jest.fn(async () => ({
       integrationId: 'integration-1',
       integrationExisted: false,
@@ -219,6 +221,18 @@ describe('handleSlackOAuthCallback organization authority', () => {
     expect(new URL(response.headers.get('location') ?? '').searchParams.get('success')).toBe(
       'installed'
     );
+    expect(mockInvalidateSlackBotTokenCache).toHaveBeenCalledWith('integration-1');
+  });
+
+  it('does not invalidate a cached token when the installation write fails', async () => {
+    mockUpsertSlackInstallation.mockRejectedValueOnce(new Error('write failed'));
+
+    const { response } = await callCallback(`user_${USER_ID}`);
+
+    expect(new URL(response.headers.get('location') ?? '').searchParams.get('error')).toBe(
+      'installation_failed'
+    );
+    expect(mockInvalidateSlackBotTokenCache).not.toHaveBeenCalled();
   });
 
   it('does not require organization authority for a personal completion', async () => {

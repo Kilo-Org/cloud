@@ -29,6 +29,7 @@ import {
   orgAuthorityIsMember,
   orgAuthorityRole,
   orgAuthorityUnavailable,
+  preparedHoldAccountMaskSql,
 } from '../subjects/selected-sso';
 import { allowsRefreshGrant } from '../third-party/store';
 
@@ -213,12 +214,7 @@ export async function readFirstPartyRefresh(
        * retryable 503 instead of the terminal refusal that would make a client delete its
        * credentials. A hold that began blocked stays terminal.
        */
-      accountHeld: sql<boolean>`(${accounts.status} = 'blocked' AND EXISTS (
-        SELECT 1 FROM uts.authority_holds AS h
-        WHERE h.subject = ${accounts.id}
-          AND h.state = 'prepared'
-          AND h.saved_status = 'active'
-      ))`,
+      accountHeld: preparedHoldAccountMaskSql(accounts.status, accounts.id),
       due: sql<boolean>`${refreshGrants.lastUsedAt} < now() - interval '1 hour'`,
     })
     .from(refreshGrants)

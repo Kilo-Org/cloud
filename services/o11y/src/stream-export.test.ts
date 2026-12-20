@@ -265,6 +265,64 @@ describe('scheduleStreamSend', () => {
     await Promise.all(promises);
   });
 
+  it('does not share pending batch promises across invocation contexts', async () => {
+    const pipeline = makeDeferredPipeline();
+    const first = collectWaitUntil();
+    const second = collectWaitUntil();
+
+    scheduleStreamSend(pipeline, 'api_metrics', { id: 'first-1' }, first.waitUntil);
+    await flushMicrotasks();
+    scheduleStreamSend(pipeline, 'api_metrics', { id: 'first-2' }, first.waitUntil);
+    await flushMicrotasks();
+    scheduleStreamSend(pipeline, 'api_metrics', { id: 'second-1' }, second.waitUntil);
+    await flushMicrotasks();
+
+    expect(pipeline.send).toHaveBeenCalledTimes(2);
+    expect(pipeline.send.mock.calls[1][0]).toEqual([{ id: 'second-1' }]);
+    expect(second.promises[0]).not.toBe(first.promises[1]);
+
+    pipeline.pending[1].resolve();
+    await Promise.all(second.promises);
+
+    pipeline.pending[0].resolve();
+    await flushMicrotasks();
+    expect(pipeline.send).toHaveBeenCalledTimes(3);
+    expect(pipeline.send.mock.calls[2][0]).toEqual([{ id: 'first-2' }]);
+    pipeline.pending[2].resolve();
+    await Promise.all(first.promises);
+  });
+
+  it('sends and settles another invocation while one invocation send stalls', async () => {
+    const pipeline = makeDeferredPipeline();
+    const first = collectWaitUntil();
+    const second = collectWaitUntil();
+
+    scheduleStreamSend(pipeline, 'api_metrics', { id: 'first-1' }, first.waitUntil);
+    await flushMicrotasks();
+    scheduleStreamSend(pipeline, 'api_metrics', { id: 'first-2' }, first.waitUntil);
+    await flushMicrotasks();
+    scheduleStreamSend(pipeline, 'api_metrics', { id: 'second-1' }, second.waitUntil);
+    await flushMicrotasks();
+
+    expect(pipeline.send).toHaveBeenCalledTimes(2);
+    expect(pipeline.send.mock.calls[1][0]).toEqual([{ id: 'second-1' }]);
+
+    pipeline.pending[1].resolve();
+    await Promise.all(second.promises);
+
+    let firstSettled = false;
+    void first.promises[0].then(() => {
+      firstSettled = true;
+    });
+    await flushMicrotasks();
+    expect(firstSettled).toBe(false);
+
+    pipeline.pending[0].resolve();
+    await flushMicrotasks();
+    pipeline.pending[2].resolve();
+    await Promise.all(first.promises);
+  });
+
   it('sheds excess records while saturated and logs once per episode', async () => {
     const pipeline = makeDeferredPipeline();
     const warnLog = vi.spyOn(console, 'warn').mockImplementation(() => {});

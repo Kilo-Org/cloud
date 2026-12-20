@@ -53,8 +53,7 @@ internal object HomeWidgetStore {
       decodeBase64 = { Base64.decode(it, Base64.NO_WRAP) },
     ) ?: return null
     val parsed = JSONObject(opened.plaintext)
-    if (opened.migratedFromLegacy) {
-      store.edit().putString(name, protect(parsed)).apply()
+    if (opened.migratedFromLegacy && store.edit().putString(name, protect(parsed)).commit()) {
       val hasOtherLegacy = listOf("protectedContext", "protectedRevocations").any { keyName ->
         keyName != name && store.getString(keyName, null)?.startsWith(HomeWidgetEnvelope.V2_PREFIX) == false
       }

@@ -103,12 +103,13 @@ export const organizationServiceAccountsRouter = createTRPCRouter({
         status: z.enum(['active', 'suspended']),
       })
     )
-    .mutation(async ({ input }) => {
+    .mutation(async ({ ctx, input }) => {
       try {
         return await setOrganizationServiceAccountStatus({
           organizationId: input.organizationId,
           serviceAccountId: input.serviceAccountId,
           status: input.status,
+          actorUserId: ctx.user.id,
         });
       } catch (err) {
         mapServiceAccountError(err);
@@ -121,11 +122,12 @@ export const organizationServiceAccountsRouter = createTRPCRouter({
         serviceAccountId: z.uuid(),
       })
     )
-    .mutation(async ({ input }) => {
+    .mutation(async ({ ctx, input }) => {
       try {
         return await deleteOrganizationServiceAccount({
           organizationId: input.organizationId,
           serviceAccountId: input.serviceAccountId,
+          actorUserId: ctx.user.id,
         });
       } catch (err) {
         mapServiceAccountError(err);

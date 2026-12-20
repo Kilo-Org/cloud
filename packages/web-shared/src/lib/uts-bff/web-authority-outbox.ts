@@ -58,6 +58,7 @@ const directLifecycleRevokeBotSubject = sql`(
   u.is_bot AND starts_with(u.id, 'bot-internal-')
     AND starts_with(coalesce(u.blocked_reason, ''), ${RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX})
 ) OR ${provisionedInternalBotSubject}`;
+const directLifecycleServiceAccountSubject = sql`(u.is_bot AND starts_with(u.id, 'bot-sa-'))`;
 
 /**
  * The sender generation shared by the heartbeat renewal, the outbox enqueue and
@@ -671,6 +672,7 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
       SELECT subject, count(*) AS size, bool_or(terminal) AS terminal,
         bool_or(invalidates) AS invalidates,
         bool_and(kind = 'revoke') AS lifecycle_revoke_allowed,
+        bool_and(kind IN ('revoke', 'unblock')) AS lifecycle_service_account_allowed,
         -- A batch that unblocks reserves one further version for the mirror snapshot the copy
         -- mark below queues: the snapshot carries versions.source_version, so the explicit
         -- unblock subject operation always lands strictly before the blocked-to-active
@@ -685,7 +687,8 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
         floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint,
         coalesce(floor(extract(epoch FROM u.updated_at) * 1000)::bigint, 0)
       ) AS source_version, (${copySubject}) AS copy_subject,
-        ((${directLifecycleRevokeBotSubject}) AND batch.lifecycle_revoke_allowed
+        ((${directLifecycleServiceAccountSubject}) AND batch.lifecycle_service_account_allowed
+          OR (${directLifecycleRevokeBotSubject}) AND batch.lifecycle_revoke_allowed
           OR batch.terminal AND (
             EXISTS (
               SELECT 1 FROM ${uts_web_authority_versions} v
@@ -699,7 +702,8 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
       LEFT JOIN mailbox ON mailbox.subject = batch.subject
       LEFT JOIN ${kilocode_users} AS u ON u.id = batch.subject
       WHERE (${copySubject})
-        OR ((${directLifecycleRevokeBotSubject}) AND batch.lifecycle_revoke_allowed
+        OR ((${directLifecycleServiceAccountSubject}) AND batch.lifecycle_service_account_allowed
+          OR (${directLifecycleRevokeBotSubject}) AND batch.lifecycle_revoke_allowed
           OR batch.terminal AND (
             EXISTS (
               SELECT 1 FROM ${uts_web_authority_versions} v

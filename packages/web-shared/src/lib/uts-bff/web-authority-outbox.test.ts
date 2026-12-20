@@ -13,6 +13,7 @@ import {
   uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
+import { ensurableInternalBotAccount } from '@kilocode/uts-contracts';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
 
@@ -549,5 +550,65 @@ describe('enqueueUserAuthorities against PostgreSQL', () => {
         ]);
       })
     ).rejects.toThrow('Enrolled authority mutation has no prepared hold');
+  });
+
+  it('admits bot-sa service accounts for revoke and unblock but keeps internal bots revoke-only', async () => {
+    const botSa = `bot-sa-${crypto.randomUUID()}`;
+    const internalBot = ensurableInternalBotAccount('bouncer-watch').userId;
+
+    await inRolledBackTransaction(async tx => {
+      await tx
+        .insert(kilocode_users)
+        .values([
+          defineTestUserInsert({ id: botSa, is_bot: true, updated_at: futureUpdatedAt }),
+          defineTestUserInsert({ id: internalBot, is_bot: true, updated_at: futureUpdatedAt }),
+        ]);
+
+      await enqueueUserAuthorities(tx, [
+        {
+          subject: botSa,
+          kind: 'revoke',
+          body: { actor: 'system:test', reason: 'access_block' },
+        },
+        {
+          subject: botSa,
+          kind: 'unblock',
+          body: { actor: 'system:test', reason: 'access_unblock' },
+        },
+      ]);
+      await enqueueUserAuthorities(tx, [
+        {
+          subject: internalBot,
+          kind: 'revoke',
+          body: { actor: 'system:test', reason: 'access_block' },
+        },
+      ]);
+      await enqueueUserAuthorities(tx, [
+        {
+          subject: internalBot,
+          kind: 'unblock',
+          body: { actor: 'system:test', reason: 'access_unblock' },
+        },
+      ]);
+
+      const rows = await tx
+        .select({ subject: uts_web_authority_outbox.subject, kind: uts_web_authority_outbox.kind })
+        .from(uts_web_authority_outbox)
+        .where(
+          and(
+            eq(uts_web_authority_outbox.stream, 'user'),
+            inArray(uts_web_authority_outbox.subject, [botSa, internalBot])
+          )
+        );
+      expect(
+        rows
+          .filter(row => row.subject === botSa)
+          .map(row => row.kind)
+          .sort()
+      ).toEqual(['revoke', 'unblock']);
+      expect(rows.filter(row => row.subject === internalBot).map(row => row.kind)).toEqual([
+        'revoke',
+      ]);
+    });
   });
 });

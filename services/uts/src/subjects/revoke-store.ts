@@ -1,4 +1,8 @@
-import { reasonAllowed, UTS_BOT_KEY_FLAGGED_GRACE_HOURS } from '@kilocode/uts-contracts';
+import {
+  isServiceAccountUserId,
+  reasonAllowed,
+  UTS_BOT_KEY_FLAGGED_GRACE_HOURS,
+} from '@kilocode/uts-contracts';
 import { and, eq, gt, inArray, isNull, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { writeAuditEvent, writeAuditEvents } from '../audit/write';
 import {
@@ -554,6 +558,74 @@ export function blockInFeed(tx: UtsDb, subject: string, keepMinutes: number) {
   `);
 }
 
+/**
+ * Managed organization service accounts have no `uts.accounts` row: their delegated third-party
+ * families and consents are keyed by `service_account_id`. Revoking or unblocking one still
+ * publishes the subject feed entries and records an operation receipt.
+ */
+export async function applyServiceAccountSubjectLifecycle(
+  tx: UtsDb,
+  input: OperationInput,
+  operationId: string,
+  feedMode: FeedMode = 'credential'
+): Promise<OperationRow> {
+  const { operation, subject, sourceVersion } = input;
+  const dbOperation = operationNames[operation];
+  const r = revocations;
+  if (operation === 'revoke') {
+    const familyFeedIds: string[] = [];
+    const thirdPartyFamilies = (
+      await revokeThirdPartyFamilies(
+        tx,
+        eq(thirdPartyGrantFamilies.serviceAccountId, subject),
+        'account_blocked',
+        feedMode,
+        familyFeedIds
+      )
+    ).length;
+    const consent = thirdPartyConsents;
+    const activeConsents = and(eq(consent.serviceAccountId, subject), eq(consent.status, 'active'));
+    const consents = (
+      await tx.update(consent).set({ status: 'revoked', revokedAt: now }).where(activeConsents)
+    ).rowCount;
+    if (familyFeedIds.length !== 0)
+      await tx.execute(sql`
+        INSERT INTO ${r} (kind, subject_id, feed_expires_at)
+        SELECT 'third_party_family'::uts.revocation_kind, id, ${grantFeedExpiry}
+        FROM unnest(${sql.param(familyFeedIds)}::text[]) AS ids(id)
+        ON CONFLICT (kind, subject_id) DO NOTHING
+      `);
+    await tx.execute(sql`
+      INSERT INTO ${r} (kind, subject_id, revoked_before, feed_expires_at)
+      VALUES ('subject', ${subject}, clock_timestamp(), now() + interval '70 minutes')
+      ON CONFLICT (kind, subject_id) DO UPDATE SET
+        revoked_before = CASE WHEN ${r.revokedAt} = now() THEN ${r.revokedBefore}
+          ELSE greatest(${r.revokedBefore}, excluded.revoked_before) END,
+        revoked_at = now(),
+        feed_expires_at = greatest(${r.feedExpiresAt}, excluded.feed_expires_at)
+    `);
+    await blockInFeed(tx, subject, 70);
+    const feedEntries = await feedEntriesOfTransaction(tx);
+    await audit(tx, input, 'subject.revoked', 3001, 99, { thirdPartyFamilies, consents });
+    await recordOperation(tx, operationId, dbOperation, subject, sourceVersion, feedEntries);
+    return { outcome: 'applied', feedEntries };
+  }
+  await tx.execute(sql`
+    INSERT INTO ${r} (kind, subject_id, feed_expires_at)
+    VALUES ('unblocked_account', ${subject}, now() + interval '20 minutes')
+    ON CONFLICT (kind, subject_id) DO UPDATE SET
+      revoked_at = now(), feed_expires_at = excluded.feed_expires_at
+  `);
+  await tx
+    .update(r)
+    .set({ feedExpiresAt: sql`now() + interval '10 minutes'` })
+    .where(and(eq(r.kind, 'blocked_account'), eq(r.subjectId, subject), gt(r.feedExpiresAt, now)));
+  const feedEntries = await feedEntriesOfTransaction(tx);
+  await audit(tx, input, 'subject.unblocked', 3001, 99, {});
+  await recordOperation(tx, operationId, dbOperation, subject, sourceVersion, feedEntries);
+  return { outcome: 'applied', feedEntries };
+}
+
 async function applyUnheld(
   tx: UtsDb,
   input: OperationInput,
@@ -599,6 +671,13 @@ async function applyUnheld(
     VALUES (${subject}, ${dbOperation}, ${reason}, ${version}, ${operationId})
   `;
   if (!account) {
+    if (
+      isServiceAccountUserId(subject) &&
+      ((operation === 'revoke' && reason === 'access_block') ||
+        (operation === 'unblock' && reason === 'access_unblock'))
+    ) {
+      return applyServiceAccountSubjectLifecycle(tx, input, operationId, feedMode);
+    }
     const [deleted] = await tx
       .select({ subject: tombstones.subject })
       .from(tombstones)

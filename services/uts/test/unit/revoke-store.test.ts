@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { writeAuditEvent, writeAuditEvents } from '../../src/audit/write';
 import type { UtsDb } from '../../src/db/client';
 import {
+  applyServiceAccountSubjectLifecycle,
   botKeyStopsAt,
   flagBotKeys,
   revokeEverything,
@@ -665,6 +666,211 @@ describe('revokeEverything', () => {
     expect(conservativeBatch?.text).toContain("'grant'");
     expect(conservativeBatch?.text).toContain("'third_party_family'");
     expect(conservativeBatch?.text).toContain("'pat'");
+  });
+});
+
+describe('applyServiceAccountSubjectLifecycle', () => {
+  const subject = 'bot-sa-22222222-2222-4222-8222-222222222222';
+
+  function serviceAccountTx() {
+    const queries: Compiled[] = [];
+    const filters: Array<{ kind: 'select' | 'update'; table: string; compiled: Compiled }> = [];
+    const compile = (query: SQL | undefined): Compiled => {
+      if (!query) return { text: '', params: [] };
+      const compiled = dialect.sqlToQuery(query);
+      return { text: compiled.sql, params: compiled.params };
+    };
+    const execute = async (query: SQL) => {
+      const compiled = dialect.sqlToQuery(query);
+      queries.push({ text: compiled.sql, params: compiled.params });
+      if (
+        /select\s+"uts"\."third_party_grant_families"\."id"::text\s+as\s+id/i.test(compiled.sql) &&
+        /=\s*any/i.test(compiled.sql)
+      ) {
+        return { rows: [{ id: 'family-1' }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    };
+    const update = (table: unknown) => {
+      const name = tableName(table);
+      let whereClause: SQL | undefined;
+      let hasReturning = false;
+      const builder = {
+        set() {
+          return builder;
+        },
+        where(clause?: SQL) {
+          whereClause = clause;
+          return builder;
+        },
+        returning() {
+          hasReturning = true;
+          return builder;
+        },
+        then<Result = unknown>(
+          onFulfilled?: (value: unknown) => Result,
+          onRejected?: (reason: unknown) => unknown
+        ) {
+          const compiled = compile(whereClause);
+          filters.push({ kind: 'update', table: name, compiled });
+          queries.push(compiled);
+          let value: unknown = { rowCount: 1 };
+          if (name === 'third_party_grant_families' && hasReturning)
+            value = [{ id: 'family-1', accountId: 'account-1', amr: ['pwd'] }];
+          return Promise.resolve(value).then(onFulfilled, onRejected);
+        },
+      };
+      return builder;
+    };
+    const select = () => {
+      let from = '';
+      let whereClause: SQL | undefined;
+      const builder = {
+        from(table: unknown) {
+          from = tableName(table);
+          return builder;
+        },
+        where(clause?: SQL) {
+          whereClause = clause;
+          return builder;
+        },
+        orderBy() {
+          return builder;
+        },
+        for() {
+          return builder;
+        },
+        then<Result = unknown>(
+          onFulfilled?: (rows: Row[]) => Result,
+          onRejected?: (reason: unknown) => unknown
+        ) {
+          const compiled = compile(whereClause);
+          filters.push({ kind: 'select', table: from, compiled });
+          queries.push(compiled);
+          const rows: Row[] = from === 'third_party_grant_families' ? [{ id: 'family-1' }] : [];
+          return Promise.resolve(rows).then(onFulfilled, onRejected);
+        },
+      };
+      return builder;
+    };
+    return {
+      tx: { execute, update, select } as unknown as UtsDb,
+      queries,
+      filters,
+    };
+  }
+
+  const operation = (
+    op: 'revoke' | 'unblock',
+    operationId: string,
+    reason: 'access_block' | 'access_unblock'
+  ) => ({
+    environment: 'development' as const,
+    workload: 'web',
+    operation: op,
+    operationId,
+    subject,
+    reason,
+    actor: 'user:staff-1',
+    sourceVersion: 5,
+  });
+
+  it('revokes delegated families and consents, publishes the feed entries, and records receipt + audit', async () => {
+    const { tx, queries, filters } = serviceAccountTx();
+
+    const result = await applyServiceAccountSubjectLifecycle(
+      tx,
+      operation('revoke', 'op-revoke', 'access_block'),
+      'op-revoke'
+    );
+
+    expect(result).toEqual({ outcome: 'applied', feedEntries: [] });
+    expect(
+      filters.some(
+        filter => filter.kind === 'update' && filter.table === 'third_party_grant_families'
+      )
+    ).toBe(true);
+    expect(
+      filters.some(
+        filter =>
+          filter.kind === 'update' &&
+          filter.table === 'third_party_consents' &&
+          /"service_account_id" = \$1/i.test(filter.compiled.text) &&
+          filter.compiled.params.includes(subject)
+      )
+    ).toBe(true);
+    const revocationsInserts = queries.filter(query =>
+      /insert\s+into\s+"uts"\."revocations"/i.test(query.text)
+    );
+    expect(
+      revocationsInserts.some(
+        query =>
+          /third_party_family/i.test(query.text) &&
+          query.params.some(value => Array.isArray(value) && value.includes('family-1'))
+      )
+    ).toBe(true);
+    expect(
+      revocationsInserts.some(
+        query =>
+          /values\s*\(\s*'subject'/i.test(query.text) &&
+          /clock_timestamp\(\)/i.test(query.text) &&
+          query.params.includes(subject)
+      )
+    ).toBe(true);
+    expect(
+      revocationsInserts.some(
+        query => /'blocked_account'/i.test(query.text) && query.params.includes(subject)
+      )
+    ).toBe(true);
+    const audits = queries.filter(query =>
+      /insert\s+into\s+"uts"\."audit_events"/i.test(query.text)
+    );
+    expect(audits).toHaveLength(1);
+    expect(JSON.stringify(audits[0]?.params)).toContain('ai.kilo.uts.subject.revoked');
+    const receipts = queries.filter(query =>
+      /insert\s+into\s+"uts"\."subject_operations"/i.test(query.text)
+    );
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]?.params).toEqual(expect.arrayContaining(['op-revoke', subject]));
+  });
+
+  it('unblocks the subject, shortens an active block feed entry, and records receipt + audit', async () => {
+    const { tx, queries, filters } = serviceAccountTx();
+
+    const result = await applyServiceAccountSubjectLifecycle(
+      tx,
+      operation('unblock', 'op-unblock', 'access_unblock'),
+      'op-unblock'
+    );
+
+    expect(result).toEqual({ outcome: 'applied', feedEntries: [] });
+    expect(
+      queries.some(
+        query =>
+          /insert\s+into\s+"uts"\."revocations"/i.test(query.text) &&
+          /'unblocked_account'/i.test(query.text) &&
+          query.params.includes(subject)
+      )
+    ).toBe(true);
+    expect(
+      filters.some(
+        filter =>
+          filter.kind === 'update' &&
+          filter.table === 'revocations' &&
+          filter.compiled.params.includes('blocked_account') &&
+          filter.compiled.params.includes(subject)
+      )
+    ).toBe(true);
+    const audits = queries.filter(query =>
+      /insert\s+into\s+"uts"\."audit_events"/i.test(query.text)
+    );
+    expect(audits).toHaveLength(1);
+    expect(JSON.stringify(audits[0]?.params)).toContain('ai.kilo.uts.subject.unblocked');
+    const receipts = queries.filter(query =>
+      /insert\s+into\s+"uts"\."subject_operations"/i.test(query.text)
+    );
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]?.params).toEqual(expect.arrayContaining(['op-unblock', subject]));
   });
 });
 

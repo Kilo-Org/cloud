@@ -1,16 +1,38 @@
-import { kilocode_users } from '@kilocode/db/schema';
+import '@/tests/setup/mock-device-session-realtime';
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import {
+  kilocode_users,
+  organization_memberships,
+  organization_service_accounts,
+  uts_web_authority_outbox,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
+import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import {
   createOrganizationServiceAccount,
+  deleteOrganizationServiceAccount,
   isServiceAccountUserId,
+  SERVICE_ACCOUNT_DELETED_REASON,
   SERVICE_ACCOUNT_EMAIL_DOMAIN,
   SERVICE_ACCOUNT_USER_ID_PREFIX,
   serviceAccountEmail,
   serviceAccountUserId,
+  setOrganizationServiceAccountStatus,
 } from './service-account-service';
+
+jest.mock('@vercel/functions', () => ({
+  ...jest.requireActual<object>('@vercel/functions'),
+  waitUntil: jest.fn(),
+}));
+
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-drain', () => ({
+  pushCommittedWebAuthority: jest.fn(async () => {}),
+}));
+
+const scheduleClose = jest.mocked(scheduleDeviceSessionRealtimeClose);
 
 it('creates a service account with both email fields populated before backfill', async () => {
   const owner = await insertTestUser();
@@ -50,5 +72,190 @@ describe('service-account-service identity helpers', () => {
       false
     );
     expect(isServiceAccountUserId('oauth/google-12345')).toBe(false);
+  });
+});
+
+describe('organization service account lifecycle authority', () => {
+  beforeEach(() => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      UTS_BROWSER_SESSIONS: 'on',
+      VERCEL: undefined,
+      VERCEL_ENV: 'development',
+      VERCEL_TARGET_ENV: 'development',
+      UTS_WEB_AUTHORITY_HOLD: undefined,
+    });
+    scheduleClose.mockClear();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  async function createAccount(orgName: string) {
+    const owner = await insertTestUser();
+    const org = await createTestOrganization(orgName, owner.id, 0);
+    const account = await createOrganizationServiceAccount({
+      organizationId: org.id,
+      name: `${orgName} account`,
+      createdByUserId: owner.id,
+    });
+    return { owner, org, account };
+  }
+
+  it('suspends and reactivates a service account with revoke and unblock authority events', async () => {
+    const { owner, org, account } = await createAccount('Service account suspend');
+
+    const suspended = await setOrganizationServiceAccountStatus({
+      organizationId: org.id,
+      serviceAccountId: account.id,
+      status: 'suspended',
+      actorUserId: owner.id,
+    });
+    expect(suspended.status).toBe('suspended');
+
+    const afterSuspend = await db
+      .select({ kind: uts_web_authority_outbox.kind, body: uts_web_authority_outbox.body })
+      .from(uts_web_authority_outbox)
+      .where(eq(uts_web_authority_outbox.subject, account.kilo_user_id))
+      .orderBy(uts_web_authority_outbox.source_version);
+    expect(afterSuspend).toEqual([
+      {
+        kind: 'revoke',
+        body: { actor: `user:${owner.id}`, reason: 'access_block' },
+      },
+    ]);
+    expect(scheduleClose).toHaveBeenCalledWith({ kiloUserId: account.kilo_user_id });
+
+    const [suspendedUser] = await db
+      .select({ blocked_at: kilocode_users.blocked_at })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, account.kilo_user_id));
+    expect(suspendedUser?.blocked_at).toBeNull();
+
+    const reactivated = await setOrganizationServiceAccountStatus({
+      organizationId: org.id,
+      serviceAccountId: account.id,
+      status: 'active',
+      actorUserId: owner.id,
+    });
+    expect(reactivated.status).toBe('active');
+
+    const afterReactivate = await db
+      .select({ kind: uts_web_authority_outbox.kind, body: uts_web_authority_outbox.body })
+      .from(uts_web_authority_outbox)
+      .where(eq(uts_web_authority_outbox.subject, account.kilo_user_id))
+      .orderBy(uts_web_authority_outbox.source_version);
+    expect(afterReactivate).toEqual([
+      {
+        kind: 'revoke',
+        body: { actor: `user:${owner.id}`, reason: 'access_block' },
+      },
+      {
+        kind: 'unblock',
+        body: { actor: `user:${owner.id}`, reason: 'access_unblock' },
+      },
+    ]);
+  });
+
+  it('does not enqueue an unblock when reactivating a platform-blocked service account', async () => {
+    const { owner, org, account } = await createAccount('Service account blocked reactivate');
+
+    await setOrganizationServiceAccountStatus({
+      organizationId: org.id,
+      serviceAccountId: account.id,
+      status: 'suspended',
+      actorUserId: owner.id,
+    });
+
+    await db
+      .update(kilocode_users)
+      .set({ blocked_at: new Date() })
+      .where(eq(kilocode_users.id, account.kilo_user_id));
+
+    const reactivated = await setOrganizationServiceAccountStatus({
+      organizationId: org.id,
+      serviceAccountId: account.id,
+      status: 'active',
+      actorUserId: owner.id,
+    });
+    expect(reactivated.status).toBe('active');
+
+    const outbox = await db
+      .select({ kind: uts_web_authority_outbox.kind, body: uts_web_authority_outbox.body })
+      .from(uts_web_authority_outbox)
+      .where(eq(uts_web_authority_outbox.subject, account.kilo_user_id))
+      .orderBy(uts_web_authority_outbox.source_version);
+    expect(outbox).toEqual([
+      {
+        kind: 'revoke',
+        body: { actor: `user:${owner.id}`, reason: 'access_block' },
+      },
+    ]);
+  });
+
+  it('deletes a service account with peppers rotated, memberships removed, and a revoke event', async () => {
+    const { owner, org, account } = await createAccount('Service account delete');
+    const [before] = await db
+      .select({
+        api_token_pepper: kilocode_users.api_token_pepper,
+        web_session_pepper: kilocode_users.web_session_pepper,
+      })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, account.kilo_user_id));
+
+    await deleteOrganizationServiceAccount({
+      organizationId: org.id,
+      serviceAccountId: account.id,
+      actorUserId: owner.id,
+    });
+
+    const [after] = await db
+      .select({
+        api_token_pepper: kilocode_users.api_token_pepper,
+        web_session_pepper: kilocode_users.web_session_pepper,
+        blocked_at: kilocode_users.blocked_at,
+        blocked_reason: kilocode_users.blocked_reason,
+      })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, account.kilo_user_id));
+    expect(after?.api_token_pepper).not.toBe(before?.api_token_pepper);
+    expect(after?.web_session_pepper).toEqual(expect.any(String));
+    expect(after?.web_session_pepper).not.toBe(before?.web_session_pepper);
+    expect(after?.blocked_at).not.toBeNull();
+    expect(after?.blocked_reason).toBe(SERVICE_ACCOUNT_DELETED_REASON);
+
+    const memberships = await db
+      .select()
+      .from(organization_memberships)
+      .where(
+        and(
+          eq(organization_memberships.organization_id, org.id),
+          eq(organization_memberships.kilo_user_id, account.kilo_user_id)
+        )
+      );
+    expect(memberships).toHaveLength(0);
+
+    const [serviceAccount] = await db
+      .select({
+        deleted_at: organization_service_accounts.deleted_at,
+        status: organization_service_accounts.status,
+      })
+      .from(organization_service_accounts)
+      .where(eq(organization_service_accounts.id, account.id));
+    expect(serviceAccount?.deleted_at).not.toBeNull();
+    expect(serviceAccount?.status).toBe('suspended');
+
+    const outbox = await db
+      .select({ kind: uts_web_authority_outbox.kind, body: uts_web_authority_outbox.body })
+      .from(uts_web_authority_outbox)
+      .where(eq(uts_web_authority_outbox.subject, account.kilo_user_id));
+    expect(outbox).toEqual([
+      {
+        kind: 'revoke',
+        body: { actor: `user:${owner.id}`, reason: 'access_block' },
+      },
+    ]);
+    expect(scheduleClose).toHaveBeenCalledWith({ kiloUserId: account.kilo_user_id });
   });
 });

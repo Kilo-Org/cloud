@@ -26,6 +26,16 @@ import {
   serviceAccountUserId,
 } from '@kilocode/uts-contracts';
 import { updateOrganizationUserLimit } from '@kilocode/web-shared/lib/organizations/organization-usage';
+import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
+import {
+  enqueueUserAuthority,
+  revokeInternalReadProxyForSubjects,
+  userAuthorityActor,
+  webAuthorityEnabled,
+  withWebAuthorityWriter,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
+import { revokeUserSessions } from '@/lib/user/session-revocation';
 import { and, count, desc, eq, isNull, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
@@ -340,8 +350,11 @@ export async function setOrganizationServiceAccountStatus(input: {
   organizationId: string;
   serviceAccountId: string;
   status: OrganizationServiceAccountStatus;
+  actorUserId?: string | null;
 }): Promise<OrganizationServiceAccount> {
-  return db.transaction(async tx => {
+  let revokedDeviceSessionIds: string[] = [];
+  let suspended = false;
+  const result = await withWebAuthorityWriter(async tx => {
     const [existing] = await tx
       .select()
       .from(organization_service_accounts)
@@ -368,17 +381,63 @@ export async function setOrganizationServiceAccountStatus(input: {
       )
       .returning();
 
+    if (input.status === 'suspended' && existing.status !== 'suspended') {
+      suspended = true;
+      revokedDeviceSessionIds = await revokeUserSessions(tx, existing.kilo_user_id, {
+        stepUp: 'blocked',
+        deviceSession: 'user_blocked',
+      });
+      if (webAuthorityEnabled()) {
+        await enqueueUserAuthority(tx, existing.kilo_user_id, {
+          kind: 'revoke',
+          body: {
+            actor: userAuthorityActor(input.actorUserId, 'access-block'),
+            reason: 'access_block',
+          },
+        });
+      } else {
+        await revokeInternalReadProxyForSubjects(tx, [existing.kilo_user_id], 'account_blocked');
+      }
+    } else if (
+      input.status === 'active' &&
+      existing.status === 'suspended' &&
+      webAuthorityEnabled()
+    ) {
+      const [user] = await tx
+        .select({ blocked_at: kilocode_users.blocked_at })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, existing.kilo_user_id))
+        .limit(1);
+      if (!user?.blocked_at) {
+        await enqueueUserAuthority(tx, existing.kilo_user_id, {
+          kind: 'unblock',
+          body: {
+            actor: userAuthorityActor(input.actorUserId, 'access-unblock'),
+            reason: 'access_unblock',
+          },
+        });
+      }
+    }
+
     // Keep organization suspension solely on `organization_service_accounts.status` so it stays
     // completely independent of staff/platform abuse blocks on `kilocode_users.blocked_at`.
     return updated ?? existing;
   });
+
+  if (suspended) {
+    for (const sessionId of revokedDeviceSessionIds) invalidateDeviceSession(sessionId);
+    await scheduleDeviceSessionRealtimeClose({ kiloUserId: result.kilo_user_id });
+  }
+  return result;
 }
 
 export async function deleteOrganizationServiceAccount(input: {
   organizationId: string;
   serviceAccountId: string;
+  actorUserId?: string | null;
 }): Promise<{ kiloUserId: string }> {
-  return db.transaction(async tx => {
+  let revokedDeviceSessionIds: string[] = [];
+  const result = await withWebAuthorityWriter(async tx => {
     const [existing] = await tx
       .select()
       .from(organization_service_accounts)
@@ -402,7 +461,10 @@ export async function deleteOrganizationServiceAccount(input: {
 
     await tx
       .update(kilocode_users)
-      .set({ api_token_pepper: randomBytes(32).toString('hex') })
+      .set({
+        api_token_pepper: randomBytes(32).toString('hex'),
+        web_session_pepper: randomBytes(32).toString('hex'),
+      })
       .where(eq(kilocode_users.id, existing.kilo_user_id));
 
     await tx
@@ -422,6 +484,26 @@ export async function deleteOrganizationServiceAccount(input: {
         )
       );
 
+    revokedDeviceSessionIds = await revokeUserSessions(tx, existing.kilo_user_id, {
+      stepUp: 'blocked',
+      deviceSession: 'user_blocked',
+    });
+    if (webAuthorityEnabled()) {
+      await enqueueUserAuthority(tx, existing.kilo_user_id, {
+        kind: 'revoke',
+        body: {
+          actor: userAuthorityActor(input.actorUserId, 'access-block'),
+          reason: 'access_block',
+        },
+      });
+    } else {
+      await revokeInternalReadProxyForSubjects(tx, [existing.kilo_user_id], 'account_blocked');
+    }
+
     return { kiloUserId: existing.kilo_user_id };
   });
+
+  for (const sessionId of revokedDeviceSessionIds) invalidateDeviceSession(sessionId);
+  await scheduleDeviceSessionRealtimeClose({ kiloUserId: result.kiloUserId });
+  return result;
 }

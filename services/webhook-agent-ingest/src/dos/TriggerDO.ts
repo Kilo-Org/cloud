@@ -1,5 +1,6 @@
 import {
   webhookBodySchema,
+  invalidateWebhookBodySchemaCache,
   parseStoredWebhookBodySchema,
   validateWebhookBody,
   type WebhookBodySchema,
@@ -408,6 +409,7 @@ export class TriggerDO extends DurableObject<Env> {
         set: updateValues,
       })
       .run();
+    invalidateWebhookBodySchemaCache();
 
     if (config.activationMode === 'scheduled' && config.cronExpression) {
       await this.scheduleNextAlarm(config);
@@ -606,6 +608,7 @@ export class TriggerDO extends DurableObject<Env> {
       })
       .where(eq(triggerConfigTable.trigger_id, updatedConfig.triggerId))
       .run();
+    invalidateWebhookBodySchemaCache();
 
     if (updatedConfig.activationMode === 'scheduled') {
       if (!updatedConfig.isActive) {
@@ -1460,6 +1463,7 @@ export class TriggerDO extends DurableObject<Env> {
       await this.ctx.storage.deleteAlarm();
       await this.ctx.storage.deleteAll();
     });
+    invalidateWebhookBodySchemaCache();
 
     logger.info('Trigger deleted');
 

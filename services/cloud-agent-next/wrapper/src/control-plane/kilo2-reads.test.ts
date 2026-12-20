@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { KILO_ACTIVITY_MESSAGE_LIMIT } from '../kilo-api.js';
-import type { Kilo2Api } from './kilo2-api.js';
+import { Kilo2HttpError, type Kilo2Api } from './kilo2-api.js';
 import { createKilo2Reads } from './kilo2-reads.js';
 
 type RecordedRequest = { path: string; signal?: AbortSignal };
@@ -97,6 +97,130 @@ describe('createKilo2Reads', () => {
 
     expect(statuses).toEqual({});
     expect(requests).toEqual([{ path: '/api/session/active', signal }]);
+  });
+
+  it('looks up a small active set directly and filters by directory', async () => {
+    const requests: RecordedRequest[] = [];
+    const signal = new AbortController().signal;
+    const sessions: Record<string, unknown> = {
+      ses_a: {
+        id: 'ses_a',
+        location: { directory: '/workspace' },
+        time: { created: 1, updated: 2 },
+      },
+      ses_b: {
+        id: 'ses_b',
+        location: { directory: '/other' },
+        time: { created: 1, updated: 2 },
+      },
+    };
+    const api = {
+      async request(path: string, options?: { signal?: AbortSignal }) {
+        requests.push({ path, signal: options?.signal });
+        return { data: [], cursor: {} };
+      },
+      async data(path: string, options?: { signal?: AbortSignal }) {
+        requests.push({ path, signal: options?.signal });
+        if (path === '/api/session/active') {
+          return { ses_a: { type: 'running' }, ses_b: { type: 'running' } };
+        }
+        return sessions[path.slice('/api/session/'.length)];
+      },
+    } as unknown as Kilo2Api;
+
+    const statuses = await createKilo2Reads(api, '/workspace').reads.getSessionStatuses(
+      '/workspace',
+      signal
+    );
+
+    expect(statuses).toEqual({ ses_a: { type: 'busy' } });
+    expect(requests.map(request => request.path)).toEqual([
+      '/api/session/active',
+      '/api/session/ses_a',
+      '/api/session/ses_b',
+    ]);
+    expect(requests[0]?.signal).toBe(signal);
+    expect(requests.slice(1).every(request => request.signal instanceof AbortSignal)).toBe(true);
+  });
+
+  it('omits a directly looked up active session that vanished with a 404', async () => {
+    const requests: RecordedRequest[] = [];
+    const api = {
+      async request(path: string, options?: { signal?: AbortSignal }) {
+        requests.push({ path, signal: options?.signal });
+        return { data: [], cursor: {} };
+      },
+      async data(path: string, options?: { signal?: AbortSignal }) {
+        requests.push({ path, signal: options?.signal });
+        if (path === '/api/session/active') return { ses_gone: { type: 'running' } };
+        throw new Kilo2HttpError(404, '/api/session/ses_gone');
+      },
+    } as unknown as Kilo2Api;
+
+    const statuses = await createKilo2Reads(api, '/workspace').reads.getSessionStatuses(
+      '/workspace'
+    );
+
+    expect(statuses).toEqual({});
+    expect(requests.map(request => request.path)).toEqual([
+      '/api/session/active',
+      '/api/session/ses_gone',
+    ]);
+  });
+
+  it('propagates non-404 failures from a direct active session lookup', async () => {
+    const api = {
+      async request() {
+        return { data: [], cursor: {} };
+      },
+      async data(path: string) {
+        if (path === '/api/session/active') return { ses_a: { type: 'running' } };
+        throw new Kilo2HttpError(500, path);
+      },
+    } as unknown as Kilo2Api;
+
+    await expect(
+      createKilo2Reads(api, '/workspace').reads.getSessionStatuses('/workspace')
+    ).rejects.toBeInstanceOf(Kilo2HttpError);
+  });
+
+  it('falls back to directory pagination for large active sets', async () => {
+    const requests: RecordedRequest[] = [];
+    const active = Object.fromEntries(
+      Array.from({ length: 17 }, (_, index) => [`ses_${index}`, { type: 'running' }])
+    );
+    const api = {
+      async request(path: string, options?: { signal?: AbortSignal }) {
+        requests.push({ path, signal: options?.signal });
+        return {
+          data: [
+            {
+              id: 'ses_0',
+              location: { directory: '/workspace' },
+              time: { created: 1, updated: 2 },
+            },
+            {
+              id: 'ses_other',
+              location: { directory: '/workspace' },
+              time: { created: 1, updated: 2 },
+            },
+          ],
+          cursor: {},
+        };
+      },
+      async data(path: string, options?: { signal?: AbortSignal }) {
+        requests.push({ path, signal: options?.signal });
+        return active;
+      },
+    } as unknown as Kilo2Api;
+
+    const statuses = await createKilo2Reads(api, '/workspace').reads.getSessionStatuses(
+      '/workspace'
+    );
+
+    expect(statuses).toEqual({ ses_0: { type: 'busy' } });
+    expect(requests.some(request => request.path.startsWith('/api/session?'))).toBe(true);
+    expect(requests.filter(request => request.path.startsWith('/api/session/ses_'))).toEqual([]);
   });
 
   it('rejects a malformed message page', async () => {

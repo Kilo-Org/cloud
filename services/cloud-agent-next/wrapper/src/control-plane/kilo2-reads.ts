@@ -6,9 +6,11 @@ import {
   kilo2PermissionSchema,
   kilo2SessionPath,
   kilo2SessionSchema,
+  Kilo2HttpError,
   type Kilo2Api,
 } from './kilo2-api.js';
 import { KILO_ACTIVITY_MESSAGE_LIMIT } from '../kilo-api.js';
+import { mapWithConcurrency } from '../utils.js';
 import { kilo2MessageActivity } from './kilo2-message-activity.js';
 export const kilo2LocationQuery = (directory: string) =>
   `location[directory]=${encodeURIComponent(directory)}`;
@@ -22,6 +24,9 @@ const messagePageSchema = z.object({
   cursor: z.object({ next: z.string().nullish() }),
 });
 const MAX_PARENT_LOOKBACK_PAGES = 8;
+const MAX_DIRECT_ACTIVE_SESSION_LOOKUPS = 16;
+const ACTIVE_SESSION_LOOKUP_CONCURRENCY = 8;
+const activeSessionsSchema = z.record(z.string(), z.object({ type: z.literal('running') }));
 
 export function projectKilo2Question(form: z.infer<typeof kilo2FormSchema>): QuestionRequest {
   return {
@@ -148,14 +153,40 @@ export function createKilo2Reads(api: Kilo2Api, defaultDirectory: string) {
       return message;
     },
     async getSessionStatuses(directory = defaultDirectory, signal?: AbortSignal) {
-      const active = z
-        .record(z.string(), z.object({ type: z.literal('running') }))
-        .parse(await api.data('/api/session/active', { signal }));
-      if (Object.keys(active).length === 0) return {};
+      const active = activeSessionsSchema.parse(await api.data('/api/session/active', { signal }));
+      const activeIds = Object.keys(active);
+      if (activeIds.length === 0) return {};
+      if (activeIds.length <= MAX_DIRECT_ACTIVE_SESSION_LOOKUPS) {
+        const sessions = await mapWithConcurrency(
+          activeIds,
+          ACTIVE_SESSION_LOOKUP_CONCURRENCY,
+          async (id, _index, lookupSignal) => {
+            try {
+              return await session(id, lookupSignal);
+            } catch (error) {
+              if (error instanceof Kilo2HttpError && error.status === 404) return undefined;
+              throw error;
+            }
+          },
+          signal
+        );
+        return Object.fromEntries(
+          sessions
+            .filter(
+              (info): info is NonNullable<typeof info> =>
+                info !== undefined &&
+                Object.hasOwn(active, info.id) &&
+                info.location.directory === directory
+            )
+            .map(info => [info.id, { type: 'busy' }])
+        );
+      }
       const sessions = await list(directory, signal);
 
       return Object.fromEntries(
-        sessions.filter(info => active[info.id]).map(info => [info.id, { type: 'busy' }])
+        sessions
+          .filter(info => Object.hasOwn(active, info.id))
+          .map(info => [info.id, { type: 'busy' }])
       );
     },
     async getQuestions(directory = defaultDirectory, signal?: AbortSignal) {

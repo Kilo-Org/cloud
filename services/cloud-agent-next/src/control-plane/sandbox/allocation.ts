@@ -760,7 +760,7 @@ function reduceTick(
           ? { state, effects: NO_EFFECTS }
           : { state: { ...state, stopAt: null }, effects: NO_EFFECTS };
       }
-      if (state.stopAt === null || event.at < state.stopAt) {
+      if (state.stopAt !== null && event.at < state.stopAt) {
         return { state, effects: NO_EFFECTS };
       }
       // Retry an unconfirmed stop once per slow interval. It is a single attempt,
@@ -806,7 +806,8 @@ function exhaustedCreate(retryAllowed: boolean): AllocationReduction {
  */
 export function nextAllocationAlarmAt(
   state: AllocationState,
-  timers: SandboxTimers
+  timers: SandboxTimers,
+  now = Date.now()
 ): number | null {
   switch (state.kind) {
     case 'creating':
@@ -827,8 +828,13 @@ export function nextAllocationAlarmAt(
     }
     case 'stopping':
       return state.stopAt;
-    case 'stopped':
-      return state.unconfirmedProviderRef === null ? null : state.stopAt;
+    case 'stopped': {
+      if (state.unconfirmedProviderRef === null) return null;
+      if (state.stopAt !== null) return state.stopAt;
+      // A row persisted before slow stop retries existed carries no deadline.
+      // Arm it immediately while its slow retry budget remains.
+      return state.stopAttempt < maxStopAttemptsWithRetries(timers) ? now : null;
+    }
     default:
       return null;
   }

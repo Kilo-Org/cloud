@@ -7,17 +7,42 @@ vi.mock('../util/ingest-limits', () => ({
 import { createItemExtractor } from './item-extractor';
 
 const encoder = new TextEncoder();
+const CHUNK_BYTES = 4 * 1024;
+const STRING_BUFFER_BYTES = 64 * 1024;
+
+function writePayload(
+  ext: { tokenizer: { write(chunk: Uint8Array): unknown; end(): void } },
+  payload: string
+): void {
+  const bytes = encoder.encode(payload);
+  for (let offset = 0; offset < bytes.length; offset += CHUNK_BYTES) {
+    ext.tokenizer.write(bytes.subarray(offset, offset + CHUNK_BYTES));
+  }
+  ext.tokenizer.end();
+}
 
 describe('createItemExtractor string buffering', () => {
   it('parses a normal item whose string spans multiple buffer flushes', () => {
     const ext = createItemExtractor('test-key', { logOversizedItems: false });
-    const content = `${'a'.repeat(150_000)}π🚀é\n"quoted"`;
+    const empty = JSON.stringify({
+      data: [{ type: 'message', data: { id: 'msg_1', content: '' } }],
+    });
+    const contentStart = empty.indexOf('"content":"') + '"content":"'.length;
+    // π runs bytes 65_534..65_535, 🚀 65_536..65_539 and é starts at 65_540,
+    // so the characters straddle the 64 KiB string buffer boundary.
+    const asciiBefore = STRING_BUFFER_BYTES - 2 - contentStart;
+    const content = `${'a'.repeat(asciiBefore)}π🚀é${'a'.repeat(150_000)}\n"quoted"`;
     const payload = JSON.stringify({
       data: [{ type: 'message', data: { id: 'msg_1', content } }],
     });
+    const boundaryBytes = encoder.encode('π🚀é');
+    expect(
+      encoder
+        .encode(payload)
+        .subarray(STRING_BUFFER_BYTES - 2, STRING_BUFFER_BYTES - 2 + boundaryBytes.length)
+    ).toEqual(boundaryBytes);
 
-    ext.tokenizer.write(encoder.encode(payload));
-    ext.tokenizer.end();
+    writePayload(ext, payload);
 
     expect(ext.getParseError()).toBeNull();
     expect(ext.getOversizedItemCount()).toBe(0);
@@ -34,8 +59,7 @@ describe('createItemExtractor string buffering', () => {
       ],
     });
 
-    ext.tokenizer.write(encoder.encode(payload));
-    ext.tokenizer.end();
+    writePayload(ext, payload);
 
     expect(ext.getParseError()).toBeNull();
     expect(ext.getOversizedItemCount()).toBe(1);

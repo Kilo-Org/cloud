@@ -183,6 +183,25 @@ describe('allocation stop-ladder exhaustion', () => {
     }
   });
 
+  it('resumes the slow retry loop for a persisted unconfirmed stop with no deadline', () => {
+    const stopped: AllocationState = {
+      ...initialAllocationState(),
+      unconfirmedProviderRef: 'ref-1',
+      stopAt: null,
+    };
+    expect(nextAllocationAlarmAt(stopped, TIMERS, 1_000)).toBe(1_000);
+    const due = reduceAllocation(
+      stopped,
+      { type: 'tick', at: 1_000, nextAllocationId: 'alloc-2', retryAllowed: false },
+      TIMERS
+    );
+    expect(due.state.kind).toBe('stopping');
+    expect(due.state.providerRef).toBe('ref-1');
+    expect(due.state.unconfirmedProviderRef).toBeNull();
+    expect(due.state.stopAttempt).toBe(MAX_ATTEMPTS + 1);
+    expect(due.effects).toEqual([{ type: 'stop', stopAttempt: MAX_ATTEMPTS + 1 }]);
+  });
+
   it('clears the preserved ref when a slow retry confirms the stop', () => {
     const exhaustedAt = 1_000;
     const stopped = reduceAllocation(

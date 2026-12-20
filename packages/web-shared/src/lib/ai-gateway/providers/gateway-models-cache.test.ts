@@ -115,8 +115,8 @@ async function loadColdGatewayModelsCache() {
   return coldCache;
 }
 
-function clearStoredMetadata() {
-  return db.delete(ai_gateway_metadata_cache).where(sql`true`);
+async function clearStoredMetadata(): Promise<void> {
+  await db.delete(ai_gateway_metadata_cache).where(sql`true`);
 }
 
 function noMetadataWarningCount() {

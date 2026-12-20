@@ -35,14 +35,14 @@ export type CampaignEligibility =
 
 export function isCampaignEligible(
   campaign: Pick<CreditCampaign, 'active' | 'campaign_ends_at' | 'total_redemptions_allowed'>,
-  redemptionCount: number,
+  redemptionCount: number | null,
   now: Date = new Date()
 ): CampaignEligibility {
   if (!campaign.active) return { ok: false, reason: 'inactive' };
   if (campaign.campaign_ends_at && new Date(campaign.campaign_ends_at) <= now) {
     return { ok: false, reason: 'ended' };
   }
-  if (redemptionCount >= campaign.total_redemptions_allowed) {
+  if (redemptionCount !== null && redemptionCount >= campaign.total_redemptions_allowed) {
     return { ok: false, reason: 'capped' };
   }
   return { ok: true };

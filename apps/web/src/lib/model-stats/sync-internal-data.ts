@@ -1,6 +1,6 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { modelStats } from '@kilocode/db/schema';
-import { eq, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import { posthogQuery } from '@/lib/posthog-query';
 
 // Common model provider prefixes used for matching normalized model names
@@ -55,6 +55,8 @@ interface ChartDataUpdate {
 interface ModelChartDataUpdates {
   [normalizedModelName: string]: ChartDataUpdate;
 }
+
+const MODEL_UPDATE_CHUNK_SIZE = 500;
 
 /**
  * Fetch mode rankings data from PostHog
@@ -204,8 +206,11 @@ export async function syncInternalUsageStats(): Promise<void> {
   }
 
   // Get ALL existing model stats to match normalized model names to openrouterId
-  // This ensures we update any model in the database, not just preferred ones
-  const allModelStats = await db.select().from(modelStats);
+  // This ensures we update any model in the database, not just preferred ones.
+  // Only the identifiers are needed; skip the large JSONB payload columns.
+  const allModelStats = await db
+    .select({ id: modelStats.id, openrouterId: modelStats.openrouterId })
+    .from(modelStats);
   const modelStatsMap = new Map(allModelStats.map(stat => [stat.openrouterId, stat]));
 
   console.log(`[sync-internal-data] Found ${allModelStats.length} models in database`);
@@ -213,6 +218,7 @@ export async function syncInternalUsageStats(): Promise<void> {
   // Track updates
   let updatedCount = 0;
   let skippedCount = 0;
+  const updatesByModelId = new Map<string, ChartDataUpdate>();
 
   // Update each model's chartData with mode rankings
   for (const [normalizedModelName, updateData] of Object.entries(chartDataUpdates)) {
@@ -254,19 +260,35 @@ export async function syncInternalUsageStats(): Promise<void> {
       continue;
     }
 
-    // Update the model's chartData using JSONB merge
-    // This preserves other chartData fields (like weeklyTokenUsage) while updating modeRankings and last7DaysTokens
-    await db
-      .update(modelStats)
-      .set({
-        chartData: sql`
-          COALESCE(${modelStats.chartData}, '{}'::jsonb) ||
-          ${JSON.stringify(updateData)}::jsonb
-        `,
-      })
-      .where(eq(modelStats.id, matchingModel.id));
+    // Merge updates for the same model in encounter order so the batched JSONB
+    // merge preserves the same shallow-merge semantics as sequential updates.
+    const existingUpdate = updatesByModelId.get(matchingModel.id);
+    updatesByModelId.set(
+      matchingModel.id,
+      existingUpdate ? { ...existingUpdate, ...updateData } : updateData
+    );
 
     updatedCount++;
+  }
+
+  // Update each model's chartData using JSONB merge. This preserves other
+  // chartData fields (like weeklyTokenUsage) while updating modeRankings and
+  // last7DaysTokens.
+  const updateEntries = [...updatesByModelId.entries()];
+  for (let i = 0; i < updateEntries.length; i += MODEL_UPDATE_CHUNK_SIZE) {
+    const chunk = updateEntries.slice(i, i + MODEL_UPDATE_CHUNK_SIZE);
+    await db.execute(sql`
+      UPDATE ${modelStats}
+      SET
+        chart_data = COALESCE(${modelStats.chartData}, '{}'::jsonb) || model_updates.chart_data,
+        updated_at = now()
+      FROM (VALUES ${sql.join(
+        chunk.map(([id, updateData]) => sql`(${id}::uuid, ${JSON.stringify(updateData)}::jsonb)`),
+        sql`, `
+      )})
+        AS model_updates(id, chart_data)
+      WHERE ${modelStats.id} = model_updates.id
+    `);
   }
 
   console.log(

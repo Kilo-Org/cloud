@@ -254,33 +254,94 @@ describe('syncOpenRouterModels with PostgreSQL', () => {
     const error = new Error('Synthetic write failure');
     const pendingStarted = Promise.withResolvers<void>();
     const pendingWrite = Promise.withResolvers<void>();
-    const write = jest
-      .fn()
-      .mockRejectedValueOnce(error)
-      .mockImplementationOnce(async () => {
-        pendingStarted.resolve();
-        await pendingWrite.promise;
-        events.push('write');
-      });
-    jest.spyOn(db, 'update').mockReturnValue({
-      set: () => ({ where: write }),
-    } as unknown as ReturnType<typeof db.update>);
+    jest.spyOn(db, 'insert').mockReturnValue({
+      values: () => Promise.reject(error),
+    } as unknown as ReturnType<typeof db.insert>);
+    const execute = jest.spyOn(db, 'execute').mockImplementation(async () => {
+      pendingStarted.resolve();
+      await pendingWrite.promise;
+      events.push('write');
+      return { rows: [] } as never;
+    });
 
     const completed = syncOpenRouterModels(
-      [catalogModel(preferredId), catalogModel(ordinaryId)],
-      [preferredId, ordinaryId]
+      [catalogModel(preferredId), catalogModel(ordinaryId), catalogModel()],
+      [preferredId, ordinaryId],
+      [additionalId]
     ).catch(cause => {
       events.push('failed');
       return cause;
     });
     await pendingStarted.promise;
     await new Promise<void>(resolve => setImmediate(resolve));
-    expect(write).toHaveBeenCalledTimes(2);
+    expect(execute).toHaveBeenCalledTimes(1);
     expect(events).toEqual([]);
 
     pendingWrite.resolve();
     expect(await completed).toBe(error);
     expect(events).toEqual(['write', 'failed']);
+  });
+
+  it('batches existing model updates and preserves non-preferred isActive values', async () => {
+    const preferred = await insertTestModelStats({
+      openrouterId: preferredId,
+      isActive: false,
+      benchmarks,
+    });
+    const ordinary = await insertTestModelStats({
+      openrouterId: ordinaryId,
+      isActive: false,
+      benchmarks,
+    });
+    const neutral = await insertTestModelStats({
+      openrouterId: additionalId,
+      benchmarks,
+    });
+    await db.update(modelStats).set({ isActive: null }).where(eq(modelStats.id, neutral.id));
+
+    const selectSpy = jest.spyOn(db, 'select');
+    const executeSpy = jest.spyOn(db, 'execute');
+    const updateSpy = jest.spyOn(db, 'update');
+
+    const result = await syncOpenRouterModels(
+      [catalogModel(preferredId), catalogModel(ordinaryId), catalogModel(additionalId)],
+      [preferredId]
+    );
+
+    expect(selectSpy).toHaveBeenCalledWith({
+      id: modelStats.id,
+      openrouterId: modelStats.openrouterId,
+    });
+    expect(executeSpy).toHaveBeenCalledTimes(1);
+    expect(updateSpy).not.toHaveBeenCalled();
+    expect(result.newModels).toEqual([]);
+    expect([...result.updatedModels].sort()).toEqual(
+      [preferredId, ordinaryId, additionalId].sort()
+    );
+    expect(await readModel(preferredId)).toMatchObject({
+      id: preferred.id,
+      isActive: true,
+      isRecommended: true,
+      benchmarks,
+      inputModalities: ['text', 'image'],
+      openrouterData: catalogModel(preferredId),
+    });
+    expect(await readModel(ordinaryId)).toMatchObject({
+      id: ordinary.id,
+      isActive: false,
+      isRecommended: false,
+      benchmarks,
+      inputModalities: ['text', 'image'],
+      openrouterData: catalogModel(ordinaryId),
+    });
+    expect(await readModel(additionalId)).toMatchObject({
+      id: neutral.id,
+      isActive: null,
+      isRecommended: false,
+      benchmarks,
+      inputModalities: ['text', 'image'],
+      openrouterData: catalogModel(additionalId),
+    });
   });
 
   it('never inserts an additional target without actual supplied catalog metadata', async () => {

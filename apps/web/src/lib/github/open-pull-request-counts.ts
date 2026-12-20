@@ -402,6 +402,12 @@ const TEAM_COMMENTED_TTL_MS = 10 * 60_000;
 const TEAM_COMMENTED_CACHE_MAX_ENTRIES = 500;
 const PULL_REQUEST_INTERACTION_GRAPHQL_BATCH_SIZE = 25;
 const INTERACTION_REST_PAGE_SIZE = 100;
+// GitHub charges GraphQL potential-node cost from every requested `first`, even when
+// connections come back empty. Keep the nested review-thread connections small so one
+// batch of aliases stays bounded instead of reserving ~25 * (300 + 100 * 100) nodes.
+// 10 threads x 10 comments matches one 100-comment REST page before falling back.
+const INTERACTION_REVIEW_THREADS_PAGE_SIZE = 10;
+const INTERACTION_REVIEW_THREAD_COMMENTS_PAGE_SIZE = 10;
 const teamCommentedCache = new Map<string, CacheEntry<PullRequestTeamInteraction>>();
 const teamCommentedInFlight = new Map<string, Promise<PullRequestTeamInteraction>>();
 
@@ -571,6 +577,30 @@ function msBetween(earlier: Date, later: Date): number {
 
 function daysBetween(earlier: Date, later: Date): number {
   return Math.floor(msBetween(earlier, later) / (24 * 60 * 60_000));
+}
+
+async function mapWithConcurrencyLimit<T, R>(
+  items: readonly T[],
+  limit: number,
+  mapper: (item: T) => Promise<R>
+): Promise<R[]> {
+  const results: R[] = [];
+  const normalizedLimit = Number.isNaN(limit) ? 1 : Math.max(1, Math.floor(limit));
+  const workerCount = Math.min(normalizedLimit, items.length);
+  let index = 0;
+
+  const workers = Array.from({ length: workerCount }, async () => {
+    for (;;) {
+      const currentIndex = index;
+      index += 1;
+      const item = items[currentIndex];
+      if (item === undefined) return;
+      results[currentIndex] = await mapper(item);
+    }
+  });
+
+  await Promise.all(workers);
+  return results;
 }
 
 function anyOrgMemberInLogins(orgMembers: ReadonlySet<string>, logins: readonly string[]): boolean {
@@ -773,10 +803,10 @@ async function fetchPullRequestInteractionsViaGraphql(options: {
           pageInfo { hasNextPage }
           nodes { state author { login } }
         }
-        reviewThreads(first: ${INTERACTION_REST_PAGE_SIZE}) {
+        reviewThreads(first: ${INTERACTION_REVIEW_THREADS_PAGE_SIZE}) {
           pageInfo { hasNextPage }
           nodes {
-            comments(first: ${INTERACTION_REST_PAGE_SIZE}) {
+            comments(first: ${INTERACTION_REVIEW_THREAD_COMMENTS_PAGE_SIZE}) {
               pageInfo { hasNextPage }
               nodes { author { login } }
             }
@@ -936,6 +966,7 @@ async function getTeamInteractionsForPullRequests(options: {
   repoId: string;
   orgMembers: ReadonlySet<string>;
   prNumbers: readonly number[];
+  commentConcurrency: number;
   maxIssueCommentPages: number;
   maxReviewCommentPages: number;
   maxPullRequestReviewPages: number;
@@ -968,59 +999,76 @@ async function getTeamInteractionsForPullRequests(options: {
     pending.push({ cacheKey, prNumber, promise, resolve, reject });
   }
 
+  const chunks: PendingTeamInteraction[][] = [];
   for (
     let start = 0;
     start < pending.length;
     start += PULL_REQUEST_INTERACTION_GRAPHQL_BATCH_SIZE
   ) {
-    const chunk = pending.slice(start, start + PULL_REQUEST_INTERACTION_GRAPHQL_BATCH_SIZE);
-    void (async () => {
-      try {
-        const rawByPr = await fetchPullRequestInteractionsViaGraphql({
-          repo: options.repo,
-          prNumbers: chunk.map(item => item.prNumber),
-        });
-        await Promise.all(
-          chunk.map(async item => {
-            try {
-              const raw = rawByPr.get(item.prNumber);
-              if (!raw) {
-                throw new Error(
-                  'GitHub load pull request interactions returned an invalid response'
-                );
-              }
-              const value = await resolvePullRequestInteraction({
-                repo: options.repo,
-                orgMembers: options.orgMembers,
-                prNumber: item.prNumber,
-                raw,
-                maxIssueCommentPages: options.maxIssueCommentPages,
-                maxReviewCommentPages: options.maxReviewCommentPages,
-                maxPullRequestReviewPages: options.maxPullRequestReviewPages,
-              });
-              setTeamInteractionCache(item.cacheKey, value);
-              if (teamCommentedInFlight.get(item.cacheKey) === item.promise) {
-                teamCommentedInFlight.delete(item.cacheKey);
-              }
-              item.resolve(value);
-            } catch (error) {
-              if (teamCommentedInFlight.get(item.cacheKey) === item.promise) {
-                teamCommentedInFlight.delete(item.cacheKey);
-              }
-              item.reject(error);
-            }
-          })
-        );
-      } catch (error) {
-        for (const item of chunk) {
+    chunks.push(pending.slice(start, start + PULL_REQUEST_INTERACTION_GRAPHQL_BATCH_SIZE));
+  }
+
+  const pendingWithRaw: Array<{
+    item: PendingTeamInteraction;
+    raw: PullRequestInteractionGraphqlData;
+  }> = [];
+
+  await mapWithConcurrencyLimit(chunks, options.commentConcurrency, async chunk => {
+    try {
+      const rawByPr = await fetchPullRequestInteractionsViaGraphql({
+        repo: options.repo,
+        prNumbers: chunk.map(item => item.prNumber),
+      });
+      for (const item of chunk) {
+        const raw = rawByPr.get(item.prNumber);
+        if (!raw) {
           if (teamCommentedInFlight.get(item.cacheKey) === item.promise) {
             teamCommentedInFlight.delete(item.cacheKey);
           }
-          item.reject(error);
+          item.reject(
+            new Error('GitHub load pull request interactions returned an invalid response')
+          );
+          continue;
         }
+        pendingWithRaw.push({ item, raw });
       }
-    })();
-  }
+    } catch (error) {
+      for (const item of chunk) {
+        if (teamCommentedInFlight.get(item.cacheKey) === item.promise) {
+          teamCommentedInFlight.delete(item.cacheKey);
+        }
+        item.reject(error);
+      }
+    }
+  });
+
+  await mapWithConcurrencyLimit(
+    pendingWithRaw,
+    options.commentConcurrency,
+    async ({ item, raw }) => {
+      try {
+        const value = await resolvePullRequestInteraction({
+          repo: options.repo,
+          orgMembers: options.orgMembers,
+          prNumber: item.prNumber,
+          raw,
+          maxIssueCommentPages: options.maxIssueCommentPages,
+          maxReviewCommentPages: options.maxReviewCommentPages,
+          maxPullRequestReviewPages: options.maxPullRequestReviewPages,
+        });
+        setTeamInteractionCache(item.cacheKey, value);
+        if (teamCommentedInFlight.get(item.cacheKey) === item.promise) {
+          teamCommentedInFlight.delete(item.cacheKey);
+        }
+        item.resolve(value);
+      } catch (error) {
+        if (teamCommentedInFlight.get(item.cacheKey) === item.promise) {
+          teamCommentedInFlight.delete(item.cacheKey);
+        }
+        item.reject(error);
+      }
+    }
+  );
 
   const interactions = new Map<number, PullRequestTeamInteraction>();
   for (const prNumber of options.prNumbers) {
@@ -1195,6 +1243,7 @@ async function getOpenPullRequestsSummaryForRepo(
       repoId,
       orgMembers,
       prNumbers: externalListBase.map(pr => pr.number),
+      commentConcurrency: options.commentConcurrency,
       maxIssueCommentPages: options.maxIssueCommentPages,
       maxReviewCommentPages: options.maxReviewCommentPages,
       maxPullRequestReviewPages: options.maxPullRequestReviewPages,

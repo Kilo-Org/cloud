@@ -1721,4 +1721,164 @@ describe('getKilocodeRepoOpenPullRequestsSummary batched interactions', () => {
       fetchMock.mockRestore();
     }
   });
+
+  it('bounds nested review-thread connections in each batched GraphQL request', async () => {
+    const prListJson = parseGithubListPullRequestsSummaryResponse([externalOpenPr(40)]);
+    let query = '';
+    const fetchMock = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const urlString = typeof input === 'string' ? input : input.toString();
+
+        if (isGraphqlRequest(urlString)) {
+          const body = JSON.parse(String(init?.body ?? '{}')) as { query?: string };
+          query = String(body.query ?? '');
+          return mockGraphqlInteractionsResponse(init, () => ({}));
+        }
+        if (urlString.includes('/repos/Kilo-Org/kilocode/pulls?')) {
+          return mockGithubJsonResponse(prListJson);
+        }
+        if (urlString.includes('/orgs/Kilo-Org/members')) {
+          return emptyOrgMembersResponse();
+        }
+        throw new Error(`Unexpected fetch: ${urlString}`);
+      });
+
+    try {
+      const { getKilocodeRepoOpenPullRequestsSummary } = await importModule();
+      await getKilocodeRepoOpenPullRequestsSummary({
+        ttlMs: 0,
+        repos: ['kilocode'],
+        maxReviewCommentPages: 1,
+      });
+
+      const threadConnection = query.match(
+        /reviewThreads\(first:\s*(\d+)\)\s*\{[\s\S]*?comments\(first:\s*(\d+)\)/
+      );
+      expect(threadConnection).not.toBeNull();
+      const threadsFirst = Number(threadConnection?.[1]);
+      const commentsPerThreadFirst = Number(threadConnection?.[2]);
+      expect(threadsFirst).toBeGreaterThan(0);
+      expect(commentsPerThreadFirst).toBeGreaterThan(0);
+      expect(threadsFirst * commentsPerThreadFirst).toBeLessThanOrEqual(100);
+      expect(query).not.toContain('reviewThreads(first: 100)');
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it('falls back to bounded REST review-comment pages when GraphQL review threads truncate', async () => {
+    const prListJson = parseGithubListPullRequestsSummaryResponse([externalOpenPr(41)]);
+    const restReviewCommentPages: string[] = [];
+    const fetchMock = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const urlString = typeof input === 'string' ? input : input.toString();
+
+        if (isGraphqlRequest(urlString)) {
+          return mockGraphqlInteractionsResponse(init, prNumber => {
+            if (prNumber !== 41) throw new Error(`Unexpected GraphQL PR: ${prNumber}`);
+            return {
+              reviewCommentLogins: ['external-reviewer'],
+              reviewCommentsHasNextPage: true,
+            };
+          });
+        }
+        if (urlString.includes('/repos/Kilo-Org/kilocode/pulls?')) {
+          return mockGithubJsonResponse(prListJson);
+        }
+        if (urlString.includes('/orgs/Kilo-Org/members')) {
+          return orgMembersResponse(['kilo-team-member']);
+        }
+        if (urlString.includes('/repos/Kilo-Org/kilocode/pulls/41/comments')) {
+          const page = new URL(urlString).searchParams.get('page') ?? '';
+          restReviewCommentPages.push(page);
+          if (page === '1') {
+            return mockGithubJsonResponse(
+              Array.from({ length: 100 }, (_, index) => ({
+                user: { login: `external-${index}` },
+              }))
+            );
+          }
+          return mockGithubJsonResponse([{ user: { login: 'kilo-team-member' } }]);
+        }
+        throw new Error(`Unexpected fetch: ${urlString}`);
+      });
+
+    try {
+      const { getKilocodeRepoOpenPullRequestsSummary } = await importModule();
+      const summary = await getKilocodeRepoOpenPullRequestsSummary({
+        ttlMs: 0,
+        repos: ['kilocode'],
+        commentConcurrency: 1,
+        maxIssueCommentPages: 1,
+        maxReviewCommentPages: 2,
+        maxPullRequestReviewPages: 1,
+      });
+
+      expect(summary.externalOpenPullRequestsList[0]?.teamCommented).toBe(true);
+      expect(restReviewCommentPages).toEqual(['1', '2']);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it('bounds GraphQL batch fan-out and per-PR REST fallback lookups by commentConcurrency', async () => {
+    const prListJson = parseGithubListPullRequestsSummaryResponse(
+      Array.from({ length: 60 }, (_, index) => externalOpenPr(index + 1))
+    );
+    let activeGraphql = 0;
+    let maxActiveGraphql = 0;
+    let activeRest = 0;
+    let maxActiveRest = 0;
+    const fetchMock = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const urlString = typeof input === 'string' ? input : input.toString();
+
+        if (isGraphqlRequest(urlString)) {
+          activeGraphql += 1;
+          maxActiveGraphql = Math.max(maxActiveGraphql, activeGraphql);
+          await new Promise(resolve => setTimeout(resolve, 10));
+          activeGraphql -= 1;
+          return mockGraphqlInteractionsResponse(init, () => ({
+            issueCommentsHasNextPage: true,
+          }));
+        }
+        if (urlString.includes('/repos/Kilo-Org/kilocode/pulls?')) {
+          return mockGithubJsonResponse(prListJson);
+        }
+        if (urlString.includes('/orgs/Kilo-Org/members')) {
+          return emptyOrgMembersResponse();
+        }
+        if (urlString.includes('/repos/Kilo-Org/kilocode/issues/')) {
+          activeRest += 1;
+          maxActiveRest = Math.max(maxActiveRest, activeRest);
+          await new Promise(resolve => setTimeout(resolve, 10));
+          activeRest -= 1;
+          return mockGithubJsonResponse([]);
+        }
+        throw new Error(`Unexpected fetch: ${urlString}`);
+      });
+
+    try {
+      const { getKilocodeRepoOpenPullRequestsSummary } = await importModule();
+      const summary = await getKilocodeRepoOpenPullRequestsSummary({
+        ttlMs: 0,
+        repos: ['kilocode'],
+        commentConcurrency: 2,
+        maxIssueCommentPages: 1,
+        maxReviewCommentPages: 1,
+        maxPullRequestReviewPages: 1,
+      });
+
+      expect(summary.externalOpenPullRequestsList).toHaveLength(60);
+      expect(maxActiveGraphql).toBeLessThanOrEqual(2);
+      expect(maxActiveRest).toBeLessThanOrEqual(2);
+      expect(maxActiveGraphql).toBe(2);
+      expect(maxActiveRest).toBe(2);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
 });

@@ -382,11 +382,12 @@ function auditEvents() {
   for (const query of hoisted.queries) {
     if (query.kind !== 'execute' || !/insert\s+into\s+"uts"\."audit_events"/i.test(query.text))
       continue;
-    for (let index = 0; index + 4 < query.params.length; index += 5) {
+    for (let index = 0; index + 3 < query.params.length; index += 4) {
+      const envelope = JSON.parse(String(query.params[index + 3])) as Row;
       events.push({
         type: String(query.params[index + 1]),
-        envelope: JSON.parse(String(query.params[index + 3])) as Row,
-        attributes: JSON.parse(String(query.params[index + 4])) as Row,
+        envelope,
+        attributes: (envelope.data as Row).attributes as Row,
       });
     }
   }

@@ -45,6 +45,12 @@ function parsedObjects(queries: RecordedQuery[]): Record<string, unknown>[] {
   return objects;
 }
 
+function envelopeAttributes(queries: RecordedQuery[]): Record<string, unknown> | undefined {
+  const envelope = parsedObjects(queries).find(object => object.specversion === '1.0');
+  if (!envelope) return undefined;
+  return (envelope.data as Record<string, unknown>).attributes as Record<string, unknown>;
+}
+
 function refusal(clientKind: 'first_party' | 'confidential_web' | 'third_party', clientId: string) {
   return {
     grantType: 'refresh_token',
@@ -229,9 +235,8 @@ describe('tokenRefusalAccess', () => {
     expect(insert.text).toMatch(/insert\s+into\s+"uts"\."audit_events"/i);
     expect(insert.text).not.toMatch(/\b(begin|commit|rollback)\b/i);
 
-    const objects = parsedObjects(queries);
-    const envelope = objects.find(object => object.specversion === '1.0');
-    const attributes = objects.find(object => 'grantType' in object);
+    const envelope = parsedObjects(queries).find(object => object.specversion === '1.0');
+    const attributes = envelopeAttributes(queries);
     const digest = createHash('sha256').update(input.clientId).digest('base64url');
     expect(envelope).toMatchObject({
       type: 'ai.kilo.uts.token.denied',
@@ -262,14 +267,14 @@ describe('tokenRefusalAccess', () => {
     const raw = 'a'.repeat(512);
     await write('development', refusal('first_party', raw));
     await Promise.all(promises);
-    let attributes = parsedObjects(queries).find(object => 'grantType' in object);
+    let attributes = envelopeAttributes(queries);
     expect(attributes?.clientId).toBe(raw);
 
     queries.length = 0;
     const long = 'b'.repeat(513);
     await write('development', refusal('first_party', long));
     await Promise.all(promises);
-    attributes = parsedObjects(queries).find(object => 'grantType' in object);
+    attributes = envelopeAttributes(queries);
     const digest = createHash('sha256').update(long).digest('base64url');
     expect(attributes?.clientId).toBe(`sha256:${digest}`);
   });

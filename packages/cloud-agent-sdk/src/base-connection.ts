@@ -122,7 +122,10 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
   const stalenessTimeoutMs = config.stalenessTimeoutMs ?? DEFAULT_STALENESS_TIMEOUT_MS;
   const maxReconnectAttempts = config.maxReconnectAttempts ?? MAX_RECONNECT_ATTEMPTS;
   const maxInitialAuthAttempts = config.maxInitialAuthAttempts ?? maxReconnectAttempts + 1;
-  let hasOpenedSocket = false;
+  // True once any socket has been created, so a refresh triggered by a later
+  // reconnect is never mistaken for the initial-auth series even if its
+  // handshake has not opened.
+  let hasCreatedSocket = false;
   // True once any ticket refresh has succeeded. The smaller initial-auth cap
   // applies only until the first ticket is minted, even if that socket closes
   // before its handshake opens.
@@ -244,7 +247,7 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
     // The first successful ticket acquisition ends the initial-auth series:
     // later refresh failures use the full reconnect budget, and attempts
     // spent acquiring that ticket no longer count against it.
-    const endedInitialAuth = !initialAuthCompleted && !hasOpenedSocket;
+    const endedInitialAuth = !initialAuthCompleted && !hasCreatedSocket;
     initialAuthCompleted = true;
     if (endedInitialAuth) reconnectAttempt = 0;
     // The refresh gap can let the in-flight socket finish its handshake and
@@ -295,7 +298,7 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
     // recorded during the gap stays stopped: only a resume, online, or
     // explicit retry trigger starts the next attempt.
     const initialAuth =
-      !initialAuthCompleted && !hasOpenedSocket && socketBeforeRefresh === null
+      !initialAuthCompleted && !hasCreatedSocket && socketBeforeRefresh === null
         ? maxInitialAuthAttempts - 1
         : maxReconnectAttempts;
     if (socketBeforeRefresh !== null && ws === null) {
@@ -343,8 +346,8 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
         finish(() => reportRefreshFailure(error, socketBeforeRefresh, entry, expectedGeneration));
         return Promise.resolve();
       }
-      if (result !== undefined && typeof (result as Promise<void>).then === 'function') {
-        return Promise.resolve(result as Promise<void>).then(
+      if (result !== undefined && typeof result.then === 'function') {
+        return Promise.resolve(result).then(
           () =>
             finish(() => completeRefresh(attempt, expectedGeneration, socketBeforeRefresh, entry)),
           error =>
@@ -493,9 +496,9 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
         })
       : new WebSocket(url);
     ws = newWs;
+    hasCreatedSocket = true;
 
     newWs.onopen = () => {
-      hasOpenedSocket = true;
       config.onOpen?.(newWs);
     };
 
@@ -712,7 +715,7 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
   function connect() {
     intentionalDisconnect = false;
     destroyed = false;
-    hasOpenedSocket = false;
+    hasCreatedSocket = false;
     initialAuthCompleted = false;
     authRefreshAttempted = false;
     preconnectRefreshes = 0;

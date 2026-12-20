@@ -313,7 +313,7 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
         if (attemptGeneration === authAttemptGeneration) reportInitialAuthFailure();
       }, COMMAND_TIMEOUT_MS);
       authDeadlines.add(deadline);
-      tokenResult.then(
+      void tokenResult.then(
         value => {
           if (settled) return;
           settled = true;

@@ -16,6 +16,7 @@ import { isolatedRepositoryPolicy } from '../shared/isolated-repository.js';
 import { ISOLATED_REPOSITORY_MODEL } from '../kilo/isolated-repository-gateway.js';
 import {
   PUBLIC_SANDBOX_PROVIDERS,
+  SANDBOX_IDLE_TIMEOUT_SECONDS,
   SANDBOX_SIZES,
   STORED_SANDBOX_PROVIDERS,
 } from '../sandbox-v1-catalog.js';
@@ -68,7 +69,11 @@ export const createSandboxSchema = z
     repositories: z.array(repositorySchema).max(100).optional(),
     environmentId: z.uuid().optional(),
     profileId: z.uuid().optional(),
-    idleTimeoutSeconds: z.int().min(60).max(1800).optional(),
+    idleTimeoutSeconds: z
+      .int()
+      .min(SANDBOX_IDLE_TIMEOUT_SECONDS.min)
+      .max(SANDBOX_IDLE_TIMEOUT_SECONDS.max)
+      .optional(),
     label: z.string().min(1).max(200).optional(),
   })
   .describe('Create a blank, repository-, environment- or profile-backed sandbox');

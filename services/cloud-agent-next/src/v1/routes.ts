@@ -15,7 +15,7 @@ import { authenticateV1, type V1Auth } from './auth.js';
 import { assertFactoryRepository, assertFactoryRequestLive } from './factory-workflow.js';
 import { answerFactoryInteraction, sendFactoryMessage, stopFactoryChat } from './factory-chat.js';
 import { readChangeFile, readChangesCapture } from './changes.js';
-import { sizesForProvider } from '../sandbox-v1-catalog.js';
+import { SANDBOX_IDLE_TIMEOUT_SECONDS, sizesForProvider } from '../sandbox-v1-catalog.js';
 import {
   assertBillableBalance,
   assertSandboxV1Enabled,
@@ -216,7 +216,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
             sizes: sizesForProvider(provider.provider),
           })),
           defaultProvider: providers[0]?.provider ?? null,
-          idleTimeoutSeconds: { min: 60, max: 1800, default: 600 },
+          idleTimeoutSeconds: SANDBOX_IDLE_TIMEOUT_SECONDS,
         })
       );
     },

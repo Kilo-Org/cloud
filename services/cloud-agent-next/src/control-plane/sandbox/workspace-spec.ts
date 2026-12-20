@@ -3,7 +3,10 @@ import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
 import { environmentReferenceSchema } from '../../environment-build/reference.js';
 import { sandboxKindSchema } from '../../sandbox-placement.js';
-import { STORED_SANDBOX_PROVIDERS } from '../../sandbox-v1-catalog.js';
+import {
+  SANDBOX_IDLE_TIMEOUT_SECONDS,
+  STORED_SANDBOX_PROVIDERS,
+} from '../../sandbox-v1-catalog.js';
 import { environmentSetupCommandCountSchema } from '../../shared/setup-script.js';
 import {
   isolatedReadOnlyRepositorySchema,
@@ -27,8 +30,8 @@ export const WORKSPACE_MODES = ['blank', 'repository', 'environment'] as const;
 /** The runtime harness a workspace is pinned to. Kilo v2 is the only harness. */
 export const WORKSPACE_HARNESS_KILO2 = 'kilo2';
 
-export const WORKSPACE_IDLE_TIMEOUT_MIN_MS = 60_000;
-export const WORKSPACE_IDLE_TIMEOUT_MAX_MS = 1_800_000;
+export const WORKSPACE_IDLE_TIMEOUT_MIN_MS = SANDBOX_IDLE_TIMEOUT_SECONDS.min * 1000;
+export const WORKSPACE_IDLE_TIMEOUT_MAX_MS = SANDBOX_IDLE_TIMEOUT_SECONDS.max * 1000;
 
 const workspacePayerSchema = z
   .object({
@@ -131,15 +134,25 @@ export const workspaceSpecPayloadSchema = z
 export type WorkspaceSpecPayload = z.infer<typeof workspaceSpecPayloadSchema>;
 
 /**
+ * The workspace's environment identifier. The pinned environment reference is canonical; the
+ * legacy mirrored `environmentId` is only a fallback for rows written before the pin existed.
+ */
+export function workspaceEnvironmentId(
+  spec: Pick<WorkspaceSpecPayload, 'environment' | 'environmentId'>
+): string | null {
+  return spec.environment?.environmentId ?? spec.environmentId;
+}
+
+/**
  * A workspace whose preparation needs environment or profile layers. Those
  * layers supply variables, decrypted secrets and the credential of every root,
  * which the persisted preparation deliberately omits; a layered workspace
  * therefore cannot prepare a fresh disk from the persisted preparation alone.
  */
 export function hasWorkspaceLayers(
-  spec: Pick<WorkspaceSpecPayload, 'environmentId' | 'profileId'>
+  spec: Pick<WorkspaceSpecPayload, 'environment' | 'environmentId' | 'profileId'>
 ): boolean {
-  return spec.environmentId !== null || spec.profileId !== null;
+  return workspaceEnvironmentId(spec) !== null || spec.profileId !== null;
 }
 
 export type WorkspaceSpecRecord = {
@@ -185,7 +198,8 @@ function toRecord(row: WorkspaceSpecRow): WorkspaceSpecRecord {
     contract: row.contract as WorkspaceContract,
     harness: row.harness,
     origin: row.origin,
-    idleTimeoutMs: row.idle_timeout_ms,
+    // The column is canonical; legacy rows that predate it keep their value in spec_json.
+    idleTimeoutMs: row.idle_timeout_ms ?? parsed.data.idleTimeoutMs,
     spec: parsed.data,
     prepareSpecJson: row.prepare_spec_json,
     specRevision: row.spec_revision,
@@ -426,8 +440,7 @@ export function markWorkspaceDeleted(db: WorkspaceSpecDatabase): WorkspaceSpecRe
  * workspace has not attached a chat yet.
  */
 export function workspaceIdleTimeoutMs(record: WorkspaceSpecRecord | null): number | null {
-  if (record === null) return null;
-  return record.idleTimeoutMs ?? record.spec.idleTimeoutMs;
+  return record?.idleTimeoutMs ?? null;
 }
 
 /** True when the workspace holds no chat route and must keep its own identity. */

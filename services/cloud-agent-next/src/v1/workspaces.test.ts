@@ -10,6 +10,7 @@ import type { V1WorkspaceSummary } from './workspace-peer.js';
 import {
   deleteSandbox,
   requireSandbox,
+  sandboxInfo,
   workspaceSpecFor,
   requireRunning,
   startOutcome,
@@ -245,6 +246,24 @@ function pinnedSpec(overrides: PinnedSpecOverrides = {}): WorkspaceSpecRecord['s
     idleTimeoutMs: null,
   };
 }
+
+it('projects the column idle timeout and pinned environment id in sandboxInfo', () => {
+  const base = handle('running');
+  const spec: WorkspaceSpecRecord['spec'] = {
+    ...pinnedSpec({ environmentId: '55555555-5555-4555-8555-555555555555' }),
+    idleTimeoutMs: 120_000,
+  };
+  const info = sandboxInfo(base.row, {
+    status: 'active',
+    workspace: {
+      ...(base.runtime?.workspace as WorkspaceSpecRecord),
+      idleTimeoutMs: 900_000,
+      spec,
+    },
+  });
+  expect(info.idleTimeoutSeconds).toBe(900);
+  expect(info.environmentId).toBe(environmentId);
+});
 
 function layers(): SandboxLayers {
   return {

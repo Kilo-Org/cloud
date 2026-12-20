@@ -67,7 +67,12 @@ import {
   writeWorkspaceSnapshotAllocation,
   type WorkspaceSnapshotSelectionReason,
 } from './workspace-snapshot.js';
-import { isSandboxV1Workspace, readWorkspaceSpec, workspaceMutable } from './workspace-spec.js';
+import {
+  isSandboxV1Workspace,
+  readWorkspaceSpec,
+  workspaceEnvironmentId,
+  workspaceMutable,
+} from './workspace-spec.js';
 
 export class SandboxLaunchDeadlineError extends Error {
   constructor() {
@@ -835,9 +840,10 @@ export async function environmentSnapshotLaunch(
       allocationId,
       ...fields,
     });
-  const environmentId = specOwned
-    ? (workspace?.spec.environment?.environmentId ?? undefined)
-    : routes.find(route => route.state === 'preparing')?.environment?.environmentId;
+  const environmentId =
+    specOwned && workspace !== null
+      ? (workspaceEnvironmentId(workspace.spec) ?? undefined)
+      : routes.find(route => route.state === 'preparing')?.environment?.environmentId;
   const buildCommands = specOwned
     ? (workspace?.spec.environmentSetupCommandCount ?? 0)
     : routes

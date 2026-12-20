@@ -5,6 +5,12 @@ import type { AgentSandboxProvider } from './shared/sandbox-provider.js';
 export const SANDBOX_SIZES = ['small', 'medium', 'large'] as const;
 export type V1Size = (typeof SANDBOX_SIZES)[number];
 
+/**
+ * The one source for sandbox idle-timeout bounds and default, in seconds. Request validation,
+ * options discovery and the workspace spec's millisecond bounds all derive from it.
+ */
+export const SANDBOX_IDLE_TIMEOUT_SECONDS = { min: 60, max: 1800, default: 600 } as const;
+
 type CatalogEntry = {
   /** Retired providers still decode from stored rows, but start no new compute. */
   retired: boolean;

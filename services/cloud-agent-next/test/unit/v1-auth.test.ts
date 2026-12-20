@@ -24,6 +24,8 @@ import { registerV1Routes } from '../../src/v1/routes.js';
 import { conflict, notFound, unavailable } from '../../src/v1/errors.js';
 import { admitWorkspaceCompute } from '../../src/v1/admission.js';
 import type { WorkspaceSpecPayload } from '../../src/control-plane/sandbox/workspace-spec.js';
+import { SANDBOX_IDLE_TIMEOUT_SECONDS } from '../../src/sandbox-v1-catalog.js';
+import { createSandboxSchema } from '../../src/v1/schemas.js';
 import type { HonoContext } from '../../src/hono-context.js';
 import { gitCredential, type SandboxHandle } from '../../src/v1/workspaces.js';
 import type { IdempotencyRequest } from '../../src/v1/idempotency.js';
@@ -2403,5 +2405,22 @@ it('advertises only the provider sizes that select a distinct allocation', async
   expect(response.status).toBe(200);
   expect(await response.json()).toMatchObject({
     providers: [{ provider: 'kilo-managed', sizes: ['small', 'large'] }],
+    idleTimeoutSeconds: SANDBOX_IDLE_TIMEOUT_SECONDS,
   });
+});
+
+it('validates create idle timeout against the shared sandbox bounds', () => {
+  for (const idleTimeoutSeconds of [
+    SANDBOX_IDLE_TIMEOUT_SECONDS.min,
+    SANDBOX_IDLE_TIMEOUT_SECONDS.default,
+    SANDBOX_IDLE_TIMEOUT_SECONDS.max,
+  ]) {
+    expect(createSandboxSchema.safeParse({ idleTimeoutSeconds }).success).toBe(true);
+  }
+  for (const idleTimeoutSeconds of [
+    SANDBOX_IDLE_TIMEOUT_SECONDS.min - 1,
+    SANDBOX_IDLE_TIMEOUT_SECONDS.max + 1,
+  ]) {
+    expect(createSandboxSchema.safeParse({ idleTimeoutSeconds }).success).toBe(false);
+  }
 });

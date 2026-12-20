@@ -4969,7 +4969,7 @@
       "title": "Gharama za ukokotoaji",
       "groupPicker": "Panga gharama za ukokotoaji",
       "byDay": "Kwa siku",
-      "bySession": "Kwa kipindi",
+      "bySession": "Kwa kikao",
       "payerPersonal": "Akaunti ya mtu binafsi",
       "payerNotice": "Imelipwa na: {{payer}}. Gharama za modeli zimeorodheshwa kando. Tarehe hutumia UTC.",
       "emptyTitle": "Hakuna gharama za ukokotoaji katika kipindi hiki.",

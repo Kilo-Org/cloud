@@ -7,5 +7,5 @@ export default function ComputeChargesFixtureRoute() {
   if (!__DEV__) {
     return <Redirect href="/(auth)/login" />;
   }
-  return <ComputeChargesFixture state={state} />;
+  return <ComputeChargesFixture key={state ?? 'happy'} state={state} />;
 }

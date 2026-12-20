@@ -120,7 +120,10 @@ export const computeBillingRouter = createTRPCRouter({
       }
       return charges;
     }),
-  charges: baseProcedure.input(computeChargesInputSchema).query(async ({ ctx, input }) => {
+  charges: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
+    .input(computeChargesInputSchema)
+    .query(async ({ ctx, input }) => {
     if (input.organizationId === undefined) {
       return readComputeCharges(db, { ...input, scope: { type: 'personal', userId: ctx.user.id } });
     }

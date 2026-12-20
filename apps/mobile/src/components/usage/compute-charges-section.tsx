@@ -111,7 +111,9 @@ export function ComputeChargesView({
   }));
   const payer =
     scope.kind === 'personal' ? t('usage.compute.payerPersonal') : t('common.organization');
-  const errorView = error === null ? null : selectUsageErrorView(error);
+  // A failed background refetch keeps the rows already on screen; the error
+  // view replaces the body only when there is nothing loaded to show.
+  const errorView = error === null || data !== undefined ? null : selectUsageErrorView(error);
   const loading = errorView === null && data === undefined;
   const empty = data?.rows.length === 0;
   // Pagination belongs to a loaded list: an error or an empty first page has
@@ -133,7 +135,12 @@ export function ComputeChargesView({
     body = (
       <RowGroup>
         {SKELETON_ROWS.map(row => (
-          <RowSkeleton key={row} subtitle />
+          <RowSkeleton
+            key={row}
+            subtitle
+            lines={groupBy === 'session' || scope.kind === 'organization' ? 3 : 2}
+            rowFrame
+          />
         ))}
       </RowGroup>
     );

@@ -67,7 +67,7 @@ function charges(overrides: Partial<ComputeCharges> = {}): ComputeCharges {
         skuName: 'Medium sandbox',
         rateCentsPerSecond: 0.2,
         seconds: 3600,
-        amountMicrodollars: 720_000,
+        amountMicrodollars: 7_200_000,
       },
     ],
     hasMore: true,
@@ -182,6 +182,17 @@ describe('ComputeChargesSection states', () => {
     ui.unmount();
   });
 
+  it('keeps loaded rows and pagination when a background refetch fails', async () => {
+    hook.result.data = charges();
+    hook.result.error = { data: { code: 'INTERNAL_SERVER_ERROR' } };
+    const ui = await mount(PERSONAL, '30d');
+
+    expect(findAll(ui.renderer, 'QueryError')).toHaveLength(0);
+    expect(findAll(ui.renderer, 'RowFrame')).toHaveLength(1);
+    expect(buttonsWithTestId(ui.renderer, 'compute-charges-next')).toHaveLength(1);
+    ui.unmount();
+  });
+
   it('shows a terminal refusal without retry', async () => {
     hook.result.error = { data: { code: 'FORBIDDEN' } };
     const ui = await mount(PERSONAL, '30d');
@@ -205,7 +216,7 @@ describe('ComputeChargesSection states', () => {
     expect(row.subtitle.text).toContain('date:2026-12-18');
     expect(row.subtitle.text).toContain('3600s');
     expect(row.subtitle.text).toContain(i18n.t('cloudAgent.compute.perHour', { rate: 'rate:0.2' }));
-    expect(row.trailing.text).toBe('$0.720000');
+    expect(row.trailing.text).toBe('$7.200000');
     expect(buttonsWithTestId(ui.renderer, 'compute-charges-previous')).toHaveLength(1);
     expect(buttonsWithTestId(ui.renderer, 'compute-charges-next')).toHaveLength(1);
 

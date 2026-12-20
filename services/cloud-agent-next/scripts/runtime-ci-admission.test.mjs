@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { admitRuntimePublication, readAdmissionMetadata } from './runtime-ci-admission.mjs';
+import * as ciAdmission from './runtime-ci-admission.mjs';
+import * as admissionPolicy from './runtime-admission-policy.mjs';
+
+test('re-exports the canonical admission policy for drift prevention', () => {
+  for (const [name, value] of Object.entries(admissionPolicy)) {
+    assert.equal(ciAdmission[name], value, name);
+  }
+});
 
 function fixture() {
   const repository = { id: 42, full_name: 'Kilo-Org/cloud' };
@@ -35,23 +43,71 @@ test('reads admission metadata from the exact GitHub API resources', async () =>
     urls
   );
 });
+test('rejects non-OK admission metadata responses', async () => {
+  await assert.rejects(
+    readAdmissionMetadata(9, 'token', async () => new Response('{}', { status: 500 })),
+    /CI admission metadata could not be verified/
+  );
+});
+test('sends authenticated versioned GitHub API requests with a timeout', async () => {
+  const requests = [];
+  await readAdmissionMetadata(9, 'token', async (url, init) => {
+    requests.push({ url, init });
+    return new Response(JSON.stringify({}));
+  });
+  assert.equal(requests.length, 3);
+  for (const { init } of requests) {
+    assert.equal(init.headers.Authorization, 'Bearer token');
+    assert.equal(init.headers.Accept, 'application/vnd.github+json');
+    assert.equal(init.headers['X-GitHub-Api-Version'], '2022-11-28');
+    assert.ok(init.signal instanceof AbortSignal);
+  }
+});
 test('admits only the exact successful main CI SHA', () => {
   const f = fixture();
   assert.equal(admitRuntimePublication(f.event, f.run, f.workflow, f.repository), 'a'.repeat(40));
 });
 for (const [name, mutate] of [
   [
-    'pull request',
+    'pull request run',
     f => {
       f.run.event = 'pull_request';
+    },
+  ],
+  [
+    'merge queue run',
+    f => {
+      f.run.event = 'merge_group';
+    },
+  ],
+  [
+    'pull request trigger',
+    f => {
       f.event.workflow_run.event = 'pull_request';
     },
   ],
   [
-    'merge queue',
+    'merge queue trigger',
     f => {
-      f.run.event = 'merge_group';
       f.event.workflow_run.event = 'merge_group';
+    },
+  ],
+  [
+    'run repository ID mismatch',
+    f => {
+      f.run.repository = { id: 99 };
+    },
+  ],
+  [
+    'different workflow name',
+    f => {
+      f.workflow.name = 'Other';
+    },
+  ],
+  [
+    'inactive workflow',
+    f => {
+      f.workflow.state = 'disabled_manually';
     },
   ],
   [

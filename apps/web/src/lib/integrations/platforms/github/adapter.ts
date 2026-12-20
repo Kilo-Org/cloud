@@ -74,8 +74,17 @@ export function createGitHubInstallationClientScope(): GitHubInstallationClientS
         const tokenData = await generateGitHubInstallationToken(installationId, normalizedAppType);
         return await installationOctokit(installationId, tokenData.token);
       })();
-      clients.set(key, client);
-      return client;
+      const trackedClient = client.catch(error => {
+        if (
+          !(error instanceof GitHubRuntimeAuthorizationError) &&
+          clients.get(key) === trackedClient
+        ) {
+          clients.delete(key);
+        }
+        throw error;
+      });
+      clients.set(key, trackedClient);
+      return trackedClient;
     },
   };
 }

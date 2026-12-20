@@ -139,20 +139,35 @@ describe('GitHub installation authorization', () => {
   });
 
   it('retains an authorization denial for every later effect in the same request scope', async () => {
-    mockAuthorize.mockRejectedValueOnce(
-      new Error('GitHub installation is unavailable for runtime use')
-    );
+    mockAuthorize.mockRejectedValueOnce(new GitHubRuntimeAuthorizationError('suspended'));
     const scope = createGitHubInstallationClientScope();
 
     await expect(
       createPRComment('installation-1', 'acme', 'widgets', 7, 'comment', 'standard', scope)
-    ).rejects.toThrow('GitHub installation is unavailable for runtime use');
+    ).rejects.toThrow(GitHubRuntimeAuthorizationError);
     await expect(
       addReactionToPR('installation-1', 'acme', 'widgets', 7, 'eyes', 'standard', scope)
-    ).rejects.toThrow('GitHub installation is unavailable for runtime use');
+    ).rejects.toThrow(GitHubRuntimeAuthorizationError);
 
     expect(mockAuthorize).toHaveBeenCalledTimes(1);
     expect(mockAuth).not.toHaveBeenCalled();
+  });
+
+  it('evicts a transient token-mint rejection so later effects in the same scope can retry', async () => {
+    mockAuth
+      .mockRejectedValueOnce(new Error('GitHub 502 Bad Gateway'))
+      .mockResolvedValueOnce({ token: 'installation-token', expiresAt: '2099-01-01T00:00:00Z' });
+    const scope = createGitHubInstallationClientScope();
+
+    await expect(
+      createPRComment('installation-1', 'acme', 'widgets', 7, 'comment', 'standard', scope)
+    ).rejects.toThrow('GitHub 502 Bad Gateway');
+    await expect(
+      addReactionToPR('installation-1', 'acme', 'widgets', 7, 'eyes', 'standard', scope)
+    ).resolves.toBeUndefined();
+
+    expect(mockAuthorize).toHaveBeenCalledTimes(2);
+    expect(mockAuth).toHaveBeenCalledTimes(2);
   });
 
   it('authorizes each mint before creating an installation token', async () => {

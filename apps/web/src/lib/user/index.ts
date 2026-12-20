@@ -2045,26 +2045,46 @@ export class SoftDeletePreconditionError extends Error {
 
 type SoftDeleteExecutor = typeof db | DrizzleTransaction;
 
-export async function assertNoLiveSubscriptionsForSoftDelete(
-  userId: string,
+export type LiveSoftDeleteSubscription =
+  | { kind: 'kilo_pass'; subscriptionId: string }
+  | { kind: 'kiloclaw'; subscriptionId: string; status: string };
+
+/**
+ * Batched live-subscription lookup for soft-delete preconditions. Kilo Pass
+ * takes precedence over KiloClaw when a user holds both.
+ */
+export async function findLiveSoftDeleteSubscriptions(
+  userIds: readonly string[],
   executor: SoftDeleteExecutor
-): Promise<void> {
-  const activeSubscriptions = await executor
-    .select({ id: kilo_pass_subscriptions.id })
+): Promise<Map<string, LiveSoftDeleteSubscription>> {
+  const blockers = new Map<string, LiveSoftDeleteSubscription>();
+  if (userIds.length === 0) return blockers;
+
+  const activeKiloPass = await executor
+    .select({
+      id: kilo_pass_subscriptions.id,
+      kilo_user_id: kilo_pass_subscriptions.kilo_user_id,
+    })
     .from(kilo_pass_subscriptions)
     .where(
       and(
-        eq(kilo_pass_subscriptions.kilo_user_id, userId),
+        inArray(kilo_pass_subscriptions.kilo_user_id, [...userIds]),
         eq(kilo_pass_subscriptions.status, 'active'),
         eq(kilo_pass_subscriptions.cancel_at_period_end, false)
       )
     );
 
-  if (activeSubscriptions.length > 0) {
-    throw new SoftDeletePreconditionError(
-      `User ${userId} has an active Kilo Pass subscription. Cancel the subscription before deleting the account.`
-    );
+  for (const subscription of activeKiloPass) {
+    if (!blockers.has(subscription.kilo_user_id)) {
+      blockers.set(subscription.kilo_user_id, {
+        kind: 'kilo_pass',
+        subscriptionId: subscription.id,
+      });
+    }
   }
+
+  const remainingUserIds = userIds.filter(userId => !blockers.has(userId));
+  if (remainingUserIds.length === 0) return blockers;
 
   // Block soft-delete for any current live KiloClaw subscription. This includes
   // trialing — the user may have a running Fly instance, and deleting the
@@ -2072,22 +2092,47 @@ export async function assertNoLiveSubscriptionsForSoftDelete(
   const liveClawSubscriptions = await executor
     .select({
       id: kiloclaw_subscriptions.id,
+      user_id: kiloclaw_subscriptions.user_id,
       status: kiloclaw_subscriptions.status,
     })
     .from(kiloclaw_subscriptions)
     .where(
       and(
-        eq(kiloclaw_subscriptions.user_id, userId),
+        inArray(kiloclaw_subscriptions.user_id, remainingUserIds),
         isNull(kiloclaw_subscriptions.transferred_to_subscription_id),
         inArray(kiloclaw_subscriptions.status, ['active', 'past_due', 'unpaid', 'trialing'])
       )
     );
 
-  if (liveClawSubscriptions.length > 0) {
+  for (const subscription of liveClawSubscriptions) {
+    if (!blockers.has(subscription.user_id)) {
+      blockers.set(subscription.user_id, {
+        kind: 'kiloclaw',
+        subscriptionId: subscription.id,
+        status: subscription.status,
+      });
+    }
+  }
+
+  return blockers;
+}
+
+export async function assertNoLiveSubscriptionsForSoftDelete(
+  userId: string,
+  executor: SoftDeleteExecutor
+): Promise<void> {
+  const blocker = (await findLiveSoftDeleteSubscriptions([userId], executor)).get(userId);
+  if (!blocker) return;
+
+  if (blocker.kind === 'kilo_pass') {
     throw new SoftDeletePreconditionError(
-      `User ${userId} has a live KiloClaw subscription (${liveClawSubscriptions[0].status}). Cancel the subscription before deleting the account.`
+      `User ${userId} has an active Kilo Pass subscription. Cancel the subscription before deleting the account.`
     );
   }
+
+  throw new SoftDeletePreconditionError(
+    `User ${userId} has a live KiloClaw subscription (${blocker.status}). Cancel the subscription before deleting the account.`
+  );
 }
 
 /**

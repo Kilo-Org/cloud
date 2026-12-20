@@ -306,12 +306,31 @@ describe('awaited watch PR durable observation', () => {
     }
   );
 
-  it('reads CI inbox receipts before locking the watch row when the head advances', async () => {
+  it('reads CI inbox receipts once inside the locked watch transaction for the advanced head', async () => {
     const nextHead = 'b'.repeat(40);
     const order: string[] = [];
+    const now = Date.parse('2026-10-14T06:00:00Z');
+    const dateNow = jest.spyOn(Date, 'now').mockReturnValue(now);
     mockReadCi.mockImplementation(async () => {
       order.push('read');
-      return [];
+      return [
+        JSON.stringify({
+          deliveryId: 'late-ci',
+          event: normalizeWatchPrEvent('status', {
+            installation: { id: 123 },
+            repository: { id: 456 },
+            id: '12',
+            sha: nextHead,
+            context: 'ci',
+            state: 'failure',
+            updated_at: '2026-10-14T12:01:00Z',
+          }),
+        }),
+      ];
+    });
+    mockLockedWatch.mockImplementation(async () => {
+      order.push('lock');
+      return [watch];
     });
     mockTransaction.mockImplementation(async callback => {
       order.push('transaction');
@@ -329,20 +348,31 @@ describe('awaited watch PR durable observation', () => {
         update: () => ({ set: (values: unknown) => ({ where: () => mockUpdate(values) }) }),
       });
     });
-    await observeWatchPrWebhook({
-      ...input,
-      eventType: 'push',
-      payload: {
-        installation: { id: 123 },
-        repository: { id: 456 },
-        ref: 'refs/heads/feature',
-        before: head,
-        after: nextHead,
-        deleted: false,
-      },
-    });
-    expect(order).toEqual(['read', 'transaction']);
+    try {
+      await observeWatchPrWebhook({
+        ...input,
+        eventType: 'push',
+        payload: {
+          installation: { id: 123 },
+          repository: { id: 456 },
+          ref: 'refs/heads/feature',
+          before: head,
+          after: nextHead,
+          deleted: false,
+        },
+      });
+    } finally {
+      dateNow.mockRestore();
+    }
+    expect(order).toEqual(['transaction', 'lock', 'read']);
     expect(mockReadCi).toHaveBeenCalledTimes(1);
+    expect(mockReadCi).toHaveBeenCalledWith(
+      'watch-pr-ci:v1:123:standard:456',
+      Date.parse(watch.created_at),
+      '+inf',
+      { byScore: true, offset: 0, count: 100 }
+    );
+    expect(mockInsert).toHaveBeenCalledWith([expect.objectContaining({ delivery_id: 'late-ci' })]);
     expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ head_sha: nextHead }));
   });
 

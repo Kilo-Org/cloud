@@ -19,11 +19,7 @@ import {
   watchPrEventMatches,
   watchPrProjectionSchema,
 } from './watch-pr-events';
-import {
-  readWatchPrCiEvents,
-  replayWatchPrCiEvents,
-  retainWatchPrCiEvent,
-} from './watch-pr-ci-inbox';
+import { replayWatchPrCiEvents, retainWatchPrCiEvent } from './watch-pr-ci-inbox';
 
 export async function observeWatchPrWebhook(input: {
   eventType: string;
@@ -94,33 +90,6 @@ export async function observeWatchPrWebhook(input: {
       if (error instanceof GitHubRuntimeAuthorizationError) continue;
       throw error;
     }
-    const targetHeadSha =
-      event.kind === 'push' &&
-      !event.deleted &&
-      watch.head_ref === event.ref &&
-      event.before === watch.head_sha &&
-      event.after !== watch.head_sha
-        ? event.after
-        : event.kind === 'pull_request' &&
-            !event.closed &&
-            event.headSha !== watch.head_sha &&
-            event.headRepositoryId === watch.repository_id &&
-            event.baseRepositoryId === watch.repository_id
-          ? event.headSha
-          : null;
-    const prefetched =
-      targetHeadSha !== null && new Date(watch.expires_at).getTime() > Date.now()
-        ? {
-            headSha: targetHeadSha,
-            receipts: await readWatchPrCiEvents({
-              installationId: watch.installation_id,
-              repositoryId: watch.repository_id,
-              appType: input.appType,
-              headSha: targetHeadSha,
-              createdAt: new Date(watch.created_at).toISOString(),
-            }),
-          }
-        : undefined;
     await db.transaction(async tx => {
       const [current] = await tx
         .select()
@@ -162,13 +131,7 @@ export async function observeWatchPrWebhook(input: {
             }
           : projectWatchPrEvent(current, event, current.generation, selfActorIds);
       if (next.status !== 'finished' && next.head_sha !== current.head_sha) {
-        next = await replayWatchPrCiEvents(
-          tx,
-          current,
-          next,
-          input.appType,
-          prefetched?.headSha === next.head_sha ? prefetched.receipts : undefined
-        );
+        next = await replayWatchPrCiEvents(tx, current, next, input.appType);
       }
       await tx.insert(cloud_agent_pr_watch_activity).values({
         watch_id: current.id,

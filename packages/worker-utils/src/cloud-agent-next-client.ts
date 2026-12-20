@@ -259,6 +259,10 @@ export type AnalysisCreditAdmissionResult = z.infer<typeof analysisCreditAdmissi
 export { CODE_REVIEW_TERMINAL_REASONS as CLOUD_AGENT_TERMINAL_REASONS };
 export type { CloudAgentTerminalReason };
 
+// Re-exported for worker packages that depend on worker-utils but not app-shared
+// directly, so every 402 surface shares the canonical message.
+export { INSUFFICIENT_CREDITS_MESSAGE } from '@kilocode/app-shared/commerce';
+
 export class CloudAgentNextError extends Error {
   readonly procedure: string;
   readonly status: number;

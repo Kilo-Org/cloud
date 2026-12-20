@@ -46,7 +46,6 @@ jest.mock('@/lib/agent-config/db/agent-configs', () => ({
 }));
 
 jest.mock('@/lib/code-reviews/dispatch/dispatch-billing', () => ({
-  MIN_CODE_REVIEW_BALANCE_MICRODOLLARS: 1_000_000,
   resolveCodeReviewDispatchBilling: async () => ({ skipBalanceCheck: true, reason: 'free_model' }),
 }));
 

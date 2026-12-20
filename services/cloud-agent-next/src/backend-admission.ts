@@ -1,3 +1,4 @@
+import { INSUFFICIENT_CREDITS_MESSAGE } from '@kilocode/app-shared/commerce';
 import { DEFAULT_BACKEND_URL } from './constants.js';
 
 export async function postBackendAdmission<DeniedStatus extends 403 | 404>(params: {
@@ -31,7 +32,7 @@ export async function postBackendAdmission<DeniedStatus extends 403 | 404>(param
     case 204:
       return { success: true };
     case 402:
-      return { success: false, status: 402, message: 'Insufficient credits: $1 minimum required' };
+      return { success: false, status: 402, message: INSUFFICIENT_CREDITS_MESSAGE };
     case 401:
     case 403:
       return { success: false, status: params.denied.status, message: params.denied.message };

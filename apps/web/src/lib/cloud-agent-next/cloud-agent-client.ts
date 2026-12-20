@@ -19,6 +19,7 @@ import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import { type TRPC_ERROR_CODE_KEY } from '@trpc/server/rpc';
 import * as z from 'zod';
 import type { AgentConfig } from '@kilocode/db/schema-types';
+import { INSUFFICIENT_CREDITS_MESSAGE } from '@kilocode/app-shared/commerce';
 import type { GateThreshold } from '@kilocode/app-shared/code-review';
 import type { EgressMode } from '@kilocode/worker-utils/egress-allowlist';
 import { isNetworkSecretStoreRejectionMessage } from '@kilocode/worker-utils/network-secrets';
@@ -573,7 +574,7 @@ export class InsufficientCreditsError extends Error {
   readonly httpStatus = 402;
   readonly code = 'PAYMENT_REQUIRED';
 
-  constructor(message = 'Insufficient credits: $1 minimum required') {
+  constructor(message = INSUFFICIENT_CREDITS_MESSAGE) {
     super(message);
     this.name = 'InsufficientCreditsError';
   }

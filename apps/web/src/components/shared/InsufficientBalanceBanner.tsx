@@ -1,13 +1,14 @@
 'use client';
 
+import { MINIMUM_BALANCE_DOLLARS } from '@kilocode/app-shared/commerce';
 import { AlertTriangle, Info, type LucideIcon } from 'lucide-react';
 import { Button } from '@/components/Button';
 import { cn } from '@/lib/utils';
 import { setReturnUrlAndRedirect } from './InsufficientBalanceBanner.actions';
 import { usePathname, useRouter } from 'next/navigation';
 
-/** Minimum balance required to use features that require credits (in dollars) */
-export const MIN_BALANCE_DOLLARS_DEFAULT = 1;
+/** Minimum balance required to use features that require credits (in dollars). */
+export { MINIMUM_BALANCE_DOLLARS as MIN_BALANCE_DOLLARS_DEFAULT };
 
 type ColorScheme = 'warning' | 'info';
 
@@ -116,7 +117,7 @@ export function InsufficientBalanceBanner({
     if (content.type === 'custom') {
       return content.description;
     }
-    const minBalance = content.minBalance ?? MIN_BALANCE_DOLLARS_DEFAULT;
+    const minBalance = content.minBalance ?? MINIMUM_BALANCE_DOLLARS;
     const formattedMinBalance = minBalance.toLocaleString('en-US', {
       style: 'currency',
       currency: 'USD',

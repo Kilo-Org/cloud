@@ -1,3 +1,4 @@
+import { CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE } from '@kilocode/app-shared/commerce';
 import type { SdkStatusMessageCode } from './types';
 
 /** Canonical English copy for every SDK-authored status message code. */
@@ -16,8 +17,7 @@ export const STATUS_MESSAGE_COPY: Record<SdkStatusMessageCode, string> = {
   'child-session-not-found': 'This session is no longer available.',
   'selected-model-unavailable':
     'Selected model is unavailable for Cloud Agent. Choose another available model or select a different agent, then try again.',
-  'insufficient-credits':
-    'Insufficient credits. Please add at least $1 to continue using Cloud Agent.',
+  'insufficient-credits': CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE,
   'not-authorized': 'You are not authorized to use the Cloud Agent.',
   'service-unavailable': 'Service is unavailable right now. Please try again.',
   'previous-task-in-progress': 'Previous task is still finishing up. Please wait a moment.',

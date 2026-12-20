@@ -8,10 +8,12 @@ import {
   issueRuntimeProxyAttestation,
   RUNTIME_PROXY_ATTESTATION_HEADER,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
+import {
+  INSUFFICIENT_CREDITS_MESSAGE,
+  MINIMUM_BALANCE_DOLLARS,
+} from '@kilocode/app-shared/commerce';
 import { readCloudAgentNextSecret } from './secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-
-const MIN_BALANCE_DOLLARS = 1;
 
 /**
  * Result of balance validation - either success or failure with HTTP status.
@@ -127,8 +129,12 @@ export async function validateBalanceOnly(
     return { success: false, status: 500, message: 'Invalid balance response' };
   }
 
-  if (data.isDepleted || typeof data.balance !== 'number' || data.balance < MIN_BALANCE_DOLLARS) {
-    return { success: false, status: 402, message: 'Insufficient credits: $1 minimum required' };
+  if (
+    data.isDepleted ||
+    typeof data.balance !== 'number' ||
+    data.balance < MINIMUM_BALANCE_DOLLARS
+  ) {
+    return { success: false, status: 402, message: INSUFFICIENT_CREDITS_MESSAGE };
   }
 
   return { success: true };

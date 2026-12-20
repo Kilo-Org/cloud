@@ -20,6 +20,7 @@
  * them are exempt.
  */
 
+import { MINIMUM_BALANCE_MICRODOLLARS } from '@kilocode/app-shared/commerce';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users, organizations, type User } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
@@ -36,12 +37,11 @@ import { computeCloudAgentNextBalanceCheckEligibilities } from '@/lib/cloud-agen
 import type { Owner } from '../core';
 
 /**
- * Same floor as `MIN_BALANCE_DOLLARS` in
- * `services/cloud-agent-next/src/balance-validation.ts`. The worker is the
- * enforcing authority; keeping the dispatch gate on the same value means an
+ * Same floor as the Cloud Agent worker's minimum balance. The worker is the
+ * enforcing authority; keeping the dispatch gate on the shared value means an
  * unaffordable review is refused here instead of after a session is prepared.
  */
-export const MIN_CODE_REVIEW_BALANCE_MICRODOLLARS = 1_000_000;
+export { MINIMUM_BALANCE_MICRODOLLARS as MIN_CODE_REVIEW_BALANCE_MICRODOLLARS };
 
 export type CodeReviewDispatchBilling =
   | {
@@ -186,7 +186,7 @@ function toBalanceResult(balanceMicrodollars: number): CodeReviewDispatchBilling
   return {
     skipBalanceCheck: false,
     reconnectRequired: false,
-    canAfford: balanceMicrodollars >= MIN_CODE_REVIEW_BALANCE_MICRODOLLARS,
+    canAfford: balanceMicrodollars >= MINIMUM_BALANCE_MICRODOLLARS,
     balanceMicrodollars,
   };
 }

@@ -1,3 +1,4 @@
+import { INSUFFICIENT_CREDITS_MESSAGE } from '@kilocode/app-shared/commerce';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { BillingPolicyAdmission, ComputeBillingPolicy } from '@kilocode/container-usage';
 import {
@@ -679,7 +680,7 @@ export async function assertBillableBalance(
     hasOrganization: orgId !== null,
   });
   if (result.status === 402) {
-    throw new V1Failure(402, 'insufficient_credits', 'Insufficient credits: $1 minimum required');
+    throw new V1Failure(402, 'insufficient_credits', INSUFFICIENT_CREDITS_MESSAGE);
   }
   throw new V1Failure(503, 'balance_unavailable', 'The account balance is unavailable', {
     retryable: true,

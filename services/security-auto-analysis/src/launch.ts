@@ -3,7 +3,10 @@ import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import type { WorkerDb } from '@kilocode/db/client';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
-import { readUnconfirmedSessionRegistration } from '@kilocode/worker-utils/cloud-agent-next-client';
+import {
+  INSUFFICIENT_CREDITS_MESSAGE,
+  readUnconfirmedSessionRegistration,
+} from '@kilocode/worker-utils/cloud-agent-next-client';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { buildSecurityFindingAnalysisInput } from '@kilocode/worker-utils/security-remediation-policy';
 import {
@@ -38,7 +41,7 @@ import type { AnalysisMode, AutoAnalysisFailureCode, SecurityFindingAnalysis } f
 export class InsufficientCreditsError extends Error {
   readonly httpStatus = 402;
 
-  constructor(message = 'Insufficient credits: $1 minimum required') {
+  constructor(message = INSUFFICIENT_CREDITS_MESSAGE) {
     super(message);
     this.name = 'InsufficientCreditsError';
   }

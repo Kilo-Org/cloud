@@ -147,11 +147,15 @@ export async function handleKiloPassSubscriptionEvent(params: {
         const transitionedToEnded = !wasEnded && isNowEnded;
         const hasProviderEndedAt =
           currentSubscription.ended_at != null || currentSubscription.canceled_at != null;
+        // The column reads back in PostgreSQL text form, so normalize before comparing.
+        const existingEndedAtIso = existing?.ended_at
+          ? new Date(existing.ended_at).toISOString()
+          : null;
         let endedAt: string | null = null;
         if (isNowEnded) {
           endedAt =
-            resourceMissing && !hasProviderEndedAt && existing?.ended_at
-              ? existing.ended_at
+            resourceMissing && !hasProviderEndedAt && existingEndedAtIso
+              ? existingEndedAtIso
               : getStripeEndedAtIso(currentSubscription);
         }
         const baseValues = {
@@ -171,7 +175,7 @@ export async function handleKiloPassSubscriptionEvent(params: {
           existing.cadence === cadence &&
           existing.status === stripeStatus &&
           existing.cancel_at_period_end === currentSubscription.cancel_at_period_end &&
-          existing.ended_at === endedAt &&
+          existingEndedAtIso === endedAt &&
           existing.payment_provider === KiloPassPaymentProvider.Stripe &&
           existing.provider_subscription_id === eventSubscription.id;
 

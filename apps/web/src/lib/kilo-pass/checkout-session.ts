@@ -8,7 +8,6 @@ import type { CheckoutSessionLike } from '@kilocode/web-shared/lib/service-fees/
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { kiloPassCheckoutLockRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { TRPCError } from '@trpc/server';
-import { sql } from 'drizzle-orm';
 import type Stripe from 'stripe';
 
 /** A session handed to `onSession`, carrying whichever charged amount the caller knows. */
@@ -165,10 +164,10 @@ async function withDbCheckoutLock<T>(
 async function withRedisCheckoutLock<T>(
   userId: string,
   deadline: number,
-  run: (holdsDbLock: boolean) => Promise<T>
+  run: () => Promise<T>
 ): Promise<T> {
   const redis = await getRedisClient().catch(() => null);
-  if (!redis) return withDbCheckoutLock(userId, deadline, () => run(true));
+  if (!redis) return withDbCheckoutLock(userId, deadline, run);
 
   const key = kiloPassCheckoutLockRedisKey(userId);
   const token = randomUUID();
@@ -181,10 +180,10 @@ async function withRedisCheckoutLock<T>(
           await redis.eval(ACQUIRE_CHECKOUT_LOCK_SCRIPT, [key], [token, CHECKOUT_LOCK_TTL_MS])
         );
       } catch {
-        // The SET may have been applied before the failure, so keep the token through `run`
-        // while the database advisory lock enforces mutual exclusion.
+        // The SET may have been applied before the failure, so keep the token through `run`;
+        // the database advisory lock serializes this request with every other checkout path.
         lockMayBeHeld = true;
-        return await withDbCheckoutLock(userId, deadline, () => run(true));
+        return await withDbCheckoutLock(userId, deadline, run);
       }
       if (acquired === 1) {
         lockMayBeHeld = true;
@@ -193,7 +192,10 @@ async function withRedisCheckoutLock<T>(
       if (Date.now() >= deadline) throw checkoutLockTimeoutError();
       await sleep(CHECKOUT_LOCK_RETRY_INTERVAL_MS);
     }
-    return await run(false);
+    // A request whose Redis call failed falls back to the database advisory lock alone, so a
+    // Redis-lock holder must take that same database lock for the whole run to exclude it
+    // during the Stripe calls rather than only at commit.
+    return await withDbCheckoutLock(userId, deadline, run);
   } finally {
     if (lockMayBeHeld) {
       try {
@@ -256,18 +258,12 @@ function isActiveSubscriptionError(error: unknown): boolean {
 }
 
 async function createOrReuseKiloPassCheckoutSessionLocked(
-  params: CreateOrReuseKiloPassCheckoutSessionParams,
-  options: { holdsDbCheckoutLock: boolean }
+  params: CreateOrReuseKiloPassCheckoutSessionParams
 ): Promise<{ url: string | null }> {
   await assertNoActiveSubscription(db, params.userId);
 
   const commitSession = async (session: KiloPassCheckoutSessionForReport) => {
     await db.transaction(async tx => {
-      if (!options.holdsDbCheckoutLock) {
-        await tx.execute(
-          sql`SELECT pg_advisory_xact_lock(hashtextextended(${checkoutAdvisoryLockKey(params.userId)}, 0))`
-        );
-      }
       await assertNoActiveSubscription(tx, params.userId);
       await params.onSession?.(tx, session);
     });
@@ -357,10 +353,8 @@ export async function createOrReuseKiloPassCheckoutSession(
 ): Promise<{ url: string | null }> {
   const deadline = Date.now() + CHECKOUT_LOCK_WAIT_TIMEOUT_MS;
   return withProcessCheckoutLock(params.userId, deadline, () =>
-    withRedisCheckoutLock(params.userId, deadline, holdsDbCheckoutLock =>
-      createOrReuseKiloPassCheckoutSessionLocked(params, {
-        holdsDbCheckoutLock,
-      })
+    withRedisCheckoutLock(params.userId, deadline, () =>
+      createOrReuseKiloPassCheckoutSessionLocked(params)
     )
   );
 }

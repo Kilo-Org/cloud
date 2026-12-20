@@ -342,6 +342,48 @@ describe('handleKiloPassSubscriptionEvent', () => {
     expect(endedAtSeconds).toBeLessThanOrEqual(afterSeconds + 1);
   });
 
+  test('ended subscription replay does not advance the subscription row version', async () => {
+    const { handleKiloPassSubscriptionEvent } =
+      await import('@/lib/kilo-pass/stripe-handlers-subscription-events');
+
+    const user = await insertTestUser();
+    const stripeSubId = `sub_ended_replay_${Math.random()}`;
+    const subscription = makeStripeSubscription({
+      id: stripeSubId,
+      start_date_seconds: 1_767_225_600,
+      status: 'canceled',
+      ended_at_seconds: 1_767_311_000,
+      metadata: kiloPassMetadata({
+        kiloUserId: user.id,
+        tier: KiloPassTier.Tier49,
+        cadence: KiloPassCadence.Monthly,
+      }),
+    });
+
+    await handleKiloPassSubscriptionEvent({
+      eventId: `evt_ended_first_${Math.random()}`,
+      eventType: 'customer.subscription.deleted',
+      subscription,
+    });
+
+    const [versionBeforeReplay] = await db
+      .select({ version: sql<string>`xmin::text` })
+      .from(kilo_pass_subscriptions)
+      .where(eq(kilo_pass_subscriptions.stripe_subscription_id, stripeSubId));
+
+    await handleKiloPassSubscriptionEvent({
+      eventId: `evt_ended_replay_${Math.random()}`,
+      eventType: 'customer.subscription.deleted',
+      subscription,
+    });
+
+    const [versionAfterReplay] = await db
+      .select({ version: sql<string>`xmin::text` })
+      .from(kilo_pass_subscriptions)
+      .where(eq(kilo_pass_subscriptions.stripe_subscription_id, stripeSubId));
+    expect(versionAfterReplay?.version).toBe(versionBeforeReplay?.version);
+  });
+
   test.each(['2026-10-08T23:59:59.000Z', '2026-10-09T00:00:00.000Z'])(
     'tier/cadence updates and replay preserve start %s and streak',
     async startedAt => {

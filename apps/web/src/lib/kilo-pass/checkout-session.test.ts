@@ -529,6 +529,42 @@ describe('createOrReuseKiloPassCheckoutSession durable reporting', () => {
     }
   });
 
+  it('waits on the Postgres advisory lock while holding the Redis lock when a fallback request holds it', async () => {
+    const user = await insertOwner();
+    await assertCheckoutWaitsForHeldDbLock({
+      userId: user.id,
+      sessionId: 'cs_db_lock_with_redis',
+    });
+  });
+
+  it('holds the Postgres advisory lock across Stripe work when Redis acquires the lock', async () => {
+    const user = await insertOwner();
+    mockListSessions.mockResolvedValue({ data: [], has_more: false });
+    let lockHeldDuringCreate = false;
+    const createSession = jest.fn<CreateSessionMock>(async () => {
+      const probe = await tryAcquireAdvisoryLock(user.id);
+      lockHeldDuringCreate = !probe.acquired;
+      await probe.release();
+      return stripeSession('cs_db_lock_during_redis_run', {
+        metadata: { ...METADATA, kiloUserId: user.id },
+      });
+    });
+
+    const result = await createOrReuseKiloPassCheckoutSession({
+      userId: user.id,
+      stripeCustomerId: 'cus_test',
+      metadata: { ...METADATA, kiloUserId: user.id },
+      createSession,
+    });
+
+    expect(lockHeldDuringCreate).toBe(true);
+    expect(result.url).toBe('https://checkout.stripe.test/cs_db_lock_during_redis_run');
+
+    const probe = await tryAcquireAdvisoryLock(user.id);
+    expect(probe.acquired).toBe(true);
+    await probe.release();
+  });
+
   it('times out instead of running unlocked when the Postgres advisory lock stays held', async () => {
     const user = await insertOwner();
     redisMock.getRedisClient.mockImplementationOnce(async () => {

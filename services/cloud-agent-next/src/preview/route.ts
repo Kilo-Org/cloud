@@ -1,7 +1,11 @@
 import { clearOrgRevalidationCache, revalidatePreviewCredential } from '../v1/auth.js';
 import { V1Failure } from '../v1/errors.js';
 import { TRPCError } from '@trpc/server';
-import { PreviewTicketTargetSchema, UTS_PREVIEW_SESSION_PREFIX } from '@kilocode/uts-contracts';
+import {
+  PreviewTicketTargetSchema,
+  UTS_PREVIEW_OPEN_PATH,
+  UTS_PREVIEW_SESSION_PREFIX,
+} from '@kilocode/uts-contracts';
 import {
   mintPreviewSessionToken,
   previewSessionExpirySeconds,
@@ -76,7 +80,7 @@ function previewTransportAllowed(url: URL, environment: string | undefined): boo
   );
 }
 /** Worker-host path the web app links to; it redirects to the preview host. */
-export const PREVIEW_OPEN_PATH = '/preview/open';
+export const PREVIEW_OPEN_PATH = UTS_PREVIEW_OPEN_PATH;
 
 export const PREVIEW_TICKET_USED_TEXT =
   'Preview ticket was already used. Open the preview again from the chat.';

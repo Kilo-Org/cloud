@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { UTS_PREVIEW_TICKET_AUDIENCE, UTS_PREVIEW_TICKET_SCOPE } from './preview-session';
 import { UtsAudienceSchema } from './token';
 
 /**
@@ -133,9 +134,9 @@ export const UTS_TICKET_SCOPE_MAPPING: Readonly<Record<string, UtsTicketScopeMap
     audience: 'cloud-agent-terminal',
     service: 'cloud-agent-next',
   },
-  'cloud-agent-next:preview': {
+  [UTS_PREVIEW_TICKET_SCOPE]: {
     purpose: 'preview',
-    audience: 'cloud-agent-preview',
+    audience: UTS_PREVIEW_TICKET_AUDIENCE,
     service: 'cloud-agent-next',
   },
 };

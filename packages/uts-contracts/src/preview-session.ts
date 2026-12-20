@@ -8,6 +8,9 @@ import { SubjectSchema } from './subjects';
 export const UTS_PREVIEW_TICKET_AUDIENCE = 'cloud-agent-preview';
 export const UTS_PREVIEW_TICKET_SCOPE = 'cloud-agent-next:preview';
 
+/** Worker-host path that turns a preview entry ticket into a redirect to the preview host. */
+export const UTS_PREVIEW_OPEN_PATH = '/preview/open';
+
 /**
  * Endpoint path that multiplexes preview-session inspect and issue requests.
  *

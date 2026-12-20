@@ -1,4 +1,8 @@
-import { resourceOriginOf, UtsEnvironmentSchema } from '@kilocode/uts-contracts';
+import {
+  resourceOriginOf,
+  UTS_PREVIEW_OPEN_PATH,
+  UtsEnvironmentSchema,
+} from '@kilocode/uts-contracts';
 import { registerAwsSetupRoutes } from './byoc/aws-setup-routes.js';
 import { registerAwsStackProxyRoute } from './aws-stack-proxy/route.js';
 import { Hono } from 'hono';
@@ -60,7 +64,7 @@ import {
   type UtsSocketRecord,
 } from './uts-socket-revocation.js';
 import { isUtsTicket } from '@kilocode/worker-uts-auth/ticket';
-import { PREVIEW_OPEN_PATH, handlePreviewOpen, handlePreviewRequest } from './preview/route.js';
+import { handlePreviewOpen, handlePreviewRequest } from './preview/route.js';
 import { matchPreviewHost } from './preview/host.js';
 import { withoutPreviewMarkers } from './shared/preview-headers.js';
 import { redeemDiscordRunStream } from './bot-work-grant.js';
@@ -1449,7 +1453,7 @@ function serve(incoming: Request, env: Env, ctx: ExecutionContext): Response | P
   if (matchPreviewHost(url.hostname, env.PREVIEW_HOST_SUFFIX) !== null) {
     return handlePreviewRequest(request, env, undefined, ctx);
   }
-  if (url.pathname === PREVIEW_OPEN_PATH) {
+  if (url.pathname === UTS_PREVIEW_OPEN_PATH) {
     return handlePreviewOpen(request, env, ctx);
   }
   if (

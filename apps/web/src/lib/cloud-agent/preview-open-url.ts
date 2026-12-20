@@ -2,6 +2,7 @@ import 'server-only';
 import { TRPCError } from '@trpc/server';
 import {
   PreviewTicketTargetSchema,
+  UTS_PREVIEW_OPEN_PATH,
   UTS_PREVIEW_TICKET_AUDIENCE,
   UTS_PREVIEW_TICKET_SCOPE,
   previewTicketResource,
@@ -21,7 +22,6 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 
-const PREVIEW_OPEN_PATH = '/preview/open';
 const SECURE_BROWSER = NEXTAUTH_URL.startsWith('https://');
 
 /** The browser-facing Worker origin, with the WebSocket scheme mapped to HTTP. */
@@ -42,7 +42,7 @@ function browserWorkerUrl(): URL {
  * the browser-facing Worker origin. The Worker validates `path`.
  */
 export function buildPreviewOpenUrl(ticket: string, path?: string): string {
-  const url = new URL(PREVIEW_OPEN_PATH, browserWorkerUrl());
+  const url = new URL(UTS_PREVIEW_OPEN_PATH, browserWorkerUrl());
   const params = new URLSearchParams({ ticket });
   if (path !== undefined) params.set('path', path);
   url.search = params.toString();

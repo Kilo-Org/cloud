@@ -189,7 +189,7 @@ describe('allocation stop-ladder exhaustion', () => {
       unconfirmedProviderRef: 'ref-1',
       stopAt: null,
     };
-    expect(nextAllocationAlarmAt(stopped, TIMERS, 1_000)).toBe(1_000);
+    expect(nextAllocationAlarmAt(stopped, TIMERS, 1_000)).toBe(1_000 + TIMERS.providerStopRetryMs);
     const due = reduceAllocation(
       stopped,
       { type: 'tick', at: 1_000, nextAllocationId: 'alloc-2', retryAllowed: false },

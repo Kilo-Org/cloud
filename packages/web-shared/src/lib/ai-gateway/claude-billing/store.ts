@@ -226,50 +226,105 @@ export async function getGrantedClaudeBillingConnection(
   owner: ClaudeBillingOwner,
   fromDb: DrizzleConnection = db
 ): Promise<ClaudeBillingGrantedConnection | null> {
-  const [granted] = await fromDb
-    .select({
-      connection: claude_billing_connections,
-      grantUserId: claude_billing_connection_grants.kilo_user_id,
-      grantOrganizationId: claude_billing_connection_grants.organization_id,
-      grantCreatedBy: claude_billing_connection_grants.created_by,
-    })
-    .from(claude_billing_connection_grants)
-    .innerJoin(
-      claude_billing_connections,
-      eq(claude_billing_connection_grants.payer_connection_id, claude_billing_connections.id)
+  const result = await fromDb.execute(sql`
+    WITH active_grant AS MATERIALIZED (
+      SELECT
+        claude_billing_connections.id,
+        claude_billing_connections.kilo_user_id,
+        claude_billing_connections.organization_id,
+        claude_billing_connections.user_profile_id,
+        claude_billing_connections.connection_id,
+        claude_billing_connections.status,
+        claude_billing_connections.last_refusal_code,
+        claude_billing_connections.last_refusal_at::text AS last_refusal_at,
+        claude_billing_connections.connected_at::text AS connected_at,
+        claude_billing_connections.created_at::text AS created_at,
+        claude_billing_connections.updated_at::text AS updated_at,
+        claude_billing_connections.created_by,
+        claude_billing_connection_grants.kilo_user_id AS grant_kilo_user_id,
+        claude_billing_connection_grants.organization_id AS grant_organization_id,
+        claude_billing_connection_grants.created_by AS grant_created_by
+      FROM claude_billing_connection_grants
+      INNER JOIN claude_billing_connections
+        ON claude_billing_connection_grants.payer_connection_id = claude_billing_connections.id
+      WHERE ${and(
+        claudeBillingGrantOwnerWhere(owner),
+        isNull(claude_billing_connection_grants.removed_at)
+      )}
+      LIMIT 1
+    ),
+    initial_connection AS (
+      SELECT
+        claude_billing_connections.id,
+        claude_billing_connections.kilo_user_id,
+        claude_billing_connections.organization_id,
+        claude_billing_connections.user_profile_id,
+        claude_billing_connections.connection_id,
+        claude_billing_connections.status,
+        claude_billing_connections.last_refusal_code,
+        claude_billing_connections.last_refusal_at::text AS last_refusal_at,
+        claude_billing_connections.connected_at::text AS connected_at,
+        claude_billing_connections.created_at::text AS created_at,
+        claude_billing_connections.updated_at::text AS updated_at,
+        claude_billing_connections.created_by
+      FROM claude_billing_connections
+      WHERE ${claudeBillingOwnerWhere(owner)}
+      ORDER BY
+        CASE WHEN claude_billing_connections.status = ${ClaudeBillingConnectionStatus.Removed} THEN 1 ELSE 0 END,
+        claude_billing_connections.created_at ASC
+      LIMIT 1
     )
-    .where(
-      and(claudeBillingGrantOwnerWhere(owner), isNull(claude_billing_connection_grants.removed_at))
-    )
-    .limit(1);
-  if (granted) {
-    return {
-      connection: granted.connection,
-      grant: {
-        kilo_user_id: granted.grantUserId,
-        organization_id: granted.grantOrganizationId,
-        created_by: granted.grantCreatedBy,
-      },
-    };
-  }
-
-  const initial = await getClaudeBillingConnection(owner, fromDb);
-  if (!initial) return null;
-  const [anyGrant] = await fromDb
-    .select({ id: claude_billing_connection_grants.id })
-    .from(claude_billing_connection_grants)
-    .where(eq(claude_billing_connection_grants.payer_connection_id, initial.id))
-    .limit(1);
-  return anyGrant
-    ? null
-    : {
-        connection: initial,
-        grant: {
-          kilo_user_id: initial.kilo_user_id,
-          organization_id: initial.organization_id,
-          created_by: initial.created_by,
-        },
-      };
+    SELECT active_grant.*
+    FROM active_grant
+    UNION ALL
+    SELECT
+      initial_connection.id,
+      initial_connection.kilo_user_id,
+      initial_connection.organization_id,
+      initial_connection.user_profile_id,
+      initial_connection.connection_id,
+      initial_connection.status,
+      initial_connection.last_refusal_code,
+      initial_connection.last_refusal_at,
+      initial_connection.connected_at,
+      initial_connection.created_at,
+      initial_connection.updated_at,
+      initial_connection.created_by,
+      initial_connection.kilo_user_id AS grant_kilo_user_id,
+      initial_connection.organization_id AS grant_organization_id,
+      initial_connection.created_by AS grant_created_by
+    FROM initial_connection
+    WHERE NOT EXISTS (SELECT 1 FROM active_grant)
+      AND NOT EXISTS (
+        SELECT 1
+        FROM claude_billing_connection_grants
+        WHERE claude_billing_connection_grants.payer_connection_id = initial_connection.id
+      )
+    LIMIT 1
+  `);
+  const [row] = result.rows;
+  if (!row) return null;
+  return {
+    connection: {
+      id: row.id as string,
+      kilo_user_id: (row.kilo_user_id as string | null) ?? null,
+      organization_id: (row.organization_id as string | null) ?? null,
+      user_profile_id: row.user_profile_id as string,
+      connection_id: (row.connection_id as string | null) ?? null,
+      status: row.status as ClaudeBillingConnectionStatus,
+      last_refusal_code: (row.last_refusal_code as string | null) ?? null,
+      last_refusal_at: (row.last_refusal_at as string | null) ?? null,
+      connected_at: (row.connected_at as string | null) ?? null,
+      created_at: row.created_at as string,
+      updated_at: row.updated_at as string,
+      created_by: row.created_by as string,
+    },
+    grant: {
+      kilo_user_id: (row.grant_kilo_user_id as string | null) ?? null,
+      organization_id: (row.grant_organization_id as string | null) ?? null,
+      created_by: row.grant_created_by as string,
+    },
+  };
 }
 
 /**

@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@jest/globals';
+import { describe, expect, it, jest } from '@jest/globals';
 import { and, eq, isNull } from 'drizzle-orm';
 import {
   byok_api_keys,
@@ -13,6 +13,7 @@ import {
   type ClaudeBillingShareError,
   claudeBillingEffectiveConnection,
   describeClaudeBillingSharing,
+  getClaudeBillingConnection,
   getGrantedClaudeBillingConnection,
   insertClaudeBillingProfile,
   removeClaudeBillingGrant,
@@ -49,6 +50,18 @@ async function activeGrants(payerConnectionId: string) {
         isNull(claude_billing_connection_grants.removed_at)
       )
     );
+}
+
+async function lookupWithStatementCount(owner: ClaudeBillingOwner) {
+  const execute = jest.spyOn(db, 'execute');
+  const select = jest.spyOn(db, 'select');
+  try {
+    const result = await getGrantedClaudeBillingConnection(owner);
+    return { result, statements: execute.mock.calls.length + select.mock.calls.length };
+  } finally {
+    execute.mockRestore();
+    select.mockRestore();
+  }
 }
 
 describe('Claude billing grants', () => {
@@ -493,6 +506,174 @@ describe('Claude billing grants', () => {
       .from(claude_billing_connections)
       .where(eq(claude_billing_connections.id, removedTarget.id));
     expect(retainedOldRows).toHaveLength(1);
+  });
+
+  it('resolves every granted connection lookup path in a single SQL statement', async () => {
+    const emptyUser = await insertTestUser();
+    await expect(
+      lookupWithStatementCount({ kind: 'personal', kiloUserId: emptyUser.id })
+    ).resolves.toEqual({ result: null, statements: 1 });
+
+    const legacyUser = await insertTestUser();
+    const legacyPayer = await connectedPayer(legacyUser.id);
+    const legacy = await lookupWithStatementCount({
+      kind: 'personal',
+      kiloUserId: legacyUser.id,
+    });
+    expect(legacy.statements).toBe(1);
+    expect(legacy.result).toMatchObject({
+      connection: { id: legacyPayer.id, kilo_user_id: legacyUser.id },
+      grant: {
+        kilo_user_id: legacyUser.id,
+        organization_id: null,
+        created_by: legacyUser.id,
+      },
+    });
+    await expect(
+      getClaudeBillingConnection({ kind: 'personal', kiloUserId: legacyUser.id })
+    ).resolves.toEqual(legacy.result?.connection);
+
+    const grantUser = await insertTestUser();
+    const grantOrganization = await createTestOrganization(
+      'Claude single query grant',
+      grantUser.id,
+      0
+    );
+    const grantPayer = await connectedPayer(grantUser.id);
+    await db.insert(claude_billing_connection_grants).values({
+      payer_connection_id: grantPayer.id,
+      kilo_user_id: null,
+      organization_id: grantOrganization.id,
+      created_by: grantUser.id,
+    });
+    const active = await lookupWithStatementCount({
+      kind: 'organization',
+      organizationId: grantOrganization.id,
+    });
+    expect(active.statements).toBe(1);
+    expect(active.result).toMatchObject({
+      connection: { id: grantPayer.id, kilo_user_id: grantUser.id },
+      grant: {
+        kilo_user_id: null,
+        organization_id: grantOrganization.id,
+        created_by: grantUser.id,
+      },
+    });
+    await expect(
+      getClaudeBillingConnection({ kind: 'personal', kiloUserId: grantUser.id })
+    ).resolves.toEqual(active.result?.connection);
+
+    const precedenceUser = await insertTestUser();
+    const precedenceOrganization = await createTestOrganization(
+      'Claude single query precedence',
+      precedenceUser.id,
+      0
+    );
+    const sharedPayer = await connectedPayer(precedenceUser.id);
+    const legacyOrganizationPayer = await connectedPayer(null, precedenceOrganization.id);
+    await db.insert(claude_billing_connection_grants).values({
+      payer_connection_id: sharedPayer.id,
+      kilo_user_id: null,
+      organization_id: precedenceOrganization.id,
+      created_by: precedenceUser.id,
+    });
+    const precedence = await lookupWithStatementCount({
+      kind: 'organization',
+      organizationId: precedenceOrganization.id,
+    });
+    expect(precedence.statements).toBe(1);
+    expect(precedence.result).toMatchObject({
+      connection: { id: sharedPayer.id },
+      grant: { organization_id: precedenceOrganization.id },
+    });
+    expect(precedence.result?.connection.id).not.toBe(legacyOrganizationPayer.id);
+
+    const revokedUser = await insertTestUser();
+    const revokedPayer = await connectedPayer(revokedUser.id);
+    await db.insert(claude_billing_connection_grants).values({
+      payer_connection_id: revokedPayer.id,
+      kilo_user_id: revokedUser.id,
+      organization_id: null,
+      created_by: revokedUser.id,
+      removed_at: new Date().toISOString(),
+    });
+    await expect(
+      lookupWithStatementCount({ kind: 'personal', kiloUserId: revokedUser.id })
+    ).resolves.toEqual({ result: null, statements: 1 });
+
+    const multiUser = await insertTestUser();
+    const [removedPayer] = await db
+      .insert(claude_billing_connections)
+      .values({
+        kilo_user_id: multiUser.id,
+        organization_id: null,
+        user_profile_id: `uprof_${crypto.randomUUID()}`,
+        status: 'removed',
+        created_by: multiUser.id,
+      })
+      .returning();
+    if (!removedPayer) throw new Error('Missing removed payer fixture');
+    const activePayer = await connectedPayer(multiUser.id);
+    const multi = await lookupWithStatementCount({
+      kind: 'personal',
+      kiloUserId: multiUser.id,
+    });
+    expect(multi.statements).toBe(1);
+    expect(multi.result?.connection.id).toBe(activePayer.id);
+
+    const retiredUser = await insertTestUser();
+    const retiredOrganization = await createTestOrganization(
+      'Claude retired grant fallback',
+      retiredUser.id,
+      0
+    );
+    const retiredPayer = await connectedPayer(retiredUser.id);
+    const fallbackPayer = await db
+      .insert(claude_billing_connections)
+      .values({
+        kilo_user_id: retiredUser.id,
+        organization_id: null,
+        user_profile_id: `uprof_${crypto.randomUUID()}`,
+        status: 'removed',
+        created_by: retiredUser.id,
+      })
+      .returning()
+      .then(rows => rows[0]);
+    if (!fallbackPayer) throw new Error('Missing fallback payer fixture');
+    await db.insert(claude_billing_connection_grants).values({
+      payer_connection_id: retiredPayer.id,
+      kilo_user_id: retiredUser.id,
+      organization_id: retiredOrganization.id,
+      created_by: retiredUser.id,
+    });
+    await expect(
+      lookupWithStatementCount({ kind: 'personal', kiloUserId: retiredUser.id })
+    ).resolves.toEqual({ result: null, statements: 1 });
+
+    const revokedFirstUser = await insertTestUser();
+    const revokedFirstPayer = await connectedPayer(revokedFirstUser.id);
+    const revokedFallbackPayer = await db
+      .insert(claude_billing_connections)
+      .values({
+        kilo_user_id: revokedFirstUser.id,
+        organization_id: null,
+        user_profile_id: `uprof_${crypto.randomUUID()}`,
+        status: 'removed',
+        created_by: revokedFirstUser.id,
+      })
+      .returning()
+      .then(rows => rows[0]);
+    if (!revokedFallbackPayer) throw new Error('Missing revoked fallback payer fixture');
+    await db.insert(claude_billing_connection_grants).values({
+      payer_connection_id: revokedFirstPayer.id,
+      kilo_user_id: revokedFirstUser.id,
+      organization_id: null,
+      created_by: revokedFirstUser.id,
+      removed_at: new Date().toISOString(),
+    });
+    await expect(
+      lookupWithStatementCount({ kind: 'personal', kiloUserId: revokedFirstUser.id })
+    ).resolves.toEqual({ result: null, statements: 1 });
   });
 
   it('keeps the connector on the payer row apart from the person who wrote the grant', async () => {

@@ -5,6 +5,7 @@ import {
   listOrgSessions,
   listRetiringOrgSessions,
   moveOrgSessionToRetiring,
+  onOrgSessionChange,
   orgSessionChanges,
   readOrgSession,
   utsOrgSessionStore,
@@ -360,5 +361,63 @@ describe('environment-separated organization storage', () => {
     await Promise.resolve();
     controller.abort();
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('notifies listeners for active, revoking and cleared live-slot writes', async () => {
+    const active = {
+      account: {
+        grantId: '11111111-1111-4111-8111-111111111111',
+        subject: accountId,
+      },
+      keys: {},
+      kind: 'active' as const,
+      organizationId,
+      refreshToken,
+    };
+    const changes: unknown[] = [];
+    const off = onOrgSessionChange('development', change => changes.push(change));
+    // eslint-disable-next-line typescript/no-unsafe-type-assertion -- test writes a raw active record without real crypto keys
+    const activeRecord = active as unknown as OrgSessionRecord;
+    await writeOrgSession('development', identity, activeRecord);
+    await writeOrgSession('development', identity, revoking);
+    await writeOrgSession('development', identity, undefined);
+    off();
+    expect(changes).toStrictEqual([identity, identity, identity]);
+  });
+
+  it('broadcasts live-slot writes to other store subscribers', async () => {
+    const active = {
+      account: {
+        grantId: '11111111-1111-4111-8111-111111111111',
+        subject: accountId,
+      },
+      keys: {},
+      kind: 'active' as const,
+      organizationId,
+      refreshToken,
+    };
+    const receiver = new BroadcastChannel(utsOrgSessionStore('development'));
+    const received = new Promise(resolve => {
+      receiver.addEventListener('message', event => resolve(event.data));
+    });
+    try {
+      // eslint-disable-next-line typescript/no-unsafe-type-assertion -- test writes a raw active record without real crypto keys
+      await writeOrgSession('development', identity, active as unknown as OrgSessionRecord);
+      await expect(received).resolves.toStrictEqual(identity);
+    } finally {
+      receiver.close();
+    }
+  });
+
+  it('does not notify when a live-slot write is aborted', async () => {
+    const listener = vi.fn();
+    const off = onOrgSessionChange('development', listener);
+    const controller = new AbortController();
+    const pending = writeOrgSession('development', identity, revoking, controller.signal);
+    await Promise.resolve();
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    off();
+    expect(listener).not.toHaveBeenCalled();
   });
 });

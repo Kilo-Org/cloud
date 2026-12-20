@@ -1,16 +1,4 @@
-import {
-  and,
-  eq,
-  gt,
-  gte,
-  isNull,
-  lt,
-  notExists,
-  or,
-  sql,
-  type SQL,
-  type SQLWrapper,
-} from 'drizzle-orm';
+import { and, eq, gte, notExists, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
 import {
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
@@ -20,7 +8,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import type { UtsDb } from '../db/client';
-import { accounts, browserSessions, dpopProofs, revocations } from '../db/schema';
+import { accounts, type browserSessions, dpopProofs, revocations } from '../db/schema';
 import type { OrgAuthority } from '../sso-authority/ports';
 import { originalConnectionLive } from '../subjects/selected-sso';
 
@@ -160,11 +148,7 @@ export function browserSessionColumns<Table extends Record<ProjectionKey, AnyPgC
   };
 }
 
-const sessionRow = alias(browserSessions, 'session_row');
-
-const sessionProjection = browserSessionColumns(sessionRow);
-
-/** The `webSessionState`-shaped snapshot columns over the `bs`/`a` aliases. */
+/** The snapshot columns over the `bs`/`a` aliases, matching `BrowserSessionProjection`. */
 const sessionStateColumnsSql = sql`
   bs.id, bs.account_id,
   bs.idle_expires_at::text AS idle_expires_at, bs.expires_at::text AS expires_at,
@@ -181,59 +165,6 @@ const sessionStateColumnsSql = sql`
   (((bs.handle_amr @> array['passkey']::uts.auth_method[]) IS TRUE
     AND (bs.handle_auth_time > now() - ${staffStepUpInterval}) IS TRUE)) AS fresh_passkey
 `;
-
-/**
- * One statement's view of a browser session and its account. Every value comes from one SQL
- * snapshot, so a caller never reads a live session and then a blocked account from a hold that
- * committed in between: the hold's own answer is `temporarily_unavailable`, while a session that
- * ended, expired or was revoked stays `invalid_session` even during a hold.
- */
-export async function webSessionState(
-  db: UtsDb,
-  handleHash: Uint8Array,
-  lock?: 'update'
-): Promise<BrowserSessionState | undefined> {
-  const sessionLive = and(
-    eq(sessionRow.status, 'active'),
-    gt(sessionRow.idleExpiresAt, sql`now()`),
-    gt(sessionRow.expiresAt, sql`now()`),
-    // The accounts row is already joined, so its revocation fence reads directly off it; the
-    // subject revocations table keeps its fence.
-    or(isNull(accounts.revokedBefore), lt(accounts.revokedBefore, sessionRow.handleIssuedAt)),
-    notExists(
-      db
-        .select({ id: revocations.id })
-        .from(revocations)
-        .where(
-          and(
-            eq(revocations.kind, 'subject'),
-            eq(revocations.subjectId, sessionRow.accountId),
-            gte(revocations.revokedBefore, sessionRow.handleIssuedAt)
-          )
-        )
-    )
-  );
-  const query = db
-    .select({
-      session: sessionProjection,
-      sessionLive: sql<boolean>`${sessionLive}`,
-      accountActive: sql<boolean>`${accounts.status} = 'active'`,
-      accountHeld: sql<boolean>`(${accounts.status} = 'blocked' AND EXISTS (
-        SELECT 1 FROM uts.authority_holds AS h
-        WHERE h.subject = ${accounts.id}
-          AND h.state = 'prepared'
-          AND h.saved_status = 'active'
-      ))`,
-      at: sql<string>`now()::text`,
-      needsTouch: sql<boolean>`(${sessionRow.lastSeenAt} < now() - ${browserSessionTouchInterval}) IS TRUE`,
-      freshPasskey: sql<boolean>`((${sessionRow.handleAmr} @> array['passkey']::uts.auth_method[]) IS TRUE AND (${sessionRow.handleAuthTime} > now() - ${staffStepUpInterval}) IS TRUE)`,
-    })
-    .from(sessionRow)
-    .innerJoin(accounts, eq(accounts.id, sessionRow.accountId))
-    .where(eq(sessionRow.handleHash, byteaParameter(handleHash)));
-  const [state] = await (lock === 'update' ? query.for('update', { of: sessionRow }) : query);
-  return state;
-}
 
 export type AssertionUse = { jkt: Uint8Array; jti: string; expiresAt: Date };
 
@@ -281,7 +212,7 @@ type SessionStateRow = {
 };
 
 /**
- * The `webSessionState` snapshot and the assertion spend in one statement: the `proof` CTE
+ * The browser-session snapshot and the assertion spend in one statement: the `proof` CTE
  * inserts the proof only where `consume` holds over the same snapshot, and the outer anchor
  * keeps one row (with `proof_accepted`) even when no session matches the handle. The raw row is
  * the boundary here: a present session's NOT NULL columns cannot be null, so one guard over
@@ -454,13 +385,6 @@ async function lockWebSessionSubject(tx: UtsDb, handleHash: Uint8Array): Promise
     WHERE bs.handle_hash = ${byteaParameter(handleHash)}
   `);
   return rows[0]?.account_id ?? null;
-}
-
-export async function lockWebSessionForWrite(tx: UtsDb, handleHash: Uint8Array) {
-  const accountId = await lockWebSessionSubject(tx, handleHash);
-  if (accountId === null) return undefined;
-  const state = await webSessionState(tx, handleHash, 'update');
-  return state?.session.accountId === accountId ? state : undefined;
 }
 
 /**

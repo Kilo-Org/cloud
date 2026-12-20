@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import jwt from 'jsonwebtoken';
+import { RuntimeHandleClaimsSchema } from '@kilocode/uts-contracts';
 import * as localCredentials from './uts-local-credentials.js';
 import {
   backingTokenGrantScope,
@@ -8,6 +9,7 @@ import {
   issueRuntimeCredentialProxyHandle,
   matchesRuntimeProxyGrant,
   RuntimeHandleVerificationUnavailable,
+  runtimeProxyClaimsMatchFence,
   sameRuntimeProxyGrantFence,
   runtimeProxyGrantSchema,
   runtimeCredentialProxyBaseUrl,
@@ -686,6 +688,65 @@ function utsOpaqueHandle(claims: Record<string, unknown>): string {
   const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
   return `${header}.${payload}.fixture`;
 }
+
+describe('runtimeProxyClaimsMatchFence', () => {
+  const fence: RuntimeProxyFence = {
+    plane: 'control',
+    allocationId: 'allocation_uts',
+    providerInstanceId: 'provider_uts',
+    connectionId: 'connection_uts',
+    connectionOrdinal: 0,
+    wrapperInstanceId: 'wrapper_uts',
+  };
+
+  it('matches a verified UTS handle only when the control fence and connection ordinal agree', () => {
+    const claims = RuntimeHandleClaimsSchema.parse(utsHandleClaims());
+    expect(runtimeProxyClaimsMatchFence(claims, fence)).toBe(true);
+    expect(runtimeProxyClaimsMatchFence(claims, { ...fence, connectionOrdinal: 1 })).toBe(false);
+    expect(
+      runtimeProxyClaimsMatchFence(claims, { ...fence, wrapperInstanceId: 'wrapper_other' })
+    ).toBe(false);
+  });
+
+  it('keeps legacy matching for fences without a connection ordinal', () => {
+    const claims = RuntimeHandleClaimsSchema.parse(utsHandleClaims());
+    const legacyFence: RuntimeProxyFence = {
+      plane: 'control',
+      allocationId: fence.allocationId,
+      providerInstanceId: fence.providerInstanceId,
+      connectionId: fence.connectionId,
+      wrapperInstanceId: fence.wrapperInstanceId,
+    };
+    expect(runtimeProxyClaimsMatchFence(claims, legacyFence)).toBe(true);
+  });
+});
+
+describe('runtime proxy fence bounds', () => {
+  it('bounds identifiers to the shared UTS contract length', () => {
+    const max = 'a'.repeat(256);
+    const grant = {
+      version: 2,
+      plane: 'control',
+      grantId: '11111111-1111-4111-8111-111111111111',
+      authorizationId: '22222222-2222-4222-8222-222222222222',
+      sessionId: 'agent_1',
+      kiloSessionId: 'kilo_1',
+      userId: 'user_1',
+      nonce: 'a'.repeat(43),
+      mode: 'contained',
+      allocationId: 'allocation_1',
+      leaseExpiresAt: 1_000,
+      state: 'active',
+      providerInstanceId: max,
+      connectionId: max,
+      wrapperInstanceId: max,
+    };
+    expect(runtimeProxyGrantSchema.safeParse(grant).success).toBe(true);
+    expect(runtimeProxyGrantSchema.safeParse({ ...grant, connectionId: `${max}a` }).success).toBe(
+      false
+    );
+  });
+});
 
 describe('UTS runtime handle verification cache', () => {
   const env = { ENVIRONMENT: 'development' } as never;

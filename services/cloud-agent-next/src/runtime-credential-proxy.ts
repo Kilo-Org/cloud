@@ -4,6 +4,8 @@ import { Buffer } from 'node:buffer';
 import { z } from 'zod';
 import {
   RuntimeHandleClaimsSchema,
+  RuntimeHandleControlFenceSchema,
+  runtimeHandleClaimsMatchControlFence,
   UTS_RUNTIME_HANDLE_VERIFY_PATH,
   UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
   type RuntimeHandleClaims,
@@ -57,26 +59,20 @@ const runtimeProxyGrantBaseSchema = z
   })
   .strict();
 
+export const runtimeProxyFenceSchema = RuntimeHandleControlFenceSchema.extend({
+  allocationId: z.string().min(1).max(256),
+  connectionOrdinal: z.number().int().nonnegative().optional(),
+});
+
 const controlRuntimeProxyGrantV2Schema = runtimeProxyGrantBaseSchema.extend({
   version: z.literal(2),
-  plane: z.literal('control'),
-  providerInstanceId: z.string().min(1),
-  connectionId: z.string().min(1),
-  connectionOrdinal: z.number().int().nonnegative().optional(),
-  wrapperInstanceId: z.string().min(1),
+  ...runtimeProxyFenceSchema.shape,
 });
 
 /** Persisted grants always name the live control-plane allocation, provider, and wrapper. */
 export const runtimeProxyGrantSchema = controlRuntimeProxyGrantV2Schema;
 export type RuntimeProxyGrant = z.infer<typeof runtimeProxyGrantSchema>;
-export type RuntimeProxyFence = {
-  plane: 'control';
-  allocationId: string;
-  providerInstanceId: string;
-  connectionId: string;
-  connectionOrdinal?: number;
-  wrapperInstanceId: string;
-};
+export type RuntimeProxyFence = z.infer<typeof runtimeProxyFenceSchema>;
 type RuntimeProxyGrantInput = Omit<
   z.infer<typeof controlRuntimeProxyGrantV2Schema>,
   'version' | 'grantId' | 'nonce'
@@ -508,14 +504,7 @@ export function runtimeProxyClaimsMatchFence(
   fence: RuntimeProxyFence
 ): boolean {
   if (!('fence' in claims)) return true;
-  if (claims.allocationId !== fence.allocationId) return false;
-  const issued = claims.fence;
-  return (
-    issued.plane === 'control' &&
-    issued.connectionId === fence.connectionId &&
-    issued.providerInstanceId === fence.providerInstanceId &&
-    issued.wrapperInstanceId === fence.wrapperInstanceId
-  );
+  return runtimeHandleClaimsMatchControlFence(claims, fence);
 }
 
 export function matchesRuntimeProxyGrantHandle(

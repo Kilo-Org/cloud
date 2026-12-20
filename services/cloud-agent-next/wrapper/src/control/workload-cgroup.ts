@@ -17,7 +17,7 @@ import type {
   ControlDiagnosticFields,
   ControlDiagnosticReporter,
 } from '../../../src/shared/control-diagnostics.js';
-import { isKiloServerProcess, readMemTotalBytes } from '../tool-cgroup.js';
+import { readMemTotalBytes } from '../tool-cgroup.js';
 
 export const CONTROL_WORKLOAD_CGROUP_ENV = 'CONTROL_WORKLOAD_CGROUP';
 export const CONTROL_WORKLOAD_RESERVE_MB_ENV = 'CONTROL_WORKLOAD_RESERVE_MB';
@@ -119,6 +119,7 @@ export type WorkloadProcessEntry = {
   ppid: number;
   argv: string[];
   exe?: string;
+  startTime?: string;
 };
 
 export type WorkloadStats = {
@@ -362,40 +363,32 @@ export function computeWorkloadBudget(input: {
   return { ok: true, containerLimitBytes: limit, aggregateMaxBytes, toolsMaxBytes, source };
 }
 
+const NO_SERVER_IDENTITIES: ReadonlySet<string> = new Set();
+
 export function classifyWorkloadMembers(
   members: Iterable<number>,
   table: Map<number, WorkloadProcessEntry>,
-  rootPid: number
+  rootPid: number,
+  serverIdentities: ReadonlySet<string> = NO_SERVER_IDENTITIES
 ): { serverPids: number[]; toolPids: number[] } {
   const memberSet = new Set(members);
   const serverPids: number[] = [];
   const toolPids: number[] = [];
-  const root = table.get(rootPid);
-  if (root && isKiloServerProcess(root.argv, root.exe)) {
-    // The root is already a kernel-verified Kilo server: every descendant is
-    // workload, so a tool cannot promote itself into the uncapped server slice.
-    for (const pid of memberSet) {
-      if (pid !== rootPid) toolPids.push(pid);
-    }
-    return { serverPids, toolPids };
-  }
-
-  // When the root is a shim, only its direct children can be the native
-  // server. Descendants of tools or of the native server never qualify.
-  const classified = new Set<number>([rootPid]);
-  for (const entry of table.values()) {
-    if (!memberSet.has(entry.pid) || classified.has(entry.pid)) continue;
-    classified.add(entry.pid);
-    if (entry.ppid === rootPid && isKiloServerProcess(entry.argv, entry.exe)) {
-      serverPids.push(entry.pid);
-    } else {
-      toolPids.push(entry.pid);
-    }
-  }
   for (const pid of memberSet) {
-    if (classified.has(pid)) continue;
-    toolPids.push(pid);
+    // The root is the process this scope spawned, so it always stays with the
+    // server. Only processes whose immutable identity was recorded as part of
+    // that server chain join it; executable paths and argv never qualify.
+    if (pid === rootPid) continue;
+    const entry = table.get(pid);
+    const server =
+      entry !== undefined &&
+      entry.startTime !== undefined &&
+      serverIdentities.has(`${entry.pid}:${entry.startTime}`);
+    if (server) serverPids.push(pid);
+    else toolPids.push(pid);
   }
+  serverPids.sort((left, right) => left - right);
+  toolPids.sort((left, right) => left - right);
   return { serverPids, toolPids };
 }
 

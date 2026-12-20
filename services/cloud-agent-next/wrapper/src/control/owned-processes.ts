@@ -18,12 +18,12 @@ import {
   statfsSync,
   writeSync,
 } from 'node:fs';
-import { lstat, readFile, readdir } from 'node:fs/promises';
+import { lstat, readFile, readdir, readlink } from 'node:fs/promises';
 import path from 'node:path';
 import { Writable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import type * as BunFFI from 'bun:ffi';
-import { pidStillMatches, readProcessEntries } from '../tool-cgroup.js';
+import { pidStillMatches, readListenerIdentities, readProcessEntries } from '../tool-cgroup.js';
 import { nativeControlPlaneLogsEnabled } from '../../../src/shared/control-diagnostics.js';
 import { releaseGate, spawnGated } from './gated-spawn.js';
 
@@ -80,6 +80,11 @@ export type OwnedProcessScope = {
    * `stopSpawned` then refuses to claim the setup is stopped.
    */
   captureSpawnBaseline(): Promise<boolean>;
+  /**
+   * Records the descendant process listening on the runtime's port as part of
+   * the server chain, keyed by its immutable process identity.
+   */
+  recordServerListener?(port: number): Promise<void>;
   verify(deadlineAt?: number): Promise<boolean>;
   stop(deadlineAt: number): Promise<boolean>;
   /**
@@ -901,7 +906,8 @@ export function createOwnedProcessScope(
   let abandoned = false;
   let cgroupRemoval: Promise<boolean> | undefined;
   let sweepTimer: ReturnType<typeof setInterval> | undefined;
-  let sweeping = false;
+  let sweepPromise: Promise<void> | undefined;
+  let sweepRequested = false;
   let lastOomKills = 0;
   let lastOomGroupKills = 0;
   let statsEmission: WorkloadStatsEmissionState = {
@@ -910,6 +916,7 @@ export function createOwnedProcessScope(
   };
   let workloadSnapshot: WorkloadSnapshot | undefined;
   const children = new Set<OwnedChild>();
+  const serverIdentities = new Set<string>();
   const preSpawnIdentities = new Set<string>();
   let preSpawnCaptured = false;
   let subreaperAcquired = false;
@@ -942,10 +949,9 @@ export function createOwnedProcessScope(
     }
   };
 
-  const sweepManaged = async (): Promise<void> => {
+  const runManagedSweep = async (): Promise<void> => {
     const managed = group?.managed;
-    if (sweeping || !managed || !group || removed || stopped) return;
-    sweeping = true;
+    if (!managed || !group || removed || stopped) return;
     const deadline = createDeadline(Date.now() + OBSERVATION_TIMEOUT_MS);
     observations.add(deadline);
     let serverPids: number[] = [];
@@ -977,7 +983,8 @@ export function createOwnedProcessScope(
         ({ serverPids, toolPids } = classifyWorkloadMembers(
           reconciled.pids,
           reconciled.table,
-          root
+          root,
+          serverIdentities
         ));
         const membersFor = (name: string): Set<number> =>
           confirmed.membership.get(path.normalize(path.join(groupReference, name))) ??
@@ -1140,16 +1147,69 @@ export function createOwnedProcessScope(
       // Stats are best-effort observation after migration completed, so a
       // deadline expiry or stop() cancellation is not a migration failure.
     } finally {
-      sweeping = false;
       observations.delete(deadline);
       deadline.close();
     }
+  };
+
+  const sweepManaged = (): Promise<void> => {
+    if (sealed || removed || stopped || !group?.managed) return Promise.resolve();
+    if (sweepPromise !== undefined) {
+      sweepRequested = true;
+      return sweepPromise;
+    }
+    const run = (async () => {
+      try {
+        do {
+          sweepRequested = false;
+          await runManagedSweep();
+        } while (sweepRequested && !sealed && !removed && !stopped);
+      } finally {
+        sweepPromise = undefined;
+      }
+    })();
+    sweepPromise = run;
+    return run;
   };
 
   const startSweep = (): void => {
     if (sweepTimer !== undefined || !activePlacement) return;
     sweepTimer = setInterval(() => void sweepManaged(), WORKLOAD_SWEEP_INTERVAL_MS);
     sweepTimer.unref?.();
+  };
+
+  const recordServerListener = async (port: number): Promise<void> => {
+    if (process.platform !== 'linux' || !group || removed || stopped || sealed) return;
+    const deadline = createDeadline(Date.now() + OBSERVATION_TIMEOUT_MS);
+    observations.add(deadline);
+    try {
+      const rootPid = [...children].find(live)?.process.pid;
+      if (rootPid === undefined) return;
+      const snapshot = await snapshotCgroup(group, deadline);
+      const table = await readProcessEntries('/proc', [...snapshot.pids, rootPid]);
+      if (!table.has(rootPid)) return;
+      const identities = await readListenerIdentities({
+        procRoot: '/proc',
+        port,
+        rootPid,
+        table,
+        readDirectory: directory => deadline.wait(() => readdir(directory)),
+        readLink: file => deadline.wait(() => readlink(file)),
+        check: () => deadline.check(),
+      });
+      let added = false;
+      for (const identity of identities) {
+        if (serverIdentities.has(identity)) continue;
+        serverIdentities.add(identity);
+        added = true;
+      }
+      if (added && !removed && !stopped && !sealed) await sweepManaged();
+    } catch {
+      // Port ownership is best-effort; unmatched descendants remain with tools.
+    } finally {
+      observations.delete(deadline);
+      deadline.close();
+    }
   };
 
   const verify = async (deadline: Deadline): Promise<boolean> => {
@@ -1468,6 +1528,7 @@ export function createOwnedProcessScope(
     },
     run: operation => current.run(scope, operation),
     observesOccupancy: occupancyObservable,
+    recordServerListener: port => recordServerListener(port),
     latestSnapshot: () => workloadSnapshot,
     dispose() {
       sealed = true;

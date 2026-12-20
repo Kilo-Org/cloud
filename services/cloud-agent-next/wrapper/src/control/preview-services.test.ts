@@ -111,7 +111,7 @@ describe('preview service discovery scanner', () => {
     ]);
   });
 
-  it('does not hide a spoofed kilo argv listener without a trusted exe', async () => {
+  it('does not hide a kilo argv listener with an unlisted executable path', async () => {
     const root = makeProcRoot([
       { pid: 200, argv: ['kilo', 'serve'], exe: '/tmp/kilo', socketInodes: [30] },
     ]);

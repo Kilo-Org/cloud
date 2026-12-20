@@ -18,15 +18,23 @@ export function readMemTotalBytes(procRoot: string): number | undefined {
   }
 }
 
-export type ProcessEntry = { pid: number; ppid: number; argv: string[]; exe?: string };
+export type ProcessEntry = {
+  pid: number;
+  ppid: number;
+  argv: string[];
+  exe?: string;
+  startTime?: string;
+};
 
 async function readProcessEntry(procRoot: string, pid: number): Promise<ProcessEntry | undefined> {
   try {
     const stat = await readFile(join(procRoot, String(pid), 'stat'), 'utf8');
     // Format: `pid (comm) state ppid ...` — comm may contain spaces/parens.
     const afterComm = stat.slice(stat.lastIndexOf(')') + 2);
-    const ppid = parseInt(afterComm.split(' ')[1], 10);
+    const fields = afterComm.trim().split(/\s+/);
+    const ppid = parseInt(fields[1], 10);
     if (isNaN(ppid)) return undefined;
+    const startTime = fields[19];
     const cmdline = await readFile(join(procRoot, String(pid), 'cmdline'), 'utf8');
     let exe: string | undefined;
     try {
@@ -39,6 +47,7 @@ async function readProcessEntry(procRoot: string, pid: number): Promise<ProcessE
       ppid,
       argv: cmdline.split('\0').filter(Boolean),
       ...(exe === undefined ? {} : { exe }),
+      ...(startTime !== undefined && /^\d+$/.test(startTime) ? { startTime } : {}),
     };
   } catch {
     return undefined; // process exited mid-read
@@ -71,6 +80,98 @@ export async function readProcessTable(procRoot: string): Promise<Map<number, Pr
   return readProcessEntries(procRoot, pids);
 }
 
+/** Socket inodes listening on `port` in this proc root's TCP tables. */
+export async function readListeningSocketInodes(
+  procRoot: string,
+  port: number
+): Promise<Set<number>> {
+  const inodes = new Set<number>();
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) return inodes;
+  for (const file of ['tcp', 'tcp6']) {
+    let text: string;
+    try {
+      text = await readFile(join(procRoot, 'net', file), 'utf8');
+    } catch {
+      continue;
+    }
+    for (const line of text.split('\n')) {
+      const fields = line.trim().split(/\s+/);
+      if (fields.length < 10 || fields[3] !== '0A') continue;
+      const local = fields[1] ?? '';
+      const separator = local.lastIndexOf(':');
+      if (separator === -1) continue;
+      const localPort = Number.parseInt(local.slice(separator + 1), 16);
+      if (!Number.isSafeInteger(localPort) || localPort !== port) continue;
+      const inode = Number(fields[9]);
+      if (Number.isSafeInteger(inode) && inode > 0) inodes.add(inode);
+    }
+  }
+  return inodes;
+}
+
+export type ListenerIdentityOptions = {
+  procRoot: string;
+  port: number;
+  rootPid: number;
+  table: ReadonlyMap<number, ProcessEntry>;
+  readDirectory?: (path: string) => Promise<string[]>;
+  readLink?: (path: string) => Promise<string>;
+  check?: () => void;
+};
+
+/**
+ * Returns `<pid>:<startTime>` identities of descendants of `rootPid` holding a
+ * listening socket for `port`. Callers record these while the runtime starts,
+ * so later membership decisions rely on process identity rather than argv or
+ * executable paths.
+ */
+export async function readListenerIdentities(input: ListenerIdentityOptions): Promise<string[]> {
+  if (!input.table.has(input.rootPid)) return [];
+  const descendants = new Set<number>([input.rootPid]);
+  let expanded = true;
+  while (expanded) {
+    expanded = false;
+    for (const entry of input.table.values()) {
+      if (descendants.has(entry.pid) || !descendants.has(entry.ppid)) continue;
+      descendants.add(entry.pid);
+      expanded = true;
+    }
+  }
+  const inodes = await readListeningSocketInodes(input.procRoot, input.port);
+  if (inodes.size === 0) return [];
+  const readDirectory = input.readDirectory ?? (directory => readdir(directory));
+  const readLink = input.readLink ?? (file => readlink(file));
+  const identities: string[] = [];
+  for (const pid of [...descendants].sort((left, right) => left - right)) {
+    if (pid === input.rootPid) continue;
+    const entry = input.table.get(pid);
+    if (entry?.startTime === undefined) continue;
+    let descriptors: string[];
+    try {
+      descriptors = await readDirectory(join(input.procRoot, String(pid), 'fd'));
+    } catch {
+      input.check?.();
+      continue;
+    }
+    for (const descriptor of descriptors) {
+      input.check?.();
+      try {
+        const target = await readLink(join(input.procRoot, String(pid), 'fd', descriptor));
+        const match = /^socket:\[(\d+)\]$/.exec(target);
+        if (match && inodes.has(Number(match[1]))) {
+          identities.push(`${pid}:${entry.startTime}`);
+          if (identities.length > 1) return [];
+          break;
+        }
+      } catch {
+        input.check?.();
+        // The descriptor closed while scanning.
+      }
+    }
+  }
+  return identities;
+}
+
 /** Basenames of the real kilo server entrypoint (script or re-exec shim). */
 const KILO_SERVER_BASENAMES = new Set(['kilo', '.kilo', 'kilo2', '.kilo2']);
 
@@ -89,8 +190,8 @@ function hasKiloServerBasename(value: string): boolean {
 /**
  * True only for a normalized absolute kernel-resolved `/proc/<pid>/exe`
  * target naming a Kilo server binary inside a platform-owned install prefix.
- * The kernel-resolved exe cannot be forged via argv, `process.title`, or
- * `exec -a`; deleted executables, NUL bytes, dot segments, and paths in
+ * The kernel-resolved value cannot be changed through argv, `process.title`,
+ * or `exec -a`; deleted executables, NUL bytes, dot segments, and paths in
  * user-writable locations are rejected.
  */
 export function isTrustedKiloServerExe(exe: string | undefined): boolean {
@@ -113,10 +214,10 @@ export function isTrustedKiloServerExe(exe: string | undefined): boolean {
 /**
  * The kilo-server chain must never be group-killed under the tool cap: an OOM
  * group kill there would take the session runtime down with the tool. Requires
- * the kernel-resolved executable to be a trusted Kilo server binary and argv[0]
+ * the kernel-resolved executable to be a platform Kilo server binary and argv[0]
  * to have an exact Kilo server basename followed immediately by `serve`.
- * Interpreters (`node`, `bun`, `sh`), `exec -a`/`process.title` spoofing, and
- * user-writable binaries under `/tmp` or `/workspace` all fail closed.
+ * Interpreters (`node`, `bun`, `sh`), argv overrides such as `exec -a` or
+ * `process.title`, and binaries under `/tmp` or `/workspace` all return false.
  */
 export function isKiloServerProcess(argv: string[], exe: string | undefined): boolean {
   return (
@@ -145,6 +246,7 @@ export async function pidStillMatches(procRoot: string, snapshot: ProcessEntry):
     fresh !== undefined &&
     fresh.ppid === snapshot.ppid &&
     fresh.exe === snapshot.exe &&
+    (snapshot.startTime === undefined || fresh.startTime === snapshot.startTime) &&
     fresh.argv.length === snapshot.argv.length &&
     fresh.argv.every((arg, index) => arg === snapshot.argv[index])
   );

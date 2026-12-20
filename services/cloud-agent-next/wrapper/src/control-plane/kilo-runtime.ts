@@ -287,13 +287,21 @@ export function cleanupFailedKiloStartup(
     });
 }
 
-async function defaultSpawnKiloProcess(input: KiloProcessSpawnInput): Promise<KiloProcess> {
-  const backend = runtimeHarness();
+export type KiloProcessSpawnDeps = {
+  harness?: ReturnType<typeof runtimeHarness>;
+  createScope?: typeof createOwnedProcessScope;
+};
+
+export async function defaultSpawnKiloProcess(
+  input: KiloProcessSpawnInput,
+  deps: KiloProcessSpawnDeps = {}
+): Promise<KiloProcess> {
+  const backend = deps.harness ?? runtimeHarness();
   const env =
     backend.kind === 'kilo2' ? await prepareKilo2RuntimeEnvironment(input.env) : input.env;
   input.signal?.throwIfAborted();
   const placement = admitControlWorkload(input.workload);
-  const processes = createOwnedProcessScope(placement);
+  const processes = (deps.createScope ?? createOwnedProcessScope)(placement);
   input.onProcessScope?.(processes);
   const credential = createKiloServerCredential(backend.username);
   const preparedEnv = prepareKiloServerSpawnEnv(env);
@@ -343,6 +351,9 @@ async function defaultSpawnKiloProcess(input: KiloProcessSpawnInput): Promise<Ki
     });
     proc.stdout.resume();
     if (proc.pid === undefined) throw new Error('Kilo server has no pid');
+    const port = kiloServerPort({ url });
+    if (port !== undefined) await processes.recordServerListener?.(port);
+    input.signal?.throwIfAborted();
     const pid = proc.pid;
     return {
       pid,

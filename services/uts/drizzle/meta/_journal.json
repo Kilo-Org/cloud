@@ -981,6 +981,13 @@
       "when": 1797631600000,
       "tag": "0139_audit_events_account_type_created_idx",
       "breakpoints": true
+    },
+    {
+      "idx": 140,
+      "version": "7",
+      "when": 1797632000000,
+      "tag": "0140_email_codes_email_hash_purpose_created_idx",
+      "breakpoints": true
     }
   ]
 }

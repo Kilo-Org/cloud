@@ -2517,7 +2517,7 @@ describe('handleSystemOneRequest', () => {
         expect(response.status).toBe(404);
         await expect(response.json()).resolves.toMatchObject({
           error:
-            'No eligible provider can serve the selected model. Please enable provider: typesafe-ai, digitalocean',
+            'No eligible provider can serve the selected model. Select another model, update your provider routing settings, or ask an organization admin to enable provider: typesafe-ai, digitalocean.',
           error_type: 'provider_not_allowed',
         });
         expect(getCachedVercelInferenceProviderIdsForModel).toHaveBeenCalledWith(

@@ -3729,7 +3729,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
         await expect(response.json()).resolves.toMatchObject({
           error_type: 'provider_not_allowed',
           message:
-            'No eligible provider can serve the selected model. Please enable provider: azure, openai',
+            'No eligible provider can serve the selected model. Select another model, update your provider routing settings, or ask an organization admin to enable provider: azure, openai.',
         });
         expect(mockedGetProviderSlugsForModel).toHaveBeenCalledWith(OPENAI_MODEL);
         expect(mockedUpstreamRequest).not.toHaveBeenCalled();
@@ -3747,7 +3747,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
         expect(response.status).toBe(404);
         await expect(response.json()).resolves.toMatchObject({
           message:
-            'No eligible provider can serve the selected model. Please enable provider: google-vertex',
+            'No eligible provider can serve the selected model. Select another model, update your provider routing settings, or ask an organization admin to enable provider: google-vertex.',
         });
       });
 
@@ -3779,7 +3779,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
         expect(response.status).toBe(404);
         await expect(response.json()).resolves.toMatchObject({
           message:
-            'No eligible provider can serve the selected model. Please enable provider: azure, openai',
+            'No eligible provider can serve the selected model. Select another model, update your provider routing settings, or ask an organization admin to enable provider: azure, openai.',
         });
         expect(mockedUpstreamRequest).not.toHaveBeenCalled();
       });

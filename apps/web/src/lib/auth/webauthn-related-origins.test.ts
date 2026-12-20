@@ -162,6 +162,9 @@ describe('GET /.well-known/webauthn', () => {
     expect(response.status).toBe(204);
     expect(response.headers.get('access-control-allow-origin')).toBe('*');
     expect(response.headers.get('access-control-allow-methods')).toBe('GET, OPTIONS');
+    expect(response.headers.get('access-control-allow-headers')).toBe('Accept');
+    expect(response.headers.get('access-control-max-age')).toBe('86400');
+    expect(response.headers.get('cache-control')).toBe('no-store');
     expect(response.headers.get('cross-origin-resource-policy')).toBe('cross-origin');
     expect(response.headers.get('access-control-allow-credentials')).toBeNull();
     expect(await response.text()).toBe('');

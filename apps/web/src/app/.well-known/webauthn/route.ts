@@ -9,6 +9,13 @@ const CORS_HEADERS = {
   'cross-origin-resource-policy': 'cross-origin',
 };
 
+const PREFLIGHT_HEADERS = {
+  ...CORS_HEADERS,
+  'access-control-allow-headers': 'Accept',
+  'access-control-max-age': '86400',
+  'cache-control': 'no-store',
+};
+
 /**
  * WebAuthn related origins for the app's passkey relying party (`webauthn-related-origins.ts`).
  * The browser fetches this without cookies or a referrer and requires a 200 with the
@@ -33,5 +40,5 @@ export function GET(request: NextRequest): NextResponse {
 }
 
 export function OPTIONS(): NextResponse {
-  return new NextResponse(null, { status: 204, headers: CORS_HEADERS });
+  return new NextResponse(null, { status: 204, headers: PREFLIGHT_HEADERS });
 }

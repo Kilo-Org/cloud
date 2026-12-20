@@ -2,13 +2,19 @@ import { UTS_EXCHANGE_LIMITS } from '@kilocode/uts-contracts';
 import { type Window, windowRetryAfter } from '../windows';
 
 /**
- * The broker exchange's limits in each UTS isolate (design 3, "Kilo MCP exchange"): attempt
- * budgets of 60 a minute per subject `sid` and 600 a minute per calling workload, both keyed by
- * verified values (the subject token's `sid`, the STS token's workload). Every attempt after its
- * key is verified counts, a refused one included, so retrying a refused subject spends the budget
- * too. Each is a fixed one-minute window held in isolate memory, not shared across isolates: a
- * caller spread over many UTS isolates can pass either in total, and the identity store's pool and
- * the feed stay the real bounds. A 429 counts nothing and costs no SQL or signing.
+ * Per-isolate exchange attempt budgets of 60 a minute on the `subject` bucket and 600 a minute on
+ * the `caller` bucket, shared by the broker exchange and the other routes that pair a workload
+ * with an action, grant, or runtime token (bot-token mint, session-ingest runtime, worktree
+ * runtime, workflow-grant derive/revoke/verify/token). Key derivation differs by route: the
+ * access-token exchange keys `subject` by the verified subject token's `sid` and `caller` by the
+ * verified STS workload; the work-grant exchange keys `subject` by `${actor}:${grantId}` before
+ * downstream ownership is checked so one workload cannot spend another's subject slot with a
+ * guessed grant id, while other routes key by workload, workload + action, or workload + grant.
+ * Every attempt that reaches its budget check counts, a refused one included, so retrying a
+ * refused subject spends the budget too. Each budget is a fixed one-minute window held in
+ * isolate memory, not shared across isolates: a caller spread over many UTS isolates can pass
+ * either in total, and the identity store's pool and the feed stay the real bounds. A 429 counts
+ * nothing and costs no SQL or signing.
  */
 
 export type ExchangeLimit = keyof typeof UTS_EXCHANGE_LIMITS;

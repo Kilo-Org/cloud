@@ -9,13 +9,13 @@ it('picks every canonical API kind when it is the only one offered', () => {
 });
 
 it('prefers messages over responses over chat_completions', () => {
-  expect(pickKind([...apiKinds])).toBe('messages');
+  expect(pickKind(apiKinds)).toBe('messages');
   expect(pickKind(['chat_completions', 'responses'])).toBe('responses');
   expect(pickKind(['chat_completions'])).toBe('chat_completions');
 });
 
 it('ranks regardless of the order the catalog reports the kinds in', () => {
-  const reversed: readonly ApiKind[] = [...apiKinds].reverse();
+  const reversed: readonly ApiKind[] = apiKinds.toReversed();
   expect(pickKind(reversed)).toBe('messages');
   expect(pickKind(reversed.filter(kind => kind !== 'messages'))).toBe('responses');
 });

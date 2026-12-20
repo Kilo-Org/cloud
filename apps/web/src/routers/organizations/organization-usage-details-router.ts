@@ -31,7 +31,7 @@ import {
   withBoundedReplicaRead,
 } from '@kilocode/web-shared/lib/organizations/bounded-replica-read';
 import { roundAIAdoptionDateRange } from '@/lib/organizations/ai-adoption-date-range';
-import { readCachedAIAdoption, writeCachedAIAdoption } from '@/lib/organizations/ai-adoption-cache';
+import { getOrComputeCachedAIAdoption } from '@/lib/organizations/ai-adoption-cache';
 import {
   buildActivityDataMaps,
   generateDailyTimeseriesAndUserScores,
@@ -311,28 +311,30 @@ export const organizationsUsageDetailsRouter = createTRPCRouter({
       const { startDate, endDate } = roundAIAdoptionDateRange(input);
       const cacheKey = { organizationId, startDate, endDate };
 
-      const cached = await readCachedAIAdoption(cacheKey, AIAdoptionTimeseriesOutputSchema);
-      if (cached) return cached;
-
-      try {
-        const result = await computeAIAdoptionTimeseries(organizationId, startDate, endDate);
+      return await getOrComputeCachedAIAdoption(
+        cacheKey,
+        AIAdoptionTimeseriesOutputSchema,
+        async () => {
+          try {
+            return await computeAIAdoptionTimeseries(organizationId, startDate, endDate);
+          } catch (error) {
+            if (error instanceof AdoptionInteractionsUnavailableError) {
+              console.warn('AI adoption interactions unavailable', {
+                organizationId,
+                missingHour: error.missingHour,
+              });
+              return UNAVAILABLE_AI_ADOPTION;
+            }
+            if (!isBoundedReadError(error)) throw error;
+            console.warn('AI adoption reads exceeded the replica bounds', {
+              organizationId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+            return UNAVAILABLE_AI_ADOPTION;
+          }
+        },
         // The degraded result is never cached, so the next request retries the sources.
-        await writeCachedAIAdoption(cacheKey, result);
-        return result;
-      } catch (error) {
-        if (error instanceof AdoptionInteractionsUnavailableError) {
-          console.warn('AI adoption interactions unavailable', {
-            organizationId,
-            missingHour: error.missingHour,
-          });
-          return UNAVAILABLE_AI_ADOPTION;
-        }
-        if (!isBoundedReadError(error)) throw error;
-        console.warn('AI adoption reads exceeded the replica bounds', {
-          organizationId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return UNAVAILABLE_AI_ADOPTION;
-      }
+        { shouldCache: result => !result.unavailable }
+      );
     }),
 });

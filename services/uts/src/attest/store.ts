@@ -106,7 +106,7 @@ const ExemptRowSchema = z.object({ outcome: z.literal('exempt') });
 
 export function identityStoreAttestations(store: IdentityStore): AttestationStore {
   return {
-    claim: input => store.transaction(tx => claimCodeAttestation(tx, input)),
+    claim: input => store.drizzle(db => claimCodeAttestation(db, input)),
     settle: input => store.transaction(tx => settleCodeAttestation(tx, input)),
     reservePlayDecode: (accountId, clientIp) =>
       store.drizzle(db => reservePlayDecode(db, accountId, clientIp, true)),

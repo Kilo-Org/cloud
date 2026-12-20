@@ -881,7 +881,18 @@ describe('checkOpenAiChatGptByok', () => {
     const result = await checkOpenAiChatGptByok(routingInput({ organizationId: ORG_ID }));
 
     expect(result?.kind).toBe('provider');
-    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(ORG_OWNER);
+    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(ORG_OWNER, expect.any(Object));
+  });
+
+  it('reuses the connection read for routing when resolving the access token', async () => {
+    const stored = storedConnection({ credentialKeyId: 'credential-key-id' });
+    jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue(stored);
+
+    await expect(checkOpenAiChatGptByok(routingInput())).resolves.toMatchObject({
+      kind: 'provider',
+    });
+
+    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(USER_OWNER, stored);
   });
 
   it('reports a credential this request proved terminal as unservable, needing a reconnect', async () => {
@@ -925,7 +936,7 @@ describe('checkOpenAiChatGptByok', () => {
     );
 
     expect(result?.kind).toBe('provider');
-    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(ORG_OWNER);
+    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(ORG_OWNER, expect.any(Object));
   });
 
   it('returns no provider without the deployment partner key, without touching the stored connection', async () => {
@@ -1102,7 +1113,7 @@ describe('checkOpenAiChatGptByok', () => {
       );
 
       expect(result?.kind).toBe('provider');
-      expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(ORG_OWNER);
+      expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(ORG_OWNER, expect.any(Object));
     });
 
     it('reports the shared row as not connected when the caller has no connection', async () => {
@@ -1685,7 +1696,7 @@ describe('shared-services routing', () => {
 
     expect(result?.kind).toBe('provider');
     expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledWith(SHARED_OWNER);
-    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(SHARED_OWNER);
+    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(SHARED_OWNER, expect.any(Object));
   });
 
   it('returns no provider before consulting the shared connection without the deployment partner key', async () => {
@@ -1712,7 +1723,7 @@ describe('shared-services routing', () => {
     expect(result?.kind).toBe('provider');
     expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledWith(SHARED_OWNER);
     expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledWith(ORG_OWNER);
-    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(ORG_OWNER);
+    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(ORG_OWNER, expect.any(Object));
   });
 
   it('falls back to the caller own connection when the shared connection is disabled', async () => {
@@ -1727,7 +1738,7 @@ describe('shared-services routing', () => {
     );
 
     expect(result?.kind).toBe('provider');
-    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(ORG_OWNER);
+    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(ORG_OWNER, expect.any(Object));
   });
 
   it.each([
@@ -1855,7 +1866,7 @@ describe('shared-services routing', () => {
         );
 
         expect(result?.kind).toBe('provider');
-        expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(ORG_OWNER);
+        expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(ORG_OWNER, expect.any(Object));
       }
     });
   });
@@ -1888,8 +1899,8 @@ describe('shared-services routing', () => {
     );
 
     expect(result?.kind).toBe('provider');
-    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(SHARED_OWNER);
-    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(ORG_OWNER);
+    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(SHARED_OWNER, expect.any(Object));
+    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(ORG_OWNER, expect.any(Object));
   });
 
   it('reports a reconnect when the shared connection is terminally dead and the caller has none', async () => {
@@ -1940,7 +1951,9 @@ describe('shared-services routing', () => {
     await expect(
       checkOpenAiChatGptByok(routingInput({ organizationId: ORG_ID, botId: 'reviewer' }))
     ).resolves.toEqual({ kind: 'unreadable' });
-    expect(resolveOpenAiChatGptAccessToken).not.toHaveBeenCalledWith(ORG_OWNER);
+    expect(
+      jest.mocked(resolveOpenAiChatGptAccessToken).mock.calls.map(([owner]) => owner)
+    ).not.toContainEqual(ORG_OWNER);
   });
 
   it('keeps a member request on the member connection', async () => {
@@ -1976,8 +1989,10 @@ describe('shared-services routing', () => {
     expect(openAiChatGptConnectorGone).toHaveBeenCalledWith(
       expect.objectContaining({ createdBy: 'gone-connector' })
     );
-    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(ORG_OWNER);
-    expect(resolveOpenAiChatGptAccessToken).not.toHaveBeenCalledWith(SHARED_OWNER);
+    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(ORG_OWNER, expect.any(Object));
+    expect(
+      jest.mocked(resolveOpenAiChatGptAccessToken).mock.calls.map(([owner]) => owner)
+    ).not.toContainEqual(SHARED_OWNER);
   });
 
   it('reports the connector as gone when the caller has no own connection to serve instead', async () => {
@@ -2001,7 +2016,7 @@ describe('shared-services routing', () => {
     );
 
     expect(result?.kind).toBe('provider');
-    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(SHARED_OWNER);
+    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(SHARED_OWNER, expect.any(Object));
   });
 
   it('never consults the connector for a member request', async () => {

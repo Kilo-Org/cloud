@@ -1,31 +1,14 @@
-import { and, eq, gt, isNull, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import { writeSessionAudit } from '../bff/session-audit';
 import type { UtsDb } from '../db/client';
+import { discordRunStreams as runs, discordRunStreamTickets as streamTickets } from '../db/schema';
 import {
-  accounts,
-  discordRunStreams as runs,
-  discordRunStreamTickets as streamTickets,
-  workSources,
-} from '../db/schema';
-import {
-  botRuntimeGrantTable,
-  botRuntimeLeaseColumns,
-  botRuntimeLeasePredicates,
-  botRuntimeLeaseTable,
-  botRuntimePepperTable,
+  authorizeBotRuntimeAuthority,
   liveBotRuntimeLease,
   lockBotRuntime,
-  verifyBotRuntimeLease,
 } from '../exchange/bot-runtime-authority';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
-
-function liveTicket() {
-  return and(
-    isNull(streamTickets.consumedAt),
-    isNull(streamTickets.supersededAt),
-    gt(streamTickets.expiresAt, sql`clock_timestamp()`)
-  );
-}
+import type { DiscordStreamAuthorityTarget } from '../sso-authority/prefetch';
 
 async function liveRun(
   tx: UtsDb,
@@ -35,64 +18,6 @@ async function liveRun(
 ) {
   const row = await liveBotRuntimeLease(tx, environment, runId, authority, 'discord-bot');
   return row?.purpose === 'discord-bot' ? row : null;
-}
-
-async function selectStreamLease(
-  tx: UtsDb,
-  environment: string,
-  input: { reference: string } | { hash: Buffer; runId: string }
-) {
-  const predicates = botRuntimeLeasePredicates(tx, environment, 'discord-bot');
-  if ('reference' in input) {
-    const [row] = await tx
-      .select({ ...botRuntimeLeaseColumns, runId: runs.runId })
-      .from(runs)
-      .innerJoin(botRuntimeLeaseTable, eq(botRuntimeLeaseTable.id, runs.runId))
-      .innerJoin(
-        botRuntimePepperTable,
-        and(
-          eq(botRuntimePepperTable.environment, environment),
-          eq(botRuntimePepperTable.generation, botRuntimeLeaseTable.pepperGeneration)
-        )
-      )
-      .innerJoin(
-        botRuntimeGrantTable,
-        eq(botRuntimeGrantTable.id, botRuntimeLeaseTable.workGrantId)
-      )
-      .innerJoin(workSources, eq(workSources.grantId, botRuntimeGrantTable.id))
-      .innerJoin(accounts, eq(accounts.id, botRuntimeGrantTable.accountId))
-      .where(and(eq(runs.reference, input.reference), ...predicates))
-      .for('share', {
-        of: [botRuntimeLeaseTable, botRuntimePepperTable, botRuntimeGrantTable],
-      });
-    return row;
-  }
-  const [row] = await tx
-    .select({ ...botRuntimeLeaseColumns, runId: streamTickets.runId })
-    .from(streamTickets)
-    .innerJoin(botRuntimeLeaseTable, eq(botRuntimeLeaseTable.id, streamTickets.runId))
-    .innerJoin(
-      botRuntimePepperTable,
-      and(
-        eq(botRuntimePepperTable.environment, environment),
-        eq(botRuntimePepperTable.generation, botRuntimeLeaseTable.pepperGeneration)
-      )
-    )
-    .innerJoin(botRuntimeGrantTable, eq(botRuntimeGrantTable.id, botRuntimeLeaseTable.workGrantId))
-    .innerJoin(workSources, eq(workSources.grantId, botRuntimeGrantTable.id))
-    .innerJoin(accounts, eq(accounts.id, botRuntimeGrantTable.accountId))
-    .where(
-      and(
-        eq(streamTickets.ticketHash, input.hash),
-        eq(streamTickets.runId, input.runId),
-        liveTicket(),
-        ...predicates
-      )
-    )
-    .for('share', {
-      of: [botRuntimeLeaseTable, botRuntimePepperTable, botRuntimeGrantTable],
-    });
-  return row;
 }
 
 export async function registerDiscordStreamRun(
@@ -165,24 +90,23 @@ export async function registerDiscordStreamRun(
   return stored?.reference ?? null;
 }
 
-export async function readDiscordStreamLink(
-  tx: UtsDb,
-  environment: string,
-  input: { reference: string } | { hash: Buffer; runId: string },
+export function verifyDiscordStreamTarget(
+  target: DiscordStreamAuthorityTarget,
   authority: OrgAuthorityAnswer | null
 ) {
-  const row = await selectStreamLease(tx, environment, input);
-  if (row === undefined) return null;
-  const live = await verifyBotRuntimeLease(tx, authority, row, 'discord-bot');
-  if (live === null) return null;
+  const live = authorizeBotRuntimeAuthority(authority, target.scope, target);
+  if (live === null || live.purpose !== 'discord-bot') return null;
   return {
-    grantId: live.grantId,
-    subject: live.subject,
-    organizationId: live.organizationId,
-    purpose: 'discord-bot',
-    target: live.target,
+    grantId: target.grantId,
+    ...live,
   };
 }
+
+export type ResolvedDiscordStreamRun = {
+  runId: string;
+  payerId: string;
+  payerOrg: string | null;
+};
 
 export async function issueDiscordStreamTicket(
   tx: UtsDb,
@@ -190,26 +114,34 @@ export async function issueDiscordStreamTicket(
   reference: string,
   hash: Buffer,
   rootId: string,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  resolved?: ResolvedDiscordStreamRun
 ) {
-  const {
-    rows: [target],
-  } = await tx.execute<{ runId: string; payerId: string; payerOrg: string | null }>(sql`
-    WITH target AS (
-      SELECT run_id, payer_id, payer_org
-      FROM ${runs}
-      WHERE reference = ${reference}
-    ), locked AS (
-      SELECT pg_advisory_xact_lock(
-        hashtextextended('bot_runtime:' || ${environment} || ':' || target.run_id::uuid::text, 0)
+  let target: ResolvedDiscordStreamRun | undefined;
+  if (resolved !== undefined) {
+    await lockBotRuntime(tx, environment, resolved.runId);
+    target = resolved;
+  } else {
+    const {
+      rows: [row],
+    } = await tx.execute<{ runId: string; payerId: string; payerOrg: string | null }>(sql`
+      WITH target AS (
+        SELECT run_id, payer_id, payer_org
+        FROM ${runs}
+        WHERE reference = ${reference}
+      ), locked AS (
+        SELECT pg_advisory_xact_lock(
+          hashtextextended('bot_runtime:' || ${environment} || ':' || target.run_id::uuid::text, 0)
+        )
+        FROM target
       )
+      SELECT target.run_id AS "runId", target.payer_id AS "payerId", target.payer_org AS "payerOrg"
       FROM target
-    )
-    SELECT target.run_id AS "runId", target.payer_id AS "payerId", target.payer_org AS "payerOrg"
-    FROM target
-    CROSS JOIN locked
-  `);
-  if (!target) return false;
+      CROSS JOIN locked
+    `);
+    if (!row) return false;
+    target = row;
+  }
   const live = await liveRun(tx, environment, target.runId, authority);
   if (
     !live ||
@@ -229,6 +161,7 @@ export async function issueDiscordStreamTicket(
       FROM ${runs}
       CROSS JOIN timing
       WHERE run_id = ${target.runId}::uuid
+        AND reference = ${reference}::uuid
         AND payer_id = ${live.subject}
         AND payer_org IS NOT DISTINCT FROM ${live.organizationId}::uuid
       RETURNING ticket_hash

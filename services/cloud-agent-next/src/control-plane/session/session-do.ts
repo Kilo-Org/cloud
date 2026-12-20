@@ -576,23 +576,33 @@ type ControlPlaneMessageSource = 'coordinator' | 'wrapper_outcome' | 'operation_
 function assertKmsOnlyMetadataEnvelopes(metadata: {
   profile?: {
     encryptedSecrets?: Record<string, unknown>;
-    networkSecrets?: Record<string, { envelope?: unknown }>;
+    networkSecrets?: Record<string, unknown>;
     mcpServers?: Record<
       string,
-      { type: 'local'; environment?: Record<string, unknown> } | { type: 'remote'; headers?: Record<string, unknown> }
+      | { type: 'local'; environment?: Record<string, unknown> }
+      | { type: 'remote'; headers?: Record<string, unknown> }
     >;
   };
 }): void {
   const profile = metadata.profile;
   if (!profile) return;
   const reject = () => {
-    throw new EncryptionFormatError('Legacy RSA credential envelopes are not accepted for new sessions');
+    throw new EncryptionFormatError(
+      'Legacy RSA credential envelopes are not accepted for new sessions'
+    );
   };
   for (const value of Object.values(profile.encryptedSecrets ?? {})) {
     if (classifyEnvelope(value) !== 'gcp-kms') reject();
   }
   for (const entry of Object.values(profile.networkSecrets ?? {})) {
-    if (entry && 'envelope' in entry && classifyEnvelope(entry.envelope) !== 'gcp-kms') reject();
+    if (
+      typeof entry === 'object' &&
+      entry !== null &&
+      'envelope' in entry &&
+      classifyEnvelope(entry.envelope) !== 'gcp-kms'
+    ) {
+      reject();
+    }
   }
   for (const server of Object.values(profile.mcpServers ?? {})) {
     const record = server.type === 'local' ? server.environment : server.headers;

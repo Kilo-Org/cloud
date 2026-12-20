@@ -458,7 +458,11 @@ describe('normalizeToolPartState', () => {
               time: { start: 1, end: 2 },
             };
       const normalized = normalizeToolPartState(toolPart(state));
-      expect(normalized).toMatchObject({ state: { metadata: {} } });
+      const normalizedState = (normalized as ToolPart).state;
+      if (normalizedState.status !== 'completed') {
+        throw new Error('expected a completed state');
+      }
+      expect(normalizedState.metadata).toEqual({});
     }
   });
 

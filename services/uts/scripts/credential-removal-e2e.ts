@@ -13,7 +13,10 @@ import pg from 'pg';
 import { isLoopbackHost } from './connection';
 import { localDatabaseUrl } from './e2e-store';
 
-// Run one local mint Worker with UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE=on and one with it off.
+// Run one local mint Worker with UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE=on at UTS_E2E_BASE_URL and
+// one with it off at UTS_E2E_DISABLED_BASE_URL; UTS_E2E_ADMIN_URL is the admin Postgres
+// connection. The expected 503 Retry-After: 60 response is the unbound IDENTITY_STORE route
+// guard, not the SSO policy mode.
 function base(name: string) {
   const url = new URL(process.env[name] ?? '');
   assert(

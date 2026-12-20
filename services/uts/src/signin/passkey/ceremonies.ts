@@ -31,9 +31,9 @@ import {
   optionalNativeField,
   sessionHashOf,
   signInWithPasskeyAssertion,
-  verifyAssertion,
+  verifyStepUpAssertion,
 } from './assertion';
-import { stepUpPasskeyFilter, stepUpRefusesPasskey } from './hardware';
+import { stepUpPasskeyFilter } from './hardware';
 
 /**
  * `@simplewebauthn/server` and its ASN.1 parsers load on an isolate's first ceremony, not at its
@@ -343,40 +343,20 @@ async function verifyStepUp(
     ...(body.expectedSessionId === undefined ? {} : { expectedSessionId: body.expectedSessionId }),
   });
   if (local.outcome !== 'ok') return refused(local.outcome);
-  if (stepUpRefusesPasskey(deps.config, local)) {
-    await store.recordPasskeyFailure(
-      deps.config.environment,
-      local.passkeyId,
-      'step_up',
-      'hardware passkey required'
-    );
-    return refused('hardware_passkey_required');
-  }
-  const result = await verifyAssertion(body.response, challenge.challenge, local, deps, 'step_up');
-  if (result === null) {
-    await store.recordPasskeyFailure(
-      deps.config.environment,
-      local.passkeyId,
-      'step_up',
-      'assertion invalid'
-    );
-    return refused('passkey_refused');
-  }
-  if (stepUpRefusesPasskey(deps.config, result)) {
-    await store.recordPasskeyFailure(
-      deps.config.environment,
-      local.passkeyId,
-      'step_up',
-      'hardware passkey required'
-    );
-    return refused('hardware_passkey_required');
-  }
+  const asserted = await verifyStepUpAssertion(
+    body.response,
+    challenge.challenge,
+    local,
+    deps,
+    store
+  );
+  if (asserted.outcome !== 'verified') return refused(asserted.outcome);
   const stepUp = await store.completeStepUp({
     challengeHash: challenge.hash,
     passkeyId: local.passkeyId,
     previousCount: local.signCount,
-    newCount: result.newCount,
-    backedUp: result.backedUp,
+    newCount: asserted.newCount,
+    backedUp: asserted.backedUp,
     environment: deps.config.environment,
     sessionTokenHash,
     expectedSessionId: body.expectedSessionId,

@@ -5,7 +5,11 @@ import {
 } from '@kilocode/uts-contracts';
 import type { UtsDb } from '../../db/client';
 import { touchLiveSession } from '../../bff/issuer-session';
-import { subjectNotRevoked } from '../../bff/session-queries';
+import {
+  browserSessionTouchInterval,
+  recentSignInInterval,
+  subjectNotRevoked,
+} from '../../bff/session-queries';
 import { browserSessionProofMatches, type OrgAuthority } from '../../sso-authority/ports';
 import { orgAuthorityUnavailable } from '../../subjects/selected-sso';
 import {
@@ -51,7 +55,7 @@ import { deviceBound } from './hardware';
 const now = sql<string>`now()`;
 /** The challenge lifetime in SQL. */
 const passkeyChallengeInterval = sql`make_interval(secs => ${UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS})`;
-const sessionRefresh = sql<boolean>`${browserSessions.lastSeenAt} < now() - interval '5 minutes'`;
+const sessionRefresh = sql<boolean>`${browserSessions.lastSeenAt} < now() - ${browserSessionTouchInterval}`;
 const c = webauthnChallenges;
 const p = passkeyCredentials;
 
@@ -104,7 +108,7 @@ export async function liveBrowserSession(
       ssoConnectionId: b.ssoConnectionId,
       ssoOrganizationId: b.ssoOrganizationId,
       selectedSsoActivation: b.selectedSsoActivation,
-      recent: sql<boolean>`${b.authTime} > now() - interval '10 minutes' and ${b.authTime} <= now()`,
+      recent: sql<boolean>`${b.authTime} > now() - ${recentSignInInterval} and ${b.authTime} <= now()`,
       refresh: sessionRefresh,
       hasHandle: sql<boolean>`${b.handleHash} is not null`,
     })

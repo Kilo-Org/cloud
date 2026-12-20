@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { getTableName, is, type SQL } from 'drizzle-orm';
+import { SQL, getTableName, is } from 'drizzle-orm';
 import { IndexedColumn, PgDialect, getTableConfig } from 'drizzle-orm/pg-core';
 import type pg from 'pg';
 import { describe, expect, it } from 'vitest';
@@ -11,6 +11,7 @@ import {
   completeSignIn,
   completeStepUp,
   createStepUpChallengeForSession,
+  liveBrowserSession,
   readAssertion,
   registerPasskey,
   spendStepUpAssertion,
@@ -37,6 +38,7 @@ type SelectStatement = {
   tables: string[];
   joins: { kind: 'inner' | 'left'; table: string }[];
   keys: string[];
+  selection: SQL[];
   where: string;
   lock?: string;
 };
@@ -67,6 +69,7 @@ function fakeTx(options: FakeOptions = {}) {
       tables: [],
       joins: [],
       keys: Object.keys(selection),
+      selection: Object.values(selection).filter((value): value is SQL => is(value, SQL)),
       where: '',
     };
     const builder = {
@@ -270,6 +273,15 @@ describe('passkey assertion reads', () => {
         sessionTokenHash: null,
       })
     ).resolves.toEqual({ outcome: 'unknown_passkey' });
+  });
+
+  it('uses the shared session intervals for touch and recent sign-in', async () => {
+    const { tx, statements } = fakeTx();
+    await liveBrowserSession(tx, TOKEN_HASH);
+    const selection = selects(statements)[0]?.selection ?? [];
+    const params = selection.flatMap(value => dialect.sqlToQuery(value).params);
+    expect(params).toEqual(expect.arrayContaining([300, 600]));
+    expect(params).toHaveLength(2);
   });
 
   it('reads a step_up assertion with one joined query and touches only after success', async () => {

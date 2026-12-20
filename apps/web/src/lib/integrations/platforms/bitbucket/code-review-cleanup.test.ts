@@ -36,11 +36,29 @@ const input = {
   workspace: { uuid: 'ws-uuid', slug: 'ws-slug' },
 };
 
-const runningReview = {
+function makeCancelledReview(overrides: Partial<CancelledReviewRow> = {}): CancelledReviewRow {
+  return {
+    id: 'review-1',
+    prevStatus: 'running',
+    sessionId: null,
+    latestActiveAttemptId: null,
+    checkRunId: null,
+    headSha: 'head-sha',
+    headRef: 'feature',
+    prNumber: 1,
+    platform: 'bitbucket',
+    platformProjectId: null,
+    platformIntegrationId: 'int-1',
+    triggerSource: null,
+    ...overrides,
+  };
+}
+
+const runningReview = makeCancelledReview({
   id: 'review-1',
   prevStatus: 'running',
   latestActiveAttemptId: 'attempt-1',
-} as CancelledReviewRow;
+});
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -99,12 +117,12 @@ it('waits for disable before starting either cleanup leg and aborts on disable f
 it('only cancels queued and running reviews and isolates cancel failures', async () => {
   mockDisable.mockResolvedValue([
     runningReview,
-    {
+    makeCancelledReview({
       id: 'review-2',
       prevStatus: 'queued',
       latestActiveAttemptId: null,
-    } as CancelledReviewRow,
-    { id: 'review-3', prevStatus: 'completed' } as CancelledReviewRow,
+    }),
+    makeCancelledReview({ id: 'review-3', prevStatus: 'pending' }),
   ]);
   mockCancelReview.mockRejectedValueOnce(new Error('cancel failed'));
 
@@ -129,10 +147,14 @@ it('only cancels queued and running reviews and isolates cancel failures', async
 
 it('revokes grants after webhook deletion settles and skips webhook deletion without a workspace', async () => {
   const webhook = deferred<void>();
-  mockDeleteWebhooks.mockReturnValue(webhook.promise);
+  const webhookStarted = deferred<void>();
+  mockDeleteWebhooks.mockImplementation(() => {
+    webhookStarted.resolve();
+    return webhook.promise;
+  });
 
   const withWorkspace = cleanupBitbucketCodeReviewerForIntegration(input);
-  await Promise.resolve();
+  await webhookStarted.promise;
   expect(mockRevoke).not.toHaveBeenCalled();
   webhook.resolve();
   await withWorkspace;

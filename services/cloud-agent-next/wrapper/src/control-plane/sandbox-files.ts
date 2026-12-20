@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import type { Stats } from 'node:fs';
 import path from 'node:path';
 import type * as BunFFI from 'bun:ffi';
 import {
@@ -77,8 +78,19 @@ const O_RDONLY = 0;
 const O_WRONLY = 1;
 const O_RDWR = 2;
 
+/** Architecture-independent value on Linux; opens an entry itself for fstat. */
+const LINUX_O_PATH = 0o10000000;
+/**
+ * Darwin has no `O_PATH`. `O_EVTONLY` opens an entry for `fstat` without
+ * requiring read permission, and `O_SYMLINK` opens a symlink itself rather than
+ * its target.
+ */
+const DARWIN_O_EVTONLY = 0x8000;
+const DARWIN_O_SYMLINK = 0x200000;
+
 type Libc = {
   openat(dirfd: number, name: Buffer, flags: number, mode: number): number;
+  readlinkat(dirfd: number, name: Buffer, buffer: Buffer, length: number): number;
   fchown(fd: number, uid: number, gid: number): number;
   fchownat(dirfd: number, name: Buffer, uid: number, gid: number, flags: number): number;
   fchmod(fd: number, mode: number): number;
@@ -118,6 +130,10 @@ export function loadLibc(): Libc | null {
         openat: {
           args: [FFIType.i32, FFIType.ptr, FFIType.i32, FFIType.u32],
           returns: FFIType.i32,
+        },
+        readlinkat: {
+          args: [FFIType.i32, FFIType.ptr, FFIType.ptr, FFIType.u64_fast],
+          returns: FFIType.i64_fast,
         },
         fchmod: {
           args: [FFIType.i32, FFIType.u32],
@@ -449,6 +465,41 @@ export function openPinnedFileAt(parentFd: number, name: string): number | null 
   return fd >= 0 ? fd : null;
 }
 
+/**
+ * Stats one entry relative to a pinned parent without following a symlink.
+ * Linux opens the entry itself with `O_PATH|O_NOFOLLOW`; Darwin has no
+ * `O_PATH`, so it opens with `O_EVTONLY|O_SYMLINK`. Both avoid requiring read
+ * permission, and `O_NONBLOCK` keeps a race to a FIFO or device from blocking.
+ */
+export function statPinnedEntryAt(parentFd: number, name: string): Stats | null {
+  const libc = loadLibc();
+  if (libc === null) return null;
+  const flags = flagsForArch();
+  const openFlags =
+    process.platform === 'darwin'
+      ? DARWIN_O_EVTONLY | DARWIN_O_SYMLINK | flags.O_NONBLOCK | flags.O_CLOEXEC
+      : LINUX_O_PATH | flags.O_NOFOLLOW | flags.O_CLOEXEC;
+  const fd = libc.openat(parentFd, cstring(name), openFlags, 0);
+  if (fd < 0) return null;
+  try {
+    return fs.fstatSync(fd);
+  } catch {
+    return null;
+  } finally {
+    closePinnedDescriptor(fd);
+  }
+}
+
+/** Reads a symlink target relative to a pinned parent, with no filesystem path. */
+export function readPinnedLinkAt(parentFd: number, name: string): Buffer | null {
+  const libc = loadLibc();
+  if (libc === null) return null;
+  const buffer = Buffer.alloc(4096);
+  const length = libc.readlinkat(parentFd, cstring(name), buffer, buffer.length);
+  if (length <= 0 || length >= buffer.length) return null;
+  return buffer.subarray(0, length);
+}
+
 export function closePinnedDescriptor(fd: number): void {
   try {
     fs.closeSync(fd);
@@ -752,7 +803,7 @@ export class SandboxFiles {
 
   /** Flags that open a symlink itself rather than its target. */
   private probeFlags(): number {
-    return process.platform === 'darwin' ? 0x200000 : 0o10000000;
+    return process.platform === 'darwin' ? DARWIN_O_SYMLINK : LINUX_O_PATH;
   }
 
   private async waitHook(resolved: ResolvedWorkspacePath): Promise<void> {

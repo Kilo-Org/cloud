@@ -1,5 +1,5 @@
 import { constants, fstatSync, openSync, type Stats } from 'fs';
-import { lstat, open, readlink, realpath, type FileHandle } from 'fs/promises';
+import { lstat, open, realpath, type FileHandle } from 'fs/promises';
 import { dirname, join } from 'path';
 import type { WorktreeFileRecord } from '../../../src/shared/worktree-changes-wire.js';
 import {
@@ -8,6 +8,8 @@ import {
   openPinnedDirectoryAt,
   openPinnedFileAt,
   pinnedDescriptorPath,
+  readPinnedLinkAt,
+  statPinnedEntryAt,
 } from '../control-plane/sandbox-files.js';
 
 export type FileOmissionReason = Extract<
@@ -82,10 +84,6 @@ function recordedParent(
   return state.parents.find(parent => parent.path === path)?.stat;
 }
 
-function pinnedLeafPath(parentFd: number, leaf: string): string {
-  return join(pinnedDescriptorPath(parentFd), leaf);
-}
-
 function openPinnedWorktreeParent(state: {
   root: string;
   segments: string[];
@@ -106,12 +104,13 @@ function openPinnedWorktreeParent(state: {
       throw new WorktreeFileCaptureError('inconsistent');
     }
     const directorySegments = state.segments.slice(0, -1);
-    for (let index = 0; index < directorySegments.length; index += 1) {
-      const next = openPinnedDirectoryAt(current, directorySegments[index]!);
+    let parentPath = state.root;
+    for (const segment of directorySegments) {
+      const next = openPinnedDirectoryAt(current, segment);
       if (next === null) throw new WorktreeFileCaptureError('inconsistent');
       closePinnedDescriptor(current);
       current = next;
-      const parentPath = join(state.root, ...state.segments.slice(0, index + 1));
+      parentPath = join(parentPath, segment);
       if (!sameIdentity(recordedParent(state, parentPath), fstatSync(current))) {
         throw new WorktreeFileCaptureError('inconsistent');
       }
@@ -127,22 +126,20 @@ function openPinnedWorktreeParent(state: {
 
 async function withPinnedWorktreeParent<T>(
   state: { root: string; segments: string[]; parents: WorktreeParents },
-  action: (leafPath: string) => Promise<T>
+  action: (parentFd: number, leaf: string) => Promise<T>
 ): Promise<T> {
   const { fd, leaf } = openPinnedWorktreeParent(state);
   try {
-    return await action(pinnedLeafPath(fd, leaf));
+    return await action(fd, leaf);
   } finally {
     closePinnedDescriptor(fd);
   }
 }
 
-async function statPinnedLeaf(path: string): Promise<Stats> {
-  try {
-    return await lstat(path);
-  } catch (error) {
-    throw openRaceError(error);
-  }
+async function statPinnedLeaf(parentFd: number, leaf: string): Promise<Stats> {
+  const stat = statPinnedEntryAt(parentFd, leaf);
+  if (stat === null) throw new WorktreeFileCaptureError('inconsistent');
+  return stat;
 }
 
 async function openPinnedWorktreeFile(state: WorktreeFileState): Promise<FileHandle> {
@@ -184,18 +181,14 @@ async function assertPinnedWorktreeSymlink(state: WorktreeSymlinkState): Promise
 }
 
 async function readPinnedWorktreeSymlink(state: WorktreeSymlinkState): Promise<Buffer> {
-  return withPinnedWorktreeParent(state, async path => {
-    const before = await statPinnedLeaf(path);
+  return withPinnedWorktreeParent(state, async (parentFd, leaf) => {
+    const before = await statPinnedLeaf(parentFd, leaf);
     if (!before.isSymbolicLink() || !sameFile(state.stat, before)) {
       throw new WorktreeFileCaptureError('inconsistent');
     }
-    let target: Buffer;
-    try {
-      target = await readlink(path, { encoding: 'buffer' });
-    } catch (error) {
-      throw openRaceError(error);
-    }
-    const after = await statPinnedLeaf(path);
+    const target = readPinnedLinkAt(parentFd, leaf);
+    if (target === null) throw new WorktreeFileCaptureError('inconsistent');
+    const after = await statPinnedLeaf(parentFd, leaf);
     if (!sameFile(before, after)) throw new WorktreeFileCaptureError('inconsistent');
     return target;
   });

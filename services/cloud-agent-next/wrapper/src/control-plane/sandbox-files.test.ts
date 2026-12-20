@@ -5,9 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   SandboxFiles,
+  closePinnedDescriptor,
   loadLibc,
+  openPinnedDirectory,
   pinWorkspaceDirectory,
+  readPinnedLinkAt,
   sandboxFileError,
+  statPinnedEntryAt,
   type SandboxFilesOptions,
 } from './sandbox-files.js';
 import {
@@ -717,5 +721,43 @@ describe('pinned traversal availability', () => {
     expect(pinWorkspaceDirectory(workspace, '../outside')).toBeNull();
     await fs.symlink(outside, path.join(workspace, 'escape-dir'));
     expect(pinWorkspaceDirectory(workspace, 'escape-dir')).toBeNull();
+  });
+
+  it('stats entries and reads symlink targets relative to a pinned directory', async () => {
+    await fs.mkdir(path.join(workspace, 'sub'));
+    await fs.writeFile(path.join(workspace, 'sub', 'file.txt'), 'content\n');
+    await fs.symlink('file.txt', path.join(workspace, 'sub', 'link.txt'));
+    const dirFd = openPinnedDirectory(workspace, 'sub');
+    expect(dirFd).not.toBeNull();
+    try {
+      const fileStat = statPinnedEntryAt(dirFd!, 'file.txt');
+      expect(fileStat?.isFile()).toBe(true);
+      const linkStat = statPinnedEntryAt(dirFd!, 'link.txt');
+      expect(linkStat?.isSymbolicLink()).toBe(true);
+      const target = readPinnedLinkAt(dirFd!, 'link.txt');
+      expect(target?.toString('utf8')).toBe('file.txt');
+      expect(statPinnedEntryAt(dirFd!, 'missing.txt')).toBeNull();
+      expect(readPinnedLinkAt(dirFd!, 'missing.txt')).toBeNull();
+    } finally {
+      closePinnedDescriptor(dirFd!);
+    }
+  });
+
+  it('stats unreadable entries without requiring read permission', async () => {
+    await fs.mkdir(path.join(workspace, 'sub'));
+    await fs.writeFile(path.join(workspace, 'sub', 'private.txt'), 'content\n');
+    await fs.mkdir(path.join(workspace, 'sub', 'private-dir'));
+    await fs.chmod(path.join(workspace, 'sub', 'private.txt'), 0o000);
+    await fs.chmod(path.join(workspace, 'sub', 'private-dir'), 0o000);
+    const dirFd = openPinnedDirectory(workspace, 'sub');
+    expect(dirFd).not.toBeNull();
+    try {
+      expect(statPinnedEntryAt(dirFd!, 'private.txt')?.isFile()).toBe(true);
+      expect(statPinnedEntryAt(dirFd!, 'private-dir')?.isDirectory()).toBe(true);
+    } finally {
+      closePinnedDescriptor(dirFd!);
+      await fs.chmod(path.join(workspace, 'sub', 'private.txt'), 0o600);
+      await fs.chmod(path.join(workspace, 'sub', 'private-dir'), 0o700);
+    }
   });
 });

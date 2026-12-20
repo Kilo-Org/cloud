@@ -18,10 +18,12 @@ await mock.module('node:fs/promises', fsModule);
 
 const {
   WorktreeFileCaptureError,
+  inspectWorktreeEntry,
   inspectWorktreeFile,
   readWorktreeFile,
   verifyWorktreeFile,
   withStableWorktreeFile,
+  withStableWorktreeSymlink,
 } = await import('./worktree-file-capture.js');
 
 let directory: string;
@@ -145,6 +147,23 @@ describe('worktree file capture', () => {
       readWorktreeFile(state, Number.MAX_SAFE_INTEGER, () => 1_000, { preVerified: true }),
       'inconsistent'
     );
+  });
+
+  it('captures a symlink target relative to the pinned parent descriptor', async () => {
+    const { root } = await nestedFile(1);
+    const linkPath = 'd0/link';
+    await symlink('file.txt', join(root, linkPath));
+
+    const entry = await inspectWorktreeEntry(root, linkPath);
+    expect(entry.kind).toBe('symlink');
+    if (entry.kind !== 'symlink') throw new Error('expected a symlink entry');
+    const target = await withStableWorktreeSymlink(
+      entry.state,
+      () => 1_000,
+      value => value,
+      { preVerified: true }
+    );
+    expect(target.toString('utf8')).toBe('file.txt');
   });
 
   it('never reads through an intermediate-directory symlink swap with preVerified set', async () => {

@@ -5,12 +5,13 @@ import { join } from 'node:path';
 
 const originalFs = await import('node:fs/promises');
 const originalRealpath = originalFs.realpath;
-let afterRealpath: ((path: string) => Promise<void> | void) | undefined;
+let afterRealpath: ((path: string) => Promise<void>) | undefined;
 const fsModule = () => ({
   ...originalFs,
   realpath: async (path: string) => {
     const resolved = await originalRealpath(path);
-    await afterRealpath?.(path);
+    const hook = afterRealpath;
+    if (hook) await hook(path);
     return resolved;
   },
 });

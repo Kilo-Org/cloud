@@ -65,6 +65,12 @@ export const BUNDLE_OBJECT_DEADLINE_MS = 20_000;
 /** Bound on one provider discovery or key-set fetch while verifying a workload token. */
 export const PROVIDER_FETCH_TIMEOUT_MS = 5_000;
 
+/** Fly machine tokens name their Org in the issuer: `https://oidc.fly.io/<org>`. */
+export const FLY_OIDC_ISSUER_PREFIX = 'https://oidc.fly.io/';
+
+/** GitHub Actions job tokens use one fixed issuer. */
+export const GITHUB_OIDC_ISSUER = 'https://token.actions.githubusercontent.com';
+
 /** Google service-account ID tokens use one fixed issuer and key set. */
 export const GCP_OIDC_ISSUER = 'https://accounts.google.com';
 export const GCP_OIDC_JWKS_URL = 'https://www.googleapis.com/oauth2/v3/certs';

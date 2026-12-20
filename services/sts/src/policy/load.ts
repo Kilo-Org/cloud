@@ -4,23 +4,25 @@ import {
   type StsScopeRegistry,
 } from '@kilocode/sts-contracts';
 import { parse } from 'yaml';
+import { z } from 'zod';
 import {
   CLOUDFLARE_DEPLOY_PINS,
   DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING,
-  GCP_OIDC_ISSUER,
   type CloudflareDeployPins,
 } from '../constants';
 import { sha256Base64Url } from '../crypto/hash';
 import { normalizeDeployGrantCoverage } from '../deploy-tokens/grant-coverage';
 import {
+  CLOUDFLARE_DEPLOY_GRANT,
+  CloudflareDeployGrantSchema,
   DB_MIGRATION_LEASE_GRANT,
   GITHUB_APP_TOKEN_GRANT,
   PolicySchema,
-  VERCEL_ISSUER_PREFIX,
   bundleFolder,
   cloudflareDeployGrant,
   effectivePolicy,
   policyFileProblems,
+  rawIssuerForPolicyDocument,
   reservedScriptTagIndex,
   type DynamicGrant,
   type Policy,
@@ -236,28 +238,58 @@ function canonicalIdentity(policy: Policy): string {
   }
 }
 
+/** The one binding-key formatter shared by parsed and raw policy loading paths. */
+function bindingKeysFor(identity: object): string[] | null {
+  const text = (key: string): string | null => {
+    const value: unknown = Reflect.get(identity, key);
+    return typeof value === 'string' ? value : null;
+  };
+  switch (text('kind')) {
+    case 'worker-binding':
+      return [];
+    case 'fly-oidc': {
+      const orgId = text('orgId');
+      const appId = text('appId');
+      return orgId !== null && appId !== null ? [`fly-oidc|${orgId}|${appId}`] : null;
+    }
+    case 'gcp-oidc': {
+      const subject = text('subject');
+      return subject !== null ? [`gcp-oidc|${subject}`] : null;
+    }
+    case 'github-oidc': {
+      const ownerId = text('repositoryOwnerId');
+      const repoId = text('repositoryId');
+      const envRaw: unknown = Reflect.get(identity, 'environment');
+      const env = envRaw === undefined ? '' : typeof envRaw === 'string' ? envRaw : null;
+      const workflowsRaw: unknown = Reflect.get(identity, 'jobWorkflowRefs');
+      if (
+        ownerId === null ||
+        repoId === null ||
+        env === null ||
+        !Array.isArray(workflowsRaw) ||
+        !workflowsRaw.every((item): item is string => typeof item === 'string')
+      ) {
+        return null;
+      }
+      return workflowsRaw.map(workflow => `github-oidc|${ownerId}|${repoId}|${env}|${workflow}`);
+    }
+    case 'vercel-oidc': {
+      const teamId = text('teamId');
+      const projectId = text('projectId');
+      return teamId !== null && projectId !== null ? [`vercel-oidc|${teamId}|${projectId}`] : null;
+    }
+    default:
+      return null;
+  }
+}
+
 /**
  * The keys under which a policy accepts a provider token; two policies with a common key would both
  * match one token, so loading refuses them. A GitHub policy has one key per workflow file: several
  * policies share a repository, each for its own environment and workflows.
  */
 function bindingKeys(policy: Policy): string[] {
-  const identity = policy.identity;
-  switch (identity.kind) {
-    case 'worker-binding':
-      return [];
-    case 'fly-oidc':
-      return [`fly-oidc|${identity.orgId}|${identity.appId}`];
-    case 'gcp-oidc':
-      return [`gcp-oidc|${identity.subject}`];
-    case 'github-oidc':
-      return identity.jobWorkflowRefs.map(
-        workflow =>
-          `github-oidc|${identity.repositoryOwnerId}|${identity.repositoryId}|${identity.environment ?? ''}|${workflow}`
-      );
-    case 'vercel-oidc':
-      return [`vercel-oidc|${identity.teamId}|${identity.projectId}`];
-  }
+  return bindingKeysFor(policy.identity) ?? [];
 }
 
 /**
@@ -290,41 +322,6 @@ export function loadPolicies(
   return loadPolicyDocuments(parsePolicySources(sources), options);
 }
 
-const RAW_FLY_ISSUER_PREFIX = 'https://oidc.fly.io/';
-const RAW_GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
-
-/**
- * The issuer a raw (unvalidated) policy document names, read from its identity fields
- * only. Returns null for a worker binding or a document whose identity cannot name an
- * issuer; the lazy `byIssuer` lookup then never selects it, and the eager paths still
- * reject the file. Equivalence with `issuerForPolicyIdentity` on every valid policy is
- * pinned by test/repo/policy-files.test.ts.
- */
-function rawIssuerForDocument(document: unknown): string | null {
-  if (typeof document !== 'object' || document === null || Array.isArray(document)) return null;
-  const identity: unknown = Reflect.get(document, 'identity');
-  if (typeof identity !== 'object' || identity === null || Array.isArray(identity)) return null;
-  const kind: unknown = Reflect.get(identity, 'kind');
-  switch (kind) {
-    case 'worker-binding':
-      return null;
-    case 'fly-oidc': {
-      const org: unknown = Reflect.get(identity, 'org');
-      return typeof org === 'string' ? `${RAW_FLY_ISSUER_PREFIX}${org}` : null;
-    }
-    case 'github-oidc':
-      return RAW_GITHUB_ISSUER;
-    case 'gcp-oidc':
-      return GCP_OIDC_ISSUER;
-    case 'vercel-oidc': {
-      const teamSlug: unknown = Reflect.get(identity, 'teamSlug');
-      return typeof teamSlug === 'string' ? `${VERCEL_ISSUER_PREFIX}${teamSlug}` : null;
-    }
-    default:
-      return null;
-  }
-}
-
 function rawString(record: object, key: string): string | null {
   const value: unknown = Reflect.get(record, key);
   return typeof value === 'string' ? value : null;
@@ -338,44 +335,7 @@ function rawString(record: object, key: string): string | null {
 function rawBindingKeys(document: object): string[] | null {
   const identity: unknown = Reflect.get(document, 'identity');
   if (typeof identity !== 'object' || identity === null || Array.isArray(identity)) return null;
-  const kind = rawString(identity, 'kind');
-  switch (kind) {
-    case 'worker-binding':
-      return [];
-    case 'fly-oidc': {
-      const orgId = rawString(identity, 'orgId');
-      const appId = rawString(identity, 'appId');
-      return orgId !== null && appId !== null ? [`fly-oidc|${orgId}|${appId}`] : null;
-    }
-    case 'gcp-oidc': {
-      const subject = rawString(identity, 'subject');
-      return subject !== null ? [`gcp-oidc|${subject}`] : null;
-    }
-    case 'github-oidc': {
-      const ownerId = rawString(identity, 'repositoryOwnerId');
-      const repoId = rawString(identity, 'repositoryId');
-      const envRaw: unknown = Reflect.get(identity, 'environment');
-      const env = envRaw === undefined ? '' : typeof envRaw === 'string' ? envRaw : null;
-      const workflowsRaw: unknown = Reflect.get(identity, 'jobWorkflowRefs');
-      if (
-        ownerId === null ||
-        repoId === null ||
-        env === null ||
-        !Array.isArray(workflowsRaw) ||
-        !workflowsRaw.every((item): item is string => typeof item === 'string')
-      ) {
-        return null;
-      }
-      return workflowsRaw.map(workflow => `github-oidc|${ownerId}|${repoId}|${env}|${workflow}`);
-    }
-    case 'vercel-oidc': {
-      const teamId = rawString(identity, 'teamId');
-      const projectId = rawString(identity, 'projectId');
-      return teamId !== null && projectId !== null ? [`vercel-oidc|${teamId}|${projectId}`] : null;
-    }
-    default:
-      return null;
-  }
+  return bindingKeysFor(identity);
 }
 
 type RawCloudflareDeployGrant = {
@@ -383,6 +343,12 @@ type RawCloudflareDeployGrant = {
   maxPerRun?: number;
   scriptTags?: Record<string, string>;
 };
+
+const RawCloudflareDeployGrantSchema = z.object({
+  maxActive: CloudflareDeployGrantSchema.shape.maxActive,
+  maxPerRun: CloudflareDeployGrantSchema.shape.maxPerRun,
+  scriptTags: CloudflareDeployGrantSchema.shape.scriptTags,
+});
 
 /**
  * Reads a `cloudflare-deploy` dynamic grant from a raw policy document. Returns `undefined` when
@@ -395,34 +361,15 @@ function rawCloudflareDeployGrant(document: object): RawCloudflareDeployGrant | 
   let found: RawCloudflareDeployGrant | undefined;
   for (const entry of dynamic) {
     if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return null;
-    if (Reflect.get(entry, 'grant') !== 'cloudflare-deploy') continue;
+    if (Reflect.get(entry, 'grant') !== CLOUDFLARE_DEPLOY_GRANT) continue;
     if (found !== undefined) return null;
-    const maxActive: unknown = Reflect.get(entry, 'maxActive');
-    const maxPerRun: unknown = Reflect.get(entry, 'maxPerRun');
-    const scriptTagsRaw: unknown = Reflect.get(entry, 'scriptTags');
-    if (typeof maxActive !== 'number' || !Number.isInteger(maxActive) || maxActive < 1) return null;
-    if (
-      maxPerRun !== undefined &&
-      (typeof maxPerRun !== 'number' || !Number.isInteger(maxPerRun) || maxPerRun < 1)
-    ) {
-      return null;
-    }
-    let scriptTags: Record<string, string> | undefined;
-    if (scriptTagsRaw !== undefined) {
-      if (
-        typeof scriptTagsRaw !== 'object' ||
-        scriptTagsRaw === null ||
-        Array.isArray(scriptTagsRaw)
-      ) {
-        return null;
-      }
-      scriptTags = {};
-      for (const [script, tag] of Object.entries(scriptTagsRaw)) {
-        if (typeof tag !== 'string') return null;
-        scriptTags[script] = tag;
-      }
-    }
-    found = { maxActive, maxPerRun, scriptTags };
+    const parsed = RawCloudflareDeployGrantSchema.safeParse(entry);
+    if (!parsed.success) return null;
+    found = {
+      maxActive: parsed.data.maxActive,
+      ...(parsed.data.maxPerRun !== undefined ? { maxPerRun: parsed.data.maxPerRun } : {}),
+      ...(parsed.data.scriptTags !== undefined ? { scriptTags: parsed.data.scriptTags } : {}),
+    };
   }
   return found;
 }
@@ -763,7 +710,7 @@ export function loadPolicyDocuments(
     if (filesByIssuer !== null) return filesByIssuer;
     const index = new Map<string, string[]>();
     for (const [file, document] of Object.entries(documentsByFile)) {
-      const issuer = rawIssuerForDocument(document);
+      const issuer = rawIssuerForPolicyDocument(document);
       if (issuer === null) continue;
       const bucket = index.get(issuer);
       if (bucket === undefined) index.set(issuer, [file]);

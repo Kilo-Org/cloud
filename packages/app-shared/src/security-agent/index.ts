@@ -1,3 +1,4 @@
+export * from './lifecycle-events';
 export * from './presentation';
 export * from './filters';
 export * from './dashboard';

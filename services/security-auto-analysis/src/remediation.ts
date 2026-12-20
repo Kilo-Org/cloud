@@ -28,6 +28,7 @@ import {
 import {
   SecurityAuditLogAction,
   SecurityFindingAuditSourceContext,
+  type SecurityLifecycleEvent,
 } from '@kilocode/db/schema-types';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
 import {
@@ -89,6 +90,8 @@ import {
   cloudAgentPrepareHeaders,
 } from './cloud-agent-prepare-auth.js';
 import { type QueueOwner, type SecurityAgentConfig } from './types.js';
+
+export type { SecurityLifecycleEvent } from '@kilocode/db/schema-types';
 
 const REMEDIATION_LAUNCH_MAX_ATTEMPTS = 3;
 // The dispatcher cron runs every minute, so a contended row is not selected again at once.
@@ -2389,19 +2392,6 @@ async function settleAdmittedLedgerRowBestEffort(params: {
 // These emit the `security_lifecycle` push after a terminal persist commits.
 // They run post-commit and best-effort: a push failure must never roll back
 // or fail the persist, so every path below catches and logs.
-
-// 1:1 map to the `security_lifecycle` event enum in
-// `packages/notifications/src/push-data.ts`. The service cannot import that
-// package, so the union is declared here.
-export type SecurityLifecycleEvent =
-  | 'analysis_completed'
-  | 'analysis_failed'
-  | 'remediation_queued'
-  | 'remediation_pr_opened'
-  | 'remediation_failed'
-  | 'remediation_blocked'
-  | 'remediation_no_changes_needed'
-  | 'remediation_cancelled';
 
 /** Maps a terminal remediation attempt status to its lifecycle push event. */
 export function remediationTerminalLifecycleEvent(status: string): SecurityLifecycleEvent | null {

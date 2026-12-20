@@ -20,6 +20,11 @@ import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import type { EnkryptDetectorId } from '@kilocode/usage-contracts';
 import * as z from 'zod';
 
+export {
+  SECURITY_LIFECYCLE_EVENTS,
+  securityLifecycleEventSchema,
+} from '@kilocode/app-shared/security-agent';
+export type { SecurityLifecycleEvent } from '@kilocode/app-shared/security-agent';
 export { ENKRYPT_DETECTOR_IDS } from '@kilocode/usage-contracts';
 export {
   ENKRYPT_GUARDRAIL_DECISIONS,

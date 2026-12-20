@@ -16,6 +16,7 @@ import {
   security_findings,
   security_remediation_attempts,
 } from '@kilocode/db/schema';
+import { SECURITY_LIFECYCLE_EVENTS, securityLifecycleEventSchema } from '@kilocode/db/schema-types';
 import type * as SecurityFindingAuditModule from '@kilocode/worker-utils/security-finding-audit';
 import type * as QueriesModule from './db/queries.js';
 import {
@@ -306,6 +307,15 @@ describe('security lifecycle event mapping', () => {
     expect(remediationTerminalLifecycleEvent('queued')).toBeNull();
     expect(remediationTerminalLifecycleEvent('running')).toBeNull();
     expect(remediationTerminalLifecycleEvent('launching')).toBeNull();
+  });
+
+  it('maps terminal statuses to events the shared lifecycle schema accepts', () => {
+    for (const status of ['pr_opened', 'failed', 'blocked', 'no_changes_needed', 'cancelled']) {
+      const event = remediationTerminalLifecycleEvent(status);
+      expect(event).not.toBeNull();
+      expect(SECURITY_LIFECYCLE_EVENTS).toContain(event);
+      expect(securityLifecycleEventSchema.safeParse(event).success).toBe(true);
+    }
   });
 });
 

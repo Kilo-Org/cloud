@@ -27,7 +27,7 @@ export type SecurityFindingFilters = {
   outcome: SecurityOutcomeFilter;
   repoFullName: string | null;
   sortBy: SecurityFindingSortBy;
-  overdue?: boolean;
+  overdue?: boolean | undefined;
 };
 
 export const DEFAULT_SECURITY_FINDING_FILTERS: SecurityFindingFilters = {
@@ -125,7 +125,10 @@ export function toSecurityFindingQuery(
 }
 
 export type SecurityFindingRouteParams = Partial<
-  Record<'status' | 'severity' | 'outcomeFilter' | 'repoFullName' | 'sortBy' | 'overdue', string>
+  Record<
+    'status' | 'severity' | 'outcomeFilter' | 'repoFullName' | 'sortBy' | 'overdue',
+    string | undefined
+  >
 >;
 
 function pickOr<T extends string>(

@@ -80,10 +80,21 @@ export async function getPlatformIntegration(identity: PlatformIdentity) {
   return integration && isAvailableForBot(integration) ? integration : null;
 }
 
+export function startBotAccessOrganizationRoleLookup(
+  integration: PlatformIntegration,
+  kiloUserId: string
+): Promise<OrganizationRole | null> | undefined {
+  if (!integration.owned_by_organization_id) {
+    return undefined;
+  }
+  return findOrganizationMemberRole(db, integration.owned_by_organization_id, kiloUserId);
+}
+
 export async function canKiloUserAccessPlatformIntegration(
   integration: PlatformIntegration,
   kiloUserId: string,
-  user?: BotUserAvailability
+  user?: BotUserAvailability,
+  organizationRoleLookup?: Promise<OrganizationRole | null>
 ): Promise<boolean> {
   if (!integration.owned_by_organization_id && !integration.owned_by_user_id) {
     return false;
@@ -109,11 +120,10 @@ export async function canKiloUserAccessPlatformIntegration(
   }
 
   if (integration.owned_by_organization_id) {
-    const role = await findOrganizationMemberRole(
-      db,
-      integration.owned_by_organization_id,
-      kiloUserId
-    );
+    const roleLookup =
+      organizationRoleLookup ??
+      findOrganizationMemberRole(db, integration.owned_by_organization_id, kiloUserId);
+    const role = await roleLookup;
     return role !== null && BOT_ACCESS_ORGANIZATION_ROLES.includes(role);
   }
 

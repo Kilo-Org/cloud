@@ -1,7 +1,6 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   createBotRequest as createBotRequestRow,
-  linkBotRequestToSession,
   markBotRequestCloudAgentSessionTerminal,
   recordBotRequestCloudAgentSession,
   recordBotRequestCloudAgentSessionResult,
@@ -348,19 +347,6 @@ describe('bot request logging', () => {
     expect(row.final_message).toBeNull();
     expect(row.final_message_fetched_at).toBeNull();
     expect(row.final_message_error).toHaveLength(4000);
-  });
-
-  it('continues linking the legacy Cloud Agent session column', async () => {
-    const botRequestId = await createBotRequest();
-    const cloudAgentSessionId = `cas-legacy-link-${randomUUID()}`;
-
-    await linkBotRequestToSession(botRequestId, cloudAgentSessionId);
-
-    const row = expectSingleRow(
-      await db.select().from(bot_requests).where(eq(bot_requests.id, botRequestId))
-    );
-
-    expect(row.cloud_agent_session_id).toBe(cloudAgentSessionId);
   });
 
   it('throws when the insert fails so callers can surface the error', async () => {

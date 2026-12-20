@@ -32,8 +32,10 @@ The issuer, key set URL and local ports of each environment live in
   three redeems; a mismatch leaves the ticket usable (migration 0020). `TicketRedeemer.redeem`
   also requires a trailing `uts:tickets.redeem` STS service token; tokenless or invalid calls are
   refused.
-- The mobile app (`kilo-mobile`) needs device attestation (design 5.5), which UTS does not verify
-  yet, so the authorization endpoint serves it in development only.
+- The mobile app (`kilo-mobile`) needs device attestation (design 5.5), which UTS verifies at its
+  code exchange (App Attest and Play Integrity, `src/attest/`). The client is served only where
+  the environment's attestation config is complete; development with no attestation vars set is
+  the exception, serving it without attestation for local tests ("Mobile attestation").
 - Placement runs the fetch handler next to the identity store's primary in Frankfurt:
   `"placement": { "region": "aws:eu-central-1" }`, a Cloudflare placement hint
   (https://developers.cloudflare.com/workers/configuration/placement/#specify-a-cloud-region), which
@@ -239,10 +241,10 @@ that list and re-reads its browser session: it must be active and signed in with
 the `kid` revocation row and the `ai.kilo.uts.kid.revoked` audit row (the operator's account and
 staff session) in one transaction (`src/keys/revoke-store.ts`) on the operator binding
 (`IDENTITY_STORE_OPERATOR`, logins `uts_kid_revoker_a`/`_b` — the 0048 capability role holding
-EXECUTE on the one `uts_owner`-owned routine that writes a `kid` revocation under 0028's guard
-(roles provisioned by `scripts/provision-kid-revoker-roles.sql`, never by a migration);
-while it is unbound the route answers 503 `operator_store_unconfigured` before the
-signer removes anything) and publishes the entry. The row's
+EXECUTE on the two `uts_owner`-owned staff routines, `kid` revocation under 0028's guard and
+credential-recovery clearing (roles provisioned by `scripts/provision-kid-revoker-roles.sql`,
+never by a migration); while it is unbound the route answers 503 `operator_store_unconfigured`
+before the signer removes anything) and publishes the entry. The row's
 expiry is floored at 24 hours plus the head skew, the window a verifier may hold a key set, so a
 verifier with a stale key set cannot accept the compromised key again. A signer that cannot be
 called, a failed store write, or a publish no feed object confirmed answers 503, never 200.
@@ -748,9 +750,10 @@ the same body and STS credential to `POST /internal/delegations/revoke`; it retu
 when the delegation is already gone. Revoke stops further renewal and writes a `runtime_lease`
 feed entry for the delegation id (20 minutes, in `revoked_sids`) that it publishes before it
 answers; a repeated revoke publishes the live entry again, and a revoke no feed object took
-answers `503`. A verifier refuses a token whose `dlg` claim names a revoked delegation
-(`revoked_session`); UTS accepts the claim on personal Cloud Agent gateway inference tokens but
-does not emit it yet.
+answers `503`. UTS emits the `dlg` claim on the initial personal Cloud Agent gateway token when
+the exchange supplies `session_deadline` and on personal delegation renewal; ordinary broker
+exchanges do not emit it. A verifier refuses a token whose `dlg` claim names a revoked delegation
+(`revoked_session`).
 Each operation has a separate per-isolate budget by caller and by delegation. A `429` response
 includes `Retry-After` and identifies which budget was exceeded.
 
@@ -2161,8 +2164,9 @@ may leave it out (cap 100).
 
 Production binds the primary, PAT lookup, import and replica configs in `wrangler.jsonc`, and
 `IDENTITY_STORE_OPERATOR`, the cache-disabled config whose login
-`uts_kid_revoker_a` inherits the `uts_kid_revoker` capability role of migration 0048: only the
-emergency key removal (`POST /internal/keys/revoke-kid`) reads it, and that route answers 503
+`uts_kid_revoker_a` inherits the `uts_kid_revoker` capability role of migration 0048: it serves
+both staff writes, emergency key removal (`POST /internal/keys/revoke-kid`) and credential-recovery
+clearing (`POST /internal/recovery/clear`), and both routes answer 503
 `operator_store_unconfigured` while the binding is absent.
 `test/repo` fails a deployed block whose Hyperdrive bindings differ from
 `IDENTITY_STORE_HYPERDRIVE` in `test/repo/worker-configs.ts`, or that names a local connection
@@ -2247,7 +2251,7 @@ secrets have no Worker secret (Production sign-in providers).
 | `IDENTITY_STORE` | Hyperdrive binding | The identity store's primary config (design 5.2); unset, no OAuth or sign-in endpoint is served |
 | `IDENTITY_STORE_PAT` | Hyperdrive binding | The PAT lookup config (logins `uts_pat_a`, `uts_pat_b`); unset, no PAT lookup is served |
 | `IDENTITY_STORE_IMPORT` | Hyperdrive binding | Separate primary config using `uts_import`, exclusively for account import; absent, import fails closed. Production prerequisite: provision that login's password and bind its distinct Hyperdrive config before enabling copy. |
-| `IDENTITY_STORE_OPERATOR` | Hyperdrive binding | Separate primary config using `uts_kid_revoker_a`/`_b`, exclusively for the emergency signing-key revocation write; absent, that route fails closed with 503 `operator_store_unconfigured`. Production prerequisite: run `scripts/provision-kid-revoker-roles.sql` once per cluster (an admin holding CREATEROLE; the migration workflow's lease cannot create roles) and bind its distinct Hyperdrive config before enabling key removal. |
+| `IDENTITY_STORE_OPERATOR` | Hyperdrive binding | Separate primary config using `uts_kid_revoker_a`/`_b`, for the two staff writes (emergency signing-key revocation and credential-recovery clearing); absent, both routes fail closed with 503 `operator_store_unconfigured`. Production prerequisite: run `scripts/provision-kid-revoker-roles.sql` once per cluster (an admin holding CREATEROLE; the migration workflow's lease cannot create roles) and bind its distinct Hyperdrive config before enabling them. |
 | `IDENTITY_STORE_REPLICA` | Hyperdrive binding | The read-replica config (logins `uts_reader_a`, `uts_reader_b`) for the account views |
 | `WEBAUTHN_RP_ID` | var | The relying-party id: the app host whose passkeys users hold in production (`app.kilo.ai`); `localhost` in development |
 | `WEBAUTHN_ORIGINS` | var | The issuer origin; in production the app host must list it in `/.well-known/webauthn` (WebAuthn related origins, design 5.14) before its passkeys work here |
@@ -2728,12 +2732,13 @@ failure is sent again under the same sequence numbers, and the audit relay servi
 against its archive, so a shard has no gap and no lost row.
 
 The watermark moves only through the relay's TypeScript `advance` step (`src/audit/outbox.ts`, run
-by `src/audit/relay.ts`); the app login has no UPDATE on the watermarks. The step locks the shard's row and
-accepts a move only from the current `last_seq`, forward, to a row of the shard below the oldest
-open transaction, and only when the sequence advances by exactly the count of the shard's rows it
-passes (1 to 500, one index range read). A login that moves a watermark without sending therefore
-leaves a sequence gap, which the audit relay service holds and pages, rather than a silently
-skipped row.
+by `src/audit/relay.ts`); `uts_app` has column-level UPDATE on `last_seq`, `last_txid` and
+`last_id` only (no INSERT, DELETE or `updated_at` UPDATE), and the
+`audit_relay_watermarks_guard` trigger (`uts.guard_audit_watermark`) checks every app update. The
+step locks the shard's row and accepts a move only from the current `last_seq`, forward, to a row
+of the shard below the oldest open transaction, and only when the sequence advances by exactly the
+count of the shard's rows it passes (1 to 500, one index range read). The trigger enforces the
+same move rules on any other login, so a watermark cannot skip rows.
 
 There is no archive confirmation: UTS cannot bind the archive or the audit relay service. A
 partition is dropped only when every row in it is relayed and it is past the 7-day tier, which
@@ -2765,8 +2770,9 @@ filters on the watermark instead walks every relayed row of the shard on each re
 
 The minute cron (`src/scheduled.ts`) arms the 8 relay objects and, on one connection, ends UTS
 transactions over 30 seconds (`uts.end_long_transactions()`), runs partition maintenance, the
-partition alerts, OAuth, sign-in and provider sign-in row maintenance and the lag check
-(`src/audit/maintenance.ts`), then one notice sweep. Each step logs its own failure and the next
+partition alerts, the eight row-maintenance steps (OAuth, sign-in, provider sign-in, subject
+operation, attestation, third-party client, runtime delegation and bot runtime delegation rows)
+and the lag check (`src/audit/maintenance.ts`), then one notice sweep. Each step logs its own failure and the next
 step still runs, so a partition call that gives up still leaves the kept-partition alerts and the
 runway check to run. It does nothing while `IDENTITY_STORE` is unbound. Its error log lines are
 recorded in Workers Observability Logs and exported to Axiom (`cloudflare-workers-uts`) via the
@@ -2780,7 +2786,7 @@ raw query strings out of `cloudflare-logpush`):
 | `uts.audit_relay.not_started` | The cron could not arm a shard's relay object |
 | `uts.audit_partitions.kept_unrelayed` | A partition past the 7-day tier still holds an unrelayed row |
 | `uts.audit_partitions.runway_short` | Fewer than today's and the next 7 days' partitions exist |
-| `uts.oauth_rows.behind`, `uts.sign_in_rows.behind`, `uts.provider_sign_in_rows.behind` | A kind still deleted a full batch on the run's last maintenance call |
+| `uts.oauth_rows.behind`, `uts.sign_in_rows.behind`, `uts.provider_sign_in_rows.behind`, `uts.subject_operation_rows.behind`, `uts.attestation_rows.behind`, `uts.third_party_client_rows.behind`, `uts.runtime_delegations.behind`, `uts.bot_runtime_delegations.behind` | A kind still deleted a full batch on the run's last maintenance call |
 | `uts.maintenance.transaction_ended` | The cron ended a UTS session whose transaction passed 30 seconds (`login`, `ageSeconds`) |
 | `uts.maintenance.failed` | A cron step failed (`step`, `sqlState`, `constraint`, `table`, `systemCode`) |
 

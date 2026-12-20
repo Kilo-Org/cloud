@@ -7,7 +7,7 @@ import {
   UTS_OAUTH_PROVIDERS,
 } from '@kilocode/uts-contracts';
 import pg from 'pg';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { IdentityStore, IdentityStoreError, TRANSACTION_LOCK_TIMEOUT } from '../../src/db/client';
 import { noticeAttemptOutcome, noticeKind } from '../../src/db/tables';
 import { credentialNotices } from '../../src/notices/credential';
@@ -462,6 +462,160 @@ describe('notice delivery', () => {
       unfinished: 1,
       retention: { status: 'done', deleted: 3 },
     });
+  });
+
+  it('finishes a round over one identity-store connection, after all channel deliveries', async () => {
+    const queue = [
+      claimed('sessions_revoked', { noticeId: 'n1' }),
+      claimed('sessions_revoked', { noticeId: 'n2' }),
+      claimed('sessions_revoked', { noticeId: 'n3' }),
+    ];
+    const { store, finished } = memoryStore(queue);
+    let connections = 0;
+    let active = 0;
+    let activeDuringTransport = 0;
+    const result = await sweepNotices({
+      notices: async work => {
+        connections += 1;
+        active += 1;
+        try {
+          return await work(store);
+        } finally {
+          active -= 1;
+        }
+      },
+      transports: {
+        push: async () => {
+          activeDuringTransport = Math.max(activeDuringTransport, active);
+          return 'sent';
+        },
+        email: async () => {
+          activeDuringTransport = Math.max(activeDuringTransport, active);
+          return 'sent';
+        },
+      },
+      now: () => CREATED_AT,
+    });
+    expect(finished.map(input => input.noticeId)).toEqual(['n1', 'n2', 'n3']);
+    expect(connections).toBe(3);
+    expect(activeDuringTransport).toBe(0);
+    expect(result).toMatchObject({
+      claimed: 3,
+      delivered: 3,
+      pending: 0,
+      failed: 0,
+      unfinished: 0,
+    });
+  });
+
+  it('opens no finish connection when a sweep round claims no notices', async () => {
+    const { store, finished } = memoryStore([]);
+    let connections = 0;
+    const result = await sweepNotices({
+      notices: work => {
+        connections += 1;
+        return work(store);
+      },
+      transports: fakeTransports(ALWAYS_SENT, []),
+      now: () => CREATED_AT,
+    });
+    expect(finished).toEqual([]);
+    expect(connections).toBe(2);
+    expect(result).toMatchObject({ claimed: 0, retention: { status: 'done', deleted: 3 } });
+  });
+
+  it('counts a finish connection failure once per remaining notice and still runs retention', async () => {
+    const queue = [
+      claimed('sessions_revoked', { noticeId: 'n1' }),
+      claimed('sessions_revoked', { noticeId: 'n2' }),
+    ];
+    const pendingFinish = Promise.withResolvers<FinishResult>();
+    const finishCalls: string[] = [];
+    const store: NoticeStore = {
+      ...memoryStore(queue).store,
+      finishNotice: async input => {
+        finishCalls.push(input.noticeId);
+        if (input.noticeId === 'n1') return pendingFinish.promise;
+        throw new IdentityStoreError('retryable', {
+          sqlState: '08006',
+          constraint: undefined,
+          table: undefined,
+          systemCode: undefined,
+        });
+      },
+    };
+    const logged: string[] = [];
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      logged.push(args.map(String).join(' '));
+    });
+    try {
+      let connections = 0;
+      const background: Promise<unknown>[] = [];
+      const notices: NoticeDeps['notices'] = work => {
+        connections += 1;
+        if (connections === 2) {
+          // An operation deadline rejects while the finish work is still in flight.
+          background.push(work(store).catch(() => undefined));
+          return Promise.reject(
+            new IdentityStoreError('retryable', {
+              sqlState: undefined,
+              constraint: undefined,
+              table: undefined,
+              systemCode: 'ETIMEDOUT',
+            })
+          );
+        }
+        return work(store);
+      };
+      const result = await sweepNotices({
+        notices,
+        transports: fakeTransports(ALWAYS_SENT, []),
+        now: () => CREATED_AT,
+      });
+      pendingFinish.resolve({ outcome: 'finished', delivery: 'delivered' });
+      await Promise.all(background);
+      expect(result).toMatchObject({
+        claimed: 2,
+        delivered: 0,
+        pending: 0,
+        failed: 0,
+        unfinished: 2,
+        retention: { status: 'done', deleted: 3 },
+      });
+      expect(finishCalls).toEqual(['n1']);
+      expect(connections).toBe(3);
+      expect(logged.filter(line => line.includes('uts.notice.finish_failed'))).toHaveLength(2);
+    } finally {
+      consoleSpy.mockRestore();
+    }
+  });
+
+  it('logs a stale claim during a sweep without counting it', async () => {
+    const { store } = memoryStore([claimed('suspicious_sign_in')], { outcome: 'stale_claim' });
+    const logged: string[] = [];
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      logged.push(args.map(String).join(' '));
+    });
+    try {
+      const result = await sweepNotices(deps(store, ALWAYS_SENT, []));
+      expect(result).toMatchObject({
+        claimed: 1,
+        delivered: 0,
+        pending: 0,
+        failed: 0,
+        unfinished: 0,
+      });
+      expect(
+        logged.some(
+          line =>
+            line.includes('uts.notice.stale_claim') &&
+            line.includes('suspicious_sign_in') &&
+            line.includes('"round":1')
+        )
+      ).toBe(true);
+    } finally {
+      consoleSpy.mockRestore();
+    }
   });
 
   it('claims again while each claim comes back full, at most NOTICE_SWEEP_ROUNDS times a pass', async () => {

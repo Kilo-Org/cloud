@@ -91,15 +91,18 @@ async function sendOn(
   }
 }
 
+type ChannelDelivery = {
+  planned: readonly OutOfBandChannel[];
+  attempts: NoticeAttempt[];
+};
+
 /**
- * One delivery round of a claimed notice. A text that cannot be rendered without a link (which
- * `renderNotice` refuses) settles every channel as a permanent failure: no retry renders it
- * differently, and the in-app row still shows the event.
+ * Renders and delivers the channels a round has not settled, without touching the identity store.
+ * A text that cannot be rendered without a link (which `renderNotice` refuses) settles every
+ * channel as a permanent failure: no retry renders it differently, and the in-app row still shows
+ * the event.
  */
-export async function deliverClaimed(
-  deps: NoticeDeps,
-  claimed: ClaimedNotice
-): Promise<DeliveryResult> {
+async function deliverChannels(deps: NoticeDeps, claimed: ClaimedNotice): Promise<ChannelDelivery> {
   const planned = NOTICE_CHANNEL_PLAN[claimed.kind];
   let rendered: RenderedNotice | null = null;
   try {
@@ -122,6 +125,26 @@ export async function deliverClaimed(
         : await sendOn(channel, claimed, rendered, deps.transports);
     attempts.push({ channel, outcome, attemptedAt: deps.now() });
   }
+  return { planned, attempts };
+}
+
+function logStaleClaim(claimed: ClaimedNotice): void {
+  // The claim outlived its 5 minutes and another round took the notice; this result is dropped.
+  console.error(
+    JSON.stringify({ event: 'uts.notice.stale_claim', kind: claimed.kind, round: claimed.round })
+  );
+}
+
+/**
+ * One delivery round of a claimed notice. A text that cannot be rendered without a link (which
+ * `renderNotice` refuses) settles every channel as a permanent failure: no retry renders it
+ * differently, and the in-app row still shows the event.
+ */
+export async function deliverClaimed(
+  deps: NoticeDeps,
+  claimed: ClaimedNotice
+): Promise<DeliveryResult> {
+  const { planned, attempts } = await deliverChannels(deps, claimed);
   const finish = await deps.notices(store =>
     store.finishNotice({
       noticeId: claimed.noticeId,
@@ -130,12 +153,7 @@ export async function deliverClaimed(
       attempts,
     })
   );
-  if (finish.outcome === 'stale_claim') {
-    // The claim outlived its 5 minutes and another round took the notice; this result is dropped.
-    console.error(
-      JSON.stringify({ event: 'uts.notice.stale_claim', kind: claimed.kind, round: claimed.round })
-    );
-  }
+  if (finish.outcome === 'stale_claim') logStaleClaim(claimed);
   return { noticeId: claimed.noticeId, attempts, finish };
 }
 
@@ -197,8 +215,11 @@ export async function sweepNotices(deps: NoticeDeps): Promise<SweepResult> {
     if (round > 0 && deps.now().getTime() - startedAt >= NOTICE_SWEEP_DEADLINE_MS) break;
     const claimed = await deps.notices(store => store.claimDueNotices(NOTICE_SWEEP_LIMIT));
     result.claimed += claimed.length;
-    const results = await Promise.allSettled(claimed.map(notice => deliverClaimed(deps, notice)));
-    for (const settled of results) {
+    const deliveries = await Promise.allSettled(
+      claimed.map(async notice => ({ claimed: notice, ...(await deliverChannels(deps, notice)) }))
+    );
+    const pendingFinishes: (ChannelDelivery & { claimed: ClaimedNotice; settled: boolean })[] = [];
+    for (const settled of deliveries) {
       if (settled.status === 'rejected') {
         result.unfinished += 1;
         console.error(
@@ -206,8 +227,48 @@ export async function sweepNotices(deps: NoticeDeps): Promise<SweepResult> {
         );
         continue;
       }
-      const { finish } = settled.value;
-      if (finish.outcome === 'finished') result[finish.delivery] += 1;
+      pendingFinishes.push({ ...settled.value, settled: false });
+    }
+    if (pendingFinishes.length > 0) {
+      const markFinished = (
+        pending: (typeof pendingFinishes)[number],
+        finish: FinishResult
+      ): void => {
+        if (pending.settled) return;
+        pending.settled = true;
+        if (finish.outcome === 'finished') result[finish.delivery] += 1;
+        else logStaleClaim(pending.claimed);
+      };
+      const markUnfinished = (pending: (typeof pendingFinishes)[number], error: unknown): void => {
+        if (pending.settled) return;
+        pending.settled = true;
+        result.unfinished += 1;
+        console.error(JSON.stringify({ event: 'uts.notice.finish_failed', ...errorFields(error) }));
+      };
+      try {
+        await deps.notices(async store => {
+          for (const pending of pendingFinishes) {
+            // The batch may have aborted while the previous finish was in flight; every notice is
+            // already settled then, so do not start detached store work after sweepNotices returns.
+            if (pending.settled) break;
+            try {
+              const finish = await store.finishNotice({
+                noticeId: pending.claimed.noticeId,
+                claimId: pending.claimed.claimId,
+                planned: pending.planned,
+                attempts: pending.attempts,
+              });
+              markFinished(pending, finish);
+            } catch (error) {
+              markUnfinished(pending, error);
+            }
+          }
+        });
+      } catch (error) {
+        // A connection-level failure or the operation deadline rejects the whole batch; count
+        // every notice that has not settled, and ignore any finish that settles later.
+        for (const pending of pendingFinishes) markUnfinished(pending, error);
+      }
     }
     if (claimed.length < NOTICE_SWEEP_LIMIT) break;
   }

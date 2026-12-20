@@ -24,21 +24,16 @@ import { maintainRows } from '../src/audit/outbox';
 import { IdentityStore } from '../src/db/client';
 import { identityStoreGrants } from '../src/grants/store';
 import { devOrgsDirectory, devSsoAuthority } from '../src/sso-authority/dev-resolver';
-import { isLoopbackHost } from './connection';
+import { localDatabaseUrl } from './e2e-store';
 
 const base = z.url().parse(process.env.UTS_E2E_BASE_URL);
-const adminUrl = z.url().parse(process.env.UTS_E2E_ADMIN_URL);
-const appUrl = z.url().parse(process.env.UTS_E2E_APP_URL);
+const adminUrl = localDatabaseUrl('UTS_E2E_ADMIN_URL').toString();
+const appUrl = localDatabaseUrl('UTS_E2E_APP_URL').toString();
 const timingRuns = z.coerce
   .number()
   .int()
   .positive()
   .parse(process.env.UTS_E2E_TIMING ?? '200');
-for (const url of [adminUrl, appUrl]) {
-  if (!isLoopbackHost(new URL(url))) {
-    throw new Error('the end-to-end run uses a local database only');
-  }
-}
 
 const issuer = UTS_ENDPOINTS.development.issuer;
 const ACCOUNT = 'dev:uts-local';

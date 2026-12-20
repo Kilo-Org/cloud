@@ -33,10 +33,11 @@ import pg from 'pg';
 import { type Page, chromium } from 'playwright';
 import { z } from 'zod';
 import { isLoopbackHost } from './connection';
+import { localDatabaseUrl } from './e2e-store';
 
 const base = new URL(z.url().parse(process.env.UTS_E2E_BASE_URL));
-const adminUrl = z.url().parse(process.env.UTS_E2E_ADMIN_URL);
-if (!isLoopbackHost(new URL(adminUrl)) || !isLoopbackHost(base)) {
+const adminUrl = localDatabaseUrl('UTS_E2E_ADMIN_URL').toString();
+if (!isLoopbackHost(base)) {
   throw new Error('the end-to-end run uses a local Worker and database only');
 }
 const chromiumPath = process.env.UTS_E2E_CHROMIUM;

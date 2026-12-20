@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { localDatabaseUrl } from '../../scripts/e2e-store';
@@ -41,6 +41,50 @@ describe('localDatabaseUrl', () => {
   ])('refuses %s', (_name, url) => {
     process.env[NAME] = url;
     expect(() => localDatabaseUrl(NAME)).toThrow();
+  });
+});
+
+const SCRIPTS_DIR = join(process.cwd(), 'scripts');
+const SCRIPT_FILES = readdirSync(SCRIPTS_DIR)
+  .filter(name => name.endsWith('.ts'))
+  .sort();
+const E2E_SCRIPT_FILES = SCRIPT_FILES.filter(name => name.endsWith('-e2e.ts'));
+
+/** Environment variables whose values are database login URLs, not Worker or feed URLs. */
+function isDatabaseUrlEnv(name: string): boolean {
+  return (
+    name === 'UTS_E2E_ADMIN_URL' ||
+    name === 'UTS_E2E_APP_URL' ||
+    name === 'UTS_E2E_WEB_DB_URL' ||
+    name.startsWith('CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE')
+  );
+}
+
+/** Names of database URL environment variables read directly from `process.env`. */
+function directDatabaseEnvReads(source: string): string[] {
+  const reads: string[] = [];
+  for (const match of source.matchAll(
+    /process\.env(?:\.([A-Za-z0-9_]+)|\[\s*['"]([A-Za-z0-9_]+)['"]\s*\])/g
+  )) {
+    const name = match[1] ?? match[2];
+    if (name !== undefined && isDatabaseUrlEnv(name)) reads.push(name);
+  }
+  return reads;
+}
+
+describe('scripts database URLs', () => {
+  it.each(SCRIPT_FILES)('scripts/%s does not read a database login from process.env', script => {
+    const source = readFileSync(join(SCRIPTS_DIR, script), 'utf8');
+    expect(directDatabaseEnvReads(source)).toEqual([]);
+  });
+});
+
+describe.each(E2E_SCRIPT_FILES)('scripts/%s', script => {
+  it('reads its database URLs only through localDatabaseUrl or openE2eStore', () => {
+    const source = readFileSync(join(SCRIPTS_DIR, script), 'utf8');
+    if (/from ['"]pg['"]/.test(source)) {
+      expect(source).toMatch(/\b(?:localDatabaseUrl|openE2eStore)\(/);
+    }
   });
 });
 

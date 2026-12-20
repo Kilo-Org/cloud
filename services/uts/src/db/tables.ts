@@ -347,6 +347,9 @@ export const signInMethods = uts.table(
   },
   table => [
     index('sign_in_methods_account_idx').using('btree', table.accountId),
+    index('sign_in_methods_provider_verified_email_idx')
+      .using('btree', table.provider, table.verifiedEmail)
+      .where(sql`(verified_email IS NOT NULL)`),
     foreignKey({
       columns: [table.accountId],
       foreignColumns: [accounts.id],

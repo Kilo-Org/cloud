@@ -967,6 +967,13 @@
       "when": 1797630800000,
       "tag": "0137_workspace_grant_expiry_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 138,
+      "version": "7",
+      "when": 1797631200000,
+      "tag": "0138_sign_in_methods_provider_verified_email_idx",
+      "breakpoints": true
     }
   ]
 }

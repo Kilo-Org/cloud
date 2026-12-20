@@ -132,43 +132,69 @@ export function updateBotRequest(id: string, params: UpdateBotRequestParams): vo
   after(() => performUpdate(id, params));
 }
 
+const RECORD_BOT_REQUEST_CLOUD_AGENT_SESSION_ATTEMPTS = 2;
+const RECORD_BOT_REQUEST_CLOUD_AGENT_SESSION_RETRY_DELAY_MS = 100;
+
+function waitForSessionInsertRetry(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function insertBotRequestCloudAgentSession(
+  params: RecordBotRequestCloudAgentSessionParams
+): Promise<void> {
+  await db
+    .insert(bot_request_cloud_agent_sessions)
+    .values({
+      bot_request_id: params.botRequestId,
+      spawn_group_id: params.spawnGroupId,
+      cloud_agent_session_id: params.cloudAgentSessionId,
+      kilo_session_id: params.kiloSessionId ?? null,
+      mode: params.mode ?? null,
+      github_repo: params.githubRepo ?? null,
+      gitlab_project: params.gitlabProject ?? null,
+      callback_step: params.callbackStep ?? 0,
+    })
+    .onConflictDoUpdate({
+      target: bot_request_cloud_agent_sessions.cloud_agent_session_id,
+      set: {
+        bot_request_id: params.botRequestId,
+        spawn_group_id: params.spawnGroupId,
+        ...(params.kiloSessionId !== undefined && { kilo_session_id: params.kiloSessionId }),
+        ...(params.mode !== undefined && { mode: params.mode }),
+        ...(params.githubRepo !== undefined && { github_repo: params.githubRepo }),
+        ...(params.gitlabProject !== undefined && { gitlab_project: params.gitlabProject }),
+        ...(params.callbackStep !== undefined && { callback_step: params.callbackStep }),
+      },
+    });
+}
+
+/**
+ * Persist the child Cloud Agent session link synchronously so callbacks can
+ * correlate immediately. The callback route only recognizes tracked child
+ * sessions, so a transient insert failure is retried once and persistent
+ * failures propagate to the caller instead of leaving the request pending.
+ */
 export async function recordBotRequestCloudAgentSession(
   params: RecordBotRequestCloudAgentSessionParams
 ): Promise<void> {
-  try {
-    await db
-      .insert(bot_request_cloud_agent_sessions)
-      .values({
-        bot_request_id: params.botRequestId,
-        spawn_group_id: params.spawnGroupId,
-        cloud_agent_session_id: params.cloudAgentSessionId,
-        kilo_session_id: params.kiloSessionId ?? null,
-        mode: params.mode ?? null,
-        github_repo: params.githubRepo ?? null,
-        gitlab_project: params.gitlabProject ?? null,
-        callback_step: params.callbackStep ?? 0,
-      })
-      .onConflictDoUpdate({
-        target: bot_request_cloud_agent_sessions.cloud_agent_session_id,
-        set: {
-          bot_request_id: params.botRequestId,
-          spawn_group_id: params.spawnGroupId,
-          ...(params.kiloSessionId !== undefined && { kilo_session_id: params.kiloSessionId }),
-          ...(params.mode !== undefined && { mode: params.mode }),
-          ...(params.githubRepo !== undefined && { github_repo: params.githubRepo }),
-          ...(params.gitlabProject !== undefined && { gitlab_project: params.gitlabProject }),
-          ...(params.callbackStep !== undefined && { callback_step: params.callbackStep }),
-        },
-      });
-  } catch (error) {
-    captureException(error, {
-      tags: { component: 'bot-request-log', op: 'record-child-session' },
-      extra: {
-        botRequestId: params.botRequestId,
-        spawnGroupId: params.spawnGroupId,
-        cloudAgentSessionId: params.cloudAgentSessionId,
-      },
-    });
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await insertBotRequestCloudAgentSession(params);
+      return;
+    } catch (error) {
+      if (attempt >= RECORD_BOT_REQUEST_CLOUD_AGENT_SESSION_ATTEMPTS) {
+        captureException(error, {
+          tags: { component: 'bot-request-log', op: 'record-child-session' },
+          extra: {
+            botRequestId: params.botRequestId,
+            spawnGroupId: params.spawnGroupId,
+            cloudAgentSessionId: params.cloudAgentSessionId,
+          },
+        });
+        throw error;
+      }
+      await waitForSessionInsertRetry(RECORD_BOT_REQUEST_CLOUD_AGENT_SESSION_RETRY_DELAY_MS);
+    }
   }
 }
 

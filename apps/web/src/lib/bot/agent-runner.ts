@@ -426,7 +426,8 @@ This tool returns an acknowledgement immediately. The final Cloud Agent result w
           );
 
           // Persist the session link synchronously so callbacks can
-          // correlate immediately — must complete before we return.
+          // correlate immediately — must complete before we return. A failure
+          // propagates instead of leaving callbacks uncorrelated.
           if (resolvedCloudAgentSessionId) {
             await recordBotRequestCloudAgentSession({
               botRequestId: params.botRequestId,

@@ -29,7 +29,7 @@ import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 import type { SignerAccess } from '../token/mint';
-import { slowDown, verifySubject } from './endpoint';
+import { slowDown, verifyExchangeCaller, verifySubject } from './endpoint';
 import { exchangeRetryAfter, type ExchangeWindows } from './limits';
 import { revokeWorktreeGrant, worktreeGrant } from './workspace-grant-store';
 
@@ -136,16 +136,11 @@ export async function handleWorktreeRuntimeGrant(
   }
   const invalidGrant = () => oauthError('invalid_grant', 403);
   try {
-    const caller = await deps.callers(
-      request.headers.get('authorization'),
-      UTS_RUNTIME_DELEGATION_STS_SCOPE
-    );
-    if (caller.status === 'unavailable') return temporarilyUnavailable();
-    if (caller.status !== 'verified' || caller.workload !== WORKTREE_GRANT_ACTOR) {
-      return oauthError('invalid_client', 401, undefined, {
-        'WWW-Authenticate': 'Bearer realm="uts"',
-      });
-    }
+    const caller = await verifyExchangeCaller(deps, request, {
+      scope: UTS_RUNTIME_DELEGATION_STS_SCOPE,
+      workload: WORKTREE_GRANT_ACTOR,
+    });
+    if (caller instanceof Response) return caller;
     const parsed = WorktreeGrantRequestSchema.safeParse(await readBoundedJson(request, 12 * 1024));
     if (!parsed.success) return oauthError('invalid_request', 400);
     const input = parsed.data;

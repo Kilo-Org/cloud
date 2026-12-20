@@ -73,7 +73,7 @@ import {
   lockRuntimePepper,
 } from './bot-runtime-authority';
 import type { PepperProof } from './delegations';
-import { verifySubject } from './endpoint';
+import { verifyExchangeCaller, verifySubject } from './endpoint';
 import { exchangeRetryAfter, type ExchangeWindows } from './limits';
 
 const launchPurposes = Object.entries(BOT_LAUNCH_PURPOSES);
@@ -760,16 +760,11 @@ export async function issueBotRuntime(
 ): Promise<Response> {
   if (request.method !== 'POST')
     return oauthError('invalid_request', 405, 'use POST', { Allow: 'POST' });
-  const caller = await deps.callers(
-    request.headers.get('Authorization'),
-    UTS_BOT_RUNTIME_ISSUE_SCOPE
-  );
-  if (caller.status === 'unavailable') return temporarilyUnavailable();
-  if (caller.status !== 'verified' || caller.workload !== UTS_RUNTIME_DELEGATION_ACTOR) {
-    return oauthError('invalid_client', 401, undefined, {
-      'WWW-Authenticate': 'Bearer realm="uts"',
-    });
-  }
+  const caller = await verifyExchangeCaller(deps, request, {
+    scope: UTS_BOT_RUNTIME_ISSUE_SCOPE,
+    workload: UTS_RUNTIME_DELEGATION_ACTOR,
+  });
+  if (caller instanceof Response) return caller;
   try {
     const nowMs = deps.now();
     const now = Math.floor(nowMs / 1000);

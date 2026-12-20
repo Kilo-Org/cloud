@@ -37,6 +37,7 @@ import type { Params } from '../oauth/params';
 import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
 import { type ScopeRegistry, clientScopeRefusal } from '../scopes/policy';
+import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 import type { SignerAccess } from '../token/mint';
 import { type WorkGrantService, exchangeWorkSource } from '../workflow-grants/work-source';
 import type { IsServiceAccountActive } from '../oidc-exchange/endpoint';
@@ -142,10 +143,21 @@ const FORBIDDEN_WORK_PARAMS = [
   'payer',
 ] as const;
 
-function invalidClient(description: string): Response {
+function invalidClient(description?: string): Response {
   return oauthError('invalid_client', 401, description, {
     'WWW-Authenticate': 'Bearer realm="uts"',
   });
+}
+
+/** Verifies an exchange route's STS caller for its scope and admitted workload. */
+export async function verifyExchangeCaller(
+  deps: { callers: ServiceTokenVerifier },
+  request: Request,
+  { scope, workload }: { scope: string; workload: string }
+): Promise<{ workload: string } | Response> {
+  const caller = await deps.callers(request.headers.get('Authorization'), scope);
+  if (caller.status === 'unavailable') return temporarilyUnavailable();
+  return caller.status === 'verified' && caller.workload === workload ? caller : invalidClient();
 }
 
 export function slowDown(limit: ExchangeLimit, retryAfter: number): Response {

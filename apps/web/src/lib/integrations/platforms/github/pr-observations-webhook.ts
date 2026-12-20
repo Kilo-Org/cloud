@@ -1,6 +1,7 @@
 import 'server-only';
 
-import { and, eq, isNotNull, isNull, or } from 'drizzle-orm';
+import { isDeepStrictEqual } from 'node:util';
+import { and, eq, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { github_branch_pull_requests, platform_integrations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { normalizeGitUrl } from '@kilocode/worker-utils/normalize-git-url';
@@ -20,7 +21,11 @@ export async function observePrWebhook(input: {
   const event = normalizePrObservationEvent(input.eventType, input.payload);
   if (!event) return;
   const integrations = await db
-    .select()
+    .select({
+      id: platform_integrations.id,
+      owned_by_organization_id: platform_integrations.owned_by_organization_id,
+      owned_by_user_id: platform_integrations.owned_by_user_id,
+    })
     .from(platform_integrations)
     .where(
       and(
@@ -31,20 +36,30 @@ export async function observePrWebhook(input: {
               eq(platform_integrations.github_app_type, 'standard'),
               isNull(platform_integrations.github_app_type)
             )
-          : eq(platform_integrations.github_app_type, input.appType)
+          : eq(platform_integrations.github_app_type, input.appType),
+        or(
+          eq(platform_integrations.repository_access, 'all'),
+          and(
+            eq(platform_integrations.repository_access, 'selected'),
+            sql`jsonb_typeof(${platform_integrations.repositories}) = 'array'`,
+            sql`exists (
+              select 1
+              from jsonb_array_elements(
+                case
+                  when jsonb_typeof(${platform_integrations.repositories}) = 'array'
+                  then ${platform_integrations.repositories}
+                  else '[]'::jsonb
+                end
+              ) as repo
+              where repo->>'id' = ${event.repositoryId}
+                and lower(repo->>'full_name') = ${event.repository.toLowerCase()}
+            )`
+          )
+        )
       )
     );
   const gitUrl = normalizeGitUrl(`https://github.com/${event.repository}`);
   for (const integration of integrations) {
-    const repositoryAllowed =
-      integration.repository_access === 'all' ||
-      (integration.repository_access === 'selected' &&
-        integration.repositories?.some(
-          repo =>
-            String(repo.id) === event.repositoryId &&
-            repo.full_name.toLowerCase() === event.repository.toLowerCase()
-        ));
-    if (!repositoryAllowed) continue;
     try {
       await assertGitHubInstallationRuntimeAuthorized(
         event.installationId,
@@ -84,11 +99,19 @@ export async function observePrWebhook(input: {
         : eq(github_branch_pull_requests.pr_number, event.prNumber)
     );
     await db.transaction(async tx => {
-      const rows = await tx.select().from(github_branch_pull_requests).where(target).for('update');
+      const rows = await tx
+        .select({
+          pr_number: github_branch_pull_requests.pr_number,
+          pr_head_sha: github_branch_pull_requests.pr_head_sha,
+          pr_observations: github_branch_pull_requests.pr_observations,
+        })
+        .from(github_branch_pull_requests)
+        .where(target)
+        .for('update');
       for (const row of rows) {
         if (row.pr_number === null) continue;
         const observations = reducePrObservation(row.pr_observations, row.pr_head_sha, event);
-        if (observations === null) continue;
+        if (observations === null || isDeepStrictEqual(row.pr_observations, observations)) continue;
         await tx
           .update(github_branch_pull_requests)
           .set({ pr_observations: observations })

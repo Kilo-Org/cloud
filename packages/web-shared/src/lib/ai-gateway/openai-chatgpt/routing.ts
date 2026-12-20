@@ -28,6 +28,11 @@ import {
 import { isOpenAiModelServed, lookupOpenAiModelSupport } from './served-models';
 import { OPENAI_CHATGPT_PROVIDER_ID } from './provider-id';
 import { OPENAI_CHATGPT_API_URL, readOpenAiChatGptPartnerKey } from './upstream';
+import {
+  openAiChatGptByokEligibilityCacheGeneration,
+  readOpenAiChatGptByokEligibilityCache,
+  writeOpenAiChatGptByokEligibilityCache,
+} from './byok-eligibility-cache';
 
 /**
  * Routing for the delegated "Sign in with ChatGPT" connection. When a person
@@ -414,18 +419,11 @@ function tagModelsWithServedModelIds<T extends ByokTagModel>(
  * so it tags nothing: automatic routing reads these ids as servable and must
  * not pick a model only that connection serves.
  */
-export async function prepareOpenAiChatGptByokEligibility(
-  owner: OpenAiChatGptOwner
-): Promise<OpenAiChatGptByokEligibility> {
-  // Same order as routing: an unconfigured deployment cannot tag anything, so it
-  // must not read and decrypt the stored row to find that out.
-  if ((await readOpenAiChatGptPartnerKey()) === null) return { kind: 'inactive' };
-
-  const stored = await readServableStoredConnection(owner);
-  // A connection that cannot serve tags nothing, like a missing one.
-  if (!stored || 'kind' in stored) return { kind: 'inactive' };
-
-  const eligibility: Extract<OpenAiChatGptByokEligibility, { kind: 'active' }> = {
+function activeOpenAiChatGptByokEligibility(): Extract<
+  OpenAiChatGptByokEligibility,
+  { kind: 'active' }
+> {
+  return {
     kind: 'active',
     servedModelIds: servedModelIdsForCandidates,
     async tagModels(models) {
@@ -433,7 +431,31 @@ export async function prepareOpenAiChatGptByokEligibility(
       return tagModelsWithServedModelIds(models, byokModelIds);
     },
   };
-  return eligibility;
+}
+
+export async function prepareOpenAiChatGptByokEligibility(
+  owner: OpenAiChatGptOwner
+): Promise<OpenAiChatGptByokEligibility> {
+  // Same order as routing: an unconfigured deployment cannot tag anything, so it
+  // must not read and decrypt the stored row to find that out.
+  if ((await readOpenAiChatGptPartnerKey()) === null) return { kind: 'inactive' };
+
+  const ownerKey = openAiChatGptOwnerKey(owner);
+  const cached = readOpenAiChatGptByokEligibilityCache(ownerKey);
+  if (cached !== null) {
+    return cached ? activeOpenAiChatGptByokEligibility() : { kind: 'inactive' };
+  }
+
+  const generation = openAiChatGptByokEligibilityCacheGeneration();
+  const stored = await readServableStoredConnection(owner);
+  // A transient KMS failure is not cached so catalog tagging recovers as soon
+  // as the KMS service does; every other unservable connection is a stable
+  // inactive answer for the TTL.
+  if (stored && 'kind' in stored && stored.kind === 'unreadable') return { kind: 'inactive' };
+  const active = stored !== null && !('kind' in stored);
+  writeOpenAiChatGptByokEligibilityCache(ownerKey, active, generation);
+  // A connection that cannot serve tags nothing, like a missing one.
+  return active ? activeOpenAiChatGptByokEligibility() : { kind: 'inactive' };
 }
 
 /**

@@ -16,7 +16,7 @@ import { jsonResponse } from '../../responses';
 import type { FeedEntry } from '../../revocation/entries';
 import type { FeedPublish } from '../../revocation/publish';
 import { RETRY_AFTER_SECONDS } from '../../subjects/operations';
-import { type Window, windowRetryAfter } from '../../windows';
+import { peekWindowRetryAfter, type Window, windowRetryAfter } from '../../windows';
 import { anonymousWriter, requestNetwork } from '../network';
 
 /**
@@ -45,7 +45,6 @@ export const LOGOUT_TOKEN_CLOCK_TOLERANCE_SECONDS = 5;
 export const LOGOUT_TOKEN_MAX_LIFETIME_SECONDS = 120;
 
 const REFUSALS_PER_MINUTE = 30;
-const WINDOW_MS = 60_000;
 const MIN_RSA_MODULUS_BITS = 2048;
 const MAX_CLAIM_LENGTH = 512;
 
@@ -470,13 +469,6 @@ function okResponse(): Response {
   return new Response(null, { status: 200, headers: { 'Cache-Control': 'no-store' } });
 }
 
-function refusalRetryAfter(refusals: Map<string, Window>, writer: string, now: number) {
-  const current = refusals.get(writer);
-  if (current === undefined || now - current.startedAt >= WINDOW_MS) return null;
-  if (current.count < REFUSALS_PER_MINUTE) return null;
-  return Math.min(60, Math.max(1, Math.ceil((current.startedAt + WINDOW_MS - now) / 1000)));
-}
-
 /**
  * `POST /signin/oauth/openai/backchannel-logout`: OIDC Back-Channel Logout 1.0 receiver for
  * OpenAI Sign in with ChatGPT Account Security Notifications.
@@ -489,7 +481,7 @@ export async function handleOpenAiBackchannelLogout(
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
   const writer = anonymousWriter(requestNetwork(request).clientIp) ?? 'unknown';
-  const retryAfter = refusalRetryAfter(deps.refusals, writer, Date.now());
+  const retryAfter = peekWindowRetryAfter(deps.refusals, REFUSALS_PER_MINUTE, writer, Date.now());
   if (retryAfter !== null) {
     return jsonResponse({ error: 'rate_limited' }, 429, { 'Retry-After': String(retryAfter) });
   }

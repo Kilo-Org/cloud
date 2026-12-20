@@ -40,9 +40,13 @@ import {
 import { isNotNull, isNull, sql } from 'drizzle-orm';
 import * as z from 'zod';
 import type {
+  RuntimeHarness,
   SessionLiveSummary,
   WorktreeSessionManifestEntry,
 } from '@kilocode/session-ingest-contracts';
+import type { CloudAgentFailureResponsibility } from '@kilocode/app-shared/cloud-agent';
+
+export type { CloudAgentFailureResponsibility };
 import {
   KiloPassTier,
   KiloPassCadence,
@@ -8656,7 +8660,6 @@ export type CloudAgentSessionFailureCode =
   | 'initial_queue_full'
   | 'invalid_initial_intent'
   | 'do_rpc_outcome_unknown';
-export type CloudAgentFailureResponsibility = 'platform' | 'provider' | 'user' | 'unknown';
 export type CloudAgentFailureReason =
   | 'insufficient_credits'
   | 'rate_limited'
@@ -8894,7 +8897,7 @@ export type CloudAgentRunContainer = {
   snapshotId?: string;
   runtimeBuildId?: string;
   startSource?: 'image' | 'snapshot';
-  runtimeHarness?: 'kilo' | 'kilo2';
+  runtimeHarness?: RuntimeHarness;
 };
 
 export const cloud_agent_session_runs = pgTable(

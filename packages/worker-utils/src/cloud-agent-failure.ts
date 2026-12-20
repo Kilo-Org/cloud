@@ -3,7 +3,16 @@ import type { CloudAgentSessionFailureStage } from '@kilocode/db/schema';
 
 export type { CloudAgentSessionFailureStage } from '@kilocode/db/schema';
 
-export { SANDBOX_UNREACHABLE_MESSAGE } from '@kilocode/app-shared/cloud-agent';
+import {
+  CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
+  type CloudAgentFailureResponsibility,
+} from '@kilocode/app-shared/cloud-agent';
+
+export {
+  CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
+  SANDBOX_UNREACHABLE_MESSAGE,
+  type CloudAgentFailureResponsibility,
+} from '@kilocode/app-shared/cloud-agent';
 
 export const CLOUD_AGENT_FAILURE_STAGES = [
   'pre_dispatch',
@@ -221,14 +230,7 @@ export function toAdmissionFailureCode(code: string | undefined): CloudAgentAdmi
     : 'UNKNOWN';
 }
 
-export const CLOUD_AGENT_FAILURE_RESPONSIBILITIES = [
-  'platform',
-  'provider',
-  'user',
-  'unknown',
-] as const;
 export const CloudAgentFailureResponsibilitySchema = z.enum(CLOUD_AGENT_FAILURE_RESPONSIBILITIES);
-export type CloudAgentFailureResponsibility = z.infer<typeof CloudAgentFailureResponsibilitySchema>;
 
 export const CLOUD_AGENT_FAILURE_REASONS = [
   'insufficient_credits',

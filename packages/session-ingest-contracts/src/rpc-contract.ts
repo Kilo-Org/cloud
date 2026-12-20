@@ -82,12 +82,17 @@ export type PublishCloudAgentSessionStatusParams = z.infer<
   typeof publishCloudAgentSessionStatusSchema
 >;
 
+/** The Kilo runtime that ran a turn; shared by ingest, queue reports, and telemetry. */
+export const RUNTIME_HARNESSES = ['kilo', 'kilo2'] as const;
+export type RuntimeHarness = (typeof RUNTIME_HARNESSES)[number];
+export const runtimeHarnessSchema = z.enum(RUNTIME_HARNESSES);
+
 export const recordCloudAgentSessionHarnessSchema = z
   .object({
     sessionId: sessionIdSchema,
     kiloUserId: z.string().min(1),
     cloudAgentSessionId: cloudAgentSessionIdSchema,
-    runtimeHarness: z.enum(['kilo', 'kilo2']),
+    runtimeHarness: runtimeHarnessSchema,
   })
   .strict();
 export type RecordCloudAgentSessionHarnessParams = z.infer<
@@ -102,7 +107,7 @@ export type RecordCloudAgentSessionHarnessParams = z.infer<
 export const CLI_SESSION_VERSION_BY_RUNTIME_HARNESS = {
   kilo: 1,
   kilo2: 2,
-} as const satisfies Record<RecordCloudAgentSessionHarnessParams['runtimeHarness'], number>;
+} as const satisfies Record<RuntimeHarness, number>;
 
 const cloudAgentSessionTitleTargetSchema = z.object({
   sessionId: sessionIdSchema,

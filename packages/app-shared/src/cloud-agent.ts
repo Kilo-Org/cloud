@@ -64,3 +64,13 @@ export function cloudAgentFileLabel(path: string): string {
 }
 
 export const SANDBOX_UNREACHABLE_MESSAGE = 'The sandbox service did not respond. Try again.';
+
+/** The stable failure-responsibility taxonomy shared across services. */
+export const CLOUD_AGENT_FAILURE_RESPONSIBILITIES = [
+  'platform',
+  'provider',
+  'user',
+  'unknown',
+] as const;
+
+export type CloudAgentFailureResponsibility = (typeof CLOUD_AGENT_FAILURE_RESPONSIBILITIES)[number];

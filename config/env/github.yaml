@@ -160,6 +160,12 @@ vars:
     production: arn:aws:iam::481448018896:role/byoc-proxy-production-release
     targets:
       - github-env:byoc-proxy-production
+  PROXY_SIGNING_KEY:
+    description: Public AWS KMS key ARN used to sign BYOC proxy release manifests in `byoc-proxy-production`.
+    allowPublicName: Public AWS KMS key ARN identifier (not signing key material) used by the BYOC proxy release workflow.
+    production: arn:aws:kms:us-east-1:481448018896:key/7f9f2f1a-76c0-48f0-b8c3-07b5d80558f9
+    targets:
+      - github-env:byoc-proxy-production
   PROXY_STATE_BUCKET:
     description: S3 bucket for BYOC proxy release state.
     production: byoc-proxy-state-b62f2c8628ebbf70

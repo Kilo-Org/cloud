@@ -9,6 +9,7 @@ import {
   customerBillingFailureSchema,
   toolDisplayModeSchema,
 } from '@kilocode/session-ingest-contracts';
+import { associatedPrBackwardCompatSchema } from '@kilocode/app-shared/cloud-agent';
 import { preparationStepSchema } from './preparation-step';
 import { projectKilo2Message } from './kilo2-source-messages';
 import type {
@@ -61,20 +62,7 @@ export const cloudSessionMetadataSchema = z.object({
   hostedStorageLimit: z.boolean().optional(),
   prompt: z.string().optional(),
   initialMessageId: z.string().optional(),
-  associatedPr: z
-    .object({
-      url: z.string(),
-      number: z.number(),
-      state: z.string(),
-      title: z.string().nullable(),
-      headSha: z.string().nullable(),
-      lastSyncedAt: z.string(),
-      platform: z.string().optional(),
-      reviewDecision: z.enum(['approved', 'changes_requested', 'review_required']).nullable(),
-      reviewDecisionPending: z.boolean(),
-    })
-    .nullable()
-    .optional(),
+  associatedPr: associatedPrBackwardCompatSchema.nullable().optional(),
   totalCostMicrodollars: z.number().finite().nonnegative().nullable().optional(),
   createdOnPlatform: z.string().nullable().optional(),
   profileId: z.string().nullable().optional(),

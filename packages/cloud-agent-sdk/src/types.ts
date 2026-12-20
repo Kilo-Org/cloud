@@ -24,6 +24,7 @@ export type {
 } from '@kilocode/app-shared/opencode';
 
 import type { UserMessage, AssistantMessage, Part } from '@kilocode/app-shared/opencode';
+import type { AssociatedPrBackwardCompat } from '@kilocode/app-shared/cloud-agent';
 import type * as z from 'zod';
 import type { cloudSessionMetadataSchema } from './schemas';
 
@@ -437,18 +438,8 @@ export type SessionConfig = {
     | undefined;
 };
 
-export type AssociatedPrData = {
-  url: string;
-  number: number;
-  state: string;
-  title: string | null;
-  headSha: string | null;
-  lastSyncedAt: string;
-  /** PR host (`github`, `gitlab`, …). Populated from `cli_sessions_v2.platform`. */
-  platform?: string | undefined;
-  reviewDecision: 'approved' | 'changes_requested' | 'review_required' | null;
-  reviewDecisionPending: boolean;
-};
+/** Derived from the shared PR contract; older payloads omit the added fields. */
+export type AssociatedPrData = AssociatedPrBackwardCompat;
 
 export type FetchedSessionData = {
   kiloSessionId: KiloSessionId;

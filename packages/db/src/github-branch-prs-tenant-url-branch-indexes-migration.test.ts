@@ -7,10 +7,12 @@
  */
 import { describe, expect, it } from '@jest/globals';
 import { PgDialect, getTableConfig } from 'drizzle-orm/pg-core';
+import type { SQL } from 'drizzle-orm';
 import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as schema from './schema';
+import { createSessionAssociatedPr, sessionAssociatedPr } from './session-associated-pr';
 
 const MIGRATION_TAG = '0540_github_branch_prs_tenant_url_branch_indexes';
 const MIGRATION_FILE = `${MIGRATION_TAG}.sql`;
@@ -40,14 +42,9 @@ function readMigrationSql(): string {
   return fs.readFileSync(path.join(__dirname, 'migrations', MIGRATION_FILE), 'utf-8');
 }
 
-function readSessionSource(): string {
-  return fs.readFileSync(
-    path.join(
-      __dirname,
-      '../../../services/cloud-agent-next/src/session/session-auxiliary-metadata.ts'
-    ),
-    'utf-8'
-  );
+function compiledLateralQuery(query: unknown): WhereQuery {
+  const lateral = query as { _: { sql: SQL } };
+  return new PgDialect().sqlToQuery(lateral._.sql) as WhereQuery;
 }
 
 describe('github_branch_pull_requests tenant-scoped branch indexes', () => {
@@ -149,14 +146,50 @@ describe('github_branch_pull_requests tenant-scoped branch indexes', () => {
     expect(sql).not.toMatch(/CREATE (?:UNIQUE )?INDEX(?! CONCURRENTLY)/);
   });
 
-  it('matches the tenant-specialized session query predicates', () => {
-    const source = readSessionSource();
-    expect(source).toContain(
-      'eq(github_branch_pull_requests.owned_by_organization_id, cli_sessions_v2.organization_id)'
+  it('generates tenant-specialized session PR queries for the Worker', () => {
+    const orgQuery = compiledLateralQuery(
+      createSessionAssociatedPr({ workspaceMatch: 'joined', tenant: 'organization' })
     );
-    expect(source).toContain(
-      'eq(github_branch_pull_requests.owned_by_user_id, cli_sessions_v2.kilo_user_id)'
+    // The only bound parameter is the lateral query's LIMIT; tenant ids stay column references.
+    expect(orgQuery.params).toEqual([1]);
+    expect(orgQuery.sql).toContain(
+      '"github_branch_pull_requests"."owned_by_organization_id" = "cli_sessions_v2"."organization_id"'
     );
-    expect(source).toContain("input.organizationId === null ? 'user' : 'organization'");
+    expect(orgQuery.sql).toContain(
+      '"github_branch_pull_requests"."owned_by_organization_id" is not null'
+    );
+    expect(orgQuery.sql).not.toContain('"owned_by_user_id"');
+    expect(orgQuery.sql).toContain('"cloud_agent_worktrees"."git_url"');
+    expect(orgQuery.sql).toContain('"cloud_agent_worktrees"."git_branch"');
+    expect(orgQuery.sql).not.toMatch(/from\s+"?cloud_agent_worktrees"?/i);
+
+    const userQuery = compiledLateralQuery(
+      createSessionAssociatedPr({ workspaceMatch: 'joined', tenant: 'user' })
+    );
+    expect(userQuery.params).toEqual([1]);
+    expect(userQuery.sql).toContain(
+      '"github_branch_pull_requests"."owned_by_user_id" = "cli_sessions_v2"."kilo_user_id"'
+    );
+    expect(userQuery.sql).toContain('"github_branch_pull_requests"."owned_by_user_id" is not null');
+    expect(userQuery.sql).not.toContain('"owned_by_organization_id"');
+    expect(userQuery.sql).toContain('"cloud_agent_worktrees"."git_url"');
+    expect(userQuery.sql).not.toMatch(/from\s+"?cloud_agent_worktrees"?/i);
+  });
+
+  it('generates the mixed-tenant correlated session PR query for web', () => {
+    const mixedQuery = compiledLateralQuery(sessionAssociatedPr);
+    expect(mixedQuery.params).toEqual([1]);
+    expect(mixedQuery.sql).toContain(
+      '"github_branch_pull_requests"."owned_by_organization_id" = "cli_sessions_v2"."organization_id"'
+    );
+    expect(mixedQuery.sql).toContain(
+      '"github_branch_pull_requests"."owned_by_user_id" = "cli_sessions_v2"."kilo_user_id"'
+    );
+    expect(mixedQuery.sql).toContain('"cli_sessions_v2"."organization_id" is not null');
+    expect(mixedQuery.sql).toContain('"cli_sessions_v2"."organization_id" is null');
+    expect(mixedQuery.sql).toMatch(
+      /select\s+"cloud_agent_worktrees"\."git_url",\s+"cloud_agent_worktrees"\."git_branch"\s+from\s+"cloud_agent_worktrees"/i
+    );
+    expect(mixedQuery.sql).toMatch(/"cloud_agent_worktrees"\."deletion_started_at"\s+is null/i);
   });
 });

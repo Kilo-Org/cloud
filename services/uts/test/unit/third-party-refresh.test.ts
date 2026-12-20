@@ -1,37 +1,20 @@
 import { KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
-import { drizzle } from 'drizzle-orm/node-postgres';
-import type pg from 'pg';
 import { describe, expect, it } from 'vitest';
-import type { UtsDb } from '../../src/db/client';
 import type { ThirdPartyRefreshInput } from '../../src/grants/store';
 import {
   refreshThirdParty,
   selectedOrgMcpGrantIsCurrent,
 } from '../../src/grants/third-party-refresh';
 import type { OrgAuthorityAnswer } from '../../src/sso-authority/ports';
+import { fakeDatabase, type Query, type QueryResponder } from '../fake-database-support';
 
 const ORG = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const ACCOUNT = 'oauth/test-user';
 const CLIENT = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
 const FAMILY = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 
-type Query = { text: string; params: readonly unknown[] };
-
-/** Runs the production Drizzle builder over a fake pg client and records every statement. */
-function database(respond: (query: Query) => unknown[] | undefined = () => undefined) {
-  const queries: Query[] = [];
-  const client = {
-    async query(config: { text: string } | string, params?: readonly unknown[]) {
-      const text = typeof config === 'string' ? config : config.text;
-      const query = { text, params: params ?? [] };
-      queries.push(query);
-      const rows = respond(query) ?? [];
-      return { rows, fields: [], command: 'SELECT', rowCount: rows.length, oid: 0 };
-    },
-  };
-  const db = drizzle({ client: client as unknown as pg.Client }) as unknown as UtsDb;
-  return { db, queries };
-}
+const database = (respond: QueryResponder = () => undefined) =>
+  fakeDatabase(respond, { emptyRows: true });
 
 const isRefreshRead = (query: Query) =>
   query.text.includes('from "uts"."third_party_refresh_tokens"') &&

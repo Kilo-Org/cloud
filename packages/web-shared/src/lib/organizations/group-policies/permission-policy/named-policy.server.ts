@@ -60,7 +60,6 @@ type ParsedActivePolicy = {
   policy: NamedPolicyV2Document;
   schema_version: typeof NAMED_POLICY_V2_SCHEMA_VERSION;
 };
-type ParsedActivePolicyWithLock = ParsedActivePolicy & { restrictsToOrganization: boolean };
 export type NamedGroupPolicyAssignments = Partial<Record<PolicyKind, string | null>>;
 type Scope = { type: 'default' } | { type: 'group'; groupId: string };
 type Attachment = { policyId: string; scope: Scope };
@@ -213,15 +212,6 @@ function parsedPolicy(row: StoredPolicyDocument): ParsedActivePolicy {
   return parsed;
 }
 
-function parsedPolicyWithLock(
-  row: StoredPolicyDocument & Pick<StoredPolicy, 'restrict_to_organization'>
-): ParsedActivePolicyWithLock {
-  const parsed = parsedPolicy(row);
-  const restrictsToOrganization =
-    parsed.policy.kind === 'client_configuration' && row.restrict_to_organization;
-  return { ...parsed, restrictsToOrganization };
-}
-
 function parsedOrganizationLock(row: StoredPolicy) {
   if (!row.restrict_to_organization) return null;
   const parsed = parseStoredPolicy(row);
@@ -245,6 +235,7 @@ async function readAttachedPolicyRows(
   return await tx
     .select({
       id: policies.id,
+      name: policies.name,
       kind: policies.kind,
       document: policies.document,
       schema_version: policies.schema_version,
@@ -255,17 +246,6 @@ async function readAttachedPolicyRows(
     .from(policies)
     .where(and(eq(policies.organization_id, organizationId), inArray(policies.id, ids)))
     .orderBy(asc(policies.id));
-}
-
-async function readAttachedPolicies(
-  tx: DrizzleTransaction,
-  organizationId: string,
-  attachments: Attachment[],
-  includeLocks = false
-) {
-  const ids = [...new Set(attachments.map(({ policyId }) => policyId))];
-  const rows = await readAttachedPolicyRows(tx, organizationId, ids, includeLocks);
-  return rows.map(row => parsedPolicyWithLock(row));
 }
 
 function memberPolicyV2(
@@ -441,6 +421,54 @@ async function readMemberAttachedPolicies(
     .orderBy(asc(attached.policyId));
 }
 
+function activeMemberPolicy(row: {
+  id: string | null;
+  kind: PolicyKind | null;
+  document: unknown;
+  schema_version: number | null;
+}): NamedPolicyV2Document {
+  if (row.id === null || row.kind === null || row.schema_version === null) {
+    throw new TRPCError({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'An attached named policy is missing.',
+    });
+  }
+  const parsed = parseActiveStoredPolicy({
+    kind: row.kind,
+    document: row.document,
+    schema_version: row.schema_version,
+  });
+  if (!parsed) {
+    throw new TRPCError({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'An attached named policy is invalid or incompatible with schema v2.',
+    });
+  }
+  return parsed.policy;
+}
+
+function validateMemberSnapshot(
+  organizationId: string,
+  policyRevision: number,
+  managed: boolean,
+  policies: NamedPolicyV2Document[],
+  executionOs?: PermissionPolicyExecutionOs
+) {
+  const validated = validateMemberPolicyV2(
+    organizationId,
+    policyRevision,
+    managed,
+    managed ? memberPolicyV2(policies, executionOs) : {}
+  );
+  if (validated.success) return validated.data;
+  throw new TRPCError({
+    code: 'INTERNAL_SERVER_ERROR',
+    message: managed
+      ? 'Effective named policy does not meet the schema v2 member policy contract.'
+      : 'Neutral named policy does not meet the member policy contract.',
+  });
+}
+
 async function resolveNamedPolicyV2MemberSnapshot(
   tx: DrizzleTransaction,
   params: MemberPolicyScope & {
@@ -450,48 +478,12 @@ async function resolveNamedPolicyV2MemberSnapshot(
   const { organizationId, executionOs } = params;
   const { managed, policyRevision } = await readMemberPolicyState(tx, params);
   if (!managed) {
-    const validated = validateMemberPolicyV2(organizationId, policyRevision, false, {});
-    if (validated.success) return validated.data;
-    throw new TRPCError({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: 'Neutral named policy does not meet the member policy contract.',
-    });
+    return validateMemberSnapshot(organizationId, policyRevision, false, [], executionOs);
   }
 
   const rows = await readMemberAttachedPolicies(tx, params);
-  const policies: NamedPolicyV2Document[] = rows.map(row => {
-    if (row.id === null || row.kind === null || row.schema_version === null) {
-      throw new TRPCError({
-        code: 'INTERNAL_SERVER_ERROR',
-        message: 'An attached named policy is missing.',
-      });
-    }
-    const parsed = parseActiveStoredPolicy({
-      kind: row.kind,
-      document: row.document,
-      schema_version: row.schema_version,
-    });
-    if (!parsed) {
-      throw new TRPCError({
-        code: 'INTERNAL_SERVER_ERROR',
-        message: 'An attached named policy is invalid or incompatible with schema v2.',
-      });
-    }
-    return parsed.policy;
-  });
-  const validated = validateMemberPolicyV2(
-    organizationId,
-    policyRevision,
-    true,
-    memberPolicyV2(policies, executionOs)
-  );
-  if (!validated.success) {
-    throw new TRPCError({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: 'Effective named policy does not meet the schema v2 member policy contract.',
-    });
-  }
-  return validated.data;
+  const policies = rows.map(row => activeMemberPolicy(row));
+  return validateMemberSnapshot(organizationId, policyRevision, true, policies, executionOs);
 }
 
 export async function getNamedPolicyV2MemberSnapshot(
@@ -992,73 +984,66 @@ async function writeNamedPolicyLink(
   kind: PolicyKind,
   policyId: string | null
 ) {
-  if (scope.type === 'default')
-    return await writeNamedDefaultPolicyLink(tx, organizationId, kind, policyId);
-  const { groupId } = scope;
   const nextId = await resolveLinkTargetId(tx, organizationId, kind, policyId);
-  const link = organization_group_policy_links;
-  const scopeFilter = and(
-    eq(link.organization_id, organizationId),
-    eq(link.group_id, groupId),
-    eq(link.kind, kind)
-  );
+  const scopeLabel = scope.type === 'default' ? 'organization default' : `group ${scope.groupId}`;
+  const scopeFilter =
+    scope.type === 'default'
+      ? and(
+          eq(organization_default_policy_links.organization_id, organizationId),
+          eq(organization_default_policy_links.kind, kind)
+        )
+      : and(
+          eq(organization_group_policy_links.organization_id, organizationId),
+          eq(organization_group_policy_links.group_id, scope.groupId),
+          eq(organization_group_policy_links.kind, kind)
+        );
+  const link =
+    scope.type === 'default' ? organization_default_policy_links : organization_group_policy_links;
   const [previous] = await tx.select({ id: link.policy_id }).from(link).where(scopeFilter);
   const previousId = previous?.id ?? null;
   if (previousId === nextId) return { result: nextId, change: null };
   if (nextId === null) {
-    await tx.delete(link).where(scopeFilter);
-  } else {
+    if (scope.type === 'default') {
+      await tx.delete(organization_default_policy_links).where(scopeFilter);
+    } else {
+      await tx.delete(organization_group_policy_links).where(scopeFilter);
+    }
+  } else if (scope.type === 'default') {
     await tx
-      .insert(link)
-      .values({ organization_id: organizationId, group_id: groupId, kind, policy_id: nextId })
-      .onConflictDoUpdate({
-        target: [link.organization_id, link.group_id, link.kind],
-        set: { policy_id: nextId },
-      });
-  }
-  return {
-    result: nextId,
-    change: `Set ${kind} link for group ${groupId}: ${previousId ?? 'none'} to ${nextId ?? 'none'}`,
-    details: {
-      id: 'namedPolicy.linked',
-      policyKind: kind,
-      scope: `group ${groupId}`,
-      ...(previousId === null ? {} : { previous: previousId }),
-      ...(nextId === null ? {} : { next: nextId }),
-    } satisfies AuditDetail,
-  };
-}
-
-async function writeNamedDefaultPolicyLink(
-  tx: DrizzleTransaction,
-  organizationId: string,
-  kind: PolicyKind,
-  policyId: string | null
-) {
-  const nextId = await resolveLinkTargetId(tx, organizationId, kind, policyId);
-  const link = organization_default_policy_links;
-  const scopeFilter = and(eq(link.organization_id, organizationId), eq(link.kind, kind));
-  const [previous] = await tx.select({ id: link.policy_id }).from(link).where(scopeFilter);
-  const previousId = previous?.id ?? null;
-  if (previousId === nextId) return { result: nextId, change: null };
-  if (nextId === null) {
-    await tx.delete(link).where(scopeFilter);
-  } else {
-    await tx
-      .insert(link)
+      .insert(organization_default_policy_links)
       .values({ organization_id: organizationId, kind, policy_id: nextId })
       .onConflictDoUpdate({
-        target: [link.organization_id, link.kind],
+        target: [
+          organization_default_policy_links.organization_id,
+          organization_default_policy_links.kind,
+        ],
+        set: { policy_id: nextId },
+      });
+  } else {
+    await tx
+      .insert(organization_group_policy_links)
+      .values({
+        organization_id: organizationId,
+        group_id: scope.groupId,
+        kind,
+        policy_id: nextId,
+      })
+      .onConflictDoUpdate({
+        target: [
+          organization_group_policy_links.organization_id,
+          organization_group_policy_links.group_id,
+          organization_group_policy_links.kind,
+        ],
         set: { policy_id: nextId },
       });
   }
   return {
     result: nextId,
-    change: `Set ${kind} link for organization default: ${previousId ?? 'none'} to ${nextId ?? 'none'}`,
+    change: `Set ${kind} link for ${scopeLabel}: ${previousId ?? 'none'} to ${nextId ?? 'none'}`,
     details: {
       id: 'namedPolicy.linked',
       policyKind: kind,
-      scope: 'organization default',
+      scope: scopeLabel,
       ...(previousId === null ? {} : { previous: previousId }),
       ...(nextId === null ? {} : { next: nextId }),
     } satisfies AuditDetail,
@@ -1176,6 +1161,22 @@ export async function getNamedPolicyDiagnostics(
     const managed =
       membership.plan === 'enterprise' &&
       (await isOrganizationPermissionPolicyEnabled(organizationId, tx));
+    const policyRevision = await getRevision(tx, organizationId);
+    if (!managed) {
+      return {
+        response: validateMemberSnapshot(
+          organizationId,
+          policyRevision,
+          false,
+          [],
+          params.executionOs
+        ),
+        organizationLocksEnabled: false,
+        restrictsToOrganization: false,
+        sources: { defaultPolicies: [], groups: [] },
+      };
+    }
+
     const groups = await tx
       .select({ id: organization_groups.id, name: organization_groups.name })
       .from(organization_group_memberships)
@@ -1190,37 +1191,36 @@ export async function getNamedPolicyDiagnostics(
         )
       )
       .orderBy(asc(organization_groups.id));
-    const attachments = managed
-      ? await readAttachments(
-          tx,
-          organizationId,
-          groups.map(group => group.id)
-        )
-      : [];
-    const locksEnabled = managed;
-    const policies = managed
-      ? await readAttachedPolicies(tx, organizationId, attachments, locksEnabled)
-      : [];
-    const response = await resolveNamedPolicyV2MemberSnapshot(tx, { organizationId, ...params });
-
+    const attachments = await readAttachments(
+      tx,
+      organizationId,
+      groups.map(group => group.id)
+    );
+    const ids = [...new Set(attachments.map(attachment => attachment.policyId))];
+    const rows = await readAttachedPolicyRows(tx, organizationId, ids, true);
     const meta = new Map<string, NamedPolicySource>();
-    const policyIds = [...new Set(attachments.map(attachment => attachment.policyId))];
-    if (policyIds.length) {
-      const rows = await tx
-        .select({
-          id: organization_named_policies.id,
-          name: organization_named_policies.name,
-          kind: organization_named_policies.kind,
-        })
-        .from(organization_named_policies)
-        .where(
-          and(
-            eq(organization_named_policies.organization_id, organizationId),
-            inArray(organization_named_policies.id, policyIds)
-          )
-        );
-      for (const row of rows) meta.set(row.id, { id: row.id, name: row.name, kind: row.kind });
+    const attachedPolicies = rows.map(row => {
+      const policy = activeMemberPolicy(row);
+      meta.set(row.id, { id: row.id, name: row.name, kind: row.kind });
+      return {
+        policy,
+        restrictsToOrganization:
+          policy.kind === 'client_configuration' && row.restrict_to_organization,
+      };
+    });
+    if (attachments.some(attachment => !meta.has(attachment.policyId))) {
+      throw new TRPCError({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'An attached named policy is missing.',
+      });
     }
+    const response = validateMemberSnapshot(
+      organizationId,
+      policyRevision,
+      true,
+      attachedPolicies.map(({ policy }) => policy),
+      params.executionOs
+    );
 
     const defaultPolicies = attachments
       .filter(attachment => attachment.scope.type === 'default')
@@ -1239,8 +1239,8 @@ export async function getNamedPolicyDiagnostics(
 
     return {
       response,
-      organizationLocksEnabled: locksEnabled,
-      restrictsToOrganization: locksEnabled && policies.some(item => item.restrictsToOrganization),
+      organizationLocksEnabled: true,
+      restrictsToOrganization: attachedPolicies.some(item => item.restrictsToOrganization),
       sources: {
         defaultPolicies,
         groups: [...groupSources.entries()].map(([groupId, linked]) => ({

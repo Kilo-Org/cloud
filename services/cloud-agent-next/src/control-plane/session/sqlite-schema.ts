@@ -60,6 +60,9 @@ export const events = sqliteTable(
       .where(
         sql`${table.stream_event_type} = 'kilocode' AND ${table.entity_id} >= 'message/' AND ${table.entity_id} < 'message0' AND json_valid(${table.payload}) = 0`
       ),
+    index('idx_events_messages_session_id')
+      .on(table.session_id, table.id)
+      .where(sql`${table.entity_id} >= 'message/' AND ${table.entity_id} < 'message0'`),
   ]
 );
 

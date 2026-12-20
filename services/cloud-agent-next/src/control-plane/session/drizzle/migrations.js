@@ -12,6 +12,7 @@ import m0009 from './0009_cloud_wakeups.sql';
 import m0010 from './0010_events_kilocode_removals_index.sql';
 import m0011 from './0011_events_kilo2_messages_index.sql';
 import m0012 from './0012_events_prunable_mutation_cursor_index.sql';
+import m0013 from './0013_events_messages_session_id_index.sql';
 
 export default {
   journal,
@@ -29,5 +30,6 @@ export default {
     m0010,
     m0011,
     m0012,
+    m0013,
   },
 };

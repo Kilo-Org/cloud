@@ -40,7 +40,11 @@ function readRootMessage(queries: EntityReader, scope: Scope, messageId: string)
   return rootMessageFromRow(queries.findByEntityId(`message/${messageId}`), scope, messageId);
 }
 
-const messageRows = and(gte(events.entity_id, 'message/'), lt(events.entity_id, 'message0'));
+// Literal bounds (not bound parameters) so SQLite can match idx_events_messages_session_id.
+const messageRows = and(
+  sql`${events.entity_id} >= 'message/'`,
+  sql`${events.entity_id} < 'message0'`
+);
 const rootSession = (kiloSessionId: string) =>
   sql`json_extract(${events.payload}, '$.properties.sessionID') = ${kiloSessionId}`;
 

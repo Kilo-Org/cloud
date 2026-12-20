@@ -163,11 +163,43 @@ function organizationDomains(organizationId: SQLWrapper) {
   >`COALESCE((SELECT array_agg(${organization_sso_domains.domain} ORDER BY ${organization_sso_domains.domain}) FROM ${organization_sso_domains} WHERE ${organization_sso_domains.organization_id} = ${organizationId}), '{}'::text[])`;
 }
 
+/**
+ * The live authorities of every domain claimed by the organization or its direct
+ * parent, aggregated in the same query as the organization row. Domains are
+ * matched by their database-lowercased value; `loadOrganizationSsoInput` filters
+ * on each authority's database-lowercased domain and falls back to
+ * `loadLiveDomainAuthorities` when normalization changes the stored value.
+ */
+function organizationAuthorityRows(organizationId: SQLWrapper) {
+  return sql<SsoAuthorityRow[]>`COALESCE((
+    SELECT jsonb_agg(jsonb_build_object(
+      'id', authority_org.id,
+      'domain', claimed.domain,
+      'matchedDomain', lower(claimed.domain),
+      'parentOrganizationId', authority_org.parent_organization_id,
+      'workosOrganizationId', authority_org.external_org_id
+    ))
+    FROM ${organization_sso_domains} claimed
+    INNER JOIN ${organizations} authority_org ON authority_org.id = claimed.organization_id
+    WHERE authority_org.deleted_at IS NULL
+      AND lower(claimed.domain) IN (
+        SELECT lower(requested_domain.domain)
+        FROM ${organization_sso_domains} requested_domain
+        WHERE requested_domain.organization_id = ${organizationId}
+          OR requested_domain.organization_id = (
+            SELECT requested_org.parent_organization_id
+            FROM ${organizations} requested_org
+            WHERE requested_org.id = ${organizationId}
+          )
+      )
+  ), '[]'::jsonb)`;
+}
+
 async function loadOrganizationSsoInput(
   organizationIds: readonly string[],
   dbOrTx: DrizzleConnection
 ): Promise<OrganizationSsoInput> {
-  const organizationRows: OrganizationSsoRow[] = await dbOrTx
+  const rawOrganizationRows = await dbOrTx
     .select({
       id: organizations.id,
       deletedAt: organizations.deleted_at,
@@ -179,29 +211,49 @@ async function loadOrganizationSsoInput(
       parentParentOrganizationId: parentOrganizations.parent_organization_id,
       workosOrganizationId: organizations.external_org_id,
       parentWorkosOrganizationId: parentOrganizations.external_org_id,
+      authorityRows: organizationAuthorityRows(organizations.id),
     })
     .from(organizations)
     .leftJoin(parentOrganizations, eq(organizations.parent_organization_id, parentOrganizations.id))
     .where(inArray(organizations.id, [...organizationIds]));
 
   const normalizedDomains = new Set<string>();
-  for (const organization of organizationRows) {
+  const edgeNormalizedDomains = new Set<string>();
+  for (const organization of rawOrganizationRows) {
     for (const rawDomain of [...organization.domains, ...organization.parentDomains]) {
       const domain = normalizeSsoDomain(rawDomain);
-      if (domain) normalizedDomains.add(domain);
+      if (!domain) continue;
+      normalizedDomains.add(domain);
+      // The inline authority read matches stored domains, while the previous two-query
+      // implementation matched JavaScript-normalized domains. Any stored value whose
+      // normalization changes it keeps the exact old lookup through the fallback.
+      if (domain !== rawDomain) edgeNormalizedDomains.add(domain);
     }
   }
 
-  // The authority map is only consulted for organizations that carry a domain, so an empty set
-  // needs no lookup; the loader answers the empty case without a query.
-  const authorityRows = await loadLiveDomainAuthorities([...normalizedDomains], dbOrTx);
-
   const authoritiesByDomain = new Map<string, SsoAuthorityRow[]>();
-  for (const authority of authorityRows) {
+  const seenAuthorityDomains = new Set<string>();
+  const addAuthority = (authority: SsoAuthorityRow) => {
+    if (!normalizedDomains.has(authority.matchedDomain)) return;
+    if (seenAuthorityDomains.has(authority.domain)) return;
+    seenAuthorityDomains.add(authority.domain);
     const matches = authoritiesByDomain.get(authority.matchedDomain) ?? [];
     matches.push(authority);
     authoritiesByDomain.set(authority.matchedDomain, matches);
+  };
+  for (const organization of rawOrganizationRows) {
+    for (const authority of organization.authorityRows) {
+      addAuthority(authority);
+    }
   }
+  if (edgeNormalizedDomains.size > 0) {
+    const fallbackAuthorities = await loadLiveDomainAuthorities([...edgeNormalizedDomains], dbOrTx);
+    for (const authority of fallbackAuthorities) {
+      addAuthority(authority);
+    }
+  }
+
+  const organizationRows: OrganizationSsoRow[] = rawOrganizationRows;
 
   return {
     organizationsById: new Map(

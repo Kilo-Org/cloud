@@ -740,6 +740,54 @@ export const KILOCODE_RELEASE_COMMITTER_WORKFLOW_REF =
   'Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main';
 
 /**
+ * Hard pin for `ci-kwf-deps-bump`: only `Kilo-Org/kilo-workflow`'s `weekly-deps-bump.yml` on main,
+ * in the main-only protected GitHub environment `kwf-deps-bump`, running directly on `schedule` or
+ * `workflow_dispatch`, may mint a `kwf-publisher` installation token. The token is limited to
+ * `Kilo-Org/kilo-workflow` with `contents` and `pull_requests` at write and at most 4 mints/hour.
+ */
+export const KWF_DEPS_BUMP_WORKLOAD = 'ci-kwf-deps-bump';
+export const KWF_DEPS_BUMP_REPOSITORY = 'Kilo-Org/kilo-workflow';
+export const KWF_DEPS_BUMP_REPOSITORY_ID = '1318016543';
+export const KWF_DEPS_BUMP_OWNER_ID = '201822503';
+export const KWF_DEPS_BUMP_ENVIRONMENT = 'kwf-deps-bump';
+export const KWF_DEPS_BUMP_WORKFLOW_REF =
+  'Kilo-Org/kilo-workflow/.github/workflows/weekly-deps-bump.yml@refs/heads/main';
+export const KWF_DEPS_BUMP_ALLOWED_EVENTS = ['schedule', 'workflow_dispatch'] as const;
+export const KWF_DEPS_BUMP_MAX_PER_HOUR_CEILING = 4;
+
+export function isPinnedKwfDepsBumpIdentity(
+  policy: Readonly<{
+    workload: string;
+    identity: Policy['identity'];
+    environments: readonly string[];
+  }>
+): boolean {
+  const { identity } = policy;
+  return (
+    identity.kind === 'github-oidc' &&
+    policy.workload === KWF_DEPS_BUMP_WORKLOAD &&
+    policy.environments.length === 1 &&
+    policy.environments[0] === 'production' &&
+    identity.repository === KWF_DEPS_BUMP_REPOSITORY &&
+    identity.repositoryId === KWF_DEPS_BUMP_REPOSITORY_ID &&
+    identity.repositoryOwnerId === KWF_DEPS_BUMP_OWNER_ID &&
+    identity.environment === KWF_DEPS_BUMP_ENVIRONMENT &&
+    identity.refs.length === 1 &&
+    identity.refs[0] === GITHUB_PRODUCTION_REF &&
+    identity.jobWorkflowRefs.length === 1 &&
+    identity.jobWorkflowRefs[0] === KWF_DEPS_BUMP_WORKFLOW_REF &&
+    identity.directWorkflow === true &&
+    identity.requireRefProtected === true &&
+    identity.events.length > 0 &&
+    identity.events.every(event =>
+      (KWF_DEPS_BUMP_ALLOWED_EVENTS as readonly string[]).includes(event)
+    ) &&
+    identity.jobWorkflowEvents === undefined &&
+    identity.callerWorkflowRefs === undefined
+  );
+}
+
+/**
  * Hard pin for `kilo-env-sync`: only reusable `reconcile-env-vars.yml` runs in a repo's protected
  * `production-env-sync` environment under `Kilo-Org` (`ownerId: 201822503`), with explicit
  * `callerWorkflowRefs` and `events` limited to `push`, `schedule`, and `workflow_dispatch`.
@@ -1155,11 +1203,13 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
   const { identity } = policy;
   const isKwfPublisherGrant =
     entry.installation === 'kwf-publisher' && isPinnedKwfPublisherIdentity(policy);
+  const isKwfDepsBumpGrant =
+    entry.installation === 'kwf-publisher' && isPinnedKwfDepsBumpIdentity(policy);
   const isKwfReadonlyFleetGrant =
     entry.installation === 'kwf-readonly' && isPinnedKwfReadonlyFleetIdentity(policy);
-  if (entry.installation === 'kwf-publisher' && !isKwfPublisherGrant) {
+  if (entry.installation === 'kwf-publisher' && !isKwfPublisherGrant && !isKwfDepsBumpGrant) {
     problems.push(
-      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the ${KWF_PUBLISHER_WORKLOAD} gcp-oidc workload`
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the ${KWF_PUBLISHER_WORKLOAD} gcp-oidc or ${KWF_DEPS_BUMP_WORKLOAD} github-oidc workloads`
     );
   }
   const isKilocodeReleaseCommitterGrant =
@@ -1262,6 +1312,30 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
           );
         }
       }
+    }
+  }
+  if (isKwfDepsBumpGrant) {
+    if (entry.repositories.length !== 1 || entry.repositories[0] !== KWF_DEPS_BUMP_REPOSITORY) {
+      problems.push(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: ${KWF_DEPS_BUMP_WORKLOAD} is limited to ${KWF_DEPS_BUMP_REPOSITORY}`
+      );
+    }
+    for (const name of Object.keys(entry.permissions)) {
+      if (name !== 'contents' && name !== 'pull_requests') {
+        problems.push(
+          `dynamic ${GITHUB_APP_TOKEN_GRANT}: ${KWF_DEPS_BUMP_WORKLOAD} holds ${name} at no access only`
+        );
+      }
+    }
+    if (entry.maxPerHour > KWF_DEPS_BUMP_MAX_PER_HOUR_CEILING) {
+      problems.push(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: ${KWF_DEPS_BUMP_WORKLOAD} allows at most ${String(KWF_DEPS_BUMP_MAX_PER_HOUR_CEILING)} mints per hour`
+      );
+    }
+    if (entry.maxPerRun !== undefined) {
+      problems.push(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: ${KWF_DEPS_BUMP_WORKLOAD} must not set maxPerRun`
+      );
     }
   }
   if (

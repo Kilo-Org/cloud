@@ -1,0 +1,26 @@
+# Kilo-Org/kilo-workflow's weekly-deps-bump.yml `publish` job on main, in the main-only
+# protected GitHub environment `kwf-deps-bump`. Mints a short-lived kilo-kwf-publisher
+# installation token scoped strictly to Kilo-Org/kilo-workflow (contents: write,
+# pull_requests: write) so weekly pin-bump PRs open and trigger CI without a static PAT.
+workload: ci-kwf-deps-bump
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/kilo-workflow
+  repositoryId: '1318016543'
+  repositoryOwnerId: '201822503'
+  environment: kwf-deps-bump
+  refs: [refs/heads/main]
+  requireRefProtected: true
+  jobWorkflowRefs: [Kilo-Org/kilo-workflow/.github/workflows/weekly-deps-bump.yml@refs/heads/main]
+  directWorkflow: true
+  events: [schedule, workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kwf-publisher
+    repositories: [Kilo-Org/kilo-workflow]
+    permissions:
+      contents: write
+      pull_requests: write
+    maxPerHour: 4

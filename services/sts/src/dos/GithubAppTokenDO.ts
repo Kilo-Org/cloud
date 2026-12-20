@@ -54,6 +54,9 @@ import {
   GithubAppTokenGrantSchema,
   KILOCODE_RELEASE_COMMITTER_REPOSITORY,
   KILOCODE_RELEASE_COMMITTER_WORKLOAD,
+  KWF_DEPS_BUMP_MAX_PER_HOUR_CEILING,
+  KWF_DEPS_BUMP_REPOSITORY,
+  KWF_DEPS_BUMP_WORKLOAD,
   KWF_PUBLISHER_PERMISSION_CAPS,
   KWF_PUBLISHER_WORKFLOWS_WRITE_REPOS,
   KWF_PUBLISHER_WORKLOAD,
@@ -371,7 +374,11 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       caller.identity === 'gcp' &&
       caller.workload === KWF_PUBLISHER_WORKLOAD &&
       grant.installation === 'kwf-publisher';
-    if (grant.installation === 'kwf-publisher' && !isKwfPublisherGrant) {
+    const isKwfDepsBumpGrant =
+      caller.identity === 'github' &&
+      caller.workload === KWF_DEPS_BUMP_WORKLOAD &&
+      grant.installation === 'kwf-publisher';
+    if (grant.installation === 'kwf-publisher' && !isKwfPublisherGrant && !isKwfDepsBumpGrant) {
       return { status: 'denied', reason: 'request_exceeds_grant' };
     }
     const isKilocodeReleaseCommitterGrant =
@@ -401,6 +408,24 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     if (caller.identity === 'github') {
       if (grant.maxPerHour > GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING) {
         return { status: 'denied', reason: 'request_exceeds_grant' };
+      }
+      if (isKwfDepsBumpGrant) {
+        const invalidRepo = [grant.repositories, asked].some(repos =>
+          repos.some(repo => repo !== KWF_DEPS_BUMP_REPOSITORY)
+        );
+        const invalidPerm = [grant.permissions, permissions].some(grantPermissions =>
+          Object.keys(grantPermissions).some(
+            name => name !== 'contents' && name !== 'pull_requests'
+          )
+        );
+        if (
+          invalidRepo ||
+          invalidPerm ||
+          grant.maxPerRun !== undefined ||
+          grant.maxPerHour > KWF_DEPS_BUMP_MAX_PER_HOUR_CEILING
+        ) {
+          return { status: 'denied', reason: 'request_exceeds_grant' };
+        }
       }
     } else if (isKwfPublisherGrant) {
       const exceedsPublisherCap = [grant.permissions, permissions].some(grantPermissions =>

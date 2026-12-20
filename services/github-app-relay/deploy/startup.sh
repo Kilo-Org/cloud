@@ -45,13 +45,14 @@ if ! id -u caddy >/dev/null 2>&1; then
   useradd --system --user-group --home-dir /var/lib/caddy --shell /usr/sbin/nologin caddy
 fi
 install -d -m 0755 /etc/caddy
-install -d -m 0750 -o caddy -g caddy /var/lib/caddy
+install -d -m 0750 -o caddy -g caddy /var/lib/caddy /var/lib/caddy/p384
 cat > "$workdir/caddy.service" <<'UNIT'
 [Unit]
 Description=Caddy
 After=network-online.target
 Wants=network-online.target
 ConditionPathExists=/etc/caddy/Caddyfile
+StartLimitIntervalSec=0
 
 [Service]
 Type=notify
@@ -62,6 +63,12 @@ ExecReload=/usr/local/bin/caddy reload --config /etc/caddy/Caddyfile --force
 Restart=on-failure
 RestartSec=2
 AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+UMask=0077
 ProtectSystem=full
 ProtectHome=true
 PrivateTmp=true
@@ -71,14 +78,25 @@ NoNewPrivileges=true
 WantedBy=multi-user.target
 UNIT
 unit=/etc/systemd/system/caddy.service
-if ! cmp -s "$workdir/caddy.service" "$unit"; then
+# Debian's removal scripts stop and mask Caddy. Only purge deletes its config and data.
+removed_package=false
+if [[ $(dpkg-query -W -f='${db:Status-Status}' caddy 2>/dev/null || true) == installed ]]; then
+  apt-get remove -y caddy
+  systemctl unmask caddy
+  removed_package=true
+fi
+unit_changed=false
+if $removed_package || ! cmp -s "$workdir/caddy.service" "$unit"; then
+  unit_changed=true
   install -m 0644 "$workdir/caddy.service" "$unit"
   systemctl daemon-reload
   systemctl reenable caddy
 fi
 
-# Deploy starts the new binary only after validating and installing the staged Caddyfile.
 if [[ ${1:-} == --prepare-caddy ]]; then
+  if $removed_package; then
+    systemctl start caddy
+  fi
   exit 0
 fi
 
@@ -94,7 +112,7 @@ fi
 mkdir -p /opt/github-app-relay
 systemctl enable caddy
 pid=$(systemctl show -p MainPID --value caddy)
-if [[ ! /proc/$pid/exe -ef $caddy ]]; then
+if $unit_changed || [[ ! /proc/$pid/exe -ef $caddy ]]; then
   systemctl restart caddy
 fi
 

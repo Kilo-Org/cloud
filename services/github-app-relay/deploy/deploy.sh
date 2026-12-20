@@ -188,16 +188,6 @@ trap cleanup_stage EXIT
 cd "\$STAGE_DIR"
 sha256sum --check --strict -
 
-sudo bash startup.sh --prepare-caddy
-caddy validate --config Caddyfile --adapter caddyfile >/dev/null
-
-# Reload cannot replace a running binary or evict the previous leaf from memory.
-caddy_action=reload
-pid="\$(systemctl show -p MainPID --value caddy)"
-if ! sudo test "/proc/\$pid/exe" -ef /usr/local/bin/caddy || ! cmp -s Caddyfile "\$CADDY_DIR/Caddyfile"; then
-  caddy_action=restart
-fi
-
 sudo install -d -m 0755 "\$OPT_DIR"
 
 backup_if_present() {
@@ -208,6 +198,25 @@ backup_if_present() {
     sudo mv -f "\${dst}.tmp" "\$dst"
   fi
 }
+
+caddy_unit="\${SYSTEMD_DIR}/caddy.service"
+caddy_backup="\${OPT_DIR}/caddy.service.previous"
+if sudo test -f "\$caddy_unit"; then
+  backup_if_present "\$caddy_unit" "\$caddy_backup"
+else
+  sudo rm -f "\$caddy_backup"
+fi
+sudo bash startup.sh --prepare-caddy
+caddy validate --config Caddyfile --adapter caddyfile >/dev/null
+
+# Reload cannot apply unit settings, replace the binary or evict a cached leaf.
+caddy_action=restart
+if sudo cmp -s "\$caddy_unit" "\$caddy_backup" &&
+  cmp -s Caddyfile "\$CADDY_DIR/Caddyfile" &&
+  pid="\$(systemctl show -p MainPID --value caddy)" &&
+  sudo test "/proc/\$pid/exe" -ef /usr/local/bin/caddy; then
+  caddy_action=reload
+fi
 
 backup_if_present "\${OPT_DIR}/server.mjs" "\${OPT_DIR}/server.mjs.previous"
 backup_if_present "\${SYSTEMD_DIR}/github-app-relay.service" "\${OPT_DIR}/github-app-relay.service.previous"
@@ -284,7 +293,7 @@ if ! {
   (if sudo test -f "\$LEGACY_UNIT"; then sudo systemctl disable --now github-relay; fi) &&
   sudo systemctl enable github-app-relay &&
   sudo systemctl restart github-app-relay &&
-  sudo systemctl "\$caddy_action" caddy &&
+  ([[ "\$caddy_action" == reload ]] && sudo systemctl reload caddy || sudo systemctl restart caddy) &&
   check_loopback_health github-app-relay
 }; then
   rollback

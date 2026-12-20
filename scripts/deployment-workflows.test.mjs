@@ -7140,8 +7140,11 @@ test('services/github-app-relay/deploy/deploy.sh verifies artifacts, retires leg
   const scriptPath = fileURLToPath(
     new URL('../services/github-app-relay/deploy/deploy.sh', import.meta.url)
   );
-  const syntax = spawnSync('bash', ['-n', scriptPath], { encoding: 'utf8' });
-  assert.equal(syntax.status, 0, syntax.stderr);
+  for (const script of ['deploy/deploy.sh', 'deploy/startup.sh', 'test/caddy.sh']) {
+    const path = fileURLToPath(new URL(`../services/github-app-relay/${script}`, import.meta.url));
+    const syntax = spawnSync('bash', ['-n', path], { encoding: 'utf8' });
+    assert.equal(syntax.status, 0, syntax.stderr);
+  }
 
   const fixture = mkdtempSync(join(tmpdir(), 'relay-deploy-script-'));
   try {
@@ -7248,7 +7251,14 @@ test('services/github-app-relay/deploy/deploy.sh preserves legacy github-relay.s
     mkdirSync(join(relayDir, 'deploy'), { recursive: true });
     writeFileSync(join(relayDir, 'dist', 'server.mjs'), 'console.log("app-relay-v1");\n');
     writeFileSync(join(relayDir, 'deploy', 'Caddyfile'), 'github-app-relay.kiloapps.io {}\n');
-    writeFileSync(join(relayDir, 'deploy', 'startup.sh'), '[[ $1 == --prepare-caddy ]]\n');
+    writeFileSync(
+      join(relayDir, 'deploy', 'startup.sh'),
+      `[[ $1 == --prepare-caddy ]] || exit 1
+if [[ -f "$VM_STATE_DIR/new-unit" ]]; then
+  cp "$VM_STATE_DIR/new-unit" "$RELAY_SYSTEMD_DIR/caddy.service"
+fi
+`
+    );
     writeFileSync(
       join(relayDir, 'deploy', 'github-app-relay.service'),
       '[Unit]\nDescription=github-app-relay\n'
@@ -7266,6 +7276,7 @@ test('services/github-app-relay/deploy/deploy.sh preserves legacy github-relay.s
       mkdirSync(dir, { recursive: true });
     }
     writeFileSync(join(systemdDir, 'github-relay.service'), '[Unit]\nDescription=legacy\n');
+    writeFileSync(join(systemdDir, 'caddy.service'), '[Unit]\nDescription=previous Caddy\n');
     writeFileSync(join(caddyDir, 'Caddyfile'), 'github-relay.kiloapps.io {}\n');
     writeFileSync(join(stateDir, 'active-github-relay'), '1');
     writeFileSync(join(stateDir, 'enabled-github-relay'), '1');
@@ -7273,8 +7284,17 @@ test('services/github-app-relay/deploy/deploy.sh preserves legacy github-relay.s
 
     const bin = join(fixture, 'bin');
     mkdirSync(bin);
-    // Fake sudo executes the command directly in the sandboxed VM environment.
-    writeFileSync(join(bin, 'sudo'), '#!/usr/bin/env bash\nexec "$@"\n', { mode: 0o755 });
+    writeFileSync(
+      join(bin, 'sudo'),
+      `#!/usr/bin/env bash
+if [[ "$*" == "test /proc/123/exe -ef /usr/local/bin/caddy" ]]; then
+  test -f "$VM_STATE_DIR/pinned-caddy"
+else
+  exec "$@"
+fi
+`,
+      { mode: 0o755 }
+    );
     writeFileSync(join(bin, 'journalctl'), '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
     writeFileSync(join(bin, 'caddy'), '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
     // Stateful fake systemctl tracks active/enabled unit state on disk.
@@ -7285,7 +7305,7 @@ set -euo pipefail
 cmd="$1"; shift
 case "$cmd" in
   daemon-reload) exit 0 ;;
-  show) echo 0 ;;
+  show) echo 123 ;;
   is-active)
     [[ "$1" == "--quiet" ]] && shift
     test -f "$VM_STATE_DIR/active-$1"
@@ -7303,6 +7323,11 @@ case "$cmd" in
     if [[ "$now" == "true" ]]; then rm -f "$VM_STATE_DIR/active-$1"; fi
     ;;
   restart|reload)
+    if [[ "$1" == caddy ]]; then
+      echo "$cmd" > "$VM_STATE_DIR/caddy-action"
+      if [[ "$cmd" == reload && -f "$VM_STATE_DIR/fail-reload" ]]; then exit 1; fi
+      touch "$VM_STATE_DIR/pinned-caddy"
+    fi
     touch "$VM_STATE_DIR/active-$1"
     ;;
   *) exit 1 ;;
@@ -7434,6 +7459,36 @@ fi
       readFileSync(join(optDir, 'server.mjs'), 'utf8'),
       'console.log("app-relay-v1");\n'
     );
+
+    const action = join(stateDir, 'caddy-action');
+    assert.equal(readFileSync(action, 'utf8'), 'restart\n');
+    assert.equal(
+      readFileSync(join(optDir, 'caddy.service.previous'), 'utf8'),
+      '[Unit]\nDescription=previous Caddy\n'
+    );
+
+    const unchanged = runHarness('ok', 'ok', '403');
+    assert.equal(unchanged.status, 0, unchanged.stderr);
+    assert.equal(readFileSync(action, 'utf8'), 'reload\n');
+
+    rmSync(join(stateDir, 'pinned-caddy'));
+    const binaryUpgrade = runHarness('ok', 'ok', '403');
+    assert.equal(binaryUpgrade.status, 0, binaryUpgrade.stderr);
+    assert.equal(readFileSync(action, 'utf8'), 'restart\n');
+
+    writeFileSync(join(stateDir, 'new-unit'), '[Unit]\nDescription=new Caddy\n');
+    const unitUpgrade = runHarness('ok', 'ok', '403');
+    assert.equal(unitUpgrade.status, 0, unitUpgrade.stderr);
+    assert.equal(readFileSync(action, 'utf8'), 'restart\n');
+    assert.equal(
+      readFileSync(join(optDir, 'caddy.service.previous'), 'utf8'),
+      '[Unit]\nDescription=previous Caddy\n'
+    );
+
+    writeFileSync(join(stateDir, 'fail-reload'), '1');
+    const reloadFailure = runHarness('ok', 'ok', '403');
+    assert.equal(reloadFailure.status, 0, reloadFailure.stderr);
+    assert.equal(readFileSync(action, 'utf8'), 'restart\n');
 
     // 5. Post-cutover failed update rolls back to previous github-app-relay server.mjs.
     writeFileSync(join(relayDir, 'dist', 'server.mjs'), 'console.log("app-relay-v2-bad");\n');

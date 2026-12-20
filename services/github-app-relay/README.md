@@ -124,6 +124,14 @@ certificate issuance on the first deploy.
 - **A bad relay build:** `deploy.sh` rolls back automatically when loopback or external HTTPS
   checks fail. To roll back by hand:
   `sudo cp /opt/github-app-relay/server.mjs.previous /opt/github-app-relay/server.mjs && sudo systemctl restart github-app-relay`.
+- **Caddy upgrade:** automatic rollback restores the Caddyfile, not the Caddy binary or unit.
+  To revert both, restore the last working `deploy/startup.sh` (including `CADDY_VERSION`,
+  `CADDY_SHA512` and the unit) in the repository and as instance metadata `startup-script`.
+  Use a Caddyfile compatible with that version. On the host, run
+  `sudo google_metadata_script_runner startup` and `sudo systemctl restart caddy`, then repeat
+  the HTTPS checks above. Deploy saves an existing local unit as
+  `/opt/github-app-relay/caddy.service.previous` before provisioning. The initial migration
+  removes the Debian package without purging its configuration or certificate data.
 - **Node upgrade:** update `NODE_VERSION` and `NODE_SHA256` in `deploy/startup.sh` together with
   `.nvmrc`, update instance metadata `startup-script`, run `sudo google_metadata_script_runner startup`,
   and `sudo systemctl restart github-app-relay`.

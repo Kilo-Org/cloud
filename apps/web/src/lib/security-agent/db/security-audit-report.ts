@@ -933,19 +933,135 @@ export function securityAgentAuditReportEventCountBucket(eventCount: number | nu
   return 'over-budget';
 }
 
+type JsonByteLengthWalk = {
+  bytes: number;
+  exceeded: boolean;
+};
+
+type PreparedJsonValue = { serializable: true; value: unknown } | { serializable: false };
+
+function addJsonBytes(walk: JsonByteLengthWalk, bytes: number, stopAt: number): void {
+  if (walk.exceeded) return;
+  walk.bytes += bytes;
+  if (walk.bytes > stopAt) walk.exceeded = true;
+}
+
+function jsonStringByteLength(value: string): number {
+  let bytes = 2;
+  for (const character of value) {
+    const codePoint = character.codePointAt(0) as number;
+    if (
+      codePoint === 0x22 ||
+      codePoint === 0x5c ||
+      codePoint === 0x08 ||
+      codePoint === 0x09 ||
+      codePoint === 0x0a ||
+      codePoint === 0x0c ||
+      codePoint === 0x0d
+    ) {
+      bytes += 2;
+    } else if (codePoint < 0x20) {
+      bytes += 6;
+    } else if (codePoint < 0x80) {
+      bytes += 1;
+    } else if (codePoint < 0x800) {
+      bytes += 2;
+    } else if (codePoint < 0x10000) {
+      bytes += codePoint >= 0xd800 && codePoint <= 0xdfff ? 6 : 3;
+    } else {
+      bytes += 4;
+    }
+  }
+  return bytes;
+}
+
+function prepareJsonValue(value: unknown, key: string): PreparedJsonValue {
+  let current = value;
+  if (current !== null && (typeof current === 'object' || typeof current === 'function')) {
+    const toJSON = (current as { toJSON?: unknown }).toJSON;
+    if (typeof toJSON === 'function') {
+      current = (toJSON as (key: string) => unknown).call(current, key);
+    }
+  }
+  if (current === undefined) return { serializable: false };
+  const type = typeof current;
+  if (type === 'function' || type === 'symbol') return { serializable: false };
+  return { serializable: true, value: current };
+}
+
+function writeJsonValue(value: unknown, walk: JsonByteLengthWalk, stopAt: number): void {
+  if (walk.exceeded) return;
+  if (value === null) {
+    addJsonBytes(walk, 4, stopAt);
+    return;
+  }
+  const type = typeof value;
+  if (type === 'boolean') {
+    addJsonBytes(walk, value ? 4 : 5, stopAt);
+    return;
+  }
+  if (type === 'string') {
+    addJsonBytes(walk, jsonStringByteLength(value as string), stopAt);
+    return;
+  }
+  if (type === 'number') {
+    const numberValue = value as number;
+    addJsonBytes(walk, Number.isFinite(numberValue) ? String(numberValue).length : 4, stopAt);
+    return;
+  }
+  if (type === 'bigint') {
+    throw new TypeError('Do not know how to serialize a BigInt');
+  }
+  if (Array.isArray(value)) {
+    addJsonBytes(walk, 1, stopAt);
+    const length = value.length;
+    for (let index = 0; index < length; index += 1) {
+      if (walk.exceeded) return;
+      if (index > 0) addJsonBytes(walk, 1, stopAt);
+      if (walk.exceeded) return;
+      const prepared = prepareJsonValue(value[index], String(index));
+      if (!prepared.serializable) {
+        addJsonBytes(walk, 4, stopAt);
+        continue;
+      }
+      writeJsonValue(prepared.value, walk, stopAt);
+    }
+    addJsonBytes(walk, 1, stopAt);
+    return;
+  }
+
+  addJsonBytes(walk, 1, stopAt);
+  let firstProperty = true;
+  for (const propertyKey of Object.keys(value as Record<string, unknown>)) {
+    if (walk.exceeded) return;
+    const prepared = prepareJsonValue((value as Record<string, unknown>)[propertyKey], propertyKey);
+    if (!prepared.serializable) continue;
+    if (!firstProperty) addJsonBytes(walk, 1, stopAt);
+    firstProperty = false;
+    addJsonBytes(walk, jsonStringByteLength(propertyKey) + 1, stopAt);
+    writeJsonValue(prepared.value, walk, stopAt);
+  }
+  addJsonBytes(walk, 1, stopAt);
+}
+
+function walkJsonByteLength(value: unknown, stopAt: number): JsonByteLengthWalk {
+  const walk: JsonByteLengthWalk = { bytes: 0, exceeded: false };
+  const prepared = prepareJsonValue(value, '');
+  if (prepared.serializable) writeJsonValue(prepared.value, walk, stopAt);
+  return walk;
+}
+
 export function securityAgentAuditReportSerializedByteLength(
   report: SecurityAgentAuditReport
 ): number {
-  return Buffer.byteLength(JSON.stringify(report), 'utf8');
+  return walkJsonByteLength(report, Number.POSITIVE_INFINITY).bytes;
 }
 
 export function assertSecurityAgentAuditReportSerializedByteBudget(
   report: SecurityAgentAuditReport
 ): void {
-  if (
-    securityAgentAuditReportSerializedByteLength(report) >
-    SECURITY_AGENT_AUDIT_REPORT_MAX_SERIALIZED_BYTES
-  ) {
+  const walk = walkJsonByteLength(report, SECURITY_AGENT_AUDIT_REPORT_MAX_SERIALIZED_BYTES);
+  if (walk.exceeded) {
     throw new SecurityAgentAuditReportQueryError(
       'Report serialized size exceeds v1 tested budget',
       'budget'
@@ -1213,19 +1329,19 @@ function selectReportEvidence(
   value: Record<string, unknown> | null,
   allowedFields: readonly string[]
 ): Record<string, unknown> | null {
-  const sanitized = sanitizeJsonObject(value);
-  if (!sanitized) return null;
+  if (!value || allowedFields.length === 0) return null;
 
   const selected: Record<string, unknown> = {};
   for (const field of allowedFields) {
-    if (Object.prototype.hasOwnProperty.call(sanitized, field)) selected[field] = sanitized[field];
+    if (
+      !Object.prototype.propertyIsEnumerable.call(value, field) ||
+      isDisallowedAuditJsonKey(field)
+    ) {
+      continue;
+    }
+    selected[field] = sanitizeJson(value[field]);
   }
   return Object.keys(selected).length > 0 ? selected : null;
-}
-
-function sanitizeJsonObject(value: Record<string, unknown> | null): Record<string, unknown> | null {
-  if (!value) return null;
-  return sanitizeJson(value) as Record<string, unknown>;
 }
 
 function sanitizeJson(value: unknown): unknown {

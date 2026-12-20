@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from '@jest/globals';
+import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import { db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { kilocode_users, security_audit_log } from '@kilocode/db/schema';
@@ -1297,6 +1297,131 @@ describe('buildSecurityAgentAuditReportFromRows', () => {
       deadline: '2026-06-08T08:00:00.000Z',
       reason: 'ignored_or_superseded_without_terminal_time',
     });
+  });
+});
+
+describe('securityAgentAuditReportSerializedByteLength', () => {
+  it('matches Buffer.byteLength(JSON.stringify(report)) across JSON edge cases', () => {
+    const report = {
+      ascii: 'plain text',
+      escaped: 'quote " backslash \\ newline\n tab\t carriage\r backspace\b formfeed\f',
+      controls: '\u0000\u0001\u001f',
+      unicode: 'héllo 世界 🚀',
+      surrogatePair: '\ud83d\ude80',
+      loneHighSurrogate: '\ud800',
+      loneLowSurrogate: '\udfff',
+      numbers: [0, -0, 1.5, -1e-7, 1e21, Number.NaN, Infinity, -Infinity],
+      booleans: [true, false, null],
+      omitted: { undefinedValue: undefined, fn: () => 1, symbol: Symbol('x'), kept: 'yes' },
+      arrayValues: [undefined, () => 1, Symbol('x'), null],
+      toJSON: {
+        toJSON(key: string) {
+          return { key, nested: { toJSON: () => 'inner' } };
+        },
+      },
+      keyEscape: { 'a"\\\n\u0001': 'value' },
+    };
+
+    for (const value of [report, 'text', 42, null, true]) {
+      expect(
+        securityAgentAuditReportSerializedByteLength(value as unknown as SecurityAgentAuditReport)
+      ).toBe(Buffer.byteLength(JSON.stringify(value), 'utf8'));
+    }
+  });
+
+  it('enforces byte budget without JSON.stringify or traversing past the limit', () => {
+    let laterReads = 0;
+    const report = {
+      payload: 'x'.repeat(SECURITY_AGENT_AUDIT_REPORT_MAX_SERIALIZED_BYTES),
+      get later() {
+        laterReads += 1;
+        return 'never reached';
+      },
+    } as unknown as SecurityAgentAuditReport;
+
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+    try {
+      let thrown: unknown;
+      try {
+        assertSecurityAgentAuditReportSerializedByteBudget(report);
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(SecurityAgentAuditReportQueryError);
+      expect((thrown as SecurityAgentAuditReportQueryError).stage).toBe('budget');
+      expect(stringifySpy).not.toHaveBeenCalled();
+      expect(laterReads).toBe(0);
+    } finally {
+      stringifySpy.mockRestore();
+    }
+  });
+});
+
+describe('audit report evidence selection', () => {
+  it('does not traverse evidence subtrees for actions without allowed fields', () => {
+    const beforeState = new Proxy({} as Record<string, unknown>, {
+      ownKeys() {
+        throw new Error('before_state should not be traversed');
+      },
+      getOwnPropertyDescriptor() {
+        throw new Error('before_state should not be traversed');
+      },
+      get() {
+        throw new Error('before_state should not be traversed');
+      },
+    });
+
+    const report = buildSecurityAgentAuditReportFromRows({
+      owner: {
+        type: 'organization',
+        id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        displayName: 'Acme',
+      },
+      period,
+      generatedAt: '2026-06-12T15:00:00.000Z',
+      dataThrough: '2026-06-12T15:00:00.000Z',
+      isRequestingUserKiloAdmin: false,
+      rows: [
+        row({
+          action: SecurityAuditLogAction.FindingCreated,
+          before_state: beforeState,
+        }),
+      ],
+    });
+
+    expect(report.findings[0].events[0].beforeState).toBeNull();
+  });
+
+  it('ignores discarded evidence properties when selecting allowed fields', () => {
+    let discardedReads = 0;
+    const beforeState = {
+      status: 'open',
+      get discarded() {
+        discardedReads += 1;
+        return { secret: 'traversed' };
+      },
+    };
+
+    const report = buildSecurityAgentAuditReportFromRows({
+      owner: {
+        type: 'organization',
+        id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        displayName: 'Acme',
+      },
+      period,
+      generatedAt: '2026-06-12T15:00:00.000Z',
+      dataThrough: '2026-06-12T15:00:00.000Z',
+      isRequestingUserKiloAdmin: false,
+      rows: [
+        row({
+          action: SecurityAuditLogAction.FindingStatusChange,
+          before_state: beforeState,
+        }),
+      ],
+    });
+
+    expect(report.findings[0].events[0].beforeState).toEqual({ status: 'open' });
+    expect(discardedReads).toBe(0);
   });
 });
 

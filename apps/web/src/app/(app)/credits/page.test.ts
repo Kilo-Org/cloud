@@ -48,7 +48,13 @@ jest.mock('next/navigation', () => ({
 }));
 
 jest.mock('@/components/PageLayout', () => ({
-  PageLayout: ({ children }: { children: ReactElement }) => children,
+  PageLayout: ({
+    children,
+    headerActions,
+  }: {
+    children: ReactElement;
+    headerActions?: ReactElement;
+  }) => createElement(React.Fragment, null, headerActions, children),
 }));
 
 jest.mock('@/components/payment/CreditPurchaseOptions', () => ({
@@ -227,8 +233,10 @@ describe('CreditsPage', () => {
     expect(html).toContain('No credit deductions or adjustments yet.');
     expect(html).toContain('Your credit balance');
     expect(html).toContain('Automatic top-up');
-    expect(html).toContain('Purchase date');
-    expect(html).toContain('Credits added');
+    expect(html).not.toContain('<table');
+    expect(html).not.toContain('<thead');
+    expect(html).not.toContain('Purchase date');
+    expect(html).not.toContain('Credits added');
     expect(html).not.toContain('Purchase Date');
     expect(html).not.toContain('Credits Added');
     expect(html).not.toContain('Automatic Top Up');
@@ -244,11 +252,13 @@ describe('CreditsPage', () => {
     });
 
     expect(html).toContain('data-slot="skeleton"');
+    expect(html).toContain('Purchase date');
+    expect(html).toContain('Expires');
     expect(html).not.toContain('Try again');
     expect(html).not.toContain('No credit purchases yet.');
   });
 
-  it('renders populated purchase history with monospace tabular amounts', () => {
+  it('renders populated purchase history with monospace tabular amounts and dates', () => {
     const html = renderPage(
       { creditExpiryPolicy: 'one_year' },
       {
@@ -260,7 +270,7 @@ describe('CreditsPage', () => {
                 date: '2026-09-01T00:00:00Z',
                 kind: 'credit_purchase',
                 amount_mUsd: 25_000_000,
-                expiryDate: null,
+                expiryDate: '2027-09-01T00:00:00Z',
                 creditSource: 'stripe',
               },
             ],
@@ -274,8 +284,54 @@ describe('CreditsPage', () => {
     expect(html).toContain('Credit purchase');
     expect(html).toContain('$25.00');
     expect(html).toContain('View invoice');
-    expect(html).toContain('font-mono tabular-nums');
+    expect(html).toContain('Purchase date');
+    expect(html).toContain('Expires');
+    const rowStart = html.lastIndexOf('<tr', html.indexOf('$25.00'));
+    const row = html.slice(rowStart, html.indexOf('</tr>', rowStart));
+    // Date, credits added, and expiry are all tabular monospace figures.
+    expect(row.match(/font-mono tabular-nums/g)).toHaveLength(3);
     expect(html).not.toContain('No credit purchases yet.');
+  });
+
+  it('renders a headerless retryable purchase history error state', () => {
+    const html = renderPage(
+      { creditExpiryPolicy: 'one_year' },
+      {
+        creditBlocks: {
+          data: {
+            creditBlocks: [],
+            deductions: [],
+            totalBalance_mUsd: 0,
+            isFirstPurchase: false,
+            autoTopUpEnabled: false,
+          },
+        },
+        purchaseHistory: {
+          data: undefined,
+          isError: true,
+          error: new Error('Purchase history unavailable'),
+        },
+      }
+    );
+
+    expect(html).toContain('role="alert"');
+    expect(html).toContain('Could not load purchase history.');
+    expect(html).toContain('Try again');
+    expect(html).not.toContain('Purchase date');
+    expect(html).not.toContain('<table');
+    expect(html).not.toContain('No credit purchases yet.');
+  });
+
+  it('gives header and retry actions 44px mobile touch targets with focus rings', () => {
+    const html = renderPage(undefined, { policy: { isError: true } });
+
+    const subscriptionsLink = html.match(/<a[^>]*href="\/subscriptions"[^>]*>/)?.[0] ?? '';
+    expect(subscriptionsLink).toContain('min-h-control-touch');
+    expect(subscriptionsLink).toContain('focus-visible:ring');
+
+    const retryTerms = html.match(/<button[^>]*>Retry loading terms<\/button>/)?.[0] ?? '';
+    expect(retryTerms).toContain('min-h-control-touch');
+    expect(retryTerms).toContain('focus-visible:ring');
   });
 
   it('renders a retryable error state with an alert and retry action', () => {

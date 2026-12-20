@@ -38,6 +38,14 @@ export type RequestLogCapture = {
   setGenerationId(id: string): void;
   setBody(text: string): void;
   setReadError(error: unknown, partialBody?: string): void;
+  /** Called when an SSE response body starts being rewritten. */
+  onSseStreamStart?(): void;
+  /** Called once per parsed SSE event payload while rewriting the stream. */
+  onSseEvent?(event: unknown): void;
+  /** Called when an SSE event could not be parsed. */
+  onSseParseError?(error: unknown): void;
+  /** Called once the body of a non-streamed JSON response has been read. */
+  onJsonResponse?(text: string): void;
 };
 
 /**
@@ -337,6 +345,7 @@ export async function rewriteJsonResponse<Body extends object>({
   }
   const { text } = textResult;
   capture?.setBody(text);
+  capture?.onJsonResponse?.(text);
   return rewriteJsonBody(
     { text, json: parseJson(text) },
     { status: response.status, statusText: response.statusText, headers },
@@ -448,7 +457,7 @@ export function rewriteSseStream({
   kind: GatewayRequest['kind'];
   acceptsDone: boolean;
   /** Writes the event and returns its type if it ends the stream. */
-  onEvent: (event: EventSourceMessage, writer: SseEventWriter) => string | undefined;
+  onEvent: (event: EventSourceMessage, writer: SseEventWriter, json: unknown) => string | undefined;
   makeReadError: (error: ResponseReadError, generationId: string | undefined) => object;
   readErrorEventName?: string;
 }): NextResponse {
@@ -458,8 +467,10 @@ export function rewriteSseStream({
     capture?.setReadError(error, capturedChunks?.length ? capturedChunks.join('') : undefined);
   };
   let keepAlive: FirstByteKeepAlive | null = null;
+  let progressInterval: ReturnType<typeof setInterval> | undefined;
   const stream = new ReadableStream<string>({
     async start(streamController) {
+      capture?.onSseStreamStart?.();
       const reader = response.body?.getReader();
       if (!reader) {
         streamController.close();
@@ -474,7 +485,7 @@ export function rewriteSseStream({
       let terminalEvent: string | undefined;
       let generationId: string | undefined;
       let eventCount = 0;
-      const progressInterval = setInterval(() => {
+      progressInterval = setInterval(() => {
         logExceptInTest('[rewriteModelResponse] stream progress', { eventCount });
       }, STREAM_PROGRESS_LOG_INTERVAL_MS);
       const writer: SseEventWriter = {
@@ -493,8 +504,31 @@ export function rewriteSseStream({
         onEvent(event) {
           if (terminalEvent !== undefined) return;
           eventCount += 1;
-          terminalEvent =
-            acceptsDone && event.data === '[DONE]' ? '[DONE]' : onEvent(event, writer);
+          if (acceptsDone && event.data === '[DONE]') {
+            terminalEvent = '[DONE]';
+          } else {
+            let json: unknown;
+            try {
+              json = JSON.parse(event.data);
+            } catch (error) {
+              try {
+                capture?.onSseParseError?.(error);
+              } catch {
+                // Never let logging failures interrupt the client stream.
+              }
+              throw error;
+            }
+            try {
+              capture?.onSseEvent?.(json);
+            } catch (error) {
+              try {
+                capture?.onSseParseError?.(error);
+              } catch {
+                // Never let logging failures interrupt the client stream.
+              }
+            }
+            terminalEvent = onEvent(event, writer, json);
+          }
           if (terminalEvent !== undefined) {
             logExceptInTest('[rewriteModelResponse] received terminal stream event', {
               kind,
@@ -558,13 +592,14 @@ export function rewriteSseStream({
         controller.close();
       } finally {
         keepAlive?.stop();
-        clearInterval(progressInterval);
+        if (progressInterval !== undefined) clearInterval(progressInterval);
         reader.releaseLock();
       }
     },
     cancel() {
       streamObserver?.onCancel();
       keepAlive?.stop();
+      if (progressInterval !== undefined) clearInterval(progressInterval);
       settleReadError(new Error('response stream was cancelled'));
     },
   });

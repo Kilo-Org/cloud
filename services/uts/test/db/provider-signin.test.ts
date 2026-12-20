@@ -1010,6 +1010,45 @@ describe('linking inside a session', () => {
     });
   });
 
+  it('refuses a link completion once the session ended or the subject was revoked after start', async () => {
+    const endedAccount = await insertAccount(owner);
+    const endedSession = await browserSession(endedAccount);
+    const endedPass = await insertGatePass(owner, endedAccount, 'method_add', endedSession.id);
+    const ended = await linkFlow('gitlab', endedSession, endedPass);
+    await owner.query(
+      `UPDATE uts.browser_sessions SET status = 'revoked', revoked_at = now(),
+         revoke_reason = 'sign_out' WHERE id = $1`,
+      [endedSession.id]
+    );
+    expect((await complete(ended.flow, {})).result).toEqual({
+      outcome: 'no_session',
+      returnTo: '/signin/done',
+    });
+    expect(
+      (await owner.query('SELECT status FROM uts.gate_passes WHERE id = $1', [endedPass])).rows
+    ).toEqual([{ status: 'open' }]);
+
+    const revokedAccount = await insertAccount(owner);
+    const revokedSession = await browserSession(revokedAccount);
+    const revokedPass = await insertGatePass(
+      owner,
+      revokedAccount,
+      'method_add',
+      revokedSession.id
+    );
+    const revoked = await linkFlow('gitlab', revokedSession, revokedPass);
+    await owner.query('UPDATE uts.accounts SET revoked_before = clock_timestamp() WHERE id = $1', [
+      revokedAccount,
+    ]);
+    expect((await complete(revoked.flow, {})).result).toEqual({
+      outcome: 'no_session',
+      returnTo: '/signin/done',
+    });
+    expect(
+      (await owner.query('SELECT status FROM uts.gate_passes WHERE id = $1', [revokedPass])).rows
+    ).toEqual([{ status: 'open' }]);
+  });
+
   it('refuses a method that belongs to another account', async () => {
     const subject = randomUUID();
     await seedMethod(await accountWithEmail(address()), 'google', subject);

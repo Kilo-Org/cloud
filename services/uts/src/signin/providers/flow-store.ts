@@ -597,38 +597,16 @@ export async function completeFlow(
   if (flow.intent === 'link') {
     if (flow.linkSessionId === null || flow.gatePassId === null)
       throw new Error('a link flow has no session or pass');
-    const b = browserSessions;
     const [candidate] = await tx
-      .select({ accountId: b.accountId })
-      .from(b)
-      .where(eq(b.id, flow.linkSessionId));
+      .select({ accountId: browserSessions.accountId })
+      .from(browserSessions)
+      .where(eq(browserSessions.id, flow.linkSessionId));
     if (!candidate) return { outcome: 'no_session', returnTo };
     // Lock the account, then re-read the linking session FOR SHARE under the lock with the
     // subject-revocation predicate: a sign-out or revocation between the flow's start and
     // this completion must not let the linked method land afterward.
     if (!(await lockAccount(tx, candidate.accountId))) return { outcome: 'no_session', returnTo };
-    const [live] = await tx
-      .select({
-        id: b.id,
-        accountId: b.accountId,
-        importedAt: accounts.importedAt,
-        ssoConnectionId: b.ssoConnectionId,
-        ssoOrganizationId: b.ssoOrganizationId,
-      })
-      .from(b)
-      .innerJoin(accounts, eq(accounts.id, b.accountId))
-      .where(
-        and(
-          eq(b.id, flow.linkSessionId),
-          eq(b.accountId, candidate.accountId),
-          eq(b.status, 'active'),
-          gt(b.idleExpiresAt, now),
-          gt(b.expiresAt, now),
-          eq(accounts.status, 'active'),
-          subjectNotRevoked(tx, b.accountId, b.createdAt)
-        )
-      )
-      .for('share');
+    const live = await liveLinkSession(tx, flow.linkSessionId, candidate.accountId);
     if (!live) return { outcome: 'no_session', returnTo };
     const sessionSso = input.sessionSso;
     if (sessionSso !== undefined && live.ssoConnectionId !== null) {

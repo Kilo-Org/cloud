@@ -461,7 +461,18 @@ describe('loadModelsDevProvidersForPrivateProvider', () => {
   };
 
   beforeEach(() => {
+    invalidateModelsDevCatalogCache();
     invalidateModelsDevProviderSummariesCache();
+  });
+
+  test('shares the stored catalog and summary cache with direct catalog loads', async () => {
+    const loadCatalog = jest.fn<() => Promise<ModelsDevCatalog>>().mockResolvedValue(catalog);
+    await loadModelsDevCatalogForPrivateProvider(loadCatalog);
+    await expect(loadModelsDevProvidersForPrivateProvider(loadCatalog)).resolves.toEqual([
+      { id: 'anthropic', name: 'Anthropic', model_count: 1 },
+    ]);
+    await expect(loadModelsDevCatalogForPrivateProvider(loadCatalog)).resolves.toBe(catalog);
+    expect(loadCatalog).toHaveBeenCalledTimes(1);
   });
 
   test('coalesces concurrent loads, caches compact summaries, and isolates callers', async () => {
@@ -539,12 +550,19 @@ describe('loadModelsDevProvidersForPrivateProvider', () => {
 
     invalidateModelsDevProviderSummariesCache();
     await expect(loadModelsDevProvidersForPrivateProvider(loadCatalog)).resolves.toEqual([
+      { id: 'anthropic', name: 'Anthropic', model_count: 1 },
+    ]);
+    expect(loadCatalog).toHaveBeenCalledTimes(1);
+
+    invalidateModelsDevCatalogCache();
+    invalidateModelsDevProviderSummariesCache();
+    await expect(loadModelsDevProvidersForPrivateProvider(loadCatalog)).resolves.toEqual([
       { id: 'openai', name: 'OpenAI', model_count: 1 },
     ]);
     expect(loadCatalog).toHaveBeenCalledTimes(2);
   });
 
-  test('invalidation drops the cached load and prevents an in-flight load from repopulating it', async () => {
+  test('catalog invalidation drops the cached load and prevents an in-flight load from repopulating it', async () => {
     let resolveOld!: (value: ModelsDevCatalog) => void;
     const oldLoad = new Promise<ModelsDevCatalog>(resolve => {
       resolveOld = resolve;
@@ -558,7 +576,7 @@ describe('loadModelsDevProvidersForPrivateProvider', () => {
       .mockResolvedValue(freshCatalog);
 
     const pending = loadModelsDevProvidersForPrivateProvider(loadCatalog);
-    invalidateModelsDevProviderSummariesCache();
+    invalidateModelsDevCatalogCache();
     resolveOld(catalog);
 
     await expect(pending).resolves.toEqual([
@@ -569,7 +587,7 @@ describe('loadModelsDevProvidersForPrivateProvider', () => {
     ]);
     expect(loadCatalog).toHaveBeenCalledTimes(2);
 
-    invalidateModelsDevProviderSummariesCache();
+    invalidateModelsDevCatalogCache();
     await loadModelsDevProvidersForPrivateProvider(loadCatalog);
     expect(loadCatalog).toHaveBeenCalledTimes(3);
   });

@@ -1,51 +1,15 @@
-import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 
+import { resolveLeaderboardModel } from '@/lib/leaderboard-model';
 import {
-  LEADERBOARD_MODEL_SQL,
-  LEADERBOARD_PUBLIC_MODEL_SQL,
-  LEADERBOARD_SERVED_MODEL_SQL,
-  resolveLeaderboardModel,
-} from '@/lib/leaderboard-model';
-import { LEADERBOARD_WINDOW_USAGE_SQL } from '@/lib/leaderboard-window-usage';
+  loadLeaderboardWindowUsage,
+  type LeaderboardModelProviderUsageRow,
+} from '@/lib/leaderboard-window-usage';
 import { normalizePublicInferenceProvider } from '@/lib/public-inference-provider';
 import { createPublicReportLoader, type PublicReport } from '@/lib/public-report';
-import { readDb } from '@kilocode/web-shared/lib/drizzle';
 
 const MINIMUM_TOKENS = 10_000_000;
 const MAXIMUM_ERROR_RATE = 0.5;
-
-type ModelProviderUsageRow = {
-  model: string | null;
-  provider: string | null;
-  sum_cost: number;
-  sum_tokens: number;
-  sum_input_tokens: number;
-  sum_cache_hit_tokens: number;
-  sum_request_count: number;
-  sum_error_count: number;
-  served_model: string | null;
-};
-
-const LEADERBOARD_MODEL_PROVIDER_USAGE_QUERY = sql`
-select
-     ${sql.raw(LEADERBOARD_MODEL_SQL)} as "model"
-    , mu.inference_provider as "provider"
-    , sum(mu.cost_microdollars)::float8 as "sum_cost"
-    , (sum(mu.input_tokens) + sum(mu.output_tokens))::float8 as "sum_tokens"
-    , sum(mu.input_tokens)::float8 as "sum_input_tokens"
-    , sum(mu.cache_hit_tokens)::float8 as "sum_cache_hit_tokens"
-    , sum(mu.request_count)::float8 as "sum_request_count"
-    , sum(mu.error_count)::float8 as "sum_error_count"
-    , ${sql.raw(LEADERBOARD_SERVED_MODEL_SQL)} as "served_model"
-from ${LEADERBOARD_WINDOW_USAGE_SQL} as mu
-where
-    ${sql.raw(LEADERBOARD_PUBLIC_MODEL_SQL)}
-    and mu.output_tokens > 0
-    and mu.is_user_byok = false
-    and mu.requested_model not ilike '%mercury-edit%'
-group by 1, 2, 9
-`;
 
 export const modelProviderUsageSchema = z.array(
   z.object({
@@ -62,6 +26,10 @@ export const modelProviderUsageSchema = z.array(
 
 export type ModelProviderUsage = z.infer<typeof modelProviderUsageSchema>[number];
 
+// Reuse one collator: it orders exactly like `String.prototype.localeCompare`
+// with the default locale, without rebuilding the collator per comparison.
+const compareText = new Intl.Collator().compare;
+
 type AggregatedUsage = {
   model: string;
   provider: string;
@@ -77,7 +45,9 @@ function ratio(numerator: number, denominator: number): number {
   return denominator === 0 ? 0 : numerator / denominator;
 }
 
-async function aggregateUsage(rows: ModelProviderUsageRow[]): Promise<ModelProviderUsage[]> {
+async function aggregateUsage(
+  rows: LeaderboardModelProviderUsageRow[]
+): Promise<ModelProviderUsage[]> {
   const usageByModelAndProvider = new Map<string, AggregatedUsage>();
 
   for (const row of rows) {
@@ -139,8 +109,8 @@ async function aggregateUsage(rows: ModelProviderUsageRow[]): Promise<ModelProvi
     .sort(
       (left, right) =>
         right.sumTokens - left.sumTokens ||
-        left.model.localeCompare(right.model) ||
-        left.provider.localeCompare(right.provider)
+        compareText(left.model, right.model) ||
+        compareText(left.provider, right.provider)
     )
     .map(usage => ({
       model: usage.model,
@@ -159,15 +129,13 @@ export const leaderboardModelProviderUsageReport: PublicReport<ModelProviderUsag
   errorMessage: 'Failed to fetch leaderboard model provider usage',
   loader: createPublicReportLoader({
     load: async () => {
-      const { rows } = await readDb.execute<ModelProviderUsageRow>(
-        LEADERBOARD_MODEL_PROVIDER_USAGE_QUERY
-      );
+      const { modelProviderRows } = await loadLeaderboardWindowUsage();
       // An empty window means no day in it is complete yet; failing keeps the
       // last good report in the in-process cache instead of caching nothing.
-      if (rows.length === 0) {
+      if (modelProviderRows.length === 0) {
         throw new Error('usage_daily has no built days in the leaderboard window');
       }
-      return await aggregateUsage(rows);
+      return await aggregateUsage(modelProviderRows);
     },
     schema: modelProviderUsageSchema,
     source: 'public-leaderboard-model-provider-usage-api',

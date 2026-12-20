@@ -64,14 +64,19 @@ export function useModelFavorites(options: { enabled?: boolean } = {}) {
     enabled: options.enabled ?? true,
   });
 
+  // Favorites live only in the org-less query; exact matching keeps org-scoped
+  // modelPreferences.get({ organizationId }) queries from refetching.
   const invalidate = () =>
-    queryClient.invalidateQueries({ queryKey: trpc.modelPreferences.get.queryKey() });
+    queryClient.invalidateQueries({
+      queryKey: trpc.modelPreferences.get.queryKey(undefined),
+      exact: true,
+    });
 
   const applyOptimisticFavorites = async (
     update: (favorites: string[]) => string[]
   ): Promise<FavoritesMutationContext> => {
     const queryKey = trpc.modelPreferences.get.queryKey(undefined);
-    await queryClient.cancelQueries({ queryKey });
+    await queryClient.cancelQueries({ queryKey, exact: true });
     const generation = nextMutationGeneration(hashKey(queryKey));
     const previous = queryClient.getQueryData<ModelPreferences>(queryKey);
     if (previous) {

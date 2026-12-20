@@ -1,7 +1,8 @@
-import type { SQL } from 'drizzle-orm';
+import { getTableName, sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UtsDb } from '../../src/db/client';
+import type * as BotRuntimeAuthorityModule from '../../src/exchange/bot-runtime-authority';
 
 const dialect = new PgDialect();
 
@@ -11,17 +12,36 @@ const mocks = vi.hoisted(() => ({
   lockSelectedOrgAuthority: vi.fn(),
   writeSessionAudit: vi.fn(),
   queries: [] as { sql: string; params: unknown[] }[],
+  selectQueries: [] as {
+    fields: unknown;
+    keys: string[];
+    table: string | undefined;
+    joins: string[];
+    sql: string;
+    params: unknown[];
+    lock: string | undefined;
+    lockTables: string[];
+  }[],
   executeResults: [] as unknown[],
   selectResults: [] as unknown[][],
 }));
 
-vi.mock('../../src/exchange/bot-runtime-authority', () => ({
-  lockBotRuntime: mocks.lockBotRuntime,
-  liveBotRuntimeLease: mocks.liveBotRuntimeLease,
-}));
+vi.mock('../../src/exchange/bot-runtime-authority', async importOriginal => {
+  const actual = await importOriginal<typeof BotRuntimeAuthorityModule>();
+  return {
+    ...actual,
+    lockBotRuntime: mocks.lockBotRuntime,
+    liveBotRuntimeLease: mocks.liveBotRuntimeLease,
+  };
+});
 
 vi.mock('../../src/subjects/selected-sso', () => ({
   lockSelectedOrgAuthority: mocks.lockSelectedOrgAuthority,
+  membershipAuthorityFenced: async () => false,
+  authorityForBoundRow: (_orgId: string | null, answer: unknown) => answer,
+  orgAuthorityIsMember: () => true,
+  orgAuthorityRole: () => null,
+  selectedOrgAuthorityIsCurrent: () => true,
 }));
 
 vi.mock('../../src/bff/session-audit', () => ({
@@ -54,29 +74,77 @@ const LIVE = {
   pepperGeneration: 1,
 };
 
-function selectBuilder() {
-  let rows: unknown[] | undefined;
+const LEASE_ROW = {
+  subject: SUBJECT,
+  organizationId: null,
+  purpose: 'discord-bot',
+  target: LIVE.target,
+  ssoConnectionId: null,
+  ssoOrganizationId: null,
+  grantId: GRANT_ID,
+  scope: 'cloud-agent-next:discord.session.launch',
+  issuedAt: '2026-12-18T23:00:00.000Z',
+  deadline: DEADLINE.toISOString(),
+  pepperGeneration: 1,
+};
+
+function tableName(table: unknown) {
+  return getTableName(table as never);
+}
+
+function selectBuilder(fields?: unknown) {
+  let table: unknown;
+  let condition: SQL | undefined;
+  let lock: string | undefined;
+  let lockTables: string[] = [];
+  const joins: unknown[] = [];
+  const keys =
+    fields !== null && typeof fields === 'object'
+      ? Object.keys(fields as Record<string, unknown>)
+      : [];
   const builder = {
-    from() {
+    from(source: unknown) {
+      table = source;
       return builder;
     },
-    where() {
-      rows = mocks.selectResults.shift() ?? [];
+    innerJoin(source: unknown) {
+      joins.push(source);
       return builder;
+    },
+    where(where: SQL | undefined) {
+      condition = where;
+      return builder;
+    },
+    for(mode: string, config?: { of?: unknown[] }) {
+      lock = mode;
+      lockTables = (config?.of ?? []).map(tableName);
+      return builder;
+    },
+    getSQL() {
+      const name = table === undefined ? 'unknown' : tableName(table);
+      return sql`select 1 from ${sql.raw(name)} where ${condition ?? sql`true`}`;
     },
     then(onFulfilled?: (value: unknown[]) => unknown, onRejected?: (reason: unknown) => unknown) {
-      return Promise.resolve(rows ?? mocks.selectResults.shift() ?? []).then(
-        onFulfilled,
-        onRejected
-      );
+      const compiled = dialect.sqlToQuery(condition ?? sql`true`);
+      mocks.selectQueries.push({
+        fields,
+        keys,
+        table: table === undefined ? undefined : tableName(table),
+        joins: joins.map(tableName),
+        sql: compiled.sql,
+        params: compiled.params,
+        lock,
+        lockTables,
+      });
+      return Promise.resolve(mocks.selectResults.shift() ?? []).then(onFulfilled, onRejected);
     },
   };
   return builder;
 }
 
 const tx = {
-  select() {
-    return selectBuilder();
+  select(fields?: unknown) {
+    return selectBuilder(fields);
   },
   execute(query: SQL) {
     const compiled = dialect.sqlToQuery(query);
@@ -95,6 +163,7 @@ beforeEach(() => {
   mocks.lockSelectedOrgAuthority.mockReset();
   mocks.writeSessionAudit.mockReset().mockResolvedValue(undefined);
   mocks.queries.length = 0;
+  mocks.selectQueries.length = 0;
   mocks.executeResults.length = 0;
   mocks.selectResults.length = 0;
 });
@@ -187,16 +256,27 @@ describe('Discord stream transaction batching', () => {
     expect(mocks.writeSessionAudit).not.toHaveBeenCalled();
   });
 
-  it('issues a ticket with one snapshot-anchored insert, delete, and update', async () => {
-    mocks.selectResults.push([{ runId: RUN_ID }]);
+  it('issues a ticket with one combined lookup and lock followed by one CTE', async () => {
+    mocks.executeResults.push({
+      rows: [{ runId: RUN_ID, payerId: SUBJECT, payerOrg: null }],
+      rowCount: 1,
+    });
     mocks.executeResults.push({ rows: [{ issued: true, superseded: 2 }], rowCount: 1 });
 
     const issued = await issueDiscordStreamTicket(tx, ENVIRONMENT, REF, HASH, GRANT_ID, null);
 
     expect(issued).toBe(true);
+    expect(mocks.lockBotRuntime).not.toHaveBeenCalled();
     expect(mocks.lockSelectedOrgAuthority).not.toHaveBeenCalled();
-    expect(mocks.queries).toHaveLength(1);
-    const text = normalized(mocks.queries[0]!.sql);
+    expect(mocks.selectQueries).toHaveLength(0);
+    expect(mocks.queries).toHaveLength(2);
+    const targetText = normalized(mocks.queries[0]!.sql);
+    expect(targetText).toMatch(/with target as \( select run_id, payer_id, payer_org/);
+    expect(targetText).toMatch(/from .*discord_run_streams"? where reference =/);
+    expect(targetText).toMatch(/pg_advisory_xact_lock\(/);
+    expect(targetText).toMatch(/hashtextextended\('bot_runtime:' \|\|/);
+    expect(mocks.queries[0]!.params).toEqual(expect.arrayContaining([REF, ENVIRONMENT]));
+    const text = normalized(mocks.queries[1]!.sql);
     expect((text.match(/clock_timestamp\(\)/g) ?? []).length).toBe(1);
     expect(text).toMatch(/with timing as \( select clock_timestamp\(\) as at \)/);
     expect(text).toMatch(/insert into .*discord_run_stream_tickets/);
@@ -220,14 +300,30 @@ describe('Discord stream transaction batching', () => {
     );
   });
 
-  it('does not delete or supersede tickets when issuance is refused', async () => {
-    mocks.selectResults.push([{ runId: RUN_ID }]);
-    mocks.executeResults.push({ rows: [{ issued: false, superseded: 0 }], rowCount: 1 });
+  it('rejects a payer mismatch before running the ticket issuance CTE', async () => {
+    mocks.executeResults.push({
+      rows: [{ runId: RUN_ID, payerId: 'other-account', payerOrg: null }],
+      rowCount: 1,
+    });
 
     const issued = await issueDiscordStreamTicket(tx, ENVIRONMENT, REF, HASH, GRANT_ID, null);
 
     expect(issued).toBe(false);
     expect(mocks.queries).toHaveLength(1);
+    expect(mocks.writeSessionAudit).not.toHaveBeenCalled();
+  });
+
+  it('does not delete or supersede tickets when issuance is refused', async () => {
+    mocks.executeResults.push({
+      rows: [{ runId: RUN_ID, payerId: SUBJECT, payerOrg: null }],
+      rowCount: 1,
+    });
+    mocks.executeResults.push({ rows: [{ issued: false, superseded: 0 }], rowCount: 1 });
+
+    const issued = await issueDiscordStreamTicket(tx, ENVIRONMENT, REF, HASH, GRANT_ID, null);
+
+    expect(issued).toBe(false);
+    expect(mocks.queries).toHaveLength(2);
     expect(mocks.writeSessionAudit).not.toHaveBeenCalled();
   });
 
@@ -277,8 +373,8 @@ describe('Discord stream transaction batching', () => {
     expect(mocks.writeSessionAudit).not.toHaveBeenCalled();
   });
 
-  it('reads a stream link through liveRun without repeating the authority fence', async () => {
-    mocks.selectResults.push([{ runId: RUN_ID }]);
+  it('reads a referenced stream link in one query joining the live lease and grant', async () => {
+    mocks.selectResults.push([LEASE_ROW]);
 
     const link = await readDiscordStreamLink(tx, ENVIRONMENT, { reference: REF }, null);
 
@@ -289,7 +385,43 @@ describe('Discord stream transaction batching', () => {
       purpose: 'discord-bot',
       target: LIVE.target,
     });
-    expect(mocks.liveBotRuntimeLease).toHaveBeenCalledWith(tx, ENVIRONMENT, RUN_ID, null);
-    expect(mocks.lockSelectedOrgAuthority).not.toHaveBeenCalled();
+    expect(mocks.liveBotRuntimeLease).not.toHaveBeenCalled();
+    expect(mocks.selectQueries).toHaveLength(1);
+    const query = mocks.selectQueries[0]!;
+    expect(query.table).toBe('discord_run_streams');
+    expect(query.joins).toEqual(
+      expect.arrayContaining(['lease_row', 'pepper_row', 'grant_row', 'work_sources', 'accounts'])
+    );
+    expect(query.lock).toBe('share');
+    expect(query.lockTables).toEqual(
+      expect.arrayContaining(['lease_row', 'pepper_row', 'grant_row'])
+    );
+    expect(query.lockTables.every(table => !table.includes('.'))).toBe(true);
+    expect(query.keys).toEqual(
+      expect.arrayContaining(['runId', 'grantId', 'scope', 'pepperGeneration'])
+    );
+    expect(query.params).toContain(REF);
+    expect(normalized(query.sql)).toContain('discord_run_streams');
+  });
+
+  it('reads a ticket stream link in one query matching the live ticket and lease', async () => {
+    mocks.selectResults.push([{ ...LEASE_ROW, runId: RUN_ID }]);
+
+    const link = await readDiscordStreamLink(tx, ENVIRONMENT, { hash: HASH, runId: RUN_ID }, null);
+
+    expect(link).toMatchObject({ grantId: GRANT_ID, subject: SUBJECT });
+    expect(mocks.liveBotRuntimeLease).not.toHaveBeenCalled();
+    expect(mocks.selectQueries).toHaveLength(1);
+    const query = mocks.selectQueries[0]!;
+    expect(query.table).toBe('discord_run_stream_tickets');
+    expect(query.joins).toEqual(
+      expect.arrayContaining(['lease_row', 'pepper_row', 'grant_row', 'work_sources'])
+    );
+    expect(query.lockTables.every(table => !table.includes('.'))).toBe(true);
+    expect(query.lock).toBe('share');
+    const text = normalized(query.sql);
+    expect(text).toMatch(/consumed_at"? is null/);
+    expect(text).toMatch(/superseded_at"? is null/);
+    expect(text).toMatch(/expires_at"? > clock_timestamp\(\)/);
   });
 });

@@ -1,5 +1,5 @@
 import { BOT_LAUNCH_PURPOSES, utsScopeEntry } from '@kilocode/uts-contracts';
-import { and, eq, gt, isNull, notExists, or, sql } from 'drizzle-orm';
+import { and, eq, gt, isNull, notExists, or, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { UtsDb } from '../db/client';
 import {
@@ -21,6 +21,43 @@ import {
 } from '../subjects/selected-sso';
 
 const grants = alias(workflowGrants, 'grant_row');
+const leaseRows = alias(leases, 'lease_row');
+const pepperRows = alias(peppers, 'pepper_row');
+
+export const botRuntimeLeaseTable = leaseRows;
+export const botRuntimePepperTable = pepperRows;
+export const botRuntimeGrantTable = grants;
+
+type BotRuntimeSourceRow = {
+  subject: string;
+  organizationId: string | null;
+  purpose: string;
+  target: string;
+  ssoConnectionId: string | null;
+  ssoOrganizationId: string | null;
+};
+
+type BotRuntimeLeaseRow = BotRuntimeSourceRow & {
+  grantId: string;
+  scope: string;
+  issuedAt: string;
+  deadline: string;
+  pepperGeneration: number;
+};
+
+export const botRuntimeLeaseColumns = {
+  subject: grants.accountId,
+  organizationId: grants.orgId,
+  purpose: grants.purpose,
+  target: workSources.target,
+  ssoConnectionId: workSources.ssoConnectionId,
+  ssoOrganizationId: workSources.ssoOrganizationId,
+  grantId: leaseRows.workGrantId,
+  scope: leaseRows.launchScope,
+  issuedAt: leaseRows.launchIssuedAt,
+  deadline: leaseRows.deadline,
+  pepperGeneration: pepperRows.generation,
+};
 
 export async function lockBotRuntime(tx: UtsDb, environment: string, id: string) {
   await tx.execute(
@@ -35,6 +72,102 @@ export async function lockRuntimePepper(tx: UtsDb, environment: string) {
     .where(eq(peppers.environment, environment))
     .for('share');
   return pepper?.generation ?? null;
+}
+
+async function authorizeBotRuntimeSource(
+  tx: UtsDb,
+  authority: OrgAuthorityAnswer | null,
+  launchScope: string,
+  source: BotRuntimeSourceRow
+) {
+  const binding = Object.entries(BOT_LAUNCH_PURPOSES).find(([scope]) => scope === launchScope);
+  if (binding === undefined) return null;
+  const [, purpose] = binding;
+  if (source.purpose !== purpose) return null;
+  authorityForBoundRow(source.organizationId, authority);
+  // This read feeds minting (lease registration and live-lease token issue), so take the shared
+  // subject lock and refuse a prepared hold before the version check: the grant-row `FOR SHARE`
+  // alone does not block a writer that only inserts a hold or a subject operation. Both table
+  // probes run in one statement on the fresh snapshot after the lock.
+  const authorityVersion =
+    source.organizationId === null || authority === null || authority.kind === 'unavailable'
+      ? undefined
+      : authority.authorityVersion;
+  if (await membershipAuthorityFenced(tx, source.subject, authorityVersion)) return null;
+  if (
+    source.organizationId !== null &&
+    (!orgAuthorityIsMember(authority) ||
+      !selectedOrgAuthorityIsCurrent(authority, {
+        connection: source.ssoConnectionId,
+        organization: source.ssoOrganizationId,
+      }))
+  )
+    return null;
+  const requirement = utsScopeEntry(launchScope)?.subjects;
+  const role = orgAuthorityRole(authority);
+  if (
+    source.organizationId !== null &&
+    requirement?.kind === 'org_member' &&
+    requirement.roles !== 'any' &&
+    (role === null || !requirement.roles.some(allowed => allowed === role))
+  )
+    return null;
+  return {
+    subject: source.subject,
+    organizationId: source.organizationId,
+    purpose,
+    target: source.target,
+  };
+}
+
+export function botRuntimeLeasePredicates(tx: UtsDb, environment: string, purpose?: string): SQL[] {
+  const cutoff = sql`least(${grants.createdAt}, ${leaseRows.launchIssuedAt})`;
+  return [
+    eq(leaseRows.environment, environment),
+    isNull(leaseRows.revokedAt),
+    gt(leaseRows.deadline, sql`clock_timestamp()`),
+    isNull(leaseRows.automationSource),
+    notExists(tx.select().from(revokedKeys).where(eq(revokedKeys.kid, leaseRows.launchKid))),
+    eq(grants.requestingWorkload, 'web'),
+    eq(grants.status, 'active'),
+    ...(purpose === undefined ? [] : [eq(grants.purpose, purpose)]),
+    sql`${leaseRows.launchScope} = any(${grants.allowedScopes})`,
+    eq(workSources.environment, environment),
+    eq(workSources.kind, 'installation'),
+    eq(workSources.principal, 'session'),
+    isNull(workSources.parentGrantId),
+    eq(accounts.status, 'active'),
+    sql`(${accounts.revokedBefore} is null or ${accounts.revokedBefore} < ${cutoff})`,
+    notExists(
+      tx
+        .select()
+        .from(revocations)
+        .where(
+          and(
+            eq(revocations.kind, 'subject'),
+            eq(revocations.subjectId, accounts.id),
+            sql`${revocations.revokedBefore} >= ${cutoff}`
+          )
+        )
+    ),
+  ];
+}
+
+export async function verifyBotRuntimeLease(
+  tx: UtsDb,
+  authority: OrgAuthorityAnswer | null,
+  row: BotRuntimeLeaseRow,
+  purpose?: string
+) {
+  const source = await authorizeBotRuntimeSource(tx, authority, row.scope, row);
+  if (source === null) return null;
+  if (purpose !== undefined && source.purpose !== purpose) return null;
+  return {
+    ...source,
+    grantId: row.grantId,
+    deadline: row.deadline,
+    pepperGeneration: row.pepperGeneration,
+  };
 }
 
 export async function botRuntimeSource(
@@ -96,86 +229,31 @@ export async function botRuntimeSource(
     )
     .for('share', { of: grants });
   if (source === undefined) return null;
-  authorityForBoundRow(source.organizationId, authority);
-  // This read feeds minting (lease registration and live-lease token issue), so take the shared
-  // subject lock and refuse a prepared hold before the version check: the grant-row `FOR SHARE`
-  // alone does not block a writer that only inserts a hold or a subject operation. Both table
-  // probes run in one statement on the fresh snapshot after the lock.
-  const authorityVersion =
-    source.organizationId === null || authority === null || authority.kind === 'unavailable'
-      ? undefined
-      : authority.authorityVersion;
-  if (await membershipAuthorityFenced(tx, source.subject, authorityVersion)) return null;
-  if (
-    source.organizationId !== null &&
-    (!orgAuthorityIsMember(authority) ||
-      !selectedOrgAuthorityIsCurrent(authority, {
-        connection: source.ssoConnectionId,
-        organization: source.ssoOrganizationId,
-      }))
-  )
-    return null;
-  const requirement = utsScopeEntry(launchScope)?.subjects;
-  const role = orgAuthorityRole(authority);
-  if (
-    source.organizationId !== null &&
-    requirement?.kind === 'org_member' &&
-    requirement.roles !== 'any' &&
-    (role === null || !requirement.roles.some(allowed => allowed === role))
-  )
-    return null;
-  return {
-    subject: source.subject,
-    organizationId: source.organizationId,
-    purpose,
-    target: source.target,
-  };
+  return authorizeBotRuntimeSource(tx, authority, launchScope, source);
 }
 
 export async function liveBotRuntimeLease(
   tx: UtsDb,
   environment: string,
   id: string,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  purpose?: string
 ) {
-  const [lease] = await tx
-    .select({
-      grantId: leases.workGrantId,
-      scope: leases.launchScope,
-      issuedAt: leases.launchIssuedAt,
-      deadline: leases.deadline,
-      pepperGeneration: peppers.generation,
-    })
-    .from(leases)
+  const [row] = await tx
+    .select(botRuntimeLeaseColumns)
+    .from(leaseRows)
     .innerJoin(
-      peppers,
-      and(eq(peppers.environment, environment), eq(peppers.generation, leases.pepperGeneration))
-    )
-    .where(
+      pepperRows,
       and(
-        eq(leases.id, id),
-        eq(leases.environment, environment),
-        isNull(leases.revokedAt),
-        gt(leases.deadline, sql`clock_timestamp()`),
-        isNull(leases.automationSource),
-        notExists(tx.select().from(revokedKeys).where(eq(revokedKeys.kid, leases.launchKid)))
+        eq(pepperRows.environment, environment),
+        eq(pepperRows.generation, leaseRows.pepperGeneration)
       )
     )
-    .for('share');
-  if (lease === undefined) return null;
-  const source = await botRuntimeSource(
-    tx,
-    environment,
-    lease.grantId,
-    lease.scope,
-    authority,
-    lease.issuedAt
-  );
-  if (source === null) return null;
-  return {
-    ...source,
-    grantId: lease.grantId,
-    deadline: lease.deadline,
-    pepperGeneration: lease.pepperGeneration,
-  };
+    .innerJoin(grants, eq(grants.id, leaseRows.workGrantId))
+    .innerJoin(workSources, eq(workSources.grantId, grants.id))
+    .innerJoin(accounts, eq(accounts.id, grants.accountId))
+    .where(and(eq(leaseRows.id, id), ...botRuntimeLeasePredicates(tx, environment, purpose)))
+    .for('share', { of: [leaseRows, pepperRows, grants] });
+  if (row === undefined) return null;
+  return verifyBotRuntimeLease(tx, authority, row, purpose);
 }

@@ -22,8 +22,13 @@ import {
 import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import { PROVIDER_DESCRIPTORS } from './shared/sandbox-provider.js';
 import { getDefaultSandboxDestination, isOrgInList } from './sandbox-id.js';
-import { containersBillingIdentity } from './container-usage-context.js';
+import {
+  CODE_REVIEW_CONTAINERS_BILLING_SERVICE,
+  containersBillingIdentity,
+} from './container-usage-context.js';
 import type { Env } from './types.js';
+
+export { CODE_REVIEW_CONTAINERS_BILLING_SERVICE };
 
 export { isSandboxAllocationAvailable } from '@kilocode/worker-utils/sandbox-allocation';
 
@@ -74,10 +79,6 @@ export type SandboxAllocationCapability = 'review' | 'remediation';
 
 export const KILO_HOSTED_REVIEW_ALLOCATION_MESSAGE =
   'Kilo-hosted container sizes are not available for code reviews. Choose Kilo default or a BYOC allocation.';
-
-/** The dedicated review container service whose policy decides its Kilo compute charge. */
-export const CODE_REVIEW_CONTAINERS_BILLING_SERVICE =
-  'cloud-agent-next-sandbox-containers-code-review';
 
 /** Uncharged default runs do not grant access to selectable sizes or the managed API. */
 export function billingAllowsManagedSelection(admission: BillingPolicyAdmission): boolean {

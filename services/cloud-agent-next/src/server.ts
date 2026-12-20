@@ -137,16 +137,16 @@ import {
   type WidgetApproval,
 } from './widget-approval-key.js';
 import { z } from 'zod';
-import { containersBillingIdentity } from './container-usage-context.js';
+import {
+  CODE_REVIEW_CONTAINERS_BILLING_SERVICE,
+  containersBillingIdentity,
+} from './container-usage-context.js';
 import {
   CLOUDFLARE_CONTAINERS_INSTANCES,
   getSandboxAllocationProvider,
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
-import {
-  CODE_REVIEW_CONTAINERS_BILLING_SERVICE,
-  isReviewByocAllocationAvailable,
-} from './sandbox-selection.js';
+import { isReviewByocAllocationAvailable } from './sandbox-selection.js';
 import { isAllowedStreamWebSocketOrigin, isAllowedWebSocketOrigin } from './ws-origin.js';
 import { registerV1Routes } from './v1/routes.js';
 const app = new Hono<HonoContext>();

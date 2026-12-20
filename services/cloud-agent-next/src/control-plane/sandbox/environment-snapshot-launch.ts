@@ -8,7 +8,7 @@ import {
   sameEnvironmentScope,
   type SessionEnvironmentReference,
 } from '../../environment-build/reference.js';
-import type { BuildState } from '../../environment-build/sqlite-schema.js';
+import { isTerminal } from '../../environment-build/store.js';
 import type {
   SnapshotProvider,
   SnapshotRestoreRequest,
@@ -214,15 +214,8 @@ function buildIdOf(resolution: SnapshotResolution): string | null {
   return resolution.build?.buildId ?? null;
 }
 
-const TERMINAL_BUILD_STATES: ReadonlySet<BuildState> = new Set([
-  'succeeded',
-  'failed',
-  'canceled',
-  'obsolete',
-]);
-
 function buildIsActive(resolution: SnapshotResolution): boolean {
-  return resolution.build != null && !TERMINAL_BUILD_STATES.has(resolution.build.state);
+  return resolution.build != null && !isTerminal(resolution.build.state);
 }
 
 function blockedEnvironment(

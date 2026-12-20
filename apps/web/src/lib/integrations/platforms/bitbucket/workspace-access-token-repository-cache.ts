@@ -11,7 +11,11 @@ import {
   getUnexpectedBitbucketWorkspaceAccessTokenScopes,
   hasRequiredBitbucketWorkspaceAccessTokenScopes,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
-import { platform_access_token_credentials, platform_integrations } from '@kilocode/db/schema';
+import {
+  organization_memberships,
+  platform_access_token_credentials,
+  platform_integrations,
+} from '@kilocode/db/schema';
 import {
   fenceInstallationWorkGrants,
   removedWorkGrantRepositories,
@@ -40,19 +44,13 @@ import {
   requireBitbucketWorkspaceAccessTokenOrganizationManager,
   type BitbucketOrganizationManagerAuthority,
 } from './workspace-access-token-organization-authorization';
+import {
+  belongsToBitbucketWorkspace as belongsToWorkspace,
+  parseCachedBitbucketRepositories,
+} from './workspace-access-token-repository-cache-parse';
 
 const WorkspaceSlugSchema = z.string().regex(/^[a-z0-9][a-z0-9_.-]*$/);
 const InvalidationReasonSchema = z.enum(BITBUCKET_WORKSPACE_ACCESS_TOKEN_INVALIDATION_REASONS);
-
-const CachedRepositorySchema = z
-  .object({
-    id: z.uuid(),
-    name: z.string().min(1),
-    full_name: z.string().min(3),
-    private: z.boolean(),
-    default_branch: z.string().min(1).optional(),
-  })
-  .strict();
 
 export const BitbucketWorkspaceAccessTokenRepositoryListResultSchema = z.discriminatedUnion(
   'status',
@@ -74,11 +72,6 @@ export const BitbucketWorkspaceAccessTokenRepositoryListResultSchema = z.discrim
 
 export type BitbucketWorkspaceAccessTokenRepositoryListResult = z.infer<
   typeof BitbucketWorkspaceAccessTokenRepositoryListResultSchema
->;
-
-type AvailableRepositoryCache = Extract<
-  BitbucketWorkspaceAccessTokenRepositoryListResult,
-  { status: 'available' }
 >;
 
 type ReadCachedRepositoriesInput = {
@@ -126,7 +119,24 @@ function canonicalizeUuid(value: string): string | null {
   return value.trim() === value && z.uuid().safeParse(canonical).success ? canonical : null;
 }
 
-async function loadIntegration(organizationId: string, connection: DrizzleConnection) {
+async function loadIntegration(
+  organizationId: string,
+  connection: DrizzleConnection,
+  memberUserId?: string
+) {
+  const member = memberUserId
+    ? exists(
+        connection
+          .select({ id: organization_memberships.id })
+          .from(organization_memberships)
+          .where(
+            and(
+              eq(organization_memberships.organization_id, organizationId),
+              eq(organization_memberships.kilo_user_id, memberUserId)
+            )
+          )
+      )
+    : sql<boolean>`false`;
   const [row] = await connection
     .select({
       integrationId: platform_integrations.id,
@@ -139,6 +149,8 @@ async function loadIntegration(organizationId: string, connection: DrizzleConnec
       repositoriesSyncedAt: platform_integrations.repositories_synced_at,
       authInvalidAt: platform_integrations.auth_invalid_at,
       authInvalidReason: platform_integrations.auth_invalid_reason,
+      createdByUserId: platform_integrations.created_by_user_id,
+      member,
       credential: platform_access_token_credentials,
     })
     .from(platform_integrations)
@@ -163,11 +175,6 @@ async function loadIntegration(organizationId: string, connection: DrizzleConnec
 
 type LoadedIntegration = NonNullable<Awaited<ReturnType<typeof loadIntegration>>>;
 
-function belongsToWorkspace(fullName: string, workspaceSlug: string): boolean {
-  const segments = fullName.split('/');
-  return segments.length === 2 && segments[0] === workspaceSlug && segments[1].length > 0;
-}
-
 function repositoriesHaveUniqueIdentity(
   repositories: Array<{ id: string; fullName: string }>
 ): boolean {
@@ -177,47 +184,16 @@ function repositoriesHaveUniqueIdentity(
   );
 }
 
-function parseCachedRepositories(
-  repositoriesValue: unknown,
-  repositoriesSyncedAt: string | null,
-  workspace: WorkspaceIdentity
-): AvailableRepositoryCache | null {
-  if (repositoriesValue === null || repositoriesSyncedAt === null) return null;
-  const repositories = z
-    .array(CachedRepositorySchema)
-    .max(BITBUCKET_MAX_REPOSITORY_ITEMS)
-    .safeParse(repositoriesValue);
-  if (!repositories.success) return null;
-
-  const projected = repositories.data.map(repository => ({
-    id: repository.id,
-    workspaceUuid: workspace.uuid,
-    name: repository.name,
-    fullName: repository.full_name,
-    private: repository.private,
-    defaultBranch: repository.default_branch,
-  }));
-  if (
-    projected.some(repository => !belongsToWorkspace(repository.fullName, workspace.slug)) ||
-    !repositoriesHaveUniqueIdentity(projected)
-  ) {
-    return null;
-  }
-
-  return {
-    status: 'available',
-    repositories: projected,
-    syncedAt: new Date(repositoriesSyncedAt).toISOString(),
-  };
-}
-
 function toIsoTimestamp(value: string | null): string | null {
   if (value === null) return null;
   const parsed = new Date(value);
   return Number.isFinite(parsed.getTime()) ? parsed.toISOString() : null;
 }
 
-function parseIntegration(row: LoadedIntegration) {
+function parseIntegration(
+  row: LoadedIntegration,
+  options: { includeRepositoryCache?: boolean } = {}
+) {
   const disconnecting = hasBitbucketWorkspaceDisconnectingMetadata(row.metadata);
   const metadata = BitbucketWorkspaceAccessTokenMetadataSchema.safeParse(row.metadata);
   const workspaceUuid = z.uuid().safeParse(row.workspaceUuid);
@@ -230,9 +206,10 @@ function parseIntegration(row: LoadedIntegration) {
     metadata.success && workspaceIdentity
       ? { ...workspaceIdentity, displayName: metadata.data.displayName }
       : null;
-  const cache = workspace
-    ? parseCachedRepositories(row.repositories, row.repositoriesSyncedAt, workspace)
-    : null;
+  const cache =
+    workspace && options.includeRepositoryCache !== false
+      ? parseCachedBitbucketRepositories(row.repositories, row.repositoriesSyncedAt, workspace)
+      : null;
   const parsedCredential = BitbucketWorkspaceAccessTokenCredentialRowSchema.safeParse(
     row.credential
   );
@@ -267,6 +244,7 @@ function parseIntegration(row: LoadedIntegration) {
     workspaceIdentity,
     workspace,
     cache,
+    parsedMetadata: metadata.success ? metadata.data : null,
     credential,
     credentialProfile,
     state: usable ? ('usable' as const) : ('reconnect_required' as const),
@@ -371,6 +349,101 @@ export async function readCachedBitbucketWorkspaceAccessTokenRepositories({
     return { status: 'reconnect_required' };
   }
   return integration.cache ?? { status: 'temporarily_unavailable' };
+}
+
+export type BitbucketWorkspaceGrantSnapshotRow = {
+  metadata: unknown;
+  parsedMetadata: {
+    workflowGrantId?: string;
+    workflowGrantSubjectId?: string | null;
+  } | null;
+  createdByUserId: string | null;
+  member: boolean;
+  integrationEligible: boolean;
+};
+
+export type BitbucketWorkspaceAuthorizationSnapshot =
+  | {
+      status: 'not_connected';
+      integrationId: null;
+      workspace: null;
+      repositories: null;
+      grantRow: null;
+    }
+  | {
+      status: 'reconnect_required';
+      integrationId: string;
+      workspace: WorkspaceIdentity | null;
+      repositories: null;
+      grantRow: BitbucketWorkspaceGrantSnapshotRow;
+    }
+  | {
+      status: 'connected';
+      integrationId: string;
+      workspace: WorkspaceIdentity;
+      repositories: BitbucketWorkspaceAccessTokenRepositoryListResult | null;
+      grantRow: BitbucketWorkspaceGrantSnapshotRow;
+    };
+
+function notConnectedSnapshot(): BitbucketWorkspaceAuthorizationSnapshot {
+  return {
+    status: 'not_connected',
+    integrationId: null,
+    workspace: null,
+    repositories: null,
+    grantRow: null,
+  };
+}
+
+export async function loadBitbucketWorkspaceAuthorizationSnapshot(input: {
+  organizationId: string;
+  userId: string;
+  expectedWorkspaceSlug?: string;
+}): Promise<BitbucketWorkspaceAuthorizationSnapshot> {
+  const canonicalOrganizationId = canonicalizeUuid(input.organizationId);
+  if (!canonicalOrganizationId) return notConnectedSnapshot();
+
+  const row = await loadIntegration(canonicalOrganizationId, db, input.userId);
+  if (!row) return notConnectedSnapshot();
+
+  const expectedSlug = input.expectedWorkspaceSlug?.toLowerCase();
+  const includeRepositoryCache =
+    expectedSlug === undefined ||
+    (typeof row.workspaceSlug === 'string' && row.workspaceSlug.toLowerCase() === expectedSlug);
+  const integration = parseIntegration(row, { includeRepositoryCache });
+  const workspace = integration.workspace
+    ? { uuid: integration.workspace.uuid, slug: integration.workspace.slug }
+    : integration.workspaceIdentity;
+  const grantRow: BitbucketWorkspaceGrantSnapshotRow = {
+    metadata: integration.row.metadata,
+    parsedMetadata: integration.parsedMetadata,
+    createdByUserId: integration.row.createdByUserId,
+    member: integration.row.member === true,
+    integrationEligible:
+      integration.row.integrationStatus === INTEGRATION_STATUS.ACTIVE &&
+      integration.row.authInvalidAt === null,
+  };
+
+  if (integration.state !== 'usable' || !workspace) {
+    return {
+      status: 'reconnect_required',
+      integrationId: integration.row.integrationId,
+      workspace,
+      repositories: null,
+      grantRow,
+    };
+  }
+
+  const repositories = includeRepositoryCache
+    ? (integration.cache ?? { status: 'temporarily_unavailable' as const })
+    : null;
+  return {
+    status: 'connected',
+    integrationId: integration.row.integrationId,
+    workspace,
+    repositories,
+    grantRow,
+  };
 }
 
 export async function getBitbucketCodeReviewerReadiness(

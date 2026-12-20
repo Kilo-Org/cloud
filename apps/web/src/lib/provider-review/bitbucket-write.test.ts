@@ -46,6 +46,60 @@ jest.mock('@/lib/integrations/platforms/bitbucket/workspace-access-token-reposit
     mockGetBitbucketWorkspaceAccessTokenStatus(...args),
   readCachedBitbucketWorkspaceAccessTokenRepositories: (input: unknown) =>
     mockReadCachedRepositories(input),
+  loadBitbucketWorkspaceAuthorizationSnapshot: async (input: {
+    expectedWorkspaceSlug?: string;
+  }) => {
+    const status = await mockGetBitbucketWorkspaceAccessTokenStatus('org_1');
+    const grantRow = {
+      metadata: {
+        displayName: 'Fixture',
+        workflowGrantId: '12345678-1234-4234-9234-123456789abc',
+      },
+      parsedMetadata: {
+        displayName: 'Fixture',
+        workflowGrantId: '12345678-1234-4234-9234-123456789abc',
+      },
+      createdByUserId: 'user_1',
+      member: true,
+      integrationEligible: true,
+    };
+    if (status.status === 'not_connected') {
+      return {
+        status: 'not_connected',
+        integrationId: null,
+        workspace: null,
+        repositories: null,
+        grantRow: null,
+      };
+    }
+    const workspace = status.workspace
+      ? { uuid: status.workspace.uuid, slug: status.workspace.slug }
+      : null;
+    if (status.status !== 'connected' || !workspace) {
+      return {
+        status: 'reconnect_required',
+        integrationId: status.integrationId ?? null,
+        workspace,
+        repositories: null,
+        grantRow,
+      };
+    }
+    const expected = input.expectedWorkspaceSlug?.toLowerCase();
+    const repositories =
+      expected === undefined || expected === workspace.slug.toLowerCase()
+        ? await mockReadCachedRepositories({
+            organizationId: 'org_1',
+            expectedIntegrationId: status.integrationId,
+          })
+        : null;
+    return {
+      status: 'connected',
+      integrationId: status.integrationId,
+      workspace,
+      repositories,
+      grantRow,
+    };
+  },
 }));
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({

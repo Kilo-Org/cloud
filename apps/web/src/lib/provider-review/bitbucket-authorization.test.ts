@@ -12,14 +12,11 @@ import {
   type BitbucketReviewOwner,
 } from './bitbucket-authorization';
 
-const mockGetBitbucketWorkspaceAccessTokenStatus = jest.fn();
-const mockReadCachedRepositories = jest.fn();
+const mockLoadAuthorizationSnapshot = jest.fn();
 
 jest.mock('@/lib/integrations/platforms/bitbucket/workspace-access-token-repository-cache', () => ({
-  getBitbucketWorkspaceAccessTokenStatus: (...args: unknown[]) =>
-    mockGetBitbucketWorkspaceAccessTokenStatus(...args),
-  readCachedBitbucketWorkspaceAccessTokenRepositories: (input: unknown) =>
-    mockReadCachedRepositories(input),
+  loadBitbucketWorkspaceAuthorizationSnapshot: (input: unknown) =>
+    mockLoadAuthorizationSnapshot(input),
 }));
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
@@ -51,9 +48,13 @@ jest.mock('@/lib/integrations/platforms/git-forge-grants', () => ({
 }));
 
 let mockIntegrationRows: unknown[] = [];
+let mockDbSelectCalls = 0;
 jest.mock('@kilocode/web-shared/lib/drizzle', () => {
   const chain = {
-    select: () => chain,
+    select: () => {
+      mockDbSelectCalls += 1;
+      return chain;
+    },
     from: () => chain,
     where: () => chain,
     limit: async () => mockIntegrationRows,
@@ -84,11 +85,27 @@ const USER_OWNER: BitbucketReviewOwner = { type: 'user', userId: 'user_1' };
 
 const WORKSPACE = { uuid: '12345678-1234-1234-1234-123456789012', slug: 'acme' };
 
-function connectedStatus() {
+const WORKSPACE_GRANT_ID = '7d4a0f8e-2c3b-4f6a-9b1d-5e8c7a6b4d21';
+
+function grantedRow(overrides: Record<string, unknown> = {}) {
+  return {
+    metadata: { displayName: 'Acme', workflowGrantId: WORKSPACE_GRANT_ID },
+    parsedMetadata: { displayName: 'Acme', workflowGrantId: WORKSPACE_GRANT_ID },
+    createdByUserId: 'user_1',
+    member: true,
+    integrationEligible: true,
+    ...overrides,
+  };
+}
+
+function connectedSnapshot(overrides: Record<string, unknown> = {}) {
   return {
     status: 'connected',
     integrationId: 'intg_1',
-    workspace: { ...WORKSPACE, displayName: 'Acme' },
+    workspace: { ...WORKSPACE },
+    repositories: cacheAvailable(),
+    grantRow: grantedRow(),
+    ...overrides,
   };
 }
 
@@ -135,10 +152,9 @@ async function captureRejection(promise: Promise<unknown>): Promise<BitbucketRev
   throw new Error('Expected the call to reject.');
 }
 
-const WORKSPACE_GRANT_ID = '7d4a0f8e-2c3b-4f6a-9b1d-5e8c7a6b4d21';
-
 beforeEach(() => {
   jest.clearAllMocks();
+  mockDbSelectCalls = 0;
   mockIntegrationRows = [
     {
       metadata: { displayName: 'Acme', workflowGrantId: WORKSPACE_GRANT_ID },
@@ -148,8 +164,7 @@ beforeEach(() => {
   ];
   mockFallbackEnabled.value = true;
   mockMintGitForgeToken.mockResolvedValue({ kind: 'ok', token: 'uts-workflow-token' });
-  mockGetBitbucketWorkspaceAccessTokenStatus.mockResolvedValue(connectedStatus());
-  mockReadCachedRepositories.mockResolvedValue(cacheAvailable());
+  mockLoadAuthorizationSnapshot.mockResolvedValue(connectedSnapshot());
   fetchMock = jest.fn();
   fetchMock.mockImplementation(async () =>
     jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE })
@@ -169,7 +184,7 @@ describe('organization-only ownership', () => {
     expect(error.kind).toBe('not_found');
     expect(error.retryable).toBe(false);
     expect(error.message).toContain('organization');
-    expect(mockGetBitbucketWorkspaceAccessTokenStatus).not.toHaveBeenCalled();
+    expect(mockLoadAuthorizationSnapshot).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -177,8 +192,8 @@ describe('organization-only ownership', () => {
     const error = await captureRejection(authorizeRepository(USER_OWNER, 'acme', 'repo'));
 
     expect(error.kind).toBe('not_found');
-    expect(mockGetBitbucketWorkspaceAccessTokenStatus).not.toHaveBeenCalled();
-    expect(mockReadCachedRepositories).not.toHaveBeenCalled();
+    expect(mockLoadAuthorizationSnapshot).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 
@@ -200,15 +215,18 @@ describe('authorizeWorkspace', () => {
         fullName: 'acme/other',
       },
     ]);
-    expect(mockGetBitbucketWorkspaceAccessTokenStatus).toHaveBeenCalledWith('org_1');
-    expect(mockReadCachedRepositories).toHaveBeenCalledWith({
+    expect(mockLoadAuthorizationSnapshot).toHaveBeenCalledTimes(1);
+    expect(mockLoadAuthorizationSnapshot).toHaveBeenCalledWith({
       organizationId: 'org_1',
-      expectedIntegrationId: 'intg_1',
+      userId: 'user_1',
     });
+    expect(mockDbSelectCalls).toBe(0);
   });
 
   it('reads the repository set before releasing the token', async () => {
-    mockReadCachedRepositories.mockResolvedValue({ status: 'insufficient_permissions' });
+    mockLoadAuthorizationSnapshot.mockResolvedValue(
+      connectedSnapshot({ repositories: { status: 'insufficient_permissions' } })
+    );
 
     await expect(authorizeWorkspace(ORG_OWNER)).rejects.toMatchObject({
       kind: 'reconnect',
@@ -223,14 +241,22 @@ describe('authorizeWorkspace', () => {
     ['invalid_request', 'bad_request', false],
     ['temporarily_unavailable', 'retryable', true],
   ] as const)('maps the %s repository set state to %s', async (status, kind, retryable) => {
-    mockReadCachedRepositories.mockResolvedValue({ status });
+    mockLoadAuthorizationSnapshot.mockResolvedValue(
+      connectedSnapshot({ repositories: { status } })
+    );
 
     await expect(authorizeWorkspace(ORG_OWNER)).rejects.toMatchObject({ kind, retryable });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('maps a missing connection to non-retryable not_found', async () => {
-    mockGetBitbucketWorkspaceAccessTokenStatus.mockResolvedValue({ status: 'not_connected' });
+    mockLoadAuthorizationSnapshot.mockResolvedValue({
+      status: 'not_connected',
+      integrationId: null,
+      workspace: null,
+      repositories: null,
+      grantRow: null,
+    });
 
     await expect(authorizeWorkspace(ORG_OWNER)).rejects.toMatchObject({
       kind: 'not_found',
@@ -240,10 +266,12 @@ describe('authorizeWorkspace', () => {
   });
 
   it('maps a degraded connection to a non-retryable reconnect', async () => {
-    mockGetBitbucketWorkspaceAccessTokenStatus.mockResolvedValue({
+    mockLoadAuthorizationSnapshot.mockResolvedValue({
       status: 'reconnect_required',
+      integrationId: 'intg_1',
       workspace: null,
-      integrationId: null,
+      repositories: null,
+      grantRow: grantedRow(),
     });
 
     await expect(authorizeWorkspace(ORG_OWNER)).rejects.toMatchObject({
@@ -564,10 +592,13 @@ describe('authorizeRepository — identity resolution', () => {
       fullName: 'acme/repo',
     });
     expect(access.accessToken).toBe('at-mock-token');
-    expect(mockReadCachedRepositories).toHaveBeenCalledWith({
+    expect(mockLoadAuthorizationSnapshot).toHaveBeenCalledTimes(1);
+    expect(mockLoadAuthorizationSnapshot).toHaveBeenCalledWith({
       organizationId: 'org_1',
-      expectedIntegrationId: 'intg_1',
+      userId: 'user_1',
+      expectedWorkspaceSlug: 'acme',
     });
+    expect(mockDbSelectCalls).toBe(0);
   });
 
   it('matches the requested repository case-insensitively and returns the canonical slug', async () => {
@@ -578,7 +609,7 @@ describe('authorizeRepository — identity resolution', () => {
   });
 
   it('releases the token only after the repository identity resolves', async () => {
-    mockReadCachedRepositories.mockResolvedValue(cacheAvailable());
+    mockLoadAuthorizationSnapshot.mockResolvedValue(connectedSnapshot());
 
     await expect(authorizeRepository(ORG_OWNER, 'acme', 'missing')).rejects.toMatchObject({
       kind: 'not_found',
@@ -588,21 +619,30 @@ describe('authorizeRepository — identity resolution', () => {
   });
 
   it('refuses a repository outside the connected workspace as not_found', async () => {
+    mockLoadAuthorizationSnapshot.mockResolvedValue(connectedSnapshot({ repositories: null }));
+
     await expect(authorizeRepository(ORG_OWNER, 'other-workspace', 'repo')).rejects.toMatchObject({
       kind: 'not_found',
     });
-    expect(mockReadCachedRepositories).not.toHaveBeenCalled();
+    expect(mockLoadAuthorizationSnapshot).toHaveBeenCalledWith({
+      organizationId: 'org_1',
+      userId: 'user_1',
+      expectedWorkspaceSlug: 'other-workspace',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('refuses a repository slug carrying a path segment', async () => {
     await expect(authorizeRepository(ORG_OWNER, 'acme', 'repo/pull')).rejects.toMatchObject({
       kind: 'not_found',
     });
-    expect(mockReadCachedRepositories).not.toHaveBeenCalled();
+    expect(mockLoadAuthorizationSnapshot).not.toHaveBeenCalled();
   });
 
   it('maps an insufficient-permission repository cache to a non-retryable reconnect', async () => {
-    mockReadCachedRepositories.mockResolvedValue({ status: 'insufficient_permissions' });
+    mockLoadAuthorizationSnapshot.mockResolvedValue(
+      connectedSnapshot({ repositories: { status: 'insufficient_permissions' } })
+    );
 
     const error = await captureRejection(authorizeRepository(ORG_OWNER, 'acme', 'repo'));
 
@@ -615,12 +655,77 @@ describe('authorizeRepository — identity resolution', () => {
   });
 
   it('maps an unavailable repository cache to retryable', async () => {
-    mockReadCachedRepositories.mockResolvedValue({ status: 'temporarily_unavailable' });
+    mockLoadAuthorizationSnapshot.mockResolvedValue(
+      connectedSnapshot({ repositories: { status: 'temporarily_unavailable' } })
+    );
 
     await expect(authorizeRepository(ORG_OWNER, 'acme', 'repo')).rejects.toMatchObject({
       kind: 'retryable',
       retryable: true,
     });
+  });
+
+  it('refuses a preloaded bound grant for a caller outside the organization', async () => {
+    mockLoadAuthorizationSnapshot.mockResolvedValue(
+      connectedSnapshot({ grantRow: grantedRow({ member: false }) })
+    );
+
+    await expect(authorizeRepository(ORG_OWNER, 'acme', 'repo')).rejects.toMatchObject({
+      kind: 'reconnect',
+      retryable: false,
+    });
+    expect(mockMintGitForgeToken).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('does not log or release an unenrolled fallback before repository authorization succeeds', async () => {
+    mockLoadAuthorizationSnapshot.mockResolvedValue(
+      connectedSnapshot({
+        grantRow: grantedRow({
+          metadata: { displayName: 'Acme' },
+          parsedMetadata: { displayName: 'Acme' },
+        }),
+      })
+    );
+
+    await expect(authorizeRepository(ORG_OWNER, 'acme', 'missing')).rejects.toMatchObject({
+      kind: 'not_found',
+    });
+    expect(mockLogFallback).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('stops scanning the repository cache at the matching repository', async () => {
+    const poisonRepository = {
+      id: '11111111-2222-3333-4444-555555555555',
+      workspaceUuid: WORKSPACE.uuid,
+      name: 'other',
+      get fullName(): string {
+        throw new Error('repository list was mapped past the match');
+      },
+      private: false,
+    };
+    mockLoadAuthorizationSnapshot.mockResolvedValue(
+      connectedSnapshot({
+        repositories: {
+          status: 'available',
+          repositories: [
+            {
+              id: '87654321-4321-4321-4321-210987654321',
+              workspaceUuid: WORKSPACE.uuid,
+              name: 'repo',
+              fullName: 'acme/repo',
+              private: true,
+            },
+            poisonRepository,
+          ],
+          syncedAt: '2026-09-06T00:00:00.000Z',
+        },
+      })
+    );
+
+    const access = await authorizeRepository(ORG_OWNER, 'acme', 'repo');
+    expect(access.repository.fullName).toBe('acme/repo');
   });
 });
 
@@ -676,7 +781,7 @@ describe('credential failure classification', () => {
   });
 
   it('maps broker TRPC errors onto the review error kinds', async () => {
-    mockReadCachedRepositories.mockResolvedValue(cacheAvailable());
+    mockLoadAuthorizationSnapshot.mockResolvedValue(connectedSnapshot());
     fetchMock.mockImplementation(async () => {
       throw new TRPCError({ code: 'SERVICE_UNAVAILABLE' });
     });

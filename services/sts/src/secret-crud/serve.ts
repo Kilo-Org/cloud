@@ -36,6 +36,7 @@ import {
   type SecretCrudPath,
   type SecretCrudRefusalReason,
   type SecretCrudResult,
+  type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import { plainRpcResult } from '@kilocode/uts-contracts';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
@@ -155,7 +156,7 @@ export type SecretCrudDeps = {
   axiomAuditDataset?: string | null;
   axiomRelayScript?: string | null;
   /** This STS deployment's environment, for the audit-stream watermark's producer source. */
-  stsEnvironment: string;
+  stsEnvironment: StsEnvironment;
   /** Opt-in from the HTTP header: include `rejectedBySub` in list/reject views. Absent keeps legacy views. */
   includeRejectedBy?: boolean;
   now?: () => number;

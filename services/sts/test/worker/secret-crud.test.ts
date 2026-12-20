@@ -74,7 +74,11 @@ import {
   sha256Hex,
   valueReferencesSecret,
 } from '../../src/secret-crud/gates';
-import { bundleDeliveredEvent } from '../../src/audit/events';
+import {
+  BUNDLE_DELIVERED_EVENT_TYPE,
+  bundleDeliveredEvent,
+  stsSource,
+} from '../../src/audit/events';
 import { projectBundleDeliveredKeys } from '../../src/audit/log';
 import {
   AUDIT_TABLE_SPECS,
@@ -950,9 +954,26 @@ describe('axiom delete gate', () => {
   });
 
   it('parameterizes dataset and relay script by deployment and matches array elements exactly', () => {
+    const delivered = bundleDeliveredEvent({
+      environment: 'production',
+      workload: 'fly-app',
+      etag: 'etag-1',
+      stale: false,
+      secrets: [],
+      missing: [],
+      run: null,
+    });
+    expect(delivered.source).toBe(stsSource('production'));
+    expect(delivered.type).toBe(BUNDLE_DELIVERED_EVENT_TYPE);
+
     const prod = deleteGateApl('/shared', 'SHARED_KEY', 'production');
     expect(prod).toContain(`['kilo-audit']`);
-    expect(prod).toContain(`source == 'kilo:sts:production'`);
+    expect(prod).toContain(`source == '${delivered.source}'`);
+    expect(prod).toContain(`type == '${delivered.type}'`);
+    expect(watermarkApl('production')).toContain(`source == '${delivered.source}'`);
+    expect(watermarkApl('production')).toContain(`type == '${delivered.type}'`);
+    expect(axiomMaxSeqApl('production')).toContain(`source == '${delivered.source}'`);
+    expect(axiomMaxSeqApl('production')).toContain(`type == '${delivered.type}'`);
     expect(prod).toContain('mv-expand named');
     expect(prod).toContain(`tostring(named) startswith 'SHARED_KEY:'`);
     expect(prod).toContain(`tostring(named) == 'ref:/shared/SHARED_KEY'`);

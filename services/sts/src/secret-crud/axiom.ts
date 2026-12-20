@@ -1,5 +1,7 @@
+import type { StsEnvironment } from '@kilocode/sts-contracts';
 import { fetchWithTimeout, readBoundedBody } from '@kilocode/worker-utils';
 import { z } from 'zod';
+import { BUNDLE_DELIVERED_EVENT_TYPE, stsSource } from '../audit/events';
 
 /**
  * The delete gate's Axiom half (Step 14, S5): server-side APL over the `kilo-audit` dataset
@@ -45,13 +47,13 @@ export const DELETE_EVIDENCE_WINDOW_HOURS = 744;
 const FRESH_WATERMARK_MS = 15 * 60 * 1000;
 
 /** Each STS deployment's own audit dataset, unless an explicit override names another. */
-export function auditDataset(stsEnvironment: string, override?: string | null): string {
+export function auditDataset(stsEnvironment: StsEnvironment, override?: string | null): string {
   if (override !== undefined && override !== null && override !== '') return override;
   return stsEnvironment === 'production' ? 'kilo-audit' : `kilo-audit-${stsEnvironment}`;
 }
 
 /** Each environment's audit-relay Worker script name, unless explicitly overridden. */
-export function relayScriptName(stsEnvironment: string, override?: string | null): string {
+export function relayScriptName(stsEnvironment: StsEnvironment, override?: string | null): string {
   if (override !== undefined && override !== null && override !== '') return override;
   return stsEnvironment === 'production' ? 'audit-relay' : `audit-relay-${stsEnvironment}`;
 }
@@ -59,15 +61,15 @@ export function relayScriptName(stsEnvironment: string, override?: string | null
 export function deleteGateApl(
   folder: string,
   key: string,
-  stsEnvironment: string,
+  stsEnvironment: StsEnvironment,
   datasetOverride?: string | null,
   ownerWorkload?: string
 ): string {
   const head = [
     `['${auditDataset(stsEnvironment, datasetOverride)}']`,
     `| where _time > ago(${DELETE_EVIDENCE_WINDOW_HOURS}h)`,
-    `| where source == 'kilo:sts:${stsEnvironment}'`,
-    `| where type == 'ai.kilo.sts.bundle.delivered'`,
+    `| where source == '${stsSource(stsEnvironment)}'`,
+    `| where type == '${BUNDLE_DELIVERED_EVENT_TYPE}'`,
   ];
   if (folder !== '/shared' && ownerWorkload !== undefined && ownerWorkload.length > 0) {
     // An own-folder secret can only ever be delivered to its one owning workload. Entries
@@ -102,7 +104,10 @@ export function deleteGateApl(
  * 3 h (2 h sweep freshness + 1 h hourly sweep interval, so any invalidated sweep expires
  * before the failure signal clears).
  */
-export function relaySignalsApl(stsEnvironment: string, scriptOverride?: string | null): string {
+export function relaySignalsApl(
+  stsEnvironment: StsEnvironment,
+  scriptOverride?: string | null
+): string {
   return [
     `['cloudflare-logpush']`,
     `| where _time > ago(${DELETE_EVIDENCE_WINDOW_HOURS}h)`,
@@ -124,7 +129,7 @@ export function relaySignalsApl(stsEnvironment: string, scriptOverride?: string 
  * key is null), so a sweep that could not read custody never reads as clean.
  */
 export function relaySweepApl(
-  stsEnvironment: string,
+  stsEnvironment: StsEnvironment,
   scriptOverride?: string | null,
   nowMs = Date.now()
 ): string {
@@ -152,20 +157,26 @@ export function relaySweepApl(
  * stamp yet) whose last deliveries predate the window still proves coverage from its
  * full-retention max(seq); the caller queries it over the full dataset window.
  */
-export function axiomMaxSeqApl(stsEnvironment: string, datasetOverride?: string | null): string {
+export function axiomMaxSeqApl(
+  stsEnvironment: StsEnvironment,
+  datasetOverride?: string | null
+): string {
   return [
     `['${auditDataset(stsEnvironment, datasetOverride)}']`,
-    `| where source == 'kilo:sts:${stsEnvironment}'`,
-    `| where type == 'ai.kilo.sts.bundle.delivered'`,
+    `| where source == '${stsSource(stsEnvironment)}'`,
+    `| where type == '${BUNDLE_DELIVERED_EVENT_TYPE}'`,
     `| summarize axiom_max_seq = max(toint(column_ifexists('seq', 0))) by workload = tostring(column_ifexists('data.attributes.workload', ''))`,
   ].join(' ');
 }
 
-export function watermarkApl(stsEnvironment: string, datasetOverride?: string | null): string {
+export function watermarkApl(
+  stsEnvironment: StsEnvironment,
+  datasetOverride?: string | null
+): string {
   return [
     `['${auditDataset(stsEnvironment, datasetOverride)}']`,
-    `| where source == 'kilo:sts:${stsEnvironment}'`,
-    `| where type == 'ai.kilo.sts.bundle.delivered'`,
+    `| where source == '${stsSource(stsEnvironment)}'`,
+    `| where type == '${BUNDLE_DELIVERED_EVENT_TYPE}'`,
     `| summarize latest = max(_time)`,
   ].join(' ');
 }
@@ -265,7 +276,7 @@ export async function checkAxiomZeroReads(params: {
   token: string | null;
   folder: string;
   key: string;
-  stsEnvironment: string;
+  stsEnvironment: StsEnvironment;
   /** Explicit dataset/script overrides (local/test deployments); derived when absent. */
   auditDataset?: string | null;
   relayScript?: string | null;

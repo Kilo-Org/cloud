@@ -2,18 +2,18 @@ import 'server-only';
 
 import {
   organization_group_memberships,
+  organization_group_policy_settings,
   organization_groups,
   organization_memberships,
+  organizations,
   type Organization,
 } from '@kilocode/db/schema';
 import { type OrganizationGroupPolicies } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies';
 import {
   parseGroupPolicies,
   canonicalSettingsFrom,
-  readOrganizationGroupPolicySettingsRow,
 } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies.server';
-import { readLiveOrganization } from '@kilocode/web-shared/lib/organizations/organization-read.server';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 
@@ -45,26 +45,6 @@ export type OrganizationGroupPolicyContext = {
   policyRevision: number;
 };
 
-/**
- * Resolve the organization the policy is evaluated against.
- *
- * Callers that already loaded and authorized the row pass it in, so the policy
- * reflects the same organization the request authorized instead of a second read
- * that could disagree with it.
- */
-async function resolveOrganization(
-  client: DrizzleTransaction,
-  params: { organizationId: string; organization?: Organization }
-): Promise<Organization> {
-  if (params.organization && params.organization.id !== params.organizationId) {
-    throw new TRPCError({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: 'Organization group policy context received a mismatched organization',
-    });
-  }
-  return await readLiveOrganization(client, params);
-}
-
 export async function getOrganizationGroupPolicyContext(params: {
   organizationId: string;
   subject: OrganizationPolicySubject;
@@ -74,65 +54,94 @@ export async function getOrganizationGroupPolicyContext(params: {
   /** Ignored when `tx` is given. AI gateway callers pass `readDb`. */
   fromDb?: typeof db;
 }): Promise<OrganizationGroupPolicyContext> {
-  if (!params.tx) {
-    return await (params.fromDb ?? db).transaction(
-      async tx => await getOrganizationGroupPolicyContext({ ...params, tx }),
-      { isolationLevel: 'repeatable read', accessMode: 'read only' }
-    );
-  }
-  const client = params.tx;
-  const organization = await resolveOrganization(client, params);
-
-  let isDirectMember = false;
-  if (params.subject.type === 'member') {
-    const [membership] = await client
-      .select({ userId: organization_memberships.kilo_user_id })
-      .from(organization_memberships)
-      .where(
-        and(
-          eq(organization_memberships.organization_id, params.organizationId),
-          eq(organization_memberships.kilo_user_id, params.subject.kiloUserId)
-        )
-      )
-      .limit(1);
-    isDirectMember = Boolean(membership);
-    if (!isDirectMember && !params.subject.allowNonMember) {
+  if (params.organization) {
+    if (params.organization.id !== params.organizationId) {
       throw new TRPCError({
-        code: 'UNAUTHORIZED',
-        message: 'You do not have direct access to this organization',
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Organization group policy context received a mismatched organization',
       });
+    }
+    if (params.organization.deleted_at) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
     }
   }
 
-  const settings = await readOrganizationGroupPolicySettingsRow(client, params.organizationId);
+  const memberSubject = params.subject.type === 'member' ? params.subject : null;
+  const organizationCondition = params.organization
+    ? sql`false`
+    : and(eq(organizations.id, params.organizationId), isNull(organizations.deleted_at));
+  const membershipCondition = memberSubject
+    ? and(
+        eq(organization_memberships.organization_id, params.organizationId),
+        eq(organization_memberships.kilo_user_id, memberSubject.kiloUserId)
+      )
+    : sql`false`;
+  const groupMembershipCondition = memberSubject
+    ? and(
+        eq(organization_group_memberships.organization_id, params.organizationId),
+        eq(organization_group_memberships.kilo_user_id, memberSubject.kiloUserId)
+      )
+    : sql`false`;
+
+  const client = params.tx ?? params.fromDb ?? db;
+  const rows = await client
+    .select({
+      organization: organizations,
+      settings: organization_group_policy_settings,
+      membershipUserId: organization_memberships.kilo_user_id,
+      groupId: organization_groups.id,
+      groupPolicies: organization_groups.policies,
+    })
+    .from(sql`(select 1) as policy_context_base`)
+    .leftJoin(organizations, organizationCondition)
+    .leftJoin(
+      organization_group_policy_settings,
+      eq(organization_group_policy_settings.organization_id, params.organizationId)
+    )
+    .leftJoin(organization_memberships, membershipCondition)
+    .leftJoin(organization_group_memberships, groupMembershipCondition)
+    .leftJoin(
+      organization_groups,
+      and(
+        eq(organization_groups.organization_id, organization_group_memberships.organization_id),
+        eq(organization_groups.id, organization_group_memberships.group_id)
+      )
+    );
+
+  const row = rows[0];
+  if (!row) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+  }
+  const organization = params.organization ?? (row.organization?.id ? row.organization : undefined);
+  if (!organization) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+  }
+
+  const isDirectMember = Boolean(row.membershipUserId);
+  if (memberSubject && !isDirectMember && !memberSubject.allowNonMember) {
+    throw new TRPCError({
+      code: 'UNAUTHORIZED',
+      message: 'You do not have direct access to this organization',
+    });
+  }
 
   const { defaultPolicies, policyRevision } = canonicalSettingsFrom(
-    settings,
+    row.settings?.organization_id ? row.settings : undefined,
     params.organizationId
   );
 
-  let groups: OrganizationGroupPolicyEntry[] = [];
-  if (params.subject.type === 'member' && isDirectMember) {
-    const rows = await client
-      .select({ id: organization_groups.id, policies: organization_groups.policies })
-      .from(organization_group_memberships)
-      .innerJoin(
-        organization_groups,
-        and(
-          eq(organization_groups.organization_id, organization_group_memberships.organization_id),
-          eq(organization_groups.id, organization_group_memberships.group_id)
-        )
-      )
-      .where(
-        and(
-          eq(organization_group_memberships.organization_id, params.organizationId),
-          eq(organization_group_memberships.kilo_user_id, params.subject.kiloUserId)
-        )
-      );
-    groups = rows.map(row => ({
-      id: row.id,
-      policies: parseGroupPolicies(row, params.organizationId),
-    }));
+  const groups: OrganizationGroupPolicyEntry[] = [];
+  if (memberSubject && isDirectMember) {
+    for (const snapshotRow of rows) {
+      if (!snapshotRow.groupId) continue;
+      groups.push({
+        id: snapshotRow.groupId,
+        policies: parseGroupPolicies(
+          { id: snapshotRow.groupId, policies: snapshotRow.groupPolicies },
+          params.organizationId
+        ),
+      });
+    }
   }
 
   return {

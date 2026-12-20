@@ -712,6 +712,31 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
     });
   });
 
+  it('strips client-supplied routing and paid feature fields before proxying to OpenRouter', async () => {
+    setUserAuth();
+    mockedFetch.mockResolvedValue(makeUpstreamResponse({ text: 'hello world' }));
+
+    const { handleAudioTranscriptionsRequest } = await import('./audio-transcriptions');
+    const response = await handleAudioTranscriptionsRequest(
+      makeRequest({
+        model: 'openai/gpt-4o-mini-transcribe',
+        input_audio: { data: 'UklGRiQA', format: 'wav' },
+        models: ['anthropic/claude-3-haiku'],
+        fallbacks: [{ model: 'anthropic/claude-3-haiku' }],
+        plugins: [{ id: 'web' }],
+      }) as never
+    );
+
+    expect(response.status).toBe(200);
+    const [, init] = mockedFetch.mock.calls[0];
+    const upstream = JSON.parse(init?.body as string);
+    expect(upstream.model).toBe('openai/gpt-4o-mini-transcribe');
+    expect(upstream.input_audio).toEqual({ data: 'UklGRiQA', format: 'wav' });
+    expect(upstream).not.toHaveProperty('models');
+    expect(upstream).not.toHaveProperty('fallbacks');
+    expect(upstream).not.toHaveProperty('plugins');
+  });
+
   it('reports the requested model and the billed cost, as chat does', async () => {
     setUserAuth();
     mockedFetch.mockResolvedValue(

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from '@jest/globals';
+import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import type { InternalDispatchSpendAlertRequest } from '@kilocode/notifications/schemas';
 import { eq, inArray } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -151,8 +151,9 @@ function sqlText(value: unknown): string {
   if (typeof value === 'string') return value;
   if (Array.isArray(value)) return value.map(sqlText).join('');
   if (value && typeof value === 'object') {
-    const record = value as { queryChunks?: unknown; value?: unknown };
+    const record = value as { queryChunks?: unknown; value?: unknown; text?: unknown };
     if (record.queryChunks) return sqlText(record.queryChunks);
+    if (typeof record.text === 'string') return record.text;
     if (record.value) return sqlText(record.value);
   }
   return '';
@@ -556,6 +557,191 @@ describe('drainPendingSpendAlertDeliveries', () => {
     );
     expect(emailed[0]?.to).not.toContain(removed.google_user_email);
     expect((await readDelivery(id))?.status).toBe('sent');
+  });
+
+  it('resolves organization names and contacts once per batch and isolates organizations', async () => {
+    const ownerA = await insertTestUser({
+      google_user_email: `sa-drain-batch-a-${Date.now()}@example.com`,
+    });
+    const ownerB = await insertTestUser({
+      google_user_email: `sa-drain-batch-b-${Date.now()}@example.com`,
+    });
+    const organizationA = await createOrganization('Spend alert batch A', ownerA.id);
+    const organizationB = await createOrganization('Spend alert batch B', ownerB.id);
+    createdOrganizationIds.push(organizationA.id, organizationB.id);
+
+    // Two rows for organization A (email and push) and two for B, with each
+    // stored snapshot naming both owners so the drain must narrow per scope.
+    await insertDelivery({
+      scope_key: organizationScopeKey(organizationA.id),
+      recipients: {
+        userIds: [ownerA.id, ownerB.id],
+        emails: [ownerA.google_user_email, ownerB.google_user_email],
+      },
+    });
+    await insertDelivery({
+      scope_key: organizationScopeKey(organizationA.id),
+      channel: 'push',
+      recipients: { userIds: [ownerA.id, ownerB.id], emails: [] },
+    });
+    await insertDelivery({
+      scope_key: organizationScopeKey(organizationB.id),
+      recipients: {
+        userIds: [ownerA.id, ownerB.id],
+        emails: [ownerA.google_user_email, ownerB.google_user_email],
+      },
+    });
+    await insertDelivery({
+      scope_key: organizationScopeKey(organizationB.id),
+      channel: 'push',
+      recipients: { userIds: [ownerA.id, ownerB.id], emails: [] },
+    });
+
+    const { deps, emails, pushes } = recordingDeps();
+    const querySpy = jest.spyOn(db.$client, 'query');
+    let organizationStatements: string[];
+    try {
+      await drainPendingSpendAlertDeliveries(db, deps, { limit: 20 });
+      organizationStatements = querySpy.mock.calls
+        .map(args => sqlText(args[0]))
+        .filter(text => text.includes('organizations'));
+    } finally {
+      querySpy.mockRestore();
+    }
+    expect(organizationStatements!).toHaveLength(2);
+
+    const emailedA = emails.filter(input => input.scopeId === organizationA.id);
+    const emailedB = emails.filter(input => input.scopeId === organizationB.id);
+    expect(emailedA).toHaveLength(1);
+    expect(emailedB).toHaveLength(1);
+    expect(emailedA[0]?.scopeName).toBe('Spend alert batch A');
+    expect(emailedB[0]?.scopeName).toBe('Spend alert batch B');
+    expect(emailedA[0]?.to).toEqual([ownerA.google_user_email]);
+    expect(emailedB[0]?.to).toEqual([ownerB.google_user_email]);
+
+    const pushedA = pushes.filter(input => input.organizationId === organizationA.id);
+    const pushedB = pushes.filter(input => input.organizationId === organizationB.id);
+    expect(pushedA).toHaveLength(1);
+    expect(pushedB).toHaveLength(1);
+    expect(pushedA[0]?.recipientUserIds).toEqual([ownerA.id]);
+    expect(pushedB[0]?.recipientUserIds).toEqual([ownerB.id]);
+    expect(pushedA[0]?.scopeName).toBe('Spend alert batch A');
+    expect(pushedB[0]?.scopeName).toBe('Spend alert batch B');
+  });
+
+  it('resolves an uppercase organization scope id to its contact and name', async () => {
+    const owner = await insertTestUser({
+      google_user_email: `sa-drain-uppercase-${Date.now()}@example.com`,
+    });
+    const organization = await createOrganization('Spend alert uppercase drain', owner.id);
+    createdOrganizationIds.push(organization.id);
+    const id = await insertDelivery({
+      scope_key: organizationScopeKey(organization.id.toUpperCase()),
+      recipients: { userIds: [owner.id], emails: [owner.google_user_email] },
+    });
+    const { deps, emails } = recordingDeps();
+
+    await drainPendingSpendAlertDeliveries(db, deps, { limit: 10 });
+
+    const emailed = emails.filter(input => input.scopeId === organization.id.toUpperCase());
+    expect(emailed).toHaveLength(1);
+    expect(emailed[0]?.scopeName).toBe('Spend alert uppercase drain');
+    expect(emailed[0]?.to).toEqual([owner.google_user_email]);
+    expect((await readDelivery(id))?.status).toBe('sent');
+  });
+
+  it('isolates batch organization lookup failures to the rows that need them', async () => {
+    const owner = await insertTestUser({
+      google_user_email: `sa-drain-lookup-failure-${Date.now()}@example.com`,
+    });
+    const organization = await createOrganization('Spend alert lookup failure', owner.id);
+    createdOrganizationIds.push(organization.id);
+    const orgDeliveryId = await insertDelivery({
+      scope_key: organizationScopeKey(organization.id),
+      recipients: { userIds: [owner.id], emails: [owner.google_user_email] },
+    });
+    const personalDeliveryId = await insertDelivery({ channel: 'email' });
+    const { deps, emails } = recordingDeps();
+
+    const originalQuery = db.$client.query.bind(db.$client) as (...args: unknown[]) => unknown;
+    const querySpy = jest.spyOn(db.$client, 'query').mockImplementation(((...args: unknown[]) => {
+      if (sqlText(args[0]).includes('organizations')) {
+        return Promise.reject(new Error('organizations lookup unavailable'));
+      }
+      return originalQuery(...args);
+    }) as never);
+    try {
+      const summary = await drainPendingSpendAlertDeliveries(db, deps, { limit: 20 });
+      expect(summary.failed).toContainEqual({
+        deliveryId: orgDeliveryId,
+        channel: 'email',
+        error: 'spend_alert_email_delivery_failed',
+      });
+    } finally {
+      querySpy.mockRestore();
+    }
+
+    expect(emails.some(input => input.scopeId === OWNER_USER_ID)).toBe(true);
+    expect(emails.some(input => input.scopeId === organization.id)).toBe(false);
+    expect((await readDelivery(personalDeliveryId))?.status).toBe('sent');
+    const failedOrgRow = await readDelivery(orgDeliveryId);
+    expect(failedOrgRow?.status).toBe('pending');
+    expect(failedOrgRow?.attempt_count).toBe(1);
+    expect(failedOrgRow?.last_error_redacted).toBe('spend_alert_email_delivery_failed');
+  });
+
+  it('does not let a malformed organization scope poison valid rows in the batch', async () => {
+    const owner = await insertTestUser({
+      google_user_email: `sa-drain-invalid-scope-${Date.now()}@example.com`,
+    });
+    const organization = await createOrganization('Spend alert valid scope', owner.id);
+    createdOrganizationIds.push(organization.id);
+
+    const malformedId = await insertDelivery({
+      scope_key: 'org:not-a-uuid',
+      recipients: { userIds: [owner.id], emails: [owner.google_user_email] },
+    });
+    const validId = await insertDelivery({
+      scope_key: organizationScopeKey(organization.id),
+      recipients: { userIds: [owner.id], emails: [owner.google_user_email] },
+    });
+    const { deps, emails } = recordingDeps();
+    const querySpy = jest.spyOn(db.$client, 'query');
+    let organizationStatements: string[];
+    try {
+      await drainPendingSpendAlertDeliveries(db, deps, { limit: 10 });
+      organizationStatements = querySpy.mock.calls
+        .map(args => sqlText(args[0]))
+        .filter(text => text.includes('organizations'));
+    } finally {
+      querySpy.mockRestore();
+    }
+    expect(organizationStatements!).toHaveLength(2);
+
+    const emailed = emails.filter(input => input.scopeId === organization.id);
+    expect(emailed).toHaveLength(1);
+    expect(emailed[0]?.to).toEqual([owner.google_user_email]);
+    expect((await readDelivery(validId))?.status).toBe('sent');
+    expect((await readDelivery(malformedId))?.status).toBe('failed');
+    expect((await readDelivery(malformedId))?.last_error_redacted).toBe(
+      'spend_alert_delivery_no_recipients'
+    );
+  });
+
+  it('issues no organization lookups for a personal-only batch', async () => {
+    await insertDelivery({ channel: 'email' });
+    const { deps } = recordingDeps();
+    const querySpy = jest.spyOn(db.$client, 'query');
+    let organizationStatements: string[];
+    try {
+      await drainPendingSpendAlertDeliveries(db, deps, { limit: 10 });
+      organizationStatements = querySpy.mock.calls
+        .map(args => sqlText(args[0]))
+        .filter(text => text.includes('organizations'));
+    } finally {
+      querySpy.mockRestore();
+    }
+    expect(organizationStatements!).toHaveLength(0);
   });
 
   it('keeps the stored recipients when nobody lost access', async () => {

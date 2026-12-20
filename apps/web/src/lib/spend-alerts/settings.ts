@@ -361,8 +361,55 @@ export async function authorizedBillingContacts(
     };
   }
 
+  const organizationId = canonicalOrganizationId(scope.organizationId);
+  const contacts = await authorizedBillingContactsForOrganizations(database, [organizationId]);
+  return contacts.get(organizationId) ?? { userIds: [], emails: [] };
+}
+
+const ORGANIZATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Postgres returns `uuid` columns in canonical lowercase. Normalize valid UUID
+ * inputs to the same casing for map keys and lookups, so an uppercase scope id
+ * does not miss rows the database returned in lowercase.
+ */
+export function canonicalOrganizationId(organizationId: string): string {
+  return ORGANIZATION_ID_PATTERN.test(organizationId)
+    ? organizationId.toLowerCase()
+    : organizationId;
+}
+
+/**
+ * Resolves {@link authorizedBillingContacts} for a batch of organization ids in
+ * one query. The result is keyed by canonical organization id (valid UUIDs
+ * lowercased), and every requested id maps to an entry (empty when the
+ * organization has no authorized contacts), so the caller can look contacts up
+ * without checking for a missing key. Ids that are not UUIDs are left empty
+ * rather than sent to Postgres, where one malformed uuid in an `IN` list would
+ * reject the whole batch.
+ */
+export async function authorizedBillingContactsForOrganizations(
+  database: DbOrTx,
+  organizationIds: string[]
+): Promise<Map<string, SpendAlertRecipients>> {
+  const contactsByOrganizationId = new Map<string, SpendAlertRecipients>();
+  const organizationIdSet = new Set<string>();
+  for (const organizationId of organizationIds) {
+    const canonicalId = canonicalOrganizationId(organizationId);
+    organizationIdSet.add(canonicalId);
+    contactsByOrganizationId.set(canonicalId, { userIds: [], emails: [] });
+  }
+
+  const validOrganizationIds = [...organizationIdSet].filter(organizationId =>
+    ORGANIZATION_ID_PATTERN.test(organizationId)
+  );
+  if (validOrganizationIds.length === 0) return contactsByOrganizationId;
+
   const recipientUserIds = database
-    .select({ userId: organizations.created_by_kilo_user_id })
+    .select({
+      organizationId: organizations.id,
+      userId: organizations.created_by_kilo_user_id,
+    })
     .from(organizations)
     // The creator counts as an owner only while they hold a membership row of
     // this organization. `created_by_kilo_user_id` is history and is never
@@ -378,28 +425,37 @@ export async function authorizedBillingContacts(
         eq(organization_memberships.kilo_user_id, organizations.created_by_kilo_user_id)
       )
     )
-    .where(eq(organizations.id, scope.organizationId))
+    .where(inArray(organizations.id, validOrganizationIds))
     .union(
       database
-        .select({ userId: organization_memberships.kilo_user_id })
+        .select({
+          organizationId: organization_memberships.organization_id,
+          userId: organization_memberships.kilo_user_id,
+        })
         .from(organization_memberships)
         .where(
           and(
-            eq(organization_memberships.organization_id, scope.organizationId),
+            inArray(organization_memberships.organization_id, validOrganizationIds),
             inArray(organization_memberships.role, ORGANIZATION_SPEND_ALERT_RECIPIENT_ROLES)
           )
         )
-    );
+    )
+    .as('organization_billing_contacts');
 
   const rows = await database
     .select({
+      organizationId: recipientUserIds.organizationId,
       userId: kilocode_users.id,
       email: kilocode_users.google_user_email,
     })
-    .from(kilocode_users)
-    .where(inArray(kilocode_users.id, recipientUserIds));
-  return {
-    userIds: rows.map(row => row.userId),
-    emails: rows.map(row => row.email),
-  };
+    .from(recipientUserIds)
+    .innerJoin(kilocode_users, eq(kilocode_users.id, recipientUserIds.userId));
+
+  for (const row of rows) {
+    const contacts = contactsByOrganizationId.get(row.organizationId);
+    if (!contacts) continue;
+    contacts.userIds.push(row.userId);
+    contacts.emails.push(row.email);
+  }
+  return contactsByOrganizationId;
 }

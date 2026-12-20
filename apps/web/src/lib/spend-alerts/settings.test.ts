@@ -14,6 +14,7 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   authorizedBillingContacts,
+  authorizedBillingContactsForOrganizations,
   effectivePushFor,
   organizationScopeKey,
   parseSpendAlertScopeKey,
@@ -524,5 +525,59 @@ describe('authorizedBillingContacts', () => {
     const contacts = await authorizedBillingContacts(db, { type: 'personal', userId: owner.id });
 
     expect(contacts).toEqual({ userIds: [owner.id], emails: [owner.google_user_email] });
+  });
+
+  it('resolves contacts for an uppercase organization id', async () => {
+    const owner = await insertTestUser({
+      google_user_email: `sa-uppercase-${Date.now()}@example.com`,
+    });
+    const organization = await createOrganization('Spend alert uppercase', owner.id);
+    createdOrganizationIds.push(organization.id);
+    const uppercaseId = organization.id.toUpperCase();
+
+    const single = await authorizedBillingContacts(db, {
+      type: 'organization',
+      organizationId: uppercaseId,
+    });
+    expect(single).toEqual({ userIds: [owner.id], emails: [owner.google_user_email] });
+
+    const batch = await authorizedBillingContactsForOrganizations(db, [uppercaseId]);
+    expect(batch.get(organization.id)).toEqual({
+      userIds: [owner.id],
+      emails: [owner.google_user_email],
+    });
+  });
+
+  it('resolves authorized contacts for a batch of organizations without cross-organization leakage', async () => {
+    const ownerA = await insertTestUser({
+      google_user_email: `sa-batch-owner-a-${Date.now()}@example.com`,
+    });
+    const billingA = await insertTestUser({
+      google_user_email: `sa-batch-billing-a-${Date.now()}@example.com`,
+    });
+    const ownerB = await insertTestUser({
+      google_user_email: `sa-batch-owner-b-${Date.now()}@example.com`,
+    });
+    const organizationA = await createOrganization('Spend alert batch contacts A', ownerA.id);
+    const organizationB = await createOrganization('Spend alert batch contacts B', ownerB.id);
+    createdOrganizationIds.push(organizationA.id, organizationB.id);
+    await addUserToOrganization(organizationA.id, billingA.id, 'billing_manager');
+
+    const contacts = await authorizedBillingContactsForOrganizations(db, [
+      organizationA.id,
+      organizationB.id,
+      organizationA.id,
+      'not-a-uuid',
+    ]);
+
+    expect(contacts.get(organizationA.id)?.userIds.sort()).toEqual([ownerA.id, billingA.id].sort());
+    expect(contacts.get(organizationA.id)?.emails.sort()).toEqual(
+      [ownerA.google_user_email, billingA.google_user_email].sort()
+    );
+    expect(contacts.get(organizationB.id)).toEqual({
+      userIds: [ownerB.id],
+      emails: [ownerB.google_user_email],
+    });
+    expect(contacts.get('not-a-uuid')).toEqual({ userIds: [], emails: [] });
   });
 });

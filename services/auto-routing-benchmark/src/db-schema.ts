@@ -113,7 +113,7 @@ export const benchmarkRuns = sqliteTable(
     classifier_max_p95_latency_ms: integer('classifier_max_p95_latency_ms'),
     // Benchmark-identity snapshot: dataset content hash + engine version. A prior
     // model's summaries may only be carried into a new run when this matches (and
-    // repetitions + the model's reasoning_effort match), so changes to the
+    // repetitions + the model's variant match), so changes to the
     // dataset, grading, or CLI/image pinning re-benchmark instead of pairing
     // current serving config with measurements taken under different conditions.
     engine_identity: text('engine_identity').notNull().default(''),
@@ -175,7 +175,8 @@ export const runModels = sqliteTable(
     variant: text('variant').notNull().default(''),
     // enqueued=false means the model was skipped (had prior results).
     enqueued: integer('enqueued', { mode: 'boolean' }).notNull(),
-    // Legacy mirror of the platform effort key; kept for rollback/provenance.
+    // Retired legacy effort column: nullable for zero-downtime compatibility with
+    // older workers, always written as null, and never read. `variant` is canonical.
     reasoning_effort: text('reasoning_effort'),
   },
   table => [primaryKey({ columns: [table.run_id, table.model, table.variant] })]
@@ -539,9 +540,10 @@ export const routingTableCandidates = sqliteTable(
     // cost signal, so every published candidate has one).
     avg_cost_usd: real('avg_cost_usd').notNull(),
     meets_threshold: integer('meets_threshold', { mode: 'boolean' }).notNull(),
-    // Legacy effort key; platform table JSON still reads this column.
+    // Retired legacy effort column: nullable for zero-downtime compatibility with
+    // older workers, always written as null, and never read.
     reasoning_effort: text('reasoning_effort'),
-    // Exact-pair identity mirror ('' = null). Keeps rows self-describing; no PK change.
+    // Canonical exact-pair identity ('' = null). Sole source of truth for the variant.
     variant: text('variant').notNull().default(''),
     pricing: text('pricing', { mode: 'json' }).$type<CandidatePricing>(),
     estimated_request_cost_usd: real('estimated_request_cost_usd'),

@@ -784,7 +784,12 @@ describe('startRun — registry-backed decider runs', () => {
     expect(result.runId).toMatch(/^decider-/);
     const [, , modelRows] = vi.mocked(insertRun).mock.calls[0];
     expect(modelRows).toEqual([
-      expect.objectContaining({ model: 'platform/a', variant: 'max', enqueued: true }),
+      expect.objectContaining({
+        model: 'platform/a',
+        variant: 'max',
+        enqueued: true,
+        reasoning_effort: null,
+      }),
     ]);
   });
 

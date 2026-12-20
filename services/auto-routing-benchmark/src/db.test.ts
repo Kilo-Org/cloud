@@ -803,7 +803,7 @@ describe('rowsToRoutingTable', () => {
     expect(reassembled.routes['implementation/code_generation']?.[1]?.model).toBe('model-b');
   });
 
-  it('platform candidate rows store variant mirror but reassemble without variant key', () => {
+  it('normalizes a legacy reasoningEffort candidate into the canonical variant column', () => {
     const withEffort: RoutingTable = {
       ...sampleTable,
       routes: {
@@ -819,18 +819,18 @@ describe('rowsToRoutingTable', () => {
       },
     };
     const { candidateRows } = routingTableToRows(withEffort, '2026-06-01T11:00:00.000Z');
-    expect(candidateRows[0]?.reasoning_effort).toBe('high');
+    expect(candidateRows[0]?.reasoning_effort).toBeNull();
     expect(candidateRows[0]?.variant).toBe('high');
     const reassembled = rowsToRoutingTable(
       routingTableToRows(withEffort, '2026-06-01T11:00:00.000Z').tableRow,
       candidateRows
     );
     const cand = reassembled.routes['implementation/code_generation']?.[0];
-    expect(cand?.reasoningEffort).toBe('high');
-    expect(cand && 'variant' in cand ? cand.variant : undefined).toBeUndefined();
+    expect(cand?.variant).toBe('high');
+    expect(cand).not.toHaveProperty('reasoningEffort');
   });
 
-  it('reads back a reasoning_effort candidate row as effort-only', () => {
+  it('reads back canonical variant when the legacy reasoning_effort column conflicts', () => {
     const tableRow = {
       run_id: 'run-effort',
       router: 'efficient' as const,
@@ -858,7 +858,7 @@ describe('rowsToRoutingTable', () => {
         avg_cost_usd: 0.001,
         meets_threshold: true,
         reasoning_effort: 'high',
-        variant: 'high',
+        variant: 'low',
         pricing: null,
         estimated_request_cost_usd: null,
         p50_latency_ms: null,
@@ -867,8 +867,49 @@ describe('rowsToRoutingTable', () => {
     ];
     const table = rowsToRoutingTable(tableRow, candidateRows);
     const cand = table.routes['implementation/code_generation']?.[0];
-    expect(cand?.reasoningEffort).toBe('high');
-    expect(cand && 'variant' in cand ? cand.variant : undefined).toBeUndefined();
+    expect(cand?.variant).toBe('low');
+    expect(cand).not.toHaveProperty('reasoningEffort');
+  });
+
+  it('reads a backfilled default-variant row as canonical null even with legacy reasoning_effort', () => {
+    const tableRow = {
+      run_id: 'run-backfilled',
+      router: 'efficient' as const,
+      published_at: '2026-06-01T11:00:00.000Z',
+      generated_at: '2026-06-01T10:00:00.000Z',
+      min_accuracy: 0.7,
+      accuracy_noise_band: null,
+      switch_cost_factor: 3,
+      best_accuracy_switch_threshold: 0.05,
+      production_token_profile: null,
+      switch_horizon_turns: null,
+      low_confidence_threshold: null,
+      desired_pairs: null,
+      effort_by_complexity: null,
+      source: 'benchmark',
+    };
+    const candidateRows = [
+      {
+        run_id: 'run-backfilled',
+        route_key: 'implementation/code_generation',
+        rank: 0,
+        model: 'model-a',
+        accuracy: 0.9,
+        cases: null,
+        avg_cost_usd: 0.001,
+        meets_threshold: true,
+        reasoning_effort: 'high',
+        variant: '',
+        pricing: null,
+        estimated_request_cost_usd: null,
+        p50_latency_ms: null,
+        p50_ttft_ms: null,
+      },
+    ];
+    const table = rowsToRoutingTable(tableRow, candidateRows);
+    const cand = table.routes['implementation/code_generation']?.[0];
+    expect(cand?.variant).toBeNull();
+    expect(cand).not.toHaveProperty('reasoningEffort');
   });
 
   it('reads back a variant-only candidate row as variant', () => {

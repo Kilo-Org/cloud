@@ -2453,12 +2453,12 @@ describe('D1 query-path indexes and pushed-down latest summaries', () => {
       engineIdentity: 'engine-new',
       repetitions: 2,
       variant: 'high',
-      reasoningEffort: 'xhigh',
     });
+    expect(alpha).not.toHaveProperty('reasoningEffort');
     expect(alpha?.summaries.map(summary => summary.routeKey).sort()).toEqual(['r-one', 'r-two']);
     const beta = latest.get(exactPairKey('vendor/beta', null));
     expect(beta?.summaries.map(summary => summary.routeKey)).toEqual(['r-beta']);
-    expect(beta?.reasoningEffort).toBeNull();
+    expect(beta).not.toHaveProperty('reasoningEffort');
   });
 
   it('uses the completed-classifier index for an ordered winner seek', async () => {

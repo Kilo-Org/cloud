@@ -57,11 +57,7 @@ import {
 } from './db-schema';
 export { PARKED_REQUESTED_AT };
 import { pickClassifierWinner } from './winner';
-import {
-  parsePersistedReasoningEffort,
-  variantFromStorage,
-  variantToStorage,
-} from './reasoning-effort';
+import { variantFromStorage, variantToStorage } from './reasoning-effort';
 import type { OfflineSweep } from './scoreboard/schema';
 import { noLiveBenchmarkChunks } from './profile-entry-claims';
 import {
@@ -4506,13 +4502,8 @@ export async function listStaleRunningDeciderRuns(
 export type PriorModelResult = {
   engineIdentity: string;
   repetitions: number;
-  /** Canonical variant (null = default). Prefer this for carry matching. */
+  /** Canonical variant (null = default). */
   variant: string | null;
-  /**
-   * Legacy effort mirror from run_models. Still exposed so older callers and
-   * legacy-row tests can inspect it; carry matching uses `variant`.
-   */
-  reasoningEffort: string | null;
   summaries: BenchmarkModelSummary[];
 };
 
@@ -4557,14 +4548,11 @@ export async function getLatestSummariesByModel(
         ms.avg_reasoning_tokens, ms.avg_latency_ms, ms.p50_latency_ms,
         ms.p95_latency_ms, ms.cases, ms.costed_cases, ms.errors,
         ms.timeouts, ms.route_accuracy, ms.carried,
-        ranked.engine_identity, ranked.repetitions, rm.reasoning_effort
+        ranked.engine_identity, ranked.repetitions
       FROM ranked_runs AS ranked
       JOIN model_summaries AS ms
         ON ms.run_id = ranked.run_id AND ms.model = ranked.model
         AND ms.variant = ranked.variant
-      LEFT JOIN run_models AS rm
-        ON rm.run_id = ranked.run_id AND rm.model = ranked.model
-        AND rm.variant = ranked.variant
       WHERE ranked.latest_rank = 1`
     )
     .bind(router, kind)
@@ -4590,7 +4578,6 @@ export async function getLatestSummariesByModel(
       carried: number | boolean;
       engine_identity: string;
       repetitions: number;
-      reasoning_effort: string | null;
     }>();
 
   const byPair = new Map<string, PriorModelResult>();
@@ -4626,9 +4613,6 @@ export async function getLatestSummariesByModel(
         engineIdentity: row.engine_identity,
         repetitions: row.repetitions,
         variant: appVariant,
-        // Prefer the summary/run_models variant; fall back to legacy effort for
-        // rows migrated before variant was written independently.
-        reasoningEffort: row.reasoning_effort ?? appVariant,
         summaries: [summary],
       });
     }
@@ -4664,10 +4648,9 @@ export function routingTableToRows(
   const candidateRows: RoutingTableCandidateRow[] = [];
   for (const [routeKey, candidates] of Object.entries(table.routes)) {
     candidates.forEach((c, rank) => {
-      // New tables emit canonical variant keys. Preserve legacy effort identity
-      // when persisting an older table.
-      const effortKey = c.reasoningEffort ?? null;
-      const variantKey = c.variant ?? effortKey;
+      // Canonical variant is the sole identity persisted; legacy in-memory
+      // `reasoningEffort` is only a fallback when a candidate has no `variant`.
+      const variantKey = c.variant !== undefined ? c.variant : (c.reasoningEffort ?? null);
       candidateRows.push({
         run_id: table.version,
         route_key: routeKey,
@@ -4677,7 +4660,7 @@ export function routingTableToRows(
         cases: c.cases ?? null,
         avg_cost_usd: c.avgCostUsd,
         meets_threshold: c.meetsThreshold,
-        reasoning_effort: effortKey,
+        reasoning_effort: null,
         variant: variantToStorage(variantKey),
         pricing: c.pricing ?? null,
         estimated_request_cost_usd: c.estimatedRequestCostUsd ?? null,
@@ -4701,8 +4684,6 @@ export function rowsToRoutingTable(
   });
   for (const row of sorted) {
     routeMap[row.route_key] ??= [];
-    // Retain legacy effort-only reads; canonical rows always expose variant.
-    const effort = parsePersistedReasoningEffort(row.reasoning_effort);
     routeMap[row.route_key].push({
       model: row.model,
       accuracy: row.accuracy,
@@ -4717,9 +4698,7 @@ export function rowsToRoutingTable(
       ...(row.estimated_request_cost_usd != null
         ? { estimatedRequestCostUsd: row.estimated_request_cost_usd }
         : {}),
-      ...(effort !== null
-        ? { reasoningEffort: effort }
-        : { variant: variantFromStorage(row.variant) }),
+      variant: variantFromStorage(row.variant),
     });
   }
   return {

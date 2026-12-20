@@ -141,6 +141,7 @@ import {
   DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL,
   DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL,
   DEFAULT_SECURITY_AGENT_CONFIG,
+  resolveSecurityAgentModels,
 } from '@/lib/security-agent/core/constants';
 import {
   trackSecurityAgentEnabled,
@@ -1100,18 +1101,10 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
         };
       }
 
-      const triageModelSlug =
-        result.storedConfig.triage_model_slug ??
-        result.storedConfig.model_slug ??
-        result.config.triage_model_slug ??
-        DEFAULT_SECURITY_AGENT_TRIAGE_MODEL;
-      const analysisModelSlug =
-        result.storedConfig.analysis_model_slug ??
-        result.storedConfig.model_slug ??
-        result.config.analysis_model_slug ??
-        DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL;
-      const remediationModelSlug =
-        result.config.remediation_model_slug ?? DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL;
+      const resolvedModels = resolveSecurityAgentModels(result.storedConfig);
+      const triageModelSlug = resolvedModels.triageModel;
+      const analysisModelSlug = resolvedModels.analysisModel;
+      const remediationModelSlug = resolvedModels.remediationModel;
 
       return {
         hasConfig: true,
@@ -1163,16 +1156,13 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
         const resourceId = deps.resolveResourceId(ctx, input);
 
         const existingConfig = await getSecurityAgentConfigWithStatus(owner);
+        const existingModels = existingConfig
+          ? resolveSecurityAgentModels(existingConfig.storedConfig)
+          : undefined;
         const existingTriageModelSlug =
-          existingConfig?.storedConfig.triage_model_slug ??
-          existingConfig?.storedConfig.model_slug ??
-          existingConfig?.config.triage_model_slug ??
-          DEFAULT_SECURITY_AGENT_TRIAGE_MODEL;
+          existingModels?.triageModel ?? DEFAULT_SECURITY_AGENT_TRIAGE_MODEL;
         const existingAnalysisModelSlug =
-          existingConfig?.storedConfig.analysis_model_slug ??
-          existingConfig?.storedConfig.model_slug ??
-          existingConfig?.config.analysis_model_slug ??
-          DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL;
+          existingModels?.analysisModel ?? DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL;
         const beforeState = existingConfig
           ? {
               autoSyncEnabled: existingConfig.config.auto_sync_enabled,

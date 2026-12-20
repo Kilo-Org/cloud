@@ -136,7 +136,7 @@ describe('parseSecurityConfig', () => {
     expect(resolveSecurityAgentModels(config)).toEqual({
       triageModel: 'legacy/model',
       analysisModel: 'legacy/model',
-      remediationModel: 'legacy/model',
+      remediationModel: 'kilo-auto/efficient',
     });
   });
 });

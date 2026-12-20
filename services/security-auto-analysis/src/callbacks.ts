@@ -4,6 +4,7 @@ import {
   type CloudAgentSafeFailure,
 } from '@kilocode/worker-utils/cloud-agent-failure';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
+import { DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { z } from 'zod';
 import {
@@ -870,7 +871,7 @@ export async function finalizeCompletedAnalysisCallbackFromEnv(params: {
         model:
           finding.analysis?.analysisModel ??
           finding.analysis?.modelUsed ??
-          'anthropic/claude-opus-4.6',
+          DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL,
         backendBaseUrl: params.env.KILOCODE_BACKEND_BASE_URL,
         organizationId: finding.owned_by_organization_id ?? undefined,
       });

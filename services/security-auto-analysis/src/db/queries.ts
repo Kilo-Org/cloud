@@ -14,10 +14,9 @@ import type { QueueOwner, SecurityAgentConfig, SecurityFindingAnalysis } from '.
 import { securityFindingSelection } from './finding-selection.js';
 import {
   AUTO_ANALYSIS_OWNER_CAP,
-  DEFAULT_SECURITY_AGENT_CONFIG,
-  SecurityAgentConfigSchema,
   SECURITY_ANALYSIS_OWNER_CAP,
-} from '../types.js';
+  safeParseSecurityAgentConfig,
+} from '@kilocode/worker-utils/security-auto-analysis-policy';
 
 export type ClaimedQueueRow = {
   id: string;
@@ -48,43 +47,7 @@ type ClaimRowsForOwnerResult = {
 };
 
 export function parseSecurityConfig(config: unknown): SecurityAgentConfig {
-  let configValue: unknown = config;
-
-  if (typeof configValue === 'string') {
-    try {
-      configValue = JSON.parse(configValue);
-    } catch {
-      configValue = {};
-    }
-  }
-
-  const parsed = SecurityAgentConfigSchema.partial().safeParse(configValue ?? {});
-  if (!parsed.success) {
-    return DEFAULT_SECURITY_AGENT_CONFIG;
-  }
-
-  const resolvedConfig: SecurityAgentConfig = {
-    ...DEFAULT_SECURITY_AGENT_CONFIG,
-    ...parsed.data,
-  };
-
-  // Preserve legacy unified model fallback instead of masking it with split model defaults.
-  if (parsed.data.model_slug !== undefined) {
-    if (parsed.data.triage_model_slug === undefined) {
-      resolvedConfig.triage_model_slug = undefined;
-    }
-    if (parsed.data.analysis_model_slug === undefined) {
-      resolvedConfig.analysis_model_slug = undefined;
-    }
-  }
-
-  resolvedConfig.remediation_model_slug =
-    parsed.data.remediation_model_slug ??
-    parsed.data.analysis_model_slug ??
-    parsed.data.model_slug ??
-    DEFAULT_SECURITY_AGENT_CONFIG.remediation_model_slug;
-
-  return resolvedConfig;
+  return safeParseSecurityAgentConfig(config);
 }
 
 function ownerWhereOwnerState(owner: QueueOwner) {

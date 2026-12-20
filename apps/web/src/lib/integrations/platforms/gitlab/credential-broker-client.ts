@@ -4,7 +4,11 @@ import { z } from 'zod';
 import { toUnenrolledGitTokenPath } from '@kilocode/worker-utils/git-token-assertion';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
 import { gitTokenServiceAuth } from '../git-token-service-auth';
-import { gitLabForgeBearer, type GitLabCredentialActor } from './forge-grant';
+import {
+  gitLabForgeBearer,
+  type GitLabCredentialActor,
+  type GitLabForgeGrantBearer,
+} from './forge-grant';
 
 export type { GitLabCredentialActor };
 
@@ -159,7 +163,8 @@ async function fetchGitLabCredentialOnce(
   actor: GitLabCredentialActor,
   selector: GitLabCredentialSelector,
   purpose: 'runtime' | 'enrollment',
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  resolvedBearer?: GitLabForgeGrantBearer
 ): Promise<{ result: GitLabCredentialBrokerResult; retryable: boolean; retryDelayMs?: number }> {
   const path = '/internal/gitlab/credentials';
   const body = JSON.stringify(selector);
@@ -170,7 +175,9 @@ async function fetchGitLabCredentialOnce(
   try {
     let sender = actor;
     if (purpose === 'runtime' && selector.credential === 'project-exact') {
-      const bearer = await gitLabForgeBearer(actor, selector.integrationId, selector.projectId);
+      const bearer =
+        resolvedBearer ??
+        (await gitLabForgeBearer(actor, selector.integrationId, selector.projectId));
       if (bearer.kind === 'refused') {
         return { result: { status: 'reconnect_required' }, retryable: false };
       }
@@ -268,7 +275,8 @@ export async function fetchGitLabCredential(
   actor: GitLabCredentialActor,
   selector: GitLabCredentialSelector,
   purpose: 'runtime' | 'enrollment' = 'runtime',
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  resolvedBearer?: GitLabForgeGrantBearer
 ): Promise<GitLabCredentialBrokerResult> {
   const parsedSelector = GitLabCredentialSelectorSchema.safeParse(selector);
   if (!parsedSelector.success) return { status: 'invalid_request' };
@@ -279,7 +287,8 @@ export async function fetchGitLabCredential(
       actor,
       parsedSelector.data,
       purpose,
-      signal
+      signal,
+      resolvedBearer
     );
     if (!retryable || attempt >= GITLAB_CREDENTIAL_RETRY_DELAYS_MS.length) {
       return result;

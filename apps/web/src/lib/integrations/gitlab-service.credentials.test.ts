@@ -5265,7 +5265,10 @@ describe('GitLab encrypted credential persistence', () => {
     expect(mockCreateProjectAccessToken).toHaveBeenCalledTimes(1);
     expect(mockFetchGitLabCredential).toHaveBeenCalledWith(
       { userId: user.id },
-      expect.objectContaining({ credential: 'project-exact', projectId: '42' })
+      expect.objectContaining({ credential: 'project-exact', projectId: '42' }),
+      'runtime',
+      undefined,
+      expect.objectContaining({ kind: 'unenrolled' })
     );
     const [stored] = await db
       .select()

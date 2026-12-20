@@ -1,4 +1,4 @@
-import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import path from 'node:path';
 import {
   type WrapperBootstrapAttachment,
@@ -7,6 +7,13 @@ import {
 } from '../../src/shared/wrapper-bootstrap.js';
 import { parseControlPlaneCredential } from '../../src/shared/control-plane-credential.js';
 import {
+  closePinnedDescriptor,
+  openTrustedFileAt,
+  pinTrustedHome,
+  unlinkTrustedFileAt,
+  type TrustedDirectoryPin,
+} from './control-plane/sandbox-files.js';
+import {
   git,
   logToFile,
   type ExecResult,
@@ -14,6 +21,25 @@ import {
   type ProcessOutputStream,
 } from './utils.js';
 import { redactSecrets } from './redact-output.js';
+
+/**
+ * Canonical attachment root shared with persisted message `file://` URLs
+ * (`apps/mobile/src/components/agents/file-part-preview.ts`). Owned by the
+ * wrapper UID (mode 0700) inside sticky `/tmp` so unprivileged workload
+ * processes cannot plant or swap symlinks beneath it.
+ */
+export const ATTACHMENT_ROOT = '/tmp/attachments';
+
+const UNTRUSTED_PATH_ERROR_CODES: Record<string, true> = {
+  ELOOP: true,
+  EACCES: true,
+  EPERM: true,
+  ENOTDIR: true,
+  EISDIR: true,
+  EINVAL: true,
+  ENAMETOOLONG: true,
+  ENOSYS: true,
+};
 
 const SHORT_GIT_COMMAND_TIMEOUT_MS = 120_000;
 const PROGRESS_UPDATE_INTERVAL_MS = 5_000;
@@ -119,12 +145,94 @@ export async function configureWorkspaceGitAuthor(
   }
 }
 
-async function safeUnlink(filePath: string): Promise<void> {
+function isUntrustedPathError(error: unknown): boolean {
+  if (!(error instanceof Error) || !('code' in error)) return false;
+  const code = (error as NodeJS.ErrnoException).code;
+  return typeof code === 'string' && Object.hasOwn(UNTRUSTED_PATH_ERROR_CODES, code);
+}
+
+/**
+ * Ensures the attachment root exists and is owned exclusively by the wrapper
+ * UID (mode 0700) before any unprivileged workload process executes.
+ */
+export function ensureAttachmentRoot(root: string = ATTACHMENT_ROOT): boolean {
   try {
-    await fs.unlink(filePath);
+    const pin = pinTrustedHome(root);
+    closePinnedDescriptor(pin.fd);
+    return true;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-      logToFile(`attachment: failed to remove partial file ${filePath}: ${String(error)}`);
+    logToFile(
+      `attachment root is unavailable: ${redactSecrets(error instanceof Error ? error.message : String(error))}`
+    );
+    return false;
+  }
+}
+
+function parseMaterializeTarget(
+  localPath: string,
+  attachmentRoot: string = ATTACHMENT_ROOT
+): { parentDir: string; filename: string } | null {
+  if (
+    localPath.length === 0 ||
+    localPath.includes('\0') ||
+    !path.isAbsolute(localPath) ||
+    attachmentRoot.length === 0 ||
+    attachmentRoot.includes('\0') ||
+    !path.isAbsolute(attachmentRoot)
+  ) {
+    return null;
+  }
+  if (
+    localPath.split(/[\\/]/).some(segment => segment === '..') ||
+    attachmentRoot.split(/[\\/]/).some(segment => segment === '..')
+  ) {
+    return null;
+  }
+  const resolvedRoot = path.resolve(attachmentRoot);
+  if (resolvedRoot === '/') {
+    return null;
+  }
+  const filename = path.basename(localPath);
+  if (
+    filename.length === 0 ||
+    filename === '.' ||
+    filename === '..' ||
+    filename.includes('/') ||
+    filename.includes('\\')
+  ) {
+    return null;
+  }
+  const parentDir = path.resolve(path.dirname(localPath));
+  if (parentDir === localPath || parentDir === '/') {
+    return null;
+  }
+  if (parentDir !== resolvedRoot && !parentDir.startsWith(`${resolvedRoot}${path.sep}`)) {
+    return null;
+  }
+  return { parentDir, filename };
+}
+
+function writeAllSync(fd: number, data: Uint8Array): void {
+  let offset = 0;
+  while (offset < data.byteLength) {
+    const written = fsSync.writeSync(fd, data, offset, data.byteLength - offset);
+    if (written <= 0) {
+      throw new Error('Attachment write made no progress');
+    }
+    offset += written;
+  }
+}
+
+function safeUnlinkAt(parentFd: number, filename: string, parentPath: string): void {
+  try {
+    unlinkTrustedFileAt(parentFd, filename, { lexicalParent: parentPath });
+  } catch (error) {
+    const code =
+      error instanceof Error && 'code' in error ? (error as NodeJS.ErrnoException).code : undefined;
+    if (code !== 'ENOENT') {
+      logToFile(
+        `attachment: failed to remove partial file ${path.join(parentPath, filename)}: ${String(error)}`
+      );
     }
   }
 }
@@ -144,10 +252,12 @@ class AttachmentTooLargeError extends Error {
  * Bounded streaming read. We never trust the server's `content-length` header
  * alone: the response body is pulled at most `MAX_ATTACHMENT_DOWNLOAD_BYTES`
  * bytes. If the producer keeps producing after the cap, the read is aborted,
- * the partial file is removed, and a typed overflow error is thrown.
+ * the partial file is removed relative to the pinned parent directory, and a
+ * typed overflow error is thrown.
  */
 async function downloadBounded(
-  filePath: string,
+  parentPin: TrustedDirectoryPin,
+  filename: string,
   response: Response,
   signal: AbortSignal
 ): Promise<{ bytesWritten: number }> {
@@ -157,18 +267,25 @@ async function downloadBounded(
     throw new Error('Attachment download failed: empty body');
   }
 
-  const handle = await fs.open(
-    filePath,
-    fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW,
-    0o600
-  );
   const reader = body.getReader();
+  let fd: number;
+  try {
+    fd = openTrustedFileAt(parentPin.fd, filename, {
+      mode: 'write',
+      createMode: 0o600,
+      lexicalParent: parentPin.path,
+    });
+  } catch (error) {
+    reader.releaseLock();
+    throw error;
+  }
   const onAbort = (): void => {
     void reader.cancel().catch(() => {});
   };
   signal.addEventListener('abort', onAbort, { once: true });
   let bytesWritten = 0;
   let overflowed = false;
+  let shouldUnlink = false;
   try {
     signal.throwIfAborted();
     while (true) {
@@ -179,27 +296,30 @@ async function downloadBounded(
       const remaining = MAX_ATTACHMENT_DOWNLOAD_BYTES - bytesWritten;
       if (value.byteLength >= remaining) {
         const writable = MAX_ATTACHMENT_BYTES - bytesWritten;
-        await handle.write(value.subarray(0, writable));
+        writeAllSync(fd, value.subarray(0, writable));
         bytesWritten += writable;
         overflowed = true;
+        shouldUnlink = true;
         void reader.cancel().catch(() => {});
         break;
       }
-      await handle.write(value);
+      writeAllSync(fd, value);
       signal.throwIfAborted();
       bytesWritten += value.byteLength;
     }
   } catch (error) {
-    await safeUnlink(filePath);
+    shouldUnlink = true;
     throw error;
   } finally {
     signal.removeEventListener('abort', onAbort);
     reader.releaseLock();
-    await handle.close();
+    closePinnedDescriptor(fd);
+    if (shouldUnlink) {
+      safeUnlinkAt(parentPin.fd, filename, parentPin.path);
+    }
   }
 
   if (overflowed) {
-    await safeUnlink(filePath);
     throw new AttachmentTooLargeError(
       `Attachment too large: bytes exceeded the ${MAX_ATTACHMENT_BYTES / (1024 * 1024)} MiB cap`
     );
@@ -235,7 +355,8 @@ async function sleep(ms: number): Promise<void> {
  * cap incrementally without trusting the header.
  */
 async function downloadBuffered(
-  filePath: string,
+  parentPin: TrustedDirectoryPin,
+  filename: string,
   response: Response,
   signal: AbortSignal
 ): Promise<{ bytesWritten: number }> {
@@ -247,7 +368,7 @@ async function downloadBuffered(
     Number.isNaN(contentLength) ||
     contentLength > MAX_ATTACHMENT_BYTES
   ) {
-    return downloadBounded(filePath, response, signal);
+    return downloadBounded(parentPin, filename, response, signal);
   }
 
   const bytes = new Uint8Array(await response.arrayBuffer());
@@ -258,88 +379,119 @@ async function downloadBuffered(
     );
   }
 
-  const handle = await fs.open(
-    filePath,
-    fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW,
-    0o600
-  );
+  const fd = openTrustedFileAt(parentPin.fd, filename, {
+    mode: 'write',
+    createMode: 0o600,
+    lexicalParent: parentPin.path,
+  });
+  let shouldUnlink = false;
   try {
-    await handle.write(bytes);
+    writeAllSync(fd, bytes);
+  } catch (error) {
+    shouldUnlink = true;
+    throw error;
   } finally {
-    await handle.close();
+    closePinnedDescriptor(fd);
+    if (shouldUnlink) {
+      safeUnlinkAt(parentPin.fd, filename, parentPin.path);
+    }
   }
   return { bytesWritten: bytes.byteLength };
 }
 
 /**
  * Download a single attachment. Per-file failure (non-2xx response,
- * read/timeout error, overflow) is converted to a structured failure so the
- * caller can retry transient errors or surface an explanatory text part and
- * let the rest of the prompt proceed; the whole-message abort path is
- * reserved for non-attachment failures.
+ * read/timeout error, overflow, untrusted destination path) is converted to a
+ * structured failure so the caller can retry transient errors or surface an
+ * explanatory text part and let the rest of the prompt proceed; the
+ * whole-message abort path is reserved for non-attachment failures.
  */
 async function downloadAndMaterializeAttachment(
   attachment: WrapperBootstrapAttachment,
   fetchImpl: typeof fetch,
   signal: AbortSignal,
-  strategy: AttachmentReadStrategy = 'stream'
+  strategy: AttachmentReadStrategy = 'stream',
+  attachmentRoot: string = ATTACHMENT_ROOT
 ): Promise<DownloadResult> {
   signal.throwIfAborted();
-  await fs.mkdir(path.dirname(attachment.localPath), { recursive: true });
-  signal.throwIfAborted();
-
-  let response: Response;
-  try {
-    response = await fetchImpl(attachment.signedUrl, { signal });
-  } catch (error) {
-    const message = redactSecrets(error instanceof Error ? error.message : String(error));
-    return { kind: 'failed', message, retryable: true };
+  const target = parseMaterializeTarget(attachment.localPath, attachmentRoot);
+  if (target === null) {
+    return { kind: 'failed', message: 'untrusted attachment path', retryable: false };
   }
 
-  if (!response.ok) {
-    void response.body?.cancel().catch(() => {});
-    const retryable = response.status === 429 || response.status >= 500;
-    return { kind: 'failed', message: `HTTP ${response.status}`, retryable };
-  }
-
-  let result: { bytesWritten: number };
+  let parentPin: TrustedDirectoryPin;
   try {
-    result =
-      strategy === 'buffer'
-        ? await downloadBuffered(attachment.localPath, response, signal)
-        : await downloadBounded(attachment.localPath, response, signal);
+    parentPin = pinTrustedHome(target.parentDir);
   } catch (error) {
-    void response.body?.cancel().catch(() => {});
-    if (error instanceof AttachmentTooLargeError) {
-      return { kind: 'failed', message: error.message, retryable: false };
+    if (isUntrustedPathError(error)) {
+      const message = redactSecrets(error instanceof Error ? error.message : String(error));
+      return { kind: 'failed', message, retryable: false };
     }
     throw error;
   }
 
-  if (isPromptFileMime(attachment.mime)) {
+  try {
+    signal.throwIfAborted();
+
+    let response: Response;
+    try {
+      response = await fetchImpl(attachment.signedUrl, { signal });
+    } catch (error) {
+      const message = redactSecrets(error instanceof Error ? error.message : String(error));
+      return { kind: 'failed', message, retryable: true };
+    }
+
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
+      const retryable = response.status === 429 || response.status >= 500;
+      return { kind: 'failed', message: `HTTP ${response.status}`, retryable };
+    }
+
+    let result: { bytesWritten: number };
+    try {
+      result =
+        strategy === 'buffer'
+          ? await downloadBuffered(parentPin, target.filename, response, signal)
+          : await downloadBounded(parentPin, target.filename, response, signal);
+    } catch (error) {
+      void response.body?.cancel().catch(() => {});
+      if (error instanceof AttachmentTooLargeError) {
+        return { kind: 'failed', message: error.message, retryable: false };
+      }
+      if (isUntrustedPathError(error)) {
+        const message = redactSecrets(error instanceof Error ? error.message : String(error));
+        return { kind: 'failed', message, retryable: false };
+      }
+      throw error;
+    }
+
+    if (isPromptFileMime(attachment.mime)) {
+      return {
+        kind: 'ok',
+        part: {
+          type: 'file',
+          mime: attachment.mime,
+          url: `file://${attachment.localPath}`,
+          filename: attachment.filename,
+        },
+        bytesWritten: result.bytesWritten,
+      };
+    }
+
+    // Generic binary: surface as a text part with the absolute path so the
+    // agent can use shell tools against the file instead of receiving a
+    // `file://` part the Kilo SDK may not handle.
     return {
       kind: 'ok',
       part: {
-        type: 'file',
-        mime: attachment.mime,
-        url: `file://${attachment.localPath}`,
-        filename: attachment.filename,
+        type: 'text',
+        text: `binary attachment saved: filename=${attachment.filename} mime=${attachment.mime} size=${result.bytesWritten} path=${attachment.localPath}`,
       },
       bytesWritten: result.bytesWritten,
     };
+  } finally {
+    closePinnedDescriptor(parentPin.fd);
   }
-
-  // Generic binary: surface as a text part with the absolute path so the
-  // agent can use shell tools against the file instead of receiving a
-  // `file://` part the Kilo SDK may not handle.
-  return {
-    kind: 'ok',
-    part: {
-      type: 'text',
-      text: `binary attachment saved: filename=${attachment.filename} mime=${attachment.mime} size=${result.bytesWritten} path=${attachment.localPath}`,
-    },
-    bytesWritten: result.bytesWritten,
-  };
 }
 
 /**
@@ -357,7 +509,8 @@ async function downloadAndMaterializeAttachment(
 async function materializeAttachment(
   attachment: WrapperBootstrapAttachment,
   fetchImpl: typeof fetch,
-  externalSignal?: AbortSignal
+  externalSignal?: AbortSignal,
+  attachmentRoot: string = ATTACHMENT_ROOT
 ): Promise<WrapperPromptPart> {
   const deadline = Date.now() + ATTACHMENT_DOWNLOAD_DEADLINE_MS;
   let attemptsMade = 0;
@@ -378,7 +531,8 @@ async function materializeAttachment(
         attachment,
         fetchImpl,
         signal,
-        attempt === 1 ? 'stream' : 'buffer'
+        attempt === 1 ? 'stream' : 'buffer',
+        attachmentRoot
       );
       if (result.kind === 'ok') return result.part;
       if (!result.retryable) {
@@ -420,6 +574,8 @@ async function materializeAttachment(
 export type MaterializeDeps = {
   fetch?: typeof fetch;
   signal?: AbortSignal;
+  /** Test seam: overrides the canonical `/tmp/attachments` root for unit tests. */
+  attachmentRoot?: string;
 };
 
 export async function materializeMessageAttachments(
@@ -429,6 +585,7 @@ export async function materializeMessageAttachments(
   deps.signal?.throwIfAborted();
   if (!message.attachments?.length) return message;
   const fetchImpl = deps.fetch ?? fetch;
+  const attachmentRoot = deps.attachmentRoot ?? ATTACHMENT_ROOT;
 
   const attachments = message.attachments;
   // Explicit type argument keeps the preallocated array strongly typed instead
@@ -440,7 +597,12 @@ export async function materializeMessageAttachments(
       deps.signal?.throwIfAborted();
       const index = nextIndex++;
       if (index >= attachments.length) return;
-      parts[index] = await materializeAttachment(attachments[index], fetchImpl, deps.signal);
+      parts[index] = await materializeAttachment(
+        attachments[index],
+        fetchImpl,
+        deps.signal,
+        attachmentRoot
+      );
     }
   };
   const workerCount = Math.min(ATTACHMENT_DOWNLOAD_CONCURRENCY, attachments.length);

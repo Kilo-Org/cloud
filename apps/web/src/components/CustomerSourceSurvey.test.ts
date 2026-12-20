@@ -25,6 +25,11 @@ describe('shouldShowCustomerSourceSurvey', () => {
     expect(shouldShowCustomerSourceSurvey(null, '/credits/')).toBe(false);
   });
 
+  it('does not cover the usage analytics surface', () => {
+    expect(shouldShowCustomerSourceSurvey(null, '/usage')).toBe(false);
+    expect(shouldShowCustomerSourceSurvey(null, '/usage/')).toBe(false);
+  });
+
   it('shows on routes adjacent to product setup flows', () => {
     expect(
       shouldShowCustomerSourceSurvey(

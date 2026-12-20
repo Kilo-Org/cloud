@@ -6,7 +6,8 @@ import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
 import { cn } from '@/lib/utils';
 import { OTHER_COLOR, PALETTE } from './colors';
 import { formatDollarsFromMicrodollars } from './format';
-import type { Dimension, UsageBreakdown } from './types';
+import { BreakdownEmptyState } from './BreakdownEmptyState';
+import type { Dimension, PeriodOption, UsageBreakdown } from './types';
 
 const TOP_N = 8;
 
@@ -16,6 +17,13 @@ type BreakdownPieChartProps = {
   data: UsageBreakdown | undefined;
   loading: boolean;
   labelFor?: (value: string) => string;
+  period?: PeriodOption;
+  hasActiveFilters?: boolean;
+  onExpandPeriod?: (nextPeriod: PeriodOption) => void;
+  onClearFilters?: () => void;
+  isError?: boolean;
+  /** Only provided for retryable errors; omit to hide the retry action. */
+  onRetry?: () => void;
 };
 
 type Slice = {
@@ -28,7 +36,19 @@ type Slice = {
   sourceKeys?: string[];
 };
 
-export function BreakdownPieChart({ title, data, loading, labelFor }: BreakdownPieChartProps) {
+export function BreakdownPieChart({
+  title,
+  dimension,
+  data,
+  loading,
+  labelFor,
+  period,
+  hasActiveFilters,
+  onExpandPeriod,
+  onClearFilters,
+  isError = false,
+  onRetry,
+}: BreakdownPieChartProps) {
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
 
   const slices = useMemo<Slice[]>(() => {
@@ -75,8 +95,15 @@ export function BreakdownPieChart({ title, data, loading, labelFor }: BreakdownP
         <CardTitle className="text-base">{title}</CardTitle>
       </CardHeader>
       <CardContent className="pt-3">
-        {loading ? (
-          <div className="flex flex-col items-center gap-4 sm:flex-row sm:items-center">
+        {isError && data === undefined ? (
+          <BreakdownEmptyState kind="error" dimension={dimension} onRetry={onRetry} />
+        ) : loading ? (
+          <div
+            role="status"
+            aria-label={`Loading ${title}`}
+            className="flex flex-col items-center gap-4 sm:flex-row sm:items-center"
+          >
+            <span className="sr-only">Loading {title}…</span>
             <div className="flex w-full justify-center sm:w-1/2">
               <Skeleton className="aspect-square w-full max-w-[280px] rounded-full" />
             </div>
@@ -87,7 +114,14 @@ export function BreakdownPieChart({ title, data, loading, labelFor }: BreakdownP
             </div>
           </div>
         ) : slices.length === 0 ? (
-          <p className="text-muted-foreground text-sm">No data.</p>
+          <BreakdownEmptyState
+            kind="empty"
+            dimension={dimension}
+            period={period}
+            hasActiveFilters={hasActiveFilters}
+            onExpandPeriod={onExpandPeriod}
+            onClearFilters={onClearFilters}
+          />
         ) : (
           <div className="flex flex-col items-center gap-4 sm:flex-row sm:items-center">
             <div className="flex w-full justify-center sm:w-1/2">

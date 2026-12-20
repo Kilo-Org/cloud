@@ -32,13 +32,13 @@ import { UsageDataErrorState } from './UsageDataErrorState';
 import { UsageDataPendingState } from './UsageDataPendingState';
 import { resolveUsageDashboardState, usageQueryOutcome } from './usageDataState';
 import {
-  PERSONAL_VIEW_ALL_USAGE,
-  PERSONAL_VIEW_PERSONAL_ONLY,
   resolvePersonalView,
   UsageAnalyticsSidebar,
   type PersonalView,
   type UsageAnalyticsSidebarProps,
 } from './UsageAnalyticsSidebar';
+import { PERSONAL_VIEW_ALL_USAGE, PERSONAL_VIEW_PERSONAL_ONLY } from './dashboard-state';
+import { USAGE_BREAKDOWN_LIMITS } from './usage-query-inputs';
 import { UsageAnalyticsMobileFilterBar, UsageAnalyticsToolbar } from './UsageAnalyticsToolbar';
 import {
   EMPTY_FILTERS,
@@ -454,6 +454,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     data: summary,
     isLoading: summaryQueryLoading,
     isError: summaryError,
+    error: summaryQueryError,
     refetch: refetchSummary,
   } = useUsageSummary({
     ...commonArgs,
@@ -465,6 +466,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     data: timeseries,
     isLoading: timeseriesQueryLoading,
     isError: timeseriesError,
+    error: timeseriesQueryError,
     refetch: refetchTimeseries,
   } = useUsageTimeseries({
     ...commonArgs,
@@ -477,48 +479,52 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     data: featureBreakdown,
     isLoading: featureBreakdownQueryLoading,
     isError: featureBreakdownError,
+    error: featureBreakdownQueryError,
     refetch: refetchFeatureBreakdown,
   } = useUsageBreakdown({
     ...commonArgs,
     dimension: 'feature',
     metric: 'cost',
-    limit: 20,
+    limit: USAGE_BREAKDOWN_LIMITS.feature,
     enabled: showDetailedUsage && !awaitingScopeOrgs,
   });
   const {
     data: modelBreakdown,
     isLoading: modelBreakdownQueryLoading,
     isError: modelBreakdownError,
+    error: modelBreakdownQueryError,
     refetch: refetchModelBreakdown,
   } = useUsageBreakdown({
     ...commonArgs,
     dimension: 'model',
     metric: 'cost',
-    limit: 10,
+    limit: USAGE_BREAKDOWN_LIMITS.model,
     enabled: showDetailedUsage && !awaitingScopeOrgs,
   });
   const {
     data: projectBreakdown,
     isLoading: projectBreakdownQueryLoading,
     isError: projectBreakdownError,
+    error: projectBreakdownQueryError,
     refetch: refetchProjectBreakdown,
   } = useUsageBreakdown({
     ...commonArgs,
     dimension: 'project',
     metric: 'cost',
-    limit: 10,
+    limit: USAGE_BREAKDOWN_LIMITS.project,
     enabled: showDetailedUsage && !awaitingScopeOrgs,
   });
   const {
     data: userBreakdown,
     isLoading: userBreakdownQueryLoading,
     isError: userBreakdownError,
+    error: userBreakdownQueryError,
     refetch: refetchUserBreakdown,
   } = useUsageBreakdown({
     ...commonArgs,
     dimension: 'user',
     metric: 'cost',
-    limit: 10,
+    limit: USAGE_BREAKDOWN_LIMITS.user,
     enabled: isOrgWideView && showDetailedUsage && !awaitingScopeOrgs,
   });
 
@@ -534,17 +540,53 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
 
   const tableGroupBy = useMemo<Dimension[]>(() => (groupBy === 'none' ? [] : [groupBy]), [groupBy]);
 
+  // Auth, validation, and step-up failures are non-retryable; surface them
+  // without a misleading retry action.
+  const featureBreakdownRetryable = shouldRetryUsageQuery(0, featureBreakdownQueryError);
+  const modelBreakdownRetryable = shouldRetryUsageQuery(0, modelBreakdownQueryError);
+  const projectBreakdownRetryable = shouldRetryUsageQuery(0, projectBreakdownQueryError);
+  const userBreakdownRetryable = shouldRetryUsageQuery(0, userBreakdownQueryError);
+
   const {
     data: tableData,
     isLoading: tableQueryLoading,
     isError: tableError,
+    error: tableQueryError,
     refetch: refetchTable,
   } = useUsageTable({
     ...commonArgs,
     groupBy: tableGroupBy,
-    limit: 500,
+    limit: USAGE_BREAKDOWN_LIMITS.table,
     enabled: showDetailedUsage && !awaitingScopeOrgs,
   });
+
+  const summaryRetryable = shouldRetryUsageQuery(0, summaryQueryError);
+  const timeseriesRetryable = shouldRetryUsageQuery(0, timeseriesQueryError);
+  const tableRetryable = shouldRetryUsageQuery(0, tableQueryError);
+
+  // The page-level error state renders only for fresh-load failures (a query
+  // with cached data keeps rendering after a failed background refetch). Offer
+  // Try again only when every blocking failure is transient; auth, validation,
+  // and step-up failures cannot be recovered by refetching.
+  const blockingQueryErrors: unknown[] = [];
+  if (summaryError && summary === undefined) blockingQueryErrors.push(summaryQueryError);
+  if (timeseriesError && timeseries === undefined) blockingQueryErrors.push(timeseriesQueryError);
+  if (featureBreakdownError && featureBreakdown === undefined) {
+    blockingQueryErrors.push(featureBreakdownQueryError);
+  }
+  if (modelBreakdownError && modelBreakdown === undefined) {
+    blockingQueryErrors.push(modelBreakdownQueryError);
+  }
+  if (projectBreakdownError && projectBreakdown === undefined) {
+    blockingQueryErrors.push(projectBreakdownQueryError);
+  }
+  if (isOrgWideView && userBreakdownError && userBreakdown === undefined) {
+    blockingQueryErrors.push(userBreakdownQueryError);
+  }
+  if (tableError && tableData === undefined) blockingQueryErrors.push(tableQueryError);
+  const usageDataRetryable =
+    blockingQueryErrors.length > 0 &&
+    blockingQueryErrors.every(error => shouldRetryUsageQuery(0, error));
 
   // A query waiting on the scope's org list is loading even though it is not
   // fetching yet, so sections keep their skeletons instead of rendering empty.
@@ -675,14 +717,16 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     // Recover only the queries that failed so a partial failure does not fire
     // another full burst of concurrent reads against the pool.
     const erroredRefetches = [
-      ...(summaryError ? [refetchSummary] : []),
-      ...(timeseriesError ? [refetchTimeseries] : []),
-      ...(featureBreakdownError ? [refetchFeatureBreakdown] : []),
-      ...(modelBreakdownError ? [refetchModelBreakdown] : []),
-      ...(projectBreakdownError ? [refetchProjectBreakdown] : []),
+      ...(summaryError && summaryRetryable ? [refetchSummary] : []),
+      ...(timeseriesError && timeseriesRetryable ? [refetchTimeseries] : []),
+      ...(featureBreakdownError && featureBreakdownRetryable ? [refetchFeatureBreakdown] : []),
+      ...(modelBreakdownError && modelBreakdownRetryable ? [refetchModelBreakdown] : []),
+      ...(projectBreakdownError && projectBreakdownRetryable ? [refetchProjectBreakdown] : []),
       ...(benchmarkChargesError ? [refetchBenchmarkCharges] : []),
-      ...(tableError ? [refetchTable] : []),
-      ...(isOrgWideView && userBreakdownError ? [refetchUserBreakdown] : []),
+      ...(tableError && tableRetryable ? [refetchTable] : []),
+      ...(isOrgWideView && userBreakdownError && userBreakdownRetryable
+        ? [refetchUserBreakdown]
+        : []),
     ];
     if (erroredRefetches.length > 0) {
       for (const refetch of erroredRefetches) void refetch();
@@ -699,13 +743,20 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   }, [
     isOrgWideView,
     summaryError,
+    summaryRetryable,
     timeseriesError,
+    timeseriesRetryable,
     featureBreakdownError,
+    featureBreakdownRetryable,
     modelBreakdownError,
+    modelBreakdownRetryable,
     projectBreakdownError,
+    projectBreakdownRetryable,
     benchmarkChargesError,
     tableError,
+    tableRetryable,
     userBreakdownError,
+    userBreakdownRetryable,
     refetchFeatureBreakdown,
     refetchModelBreakdown,
     refetchProjectBreakdown,
@@ -1011,7 +1062,9 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
                   )}
 
                   {usageDashboardState === 'error' ? (
-                    <UsageDataErrorState onRetry={retryUsageQueries} />
+                    <UsageDataErrorState
+                      onRetry={usageDataRetryable ? retryUsageQueries : undefined}
+                    />
                   ) : usageDashboardState === 'pending' ? (
                     <UsageDataPendingState />
                   ) : (
@@ -1029,6 +1082,16 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
                         data={featureBreakdown}
                         loading={featureBreakdownLoading}
                         labelFor={featureLabelFor}
+                        period={period}
+                        hasActiveFilters={activeFilters.length > 0}
+                        onExpandPeriod={handlePeriodChange}
+                        onClearFilters={clearAllFilters}
+                        isError={featureBreakdownError}
+                        onRetry={
+                          featureBreakdownError && featureBreakdownRetryable
+                            ? () => void refetchFeatureBreakdown()
+                            : undefined
+                        }
                       />
                       <BreakdownBarChart
                         title="Models"
@@ -1036,6 +1099,16 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
                         data={modelBreakdown}
                         loading={modelBreakdownLoading}
                         metric="cost"
+                        period={period}
+                        hasActiveFilters={activeFilters.length > 0}
+                        onExpandPeriod={handlePeriodChange}
+                        onClearFilters={clearAllFilters}
+                        isError={modelBreakdownError}
+                        onRetry={
+                          modelBreakdownError && modelBreakdownRetryable
+                            ? () => void refetchModelBreakdown()
+                            : undefined
+                        }
                       />
                       <BreakdownBarChart
                         title="Top Projects"
@@ -1044,6 +1117,16 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
                         loading={projectBreakdownLoading}
                         metric="cost"
                         labelFor={projectLabelFor}
+                        period={period}
+                        hasActiveFilters={activeFilters.length > 0}
+                        onExpandPeriod={handlePeriodChange}
+                        onClearFilters={clearAllFilters}
+                        isError={projectBreakdownError}
+                        onRetry={
+                          projectBreakdownError && projectBreakdownRetryable
+                            ? () => void refetchProjectBreakdown()
+                            : undefined
+                        }
                       />
                       {/* Shown only when there is benchmark spend to report (or a
                         failure to surface): most usage pages have none, and the
@@ -1064,6 +1147,16 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
                           loading={userBreakdownLoading}
                           metric="cost"
                           labelFor={userLabelFor}
+                          period={period}
+                          hasActiveFilters={activeFilters.length > 0}
+                          onExpandPeriod={handlePeriodChange}
+                          onClearFilters={clearAllFilters}
+                          isError={userBreakdownError}
+                          onRetry={
+                            userBreakdownError && userBreakdownRetryable
+                              ? () => void refetchUserBreakdown()
+                              : undefined
+                          }
                         />
                       )}
 

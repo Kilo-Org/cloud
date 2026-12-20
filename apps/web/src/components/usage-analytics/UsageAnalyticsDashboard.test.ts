@@ -40,6 +40,17 @@ const mockErrors = {
   table: false,
 };
 
+const mockQueryErrors: Record<keyof typeof mockErrors, unknown> = {
+  summary: undefined,
+  timeseries: undefined,
+  feature: undefined,
+  model: undefined,
+  project: undefined,
+  user: undefined,
+  benchmark: undefined,
+  table: undefined,
+};
+
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ replace: jest.fn() }),
   useSearchParams: () => new URLSearchParams('view=ai-usage'),
@@ -77,33 +88,57 @@ jest.mock('./hooks', () => {
     useUsageSummary: () => ({
       ...query(),
       isError: mockErrors.summary,
+      error: mockQueryErrors.summary,
       refetch: mockRefetchSummary,
     }),
     useUsageTimeseries: () => ({
       ...query(),
       isError: mockErrors.timeseries,
+      error: mockQueryErrors.timeseries,
       refetch: mockRefetchTimeseries,
     }),
     useUsageBreakdown: (args: { dimension: string }) => {
       if (args.dimension === 'feature') {
-        return { ...query(), isError: mockErrors.feature, refetch: mockRefetchFeature };
+        return {
+          ...query(),
+          isError: mockErrors.feature,
+          error: mockQueryErrors.feature,
+          refetch: mockRefetchFeature,
+        };
       }
       if (args.dimension === 'model') {
-        return { ...query(), isError: mockErrors.model, refetch: mockRefetchModel };
+        return {
+          ...query(),
+          isError: mockErrors.model,
+          error: mockQueryErrors.model,
+          refetch: mockRefetchModel,
+        };
       }
       if (args.dimension === 'project') {
-        return { ...query(), isError: mockErrors.project, refetch: mockRefetchProject };
+        return {
+          ...query(),
+          isError: mockErrors.project,
+          error: mockQueryErrors.project,
+          refetch: mockRefetchProject,
+        };
       }
-      return { ...query(), isError: mockErrors.user, refetch: mockRefetchUser };
+      return {
+        ...query(),
+        isError: mockErrors.user,
+        error: mockQueryErrors.user,
+        refetch: mockRefetchUser,
+      };
     },
     useBenchmarkCharges: () => ({
       ...query(),
       isError: mockErrors.benchmark,
+      error: mockQueryErrors.benchmark,
       refetch: mockRefetchBenchmark,
     }),
     useUsageTable: () => ({
       ...query(),
       isError: mockErrors.table,
+      error: mockQueryErrors.table,
       refetch: mockRefetchTable,
     }),
   };
@@ -228,6 +263,9 @@ beforeEach(() => {
   for (const key of Object.keys(mockErrors) as (keyof typeof mockErrors)[]) {
     mockErrors[key] = false;
   }
+  for (const key of Object.keys(mockQueryErrors) as (keyof typeof mockQueryErrors)[]) {
+    mockQueryErrors[key] = undefined;
+  }
   for (const fn of [
     mockRefetchSummary,
     mockRefetchTimeseries,
@@ -251,6 +289,26 @@ describe('UsageAnalyticsDashboard error state', () => {
     expect(html).toContain('data-usage-mobile-filters="true"');
     expect(html).not.toContain('hidden w-80 shrink-0 border-r');
     expect(html).not.toContain('h-[calc(100dvh-3.5rem)]');
+  });
+
+  it('omits Try again when the blocking failure is non-retryable', () => {
+    mockErrors.summary = true;
+    mockQueryErrors.summary = { data: { code: 'UNAUTHORIZED' } };
+
+    const html = renderToStaticMarkup(renderDashboard(ORG_PROPS));
+
+    expect(html).toContain('Usage data is unavailable');
+    expect(html).not.toContain('Try again');
+  });
+
+  it('omits Try again when a fresh-load breakdown failure is non-retryable', () => {
+    mockErrors.feature = true;
+    mockQueryErrors.feature = { data: { code: 'BAD_REQUEST' } };
+
+    const html = renderToStaticMarkup(renderDashboard(ORG_PROPS));
+
+    expect(html).toContain('Usage data is unavailable');
+    expect(html).not.toContain('Try again');
   });
 
   it('keeps independent org panels visible when a usage report query fails', () => {

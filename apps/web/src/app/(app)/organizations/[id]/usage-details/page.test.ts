@@ -46,6 +46,7 @@ const mockCreateTRPCOptionsProxy = jest.fn((_args: unknown) => ({
 const mockCreateTRPCContext = jest.fn<() => Promise<Record<string, unknown>>>();
 const mockCaptureException = jest.fn();
 const mockUsageAnalyticsDashboard = jest.fn((_props: unknown) => null);
+const mockHeaders = jest.fn<() => Promise<Headers>>();
 
 type LayoutRenderArgs = {
   organization: Record<string, unknown>;
@@ -148,6 +149,7 @@ const EXPECTED_PREFETCH_BY_VIEW: Record<UsageView, boolean> = {
 };
 
 jest.mock('@sentry/nextjs', () => ({ captureException: mockCaptureException }));
+jest.mock('next/headers', () => ({ headers: mockHeaders }));
 jest.mock('@/routers/root-router', () => ({ rootRouter: {} }));
 jest.mock('@trpc/tanstack-react-query', () => ({
   createTRPCOptionsProxy: mockCreateTRPCOptionsProxy,
@@ -168,6 +170,7 @@ describe('OrganizationUsageStatsPage AI adoption prefetch', () => {
     jest.useFakeTimers({ now: FIXED_NOW });
     mockCreateTRPCContext.mockResolvedValue({ user: { id: 'user-1' } });
     mockGetAIAdoptionTimeseries.mockResolvedValue(AI_ADOPTION_DATA);
+    mockHeaders.mockResolvedValue(new Headers());
     mockLayoutAuth = {
       organization: {
         id: ORG_ID,
@@ -182,6 +185,15 @@ describe('OrganizationUsageStatsPage AI adoption prefetch', () => {
 
   afterEach(() => {
     jest.useRealTimers();
+  });
+
+  it('skips the prefetch on RSC navigations that re-render the page', async () => {
+    mockHeaders.mockResolvedValue(new Headers({ rsc: '1' }));
+    const content = await resolveContent(await loadPageElement({ view: 'ai-usage' }));
+
+    expect(mockCreateTRPCContext).not.toHaveBeenCalled();
+    expect(mockAIAdoptionQueryOptions).not.toHaveBeenCalled();
+    expect(hydratedState(content).queries).toEqual([]);
   });
 
   it('hydrates the AI adoption timeseries on a ?view=ai-usage deep-link reload', async () => {

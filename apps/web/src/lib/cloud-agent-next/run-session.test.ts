@@ -54,6 +54,41 @@ import { issueDiscordRunStreamTicket, DiscordRunStreamError } from './discord-ru
 import { signStreamTicket } from '@/lib/cloud-agent/stream-ticket';
 import { CloudAgentNextClient as SessionClient } from './cloud-agent-client';
 
+function createEvent(
+  streamEventType: string,
+  data: unknown,
+  sessionId = 'agent-test'
+): CloudAgentEvent {
+  return {
+    eventId: 1,
+    sessionId,
+    streamEventType,
+    timestamp: new Date().toISOString(),
+    data,
+  };
+}
+
+function createAssistantInfo(
+  id: string,
+  sessionId: string,
+  extra: Record<string, unknown> = {}
+): Record<string, unknown> {
+  return { id, sessionID: sessionId, role: 'assistant', time: { created: 1 }, ...extra };
+}
+
+function createTestClient(sessionId: string, kiloSessionId: string): CloudAgentNextClient {
+  return {
+    prepareSession: jest.fn().mockResolvedValue({
+      cloudAgentSessionId: sessionId,
+      kiloSessionId,
+    }),
+    initiateFromPreparedSession: jest.fn().mockResolvedValue({
+      streamUrl: `/sessions/user/${sessionId}/stream`,
+      discordRunStreamReference: randomUUID(),
+    }),
+  } as unknown as CloudAgentNextClient;
+}
+
 const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
 
 beforeEach(() => {
@@ -379,5 +414,469 @@ describe('runSessionToCompletion', () => {
     const noteMatch = /\(\+(\d+) earlier lines omitted\)/.exec(result.response);
     expect(noteMatch).not.toBeNull();
     expect(Number(noteMatch?.[1])).toBe(eventCount * 2 - shown);
+  });
+
+  it('derives assistant output from incrementally streamed part deltas', async () => {
+    const sessionId = 'agent-delta';
+    const kiloSessionId = 'kilo-delta';
+    mockEventsToEmit = [
+      createEvent(
+        'message.updated',
+        { info: createAssistantInfo('msg-delta', kiloSessionId) },
+        sessionId
+      ),
+      createEvent(
+        'message.part.updated',
+        {
+          part: {
+            id: 'part-delta',
+            sessionID: kiloSessionId,
+            messageID: 'msg-delta',
+            type: 'text',
+            text: '',
+          },
+        },
+        sessionId
+      ),
+      createEvent(
+        'message.part.delta',
+        {
+          sessionID: kiloSessionId,
+          messageID: 'msg-delta',
+          partID: 'part-delta',
+          field: 'text',
+          delta: 'Hello',
+        },
+        sessionId
+      ),
+      createEvent(
+        'message.part.delta',
+        {
+          sessionID: kiloSessionId,
+          messageID: 'msg-delta',
+          partID: 'part-delta',
+          field: 'text',
+          delta: ' world',
+        },
+        sessionId
+      ),
+      createEvent(
+        'session.status',
+        { sessionID: kiloSessionId, status: { type: 'busy' } },
+        sessionId
+      ),
+      createEvent(
+        'session.status',
+        { sessionID: kiloSessionId, status: { type: 'idle' } },
+        sessionId
+      ),
+    ];
+
+    const result = await runSessionToCompletion({
+      client: createTestClient(sessionId, kiloSessionId),
+      prepareInput: {} as never,
+      streamTimeoutMs: 60_000,
+    });
+
+    expect(result.hasError).toBe(false);
+    expect(result.response).toContain('Hello world');
+  });
+
+  it('keeps assistant text through empty-text updates and part/message removals', async () => {
+    const sessionId = 'agent-clobber';
+    const kiloSessionId = 'kilo-clobber';
+    mockEventsToEmit = [
+      createEvent(
+        'message.updated',
+        { info: createAssistantInfo('msg-clobber', kiloSessionId) },
+        sessionId
+      ),
+      createEvent(
+        'message.part.updated',
+        {
+          part: {
+            id: 'part-keep',
+            sessionID: kiloSessionId,
+            messageID: 'msg-clobber',
+            type: 'text',
+            text: 'keep me',
+          },
+        },
+        sessionId
+      ),
+      createEvent(
+        'message.part.updated',
+        {
+          part: {
+            id: 'part-drop',
+            sessionID: kiloSessionId,
+            messageID: 'msg-clobber',
+            type: 'text',
+            text: 'drop me',
+          },
+        },
+        sessionId
+      ),
+      createEvent(
+        'message.part.updated',
+        {
+          part: {
+            id: 'part-keep',
+            sessionID: kiloSessionId,
+            messageID: 'msg-clobber',
+            type: 'text',
+            text: '',
+          },
+        },
+        sessionId
+      ),
+      createEvent(
+        'message.part.removed',
+        { sessionID: kiloSessionId, messageID: 'msg-clobber', partID: 'part-drop' },
+        sessionId
+      ),
+      createEvent(
+        'message.updated',
+        { info: createAssistantInfo('msg-removed', kiloSessionId) },
+        sessionId
+      ),
+      createEvent(
+        'message.part.updated',
+        {
+          part: {
+            id: 'part-removed',
+            sessionID: kiloSessionId,
+            messageID: 'msg-removed',
+            type: 'text',
+            text: 'deleted message',
+          },
+        },
+        sessionId
+      ),
+      createEvent(
+        'message.removed',
+        { sessionID: kiloSessionId, messageID: 'msg-removed' },
+        sessionId
+      ),
+      createEvent(
+        'session.status',
+        { sessionID: kiloSessionId, status: { type: 'busy' } },
+        sessionId
+      ),
+      createEvent(
+        'session.status',
+        { sessionID: kiloSessionId, status: { type: 'idle' } },
+        sessionId
+      ),
+    ];
+
+    const result = await runSessionToCompletion({
+      client: createTestClient(sessionId, kiloSessionId),
+      prepareInput: {} as never,
+      streamTimeoutMs: 60_000,
+    });
+
+    expect(result.hasError).toBe(false);
+    expect(result.response).toContain('keep me');
+    expect(result.response).not.toContain('drop me');
+    expect(result.response).not.toContain('deleted message');
+  });
+
+  it('applies parts and deltas that arrive before or after message completion', async () => {
+    const sessionId = 'agent-out-of-order';
+    const kiloSessionId = 'kilo-out-of-order';
+    mockEventsToEmit = [
+      createEvent(
+        'message.part.updated',
+        {
+          part: {
+            id: 'part-late',
+            sessionID: kiloSessionId,
+            messageID: 'msg-late',
+            type: 'text',
+            text: 'Hello',
+          },
+        },
+        sessionId
+      ),
+      createEvent(
+        'message.updated',
+        {
+          info: createAssistantInfo('msg-late', kiloSessionId, {
+            time: { created: 1, completed: 2 },
+          }),
+        },
+        sessionId
+      ),
+      createEvent(
+        'message.part.delta',
+        {
+          sessionID: kiloSessionId,
+          messageID: 'msg-late',
+          partID: 'part-late',
+          field: 'text',
+          delta: ' world',
+        },
+        sessionId
+      ),
+      createEvent(
+        'session.status',
+        { sessionID: kiloSessionId, status: { type: 'busy' } },
+        sessionId
+      ),
+      createEvent(
+        'session.status',
+        { sessionID: kiloSessionId, status: { type: 'idle' } },
+        sessionId
+      ),
+    ];
+
+    const result = await runSessionToCompletion({
+      client: createTestClient(sessionId, kiloSessionId),
+      prepareInput: {} as never,
+      streamTimeoutMs: 60_000,
+    });
+
+    expect(result.hasError).toBe(false);
+    expect(result.response).toContain('Hello world');
+  });
+
+  it('tracks root identity and isolates child-session events', async () => {
+    const sessionId = 'agent-child';
+    const kiloSessionId = 'kilo-child';
+    const rootSessionId = 'ses_root_actual';
+    const childSessionId = 'ses_child';
+    mockEventsToEmit = [
+      createEvent('session.created', { info: { id: rootSessionId } }, sessionId),
+      createEvent(
+        'session.created',
+        { info: { id: childSessionId, parentID: rootSessionId } },
+        sessionId
+      ),
+      createEvent(
+        'session.status',
+        { sessionID: childSessionId, status: { type: 'busy' } },
+        sessionId
+      ),
+      createEvent(
+        'message.updated',
+        { info: createAssistantInfo('msg-child', childSessionId, { error: 'child failure' }) },
+        sessionId
+      ),
+      createEvent(
+        'message.part.updated',
+        {
+          part: {
+            id: 'part-child',
+            sessionID: childSessionId,
+            messageID: 'msg-child',
+            type: 'text',
+            text: 'child response',
+          },
+        },
+        sessionId
+      ),
+      createEvent(
+        'session.status',
+        { sessionID: childSessionId, status: { type: 'idle' } },
+        sessionId
+      ),
+      createEvent('session.error', { sessionID: childSessionId, error: 'child error' }, sessionId),
+      createEvent(
+        'session.status',
+        { sessionID: rootSessionId, status: { type: 'busy' } },
+        sessionId
+      ),
+      createEvent(
+        'message.updated',
+        { info: createAssistantInfo('msg-root', rootSessionId) },
+        sessionId
+      ),
+      createEvent(
+        'message.part.updated',
+        {
+          part: {
+            id: 'part-root',
+            sessionID: rootSessionId,
+            messageID: 'msg-root',
+            type: 'text',
+            text: 'root response',
+          },
+        },
+        sessionId
+      ),
+      createEvent(
+        'session.status',
+        { sessionID: rootSessionId, status: { type: 'idle' } },
+        sessionId
+      ),
+    ];
+
+    const result = await runSessionToCompletion({
+      client: createTestClient(sessionId, kiloSessionId),
+      prepareInput: {} as never,
+      streamTimeoutMs: 60_000,
+    });
+
+    expect(result.hasError).toBe(false);
+    expect(result.response).toContain('root response');
+    expect(result.response).not.toContain('child response');
+    expect(result.response).not.toContain('child failure');
+  });
+
+  it('sets busy from a connected snapshot and resolves on a root idle transition', async () => {
+    const sessionId = 'agent-connected';
+    const kiloSessionId = 'kilo-connected';
+    mockEventsToEmit = [
+      createEvent('connected', { sessionStatus: { type: 'busy' } }, sessionId),
+      createEvent(
+        'session.status',
+        { sessionID: kiloSessionId, status: { type: 'idle' } },
+        sessionId
+      ),
+    ];
+
+    const result = await runSessionToCompletion({
+      client: createTestClient(sessionId, kiloSessionId),
+      prepareInput: {} as never,
+      streamTimeoutMs: 60_000,
+    });
+
+    expect(result.hasError).toBe(false);
+    expect(result.response).toContain(`Cloud Agent session ${sessionId} completed successfully.`);
+  });
+
+  it('normalizes session.error payloads and suppresses aftershocks', async () => {
+    const sessionId = 'agent-session-error';
+    const kiloSessionId = 'kilo-session-error';
+    mockEventsToEmit = [
+      createEvent(
+        'session.error',
+        { sessionID: kiloSessionId, error: { data: { message: 'structured boom' } } },
+        sessionId
+      ),
+    ];
+
+    const structured = await runSessionToCompletion({
+      client: createTestClient(sessionId, kiloSessionId),
+      prepareInput: {} as never,
+      streamTimeoutMs: 60_000,
+    });
+
+    expect(structured.hasError).toBe(true);
+    expect(structured.response).toContain('structured boom');
+
+    mockEventsToEmit = [
+      createEvent('interrupted', { reason: 'Stopped by user' }, sessionId),
+      createEvent('session.error', { sessionID: kiloSessionId, error: 'aftershock' }, sessionId),
+    ];
+
+    const interrupted = await runSessionToCompletion({
+      client: createTestClient(sessionId, kiloSessionId),
+      prepareInput: {} as never,
+      streamTimeoutMs: 60_000,
+    });
+
+    expect(interrupted.hasError).toBe(true);
+    expect(interrupted.response).toContain('Stopped by user');
+    expect(interrupted.response).not.toContain('aftershock');
+  });
+
+  it('marks assistant message errors as failed and defaults a missing detail message', async () => {
+    const sessionId = 'agent-assistant-error';
+    const kiloSessionId = 'kilo-assistant-error';
+    mockEventsToEmit = [
+      createEvent(
+        'message.updated',
+        {
+          info: createAssistantInfo('msg-error', kiloSessionId, {
+            error: 'assistant failed badly',
+          }),
+        },
+        sessionId
+      ),
+      createEvent(
+        'session.status',
+        { sessionID: kiloSessionId, status: { type: 'busy' } },
+        sessionId
+      ),
+      createEvent(
+        'session.status',
+        { sessionID: kiloSessionId, status: { type: 'idle' } },
+        sessionId
+      ),
+    ];
+
+    const stringError = await runSessionToCompletion({
+      client: createTestClient(sessionId, kiloSessionId),
+      prepareInput: {} as never,
+      streamTimeoutMs: 60_000,
+    });
+
+    expect(stringError.hasError).toBe(true);
+    expect(stringError.response).toContain('assistant failed badly');
+
+    mockEventsToEmit = [
+      createEvent(
+        'message.updated',
+        {
+          info: createAssistantInfo('msg-default-error', kiloSessionId, {
+            error: { name: 'MessageOutputLengthError', data: {} },
+          }),
+        },
+        sessionId
+      ),
+      createEvent(
+        'session.status',
+        { sessionID: kiloSessionId, status: { type: 'busy' } },
+        sessionId
+      ),
+      createEvent(
+        'session.status',
+        { sessionID: kiloSessionId, status: { type: 'idle' } },
+        sessionId
+      ),
+    ];
+
+    const defaultError = await runSessionToCompletion({
+      client: createTestClient(sessionId, kiloSessionId),
+      prepareInput: {} as never,
+      streamTimeoutMs: 60_000,
+    });
+
+    expect(defaultError.hasError).toBe(true);
+    expect(defaultError.response).toContain('Assistant message failed.');
+  });
+
+  it('keeps a wrapper error over an assistant message error', async () => {
+    const sessionId = 'agent-wrapper-error';
+    const kiloSessionId = 'kilo-wrapper-error';
+    mockEventsToEmit = [
+      createEvent(
+        'message.updated',
+        {
+          info: createAssistantInfo('msg-assistant-error', kiloSessionId, {
+            error: 'assistant detail',
+          }),
+        },
+        sessionId
+      ),
+      createEvent(
+        'session.status',
+        { sessionID: kiloSessionId, status: { type: 'busy' } },
+        sessionId
+      ),
+      createEvent('error', { error: 'wrapper failure' }, sessionId),
+    ];
+
+    const result = await runSessionToCompletion({
+      client: createTestClient(sessionId, kiloSessionId),
+      prepareInput: {} as never,
+      streamTimeoutMs: 60_000,
+    });
+
+    expect(result.hasError).toBe(true);
+    expect(result.response).toContain('wrapper failure');
+    expect(result.response).not.toContain('assistant detail');
   });
 });

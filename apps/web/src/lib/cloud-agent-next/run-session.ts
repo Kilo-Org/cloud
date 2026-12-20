@@ -1,9 +1,18 @@
 import 'server-only';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { discordStreamReference } from '@kilocode/uts-contracts';
+import {
+  createChatProcessor,
+  createMemoryStorage,
+  createServiceState,
+  isChatEvent,
+  normalize,
+  type MessageInfo,
+  type ProcessedMessage,
+} from '@kilocode/cloud-agent-sdk';
+import { orderMessageIds } from '@kilocode/cloud-agent-sdk/storage/helpers';
 import { issueDiscordRunStreamTicket, DiscordRunStreamError } from './discord-run-stream';
 import { createWebSocketManager } from './websocket-manager';
-import { createEventProcessor, type ProcessedMessage } from './processor';
 import type { CloudAgentEvent, StreamError } from './event-types';
 import type { CloudAgentNextClient } from './cloud-agent-client';
 import { InsufficientCreditsError } from './cloud-agent-client';
@@ -284,34 +293,17 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
     resolveStream?.();
   };
 
-  const processor = createEventProcessor({
-    callbacks: {
-      onMessageCompleted: (_sid, _mid, message) => {
-        if (message.info.role !== 'assistant') return;
-        const text = extractTextFromMessage(message);
-        if (text) completionResult = text;
-
-        if (message.info.error) {
-          const errData = message.info.error as { data?: { message?: string } };
-          hasError = true;
-          errorMessage = errData?.data?.message ?? 'Assistant message failed.';
-        }
-      },
-      onSessionStatusChanged: status => {
-        if (status.type === 'busy') {
-          hasSeenBusy = true;
-        }
-        if (status.type === 'idle' && hasSeenBusy) {
-          resolveOnce();
-        }
-      },
-      onError: error => {
-        hasError = true;
-        errorMessage = error;
-        resolveOnce();
-      },
+  const storage = createMemoryStorage();
+  const chatProcessor = createChatProcessor(storage);
+  const serviceState = createServiceState({
+    rootSessionId: kiloSessionId,
+    onError: message => {
+      hasError = true;
+      if (!errorMessage) errorMessage = message;
+      resolveOnce();
     },
   });
+  const getRootSessionId = () => serviceState.getSessionInfo()?.id ?? kiloSessionId;
 
   const streamDone = new Promise<void>(resolve => {
     resolveStream = resolve;
@@ -326,7 +318,25 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
     url: wsUrl,
     ticket,
     onEvent: (event: CloudAgentEvent) => {
-      processor.processEvent(event);
+      const normalized = normalize(event);
+      if (normalized) {
+        if (isChatEvent(normalized)) {
+          chatProcessor.process(normalized);
+        } else {
+          if (normalized.type === 'session.status') {
+            if (normalized.sessionId === getRootSessionId()) {
+              if (normalized.status.type === 'busy') {
+                hasSeenBusy = true;
+              } else if (normalized.status.type === 'idle' && hasSeenBusy) {
+                resolveOnce();
+              }
+            }
+          } else if (normalized.type === 'connected' && normalized.sessionStatus?.type === 'busy') {
+            hasSeenBusy = true;
+          }
+          serviceState.process(normalized);
+        }
+      }
 
       switch (event.streamEventType) {
         case 'complete': {
@@ -397,17 +407,45 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
     onRefreshTicket: issueTicket,
   });
 
-  console.log(`${logPrefix} Connecting to stream for session ${sessionId}...`);
-  wsManager.connect();
-
   streamTimeoutRef.id = setTimeout(() => {
     hasError = true;
     errorMessage = `Stream timed out after ${streamTimeoutMs}ms`;
     resolveOnce();
   }, streamTimeoutMs);
 
+  console.log(`${logPrefix} Connecting to stream for session ${sessionId}...`);
+  wsManager.connect();
+
   await streamDone;
   wsManager.disconnect();
+
+  const rootSessionId = getRootSessionId();
+  const messageIds = storage.getMessageIds();
+  const messageInfos = new Map<string, MessageInfo>();
+  for (const messageId of messageIds) {
+    const info = storage.getMessageInfo(messageId);
+    if (info) messageInfos.set(messageId, info);
+  }
+  const orderedIds = orderMessageIds(
+    messageIds.filter(messageId => messageInfos.has(messageId)),
+    messageInfos
+  );
+  for (const messageId of orderedIds) {
+    const info = messageInfos.get(messageId);
+    if (!info || info.role !== 'assistant' || info.sessionID !== rootSessionId) continue;
+    const message: ProcessedMessage = { info, parts: [...storage.getParts(messageId)] };
+    const text = extractTextFromMessage(message);
+    if (text) completionResult = text;
+
+    if (info.error) {
+      hasError = true;
+      if (!errorMessage) {
+        const errData = info.error as { data?: { message?: unknown } };
+        const detail = errData.data?.message;
+        errorMessage = typeof detail === 'string' ? detail : 'Assistant message failed.';
+      }
+    }
+  }
 
   console.log(
     `${logPrefix} Stream completed. statusMessages=${log.entries().length}, dropped=${log.droppedCount()}, hasResult=${!!completionResult}`

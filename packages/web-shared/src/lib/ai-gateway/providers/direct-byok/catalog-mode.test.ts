@@ -11,6 +11,8 @@ import {
   resolveOpenRouterModelAlias,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
+import type * as MapModelIdToVercelModule from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
+import { getVercelModelIdOverrides } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import type { DirectByokProvider } from './types';
 import {
   createDirectByokReferenceResolver,
@@ -38,6 +40,12 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
   getCustomPricingConfig: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel', () => ({
+  ...jest.requireActual<typeof MapModelIdToVercelModule>(
+    '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel'
+  ),
+  getVercelModelIdOverrides: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/model-settings', () => ({
   getAiSdkProvider: jest.fn(),
@@ -118,6 +126,7 @@ const mockedResolveAlias = jest.mocked(resolveOpenRouterModelAlias);
 const mockedStoredModels = jest.mocked(getOpenRouterModelsMetadataFromDatabase);
 const mockedVercelIds = jest.mocked(getVercelLanguageModelIdsFromDatabase);
 const mockedPricingConfig = jest.mocked(getCustomPricingConfig);
+const mockedVercelOverrides = jest.mocked(getVercelModelIdOverrides);
 const EMPTY_PRICING_CONFIG = { free_models: [], expensive_models: [] };
 
 const ALIAS_TARGETS: Record<string, string> = {
@@ -145,6 +154,7 @@ beforeEach(() => {
   mockedIsValid.mockImplementation(async modelId => modelId !== 'moonshotai/retired');
   mockedResolveAlias.mockImplementation(async modelId => ALIAS_TARGETS[modelId] ?? modelId);
   mockedVercelIds.mockResolvedValue(new Set<string>());
+  mockedVercelOverrides.mockResolvedValue(new Map());
   mockedPricingConfig.mockResolvedValue(EMPTY_PRICING_CONFIG);
   mockedStoredModels.mockResolvedValue(
     Object.fromEntries(
@@ -549,23 +559,27 @@ describe('servable catalog snapshot caching', () => {
     await listCatalogModelsOfProvider(candidate);
     expect(mockedIsValid).toHaveBeenCalledTimes(8);
 
-    const mutableEnv = process.env as Record<string, string | undefined>;
-    const previousNodeEnv = mutableEnv.NODE_ENV;
-    const previousFakeUrl = mutableEnv.FAKE_LLM_URL;
-    mutableEnv.NODE_ENV = 'development';
-    mutableEnv.FAKE_LLM_URL = 'http://127.0.0.1:9999';
+    mockedVercelOverrides.mockResolvedValue(new Map([['vendor/a', 'vercel/vendor-a']]));
+    await listCatalogModelsOfProvider(candidate);
+    expect(mockedIsValid).toHaveBeenCalledTimes(10);
+    await listCatalogModelsOfProvider(candidate);
+    expect(mockedIsValid).toHaveBeenCalledTimes(10);
+
+    const stubbedEnv = { ...process.env };
+    delete stubbedEnv.VERCEL;
+    stubbedEnv.NODE_ENV = 'development';
+    stubbedEnv.FAKE_LLM_URL = 'http://127.0.0.1:9999';
+    const env = jest.replaceProperty(process, 'env', stubbedEnv);
     try {
       await listCatalogModelsOfProvider(candidate);
-      expect(mockedIsValid).toHaveBeenCalledTimes(10);
+      expect(mockedIsValid).toHaveBeenCalledTimes(12);
     } finally {
-      mutableEnv.NODE_ENV = previousNodeEnv;
-      if (previousFakeUrl === undefined) delete process.env.FAKE_LLM_URL;
-      else process.env.FAKE_LLM_URL = previousFakeUrl;
+      env.restore();
     }
 
     jest.mocked(candidate.models).mockResolvedValue([mockModel('c', 'vendor/c')]);
     const refreshed = await listCatalogModelsOfProvider(candidate);
-    expect(mockedIsValid).toHaveBeenCalledTimes(11);
+    expect(mockedIsValid).toHaveBeenCalledTimes(13);
     expect(refreshed.map(({ catalogModelId }) => catalogModelId)).toEqual(['vendor/c']);
   });
 });

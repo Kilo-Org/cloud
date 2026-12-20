@@ -215,6 +215,36 @@ describe('writeAuditEvents', () => {
     expect(attributes).not.toHaveProperty('invalidDate');
   });
 
+  it('serializes non-finite numbers as null in objects and arrays', async () => {
+    const [id] = await writeAuditEvents(tx, [
+      input({
+        attributes: {
+          keep: 1,
+          nan: Number.NaN,
+          infinity: Number.POSITIVE_INFINITY,
+          negativeInfinity: Number.NEGATIVE_INFINITY,
+          nested: { keep: 2, nan: Number.NaN },
+          list: [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY],
+          toJSON: { toJSON: () => Number.NaN },
+        },
+      }),
+    ]);
+
+    const [insert] = state.queries;
+    const [envelope] = jsonParams(insert);
+    expect(envelope).toMatchObject({ id });
+    const attributes = (envelope.data as Row).attributes as Row;
+    expect(attributes).toEqual({
+      keep: 1,
+      nested: { keep: 2 },
+      list: [null, null, null],
+    });
+    expect(attributes).not.toHaveProperty('nan');
+    expect(attributes).not.toHaveProperty('infinity');
+    expect(attributes).not.toHaveProperty('negativeInfinity');
+    expect(attributes).not.toHaveProperty('toJSON');
+  });
+
   it('chunks large batches below the parameter limit', async () => {
     const events = Array.from({ length: 1001 }, (_, index) => input({ attributes: { index } }));
     const ids = await writeAuditEvents(tx, events);

@@ -26,14 +26,17 @@ export async function auditClientId(clientId: string): Promise<string> {
 
 /**
  * Mirrors JSON.stringify followed by PostgreSQL jsonb_strip_nulls: applies toJSON() like
- * JSON.stringify, drops null/undefined object fields, and preserves arrays.
+ * JSON.stringify, converts non-finite numbers to null so object fields drop while array entries
+ * stay null, drops null/undefined object fields, and preserves arrays.
  */
 function stripNulls(value: unknown): unknown {
   return stripNullsValue(value, true);
 }
 
 function stripNullsValue(value: unknown, applyToJSON: boolean): unknown {
-  if (value === null || typeof value !== 'object') return value;
+  if (value === null || typeof value !== 'object') {
+    return typeof value === 'number' && !Number.isFinite(value) ? null : value;
+  }
   if (applyToJSON && typeof (value as { toJSON?: unknown }).toJSON === 'function') {
     return stripNullsValue((value as { toJSON: () => unknown }).toJSON(), false);
   }
@@ -88,10 +91,10 @@ function auditInsertRow(eventId: string, input: AuditWrite, time: string): Audit
 }
 
 const AUDIT_INSERT_PREFIX = sql`INSERT INTO ${auditEvents} (event_id, event_type, account_id, event) VALUES `;
-const FIRST_ROW_OPEN = new StringChunk('(');
-const NEXT_ROW_OPEN = new StringChunk(', (');
-const VALUE_SEPARATOR = new StringChunk(', ');
-const ROW_CLOSE = new StringChunk('::jsonb)');
+const FIRST_ROW_OPEN = new StringChunk(['(']);
+const NEXT_ROW_OPEN = new StringChunk([', (']);
+const VALUE_SEPARATOR = new StringChunk([', ']);
+const ROW_CLOSE = new StringChunk(['::jsonb)']);
 
 /** Builds one flat SQL chunk list so Drizzle compiles a batch without per-row recursion. */
 function auditInsertQuery(rows: readonly AuditInsertRow[]): SQL {

@@ -15,7 +15,7 @@ import { authenticateV1, type V1Auth } from './auth.js';
 import { assertFactoryRepository, assertFactoryRequestLive } from './factory-workflow.js';
 import { answerFactoryInteraction, sendFactoryMessage, stopFactoryChat } from './factory-chat.js';
 import { readChangeFile, readChangesCapture } from './changes.js';
-import type { V1Size } from './admission.js';
+import { sizesForProvider } from '../sandbox-v1-catalog.js';
 import {
   assertBillableBalance,
   assertSandboxV1Enabled,
@@ -23,7 +23,6 @@ import {
   assertWorkspaceInputOwnership,
   entitledProviders,
   loadWorkspaceForOwner,
-  PROVIDER_SIZES,
   resolvePlacement,
   sandboxV1Enabled,
   uncachedRead,
@@ -212,7 +211,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
           providers: providers.map(provider => ({
             provider: provider.provider,
             persistence: provider.persistence,
-            sizes: Object.keys(PROVIDER_SIZES[provider.provider]) as V1Size[],
+            sizes: sizesForProvider(provider.provider),
           })),
           defaultProvider: providers[0]?.provider ?? null,
           idleTimeoutSeconds: { min: 60, max: 1800, default: 600 },

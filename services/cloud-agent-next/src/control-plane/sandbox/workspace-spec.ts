@@ -3,6 +3,7 @@ import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
 import { environmentReferenceSchema } from '../../environment-build/reference.js';
 import { sandboxKindSchema } from '../../sandbox-placement.js';
+import { STORED_SANDBOX_PROVIDERS } from '../../sandbox-v1-catalog.js';
 import { environmentSetupCommandCountSchema } from '../../shared/setup-script.js';
 import {
   isolatedReadOnlyRepositorySchema,
@@ -45,7 +46,7 @@ const workspaceOwnerSchema = z
 
 const workspacePlacementSchema = z
   .object({
-    provider: z.enum(['aws-ec2', 'vercel', 'kilo-managed']).optional(),
+    provider: z.enum(STORED_SANDBOX_PROVIDERS).optional(),
     allocationName: z.string().min(1).max(128).optional(),
     sandboxKind: sandboxKindSchema.optional(),
     byoc: z.unknown().optional(),
@@ -84,7 +85,7 @@ export const workspaceSpecPayloadSchema = z
     owner: workspaceOwnerSchema,
     factoryGrantId: z.uuid().optional(),
     /** Public provider; the internal binding stays opaque to this table. */
-    provider: z.enum(['aws-ec2', 'vercel', 'kilo-managed']),
+    provider: z.enum(STORED_SANDBOX_PROVIDERS),
     providerBinding: z.unknown(),
     allocation: z.string().min(1).max(128),
     payer: workspacePayerSchema,

@@ -14,12 +14,17 @@ import {
 import { sandboxTerminalSizeSchema } from '../shared/sandbox-terminal-protocol.js';
 import { isolatedRepositoryPolicy } from '../shared/isolated-repository.js';
 import { ISOLATED_REPOSITORY_MODEL } from '../kilo/isolated-repository-gateway.js';
+import {
+  PUBLIC_SANDBOX_PROVIDERS,
+  SANDBOX_SIZES,
+  STORED_SANDBOX_PROVIDERS,
+} from '../sandbox-v1-catalog.js';
 
 /** The clean public vocabulary of the `/v1` API. No internal provider or harness names leak. */
-export const sandboxProviderSchema = z.enum(['aws-ec2', 'kilo-managed']);
+export const sandboxProviderSchema = z.enum(PUBLIC_SANDBOX_PROVIDERS);
 /** A sandbox read can still report a workspace placed on the retired Vercel compute. */
-const storedSandboxProviderSchema = z.enum(['aws-ec2', 'vercel', 'kilo-managed']);
-export const sandboxSizeSchema = z.enum(['small', 'medium', 'large']);
+const storedSandboxProviderSchema = z.enum(STORED_SANDBOX_PROVIDERS);
+export const sandboxSizeSchema = z.enum(SANDBOX_SIZES);
 export const sandboxStatusSchema = z.enum([
   'starting',
   'running',

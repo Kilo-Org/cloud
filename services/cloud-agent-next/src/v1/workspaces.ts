@@ -32,6 +32,11 @@ import { SandboxProviderBindingSchema } from '../sandbox-provider-binding.js';
 import type { Env } from '../types.js';
 import { assertFactorySandbox } from './factory-workflow.js';
 import type { V1Auth } from './auth.js';
+import {
+  publicProviderForWorktreeProvider,
+  sizeOf,
+  worktreeProviderOf,
+} from '../sandbox-v1-catalog.js';
 import type { V1Provider, V1Size, V1WorkspaceRow } from './admission.js';
 import {
   assertWorkspaceEntitled,
@@ -41,7 +46,6 @@ import {
   uncachedRead,
   sandboxOwnerScope,
   resolvePlacement as resolveV1Placement,
-  sizeOf,
 } from './admission.js';
 import type {
   SandboxGitCredential,
@@ -545,11 +549,7 @@ export async function createSandbox(
   const registeredProvider = adopted === null && location.success ? location.data.provider : null;
   if (registeredProvider === 'vercel') throw retiredWorkspace();
   const pinnedProvider =
-    registeredProvider === 'aws'
-      ? 'aws-ec2'
-      : registeredProvider === 'cloudflare-containers'
-        ? 'kilo-managed'
-        : undefined;
+    registeredProvider === null ? undefined : publicProviderForWorktreeProvider(registeredProvider);
   if (
     (auth.factory || isolated) &&
     (input.provider === 'aws-ec2' ||
@@ -938,7 +938,7 @@ export async function gitCredential(
 }
 
 export function internalWorktreeProvider(provider: V1Provider): 'aws' | 'cloudflare-containers' {
-  return provider === 'aws-ec2' ? 'aws' : 'cloudflare-containers';
+  return worktreeProviderOf(provider);
 }
 
 /** The provider of an adopted workspace. A workspace on retired Vercel compute starts nothing. */

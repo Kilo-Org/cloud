@@ -490,6 +490,42 @@ describe('native sign-in challenge', () => {
   });
 });
 
+describe('native client admission', () => {
+  const refusedAttestation: AttestationService = { kind: 'refused', problems: [] };
+  const refusal = {
+    status: 401,
+    body: {
+      error: 'invalid_client',
+      error_description: 'this environment is not configured to attest this client',
+    },
+  };
+
+  const cases: [string, string, unknown][] = [
+    [
+      'challenge',
+      UTS_NATIVE_SIGNIN_CHALLENGE_PATH,
+      { client_id: KILO_MOBILE_CLIENT_ID, method: 'google' },
+    ],
+    [
+      'email start',
+      UTS_NATIVE_EMAIL_START_PATH,
+      emailStartBody({ challenge_id: 'A'.repeat(43), challenge: 'B'.repeat(43) }),
+    ],
+    [
+      'token',
+      UTS_NATIVE_SIGNIN_TOKEN_PATH,
+      tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' }),
+    ],
+  ];
+  it.each(cases)(
+    'refuses the %s endpoint where the environment cannot attest the mobile client',
+    async (_name, path, body) => {
+      const result = await call(nativeDeps({ attestation: refusedAttestation }), path, body);
+      expect(result).toMatchObject(refusal);
+    }
+  );
+});
+
 describe('native email sign-in', () => {
   it('answers a single-use challenge and consumes it once', async () => {
     const { deps, signIn, provider } = emailStartDeps({

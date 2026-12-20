@@ -261,18 +261,34 @@ export async function revokeWebDevice(
   return { outcome: 'ended', feedEntries };
 }
 
-export async function endBrowserSessionsOf(
-  tx: UtsDb,
-  subject: string,
-  reason: RevokeReason,
-  feedMode: FeedMode
-) {
+export async function endBrowserSessionRows(tx: UtsDb, subject: string, reason: RevokeReason) {
   const rows = await tx
     .update(browserSessions)
     .set({ ...endedAt, revokeReason: reason })
     .where(and(eq(browserSessions.accountId, subject), eq(browserSessions.status, 'active')))
     .returning({ id: browserSessions.id });
-  return rows.length + (await endSubjectSessionGrants(tx, subject, reason, true, feedMode));
+  return rows.length;
+}
+
+export async function endBrowserSessionGrants(
+  tx: UtsDb,
+  subject: string,
+  reason: RevokeReason,
+  feedMode: FeedMode,
+  feedOut?: string[]
+) {
+  return endSubjectSessionGrants(tx, subject, reason, true, feedMode, feedOut);
+}
+
+export async function endBrowserSessionsOf(
+  tx: UtsDb,
+  subject: string,
+  reason: RevokeReason,
+  feedMode: FeedMode,
+  feedOut?: string[]
+) {
+  const rows = await endBrowserSessionRows(tx, subject, reason);
+  return rows + (await endSubjectSessionGrants(tx, subject, reason, true, feedMode, feedOut));
 }
 
 /** A canonical lowercase or uppercase UUID text, so the guarded cast can never fail. */
@@ -334,9 +350,10 @@ export async function endDeviceGrantsOf(
   subject: string,
   reason: RevokeReason,
   feedMode: FeedMode,
-  codeScope: 'first_party' | 'all' = 'first_party'
+  codeScope: 'first_party' | 'all' = 'first_party',
+  feedOut?: string[]
 ) {
-  const deviceGrants = await endSubjectSessionGrants(tx, subject, reason, false, feedMode);
+  const deviceGrants = await endSubjectSessionGrants(tx, subject, reason, false, feedMode, feedOut);
   const { rowCount } = await tx
     .update(deviceCodes)
     .set({
@@ -385,7 +402,8 @@ async function endSubjectSessionGrants(
   subject: string,
   reason: RevokeReason,
   browser: boolean,
-  feedMode: FeedMode
+  feedMode: FeedMode,
+  feedOut?: string[]
 ) {
   const revoked = await revokeFirstPartyGrants(
     tx,
@@ -396,7 +414,8 @@ async function endSubjectSessionGrants(
         : ne(refreshGrants.clientId, KILO_WEB_CLIENT_ID)
     ) as SQL,
     reason,
-    feedMode
+    feedMode,
+    feedOut
   );
   return revoked.filter(row => row.root).length;
 }

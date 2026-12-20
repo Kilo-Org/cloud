@@ -315,7 +315,7 @@ const EXCEPTIONS = {
   'packages/encryption/src/ssh-signing.ts': {
     reason:
       'Git commit SSH signature self-verification against the stored signing public key (key_mismatch guard); it checks an OpenSSH signature, not a Kilo API credential',
-    signals: { primitive: 2 },
+    signals: { primitive: 1 },
     pins: [
       'export async function verifyGitCommitSshSigRawSignature(',
       'export async function signGitCommitSshSigWithRawSigner(',

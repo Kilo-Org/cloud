@@ -1,4 +1,5 @@
 import {
+  SSH_P384_KEY_TYPE,
   SshSigningError,
   signGitCommitSshSigWithRawSigner,
 } from '@kilocode/encryption/ssh-signing';
@@ -94,7 +95,7 @@ export function createKmsCommitSigner(input: {
       if (options?.signal?.aborted) throw deadlineExceeded();
       try {
         return await signGitCommitSshSigWithRawSigner(publicKey, commitBytes, (message, type) => {
-          const sign = type === 'ecdsa-sha2-nistp384' ? input.signP384 : input.signEd25519;
+          const sign = type === SSH_P384_KEY_TYPE ? input.signP384 : input.signEd25519;
           if (!sign) {
             throw new KmsCommitSigningError('signing_unavailable', 'KmsConfigurationUnavailable');
           }

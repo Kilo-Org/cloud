@@ -463,6 +463,23 @@ def financial_prices(candidate):
 OPENROUTER_ENDPOINTS_URL = "https://openrouter.ai/api/v1/models/{model}/endpoints"
 
 
+def endpoint_price_evidence(out, model, mismatch_message, *, fetched_at=None):
+    """Fetch, validate, hash, and persist public endpoint price evidence for one model."""
+    import requests
+
+    endpoint_url = OPENROUTER_ENDPOINTS_URL.format(model=model)
+    response = requests.get(endpoint_url, timeout=60, allow_redirects=False)
+    response.raise_for_status()
+    body = response.json()
+    if not isinstance(body, dict) or not isinstance(body.get("data"), dict) or body["data"].get("id") != model or not isinstance(body["data"].get("endpoints"), list):
+        raise RuntimeError(mismatch_message)
+    if fetched_at is None:
+        fetched_at = time.time()
+    endpoint_hash = digest(body)
+    save(out / "pricing-endpoints" / f"{endpoint_hash}.json", {"source": endpoint_url, "fetched_at": fetched_at, "body_sha256": endpoint_hash, "body": body})
+    return endpoint_url, body, endpoint_hash, fetched_at
+
+
 def catalog(out, *, cfg=None):
     """Quote frozen candidates at the dearest public price. No credential is sent anywhere."""
     import requests
@@ -491,14 +508,7 @@ def catalog(out, *, cfg=None):
         model = entries[candidate["model"]]
         if model is None:
             raise RuntimeError(text_tariffs.MODEL_UNAVAILABLE)
-        endpoint_url = OPENROUTER_ENDPOINTS_URL.format(model=candidate["model"])
-        endpoint_response = requests.get(endpoint_url, timeout=60, allow_redirects=False)
-        endpoint_response.raise_for_status()
-        endpoint_body = endpoint_response.json()
-        if not isinstance(endpoint_body, dict) or not isinstance(endpoint_body.get("data"), dict) or endpoint_body["data"].get("id") != candidate["model"] or not isinstance(endpoint_body["data"].get("endpoints"), list):
-            raise RuntimeError("Public endpoint price evidence is missing or mismatched; the quote fails")
-        endpoint_hash = digest(endpoint_body)
-        save(out / "pricing-endpoints" / f"{endpoint_hash}.json", {"source": endpoint_url, "fetched_at": fetched_at, "body_sha256": endpoint_hash, "body": endpoint_body})
+        _, endpoint_body, endpoint_hash, _ = endpoint_price_evidence(out, candidate["model"], "Public endpoint price evidence is missing or mismatched; the quote fails", fetched_at=fetched_at)
         quote = {**catalog_quote(model, {**cfg, "candidate": candidate}, endpoints=endpoint_body["data"]["endpoints"]), "catalog_snapshot_sha256": snapshot_hash, "endpoint_snapshot_sha256": endpoint_hash, "source": KILO_CATALOG_URL}
         chosen.append({**candidate, "pricing": model["pricing"], "context_length": model["context_length"], "supported_parameters": model["supported_parameters"], "model_architecture": model.get("architecture"), "financial_quote": quote, "quote_fetched_at": fetched_at})
     new_pricing = {"fetched_at": fetched_at, "source": KILO_CATALOG_URL, "models": chosen, "financial_quote_policy": FINANCIAL_QUOTE_POLICY}
@@ -511,17 +521,7 @@ def catalog(out, *, cfg=None):
 
 def classifier_quote(out, model):
     """Quote the frozen classifier from its public endpoint prices. No credential is sent."""
-    import requests
-
-    endpoint_url = OPENROUTER_ENDPOINTS_URL.format(model=model)
-    response = requests.get(endpoint_url, timeout=60, allow_redirects=False)
-    response.raise_for_status()
-    body = response.json()
-    if not isinstance(body, dict) or not isinstance(body.get("data"), dict) or body["data"].get("id") != model or not isinstance(body["data"].get("endpoints"), list):
-        raise RuntimeError("Classifier endpoint price evidence is missing or mismatched; the router arm is not admissible")
-    fetched_at = time.time()
-    endpoint_hash = digest(body)
-    save(out / "pricing-endpoints" / f"{endpoint_hash}.json", {"source": endpoint_url, "fetched_at": fetched_at, "body_sha256": endpoint_hash, "body": body})
+    endpoint_url, body, endpoint_hash, fetched_at = endpoint_price_evidence(out, model, "Classifier endpoint price evidence is missing or mismatched; the router arm is not admissible")
     quote = {**text_tariffs.classifier_endpoint_quote(model, body["data"]["endpoints"]), "endpoint_snapshot_sha256": endpoint_hash, "source": endpoint_url}
     return {"model": model, "financial_quote": quote, "quote_fetched_at": fetched_at}
 

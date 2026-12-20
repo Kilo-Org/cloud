@@ -456,5 +456,63 @@ class CensusPanelEvidenceValidation(unittest.TestCase):
         self.assertEqual(self.validate_calls, [(self.tasks[0]["instance_id"], {"hashes": self.hashes})])
 
 
+class EndpointPriceEvidence(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.out = Path(self.temporary.name) / "out"
+
+    def response(self, body):
+        response = mock.Mock()
+        response.json.return_value = body
+        return response
+
+    def test_classifier_quote_persists_endpoint_snapshot(self):
+        body = {"data": {"id": "vendor/classifier", "endpoints": [{"tag": "primary"}]}}
+        response = self.response(body)
+        endpoint_url = "https://openrouter.ai/api/v1/models/vendor/classifier/endpoints"
+        with mock.patch("requests.get", return_value=response) as get, mock.patch.object(study.text_tariffs, "classifier_endpoint_quote", return_value={"bound_usd": "0"}) as classifier_quote, mock.patch.object(study.time, "time", return_value=123.5):
+            result = study.classifier_quote(self.out, "vendor/classifier")
+        get.assert_called_once_with(endpoint_url, timeout=60, allow_redirects=False)
+        response.raise_for_status.assert_called_once_with()
+        classifier_quote.assert_called_once_with("vendor/classifier", [{"tag": "primary"}])
+        endpoint_hash = study.digest(body)
+        saved = study.load(self.out / "pricing-endpoints" / f"{endpoint_hash}.json")
+        self.assertEqual(saved, {"source": endpoint_url, "fetched_at": 123.5, "body_sha256": endpoint_hash, "body": body})
+        self.assertEqual(result["financial_quote"], {"bound_usd": "0", "endpoint_snapshot_sha256": endpoint_hash, "source": endpoint_url})
+        self.assertEqual(result["quote_fetched_at"], 123.5)
+
+    def test_catalog_persists_endpoint_snapshot_with_catalog_fetched_at(self):
+        cfg = {"candidates": [{"model": "vendor/model", "label": "candidate"}]}
+        catalog_response = self.response({"data": [{"id": "vendor/model", "pricing": {"prompt": "0", "completion": "0"}, "context_length": 10, "supported_parameters": [], "architecture": {}}]})
+        endpoint_body = {"data": {"id": "vendor/model", "endpoints": [{"tag": "primary"}]}}
+        endpoint_response = self.response(endpoint_body)
+        endpoint_url = "https://openrouter.ai/api/v1/models/vendor/model/endpoints"
+        with mock.patch("requests.get", side_effect=[catalog_response, endpoint_response]) as get, mock.patch.object(study, "catalog_quote", return_value={"bound_usd": "0"}) as catalog_quote, mock.patch.object(study.time, "time", return_value=456.0):
+            study.catalog(self.out, cfg=cfg)
+        self.assertEqual(get.call_args_list, [mock.call(study.KILO_CATALOG_URL, timeout=60, allow_redirects=False), mock.call(endpoint_url, timeout=60, allow_redirects=False)])
+        endpoint_hash = study.digest(endpoint_body)
+        saved = study.load(self.out / "pricing-endpoints" / f"{endpoint_hash}.json")
+        self.assertEqual(saved, {"source": endpoint_url, "fetched_at": 456.0, "body_sha256": endpoint_hash, "body": endpoint_body})
+        catalog_quote.assert_called_once_with({"id": "vendor/model", "pricing": {"prompt": "0", "completion": "0"}, "context_length": 10, "supported_parameters": [], "architecture": {}}, {**cfg, "candidate": cfg["candidates"][0]}, endpoints=[{"tag": "primary"}])
+        pricing = study.load(self.out / "pricing.json")
+        self.assertEqual(pricing["fetched_at"], 456.0)
+        self.assertEqual(pricing["models"][0]["financial_quote"], {"bound_usd": "0", "catalog_snapshot_sha256": study.digest(study.load(self.out / "catalog-snapshot.json")), "endpoint_snapshot_sha256": endpoint_hash, "source": study.KILO_CATALOG_URL})
+
+    def test_mismatched_endpoint_evidence_uses_existing_messages_and_saves_nothing(self):
+        mismatched = self.response({"data": {"id": "other/model", "endpoints": []}})
+        with mock.patch("requests.get", return_value=mismatched):
+            with self.assertRaisesRegex(RuntimeError, "^Classifier endpoint price evidence is missing or mismatched; the router arm is not admissible$"):
+                study.classifier_quote(self.out, "vendor/classifier")
+        self.assertFalse((self.out / "pricing-endpoints").exists())
+        cfg = {"candidates": [{"model": "vendor/model", "label": "candidate"}]}
+        catalog_response = self.response({"data": [{"id": "vendor/model", "pricing": {}, "context_length": 1, "supported_parameters": []}]})
+        malformed = self.response({"data": {"id": "vendor/model"}})
+        with mock.patch("requests.get", side_effect=[catalog_response, malformed]):
+            with self.assertRaisesRegex(RuntimeError, "^Public endpoint price evidence is missing or mismatched; the quote fails$"):
+                study.catalog(self.out, cfg=cfg)
+        self.assertFalse((self.out / "pricing-endpoints").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -272,10 +272,14 @@ export async function resolveOrgAuthority(
   let resolvedAuthority: OrgAuthority | undefined;
   let pendingAuthority: Promise<OrgAuthority | null> | null = null;
   if (requireSsoAuthority) {
-    [membership, resolvedAuthority] = await Promise.all([
+    const [membershipResult, authorityResult] = await Promise.allSettled([
       orgMembershipOf(ports.orgs, accountId, orgId),
       ssoAuthorityForOrganization(ports.sso, orgId),
     ]);
+    if (membershipResult.status === 'rejected') throw membershipResult.reason;
+    if (authorityResult.status === 'rejected') throw authorityResult.reason;
+    membership = membershipResult.value;
+    resolvedAuthority = authorityResult.value;
   } else if (hintExpiry > 0) {
     // The membership decides first, so a speculative authority failure never fails the read.
     // The failure handler stays attached while membership is in flight so a rejected read is
@@ -287,16 +291,27 @@ export async function resolveOrgAuthority(
     } catch {
       pendingAuthority = null;
     }
-    membership = await orgMembershipOf(ports.orgs, accountId, orgId);
+    try {
+      membership = await orgMembershipOf(ports.orgs, accountId, orgId);
+    } catch (error) {
+      if (pendingAuthority !== null) await pendingAuthority;
+      throw error;
+    }
   } else {
     membership = await orgMembershipOf(ports.orgs, accountId, orgId);
   }
-  if (membership.kind === 'unavailable') return { kind: 'unavailable' };
+  if (membership.kind === 'unavailable') {
+    if (pendingAuthority !== null) await pendingAuthority;
+    return { kind: 'unavailable' };
+  }
   const version =
     membership.authorityVersion === undefined
       ? {}
       : { authorityVersion: membership.authorityVersion };
-  if (membership.kind === 'absent') return { kind: 'not_member', ...version };
+  if (membership.kind === 'absent') {
+    if (pendingAuthority !== null) await pendingAuthority;
+    return { kind: 'not_member', ...version };
+  }
   const { organization } = membership;
   const required = organization.ssoEnforcement === 'required';
   if (required) {
@@ -305,6 +320,7 @@ export async function resolveOrgAuthority(
     invalidateRequiredSsoHint(orgId);
   }
   if (!required && !requireSsoAuthority) {
+    if (pendingAuthority !== null) await pendingAuthority;
     return { kind: 'member', organization, sso: { kind: 'not_checked' }, ...version };
   }
   const prefetched = pendingAuthority === null ? null : await pendingAuthority;

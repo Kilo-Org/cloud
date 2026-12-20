@@ -329,6 +329,116 @@ describe('required-SSO prefetch hints', () => {
     expect(rejected).toMatchObject({ kind: 'member', sso: { kind: 'not_checked' } });
   });
 
+  it('waits for a speculative SSO read to settle before early exits', async () => {
+    const cases: Array<{
+      name: string;
+      orgs: () => Promise<UtsOrgsListResponse>;
+      expected: OrgAuthorityAnswer;
+    }> = [
+      {
+        name: 'unavailable membership',
+        orgs: async () => ({ outcome: 'retry' }),
+        expected: { kind: 'unavailable' },
+      },
+      {
+        name: 'absent membership',
+        orgs: async () => ({ outcome: 'ok', organizations: [] }),
+        expected: { kind: 'not_member' },
+      },
+      {
+        name: 'non-required member',
+        orgs: async () => ({ outcome: 'ok', organizations: [listed('optional')] }),
+        expected: {
+          kind: 'member',
+          organization: listed('optional'),
+          sso: { kind: 'not_checked' },
+        },
+      },
+    ];
+    for (const testCase of cases) {
+      await resolveOrgAuthority(ports(true, 'required'), 'dev:subject', ORG);
+      const speculative = deferred<UtsSsoResolveResponse>();
+      let settled = false;
+      const result = resolveOrgAuthority(
+        { orgs: testCase.orgs, sso: async () => await speculative.promise },
+        'dev:subject',
+        ORG
+      ).then(answer => {
+        settled = true;
+        return answer;
+      });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(settled, testCase.name).toBe(false);
+      speculative.resolve(authority('required'));
+      await expect(result, testCase.name).resolves.toEqual(testCase.expected);
+      expect(settled, testCase.name).toBe(true);
+    }
+  });
+
+  it('waits for a speculative SSO read to settle when membership throws', async () => {
+    await resolveOrgAuthority(ports(true, 'required'), 'dev:subject', ORG);
+    const speculative = deferred<UtsSsoResolveResponse>();
+    let ssoSettled = false;
+    let resultSettled = false;
+    let ssoSettledWhenResultSettled = false;
+    const result = resolveOrgAuthority(
+      {
+        orgs: async () => {
+          throw new Error('membership failed');
+        },
+        sso: async () => {
+          const value = await speculative.promise;
+          ssoSettled = true;
+          return value;
+        },
+      },
+      'dev:subject',
+      ORG
+    ).catch(error => {
+      resultSettled = true;
+      ssoSettledWhenResultSettled = ssoSettled;
+      return error as Error;
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(resultSettled).toBe(false);
+    speculative.resolve(authority('required'));
+    await expect(result).resolves.toBeInstanceOf(Error);
+    expect(resultSettled).toBe(true);
+    expect(ssoSettledWhenResultSettled).toBe(true);
+  });
+
+  it('awaits both required reads before propagating a rejection', async () => {
+    const speculative = deferred<UtsSsoResolveResponse>();
+    let ssoSettled = false;
+    let resultSettled = false;
+    let ssoSettledWhenResultSettled = false;
+    const result = resolveOrgAuthority(
+      {
+        orgs: async () => {
+          throw new Error('membership failed');
+        },
+        sso: async () => {
+          const value = await speculative.promise;
+          ssoSettled = true;
+          return value;
+        },
+      },
+      'dev:subject',
+      ORG,
+      { requireSsoAuthority: true }
+    ).catch(error => {
+      resultSettled = true;
+      ssoSettledWhenResultSettled = ssoSettled;
+      return error as Error;
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(resultSettled).toBe(false);
+    speculative.resolve(authority('required'));
+    await expect(result).resolves.toBeInstanceOf(Error);
+    expect(resultSettled).toBe(true);
+    expect(ssoSettledWhenResultSettled).toBe(true);
+  });
+
   it('lets membership decide first while discarding a speculative SSO rejection', async () => {
     await resolveOrgAuthority(ports(true, 'required'), 'dev:subject', ORG);
     const unavailable = await resolveOrgAuthority(

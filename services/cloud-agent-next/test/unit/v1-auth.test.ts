@@ -200,6 +200,12 @@ async function credentialFor(kind: 'UTS' | 'PAT'): Promise<string> {
   return kind === 'UTS' ? interactive() : (await personalAccessToken()).token;
 }
 
+async function organizationCredential(kind: 'UTS' | 'PAT'): Promise<string> {
+  return kind === 'UTS'
+    ? await interactive(ORG_ID)
+    : (await personalAccessToken({ org: ORG_ID, ssoOrg: 'workos-own' })).token;
+}
+
 beforeEach(async () => {
   interactiveSession = crypto.randomUUID();
   records.clear();
@@ -609,11 +615,8 @@ it.each(['UTS', 'PAT'] as const)(
 it.each(['UTS', 'PAT'] as const)(
   'caches admitted %s organization SSO for non-fresh preview revalidation within TTL',
   async kind => {
-    const bearer =
-      kind === 'UTS'
-        ? await interactive(ORG_ID)
-        : (await personalAccessToken({ org: ORG_ID, ssoOrg: 'workos-own' })).token;
-    const auth = await admit(bearer, ORG_ID);
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
     if (!auth) throw new Error('Missing authorization');
     const start = Date.now();
     const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
@@ -646,11 +649,8 @@ it.each(['UTS', 'PAT'] as const)(
 it.each(['UTS', 'PAT'] as const)(
   'bypasses cached %s organization SSO on fresh preview revalidation and evicts on denial',
   async kind => {
-    const bearer =
-      kind === 'UTS'
-        ? await interactive(ORG_ID)
-        : (await personalAccessToken({ org: ORG_ID, ssoOrg: 'workos-own' })).token;
-    const auth = await admit(bearer, ORG_ID);
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
     if (!auth) throw new Error('Missing authorization');
     const afterAdmit = mocks.access.mock.calls.length;
     expect(
@@ -680,11 +680,8 @@ it.each(['UTS', 'PAT'] as const)(
 it.each(['UTS', 'PAT'] as const)(
   'does not cache non-admitted %s organization decisions for non-fresh preview revalidation',
   async kind => {
-    const bearer =
-      kind === 'UTS'
-        ? await interactive(ORG_ID)
-        : (await personalAccessToken({ org: ORG_ID, ssoOrg: 'workos-own' })).token;
-    const auth = await admit(bearer, ORG_ID);
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
     if (!auth) throw new Error('Missing authorization');
     const afterAdmit = mocks.access.mock.calls.length;
     mocks.access.mockResolvedValueOnce('not_member');
@@ -712,11 +709,8 @@ it.each(['UTS', 'PAT'] as const)(
 it.each(['UTS', 'PAT'] as const)(
   'coalesces concurrent non-fresh %s organization SSO lookups',
   async kind => {
-    const bearer =
-      kind === 'UTS'
-        ? await interactive(ORG_ID)
-        : (await personalAccessToken({ org: ORG_ID, ssoOrg: 'workos-own' })).token;
-    const auth = await admit(bearer, ORG_ID);
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
     if (!auth) throw new Error('Missing authorization');
     const afterAdmit = mocks.access.mock.calls.length;
     let release!: () => void;
@@ -738,6 +732,77 @@ it.each(['UTS', 'PAT'] as const)(
     release();
     expect(await Promise.all([first, second])).toEqual([true, true]);
     expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 1);
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'does not let an in-flight non-fresh %s org lookup repopulate the cache after a fresh denial',
+  async kind => {
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    const afterAdmit = mocks.access.mock.calls.length;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    mocks.access.mockImplementationOnce(async () => {
+      await gate;
+      return 'admitted';
+    });
+    const nonFresh = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+      fresh: false,
+    });
+    await vi.waitFor(() => expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 1));
+
+    mocks.access.mockResolvedValueOnce('not_member');
+    await expect(
+      revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx)
+    ).rejects.toMatchObject({ status: 403 });
+    release();
+    expect(await nonFresh).toBe(true);
+
+    mocks.access.mockResolvedValueOnce('admitted');
+    expect(
+      await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      })
+    ).toBe(true);
+    expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 3);
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'does not let an in-flight non-fresh %s org lookup repopulate a cleared cache',
+  async kind => {
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    const afterAdmit = mocks.access.mock.calls.length;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    mocks.access.mockImplementationOnce(async () => {
+      await gate;
+      return 'admitted';
+    });
+    const nonFresh = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+      fresh: false,
+    });
+    await vi.waitFor(() => expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 1));
+
+    clearOrgRevalidationCache();
+    release();
+    expect(await nonFresh).toBe(true);
+
+    mocks.access.mockResolvedValueOnce('admitted');
+    expect(
+      await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      })
+    ).toBe(true);
+    expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 2);
   }
 );
 

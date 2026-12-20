@@ -597,8 +597,11 @@ type CachedOrgRevalidation = { expiresAt: number };
 
 const orgRevalidationCache = new Map<string, CachedOrgRevalidation>();
 const orgRevalidationInflight = new Map<string, Promise<UtsAuthOrgDecision>>();
+/** Bumped whenever an admitted cache entry would be stale, so in-flight writes cannot repopulate it. */
+let orgRevalidationEpoch = 0;
 
 export function clearOrgRevalidationCache(): void {
+  orgRevalidationEpoch += 1;
   orgRevalidationCache.clear();
   orgRevalidationInflight.clear();
 }
@@ -643,6 +646,7 @@ async function authorizePreviewOrganization(
   input: { userId: string; orgId: string; proof: UtsAuthOrgProof },
   options: { fresh: boolean; expiresAtMs: number | undefined }
 ): Promise<UtsAuthOrgDecision> {
+  const epoch = orgRevalidationEpoch;
   const key = orgRevalidationKey(gateEnv, input.userId, input.orgId, input.proof);
   if (!options.fresh) {
     if (readCachedOrgRevalidation(key, options.expiresAtMs ?? Infinity)) return 'admitted';
@@ -651,11 +655,16 @@ async function authorizePreviewOrganization(
   }
   const lookup = (async (): Promise<UtsAuthOrgDecision> => {
     const decision = await authorizeOrganization(gateEnv, input);
-    if (decision === 'admitted') {
-      writeCachedOrgRevalidation(key, options.expiresAtMs);
-    } else {
+    if (decision !== 'admitted') {
       orgRevalidationCache.delete(key);
+      if (options.fresh) {
+        // A fresh denial invalidates any older lookup that is still in flight for this key.
+        orgRevalidationEpoch += 1;
+        orgRevalidationInflight.delete(key);
+      }
+      return decision;
     }
+    if (orgRevalidationEpoch === epoch) writeCachedOrgRevalidation(key, options.expiresAtMs);
     return decision;
   })();
   if (options.fresh) return lookup;

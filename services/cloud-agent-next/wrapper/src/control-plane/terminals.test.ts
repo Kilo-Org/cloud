@@ -75,6 +75,52 @@ function fakeClient(serverUrl: string): Harness {
   };
 }
 
+function livenessClient(serverUrl: string) {
+  const harness = createKiloHarness({
+    server: { url: serverUrl, authorization: KILO_AUTHORIZATION },
+    directory: session.directory,
+  });
+  const state: {
+    status: 'running' | 'exited' | undefined;
+    marked: string[];
+    socket?: WebSocket;
+  } = { status: 'running', marked: [] };
+  const client: Harness = {
+    ...harness,
+    terminals: {
+      ...harness.terminals,
+      createPty: async (input: {
+        cwd: string;
+        env: Record<string, string>;
+      }): Promise<WrapperPty> => {
+        ptyCreateEnvs.push(input.env);
+        state.status = 'running';
+        return {
+          id: ptyId,
+          title: 'Terminal',
+          command: '/bin/sh',
+          args: [],
+          cwd: input.cwd,
+          status: 'running',
+          pid: 73,
+        };
+      },
+      deletePty: async () => true,
+      connectPty: async (id: string, directory: string) => {
+        const connection = await harness.terminals.connectPty(id, directory, 'attachment');
+        state.socket = connection.socket;
+        return connection;
+      },
+      getPtyStatus: async () => state.status,
+      markPtyExited: (id: string) => {
+        state.marked.push(id);
+        state.status = 'exited';
+      },
+    },
+  };
+  return { client, state };
+}
+
 function fakeRuntime(
   client: Harness,
   env: Record<string, string> = { TERMINAL: '1' }
@@ -352,6 +398,172 @@ describe('control-plane terminal adapter (B10)', () => {
       error: { code: 'not_ready', retryable: true },
     });
     terminals.shutdown();
+  });
+
+  it('reconciles disconnected persistent PTY exits and rejects later resize/connect', async () => {
+    sockets.reverse = undefined;
+    const { client, state } = livenessClient(serverUrl);
+    const terminals = attachedTerminals(client);
+    try {
+      await terminals.handle({
+        type: 'terminal.create',
+        requestId: 'liveness_create',
+        session,
+        payload: { operationId: crypto.randomUUID() },
+      });
+      expect(terminals.hasActivePty()).toBe(true);
+      state.status = 'exited';
+      await waitFor(() => !terminals.hasActivePty());
+      const resized = await terminals.handle({
+        type: 'terminal.resize',
+        requestId: 'liveness_resize',
+        session,
+        payload: { ptyId, cols: 80, rows: 24 },
+      });
+      expect(resized).toMatchObject({
+        ok: false,
+        error: { code: 'not_ready' },
+      });
+      const connected = await terminals.handle({
+        type: 'terminal.connect',
+        requestId: 'liveness_connect',
+        session,
+        payload: {
+          ownerId: 'user_1',
+          ptyId,
+          bridgeGeneration: crypto.randomUUID(),
+          capability: 'a'.repeat(64),
+        },
+      });
+      expect(connected).toMatchObject({ ok: false, error: { code: 'not_ready' } });
+      const closed = await terminals.handle({
+        type: 'terminal.close',
+        requestId: 'liveness_close',
+        session,
+        payload: { ptyId },
+      });
+      expect(closed).toMatchObject({ ok: true, result: { success: true } });
+    } finally {
+      terminals.shutdown();
+    }
+  });
+
+  it('marks canonical PTY status ended on a clean local socket exit', async () => {
+    sockets.reverse = undefined;
+    const { client, state } = livenessClient(serverUrl);
+    const terminals = attachedTerminals(client);
+    try {
+      await terminals.handle({
+        type: 'terminal.create',
+        requestId: 'clean_create',
+        session,
+        payload: { operationId: crypto.randomUUID() },
+      });
+      const connected = await terminals.handle({
+        type: 'terminal.connect',
+        requestId: 'clean_connect',
+        session,
+        payload: {
+          ownerId: 'user_1',
+          ptyId,
+          bridgeGeneration: crypto.randomUUID(),
+          capability: 'a'.repeat(64),
+        },
+      });
+      expect(connected).toMatchObject({ ok: true, result: { connected: true } });
+      state.socket?.close(1000);
+      await waitFor(() => state.marked.includes(ptyId));
+      expect(terminals.hasActivePty()).toBe(false);
+    } finally {
+      terminals.shutdown();
+    }
+  });
+
+  it('rejects a concurrent connect for a different owner after liveness recheck', async () => {
+    sockets.reverse = undefined;
+    const client = fakeClient(serverUrl);
+    const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const bothChecksStarted = Promise.withResolvers<void>();
+    let checks = 0;
+    client.terminals.getPtyStatus = async () => {
+      const index = checks++;
+      if (checks === 2) bothChecksStarted.resolve();
+      await gates[index]?.promise;
+      return 'running';
+    };
+    const terminals = attachedTerminals(client);
+    try {
+      const created = await terminals.handle({
+        type: 'terminal.create',
+        requestId: 'race_create',
+        session,
+        payload: { operationId: crypto.randomUUID() },
+      });
+      expect(created).toMatchObject({ ok: true });
+      const first = terminals.handle({
+        type: 'terminal.connect',
+        requestId: 'race_first',
+        session,
+        payload: {
+          ownerId: 'user_1',
+          ptyId,
+          bridgeGeneration: crypto.randomUUID(),
+          capability: 'a'.repeat(64),
+        },
+      });
+      const second = terminals.handle({
+        type: 'terminal.connect',
+        requestId: 'race_second',
+        session,
+        payload: {
+          ownerId: 'user_2',
+          ptyId,
+          bridgeGeneration: crypto.randomUUID(),
+          capability: 'b'.repeat(64),
+        },
+      });
+      await bothChecksStarted.promise;
+      gates[0]?.resolve();
+      expect(await first).toMatchObject({ ok: true, result: { connected: true } });
+      gates[1]?.resolve();
+      expect(await second).toMatchObject({
+        ok: false,
+        error: { code: 'unauthorized' },
+      });
+    } finally {
+      gates[0]?.resolve();
+      gates[1]?.resolve();
+      terminals.shutdown();
+    }
+  });
+
+  it('clears retired-process PTYs without throwing when the runtime restarts', async () => {
+    const { client } = livenessClient(serverUrl);
+    const runtime = fakeRuntime(client);
+    const terminals = createControlPlaneTerminals({
+      controlUrl: serverUrl,
+      wrapperId: 'wrapper_test',
+      runtimes: fakeRuntimes(runtime),
+    });
+    try {
+      terminals.rememberAttachedSession(session, session.sessionId);
+      await terminals.handle({
+        type: 'terminal.create',
+        requestId: 'restart_create',
+        session,
+        payload: { operationId: crypto.randomUUID() },
+      });
+      expect(terminals.hasActivePty()).toBe(true);
+      Object.defineProperty(runtime, 'client', {
+        get() {
+          throw new Error('not started');
+        },
+      });
+      expect(() => terminals.hasActivePty()).not.toThrow();
+      expect(terminals.hasActivePty()).toBe(false);
+    } finally {
+      terminals.shutdown();
+    }
   });
 
   it('routes create, resize, close and connect to their own runtime operation', async () => {

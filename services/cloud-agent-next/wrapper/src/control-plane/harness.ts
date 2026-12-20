@@ -58,6 +58,8 @@ export type HarnessTerminalConnection = {
   socket: WebSocket;
   /** Sent to the browser before any socket message, to restore the screen. */
   greeting?: string;
+  /** Persistent PTY status when the harness tracks it; absent means running. */
+  status?: HarnessTerminal['status'];
 };
 export type HarnessTerminals = {
   createPty(input: {
@@ -80,6 +82,16 @@ export type HarnessTerminals = {
     attachmentId: string
   ): Promise<HarnessTerminalConnection>;
   isIdle(directory: string, signal: AbortSignal): Promise<boolean>;
+  /** Synchronous canonical status cache for immediate liveness checks. */
+  peekPtyStatus?(id: string, directory?: string): HarnessTerminal['status'] | undefined;
+  /** Persistent PTY liveness; harnesses without per-PTY status omit it. */
+  getPtyStatus?(
+    id: string,
+    directory?: string,
+    signal?: AbortSignal
+  ): Promise<HarnessTerminal['status'] | undefined>;
+  /** Records a PTY exit observed outside the persistent PTY service. */
+  markPtyExited?(id: string, directory?: string): void;
 };
 
 export type HarnessReads = Pick<

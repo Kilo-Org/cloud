@@ -26,7 +26,12 @@ import {
   type BitbucketRepositoryAccess,
   type BitbucketReviewOwner,
 } from './bitbucket-authorization';
-import { fetchPage, requestBitbucketJson, repositoryPathGuard } from './bitbucket-read';
+import {
+  fetchPage,
+  invalidateTaskEvidenceCache,
+  requestBitbucketJson,
+  repositoryPathGuard,
+} from './bitbucket-read';
 
 /**
  * The Bitbucket capability list for review surfaces. It reuses the shared
@@ -474,6 +479,7 @@ async function setThreadTaskState(
       // `{ resolved: false }` left the task resolved while reporting done.
       body: { state },
     });
+    invalidateTaskEvidenceCache(access, target.prId);
     return { done: true, replayed: false };
   } catch (error) {
     throw classifyBitbucketError(error);

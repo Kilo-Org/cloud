@@ -74,6 +74,10 @@ const INBOX_CURSOR_TTL_SECONDS = 60 * 60;
  * load can never crawl an unbounded collection.
  */
 const MAX_TASK_COLLECTION_PAGES = 10;
+/** How long folded PR task evidence stays reusable across discussion pages. */
+export const TASK_EVIDENCE_CACHE_TTL_MS = 15_000;
+/** Upper bound on cached PR task-evidence entries so the cache cannot grow without limit. */
+export const MAX_CACHED_TASK_EVIDENCE_ENTRIES = 32;
 
 const BitbucketUserSchema = z.object({
   uuid: z.string().min(1),
@@ -750,6 +754,69 @@ type BitbucketTaskEvidence = {
   taskCounts: ReadonlyMap<number, number>;
 };
 
+type TaskEvidenceCacheEntry = {
+  evidence: BitbucketTaskEvidence;
+  expiresAt: number;
+};
+
+type TaskEvidenceInFlight = {
+  promise: Promise<BitbucketTaskEvidence>;
+};
+
+const taskEvidenceCache = new Map<string, TaskEvidenceCacheEntry>();
+const taskEvidenceInFlight = new Map<string, TaskEvidenceInFlight>();
+let taskEvidenceGeneration = 0;
+
+function taskEvidenceCacheKey(access: BitbucketRepositoryAccess, prId: number): string {
+  const owner = access.owner;
+  const ownerIdentity =
+    owner.type === 'organization' ? `organization:${owner.organizationId}` : `user:${owner.userId}`;
+  return `${ownerIdentity}\u0000${access.workspace.uuid}\u0000${access.repository.uuid}\u0000${prId}`;
+}
+
+function readCachedTaskEvidence(key: string): BitbucketTaskEvidence | undefined {
+  const entry = taskEvidenceCache.get(key);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= Date.now()) {
+    taskEvidenceCache.delete(key);
+    return undefined;
+  }
+  return entry.evidence;
+}
+
+function storeCachedTaskEvidence(key: string, evidence: BitbucketTaskEvidence): void {
+  const now = Date.now();
+  for (const [cachedKey, entry] of taskEvidenceCache) {
+    if (entry.expiresAt <= now) taskEvidenceCache.delete(cachedKey);
+  }
+  taskEvidenceCache.delete(key);
+  while (taskEvidenceCache.size >= MAX_CACHED_TASK_EVIDENCE_ENTRIES) {
+    const oldestKey = taskEvidenceCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    taskEvidenceCache.delete(oldestKey);
+  }
+  taskEvidenceCache.set(key, { evidence, expiresAt: now + TASK_EVIDENCE_CACHE_TTL_MS });
+}
+
+/**
+ * Drop cached and in-flight task evidence for one PR. Bumping the generation
+ * makes a walk that started before the invalidation ineligible to populate
+ * the cache when it finishes, so a later read cannot observe stale evidence.
+ */
+export function invalidateTaskEvidenceCache(access: BitbucketRepositoryAccess, prId: number): void {
+  const key = taskEvidenceCacheKey(access, prId);
+  taskEvidenceCache.delete(key);
+  taskEvidenceInFlight.delete(key);
+  taskEvidenceGeneration += 1;
+}
+
+/** Reset the task-evidence cache between tests. */
+export function resetTaskEvidenceCacheForTest(): void {
+  taskEvidenceCache.clear();
+  taskEvidenceInFlight.clear();
+  taskEvidenceGeneration += 1;
+}
+
 /**
  * Map one thread onto the shared DTO. `threadId` is the id consumers key
  * rows and per-thread state on; `rootCommentId` is the root comment's id,
@@ -848,14 +915,10 @@ function buildThreadsFromComments(
  * the same way: partial evidence must never claim a resolution or a count
  * the unread pages could contradict.
  */
-async function fetchTaskEvidence(
+async function collectTaskEvidence(
   access: BitbucketRepositoryAccess,
   prId: number
-): Promise<{
-  commentIds: ReadonlySet<number>;
-  unresolvedCommentIds: ReadonlySet<number>;
-  taskCounts: ReadonlyMap<number, number>;
-}> {
+): Promise<BitbucketTaskEvidence> {
   const noTaskEvidence = () => ({
     commentIds: new Set<number>(),
     unresolvedCommentIds: new Set<number>(),
@@ -901,6 +964,41 @@ async function fetchTaskEvidence(
   }
   if (!exhausted) return noTaskEvidence();
   return { commentIds, unresolvedCommentIds, taskCounts };
+}
+
+/**
+ * Return the PR's folded task evidence, reusing a fresh cached result or the
+ * in-flight walk for the same scoped PR. Transient failures propagate without
+ * being cached; invalidation removes the in-flight slot so a new walk starts
+ * and the old one cannot store its pre-invalidation evidence.
+ */
+async function fetchTaskEvidence(
+  access: BitbucketRepositoryAccess,
+  prId: number
+): Promise<BitbucketTaskEvidence> {
+  const key = taskEvidenceCacheKey(access, prId);
+  const cached = readCachedTaskEvidence(key);
+  if (cached) return cached;
+  const existing = taskEvidenceInFlight.get(key);
+  if (existing) return existing.promise;
+
+  const generation = taskEvidenceGeneration;
+  const inflight: TaskEvidenceInFlight = {
+    promise: collectTaskEvidence(access, prId)
+      .then(evidence => {
+        if (taskEvidenceGeneration === generation && taskEvidenceInFlight.get(key) === inflight) {
+          storeCachedTaskEvidence(key, evidence);
+        }
+        return evidence;
+      })
+      .finally(() => {
+        if (taskEvidenceInFlight.get(key) === inflight) {
+          taskEvidenceInFlight.delete(key);
+        }
+      }),
+  };
+  taskEvidenceInFlight.set(key, inflight);
+  return inflight.promise;
 }
 
 /** One page of discussions (threads and replies) with their diff anchors. */

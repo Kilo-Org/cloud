@@ -1055,6 +1055,11 @@ export const paidBenchmarkQuotes = sqliteTable(
   },
   table => [
     index('IX_paid_benchmark_quotes_owner').on(table.owner_type, table.owner_id, table.expires_at),
+    // Scheduled expiry reaps unstarted quotes across all owners by expires_at; started quotes
+    // are never deleted and would otherwise grow the scan without bound.
+    index('IX_paid_benchmark_quotes_expires_unstarted')
+      .on(table.expires_at)
+      .where(sql`${table.started_request_id} IS NULL`),
   ]
 );
 

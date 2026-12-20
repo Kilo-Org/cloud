@@ -310,7 +310,7 @@ describe('paid benchmark endpoint', () => {
     }) as D1Database;
 
     const readsQuotePlan = (sql: string) =>
-      /\bSELECT\b[\s\S]*\bplan\b[\s\S]*\bFROM\s+paid_benchmark_quotes\b/i.test(sql);
+      !/^\s*DELETE\b/i.test(sql) && /\bFROM\s+paid_benchmark_quotes\b/i.test(sql);
 
     const polled = await progressBody(await post(progressRequest()));
     expect(polled.status).toBe('active');

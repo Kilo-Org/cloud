@@ -27,6 +27,7 @@ import {
   claimPaidCaseStatements,
   completePaidBenchmarkRequestStatements,
   createPaidBenchmarkQuote,
+  deleteExpiredPaidBenchmarkQuotes,
   drainPaidDisplayBackfill,
   enqueuePaidCaseBatchStatements,
   enqueuePaidCaseStatements,
@@ -3558,6 +3559,41 @@ describe('request lifecycle', () => {
         .prepare('SELECT started_request_id FROM paid_benchmark_quotes WHERE id = ?')
         .get('quote-started')
     ).toEqual({ started_request_id: 'request-started' });
+  });
+
+  it('reaps expired unstarted quotes via the partial expiry index', async () => {
+    const now = Date.now();
+    const expired = new Date(now - 60_000).toISOString();
+    const live = new Date(now + 600_000).toISOString();
+    const insert = sqlite.prepare(
+      `INSERT INTO paid_benchmark_quotes (
+        id, owner_type, owner_id, organization_id, router, router_id, pool_version,
+        engine_identity, context, plan, estimate_microdollars, maximum_microdollars,
+        plan_cases, expires_at, started_request_id, created_at, updated_at
+      ) VALUES (?, 'user', ?, NULL, 'efficient', ?, 'v1', ?, '{}', '{}', 100, 100, 0, ?, ?, ?, ?)`
+    );
+    insert.run('quote-expired', 'user-1', 'router-1', ENGINE, expired, null, expired, expired);
+    insert.run('quote-live', 'user-1', 'router-2', ENGINE, live, null, live, live);
+
+    const plan = sqlite
+      .prepare(
+        `EXPLAIN QUERY PLAN
+        SELECT id FROM paid_benchmark_quotes
+        WHERE expires_at <= ? AND started_request_id IS NULL LIMIT ?`
+      )
+      .all(expired, 500) as { detail: string }[];
+    expect(
+      plan.some(row => row.detail.includes('IX_paid_benchmark_quotes_expires_unstarted'))
+    ).toBe(true);
+
+    expect(await deleteExpiredPaidBenchmarkQuotes(db, { before: now, limit: 500 })).toBe(1);
+    expect(
+      (
+        sqlite.prepare('SELECT id FROM paid_benchmark_quotes ORDER BY id').all() as {
+          id: string;
+        }[]
+      ).map(row => row.id)
+    ).toEqual(['quote-live']);
   });
 });
 

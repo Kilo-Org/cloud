@@ -17,20 +17,44 @@ import type {
   OpenRouterModel,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 
-function findSnapshotModel(
-  providers: readonly NormalizedProvider[],
-  catalogModelId: string
-): OpenRouterModel | undefined {
-  let normalizedMatch: OpenRouterModel | undefined;
-  const normalizedId = normalizeModelId(catalogModelId);
+type SnapshotModelIndex = {
+  byVariantId: Map<string, OpenRouterModel>;
+  byNormalizedSlug: Map<string, OpenRouterModel>;
+};
+
+type AliasEntry = { aliasId: string; targetId: string };
+
+function buildSnapshotModelIndex(providers: readonly NormalizedProvider[]): SnapshotModelIndex {
+  const byVariantId = new Map<string, OpenRouterModel>();
+  const byNormalizedSlug = new Map<string, OpenRouterModel>();
   for (const provider of providers) {
     for (const model of provider.models) {
-      if (getSnapshotModelVariantId(model) === catalogModelId) return model;
-      if (catalogModelId.startsWith('~')) continue;
-      normalizedMatch ??= normalizeModelId(model.slug) === normalizedId ? model : undefined;
+      const variantId = getSnapshotModelVariantId(model);
+      if (!byVariantId.has(variantId)) byVariantId.set(variantId, model);
+      const normalizedId = normalizeModelId(model.slug);
+      if (!byNormalizedSlug.has(normalizedId)) byNormalizedSlug.set(normalizedId, model);
     }
   }
-  return normalizedMatch;
+  return { byVariantId, byNormalizedSlug };
+}
+
+function findSnapshotModel(
+  index: SnapshotModelIndex,
+  catalogModelId: string
+): OpenRouterModel | undefined {
+  const exact = index.byVariantId.get(catalogModelId);
+  if (exact) return exact;
+  if (catalogModelId.startsWith('~')) return undefined;
+  return index.byNormalizedSlug.get(normalizeModelId(catalogModelId));
+}
+
+function getAliasEntries(storedModels: GatewayModelMap): AliasEntry[] {
+  const entries: AliasEntry[] = [];
+  for (const aliasId of Object.keys(storedModels)) {
+    const targetId = getOpenRouterAliasTarget(storedModels, aliasId);
+    if (targetId) entries.push({ aliasId, targetId });
+  }
+  return entries;
 }
 
 /**
@@ -38,17 +62,23 @@ function findSnapshotModel(
  * like their target, as catalog-mode keys serve an alias by its target.
  */
 function latestAliasModels(
-  providers: readonly NormalizedProvider[],
-  storedModels: GatewayModelMap,
+  snapshotIndex: SnapshotModelIndex,
+  aliasEntries: readonly AliasEntry[],
   models: readonly OpenRouterModel[]
 ): OpenRouterModel[] {
+  const targetByVariantId = new Map<string, OpenRouterModel>();
+  const listedSlugs = new Set<string>();
+  for (const model of models) {
+    const variantId = getSnapshotModelVariantId(model);
+    if (!targetByVariantId.has(variantId)) targetByVariantId.set(variantId, model);
+    listedSlugs.add(model.slug);
+  }
   const aliasModels: OpenRouterModel[] = [];
-  for (const aliasId of Object.keys(storedModels)) {
-    const targetId = getOpenRouterAliasTarget(storedModels, aliasId);
-    if (!targetId) continue;
-    const target = models.find(model => getSnapshotModelVariantId(model) === targetId);
-    const alias = target && findSnapshotModel(providers, aliasId);
-    if (!target || !alias || models.some(model => model.slug === alias.slug)) continue;
+  for (const { aliasId, targetId } of aliasEntries) {
+    const target = targetByVariantId.get(targetId);
+    if (!target) continue;
+    const alias = findSnapshotModel(snapshotIndex, aliasId);
+    if (!alias || listedSlugs.has(alias.slug)) continue;
     aliasModels.push({
       ...target,
       slug: alias.slug,
@@ -71,6 +101,8 @@ export async function injectDirectByokProviders(
   storedModels: GatewayModelMap
 ): Promise<NormalizedProvider[]> {
   const snapshotSlugs = new Set(providers.map(provider => provider.slug));
+  const snapshotIndex = buildSnapshotModelIndex(providers);
+  const aliasEntries = getAliasEntries(storedModels);
   const injected: NormalizedProvider[] = [];
   for (const listing of getDirectByokProviderListings()) {
     if (snapshotSlugs.has(listing.slug)) continue;
@@ -87,7 +119,7 @@ export async function injectDirectByokProviders(
     }
     const models: OpenRouterModel[] = [];
     for (const { catalogModelId, model: byokModel } of catalogModels) {
-      const model = findSnapshotModel(providers, catalogModelId);
+      const model = findSnapshotModel(snapshotIndex, catalogModelId);
       if (!model) continue;
       const shortRequestPricing = byokModel.pricing?.[0];
       models.push({
@@ -108,7 +140,7 @@ export async function injectDirectByokProviders(
       });
     }
     if (models.length === 0) continue;
-    models.push(...latestAliasModels(providers, storedModels, models));
+    models.push(...latestAliasModels(snapshotIndex, aliasEntries, models));
     models.sort((a, b) => a.name.localeCompare(b.name));
     injected.push({ ...listing, byokOnly: true, models });
   }

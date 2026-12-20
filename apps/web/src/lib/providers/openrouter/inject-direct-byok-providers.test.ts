@@ -7,7 +7,7 @@ import type {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 import { injectDirectByokProviders } from '@/lib/providers/openrouter/inject-direct-byok-providers';
 
-const mockListCatalogModels = jest.fn(async (providerId: string) => {
+async function defaultListCatalogModels(providerId: string) {
   switch (providerId) {
     case 'synthetic':
       return [
@@ -32,7 +32,9 @@ const mockListCatalogModels = jest.fn(async (providerId: string) => {
     default:
       return [];
   }
-});
+}
+
+const mockListCatalogModels = jest.fn(defaultListCatalogModels);
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => ({
   getDirectByokProviderListings: jest.requireActual<typeof DirectByok>(
@@ -61,6 +63,23 @@ function snapshotModel(slug: string, name: string): OpenRouterModel {
       data_policy: { training: true },
     },
   };
+}
+
+function countedSnapshotModel(
+  slug: string,
+  name: string,
+  onSlugAccess: () => void
+): OpenRouterModel {
+  const model = snapshotModel(slug, name);
+  Object.defineProperty(model, 'slug', {
+    enumerable: true,
+    configurable: true,
+    get() {
+      onSlugAccess();
+      return slug;
+    },
+  });
+  return model;
 }
 
 function snapshotProvider(slug: string, models: OpenRouterModel[]): NormalizedProvider {
@@ -185,5 +204,106 @@ describe('injectDirectByokProviders', () => {
       '~moonshotai/kimi-latest',
     ]);
     expect(alias).toEqual({ ...target, slug: '~moonshotai/kimi-latest', name: 'Kimi Latest' });
+  });
+
+  test('prefers exact variant matches over earlier normalized matches and keeps model order', async () => {
+    const precedenceProviders = [
+      snapshotProvider('first', [snapshotModel('vendor/model:free', 'Free variant')]),
+      snapshotProvider('second', [snapshotModel('vendor/model', 'Standard model')]),
+      snapshotProvider('third', [
+        snapshotModel('vendor/other:first', 'Other first'),
+        snapshotModel('vendor/other:second', 'Other second'),
+      ]),
+    ];
+    mockListCatalogModels.mockImplementation(async () => [
+      { catalogModelId: 'vendor/model', model: {} },
+      { catalogModelId: 'vendor/other:unlisted', model: {} },
+    ]);
+    try {
+      const synthetic = (await injectDirectByokProviders(precedenceProviders, {})).find(
+        provider => provider.slug === 'synthetic'
+      );
+      const models = synthetic?.models ?? [];
+
+      expect(models.find(model => model.slug === 'vendor/model')?.name).toBe('Standard model');
+      expect(models.find(model => model.slug === 'vendor/other:first')?.name).toBe('Other first');
+      expect(models.find(model => model.slug === 'vendor/other:second')).toBeUndefined();
+    } finally {
+      mockListCatalogModels.mockImplementation(defaultListCatalogModels);
+    }
+  });
+
+  test('resolves ~ aliases only by exact snapshot id, never by normalized slug', async () => {
+    const target = snapshotModel('z-ai/glm-5.2', 'GLM 5.2');
+    const approximateAlias = snapshotModel('~z-ai/glm-latest:tee', 'GLM Approximate');
+    const exactAlias = snapshotModel('~moonshotai/kimi-latest', 'Kimi Latest');
+    const aliasProviders = [
+      snapshotProvider('z-ai', [target, approximateAlias]),
+      snapshotProvider('moonshotai', [
+        snapshotModel('moonshotai/kimi-k2.6', 'Kimi K2.6'),
+        exactAlias,
+      ]),
+    ];
+    const aliasStoredModels: GatewayModelMap = {
+      '~z-ai/glm-latest': {
+        id: '~z-ai/glm-latest',
+        name: 'GLM Latest',
+        endpoints: [],
+        alias_target: { slug: 'z-ai/glm-5.2' },
+      },
+      '~moonshotai/kimi-latest': {
+        id: '~moonshotai/kimi-latest',
+        name: 'Kimi Latest',
+        endpoints: [],
+        alias_target: { slug: 'moonshotai/kimi-k2.6' },
+      },
+    };
+    mockListCatalogModels.mockImplementation(async () => [
+      { catalogModelId: 'z-ai/glm-5.2', model: {} },
+      { catalogModelId: 'moonshotai/kimi-k2.6', model: {} },
+    ]);
+    try {
+      const synthetic = (await injectDirectByokProviders(aliasProviders, aliasStoredModels)).find(
+        provider => provider.slug === 'synthetic'
+      );
+      const slugs = synthetic?.models.map(model => model.slug) ?? [];
+
+      expect(slugs).toContain('~moonshotai/kimi-latest');
+      expect(slugs).not.toContain('~z-ai/glm-latest');
+    } finally {
+      mockListCatalogModels.mockImplementation(defaultListCatalogModels);
+    }
+  });
+
+  test('scales linearly with snapshot and catalog model counts', async () => {
+    async function countModelAccesses(size: number) {
+      let accesses = 0;
+      const onSlugAccess = () => {
+        accesses += 1;
+      };
+      const sizedProviders = Array.from({ length: size }, (_, index) =>
+        snapshotProvider(`provider-${index}`, [
+          countedSnapshotModel(`vendor-${index}/model`, `Model ${index}`, onSlugAccess),
+        ])
+      );
+      const catalog = Array.from({ length: size }, (_, index) => ({
+        catalogModelId: `vendor-${index}/model`,
+        model: {},
+      }));
+
+      mockListCatalogModels.mockImplementation(async () => catalog);
+      try {
+        await injectDirectByokProviders(sizedProviders, {});
+      } finally {
+        mockListCatalogModels.mockImplementation(defaultListCatalogModels);
+      }
+      return accesses;
+    }
+
+    const small = await countModelAccesses(20);
+    const large = await countModelAccesses(40);
+
+    expect(small).toBeGreaterThan(0);
+    expect(large / small).toBeLessThan(3);
   });
 });

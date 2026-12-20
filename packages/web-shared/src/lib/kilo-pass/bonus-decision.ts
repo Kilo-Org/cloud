@@ -33,11 +33,7 @@ export function computeKiloPassBonusUsd(params: {
 function isAllowedStripeWelcomePromoReason(
   reason: KiloPassWelcomePromoEligibilityReason | null | undefined
 ): boolean {
-  return (
-    reason === KiloPassWelcomePromoEligibilityReason.FirstPaymentFingerprintClaim ||
-    reason === KiloPassWelcomePromoEligibilityReason.MissingFingerprint ||
-    reason === KiloPassWelcomePromoEligibilityReason.NoSupportedFingerprint
-  );
+  return reason === KiloPassWelcomePromoEligibilityReason.FirstPaymentFingerprintClaim;
 }
 
 export function computeMonthlyKiloPassBonusDecision(params: {

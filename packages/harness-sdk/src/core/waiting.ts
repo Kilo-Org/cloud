@@ -1,5 +1,5 @@
 import { Clock, Deferred, Duration, Effect, type Exit, Fiber, Option, Ref } from 'effect';
-import { defaultInlineFor, type Tool, type ToolCall, type ToolResult, waitField } from './tool.js';
+import { type Tool, type ToolCall, type ToolResult, waitDurationFor, waitField } from './tool.js';
 import type { Running, Wiring } from './wiring.js';
 
 /**
@@ -65,14 +65,8 @@ const tried = (parse: () => unknown): unknown => {
  * one. What it spends is the caller's own stream, and the caller can cut that
  * short at any time with `session.background`.
  */
-const waitFor = (wiring: Wiring, tool: Tool, asked?: boolean): Duration.Input => {
-  if ((asked ?? tool.wait) === false) {
-    return Duration.zero;
-  }
-  return asked === true
-    ? (wiring.inlineFor ?? defaultInlineFor)
-    : (tool.inlineFor ?? wiring.inlineFor ?? defaultInlineFor);
-};
+const waitFor = (wiring: Wiring, tool: Tool, asked?: boolean): Duration.Input =>
+  waitDurationFor(tool, wiring.inlineFor, asked);
 
 /** One call the model is waiting on, as a caller reads it. */
 interface RunningCall {

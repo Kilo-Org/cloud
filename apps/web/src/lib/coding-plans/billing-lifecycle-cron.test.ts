@@ -1,5 +1,5 @@
 /* eslint-disable drizzle/enforce-delete-with-where */
-import { eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 
 import {
   processCodingPlanCancellationAtPeriodEnd,
@@ -245,7 +245,9 @@ describe('Coding Plan billing lifecycle cron', () => {
     const waitingDueAt = new Date(Date.now() - 120_000)
       .toISOString()
       .replace(/\.\d{3}Z$/, '.123456Z');
-    const activeDueAt = new Date(Date.now() - 30_000).toISOString();
+    const activeDueAt = new Date(Date.now() - 30_000)
+      .toISOString()
+      .replace(/\.\d{3}Z$/, '.654321Z');
     const graceExpiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
     const waitingUsers = Array.from({ length: 100 }, () =>
       defineTestUserInsert({
@@ -308,6 +310,197 @@ describe('Coding Plan billing lifecycle cron', () => {
       .from(coding_plan_subscriptions)
       .where(eq(coding_plan_subscriptions.id, active.subscriptionId));
     expect(renewed.status).toBe('active');
+    const [term] = await db
+      .select({
+        period_start: coding_plan_terms.period_start,
+        idempotency_key: coding_plan_terms.idempotency_key,
+      })
+      .from(coding_plan_terms)
+      .where(
+        and(
+          eq(coding_plan_terms.subscription_id, active.subscriptionId),
+          eq(coding_plan_terms.kind, 'renewal')
+        )
+      );
+    const { rows: persistedPeriodStarts } = await db.execute<{ period_start: string }>(sql`
+      SELECT to_char(
+        period_start AT TIME ZONE 'UTC',
+        'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'
+      ) AS period_start
+      FROM coding_plan_terms
+      WHERE subscription_id = ${active.subscriptionId}
+        AND kind = 'renewal'
+    `);
+    const renewalTransactions = await db
+      .select({ credit_category: credit_transactions.credit_category })
+      .from(credit_transactions)
+      .where(eq(credit_transactions.kilo_user_id, active.user.id));
+    const renewalTransaction = renewalTransactions.find(transaction =>
+      transaction.credit_category?.startsWith(`coding-plan:renewal:${active.subscriptionId}:`)
+    );
+    expect(persistedPeriodStarts).toEqual([{ period_start: activeDueAt }]);
+    expect(term.idempotency_key).toContain('.654321');
+    expect(term.period_start).toContain('.654321');
+    expect(renewalTransaction?.credit_category).toContain('.654321');
+  });
+
+  it('renews an overdue subscription only once per sweep', async () => {
+    const now = Date.now();
+    const dayMs = 24 * 60 * 60 * 1000;
+    const waitingDueTimes = Array.from({ length: 99 }, (_, index) =>
+      new Date(now - (89 - Math.floor((index * 27) / 98)) * dayMs).toISOString()
+    );
+    const waitingUsers = waitingDueTimes.map(() =>
+      defineTestUserInsert({
+        id: `overdue-waiting-${crypto.randomUUID()}`,
+        total_microdollars_acquired: COST_MICRODOLLARS,
+        microdollars_used: COST_MICRODOLLARS,
+      })
+    );
+    await db.insert(kilocode_users).values(waitingUsers);
+    const inventories = await db
+      .insert(coding_plan_key_inventory)
+      .values(
+        waitingUsers.map((user, index) => ({
+          plan_id: BYTEPLUS_PLAN_ID,
+          provider_id: 'byteplus-coding',
+          upstream_plan_id: `overdue-waiting-plan-${crypto.randomUUID()}`,
+          credential_fingerprint: crypto.randomUUID(),
+          status: 'assigned' as const,
+          assigned_to_user_id: user.id,
+          assigned_at: waitingDueTimes[index],
+        }))
+      )
+      .returning({
+        id: coding_plan_key_inventory.id,
+        assigned_to_user_id: coding_plan_key_inventory.assigned_to_user_id,
+      });
+    const inventoryByUserId = new Map(
+      inventories.map(inventory => [inventory.assigned_to_user_id!, inventory.id])
+    );
+    const graceExpiresAt = new Date(now + 60 * 60 * 1000).toISOString();
+    await db.insert(coding_plan_subscriptions).values(
+      waitingUsers.map((user, index) => ({
+        user_id: user.id,
+        plan_id: BYTEPLUS_PLAN_ID,
+        provider_id: 'byteplus-coding',
+        key_inventory_id: inventoryByUserId.get(user.id)!,
+        status: 'past_due' as const,
+        cost_microdollars: COST_MICRODOLLARS,
+        billing_period_days: 30,
+        current_period_start: waitingDueTimes[index],
+        current_period_end: waitingDueTimes[index],
+        credit_renewal_at: waitingDueTimes[index],
+        past_due_started_at: waitingDueTimes[index],
+        payment_grace_expires_at: graceExpiresAt,
+        auto_top_up_attempted_for_due: waitingDueTimes[index],
+      }))
+    );
+    const overdueDueAt = new Date(now - 90 * dayMs).toISOString();
+    const overdue = await createSubscription(COST_MICRODOLLARS * 3);
+    await db
+      .update(coding_plan_subscriptions)
+      .set({ current_period_end: overdueDueAt, credit_renewal_at: overdueDueAt })
+      .where(eq(coding_plan_subscriptions.id, overdue.subscriptionId));
+
+    const summary = await runCodingPlanBillingLifecycleCron(db);
+
+    expect(summary.renewals).toBe(1);
+    const terms = await db
+      .select({ kind: coding_plan_terms.kind })
+      .from(coding_plan_terms)
+      .where(eq(coding_plan_terms.subscription_id, overdue.subscriptionId));
+    expect(terms.filter(term => term.kind === 'renewal')).toHaveLength(1);
+  });
+
+  it('isolates a failing renewal so other due subscriptions still renew', async () => {
+    const failing = await createSubscription(COST_MICRODOLLARS * 2);
+    const healthy = await createSubscription(COST_MICRODOLLARS * 2);
+    const { rows: renewalDueRows } = await db.execute<{ renewal_due: string }>(sql`
+      SELECT credit_renewal_at::text AS renewal_due
+      FROM coding_plan_subscriptions
+      WHERE id = ${failing.subscriptionId}
+    `);
+    await db.insert(credit_transactions).values({
+      kilo_user_id: failing.user.id,
+      amount_microdollars: -1,
+      is_free: false,
+      description: 'Existing renewal category collision',
+      credit_category: `coding-plan:renewal:${failing.subscriptionId}:${
+        renewalDueRows[0].renewal_due
+      }`,
+      check_category_uniqueness: true,
+    });
+
+    const summary = await runCodingPlanBillingLifecycleCron(db);
+
+    expect(summary).toMatchObject({ renewals: 1, errors: 1 });
+    const [failingSubscription] = await db
+      .select({
+        status: coding_plan_subscriptions.status,
+        credit_renewal_at: coding_plan_subscriptions.credit_renewal_at,
+      })
+      .from(coding_plan_subscriptions)
+      .where(eq(coding_plan_subscriptions.id, failing.subscriptionId));
+    const [healthySubscription] = await db
+      .select({
+        status: coding_plan_subscriptions.status,
+        credit_renewal_at: coding_plan_subscriptions.credit_renewal_at,
+      })
+      .from(coding_plan_subscriptions)
+      .where(eq(coding_plan_subscriptions.id, healthy.subscriptionId));
+    expect(failingSubscription.status).toBe('active');
+    expect(new Date(failingSubscription.credit_renewal_at).getTime()).toBe(
+      new Date(dueAt).getTime()
+    );
+    expect(healthySubscription.status).toBe('active');
+    expect(new Date(healthySubscription.credit_renewal_at).getTime()).toBeGreaterThan(Date.now());
+  });
+
+  it('retries payer loading individually after a batch failure', async () => {
+    await createSubscription(COST_MICRODOLLARS, true);
+    let payerSelectAttempts = 0;
+    const wrappedDatabase = new Proxy(db, {
+      get(target, property, receiver) {
+        if (property === 'select') {
+          return (...args: Parameters<typeof db.select>) => {
+            payerSelectAttempts++;
+            if (payerSelectAttempts === 1) {
+              throw new Error('payer batch load failed');
+            }
+            return db.select(...args);
+          };
+        }
+        const value = Reflect.get(target, property, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+
+    const summary = await runCodingPlanBillingLifecycleCron(wrappedDatabase);
+
+    expect(summary).toMatchObject({ past_due_started: 1, auto_top_up_triggered: 1 });
+    expect(payerSelectAttempts).toBe(2);
+    expect(maybePerformAutoTopUp).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not count an auto top-up when the payer cannot be loaded', async () => {
+    await createSubscription(COST_MICRODOLLARS, true);
+    const wrappedDatabase = new Proxy(db, {
+      get(target, property, receiver) {
+        if (property === 'select') {
+          return () => {
+            throw new Error('payer load failed');
+          };
+        }
+        const value = Reflect.get(target, property, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+
+    const summary = await runCodingPlanBillingLifecycleCron(wrappedDatabase);
+
+    expect(summary).toMatchObject({ past_due_started: 1, auto_top_up_triggered: 0 });
+    expect(maybePerformAutoTopUp).not.toHaveBeenCalled();
   });
 
   it('renews multiple due subscriptions for one user sequentially with exact baselines', async () => {

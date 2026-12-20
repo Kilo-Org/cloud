@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { addDays, addHours } from 'date-fns';
-import { and, asc, eq, inArray, lte, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, lte, sql, type SQL } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 
 import { maybePerformAutoTopUp } from '@kilocode/web-shared/lib/autoTopUp';
@@ -28,6 +28,15 @@ const logInfo = sentryLogger('coding-plans-billing-cron', 'info');
 const logError = sentryLogger('coding-plans-billing-cron', 'error');
 const BILLING_LIFECYCLE_SWEEP_LIMIT = 1_000;
 const BILLING_LIFECYCLE_CHUNK_SIZE = 100;
+
+function idExclusionCondition(ids: ReadonlySet<string>): SQL {
+  const idList = [...ids];
+  if (idList.length === 0) return sql``;
+  return sql`AND id NOT IN (${sql.join(
+    idList.map(id => sql`${id}::uuid`),
+    sql`, `
+  )})`;
+}
 
 export type CodingPlanCronSummary = {
   renewals: number;
@@ -81,22 +90,26 @@ export async function runCodingPlanBillingLifecycleCron(
   return summary;
 }
 
+type CanceledSubscriptionRow = {
+  id: string;
+  installed_byok_key_id: string | null;
+  key_inventory_id: string | null;
+};
+
 async function cancelDueSubscriptionsChunk(
   tx: DrizzleTransaction,
   nowIso: string,
-  limit: number
-): Promise<number> {
-  const { rows } = await tx.execute<{
-    id: string;
-    installed_byok_key_id: string | null;
-    key_inventory_id: string | null;
-  }>(sql`
+  limit: number,
+  excludedIds: ReadonlySet<string>
+): Promise<CanceledSubscriptionRow[]> {
+  const { rows } = await tx.execute<CanceledSubscriptionRow>(sql`
     WITH claimed AS MATERIALIZED (
       SELECT id, installed_byok_key_id, key_inventory_id
       FROM coding_plan_subscriptions
       WHERE status = 'active'
         AND cancel_at_period_end = true
         AND current_period_end <= ${nowIso}
+        ${idExclusionCondition(excludedIds)}
       ORDER BY current_period_end ASC, id ASC
       LIMIT ${limit}
       FOR UPDATE SKIP LOCKED
@@ -115,7 +128,7 @@ async function cancelDueSubscriptionsChunk(
       claimed.installed_byok_key_id AS installed_byok_key_id,
       claimed.key_inventory_id AS key_inventory_id
   `);
-  if (rows.length === 0) return 0;
+  if (rows.length === 0) return [];
 
   const installedByokKeyIds = rows.flatMap(row =>
     row.installed_byok_key_id ? [row.installed_byok_key_id] : []
@@ -143,7 +156,26 @@ async function cancelDueSubscriptionsChunk(
       .where(inArray(coding_plan_key_inventory.id, inventoryIds));
   }
 
-  return rows.length;
+  return rows;
+}
+
+async function selectCancelDueSubscriptionIds(
+  tx: DrizzleTransaction,
+  nowIso: string,
+  limit: number,
+  excludedIds: ReadonlySet<string>
+): Promise<string[]> {
+  const { rows } = await tx.execute<{ id: string }>(sql`
+    SELECT id
+    FROM coding_plan_subscriptions
+    WHERE status = 'active'
+      AND cancel_at_period_end = true
+      AND current_period_end <= ${nowIso}
+      ${idExclusionCondition(excludedIds)}
+    ORDER BY current_period_end ASC, id ASC
+    LIMIT ${limit}
+  `);
+  return rows.map(row => row.id);
 }
 
 async function sweepCancelAtPeriodEnd(
@@ -151,28 +183,122 @@ async function sweepCancelAtPeriodEnd(
   nowIso: string,
   summary: CodingPlanCronSummary
 ): Promise<void> {
-  let processed = 0;
-  while (processed < BILLING_LIFECYCLE_SWEEP_LIMIT) {
+  let scanned = 0;
+  const attemptedIds = new Set<string>();
+  while (scanned < BILLING_LIFECYCLE_SWEEP_LIMIT) {
     const chunkSize = Math.min(
       BILLING_LIFECYCLE_CHUNK_SIZE,
-      BILLING_LIFECYCLE_SWEEP_LIMIT - processed
+      BILLING_LIFECYCLE_SWEEP_LIMIT - scanned
     );
+    let rows: CanceledSubscriptionRow[];
     try {
-      const canceled = await database.transaction(tx =>
-        cancelDueSubscriptionsChunk(tx, nowIso, chunkSize)
+      rows = await database.transaction(tx =>
+        cancelDueSubscriptionsChunk(tx, nowIso, chunkSize, attemptedIds)
       );
-      if (canceled === 0) break;
-      summary.canceled_at_period_end += canceled;
-      processed += canceled;
-      if (canceled < chunkSize) break;
     } catch (error) {
-      summary.errors++;
-      logError('Failed to end canceled coding plan access', {
+      logError('Failed to cancel coding plan chunk atomically; isolating subscriptions', {
         error: error instanceof Error ? error.message : String(error),
       });
-      break;
+      let candidateIds: string[];
+      try {
+        candidateIds = await database.transaction(tx =>
+          selectCancelDueSubscriptionIds(tx, nowIso, chunkSize, attemptedIds)
+        );
+      } catch (selectError) {
+        summary.errors++;
+        logError('Failed to end canceled coding plan access', {
+          error: selectError instanceof Error ? selectError.message : String(selectError),
+        });
+        break;
+      }
+      if (candidateIds.length === 0) break;
+      for (const id of candidateIds) attemptedIds.add(id);
+      scanned += candidateIds.length;
+      for (const id of candidateIds) {
+        try {
+          const canceled = await database.transaction(tx =>
+            processCodingPlanCancellationAtPeriodEndInTransaction(tx, id, nowIso)
+          );
+          if (canceled) summary.canceled_at_period_end++;
+        } catch (rowError) {
+          summary.errors++;
+          logError('Failed to end canceled coding plan access', {
+            subscriptionId: id,
+            error: rowError instanceof Error ? rowError.message : String(rowError),
+          });
+        }
+      }
+      if (candidateIds.length < chunkSize) break;
+      continue;
     }
+    if (rows.length === 0) break;
+    for (const row of rows) attemptedIds.add(row.id);
+    summary.canceled_at_period_end += rows.length;
+    scanned += rows.length;
+    if (rows.length < chunkSize) break;
   }
+}
+
+async function processCodingPlanCancellationAtPeriodEndInTransaction(
+  tx: DrizzleTransaction,
+  subscriptionId: string,
+  nowIso: string
+): Promise<boolean> {
+  const { rows: lockedRows } = await tx.execute<{
+    installed_byok_key_id: string | null;
+    key_inventory_id: string | null;
+  }>(sql`
+    SELECT installed_byok_key_id, key_inventory_id
+    FROM coding_plan_subscriptions
+    WHERE id = ${subscriptionId}
+      AND status = 'active'
+      AND cancel_at_period_end = true
+      AND current_period_end <= ${nowIso}
+    FOR UPDATE
+  `);
+  const locked = lockedRows[0];
+  if (!locked) return false;
+
+  const result = await tx
+    .update(coding_plan_subscriptions)
+    .set({
+      status: 'canceled',
+      canceled_at: nowIso,
+      cancellation_reason: 'user_canceled',
+      cancel_at_period_end: false,
+      installed_byok_key_id: null,
+    })
+    .where(
+      and(
+        eq(coding_plan_subscriptions.id, subscriptionId),
+        eq(coding_plan_subscriptions.status, 'active'),
+        eq(coding_plan_subscriptions.cancel_at_period_end, true),
+        lte(coding_plan_subscriptions.current_period_end, nowIso)
+      )
+    );
+  if ((result.rowCount ?? 0) === 0) return false;
+
+  if (locked.installed_byok_key_id) {
+    await tx
+      .delete(byok_api_keys)
+      .where(
+        and(
+          eq(byok_api_keys.id, locked.installed_byok_key_id),
+          eq(byok_api_keys.management_source, 'coding_plan')
+        )
+      );
+  }
+  if (locked.key_inventory_id) {
+    await tx
+      .update(coding_plan_key_inventory)
+      .set({
+        status: 'revocation_pending',
+        ...CLEARED_CODING_PLAN_INVENTORY_CREDENTIAL,
+        revocation_requested_at: nowIso,
+      })
+      .where(eq(coding_plan_key_inventory.id, locked.key_inventory_id));
+  }
+  return true;
 }
 
 export async function processCodingPlanCancellationAtPeriodEnd(
@@ -180,63 +306,9 @@ export async function processCodingPlanCancellationAtPeriodEnd(
   subscriptionId: string,
   nowIso: string
 ): Promise<boolean> {
-  return database.transaction(async tx => {
-    const { rows: lockedRows } = await tx.execute<{
-      installed_byok_key_id: string | null;
-      key_inventory_id: string | null;
-    }>(sql`
-      SELECT installed_byok_key_id, key_inventory_id
-      FROM coding_plan_subscriptions
-      WHERE id = ${subscriptionId}
-        AND status = 'active'
-        AND cancel_at_period_end = true
-        AND current_period_end <= ${nowIso}
-      FOR UPDATE
-    `);
-    const locked = lockedRows[0];
-    if (!locked) return false;
-
-    const result = await tx
-      .update(coding_plan_subscriptions)
-      .set({
-        status: 'canceled',
-        canceled_at: nowIso,
-        cancellation_reason: 'user_canceled',
-        cancel_at_period_end: false,
-        installed_byok_key_id: null,
-      })
-      .where(
-        and(
-          eq(coding_plan_subscriptions.id, subscriptionId),
-          eq(coding_plan_subscriptions.status, 'active'),
-          eq(coding_plan_subscriptions.cancel_at_period_end, true),
-          lte(coding_plan_subscriptions.current_period_end, nowIso)
-        )
-      );
-    if ((result.rowCount ?? 0) === 0) return false;
-
-    if (locked.installed_byok_key_id) {
-      await tx
-        .delete(byok_api_keys)
-        .where(
-          and(
-            eq(byok_api_keys.id, locked.installed_byok_key_id),
-            eq(byok_api_keys.management_source, 'coding_plan')
-          )
-        );
-    }
-    if (locked.key_inventory_id) {
-      await tx
-        .update(coding_plan_key_inventory)
-        .set({
-          status: 'revocation_pending',
-          ...CLEARED_CODING_PLAN_INVENTORY_CREDENTIAL,
-          revocation_requested_at: nowIso,
-        })
-        .where(eq(coding_plan_key_inventory.id, locked.key_inventory_id));
-    }
-    return true;
-  });
+  return database.transaction(tx =>
+    processCodingPlanCancellationAtPeriodEndInTransaction(tx, subscriptionId, nowIso)
+  );
 }
 
 type ClaimedRenewalRow = {
@@ -269,6 +341,30 @@ type RenewalChunkResult = {
   bonusUserIds: string[];
   pastDueOutcomes: Array<{ subscriptionId: string; userId: string }>;
 };
+
+function emptyRenewalChunkResult(): RenewalChunkResult {
+  return {
+    renewed: 0,
+    duplicate: 0,
+    pastDueStarted: 0,
+    terminated: 0,
+    bonusUserIds: [],
+    pastDueOutcomes: [],
+  };
+}
+
+function mergeRenewalChunkResult(target: RenewalChunkResult, delta: RenewalChunkResult): void {
+  target.renewed += delta.renewed;
+  target.duplicate += delta.duplicate;
+  target.pastDueStarted += delta.pastDueStarted;
+  target.terminated += delta.terminated;
+  target.bonusUserIds.push(...delta.bonusUserIds);
+  target.pastDueOutcomes.push(...delta.pastDueOutcomes);
+}
+
+function renewalKeyFor(row: ClaimedRenewalRow): string {
+  return `renewal:${row.id}:${row.credit_renewal_at}`;
+}
 
 async function processRenewalChunk(
   tx: DrizzleTransaction,
@@ -310,11 +406,7 @@ async function processRenewalChunk(
     user.nextCreditExpirationAt = reconciled.next_credit_expiration_at;
   }
 
-  const renewalKeyBySubscriptionId = new Map<string, string>();
-  for (const row of claimedRows) {
-    renewalKeyBySubscriptionId.set(row.id, `renewal:${row.id}:${row.credit_renewal_at}`);
-  }
-  const renewalKeys = [...renewalKeyBySubscriptionId.values()];
+  const renewalKeys = claimedRows.map(renewalKeyFor);
   const existingTerms =
     renewalKeys.length === 0
       ? []
@@ -333,6 +425,7 @@ async function processRenewalChunk(
   const occurredAt = new Date().toISOString();
   const renewals: Array<{
     row: ClaimedRenewalRow;
+    renewalKey: string;
     transactionId: string;
     newPeriodEnd: string;
     originalBaseline: number;
@@ -343,20 +436,13 @@ async function processRenewalChunk(
   }> = [];
   const terminations: ClaimedRenewalRow[] = [];
   const userDeltas = new Map<string, number>();
-  const result: RenewalChunkResult = {
-    renewed: 0,
-    duplicate: 0,
-    pastDueStarted: 0,
-    terminated: 0,
-    bonusUserIds: [],
-    pastDueOutcomes: [],
-  };
+  const result = emptyRenewalChunkResult();
 
   for (const row of claimedRows) {
     const user = usersById.get(row.user_id);
     if (!user) continue;
 
-    const renewalKey = renewalKeyBySubscriptionId.get(row.id)!;
+    const renewalKey = renewalKeyFor(row);
     const termKey = `${row.user_id}\u0000${row.plan_id}\u0000${renewalKey}`;
     if (existingTermKeys.has(termKey)) {
       result.duplicate++;
@@ -374,6 +460,7 @@ async function processRenewalChunk(
       ).toISOString();
       renewals.push({
         row,
+        renewalKey,
         transactionId: crypto.randomUUID(),
         newPeriodEnd,
         originalBaseline,
@@ -406,7 +493,7 @@ async function processRenewalChunk(
 
   if (renewals.length > 0) {
     await tx.insert(credit_transactions).values(
-      renewals.map(({ row, transactionId, originalBaseline }) => {
+      renewals.map(({ row, renewalKey, transactionId, originalBaseline }) => {
         const plan = getCodingPlanPrice(row.plan_id);
         const renewalDescription = plan
           ? `Coding plan renewal: ${plan.providerName} ${plan.name}`
@@ -417,7 +504,7 @@ async function processRenewalChunk(
           amount_microdollars: -row.cost_microdollars,
           is_free: false,
           description: renewalDescription,
-          credit_category: `coding-plan:${renewalKeyBySubscriptionId.get(row.id)}`,
+          credit_category: `coding-plan:${renewalKey}`,
           check_category_uniqueness: true,
           original_baseline_microdollars_used: originalBaseline,
           created_at: occurredAt,
@@ -425,12 +512,12 @@ async function processRenewalChunk(
       })
     );
     await tx.insert(coding_plan_terms).values(
-      renewals.map(({ row, transactionId, newPeriodEnd }) => ({
+      renewals.map(({ row, renewalKey, transactionId, newPeriodEnd }) => ({
         subscription_id: row.id,
         user_id: row.user_id,
         plan_id: row.plan_id,
         kind: 'renewal' as const,
-        idempotency_key: renewalKeyBySubscriptionId.get(row.id)!,
+        idempotency_key: renewalKey,
         period_start: row.credit_renewal_at,
         period_end: newPeriodEnd,
         cost_microdollars: row.cost_microdollars,
@@ -564,10 +651,11 @@ async function claimRenewalChunk(
   tx: DrizzleTransaction,
   nowIso: string,
   cursor: { creditRenewalAt: string; id: string } | null,
-  limit: number
+  limit: number,
+  excludedIds: ReadonlySet<string>
 ): Promise<ClaimedRenewalRow[]> {
   const cursorCondition = cursor
-    ? sql`AND (credit_renewal_at, id) > (${cursor.creditRenewalAt}::timestamptz, ${cursor.id}::uuid)`
+    ? sql`AND (coding_plan_subscriptions.credit_renewal_at, coding_plan_subscriptions.id) > (${cursor.creditRenewalAt}::timestamptz, ${cursor.id}::uuid)`
     : sql``;
   const { rows } = await tx.execute<{
     id: string;
@@ -593,11 +681,12 @@ async function claimRenewalChunk(
       credit_renewal_at::text AS credit_renewal_at,
       payment_grace_expires_at::text AS payment_grace_expires_at
     FROM coding_plan_subscriptions
-    WHERE status IN ('active', 'past_due')
-      AND cancel_at_period_end = false
-      AND credit_renewal_at <= ${nowIso}
+    WHERE coding_plan_subscriptions.status IN ('active', 'past_due')
+      AND coding_plan_subscriptions.cancel_at_period_end = false
+      AND coding_plan_subscriptions.credit_renewal_at <= ${nowIso}
       ${cursorCondition}
-    ORDER BY credit_renewal_at ASC, id ASC
+      ${idExclusionCondition(excludedIds)}
+    ORDER BY coding_plan_subscriptions.credit_renewal_at ASC, coding_plan_subscriptions.id ASC
     LIMIT ${limit}
     FOR UPDATE SKIP LOCKED
   `);
@@ -622,6 +711,7 @@ async function sweepRenewals(
 ): Promise<void> {
   let scanned = 0;
   let cursor: { creditRenewalAt: string; id: string } | null = null;
+  const attemptedIds = new Set<string>();
 
   while (scanned < BILLING_LIFECYCLE_SWEEP_LIMIT) {
     const chunkSize = Math.min(
@@ -632,14 +722,36 @@ async function sweepRenewals(
     let claimedRows: ClaimedRenewalRow[];
     try {
       const result = await database.transaction(async tx => {
-        const claimed = await claimRenewalChunk(tx, nowIso, cursor, chunkSize);
+        const claimed = await claimRenewalChunk(tx, nowIso, cursor, chunkSize, attemptedIds);
         if (claimed.length === 0) {
           return { claimed, processed: null };
         }
-        return {
-          claimed,
-          processed: await processRenewalChunk(tx, claimed, nowIso),
-        };
+        try {
+          const processed = await tx.transaction(saveTx =>
+            processRenewalChunk(saveTx, claimed, nowIso)
+          );
+          return { claimed, processed };
+        } catch (chunkError) {
+          logError('Failed to process coding plan renewal chunk; isolating subscriptions', {
+            error: chunkError instanceof Error ? chunkError.message : String(chunkError),
+          });
+          const isolated = emptyRenewalChunkResult();
+          for (const row of claimed) {
+            try {
+              const rowResult = await tx.transaction(saveTx =>
+                processRenewalChunk(saveTx, [row], nowIso)
+              );
+              mergeRenewalChunkResult(isolated, rowResult);
+            } catch (rowError) {
+              summary.errors++;
+              logError('Failed to process coding plan renewal', {
+                subscriptionId: row.id,
+                error: rowError instanceof Error ? rowError.message : String(rowError),
+              });
+            }
+          }
+          return { claimed, processed: isolated };
+        }
       });
       claimedRows = result.claimed;
       if (!result.processed) break;
@@ -654,13 +766,14 @@ async function sweepRenewals(
 
     const last = claimedRows[claimedRows.length - 1];
     cursor = { creditRenewalAt: last.credit_renewal_at, id: last.id };
+    for (const row of claimedRows) attemptedIds.add(row.id);
     scanned += claimedRows.length;
     summary.renewals += chunkResult.renewed;
     summary.renewals_skipped_duplicate += chunkResult.duplicate;
     summary.past_due_started += chunkResult.pastDueStarted;
     summary.canceled_insufficient_balance += chunkResult.terminated;
 
-    for (const kiloUserId of chunkResult.bonusUserIds) {
+    for (const kiloUserId of new Set(chunkResult.bonusUserIds)) {
       try {
         await maybeIssueKiloPassBonusFromUsageThreshold({
           kiloUserId,
@@ -677,6 +790,7 @@ async function sweepRenewals(
     if (chunkResult.pastDueOutcomes.length > 0) {
       const payerIds = [...new Set(chunkResult.pastDueOutcomes.map(outcome => outcome.userId))];
       let payersById = new Map<string, typeof kilocode_users.$inferSelect>();
+      let batchLoadFailed = false;
       try {
         const payers = await database
           .select()
@@ -684,15 +798,33 @@ async function sweepRenewals(
           .where(inArray(kilocode_users.id, payerIds));
         payersById = new Map(payers.map(payer => [payer.id, payer]));
       } catch (error) {
+        batchLoadFailed = true;
         logError('Failed to load coding plan payers for auto top-up', {
           error: error instanceof Error ? error.message : String(error),
         });
       }
 
       for (const outcome of chunkResult.pastDueOutcomes) {
+        let payer = payersById.get(outcome.userId);
+        if (!payer && batchLoadFailed) {
+          try {
+            const [loaded] = await database
+              .select()
+              .from(kilocode_users)
+              .where(eq(kilocode_users.id, outcome.userId))
+              .limit(1);
+            payer = loaded;
+          } catch (error) {
+            logError('Failed to load coding plan payer for auto top-up', {
+              user_id: outcome.userId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+            continue;
+          }
+        }
+        if (!payer) continue;
         try {
-          const payer = payersById.get(outcome.userId);
-          if (payer) await maybePerformAutoTopUp(payer);
+          await maybePerformAutoTopUp(payer);
         } catch (error) {
           logError('Auto top-up attempt failed during coding plan recovery', {
             user_id: outcome.userId,

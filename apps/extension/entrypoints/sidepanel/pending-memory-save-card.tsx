@@ -32,7 +32,6 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
   const [saveError, setSaveError] = useState<string | undefined>();
   const [note, setNote] = useState('');
   const [isSaving, setIsSaving] = useState(false);
-  const [fullOutcome, setFullOutcome] = useState(false);
   const [isSelectionExpanded, setIsSelectionExpanded] = useState(false);
   const lastDraftKeyRef = useRef<string | null>(null);
   const noteTextareaRef = useRef<HTMLTextAreaElement>(null);
@@ -50,7 +49,6 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
     if (lastDraftKeyRef.current !== draftKey) {
       setSaveError(undefined);
       setNote(pendingDraft.note ?? '');
-      setFullOutcome(false);
       setIsSelectionExpanded(false);
     }
 
@@ -58,7 +56,6 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
   }, [pendingDraft]);
 
   const view = deriveSaveCardState({
-    fullOutcome,
     isLoaded,
     loadError,
     memories,
@@ -92,7 +89,6 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
     }
     setSaveError(undefined);
     setNote('');
-    setFullOutcome(false);
     setIsSelectionExpanded(false);
     reload();
   };
@@ -123,7 +119,6 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
         settlePendingApproval(store, 'memory', outcome);
         setSaveError(undefined);
         setNote('');
-        setFullOutcome(false);
         reload();
         return;
       }
@@ -132,9 +127,9 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
         // The draft stays in storage, but the tool caller needs the failure.
         settlePendingApproval(store, 'memory', outcome);
 
-        // Only true store-full outcomes set the full view; generic failures stay retryable.
+        // Store-full capacity is derived from the canonical memories after reload.
         if (outcome.reason === 'Memory store is full.') {
-          setFullOutcome(true);
+          setSaveError(undefined);
           reload();
           return;
         }

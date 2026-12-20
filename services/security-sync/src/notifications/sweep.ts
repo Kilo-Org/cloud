@@ -32,16 +32,24 @@ import {
 import { stsBrokerProof, secretsSource, type SecuritySyncSecretsEnv } from '../secrets';
 
 const STUCK_CLAIM_RECOVERY_MINUTES = 5;
-const MAX_SLA_MATERIALIZATION_PER_TICK = 1000;
 const MAX_SLA_MATERIALIZATION_PER_OWNER_PER_TICK = 250;
-const MAX_DISPATCH_PER_TICK = 100;
+// Each dispatch costs one fetch subrequest, and the tick mints one STS token over a service
+// binding. Workers allow 1,000 subrequests per invocation, so 500 dispatches leave about half
+// the subrequest budget. Concurrency 10 with a 10 s timeout bounds worst-case wall time to 500 s,
+// inside the cron trigger's 15-minute duration limit; the CPU work per row is two small SQL
+// statements and a tiny JSON exchange, far below the 30 s CPU limit.
+const MAX_DISPATCH_PER_TICK = 500;
 const MAX_DISPATCH_PER_OWNER_PER_TICK = 25;
 const DISPATCH_CONCURRENCY = 10;
 const DISPATCH_TIMEOUT_MS = 10_000;
+// Admission stops at one dispatch batch of pending rows, so every tick's dispatch can drain the
+// pending queue it admitted and an existing backlog shrinks by the dispatch cap per tick while
+// admission waits for headroom.
+const MAX_PENDING_BACKLOG = MAX_DISPATCH_PER_TICK;
 const INVALID_POLICY_RETRY_DELAY_MINUTES = 60;
 const STAGED_RECOVERY_LIMIT = 500;
 const INELIGIBLE_EVALUATION_LIMIT = 5000;
-const PENDING_SELECTION_LIMIT = 250;
+const PENDING_SELECTION_LIMIT = MAX_DISPATCH_PER_TICK * 2;
 const MAX_ATTEMPTS = 4;
 
 type SecretBinding = { get(): Promise<string> };
@@ -212,6 +220,15 @@ async function loadBacklogObservability(
   return { countsByKindAndStatus, oldestStagedAgeMsByKind, oldestPendingAgeMsByKind };
 }
 
+async function countPendingNotifications(db: Pick<WorkerDb, 'execute'>): Promise<number> {
+  const result = await db.execute<{ count: number }>(sql`
+    SELECT count(*)::int AS count
+    FROM security_finding_notifications
+    WHERE status = 'pending'
+  `);
+  return Number(result.rows[0]?.count ?? 0);
+}
+
 async function loadOwnerConfigStates(db: WorkerDb): Promise<Map<OwnerKey, OwnerConfigState>> {
   const rows = await db
     .select({
@@ -343,7 +360,8 @@ async function recoverStagedRows(
   db: WorkerDb,
   states: Map<OwnerKey, OwnerConfigState>,
   recipients: Map<OwnerKey, Set<string>>,
-  now: Date
+  now: Date,
+  maxPublish: number
 ): Promise<{ stagedRecovered: number; cancelled: number }> {
   const rows = await selectNotificationRows(db, ['staged'], STAGED_RECOVERY_LIMIT);
   let stagedRecovered = 0;
@@ -358,6 +376,7 @@ async function recoverStagedRows(
       cancelled += await cancelNotification(db, row.notificationId, decision.reason);
       continue;
     }
+    if (stagedRecovered >= maxPublish) continue;
     const updated = await db
       .update(security_finding_notifications)
       .set({ status: 'pending', updated_at: sql`now()` })
@@ -489,7 +508,8 @@ async function materializeSlaNotifications(
   db: WorkerDb,
   states: Map<OwnerKey, OwnerConfigState>,
   recipients: Map<OwnerKey, Set<string>>,
-  now: Date
+  now: Date,
+  maxAttempts: number
 ): Promise<{
   materialized: number;
   reactivated: number;
@@ -524,7 +544,7 @@ async function materializeSlaNotifications(
 
     for (const orderedOwner of orderedOwners) {
       const { state, recipientIds } = orderedOwner;
-      const remainingGlobal = MAX_SLA_MATERIALIZATION_PER_TICK - attempted;
+      const remainingGlobal = maxAttempts - attempted;
       if (remainingGlobal <= 0) {
         capReached = true;
         break;
@@ -993,12 +1013,21 @@ export async function runSecurityNotificationSweep(
   const states = await loadOwnerConfigStates(db);
   const recipients = await resolveRecipientsForEnabledOwners(db, states);
 
-  const staged = await recoverStagedRows(db, states, recipients, now);
+  const pendingCount = await countPendingNotifications(db);
+  const admissionBudget = Math.max(0, MAX_PENDING_BACKLOG - pendingCount);
+
+  const staged = await recoverStagedRows(db, states, recipients, now, admissionBudget);
   stagedRecovered = staged.stagedRecovered;
   cancelled += staged.cancelled;
   cancelled += await cancelIneligibleRows(db, states, recipients, now);
 
-  const materialization = await materializeSlaNotifications(db, states, recipients, now);
+  const materialization = await materializeSlaNotifications(
+    db,
+    states,
+    recipients,
+    now,
+    Math.max(0, admissionBudget - staged.stagedRecovered)
+  );
   materialized = materialization.materialized;
   reactivated = materialization.reactivated;
   materializationCapReached = materialization.capReached;

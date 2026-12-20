@@ -152,7 +152,11 @@ function createStagedRecoveryDb(
         }),
       };
     },
-    execute: async () => {
+    execute: async (query: unknown) => {
+      const rendered = dialect.sqlToQuery(query as never);
+      if (/SELECT count\(\*\)::int AS count/i.test(rendered.sql)) {
+        return { rows: [{ count: 0 }] };
+      }
       executeCount++;
       operations.push(`load-backlog-observability:${executeCount}`);
       return { rows: [] };
@@ -910,6 +914,7 @@ function createSlaMaterializationDb(options: {
   userRecipients?: string[];
   candidateRowsByQuery?: Array<Array<Record<string, unknown>>>;
   pendingDueRows?: Array<Record<string, unknown>>;
+  pendingCount?: number;
   reactivatedIds?: string[];
   insertResult?: (values: Array<Record<string, unknown>>) => Array<{ id: string }>;
 }) {
@@ -1020,6 +1025,9 @@ function createSlaMaterializationDb(options: {
     }),
     execute: async (query: unknown) => {
       const rendered = dialect.sqlToQuery(query as never);
+      if (/SELECT count\(\*\)::int AS count/i.test(rendered.sql)) {
+        return { rows: [{ count: options.pendingCount ?? 0 }] };
+      }
       if (/FROM\s+"?security_findings"?(?:\s|$)/.test(rendered.sql)) {
         const index = candidateQueries.length;
         candidateQueries.push(rendered);
@@ -1078,6 +1086,109 @@ describe('SLA notification materialization', () => {
     expect(candidateQuery.sql).toMatch(/LIMIT \$\d+/);
     expect(candidateQuery.params).toContainEqual(['user-1']);
     expect(candidateQuery.params).toContain(1);
+  });
+
+  it('stops SLA admission at the pending backlog cap while dispatch drains pending rows', async () => {
+    const ownerCount = 20;
+    const userIds = Array.from({ length: ownerCount }, (_, index) => `user-${index}`);
+    const rowFor = (ownerUserId: string, index: number) => ({
+      notificationId: `notification-${index}`,
+      findingId: `finding-${index}`,
+      recipientUserId: ownerUserId,
+      kind: 'new_finding',
+      status: 'pending',
+      attemptCount: 0,
+      ownedByOrganizationId: null,
+      ownedByUserId: ownerUserId,
+      repoFullName: 'acme/api',
+      findingStatus: 'open',
+      severity: 'high',
+      slaDueAt: null,
+      ignoredReason: null,
+    });
+    const pendingDueRows = Array.from({ length: 501 }, (_, index) =>
+      rowFor(userIds[index % ownerCount]!, index)
+    );
+    const candidates = Array.from({ length: 20 }, (_, index) => ({
+      findingId: `sla-finding-${index}`,
+      recipientUserId: 'user-0',
+      kind: 'sla_breach',
+      notificationId: null,
+      slaDueAt: '2026-01-01T00:00:00.000Z',
+    }));
+    const { db, candidateQueries, insertBatches } = createSlaMaterializationDb({
+      states: userIds.map(userId => ({
+        ownedByOrganizationId: null,
+        ownedByUserId: userId,
+        isEnabled: true,
+        config: slaConfig({ new_finding_notifications_enabled: true }),
+      })),
+      userRecipients: userIds,
+      pendingCount: 500,
+      pendingDueRows,
+      candidateRowsByQuery: [candidates],
+      insertResult: values => values.map((_, index) => ({ id: `inserted-${index}` })),
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => Response.json({ outcome: 'sent' }));
+
+    const result = await runSecurityNotificationSweep({
+      HYPERDRIVE: { connectionString: 'postgres://worker' },
+      BACKEND_API_URL: 'https://web.test',
+      INTERNAL_API_SECRET: { get: async () => 'internal-secret' },
+    });
+
+    expect(candidateQueries).toHaveLength(0);
+    expect(insertBatches).toHaveLength(0);
+    expect(result).toMatchObject({
+      materialized: 0,
+      reactivated: 0,
+      materializationCapReached: true,
+      processed: 500,
+      sent: 500,
+      dispatchCapReached: true,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(500);
+  });
+
+  it('admits SLA notifications only into remaining pending backlog headroom', async () => {
+    const candidates = Array.from({ length: 20 }, (_, index) => ({
+      findingId: `finding-${index}`,
+      recipientUserId: 'user-1',
+      kind: 'sla_breach',
+      notificationId: null,
+      slaDueAt: '2026-01-01T00:00:00.000Z',
+    }));
+    const { db, candidateQueries, insertBatches } = createSlaMaterializationDb({
+      states: [
+        {
+          ownedByOrganizationId: null,
+          ownedByUserId: 'user-1',
+          isEnabled: true,
+          config: slaConfig(),
+        },
+      ],
+      pendingCount: 495,
+      candidateRowsByQuery: [candidates],
+      insertResult: values => values.map((_, index) => ({ id: `inserted-${index}` })),
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    const result = await runSecurityNotificationSweep({
+      HYPERDRIVE: { connectionString: 'postgres://worker' },
+    });
+
+    expect(candidateQueries).toHaveLength(1);
+    expect(candidateQueries[0]!.params).toContain(6);
+    expect(insertBatches).toHaveLength(1);
+    expect(insertBatches[0]).toHaveLength(5);
+    expect(result).toMatchObject({
+      materialized: 5,
+      reactivated: 0,
+      materializationCapReached: true,
+    });
   });
 
   it('batches SLA reactivation and insertion per owner', async () => {

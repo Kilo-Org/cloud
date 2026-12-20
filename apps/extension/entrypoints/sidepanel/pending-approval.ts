@@ -20,13 +20,24 @@ import {
 } from '@/src/shared/agent-workflows-storage';
 import type { AgentWorkflowsStorageArea } from '@/src/shared/agent-workflows-storage';
 
+export type ApprovalFailureCode = 'store_full';
+
 /* AutoApproved is true only for saves applied without a card, enabled by the
    per-kind auto-approve setting. Every card approval reports false. */
 export type ApprovalOutcome =
   | { status: 'approved'; savedId: string; autoApproved: boolean }
   | { status: 'rejected' }
   | { status: 'aborted' }
-  | { status: 'failed'; reason: string };
+  | { status: 'failed'; reason: string; code?: ApprovalFailureCode };
+
+export const isStoreFullError = (error: unknown): boolean =>
+  error instanceof Error &&
+  (error.name === 'AgentMemoryStoreFullError' || error.name === 'AgentWorkflowStoreFullError');
+
+export const isStoreFullApprovalOutcome = (
+  outcome: ApprovalOutcome
+): outcome is Extract<ApprovalOutcome, { status: 'failed' }> =>
+  outcome.status === 'failed' && outcome.code === 'store_full';
 
 export type ApprovalKind = 'workflow' | 'memory';
 
@@ -158,8 +169,8 @@ export const applyApprovalDecision = async (
       await clearPendingAgentMemoryDraft(storage);
       return { autoApproved: false, savedId: saved.id, status: 'approved' };
     } catch (error) {
-      if (error instanceof Error && error.name === 'AgentMemoryStoreFullError') {
-        return { reason: 'Memory store is full.', status: 'failed' };
+      if (isStoreFullError(error)) {
+        return { code: 'store_full', reason: 'Memory store is full.', status: 'failed' };
       }
       return {
         reason: error instanceof Error ? error.message : 'Failed to save memory.',
@@ -204,8 +215,8 @@ export const applyApprovalDecision = async (
     await clearPendingWorkflowDraft(storage);
     return { autoApproved: false, savedId: saved.id, status: 'approved' };
   } catch (error) {
-    if (error instanceof Error && error.name === 'AgentWorkflowStoreFullError') {
-      return { reason: 'Workflow store is full.', status: 'failed' };
+    if (isStoreFullError(error)) {
+      return { code: 'store_full', reason: 'Workflow store is full.', status: 'failed' };
     }
     return {
       reason: error instanceof Error ? error.message : 'Failed to save workflow.',

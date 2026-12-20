@@ -1971,10 +1971,14 @@ export async function linkAccountToExistingUser(
     }
   }
 
-  await tryVerifyDiscordGuildMembership(
-    authProviderData.provider,
-    authProviderData.provider_account_id,
-    existingKiloUserId
+  // Discord guild verification is best-effort (it swallows its own failures) and nothing reads
+  // its result here, so it runs after the response instead of holding the link on it.
+  await runAfterResponse(() =>
+    tryVerifyDiscordGuildMembership(
+      authProviderData.provider,
+      authProviderData.provider_account_id,
+      existingKiloUserId
+    )
   );
 
   if (!isNoOpRelink) {

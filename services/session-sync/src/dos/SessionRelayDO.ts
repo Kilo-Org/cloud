@@ -953,7 +953,7 @@ export class SessionRelayDO extends DurableObject<Env> {
     const active = this.db
       .select({ items: count(), bytes: sum(relayCommands.bytes) })
       .from(relayCommands)
-      .where(isNotNull(relayCommands.payload))
+      .where(and(isNotNull(relayCommands.payload), gte(relayCommands.expires_at, 0)))
       .get();
     if (
       (active?.items ?? 0) >= LIVE_LIMITS.mailboxItems ||

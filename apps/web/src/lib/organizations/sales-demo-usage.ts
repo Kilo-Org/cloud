@@ -2,19 +2,19 @@ import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   feature,
+  kilocode_users,
   mode,
   microdollar_usage,
   microdollar_usage_metadata,
+  organization_memberships,
+  organization_user_usage,
   organizations,
   type Organization,
   type User,
 } from '@kilocode/db/schema';
 import { eq, inArray, sql } from 'drizzle-orm';
 import { grantEntityCreditForCategory } from '@kilocode/web-shared/lib/promotionalCredits';
-import {
-  mutateOrganizationUsage,
-  updateOrganizationUserLimit,
-} from '@kilocode/web-shared/lib/organizations/organization-usage';
+import { updateOrganizationUserLimit } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { DEFAULT_MEMBER_DAILY_LIMIT_USD } from '@kilocode/web-shared/lib/organizations/constants';
 import { demoOrganizationSettings, SALES_DEMO_REMAINING_MICRODOLLARS } from './sales-demo-settings';
 import type { FEATURE_VALUES } from '@kilocode/web-shared/lib/feature-detection';
@@ -297,6 +297,121 @@ async function upsertLookupIds(
 }
 
 /**
+ * Applies the planned per-user-day usage totals to a sales demo organization in
+ * a single SQL statement: expands each member-day into its daily row and (for
+ * bot members) monthly row, filters by direct membership in a live
+ * organization, groups duplicate keys before the additive upsert, and updates
+ * the organization balance once.
+ *
+ * The per-user rows are written in deterministic `(kilo_user_id, limit_type,
+ * usage_date)` order and the balance update depends on the upsert's output, so
+ * all `organization_user_usage` locks are acquired before the `organizations`
+ * row. This preserves the lock ordering of `mutateOrganizationUsage`.
+ */
+export async function applySalesDemoOrganizationUsage(
+  txn: Pick<DrizzleTransaction, 'execute'>,
+  organizationId: string,
+  perUserDayTotals: PlannedUsage['perUserDayTotals']
+): Promise<void> {
+  if (perUserDayTotals.length === 0) return;
+
+  const kiloUserIds = perUserDayTotals.map(entry => entry.kiloUserId);
+  const usageDates = perUserDayTotals.map(entry => entry.usageDate);
+  const costs = perUserDayTotals.map(entry => entry.total);
+  const totalCost = perUserDayTotals.reduce((acc, entry) => acc + entry.total, 0);
+
+  await txn.execute(sql`
+    WITH input AS (
+      SELECT *
+      FROM unnest(
+        ${sql.param(kiloUserIds)}::text[],
+        ${sql.param(usageDates)}::date[],
+        ${sql.param(costs)}::bigint[]
+      ) AS t(kilo_user_id, usage_date, cost)
+    ),
+    expanded AS (
+      SELECT
+        input.kilo_user_id,
+        period.limit_type,
+        CASE
+          WHEN period.bot_only THEN date_trunc('month', input.usage_date::timestamp)::date
+          ELSE input.usage_date
+        END AS usage_date,
+        input.cost
+      FROM input
+      CROSS JOIN (
+        VALUES
+          ('daily'::text, false),
+          ('monthly'::text, true)
+      ) AS period(limit_type, bot_only)
+      WHERE EXISTS (
+        SELECT 1
+        FROM ${organization_memberships}
+        WHERE ${organization_memberships.organization_id} = ${organizationId}
+          AND ${organization_memberships.kilo_user_id} = input.kilo_user_id
+      )
+        AND EXISTS (
+          SELECT 1
+          FROM ${organizations}
+          WHERE ${organizations.id} = ${organizationId}
+            AND ${organizations.deleted_at} IS NULL
+        )
+        AND (
+          NOT period.bot_only
+          OR EXISTS (
+            SELECT 1
+            FROM ${kilocode_users}
+            WHERE ${kilocode_users.id} = input.kilo_user_id
+              AND ${kilocode_users.is_bot} = true
+          )
+        )
+    ),
+    aggregated AS (
+      SELECT
+        kilo_user_id,
+        limit_type,
+        usage_date,
+        SUM(cost)::bigint AS cost
+      FROM expanded
+      GROUP BY kilo_user_id, limit_type, usage_date
+    ),
+    member_usage AS (
+      INSERT INTO ${organization_user_usage} (
+        organization_id,
+        kilo_user_id,
+        usage_date,
+        limit_type,
+        microdollar_usage,
+        created_at,
+        updated_at
+      )
+      SELECT
+        ${organizationId},
+        kilo_user_id,
+        usage_date,
+        limit_type,
+        cost,
+        NOW(),
+        NOW()
+      FROM aggregated
+      ORDER BY kilo_user_id, limit_type, usage_date
+      ON CONFLICT (organization_id, kilo_user_id, limit_type, usage_date)
+      DO UPDATE SET
+        microdollar_usage = ${organization_user_usage.microdollar_usage} + EXCLUDED.microdollar_usage,
+        updated_at = NOW()
+      RETURNING 1
+    )
+    UPDATE ${organizations}
+    SET
+      microdollars_used = ${organizations.microdollars_used} + ${totalCost},
+      microdollars_balance = ${organizations.microdollars_balance} - ${totalCost},
+      updated_at = NOW()
+    WHERE ${organizations.id} = ${organizationId}
+      AND (SELECT count(*) FROM member_usage) >= 0
+  `);
+}
+
+/**
  * Populates a sales demo org with 30 days of deterministic seeded usage, grants
  * the credit row covering seeded spend plus the $25.03 remaining balance, and
  * writes the daily limits for members 01..03. Runs entirely on the given txn.
@@ -378,14 +493,7 @@ export async function populateSalesDemoUsage(
     `);
   }
 
-  for (const { kiloUserId, usageDate, total } of plan.perUserDayTotals) {
-    await mutateOrganizationUsage(txn, {
-      kilo_user_id: kiloUserId,
-      organization_id: organization.id,
-      cost: total,
-      created_at: `${usageDate}T12:00:00.000Z`,
-    });
-  }
+  await applySalesDemoOrganizationUsage(txn, organization.id, plan.perUserDayTotals);
 
   await txn
     .update(organizations)

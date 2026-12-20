@@ -4,17 +4,13 @@ import { isGeminiModel } from '@kilocode/web-shared/lib/ai-gateway/providers/goo
 import { isGrokModel } from '@kilocode/web-shared/lib/ai-gateway/providers/xai';
 import {
   isUsableModelsDevModel,
-  toRawModel,
   type ModelsDevModel,
   type ModelsDevProvider,
-  type RawModel,
 } from '@/lib/providers/direct-byok/models-dev';
 
 const VERTEX_ANTHROPIC_SDK = '@ai-sdk/google-vertex/anthropic';
 const VERTEX_MISTRAL_SDK = '@ai-sdk/mistral';
 const VERTEX_OPENAI_COMPATIBLE_SDK = '@ai-sdk/openai-compatible';
-
-type DiscoveredVertexModel = { raw: RawModel; endpoint: ByokPrivateVertexEndpoint };
 
 /**
  * Gemini supports OpenAPI Chat Completions and native GenerateContent. Managed open and
@@ -67,14 +63,4 @@ export function selectGcpVertexModelsDevModels({
       const endpoint = selectVertexEndpoint(model);
       return endpoint ? [{ model, endpoint }] : [];
     });
-}
-
-/** One entry per usable Vertex AI model, on the endpoint `selectVertexEndpoint` picks. */
-export function parseGcpVertexModelsDevModels(
-  provider: ModelsDevProvider
-): DiscoveredVertexModel[] {
-  return selectGcpVertexModelsDevModels(provider).map(({ model, endpoint }) => ({
-    raw: toRawModel(model),
-    endpoint,
-  }));
 }

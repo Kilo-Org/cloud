@@ -5,7 +5,6 @@ import {
   environmentRepositoryEntrySchema,
 } from '@kilocode/cloud-agent-profile';
 import { setupScriptSchema } from '@kilocode/cloud-agent-profile/setup-script';
-import { AgentConfigSchema } from '@kilocode/db/schema-types';
 import {
   egressDomainSchema,
   egressModeSchema,
@@ -23,7 +22,20 @@ import {
   MAX_PROFILE_COMMANDS,
   MAX_PROFILE_COMMAND_LENGTH,
   MAX_PROFILE_VARS,
+  profileCommandResponseSchema,
+  profileMcpServerResponseSchema,
+  profileResponseSchema,
+  profileSummarySchema,
+  profileVarResponseSchema,
 } from '@kilocode/cloud-agent-profile';
+
+export {
+  profileCommandResponseSchema,
+  profileMcpServerResponseSchema,
+  profileResponseSchema,
+  profileSummarySchema,
+  profileVarResponseSchema,
+};
 
 /**
  * The `/v1` configuration contracts: environments, their builds, and profiles.
@@ -257,121 +269,7 @@ export const updateProfileBodySchema = z.object({
   description: profileDescriptionSchema.optional(),
 });
 
-export const profileSummarySchema = z.object({
-  id: z.uuid(),
-  name: z.string(),
-  description: z.string().nullable(),
-  isDefault: z.boolean(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-  varCount: z.number(),
-  commandCount: z.number(),
-  mcpServerCount: z.number(),
-  skillCount: z.number(),
-  agentCount: z.number(),
-  kiloCommandCount: z.number(),
-  instructionCount: z.number(),
-});
-
 export const profileListResponseSchema = z.object({ items: z.array(profileSummarySchema) });
-
-export const profileVarResponseSchema = z.object({
-  delivery: z.enum(['env', 'network']).optional(),
-  allowedHosts: z.array(z.string()).nullable().optional(),
-  locations: z.array(z.string()).nullable().optional(),
-  key: z.string(),
-  value: z.string(),
-  isSecret: z.boolean(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-});
-
-export const profileCommandResponseSchema = z.object({
-  sequence: z.number(),
-  command: z.string(),
-});
-
-export const profileMcpServerResponseSchema = z.object({
-  id: z.uuid(),
-  name: z.string(),
-  type: z.enum(['local', 'remote']),
-  enabled: z.boolean(),
-  timeout: z.number().nullable(),
-  config: z.union([
-    z.object({
-      command: z.array(z.string()),
-      environment: z.record(z.string(), z.string()).optional(),
-    }),
-    z.object({
-      url: z.string(),
-      headers: z.record(z.string(), z.string()).optional(),
-    }),
-  ]),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-});
-
-export const profileResponseSchema = z.object({
-  id: z.uuid(),
-  name: z.string(),
-  description: z.string().nullable(),
-  isDefault: z.boolean(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-  lastUsedAt: z.iso.datetime().nullable(),
-  vars: z.array(profileVarResponseSchema),
-  commands: z.array(profileCommandResponseSchema),
-  mcpServers: z.array(profileMcpServerResponseSchema),
-  skills: z.array(
-    z.object({
-      id: z.uuid(),
-      name: z.string(),
-      description: z.string().nullable(),
-      sourceType: z.enum(['marketplace', 'custom', 'skills-sh']),
-      sourceUrl: z.string().nullable(),
-      rawMarkdown: z.string(),
-      files: z.record(z.string(), z.string()),
-      enabled: z.boolean(),
-      createdAt: z.string(),
-      updatedAt: z.string(),
-    })
-  ),
-  agents: z.array(
-    z.object({
-      id: z.uuid(),
-      slug: z.string(),
-      name: z.string(),
-      config: AgentConfigSchema,
-      createdAt: z.string(),
-      updatedAt: z.string(),
-    })
-  ),
-  kiloCommands: z.array(
-    z.object({
-      id: z.uuid(),
-      name: z.string(),
-      description: z.string().nullable(),
-      template: z.string(),
-      agent: z.string().nullable(),
-      model: z.string().nullable(),
-      subtask: z.boolean(),
-      enabled: z.boolean(),
-      sortOrder: z.number(),
-      createdAt: z.string(),
-      updatedAt: z.string(),
-    })
-  ),
-  instructions: z.array(
-    z.object({
-      id: z.uuid(),
-      name: z.string(),
-      content: z.string(),
-      enabled: z.boolean(),
-      createdAt: z.string(),
-      updatedAt: z.string(),
-    })
-  ),
-});
 
 export const successResponseSchema = z.object({ success: z.boolean() });
 export const createProfileResponseSchema = z.object({ id: z.uuid() });

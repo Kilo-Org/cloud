@@ -1217,6 +1217,42 @@ describe('impact referral participant registration dispatch', () => {
       expect(attempts).toHaveLength(1);
     });
 
+    it('marks a self-registration participant failed when configuration is missing', async () => {
+      delete process.env.IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID;
+      delete process.env.IMPACT_ADVOCATE_KILO_PASS_WIDGET_ID;
+
+      const fetchMock = jest.fn<typeof fetch>();
+      global.fetch = fetchMock;
+
+      const user = await insertTestUser({
+        google_user_email: 'unconfigured-advocate@example.com',
+        normalized_email: 'unconfigured-advocate@example.com',
+      });
+
+      const {
+        dispatchQueuedImpactAdvocateRegistrationAttempts,
+        queueImpactAdvocateSelfRegistration,
+      } = await import('@/lib/impact/referral');
+
+      await queueImpactAdvocateSelfRegistration({ user });
+
+      const [participant] = await db.select().from(impact_advocate_participants);
+      expect(participant?.registration_state).toBe('failed');
+      expect(participant?.last_error_code).toBe('missing_configuration');
+      expect(participant?.last_error_message).toBe('Impact Advocate configuration is incomplete');
+      expect(participant?.last_registration_attempt_at).toBeTruthy();
+
+      const [attempt] = await db.select().from(impact_advocate_registration_attempts);
+      expect(attempt?.delivery_state).toBe('failed');
+      expect(attempt?.response_status_code).toBe(503);
+      expect(attempt?.opaque_cookie_value).toBeNull();
+      expect(attempt?.cookie_value_length).toBe(0);
+
+      const summary = await dispatchQueuedImpactAdvocateRegistrationAttempts();
+      expect(summary).toEqual({ claimed: 0, delivered: 0, retried: 0, failed: 0 });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
     it('skips queueing once the participant is already registered with a code', async () => {
       const fetchMock = jest.fn<typeof fetch>();
       global.fetch = fetchMock;

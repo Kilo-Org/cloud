@@ -46,42 +46,49 @@ export function createProviderRuntime(
     idleTimeoutMs(): number;
   }
 ) {
-  let pin: StoredProviderPin | null = null;
-  let adapter: ProviderAdapter | null = null;
-  const served = (): ProviderAdapter =>
-    (adapter ??= deps.build(defaultPin(sandboxId, 'cloudflare-containers')));
-  /** Writes the pin column. The column belongs to the allocation row: write it once the row exists. */
-  const store = (next: StoredProviderPin) => writeProviderPin(db, next);
+  // The pin and its adapter are one state: they change together or not at all.
+  let state:
+    | { kind: 'unpinned'; defaultAdapter?: ProviderAdapter }
+    | { kind: 'pinned'; pin: StoredProviderPin; adapter: ProviderAdapter } = {
+    kind: 'unpinned',
+  };
+  const served = (): ProviderAdapter => {
+    if (state.kind === 'pinned') return state.adapter;
+    state.defaultAdapter ??= deps.build(defaultPin(sandboxId, 'cloudflare-containers'));
+    return state.defaultAdapter;
+  };
   /** Serves the sandbox from `next` and its adapter, built from the pin when none is given. */
   const use = (next: StoredProviderPin, built?: ProviderAdapter): void => {
-    pin = next;
-    adapter = built ?? deps.build(next);
+    const nextAdapter = built ?? deps.build(next);
+    state = { kind: 'pinned', pin: next, adapter: nextAdapter };
   };
-  const allocationName = () => pin?.allocationName ?? sandboxId;
+  const pin = () => (state.kind === 'pinned' ? state.pin : null);
+  const allocationName = () => pin()?.allocationName ?? sandboxId;
   const cleanupStop = (ref: string | null, allocationId: string | null, deletion: boolean) => {
+    const current = pin();
     const provider = served();
     const intent: ProviderAllocationIntent = {
       intentId: allocationId ?? '',
       createdAt: Date.now(),
-      allocationName: allocationName(),
-      ...(pin?.containment == null ? {} : { containment: pin.containment }),
+      allocationName: current?.allocationName ?? sandboxId,
+      ...(current?.containment == null ? {} : { containment: current.containment }),
     };
-    if (pin?.isolatedReadOnlyRepository !== undefined) {
+    if (current?.isolatedReadOnlyRepository !== undefined) {
       return provider.fenceAndStop?.(ref, intent) ?? Promise.resolve('retryable' as const);
     }
     return provider.stop(ref, deletion ? intent : null);
   };
   return {
     adapter: served,
-    pin: () => pin,
-    kind: (): AgentSandboxProvider => pin?.provider ?? 'cloudflare-containers',
+    pin,
+    kind: (): AgentSandboxProvider => pin()?.provider ?? 'cloudflare-containers',
     /**
      * The one resolved containment requirement for this sandbox: the Worker-selected
      * per-requirement value, else the environment default. Every consumer (grants and the provider
      * create intent) reads this, so the physical container class and the grant can never disagree.
      */
     containment: (): CredentialContainmentRequirements =>
-      pin?.containment ?? getWorktreeCredentialContainment(),
+      pin()?.containment ?? getWorktreeCredentialContainment(),
     /** The physical name of the sandbox's allocation. */
     allocationName,
     /** Whether the workspace disk outlives the compute that runs it. */
@@ -89,12 +96,12 @@ export function createProviderRuntime(
       served().workspaceSnapshots !== undefined || served().retainedWorkspace !== undefined,
     /** Builds the adapter for `next` without serving it, so a failure changes nothing. */
     build: (next: StoredProviderPin) => deps.build(next),
-    store,
     use,
     /** Stores `next` and serves the sandbox from it, through `built` when given. */
     async bind(next: StoredProviderPin, built?: ProviderAdapter): Promise<void> {
-      await store(next);
-      use(next, built);
+      const nextAdapter = built ?? deps.build(next);
+      await writeProviderPin(db, next);
+      state = { kind: 'pinned', pin: next, adapter: nextAdapter };
     },
     /**
      * Serves the stored pin. A row without one is served as the retired cloudflare provider, which
@@ -169,7 +176,7 @@ export function createProviderRuntime(
     },
     /** Who pays for the workspace and whether billing blocks it, from the pin and the provider. */
     async billingProjection(): Promise<WorkspaceBillingProjection | null> {
-      const current = pin;
+      const current = pin();
       if (current === null) return null;
       let projection: Awaited<ReturnType<NonNullable<ProviderAdapter['getBillingProjection']>>>;
       try {

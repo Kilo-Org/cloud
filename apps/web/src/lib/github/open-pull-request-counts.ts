@@ -440,12 +440,18 @@ async function githubRequest(url: string, init?: RequestInit): Promise<Response>
   );
 }
 
-async function listOpenPullRequestAuthors(options: {
+type OpenPullRequestAuthorFields = {
+  draft: boolean;
+  user: { login: string; type?: string | undefined } | null;
+};
+
+async function listOpenPullRequests<T extends OpenPullRequestAuthorFields>(options: {
   repo: RepoRef;
   includeDrafts: boolean;
-}): Promise<GithubUserLite[]> {
+  schema: z.ZodType<T[]>;
+}): Promise<T[]> {
   const perPage = 100;
-  const authors: GithubUserLite[] = [];
+  const prs: T[] = [];
 
   for (let page = 1; ; page += 1) {
     const url = new URL(
@@ -457,49 +463,7 @@ async function listOpenPullRequestAuthors(options: {
 
     const json = await readGitHubAdminJson(
       await githubRequest(url.toString()),
-      LIST_PULL_REQUESTS_RESPONSE_SCHEMA,
-      'list pulls'
-    );
-    for (const pr of json) {
-      if (pr.draft && !options.includeDrafts) continue;
-      const user = pr.user;
-      if (user) authors.push(toGithubUserLite(user));
-    }
-
-    if (json.length < perPage) {
-      return authors;
-    }
-  }
-}
-
-export type OpenPullRequestApiSummary = z.infer<typeof LIST_PULL_REQUESTS_SUMMARY_ITEM_SCHEMA>;
-
-export function parseGithubListPullRequestsSummaryResponse(
-  json: unknown
-): OpenPullRequestApiSummary[] {
-  const parsed = LIST_PULL_REQUESTS_SUMMARY_RESPONSE_SCHEMA.safeParse(json);
-  if (!parsed.success) throw new Error('GitHub list pulls returned an invalid response');
-  return parsed.data;
-}
-
-async function listOpenPullRequests(options: {
-  repo: RepoRef;
-  includeDrafts: boolean;
-}): Promise<OpenPullRequestApiSummary[]> {
-  const perPage = 100;
-  const prs: OpenPullRequestApiSummary[] = [];
-
-  for (let page = 1; ; page += 1) {
-    const url = new URL(
-      `https://api.github.com/repos/${options.repo.owner}/${options.repo.name}/pulls`
-    );
-    url.searchParams.set('state', 'open');
-    url.searchParams.set('per_page', String(perPage));
-    url.searchParams.set('page', String(page));
-
-    const json = await readGitHubAdminJson(
-      await githubRequest(url.toString()),
-      LIST_PULL_REQUESTS_SUMMARY_RESPONSE_SCHEMA,
+      options.schema,
       'list pulls'
     );
     if (options.includeDrafts) {
@@ -512,6 +476,61 @@ async function listOpenPullRequests(options: {
       return prs;
     }
   }
+}
+
+async function classifyOpenPullRequests<T extends { user: OpenPullRequestAuthorFields['user'] }>(
+  prs: readonly T[]
+): Promise<{
+  totalOpenPullRequests: number;
+  teamOpenPullRequests: number;
+  externalOpenPullRequests: number;
+  external: Array<{ pr: T; authorLogin: string }>;
+  orgMembers: ReadonlySet<string>;
+}> {
+  const entries: Array<{ pr: T; author: GithubUserLite }> = [];
+  const nonBotAuthorLogins = new Set<string>();
+
+  for (const pr of prs) {
+    const user = pr.user;
+    if (!user) continue;
+    const author = toGithubUserLite(user);
+    entries.push({ pr, author });
+    if (!isBotGithubUser(author)) {
+      nonBotAuthorLogins.add(author.login.toLowerCase());
+    }
+  }
+
+  const orgMembers = nonBotAuthorLogins.size > 0 ? await fetchOrgMembers(ORG) : new Set<string>();
+
+  let teamOpenPullRequests = 0;
+  let externalOpenPullRequests = 0;
+  const external: Array<{ pr: T; authorLogin: string }> = [];
+  for (const { pr, author } of entries) {
+    if (isBotGithubUser(author) || orgMembers.has(author.login.toLowerCase())) {
+      teamOpenPullRequests += 1;
+      continue;
+    }
+    externalOpenPullRequests += 1;
+    external.push({ pr, authorLogin: author.login });
+  }
+
+  return {
+    totalOpenPullRequests: entries.length,
+    teamOpenPullRequests,
+    externalOpenPullRequests,
+    external,
+    orgMembers,
+  };
+}
+
+export type OpenPullRequestApiSummary = z.infer<typeof LIST_PULL_REQUESTS_SUMMARY_ITEM_SCHEMA>;
+
+export function parseGithubListPullRequestsSummaryResponse(
+  json: unknown
+): OpenPullRequestApiSummary[] {
+  const parsed = LIST_PULL_REQUESTS_SUMMARY_RESPONSE_SCHEMA.safeParse(json);
+  if (!parsed.success) throw new Error('GitHub list pulls returned an invalid response');
+  return parsed.data;
 }
 
 const ORG_MEMBERS_SCHEMA = z.array(
@@ -566,11 +585,6 @@ async function fetchOrgMembers(org: string): Promise<Set<string>> {
   }
 }
 
-async function isOrgMember(org: string, username: string): Promise<boolean> {
-  const members = await fetchOrgMembers(org);
-  return members.has(username.toLowerCase());
-}
-
 function msBetween(earlier: Date, later: Date): number {
   return later.getTime() - earlier.getTime();
 }
@@ -579,28 +593,31 @@ function daysBetween(earlier: Date, later: Date): number {
   return Math.floor(msBetween(earlier, later) / (24 * 60 * 60_000));
 }
 
-async function mapWithConcurrencyLimit<T, R>(
-  items: readonly T[],
-  limit: number,
-  mapper: (item: T) => Promise<R>
-): Promise<R[]> {
-  const results: R[] = [];
+function createConcurrencyLimiter(limit: number): <T>(task: () => Promise<T>) => Promise<T> {
   const normalizedLimit = Number.isNaN(limit) ? 1 : Math.max(1, Math.floor(limit));
-  const workerCount = Math.min(normalizedLimit, items.length);
-  let index = 0;
+  let active = 0;
+  const waiting: Array<() => void> = [];
 
-  const workers = Array.from({ length: workerCount }, async () => {
-    for (;;) {
-      const currentIndex = index;
-      index += 1;
-      const item = items[currentIndex];
-      if (item === undefined) return;
-      results[currentIndex] = await mapper(item);
+  const grantNextSlot = () => {
+    while (active < normalizedLimit && waiting.length > 0) {
+      active += 1;
+      waiting.shift()?.();
     }
-  });
+  };
 
-  await Promise.all(workers);
-  return results;
+  return async function runLimited<T>(task: () => Promise<T>): Promise<T> {
+    if (active >= normalizedLimit) {
+      await new Promise<void>(resolve => waiting.push(resolve));
+    } else {
+      active += 1;
+    }
+    try {
+      return await task();
+    } finally {
+      active -= 1;
+      grantNextSlot();
+    }
+  };
 }
 
 function anyOrgMemberInLogins(orgMembers: ReadonlySet<string>, logins: readonly string[]): boolean {
@@ -703,14 +720,6 @@ type PullRequestInteractionGraphqlData = {
   reviewsHasNextPage: boolean;
   reviewCommentLogins: string[];
   reviewCommentsHasNextPage: boolean;
-};
-
-type PendingTeamInteraction = {
-  cacheKey: string;
-  prNumber: number;
-  promise: Promise<PullRequestTeamInteraction>;
-  resolve: (value: PullRequestTeamInteraction) => void;
-  reject: (error: unknown) => void;
 };
 
 function makeInteractionCacheKey(repoId: string, prNumber: number): string {
@@ -900,10 +909,9 @@ async function resolvePullRequestInteraction(options: {
   maxReviewCommentPages: number;
   maxPullRequestReviewPages: number;
 }): Promise<PullRequestTeamInteraction> {
-  let issueCommentLogins = options.raw.issueCommentLogins;
+  const issueCommentLogins = options.raw.issueCommentLogins;
   if (options.raw.issueCommentsHasNextPage) {
-    issueCommentLogins = [];
-    for (let page = 1; page <= options.maxIssueCommentPages; page += 1) {
+    for (let page = 2; page <= options.maxIssueCommentPages; page += 1) {
       const logins = await listIssueCommentAuthorLoginsForPullRequest({
         repo: options.repo,
         prNumber: options.prNumber,
@@ -916,10 +924,9 @@ async function resolvePullRequestInteraction(options: {
   }
   const teamCommentedByIssueComment = anyOrgMemberInLogins(options.orgMembers, issueCommentLogins);
 
-  let reviews = options.raw.reviews;
+  const reviews = options.raw.reviews;
   if (options.raw.reviewsHasNextPage) {
-    reviews = [];
-    for (let page = 1; page <= options.maxPullRequestReviewPages; page += 1) {
+    for (let page = 2; page <= options.maxPullRequestReviewPages; page += 1) {
       const result = await listPullRequestReviewApproverLoginsForPullRequest({
         repo: options.repo,
         prNumber: options.prNumber,
@@ -972,7 +979,7 @@ async function getTeamInteractionsForPullRequests(options: {
   maxPullRequestReviewPages: number;
 }): Promise<Map<number, PullRequestTeamInteraction>> {
   const promiseByKey = new Map<string, Promise<PullRequestTeamInteraction>>();
-  const pending: PendingTeamInteraction[] = [];
+  const pending: Array<{ cacheKey: string; prNumber: number }> = [];
   const now = Date.now();
 
   for (const prNumber of new Set(options.prNumbers)) {
@@ -987,19 +994,11 @@ async function getTeamInteractionsForPullRequests(options: {
       promiseByKey.set(cacheKey, inFlight);
       continue;
     }
-    let resolve!: (value: PullRequestTeamInteraction) => void;
-    let reject!: (error: unknown) => void;
-    const promise = new Promise<PullRequestTeamInteraction>((res, rej) => {
-      resolve = res;
-      reject = rej;
-    });
-    void promise.catch(() => undefined);
-    teamCommentedInFlight.set(cacheKey, promise);
-    promiseByKey.set(cacheKey, promise);
-    pending.push({ cacheKey, prNumber, promise, resolve, reject });
+    pending.push({ cacheKey, prNumber });
   }
 
-  const chunks: PendingTeamInteraction[][] = [];
+  const runLimited = createConcurrencyLimiter(options.commentConcurrency);
+  const chunks: Array<typeof pending> = [];
   for (
     let start = 0;
     start < pending.length;
@@ -1008,67 +1007,48 @@ async function getTeamInteractionsForPullRequests(options: {
     chunks.push(pending.slice(start, start + PULL_REQUEST_INTERACTION_GRAPHQL_BATCH_SIZE));
   }
 
-  const pendingWithRaw: Array<{
-    item: PendingTeamInteraction;
-    raw: PullRequestInteractionGraphqlData;
-  }> = [];
-
-  await mapWithConcurrencyLimit(chunks, options.commentConcurrency, async chunk => {
-    try {
-      const rawByPr = await fetchPullRequestInteractionsViaGraphql({
+  const chunkTasks = chunks.map(chunk => ({
+    chunk,
+    rawByPr: runLimited(() =>
+      fetchPullRequestInteractionsViaGraphql({
         repo: options.repo,
         prNumbers: chunk.map(item => item.prNumber),
-      });
-      for (const item of chunk) {
-        const raw = rawByPr.get(item.prNumber);
+      })
+    ),
+  }));
+
+  for (const { chunk, rawByPr } of chunkTasks) {
+    for (const item of chunk) {
+      const promise = (async () => {
+        const raw = (await rawByPr).get(item.prNumber);
         if (!raw) {
-          if (teamCommentedInFlight.get(item.cacheKey) === item.promise) {
+          throw new Error('GitHub load pull request interactions returned an invalid response');
+        }
+        const value = await runLimited(() =>
+          resolvePullRequestInteraction({
+            repo: options.repo,
+            orgMembers: options.orgMembers,
+            prNumber: item.prNumber,
+            raw,
+            maxIssueCommentPages: options.maxIssueCommentPages,
+            maxReviewCommentPages: options.maxReviewCommentPages,
+            maxPullRequestReviewPages: options.maxPullRequestReviewPages,
+          })
+        );
+        setTeamInteractionCache(item.cacheKey, value);
+        return value;
+      })();
+      teamCommentedInFlight.set(item.cacheKey, promise);
+      void promise
+        .finally(() => {
+          if (teamCommentedInFlight.get(item.cacheKey) === promise) {
             teamCommentedInFlight.delete(item.cacheKey);
           }
-          item.reject(
-            new Error('GitHub load pull request interactions returned an invalid response')
-          );
-          continue;
-        }
-        pendingWithRaw.push({ item, raw });
-      }
-    } catch (error) {
-      for (const item of chunk) {
-        if (teamCommentedInFlight.get(item.cacheKey) === item.promise) {
-          teamCommentedInFlight.delete(item.cacheKey);
-        }
-        item.reject(error);
-      }
+        })
+        .catch(() => undefined);
+      promiseByKey.set(item.cacheKey, promise);
     }
-  });
-
-  await mapWithConcurrencyLimit(
-    pendingWithRaw,
-    options.commentConcurrency,
-    async ({ item, raw }) => {
-      try {
-        const value = await resolvePullRequestInteraction({
-          repo: options.repo,
-          orgMembers: options.orgMembers,
-          prNumber: item.prNumber,
-          raw,
-          maxIssueCommentPages: options.maxIssueCommentPages,
-          maxReviewCommentPages: options.maxReviewCommentPages,
-          maxPullRequestReviewPages: options.maxPullRequestReviewPages,
-        });
-        setTeamInteractionCache(item.cacheKey, value);
-        if (teamCommentedInFlight.get(item.cacheKey) === item.promise) {
-          teamCommentedInFlight.delete(item.cacheKey);
-        }
-        item.resolve(value);
-      } catch (error) {
-        if (teamCommentedInFlight.get(item.cacheKey) === item.promise) {
-          teamCommentedInFlight.delete(item.cacheKey);
-        }
-        item.reject(error);
-      }
-    }
-  );
+  }
 
   const interactions = new Map<number, PullRequestTeamInteraction>();
   for (const prNumber of options.prNumbers) {
@@ -1106,39 +1086,17 @@ export async function getKilocodeRepoOpenPullRequestCounts(options?: {
   }
 
   const promise = (async () => {
-    const authorsByPr = await listOpenPullRequestAuthors({ repo, includeDrafts });
-
-    const uniqueNonBotAuthorsByLowerLogin = new Map<string, string>();
-    for (const author of authorsByPr) {
-      if (isBotGithubUser(author)) continue;
-      const lower = author.login.toLowerCase();
-      if (!uniqueNonBotAuthorsByLowerLogin.has(lower)) {
-        uniqueNonBotAuthorsByLowerLogin.set(lower, author.login);
-      }
-    }
-
-    const isMemberByLogin = new Map<string, boolean>();
-    for (const [lowerLogin, originalLogin] of uniqueNonBotAuthorsByLowerLogin.entries()) {
-      isMemberByLogin.set(lowerLogin, await isOrgMember(ORG, originalLogin));
-    }
-
-    let teamOpenPullRequests = 0;
-    let externalOpenPullRequests = 0;
-
-    for (const author of authorsByPr) {
-      if (isBotGithubUser(author)) {
-        teamOpenPullRequests += 1;
-        continue;
-      }
-      const isMember = isMemberByLogin.get(author.login.toLowerCase()) ?? false;
-      if (isMember) teamOpenPullRequests += 1;
-      else externalOpenPullRequests += 1;
-    }
+    const prs = await listOpenPullRequests({
+      repo,
+      includeDrafts,
+      schema: LIST_PULL_REQUESTS_RESPONSE_SCHEMA,
+    });
+    const classified = await classifyOpenPullRequests(prs);
 
     const value: OpenPullRequestCounts = {
-      totalOpenPullRequests: authorsByPr.length,
-      teamOpenPullRequests,
-      externalOpenPullRequests,
+      totalOpenPullRequests: classified.totalOpenPullRequests,
+      teamOpenPullRequests: classified.teamOpenPullRequests,
+      externalOpenPullRequests: classified.externalOpenPullRequests,
       updatedAt: new Date().toISOString(),
     };
 
@@ -1187,56 +1145,39 @@ async function getOpenPullRequestsSummaryForRepo(
   }
 
   const promise = (async () => {
-    const prs = await listOpenPullRequests({ repo, includeDrafts });
-
-    const prsWithAuthors = prs.flatMap(pr => {
-      const user = pr.user;
-      if (!user) return [];
-      return [{ pr, author: toGithubUserLite(user) }];
+    const prs = await listOpenPullRequests({
+      repo,
+      includeDrafts,
+      schema: LIST_PULL_REQUESTS_SUMMARY_RESPONSE_SCHEMA,
     });
-
-    const orgMembers = await fetchOrgMembers(ORG);
-
-    let teamOpenPullRequests = 0;
-    let externalOpenPullRequests = 0;
-
-    const external: Array<{ pr: OpenPullRequestApiSummary; authorLogin: string }> = [];
-    for (const { pr, author } of prsWithAuthors) {
-      if (isBotGithubUser(author)) {
-        teamOpenPullRequests += 1;
-        continue;
-      }
-      if (orgMembers.has(author.login.toLowerCase())) {
-        teamOpenPullRequests += 1;
-      } else {
-        externalOpenPullRequests += 1;
-        external.push({ pr, authorLogin: author.login });
-      }
-    }
+    const classified = await classifyOpenPullRequests(prs);
+    const orgMembers = classified.orgMembers;
 
     const nowDate = new Date();
-    const externalListBase: ExternalOpenPullRequest[] = external.map(({ pr, authorLogin }) => {
-      const createdAt = pr.created_at;
-      const createdAtDate = new Date(createdAt);
-      const ageDays = Number.isNaN(createdAtDate.getTime())
-        ? 0
-        : daysBetween(createdAtDate, nowDate);
+    const externalListBase: ExternalOpenPullRequest[] = classified.external.map(
+      ({ pr, authorLogin }) => {
+        const createdAt = pr.created_at;
+        const createdAtDate = new Date(createdAt);
+        const ageDays = Number.isNaN(createdAtDate.getTime())
+          ? 0
+          : daysBetween(createdAtDate, nowDate);
 
-      const commentCount = pr.comments + pr.review_comments;
+        const commentCount = pr.comments + pr.review_comments;
 
-      return {
-        number: pr.number,
-        title: pr.title,
-        url: pr.html_url,
-        repo: repoId,
-        authorLogin,
-        createdAt,
-        ageDays,
-        commentCount,
-        teamCommented: false,
-        reviewStatus: 'no_reviews',
-      };
-    });
+        return {
+          number: pr.number,
+          title: pr.title,
+          url: pr.html_url,
+          repo: repoId,
+          authorLogin,
+          createdAt,
+          ageDays,
+          commentCount,
+          teamCommented: false,
+          reviewStatus: 'no_reviews',
+        };
+      }
+    );
 
     const teamInteractions = await getTeamInteractionsForPullRequests({
       repo,
@@ -1262,9 +1203,9 @@ async function getOpenPullRequestsSummaryForRepo(
     });
 
     const value: OpenPullRequestsSummary = {
-      totalOpenPullRequests: prsWithAuthors.length,
-      teamOpenPullRequests,
-      externalOpenPullRequests,
+      totalOpenPullRequests: classified.totalOpenPullRequests,
+      teamOpenPullRequests: classified.teamOpenPullRequests,
+      externalOpenPullRequests: classified.externalOpenPullRequests,
       externalOpenPullRequestsList,
       updatedAt: new Date().toISOString(),
     };

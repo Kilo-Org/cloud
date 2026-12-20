@@ -17,7 +17,14 @@ import { exchangeWidget } from '../../src/grants/widget';
 import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
 import { identityStoreTickets } from '../../src/tickets/store';
 import { widgetGrantStates } from '../../src/widget-grant-status';
-import { TestDatabase, insertAccount, insertDeviceSession, proofOf, sqlStateOf } from './harness';
+import {
+  TestDatabase,
+  insertAccount,
+  insertDeviceSession,
+  proofOf,
+  sqlStateOf,
+  waitForLockWaiters,
+} from './harness';
 import { AuthorityFixture } from './sso-stub';
 
 /** The in-memory organization authority each store in this file reads. */
@@ -563,6 +570,97 @@ describe('the home-widget exchange in an organization', () => {
       orgId,
       ssoOrganizationId: ssoOrganization,
     });
+  });
+
+  it('revokes a widget committed while the parent revocation waits for its lock', async () => {
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    await member(accountId, orgId);
+    const parent = await appGrant({ accountId, orgId });
+    const widget = widgetExchange(parent);
+    const observer = await db.connectAsOwner();
+    const {
+      rows: [{ pid }],
+    } = await owner.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    await owner.query('BEGIN');
+    let open = true;
+    let revoking: ReturnType<typeof grants.revoke> | undefined;
+    try {
+      await owner.query(`SELECT id FROM uts.refresh_grants WHERE id = $1 FOR NO KEY UPDATE`, [
+        parent.grantId,
+      ]);
+      await owner.query(
+        `INSERT INTO uts.refresh_grants (
+           id, account_id, device_session_id, client_id, client_class, token_hash, dpop_jkt,
+           allowed_scopes, org_id, idle_expires_at, expires_at, parent_grant_id, audit_environment
+         ) VALUES ($1, $2, $3, 'kilo-mobile', 'mobile', $4, $5,
+           ARRAY['kilo-api:home-widget.use']::text[], $6, now() + interval '60 days',
+           now() + interval '365 days', $7, $8)`,
+        [
+          widget.grantId,
+          parent.accountId,
+          parent.sessionId,
+          widget.input.widgetTokenHash,
+          parent.jkt,
+          orgId,
+          parent.grantId,
+          environment,
+        ]
+      );
+      revoking = grants.revoke({
+        environment,
+        tokenHash: sha256(parent.token),
+        clientId: 'kilo-mobile',
+      });
+      void revoking.catch(() => undefined);
+      await waitForLockWaiters(observer, pid, 1);
+      await owner.query('COMMIT');
+      open = false;
+      const revoked = await revoking;
+      expect(revoked.outcome).toBe('revoked');
+      expect(await grantRow(widget.grantId)).toMatchObject({
+        status: 'revoked',
+        revoke_reason: 'sign_out',
+      });
+    } finally {
+      if (open) await owner.query('ROLLBACK').catch(() => undefined);
+      await revoking?.catch(() => undefined);
+    }
+  });
+
+  it('revoking an org-bound app grant terminates its widget and writes the cascade audit', async () => {
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    await member(accountId, orgId);
+    const parent = await appGrant({ accountId, orgId });
+    const widget = await issuedWidget(parent);
+    const revoked = await grants.revoke({
+      environment,
+      tokenHash: sha256(parent.token),
+      clientId: 'kilo-mobile',
+    });
+    expect(revoked.outcome).toBe('revoked');
+    expect(revoked.feedEntries.map(entry => entry.id).sort()).toEqual(
+      [parent.grantId, widget.grantId].sort()
+    );
+    expect(await grantRow(widget.grantId)).toMatchObject({
+      status: 'revoked',
+      revoke_reason: 'sign_out',
+    });
+    expect(await sessionStatus(parent.sessionId)).toBe('revoked');
+    const widgetAudit = await owner.query<{ attributes: unknown; source: string }>(
+      `SELECT event #> '{data,attributes}' AS attributes, event ->> 'source' AS source
+       FROM uts.audit_events
+       WHERE account_id = $1 AND event_type = 'ai.kilo.uts.grant.revoked'
+         AND event #>> '{data,attributes,grantId}' = $2`,
+      [parent.accountId, widget.grantId]
+    );
+    expect(widgetAudit.rows).toEqual([
+      {
+        attributes: expect.objectContaining({ parentGrantId: parent.grantId, reason: 'sign_out' }),
+        source: 'kilo:uts:development',
+      },
+    ]);
   });
 });
 

@@ -14,6 +14,7 @@ import {
   createStorageSessionLeasePersistence,
   createTabLeaseRegistry,
 } from '@/src/shared/browser-tab-leases';
+import { resolveExtensionApi } from '@/src/shared/extension-global-api';
 import { isTrustedExtensionSender } from '@/src/shared/extension-sender';
 import { createRuntimeBrowserBridge } from '@/src/shared/local-agents/browser-bridge';
 import { readLocalAgentsHostApis, startLocalAgentsHost } from '@/src/shared/local-agents/host';
@@ -77,27 +78,36 @@ interface ChromeRuntimeApi {
   };
 }
 
+interface BackgroundExtensionApis {
+  contextMenus?: NativeContextMenusApi;
+  debugger?: ChromeDebuggerApi;
+  downloads?: BrowserDownloadsApi;
+  permissions?: DownloadHoldPermissionsApi;
+  runtime?: ChromeRuntimeApi & { getURL?: (path: string) => string };
+  scripting?: BrowserScriptingApi;
+  sidePanel?: Parameters<typeof enableActionClickSidePanel>[0] & NativeSidePanelOpenApi;
+  sidebarAction?: NativeSidebarActionApi;
+  tabGroups?: BrowserTabGroupsApi;
+  tabs?: NativeTabsApi;
+}
+
+const extensionScope = globalThis as typeof globalThis & {
+  browser?: BackgroundExtensionApis;
+  chrome?: BackgroundExtensionApis;
+};
+
 /*
  * The download hold, built while this worker's module is evaluated: `onDeterminingFilename`
  * only reaches an extension that was listening when the browser created the download, so the
  * listener cannot wait for `defineBackground` to run or for the first message.
  */
-const readChrome = (
-  globalThis as typeof globalThis & {
-    chrome?: {
-      downloads?: BrowserDownloadsApi;
-      permissions?: DownloadHoldPermissionsApi;
-      runtime?: { getURL?: (path: string) => string };
-    };
-  }
-).chrome;
-
 const profileDownloadHold = startDownloadHold({
-  downloads: () => readChrome?.downloads,
+  // Resolved per call so the global is read consistently with the rest of the worker.
+  downloads: () => resolveExtensionApi(extensionScope, 'downloads'),
   // `chrome-extension://` on Chrome, `moz-extension://` on Firefox: the one signal that separates a browser that
   // Raises `onDeterminingFilename` from one that never can, before the optional permission decides anything.
-  extensionOrigin: () => readChrome?.runtime?.getURL?.(''),
-  permissions: () => readChrome?.permissions,
+  extensionOrigin: () => resolveExtensionApi(extensionScope, 'runtime')?.getURL?.(''),
+  permissions: () => resolveExtensionApi(extensionScope, 'permissions'),
   // `storage` is the whole area multiplexer; the record's key selects `session:`.
   sessionStorage: () => storage,
 });
@@ -476,39 +486,18 @@ const handleAddToMemoryClick = (
 };
 
 export default defineBackground(() => {
-  const chromeApi = (
-    globalThis as typeof globalThis & {
-      chrome?: {
-        contextMenus?: NativeContextMenusApi;
-        debugger?: ChromeDebuggerApi;
-        downloads?: BrowserDownloadsApi;
-        runtime?: ChromeRuntimeApi;
-        scripting?: BrowserScriptingApi;
-        sidePanel?: Parameters<typeof enableActionClickSidePanel>[0] & NativeSidePanelOpenApi;
-        sidebarAction?: NativeSidebarActionApi;
-        tabGroups?: BrowserTabGroupsApi;
-        tabs?: NativeTabsApi;
-      };
-    }
-  ).chrome;
-
-  const browserGlobal = (
-    globalThis as typeof globalThis & {
-      browser?: {
-        contextMenus?: NativeContextMenusApi;
-        runtime?: ChromeRuntimeApi;
-        sidePanel?: NativeSidePanelOpenApi;
-        sidebarAction?: NativeSidebarActionApi;
-      };
-    }
-  ).browser;
+  // Resolve every extension API through one browser-first, chrome-fallback helper.
+  // This keeps lifecycle, messaging, side panel, and bridge paths from binding different namespaces.
+  const resolve = <TKey extends keyof BackgroundExtensionApis>(
+    key: TKey
+  ): BackgroundExtensionApis[TKey] | undefined => resolveExtensionApi(extensionScope, key);
 
   // Local agents register every listener here so one service-worker wake serves either feature.
   // The bridge resolves the runtime lazily: a CLI session opens it, not every worker boot.
-  const tabsApi = chromeApi?.tabs;
-  const debuggerApi = chromeApi?.debugger;
-  const scriptingApi = chromeApi?.scripting;
-  const tabGroupsApi = chromeApi?.tabGroups;
+  const tabsApi = resolve('tabs');
+  const debuggerApi = resolve('debugger');
+  const scriptingApi = resolve('scripting');
+  const tabGroupsApi = resolve('tabGroups');
 
   // The hold decides every download of the profile; its listener was installed when this module was
   // Evaluated, so the first download of this worker already has an answer. Firefox has none: its guard
@@ -529,7 +518,7 @@ export default defineBackground(() => {
               getBrowserRuntime({
                 debuggerApi,
                 ...(profileDownloadHold === undefined ? {} : { downloadHold: profileDownloadHold }),
-                downloadsApi: () => chromeApi?.downloads,
+                downloadsApi: () => resolve('downloads'),
                 scriptingApi,
                 tabGroupsApi,
                 tabsApi,
@@ -538,17 +527,15 @@ export default defineBackground(() => {
         }),
   });
 
-  const menusApi: NativeContextMenusApi | undefined =
-    browserGlobal?.contextMenus ?? chromeApi?.contextMenus;
-  const sidePanelOpen: NativeSidePanelOpenApi | undefined =
-    chromeApi?.sidePanel ?? browserGlobal?.sidePanel;
-  const sidebarAction: NativeSidebarActionApi | undefined =
-    browserGlobal?.sidebarAction ?? chromeApi?.sidebarAction;
+  const menusApi = resolve('contextMenus');
+  const sidePanelApi = resolve('sidePanel');
+  const sidePanelOpen: NativeSidePanelOpenApi | undefined = sidePanelApi;
+  const sidebarAction = resolve('sidebarAction');
 
-  void enableActionClickSidePanel(chromeApi?.sidePanel);
+  void enableActionClickSidePanel(sidePanelApi);
 
   void registerAddToMemoryMenu(menusApi);
-  const runtimeApi = browserGlobal?.runtime ?? chromeApi?.runtime;
+  const runtimeApi = resolve('runtime');
   runtimeApi?.onInstalled?.addListener(() => {
     void registerAddToMemoryMenu(menusApi);
   });
@@ -564,8 +551,8 @@ export default defineBackground(() => {
     handleAddToMemoryClick(info, tab, { sidePanelOpen, sidebarAction });
   });
 
-  chromeApi?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
-    if (!isTrustedExtensionSender(sender, chromeApi?.runtime?.id)) {
+  runtimeApi?.onMessage?.addListener((message, sender, sendResponse) => {
+    if (!isTrustedExtensionSender(sender, runtimeApi?.id)) {
       return;
     }
 
@@ -575,13 +562,13 @@ export default defineBackground(() => {
 
     void (async (): Promise<void> => {
       const response = await handleTabDebuggerRequest({
-        debuggerApi: chromeApi.debugger,
+        debuggerApi: resolve('debugger'),
         ...(profileDownloadHold === undefined ? {} : { downloadHold: profileDownloadHold }),
-        downloadsApi: () => chromeApi.downloads,
+        downloadsApi: () => resolve('downloads'),
         request: message,
-        scriptingApi: chromeApi.scripting,
-        tabGroupsApi: chromeApi.tabGroups,
-        tabsApi: chromeApi.tabs,
+        scriptingApi: resolve('scripting'),
+        tabGroupsApi: resolve('tabGroups'),
+        tabsApi: resolve('tabs'),
       });
       sendResponse(response);
     })();

@@ -203,6 +203,120 @@ describe('GitLab OAuth integration writer', () => {
     expect(JSON.stringify(credential)).not.toContain(input.oauthClientSecret);
   });
 
+  it('omits default-instance and absent-client metadata and clears stale reconnect metadata', async () => {
+    const user = await insertTestUser();
+    const baseInput = {
+      owner: { type: 'user', id: user.id } as const,
+      authorizedByUserId: user.id,
+      providerBaseUrl: 'https://gitlab.com',
+      providerUser: { id: '12345', login: 'gitlab-user' },
+      accessToken: 'oauth-access-secret',
+      refreshToken: 'oauth-refresh-secret',
+      accessTokenExpiresAt: '2030-01-01T00:00:00.000Z',
+      oauthClientId: null as string | null,
+      oauthClientSecret: null as string | null,
+      scopes: ['api'],
+      repositories: null,
+    };
+
+    const stored = await storeGitLabOAuthIntegration(baseInput);
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, stored.integrationId));
+    if (!integration) throw new Error('Expected stored GitLab OAuth integration');
+    expect(integration.metadata).not.toHaveProperty('gitlab_instance_url');
+    expect(integration.metadata).not.toHaveProperty('client_id');
+
+    await db
+      .update(platform_integrations)
+      .set({
+        metadata: {
+          ...(integration.metadata as Record<string, unknown>),
+          gitlab_instance_url: 'https://stale-gitlab.example.com',
+        },
+      })
+      .where(eq(platform_integrations.id, integration.id));
+
+    await storeGitLabOAuthIntegration({
+      ...baseInput,
+      oauthClientId: 'custom-client-id',
+      oauthClientSecret: 'custom-client-secret',
+    });
+
+    const [withClient] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, integration.id));
+    expect(withClient?.metadata).not.toHaveProperty('gitlab_instance_url');
+    expect(withClient?.metadata).toHaveProperty('client_id', 'custom-client-id');
+
+    await storeGitLabOAuthIntegration({
+      ...baseInput,
+      oauthClientId: 'custom-client-id',
+      oauthClientSecret: null,
+    });
+
+    const [reconnected] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, integration.id));
+    expect(reconnected?.metadata).not.toHaveProperty('gitlab_instance_url');
+    expect(reconnected?.metadata).not.toHaveProperty('client_id');
+    expect(reconnected?.metadata).toHaveProperty('webhook_secret');
+  });
+
+  it('stores a non-default instance URL without a client ID when the client secret is absent', async () => {
+    const user = await insertTestUser();
+    const input = {
+      owner: { type: 'user', id: user.id } as const,
+      authorizedByUserId: user.id,
+      providerBaseUrl: 'https://gitlab.example.com',
+      providerUser: { id: '12345', login: 'gitlab-user' },
+      accessToken: 'oauth-access-secret',
+      refreshToken: 'oauth-refresh-secret',
+      accessTokenExpiresAt: '2030-01-01T00:00:00.000Z',
+      oauthClientId: 'custom-client-id',
+      oauthClientSecret: null,
+      scopes: ['api'],
+      repositories: null,
+    };
+
+    const stored = await storeGitLabOAuthIntegration(input);
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, stored.integrationId));
+    if (!integration) throw new Error('Expected stored GitLab OAuth integration');
+    expect(integration.metadata).toHaveProperty(
+      'gitlab_instance_url',
+      'https://gitlab.example.com'
+    );
+    expect(integration.metadata).not.toHaveProperty('client_id');
+
+    await db
+      .update(platform_integrations)
+      .set({
+        metadata: {
+          ...(integration.metadata as Record<string, unknown>),
+          client_id: 'stale-client-id',
+        },
+      })
+      .where(eq(platform_integrations.id, integration.id));
+
+    await storeGitLabOAuthIntegration(input);
+
+    const [reconnected] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, integration.id));
+    expect(reconnected?.metadata).toHaveProperty(
+      'gitlab_instance_url',
+      'https://gitlab.example.com'
+    );
+    expect(reconnected?.metadata).not.toHaveProperty('client_id');
+  });
+
   it('retains the last project list but marks it stale when the reconnect fetch fails', async () => {
     const user = await insertTestUser();
     const owner = { type: 'user', id: user.id } as const;

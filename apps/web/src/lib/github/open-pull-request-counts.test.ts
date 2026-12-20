@@ -1557,7 +1557,7 @@ describe('getKilocodeRepoOpenPullRequestsSummary batched interactions', () => {
     }
   });
 
-  it('falls back to REST pagination when GraphQL reports additional pages', async () => {
+  it('falls back to REST pagination from page 2 when GraphQL reports additional pages', async () => {
     const prListJson = parseGithubListPullRequestsSummaryResponse([externalOpenPr(16)]);
     const restIssueCommentPages: string[] = [];
     const fetchMock = jest
@@ -1606,7 +1606,93 @@ describe('getKilocodeRepoOpenPullRequestsSummary batched interactions', () => {
       });
 
       expect(summary.externalOpenPullRequestsList[0]?.teamCommented).toBe(true);
-      expect(restIssueCommentPages).toEqual(['1', '2']);
+      expect(restIssueCommentPages).toEqual(['2']);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it('reuses prefetched GraphQL first pages without refetching page 1', async () => {
+    const prListJson = parseGithubListPullRequestsSummaryResponse([
+      externalOpenPr(42),
+      externalOpenPr(43),
+    ]);
+    const restIssueCommentPages: string[] = [];
+    const restReviewPages: string[] = [];
+    const fetchMock = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const urlString = typeof input === 'string' ? input : input.toString();
+
+        if (isGraphqlRequest(urlString)) {
+          return mockGraphqlInteractionsResponse(init, prNumber => {
+            if (prNumber === 42) {
+              return {
+                issueCommentLogins: ['kilo-team-member'],
+                issueCommentsHasNextPage: true,
+              };
+            }
+            if (prNumber === 43) {
+              return {
+                reviews: [{ state: 'APPROVED', userLogin: 'kilo-team-member' }],
+                reviewsHasNextPage: true,
+              };
+            }
+            throw new Error(`Unexpected GraphQL PR: ${prNumber}`);
+          });
+        }
+        if (urlString.includes('/repos/Kilo-Org/kilocode/pulls?')) {
+          return mockGithubJsonResponse(prListJson);
+        }
+        if (urlString.includes('/orgs/Kilo-Org/members')) {
+          return orgMembersResponse(['kilo-team-member']);
+        }
+        if (urlString.includes('/repos/Kilo-Org/kilocode/issues/42/comments')) {
+          const page = new URL(urlString).searchParams.get('page') ?? '';
+          restIssueCommentPages.push(page);
+          if (page === '1') {
+            return mockGithubJsonResponse(
+              Array.from({ length: 100 }, (_, index) => ({
+                user: { login: `external-${index}` },
+              }))
+            );
+          }
+          return mockGithubJsonResponse([]);
+        }
+        if (urlString.includes('/repos/Kilo-Org/kilocode/pulls/43/reviews')) {
+          const page = new URL(urlString).searchParams.get('page') ?? '';
+          restReviewPages.push(page);
+          if (page === '1') {
+            return mockGithubJsonResponse(
+              Array.from({ length: 100 }, (_, index) => ({
+                state: 'APPROVED',
+                user: { login: `external-${index}` },
+              }))
+            );
+          }
+          return mockGithubJsonResponse([]);
+        }
+        throw new Error(`Unexpected fetch: ${urlString}`);
+      });
+
+    try {
+      const { getKilocodeRepoOpenPullRequestsSummary } = await importModule();
+      const summary = await getKilocodeRepoOpenPullRequestsSummary({
+        ttlMs: 0,
+        repos: ['kilocode'],
+        commentConcurrency: 1,
+        maxIssueCommentPages: 2,
+        maxReviewCommentPages: 1,
+        maxPullRequestReviewPages: 2,
+      });
+
+      const issueCommentPr = summary.externalOpenPullRequestsList.find(pr => pr.number === 42);
+      const reviewPr = summary.externalOpenPullRequestsList.find(pr => pr.number === 43);
+      expect(issueCommentPr?.teamCommented).toBe(true);
+      expect(reviewPr?.teamCommented).toBe(true);
+      expect(reviewPr?.reviewStatus).toBe('approved');
+      expect(restIssueCommentPages).toEqual(['2']);
+      expect(restReviewPages).toEqual(['2']);
     } finally {
       fetchMock.mockRestore();
     }
@@ -1867,7 +1953,7 @@ describe('getKilocodeRepoOpenPullRequestsSummary batched interactions', () => {
         ttlMs: 0,
         repos: ['kilocode'],
         commentConcurrency: 2,
-        maxIssueCommentPages: 1,
+        maxIssueCommentPages: 2,
         maxReviewCommentPages: 1,
         maxPullRequestReviewPages: 1,
       });

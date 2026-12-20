@@ -256,10 +256,13 @@ describe('getSecurityAgentAuditReport', () => {
     const owner = await createIntegrationOwner();
     const fixedFindingId = randomUUID();
     const deletedFindingId = randomUUID();
+    const nullSnapshotDeletedFindingId = randomUUID();
     const fixedInitialEventId = randomUUID();
     const deletedInitialEventId = randomUUID();
+    const nullSnapshotDeletedInitialEventId = randomUUID();
     const fixedEventId = randomUUID();
     const deletedEventId = randomUUID();
+    const nullSnapshotDeletedEventId = randomUUID();
     const inPeriodAt = new Date();
     inPeriodAt.setUTCDate(inPeriodAt.getUTCDate() - 2);
     inPeriodAt.setUTCHours(10, 0, 0, 0);
@@ -299,6 +302,21 @@ describe('getSecurityAgentAuditReport', () => {
         },
       },
       {
+        id: nullSnapshotDeletedInitialEventId,
+        owned_by_user_id: owner.id,
+        actor_type: SecurityAuditLogActorType.System,
+        action: SecurityAuditLogAction.FindingCreated,
+        resource_type: 'security_finding',
+        resource_id: nullSnapshotDeletedFindingId,
+        finding_id: nullSnapshotDeletedFindingId,
+        occurred_at: inPeriodAt.toISOString(),
+        finding_snapshot: {
+          ...findingSnapshot(nullSnapshotDeletedFindingId),
+          fixed_at: null,
+          sla_due_at: deadline,
+        },
+      },
+      {
         id: fixedEventId,
         owned_by_user_id: owner.id,
         actor_type: SecurityAuditLogActorType.System,
@@ -329,6 +347,17 @@ describe('getSecurityAgentAuditReport', () => {
           sla_due_at: deadline,
         },
       },
+      {
+        id: nullSnapshotDeletedEventId,
+        owned_by_user_id: owner.id,
+        actor_type: SecurityAuditLogActorType.System,
+        action: SecurityAuditLogAction.FindingDeleted,
+        resource_type: 'security_finding',
+        resource_id: nullSnapshotDeletedFindingId,
+        finding_id: nullSnapshotDeletedFindingId,
+        occurred_at: afterPeriodAt.toISOString(),
+        finding_snapshot: null,
+      },
     ]);
 
     const report = await getSecurityAgentAuditReport({
@@ -341,8 +370,11 @@ describe('getSecurityAgentAuditReport', () => {
     });
     const fixedFinding = report.findings.find(finding => finding.findingId === fixedFindingId);
     const deletedFinding = report.findings.find(finding => finding.findingId === deletedFindingId);
+    const nullSnapshotDeletedFinding = report.findings.find(
+      finding => finding.findingId === nullSnapshotDeletedFindingId
+    );
 
-    expect(report.summary.activityCount).toBe(2);
+    expect(report.summary.activityCount).toBe(3);
     expect(fixedFinding).toMatchObject({
       status: 'fixed',
       deleted: false,
@@ -363,6 +395,18 @@ describe('getSecurityAgentAuditReport', () => {
       },
     });
     expect(deletedFinding?.events.map(event => event.id)).toEqual([deletedInitialEventId]);
+    expect(nullSnapshotDeletedFinding).toMatchObject({
+      status: 'open',
+      deleted: true,
+      sla: {
+        status: 'unknown',
+        deadline,
+        reason: 'deleted_without_terminal_timestamp',
+      },
+    });
+    expect(nullSnapshotDeletedFinding?.events.map(event => event.id)).toEqual([
+      nullSnapshotDeletedInitialEventId,
+    ]);
   });
 
   it('excludes an event committed after its snapshot and includes it in a fresh report', async () => {

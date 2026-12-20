@@ -2,7 +2,7 @@ import 'server-only';
 import { randomBytes } from 'node:crypto';
 import { cookies } from 'next/headers';
 import * as z from 'zod';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, getTableColumns, isNull, sql } from 'drizzle-orm';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   kilocode_users,
@@ -317,22 +317,32 @@ async function completePendingLinkByHash(
   secretHash: string,
   resolvedUserId: string
 ): Promise<PendingLinkResult> {
-  const row = await getLivePendingLinkByHash(secretHash);
-  if (!row) return { status: 'failed', reason: 'EXPIRED' };
-  if (resolvedUserId !== row.kilo_user_id) return { status: 'failed', reason: 'WRONG_ACCOUNT' };
-
-  const [claimed] = await db
+  const [row] = await db
     .update(pending_auth_links)
     .set({ consumed_at: sql`NOW()` })
+    .from(kilocode_users)
     .where(
       and(
-        eq(pending_auth_links.id, row.id),
+        eq(pending_auth_links.secret_hash, secretHash),
+        eq(pending_auth_links.kilo_user_id, resolvedUserId),
+        eq(kilocode_users.id, pending_auth_links.kilo_user_id),
         isNull(pending_auth_links.consumed_at),
         sql`${pending_auth_links.expires_at} > NOW()`
       )
     )
-    .returning();
-  if (!claimed) return { status: 'failed', reason: 'EXPIRED' };
+    .returning({
+      ...getTableColumns(pending_auth_links),
+      webSessionPepper: kilocode_users.web_session_pepper,
+      apiTokenPepper: kilocode_users.api_token_pepper,
+    });
+  if (!row) {
+    const live = await getLivePendingLinkByHash(secretHash);
+    if (!live) return { status: 'failed', reason: 'EXPIRED' };
+    if (live.kilo_user_id !== resolvedUserId) {
+      return { status: 'failed', reason: 'WRONG_ACCOUNT' };
+    }
+    return { status: 'failed', reason: 'LINKING-FAILED' };
+  }
 
   const restoreClaim = async () => {
     await db
@@ -349,19 +359,6 @@ async function completePendingLinkByHash(
   // both peppers under that same lock, so it either committed first and the
   // comparison refuses, or it waits for the link and then deletes the
   // provider with every other method.
-  const [claimedOwner] = await db
-    .select({
-      webSessionPepper: kilocode_users.web_session_pepper,
-      apiTokenPepper: kilocode_users.api_token_pepper,
-    })
-    .from(kilocode_users)
-    .where(eq(kilocode_users.id, row.kilo_user_id))
-    .limit(1);
-  if (!claimedOwner) {
-    await restoreClaim();
-    return { status: 'failed', reason: 'LINKING-FAILED' };
-  }
-
   let linkResult: Awaited<ReturnType<typeof linkAccountToExistingUser>>;
   try {
     linkResult = await linkAccountToExistingUser(row.kilo_user_id, pendingLinkIdentity(row), {
@@ -378,8 +375,8 @@ async function completePendingLinkByHash(
           .limit(1);
         if (
           !owner ||
-          owner.webSessionPepper !== claimedOwner.webSessionPepper ||
-          owner.apiTokenPepper !== claimedOwner.apiTokenPepper
+          owner.webSessionPepper !== row.webSessionPepper ||
+          owner.apiTokenPepper !== row.apiTokenPepper
         ) {
           return false;
         }
@@ -419,7 +416,7 @@ async function completePendingLinkByHash(
   await recordAcceptedUtsAccountImport(
     row.kilo_user_id,
     row,
-    claimed.uts_import_handoff_id ?? undefined
+    row.uts_import_handoff_id ?? undefined
   );
   return { status: 'linked', provider: row.provider };
 }

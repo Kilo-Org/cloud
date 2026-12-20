@@ -1,6 +1,10 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { kilocode_users, user_deletion_steps } from '@kilocode/db/schema';
-import { UserDeletionStepKey, type UserDeletionTaskProgress } from '@kilocode/db/schema-types';
+import {
+  UserDeletionStepKey,
+  UserDeletionStepStatus,
+  type UserDeletionTaskProgress,
+} from '@kilocode/db/schema-types';
 import { isSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
@@ -152,16 +156,24 @@ async function decryptCheckpoint(progress: UserDeletionTaskProgress): Promise<st
   }
 }
 
-async function saveProgress(requestId: string, progress: UserDeletionTaskProgress): Promise<void> {
-  await db
+async function saveProgress(
+  context: DeletionHandlerContext,
+  progress: UserDeletionTaskProgress
+): Promise<DeletionHandlerOutcome | null> {
+  const [updated] = await db
     .update(user_deletion_steps)
     .set({ progress_json: progress })
     .where(
       and(
-        eq(user_deletion_steps.request_id, requestId),
-        eq(user_deletion_steps.step_key, UserDeletionStepKey.Posthog)
+        eq(user_deletion_steps.request_id, context.requestId),
+        eq(user_deletion_steps.step_key, context.stepKey),
+        eq(user_deletion_steps.claim_token, context.claimToken),
+        eq(user_deletion_steps.status, UserDeletionStepStatus.Running)
       )
-    );
+    )
+    .returning({ id: user_deletion_steps.id });
+  if (updated) return null;
+  return { kind: 'retry', errorCode: 'claim_lost', httpStatusClass: 'error' };
 }
 
 async function recordPosthogActivity(
@@ -338,9 +350,8 @@ async function verifyPersonsGone(
   const nextCount = (progress.verify_attempt_count ?? 0) + 1;
   if (nextCount <= USER_DELETION_POSTHOG_MAX_VERIFY_ATTEMPTS) {
     const nextProgress = { ...progress, verify_attempt_count: nextCount };
-    const lost = await assertCurrentClaim(context);
+    const lost = await saveProgress(context, nextProgress);
     if (lost) return lost;
-    await saveProgress(requestId, nextProgress);
     return { kind: 'continue', progress: nextProgress };
   }
 
@@ -436,16 +447,14 @@ export const handlePosthog: DeletionHandler = async ({ request, step, context })
 
   personIds = [...new Set(lookup.persons.map(person => person.uuid))];
 
-  const lostBeforeReserve = await assertCurrentClaim(context);
-  if (lostBeforeReserve) return lostBeforeReserve;
-
   progress = {
     ...progress,
     provider_ref: 'reserved',
     encrypted_resource_ids: await encryptDeletionResourceIds(personIds),
     checkpoint_at: progress.checkpoint_at ?? new Date().toISOString(),
   };
-  await saveProgress(request.id, progress);
+  const lostAfterReserve = await saveProgress(context, progress);
+  if (lostAfterReserve) return lostAfterReserve;
 
   const submitStop = continueIfLowTime(context);
   if (submitStop) return submitStop;
@@ -489,15 +498,14 @@ export const handlePosthog: DeletionHandler = async ({ request, step, context })
       : isRecord(accepted) && typeof accepted.request_id === 'string'
         ? accepted.request_id
         : 'submitted';
-  const lostBeforeConfirm = await assertCurrentClaim(context);
-  if (lostBeforeConfirm) return lostBeforeConfirm;
   progress = {
     ...progress,
     provider_ref: providerRef,
     encrypted_resource_ids: await encryptDeletionResourceIds(personIds),
     checkpoint_at: checkpointAt,
   };
-  await saveProgress(request.id, progress);
+  const lostAfterConfirm = await saveProgress(context, progress);
+  if (lostAfterConfirm) return lostAfterConfirm;
 
   return verifyPersonsGone(context, request.id, host, environmentId, headers, progress, personIds);
 };

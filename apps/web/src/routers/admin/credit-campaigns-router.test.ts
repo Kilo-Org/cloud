@@ -144,7 +144,7 @@ describe('creditCampaigns.create', () => {
 });
 
 describe('grantCreditCampaignBonus', () => {
-  it('writes no campaign credit when the selected promo key is denied', async () => {
+  it('writes campaign credit even when the selected promo key is denied', async () => {
     const caller = await createSessionCallerForUser(creditManager.id);
     const campaign = await caller.admin.creditCampaigns.create(makeValidInput());
     const keyName = 'CREDIT_CATEGORIES_ENCRYPTION_KEY_V2';
@@ -164,11 +164,67 @@ describe('grantCreditCampaignBonus', () => {
         .select({ id: credit_transactions.id })
         .from(credit_transactions)
         .where(eq(credit_transactions.credit_category, campaign.credit_category));
-      expect(credits).toHaveLength(0);
-      expect(result).toEqual({ granted: false, reason: 'error' });
+      expect(credits).toHaveLength(1);
+      expect(result).toEqual({ granted: true });
     } finally {
       globalThis.__kilocodeServerSecretRead = originalRead;
     }
+  });
+
+  it('returns inactive without writing credit for a deactivated campaign', async () => {
+    const caller = await createSessionCallerForUser(creditManager.id);
+    const campaign = await caller.admin.creditCampaigns.create(makeValidInput());
+    await caller.admin.creditCampaigns.setActive({ id: campaign.id, active: false });
+
+    const result = await grantCreditCampaignBonus(nonAdmin, campaign.slug);
+    const credits = await db
+      .select({ id: credit_transactions.id })
+      .from(credit_transactions)
+      .where(eq(credit_transactions.credit_category, campaign.credit_category));
+    expect(result).toEqual({ granted: false, reason: 'inactive' });
+    expect(credits).toHaveLength(0);
+  });
+
+  it('returns ended without writing credit for an expired campaign', async () => {
+    const caller = await createSessionCallerForUser(creditManager.id);
+    const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    const campaign = await caller.admin.creditCampaigns.create(
+      makeValidInput({ campaign_ends_at: tomorrow })
+    );
+    await caller.admin.creditCampaigns.update({
+      id: campaign.id,
+      amount_usd: 5,
+      credit_expiry_hours: 48,
+      campaign_ends_at: yesterday,
+      total_redemptions_allowed: 100,
+      active: true,
+      description: 'expired',
+    });
+
+    const result = await grantCreditCampaignBonus(nonAdmin, campaign.slug);
+    const credits = await db
+      .select({ id: credit_transactions.id })
+      .from(credit_transactions)
+      .where(eq(credit_transactions.credit_category, campaign.credit_category));
+    expect(result).toEqual({ granted: false, reason: 'ended' });
+    expect(credits).toHaveLength(0);
+  });
+
+  it('returns capped without writing additional credit once the cap is reached', async () => {
+    const caller = await createSessionCallerForUser(creditManager.id);
+    const campaign = await caller.admin.creditCampaigns.create(
+      makeValidInput({ total_redemptions_allowed: 1 })
+    );
+
+    expect(await grantCreditCampaignBonus(nonAdmin, campaign.slug)).toEqual({ granted: true });
+    const result = await grantCreditCampaignBonus(plainAdmin, campaign.slug);
+    const credits = await db
+      .select({ id: credit_transactions.id })
+      .from(credit_transactions)
+      .where(eq(credit_transactions.credit_category, campaign.credit_category));
+    expect(result).toEqual({ granted: false, reason: 'capped' });
+    expect(credits).toHaveLength(1);
   });
 });
 

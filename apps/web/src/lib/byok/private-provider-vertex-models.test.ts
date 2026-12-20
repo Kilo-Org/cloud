@@ -1,7 +1,7 @@
 import { ModelsDevProviderSchema } from '@/lib/providers/direct-byok/models-dev';
-import { parseGcpVertexModelsDevModels } from './private-provider-vertex-models';
+import { selectGcpVertexModelsDevModels } from './private-provider-vertex-models';
 
-describe('parseGcpVertexModelsDevModels', () => {
+describe('selectGcpVertexModelsDevModels', () => {
   test('selects the endpoint that serves each model, with Grok always using Responses', () => {
     const models = {
       'gemini-3.5-flash': { id: 'gemini-3.5-flash' },
@@ -28,8 +28,8 @@ describe('parseGcpVertexModelsDevModels', () => {
     };
 
     expect(
-      parseGcpVertexModelsDevModels(ModelsDevProviderSchema.parse({ models })).map(
-        ({ raw: { id }, endpoint }) => ({ id, endpoint })
+      selectGcpVertexModelsDevModels(ModelsDevProviderSchema.parse({ models })).map(
+        ({ model: { id }, endpoint }) => ({ id, endpoint })
       )
     ).toEqual([
       { id: 'gemini-3.5-flash', endpoint: 'openapi-chat-and-generate-content' },

@@ -78,6 +78,15 @@ function readOptionalMetadataString(
   return value;
 }
 
+function gitLabOAuthMetadataFields(input: StoreGitLabOAuthIntegrationInput) {
+  const defaultInstance = isDefaultGitLabInstanceUrl(input.providerBaseUrl);
+  const clientId = input.oauthClientSecret && input.oauthClientId ? input.oauthClientId : undefined;
+  const set: Record<string, string> = {};
+  if (!defaultInstance) set.gitlab_instance_url = input.providerBaseUrl;
+  if (clientId) set.client_id = clientId;
+  return { set, delete: ['gitlab_instance_url', 'client_id'].filter(key => !(key in set)) };
+}
+
 /**
  * Stores an OAuth connection, replacing the previous credential of the same
  * owner.
@@ -213,18 +222,14 @@ export async function storeGitLabOAuthIntegration(
       }
 
       const retirement = retireGitLabForgeGrantMetadata(currentMetadata);
+      const oauthMetadata = gitLabOAuthMetadataFields(input);
       await mutateGitLabMetadataInTransaction(tx, integrationId, {
         set: {
           webhook_secret: changedInstance
             ? generateWebhookSecret()
             : (currentWebhookSecret ?? generateWebhookSecret()),
           auth_type: 'oauth',
-          ...(isDefaultGitLabInstanceUrl(input.providerBaseUrl)
-            ? {}
-            : { gitlab_instance_url: input.providerBaseUrl }),
-          ...(input.oauthClientId && input.oauthClientSecret
-            ? { client_id: input.oauthClientId }
-            : {}),
+          ...oauthMetadata.set,
           ...(retirement.set ?? {}),
         },
         delete: [
@@ -233,8 +238,7 @@ export async function storeGitLabOAuthIntegration(
           'token_expires_at',
           'client_secret',
           ...retirement.delete,
-          ...(isDefaultGitLabInstanceUrl(input.providerBaseUrl) ? ['gitlab_instance_url'] : []),
-          ...(input.oauthClientId && input.oauthClientSecret ? [] : ['client_id']),
+          ...oauthMetadata.delete,
           ...(changedInstance ? ['configured_webhooks', 'project_tokens'] : []),
         ],
       });
@@ -352,13 +356,8 @@ export async function storeGitLabOAuthIntegration(
   const metadata: Record<string, unknown> = {
     webhook_secret: generateWebhookSecret(),
     auth_type: 'oauth',
+    ...gitLabOAuthMetadataFields(input).set,
   };
-  if (!isDefaultGitLabInstanceUrl(input.providerBaseUrl)) {
-    metadata.gitlab_instance_url = input.providerBaseUrl;
-  }
-  if (input.oauthClientId && input.oauthClientSecret) {
-    metadata.client_id = input.oauthClientId;
-  }
 
   await db.transaction(async tx => {
     await tx.insert(platform_integrations).values({

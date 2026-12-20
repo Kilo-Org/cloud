@@ -10,21 +10,7 @@ import {
   isDisallowedAuditJsonKey,
   REPORTABLE_SECURITY_FINDING_AUDIT_ACTIONS,
 } from '@kilocode/worker-utils/security-finding-audit';
-import {
-  and,
-  asc,
-  count,
-  desc,
-  eq,
-  gt,
-  gte,
-  inArray,
-  isNotNull,
-  lt,
-  lte,
-  or,
-  sql,
-} from 'drizzle-orm';
+import { and, asc, count, eq, gt, gte, inArray, isNotNull, lt, lte, or, sql } from 'drizzle-orm';
 import * as z from 'zod';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 
@@ -767,37 +753,30 @@ async function loadReportFindingCutoffStates(
     findingIdentityCondition,
   ];
 
-  const latestRows = await runAuditReportQuery(tx, budget, 'scan', () =>
+  const rows = await runAuditReportQuery(tx, budget, 'scan', () =>
     tx
-      .selectDistinctOn([findingId], {
+      .select({
         findingId,
-        snapshot: security_audit_log.finding_snapshot,
+        snapshot: sql<Record<
+          string,
+          unknown
+        > | null>`(array_agg(${security_audit_log.finding_snapshot} ORDER BY ${effectiveAt} DESC, ${security_audit_log.created_at} DESC, ${security_audit_log.id} DESC) FILTER (WHERE ${security_audit_log.finding_snapshot} IS NOT NULL))[1]`,
+        deleted: sql<boolean>`coalesce(bool_or(${security_audit_log.action} = ${SecurityAuditLogAction.FindingDeleted}), false)`,
       })
       .from(security_audit_log)
-      .where(and(...conditions, isNotNull(security_audit_log.finding_snapshot)))
-      .orderBy(
-        asc(findingId),
-        desc(effectiveAt),
-        desc(security_audit_log.created_at),
-        desc(security_audit_log.id)
-      )
+      .where(and(...conditions))
+      .groupBy(findingId)
   );
-  const deletionRows = await runAuditReportQuery(tx, budget, 'scan', () =>
-    tx
-      .select({ findingId })
-      .from(security_audit_log)
-      .where(
-        and(...conditions, eq(security_audit_log.action, SecurityAuditLogAction.FindingDeleted))
-      )
-  );
-  const latestSnapshotByFindingId = new Map(latestRows.map(row => [row.findingId, row.snapshot]));
-  const deletedFindingIds = new Set(deletionRows.map(row => row.findingId));
+  const stateByFindingId = new Map(rows.map(row => [row.findingId, row]));
 
-  return findingIds.map(findingId => ({
-    findingId,
-    snapshot: latestSnapshotByFindingId.get(findingId) ?? null,
-    deleted: deletedFindingIds.has(findingId),
-  }));
+  return findingIds.map(findingId => {
+    const state = stateByFindingId.get(findingId);
+    return {
+      findingId,
+      snapshot: state?.snapshot ?? null,
+      deleted: state?.deleted ?? false,
+    };
+  });
 }
 
 async function loadCurrentReportFindings(

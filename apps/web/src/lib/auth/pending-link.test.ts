@@ -366,6 +366,32 @@ describe('pending auth link attach rule', () => {
     await expect(claimEmailCodeSend(secret)).resolves.toBe(false);
   });
 
+  it('claims and reads owner metadata without separate selects', async () => {
+    const user = await makeUser('pending-single-query@example.com');
+    const { secret, pendingLink } = await createPendingLink({
+      kiloUserId: user.id,
+      kind: 'existing_account',
+      identity: githubIdentity(user.google_user_email),
+      emailCodeAllowed: true,
+    });
+    mockLinkAccount.mockResolvedValueOnce({ success: true, user });
+    const selectSpy = jest.spyOn(db, 'select');
+    try {
+      await expect(completePendingLink(secret, user.id)).resolves.toEqual({
+        status: 'linked',
+        provider: 'github',
+      });
+      expect(selectSpy).not.toHaveBeenCalled();
+    } finally {
+      selectSpy.mockRestore();
+    }
+    const [row] = await db
+      .select()
+      .from(pending_auth_links)
+      .where(eq(pending_auth_links.id, pendingLink.id));
+    expect(row.consumed_at).not.toBeNull();
+  });
+
   it('links exactly once under concurrent completion', async () => {
     const user = await makeUser('pending-concurrent@example.com');
     const { secret } = await createPendingLink({

@@ -8,6 +8,8 @@ import {
   pendingApprovalAtom,
   pendingLockAtom,
   applyApprovalDecision,
+  isStoreFullApprovalOutcome,
+  isStoreFullError,
   requestApproval,
   settlePendingApproval,
 } from './pending-approval';
@@ -186,9 +188,27 @@ describe(applyApprovalDecision, () => {
 
     const draft = memoryDraft();
     const outcome = await applyApprovalDecision(storage, 'memory', draft, true);
-    expect(outcome).toStrictEqual({ reason: 'Memory store is full.', status: 'failed' });
+    expect(outcome).toStrictEqual({
+      code: 'store_full',
+      reason: 'Memory store is full.',
+      status: 'failed',
+    });
+    expect(isStoreFullApprovalOutcome(outcome)).toBe(true);
     // Draft should remain (card shows full view from live draft).
     // The card's state module handles the full view from memories count.
+  });
+
+  it('generic error with store-full prose is not classified as store full', async () => {
+    const storage = createStorage();
+    storage.values.set('local:kiloAgentMemories', []);
+    storage.setItem = async () => {
+      throw new Error('Memory store is full.');
+    };
+
+    const outcome = await applyApprovalDecision(storage, 'memory', memoryDraft(), true);
+    expect(outcome).toStrictEqual({ reason: 'Memory store is full.', status: 'failed' });
+    expect(isStoreFullApprovalOutcome(outcome)).toBe(false);
+    expect(isStoreFullError(new Error('Memory store is full.'))).toBe(false);
   });
 
   it('approve saves workflow with approved hash', async () => {
@@ -423,7 +443,11 @@ describe(applyApprovalDecision, () => {
     const storeFull = await applyApprovalDecision(storage, 'memory', draft, true);
 
     // Store-full has distinct reason.
-    expect(storeFull).toStrictEqual({ reason: 'Memory store is full.', status: 'failed' });
+    expect(storeFull).toStrictEqual({
+      code: 'store_full',
+      reason: 'Memory store is full.',
+      status: 'failed',
+    });
 
     // Verify a non-full generic failure has a different reason.
     const badStorage = createStorage({ failSetItem: true });
@@ -807,7 +831,11 @@ describe(requestApproval, () => {
     storage.values.set('local:kiloWorkflowSettings', autoApproveSettings());
 
     const outcome = await requestApproval(storage, 'workflow', workflowDraft(), abortSignal());
-    expect(outcome).toStrictEqual({ reason: 'Workflow store is full.', status: 'failed' });
+    expect(outcome).toStrictEqual({
+      code: 'store_full',
+      reason: 'Workflow store is full.',
+      status: 'failed',
+    });
 
     // No card was set and the lock released for a retry.
     const atomStore = getDefaultStore();

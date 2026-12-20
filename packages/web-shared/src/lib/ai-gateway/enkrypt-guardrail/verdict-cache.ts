@@ -221,6 +221,12 @@ type KeyedUnit = ScanUnit & { key: string | null };
 /** A unit and its cached verdict, or null for none. */
 type LookedUpUnit = KeyedUnit & { verdict: CachedVerdict | null };
 
+/** The rendered segments and keyed units of a request part, prepared for the shared lookup. */
+type PartUnits = { rendered: string[]; units: KeyedUnit[] };
+
+/** A tool definition and the units of its segments, prepared for the shared lookup. */
+type ToolUnits = PartUnits & { tool: RequestToolDefinition };
+
 function keyedUnits(
   request: EnkryptScanContext,
   part: RequestPart,
@@ -236,19 +242,21 @@ function keyedUnits(
   }));
 }
 
+type VerdictLookup = { failed: boolean; verdicts: Map<string, CachedVerdict> };
+
 /**
- * The cached verdicts of `units`, by key, looked up in one call, and the cache status: `off` when
- * the cache is not used or there is nothing to look up. A failed lookup finds no verdict, so every
- * unit is scanned.
+ * The cached verdicts of `units`, by key, looked up in one call, and whether the lookup failed: a
+ * failed lookup finds no verdict, so every unit is scanned. The cache status of a part is derived
+ * from its own units with `cacheStatus`.
  */
 async function lookup(
   organizationId: string,
   units: KeyedUnit[],
   cache: VerdictCache | null
-): Promise<{ status: EnkryptScanCoverage['cache']; verdicts: Map<string, CachedVerdict> }> {
+): Promise<VerdictLookup> {
   const verdicts = new Map<string, CachedVerdict>();
   const keys = units.flatMap(unit => (unit.key ? [unit.key] : []));
-  if (!cache || keys.length === 0) return { status: 'off', verdicts };
+  if (!cache || keys.length === 0) return { failed: false, verdicts };
   try {
     const values = await cache.store.mget(keys);
     keys.forEach((key, index) => {
@@ -257,14 +265,30 @@ async function lookup(
       verdicts.set(key, verdict);
       if (verdict === 'allow') cache.hits.add(key);
     });
-    return { status: verdicts.size > 0 ? 'hit' : 'miss', verdicts };
+    return { failed: false, verdicts };
   } catch (error) {
     warnExceptInTest('[enkrypt-guardrail] verdict cache lookup failed; scanning in full', {
       organization_id: organizationId,
       error: error instanceof Error ? error.message : String(error),
     });
-    return { status: 'error', verdicts };
+    return { failed: true, verdicts };
   }
+}
+
+/**
+ * The cache status of one part: `off` when the cache is not used or the part has nothing to look
+ * up, `error` when the shared lookup failed, `hit` when any of its own units has a cached verdict,
+ * otherwise `miss`. A part does not inherit another part's hit.
+ */
+function cacheStatus(
+  units: KeyedUnit[],
+  cache: VerdictCache | null,
+  { failed, verdicts }: VerdictLookup
+): EnkryptScanCoverage['cache'] {
+  const keys = units.flatMap(unit => (unit.key ? [unit.key] : []));
+  if (!cache || keys.length === 0) return 'off';
+  if (failed) return 'error';
+  return keys.some(key => verdicts.has(key)) ? 'hit' : 'miss';
 }
 
 function withVerdicts(units: KeyedUnit[], verdicts: Map<string, CachedVerdict>): LookedUpUnit[] {
@@ -590,17 +614,16 @@ function scanUnitEntries(
  * each by its own call. A cached block of any unit rejects the request. A cache failure scans the
  * part in full. A failed scan is cached as allowed only briefly; see `isFailedAllow`.
  */
-async function planSegmentsPart(
+function planSegmentsPart(
   part: EnkryptSegmentsPart,
   segments: RequestSegment[],
+  { rendered, units: keyed }: PartUnits,
   request: EnkryptScanContext,
   cache: VerdictCache | null,
-  maxScanCharacters: number
-): Promise<PartPlan> {
-  const rendered = segments.map(renderSegment);
-  const keyed = keyedUnits(request, part, segments, cache, maxScanCharacters);
-  const { status, verdicts } = await lookup(request.organizationId, keyed, cache);
-  const units = withVerdicts(keyed, verdicts);
+  lookupResult: VerdictLookup
+): PartPlan {
+  const status = cacheStatus(keyed, cache, lookupResult);
+  const units = withVerdicts(keyed, lookupResult.verdicts);
   const totalCharacters = joinSegments(rendered).length;
   const coverage: EnkryptScanCoverage = {
     part,
@@ -813,26 +836,21 @@ type ToolPlan = {
  * the part: it blocks when any tool blocks, and is otherwise unavailable or fails open when any
  * tool's scan is or does.
  */
-async function planTools(
-  tools: RequestToolDefinition[],
+function planTools(
+  toolUnits: ToolUnits[],
   request: EnkryptScanContext,
   cache: VerdictCache | null,
-  maxScanCharacters: number
-): Promise<PartPlan> {
+  lookupResult: VerdictLookup
+): PartPlan {
   const { config } = request;
-  const toolUnits = tools.map(tool => ({
-    tool,
-    rendered: tool.segments.map(renderSegment),
-    units: keyedUnits(request, 'tools', tool.segments, cache, maxScanCharacters),
-  }));
-  const { status, verdicts } = await lookup(
-    request.organizationId,
+  const status = cacheStatus(
     toolUnits.flatMap(each => each.units),
-    cache
+    cache,
+    lookupResult
   );
   const plans = toolUnits.map(({ tool, rendered, units: keyed }): ToolPlan => {
     const characters = joinSegments(rendered).length;
-    const units = withVerdicts(keyed, verdicts);
+    const units = withVerdicts(keyed, lookupResult.verdicts);
     const unitCounts = {
       totalUnits: units.length,
       cachedUnits: units.filter(unit => unit.verdict).length,
@@ -1001,13 +1019,45 @@ export async function scanRequestWithVerdictCache(
     store && config.status === 'ready'
       ? { store, config, configDigest: configHash(config), hits: new Set<string>() }
       : null;
-  const [tools, system, conversation] = await Promise.all([
-    parts.tools.length > 0 ? planTools(parts.tools, request, cache, deps.maxScanCharacters) : null,
+  const toolUnits: ToolUnits[] = parts.tools.map(tool => ({
+    tool,
+    rendered: tool.segments.map(renderSegment),
+    units: keyedUnits(request, 'tools', tool.segments, cache, deps.maxScanCharacters),
+  }));
+  const systemUnits: PartUnits | null =
     parts.system.length > 0
-      ? planSegmentsPart('system', parts.system, request, cache, deps.maxScanCharacters)
+      ? {
+          rendered: parts.system.map(renderSegment),
+          units: keyedUnits(request, 'system', parts.system, cache, deps.maxScanCharacters),
+        }
+      : null;
+  const conversationUnits: PartUnits = {
+    rendered: parts.conversation.map(renderSegment),
+    units: keyedUnits(request, 'conversation', parts.conversation, cache, deps.maxScanCharacters),
+  };
+  const lookupResult = await lookup(
+    request.organizationId,
+    [
+      ...toolUnits.flatMap(each => each.units),
+      ...(systemUnits?.units ?? []),
+      ...conversationUnits.units,
+    ],
+    cache
+  );
+  const [tools, system, conversation] = [
+    parts.tools.length > 0 ? planTools(toolUnits, request, cache, lookupResult) : null,
+    systemUnits
+      ? planSegmentsPart('system', parts.system, systemUnits, request, cache, lookupResult)
       : null,
-    planSegmentsPart('conversation', parts.conversation, request, cache, deps.maxScanCharacters),
-  ]);
+    planSegmentsPart(
+      'conversation',
+      parts.conversation,
+      conversationUnits,
+      request,
+      cache,
+      lookupResult
+    ),
+  ];
   if (cache && cache.hits.size > 0) onCacheHits?.([...cache.hits]);
   const plans = [tools, system, conversation].filter(plan => plan !== null);
   const scanOrder = [conversation, system, tools].flatMap(plan => plan?.scanOrder ?? []);

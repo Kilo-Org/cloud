@@ -1447,12 +1447,15 @@ export const controlPlaneGitSigningSchema = z
   .strict();
 export type ControlPlaneGitSigning = z.infer<typeof controlPlaneGitSigningSchema>;
 
+/** The production Cloud Agent MCP endpoint. */
+export const CLOUD_AGENT_MCP_URL = 'https://mcp.kiloapps.io/mcp';
+
 /**
  * The production MCP endpoint, or a development endpoint the sandbox can reach: a local one for
  * Docker, or the dev quick tunnel (`dev/local/scripts/start-public-tunnels.ts`) for remote VMs.
  */
 export const controlPlaneCloudAgentMcpUrlSchema = z.union([
-  z.literal('https://mcp.kiloapps.io/mcp'),
+  z.literal(CLOUD_AGENT_MCP_URL),
   z
     .string()
     .regex(/^http:\/\/(?:localhost|127\.0\.0\.1|host\.docker\.internal)(?::\d{1,5})?\/mcp$/),

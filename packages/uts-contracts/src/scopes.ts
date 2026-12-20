@@ -153,8 +153,10 @@ export const UTS_PATS_MANAGE_SCOPE = 'uts:pats.manage';
 export const UTS_BOT_KEYS_MANAGE_SCOPE = 'uts:bot-keys.manage';
 /**
  * Read the caller's own profile, balance and usage on the Kilo API (`GET /api/profile`,
- * `/api/profile/balance`, `/api/profile/usage`, and the `user.getMe` and `user.getBalance` tRPC
- * reads). It does not cover `/api/user`, which stays on the legacy credential.
+ * `/api/profile/balance`, `/api/profile/usage`, and the `user.getMe`, `user.getBalance`,
+ * `user.getContextBalance`, `user.getProfileLinks`, `user.hasGatewayUsage`,
+ * `user.getNotificationPreferences`, and `user.getNotificationHistory` tRPC reads). It does not
+ * cover `/api/user`, which stays on the legacy credential.
  */
 export const KILO_API_PROFILE_READ_SCOPE = 'kilo-api:profile.read';
 
@@ -234,7 +236,10 @@ export const KILO_EXTENSION_ORG_AGENT_SCOPES = [
 
 /** The audience of Kilo MCP (`services/kilo-mcp`), the resource server of MCP clients. */
 export const KILO_MCP_AUDIENCE = 'kilo-mcp';
-/** Read the Kilo tool catalog through Kilo MCP; the one scope an MCP client asks for. */
+/**
+ * Read the Kilo tool catalog through Kilo MCP. One of the scopes Kilo MCP advertises, alongside
+ * catalog invoke and optional org pending interactions; it delegates to `kilo-api:mcp.read`.
+ */
 export const KILO_MCP_CATALOG_READ_SCOPE = 'kilo-mcp:catalog.read';
 /**
  * The Kilo API reads that Kilo MCP makes for its subject (design 5.9): the tool catalog and the

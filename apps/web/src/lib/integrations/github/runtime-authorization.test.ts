@@ -1,5 +1,6 @@
 import {
   assertGitHubInstallationRuntimeAuthorized,
+  filterAuthorizedGitHubInstallationIntegrationIds,
   getGitHubInstallationHolderRejectionReason,
   getGitHubRuntimeAssociationRejectionReason,
   GitHubRuntimeAuthorizationError,
@@ -7,6 +8,7 @@ import {
   type GitHubInstallationHolderState,
 } from './runtime-authorization';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: { select: jest.fn() } }));
 
@@ -426,6 +428,93 @@ const rejectionCases = [
     },
   ],
 ] as const;
+
+describe('filterAuthorizedGitHubInstallationIntegrationIds', () => {
+  it('returns no ids without querying when given none', async () => {
+    jest.mocked(db.select).mockClear();
+    await expect(
+      filterAuthorizedGitHubInstallationIntegrationIds('installation-1', 'lite', [])
+    ).resolves.toEqual([]);
+    expect(db.select).not.toHaveBeenCalled();
+  });
+
+  it('authorizes all matching integrations in one batched query', async () => {
+    const healthyAgentOnlyOrganization = {
+      ...association,
+      integration: {
+        ...association.integration,
+        id: 'integration-2',
+        owned_by_user_id: null,
+        owned_by_organization_id: 'organization-1',
+        github_connection_role: 'agent_only' as const,
+      },
+      installation: { ...association.installation!, sharing_mode: 'web_cloud_agent' as const },
+      userRecordId: null,
+    };
+    const blockedPersonal = {
+      ...association,
+      integration: { ...association.integration, id: 'integration-3' },
+      userBlockedReason: 'blocked',
+    };
+    const deletedOrganization = {
+      ...healthyAgentOnlyOrganization,
+      integration: {
+        ...healthyAgentOnlyOrganization.integration,
+        id: 'integration-4',
+        owned_by_organization_id: 'organization-2',
+      },
+      organizationDeletedAt: '2026-09-04',
+    };
+    const outerWhere = jest
+      .fn()
+      .mockResolvedValue([
+        healthyAgentOnlyOrganization,
+        blockedPersonal,
+        association,
+        deletedOrganization,
+      ]);
+    const outerQuery = {
+      from: jest.fn().mockReturnThis(),
+      leftJoin: jest.fn().mockReturnThis(),
+      where: outerWhere,
+    };
+    const subQuery = {
+      from: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnValue({}),
+    };
+    jest
+      .mocked(db.select)
+      .mockClear()
+      .mockReturnValueOnce(outerQuery as never)
+      .mockReturnValueOnce(subQuery as never);
+
+    await expect(
+      filterAuthorizedGitHubInstallationIntegrationIds('installation-1', 'lite', [
+        'integration-1',
+        'integration-2',
+        'integration-3',
+        'integration-4',
+        'integration-5',
+        'integration-1',
+      ])
+    ).resolves.toEqual(['integration-1', 'integration-2']);
+
+    // One batched association query plus its notExists canonical-installation subquery,
+    // independent of the number of candidate integrations.
+    expect(db.select).toHaveBeenCalledTimes(2);
+    const query = new PgDialect().sqlToQuery(outerWhere.mock.calls[0][0]);
+    expect(query.sql).toContain(' in (');
+    expect(query.params).toEqual(
+      expect.arrayContaining([
+        'integration-1',
+        'integration-2',
+        'integration-3',
+        'integration-4',
+        'integration-5',
+      ])
+    );
+  });
+});
 
 describe('runtime rejection diagnostics', () => {
   it.each(rejectionCases)('explains %s without changing rejection', (reason, candidate) => {

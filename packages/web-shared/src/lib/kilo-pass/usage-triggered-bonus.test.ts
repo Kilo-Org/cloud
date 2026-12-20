@@ -8,7 +8,9 @@ import {
   kilo_pass_subscriptions,
   kilocode_users,
 } from '@kilocode/db/schema';
-import { db, cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
+import * as dbSchema from '@kilocode/db/schema';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { db, cleanupDbForTest, pool } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   KiloPassAuditLogAction,
@@ -25,6 +27,7 @@ import {
 } from '@kilocode/web-shared/lib/kilo-pass/bonus';
 import { KILO_PASS_MONTHLY_WELCOME_PROMO_SECOND_MONTH_CUTOFF } from '@kilocode/web-shared/lib/kilo-pass/constants';
 import { maybeIssueKiloPassBonusFromUsageThreshold } from '@kilocode/web-shared/lib/kilo-pass/usage-triggered-bonus';
+import { getMonthlyWelcomePromoAccountContext } from '@kilocode/web-shared/lib/kilo-pass/welcome-promo-context';
 import { and, eq } from 'drizzle-orm';
 
 beforeEach(async () => {
@@ -43,6 +46,7 @@ async function seedBaseIssuance(params: {
   paymentProvider?: KiloPassPaymentProvider;
   welcomePromoEligibilityReason?: KiloPassWelcomePromoEligibilityReason | null;
   initialWelcomePromoEligibilityReason?: KiloPassWelcomePromoEligibilityReason;
+  initialIssuanceCreatedAt?: string;
   issuanceCreatedAt?: string;
   baseAmountUsd?: number;
 }) {
@@ -58,6 +62,7 @@ async function seedBaseIssuance(params: {
     paymentProvider = KiloPassPaymentProvider.Stripe,
     welcomePromoEligibilityReason,
     initialWelcomePromoEligibilityReason,
+    initialIssuanceCreatedAt,
     issuanceCreatedAt,
     baseAmountUsd = getMonthlyPriceUsd(tier),
   } = params;
@@ -92,6 +97,7 @@ async function seedBaseIssuance(params: {
       source: KiloPassIssuanceSource.StripeInvoice,
       stripe_invoice_id: `${stripeInvoiceId ?? 'inv_test'}_initial`,
       initial_welcome_promo_eligibility_reason: initialWelcomePromoEligibilityReason,
+      ...(initialIssuanceCreatedAt ? { created_at: initialIssuanceCreatedAt } : {}),
     });
   }
 
@@ -808,6 +814,42 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
       where: eq(kilocode_users.id, user.id),
     });
     expect(userRow?.kilo_pass_threshold).toBeNull();
+  });
+
+  test('welcome promo account context loads prior-subscription and initial-issuance data in one query', async () => {
+    const user = await insertTestUser();
+    const { subscriptionId } = await seedBaseIssuance({
+      kiloUserId: user.id,
+      cadence: KiloPassCadence.Monthly,
+      tier: KiloPassTier.Tier19,
+      issueMonth: '2026-10-01',
+      stripeInvoiceId: 'inv_test_welcome_promo_single_query',
+      currentStreakMonths: 1,
+      nextYearlyIssueAt: null,
+      initialWelcomePromoEligibilityReason:
+        KiloPassWelcomePromoEligibilityReason.FirstPaymentFingerprintClaim,
+      initialIssuanceCreatedAt: '2026-05-28T12:06:19.999Z',
+      welcomePromoEligibilityReason: null,
+    });
+
+    const statements: string[] = [];
+    const countingDb = drizzle(pool, {
+      schema: dbSchema,
+      logger: { logQuery: query => statements.push(query) },
+    });
+    const context = await getMonthlyWelcomePromoAccountContext(countingDb, {
+      kiloUserId: user.id,
+      subscriptionId,
+      paymentProvider: KiloPassPaymentProvider.Stripe,
+    });
+
+    expect(statements).toHaveLength(1);
+    expect(context).toEqual({
+      isFirstTimeSubscriberEver: true,
+      welcomePromoPolicy: 'account-history-only',
+      welcomePromoEligibilityReason:
+        KiloPassWelcomePromoEligibilityReason.FirstPaymentFingerprintClaim,
+    });
   });
 
   test('yearly: issues month-1 bonus (invoice issuance) when threshold is exceeded', async () => {

@@ -1008,6 +1008,27 @@ describe('memory save card retryable error for generic failure', () => {
       expect.objectContaining({ reason: 'quota exceeded', status: 'failed' })
     );
   });
+
+  it('renders retryable error when a generic error matches the store-full prose', async () => {
+    mockAddAgentMemory.mockRejectedValue(new Error('Memory store is full.'));
+
+    const { getByText } = render(createElement(PendingMemorySaveCard), {
+      wrapper: createWrapper(store),
+    });
+
+    await waitFor(() => {
+      expect(getByText('Save memory')).toBeDefined();
+    });
+
+    fireEvent.click(getByText('Save memory'));
+
+    await waitFor(() => {
+      expect(getByText("Couldn't save memory. Try again.")).toBeDefined();
+    });
+
+    // Generic failure stays retryable instead of showing the store-full view.
+    expect(getByText('Retry')).toBeDefined();
+  });
 });
 
 describe('memory save card reject', () => {

@@ -151,6 +151,12 @@ describe('isCampaignEligible', () => {
         ok: true,
       });
     });
+
+    it('skips only the cap check when redemptionCount is null', () => {
+      expect(isCampaignEligible({ ...baseCampaign, total_redemptions_allowed: 0 }, null)).toEqual({
+        ok: true,
+      });
+    });
   });
 
   describe('not ok', () => {
@@ -173,6 +179,22 @@ describe('isCampaignEligible', () => {
       const now = new Date();
       expect(
         isCampaignEligible({ ...baseCampaign, campaign_ends_at: now.toISOString() }, 0, now)
+      ).toEqual({ ok: false, reason: 'ended' });
+    });
+
+    it('still returns inactive and ended when redemptionCount is null', () => {
+      const past = new Date(Date.now() - 1000).toISOString();
+      expect(
+        isCampaignEligible(
+          { active: false, campaign_ends_at: past, total_redemptions_allowed: 1 },
+          null
+        )
+      ).toEqual({ ok: false, reason: 'inactive' });
+      expect(
+        isCampaignEligible(
+          { active: true, campaign_ends_at: past, total_redemptions_allowed: 1 },
+          null
+        )
       ).toEqual({ ok: false, reason: 'ended' });
     });
 

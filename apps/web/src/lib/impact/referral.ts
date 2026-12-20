@@ -367,6 +367,81 @@ export async function ensureImpactAdvocateParticipantProfile(params: {
   return fallback;
 }
 
+async function queueImpactAdvocateRegistrationAttempt(params: {
+  database: DatabaseClient;
+  programKey: ImpactAdvocateProgramKey;
+  participantId: string;
+  user: Pick<User, 'id'>;
+  payload: ImpactAdvocateRegisterParticipantPayload;
+  dedupeKeyParts: Array<string | null | undefined>;
+  cookieValue: string | null;
+  cookieValueLength: number;
+  isConfigured: boolean;
+  nowIso: string;
+  attemptLabel: 'participant registration' | 'self-registration';
+  trackingValueLength?: number;
+  localePresent: boolean;
+  countryCode: string | null;
+}): Promise<void> {
+  const attemptDedupeKey = buildHashedDedupeKey(params.dedupeKeyParts);
+
+  const [insertedAttempt] = await params.database
+    .insert(impact_advocate_registration_attempts)
+    .values({
+      program_key: params.programKey,
+      participant_id: params.participantId,
+      dedupe_key: attemptDedupeKey,
+      opaque_cookie_value: params.cookieValue,
+      cookie_value_length: params.cookieValueLength,
+      delivery_state: params.isConfigured
+        ? ImpactAdvocateAttemptDeliveryState.Queued
+        : ImpactAdvocateAttemptDeliveryState.Failed,
+      request_payload: params.payload satisfies Record<string, unknown>,
+      response_payload: params.isConfigured
+        ? null
+        : ({ error: 'missing_configuration' } satisfies Record<string, unknown>),
+      response_status_code: params.isConfigured ? null : 503,
+    })
+    .onConflictDoNothing({ target: [impact_advocate_registration_attempts.dedupe_key] })
+    .returning({ id: impact_advocate_registration_attempts.id });
+
+  logImpactReferralDebug(
+    insertedAttempt
+      ? `Queued Impact Advocate ${params.attemptLabel} attempt`
+      : `Impact Advocate ${params.attemptLabel} attempt already existed`,
+    {
+      userId: params.user.id,
+      participantId: params.participantId,
+      attemptId: insertedAttempt?.id ?? null,
+      programKey: params.programKey,
+      impactAdvocateConfigured: params.isConfigured,
+      ...(params.trackingValueLength === undefined
+        ? {}
+        : { trackingValueLength: params.trackingValueLength }),
+      localePresent: params.localePresent,
+      countryCode: params.countryCode,
+    }
+  );
+
+  if (!insertedAttempt) {
+    return;
+  }
+
+  await params.database
+    .update(impact_advocate_participants)
+    .set({
+      registration_state: params.isConfigured
+        ? ImpactAdvocateRegistrationState.Pending
+        : ImpactAdvocateRegistrationState.Failed,
+      last_error_code: params.isConfigured ? null : 'missing_configuration',
+      last_error_message: params.isConfigured
+        ? null
+        : 'Impact Advocate configuration is incomplete',
+      last_registration_attempt_at: params.nowIso,
+    })
+    .where(eq(impact_advocate_participants.id, params.participantId));
+}
+
 export async function queueImpactAdvocateParticipantRegistration(params: {
   database?: DatabaseClient;
   product?: ImpactReferralProduct | null;
@@ -408,64 +483,27 @@ export async function queueImpactAdvocateParticipantRegistration(params: {
     countryCode: params.countryCode,
   });
 
-  const attemptDedupeKey = buildHashedDedupeKey([
-    'impact-advocate-registration',
+  await queueImpactAdvocateRegistrationAttempt({
+    database,
     programKey,
-    params.user.id,
-    params.referralTouch.opaqueTrackingValue,
-  ]);
-
-  const [insertedAttempt] = await database
-    .insert(impact_advocate_registration_attempts)
-    .values({
-      program_key: programKey,
-      participant_id: participant.id,
-      dedupe_key: attemptDedupeKey,
-      opaque_cookie_value: params.referralTouch.opaqueTrackingValue,
-      cookie_value_length: params.referralTouch.trackingValueLength,
-      delivery_state: isConfigured
-        ? ImpactAdvocateAttemptDeliveryState.Queued
-        : ImpactAdvocateAttemptDeliveryState.Failed,
-      request_payload: payload satisfies Record<string, unknown>,
-      response_payload: isConfigured
-        ? null
-        : ({ error: 'missing_configuration' } satisfies Record<string, unknown>),
-      response_status_code: isConfigured ? null : 503,
-    })
-    .onConflictDoNothing({ target: [impact_advocate_registration_attempts.dedupe_key] })
-    .returning({ id: impact_advocate_registration_attempts.id });
-
-  logImpactReferralDebug(
-    insertedAttempt
-      ? 'Queued Impact Advocate participant registration attempt'
-      : 'Impact Advocate participant registration attempt already existed',
-    {
-      userId: params.user.id,
-      participantId: participant.id,
-      attemptId: insertedAttempt?.id ?? null,
+    participantId: participant.id,
+    user: params.user,
+    payload,
+    dedupeKeyParts: [
+      'impact-advocate-registration',
       programKey,
-      impactAdvocateConfigured: isConfigured,
-      trackingValueLength: params.referralTouch.trackingValueLength,
-      localePresent: Boolean(params.locale?.trim()),
-      countryCode: params.countryCode ?? null,
-    }
-  );
-
-  if (!insertedAttempt) {
-    return;
-  }
-
-  await database
-    .update(impact_advocate_participants)
-    .set({
-      registration_state: isConfigured
-        ? ImpactAdvocateRegistrationState.Pending
-        : ImpactAdvocateRegistrationState.Failed,
-      last_error_code: isConfigured ? null : 'missing_configuration',
-      last_error_message: isConfigured ? null : 'Impact Advocate configuration is incomplete',
-      last_registration_attempt_at: nowIso,
-    })
-    .where(eq(impact_advocate_participants.id, participant.id));
+      params.user.id,
+      params.referralTouch.opaqueTrackingValue,
+    ],
+    cookieValue: params.referralTouch.opaqueTrackingValue,
+    cookieValueLength: params.referralTouch.trackingValueLength,
+    isConfigured,
+    nowIso,
+    attemptLabel: 'participant registration',
+    trackingValueLength: params.referralTouch.trackingValueLength,
+    localePresent: Boolean(params.locale?.trim()),
+    countryCode: params.countryCode ?? null,
+  });
 }
 
 /**
@@ -536,62 +574,21 @@ export async function queueImpactAdvocateSelfRegistration(params: {
     return;
   }
 
-  const attemptDedupeKey = buildHashedDedupeKey([
-    'impact-advocate-self-registration',
+  await queueImpactAdvocateRegistrationAttempt({
+    database,
     programKey,
-    params.user.id,
-  ]);
-
-  const [insertedAttempt] = await database
-    .insert(impact_advocate_registration_attempts)
-    .values({
-      program_key: programKey,
-      participant_id: participant.id,
-      dedupe_key: attemptDedupeKey,
-      opaque_cookie_value: null,
-      cookie_value_length: 0,
-      delivery_state: isConfigured
-        ? ImpactAdvocateAttemptDeliveryState.Queued
-        : ImpactAdvocateAttemptDeliveryState.Failed,
-      request_payload: payload satisfies Record<string, unknown>,
-      response_payload: isConfigured
-        ? null
-        : ({ error: 'missing_configuration' } satisfies Record<string, unknown>),
-      response_status_code: isConfigured ? null : 503,
-    })
-    .onConflictDoNothing({ target: [impact_advocate_registration_attempts.dedupe_key] })
-    .returning({ id: impact_advocate_registration_attempts.id });
-
-  logImpactReferralDebug(
-    insertedAttempt
-      ? 'Queued Impact Advocate self-registration attempt'
-      : 'Impact Advocate self-registration attempt already existed',
-    {
-      userId: params.user.id,
-      participantId: participant.id,
-      attemptId: insertedAttempt?.id ?? null,
-      programKey,
-      impactAdvocateConfigured: isConfigured,
-      localePresent: Boolean(params.locale?.trim()),
-      countryCode: params.countryCode ?? null,
-    }
-  );
-
-  if (!insertedAttempt) {
-    return;
-  }
-
-  await database
-    .update(impact_advocate_participants)
-    .set({
-      registration_state: isConfigured
-        ? ImpactAdvocateRegistrationState.Pending
-        : ImpactAdvocateRegistrationState.Failed,
-      last_error_code: isConfigured ? null : 'missing_configuration',
-      last_error_message: isConfigured ? null : 'Impact Advocate configuration is incomplete',
-      last_registration_attempt_at: nowIso,
-    })
-    .where(eq(impact_advocate_participants.id, participant.id));
+    participantId: participant.id,
+    user: params.user,
+    payload,
+    dedupeKeyParts: ['impact-advocate-self-registration', programKey, params.user.id],
+    cookieValue: null,
+    cookieValueLength: 0,
+    isConfigured,
+    nowIso,
+    attemptLabel: 'self-registration',
+    localePresent: Boolean(params.locale?.trim()),
+    countryCode: params.countryCode ?? null,
+  });
 }
 
 export async function createDeletedUserEmailTombstone(params: {

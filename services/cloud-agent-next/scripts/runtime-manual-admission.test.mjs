@@ -4,6 +4,14 @@ import {
   admitManualRuntimePublication,
   readManualAdmissionMetadata,
 } from './runtime-manual-admission.mjs';
+import * as manualAdmission from './runtime-manual-admission.mjs';
+import * as admissionPolicy from './runtime-admission-policy.mjs';
+
+test('re-exports the canonical admission policy for drift prevention', () => {
+  for (const [name, value] of Object.entries(admissionPolicy)) {
+    assert.equal(manualAdmission[name], value, name);
+  }
+});
 
 function fixture() {
   const repository = { id: 42, full_name: 'Kilo-Org/cloud' };
@@ -125,6 +133,30 @@ for (const [name, mutate] of [
       f.runs = [];
     },
   ],
+  [
+    'a missing run ID',
+    f => {
+      f.run.id = undefined;
+    },
+  ],
+  [
+    'a run repository ID mismatch',
+    f => {
+      f.run.repository = { id: 99 };
+    },
+  ],
+  [
+    'a different workflow ID',
+    f => {
+      f.run.workflow_id = 7;
+    },
+  ],
+  [
+    'a different workflow name',
+    f => {
+      f.workflow.name = 'Other';
+    },
+  ],
 ])
   test('rejects ' + name, () => {
     const f = fixture();
@@ -163,6 +195,32 @@ test('reads only the CI workflow, repository and successful main CI run list', a
     }),
     f.sourceSha
   );
+});
+
+test('rejects non-OK manual admission metadata responses', async () => {
+  await assert.rejects(
+    readManualAdmissionMetadata(
+      'a'.repeat(40),
+      'token',
+      async () => new Response('{}', { status: 500 })
+    ),
+    /CI admission metadata could not be verified/
+  );
+});
+
+test('sends authenticated versioned GitHub API requests with a timeout', async () => {
+  const requests = [];
+  await readManualAdmissionMetadata('a'.repeat(40), 'token', async (url, init) => {
+    requests.push({ url, init });
+    return new Response(JSON.stringify({}));
+  });
+  assert.equal(requests.length, 3);
+  for (const { init } of requests) {
+    assert.equal(init.headers.Authorization, 'Bearer token');
+    assert.equal(init.headers.Accept, 'application/vnd.github+json');
+    assert.equal(init.headers['X-GitHub-Api-Version'], '2022-11-28');
+    assert.ok(init.signal instanceof AbortSignal);
+  }
 });
 
 test('treats a missing workflow_runs list as no candidates', async () => {

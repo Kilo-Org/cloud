@@ -1,9 +1,12 @@
-import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { afterAll, beforeAll, describe, expect, it, jest } from '@jest/globals';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import {
   microdollar_usage,
   organizations,
+  spend_alert_rule_state,
+  spend_alert_rules,
+  spend_alert_settings,
   user_notification_preferences,
 } from '@kilocode/db/schema';
 import { removeUserFromOrganization } from '@/lib/organizations/organization-member-removal';
@@ -152,6 +155,96 @@ describe('readSpendAlertSettings', () => {
       const enough = await readSpendAlertSettings(tx, scope);
       expect(enough.spend.baselineHourlyMicrodollars).toBe(2_285);
     });
+  });
+
+  it('hydrates populated rule state and defaults rules without a state row', async () => {
+    const user = await insertTestUser();
+    const scope = { type: 'personal', userId: user.id } as const;
+    await saveSpendAlertSettings(db, scope, {
+      enabled: true,
+      rules: [
+        ruleConfig({ kind: 'threshold', thresholdMicrodollars: 5_000_000, windowHours: 24 }),
+        ruleConfig({ kind: 'anomaly', multiplierBasisPoints: 300 }),
+      ],
+    });
+
+    const [settingsRow] = await db
+      .select({ id: spend_alert_settings.id })
+      .from(spend_alert_settings)
+      .where(eq(spend_alert_settings.scope_key, personalScopeKey(user.id)));
+    const [thresholdRule] = await db
+      .select({ id: spend_alert_rules.id })
+      .from(spend_alert_rules)
+      .where(
+        and(
+          eq(spend_alert_rules.settings_id, settingsRow.id),
+          eq(spend_alert_rules.kind, 'threshold')
+        )
+      );
+    await db.insert(spend_alert_rule_state).values({
+      rule_id: thresholdRule.id,
+      firing: true,
+      condition_started_at: '2026-01-02T03:04:05.000Z',
+      last_value_microdollars: 6_000_000,
+    });
+
+    const settings = await readSpendAlertSettings(db, scope);
+
+    expect(settings.enabled).toBe(true);
+    expect(settings.rules[0]).toMatchObject({
+      kind: 'threshold',
+      firing: true,
+      lastValueMicrodollars: 6_000_000,
+    });
+    expect(settings.rules[0].conditionStartedAt).not.toBeNull();
+    expect(settings.rules[1]).toMatchObject({
+      kind: 'anomaly',
+      firing: false,
+      conditionStartedAt: null,
+      lastValueMicrodollars: null,
+    });
+  });
+
+  it('reads settings, rules, and rule state in a single metadata query', async () => {
+    const user = await insertTestUser();
+    const scope = { type: 'personal', userId: user.id } as const;
+    await saveSpendAlertSettings(db, scope, {
+      enabled: true,
+      rules: [
+        ruleConfig({ kind: 'threshold', thresholdMicrodollars: 5_000_000, windowHours: 24 }),
+        ruleConfig({ kind: 'anomaly', multiplierBasisPoints: 300 }),
+      ],
+    });
+
+    const queryText = (query: unknown): string => {
+      if (typeof query === 'string') return query;
+      if (query !== null && typeof query === 'object' && 'text' in query) {
+        const text = (query as { text?: unknown }).text;
+        return typeof text === 'string' ? text : '';
+      }
+      return '';
+    };
+
+    const { Client, Pool } = await import('@kilocode/web-shared/lib/drizzle');
+    const clientQuerySpy = jest.spyOn(Client.prototype, 'query');
+    const poolQuerySpy = jest.spyOn(Pool.prototype, 'query');
+    let settings!: Awaited<ReturnType<typeof readSpendAlertSettings>>;
+    let metadataQueries: string[] = [];
+    try {
+      settings = await readSpendAlertSettings(db, scope);
+      const queries = [...clientQuerySpy.mock.calls, ...poolQuerySpy.mock.calls];
+      metadataQueries = queries
+        .map(call => queryText(call[0]))
+        .filter(text => /spend_alert_(?:settings|rules|rule_state)/.test(text));
+    } finally {
+      clientQuerySpy.mockRestore();
+      poolQuerySpy.mockRestore();
+    }
+
+    expect(metadataQueries).toHaveLength(1);
+    expect(metadataQueries[0]).toMatch(/spend_alert_rules/);
+    expect(metadataQueries[0]).toMatch(/spend_alert_rule_state/);
+    expect(settings.rules.map(rule => rule.kind)).toEqual(['threshold', 'anomaly']);
   });
 });
 

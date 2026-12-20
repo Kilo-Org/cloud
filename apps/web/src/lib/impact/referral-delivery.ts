@@ -80,10 +80,6 @@ export type ImpactAdvocateRewardRedemptionDispatchSummary = {
 
 export type AdverseReferralPaymentReason = 'chargeback' | 'refund' | 'fraud';
 
-function getDatabaseClient(database?: DatabaseClient): DatabaseClient {
-  return database ?? db;
-}
-
 function outboxBackoffDelayMs(attemptCount: number): number {
   const maxDelayMs = 60 * 60 * 1000;
   const initialDelayMs = 60 * 1000;
@@ -245,6 +241,59 @@ function isAlreadyRedeemedResponse(responseBody: string | null | undefined): boo
   return normalized.includes('already') && normalized.includes('redeem');
 }
 
+type ImpactAdvocateRewardRedemptionCandidate = {
+  id: string;
+  beneficiaryUserId: string;
+  rewardAmountUsd: number | null;
+  status: ImpactReferralRewardStatus;
+  product: ImpactReferralProduct;
+  rewardKind: ImpactReferralRewardKind;
+  email: string;
+};
+
+function buildImpactAdvocateRewardRedemptionValues(
+  reward: ImpactAdvocateRewardRedemptionCandidate
+): typeof impact_advocate_reward_redemptions.$inferInsert | null {
+  const isRedeemableKiloPassReward =
+    reward.product === ImpactReferralProduct.KiloPass &&
+    reward.rewardKind === ImpactReferralRewardKind.KiloPassBonus &&
+    isRedeemableReferralRewardStatus(reward.status) &&
+    reward.rewardAmountUsd !== null &&
+    reward.rewardAmountUsd > 0;
+
+  if (!isRedeemableKiloPassReward) {
+    return null;
+  }
+
+  const accountId = reward.email.trim();
+  if (!accountId) {
+    console.error('[impact-referrals] missing beneficiary email for Impact reward redemption', {
+      rewardId: reward.id,
+      beneficiaryUserId: reward.beneficiaryUserId,
+    });
+    return null;
+  }
+
+  return {
+    reward_id: reward.id,
+    dedupe_key: `impact-advocate-reward-redemption:${reward.id}`,
+    beneficiary_user_id: reward.beneficiaryUserId,
+    state: ImpactAdvocateRewardRedemptionState.Queued,
+    request_payload: {
+      programKey: ImpactAdvocateProgramKey.KiloPass,
+      lookup: {
+        accountId,
+        userId: accountId,
+        rewardTypeFilter: 'CREDIT',
+      },
+      redemption: {
+        amount: reward.rewardAmountUsd,
+        unit: IMPACT_ADVOCATE_KILO_PASS_REWARD_UNIT,
+      },
+    } satisfies Record<string, unknown>,
+  };
+}
+
 /**
  * Queue Impact Advocate reward redemption so Impact reporting matches local
  * allocation state. Redemption is reporting-only: it never gates local reward
@@ -273,46 +322,14 @@ export async function queueImpactAdvocateRewardRedemption(params: {
     return;
   }
 
-  const isRedeemableKiloPassReward =
-    reward.product === ImpactReferralProduct.KiloPass &&
-    reward.rewardKind === ImpactReferralRewardKind.KiloPassBonus &&
-    isRedeemableReferralRewardStatus(reward.status) &&
-    reward.rewardAmountUsd !== null &&
-    reward.rewardAmountUsd > 0;
-
-  if (!isRedeemableKiloPassReward) {
-    return;
-  }
-
-  const accountId = reward.email.trim();
-  if (!accountId) {
-    console.error('[impact-referrals] missing beneficiary email for Impact reward redemption', {
-      rewardId: params.rewardId,
-      beneficiaryUserId: reward.beneficiaryUserId,
-    });
+  const values = buildImpactAdvocateRewardRedemptionValues(reward);
+  if (!values) {
     return;
   }
 
   await params.database
     .insert(impact_advocate_reward_redemptions)
-    .values({
-      reward_id: reward.id,
-      dedupe_key: `impact-advocate-reward-redemption:${reward.id}`,
-      beneficiary_user_id: reward.beneficiaryUserId,
-      state: ImpactAdvocateRewardRedemptionState.Queued,
-      request_payload: {
-        programKey: ImpactAdvocateProgramKey.KiloPass,
-        lookup: {
-          accountId,
-          userId: accountId,
-          rewardTypeFilter: 'CREDIT',
-        },
-        redemption: {
-          amount: reward.rewardAmountUsd,
-          unit: IMPACT_ADVOCATE_KILO_PASS_REWARD_UNIT,
-        },
-      } satisfies Record<string, unknown>,
-    })
+    .values(values)
     .onConflictDoNothing({ target: [impact_advocate_reward_redemptions.reward_id] });
 }
 
@@ -568,9 +585,22 @@ async function dispatchImpactAdvocateRewardRedemptionById(
 }
 
 async function queueMissingImpactAdvocateRewardRedemptions(limit: number): Promise<void> {
+  if (limit <= 0) {
+    return;
+  }
+
   const rows = await db
-    .select({ id: impact_referral_rewards.id })
+    .select({
+      id: impact_referral_rewards.id,
+      beneficiaryUserId: impact_referral_rewards.beneficiary_user_id,
+      rewardAmountUsd: impact_referral_rewards.reward_amount_usd,
+      status: impact_referral_rewards.status,
+      product: impact_referral_rewards.product,
+      rewardKind: impact_referral_rewards.reward_kind,
+      email: kilocode_users.google_user_email,
+    })
     .from(impact_referral_rewards)
+    .innerJoin(kilocode_users, eq(kilocode_users.id, impact_referral_rewards.beneficiary_user_id))
     .where(
       and(
         eq(impact_referral_rewards.product, ImpactReferralProduct.KiloPass),
@@ -587,9 +617,17 @@ async function queueMissingImpactAdvocateRewardRedemptions(limit: number): Promi
     .orderBy(asc(impact_referral_rewards.earned_at), asc(impact_referral_rewards.created_at))
     .limit(limit);
 
-  for (const row of rows) {
-    await queueImpactAdvocateRewardRedemption({ rewardId: row.id, database: db });
+  const values = rows
+    .map(buildImpactAdvocateRewardRedemptionValues)
+    .filter((row): row is NonNullable<typeof row> => row !== null);
+  if (values.length === 0) {
+    return;
   }
+
+  await db
+    .insert(impact_advocate_reward_redemptions)
+    .values(values)
+    .onConflictDoNothing({ target: [impact_advocate_reward_redemptions.reward_id] });
 }
 
 export async function dispatchQueuedImpactAdvocateRewardRedemptions(params?: {
@@ -670,21 +708,17 @@ async function getImpactConversionReportById(
 }
 
 async function persistImpactConversionReportResult(params: {
-  reportId: string;
+  report: typeof impact_conversion_reports.$inferSelect;
   result: ImpactDispatchResult;
-  database?: DatabaseClient;
 }): Promise<void> {
-  const database = getDatabaseClient(params.database);
-  const existing = await getImpactConversionReportById(params.reportId, database);
-  if (!existing) return;
-
-  const attemptCount = existing.attempt_count + 1;
+  const { report } = params;
+  const attemptCount = report.attempt_count + 1;
   if (params.result.ok) {
     if ('skipped' in params.result) {
       logRewardBearingReferralConfigurationFailure({
-        conversionId: existing.conversion_id ?? undefined,
+        conversionId: report.conversion_id ?? undefined,
       });
-      await database
+      await db
         .update(impact_conversion_reports)
         .set({
           state: ImpactConversionReportState.Failed,
@@ -698,11 +732,11 @@ async function persistImpactConversionReportResult(params: {
             responseBody: params.result.responseBody ?? null,
           } satisfies Record<string, unknown>,
         })
-        .where(eq(impact_conversion_reports.id, params.reportId));
+        .where(eq(impact_conversion_reports.id, report.id));
       return;
     }
 
-    await database
+    await db
       .update(impact_conversion_reports)
       .set({
         state: ImpactConversionReportState.Delivered,
@@ -719,21 +753,21 @@ async function persistImpactConversionReportResult(params: {
             : {}),
         } satisfies Record<string, unknown>,
       })
-      .where(eq(impact_conversion_reports.id, params.reportId));
+      .where(eq(impact_conversion_reports.id, report.id));
     return;
   }
 
   const isTerminalFailure = params.result.failureKind === 'http_4xx';
   if (isTerminalFailure) {
     console.error('[impact-referrals] Impact conversion report failed permanently', {
-      reportId: params.reportId,
-      conversionId: existing.conversion_id,
+      reportId: report.id,
+      conversionId: report.conversion_id,
       statusCode: params.result.statusCode ?? null,
       failureKind: params.result.failureKind,
     });
   }
 
-  await database
+  await db
     .update(impact_conversion_reports)
     .set({
       state: isTerminalFailure
@@ -748,7 +782,7 @@ async function persistImpactConversionReportResult(params: {
         error: params.result.error ?? null,
       } satisfies Record<string, unknown>,
     })
-    .where(eq(impact_conversion_reports.id, params.reportId));
+    .where(eq(impact_conversion_reports.id, report.id));
 }
 
 export async function dispatchImpactConversionReportById(
@@ -782,7 +816,7 @@ export async function dispatchImpactConversionReportById(
   const payload = report.request_payload;
 
   const result = await sendImpactConversionPayload(payload);
-  await persistImpactConversionReportResult({ reportId: report.id, result });
+  await persistImpactConversionReportResult({ report, result });
   const outcome = result.ok
     ? 'delivered'
     : result.failureKind === 'http_4xx'

@@ -187,8 +187,7 @@ async function fixture(
         build: () => {
           throw new Error('unexpected build');
         },
-        use: () => {},
-        store: async () => {},
+        bind: async () => {},
         restore: async () => pin(containment),
       },
       sessions: {

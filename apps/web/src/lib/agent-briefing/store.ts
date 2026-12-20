@@ -84,21 +84,25 @@ export async function getBriefingPreferences(
   language = 'en',
   tenant?: BriefingTenantScope
 ): Promise<BriefingPreferences> {
-  const [row] = await db
-    .select()
-    .from(agent_briefing_preferences)
-    .where(eq(agent_briefing_preferences.kilo_user_id, userId));
-  const contexts = (await briefingContexts(userId)).filter(
+  const [[row], accessibleContexts, settings] = await Promise.all([
+    db
+      .select()
+      .from(agent_briefing_preferences)
+      .where(eq(agent_briefing_preferences.kilo_user_id, userId)),
+    briefingContexts(userId),
+    db
+      .select()
+      .from(agent_briefing_context_preferences)
+      .where(eq(agent_briefing_context_preferences.kilo_user_id, userId)),
+  ]);
+  const contexts = accessibleContexts.filter(
     context =>
       tenant === undefined ||
       (tenant.kind === 'personal'
         ? context.organizationId === null
         : context.organizationId === tenant.organizationId)
   );
-  const settings = await db
-    .select()
-    .from(agent_briefing_context_preferences)
-    .where(eq(agent_briefing_context_preferences.kilo_user_id, userId));
+  const settingsByContext = new Map(settings.map(setting => [setting.context_key, setting]));
   return {
     timezone: row?.timezone ?? timezone,
     nightStart: row?.night_start ?? DEFAULT_BRIEFING_SCHEDULE.nightStart,
@@ -108,7 +112,7 @@ export async function getBriefingPreferences(
     notificationsEnabled: row?.notifications_enabled ?? false,
     defaultModel: DEFAULT_BRIEFING_MODEL,
     contexts: contexts.map(context => {
-      const setting = settings.find(value => value.context_key === context.id);
+      const setting = settingsByContext.get(context.id);
       return {
         context,
         enabled: setting?.enabled ?? false,

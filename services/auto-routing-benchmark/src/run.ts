@@ -229,6 +229,7 @@ import {
   finishChunk,
   getChunk,
   getPaidCaseStartedAt,
+  getPaidCaseStartedAtStatement,
   getSchedulerOverrides,
   hasScheduledChunks,
   hasUnsettledChunks,
@@ -3908,19 +3909,21 @@ async function beginPaidCaseGeneration(
       })
     );
   }
+  const runResultIndex = claimStatements.length - 1;
+  claimStatements.push(getPaidCaseStartedAtStatement(env.BENCH_DB, execution));
   const results = await env.BENCH_DB.batch(claimStatements);
   const inserted = results[0]?.meta.changes ?? 0;
   const transitioned = results[1]?.meta.changes ?? 0;
-  const run =
-    (results[claimStatements.length - 1]?.results[0] as PaidCaseRunRow | undefined) ?? null;
+  const run = (results[runResultIndex]?.results[0] as PaidCaseRunRow | undefined) ?? null;
   if (inserted > 0 || transitioned > 0) {
     if (!run) throw new ChunkClaimLostError();
     // The claim batch writes the paid-call ledger row itself (CaseStore's
-    // `claimPaidCaseStatements`). The ledger row's start is the signal: ours means this
-    // invocation owns
-    // the generation; an earlier start means a previous attempt is still in flight and only
-    // its durable output may settle it.
-    const ledgeredStartedAt = await getPaidCaseStartedAt(env.BENCH_DB, execution);
+    // `claimPaidCaseStatements`), so the appended batched read observes its start in the
+    // same transaction. The ledger row's start is the signal: ours means this invocation
+    // owns the generation; an earlier start means a previous attempt is still in flight and
+    // only its durable output may settle it.
+    const ledgerRow = results[runResultIndex + 1]?.results[0] as { started_at: number } | undefined;
+    const ledgeredStartedAt = ledgerRow?.started_at ?? null;
     if (ledgeredStartedAt === null) throw new ChunkClaimLostError();
     if (ledgeredStartedAt !== input.now) {
       throw new AmbiguousBenchmarkExecutionError(ledgeredStartedAt, {

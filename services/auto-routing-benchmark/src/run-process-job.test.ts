@@ -726,14 +726,37 @@ beforeEach(async () => {
     const results = statements.map(statement => {
       const sql = statement.sql.trim();
       if (sql.startsWith(LEDGER_INSERT_SQL)) {
-        // The claim batch opened this slot's ledger row at the start it was handed.
-        if (claim && typeof claim.now === 'number') {
-          caseStartedAt.set(caseSlotKey({ ...claim.key, runId: claim.executor.runId }), claim.now);
+        // The claim batch opened this slot's ledger row at the start it was handed; the
+        // production insert is `ON CONFLICT DO NOTHING`, so an earlier opener's start stays.
+        const slotKey = claim
+          ? caseSlotKey({ ...claim.key, runId: claim.executor.runId })
+          : undefined;
+        if (claim && typeof claim.now === 'number' && slotKey && !caseStartedAt.has(slotKey)) {
+          caseStartedAt.set(slotKey, claim.now);
         }
         return {
           results: [],
           success: true,
           meta: { changes: 1 },
+        };
+      }
+      if (sql.startsWith('SELECT started_at FROM scheduler_executions')) {
+        const [runIdSelected, modelSelected, variantSelected, repSelected, caseIdSelected] =
+          statement.params;
+        const startedAt =
+          caseStartedAt.get(
+            caseSlotKey({
+              runId: String(runIdSelected),
+              model: String(modelSelected),
+              variant: String(variantSelected),
+              rep: Number(repSelected),
+              caseId: String(caseIdSelected),
+            })
+          ) ?? null;
+        return {
+          results: startedAt === null ? [] : [{ started_at: startedAt }],
+          success: true,
+          meta: { changes: 0 },
         };
       }
       if (sql.startsWith(LEDGER_RESTART_SQL)) {
@@ -3146,7 +3169,13 @@ describe('processJob — scheduler waits and paid-call safety', () => {
 
   it('waits on the ledgered execution when another opener won the paid-case insert', async () => {
     const openedAt = Date.now() - 1_000;
-    vi.mocked(getPaidCaseStartedAt).mockResolvedValueOnce(null).mockResolvedValueOnce(openedAt);
+    // The pre-claim read sees no row; another opener inserts its ledger start before this
+    // batch's `ON CONFLICT DO NOTHING` insert, so the batched read observes that earlier start.
+    vi.mocked(getPaidCaseStartedAt).mockResolvedValueOnce(null);
+    caseStartedAt.set(
+      caseSlotKey({ runId, model, variant: '', rep: 0, caseId: benchCase.id }),
+      openedAt
+    );
 
     await processJob(env, deciderMessage());
 
@@ -3154,6 +3183,27 @@ describe('processJob — scheduler waits and paid-call safety', () => {
     expect(deferChunk).not.toHaveBeenCalled();
     expect(recordLaneFailure).not.toHaveBeenCalled();
     expect(queueSend).toHaveBeenCalledWith(deciderMessage(), { delaySeconds: 30 });
+  });
+
+  it('reads the claimed ledger start from the claim batch instead of a second round trip', async () => {
+    mockClaim();
+
+    await processJob(env, deciderMessage());
+
+    expect(runDeciderCaseViaCli).toHaveBeenCalledTimes(1);
+    // The pre-claim read is the only separate lookup; the ownership proof is batched.
+    expect(getPaidCaseStartedAt).toHaveBeenCalledTimes(1);
+    const claimBatch = vi
+      .mocked(dbBatch)
+      .mock.calls.map(([statements]) => statements as FakeStatement[])
+      .find(statements =>
+        statements.some(statement => statement.sql.trim().startsWith(LEDGER_INSERT_SQL))
+      );
+    expect(
+      claimBatch?.some(statement =>
+        statement.sql.trim().startsWith('SELECT started_at FROM scheduler_executions')
+      )
+    ).toBe(true);
   });
 
   it.each([

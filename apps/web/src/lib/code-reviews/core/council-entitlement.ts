@@ -1,13 +1,18 @@
 import 'server-only';
 
 import { TRPCError } from '@trpc/server';
-import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
-import {
-  classifyBillingOrganization,
-  getBillingOrganization,
-} from '@kilocode/web-shared/lib/organizations/trial-middleware';
-import { isLocalCodeReviewDevelopmentEnabled } from '@kilocode/web-shared/lib/config.server';
+import { and, eq, isNull } from 'drizzle-orm';
+import { organizations } from '@kilocode/db/schema';
 import type { CodeReviewType } from '@kilocode/db/schema-types';
+import {
+  billingOrganization,
+  billingOrganizationEntitlementFields,
+  billingOrganizationJoin,
+  latestBillingOrganizationSeatPurchaseStatus,
+} from '@kilocode/db/organization-entitlement';
+import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
+import { classifyOrganizationEntitlement } from '@kilocode/web-shared/lib/organizations/trial-utils';
+import { isLocalCodeReviewDevelopmentEnabled } from '@kilocode/web-shared/lib/config.server';
 import type { Owner } from './schemas';
 
 /**
@@ -32,16 +37,34 @@ export function isCouncilEntitledPlan(plan: string | null | undefined): boolean 
  * reviews. Personal owners are never entitled.
  */
 export async function isCouncilEntitledForOrganization(
-  organizationId: string | null | undefined
+  organizationId: string | null | undefined,
+  fromDb: DrizzleConnection = db
 ): Promise<boolean> {
   if (!organizationId) return false;
-  const organization = await getOrganizationById(organizationId);
-  if (!organization) return false;
 
-  const billingOrganization = await getBillingOrganization(organization);
-  if (!billingOrganization || !isCouncilEntitledPlan(billingOrganization.plan)) return false;
+  const [row] = await fromDb
+    .select({
+      organization: billingOrganizationEntitlementFields(),
+      latestSeatPurchaseStatus: latestBillingOrganizationSeatPurchaseStatus(),
+    })
+    .from(organizations)
+    .innerJoin(billingOrganization, billingOrganizationJoin())
+    .where(
+      and(
+        eq(organizations.id, organizationId),
+        isNull(organizations.deleted_at),
+        eq(billingOrganization.plan, 'enterprise')
+      )
+    )
+    .limit(1);
 
-  return (await classifyBillingOrganization(billingOrganization)).hasEntitlement;
+  if (!row) return false;
+
+  return classifyOrganizationEntitlement({
+    organization: row.organization,
+    latestSeatPurchaseStatus: row.latestSeatPurchaseStatus,
+    now: new Date(),
+  }).hasEntitlement;
 }
 
 export async function isCouncilEntitledForOwner(owner: Owner): Promise<boolean> {

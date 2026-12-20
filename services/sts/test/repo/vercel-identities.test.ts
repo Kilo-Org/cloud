@@ -159,6 +159,43 @@ describe('validateVercelIdentities', () => {
     );
   });
 
+  it('flags both project identifiers drifting on a managed STS workload', () => {
+    const surface = fixtureSurface();
+    surface.stsPolicies['web.yaml'] = (surface.stsPolicies['web.yaml'] ?? '')
+      .replace(`projectId: ${APP_PROJECT_ID}`, `projectId: ${OTHER_PROJECT_ID}`)
+      .replace('projectName: kilocode-app', 'projectName: kilocode-other');
+    const violations = validateVercelIdentities(surface);
+    expect(violations).toContainEqual(
+      expect.objectContaining({
+        file: 'services/sts/policy/web.yaml',
+        subject: 'vercel:kilocode-app',
+        message: expect.stringContaining("projectName 'kilocode-other'"),
+      })
+    );
+    expect(violations).toContainEqual(
+      expect.objectContaining({
+        file: 'services/sts/policy/web.yaml',
+        subject: 'vercel:kilocode-app',
+        message: expect.stringContaining(`projectId '${OTHER_PROJECT_ID}'`),
+      })
+    );
+  });
+
+  it('flags a managed STS policy whose teamSlug drifts from kilocode', () => {
+    const surface = fixtureSurface();
+    surface.stsPolicies['web.yaml'] = (surface.stsPolicies['web.yaml'] ?? '').replace(
+      'teamSlug: kilocode',
+      'teamSlug: other-team'
+    );
+    expect(validateVercelIdentities(surface)).toContainEqual(
+      expect.objectContaining({
+        file: 'services/sts/policy/web.yaml',
+        subject: 'vercel:kilocode-app',
+        message: expect.stringContaining('other-team'),
+      })
+    );
+  });
+
   it('flags a kilocode teamSlug STS policy whose teamId drifts from canonical', () => {
     const surface = fixtureSurface();
     surface.stsPolicies['kilocode-landing.yaml'] = (

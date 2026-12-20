@@ -664,6 +664,11 @@ type CanonicalVercelTarget = {
   teamId?: string;
 };
 
+const CANONICAL_VERCEL_TEAM_SLUG = 'kilocode';
+
+/** STS workload names that differ from their canonical Vercel project name. */
+const VERCEL_WORKLOAD_PROJECT_NAME_ALIASES = new Map<string, string>([['web', 'kilocode-app']]);
+
 function vercelProjectVarSuffix(projectName: string): string {
   const suffix = projectName.startsWith('kilocode-')
     ? projectName.slice('kilocode-'.length)
@@ -672,6 +677,21 @@ function vercelProjectVarSuffix(projectName: string): string {
     .toUpperCase()
     .replace(/[^A-Z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '');
+}
+
+function canonicalTargetsForWorkload(
+  canonicalTargets: readonly CanonicalVercelTarget[],
+  workload: string
+): CanonicalVercelTarget[] {
+  const candidateNames = new Set<string>([
+    workload,
+    workload.startsWith('kilocode-') ? workload : `kilocode-${workload}`,
+  ]);
+  const alias = VERCEL_WORKLOAD_PROJECT_NAME_ALIASES.get(workload);
+  if (alias !== undefined) {
+    candidateNames.add(alias);
+  }
+  return canonicalTargets.filter(target => candidateNames.has(target.projectName));
 }
 
 export type VercelIdentityGuardOptions = {
@@ -767,18 +787,41 @@ export function runVercelIdentityGuard(
 
   for (const target of manifest.targets.values()) {
     if (target.definition.kind !== 'github-repo') continue;
+    let githubVarSourceFile = targetSource;
+    for (const variable of target.production.values()) {
+      githubVarSourceFile = variable.sourceFile;
+      break;
+    }
     const orgVar = target.production.get('VERCEL_ORG_ID');
-    if (orgVar !== undefined && canonicalTeamId !== undefined && orgVar.value !== canonicalTeamId) {
-      push(
-        target.id,
-        'VERCEL_ORG_ID',
-        orgVar.sourceFile,
-        `GitHub variable 'VERCEL_ORG_ID' is '${orgVar.value}', but Vercel targets declare teamId '${canonicalTeamId}'`
-      );
+    if (canonicalTeamId !== undefined) {
+      if (orgVar === undefined) {
+        push(
+          target.id,
+          'VERCEL_ORG_ID',
+          githubVarSourceFile,
+          `GitHub variable 'VERCEL_ORG_ID' is missing, but Vercel targets declare teamId '${canonicalTeamId}'`
+        );
+      } else if (orgVar.value !== canonicalTeamId) {
+        push(
+          target.id,
+          'VERCEL_ORG_ID',
+          orgVar.sourceFile,
+          `GitHub variable 'VERCEL_ORG_ID' is '${orgVar.value}', but Vercel targets declare teamId '${canonicalTeamId}'`
+        );
+      }
     }
     for (const [varKey, vercelTarget] of expectedProjectVars) {
       const projectVar = target.production.get(varKey);
-      if (projectVar === undefined || projectVar.value === vercelTarget.projectId) continue;
+      if (projectVar === undefined) {
+        push(
+          target.id,
+          varKey,
+          githubVarSourceFile,
+          `GitHub variable '${varKey}' is missing, but Vercel target '${vercelTarget.targetId}' declares projectId '${vercelTarget.projectId}'`
+        );
+        continue;
+      }
+      if (projectVar.value === vercelTarget.projectId) continue;
       push(
         target.id,
         varKey,
@@ -789,11 +832,23 @@ export function runVercelIdentityGuard(
   }
 
   for (const identity of options.stsVercelIdentities ?? []) {
-    const matchingTargets = canonicalTargets.filter(
-      target =>
-        target.projectName === identity.projectName || target.projectId === identity.projectId
-    );
+    const workloadTargets = canonicalTargetsForWorkload(canonicalTargets, identity.workload);
+    const matchingTargets =
+      workloadTargets.length > 0
+        ? workloadTargets
+        : canonicalTargets.filter(
+            target =>
+              target.projectName === identity.projectName || target.projectId === identity.projectId
+          );
     for (const target of matchingTargets) {
+      if (identity.teamSlug !== CANONICAL_VERCEL_TEAM_SLUG) {
+        push(
+          target.targetId,
+          'teamSlug',
+          identity.sourceFile,
+          `STS policy '${identity.workload}' declares teamSlug '${identity.teamSlug}', expected '${CANONICAL_VERCEL_TEAM_SLUG}'`
+        );
+      }
       if (identity.projectName !== target.projectName) {
         push(
           target.targetId,
@@ -811,7 +866,8 @@ export function runVercelIdentityGuard(
         );
       }
       const expectedTeamId =
-        target.teamId ?? (identity.teamSlug === 'kilocode' ? canonicalTeamId : undefined);
+        target.teamId ??
+        (identity.teamSlug === CANONICAL_VERCEL_TEAM_SLUG ? canonicalTeamId : undefined);
       if (expectedTeamId !== undefined && identity.teamId !== expectedTeamId) {
         push(
           target.targetId,
@@ -821,18 +877,27 @@ export function runVercelIdentityGuard(
         );
       }
     }
-    if (
-      matchingTargets.length === 0 &&
-      identity.teamSlug === 'kilocode' &&
-      canonicalTeamId !== undefined &&
-      identity.teamId !== canonicalTeamId
-    ) {
-      push(
-        `sts:${identity.workload}`,
-        'teamId',
-        identity.sourceFile,
-        `STS policy '${identity.workload}' declares teamId '${identity.teamId}', expected '${canonicalTeamId}'`
-      );
+    if (matchingTargets.length === 0) {
+      if (identity.teamSlug !== CANONICAL_VERCEL_TEAM_SLUG) {
+        push(
+          `sts:${identity.workload}`,
+          'teamSlug',
+          identity.sourceFile,
+          `STS policy '${identity.workload}' declares teamSlug '${identity.teamSlug}', expected '${CANONICAL_VERCEL_TEAM_SLUG}'`
+        );
+      }
+      if (
+        identity.teamSlug === CANONICAL_VERCEL_TEAM_SLUG &&
+        canonicalTeamId !== undefined &&
+        identity.teamId !== canonicalTeamId
+      ) {
+        push(
+          `sts:${identity.workload}`,
+          'teamId',
+          identity.sourceFile,
+          `STS policy '${identity.workload}' declares teamId '${identity.teamId}', expected '${canonicalTeamId}'`
+        );
+      }
     }
   }
 

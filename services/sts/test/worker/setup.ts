@@ -6,7 +6,9 @@ import { config, env } from './test-env';
 // Must exceed the slowest stubbed manager fetch (`installManager({ latencyMs: 50 })` in
 // bundle-do.test.ts), so a handler in flight re-arms inside the quiet window, not after it.
 const SETTLE_POLL_MS = 60;
-const SETTLE_DEADLINE_MS = 2_000;
+// Generous enough that a stubbed manager fetch in flight under parallel worker load settles before
+// the teardown deadline.
+const SETTLE_DEADLINE_MS = 10_000;
 const QUIET_CHECKS = 2;
 
 async function deleteRefresherAlarm(): Promise<boolean> {

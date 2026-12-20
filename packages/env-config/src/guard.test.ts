@@ -586,6 +586,37 @@ secrets: []
   });
 
   it.each([
+    [
+      'VERCEL_ORG_ID',
+      `  VERCEL_ORG_ID:
+    description: Vercel team ID.
+    production: team_canonical1
+    targets: [github:repo]
+`,
+    ],
+    [
+      'VERCEL_PROJECT_ID_APP',
+      `  VERCEL_PROJECT_ID_APP:
+    description: Vercel project ID for kilocode-app.
+    production: prj_app0001
+    targets: [github:repo]
+`,
+    ],
+  ])('flags missing GitHub variable %s', (key, block) => {
+    const dir = writeVercelRepo({ github: githubYaml.replace(block, '') });
+    const result = validate(dir);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.violations).toContainEqual(
+      expect.objectContaining({
+        kind: 'vercel_identity_mismatch',
+        key,
+        sourceFile: 'github.yaml',
+      })
+    );
+  });
+
+  it.each([
     ['projectId', 'projectId: prj_app0001', 'projectId: prj_drifted1'],
     ['projectName', 'projectName: kilocode-app', 'projectName: kilocode-other'],
     ['teamId', 'teamId: team_canonical1', 'teamId: team_drifted1'],
@@ -600,6 +631,47 @@ secrets: []
       expect.objectContaining({
         kind: 'vercel_identity_mismatch',
         key: field,
+        sourceFile: 'web.yaml',
+      })
+    );
+  });
+
+  it('flags an STS policy whose projectName and projectId both drift for a managed workload', () => {
+    const dir = writeVercelRepo({
+      stsPolicy: stsPolicyYaml
+        .replace('projectId: prj_app0001', 'projectId: prj_drifted1')
+        .replace('projectName: kilocode-app', 'projectName: kilocode-other'),
+    });
+    const result = validate(dir);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.violations).toContainEqual(
+      expect.objectContaining({
+        kind: 'vercel_identity_mismatch',
+        key: 'projectName',
+        sourceFile: 'web.yaml',
+      })
+    );
+    expect(result.violations).toContainEqual(
+      expect.objectContaining({
+        kind: 'vercel_identity_mismatch',
+        key: 'projectId',
+        sourceFile: 'web.yaml',
+      })
+    );
+  });
+
+  it('flags an STS policy whose teamSlug drifts from kilocode', () => {
+    const dir = writeVercelRepo({
+      stsPolicy: stsPolicyYaml.replace('teamSlug: kilocode', 'teamSlug: other-team'),
+    });
+    const result = validate(dir);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.violations).toContainEqual(
+      expect.objectContaining({
+        kind: 'vercel_identity_mismatch',
+        key: 'teamSlug',
         sourceFile: 'web.yaml',
       })
     );

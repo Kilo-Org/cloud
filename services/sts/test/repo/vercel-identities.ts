@@ -35,6 +35,11 @@ type CanonicalTarget = {
   teamId?: string;
 };
 
+const CANONICAL_VERCEL_TEAM_SLUG = 'kilocode';
+
+/** STS workload names that differ from their canonical Vercel project name. */
+const VERCEL_WORKLOAD_PROJECT_NAME_ALIASES = new Map<string, string>([['web', 'kilocode-app']]);
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -47,6 +52,21 @@ function vercelProjectVarSuffix(projectName: string): string {
     .toUpperCase()
     .replace(/[^A-Z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '');
+}
+
+function canonicalTargetsForWorkload(
+  canonicalTargets: readonly CanonicalTarget[],
+  workload: string
+): CanonicalTarget[] {
+  const candidateNames = new Set<string>([
+    workload,
+    workload.startsWith('kilocode-') ? workload : `kilocode-${workload}`,
+  ]);
+  const alias = VERCEL_WORKLOAD_PROJECT_NAME_ALIASES.get(workload);
+  if (alias !== undefined) {
+    candidateNames.add(alias);
+  }
+  return canonicalTargets.filter(target => candidateNames.has(target.projectName));
 }
 
 function policyFilePath(file: string): string {
@@ -254,10 +274,21 @@ export function validateVercelIdentities(
       );
       continue;
     }
-    const matchingTargets = canonicalTargets.filter(
-      target => target.projectName === projectName || target.projectId === projectId
-    );
+    const workloadTargets = canonicalTargetsForWorkload(canonicalTargets, workload);
+    const matchingTargets =
+      workloadTargets.length > 0
+        ? workloadTargets
+        : canonicalTargets.filter(
+            target => target.projectName === projectName || target.projectId === projectId
+          );
     for (const target of matchingTargets) {
+      if (teamSlug !== CANONICAL_VERCEL_TEAM_SLUG) {
+        report(
+          policyFilePath(file),
+          target.targetId,
+          `STS policy '${workload}' teamSlug '${teamSlug}' does not match canonical '${CANONICAL_VERCEL_TEAM_SLUG}'`
+        );
+      }
       if (projectName !== target.projectName) {
         report(
           policyFilePath(file),
@@ -273,7 +304,7 @@ export function validateVercelIdentities(
         );
       }
       const expectedTeamId =
-        target.teamId ?? (teamSlug === 'kilocode' ? canonicalTeamId : undefined);
+        target.teamId ?? (teamSlug === CANONICAL_VERCEL_TEAM_SLUG ? canonicalTeamId : undefined);
       if (expectedTeamId !== undefined && teamId !== expectedTeamId) {
         report(
           policyFilePath(file),
@@ -282,17 +313,25 @@ export function validateVercelIdentities(
         );
       }
     }
-    if (
-      matchingTargets.length === 0 &&
-      teamSlug === 'kilocode' &&
-      canonicalTeamId !== undefined &&
-      teamId !== canonicalTeamId
-    ) {
-      report(
-        policyFilePath(file),
-        workload,
-        `STS policy '${workload}' teamId '${teamId}' does not match canonical '${canonicalTeamId}'`
-      );
+    if (matchingTargets.length === 0) {
+      if (teamSlug !== CANONICAL_VERCEL_TEAM_SLUG) {
+        report(
+          policyFilePath(file),
+          workload,
+          `STS policy '${workload}' teamSlug '${teamSlug}' does not match canonical '${CANONICAL_VERCEL_TEAM_SLUG}'`
+        );
+      }
+      if (
+        teamSlug === CANONICAL_VERCEL_TEAM_SLUG &&
+        canonicalTeamId !== undefined &&
+        teamId !== canonicalTeamId
+      ) {
+        report(
+          policyFilePath(file),
+          workload,
+          `STS policy '${workload}' teamId '${teamId}' does not match canonical '${canonicalTeamId}'`
+        );
+      }
     }
   }
 

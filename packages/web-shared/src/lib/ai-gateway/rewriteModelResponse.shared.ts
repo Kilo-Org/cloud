@@ -188,10 +188,50 @@ export function rewriteResponseMetadata(value: ResponseMetadata, context: Respon
 }
 
 type ResponseReadError = {
-  errorType: 'timeout' | 'upstream_disconnect';
+  errorType: 'timeout' | 'upstream_disconnect' | 'response_too_large';
   /** Already carries the request id suffix when one is available. */
   message: string;
 };
+
+/** Upper bound on a non-streamed upstream response body, in bytes. */
+export const MAX_RESPONSE_BODY_BYTES = 16 * 1024 * 1024;
+/** Upper bound on a decoded upstream chunk processed per SSE slice, in bytes. */
+export const SSE_DECODE_CHUNK_BYTES = 16 * 1024;
+/** Upper bound on a single SSE line and on one unfinished SSE event, in bytes. */
+export const MAX_SSE_EVENT_BYTES = 1024 * 1024;
+/** Upper bound on raw upstream text kept for request-log capture, in bytes. */
+export const MAX_SSE_CAPTURE_BYTES = 1024 * 1024;
+
+function responseTooLargeError(limit: number): Error {
+  return new Error(`The upstream response body exceeded the gateway's ${limit}-byte limit.`);
+}
+
+function responseTooLargeResponse(error: Error, headers: Headers): NextResponse {
+  return NextResponse.json(
+    {
+      error: error.message,
+      error_type: 'response_too_large',
+      message: error.message,
+    },
+    { status: 502, headers }
+  );
+}
+
+function uncompressedContentLength(response: Response): number | null {
+  const encoding = response.headers.get('content-encoding');
+  if (encoding && encoding.trim().toLowerCase() !== 'identity') return null;
+  const length = response.headers.get('content-length');
+  if (!length) return null;
+  const parsed = Number(length);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function utf8ByteLength(code: number): number {
+  if (code < 0x80) return 1;
+  if (code < 0x800) return 2;
+  if (code >= 0xd800 && code <= 0xdfff) return 2;
+  return 3;
+}
 
 function getResponseReadError(
   error: unknown,
@@ -250,7 +290,45 @@ export async function readResponseText(
   reasoningEffort: string | null
 ): Promise<{ text: string } | { error: unknown; errorResponse: NextResponse }> {
   try {
-    return { text: await response.text() };
+    const contentLength = uncompressedContentLength(response);
+    if (contentLength !== null && contentLength > MAX_RESPONSE_BODY_BYTES) {
+      const error = responseTooLargeError(MAX_RESPONSE_BODY_BYTES);
+      try {
+        await response.body?.cancel();
+      } catch {
+        // The body is being discarded anyway.
+      }
+      capture?.setReadError(error);
+      return { error, errorResponse: responseTooLargeResponse(error, headers) };
+    }
+
+    const reader = response.body?.getReader();
+    if (!reader) return { text: '' };
+    const decoder = new TextDecoder();
+    let bytes = 0;
+    let text = '';
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes += value.byteLength;
+        if (bytes > MAX_RESPONSE_BODY_BYTES) {
+          const error = responseTooLargeError(MAX_RESPONSE_BODY_BYTES);
+          try {
+            await reader.cancel();
+          } catch {
+            // The body is being discarded anyway.
+          }
+          capture?.setReadError(error);
+          return { error, errorResponse: responseTooLargeResponse(error, headers) };
+        }
+        text += decoder.decode(value, { stream: true });
+      }
+      text += decoder.decode();
+      return { text };
+    } finally {
+      reader.releaseLock();
+    }
   } catch (error) {
     const errorResponse = responseReadErrorResponse(
       error,
@@ -264,6 +342,7 @@ export async function readResponseText(
       capture?.setReadError(error);
       throw error;
     }
+    capture?.setReadError(error);
     return { error, errorResponse };
   }
 }
@@ -339,7 +418,6 @@ export async function rewriteJsonResponse<Body extends object>({
     reasoningEffort
   );
   if ('errorResponse' in textResult) {
-    capture?.setReadError(textResult.error);
     return textResult.errorResponse;
   }
   const { text } = textResult;
@@ -402,6 +480,13 @@ export function startFirstByteKeepAlive(
   if (options.enabled !== true || !options.response.ok) return null;
   const stop = () => clearInterval(timer);
   const send = () => {
+    const desiredSize = controller.desiredSize;
+    if (desiredSize === null) {
+      // The client stream is errored.
+      stop();
+      return;
+    }
+    if (desiredSize <= 0) return;
     try {
       controller.enqueue(KEEP_ALIVE_COMMENT);
     } catch {
@@ -471,35 +556,220 @@ export function rewriteSseStream({
 }): NextResponse {
   // Capture raw upstream chunks during the rewrite, including on client cancellation.
   const capturedChunks: string[] | null = capture ? [] : null;
+  let capturedChars = 0;
+  const appendCapture = (chunk: string) => {
+    if (!capturedChunks || chunk.length === 0 || capturedChars >= MAX_SSE_CAPTURE_BYTES) return;
+    const remaining = MAX_SSE_CAPTURE_BYTES - capturedChars;
+    const piece = chunk.length <= remaining ? chunk : chunk.slice(0, remaining);
+    capturedChunks.push(piece);
+    capturedChars += piece.length;
+  };
+  let readErrorSettled = false;
   const settleReadError = (error: unknown) => {
+    if (readErrorSettled) return;
+    readErrorSettled = true;
     capture?.setReadError(error, capturedChunks?.length ? capturedChunks.join('') : undefined);
   };
   let keepAlive: FirstByteKeepAlive | null = null;
   let progressInterval: ReturnType<typeof setInterval> | undefined;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  let outputController: ReadableStreamDefaultController<string> | null = null;
+  let writer: SseEventWriter | null = null;
+  let parser: ReturnType<typeof createParser> | null = null;
+  let terminalEvent: string | undefined;
+  let generationId: string | undefined;
+  let eventCount = 0;
+  let finished = false;
+  let cancelled = false;
+  let pendingChunk: Uint8Array | null = null;
+  let pendingOffset = 0;
+  const decoder = new TextDecoder();
+  let afterCR = false;
+  let lineBytes = 0;
+  let frameBytes = 0;
+  let lineIsComment = false;
+
+  const stopTimers = () => {
+    keepAlive?.stop();
+    if (progressInterval !== undefined) {
+      clearInterval(progressInterval);
+      progressInterval = undefined;
+    }
+  };
+
+  const releaseReader = () => {
+    const current = reader;
+    reader = null;
+    if (!current) return;
+    try {
+      current.releaseLock();
+    } catch {
+      // The reader was already released.
+    }
+  };
+
+  const endLine = () => {
+    if (lineBytes === 0) frameBytes = 0;
+    lineBytes = 0;
+    lineIsComment = false;
+  };
+
+  /** Returns false when a line or event frame exceeds MAX_SSE_EVENT_BYTES. */
+  const feedText = (text: string): boolean => {
+    const currentParser = parser;
+    if (!currentParser) return true;
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i);
+      if (code === 10) {
+        if (afterCR) {
+          afterCR = false;
+          continue;
+        }
+        endLine();
+        continue;
+      }
+      if (afterCR) afterCR = false;
+      if (code === 13) {
+        endLine();
+        afterCR = true;
+        continue;
+      }
+      if (lineBytes === 0 && code === 58) lineIsComment = true;
+      const bytes = utf8ByteLength(code);
+      lineBytes += bytes;
+      if (!lineIsComment) frameBytes += bytes;
+      if (lineBytes > MAX_SSE_EVENT_BYTES || frameBytes > MAX_SSE_EVENT_BYTES) {
+        if (i > 0) currentParser.feed(text.slice(0, i));
+        return false;
+      }
+    }
+    currentParser.feed(text);
+    return true;
+  };
+
+  const finishSuccess = async (reachedEof: boolean) => {
+    if (finished) return;
+    finished = true;
+    if (terminalEvent === '[DONE]') outputController?.enqueue('data: [DONE]\n\n');
+    const cancellation = reachedEof ? undefined : reader?.cancel();
+    // Close the client stream before awaiting cancellation of a potentially teed body.
+    outputController?.close();
+    // The client stream is done, so stop its timers before the upstream cancellation settles.
+    stopTimers();
+    if (capturedChunks) {
+      appendCapture(decoder.decode());
+      capture?.setBody(capturedChunks.join(''));
+    }
+    if (cancellation) {
+      try {
+        await cancellation;
+      } catch (error) {
+        errorExceptInTest(
+          '[rewriteModelResponse] failed to cancel terminal upstream stream',
+          error
+        );
+      }
+    }
+    releaseReader();
+  };
+
+  const finishTooLarge = async () => {
+    if (finished) return;
+    finished = true;
+    const error = new Error(
+      `The upstream response event exceeded the gateway's ${MAX_SSE_EVENT_BYTES}-byte limit.`
+    );
+    const responseReadError: ResponseReadError = {
+      errorType: 'response_too_large',
+      message: withRequestId(error.message, vercelRequestId),
+    };
+    const cancellation = reader?.cancel();
+    streamObserver?.onReadError();
+    settleReadError(error);
+    errorExceptInTest('[rewriteModelResponse] emitting stream error event', {
+      ...responseReadError,
+      vercelRequestId: vercelRequestId ?? '<none>',
+    });
+    try {
+      writer?.send(makeReadError(responseReadError, generationId), readErrorEventName);
+    } catch (sendError) {
+      outputController?.error(sendError);
+      stopTimers();
+      if (cancellation) {
+        try {
+          await cancellation;
+        } catch (cancelError) {
+          errorExceptInTest(
+            '[rewriteModelResponse] failed to cancel oversized upstream stream',
+            cancelError
+          );
+        }
+      }
+      releaseReader();
+      return;
+    }
+    outputController?.close();
+    stopTimers();
+    if (cancellation) {
+      try {
+        await cancellation;
+      } catch (cancelError) {
+        errorExceptInTest(
+          '[rewriteModelResponse] failed to cancel oversized upstream stream',
+          cancelError
+        );
+      }
+    }
+    releaseReader();
+  };
+
+  const handlePullError = async (error: unknown) => {
+    if (cancelled || finished) return;
+    streamObserver?.onReadError();
+    const responseReadError = getResponseReadError(error, vercelRequestId, reasoningEffort);
+    if (!responseReadError) {
+      settleReadError(error);
+      stopTimers();
+      releaseReader();
+      throw error;
+    }
+
+    finished = true;
+    errorExceptInTest('[rewriteModelResponse] emitting stream error event', {
+      ...responseReadError,
+      vercelRequestId: vercelRequestId ?? '<none>',
+    });
+    settleReadError(error);
+    writer?.send(makeReadError(responseReadError, generationId), readErrorEventName);
+    outputController?.close();
+    stopTimers();
+    releaseReader();
+  };
+
   const stream = new ReadableStream<string>({
-    async start(streamController) {
+    start(streamController) {
       invokeCaptureHook(() => capture?.onSseStreamStart?.());
-      const reader = response.body?.getReader();
-      if (!reader) {
+      const bodyReader = response.body?.getReader();
+      if (!bodyReader) {
+        finished = true;
         streamController.close();
         capture?.setBody('');
         return;
       }
+      reader = bodyReader;
       keepAlive = startFirstByteKeepAlive(streamController, {
         enabled: keepAliveUntilFirstByte,
         response,
       });
-      const controller = keepAlive?.output ?? streamController;
-      let terminalEvent: string | undefined;
-      let generationId: string | undefined;
-      let eventCount = 0;
+      const output = keepAlive?.output ?? streamController;
+      outputController = output;
       progressInterval = setInterval(() => {
         logExceptInTest('[rewriteModelResponse] stream progress', { eventCount });
       }, STREAM_PROGRESS_LOG_INTERVAL_MS);
-      const writer: SseEventWriter = {
+      const streamWriter: SseEventWriter = {
         send(data, eventName) {
           const eventLine = eventName ? `event: ${eventName}\n` : '';
-          controller.enqueue(`${eventLine}data: ${JSON.stringify(data)}\n\n`);
+          output.enqueue(`${eventLine}data: ${JSON.stringify(data)}\n\n`);
         },
         captureGenerationId(id) {
           if (generationId !== undefined || !id) return;
@@ -508,7 +778,8 @@ export function rewriteSseStream({
           logExceptInTest('[rewriteModelResponse] received generation ID', { kind, generationId });
         },
       };
-      const parser = createParser({
+      writer = streamWriter;
+      parser = createParser({
         onEvent(event) {
           if (terminalEvent !== undefined) return;
           eventCount += 1;
@@ -535,7 +806,7 @@ export function rewriteSseStream({
                 // Never let logging failures interrupt the client stream.
               }
             }
-            terminalEvent = onEvent(event, writer, json);
+            terminalEvent = onEvent(event, streamWriter, json);
           }
           if (terminalEvent !== undefined) {
             logExceptInTest('[rewriteModelResponse] received terminal stream event', {
@@ -547,75 +818,73 @@ export function rewriteSseStream({
           }
         },
         onComment() {
-          if (terminalEvent === undefined) controller.enqueue(KEEP_ALIVE_COMMENT);
+          if (terminalEvent === undefined && (output.desiredSize ?? 0) > 0) {
+            output.enqueue(KEEP_ALIVE_COMMENT);
+          }
         },
       });
-      const decoder = new TextDecoder();
-
+    },
+    async pull(streamController) {
+      if (finished || cancelled || !reader || !parser || !outputController) return;
+      if ((streamController.desiredSize ?? 0) <= 0) return;
+      const currentReader = reader;
+      const currentParser = parser;
       try {
-        let reachedEof = false;
-        while (terminalEvent === undefined) {
-          const { done, value } = await reader.read();
-          if (done) {
-            reachedEof = true;
-            parser.reset({ consume: true });
-            break;
+        while (!finished && !cancelled && (streamController.desiredSize ?? 0) > 0) {
+          let chunk = pendingChunk;
+          if (!chunk || pendingOffset >= chunk.length) {
+            const { done, value } = await currentReader.read();
+            if (cancelled || finished) return;
+            if (done) {
+              currentParser.reset({ consume: true });
+              await finishSuccess(true);
+              return;
+            }
+            chunk = value;
+            pendingChunk = value;
+            pendingOffset = 0;
           }
-          const chunk = decoder.decode(value, { stream: true });
-          capturedChunks?.push(chunk);
-          parser.feed(chunk);
-        }
-        if (terminalEvent === '[DONE]') controller.enqueue('data: [DONE]\n\n');
-        const cancellation = reachedEof ? undefined : reader.cancel();
-        // Close the client stream before awaiting cancellation of a potentially teed body.
-        controller.close();
-        // The client stream is done, so stop its timers before the upstream cancellation settles.
-        keepAlive?.stop();
-        if (progressInterval !== undefined) {
-          clearInterval(progressInterval);
-          progressInterval = undefined;
-        }
-        if (capturedChunks) {
-          capturedChunks.push(decoder.decode());
-          capture?.setBody(capturedChunks.join(''));
-        }
-        if (cancellation) {
-          try {
-            await cancellation;
-          } catch (error) {
-            errorExceptInTest(
-              '[rewriteModelResponse] failed to cancel terminal upstream stream',
-              error
-            );
+          const end = Math.min(pendingOffset + SSE_DECODE_CHUNK_BYTES, chunk.length);
+          const slice = chunk.subarray(pendingOffset, end);
+          pendingOffset = end;
+          if (pendingOffset >= chunk.length) {
+            pendingChunk = null;
+            pendingOffset = 0;
+          }
+          const text = decoder.decode(slice, { stream: true });
+          appendCapture(text);
+          if (text.length > 0 && !feedText(text)) {
+            await finishTooLarge();
+            return;
+          }
+          if (terminalEvent !== undefined) {
+            await finishSuccess(false);
+            return;
           }
         }
       } catch (error) {
-        streamObserver?.onReadError();
-        const responseReadError = getResponseReadError(error, vercelRequestId, reasoningEffort);
-        if (!responseReadError) {
-          settleReadError(error);
-          throw error;
-        }
-
-        errorExceptInTest('[rewriteModelResponse] emitting stream error event', {
-          ...responseReadError,
-          vercelRequestId: vercelRequestId ?? '<none>',
-        });
-        settleReadError(error);
-        writer.send(makeReadError(responseReadError, generationId), readErrorEventName);
-        controller.close();
-      } finally {
-        keepAlive?.stop();
-        if (progressInterval !== undefined) clearInterval(progressInterval);
-        reader.releaseLock();
+        await handlePullError(error);
       }
     },
-    cancel() {
-      clearInterval(progressInterval);
+    async cancel() {
+      cancelled = true;
+      finished = true;
       streamObserver?.onCancel();
-      keepAlive?.stop();
-      if (progressInterval !== undefined) clearInterval(progressInterval);
+      stopTimers();
       settleReadError(new Error('response stream was cancelled'));
+      const current = reader;
+      reader = null;
+      if (!current) return;
+      try {
+        await current.cancel();
+      } catch (error) {
+        errorExceptInTest('[rewriteModelResponse] failed to cancel upstream stream', error);
+      }
+      try {
+        current.releaseLock();
+      } catch {
+        // The reader was already released.
+      }
     },
   });
 

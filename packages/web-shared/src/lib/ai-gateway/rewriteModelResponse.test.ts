@@ -3938,16 +3938,16 @@ describe('api_request_log_2 storage', () => {
     expect(storedBlob(await selectLoggedRow())).toMatchObject({ error: null });
   });
 
-  test('ignores SSE tool-call events that arrive after cancellation settled the capture', async () => {
+  test('stops upstream SSE events after cancellation settled the capture', async () => {
     const encoder = new TextEncoder();
-    let upstreamController!: ReadableStreamDefaultController<Uint8Array>;
     const initialChunk = 'data: {"id":"gen-1","choices":[]}\n\n';
+    const cancel = jest.fn();
     const upstream = new Response(
       new ReadableStream<Uint8Array>({
         start(controller) {
-          upstreamController = controller;
           controller.enqueue(encoder.encode(initialChunk));
         },
+        cancel,
       }),
       { headers: { 'content-type': 'text/event-stream' } }
     );
@@ -3987,31 +3987,7 @@ describe('api_request_log_2 storage', () => {
     const reader = result.body!.getReader();
     await reader.read();
     await reader.cancel();
-    upstreamController.enqueue(
-      encoder.encode(
-        `data: ${JSON.stringify({
-          choices: [
-            {
-              index: 0,
-              delta: {
-                tool_calls: [
-                  {
-                    index: 0,
-                    id: 'call-1',
-                    function: { name: 'get_weather', arguments: '{"city":' },
-                  },
-                  {
-                    index: 1,
-                    id: 'call-2',
-                    function: { name: 'unknown_tool', arguments: '{}' },
-                  },
-                ],
-              },
-            },
-          ],
-        })}\n\n`
-      )
-    );
+    expect(cancel).toHaveBeenCalledTimes(1);
     await new Promise(resolve => setTimeout(resolve, 0));
     await runScheduledLogInsert();
 
@@ -4196,7 +4172,8 @@ describe('request log capture', () => {
 
   test('records a read error when the response stream is cancelled', async () => {
     const capture = makeCapture();
-    const upstream = new Response(new ReadableStream<Uint8Array>({ start() {} }), {
+    const cancel = jest.fn();
+    const upstream = new Response(new ReadableStream<Uint8Array>({ start() {}, cancel }), {
       headers: { 'content-type': 'text/event-stream' },
     });
 
@@ -4212,6 +4189,7 @@ describe('request log capture', () => {
     const reader = result.body?.getReader();
     await reader?.cancel();
 
+    expect(cancel).toHaveBeenCalledTimes(1);
     expect(capture.setReadError).toHaveBeenCalledWith(expect.any(Error), undefined);
     expect(capture.setBody).not.toHaveBeenCalled();
   });
@@ -4222,7 +4200,7 @@ describe('request log capture', () => {
       const capture = makeCapture();
       const streamObserver = makeStreamObserver();
       const receivedChunks = 'data: {"id":"gen-1","choices":[]}\n\n';
-      const { response: upstream } = hangingSseResponse(receivedChunks);
+      const { response: upstream, cancel } = hangingSseResponse(receivedChunks);
 
       const result = await rewrite({
         responseIds: ignoredResponseIds,
@@ -4237,10 +4215,12 @@ describe('request log capture', () => {
       await reader?.read();
       await reader?.cancel();
 
+      expect(cancel).toHaveBeenCalledTimes(1);
       expect(capture.setReadError).toHaveBeenCalledTimes(1);
       expect(capture.setReadError).toHaveBeenCalledWith(expect.any(Error), receivedChunks);
       expect(capture.setBody).not.toHaveBeenCalled();
       expect(streamObserver.onCancel).toHaveBeenCalled();
+      expect(streamObserver.onReadError).not.toHaveBeenCalled();
     }
   );
 });
@@ -4453,16 +4433,31 @@ describe('startFirstByteKeepAlive', () => {
     await expect(reader.read()).resolves.toEqual({ done: false, value: 'data: {}\n\n' });
   });
 
-  test('stops its timer when the client stream no longer accepts a comment', async () => {
+  test('stops its timer when the client stream errors', async () => {
     const timer = keepAliveTimer();
     const { controller, reader } = clientStream();
     startFirstByteKeepAlive(controller, { enabled: true, response: new Response('') });
     await expect(reader.read()).resolves.toEqual({ done: false, value: KEEP_ALIVE_COMMENT });
 
-    // A cancelled stream refuses the next comment; the timer ends instead of firing forever.
-    await reader.cancel('client closed');
+    // An errored stream has no desired size; the timer ends instead of firing forever.
+    controller.error(new Error('client closed'));
     jest.advanceTimersByTime(FIRST_BYTE_KEEP_ALIVE_INTERVAL_MS);
     expect(timer.stopped()).toBe(true);
+  });
+
+  test('skips duplicate comments while the client queue is full', async () => {
+    const { controller, reader } = clientStream();
+    const keepAlive = startFirstByteKeepAlive(controller, {
+      enabled: true,
+      response: new Response(''),
+    });
+
+    jest.advanceTimersByTime(FIRST_BYTE_KEEP_ALIVE_INTERVAL_MS * 10);
+    // The first comment fills the queue; later ticks wait until the client reads.
+    expect(controller.desiredSize).toBe(0);
+    await expect(reader.read()).resolves.toEqual({ done: false, value: KEEP_ALIVE_COMMENT });
+    expect(controller.desiredSize).toBe(1);
+    keepAlive?.stop();
   });
 });
 

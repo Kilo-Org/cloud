@@ -1,9 +1,14 @@
 import { beforeEach, describe, test, expect, jest } from '@jest/globals';
 import {
   forwardErrorResponse,
+  MAX_RESPONSE_BODY_BYTES,
+  MAX_SSE_CAPTURE_BYTES,
+  MAX_SSE_EVENT_BYTES,
+  readResponseText,
   rewriteErrorBodyIds,
   rewriteJsonResponse,
   rewriteResponseMetadata,
+  rewriteSseStream,
   type RequestLogCapture,
   type ResponseUsageContext,
   type ResponseMetadata,
@@ -35,6 +40,78 @@ function jsonResponse(text: string, init: ResponseInit = {}) {
     headers: { 'content-type': 'application/json' },
     ...init,
   });
+}
+
+function makeCapture() {
+  return {
+    setGenerationId: jest.fn(),
+    setBody: jest.fn(),
+    setReadError: jest.fn(),
+  };
+}
+
+function makeStreamObserver() {
+  return { onError: jest.fn(), onReadError: jest.fn(), onCancel: jest.fn() };
+}
+
+const sseUsageContext = {
+  requested_model: 'openai/gpt-5',
+  provider: 'openrouter',
+  api_kind: 'chat_completions',
+  is_free: true,
+  user_byok: false,
+  pricing: null,
+} satisfies ResponseUsageContext;
+
+function rewriteSse(
+  response: Response,
+  options: {
+    capture?: ReturnType<typeof makeCapture>;
+    streamObserver?: ReturnType<typeof makeStreamObserver>;
+  } = {}
+) {
+  const capture = options.capture ?? makeCapture();
+  const streamObserver = options.streamObserver ?? makeStreamObserver();
+  const result = rewriteSseStream({
+    responseParams: {
+      response,
+      usageContext: sseUsageContext,
+      responseIds: { usageId: 'usage-id', onUpstreamId: () => {} },
+      capture,
+      vercelRequestId: null,
+      reasoningEffort: null,
+      streamObserver,
+    },
+    headers: new Headers({ 'content-type': 'text/event-stream', 'x-test': 'kept' }),
+    kind: 'chat_completions',
+    acceptsDone: true,
+    onEvent(_event, writer, json) {
+      writer.send(json);
+      return undefined;
+    },
+    makeReadError: ({ message, errorType }) => ({ error: { message, type: errorType } }),
+  });
+  return { result, capture, streamObserver };
+}
+
+async function readStreamText(response: Response): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) return '';
+  const decoder = new TextDecoder();
+  let text = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    text += typeof value === 'string' ? value : decoder.decode(value, { stream: true });
+  }
+  return text + decoder.decode();
+}
+
+function sseDataPayloads(sse: string): unknown[] {
+  return sse
+    .split('\n')
+    .filter(line => line.startsWith('data: '))
+    .map(line => JSON.parse(line.slice('data: '.length)));
 }
 
 describe('rewriteJsonResponse', () => {
@@ -112,6 +189,215 @@ describe('rewriteJsonResponse', () => {
     expect(capture.setReadError).toHaveBeenCalledWith(error);
     expect(capture.setBody).not.toHaveBeenCalled();
     expect(mutate).not.toHaveBeenCalled();
+  });
+});
+
+describe('readResponseText response size limits', () => {
+  test('rejects an oversized uncompressed body by Content-Length and cancels the body', async () => {
+    const cancel = jest.fn<() => void>();
+    const body = new ReadableStream<Uint8Array>({
+      start() {},
+      cancel,
+    });
+    const response = new Response(body, {
+      headers: {
+        'content-type': 'application/json',
+        'content-length': String(MAX_RESPONSE_BODY_BYTES + 1),
+      },
+    });
+    const capture = makeCapture();
+    const headers = new Headers({ 'content-type': 'application/json', 'x-test': 'kept' });
+
+    const result = await readResponseText(response, headers, null, capture, null);
+
+    expect('errorResponse' in result).toBe(true);
+    if (!('errorResponse' in result)) throw new Error('expected an error response');
+    expect(result.errorResponse.status).toBe(502);
+    expect(result.errorResponse.headers.get('x-test')).toBe('kept');
+    expect(await result.errorResponse.json()).toMatchObject({
+      error_type: 'response_too_large',
+    });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(capture.setReadError).toHaveBeenCalledTimes(1);
+    expect(capture.setBody).not.toHaveBeenCalled();
+  });
+
+  test('stops reading a chunked body once the byte limit is exceeded', async () => {
+    const chunk = new Uint8Array(1024 * 1024);
+    // Keep the stream open past the limit so cancellation reaches the underlying source.
+    let remaining = Math.ceil(MAX_RESPONSE_BODY_BYTES / chunk.byteLength) + 10;
+    const cancel = jest.fn<() => void>();
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (remaining > 0) {
+          remaining -= 1;
+          controller.enqueue(chunk);
+        } else {
+          controller.error(new Error('the reader did not stop at the byte limit'));
+        }
+      },
+      cancel,
+    });
+    const response = new Response(body, {
+      headers: { 'content-type': 'application/json' },
+    });
+    const capture = makeCapture();
+    const headers = new Headers({ 'content-type': 'application/json' });
+
+    const result = await readResponseText(response, headers, null, capture, null);
+
+    expect('errorResponse' in result).toBe(true);
+    if (!('errorResponse' in result)) throw new Error('expected an error response');
+    expect(result.errorResponse.status).toBe(502);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(capture.setReadError).toHaveBeenCalledTimes(1);
+    expect(capture.setBody).not.toHaveBeenCalled();
+  });
+});
+
+describe('rewriteSseStream resource bounds', () => {
+  test('emits an error event, cancels upstream, and settles capture when an SSE line is too large', async () => {
+    const encoder = new TextEncoder();
+    const cancel = jest.fn<() => void>();
+    const body = 'data: {"ok":true}\n\n' + `data: ${'a'.repeat(MAX_SSE_EVENT_BYTES + 1)}\n\n`;
+    const upstream = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode(body));
+        },
+        cancel,
+      }),
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const capture = makeCapture();
+    const streamObserver = makeStreamObserver();
+    const { result } = rewriteSse(upstream, { capture, streamObserver });
+
+    const output = await readStreamText(result);
+    const payloads = sseDataPayloads(output);
+
+    expect(payloads.at(-1)).toEqual({
+      error: { message: expect.any(String), type: 'response_too_large' },
+    });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(streamObserver.onReadError).toHaveBeenCalledTimes(1);
+    expect(streamObserver.onCancel).not.toHaveBeenCalled();
+    expect(capture.setReadError).toHaveBeenCalledTimes(1);
+    expect(capture.setBody).not.toHaveBeenCalled();
+  });
+
+  test('does not let a comment inside a data block reset the event frame limit', async () => {
+    const cancel = jest.fn<() => void>();
+    const dataLine = `data: ${'a'.repeat(600_000)}\n`;
+    const body = `${dataLine}: keepalive\n${dataLine}\n`;
+    const upstream = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(body));
+        },
+        cancel,
+      }),
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const streamObserver = makeStreamObserver();
+    const { result } = rewriteSse(upstream, { streamObserver });
+
+    const output = await readStreamText(result);
+
+    expect(sseDataPayloads(output).at(-1)).toEqual({
+      error: { message: expect.any(String), type: 'response_too_large' },
+    });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(streamObserver.onReadError).toHaveBeenCalledTimes(1);
+  });
+
+  test('keeps valid CRLF streams and standalone keep-alive comments intact', async () => {
+    const upstream = new Response(
+      ': keep-alive\r\n\r\ndata: {"value":1}\r\n\r\ndata: {"value":2}\n\n',
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const capture = makeCapture();
+    const { result } = rewriteSse(upstream, { capture });
+
+    const output = await readStreamText(result);
+
+    expect(sseDataPayloads(output)).toEqual([{ value: 1 }, { value: 2 }]);
+    expect(capture.setReadError).not.toHaveBeenCalled();
+  });
+
+  test('bounds request-log capture without truncating the client stream', async () => {
+    const event = `data: ${JSON.stringify({ pad: 'x'.repeat(4096) })}\n\n`;
+    const eventCount = Math.ceil(MAX_SSE_CAPTURE_BYTES / event.length) + 20;
+    const upstream = new Response(event.repeat(eventCount), {
+      headers: { 'content-type': 'text/event-stream' },
+    });
+    const capture = makeCapture();
+    const { result } = rewriteSse(upstream, { capture });
+
+    const output = await readStreamText(result);
+    const captured = capture.setBody.mock.calls[0]?.[0] as string;
+
+    expect(sseDataPayloads(output)).toHaveLength(eventCount);
+    expect(capture.setReadError).not.toHaveBeenCalled();
+    expect(capture.setBody).toHaveBeenCalledTimes(1);
+    expect(captured.length).toBeLessThanOrEqual(MAX_SSE_CAPTURE_BYTES);
+    expect(captured.length).toBeGreaterThan(0);
+  });
+
+  test('does not drain upstream until the client reads and pauses with backpressure', async () => {
+    const encoder = new TextEncoder();
+    let upstreamPulls = 0;
+    const cancel = jest.fn<() => void>();
+    const upstream = new Response(
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          upstreamPulls += 1;
+          if (upstreamPulls <= 10) {
+            controller.enqueue(encoder.encode(`data: {"n":${upstreamPulls}}\n\n`));
+          } else {
+            controller.close();
+          }
+        },
+        cancel,
+      }),
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const { result } = rewriteSse(upstream);
+
+    await Promise.resolve();
+    expect(upstreamPulls).toBeLessThanOrEqual(1);
+
+    const reader = result.body!.getReader();
+    const first = await reader.read();
+    expect(first.done).toBe(false);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(upstreamPulls).toBeGreaterThan(0);
+    expect(upstreamPulls).toBeLessThan(10);
+
+    await reader.cancel();
+  });
+
+  test('cancelling the rewritten stream cancels upstream without reporting a read error', async () => {
+    const cancel = jest.fn<() => void>();
+    const upstream = new Response(
+      new ReadableStream<Uint8Array>({
+        start() {},
+        cancel,
+      }),
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const capture = makeCapture();
+    const streamObserver = makeStreamObserver();
+    const { result } = rewriteSse(upstream, { capture, streamObserver });
+
+    const reader = result.body!.getReader();
+    await reader.cancel();
+
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(streamObserver.onCancel).toHaveBeenCalledTimes(1);
+    expect(streamObserver.onReadError).not.toHaveBeenCalled();
+    expect(capture.setReadError).toHaveBeenCalledTimes(1);
+    expect(capture.setBody).not.toHaveBeenCalled();
   });
 });
 

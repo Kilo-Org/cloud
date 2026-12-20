@@ -20,8 +20,9 @@ import type { NextRequest } from 'next/server';
 import { NextResponse, after } from 'next/server';
 import * as z from 'zod';
 import {
-  updateCodeReviewStatusIfNonTerminal,
+  updateCodeReviewStatusIfNonTerminalForCompletion,
   backfillCodeReviewUsage,
+  type CommittedCodeReviewUsage,
   getCodeReviewById,
   getCodeReviewAttemptForReview,
   getSessionUsageFromBilling,
@@ -45,10 +46,13 @@ import {
 } from '@kilocode/web-shared/lib/utils.server';
 import {
   addReactionToPR,
+  createGitHubInstallationClientScope,
   createPRComment,
   findKiloReviewComment,
+  readKiloReviewCommentIfFresh,
   updateKiloReviewComment,
   updateCheckRun,
+  type GitHubInstallationClientScope,
 } from '@/lib/integrations/platforms/github/adapter';
 import {
   GITHUB_CHECK_RUN_UPDATE_REQUEST,
@@ -91,7 +95,10 @@ import {
   type CodeReviewPublicationObservation,
   type GitLabReviewSummaryVerification,
 } from '@/lib/code-reviews/summary/publication-status';
-import { recordCodeReviewPublicationOutcome } from '@/lib/code-reviews/summary/record-publication-outcome';
+import {
+  recordCodeReviewPublicationOutcome,
+  type SummaryPublicationObservation,
+} from '@/lib/code-reviews/summary/record-publication-outcome';
 import { verifyBitbucketReviewSummaryForCompletion } from '@/lib/code-reviews/summary/bitbucket-publication';
 import {
   isCodeReviewPublicationProvider,
@@ -836,30 +843,34 @@ const MODEL_NOT_FOUND_GITLAB_DESCRIPTION = `Selected model is no longer availabl
  * usage exists, keep the persisted review totals because older reviews only
  * stored usage on the review row.
  */
-async function getReviewUsageData(reviewId: string) {
-  const review = await getCodeReviewById(reviewId);
+async function getReviewUsageData(
+  reviewId: string,
+  review: CloudAgentCodeReview | null,
+  committedUsage?: CommittedCodeReviewUsage | null
+) {
+  const usageReview = review && committedUsage ? { ...review, ...committedUsage } : review;
   const persistedUsage = {
-    model: review?.model ?? null,
-    tokensIn: review?.total_tokens_in ?? 0,
-    tokensOut: review?.total_tokens_out ?? 0,
+    model: usageReview?.model ?? null,
+    tokensIn: usageReview?.total_tokens_in ?? 0,
+    tokensOut: usageReview?.total_tokens_out ?? 0,
     cachedTokens: 0,
   };
 
-  if (!review?.cli_session_id || !review.created_at) {
+  if (!usageReview?.cli_session_id || !usageReview.created_at) {
     return persistedUsage;
   }
 
   const billing = await getSessionUsageFromBilling(
-    review.cli_session_id,
-    review.created_at,
-    review.completed_at ?? undefined
+    usageReview.cli_session_id,
+    usageReview.created_at,
+    usageReview.completed_at ?? undefined
   );
   if (!billing) {
     return persistedUsage;
   }
 
   backfillCodeReviewUsage(reviewId, {
-    ...(review.model == null ? { model: billing.model } : {}),
+    ...(usageReview.model == null ? { model: billing.model } : {}),
     totalTokensIn: billing.totalTokensIn,
     totalTokensOut: billing.totalTokensOut,
     totalCostMusd: billing.totalCostMusd,
@@ -868,7 +879,7 @@ async function getReviewUsageData(reviewId: string) {
   });
 
   return {
-    model: review.model ?? billing.model,
+    model: usageReview.model ?? billing.model,
     tokensIn: billing.tokensIn,
     tokensOut: billing.tokensOut,
     cachedTokens: billing.cachedTokens,
@@ -1052,7 +1063,8 @@ async function upsertFailureSummaryComment(
   review: CloudAgentCodeReview,
   integration: PlatformIntegration,
   notice: string,
-  gitlabAccessToken?: string
+  gitlabAccessToken?: string,
+  clientScope?: GitHubInstallationClientScope
 ): Promise<void> {
   const platform = parseCodeReviewPlatform(review.platform);
   if (platform === PLATFORM.BITBUCKET) return;
@@ -1074,7 +1086,8 @@ async function upsertFailureSummaryComment(
       repoOwner,
       repoName,
       review.pr_number,
-      appType
+      appType,
+      clientScope
     );
 
     if (existing) {
@@ -1084,7 +1097,8 @@ async function upsertFailureSummaryComment(
         repoName,
         existing.commentId,
         body,
-        appType
+        appType,
+        clientScope
       );
     } else {
       await createPRComment(
@@ -1093,7 +1107,8 @@ async function upsertFailureSummaryComment(
         repoName,
         review.pr_number,
         body,
-        appType
+        appType,
+        clientScope
       );
     }
 
@@ -1316,7 +1331,8 @@ async function updatePRGateCheck(
   errorMessage?: string,
   terminalReason?: CodeReviewTerminalReason,
   gitlabAccessToken?: string,
-  gateResult?: 'pass' | 'fail'
+  gateResult?: 'pass' | 'fail',
+  clientScope?: GitHubInstallationClientScope
 ) {
   const platform = parseCodeReviewPlatform(review.platform);
   if (platform === PLATFORM.BITBUCKET) return;
@@ -1350,7 +1366,8 @@ async function updatePRGateCheck(
           summary: checkRunMapping.summary,
         },
       },
-      integration.github_app_type ?? 'standard'
+      integration.github_app_type ?? 'standard',
+      clientScope
     );
 
     logExceptInTest(
@@ -1542,6 +1559,7 @@ export async function POST(
     const manualConfig = getManualCodeReviewConfig(review);
     const isManualReview = manualConfig !== null;
     const shouldPublishToProvider = shouldPublishCodeReviewToProvider(review);
+    const githubClientScope = createGitHubInstallationClientScope();
 
     // Every provider side effect below runs with the review owner's own integration. A review
     // row whose integration belongs to another owner resolves to null, so the completion still
@@ -1568,7 +1586,9 @@ export async function POST(
     const preUpdateReviewSessionId = review.session_id;
     let publicationWriteFailed = false;
     let publicationOutcomeRecorded = false;
+    let publicationObservation: SummaryPublicationObservation = { kind: 'not_read' };
     let analyticsCompletionApplied = false;
+    let committedUsage: CommittedCodeReviewUsage | null = null;
 
     const reviewIsTerminal =
       review.status === 'completed' || review.status === 'failed' || review.status === 'cancelled';
@@ -1841,18 +1861,21 @@ export async function POST(
           review.platform === PLATFORM.GITHUB &&
           preUpdateAttemptId
         ) {
+          const integration = await getOwnerScopedIntegration();
           const publicationResult = await recordCodeReviewPublicationOutcome({
             attemptId: preUpdateAttemptId,
             reviewId,
             platform: review.platform,
-            platformIntegrationId: (await getOwnerScopedIntegration())?.id ?? null,
+            platformIntegrationId: integration?.id ?? null,
+            integration,
+            clientScope: githubClientScope,
             repoFullName: review.repo_full_name,
             prNumber: review.pr_number,
             previousSummaryBody: review.previous_summary_body,
             previousSummaryObserved: review.previous_summary_observed,
             shouldPublish: shouldPublishToProvider,
           });
-          if (publicationResult === 'write_failed') {
+          if (publicationResult.result === 'write_failed') {
             return NextResponse.json(
               { error: 'Failed to record code review publication outcome' },
               { status: 500 }
@@ -1875,6 +1898,7 @@ export async function POST(
 
       attempt = latestAttempt;
       analyticsCompletionApplied = true;
+      committedUsage = completionResult.committedUsage ?? null;
       // The completion claim committed, so settle the ledger row. Best-effort:
       // a settle failure must not fail the callback, and a missing admit row
       // skips with a log.
@@ -1974,18 +1998,21 @@ export async function POST(
         review.platform === PLATFORM.GITHUB &&
         preUpdateAttemptId
       ) {
+        const integration = await getOwnerScopedIntegration();
         const publicationResult = await recordCodeReviewPublicationOutcome({
           attemptId: preUpdateAttemptId,
           reviewId,
           platform: review.platform,
-          platformIntegrationId: (await getOwnerScopedIntegration())?.id ?? null,
+          platformIntegrationId: integration?.id ?? null,
+          integration,
+          clientScope: githubClientScope,
           repoFullName: review.repo_full_name,
           prNumber: review.pr_number,
           previousSummaryBody: review.previous_summary_body,
           previousSummaryObserved: review.previous_summary_observed,
           shouldPublish: shouldPublishToProvider,
         });
-        if (publicationResult === 'write_failed') {
+        if (publicationResult.result === 'write_failed') {
           return NextResponse.json(
             { error: 'Failed to record code review publication outcome' },
             { status: 500 }
@@ -2377,12 +2404,12 @@ export async function POST(
         triggerSource: review.trigger_source,
       });
     } else if (isModelNotFoundCancellation) {
-      const claimedTerminalUpdate = await updateCodeReviewStatusIfNonTerminal(
+      const claimedTerminalUpdate = await updateCodeReviewStatusIfNonTerminalForCompletion(
         reviewId,
         status,
         parentStatusUpdates
       );
-      if (!claimedTerminalUpdate) {
+      if (!claimedTerminalUpdate.updated) {
         logExceptInTest(
           '[code-review-status] Model unavailable cancellation was already persisted, skipping summary upsert',
           { reviewId }
@@ -2407,12 +2434,12 @@ export async function POST(
         triggerSource: review.trigger_source,
       });
     } else {
-      const claimedTerminalUpdate = await updateCodeReviewStatusIfNonTerminal(
+      const claimedTerminalUpdate = await updateCodeReviewStatusIfNonTerminalForCompletion(
         reviewId,
         status,
         parentStatusUpdates
       );
-      if (!claimedTerminalUpdate) {
+      if (!claimedTerminalUpdate.updated) {
         // The parent was terminalized by another caller between the read
         // above and this write; its values stand. Nothing below may run for a
         // terminal review, so stop before the gate check, reaction, summary
@@ -2446,6 +2473,7 @@ export async function POST(
       // callback settles through the terminal short-circuit above, where the
       // compare-and-set and the deterministic event uuid make the repeat a
       // no-op. Non-terminal statuses (running) are a no-op.
+      committedUsage = claimedTerminalUpdate.committedUsage;
       await settleCodeReviewLedgerRow({
         reviewId,
         status,
@@ -2514,14 +2542,17 @@ export async function POST(
           attemptId: attempt.id,
           reviewId,
           platform: review.platform,
-          platformIntegrationId: (await getOwnerScopedIntegration())?.id ?? null,
+          platformIntegrationId: integration?.id ?? null,
+          integration,
+          clientScope: githubClientScope,
           repoFullName: review.repo_full_name,
           prNumber: review.pr_number,
           previousSummaryBody: review.previous_summary_body,
           previousSummaryObserved: review.previous_summary_observed,
           shouldPublish: shouldPublishToProvider,
         });
-        publicationWriteFailed = publicationResult === 'write_failed';
+        publicationObservation = publicationResult.observation;
+        publicationWriteFailed = publicationResult.result === 'write_failed';
       } else if (!shouldPublishToProvider) {
         await recordPublication(attempt.id, review.platform, { kind: 'not_applicable' });
       } else if (!integration) {
@@ -2638,7 +2669,8 @@ export async function POST(
           errorMessage,
           providerTerminalReason,
           gitlabAccessToken,
-          effectiveGateResult
+          effectiveGateResult,
+          githubClientScope
         );
       } catch (gateCheckError) {
         const isTerminal = status === 'completed' || status === 'failed' || status === 'cancelled';
@@ -2737,7 +2769,8 @@ export async function POST(
           providerReview,
           integration,
           failureSummaryNotice,
-          gitlabAccessToken
+          gitlabAccessToken,
+          githubClientScope
         );
       } catch (summaryError) {
         logExceptInTest('[code-review-status] Failed to upsert failure summary:', summaryError);
@@ -2832,7 +2865,8 @@ export async function POST(
                 repoName,
                 review.pr_number,
                 reaction,
-                appType
+                appType,
+                githubClientScope
               );
               logExceptInTest(
                 `[code-review-status] Added ${reaction} reaction to ${review.repo_full_name}#${review.pr_number}`
@@ -2843,25 +2877,61 @@ export async function POST(
                 status === 'failed' &&
                 isBillingCodeReviewTerminalReason(terminalReason, errorMessage)
               ) {
-                await postCodeReviewBillingNotice(review, integration);
+                await postCodeReviewBillingNotice(review, integration, {
+                  clientScope: githubClientScope,
+                });
               }
 
               // Summary history and footer (completed only)
               if (status === 'completed') {
-                const { model, tokensIn, tokensOut, cachedTokens } =
-                  await getReviewUsageData(reviewId);
+                const { model, tokensIn, tokensOut, cachedTokens } = await getReviewUsageData(
+                  reviewId,
+                  review,
+                  committedUsage
+                );
                 const usage = model ? { model, tokensIn, tokensOut, cachedTokens } : undefined;
                 const reviewGuidance = getReviewGuidanceFooterData(review);
                 const summaryFooter = { usage, reviewGuidance };
                 const reservedFooterCharacters = buildReviewSummaryFooter(summaryFooter).length;
 
-                const existing = await findKiloReviewComment(
-                  integration.platform_installation_id,
-                  repoOwner,
-                  repoName,
-                  review.pr_number,
-                  appType
-                );
+                let existing: { commentId: number; body: string } | null = null;
+                if (publicationObservation.kind === 'found') {
+                  const observed = publicationObservation;
+                  const fresh = await readKiloReviewCommentIfFresh(
+                    integration.platform_installation_id,
+                    repoOwner,
+                    repoName,
+                    review.pr_number,
+                    observed.commentId,
+                    appType,
+                    githubClientScope
+                  );
+                  if (
+                    fresh &&
+                    fresh.commentId === observed.commentId &&
+                    fresh.body === observed.body
+                  ) {
+                    existing = fresh;
+                  } else {
+                    logExceptInTest(
+                      `[code-review-status] Skipping summary comment metadata update on ${review.repo_full_name}#${review.pr_number}: observed comment could not be confirmed fresh`,
+                      {
+                        reviewId,
+                        commentId: observed.commentId,
+                        freshnessFound: fresh !== null,
+                      }
+                    );
+                  }
+                } else {
+                  existing = await findKiloReviewComment(
+                    integration.platform_installation_id,
+                    repoOwner,
+                    repoName,
+                    review.pr_number,
+                    appType,
+                    githubClientScope
+                  );
+                }
                 if (existing) {
                   // Inject the code-owned Council Review section first (no-op for non-council),
                   // then history + footer, so the whole comment updates in a single PATCH.
@@ -2889,7 +2959,8 @@ export async function POST(
                       repoName,
                       existing.commentId,
                       updatedBody,
-                      appType
+                      appType,
+                      githubClientScope
                     );
                     logExceptInTest(
                       `[code-review-status] Updated summary comment metadata on ${review.repo_full_name}#${review.pr_number}`
@@ -2950,13 +3021,17 @@ export async function POST(
               ) {
                 await postCodeReviewBillingNotice(providerReview, integration, {
                   gitlabAccessToken,
+                  clientScope: githubClientScope,
                 });
               }
 
               // Summary history and footer (completed only)
               if (status === 'completed') {
-                const { model, tokensIn, tokensOut, cachedTokens } =
-                  await getReviewUsageData(reviewId);
+                const { model, tokensIn, tokensOut, cachedTokens } = await getReviewUsageData(
+                  reviewId,
+                  review,
+                  committedUsage
+                );
                 const usage = model ? { model, tokensIn, tokensOut, cachedTokens } : undefined;
                 const reviewGuidance = getReviewGuidanceFooterData(review);
 

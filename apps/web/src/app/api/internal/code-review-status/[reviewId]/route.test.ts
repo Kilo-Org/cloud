@@ -53,9 +53,8 @@ const mockGetCodeReviewById = jest.fn() as jest.MockedFunction<
 const mockUpdateCodeReviewStatus = jest.fn() as jest.MockedFunction<
   typeof codeReviewsDbModule.updateCodeReviewStatus
 >;
-const mockUpdateCodeReviewStatusIfNonTerminal = jest.fn() as jest.MockedFunction<
-  typeof codeReviewsDbModule.updateCodeReviewStatusIfNonTerminal
->;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockUpdateCodeReviewStatusIfNonTerminal = jest.fn<any>();
 const mockBackfillCodeReviewUsage = jest.fn() as jest.MockedFunction<
   typeof codeReviewsDbModule.backfillCodeReviewUsage
 >;
@@ -101,6 +100,20 @@ const mockAddReactionToPR = jest.fn<any>();
 const mockFindKiloReviewComment = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockUpdateKiloReviewComment = jest.fn<any>();
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockReadKiloReviewCommentIfFresh = jest.fn<any>();
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockCreateGitHubInstallationClientScope = jest.fn<any>();
+const mockGitHubClientScope = { get: jest.fn() };
+const mockGitHubAdapterScopes: Record<string, unknown[]> = {
+  updateCheckRun: [],
+  addReactionToPR: [],
+  createPRComment: [],
+  hasPRCommentWithMarker: [],
+  findKiloReviewComment: [],
+  updateKiloReviewComment: [],
+  readKiloReviewCommentIfFresh: [],
+};
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockSetCommitStatus = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -194,7 +207,8 @@ jest.mock('@/lib/code-reviews/thread-resolution/completion', () => ({
 jest.mock('@/lib/code-reviews/db/code-reviews', () => ({
   getCodeReviewById: mockGetCodeReviewById,
   updateCodeReviewStatus: mockUpdateCodeReviewStatus,
-  updateCodeReviewStatusIfNonTerminal: mockUpdateCodeReviewStatusIfNonTerminal,
+  updateCodeReviewStatusIfNonTerminal: jest.fn(() => Promise.resolve(true)),
+  updateCodeReviewStatusIfNonTerminalForCompletion: mockUpdateCodeReviewStatusIfNonTerminal,
   backfillCodeReviewUsage: mockBackfillCodeReviewUsage,
   getSessionUsageFromBilling: mockGetSessionUsageFromBilling,
   updateCodeReviewAttemptForCallback: mockUpdateCodeReviewAttemptForCallback,
@@ -238,14 +252,31 @@ jest.mock('@/lib/bot-users/bot-user-service', () => ({
   getBotUserId: mockGetBotUserId,
 }));
 
-jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
-  updateCheckRun: mockUpdateCheckRun,
-  addReactionToPR: mockAddReactionToPR,
-  createPRComment: mockCreatePRComment,
-  hasPRCommentWithMarker: mockHasPRCommentWithMarker,
-  findKiloReviewComment: mockFindKiloReviewComment,
-  updateKiloReviewComment: mockUpdateKiloReviewComment,
-}));
+jest.mock('@/lib/integrations/platforms/github/adapter', () => {
+  const wrap =
+    (name: string, mock: jest.Mock) =>
+    (...args: unknown[]) => {
+      const last = args.at(-1);
+      if (last && typeof last === 'object' && 'get' in last && typeof last.get === 'function') {
+        mockGitHubAdapterScopes[name]?.push(last);
+        return mock(...args.slice(0, -1));
+      }
+      return mock(...args);
+    };
+  return {
+    updateCheckRun: wrap('updateCheckRun', mockUpdateCheckRun),
+    addReactionToPR: wrap('addReactionToPR', mockAddReactionToPR),
+    createPRComment: wrap('createPRComment', mockCreatePRComment),
+    hasPRCommentWithMarker: wrap('hasPRCommentWithMarker', mockHasPRCommentWithMarker),
+    findKiloReviewComment: wrap('findKiloReviewComment', mockFindKiloReviewComment),
+    updateKiloReviewComment: wrap('updateKiloReviewComment', mockUpdateKiloReviewComment),
+    readKiloReviewCommentIfFresh: wrap(
+      'readKiloReviewCommentIfFresh',
+      mockReadKiloReviewCommentIfFresh
+    ),
+    createGitHubInstallationClientScope: mockCreateGitHubInstallationClientScope,
+  };
+});
 
 jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => {
   const actual = jest.requireActual<typeof gitlabAdapterModule>(
@@ -595,6 +626,9 @@ beforeEach(async () => {
   mockCreateMRNote.mockResolvedValue(undefined);
   mockHasMRNoteWithMarker.mockResolvedValue(false);
   mockFindKiloReviewComment.mockResolvedValue({ commentId: 99, body: 'existing body' });
+  mockReadKiloReviewCommentIfFresh.mockResolvedValue(null);
+  mockCreateGitHubInstallationClientScope.mockReturnValue(mockGitHubClientScope);
+  for (const calls of Object.values(mockGitHubAdapterScopes)) calls.length = 0;
   mockUpdateKiloReviewComment.mockResolvedValue(undefined);
   mockFindKiloReviewNote.mockResolvedValue({ noteId: 88, body: 'existing note body' });
   mockObserveKiloReviewNotes.mockResolvedValue({
@@ -608,11 +642,14 @@ beforeEach(async () => {
   mockUpdateKiloReviewNote.mockResolvedValue(undefined);
   mockGetSessionUsageFromBilling.mockResolvedValue(null);
   mockBackfillCodeReviewUsage.mockResolvedValue(undefined);
-  mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue(true);
+  mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue({ updated: true });
   mockSetCodeReviewCouncilResult.mockResolvedValue(undefined);
   mockRecordCodeReviewAttemptPublicationStatus.mockResolvedValue('recorded');
   mockRecordGitLabRunningStatus.mockResolvedValue(undefined);
-  mockRecordCodeReviewPublicationOutcome.mockResolvedValue('recorded');
+  mockRecordCodeReviewPublicationOutcome.mockResolvedValue({
+    result: 'recorded',
+    observation: { kind: 'not_read' },
+  });
   mockGetCodeReviewAttemptPublicationStatus.mockResolvedValue(null);
   mockClaimCodeReviewAttemptPublicationOutcome.mockResolvedValue('recorded');
   mockClassifyCodeReviewPublication.mockImplementation((observation: { kind: string }) => {
@@ -919,7 +956,10 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         makeAttempt({ status: 'completed', analytics_enabled_at_dispatch: true })
       );
       mockFinalizeCompletedCodeReviewWithAnalytics.mockResolvedValue({ outcome: 'repaired' });
-      mockRecordCodeReviewPublicationOutcome.mockResolvedValue('write_failed');
+      mockRecordCodeReviewPublicationOutcome.mockResolvedValue({
+        result: 'write_failed',
+        observation: { kind: 'not_read' },
+      });
 
       const response = await POST(
         makeRequest({ status: 'completed', lastAssistantMessageText: 'Review complete.' }),
@@ -1378,7 +1418,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
       mockGetLatestCodeReviewAttempt.mockResolvedValue(makeAttempt());
       mockGetIntegrationById.mockResolvedValue(makeIntegration());
-      mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue(true);
+      mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue({ updated: true });
       mockDisableCodeReviewForActionRequiredFailure.mockResolvedValue(undefined);
 
       await POST(
@@ -1514,7 +1554,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         })
       );
       mockGetLatestCodeReviewAttempt.mockResolvedValue(makeAttempt());
-      mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue(true);
+      mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue({ updated: true });
       mockGetIntegrationById.mockResolvedValue(makeIntegration());
 
       await POST(
@@ -3966,7 +4006,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       // one with a retryable reason is handled by the infra-retry branch above, which owns its
       // own gate, so it would never prove this path.
       mockGetCodeReviewById.mockResolvedValue(makeReview({ status: 'running' }));
-      mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue(false);
+      mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue({ updated: false });
 
       const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
 
@@ -3996,7 +4036,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       mockGetCodeReviewById
         .mockResolvedValueOnce(makeReview({ status: 'running' }))
         .mockResolvedValueOnce(makeReview({ status: 'running' }));
-      mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue(false);
+      mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue({ updated: false });
 
       const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
 
@@ -4013,7 +4053,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       mockGetCodeReviewById
         .mockResolvedValueOnce(makeReview({ status: 'running' }))
         .mockResolvedValueOnce(makeReview({ status: 'failed', terminal_reason: 'upstream_error' }));
-      mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue(false);
+      mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue({ updated: false });
 
       const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
 
@@ -4880,7 +4920,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       mockGitLabReviewIntegration();
       mockUpdateCodeReviewStatusIfNonTerminal.mockImplementation(async () => {
         callOrder.push('persist');
-        return true;
+        return { updated: true };
       });
       mockSetCommitStatus.mockImplementation(async () => {
         callOrder.push('publish');
@@ -4921,7 +4961,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       mockGetCodeReviewById.mockResolvedValue(makeReview());
       mockUpdateCodeReviewStatusIfNonTerminal.mockImplementation(async () => {
         callOrder.push('persist');
-        return true;
+        return { updated: true };
       });
       mockUpdateCheckRun.mockImplementation(async () => {
         callOrder.push('publish');
@@ -5906,7 +5946,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       mockGetCodeReviewById.mockResolvedValue(makeReview());
       mockUpdateCodeReviewStatusIfNonTerminal.mockImplementation(async () => {
         callOrder.push('persist');
-        return true;
+        return { updated: true };
       });
       mockUpdateCheckRun.mockImplementation(async () => {
         callOrder.push('publish-gate');
@@ -5983,7 +6023,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
 
       jest.clearAllMocks();
-      mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue(true);
+      mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue({ updated: true });
       mockGetCodeReviewById.mockResolvedValue(
         makeReview({ platform: 'gitlab', platform_project_id: 42, check_run_id: null })
       );
@@ -6012,7 +6052,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       mockGetCodeReviewById.mockResolvedValue(makeReview());
       mockUpdateCodeReviewStatusIfNonTerminal.mockImplementation(async () => {
         callOrder.push('update-parent');
-        return true;
+        return { updated: true };
       });
       mockFindKiloReviewComment.mockImplementation(async () => {
         callOrder.push('find-summary');
@@ -6032,7 +6072,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
 
     it('does not publish a duplicate summary if another callback claimed cancellation', async () => {
       mockGetCodeReviewById.mockResolvedValue(makeReview());
-      mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue(false);
+      mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue({ updated: false });
 
       const response = await POST(
         makeRequest({ status: 'failed', errorMessage: 'Model not found: kilo/retired-model' }),
@@ -6249,6 +6289,216 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         reviewGuidance: { used: false, ref: null, truncated: false },
       });
       expect(mockUpdateKiloReviewComment).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('request-scoped GitHub reuse and completion usage', () => {
+    const markedSummary =
+      '<!-- kilo-review -->\n## Code Review Summary\n\n**Status:** No Issues Found';
+
+    it('scans once, reads the observed comment fresh once, and skips the paginated fallback', async () => {
+      const actualPublicationOutcome = jest.requireActual<typeof recordPublicationOutcomeModule>(
+        '@/lib/code-reviews/summary/record-publication-outcome'
+      );
+      const actualPublicationStatus = jest.requireActual<typeof publicationStatusModule>(
+        '@/lib/code-reviews/summary/publication-status'
+      );
+      mockRecordCodeReviewPublicationOutcome.mockImplementation(
+        actualPublicationOutcome.recordCodeReviewPublicationOutcome
+      );
+      mockClassifyCodeReviewPublication.mockImplementation(
+        actualPublicationStatus.classifyCodeReviewPublication
+      );
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ previous_summary_body: null, previous_summary_observed: true })
+      );
+      mockFindKiloReviewComment.mockResolvedValue({ commentId: 99, body: markedSummary });
+      mockReadKiloReviewCommentIfFresh.mockResolvedValue({ commentId: 99, body: markedSummary });
+      mockAppendReviewSummaryFooter.mockReturnValueOnce('body with footer');
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      expect(mockFindKiloReviewComment).toHaveBeenCalledTimes(1);
+      expect(mockReadKiloReviewCommentIfFresh).toHaveBeenCalledTimes(1);
+      expect(mockReadKiloReviewCommentIfFresh).toHaveBeenCalledWith(
+        'inst-1',
+        'owner',
+        'repo',
+        1,
+        99,
+        'standard'
+      );
+      expect(mockUpdateKiloReviewComment).toHaveBeenCalledTimes(1);
+      expect(mockCreateGitHubInstallationClientScope).toHaveBeenCalledTimes(1);
+      expect(mockGetIntegrationById).toHaveBeenCalledTimes(1);
+      expect(mockGitHubAdapterScopes.updateCheckRun).toEqual([mockGitHubClientScope]);
+      expect(mockGitHubAdapterScopes.addReactionToPR).toEqual([mockGitHubClientScope]);
+      expect(mockGitHubAdapterScopes.findKiloReviewComment).toEqual([mockGitHubClientScope]);
+      expect(mockGitHubAdapterScopes.readKiloReviewCommentIfFresh).toEqual([mockGitHubClientScope]);
+      expect(mockGitHubAdapterScopes.updateKiloReviewComment).toEqual([mockGitHubClientScope]);
+    });
+
+    it('skips the summary PATCH when the comment changed between observation and refresh', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ model: 'openai/gpt-5', total_tokens_in: 100, total_tokens_out: 20 })
+      );
+      mockRecordCodeReviewPublicationOutcome.mockResolvedValue({
+        result: 'recorded',
+        observation: { kind: 'found', commentId: 99, body: 'observed summary' },
+      });
+      mockReadKiloReviewCommentIfFresh.mockResolvedValue({
+        commentId: 99,
+        body: 'edited summary',
+      });
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      expect(mockReadKiloReviewCommentIfFresh).toHaveBeenCalledTimes(1);
+      expect(mockFindKiloReviewComment).not.toHaveBeenCalled();
+      expect(mockUpdateKiloReviewComment).not.toHaveBeenCalled();
+    });
+
+    it('falls back to findKiloReviewComment using shared scope when publication observed missing', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ model: 'openai/gpt-5', total_tokens_in: 100, total_tokens_out: 20 })
+      );
+      mockRecordCodeReviewPublicationOutcome.mockResolvedValue({
+        result: 'recorded',
+        observation: { kind: 'missing' },
+      });
+      mockFindKiloReviewComment.mockResolvedValue({
+        commentId: 777,
+        body: '<!-- kilo-review -->\nLate visible summary',
+      });
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      expect(mockReadKiloReviewCommentIfFresh).not.toHaveBeenCalled();
+      expect(mockFindKiloReviewComment).toHaveBeenCalledTimes(1);
+      expect(mockGitHubAdapterScopes.findKiloReviewComment).toEqual([mockGitHubClientScope]);
+      expect(mockUpdateKiloReviewComment).toHaveBeenCalledTimes(1);
+    });
+
+    it('uses analytics completion committedUsage without a second review read', async () => {
+      const review = makeReview({
+        model: null,
+        total_tokens_in: null,
+        total_tokens_out: null,
+      });
+      mockGetCodeReviewById.mockResolvedValue(review);
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(
+        makeAttempt({
+          id: 'attempt-analytics',
+          session_id: 'agent-session',
+          analytics_enabled_at_dispatch: true,
+        })
+      );
+      mockFinalizeCompletedCodeReviewWithAnalytics.mockResolvedValue({
+        outcome: 'applied',
+        committedUsage: {
+          cli_session_id: 'ses_analytics_committed',
+          completed_at: '2025-01-01T00:07:00Z',
+          model: 'openai/gpt-5',
+          total_tokens_in: 900,
+          total_tokens_out: 250,
+        },
+      });
+      mockGetSessionUsageFromBilling.mockResolvedValue({
+        model: 'openai/gpt-5',
+        totalTokensIn: 900,
+        totalTokensOut: 250,
+        tokensIn: 750,
+        tokensOut: 250,
+        cachedTokens: 150,
+        totalCostMusd: 40,
+      });
+      const marker =
+        '<!-- kilo-review-analytics:v1 {"schemaVersion":1,"taxonomyVersion":1,"change":{"type":"feature","impact":"medium","complexity":"high","confidence":"high"},"findings":[]} -->';
+
+      const response = await POST(
+        makeRequest({
+          status: 'completed',
+          sessionId: 'agent-session',
+          cliSessionId: 'ses_analytics_committed',
+          lastAssistantMessageText: `Review complete.\n${marker}`,
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockGetCodeReviewById).toHaveBeenCalledTimes(1);
+      expect(mockGetSessionUsageFromBilling).toHaveBeenCalledWith(
+        'ses_analytics_committed',
+        '2025-01-01T00:00:00Z',
+        '2025-01-01T00:07:00Z'
+      );
+      expect(mockAppendReviewSummaryFooter).toHaveBeenCalledWith('existing body', {
+        usage: {
+          model: 'openai/gpt-5',
+          tokensIn: 750,
+          tokensOut: 250,
+          cachedTokens: 150,
+        },
+        reviewGuidance: { used: false, ref: null, truncated: false },
+      });
+    });
+
+    it('uses the committed usage fields without a second review read', async () => {
+      const review = makeReview({
+        model: null,
+        total_tokens_in: null,
+        total_tokens_out: null,
+      });
+      mockGetCodeReviewById.mockResolvedValue(review);
+      mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue({
+        updated: true,
+        committedUsage: {
+          cli_session_id: 'ses_callback_committed',
+          completed_at: '2025-01-01T00:05:00Z',
+          model: 'openai/gpt-5',
+          total_tokens_in: 1200,
+          total_tokens_out: 340,
+        },
+      });
+      mockGetSessionUsageFromBilling.mockResolvedValue({
+        model: 'openai/gpt-5',
+        totalTokensIn: 1200,
+        totalTokensOut: 340,
+        tokensIn: 1000,
+        tokensOut: 340,
+        cachedTokens: 200,
+        totalCostMusd: 50,
+      });
+
+      const response = await POST(
+        makeRequest({ status: 'completed', cliSessionId: 'ses_callback_committed' }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockGetCodeReviewById).toHaveBeenCalledTimes(1);
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'completed',
+        expect.objectContaining({ cliSessionId: 'ses_callback_committed' })
+      );
+      expect(mockGetSessionUsageFromBilling).toHaveBeenCalledWith(
+        'ses_callback_committed',
+        '2025-01-01T00:00:00Z',
+        '2025-01-01T00:05:00Z'
+      );
+      expect(mockAppendReviewSummaryFooter).toHaveBeenCalledWith('existing body', {
+        usage: {
+          model: 'openai/gpt-5',
+          tokensIn: 1000,
+          tokensOut: 340,
+          cachedTokens: 200,
+        },
+        reviewGuidance: { used: false, ref: null, truncated: false },
+      });
     });
   });
 
@@ -6556,12 +6806,16 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         reviewId: REVIEW_ID,
         platform: 'github',
         platformIntegrationId: review.platform_integration_id,
+        integration: expect.objectContaining({ id: 'int-1' }),
+        clientScope: mockGitHubClientScope,
         repoFullName: review.repo_full_name,
         prNumber: review.pr_number,
         previousSummaryBody: review.previous_summary_body,
         previousSummaryObserved: true,
         shouldPublish: true,
       });
+      expect(mockGetIntegrationById).toHaveBeenCalledTimes(1);
+      expect(mockCreateGitHubInstallationClientScope).toHaveBeenCalledTimes(1);
       expect(mockRecordCodeReviewPublicationOutcome.mock.invocationCallOrder[0]).toBeLessThan(
         mockUpdateKiloReviewComment.mock.invocationCallOrder[0]
       );
@@ -7339,7 +7593,10 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         })
       );
       mockFindKiloReviewComment.mockResolvedValue({ commentId: 99, body: 'lookup body' });
-      mockRecordCodeReviewPublicationOutcome.mockResolvedValue('write_failed');
+      mockRecordCodeReviewPublicationOutcome.mockResolvedValue({
+        result: 'write_failed',
+        observation: { kind: 'not_read' },
+      });
 
       const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
 
@@ -7356,7 +7613,10 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         makeAttempt({ status: 'completed' })
       );
       mockGetLatestCodeReviewAttempt.mockResolvedValue(makeAttempt({ status: 'completed' }));
-      mockRecordCodeReviewPublicationOutcome.mockResolvedValue('write_failed');
+      mockRecordCodeReviewPublicationOutcome.mockResolvedValue({
+        result: 'write_failed',
+        observation: { kind: 'not_read' },
+      });
 
       const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
 

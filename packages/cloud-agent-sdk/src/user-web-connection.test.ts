@@ -1,3 +1,4 @@
+import { VIEWER_KEEPALIVE_NONCE, VIEWER_PING_FRAME } from '@kilocode/session-ingest-contracts';
 import { createCliLiveTransport } from './cli-live-transport';
 import { kiloSessionIdSchema } from './schemas';
 import { stubTextPart, stubUserMessage } from './test-helpers';
@@ -215,13 +216,41 @@ describe('createUserWebConnection', () => {
       open();
 
       jest.advanceTimersByTime(VIEWER_PING_INTERVAL_MS);
-      expect(sockets[0].send).toHaveBeenCalledWith(
-        JSON.stringify({ type: 'ping', nonce: 'uuid-2' })
-      );
+      expect(sockets[0].send).toHaveBeenCalledWith(VIEWER_PING_FRAME);
 
-      inbound({ type: 'pong', nonce: 'uuid-2' });
+      inbound({ type: 'pong', nonce: VIEWER_KEEPALIVE_NONCE });
       jest.advanceTimersByTime(VIEWER_PONG_TIMEOUT_MS);
       expect(sockets).toHaveLength(1);
+
+      release();
+      client.destroy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('defers viewer pings during active inbound traffic and sends static keepalive frames', () => {
+    jest.useFakeTimers();
+    try {
+      const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
+      const release = client.retain();
+      open();
+
+      jest.advanceTimersByTime(10_000);
+      inbound({ type: 'system', event: 'sessions.list', data: { sessions: [] } });
+      jest.advanceTimersByTime(10_000);
+      expect(sockets[0].send).not.toHaveBeenCalled();
+
+      jest.advanceTimersByTime(10_000);
+      const pingCalls = sockets[0].send.mock.calls.filter(call =>
+        String(call[0]).includes('"type":"ping"')
+      );
+      expect(pingCalls).toHaveLength(1);
+      expect(pingCalls[0][0]).toBe(VIEWER_PING_FRAME);
+      expect(JSON.parse(pingCalls[0][0] as string)).toEqual({
+        type: 'ping',
+        nonce: VIEWER_KEEPALIVE_NONCE,
+      });
 
       release();
       client.destroy();
@@ -242,7 +271,7 @@ describe('createUserWebConnection', () => {
       open();
 
       jest.advanceTimersByTime(VIEWER_PING_INTERVAL_MS);
-      inbound({ type: 'pong', nonce: 'uuid-2' });
+      inbound({ type: 'pong', nonce: VIEWER_KEEPALIVE_NONCE });
 
       expect(systemListener).not.toHaveBeenCalled();
       expect(sessionListener).not.toHaveBeenCalled();
@@ -1628,7 +1657,7 @@ describe('createUserWebConnection', () => {
     expect(activeOnlineHandlers.size).toBe(1);
     expect(webSocketConstructor).toHaveBeenCalledTimes(1);
     expect(sockets[0].send).toHaveBeenCalledTimes(1);
-    expect(sockets[0].send).toHaveBeenCalledWith(JSON.stringify({ type: 'ping', nonce: 'uuid-2' }));
+    expect(sockets[0].send).toHaveBeenCalledWith(VIEWER_PING_FRAME);
     release();
     expect(activeOnlineHandlers.size).toBe(0);
     client.destroy();

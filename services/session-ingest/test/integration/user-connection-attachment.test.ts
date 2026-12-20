@@ -1,5 +1,6 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { expect, it, vi } from 'vitest';
+import { VIEWER_PING_FRAME, VIEWER_PONG_FRAME } from '@kilocode/session-ingest-contracts';
 import type { UserConnectionDO } from '../../src/dos/UserConnectionDO';
 
 const CAPACITY_MESSAGE = "A WebSocket 'attachment' cannot be larger than 16384 bytes.";
@@ -105,6 +106,36 @@ it('keeps the acknowledgement and a saveable attachment when a heartbeat exceeds
 
   expect(written.persistedBytes).toBeLessThanOrEqual(FRAME_LIMIT_BYTES);
   expect(written.messages).toEqual([{ type: 'heartbeat_ack' }]);
+});
+
+it('auto-responds to static viewer keepalive pings without waking the Durable Object', async () => {
+  const stub = env.USER_CONNECTION_DO.get(env.USER_CONNECTION_DO.newUniqueId());
+  const autoResponse = await runInDurableObject(stub, (_instance, state) => {
+    const stateWithAutoResponse = state as unknown as {
+      getWebSocketAutoResponse?: () => { request: string; response: string } | null;
+    };
+    return stateWithAutoResponse.getWebSocketAutoResponse?.() ?? null;
+  });
+  expect(autoResponse).not.toBeNull();
+  expect(autoResponse?.request).toBe(VIEWER_PING_FRAME);
+  expect(autoResponse?.response).toBe(VIEWER_PONG_FRAME);
+
+  const response = await stub.fetch('http://local/web?kiloUserId=user-keepalive', {
+    headers: { Upgrade: 'websocket' },
+  });
+  expect(response.status).toBe(101);
+  const socket = response.webSocket;
+  if (!socket) throw new Error('Expected a WebSocket');
+  const messages: string[] = [];
+  socket.addEventListener('message', event => messages.push(String(event.data)));
+  socket.accept();
+  await vi.waitFor(() => expect(messages).toHaveLength(1));
+  expect(JSON.parse(messages[0])).toMatchObject({ type: 'system', event: 'sessions.list' });
+
+  socket.send(VIEWER_PING_FRAME);
+  await vi.waitFor(() => expect(messages).toHaveLength(2));
+  expect(messages[1]).toBe(VIEWER_PONG_FRAME);
+  socket.close();
 });
 
 it('closes live web and CLI sockets for the account', async () => {

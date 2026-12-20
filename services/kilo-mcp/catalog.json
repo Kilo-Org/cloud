@@ -4087,6 +4087,335 @@
     ],
     "searchBlob": "autoRouting.createCustomRouter Create a personal or organization custom router pool with a base router, mode, entries, and default member. Organization writes require an editor role and active subscription. autorouting createcustomrouter organizationid scope slug name baserouter mode entries defaultentrykey organizationId scope slug name baseRouter mode entries defaultEntryKey"
   },
+  "autoRouting.customRouterDecide": {
+    "path": "autoRouting.customRouterDecide",
+    "kind": "mutation",
+    "summary": "Route a CLI chat request through a personal or organization custom router pool and return the selected model with a signed decision token. The Worker checks membership, editor role, and payer balance.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "messages": {
+          "type": "array",
+          "items": {}
+        },
+        "tools": {
+          "type": "array",
+          "items": {}
+        },
+        "sessionId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "machineId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "clientRequestId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "clientEntries": {
+          "maxItems": 20,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string",
+                "minLength": 1
+              },
+              "model": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "provider",
+              "model"
+            ]
+          }
+        },
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "model",
+        "messages",
+        "sessionId",
+        "clientEntries"
+      ]
+    },
+    "tags": [
+      "autorouting",
+      "customrouterdecide",
+      "model",
+      "messages",
+      "tools",
+      "sessionid",
+      "machineid",
+      "clientrequestid",
+      "mode",
+      "cliententries",
+      "organizationid"
+    ],
+    "searchBlob": "autoRouting.customRouterDecide Route a CLI chat request through a personal or organization custom router pool and return the selected model with a signed decision token. The Worker checks membership, editor role, and payer balance. autorouting customrouterdecide model messages tools sessionid machineid clientrequestid mode cliententries organizationid model messages tools sessionId machineId clientRequestId mode clientEntries organizationId"
+  },
+  "autoRouting.customRouterEvalCase": {
+    "path": "autoRouting.customRouterEvalCase",
+    "kind": "mutation",
+    "summary": "Fetch one custom router evaluation case with the exact prompt and timeout the CLI must run. Use it to benchmark custom router pools consistently.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "routerId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "caseId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "routerId",
+        "caseId"
+      ]
+    },
+    "tags": [
+      "autorouting",
+      "customrouterevalcase",
+      "routerid",
+      "caseid",
+      "organizationid"
+    ],
+    "searchBlob": "autoRouting.customRouterEvalCase Fetch one custom router evaluation case with the exact prompt and timeout the CLI must run. Use it to benchmark custom router pools consistently. autorouting customrouterevalcase routerid caseid organizationid routerId caseId organizationId"
+  },
+  "autoRouting.customRouterEvalPlan": {
+    "path": "autoRouting.customRouterEvalPlan",
+    "kind": "mutation",
+    "summary": "Request the evaluation plan for a custom router pool, listing the model entries, variants, cases, and repetitions the CLI must benchmark.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "routerId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "routerId"
+      ]
+    },
+    "tags": [
+      "autorouting",
+      "customrouterevalplan",
+      "routerid",
+      "organizationid"
+    ],
+    "searchBlob": "autoRouting.customRouterEvalPlan Request the evaluation plan for a custom router pool, listing the model entries, variants, cases, and repetitions the CLI must benchmark. autorouting customrouterevalplan routerid organizationid routerId organizationId"
+  },
+  "autoRouting.customRouterEvalResult": {
+    "path": "autoRouting.customRouterEvalResult",
+    "kind": "mutation",
+    "summary": "Upload one custom router evaluation result with the model output, cost, duration, exit code, and timeout status, and receive its score.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "routerId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "engineIdentity": {
+          "type": "string",
+          "minLength": 1
+        },
+        "entry": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "gateway"
+                },
+                "model": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "kind",
+                "model"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "model": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "kind": {
+                  "type": "string",
+                  "const": "client"
+                }
+              },
+              "required": [
+                "provider",
+                "model",
+                "kind"
+              ]
+            }
+          ]
+        },
+        "variant": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "caseId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rep": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "output": {
+          "type": "string",
+          "maxLength": 1000000
+        },
+        "costUsd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "durationMs": {
+          "type": "number",
+          "minimum": 0
+        },
+        "exitCode": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "timedOut": {
+          "type": "boolean"
+        },
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "routerId",
+        "engineIdentity",
+        "entry",
+        "variant",
+        "caseId",
+        "rep",
+        "output",
+        "costUsd",
+        "durationMs",
+        "exitCode",
+        "timedOut"
+      ]
+    },
+    "tags": [
+      "autorouting",
+      "customrouterevalresult",
+      "routerid",
+      "engineidentity",
+      "entry",
+      "variant",
+      "caseid",
+      "rep",
+      "output",
+      "costusd",
+      "durationms",
+      "exitcode",
+      "timedout",
+      "organizationid"
+    ],
+    "searchBlob": "autoRouting.customRouterEvalResult Upload one custom router evaluation result with the model output, cost, duration, exit code, and timeout status, and receive its score. autorouting customrouterevalresult routerid engineidentity entry variant caseid rep output costusd durationms exitcode timedout organizationid routerId engineIdentity entry variant caseId rep output costUsd durationMs exitCode timedOut organizationId"
+  },
   "autoRouting.deleteCustomRouter": {
     "path": "autoRouting.deleteCustomRouter",
     "kind": "mutation",

@@ -1,7 +1,15 @@
 import {
   AutoRoutingModeResponseSchema,
+  ClientEvalCaseRequestSchema,
+  ClientEvalCaseResponseSchema,
+  ClientEvalPlanRequestSchema,
+  ClientEvalPlanResponseSchema,
+  ClientEvalResultResponseSchema,
+  ClientEvalResultUploadSchema,
   CreateCustomRouterRequestSchema,
   CustomRouterClientEntryIdSchema,
+  CustomRouterDecideRequestSchema,
+  CustomRouterDecideResponseSchema,
   CustomRouterListResponseSchema,
   CustomRouterResponseSchema,
   PlatformMeasurementsResponseSchema,
@@ -49,6 +57,13 @@ import {
   updateCustomRouterCore,
   type CustomRouterRequestContext,
 } from '@/lib/auto-routing-custom-routers';
+import {
+  CustomRouterCliError,
+  customRouterDecide,
+  customRouterEvalCase,
+  customRouterEvalPlan,
+  customRouterEvalResult,
+} from '@/lib/auto-routing-custom-router-cli';
 
 const OwnerTypeInput = z.enum(['user', 'org']);
 const AutoRouterInput = z.enum(['efficient', 'frontier']);
@@ -88,6 +103,10 @@ const GetPlatformMeasurementsInput = OrganizationIdInput.extend({
 });
 const GetModeInput = OrganizationIdInput;
 const SetModeInput = OrganizationIdInput.extend({ mode: AutoRoutingModeInput.nullable() });
+const CustomRouterDecideInput = CustomRouterDecideRequestSchema.extend(OrganizationIdInput.shape);
+const CustomRouterEvalPlanInput = ClientEvalPlanRequestSchema.extend(OrganizationIdInput.shape);
+const CustomRouterEvalCaseInput = ClientEvalCaseRequestSchema.extend(OrganizationIdInput.shape);
+const CustomRouterEvalResultInput = ClientEvalResultUploadSchema.extend(OrganizationIdInput.shape);
 
 function parseContractInput<T>(schema: z.ZodType<T>, value: unknown): T {
   const parsed = schema.safeParse(value);
@@ -102,6 +121,10 @@ type ModeOwner = { ownerType: OwnerType; ownerId: string };
 
 function requestHeaders(ctx: TRPCContext): Headers {
   return ctx.headersList ?? new Headers();
+}
+
+function requestAuthorization(ctx: TRPCContext): string {
+  return requestHeaders(ctx).get('authorization') ?? '';
 }
 
 function assertScopeMatchesOrganization(
@@ -136,6 +159,9 @@ function customRouterError(error: unknown): never {
       internal_error: 'INTERNAL_SERVER_ERROR',
     };
     throw new TRPCError({ code: codes[error.code], message: error.message });
+  }
+  if (error instanceof CustomRouterCliError) {
+    throw new TRPCError({ code: error.code, message: error.message });
   }
   if (error instanceof CustomRouterStaffRefusal) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Staff admission refused' });
@@ -362,6 +388,62 @@ export const autoRoutingRouter = createTRPCRouter({
       await resolveCustomRouterContext(ctx, input.organizationId, 'read');
       return runCustomRouter(async () =>
         PlatformMeasurementsResponseSchema.parse(await platformMeasurements(input.router))
+      );
+    }),
+
+  customRouterDecide: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingWrite, utsOrganizationBound: true })
+    .input(CustomRouterDecideInput)
+    .output(CustomRouterDecideResponseSchema)
+    .mutation(async ({ ctx, input }) => {
+      const organizationId = input.organizationId?.toLowerCase();
+      assertSignedOrganizationScope(ctx, organizationId);
+      const { organizationId: _organizationId, ...request } = input;
+      const parsed = parseContractInput(CustomRouterDecideRequestSchema, request);
+      return runCustomRouter(() =>
+        customRouterDecide({ authorization: requestAuthorization(ctx), organizationId }, parsed)
+      );
+    }),
+
+  customRouterEvalPlan: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingWrite, utsOrganizationBound: true })
+    .input(CustomRouterEvalPlanInput)
+    .output(ClientEvalPlanResponseSchema)
+    .mutation(async ({ ctx, input }) => {
+      const organizationId = input.organizationId?.toLowerCase();
+      assertSignedOrganizationScope(ctx, organizationId);
+      const { organizationId: _organizationId, ...request } = input;
+      const parsed = parseContractInput(ClientEvalPlanRequestSchema, request);
+      return runCustomRouter(() =>
+        customRouterEvalPlan({ authorization: requestAuthorization(ctx), organizationId }, parsed)
+      );
+    }),
+
+  customRouterEvalCase: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingWrite, utsOrganizationBound: true })
+    .input(CustomRouterEvalCaseInput)
+    .output(ClientEvalCaseResponseSchema)
+    .mutation(async ({ ctx, input }) => {
+      const organizationId = input.organizationId?.toLowerCase();
+      assertSignedOrganizationScope(ctx, organizationId);
+      const { organizationId: _organizationId, ...request } = input;
+      const parsed = parseContractInput(ClientEvalCaseRequestSchema, request);
+      return runCustomRouter(() =>
+        customRouterEvalCase({ authorization: requestAuthorization(ctx), organizationId }, parsed)
+      );
+    }),
+
+  customRouterEvalResult: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingWrite, utsOrganizationBound: true })
+    .input(CustomRouterEvalResultInput)
+    .output(ClientEvalResultResponseSchema)
+    .mutation(async ({ ctx, input }) => {
+      const organizationId = input.organizationId?.toLowerCase();
+      assertSignedOrganizationScope(ctx, organizationId);
+      const { organizationId: _organizationId, ...request } = input;
+      const parsed = parseContractInput(ClientEvalResultUploadSchema, request);
+      return runCustomRouter(() =>
+        customRouterEvalResult({ authorization: requestAuthorization(ctx), organizationId }, parsed)
       );
     }),
 });

@@ -634,10 +634,14 @@ export const WORKER_API_TRPC_PARITY: Readonly<Record<string, WorkerApiParityEntr
   'auto-routing/cli-eval': {
     service: 'auto-routing',
     routes: ['POST /v1/decide', 'POST /v1/eval/plan', 'POST /v1/eval/case', 'POST /v1/eval/result'],
-    status: 'pending',
-    resourceGroup: 'auto-routing-cli-eval',
-    bridgeStrategy: 'thin_trpc_proxy',
-    note: 'Expose user-authenticated custom-router CLI decide/eval endpoints via thin apps/web tRPC proxy.',
+    status: 'covered',
+    procedures: [
+      'autoRouting.customRouterDecide',
+      'autoRouting.customRouterEvalPlan',
+      'autoRouting.customRouterEvalCase',
+      'autoRouting.customRouterEvalResult',
+    ],
+    note: 'Thin tRPC proxy forwards the caller bearer and organization header using shared auto-routing contracts.',
   },
   'cloud-agent-next/hosted-workspaces': {
     service: 'cloud-agent-next',

@@ -552,6 +552,126 @@ describe('impact referral participant registration dispatch', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it('does not rewrite an unchanged participant profile on repeat ensure calls', async () => {
+    const user = await insertTestUser({
+      google_user_email: 'profile-noop@example.com',
+      normalized_email: 'profile-noop@example.com',
+    });
+
+    const { ensureImpactAdvocateParticipantProfile } = await import('@/lib/impact/referral');
+    const participant = await ensureImpactAdvocateParticipantProfile({
+      user,
+      locale: 'en-US',
+      countryCode: 'US',
+    });
+
+    await db.execute(sql`
+      UPDATE impact_advocate_participants
+      SET registration_state = 'registered',
+          opaque_referral_identifier = 'KEEP-CODE',
+          updated_at = '2020-01-01T00:00:00.000Z'
+      WHERE id = ${participant.id}
+    `);
+
+    const repeated = await ensureImpactAdvocateParticipantProfile({
+      user,
+      locale: 'en-US',
+      countryCode: 'US',
+    });
+    expect(repeated).toEqual({
+      id: participant.id,
+      registration_state: 'registered',
+      opaque_referral_identifier: 'KEEP-CODE',
+    });
+
+    const [stored] = await db
+      .select()
+      .from(impact_advocate_participants)
+      .where(eq(impact_advocate_participants.id, participant.id));
+    expect(new Date(stored?.updated_at ?? 0).getTime()).toBe(
+      new Date('2020-01-01T00:00:00.000Z').getTime()
+    );
+  });
+
+  it('dispatches a batch with bounded concurrency and constant database work', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const fetchMock = jest.fn<typeof fetch>().mockImplementation(async (_input, init) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise(resolve => setTimeout(resolve, 25));
+      inFlight -= 1;
+      const body = JSON.parse(String(init?.body)) as { email: string };
+      const index = body.email.match(/bulk-(\d+)@/)?.[1] ?? 'unknown';
+      const code = index === '0' || index === '1' ? 'BATCH_SHARED_CODE' : `CODE_${index}`;
+      return new Response(JSON.stringify({ referralCodes: { '52766': code } }), { status: 200 });
+    });
+    global.fetch = fetchMock;
+
+    const {
+      dispatchQueuedImpactAdvocateRegistrationAttempts,
+      queueImpactAdvocateParticipantRegistration,
+    } = await import('@/lib/impact/referral');
+    const { Client, Pool } = await import('@kilocode/web-shared/lib/drizzle');
+
+    const userIds: string[] = [];
+    for (let index = 0; index < 12; index++) {
+      const email = `bulk-${index}@example.com`;
+      const user = await insertTestUser({ google_user_email: email, normalized_email: email });
+      userIds.push(user.id);
+      await queueImpactAdvocateParticipantRegistration({
+        user,
+        referralTouch: {
+          opaqueTrackingValue: `sq-cookie-${index}`,
+          trackingValueLength: 14,
+          isTrackingValueAccepted: true,
+          rsCode: null,
+          rsShareMedium: null,
+          rsEngagementMedium: null,
+          landingPath: '/get-started',
+          utmSource: null,
+          utmMedium: null,
+          utmCampaign: null,
+          utmTerm: null,
+          utmContent: null,
+          touchedAt: new Date('2026-04-23T00:00:00.000Z'),
+          expiresAt: new Date('2026-05-23T00:00:00.000Z'),
+        },
+      });
+    }
+
+    const clientQuerySpy = jest.spyOn(Client.prototype, 'query');
+    const poolQuerySpy = jest.spyOn(Pool.prototype, 'query');
+    const queryCount = () => clientQuerySpy.mock.calls.length + poolQuerySpy.mock.calls.length;
+    const queriesBefore = queryCount();
+    const summary = await dispatchQueuedImpactAdvocateRegistrationAttempts();
+    const dispatchQueries = queryCount() - queriesBefore;
+    clientQuerySpy.mockRestore();
+    poolQuerySpy.mockRestore();
+
+    expect(summary).toEqual({ claimed: 12, delivered: 12, retried: 0, failed: 0 });
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect(maxInFlight).toBeLessThanOrEqual(10);
+    expect(dispatchQueries).toBeLessThanOrEqual(16);
+
+    const participants = await db
+      .select()
+      .from(impact_advocate_participants)
+      .where(sql`${impact_advocate_participants.user_id} IN (${userIds[0]}, ${userIds[1]})`);
+    expect(participants).toHaveLength(2);
+    expect(participants.every(participant => participant.registration_state === 'registered')).toBe(
+      true
+    );
+    expect(
+      participants.filter(
+        participant => participant.opaque_referral_identifier === 'BATCH_SHARED_CODE'
+      )
+    ).toHaveLength(1);
+    expect(
+      participants.filter(participant => participant.opaque_referral_identifier === null)
+    ).toHaveLength(1);
+  });
+
   it(
     'leaves opaque_referral_identifier untouched when another participant ' +
       'already holds the SaaSquatch code',

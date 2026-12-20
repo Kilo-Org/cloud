@@ -208,7 +208,8 @@ function safeUnlinkAt(parentFd: number, filename: string, parentPath: string): v
   try {
     unlinkTrustedFileAt(parentFd, filename, { lexicalParent: parentPath });
   } catch (error) {
-    const code = error instanceof Error && 'code' in error ? (error as NodeJS.ErrnoException).code : undefined;
+    const code =
+      error instanceof Error && 'code' in error ? (error as NodeJS.ErrnoException).code : undefined;
     if (code !== 'ENOENT') {
       logToFile(
         `attachment: failed to remove partial file ${path.join(parentPath, filename)}: ${String(error)}`

@@ -72,31 +72,17 @@ describe('buildPresignedAttachments', () => {
 
   it('rejects empty sessionId or userId path segments', async () => {
     await expect(
-      buildPresignedAttachments(
-        createR2Client(),
-        'attachments',
-        '',
-        'user-123',
-        'cloud-agent',
-        {
-          path: '123e4567-e89b-12d3-a456-426614174000',
-          files: ['123e4567-e89b-12d3-a456-426614174001.pdf'],
-        }
-      )
+      buildPresignedAttachments(createR2Client(), 'attachments', '', 'user-123', 'cloud-agent', {
+        path: '123e4567-e89b-12d3-a456-426614174000',
+        files: ['123e4567-e89b-12d3-a456-426614174001.pdf'],
+      })
     ).rejects.toThrow('Invalid attachment path segment');
 
     await expect(
-      buildPresignedAttachments(
-        createR2Client(),
-        'attachments',
-        'session',
-        '',
-        'cloud-agent',
-        {
-          path: '123e4567-e89b-12d3-a456-426614174000',
-          files: ['123e4567-e89b-12d3-a456-426614174001.pdf'],
-        }
-      )
+      buildPresignedAttachments(createR2Client(), 'attachments', 'session', '', 'cloud-agent', {
+        path: '123e4567-e89b-12d3-a456-426614174000',
+        files: ['123e4567-e89b-12d3-a456-426614174001.pdf'],
+      })
     ).rejects.toThrow('Invalid attachment path segment');
   });
 

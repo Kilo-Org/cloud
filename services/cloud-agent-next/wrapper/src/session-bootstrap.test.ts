@@ -1263,7 +1263,7 @@ describe('materializePromptAttachments', () => {
             filename: 'b.txt',
             mime: 'text/plain',
             signedUrl: 'https://r2.example.com/b.txt',
-            localPath: path.join(tmpDir, 'nested', '..', 'b.txt'),
+            localPath: `${tmpDir}/nested/../b.txt`,
           },
         ],
       },

@@ -35,6 +35,7 @@ import { isValidSandboxId } from '../sandbox-id.js';
 import { isolatedRepositoryWorkerOrigin } from './egress-policy.js';
 import { isolatedReadOnlyRepositorySchema } from '../shared/isolated-repository.js';
 import { selectStartup } from './startup-selection.js';
+import { CONTROL_WORKLOAD_LIMIT_MB_ENV } from '../shared/runtime-environment.js';
 import { loadFreshAllocationRelease } from './downloaded-startup.js';
 import { supportsIsolatedRepositoryInference } from '../kilo/isolated-repository-gateway.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
@@ -274,7 +275,7 @@ export function createCloudflareContainersProviderAdapter(deps: {
         throw new ProviderSnapshotCreationError('provenance');
       const container = deps.getContainer(deps.logicalSandboxId);
       const workloadLimitMb =
-        env['CONTROL_WORKLOAD_LIMIT_MB'] ??
+        env[CONTROL_WORKLOAD_LIMIT_MB_ENV] ??
         String(containersBillingIdentity(instance).capacity.memoryMiB);
       // One launch selection (amendment "cold session without a snapshot"): a
       // trusted descriptor installs the verified runtime before the supervisor,
@@ -307,7 +308,7 @@ export function createCloudflareContainersProviderAdapter(deps: {
           : { snapshotDiagnostic: options.snapshotDiagnostic }),
         env: {
           ...env,
-          CONTROL_WORKLOAD_LIMIT_MB: workloadLimitMb,
+          [CONTROL_WORKLOAD_LIMIT_MB_ENV]: workloadLimitMb,
           PROVIDER_INSTANCE_ID: ref,
           WRAPPER_LOG_PATH: CONTROL_WRAPPER_LOG_PATH,
         },

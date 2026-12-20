@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
+import { CONTROL_WORKLOAD_ENV_VARS } from '../shared/runtime-environment.js';
 import { renderRuntimeBootstrap } from './runtime-bootstrap.js';
 import {
   RUNTIME_DESCRIPTOR_MAX_BYTES,
@@ -112,6 +113,9 @@ describe('runtime release descriptor', () => {
       'CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE="${CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE:-}"'
     );
     for (const key of ['CLOUD_AGENT_SENTRY_DSN', 'CLOUD_AGENT_SENTRY_ENVIRONMENT']) {
+      expect(script).toContain(`${key}="\${${key}:-}"`);
+    }
+    for (const key of CONTROL_WORKLOAD_ENV_VARS) {
       expect(script).toContain(`${key}="\${${key}:-}"`);
     }
     for (const key of ['SENTRY_DSN', 'SENTRY_AUTH_TOKEN', 'SENTRY_ENVIRONMENT']) {

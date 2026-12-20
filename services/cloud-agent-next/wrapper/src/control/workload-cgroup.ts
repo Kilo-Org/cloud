@@ -17,11 +17,18 @@ import type {
   ControlDiagnosticFields,
   ControlDiagnosticReporter,
 } from '../../../src/shared/control-diagnostics.js';
+import {
+  CONTROL_WORKLOAD_CGROUP_ENV,
+  CONTROL_WORKLOAD_LIMIT_MB_ENV,
+  CONTROL_WORKLOAD_RESERVE_MB_ENV,
+} from '../../../src/shared/runtime-environment.js';
 import { readMemTotalBytes } from '../tool-cgroup.js';
 
-export const CONTROL_WORKLOAD_CGROUP_ENV = 'CONTROL_WORKLOAD_CGROUP';
-export const CONTROL_WORKLOAD_RESERVE_MB_ENV = 'CONTROL_WORKLOAD_RESERVE_MB';
-export const CONTROL_WORKLOAD_LIMIT_MB_ENV = 'CONTROL_WORKLOAD_LIMIT_MB';
+export {
+  CONTROL_WORKLOAD_CGROUP_ENV,
+  CONTROL_WORKLOAD_LIMIT_MB_ENV,
+  CONTROL_WORKLOAD_RESERVE_MB_ENV,
+};
 
 export const DEFAULT_CONTROL_RESERVE_BYTES = 1024 * 1024 * 1024;
 /**

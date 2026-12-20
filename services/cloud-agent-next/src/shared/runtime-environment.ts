@@ -5,6 +5,20 @@ export const PNPM_STORE_DIR = '/var/cache/kilo/pnpm-store';
 export const PNPM_STORE_ENV_VAR = 'pnpm_config_store_dir';
 
 /**
+ * Workload cgroup controls shared by the Worker launch/bootstrap/provider
+ * layers and the wrapper. The wrapper reads all three; the bootstrap allowlist
+ * is derived from `CONTROL_WORKLOAD_ENV_VARS` so none can be dropped.
+ */
+export const CONTROL_WORKLOAD_CGROUP_ENV = 'CONTROL_WORKLOAD_CGROUP';
+export const CONTROL_WORKLOAD_RESERVE_MB_ENV = 'CONTROL_WORKLOAD_RESERVE_MB';
+export const CONTROL_WORKLOAD_LIMIT_MB_ENV = 'CONTROL_WORKLOAD_LIMIT_MB';
+export const CONTROL_WORKLOAD_ENV_VARS = [
+  CONTROL_WORKLOAD_CGROUP_ENV,
+  CONTROL_WORKLOAD_RESERVE_MB_ENV,
+  CONTROL_WORKLOAD_LIMIT_MB_ENV,
+] as const;
+
+/**
  * Launch-env gate that makes a session's HEAD-read timeout report the specific
  * `commit_read_timeout` subtype on both wire sources. Absent or not exactly `1`
  * keeps the legacy `workspace_setup_unknown` value, so a fleet that has not yet

@@ -8,6 +8,10 @@ import { cloudAgentEnvelopeKeys } from '../kms-envelope.js';
 import {
   CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV,
   CONTROL_RUNTIME_RESERVED_ENV_VARS,
+  CONTROL_WORKLOAD_CGROUP_ENV,
+  CONTROL_WORKLOAD_ENV_VARS,
+  CONTROL_WORKLOAD_LIMIT_MB_ENV,
+  CONTROL_WORKLOAD_RESERVE_MB_ENV,
   GIT_COMMITTER_EMAIL_ENV,
   KILO_GIT_SIGN_URL_ENV,
   buildSystemGitConfigEnv,
@@ -85,6 +89,19 @@ describe('cloud-agent Sentry reserved environment names', () => {
 
     expect(result.env).toEqual({ PUBLIC_VALUE: 'preserved', SENTRY_DSN: 'application-dsn' });
     expect(result.secretEnvKeys).toEqual(['SENTRY_DSN']);
+  });
+});
+
+describe('workload cgroup environment names', () => {
+  it('keeps the canonical names in the shared allowlist', () => {
+    expect(CONTROL_WORKLOAD_CGROUP_ENV).toBe('CONTROL_WORKLOAD_CGROUP');
+    expect(CONTROL_WORKLOAD_RESERVE_MB_ENV).toBe('CONTROL_WORKLOAD_RESERVE_MB');
+    expect(CONTROL_WORKLOAD_LIMIT_MB_ENV).toBe('CONTROL_WORKLOAD_LIMIT_MB');
+    expect(CONTROL_WORKLOAD_ENV_VARS).toEqual([
+      CONTROL_WORKLOAD_CGROUP_ENV,
+      CONTROL_WORKLOAD_RESERVE_MB_ENV,
+      CONTROL_WORKLOAD_LIMIT_MB_ENV,
+    ]);
   });
 });
 

@@ -8,6 +8,7 @@ import {
   computeWorkloadBudget,
   CONTROL_WORKLOAD_CGROUP_ENV,
   CONTROL_WORKLOAD_LIMIT_MB_ENV,
+  CONTROL_WORKLOAD_RESERVE_MB_ENV,
   DEFAULT_CONTROL_RESERVE_BYTES,
   initializeControlWorkload,
   KILO_SERVER_MIN_BYTES,
@@ -32,6 +33,14 @@ function budget(input: { limits?: (number | undefined)[]; explicitLimitBytes?: n
     reserveBytes: DEFAULT_CONTROL_RESERVE_BYTES,
   });
 }
+
+describe('workload cgroup environment names', () => {
+  it('keeps the wrapper re-export names canonical', () => {
+    expect(CONTROL_WORKLOAD_CGROUP_ENV).toBe('CONTROL_WORKLOAD_CGROUP');
+    expect(CONTROL_WORKLOAD_RESERVE_MB_ENV).toBe('CONTROL_WORKLOAD_RESERVE_MB');
+    expect(CONTROL_WORKLOAD_LIMIT_MB_ENV).toBe('CONTROL_WORKLOAD_LIMIT_MB');
+  });
+});
 
 describe('computeWorkloadBudget', () => {
   it('keeps 1 GiB for the wrapper and 1.5 GiB that tools cannot take on 8 GiB', () => {

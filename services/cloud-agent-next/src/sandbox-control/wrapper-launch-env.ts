@@ -1,4 +1,5 @@
 import { sandboxControlWebSocketUrl } from './control-url.js';
+import { CONTROL_WORKLOAD_CGROUP_ENV } from '../shared/runtime-environment.js';
 import { getSentryConfig } from '../shared/sentry.js';
 import { mintControlLogUploadGrant, mintSandboxTransferGrant } from './sandbox-transfer-grant.js';
 import { sandboxTransferScopes } from '../shared/control-diagnostics.js';
@@ -74,7 +75,7 @@ export function buildControlWrapperLaunchEnv(
           CLOUD_AGENT_SENTRY_ENVIRONMENT: sentry.environment,
         }
       : {}),
-    ...(input.workloadCgroup ? { CONTROL_WORKLOAD_CGROUP: input.workloadCgroup } : {}),
+    ...(input.workloadCgroup ? { [CONTROL_WORKLOAD_CGROUP_ENV]: input.workloadCgroup } : {}),
     SANDBOX_CONTROL_URL: sandboxControlWebSocketUrl(workerUrl, input.sandboxId),
     SANDBOX_CONTROL_CREDENTIAL: input.credential,
     PROVIDER_INSTANCE_ID: input.sandboxId,

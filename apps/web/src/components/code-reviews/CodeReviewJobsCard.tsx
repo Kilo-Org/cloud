@@ -79,6 +79,7 @@ import {
   type CodeReviewUiPlatform,
 } from '@/lib/code-reviews/code-review-links';
 import { getCodeReviewCancellationCopy } from '@/lib/code-reviews/cancellation-copy';
+import { getCodeReviewFailureRecovery } from '@/lib/code-reviews/error-recovery';
 import { getCodeReviewTerminalReasonCopy } from '@/lib/code-reviews/terminal-reason-copy';
 import {
   CODE_REVIEW_STATUS_LABELS,
@@ -801,6 +802,9 @@ export function CodeReviewJobsCard({
                     platform
                   )
                 : null;
+              const failureRecovery = actionRequiredReason
+                ? null
+                : getCodeReviewFailureRecovery(review.error_message, organizationId);
 
               return (
                 <div key={review.id} className="space-y-2">
@@ -1002,6 +1006,14 @@ export function CodeReviewJobsCard({
                             {actionInProgressId === review.id && retriggerMutation.isPending
                               ? 'Retrying...'
                               : 'Retry'}
+                          </Button>
+                        )}
+                        {canRetriggerReview(review) && failureRecovery && (
+                          <Button variant="outline" size="sm" asChild className="gap-2">
+                            <Link href={failureRecovery.href}>
+                              {failureRecovery.label}
+                              <ExternalLink className="h-3 w-3" />
+                            </Link>
                           </Button>
                         )}
                       </div>

@@ -277,12 +277,23 @@ const APP_RETURN_PATH_MAX_LENGTH = 512;
 /**
  * One `/`, then unencoded RFC 3986 path characters not starting with `/`, then an optional query
  * whose every `%` starts a valid escape. A backslash, `//`, a fragment, whitespace and a `%` in
- * the path are refused rather than decoded.
+ * the path are refused rather than decoded. This pattern does not enforce the separate
+ * dot-segment and reserved `/api` namespace rules; `utsAppReturnPath` checks those explicitly.
  */
 const APP_RETURN_PATH_PATTERN =
   /^\/(?:[\w\-.~!$&'()*+,;=:@][\w\-.~!$&'()*+,;=:@/]*)?(?:\?(?:[\w\-.~!$&'()*+,;=:@/?]|%[0-9A-Fa-f]{2})*)?$/;
 
-/** `candidate` when it is a canonical relative page path on the app origin, else null. */
+/**
+ * `candidate` when it is a canonical relative page path on the app origin, else null.
+ *
+ * Beyond the `APP_RETURN_PATH_PATTERN` character-set rules, this validator enforces three
+ * security invariants:
+ * - Rejects `.` and `..` path segments.
+ * - Rejects the reserved `/api` namespace (`/api` and every path under `/api/`), compared
+ *   case-insensitively.
+ * - Requires the candidate to round-trip canonically through `URL` on the app origin, rejecting
+ *   anything whose parsed pathname and search differ from the input.
+ */
 export function utsAppReturnPath(candidate: string): string | null {
   if (candidate.length > APP_RETURN_PATH_MAX_LENGTH || !APP_RETURN_PATH_PATTERN.test(candidate)) {
     return null;

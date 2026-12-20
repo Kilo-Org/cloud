@@ -90,6 +90,7 @@ import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import type { Owner } from '@/lib/integrations/core/types';
+import type { PlatformIntegration } from '@kilocode/db/schema';
 import {
   INSTALLATION_LOCK_WAIT_MS,
   INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS,
@@ -103,6 +104,7 @@ import {
   DISCORD_RELEASE_REMOVAL_TIMEOUT_MS,
   discardDiscordGuildRows,
   exchangeDiscordCode,
+  getModel,
   postDiscordMessage,
   probeBotInGuild,
   releasePreviousDiscordGuild,
@@ -218,6 +220,35 @@ function buildDiscordIntegration(overrides: Record<string, unknown> = {}) {
     ...overrides,
   };
 }
+
+describe('discord-service getModel installation reuse', () => {
+  afterEach(() => {
+    mockLimit.mockReset();
+  });
+
+  it('resolves the model from a provided installation without querying platform_integrations', async () => {
+    mockSelect.mockClear();
+    const integration = buildDiscordIntegration({
+      metadata: { model_slug: 'test/provided-model' },
+    }) as unknown as PlatformIntegration;
+
+    await expect(getModel(owner, integration)).resolves.toBe('test/provided-model');
+
+    expect(mockSelect).not.toHaveBeenCalled();
+  });
+
+  it('loads the installation when none is provided', async () => {
+    mockSelect.mockClear();
+    mockLimit.mockReset();
+    mockLimit.mockResolvedValue([
+      buildDiscordIntegration({ metadata: { model_slug: 'test/loaded-model' } }),
+    ]);
+
+    await expect(getModel(owner)).resolves.toBe('test/loaded-model');
+
+    expect(mockSelect).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('discord-service API URL validation', () => {
   it('does not post a message when the channel ID is malformed', async () => {

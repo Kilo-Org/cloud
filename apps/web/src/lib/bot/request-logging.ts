@@ -124,12 +124,77 @@ async function performUpdate(id: string, params: UpdateBotRequestParams): Promis
   }
 }
 
+type PendingBotRequestUpdate = {
+  params: UpdateBotRequestParams;
+  active: boolean;
+};
+
+const pendingBotRequestUpdates = new Map<string, PendingBotRequestUpdate>();
+
+function mergeBotRequestUpdateParams(
+  target: UpdateBotRequestParams,
+  params: UpdateBotRequestParams
+): void {
+  if (params.status !== undefined) target.status = params.status;
+  if (params.errorMessage !== undefined) target.errorMessage = params.errorMessage;
+  if (params.modelUsed !== undefined) target.modelUsed = params.modelUsed;
+  if (params.steps !== undefined) target.steps = params.steps;
+  if (params.responseTimeMs !== undefined) target.responseTimeMs = params.responseTimeMs;
+}
+
+function hasBotRequestUpdateParams(params: UpdateBotRequestParams): boolean {
+  return (
+    params.status !== undefined ||
+    params.errorMessage !== undefined ||
+    params.modelUsed !== undefined ||
+    params.steps !== undefined ||
+    params.responseTimeMs !== undefined
+  );
+}
+
+async function flushBotRequestUpdates(id: string, state: PendingBotRequestUpdate): Promise<void> {
+  try {
+    while (hasBotRequestUpdateParams(state.params)) {
+      const params = state.params;
+      state.params = {};
+      await performUpdate(id, params);
+    }
+  } finally {
+    // Only remove the entry if it is still ours; a patch arriving during the
+    // final update is either drained above or dropped here on error.
+    if (pendingBotRequestUpdates.get(id) === state) {
+      pendingBotRequestUpdates.delete(id);
+    }
+  }
+}
+
 /**
  * Schedule an update to an existing bot_requests row via `after()`.
  * The write is deferred so it never blocks bot message processing.
+ * Multiple patches for the same row are coalesced and serialized per id so
+ * concurrent `after()` callbacks never contend on the same row.
  */
 export function updateBotRequest(id: string, params: UpdateBotRequestParams): void {
-  after(() => performUpdate(id, params));
+  let state = pendingBotRequestUpdates.get(id);
+  if (!state) {
+    state = { params: {}, active: false };
+    pendingBotRequestUpdates.set(id, state);
+  }
+
+  mergeBotRequestUpdateParams(state.params, params);
+  if (state.active) {
+    return;
+  }
+
+  state.active = true;
+  try {
+    after(() => flushBotRequestUpdates(id, state));
+  } catch (error) {
+    if (pendingBotRequestUpdates.get(id) === state) {
+      pendingBotRequestUpdates.delete(id);
+    }
+    throw error;
+  }
 }
 
 const RECORD_BOT_REQUEST_CLOUD_AGENT_SESSION_ATTEMPTS = 2;

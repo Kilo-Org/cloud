@@ -425,7 +425,7 @@ describe('organization message result', () => {
     expect(dialect.sqlToQuery(orgJoin.mock.calls[0][1]).sql).toContain(
       '"organizations"."deleted_at" is null'
     );
-    expect(dialect.sqlToQuery(memberJoin.mock.calls[0][1]).params).toEqual([userId]);
+    expect(dialect.sqlToQuery(memberJoin.mock.calls[0][1]).params).toEqual([userId, 'active']);
     expect(stub.getMessageResult).toHaveBeenCalledExactlyOnceWith(request.messageId);
   });
 });

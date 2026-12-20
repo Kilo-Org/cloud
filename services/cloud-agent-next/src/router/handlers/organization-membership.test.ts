@@ -156,7 +156,7 @@ describe('assertOrganizationMembership', () => {
     expect(join.sql).toContain('"organizations"."deleted_at" is null');
 
     const filter = dialect.sqlToQuery(membership.where.mock.calls[0]![0]);
-    expect(filter.params).toEqual(['org_1', 'usr_1']);
+    expect(filter.params).toEqual(['org_1', 'usr_1', 'active']);
   });
 
   it('rejects with FORBIDDEN when the user has no live organization membership', async () => {

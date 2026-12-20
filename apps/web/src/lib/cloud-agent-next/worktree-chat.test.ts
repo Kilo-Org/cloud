@@ -147,7 +147,7 @@ describe('createWorktreeChat', () => {
     const where = compileCondition(mockWhere.mock.calls.at(-1)?.[0]);
     expect(mockLeftJoin).toHaveBeenCalledTimes(2);
     expect(membership.sql).toContain('"organization_memberships"."organization_id"');
-    expect(membership.params).toEqual([user.id]);
+    expect(membership.params).toEqual([user.id, 'active']);
     expect(organization.sql).toContain('"organizations"."deleted_at" is null');
     expect(where.sql).toContain('"organization_memberships"."id" is not null');
     expect(where.sql).toContain('"organizations"."id" is not null');

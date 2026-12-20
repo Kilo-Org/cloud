@@ -19,6 +19,13 @@ rotation, the key that retired (54 keys right after every object rotates togethe
   - `Kilo-Key-Set-Oldest-Age`: the seconds since the oldest keys in the set were read. A verifier
     counts its 24-hour last-good limit from it, so it keeps no key longer than 24 hours after that
     signer's last good read (design 7, decision Q55).
+  - `Kilo-Key-Set-Oldest-Read-At`: when the oldest keys in the set were read, in whole epoch
+    seconds. A verifier bounds its 24-hour last-good limit by this absolute time, so time a
+    response spends in an HTTP cache cannot make the oldest keys look younger than their read.
+  - `Kilo-Key-Set-Incomplete-Signers`: a sorted comma-separated list of the signer indices whose
+    keys in the set are not a fresh answer (for example, a signer that failed), omitted when every
+    signer answered. A verifier treats a `kid` of such a signer as retryable `unavailable` rather
+    than `unknown`.
   - A standard HTTP cache reads only `Age` and `Cache-Control`: it serves the response fresh for
     `max-age` minus `Age` after it arrives, and on error for `stale-if-error` after that (RFC
     5861). So the limits are cut to end there no later than the oldest keys' hold:
@@ -34,16 +41,17 @@ rotation, the key that retired (54 keys right after every object rotates togethe
   attaches a fresh 30-second pairwise HMAC proof as a trailing argument; an unset key preserves the
   legacy argument count, and a malformed key fails closed (`unavailable`) without contacting `uts`. Placement does not apply to a named entrypoint, so the
   entrypoint runs where this Worker runs and asks one of the mint Worker's 8 key-set shards in the
-  EU, which reads the 16 signer objects at most once per 2 seconds (`services/uts/README.md`). The
-  answer lists each signer with its keys and the time they were read from the signer object, or
-  with its failure. This Worker validates the result and then disposes it, so the call does not
-  stay open; a result that is not an object (`null`) has nothing to dispose and counts as an
-  invalid answer.
+  EU (`services/uts/README.md`). The two active cohort shards each serve an in-memory copy for 5
+  seconds with one read in flight, so the 16 signer objects normally see at most 2 reads per 5
+  seconds. The answer lists each signer with its keys and the time they were read from the signer
+  object, or with its failure. This Worker validates the result and then disposes it, so the call
+  does not stay open; a result that is not an object (`null`) has nothing to dispose and counts as
+  an invalid answer.
 - Each isolate holds every signer's keys separately, as plain data with their read time, and never
   shares a pending read between requests (`src/jwks.ts`):
   - while its newest keys are under 10 seconds old it serves the held set with no new read;
   - after that, the first request starts one read in `ctx.waitUntil` and is served the held set
-    while the newest keys are under 17 seconds old (15 seconds plus the mint Worker's 2-second
+    while the newest keys are under 17 seconds old (12 seconds plus the mint Worker's 5-second
     copy); after that a request waits for the read. While every signer read succeeds, a signer key
     change therefore reaches this response within 17 seconds, and a verifier within 5 minutes and
     17 seconds (its `max-age` plus these 17 seconds);
@@ -179,7 +187,13 @@ public.
   - list: `max-age=600, immutable` and the hash as a strong `ETag`; the route reads the named
     list first, so an `If-None-Match` that matches answers 304 only when that list exists, and a
     well-formed hash with no stored list answers 404.
-  - bootstrap: `no-store`, with `Age`, `Kilo-Key-Set-Oldest-Age` and `Kilo-Feed-Head-Age`.
+  - lists: NDJSON with one entry per requested hash in request order (the list JSON, or `null`
+    when every object holds no such list); `private, max-age=600, immutable` when every requested
+    hash resolves to a list, otherwise `private, no-cache`. No `ETag`, `If-None-Match` handling,
+    or 304 response on this route.
+  - bootstrap: `no-store`, with `Age`, `Kilo-Key-Set-Oldest-Age` and `Kilo-Feed-Head-Age`, plus
+    `Kilo-Key-Set-Incomplete-Signers` when any signer is incomplete. It does not send
+    `Kilo-Key-Set-Oldest-Read-At`.
 - **Cost.** Every request, a 304 included, is one billed Worker invocation: the request carries
   `Authorization` and the answer is `private`, so no Cloudflare cache answers it in front of the
   Worker. Per verifier instance a head read at most every 10 seconds, a list read only when the

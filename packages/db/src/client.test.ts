@@ -82,13 +82,6 @@ describe('getWorkerDb', () => {
     expect(firstDb).not.toBe(secondDb);
   });
 
-  it('requires TLS 1.3 when the worker supplies a TLS config', () => {
-    getWorkerDb(workerConnectionString, { ssl: { ca: 'worker-ca', minVersion: 'TLSv1.2' } });
-    expect(pg.Pool).toHaveBeenLastCalledWith(
-      expect.objectContaining({ ssl: { ca: 'worker-ca', minVersion: 'TLSv1.3' } })
-    );
-  });
-
   it('defers relational query builder initialization until query is accessed', () => {
     const drizzleMock = jest.mocked(drizzle);
     drizzleMock.mockClear();

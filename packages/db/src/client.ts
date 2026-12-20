@@ -238,9 +238,6 @@ export function getWorkerDb(connectionString: string, options: GetWorkerDbOption
   const pool = new pg.Pool({
     connectionTimeoutMillis: workerConnectionTimeoutMillis,
     ...options,
-    ...(options.ssl && {
-      ssl: { ...(options.ssl === true ? {} : options.ssl), minVersion: 'TLSv1.3' as const },
-    }),
     connectionString,
     max: 1,
     maxUses: 1,

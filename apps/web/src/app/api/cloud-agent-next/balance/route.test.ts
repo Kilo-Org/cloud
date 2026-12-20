@@ -287,7 +287,7 @@ describe('scoped continuation balance', () => {
 
   it('challenges a missing user with invalid_token', async () => {
     verified(['sso']);
-    jest.mocked(findUserById).mockResolvedValue(null);
+    jest.mocked(findUserById).mockResolvedValue(undefined);
     jest.mocked(queryPersonalRuntimeControlTarget).mockResolvedValue({
       kiloSessionId: 'test-session',
       worktreeId: 'test-worktree',

@@ -141,6 +141,20 @@ describe('AWS EC2 sandbox stack contract', () => {
     expect(updated.egressAllocationId).toBe('eipalloc-0123456789abcdef0');
   });
 
+  it('preserves the stored egress IP when resolving live stack outputs', async () => {
+    const pinned = { ...config, egressIp: '203.0.113.10' };
+    const resolved = assertAwsEc2Stack(stack({}), pinned);
+    expect(resolved.egressIp).toBe('203.0.113.10');
+    expect(resolveAwsEc2Stack(stack({}), pinned, config.imageId).egressIp).toBe('203.0.113.10');
+    const validated = await validateAwsEc2Stack({
+      config: pinned,
+      approvedImages: config.imageId,
+      read: async () => stack({}),
+      validateTemplate: async () => {},
+    });
+    expect(validated.config.egressIp).toBe('203.0.113.10');
+  });
+
   it('rejects non-numeric launch template version, LaunchTemplateId drift, pinned EIP/KMS drift, and unsupported template versions', () => {
     expect(() => assertAwsEc2Stack(stack({ LaunchTemplateVersion: '$Latest' }), config)).toThrow(
       'byoc_aws_connection_changed'

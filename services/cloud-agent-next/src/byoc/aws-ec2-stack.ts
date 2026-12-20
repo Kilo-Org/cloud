@@ -121,7 +121,7 @@ export type AwsEc2StackConfigurationParse =
 
 export type AwsEc2StackConfigurationBase = Pick<
   AwsEc2ByocConfiguration,
-  'region' | 'roleArn' | 'externalId' | 'stackId' | 'installation'
+  'region' | 'roleArn' | 'externalId' | 'stackId' | 'installation' | 'egressIp'
 >;
 
 export type AwsEc2StackConfigurationPins = {
@@ -214,6 +214,7 @@ export function parseAwsEc2StackConfiguration(input: {
       launchTemplateId: outputs[AWS_EC2_STACK_OUTPUTS.LaunchTemplateId],
       launchTemplateVersion: Number(launchTemplateVersionText),
       installation: input.base.installation,
+      ...(input.base.egressIp ? { egressIp: input.base.egressIp } : {}),
       ...(liveEgressAllocationId ? { egressAllocationId: liveEgressAllocationId } : {}),
       ...(liveKmsKeyArn ? { kmsKeyArn: liveKmsKeyArn } : {}),
     });
@@ -244,6 +245,7 @@ export function assertAwsEc2Stack(
       externalId: config.externalId,
       stackId: config.stackId,
       installation: config.installation,
+      ...(config.egressIp ? { egressIp: config.egressIp } : {}),
     },
     pins: {
       artifactBucket: config.bucket,

@@ -52,14 +52,14 @@ describe('buildVercelModelIdOverrides', () => {
             { id: 'vendor/short', canonical_model_id: 'vendor/model' },
           ],
           vercel: [
-            { id: 'other/longer', canonical_model_id: 'vendor/model' },
-            { id: 'other/b', canonical_model_id: 'vendor/model' },
+            { id: 'vendor/longer', canonical_model_id: 'vendor/model' },
+            { id: 'vendor/b', canonical_model_id: 'vendor/model' },
           ],
         }),
         ['vendor/a-much-longer-name', 'vendor/short'],
-        ['other/longer', 'other/b']
+        ['vendor/longer', 'vendor/b']
       )
-    ).resolves.toEqual([{ openrouter_model_id: 'vendor/short', vercel_model_id: 'other/b' }]);
+    ).resolves.toEqual([{ openrouter_model_id: 'vendor/short', vercel_model_id: 'vendor/b' }]);
   });
 
   it('matches free variants with free variants of the same canonical model', async () => {
@@ -72,18 +72,18 @@ describe('buildVercelModelIdOverrides', () => {
             { id: 'vendor/other-free', canonical_model_id: 'vendor/other-free' },
           ],
           vercel: [
-            { id: 'other/model-free', canonical_model_id: 'vendor/model' },
-            { id: 'other/model', canonical_model_id: 'vendor/model' },
-            { id: 'other/other-free', canonical_model_id: 'vendor/other-free' },
+            { id: 'vendor/model-free', canonical_model_id: 'vendor/model' },
+            { id: 'vendor/model-paid', canonical_model_id: 'vendor/model' },
+            { id: 'vendor/other-model-free', canonical_model_id: 'vendor/other-free' },
           ],
         }),
         ['vendor/model:free', 'vendor/model', 'vendor/other-free'],
-        ['other/model-free', 'other/model', 'other/other-free']
+        ['vendor/model-free', 'vendor/model-paid', 'vendor/other-model-free']
       )
     ).resolves.toEqual([
-      { openrouter_model_id: 'vendor/model', vercel_model_id: 'other/model' },
-      { openrouter_model_id: 'vendor/model:free', vercel_model_id: 'other/model-free' },
-      { openrouter_model_id: 'vendor/other-free', vercel_model_id: 'other/other-free' },
+      { openrouter_model_id: 'vendor/model', vercel_model_id: 'vendor/model-paid' },
+      { openrouter_model_id: 'vendor/model:free', vercel_model_id: 'vendor/model-free' },
+      { openrouter_model_id: 'vendor/other-free', vercel_model_id: 'vendor/other-model-free' },
     ]);
   });
 
@@ -96,12 +96,12 @@ describe('buildVercelModelIdOverrides', () => {
             { id: 'vendor/free-only:free', canonical_model_id: 'vendor/free-only' },
           ],
           vercel: [
-            { id: 'other/paid-only-free', canonical_model_id: 'vendor/paid-only' },
-            { id: 'other/free-only', canonical_model_id: 'vendor/free-only' },
+            { id: 'vendor/paid-only-free', canonical_model_id: 'vendor/paid-only' },
+            { id: 'vendor/free-only', canonical_model_id: 'vendor/free-only' },
           ],
         }),
         ['vendor/paid-only', 'vendor/free-only:free'],
-        ['other/paid-only-free', 'other/free-only']
+        ['vendor/paid-only-free', 'vendor/free-only']
       )
     ).resolves.toEqual([]);
   });
@@ -115,16 +115,16 @@ describe('buildVercelModelIdOverrides', () => {
             { id: 'vendor/model:free', canonical_model_id: 'vendor/model' },
           ],
           vercel: [
-            { id: 'other/m', canonical_model_id: 'vendor/model' },
-            { id: 'other/model-free', canonical_model_id: 'vendor/model' },
+            { id: 'vendor/m-vercel', canonical_model_id: 'vendor/model' },
+            { id: 'vendor/model-free', canonical_model_id: 'vendor/model' },
           ],
         }),
         ['vendor/m', 'vendor/model:free'],
-        ['other/m', 'other/model-free']
+        ['vendor/m-vercel', 'vendor/model-free']
       )
     ).resolves.toEqual([
-      { openrouter_model_id: 'vendor/m', vercel_model_id: 'other/m' },
-      { openrouter_model_id: 'vendor/model:free', vercel_model_id: 'other/model-free' },
+      { openrouter_model_id: 'vendor/m', vercel_model_id: 'vendor/m-vercel' },
+      { openrouter_model_id: 'vendor/model:free', vercel_model_id: 'vendor/model-free' },
     ]);
   });
 
@@ -158,6 +158,72 @@ describe('buildVercelModelIdOverrides', () => {
         ['alibaba/qwen3-32b', 'mistral/mistral-large']
       )
     ).resolves.toEqual([]);
+  });
+
+  it('rejects overrides that would change vendor prefixes', async () => {
+    await expect(
+      build(
+        catalog({
+          openrouter: [{ id: 'vendor/model', canonical_model_id: 'shared' }],
+          vercel: [{ id: 'other/model', canonical_model_id: 'shared' }],
+        }),
+        ['vendor/model'],
+        ['other/model']
+      )
+    ).resolves.toEqual([]);
+  });
+
+  it('rejects overrides when either model ID has no vendor prefix', async () => {
+    await expect(
+      build(
+        catalog({
+          openrouter: [
+            { id: 'model-only', canonical_model_id: 'shared-a' },
+            { id: 'vendor/model', canonical_model_id: 'shared-b' },
+          ],
+          vercel: [
+            { id: 'other/model', canonical_model_id: 'shared-a' },
+            { id: 'model-only', canonical_model_id: 'shared-b' },
+          ],
+        }),
+        ['model-only', 'vendor/model'],
+        ['other/model', 'model-only']
+      )
+    ).resolves.toEqual([]);
+  });
+
+  it('skips overrides when the built-in mapping already exists in Vercel models', async () => {
+    await expect(
+      build(
+        catalog({
+          openrouter: [{ id: 'qwen/qwen3-32b', canonical_model_id: 'shared-qwen' }],
+          vercel: [
+            { id: 'alibaba/qwen3-32b', canonical_model_id: 'shared-qwen' },
+            { id: 'alibaba/q', canonical_model_id: 'shared-qwen' },
+          ],
+        }),
+        ['qwen/qwen3-32b'],
+        ['alibaba/qwen3-32b', 'alibaba/q']
+      )
+    ).resolves.toEqual([]);
+  });
+
+  it('allows overrides when the mapped vendor prefix matches after the built-in rewrite', async () => {
+    await expect(
+      build(
+        catalog({
+          openrouter: [{ id: 'qwen/qwen3-32b', canonical_model_id: 'shared-qwen' }],
+          vercel: [{ id: 'alibaba/qwen3-32b-renamed', canonical_model_id: 'shared-qwen' }],
+        }),
+        ['qwen/qwen3-32b'],
+        ['alibaba/qwen3-32b-renamed']
+      )
+    ).resolves.toEqual([
+      {
+        openrouter_model_id: 'qwen/qwen3-32b',
+        vercel_model_id: 'alibaba/qwen3-32b-renamed',
+      },
+    ]);
   });
 
   it('only matches models present in the gateway model lists', async () => {

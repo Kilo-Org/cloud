@@ -61,9 +61,9 @@ export type KeySetFailure =
    * A deploy error: the mint Worker does not answer this caller (`refused`), its key-set shard
    * refused to load (`shard_refused`), or the answer is not a valid signer-keys answer
    * (`invalid_answer`). `signer_refused` covers either key group when the set cannot be served and
-   * the refused group has no live keys: either all signer objects refused to load, or all feed
-   * objects refused to load. A set lacking every live signer key or every live feed-object key is
-   * also not servable and fails the read here.
+   * the group has no live keys and at least one object in that group refused to load. A set
+   * lacking every live signer key or every live feed-object key is also not servable and fails
+   * the read here.
    */
   | {
       status: 'misconfigured';

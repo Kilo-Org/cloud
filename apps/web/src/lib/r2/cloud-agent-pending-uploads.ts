@@ -115,12 +115,8 @@ export async function admitPendingUpload({
       });
     }
 
-    if (byteSize > CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES) {
-      throw new TRPCError({
-        code: 'BAD_REQUEST',
-        message: 'Attachment exceeds the maximum size',
-      });
-    }
+    const sizeRefusal = pendingUploadByteSizeRefusal(byteSize);
+    if (sizeRefusal) throw sizeRefusal;
 
     const expiresAt = new Date(Date.now() + CLOUD_AGENT_PENDING_UPLOAD_TTL_MS).toISOString();
 
@@ -186,6 +182,22 @@ function pendingUploadConflictRefusal(): TRPCError {
     code: 'BAD_REQUEST',
     message: 'Attachment object key is already in use',
   });
+}
+
+function pendingUploadByteSizeRefusal(byteSize: number): TRPCError | undefined {
+  if (!Number.isInteger(byteSize) || byteSize < 0) {
+    return new TRPCError({
+      code: 'BAD_REQUEST',
+      message: 'Attachment size is invalid',
+    });
+  }
+  if (byteSize > CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES) {
+    return new TRPCError({
+      code: 'BAD_REQUEST',
+      message: 'Attachment exceeds the maximum size',
+    });
+  }
+  return undefined;
 }
 
 /**
@@ -273,14 +285,9 @@ export async function admitPendingUploads(
         continue;
       }
 
-      if (upload.byteSize > CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES) {
-        results[index] = {
-          admitted: false,
-          error: new TRPCError({
-            code: 'BAD_REQUEST',
-            message: 'Attachment exceeds the maximum size',
-          }),
-        };
+      const sizeRefusal = pendingUploadByteSizeRefusal(upload.byteSize);
+      if (sizeRefusal) {
+        results[index] = { admitted: false, error: sizeRefusal };
         continue;
       }
 
@@ -288,10 +295,11 @@ export async function admitPendingUploads(
         row => row.message_uuid === upload.messageUuid && matchesSame(row)
       );
       if (refreshRow) {
-        if (refreshRow.id !== null) {
-          refreshSlots.push({ index, rowId: refreshRow.id, params: upload });
-        } else if (refreshRow.sourceIndex !== undefined) {
+        if (refreshRow.sourceIndex !== undefined) {
           duplicateSlots.push({ index, sourceIndex: refreshRow.sourceIndex, params: upload });
+        } else if (refreshRow.id !== null) {
+          refreshRow.sourceIndex = index;
+          refreshSlots.push({ index, rowId: refreshRow.id, params: upload });
         }
       } else {
         const syntheticRow: WorkingRow = {
@@ -330,56 +338,73 @@ export async function admitPendingUploads(
 
     if (insertSlots.length > 0) {
       const rows = insertSlots.map(slot => ({
-        id: randomUUID(),
-        kilo_user_id: slot.params.kiloUserId,
-        message_uuid: slot.params.messageUuid,
-        attachment_id: slot.params.attachmentId,
-        object_key: slot.params.objectKey,
-        byte_size: slot.params.byteSize,
-        status: 'pending' as const,
-        expires_at: expiresAt,
+        slot,
+        values: {
+          id: randomUUID(),
+          kilo_user_id: slot.params.kiloUserId,
+          message_uuid: slot.params.messageUuid,
+          attachment_id: slot.params.attachmentId,
+          object_key: slot.params.objectKey,
+          byte_size: slot.params.byteSize,
+          status: 'pending' as const,
+          expires_at: expiresAt,
+        },
       }));
       const inserted = await tx
         .insert(cloud_agent_pending_uploads)
-        .values(rows)
+        .values(rows.map(row => row.values))
         .onConflictDoNothing({ target: cloud_agent_pending_uploads.object_key })
-        .returning({ object_key: cloud_agent_pending_uploads.object_key });
-      const insertedKeys = new Set(inserted.map(row => row.object_key));
-      for (const slot of insertSlots) {
-        if (insertedKeys.has(slot.params.objectKey)) {
-          results[slot.index] = { admitted: true, objectKey: slot.params.objectKey };
+        .returning({
+          id: cloud_agent_pending_uploads.id,
+          object_key: cloud_agent_pending_uploads.object_key,
+        });
+      // Match returned rows by the id this transaction generated, not by key
+      // value, so two slots sharing a key cannot both report the one row.
+      const insertedById = new Map(inserted.map(row => [row.id, row]));
+      const conflicted: typeof rows = [];
+      for (const row of rows) {
+        const insertedRow = insertedById.get(row.values.id);
+        if (insertedRow) {
+          results[row.slot.index] = { admitted: true, objectKey: insertedRow.object_key };
+        } else {
+          conflicted.push(row);
         }
       }
 
-      const conflicted = insertSlots.filter(slot => !insertedKeys.has(slot.params.objectKey));
       if (conflicted.length > 0) {
+        const freshRows = conflicted.map(({ slot }) => ({
+          slot,
+          values: {
+            id: randomUUID(),
+            kilo_user_id: slot.params.kiloUserId,
+            message_uuid: slot.params.messageUuid,
+            attachment_id: slot.params.attachmentId,
+            object_key: slot.params.freshObjectKey,
+            byte_size: slot.params.byteSize,
+            status: 'pending' as const,
+            expires_at: expiresAt,
+          },
+        }));
         const freshInserted = await tx
           .insert(cloud_agent_pending_uploads)
-          .values(
-            conflicted.map(slot => ({
-              id: randomUUID(),
-              kilo_user_id: slot.params.kiloUserId,
-              message_uuid: slot.params.messageUuid,
-              attachment_id: slot.params.attachmentId,
-              object_key: slot.params.freshObjectKey,
-              byte_size: slot.params.byteSize,
-              status: 'pending' as const,
-              expires_at: expiresAt,
-            }))
-          )
+          .values(freshRows.map(row => row.values))
           .onConflictDoNothing({ target: cloud_agent_pending_uploads.object_key })
-          .returning({ object_key: cloud_agent_pending_uploads.object_key });
-        const freshInsertedKeys = new Set(freshInserted.map(row => row.object_key));
-        for (const slot of conflicted) {
-          if (freshInsertedKeys.has(slot.params.freshObjectKey)) {
-            results[slot.index] = { admitted: true, objectKey: slot.params.freshObjectKey };
+          .returning({
+            id: cloud_agent_pending_uploads.id,
+            object_key: cloud_agent_pending_uploads.object_key,
+          });
+        const freshInsertedById = new Map(freshInserted.map(row => [row.id, row]));
+        for (const row of freshRows) {
+          const insertedRow = freshInsertedById.get(row.values.id);
+          if (insertedRow) {
+            results[row.slot.index] = { admitted: true, objectKey: insertedRow.object_key };
           } else {
-            results[slot.index] = {
+            results[row.slot.index] = {
               admitted: false,
               error: pendingUploadConflictRefusal(),
             };
-            if (slot.syntheticRow) {
-              const syntheticIndex = workingRows.indexOf(slot.syntheticRow);
+            if (row.slot.syntheticRow) {
+              const syntheticIndex = workingRows.indexOf(row.slot.syntheticRow);
               if (syntheticIndex >= 0) workingRows.splice(syntheticIndex, 1);
             }
           }
@@ -434,19 +459,8 @@ export async function updatePendingUploadByteSize({
   objectKey,
   byteSize,
 }: UpdatePendingUploadByteSizeParams): Promise<void> {
-  if (
-    !Number.isFinite(byteSize) ||
-    byteSize < 0 ||
-    byteSize > CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES
-  ) {
-    throw new TRPCError({
-      code: 'BAD_REQUEST',
-      message:
-        byteSize > CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES
-          ? 'Attachment exceeds the maximum size'
-          : 'Attachment size is invalid',
-    });
-  }
+  const sizeRefusal = pendingUploadByteSizeRefusal(byteSize);
+  if (sizeRefusal) throw sizeRefusal;
   const expiresAt = new Date(Date.now() + CLOUD_AGENT_PENDING_UPLOAD_TTL_MS).toISOString();
   const updated = await db
     .update(cloud_agent_pending_uploads)

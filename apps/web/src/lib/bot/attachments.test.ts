@@ -6,9 +6,10 @@ import { TRPCError } from '@trpc/server';
 import type { extractAndUploadAttachments as ExtractAndUploadAttachments } from './attachments';
 
 const mockR2Client = { send: jest.fn() };
+const mockGetR2Client = jest.fn(async () => mockR2Client);
 
 jest.mock('@kilocode/web-shared/lib/r2/client', () => ({
-  getR2Client: async () => mockR2Client,
+  getR2Client: () => mockGetR2Client(),
   r2CloudAgentAttachmentsBucketName: 'attachment-bucket',
 }));
 
@@ -131,6 +132,8 @@ describe('extractAndUploadAttachments', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    mockGetR2Client.mockReset();
+    mockGetR2Client.mockImplementation(async () => mockR2Client);
     mockSend.mockResolvedValue({});
     // The ledger admits at the nominal key unless a test makes it refuse.
     mockAdmitPendingUploads.mockImplementation(async items =>
@@ -518,16 +521,33 @@ describe('extractAndUploadAttachments', () => {
     });
     const admitOrder = mockAdmitPendingUploads.mock.invocationCallOrder;
     const writeOrder = mockSend.mock.invocationCallOrder;
-    expect(admitOrder[0]).toBeLessThan(writeOrder[0] ?? Number.POSITIVE_INFINITY);
-    expect(admitOrder[0]).toBeLessThan(writeOrder[1] ?? Number.POSITIVE_INFINITY);
+    expect(mockSend).toHaveBeenCalledTimes(2);
+    expect(admitOrder).toHaveLength(1);
+    expect(writeOrder).toHaveLength(2);
+    const admitInvocation = admitOrder[0];
+    const firstWriteInvocation = writeOrder[0];
+    const secondWriteInvocation = writeOrder[1];
+    if (
+      admitInvocation === undefined ||
+      firstWriteInvocation === undefined ||
+      secondWriteInvocation === undefined
+    ) {
+      throw new Error('missing admission or write invocation');
+    }
+    expect(admitInvocation).toBeLessThan(firstWriteInvocation);
+    expect(admitInvocation).toBeLessThan(secondWriteInvocation);
     for (const [index, call] of mockUpdatePendingUploadByteSize.mock.calls.entries()) {
       const updatedKey = call[0].objectKey;
       const writeIndex = mockSend.mock.calls.findIndex(
         ([command]) => (command as { input: { Key: string } }).input.Key === updatedKey
       );
-      expect(mockUpdatePendingUploadByteSize.mock.invocationCallOrder[index]).toBeLessThan(
-        mockSend.mock.invocationCallOrder[writeIndex] ?? Number.POSITIVE_INFINITY
-      );
+      expect(writeIndex).toBeGreaterThanOrEqual(0);
+      const writeInvocation = writeOrder[writeIndex];
+      const updateInvocation = mockUpdatePendingUploadByteSize.mock.invocationCallOrder[index];
+      if (writeInvocation === undefined || updateInvocation === undefined) {
+        throw new Error(`missing update or write invocation for ${updatedKey}`);
+      }
+      expect(updateInvocation).toBeLessThan(writeInvocation);
     }
   });
 
@@ -979,5 +999,120 @@ describe('extractAndUploadAttachments', () => {
       `user-1/cloud-agent/${MESSAGE_UUID}/${MARKDOWN_ID}.md`,
     ]);
     expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  it('re-admits a quota-refused attachment after a failed upload frees capacity', async () => {
+    mockRandomUUID
+      .mockReturnValueOnce(MESSAGE_UUID)
+      .mockReturnValueOnce(IMAGE_ID)
+      .mockReturnValueOnce(FRESH_IDS[0])
+      .mockReturnValueOnce(MARKDOWN_ID)
+      .mockReturnValueOnce(FRESH_IDS[1]);
+    const failedFetch = jest.fn(async () => {
+      throw new Error('download failed');
+    });
+    let admissionPass = 0;
+    mockAdmitPendingUploads.mockImplementation(async items => {
+      admissionPass += 1;
+      if (admissionPass === 1) {
+        return items.map((item, index) =>
+          index === 0
+            ? { admitted: true as const, objectKey: item.objectKey }
+            : {
+                admitted: false as const,
+                error: new TRPCError({
+                  code: 'BAD_REQUEST',
+                  message: 'Maximum 25 uploads allowed per account',
+                }),
+              }
+        );
+      }
+      return items.map(item => ({ admitted: true as const, objectKey: item.objectKey }));
+    });
+
+    const result = await extractAndUploadAttachments(
+      createMessage([
+        {
+          type: 'image',
+          name: 'failed.png',
+          mimeType: 'image/png',
+          size: 1,
+          fetchData: failedFetch,
+        },
+        createAttachment({ type: 'file', name: 'saved.md', mimeType: 'text/plain' }),
+      ]),
+      'user-1'
+    );
+
+    expect(result).toEqual({
+      attachments: { path: MESSAGE_UUID, files: [`${MARKDOWN_ID}.md`] },
+      objectKeys: [`user-1/cloud-agent/${MESSAGE_UUID}/${MARKDOWN_ID}.md`],
+      declinedFilenames: ['failed.png'],
+    });
+    expect(mockAdmitPendingUploads).toHaveBeenCalledTimes(2);
+    expect(mockAdmitPendingUploads.mock.calls[1]?.[0]).toEqual([
+      expect.objectContaining({ attachmentId: MARKDOWN_ID }),
+    ]);
+    expect(mockReleasePendingUploads).toHaveBeenCalledWith('user-1', [
+      `user-1/cloud-agent/${MESSAGE_UUID}/${IMAGE_ID}.png`,
+    ]);
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(commandInput(0)).toMatchObject({
+      Key: `user-1/cloud-agent/${MESSAGE_UUID}/${MARKDOWN_ID}.md`,
+    });
+  });
+
+  it('retries resolving the R2 client after a transient failure instead of poisoning later attachments', async () => {
+    mockRandomUUID
+      .mockReturnValueOnce(MESSAGE_UUID)
+      .mockReturnValueOnce(IMAGE_ID)
+      .mockReturnValueOnce(FRESH_IDS[0])
+      .mockReturnValueOnce(MARKDOWN_ID)
+      .mockReturnValueOnce(FRESH_IDS[1]);
+    let signalFirstClientCall: (() => void) | undefined;
+    const firstClientCalled = new Promise<void>(resolve => {
+      signalFirstClientCall = resolve;
+    });
+    mockGetR2Client.mockImplementationOnce(() => {
+      signalFirstClientCall?.();
+      return Promise.reject(new Error('secrets unavailable'));
+    });
+    let releaseSecondBody: (() => void) | undefined;
+    const secondFetch = jest.fn(
+      () =>
+        new Promise<Buffer>(resolve => {
+          releaseSecondBody = () => resolve(Buffer.from('saved'));
+        })
+    );
+
+    const resultPromise = extractAndUploadAttachments(
+      createMessage([
+        createAttachment({ type: 'image', name: 'first.png', mimeType: 'image/png' }, 'first'),
+        {
+          type: 'file',
+          name: 'saved.md',
+          mimeType: 'text/plain',
+          size: 5,
+          fetchData: secondFetch,
+        },
+      ]),
+      'user-1'
+    );
+
+    await firstClientCalled;
+    await new Promise(resolve => setTimeout(resolve, 0));
+    releaseSecondBody?.();
+    const result = await resultPromise;
+
+    expect(result).toEqual({
+      attachments: { path: MESSAGE_UUID, files: [`${MARKDOWN_ID}.md`] },
+      objectKeys: [`user-1/cloud-agent/${MESSAGE_UUID}/${MARKDOWN_ID}.md`],
+      declinedFilenames: ['first.png'],
+    });
+    expect(mockGetR2Client).toHaveBeenCalledTimes(2);
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(commandInput(0)).toMatchObject({
+      Key: `user-1/cloud-agent/${MESSAGE_UUID}/${MARKDOWN_ID}.md`,
+    });
   });
 });

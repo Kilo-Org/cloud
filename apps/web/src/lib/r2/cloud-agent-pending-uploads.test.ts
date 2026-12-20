@@ -26,7 +26,7 @@ jest.mock('@aws-sdk/client-s3', () => ({
   DeleteObjectCommand: mockDeleteObjectCommand,
 }));
 
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, like } from 'drizzle-orm';
 import {
   CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
   CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES,
@@ -34,7 +34,7 @@ import {
   CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT,
   CLOUD_AGENT_PENDING_UPLOAD_PURGE_BATCH,
 } from '@/lib/cloud-agent/constants';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { cloud_agent_pending_uploads } from '@kilocode/db/schema';
 
 let admitPendingUpload: typeof AdmitPendingUpload;
@@ -97,7 +97,9 @@ describe('cloud-agent pending-upload ledger', () => {
   });
 
   afterEach(async () => {
-    await db.delete(cloud_agent_pending_uploads).where(sql`true`);
+    await db
+      .delete(cloud_agent_pending_uploads)
+      .where(like(cloud_agent_pending_uploads.kilo_user_id, 'ca-user-%'));
     jest.clearAllMocks();
   });
 
@@ -157,7 +159,39 @@ describe('cloud-agent pending-upload ledger', () => {
       message: 'Attachment exceeds the maximum size',
     });
 
-    await expect(db.select().from(cloud_agent_pending_uploads)).resolves.toHaveLength(0);
+    await expect(
+      db
+        .select()
+        .from(cloud_agent_pending_uploads)
+        .where(eq(cloud_agent_pending_uploads.kilo_user_id, kiloUserId))
+    ).resolves.toHaveLength(0);
+  });
+
+  it('rejects negative, fractional, and non-finite sizes without writing a row', async () => {
+    const kiloUserId = `ca-user-${crypto.randomUUID()}`;
+    const messageUuid = crypto.randomUUID();
+
+    for (const byteSize of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await expect(
+        admit({
+          kiloUserId,
+          messageUuid,
+          attachmentId: crypto.randomUUID(),
+          objectKey: buildObjectKey(kiloUserId, messageUuid, crypto.randomUUID()),
+          byteSize,
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'Attachment size is invalid',
+      });
+    }
+
+    await expect(
+      db
+        .select()
+        .from(cloud_agent_pending_uploads)
+        .where(eq(cloud_agent_pending_uploads.kilo_user_id, kiloUserId))
+    ).resolves.toHaveLength(0);
   });
 
   it('refreshes a pending row when the same key is admitted again', async () => {
@@ -504,9 +538,12 @@ describe('cloud-agent pending-upload ledger', () => {
     expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(
       CLOUD_AGENT_ATTACHMENT_MAX_COUNT
     );
-    await expect(db.select().from(cloud_agent_pending_uploads)).resolves.toHaveLength(
-      CLOUD_AGENT_ATTACHMENT_MAX_COUNT
-    );
+    await expect(
+      db
+        .select()
+        .from(cloud_agent_pending_uploads)
+        .where(eq(cloud_agent_pending_uploads.kilo_user_id, kiloUserId))
+    ).resolves.toHaveLength(CLOUD_AGENT_ATTACHMENT_MAX_COUNT);
   });
 
   it('counts pending rows across every message against the per-account bound', async () => {
@@ -1587,6 +1624,93 @@ describe('cloud-agent pending-upload ledger', () => {
     expect(rows).toEqual([{ object_key: objectKey, byte_size: 5 }]);
   });
 
+  it('coalesces duplicate slots matched to an existing pending row when its refresh loses the row', async () => {
+    const kiloUserId = `ca-user-${crypto.randomUUID()}`;
+    const messageUuid = crypto.randomUUID();
+    const attachmentId = crypto.randomUUID();
+    const objectKey = buildObjectKey(kiloUserId, messageUuid, attachmentId);
+    const rowId = await insertPendingRow({
+      kiloUserId,
+      messageUuid,
+      attachmentId,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+    const freshObjectKey = buildObjectKey(kiloUserId, messageUuid, crypto.randomUUID());
+    const duplicateFreshObjectKey = buildObjectKey(kiloUserId, messageUuid, crypto.randomUUID());
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT id FROM cloud_agent_pending_uploads WHERE id = $1 FOR UPDATE', [
+        rowId,
+      ]);
+
+      const admission = admitPendingUploads([
+        {
+          kiloUserId,
+          messageUuid,
+          attachmentId,
+          objectKey,
+          freshObjectKey,
+          byteSize: 2,
+        },
+        {
+          kiloUserId,
+          messageUuid,
+          attachmentId,
+          objectKey,
+          freshObjectKey: duplicateFreshObjectKey,
+          byteSize: 3,
+        },
+      ]);
+
+      // Wait until the batch's refresh update blocks on the row lock, so the
+      // row is still 'pending' during the batch's read and leaves it only
+      // before the update takes effect.
+      const deadline = Date.now() + 5_000;
+      let refreshBlocked = false;
+      while (!refreshBlocked && Date.now() < deadline) {
+        const { rows } = await pool.query<{ blocked: boolean }>(
+          `SELECT EXISTS (
+             SELECT 1 FROM pg_stat_activity
+             WHERE datname = current_database()
+               AND wait_event_type = 'Lock'
+               AND query ILIKE '%update "cloud_agent_pending_uploads"%'
+           ) AS blocked`
+        );
+        refreshBlocked = rows[0]?.blocked ?? false;
+        if (!refreshBlocked) await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      expect(refreshBlocked).toBe(true);
+
+      await client.query(
+        `UPDATE cloud_agent_pending_uploads SET status = 'released' WHERE id = $1`,
+        [rowId]
+      );
+      await client.query('COMMIT');
+
+      await expect(admission).resolves.toEqual([
+        { admitted: true, objectKey: freshObjectKey },
+        { admitted: true, objectKey: freshObjectKey },
+      ]);
+    } finally {
+      await client.query('ROLLBACK').catch(() => undefined);
+      client.release();
+    }
+
+    const rows = await db
+      .select({
+        object_key: cloud_agent_pending_uploads.object_key,
+        byte_size: cloud_agent_pending_uploads.byte_size,
+        status: cloud_agent_pending_uploads.status,
+      })
+      .from(cloud_agent_pending_uploads)
+      .where(eq(cloud_agent_pending_uploads.message_uuid, messageUuid));
+    expect(rows.filter(row => row.status === 'pending')).toEqual([
+      { object_key: freshObjectKey, byte_size: 3, status: 'pending' },
+    ]);
+  });
+
   it('rejects a batch that spans more than one user', async () => {
     const firstUserId = `ca-user-${crypto.randomUUID()}`;
     const secondUserId = `ca-user-${crypto.randomUUID()}`;
@@ -1612,7 +1736,175 @@ describe('cloud-agent pending-upload ledger', () => {
         },
       ])
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-    await expect(db.select().from(cloud_agent_pending_uploads)).resolves.toHaveLength(0);
+    await expect(
+      db
+        .select()
+        .from(cloud_agent_pending_uploads)
+        .where(inArray(cloud_agent_pending_uploads.kilo_user_id, [firstUserId, secondUserId]))
+    ).resolves.toHaveLength(0);
+  });
+
+  it('batch-refuses invalid byte sizes per item without aborting eligible items', async () => {
+    const kiloUserId = `ca-user-${crypto.randomUUID()}`;
+    const messageUuid = crypto.randomUUID();
+    const negativeId = crypto.randomUUID();
+    const fractionalId = crypto.randomUUID();
+    const admittedId = crypto.randomUUID();
+    const admittedKey = buildObjectKey(kiloUserId, messageUuid, admittedId);
+
+    const results = await admitPendingUploads([
+      {
+        kiloUserId,
+        messageUuid,
+        attachmentId: negativeId,
+        objectKey: buildObjectKey(kiloUserId, messageUuid, negativeId),
+        freshObjectKey: buildObjectKey(kiloUserId, messageUuid, crypto.randomUUID()),
+        byteSize: -1,
+      },
+      {
+        kiloUserId,
+        messageUuid,
+        attachmentId: fractionalId,
+        objectKey: buildObjectKey(kiloUserId, messageUuid, fractionalId),
+        freshObjectKey: buildObjectKey(kiloUserId, messageUuid, crypto.randomUUID()),
+        byteSize: 1.5,
+      },
+      {
+        kiloUserId,
+        messageUuid,
+        attachmentId: admittedId,
+        objectKey: admittedKey,
+        freshObjectKey: buildObjectKey(kiloUserId, messageUuid, crypto.randomUUID()),
+        byteSize: 3,
+      },
+    ]);
+
+    for (const result of results.slice(0, 2)) {
+      expect(result).toMatchObject({ admitted: false });
+      if (!result?.admitted) {
+        expect(result?.error).toBeInstanceOf(TRPCError);
+        expect(result?.error.code).toBe('BAD_REQUEST');
+        expect(result?.error.message).toBe('Attachment size is invalid');
+      }
+    }
+    expect(results[2]).toEqual({ admitted: true, objectKey: admittedKey });
+    const rows = await db
+      .select({
+        attachment_id: cloud_agent_pending_uploads.attachment_id,
+        object_key: cloud_agent_pending_uploads.object_key,
+        byte_size: cloud_agent_pending_uploads.byte_size,
+      })
+      .from(cloud_agent_pending_uploads)
+      .where(eq(cloud_agent_pending_uploads.kilo_user_id, kiloUserId));
+    expect(rows).toEqual([{ attachment_id: admittedId, object_key: admittedKey, byte_size: 3 }]);
+  });
+
+  it('matches batch insert results by row identity when slots share an object key', async () => {
+    const kiloUserId = `ca-user-${crypto.randomUUID()}`;
+    const messageUuid = crypto.randomUUID();
+    const firstAttachmentId = crypto.randomUUID();
+    const secondAttachmentId = crypto.randomUUID();
+    const sharedObjectKey = buildObjectKey(kiloUserId, messageUuid, crypto.randomUUID());
+    const freshObjectKey = buildObjectKey(kiloUserId, messageUuid, crypto.randomUUID());
+
+    const results = await admitPendingUploads([
+      {
+        kiloUserId,
+        messageUuid,
+        attachmentId: firstAttachmentId,
+        objectKey: sharedObjectKey,
+        freshObjectKey: buildObjectKey(kiloUserId, messageUuid, crypto.randomUUID()),
+        byteSize: 2,
+      },
+      {
+        kiloUserId,
+        messageUuid,
+        attachmentId: secondAttachmentId,
+        objectKey: sharedObjectKey,
+        freshObjectKey,
+        byteSize: 3,
+      },
+    ]);
+
+    expect(results.every(result => result.admitted)).toBe(true);
+    const admittedKeys = results.map(result => (result.admitted ? result.objectKey : undefined));
+    expect(new Set(admittedKeys)).toEqual(new Set([sharedObjectKey, freshObjectKey]));
+    const rows = await db
+      .select({
+        attachment_id: cloud_agent_pending_uploads.attachment_id,
+        object_key: cloud_agent_pending_uploads.object_key,
+      })
+      .from(cloud_agent_pending_uploads)
+      .where(eq(cloud_agent_pending_uploads.kilo_user_id, kiloUserId));
+    expect(rows).toHaveLength(2);
+    const keyByAttachment = new Map(rows.map(row => [row.attachment_id, row.object_key]));
+    expect(keyByAttachment.get(firstAttachmentId)).toBe(admittedKeys[0]);
+    expect(keyByAttachment.get(secondAttachmentId)).toBe(admittedKeys[1]);
+  });
+
+  it('refuses the second of two slots colliding on one fresh object key', async () => {
+    mockSend.mockResolvedValue({});
+    const kiloUserId = `ca-user-${crypto.randomUUID()}`;
+    const messageUuid = crypto.randomUUID();
+    const firstAttachmentId = crypto.randomUUID();
+    const secondAttachmentId = crypto.randomUUID();
+    const firstObjectKey = buildObjectKey(kiloUserId, messageUuid, firstAttachmentId);
+    const secondObjectKey = buildObjectKey(kiloUserId, messageUuid, secondAttachmentId);
+    await admit({
+      kiloUserId,
+      messageUuid,
+      attachmentId: firstAttachmentId,
+      objectKey: firstObjectKey,
+      byteSize: 1,
+    });
+    await admit({
+      kiloUserId,
+      messageUuid,
+      attachmentId: secondAttachmentId,
+      objectKey: secondObjectKey,
+      byteSize: 1,
+    });
+    await releasePendingUploads(kiloUserId, [firstObjectKey, secondObjectKey]);
+    const sharedFreshKey = buildObjectKey(kiloUserId, messageUuid, crypto.randomUUID());
+
+    const results = await admitPendingUploads([
+      {
+        kiloUserId,
+        messageUuid,
+        attachmentId: firstAttachmentId,
+        objectKey: firstObjectKey,
+        freshObjectKey: sharedFreshKey,
+        byteSize: 2,
+      },
+      {
+        kiloUserId,
+        messageUuid,
+        attachmentId: secondAttachmentId,
+        objectKey: secondObjectKey,
+        freshObjectKey: sharedFreshKey,
+        byteSize: 3,
+      },
+    ]);
+
+    const admitted = results.filter(result => result.admitted);
+    const refused = results.filter(result => !result.admitted);
+    expect(admitted).toHaveLength(1);
+    expect(refused).toHaveLength(1);
+    if (!refused[0]?.admitted) {
+      expect(refused[0]?.error).toBeInstanceOf(TRPCError);
+      expect(refused[0]?.error.code).toBe('BAD_REQUEST');
+      expect(refused[0]?.error.message).toBe('Attachment object key is already in use');
+    }
+    const rows = await db
+      .select({ object_key: cloud_agent_pending_uploads.object_key })
+      .from(cloud_agent_pending_uploads)
+      .where(
+        and(
+          eq(cloud_agent_pending_uploads.kilo_user_id, kiloUserId),
+          eq(cloud_agent_pending_uploads.status, 'pending')
+        )
+      );
+    expect(rows).toEqual([{ object_key: sharedFreshKey }]);
   });
 
   it('refuses a direct byte-size update for a lost row or out-of-range size', async () => {
@@ -1655,5 +1947,13 @@ describe('cloud-agent pending-upload ledger', () => {
         byteSize: CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES + 1,
       })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    for (const byteSize of [-1, 1.5, Number.NaN]) {
+      await expect(
+        updatePendingUploadByteSize({ kiloUserId, objectKey, byteSize })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'Attachment size is invalid',
+      });
+    }
   });
 });

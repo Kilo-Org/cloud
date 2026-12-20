@@ -667,6 +667,14 @@ const restEntries: PrivilegedInventoryEntry[] = [
     target: 'organization',
   },
   {
+    id: 'rest.kiloclaw',
+    surface: 'rest',
+    route: '/api/kiloclaw*',
+    read: 'support_read',
+    write: 'support_write',
+    target: 'organization',
+  },
+  {
     id: 'rest.internal',
     surface: 'rest',
     route: '/api/internal*',
@@ -1370,6 +1378,16 @@ export const organizationElevationWriteSites: readonly OrganizationElevationWrit
   },
   {
     route: '/api/claw/openclaw-export',
+    method: 'POST',
+    audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY },
+  },
+  {
+    route: '/api/kiloclaw/google-credentials',
+    method: 'GET',
+    audit: { kind: 'skipped', reason: READ_ONLY_GET },
+  },
+  {
+    route: '/api/kiloclaw/google-credentials',
     method: 'POST',
     audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY },
   },

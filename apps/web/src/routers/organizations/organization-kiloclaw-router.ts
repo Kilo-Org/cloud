@@ -3,7 +3,12 @@ import 'server-only';
 import * as z from 'zod';
 import { TRPCError } from '@trpc/server';
 import { createTRPCRouter, UpstreamApiError } from '@kilocode/web-shared/lib/trpc/init';
-import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
+import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import {
+  generateApiToken,
+  generateKiloClawGoogleSetupToken,
+  TOKEN_EXPIRY,
+} from '@/lib/auth/kilo-token-signing';
 import { KiloClawInternalClient, KiloClawApiError } from '@/lib/kiloclaw/kiloclaw-internal-client';
 import {
   AgentIdSchema,
@@ -1371,20 +1376,47 @@ export const organizationKiloclawRouter = createTRPCRouter({
   // ── Google integration ────────────────────────────────────────
 
   getGoogleSetupCommand: organizationMemberProcedure.query(async ({ ctx, input }) => {
+    if (ctx.authViaToken) {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'Google setup requires an authenticated browser session',
+      });
+    }
     const instance = await requireOrgInstance(ctx.user.id, input.organizationId);
-    const token = await generateApiToken(ctx.user, undefined, {
-      expiresIn: TOKEN_EXPIRY.oneHour,
-    });
     const isDev = process.env.NODE_ENV === 'development';
-    const imageTag = isDev ? ':dev' : ':latest';
+    const useKmsSetup = isDev || process.env.KILOCLAW_GOOGLE_SETUP_KMS_CUTOVER === '1';
+    const token = useKmsSetup
+      ? await generateKiloClawGoogleSetupToken(ctx.user, {
+          deviceSessionId: ctx.deviceSessionId,
+          organizationId: input.organizationId,
+          instanceId: instance.id,
+        })
+      : await generateApiToken(ctx.user, undefined, { expiresIn: TOKEN_EXPIRY.oneHour });
+    const imageTag = isDev ? ':dev' : useKmsSetup ? ':v2' : ':latest';
     const workerFlag = isDev ? ' --worker-url=http://localhost:8795' : '';
-    const gmailPushFlag = isDev ? ' --gmail-push-worker-url=${GMAIL_PUSH_WORKER_URL}' : '';
+    let appFlag = '';
+    if (useKmsSetup) {
+      if (isDev) {
+        const parsed = new URL(APP_URL);
+        const origin =
+          parsed.protocol === 'https:'
+            ? parsed.origin
+            : `http://127.0.0.1:${process.env.PORT || parsed.port || '3000'}`;
+        appFlag = ` --app-url=${origin}`;
+      } else if (APP_URL !== 'https://app.kilo.ai') {
+        appFlag = ` --app-url=${APP_URL}`;
+      }
+    }
+    const gmailPushFlag =
+      isDev && process.env.GMAIL_PUSH_WORKER_URL
+        ? ` --gmail-push-worker-url=${process.env.GMAIL_PUSH_WORKER_URL}`
+        : '';
     // Pass instance ID so the container stores credentials on the org instance,
     // not the personal one. Requires google-setup container support for --instance-id.
     const instanceFlag = ` --instance-id=${instance.id}`;
     const imageUrl = `ghcr.io/kilo-org/google-setup${imageTag}`;
     return {
-      command: `docker pull ${imageUrl} && docker run -it --network host ${imageUrl} --token="${token}"${workerFlag}${gmailPushFlag}${instanceFlag}`,
+      command: `docker pull ${imageUrl} && docker run -it --network host ${imageUrl} --token="${token}"${workerFlag}${appFlag}${gmailPushFlag}${instanceFlag}`,
     };
   }),
 

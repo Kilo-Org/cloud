@@ -351,6 +351,12 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
     reason: 'sensitive_native_only',
     rationale: 'Mints short-lived interactive pairing access codes.',
   },
+  '/api/kiloclaw/google-credentials': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Dedicated KiloClaw setup CLI endpoint for uploading and sealing Google credentials.',
+  },
   '/api/kiloclaw/status': {
     status: 'covered',
     procedures: ['kiloclaw.getStatus', 'organizations.kiloclaw.getStatus'],

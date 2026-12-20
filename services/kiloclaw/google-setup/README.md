@@ -42,8 +42,9 @@ docker run -it ghcr.io/kilo-org/google-setup \
 | Flag | Description |
 |---|---|
 | `--token=<jwt>` | Session JWT from kilo.ai (required for solo and member modes) |
-| `--instance-id=<uuid>` | Target a specific org instance |
-| `--worker-url=<url>` | Override the kiloclaw worker URL (default: `https://claw.kilosessions.ai`) |
+| `--instance-id=<uuid>` | Target a specific active KiloClaw instance |
+| `--app-url=<url>` | Override the Kilo web app used to verify your token and store credentials (default: `https://app.kilo.ai`; can also pass `-e KILO_APP_URL=<url>` to Docker) |
+| `--worker-url=<url>` | Override the KiloClaw worker URL used for the health check (default: `https://claw.kilosessions.ai`) |
 | `--gmail-push-worker-url=<url>` | Override the Gmail push worker URL |
 | `--client-id=<id>` | OAuth client ID (member mode) |
 | `--client-secret=<secret>` | OAuth client secret (member mode) |
@@ -52,20 +53,28 @@ docker run -it ghcr.io/kilo-org/google-setup \
 
 ## Local development
 
-For local development against a local worker:
+For local development against a local web app and worker:
 
 ```bash
 docker run -it --network host ghcr.io/kilo-org/google-setup \
   --token="YOUR_SESSION_JWT" \
+  --app-url=http://localhost:3000 \
   --worker-url=http://localhost:8795
 ```
 
-> **Note:** `--network host` is only needed when using `--worker-url` pointing to localhost.
+> **Note:** Use `--network host` when pointing `--app-url` or `--worker-url` to localhost.
 > The OAuth flow uses a manual code-paste flow, so no port mapping is required.
 
 ## Publishing
 
 The image is hosted on GitHub Container Registry at `ghcr.io/kilo-org/google-setup`.
+
+Publish the Web-sealed setup image as `:v2` after the Web upload route and Worker
+write guard are deployed, then enable `KILOCLAW_GOOGLE_SETUP_KMS_CUTOVER=1` on
+`apps/web` to switch generated setup commands atomically to `:v2`, scoped
+`kiloclaw-google-setup` tokens, and the deployment's `APP_URL`. Development
+(`NODE_ENV=development`) already uses `:dev` with the scoped token and `APP_URL`.
+Leave `:latest` on the legacy image until the cutover is complete.
 
 ### Prerequisites
 
@@ -86,7 +95,7 @@ docker buildx create --use --name multiarch
 
 # 4. Build and push (amd64 + arm64)
 docker buildx build --platform linux/amd64,linux/arm64 \
-  -t ghcr.io/kilo-org/google-setup:latest \
+  -t ghcr.io/kilo-org/google-setup:v2 \
   --push \
   kiloclaw/google-setup/
 ```
@@ -95,7 +104,7 @@ docker buildx build --platform linux/amd64,linux/arm64 \
 
 ```bash
 docker buildx build --platform linux/amd64,linux/arm64 \
-  -t ghcr.io/kilo-org/google-setup:latest \
+  -t ghcr.io/kilo-org/google-setup:v2 \
   -t ghcr.io/kilo-org/google-setup:v2.0.0 \
   --push \
   kiloclaw/google-setup/

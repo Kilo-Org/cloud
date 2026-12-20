@@ -1178,11 +1178,10 @@ export class KiloClawInternalClient {
   async updateGoogleCredentials(
     userId: string,
     input: GoogleCredentialsInput,
-    instanceId?: string
+    instanceId: string
   ): Promise<GoogleCredentialsResponse> {
-    const params = instanceId ? `?instanceId=${encodeURIComponent(instanceId)}` : '';
     return this.request(
-      `/api/platform/google-credentials${params}`,
+      `/api/platform/google-credentials?instanceId=${encodeURIComponent(instanceId)}`,
       {
         method: 'POST',
         body: JSON.stringify({ userId, ...input }),

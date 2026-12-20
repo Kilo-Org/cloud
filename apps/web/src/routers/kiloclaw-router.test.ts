@@ -156,6 +156,7 @@ jest.mock('@/lib/kiloclaw/install-dispatch', () => {
 
 let createCaller: (ctx: {
   user: Awaited<ReturnType<typeof insertTestUser>>;
+  authViaToken?: boolean;
   deviceSessionId?: string;
   signedOrganizationId?: string;
   utsPersonalScopeOnly?: true;
@@ -1142,6 +1143,58 @@ describe('kiloclawRouter getGoogleSetupCommand', () => {
         'docker run -it --network host ghcr.io/kilo-org/google-setup:latest'
       );
       expect(result.command).toContain(`--instance-id=${instanceId}`);
+      expect(result.command).not.toContain('--app-url=');
+    }
+  );
+
+  it('switches to :v2, scoped setup token, and APP_URL when KILOCLAW_GOOGLE_SETUP_KMS_CUTOVER=1', async () => {
+    await cleanupDbForTest();
+    const user = await insertTestUser({ api_token_pepper: 'setup-cutover-pepper' });
+    const instanceId = await createActivePersonalInstance(user.id);
+    await db.insert(kiloclaw_subscriptions).values({
+      user_id: user.id,
+      instance_id: instanceId,
+      plan: 'trial',
+      status: 'trialing',
+      trial_ends_at: new Date(Date.now() + 86400000).toISOString(),
+    });
+    const prev = process.env.KILOCLAW_GOOGLE_SETUP_KMS_CUTOVER;
+    process.env.KILOCLAW_GOOGLE_SETUP_KMS_CUTOVER = '1';
+    try {
+      const result = await createCaller({ user }).getGoogleSetupCommand();
+      const token = result.command.match(/--token="([^"]+)"/)?.[1];
+      expect(token).toBeDefined();
+      const decoded = token ? jwt.decode(token) : null;
+      if (!decoded || typeof decoded === 'string') throw new Error('Expected decoded JWT');
+      expect(decoded.aud).toBe('kiloclaw-google-setup');
+      expect(decoded.instanceId).toBe(instanceId);
+      expect(result.command).toContain('docker pull ghcr.io/kilo-org/google-setup:v2');
+      expect(result.command).toContain(`--instance-id=${instanceId}`);
+    } finally {
+      if (prev === undefined) delete process.env.KILOCLAW_GOOGLE_SETUP_KMS_CUTOVER;
+      else process.env.KILOCLAW_GOOGLE_SETUP_KMS_CUTOVER = prev;
+    }
+  });
+
+  it.each([
+    ['bare runtime bearer token', undefined],
+    ['device-session bearer token', '11111111-1111-4111-8111-111111111111'],
+  ])(
+    'rejects %s from minting setup tokens without a browser session',
+    async (_label, deviceSessionId) => {
+      await cleanupDbForTest();
+      const user = await insertTestUser({ api_token_pepper: 'setup-runtime-reject-pepper' });
+      const instanceId = await createActivePersonalInstance(user.id);
+      await db.insert(kiloclaw_subscriptions).values({
+        user_id: user.id,
+        instance_id: instanceId,
+        plan: 'trial',
+        status: 'trialing',
+        trial_ends_at: new Date(Date.now() + 86400000).toISOString(),
+      });
+      await expect(
+        createCaller({ user, authViaToken: true, deviceSessionId }).getGoogleSetupCommand()
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     }
   );
 });

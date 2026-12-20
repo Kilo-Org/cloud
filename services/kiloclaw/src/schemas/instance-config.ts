@@ -21,7 +21,6 @@ const MAX_ENVELOPE_CIPHERTEXT_CHARS = 65536;
 /** Legacy RSA-OAEP + AES-256-GCM envelope (`AGENT_ENV_VARS_PRIVATE_KEY`, no AAD). */
 export const LegacyRsaEnvelopeSchema = z.object({
   // AES-256-GCM ciphertext: 16-byte IV + ciphertext + 16-byte tag, base64-encoded.
-  // 64 KiB headroom for larger payloads like gog config tarballs.
   encryptedData: z.string().max(MAX_ENVELOPE_CIPHERTEXT_CHARS),
   // RSA-2048 OAEP ciphertext of the 32-byte DEK, base64-encoded (~344 chars).
   encryptedDEK: z.string().max(1024),
@@ -53,6 +52,8 @@ const envVarNameSchema = z
   .regex(/^[A-Za-z_][A-Za-z0-9_]*$/, 'Must be a valid shell identifier')
   .refine(s => !s.startsWith('KILOCLAW_'), 'Uses reserved prefix (KILOCLAW_*)')
   .refine(s => !RESERVED_ENV_VAR_NAMES.includes(s), 'Uses a reserved platform env var name');
+
+export const GOOGLE_CREDENTIALS_TARGET_CHANGED = 'Google credentials target sandbox changed';
 
 export const GoogleCredentialsSchema = z.object({
   gogConfigTarball: EncryptedEnvelopeSchema, // base64 tar.gz of ~/.config/gogcli/

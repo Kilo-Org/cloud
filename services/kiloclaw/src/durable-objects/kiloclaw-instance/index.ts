@@ -29,6 +29,7 @@ import type {
 import {
   DEFAULT_INSTANCE_FEATURES,
   DEFAULT_VECTOR_MEMORY_MODEL,
+  GOOGLE_CREDENTIALS_TARGET_CHANGED,
   ProviderStateSchema,
 } from '../../schemas/instance-config';
 import type { FlyVolume, FlyVolumeSnapshot } from '../../fly/types';
@@ -1733,9 +1734,13 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
    * Does NOT restart the machine; the caller should prompt the user to restart.
    */
   async updateGoogleCredentials(
-    credentials: GoogleCredentials
+    credentials: GoogleCredentials,
+    expectedSandboxId?: string
   ): Promise<{ googleConnected: boolean }> {
     await this.loadState();
+    if (expectedSandboxId !== undefined && this.s.sandboxId !== expectedSandboxId) {
+      throw new Error(GOOGLE_CREDENTIALS_TARGET_CHANGED);
+    }
 
     this.s.googleCredentials = credentials;
     this.s.gmailPushOidcEmail = credentials.gmailPushOidcEmail ?? null;

@@ -5,6 +5,7 @@ import { encryptWithPublicKey, type AnyEncryptedEnvelope } from '@kilocode/encry
 import {
   aadForEncryptedSecret,
   buildKiloClawChannelSecretAad,
+  buildKiloClawGoogleTarballAad,
 } from '@kilocode/kiloclaw-secret-catalog';
 import { isInstanceKeyedSandboxId } from '@kilocode/worker-utils/instance-id';
 import { AGENT_ENV_VARS_PUBLIC_KEY } from '@kilocode/web-shared/lib/config.server';
@@ -79,12 +80,7 @@ export function kiloClawSecretSealer(
   kms: WebKmsEnvelopeSealer | undefined = createWebKmsEnvelopeSealer('kiloclaw-env')
 ): KiloClawSecretSealer {
   if (!kms) {
-    const legacy = async (_name: string, value: string): Promise<AnyEncryptedEnvelope> => {
-      if (!AGENT_ENV_VARS_PUBLIC_KEY) {
-        throw new Error('AGENT_ENV_VARS_PUBLIC_KEY not configured');
-      }
-      return encryptWithPublicKey(value, Buffer.from(AGENT_ENV_VARS_PUBLIC_KEY, 'base64'));
-    };
+    const legacy = async (_name: string, value: string) => sealLegacySecret(value);
     return { channel: legacy, envVar: legacy };
   }
   let sandbox: Promise<string> | undefined;
@@ -95,4 +91,22 @@ export function kiloClawSecretSealer(
     envVar: async (envVarName, value) =>
       kms.seal(value, aadForEncryptedSecret(await sandboxId(), envVarName)),
   };
+}
+
+function sealLegacySecret(value: string) {
+  if (!AGENT_ENV_VARS_PUBLIC_KEY) throw new Error('AGENT_ENV_VARS_PUBLIC_KEY not configured');
+  return encryptWithPublicKey(value, Buffer.from(AGENT_ENV_VARS_PUBLIC_KEY, 'base64'));
+}
+
+export async function sealGoogleTarball(
+  value: string,
+  target: KiloClawSecretTarget,
+  status: KiloClawStatusReader
+) {
+  const sandboxId = await authoritativeSandboxId(target, status);
+  const kms = createWebKmsEnvelopeSealer('kiloclaw-env');
+  const envelope = kms
+    ? await kms.seal(value, buildKiloClawGoogleTarballAad(sandboxId))
+    : sealLegacySecret(value);
+  return { envelope, sandboxId };
 }

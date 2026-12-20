@@ -18,6 +18,7 @@ import {
   DestroyRequestSchema,
   ChannelsPatchSchema,
   GoogleCredentialsSchema,
+  GOOGLE_CREDENTIALS_TARGET_CHANGED,
   GoogleOAuthConnectionSchema,
   MachineSizeSchema,
   SecretsPatchSchema,
@@ -2144,6 +2145,7 @@ platform.patch('/bot-identity', async c => {
 const GoogleCredentialsPatchSchema = z.object({
   userId: z.string().min(1),
   googleCredentials: GoogleCredentialsSchema,
+  expectedSandboxId: z.string().min(1).optional(),
 });
 
 platform.post('/google-credentials', async c => {
@@ -2153,13 +2155,36 @@ platform.post('/google-credentials', async c => {
   const iidResult = parseInstanceIdQuery(c);
   if ('error' in iidResult) return iidResult.error;
 
-  const { userId, googleCredentials } = result.data;
+  const { userId, googleCredentials, expectedSandboxId } = result.data;
+  const { instanceId } = iidResult;
+  if (expectedSandboxId && !instanceId) return jsonError('Missing KiloClaw instance ID', 400);
+
+  let doKey: string;
+  if (instanceId) {
+    const connectionString = c.env.HYPERDRIVE?.connectionString;
+    if (!connectionString) return jsonError('KiloClaw instance lookup unavailable', 503);
+    try {
+      const instance = await getInstanceById(getWorkerDb(connectionString), instanceId);
+      if (!instance || instance.userId !== userId) {
+        return jsonError('KiloClaw instance not found', 404);
+      }
+      doKey = doKeyFromActiveInstance(instance);
+    } catch {
+      return jsonError('KiloClaw instance lookup unavailable', 503);
+    }
+  } else {
+    doKey = await resolveInstanceDoKey(c.env, userId);
+  }
 
   try {
-    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
-    const updated = await stub.updateGoogleCredentials(googleCredentials);
-    return c.json(updated, 200);
+    const stub = c.env.KILOCLAW_INSTANCE.get(c.env.KILOCLAW_INSTANCE.idFromName(doKey));
+    return c.json(await stub.updateGoogleCredentials(googleCredentials, expectedSandboxId), 200);
   } catch (err) {
+    const normalizedMessage =
+      err instanceof Error ? err.message.replace(/^(?:[A-Za-z]*Error:\s*)+/, '') : '';
+    if (normalizedMessage === GOOGLE_CREDENTIALS_TARGET_CHANGED) {
+      return jsonError(GOOGLE_CREDENTIALS_TARGET_CHANGED, 409);
+    }
     const { message, status } = sanitizeError(err, 'google-credentials');
     return jsonError(message, status);
   }

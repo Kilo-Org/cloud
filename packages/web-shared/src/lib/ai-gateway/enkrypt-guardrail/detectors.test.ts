@@ -1,3 +1,4 @@
+import { ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS as APP_SHARED_ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS } from '@kilocode/app-shared/organizations';
 import {
   ENKRYPT_DETECTOR_IDS,
   ENKRYPT_DETECTOR_LIMITS,
@@ -249,6 +250,9 @@ describe('enforcedEnkryptInputDetectors', () => {
 
     expect(enabledEnkryptDetectorIds(enforced)).toEqual(['injection_attack', 'pii']);
     expect(enforced.injection_attack).toBe(detectors.injection_attack);
+    expect(ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS).toBe(
+      APP_SHARED_ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS
+    );
     const configurable: readonly EnkryptDetectorId[] = ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS;
     for (const id of ENKRYPT_DETECTOR_IDS.filter(id => !configurable.includes(id))) {
       expect(enforced[id]).toEqual(createDefaultEnkryptInputDetectors()[id]);

@@ -530,9 +530,10 @@ import {
 } from './chat-event-feed.js';
 import { readToolRef, readTurnDigest, type ToolRefRead } from './turn-reads.js';
 import {
-  readOwnedHistoryLineage,
+  checkOwnedHistoryLineage,
   readStoredHistoryLineage,
   readStoredHistoryLineageState,
+  type HistoryLineage,
   type StoredHistoryLineageState,
 } from './history-lineage.js';
 import { parseWipeLocator, runTransactionalWipe, type WipeLocator } from './transactional-wipe.js';
@@ -5344,6 +5345,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
               event,
               queries: this.eventQueries,
               partText: this.partText,
+              rootKiloSessionId: this.registration?.spec.kiloSessionId,
               onBuffered: () => {
                 buffered = true;
               },
@@ -6455,9 +6457,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       }
     }
     const isRoot = kiloSessionId === rootKiloSessionId;
-    const lineage = await this.readHistoryLineage(registration, kiloSessionId);
+    const { lineage, postgresOwned } = await this.readHistoryLineage(registration, kiloSessionId);
     if ((!isRoot && lineage == null) || this.registration !== registration) return null;
-    await this.ensureClientHistory(kiloSessionId);
+    if (postgresOwned) await this.ensureClientHistory(kiloSessionId);
     if (this.registration !== registration) return null;
     this.partText.flush();
     // The first page carries the rows the stream replays on connect, so a
@@ -6489,20 +6491,21 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     };
   }
 
-  /** Returns a descendant's lineage under the registered root; the root has none. */
+  /**
+   * Returns a descendant's lineage under the registered root and whether Postgres proved it in
+   * the session's own scope. Stored SQLite lineage is consulted only when no Postgres row exists.
+   */
   private async readHistoryLineage(
     registration: ControlPlaneSessionRegistration,
     kiloSessionId: string
-  ) {
+  ): Promise<{ lineage: HistoryLineage | null | undefined; postgresOwned: boolean }> {
     const rootKiloSessionId = registration.spec.kiloSessionId;
-    if (kiloSessionId === rootKiloSessionId) return undefined;
-    // `null` is a stored denial; only an unknown lineage needs the owned lookup.
-    const stored = readStoredHistoryLineage(this.db, rootKiloSessionId, kiloSessionId);
-    if (stored !== undefined) return stored;
-    return await withTimeout(
-      readOwnedHistoryLineage({
+    if (kiloSessionId === rootKiloSessionId) return { lineage: undefined, postgresOwned: true };
+    const checked = await withTimeout(
+      checkOwnedHistoryLineage({
         env: this.env,
         userId: registration.credentials.userId,
+        organizationId: registration.credentials.orgId ?? this.metadata?.identity.orgId ?? null,
         sessionId: this.sessionId,
         rootKiloSessionId,
         kiloSessionId,
@@ -6510,6 +6513,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       5000,
       'Session history lineage lookup timed out'
     );
+    if (checked.status === 'foreign') return { lineage: null, postgresOwned: false };
+    if (checked.status === 'owned') {
+      return { lineage: { parentID: checked.parentID }, postgresOwned: true };
+    }
+    const stored = readStoredHistoryLineage(this.db, rootKiloSessionId, kiloSessionId);
+    return { lineage: stored ?? null, postgresOwned: false };
   }
 
   /**
@@ -6529,13 +6538,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     )
       return null;
     const kiloSessionId = parsed.kiloSessionId ?? rootKiloSessionId;
-    const lineage = await this.readHistoryLineage(registration, kiloSessionId);
+    const { lineage, postgresOwned } = await this.readHistoryLineage(registration, kiloSessionId);
     if (
       (kiloSessionId !== rootKiloSessionId && lineage == null) ||
       this.registration !== registration
     )
       return null;
-    await this.ensureClientHistory(kiloSessionId);
+    if (postgresOwned) await this.ensureClientHistory(kiloSessionId);
     if (this.registration !== registration) return null;
     this.partText.flush();
     return readToolPartDetail({

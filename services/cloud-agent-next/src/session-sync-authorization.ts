@@ -15,6 +15,7 @@ import { readRuntimeCredentialProxyGrant } from './sandbox-session/session-rpc.j
 import { getSandboxSessionStub } from './sandbox-session/session-stub.js';
 import { verifyRuntimeCredentialProxyHandle } from './runtime-credential-proxy.js';
 import { parseRuntimeProxyOriginProof } from './runtime-credential-proxy-origin.js';
+import { checkOwnedHistoryLineage } from './control-plane/session/history-lineage.js';
 import type { Env } from './types.js';
 
 const requestSchema = z.strictObject({
@@ -269,13 +270,18 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
       // owner does.
       const [owner] = await trace.run('ownership_owner_lookup', () =>
         db
-          .select({ userId: cli_sessions_v2.kilo_user_id })
+          .select({
+            userId: cli_sessions_v2.kilo_user_id,
+            organizationId: cli_sessions_v2.organization_id,
+            parentSessionId: cli_sessions_v2.parent_session_id,
+            cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
+            cloudAgentSessionScopeId: cli_sessions_v2.cloud_agent_session_scope_id,
+          })
           .from(cli_sessions_v2)
           .where(eq(cli_sessions_v2.session_id, sessionID))
           .orderBy(desc(eq(cli_sessions_v2.kilo_user_id, claims.userId)))
           .limit(1)
       );
-      if (owner && owner.userId !== claims.userId) return null;
 
       // Every verified root of this credential: the handle's own root first, then each active
       // scope member with the Cloud Agent session that owns its native lineage. One root may be a
@@ -289,23 +295,13 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
           ].map(root => [`${root.kiloSessionId}\u0000${root.cloudAgentSessionId}`, root])
         ).values(),
       ];
-      let owned = false;
-      for (const root of rootPairs) {
-        if (Date.now() >= deadlineAt) trace.expire();
-        owned = await trace.run('ownership_lineage', () =>
-          withCallScope({ deadlineAt }, () =>
-            getSandboxSessionStub(this.env, claims.userId, root.cloudAgentSessionId, {
-              retry: stubRetryForDeadline(deadlineAt),
-            }).hasSessionSyncDescendant(root.kiloSessionId, sessionID)
-          )
-        );
-        if (owned) break;
-      }
-
-      // A child session is not a manifest member: its retired row is the only record of the
-      // lineage, so it is the last source of ancestry for a scope member without a scope view.
-      if (!owned) {
-        const rows = await trace.run('ownership_roots_lookup', () =>
+      const authorizedCloudSessionIds = new Set(rootPairs.map(root => root.cloudAgentSessionId));
+      const credentialOrganizationId = credential.organizationId ?? null;
+      // Scope members whose root pair is absent from the scope view are still authorized by their
+      // own user/org-scoped root rows. Resolve them here so a registered child is verified from
+      // Postgres ancestry instead of rejected for a missing view entry.
+      const lookupOwnedRoots = () =>
+        trace.run('ownership_roots_lookup', () =>
           db
             .select({
               sessionId: cli_sessions_v2.cloud_agent_session_id,
@@ -322,45 +318,120 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
               )
             )
         );
+      const addAuthorizedRootPairs = (rows: { sessionId: string | null; rootId: string }[]) => {
         for (const row of rows) {
-          if (Date.now() >= deadlineAt) trace.expire();
           const cloudSessionId = row.sessionId;
           if (!cloudSessionId) continue;
+          if (
+            rootPairs.some(
+              root =>
+                root.kiloSessionId === row.rootId && root.cloudAgentSessionId === cloudSessionId
+            )
+          ) {
+            continue;
+          }
+          rootPairs.push({ kiloSessionId: row.rootId, cloudAgentSessionId: cloudSessionId });
+          authorizedCloudSessionIds.add(cloudSessionId);
+        }
+      };
+
+      if (owner) {
+        const scopeId = owner.cloudAgentSessionScopeId;
+        if (
+          owner.userId !== claims.userId ||
+          (owner.organizationId ?? null) !== credentialOrganizationId ||
+          owner.cloudAgentSessionId !== null ||
+          owner.parentSessionId === null ||
+          scopeId === null
+        ) {
+          return null;
+        }
+        if (!authorizedCloudSessionIds.has(scopeId)) {
+          addAuthorizedRootPairs(await lookupOwnedRoots());
+        }
+        if (!authorizedCloudSessionIds.has(scopeId)) return null;
+        // The row exists, so its recursive Postgres ancestry is authoritative; sandbox-supplied
+        // SQLite lineage must never override a row outside an authorized root's scope.
+        let postgresOwned = false;
+        for (const root of rootPairs) {
+          if (root.cloudAgentSessionId !== scopeId) continue;
+          if (Date.now() >= deadlineAt) trace.expire();
+          const checked = await trace.run('ownership_lineage', () =>
+            withCallScope({ deadlineAt }, () =>
+              checkOwnedHistoryLineage({
+                env: this.env,
+                userId: claims.userId,
+                organizationId: credentialOrganizationId,
+                sessionId: scopeId,
+                rootKiloSessionId: root.kiloSessionId,
+                kiloSessionId: sessionID,
+              })
+            )
+          );
+          if (checked.status === 'owned') {
+            postgresOwned = true;
+            break;
+          }
+        }
+        if (!postgresOwned) return null;
+      } else {
+        let owned = false;
+        for (const root of rootPairs) {
+          if (Date.now() >= deadlineAt) trace.expire();
           owned = await trace.run('ownership_lineage', () =>
             withCallScope({ deadlineAt }, () =>
-              getSandboxSessionStub(this.env, claims.userId, cloudSessionId, {
+              getSandboxSessionStub(this.env, claims.userId, root.cloudAgentSessionId, {
                 retry: stubRetryForDeadline(deadlineAt),
-              }).hasSessionSyncDescendant(row.rootId, sessionID)
+              }).hasSessionSyncDescendant(root.kiloSessionId, sessionID)
             )
           );
           if (owned) break;
         }
-      }
-      // Every root answered that the lineage is not stored, but the uploading runtime forwards a
-      // session's creation to the handle's own root after the session exists locally, so a first
-      // upload of a new descendant can read before that delivery lands. Give that one object the
-      // rest of the budget to store its row before the caller is told to retry. The rejection below
-      // is unchanged: a session the root still cannot prove is rejected when the budget is spent.
-      if (!owned) {
-        const settleMs = Math.min(
-          OWNERSHIP_SETTLE_MS,
-          deadlineAt - Date.now() - OWNERSHIP_SETTLE_RESERVE_MS
-        );
-        if (settleMs > 0) {
-          const handleRoot = rootPairs[0];
-          owned = await trace.run('ownership_lineage', () =>
-            withCallScope({ deadlineAt }, () =>
-              getSandboxSessionStub(this.env, claims.userId, handleRoot.cloudAgentSessionId, {
-                retry: stubRetryForDeadline(deadlineAt),
-              }).hasSessionSyncDescendant(handleRoot.kiloSessionId, sessionID, settleMs)
-            )
-          );
+
+        // A child session is not a manifest member: its retired row is the only record of the
+        // lineage, so it is the last source of ancestry for a scope member without a scope view.
+        if (!owned) {
+          const rows = await lookupOwnedRoots();
+          for (const row of rows) {
+            if (Date.now() >= deadlineAt) trace.expire();
+            const cloudSessionId = row.sessionId;
+            if (!cloudSessionId) continue;
+            owned = await trace.run('ownership_lineage', () =>
+              withCallScope({ deadlineAt }, () =>
+                getSandboxSessionStub(this.env, claims.userId, cloudSessionId, {
+                  retry: stubRetryForDeadline(deadlineAt),
+                }).hasSessionSyncDescendant(row.rootId, sessionID)
+              )
+            );
+            if (owned) break;
+          }
         }
-      }
-      // Native capture can arrive before the wrapper's ancestry event. Do not discard pending uploads.
-      if (!owned) {
-        trace.report('ownership_unproven');
-        return cloudAgentSyncUploadRetrySchema.parse({ retryable: 'ownership_unproven' });
+        // Every root answered that the lineage is not stored, but the uploading runtime forwards a
+        // session's creation to the handle's own root after the session exists locally, so a first
+        // upload of a new descendant can read before that delivery lands. Give that one object the
+        // rest of the budget to store its row before the caller is told to retry. The rejection below
+        // is unchanged: a session the root still cannot prove is rejected when the budget is spent.
+        if (!owned) {
+          const settleMs = Math.min(
+            OWNERSHIP_SETTLE_MS,
+            deadlineAt - Date.now() - OWNERSHIP_SETTLE_RESERVE_MS
+          );
+          if (settleMs > 0) {
+            const handleRoot = rootPairs[0];
+            owned = await trace.run('ownership_lineage', () =>
+              withCallScope({ deadlineAt }, () =>
+                getSandboxSessionStub(this.env, claims.userId, handleRoot.cloudAgentSessionId, {
+                  retry: stubRetryForDeadline(deadlineAt),
+                }).hasSessionSyncDescendant(handleRoot.kiloSessionId, sessionID, settleMs)
+              )
+            );
+          }
+        }
+        // Native capture can arrive before the wrapper's ancestry event. Do not discard pending uploads.
+        if (!owned) {
+          trace.report('ownership_unproven');
+          return cloudAgentSyncUploadRetrySchema.parse({ retryable: 'ownership_unproven' });
+        }
       }
     }
     // A hosted session accepts no write without both the authenticated allocation and the

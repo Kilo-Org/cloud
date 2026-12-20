@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { slashCommandCatalogStatusSchema } from '@kilocode/cloud-agent-sdk/schemas';
 import type { CommandsAvailableData } from '../../shared/protocol.js';
 import {
   toSlashCommandInfo,
@@ -18,16 +19,11 @@ export type CommandsAvailableContext = {
   };
 };
 
-const catalogStatusSchema = z.object({
-  dropped: z.number().int().nonnegative(),
-  overLimit: z.boolean(),
-});
-
 export const commandsPayloadSchema = z.object({
   commands: z.array(z.unknown()),
   // The notice is a nicety and the catalog is essential, so a malformed status
   // is dropped instead of rejecting the event and losing the catalog.
-  catalogStatus: catalogStatusSchema.optional().catch(undefined),
+  catalogStatus: slashCommandCatalogStatusSchema.optional().catch(undefined),
 });
 
 /**

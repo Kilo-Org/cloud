@@ -100,6 +100,7 @@ import {
   loadStoredProjectTokenSnapshot,
   PROJECT_TOKEN_SETTLEMENT_BUDGET_MS,
   readStoredInstanceUrl,
+  readUnrevokedProjectTokenHandles,
   removeStoredProjectAccessToken,
   requireGitLabProjectId,
   retainUnrevokedProjectTokenId,
@@ -767,7 +768,11 @@ export async function settleStoredProjectTokens(
       try {
         await dropUnrevokableProjectTokenEntries(integration.id, droppable);
         for (const projectId of droppable) {
-          noCredentialOutstanding.delete(projectId);
+          // Dropping the legacy entry removes its plaintext secret, but a
+          // retained handle still blocks an instance change until revoked.
+          if (readUnrevokedProjectTokenHandles(integration.metadata, projectId).length === 0) {
+            noCredentialOutstanding.delete(projectId);
+          }
           noCredentialScrubbed += 1;
           invalidateGitLabProjectTokenValidationCache(integration.id, projectId);
         }

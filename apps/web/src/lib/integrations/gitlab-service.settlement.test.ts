@@ -14,6 +14,7 @@ const mockDbState = {
   metadataUpdates: 0,
   failCredentialSelect: false,
   failTransaction: false,
+  onMetadataTransaction: null as (() => void) | null,
 };
 
 function mockQueryResult<T>(rows: readonly T[]) {
@@ -42,6 +43,7 @@ const mockDb = {
     if (mockDbState.failTransaction) {
       throw new Error('metadata transaction failed');
     }
+    mockDbState.onMetadataTransaction?.();
     let metadata = mockDbState.metadata;
     let wroteMetadata = false;
     const tx = {
@@ -139,6 +141,7 @@ beforeEach(() => {
   mockDbState.metadataUpdates = 0;
   mockDbState.failCredentialSelect = false;
   mockDbState.failTransaction = false;
+  mockDbState.onMetadataTransaction = null;
 });
 
 beforeEach(async () => {
@@ -188,7 +191,7 @@ describe('settleStoredProjectTokens without a resolved credential', () => {
     expect(mockDbState.metadataUpdates).toBe(1);
     expect(result).toEqual({
       revoked: 0,
-      scrubbed: 2,
+      scrubbed: 3,
       retained: 6,
       unattempted: 6,
       blocking: expect.arrayContaining([
@@ -209,7 +212,6 @@ describe('settleStoredProjectTokens without a resolved credential', () => {
         '13': legacyEntries['13'],
         '14': legacyEntries['14'],
         '15': legacyEntries['15'],
-        '16': legacyEntries['16'],
         '18': legacyEntries['18'],
       },
       unrevoked_project_token_ids: {
@@ -263,12 +265,19 @@ describe('settleStoredProjectTokens without a resolved credential', () => {
       instanceUrl,
     };
     const now = 1_000_000;
-    writeGitLabProjectTokenValidationCache(cacheKey, now);
+    let cacheRepopulated = false;
+    // Repopulate after settleStoredProjectTokens invalidates the whole
+    // integration at entry, so only the per-project cleanup can clear it.
+    mockDbState.onMetadataTransaction = () => {
+      cacheRepopulated = true;
+      writeGitLabProjectTokenValidationCache(cacheKey, now);
+    };
     const integration = integrationWith(mockDbState.metadata);
 
     const result = await settleStoredProjectTokens(integration, undefined);
 
     expect(result?.scrubbed).toBe(1);
+    expect(cacheRepopulated).toBe(true);
     expect(readGitLabProjectTokenValidationCache(cacheKey, now)).toBe(false);
   });
 

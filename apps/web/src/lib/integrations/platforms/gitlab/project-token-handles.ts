@@ -420,8 +420,10 @@ export async function listProjectIdsWithStoredTokens(
 
 /**
  * Legacy metadata entries that name no revocable token id and have no
- * credential row or retained handle, so a credential-free cleanup can drop
- * them in one transaction. Parses the metadata once for the whole batch.
+ * credential row, so a credential-free cleanup can drop them in one
+ * transaction. A project that also has a retained handle keeps blocking, but
+ * its legacy entry still carries a plaintext secret with no handle of its own
+ * and is dropped too. Parses the metadata once for the whole batch.
  */
 export function selectUnrevokableProjectTokenEntries(
   integration: Pick<PlatformIntegration, 'metadata'>,
@@ -431,13 +433,11 @@ export function selectUnrevokableProjectTokenEntries(
   if (!parsedMetadata.success) return [];
   const storedTokens = parsedMetadata.data.project_tokens;
   if (typeof storedTokens !== 'object' || storedTokens === null) return [];
-  const retained = readRetainedProjectTokenHandleRecord(integration.metadata);
   const droppable: string[] = [];
   for (const [projectId, entry] of Object.entries(storedTokens)) {
     if (!/^[1-9][0-9]*$/.test(projectId)) continue;
     if (snapshot.credentials.has(projectId) || snapshot.unreadable.has(projectId)) continue;
     if (LegacyStoredProjectAccessTokenSchema.safeParse(entry).success) continue;
-    if ((retained[projectId] ?? []).length > 0) continue;
     droppable.push(projectId);
   }
   return droppable;

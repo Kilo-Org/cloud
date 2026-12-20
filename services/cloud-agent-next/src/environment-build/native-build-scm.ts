@@ -135,7 +135,7 @@ export function createNativeBuildScm(deps: {
   ): Promise<boolean> {
     const verdict = await deps.authority(subject, options);
     if (verdict.ok) return true;
-    await deps.refuse(subject.buildId, verdict.reason);
+    if (!scm.admissionExpired()) await deps.refuse(subject.buildId, verdict.reason);
     return false;
   }
 
@@ -160,21 +160,28 @@ export function createNativeBuildScm(deps: {
     available: false,
   };
 
+  /** Live PostgreSQL authority of the active build; run outside the serialized admission. */
+  async function confirmAdmissionAuthority(options?: { fresh?: boolean }): Promise<boolean> {
+    const build = deps.store.activeBuild();
+    if (!build?.allocation_id) return false;
+    let target: NativeBuildScmTarget;
+    try {
+      target = pinned(build.id);
+      target.assertActive();
+    } catch {
+      return false;
+    }
+    return authorityAllowed(target.authoritySubject, options);
+  }
+
   /** Retirement and every build change alter the identity binding, fencing a renewal in flight. */
-  async function admissionContext(): Promise<typeof closed> {
+  function admissionContext(): typeof closed {
     const build = deps.store.activeBuild();
     if (!build?.allocation_id) return closed;
     let target: NativeBuildScmTarget;
     let cell: BuildScmCell;
     try {
       target = pinned(build.id);
-      target.assertActive();
-      cell = target.read();
-    } catch {
-      return closed;
-    }
-    if (!(await authorityAllowed(target.authoritySubject))) return closed;
-    try {
       target.assertActive();
       cell = target.read();
     } catch {
@@ -237,6 +244,7 @@ export function createNativeBuildScm(deps: {
         request.outboundContainerId !== outboundContainerId
       )
         return null;
+      if (!(await confirmAdmissionAuthority())) return null;
       const result = await admitScopedScmRequest<BuildScmGrant, typeof closed>(
         {
           target: { url: request.url, method: request.method },
@@ -252,18 +260,7 @@ export function createNativeBuildScm(deps: {
               : { ok: false, status: 403, code: 'invalid_identity' },
           resolve: input => resolveBuildScmCredential({ ...input, env: deps.env, now: now() }),
           persist: grant => scm.persist(pinned(grant.buildId), grant),
-          revalidate: async () => {
-            const build = deps.store.activeBuild();
-            if (!build?.allocation_id) return false;
-            let target: NativeBuildScmTarget;
-            try {
-              target = pinned(build.id);
-              target.assertActive();
-            } catch {
-              return false;
-            }
-            return authorityAllowed(target.authoritySubject, { fresh: true });
-          },
+          revalidate: () => confirmAdmissionAuthority({ fresh: true }),
           memberIds: grant => [grant.buildId],
           now,
         }

@@ -268,12 +268,6 @@ export async function resolveBuilderNetworkSecret(input: {
   }
   if (!('envelope' in secret)) return null;
 
-  const cache = cacheFor(input.store);
-  const cacheKey = envelopeCacheKey(secret);
-  const cached = readCachedSecret(cache, cacheKey, now);
-  if (cached !== undefined) return resolvedNetworkSecret(secret, cached);
-
-  const keys = cloudAgentEnvelopeKeys(input.env, 'cloud-agent-env');
   const stillLive = (at: number) => {
     const current = readLiveBuilderBuild({
       store: input.store,
@@ -282,6 +276,16 @@ export async function resolveBuilderNetworkSecret(input: {
     });
     return current && current.signature === live.signature ? current : null;
   };
+  const cache = cacheFor(input.store);
+  const cacheKey = envelopeCacheKey(secret);
+  const cachedAt = (input.now ?? Date.now)();
+  const cached = readCachedSecret(cache, cacheKey, cachedAt);
+  if (cached !== undefined) {
+    if (!stillLive(cachedAt)) return null;
+    return resolvedNetworkSecret(secret, cached);
+  }
+
+  const keys = cloudAgentEnvelopeKeys(input.env, 'cloud-agent-env');
   // A missing legacy key stays optional until a matched legacy envelope needs it. The key read is
   // awaited first, so the check below also covers the build changing during that read.
   if (keys.legacyPrivateKey && !('scheme' in secret.envelope)) await keys.legacyPrivateKey();

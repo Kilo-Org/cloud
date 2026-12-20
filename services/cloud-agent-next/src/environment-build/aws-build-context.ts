@@ -88,8 +88,8 @@ export function createAwsBuildContexts(deps: AwsBuildContextDeps) {
     throw new BuildInactiveError();
   }
   const buildAuthority = createBuildAuthority({
-    reference: deps.reference,
-    actorAccess: deps.actorAccess,
+    reference: id => deps.reference(id),
+    actorAccess: (owner, userId) => deps.actorAccess(owner, userId),
   });
   function authoritySubject(
     initial: Pick<Pinned, 'build' | 'allocation' | 'input'>

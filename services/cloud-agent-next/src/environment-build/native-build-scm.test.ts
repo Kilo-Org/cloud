@@ -10,6 +10,7 @@ import type { BuildRow } from './store.js';
 const ENVIRONMENT_ID = '11111111-1111-4111-8111-111111111111';
 const SCOPE = builderCredentialScope(ENVIRONMENT_ID);
 const BUILD_ID = '22222222-2222-4222-8222-222222222222';
+const ALLOCATION_ID = '55555555-5555-4555-8555-555555555555';
 const CONTAINER_ID = 'builder-container';
 const NOW = 1_800_000_000_000;
 
@@ -37,7 +38,7 @@ function harness(
     actor_user_id: 'user-1',
     input: INPUT,
     state: options.state ?? 'preparing',
-    allocation_id: 'allocation-1',
+    allocation_id: ALLOCATION_ID,
     created_at: NOW - 1_000,
     deadline_at: NOW + 3_600_000,
   } as unknown as BuildRow;
@@ -78,6 +79,12 @@ function harness(
   return { scm, store, issue, refuse };
 }
 
+async function issuedAlias(h: ReturnType<typeof harness>): Promise<string> {
+  const [source] = await h.scm.input(BUILD_ID);
+  if (!source?.token) throw new Error('Missing repository alias');
+  return source.token;
+}
+
 describe('createNativeBuildScm live authority', () => {
   it('refuses and stops the build before issuing repository aliases when authority is denied', async () => {
     const authority = vi.fn<CheckBuildAuthority>(async () => ({
@@ -90,7 +97,7 @@ describe('createNativeBuildScm live authority', () => {
     expect(authority).toHaveBeenCalledWith(
       expect.objectContaining({
         buildId: BUILD_ID,
-        allocationId: 'allocation-1',
+        allocationId: ALLOCATION_ID,
         trigger: 'manual',
         actorUserId: 'user-1',
         environmentId: ENVIRONMENT_ID,
@@ -153,5 +160,65 @@ describe('createNativeBuildScm live authority', () => {
     expect(authority).not.toHaveBeenCalled();
     expect(h.refuse).not.toHaveBeenCalled();
     expect(h.store.activeBuild).not.toHaveBeenCalled();
+  });
+
+  it('checks live authority once outside the admission queue and revalidates once inside', async () => {
+    const authority = vi.fn<CheckBuildAuthority>(async () => ({ ok: true as const }));
+    const h = harness(authority);
+    const alias = await issuedAlias(h);
+    authority.mockClear();
+
+    await expect(
+      h.scm.resolveCredential({
+        credential: alias,
+        outboundContainerId: CONTAINER_ID,
+        url: 'https://github.com/acme/widgets.git/info/refs?service=git-upload-pack',
+        method: 'GET',
+      })
+    ).resolves.toEqual({ credential: 'kgh2.synthetic-build' });
+    expect(authority).toHaveBeenCalledTimes(2);
+    expect(authority.mock.calls[0]?.[1]).toBeUndefined();
+    expect(authority.mock.calls[1]?.[1]).toEqual({ fresh: true });
+  });
+
+  it('does not refuse the build with the late answer of an expired admission', async () => {
+    let answerLate: (verdict: { ok: false; reason: BuilderRefusal }) => void = () => {};
+    let stalled = false;
+    const authority = vi.fn<CheckBuildAuthority>(async (_subject, options) => {
+      if (options?.fresh) {
+        stalled = true;
+        return await new Promise(resolve => {
+          answerLate = resolve;
+        });
+      }
+      return { ok: true as const };
+    });
+    const h = harness(authority);
+    const alias = await issuedAlias(h);
+    h.refuse.mockClear();
+    h.store.setProviderState.mockClear();
+
+    vi.useFakeTimers();
+    try {
+      const expired = h.scm
+        .resolveCredential({
+          credential: alias,
+          outboundContainerId: CONTAINER_ID,
+          url: 'https://github.com/acme/widgets.git/info/refs?service=git-upload-pack',
+          method: 'GET',
+        })
+        .catch((error: unknown) => error);
+      for (let attempt = 0; attempt < 50 && !stalled; attempt++)
+        await vi.advanceTimersByTimeAsync(0);
+      expect(stalled).toBe(true);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(await expired).toBeInstanceOf(Error);
+      answerLate({ ok: false, reason: 'actor_unauthorized' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.refuse).not.toHaveBeenCalled();
+      expect(h.store.setProviderState).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

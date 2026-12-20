@@ -268,8 +268,9 @@ describe('resolveBuilderNetworkSecret', () => {
       expect(parseSpy).not.toHaveBeenCalled();
       expect(readSecret).toHaveBeenCalledTimes(1);
       expect(decryptSpy).toHaveBeenCalledTimes(1);
-      expect(store.environment).toHaveBeenCalledTimes(4);
-      expect(store.activeBuild).toHaveBeenCalledTimes(4);
+      // A cached hit revalidates live state after the authority check.
+      expect(store.environment).toHaveBeenCalledTimes(5);
+      expect(store.activeBuild).toHaveBeenCalledTimes(5);
 
       if (first?.type === 'network') first.allowedHosts.push('mutated.example.com');
       const third = await run({ store, credential: alias });
@@ -314,6 +315,58 @@ describe('resolveBuilderNetworkSecret', () => {
     expect(store.activeBuild).toHaveBeenCalled();
     expect(readSecret).toHaveBeenCalledTimes(1);
     expect(decryptSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not serve a cached secret when the build deadline passes during live authority', async () => {
+    const grants = makeGrants();
+    const { store } = makeStore(makeBuild(JSON.stringify(grants)));
+    const alias = grantFor(grants, 'SERVICE_TOKEN').alias;
+    let now = NOW;
+    let delay = false;
+    const authority = vi.fn<CheckBuildAuthority>(async () => {
+      if (delay) now = DEADLINE;
+      return { ok: true as const };
+    });
+
+    await expect(
+      run({ store, credential: alias, authority, now: () => now })
+    ).resolves.toMatchObject({
+      type: 'network',
+      value: 'synthetic-value',
+    });
+    delay = true;
+    await expect(run({ store, credential: alias, authority, now: () => now })).resolves.toBeNull();
+  });
+
+  it('refreshes a cached secret whose TTL passed during live authority', async () => {
+    const grants = makeGrants();
+    const { store } = makeStore(makeBuild(JSON.stringify(grants)));
+    const alias = grantFor(grants, 'SERVICE_TOKEN').alias;
+    let now = NOW;
+    let delay = false;
+    const authority = vi.fn<CheckBuildAuthority>(async () => {
+      if (delay) now = NOW + 5 * 60_000;
+      return { ok: true as const };
+    });
+
+    await expect(
+      run({ store, credential: alias, authority, now: () => now })
+    ).resolves.toMatchObject({
+      type: 'network',
+      value: 'synthetic-value',
+    });
+    expect(readSecret).toHaveBeenCalledTimes(1);
+    expect(decryptSpy).toHaveBeenCalledTimes(1);
+
+    delay = true;
+    await expect(
+      run({ store, credential: alias, authority, now: () => now })
+    ).resolves.toMatchObject({
+      type: 'network',
+      value: 'synthetic-value',
+    });
+    expect(readSecret).toHaveBeenCalledTimes(2);
+    expect(decryptSpy).toHaveBeenCalledTimes(2);
   });
 
   it('expires cached state at the TTL boundary before the build deadline', async () => {

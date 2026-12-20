@@ -1208,6 +1208,8 @@ async function verifyZoneCacheList(
 type ZoneCacheProbe = {
   found: Map<string, Uint8Array<ArrayBuffer>>;
   misses: string[];
+  /** A verification that outlived the probe deadline and still holds its body bytes. */
+  abandoned: Promise<unknown> | undefined;
 };
 
 /**
@@ -1225,7 +1227,7 @@ async function probeZoneCacheLists(
   const found = new Map<string, Uint8Array<ArrayBuffer>>();
   const misses = new Set(hashes);
   const timeoutMs = probeDeadline - Date.now();
-  if (timeoutMs <= 0) return { found, misses: [...misses] };
+  if (timeoutMs <= 0) return { found, misses: [...misses], abandoned: undefined };
 
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1238,6 +1240,7 @@ async function probeZoneCacheLists(
   const unconsumed = new Set<Response>();
   const matchPromises: Array<Promise<Response | undefined>> = [];
   let nextMatch = 0;
+  let abandoned: Promise<unknown> | undefined;
 
   const cancelResponse = (response: Response | undefined): void => {
     if (response?.body == null) return;
@@ -1289,11 +1292,12 @@ async function probeZoneCacheLists(
       if (matched === undefined) continue;
       const cached = matched;
       unconsumed.delete(cached);
-      const verified = await Promise.race([
-        verifyZoneCacheList(hash, cached, cap, controller.signal),
-        timedOut,
-      ]);
-      if (verified === PROBE_TIMED_OUT) break;
+      const verification = verifyZoneCacheList(hash, cached, cap, controller.signal);
+      const verified = await Promise.race([verification, timedOut]);
+      if (verified === PROBE_TIMED_OUT) {
+        abandoned = verification;
+        break;
+      }
       if (verified === null) continue;
       if (budget !== undefined) {
         if (
@@ -1308,12 +1312,13 @@ async function probeZoneCacheLists(
       found.set(hash, verified);
       misses.delete(hash);
     }
-    return { found, misses: [...misses] };
+    return { found, misses: [...misses], abandoned };
   } finally {
     if (timer !== undefined) clearTimeout(timer);
     controller.abort();
     for (const response of unconsumed) cancelResponse(response);
     unconsumed.clear();
+    matchPromises.length = 0;
   }
 }
 
@@ -1333,6 +1338,10 @@ async function listsFromCacheOrObjects(
   // each cache body by the remaining batch budget before buffering it.
   if (zoneCacheListReadsInFlight < MAX_CONCURRENT_ZONE_CACHE_LIST_READS) {
     zoneCacheListReadsInFlight += 1;
+    let releaseSlotImmediately = true;
+    const releaseSlot = (): void => {
+      zoneCacheListReadsInFlight -= 1;
+    };
     try {
       // Keep enough of the fill deadline for both feed-object attempts, even when cache probes
       // are slow: after this cutoff the remaining hashes go straight to the objects.
@@ -1340,12 +1349,17 @@ async function listsFromCacheOrObjects(
         deadline - UTS_FEED_COUNT * FEED_OBJECT_TIMEOUT_MS - ZONE_CACHE_PROBE_MARGIN_MS;
       const probed = await probeZoneCacheLists(config, hashes, budget, probeDeadline);
       if (probed === LISTS_TOO_LARGE) return LISTS_TOO_LARGE;
+      if (probed.abandoned !== undefined) {
+        const abandoned = probed.abandoned;
+        releaseSlotImmediately = false;
+        void abandoned.catch(() => undefined).finally(releaseSlot);
+      }
       for (const [hash, bytes] of probed.found) {
         outcomes.set(hash, { status: 'ok', bytes });
       }
       misses = probed.misses;
     } finally {
-      zoneCacheListReadsInFlight -= 1;
+      if (releaseSlotImmediately) releaseSlot();
     }
   }
   if (misses.length === 0) return outcomes;

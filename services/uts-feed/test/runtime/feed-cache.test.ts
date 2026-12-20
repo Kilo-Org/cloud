@@ -650,7 +650,11 @@ describe('serveList zone-cache streaming cap', () => {
       const entry = entries.find(item => url.endsWith(`/list/${item.hash}`));
       activeMatches += 1;
       peakMatches = Math.max(peakMatches, activeMatches);
-      await Promise.resolve();
+      // Resolve later lookups before earlier ones so the body-order assertion below observes
+      // completion order rather than request order.
+      const index = entry === undefined ? -1 : entries.indexOf(entry);
+      const ticks = index === -1 ? 0 : entries.length - index;
+      for (let tick = 0; tick < ticks; tick += 1) await Promise.resolve();
       activeMatches -= 1;
       if (entry === undefined) return undefined;
       return new Response(
@@ -725,6 +729,10 @@ describe('serveList zone-cache streaming cap', () => {
     const second = entries[1]!;
     let firstCancelled = false;
     let secondCancelled = false;
+    const { promise: firstCancelledDone, resolve: markFirstCancelled } =
+      Promise.withResolvers<void>();
+    const { promise: secondCancelledDone, resolve: markSecondCancelled } =
+      Promise.withResolvers<void>();
     const stalledFirst = new Response(
       new ReadableStream<Uint8Array>({
         pull() {
@@ -732,6 +740,7 @@ describe('serveList zone-cache streaming cap', () => {
         },
         cancel() {
           firstCancelled = true;
+          markFirstCancelled();
         },
       }),
       { status: 200 }
@@ -778,7 +787,7 @@ describe('serveList zone-cache streaming cap', () => {
           entry.status === 'ok' ? new TextDecoder().decode(entry.bytes) : entry.status
         )
       ).toEqual([first.text, second.text]);
-      for (let index = 0; index < 5; index += 1) await Promise.resolve();
+      await firstCancelledDone;
       expect(firstCancelled).toBe(true);
       expect(secondCancelled).toBe(false);
 
@@ -789,17 +798,97 @@ describe('serveList zone-cache streaming cap', () => {
           },
           cancel() {
             secondCancelled = true;
+            markSecondCancelled();
           },
         }),
         { status: 200 }
       );
       resolveSecondMatch(lateSecond);
-      for (let index = 0; index < 5; index += 1) await Promise.resolve();
+      await secondCancelledDone;
       expect(secondCancelled).toBe(true);
     } finally {
       matchSpy.mockRestore();
       putSpy.mockRestore();
       vi.useRealTimers();
+    }
+  });
+
+  it('holds the unverified zone-cache slot until an abandoned verification settles', async () => {
+    resetFeedFailures();
+    const entries = await Promise.all(
+      ['abandoned-a', 'concurrent-b', 'after-release-c'].map(async name => {
+        const text = JSON.stringify({ v: 1, entries: [name] });
+        const bytes = new Uint8Array(new TextEncoder().encode(text));
+        return { text, bytes, hash: await feedListHash(bytes) };
+      })
+    );
+    const abandonedEntry = entries[0]!;
+    const concurrentEntry = entries[1]!;
+    const afterEntry = entries[2]!;
+    const { promise: digestStarted, resolve: markDigestStarted } = Promise.withResolvers<void>();
+    const { promise: releaseDigest, resolve: resolveDigest } = Promise.withResolvers<void>();
+    const originalDigest = crypto.subtle.digest.bind(crypto.subtle);
+    let intercepted = false;
+    const digestSpy = vi.spyOn(crypto.subtle, 'digest').mockImplementation(((
+      algorithm: AlgorithmIdentifier,
+      data: BufferSource
+    ) => {
+      if (!intercepted) {
+        intercepted = true;
+        markDigestStarted();
+        return releaseDigest.then(() => originalDigest(algorithm, data));
+      }
+      return originalDigest(algorithm, data);
+    }) as typeof crypto.subtle.digest);
+    const matchSpy = vi.spyOn(caches.default, 'match').mockImplementation(async req => {
+      const url = typeof req === 'string' ? req : req instanceof URL ? req.href : req.url;
+      const entry = entries.find(item => url.endsWith(`/list/${item.hash}`));
+      return entry === undefined ? undefined : new Response(entry.bytes.slice(), { status: 200 });
+    });
+    const putSpy = vi.spyOn(caches.default, 'put').mockResolvedValue(undefined);
+    const byHash = new Map(entries.map(entry => [entry.hash, entry.text]));
+    const reads = {
+      head: vi.fn(),
+      list: vi.fn(async (_feed: number, hash: string) => ({
+        status: 'ok',
+        list: byHash.get(hash) ?? '',
+      })),
+      lists: vi.fn(),
+    } as unknown as FeedReadsBinding;
+    const pending: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) {
+        pending.push(promise);
+      },
+      passThroughOnException() {},
+      props: {},
+    } as unknown as ExecutionContext;
+    try {
+      const batchRead = serveLists(reads, config, [abandonedEntry.hash], ctx);
+      await digestStarted;
+      const batch = await batchRead;
+      expect(batch.status).toBe('ok');
+      const matchesAfterBatch = matchSpy.mock.calls.length;
+      expect(matchesAfterBatch).toBe(1);
+
+      const concurrent = await serveList(reads, config, concurrentEntry.hash, ctx);
+      expect(concurrent.status).toBe('ok');
+      expect(matchSpy.mock.calls.length).toBe(matchesAfterBatch);
+      expect(reads.list).toHaveBeenCalledWith(0, concurrentEntry.hash);
+
+      resolveDigest();
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+
+      const after = await serveList(reads, config, afterEntry.hash, ctx);
+      await Promise.all(pending);
+      expect(after.status).toBe('ok');
+      expect(matchSpy.mock.calls.length).toBe(matchesAfterBatch + 1);
+    } finally {
+      resolveDigest();
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      digestSpy.mockRestore();
+      matchSpy.mockRestore();
+      putSpy.mockRestore();
     }
   });
 
@@ -865,7 +954,7 @@ describe('serveList zone-cache streaming cap', () => {
       expect(first.bytes.byteLength).toBe(bigBytes.byteLength);
       expect(new TextDecoder().decode(second.bytes)).toBe(smallText);
       expect(cancelled).toBe(true);
-      expect(chunksServed).toBeLessThanOrEqual(Math.ceil(remaining / chunk.byteLength) + 1);
+      expect(chunksServed).toBeLessThanOrEqual(Math.floor(remaining / chunk.byteLength) + 1);
       expect(reads.list).toHaveBeenCalledTimes(1);
       expect(reads.list).toHaveBeenCalledWith(0, smallHash);
     } finally {

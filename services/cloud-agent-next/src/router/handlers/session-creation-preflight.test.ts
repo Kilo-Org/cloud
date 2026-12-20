@@ -2626,4 +2626,37 @@ describe('preflight continuation mode resolution', () => {
       modeFallback: true,
     });
   });
+
+  it('rejects a legacy RSA override when KMS_GCP is bound and accepts it when unbound', async () => {
+    const legacyEnvelope = {
+      encryptedData: 'AAAA',
+      encryptedDEK: 'BBBB',
+      algorithm: 'rsa-aes-256-gcm' as const,
+      version: 1 as const,
+    };
+    const creation = request({
+      profile: {
+        overrides: {
+          encryptedSecrets: { LEGACY_SECRET: legacyEnvelope },
+        },
+      },
+    });
+
+    await expect(
+      preflightSessionCreation(creation, context, 'startSession')
+    ).resolves.toMatchObject({
+      profile: { resolved: { encryptedSecrets: { LEGACY_SECRET: legacyEnvelope } } },
+    });
+
+    const kmsContext: TRPCContext = {
+      ...context,
+      env: { ...context.env, KMS_GCP: { fetch: vi.fn() } as unknown as TRPCContext['env']['KMS_GCP'] },
+    };
+    await expect(
+      preflightSessionCreation(creation, kmsContext, 'startSession')
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'Legacy RSA credential envelopes are not accepted for new sessions',
+    });
+  });
 });

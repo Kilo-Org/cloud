@@ -17,6 +17,8 @@ import {
   createCloudAgentKmsDecrypter,
   ENVELOPE_OPEN_CONCURRENCY,
   forEachWithConcurrency,
+  hasLegacyRsaNetworkSecrets,
+  hasLegacyRsaProfileEnvelope,
   mergeEnvVarsWithStoredSecrets,
   openStoredEnvelope,
   openStoredSecrets,
@@ -282,5 +284,63 @@ describe('openStoredSecrets', () => {
         cloudAgentEnvelopeKeys({ KMS_GCP: kms.binding }, 'cloud-agent-env')
       )
     ).resolves.toEqual({ KMS_TOKEN: 'kms-value' });
+  });
+});
+
+describe('hasLegacyRsaNetworkSecrets and hasLegacyRsaProfileEnvelope', () => {
+  it('flags legacy RSA envelopes across encryptedSecrets, networkSecrets, and MCP maps while allowing KMS, plaintext MCP, and AWS SSM entries', async () => {
+    const kms = fakeKmsBinding();
+    const aad = buildAgentEnvVarAad(OWNER, 'KMS_TOKEN');
+    const kmsEnv = { ...(await kms.seal('cloud-agent-env', 'kms-value', aad)), aad };
+    const legacyEnv = encryptWithPublicKey('legacy-value', rsa.publicKey);
+
+    expect(
+      hasLegacyRsaNetworkSecrets({
+        KMS_SECRET: { envelope: kmsEnv, allowedHosts: ['api.example.com'], locations: ['header'] },
+        AWS_SECRET: {
+          aws: { installation: 'inst-1', parameter: '/app/token', version: 1 },
+          allowedHosts: ['api.example.com'],
+          locations: ['header'],
+        },
+      })
+    ).toBe(false);
+    expect(
+      hasLegacyRsaNetworkSecrets({
+        LEGACY_SECRET: {
+          envelope: legacyEnv,
+          allowedHosts: ['api.example.com'],
+          locations: ['header'],
+        },
+      })
+    ).toBe(true);
+
+    expect(
+      hasLegacyRsaProfileEnvelope({
+        encryptedSecrets: { KMS_TOKEN: kmsEnv },
+        networkSecrets: {
+          KMS_SECRET: { envelope: kmsEnv },
+          AWS_SECRET: { aws: { installation: 'inst-1', parameter: '/app/token', version: 1 } },
+        },
+        mcpServers: {
+          localSrv: { type: 'local', environment: { PLAIN: 'ok', KMS: kmsEnv } },
+          remoteSrv: { type: 'remote', headers: { Authorization: 'Bearer plain', KMS: kmsEnv } },
+        },
+      })
+    ).toBe(false);
+
+    expect(hasLegacyRsaProfileEnvelope({ encryptedSecrets: { LEGACY: legacyEnv } })).toBe(true);
+    expect(
+      hasLegacyRsaProfileEnvelope({ networkSecrets: { LEGACY: { envelope: legacyEnv } } })
+    ).toBe(true);
+    expect(
+      hasLegacyRsaProfileEnvelope({
+        mcpServers: { localSrv: { type: 'local', environment: { SECRET: legacyEnv } } },
+      })
+    ).toBe(true);
+    expect(
+      hasLegacyRsaProfileEnvelope({
+        mcpServers: { remoteSrv: { type: 'remote', headers: { 'X-Secret': legacyEnv } } },
+      })
+    ).toBe(true);
   });
 });

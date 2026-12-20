@@ -364,6 +364,58 @@ describe('prepareCredentialRefusal', () => {
       },
       null,
     ],
+    [
+      'refuses legacy RSA network secrets when kmsBound is true',
+      {
+        provider: 'cloudflare-containers',
+        kmsBound: true,
+        credentials: {
+          sessionId: SESSION_ID,
+          networkSecrets: ENVELOPE_SECRET,
+          expiresAt: NOW + 1,
+        },
+      },
+      'invalid_network_secrets',
+    ],
+    [
+      'accepts KMS network secrets when kmsBound is true',
+      {
+        provider: 'cloudflare-containers',
+        kmsBound: true,
+        credentials: {
+          sessionId: SESSION_ID,
+          networkSecrets: {
+            TOKEN: {
+              envelope: {
+                scheme: 'gcp-kms-aes-256-gcm',
+                version: 1,
+                kmsKeyVersionName: 'projects/p/locations/l/keyRings/r/cryptoKeys/k/cryptoKeyVersions/1',
+                wrappedDek: 'AAAA',
+                iv: 'BBBB',
+                tag: 'CCCC',
+                ciphertext: 'DDDD',
+                aad: 'aad',
+              },
+            },
+          },
+          expiresAt: NOW + 1,
+        },
+      },
+      null,
+    ],
+    [
+      'accepts legacy RSA network secrets when kmsBound is false',
+      {
+        provider: 'cloudflare-containers',
+        kmsBound: false,
+        credentials: {
+          sessionId: SESSION_ID,
+          networkSecrets: ENVELOPE_SECRET,
+          expiresAt: NOW + 1,
+        },
+      },
+      null,
+    ],
   ])('%s', (_name, overrides, expected) => {
     expect(answer(prepareCredentialRefusal(credentialFacts(overrides)))).toBe(expected);
   });

@@ -570,8 +570,10 @@ export async function applyMetadataChanges(
                   )
                 )
                 .returning(sessionEventRowColumns);
-              if (updatedRow) persistedRow = updatedRow;
-              parentSessionIdWriteApplied = true;
+              if (updatedRow) {
+                persistedRow = updatedRow;
+                parentSessionIdWriteApplied = true;
+              }
             }
           } else {
             console.warn('Refusing Cloud Agent reparent without a session scope root', {
@@ -605,8 +607,10 @@ export async function applyMetadataChanges(
               )
             )
             .returning(sessionEventRowColumns);
-          if (updatedRow) persistedRow = updatedRow;
-          parentSessionIdWriteApplied = parentSessionId !== currentRow.parentSessionId;
+          if (updatedRow) {
+            persistedRow = updatedRow;
+            parentSessionIdWriteApplied = true;
+          }
         }
       } else if (parentSessionId === null) {
         const [updatedRow] = await tx
@@ -620,8 +624,10 @@ export async function applyMetadataChanges(
             )
           )
           .returning(sessionEventRowColumns);
-        if (updatedRow) persistedRow = updatedRow;
-        parentSessionIdWriteApplied = currentRow.parentSessionId !== null;
+        if (updatedRow) {
+          persistedRow = updatedRow;
+          parentSessionIdWriteApplied = true;
+        }
       }
     }
 

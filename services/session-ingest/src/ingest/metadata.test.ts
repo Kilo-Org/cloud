@@ -168,6 +168,8 @@ type ApplyMetadataDbOptions = {
   parentSessionId?: string | null;
   createsCycle?: boolean;
   scopeRootMissing?: boolean;
+  /** Simulates a parent conditional UPDATE whose WHERE clause matched no row. */
+  parentUpdateMissed?: boolean;
   /** Title stored on the row before applyMetadataChanges runs. Defaults to the creation placeholder (NULL). */
   initialTitle?: string | null;
   /** git_url stored on the row before applyMetadataChanges runs. Defaults to NULL. */
@@ -190,7 +192,12 @@ function createApplyMetadataDb(options: ApplyMetadataDbOptions = {}) {
   const updateWhere = vi.fn(() => ({
     returning: vi.fn(async () => {
       queryLog.push('update');
-      if (latestUpdateValues && isNoopParentUpdate(latestUpdateValues)) return [];
+      if (
+        latestUpdateValues &&
+        (isNoopParentUpdate(latestUpdateValues) ||
+          (options.parentUpdateMissed && isParentOnlyUpdate(latestUpdateValues)))
+      )
+        return [];
       return [persistedSessionRow()];
     }),
   }));
@@ -225,11 +232,14 @@ function createApplyMetadataDb(options: ApplyMetadataDbOptions = {}) {
     };
   }
 
-  function isNoopParentUpdate(values: Record<string, unknown>): boolean {
+  function isParentOnlyUpdate(values: Record<string, unknown>): boolean {
     const keys = Object.keys(values);
+    return keys.length === 1 && keys[0] === 'parent_session_id';
+  }
+
+  function isNoopParentUpdate(values: Record<string, unknown>): boolean {
     return (
-      keys.length === 1 &&
-      keys[0] === 'parent_session_id' &&
+      isParentOnlyUpdate(values) &&
       (values.parent_session_id ?? null) === (options.parentSessionId ?? null)
     );
   }
@@ -1146,6 +1156,32 @@ describe('applyMetadataChanges', () => {
     expect(vi.mocked(mapSessionEventRow)).toHaveBeenLastCalledWith(
       expect.objectContaining({ title: 'Updated title', parent_session_id: 'ses_parent' })
     );
+  });
+
+  it('does not emit a notification when the parent conditional UPDATE matches no row', async () => {
+    const db = createApplyMetadataDb({
+      initialStatus: 'busy',
+      parentExists: true,
+      parentUpdateMissed: true,
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await applyMetadataChanges(
+      env,
+      'usr_1',
+      'ses_1',
+      new Map([
+        ['status', 'busy'],
+        ['parentId', 'ses_parent'],
+      ])
+    );
+
+    expect(db.queryLog).not.toContain('read-back');
+    expect(db.updateSets).toEqual([
+      expect.objectContaining({ status: 'busy' }),
+      { parent_session_id: 'ses_parent' },
+    ]);
+    expect(notifyUserSessionEvent).not.toHaveBeenCalled();
   });
 
   it('refuses parent lineage when the authenticated user does not own the parent', async () => {

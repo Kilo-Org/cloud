@@ -89,4 +89,62 @@ describe('syncInternalUsageStats with PostgreSQL', () => {
     });
     expect(new Date(stored.updatedAt).getTime()).toBeGreaterThan(new Date(oldUpdatedAt).getTime());
   });
+
+  it('handles prototype-related PostHog keys without pollution or crashing', async () => {
+    await insertTestModelStats({ openrouterId, updatedAt: oldUpdatedAt, chartData: {} });
+
+    mockPosthogQuery.mockImplementation(async name => {
+      if (name === 'sync-model-stats-internal') {
+        return {
+          status: 'ok',
+          body: {
+            results: [
+              ['code', 99, '__proto__', 10],
+              ['code', 5, 'constructor', 10],
+              ['code', 3, 'toString', 10],
+              ['invalidMode', 7, normalizedName, 10],
+              ['code', 2, normalizedName, 40],
+            ],
+          },
+        };
+      }
+      if (name === 'sync-model-stats-weekly-tokens') {
+        return {
+          status: 'ok',
+          body: {
+            results: [
+              ['2026-01-01', '__proto__', 10],
+              ['2026-01-02', 'constructor', 20],
+              ['2026-01-03', 'toString', 30],
+              ['2026-01-04', normalizedName, 15],
+            ],
+          },
+        };
+      }
+      throw new Error(`Unexpected PostHog query: ${name}`);
+    });
+
+    await expect(syncInternalUsageStats()).resolves.toBeUndefined();
+
+    expect(Object.prototype.hasOwnProperty.call(Object.prototype, 'code')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(Object.prototype, 'invalidMode')).toBe(false);
+
+    const [stored] = await db
+      .select()
+      .from(modelStats)
+      .where(eq(modelStats.openrouterId, openrouterId));
+    if (!stored) throw new Error('Expected stored model stats');
+    const chartData = stored.chartData as unknown as Record<string, unknown>;
+    expect(chartData).toMatchObject({
+      last7DaysTokens: 50,
+      modeRankings: { code: 2 },
+      weeklyTokenUsage: {
+        dataPoints: [{ date: '2026-01-04', tokens: 15 }],
+      },
+    });
+    expect(chartData.modeRankings).toEqual({
+      code: 2,
+      lastUpdated: expect.any(String),
+    });
+  });
 });

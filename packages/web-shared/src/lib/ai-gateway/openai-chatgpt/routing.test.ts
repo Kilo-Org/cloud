@@ -1951,7 +1951,9 @@ describe('shared-services routing', () => {
     await expect(
       checkOpenAiChatGptByok(routingInput({ organizationId: ORG_ID, botId: 'reviewer' }))
     ).resolves.toEqual({ kind: 'unreadable' });
-    expect(resolveOpenAiChatGptAccessToken).not.toHaveBeenCalledWith(ORG_OWNER, expect.anything());
+    expect(
+      jest.mocked(resolveOpenAiChatGptAccessToken).mock.calls.map(([owner]) => owner)
+    ).not.toContainEqual(ORG_OWNER);
   });
 
   it('keeps a member request on the member connection', async () => {
@@ -1988,10 +1990,9 @@ describe('shared-services routing', () => {
       expect.objectContaining({ createdBy: 'gone-connector' })
     );
     expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(ORG_OWNER, expect.any(Object));
-    expect(resolveOpenAiChatGptAccessToken).not.toHaveBeenCalledWith(
-      SHARED_OWNER,
-      expect.anything()
-    );
+    expect(
+      jest.mocked(resolveOpenAiChatGptAccessToken).mock.calls.map(([owner]) => owner)
+    ).not.toContainEqual(SHARED_OWNER);
   });
 
   it('reports the connector as gone when the caller has no own connection to serve instead', async () => {

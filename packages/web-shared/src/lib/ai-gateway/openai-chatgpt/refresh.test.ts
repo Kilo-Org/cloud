@@ -264,6 +264,59 @@ describe('resolveOpenAiChatGptAccessToken', () => {
     expect(kms.requests).toEqual([]);
   });
 
+  it('ignores a prefetched disabled connection and reads the replica row', async () => {
+    storedRow = encryptedRow(
+      buildConnection({
+        access_token: 'replica-access-token',
+        expires_at: nowSeconds() + 3600,
+      })
+    );
+    const prefetched = {
+      connection: buildConnection({
+        access_token: 'prefetched-access-token',
+        expires_at: nowSeconds() + 3600,
+      }),
+      isEnabled: false,
+      createdBy: TEST_USER_ID,
+      credentialKeyId: 'prefetched-credential-key-id',
+    };
+
+    await expect(resolveOpenAiChatGptAccessToken(USER_OWNER, prefetched)).resolves.toEqual({
+      kind: 'access_token',
+      accessToken: 'replica-access-token',
+      credentialKeyId: storedRow.encrypted_connection_envelope?.key_id,
+    });
+    expect(mockDb.select).toHaveBeenCalled();
+    expect(kms.requests.filter(request => request.path === '/decrypt')).toHaveLength(1);
+    expect(mockDb.transaction).not.toHaveBeenCalled();
+  });
+
+  it('reads and decrypts the replica row when the prefetched connection has no credential key id', async () => {
+    storedRow = encryptedRow(
+      buildConnection({
+        access_token: 'replica-access-token',
+        expires_at: nowSeconds() + 3600,
+      })
+    );
+    const prefetched = {
+      connection: buildConnection({
+        access_token: 'prefetched-access-token',
+        expires_at: nowSeconds() + 3600,
+      }),
+      isEnabled: true,
+      createdBy: TEST_USER_ID,
+    };
+
+    await expect(resolveOpenAiChatGptAccessToken(USER_OWNER, prefetched)).resolves.toEqual({
+      kind: 'access_token',
+      accessToken: 'replica-access-token',
+      credentialKeyId: storedRow.encrypted_connection_envelope?.key_id,
+    });
+    expect(mockDb.select).toHaveBeenCalled();
+    expect(kms.requests.filter(request => request.path === '/decrypt')).toHaveLength(1);
+    expect(mockDb.transaction).not.toHaveBeenCalled();
+  });
+
   it('serves a still-valid token without refreshing before earliest_refresh_at', async () => {
     storedRow = encryptedRow(
       buildConnection({

@@ -264,6 +264,10 @@ const mockCreateGitHubUserAuthorizationState =
   >();
 
 jest.mock('@/lib/integrations/platforms/github/user-authorization', () => ({
+  GITHUB_USER_AUTHORIZATION_REDIRECT_URI: new URL(
+    '/api/integrations/github/user-connect/callback',
+    'https://app.example.test'
+  ).toString(),
   getGitHubUserAuthorizationStatus: (kiloUserId: string) =>
     mockGetGitHubUserAuthorizationStatus(kiloUserId),
   disconnectGitHubUserAuthorization: jest.fn(),
@@ -1720,11 +1724,14 @@ describe('githubAppsRouter user authorization', () => {
     });
     const caller = createCaller({ user: { id: 'personal-user', is_admin: false } as User });
 
-    await caller.connectUserAuthorization();
+    const result = await caller.connectUserAuthorization();
 
     expect(mockCreateGitHubUserAuthorizationState).toHaveBeenCalledWith('personal-user', {
       authorizationId: null,
       credentialVersion: null,
     });
+    expect(new URL(result.authorizationUrl).searchParams.get('redirect_uri')).toBe(
+      'https://app.example.test/api/integrations/github/user-connect/callback'
+    );
   });
 });

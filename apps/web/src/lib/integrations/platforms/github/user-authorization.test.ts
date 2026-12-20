@@ -11,6 +11,7 @@ import {
 } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import {
+  GITHUB_USER_AUTHORIZATION_REDIRECT_URI,
   disconnectGitHubUserAuthorization,
   exchangeAndStoreGitHubUserAuthorization,
   getGitHubUserAuthorizationStatus,
@@ -163,6 +164,29 @@ describe('GitHub user authorization', () => {
     expect(authorization?.access_token_encrypted).toBe(`envelope:new-access-token:${accessAad}`);
     expect(authorization?.refresh_token_encrypted).toBe(`envelope:new-refresh-token:${refreshAad}`);
     expect(mockGetAuthenticated).toHaveBeenCalledTimes(1);
+  });
+
+  it('binds the token exchange to the user-connect callback redirect URI', async () => {
+    const user = await insertTestUser();
+    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValueOnce(exchangeResponse());
+    mockGetAuthenticated.mockResolvedValue({ data: { id: 101, login: 'octocat' } });
+
+    await exchangeAndStoreGitHubUserAuthorization({
+      kiloUserId: user.id,
+      code: 'authorization-code',
+      codeVerifier: 'code-verifier',
+      expected: await getGitHubUserAuthorizationStatus(user.id),
+    });
+
+    const exchangeRequest = fetchMock.mock.calls[0];
+    expect(exchangeRequest?.[0]).toBe('https://github.com/login/oauth/access_token');
+    expect(JSON.parse(String(exchangeRequest?.[1]?.body))).toMatchObject({
+      client_id: 'github-client-id',
+      client_secret: 'github-client-secret',
+      code: 'authorization-code',
+      code_verifier: 'code-verifier',
+      redirect_uri: GITHUB_USER_AUTHORIZATION_REDIRECT_URI,
+    });
   });
 
   it('does not store a callback grant when token encryption configuration is missing', async () => {

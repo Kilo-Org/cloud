@@ -6,6 +6,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
+import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { kilocode_users, user_github_app_tokens } from '@kilocode/db/schema';
 import { GITHUB_USER_TOKEN_SCOPE } from '@kilocode/uts-contracts';
 import {
@@ -28,6 +29,11 @@ import {
   isExpiredProvidedToken,
   type GitHubIdentityPrecondition,
 } from '@kilocode/db/github-identity';
+
+export const GITHUB_USER_AUTHORIZATION_REDIRECT_URI = new URL(
+  '/api/integrations/github/user-connect/callback',
+  APP_URL
+).toString();
 
 const GitHubUserTokenResponseSchema = z.object({
   access_token: z.string().min(1),
@@ -103,6 +109,7 @@ async function exchangeGitHubUserAuthorizationCode(code: string, codeVerifier: s
         client_secret: credentials.clientSecret,
         code,
         code_verifier: codeVerifier,
+        redirect_uri: GITHUB_USER_AUTHORIZATION_REDIRECT_URI,
       }),
     });
   } catch (error) {

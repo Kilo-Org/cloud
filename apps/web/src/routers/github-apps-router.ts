@@ -68,6 +68,7 @@ import {
   ORGANIZATION_MANAGE_ROLES,
 } from '@kilocode/app-shared/organizations';
 import {
+  GITHUB_USER_AUTHORIZATION_REDIRECT_URI,
   disconnectGitHubUserAuthorization,
   getGitHubUserAuthorizationStatus,
 } from '@/lib/integrations/platforms/github/user-authorization';
@@ -552,10 +553,7 @@ export const githubAppsRouter = createTRPCRouter({
       });
       const authorizeUrl = new URL('https://github.com/login/oauth/authorize');
       authorizeUrl.searchParams.set('client_id', credentials.clientId);
-      authorizeUrl.searchParams.set(
-        'redirect_uri',
-        new URL('/api/integrations/github/user-connect/callback', APP_URL).toString()
-      );
+      authorizeUrl.searchParams.set('redirect_uri', GITHUB_USER_AUTHORIZATION_REDIRECT_URI);
       authorizeUrl.searchParams.set('state', state);
       authorizeUrl.searchParams.set('code_challenge', codeChallenge);
       authorizeUrl.searchParams.set('code_challenge_method', 'S256');

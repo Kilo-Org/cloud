@@ -1,5 +1,3 @@
-import path from 'node:path';
-
 import { BITBUCKET_REVIEW_TARGET_ENV } from '../../../src/shared/bitbucket-review-target.js';
 import {
   CONTROL_PLANE_SANDBOX_PERMISSION,
@@ -33,6 +31,7 @@ import {
 } from '../../../src/shared/runtime-environment.js';
 import { kiloServerEnvForOrigin } from '../../../src/shared/kilo-server-env.js';
 import { type WrapperKiloClient } from '../kilo-api.js';
+import { fixedHomeEnvironment } from '../control-plane/workspace-home.js';
 
 export type WorktreeKiloAuth = NonNullable<SessionAttachPayload['kilo']>;
 type RuntimeIsolation = 'directory-shared' | 'per-session';
@@ -201,14 +200,7 @@ export function buildWorktreeKiloEnvironment(
 
   return {
     ...env,
-    PWD: directory,
-    HOME: home,
-    XDG_DATA_HOME: path.join(home, '.local', 'share'),
-    XDG_CONFIG_HOME: path.join(home, '.config'),
-    XDG_CACHE_HOME: path.join(home, '.cache'),
-    XDG_STATE_HOME: path.join(home, '.local', 'state'),
-    XDG_RUNTIME_DIR: path.join(home, '.run'),
-    KILO_PLATFORM: 'cloud-agent',
+    ...fixedHomeEnvironment(directory, home),
     ...(runtimeConfig?.webSearchDisabled ? { [CLOUD_WEB_SEARCH_DISABLED_ENV]: '1' } : {}),
     ...(runtimeConfig?.webSearchProvider
       ? { [CLOUD_WEB_SEARCH_PROVIDER_ENV]: runtimeConfig.webSearchProvider }

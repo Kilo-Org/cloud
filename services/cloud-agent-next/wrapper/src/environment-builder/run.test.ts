@@ -853,6 +853,8 @@ describe('builder setup environment', () => {
       XDG_CONFIG_HOME: '/home/abc/.config',
       XDG_CACHE_HOME: '/home/abc/.cache',
       XDG_STATE_HOME: '/home/abc/.local/state',
+      XDG_RUNTIME_DIR: '/home/abc/.run',
+      KILO_PLATFORM: 'cloud-agent',
       ...SYSTEM_GIT_CONFIG_ENV,
       GIT_TERMINAL_PROMPT: '0',
       KILO_ENVIRONMENT_BUILD: '1',

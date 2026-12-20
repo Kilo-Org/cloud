@@ -1,19 +1,23 @@
-import {
-  SLASH_COMMAND_CATALOG_MAX_COMMANDS,
-  SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES,
-  type SlashCommandCatalogStatus,
-  type SlashCommandInfo,
-} from '@kilocode/app-shared/cloud-agent';
+import type { SlashCommandCatalogStatus, SlashCommandInfo } from '@kilocode/app-shared/cloud-agent';
 import {
   DEFAULT_SLASH_COMMANDS,
   DEFAULT_SLASH_COMMANDS_SOURCE,
 } from './default-slash-commands.generated';
 
+/**
+ * Catalog bounds shared with the remote CLI catalog
+ * (`packages/cloud-agent-sdk/src/schemas.ts`) and the shared contract in
+ * `@kilocode/app-shared/cloud-agent`. The wrapper build copies only
+ * `src/shared` and `wrapper`, so these values cannot come from a workspace
+ * package at runtime; a parity test in `slash-commands.test.ts` keeps them
+ * equal to the shared contract.
+ */
+export const SLASH_COMMAND_CATALOG_MAX_COMMANDS = 256;
+export const SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES = 512 * 1024;
+
 export {
   DEFAULT_SLASH_COMMANDS,
   DEFAULT_SLASH_COMMANDS_SOURCE,
-  SLASH_COMMAND_CATALOG_MAX_COMMANDS,
-  SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES,
   type SlashCommandCatalogStatus,
   type SlashCommandInfo,
 };

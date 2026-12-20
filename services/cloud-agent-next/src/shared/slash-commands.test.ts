@@ -1,3 +1,13 @@
+import { readFileSync } from 'node:fs';
+import { URL, fileURLToPath } from 'node:url';
+import {
+  parseSync,
+  Visitor,
+  type ExportAllDeclaration,
+  type ExportNamedDeclaration,
+  type ImportDeclaration,
+  type ImportExpression,
+} from 'oxc-parser';
 import { describe, expect, it, vi } from 'vitest';
 import {
   boundSlashCommandCatalog,
@@ -22,6 +32,47 @@ import {
   REMOTE_COMMAND_MAX_STRING_LENGTH,
 } from '@kilocode/cloud-agent-sdk/schemas';
 
+function runtimeImportSpecifiers(filename: string, source: string): string[] {
+  const parsed = parseSync(filename, source);
+  expect(parsed.errors, `${filename} parses`).toEqual([]);
+  const specifiers: string[] = [];
+  const visitor = new Visitor({
+    ImportDeclaration(node: ImportDeclaration) {
+      if (node.importKind === 'type') return;
+      if (
+        node.specifiers.length > 0 &&
+        node.specifiers.every(
+          specifier => specifier.type === 'ImportSpecifier' && specifier.importKind === 'type'
+        )
+      ) {
+        return;
+      }
+      specifiers.push(node.source.value);
+    },
+    ExportNamedDeclaration(node: ExportNamedDeclaration) {
+      if (!node.source || node.exportKind === 'type') return;
+      if (
+        node.specifiers.length > 0 &&
+        node.specifiers.every(specifier => specifier.exportKind === 'type')
+      ) {
+        return;
+      }
+      specifiers.push(node.source.value);
+    },
+    ExportAllDeclaration(node: ExportAllDeclaration) {
+      if (node.exportKind === 'type') return;
+      specifiers.push(node.source.value);
+    },
+    ImportExpression(node: ImportExpression) {
+      if (node.source.type === 'Literal' && typeof node.source.value === 'string') {
+        specifiers.push(node.source.value);
+      }
+    },
+  });
+  visitor.visit(parsed.program);
+  return specifiers;
+}
+
 describe('slash command catalog bounds', () => {
   it('derives every consumer bound from the shared contract', () => {
     expect(SLASH_COMMAND_CATALOG_MAX_COMMANDS).toBe(SHARED_MAX_COMMANDS);
@@ -30,6 +81,17 @@ describe('slash command catalog bounds', () => {
     expect(REMOTE_COMMAND_MAX_HINTS).toBe(SHARED_MAX_HINTS);
     expect(REMOTE_COMMAND_MAX_STRING_LENGTH).toBe(SHARED_MAX_STRING_LENGTH);
     expect(REMOTE_COMMAND_CATALOG_MAX_SERIALIZED_BYTES).toBe(SHARED_MAX_BYTES);
+  });
+
+  it('keeps workspace package imports type-only for the isolated wrapper build', () => {
+    for (const name of ['slash-commands.ts', 'default-slash-commands.generated.ts']) {
+      const file = fileURLToPath(new URL(name, import.meta.url));
+      const specifiers = runtimeImportSpecifiers(file, readFileSync(file, 'utf8'));
+      expect(
+        specifiers.filter(specifier => specifier.startsWith('@kilocode/')),
+        name
+      ).toEqual([]);
+    }
   });
 });
 

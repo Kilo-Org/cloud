@@ -152,14 +152,15 @@ export function accountSession(db: UtsDb, { accountId, grantId, kid }: AccountSe
     );
 }
 
-export async function readPats(
+/**
+ * The live session, its original WorkOS connection, and its active PATs in one statement and one
+ * snapshot. Callers that resolve the connection authority themselves use this to avoid a second
+ * session read; the row is absent when the session itself is not live.
+ */
+export async function readPatsWithProof(
   db: UtsDb,
-  input: AccountSession & { orgId: string | null },
-  sessionSso?: OrgAuthority | null
+  input: AccountSession & { orgId: string | null }
 ) {
-  // The holder's original WorkOS connection must still be live, exactly as the issuer read
-  // enforces for the browser session itself; projecting it from the same holder CTE keeps
-  // session liveness, SSO proof, and PAT listing in one statement and one snapshot.
   const session = db.$with('holder').as(accountSession(db, input));
   const pats = personalAccessTokens;
   const scope = input.orgId === null ? sql`` : sql`and ${pats.orgId} = ${input.orgId}::uuid`;
@@ -179,6 +180,18 @@ export async function readPats(
     })
     .from(session)
     .limit(1);
+  return row;
+}
+
+export async function readPats(
+  db: UtsDb,
+  input: AccountSession & { orgId: string | null },
+  sessionSso?: OrgAuthority | null
+) {
+  // The holder's original WorkOS connection must still be live, exactly as the issuer read
+  // enforces for the browser session itself; projecting it from the same holder CTE keeps
+  // session liveness, SSO proof, and PAT listing in one statement and one snapshot.
+  const row = await readPatsWithProof(db, input);
   if (row === undefined) return undefined;
   if (
     sessionSso !== undefined &&

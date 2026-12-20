@@ -52,7 +52,7 @@ while read -r unit mode; do
       ;;
   esac
   case "$unit" in
-    *[!A-Za-z0-9._@-]* | .*)
+    *[!A-Za-z0-9._@-]* | [!A-Za-z0-9]*)
       printf 'Invalid systemd unit: %s\n' "$unit" >&2
       exit 1
       ;;

@@ -158,10 +158,10 @@ test('a release bake verifies the bundled manifest and enables only its enable s
     const lines = script.split('\n');
     const start = lines.indexOf('enabled_units=""');
     const end = lines.findIndex(
-      (line, index) => index > start && line.startsWith('systemctl is-enabled ')
+      (line, index) => index > start && line.startsWith('test -f /etc/sysctl.d/90-kilo-proxy.conf')
     );
     assert.ok(start >= 0 && end > start, 'bake emits manifest-driven unit verification');
-    const verification = lines.slice(start, end + 1).join('\n');
+    const verification = lines.slice(start, end).join('\n');
     const manifest = readFileSync(new URL('./systemd-units.manifest', import.meta.url), 'utf8');
     const units = manifest
       .trim()
@@ -179,8 +179,19 @@ test('a release bake verifies the bundled manifest and enables only its enable s
     mkdirSync(bin);
     writeFileSync(join(unpack, 'systemd-units.manifest'), manifest);
     const log = join(root, 'systemctl.log');
+    const disabled = join(root, 'disabled');
     const systemctl = join(bin, 'systemctl');
-    writeFileSync(systemctl, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\n`);
+    writeFileSync(
+      systemctl,
+      `#!/bin/sh
+printf '%s\\n' "$*" >> '${log}'
+if [ "$1" = is-enabled ]; then
+  [ "$#" = 2 ] || exit 1
+  if [ -f '${disabled}' ] && grep -qxF "$2" '${disabled}'; then exit 1; fi
+fi
+exit 0
+`
+    );
     chmodSync(systemctl, 0o755);
     for (const { unit } of units) writeFileSync(join(systemd, unit), '');
     const check = [
@@ -190,13 +201,13 @@ test('a release bake verifies the bundled manifest and enables only its enable s
     ].join('\n');
 
     execFileSync('sh', ['-eu', '-c', check]);
-    assert.equal(
-      readFileSync(log, 'utf8').trim(),
-      `is-enabled ${units
-        .filter(({ mode }) => mode === 'enable')
-        .map(({ unit }) => unit)
-        .join(' ')}`
+    assert.deepEqual(
+      readFileSync(log, 'utf8').trim().split('\n'),
+      units.filter(({ mode }) => mode === 'enable').map(({ unit }) => `is-enabled ${unit}`)
     );
+    writeFileSync(disabled, 'kilo-role.service\n');
+    assert.throws(() => execFileSync('sh', ['-eu', '-c', check]));
+    rmSync(disabled);
     rmSync(join(systemd, 'kilo-role.service'));
     assert.throws(() => execFileSync('sh', ['-eu', '-c', check]));
   } finally {

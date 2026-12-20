@@ -21,9 +21,12 @@ const UNIT_MODE = new Set(['enable', 'install-only']);
 
 /** Parse the two-column systemd unit manifest and reject any entry drift. */
 export function parseSystemdUnits(content, source = SYSTEMD_UNITS_MANIFEST) {
+  if (content.includes('\r')) throw new Error(`${source}: CRLF line endings are not supported`);
+  if (content && !content.endsWith('\n'))
+    throw new Error(`${source}: last line has no trailing newline`);
   const units = [];
   const seen = new Set();
-  for (const [index, raw] of content.split(/\r?\n/).entries()) {
+  for (const [index, raw] of content.split('\n').entries()) {
     const line = raw.trim();
     if (!line || line.startsWith('#')) continue;
     const parts = line.split(/\s+/);

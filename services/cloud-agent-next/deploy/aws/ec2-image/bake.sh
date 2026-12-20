@@ -101,7 +101,7 @@ esac
 		printf '  test -f "/etc/systemd/system/$unit"\n'
 		printf 'done < "$unpack/systemd-units.manifest"\n'
 		printf 'test -n "$enabled_units"\n'
-		printf 'systemctl is-enabled $enabled_units\n'
+		printf 'for unit in $enabled_units; do systemctl is-enabled "$unit"; done\n'
 		printf 'test -f /etc/sysctl.d/90-kilo-proxy.conf\n'
 		printf 'test -f /etc/cloud/cloud-init.disabled\n'
 		printf 'test ! -e /etc/netplan/50-cloud-init.yaml\n'

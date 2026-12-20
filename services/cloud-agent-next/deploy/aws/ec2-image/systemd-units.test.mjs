@@ -123,6 +123,8 @@ test('parseSystemdUnits rejects malformed, duplicate and incomplete manifests', 
     ['notes.txt enable\n', /invalid unit filename/],
     ['kilo-proxy.service enable\nkilo-proxy.service enable\n', /duplicate unit/],
     ['kilo-proxy.service install-only\n', /no enabled systemd units/],
+    ['kilo-proxy.service enable\r\n', /CRLF/],
+    ['kilo-proxy.service enable', /trailing newline/],
   ]) {
     assert.throws(() => parseSystemdUnits(input), pattern);
   }
@@ -168,6 +170,10 @@ test('install installs every manifest unit and enables only the enable subset', 
       enableLine.split(' ').slice(2),
       units.filter(({ mode }) => mode === 'enable').map(({ unit }) => unit)
     );
+    for (const unit of ['-t.service enable\n', '_t.service enable\n', '@t.service enable\n']) {
+      writeFileSync(join(root, 'systemd-units.manifest'), unit);
+      assert.throws(() => execFileSync('sh', ['-eu', '-c', script], { cwd: root }));
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

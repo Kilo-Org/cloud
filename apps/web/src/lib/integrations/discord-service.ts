@@ -70,6 +70,9 @@ export class DiscordGuildRebindNotAllowedError extends Error {
 /** How long a single bot-removal request may take before it counts as failed. */
 const DISCORD_BOT_REMOVAL_TIMEOUT_MS = 10_000;
 
+/** How long a Discord REST API request may take before it fails. */
+export const DISCORD_API_TIMEOUT_MS = 10_000;
+
 /**
  * Budget for the release's removal request, the external call in its locked
  * section. The section runs at most two lookups at
@@ -197,6 +200,7 @@ export async function exchangeDiscordCode(code: string): Promise<DiscordOAuth2Re
 
   const response = await fetch('https://discord.com/api/v10/oauth2/token', {
     method: 'POST',
+    signal: AbortSignal.timeout(DISCORD_API_TIMEOUT_MS),
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
     },
@@ -1083,6 +1087,7 @@ export async function testConnection(owner: Owner): Promise<{ success: boolean; 
       headers: {
         Authorization: `Bot ${providerApiKeyHeaderValue(botToken, 'raw')}`,
       },
+      signal: AbortSignal.timeout(DISCORD_API_TIMEOUT_MS),
     });
 
     if (!response.ok) {
@@ -1216,6 +1221,7 @@ export async function postDiscordMessage(
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(DISCORD_API_TIMEOUT_MS),
     });
 
     if (!response.ok) {
@@ -1274,6 +1280,7 @@ export async function addDiscordReaction(
       {
         method: 'PUT',
         headers: { Authorization: `Bot ${providerApiKeyHeaderValue(botToken, 'raw')}` },
+        signal: AbortSignal.timeout(DISCORD_API_TIMEOUT_MS),
       }
     );
 
@@ -1323,6 +1330,7 @@ export async function removeDiscordReaction(
       {
         method: 'DELETE',
         headers: { Authorization: `Bot ${providerApiKeyHeaderValue(botToken, 'raw')}` },
+        signal: AbortSignal.timeout(DISCORD_API_TIMEOUT_MS),
       }
     );
 

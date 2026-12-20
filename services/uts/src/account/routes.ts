@@ -59,10 +59,13 @@ export function chargeAccountRouteQuota(accountId: string, now = Date.now()): nu
 /**
  * The account API for PATs, org bot keys, and OIDC trust policies (design 5.3, 5.5, 5.8, 5.11).
  * Every route takes a UTS access token for the `uts` audience with the route's scope and a `sid`,
- * from the CLI or from the web BFF `kilo-web`; each action is one statement that checks the
- * session `sid` names (a CLI grant and its device session, or the BFF's browser session) for the
- * token's subject, so an ended session fails there at once, writes the audit row with the
- * credential, and runs the tier B gate only for PAT create, bot-key create, and bot-key keep.
+ * from the CLI or from the web BFF `kilo-web`. Each PAT and bot-key action checks the session
+ * `sid` names (a CLI grant and its device session, or the BFF's browser session) for the token's
+ * subject inside its read or write statement, so an ended session fails there at once; its writes
+ * record the audit row with the credential, and the tier B gate runs only for PAT create, bot-key
+ * create, and bot-key keep. The OIDC policy routes check the session first with a separate
+ * read-only query before their own transaction, so an ended session in that gap is not observed
+ * there, and OIDC policy writes record no audit row.
  *
  * | Route | Scope |
  * |---|---|

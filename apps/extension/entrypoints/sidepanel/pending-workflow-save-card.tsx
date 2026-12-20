@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the approval card owns its reload, settlement and script-diff presentation. */
 import { storage } from '#imports';
 import { useAtomValue, useStore } from 'jotai';
 import { useEffect, useRef, useState } from 'react';
@@ -30,8 +31,7 @@ export const PendingWorkflowSaveCard = (): JSX.Element | null => {
   const initialReloadAttemptedRef = useRef(false);
   const keepOpenAfterFailureRef = useRef(false);
 
-  // Load the active approval or the once-per-mount persisted draft. Ignore
-  // results and errors from superseded runs.
+  // Load active approval or once-per-mount draft; ignore stale errors and results.
   useEffect(() => {
     let cancelled = false;
 
@@ -94,9 +94,8 @@ export const PendingWorkflowSaveCard = (): JSX.Element | null => {
     }
 
     if (hasSeenApprovalRef.current) {
-      // An active approval settled. Dismiss without re-reading storage so a
-      // rejected/aborted draft cannot resurrect the card. A failed save keeps
-      // the card open for retry or reject.
+      // Approval settled: dismiss without re-reading storage so drafts cannot resurrect.
+      // A failed save keeps the card open for retry or reject.
       if (!keepOpenAfterFailureRef.current) {
         setPendingDraft(undefined);
         setSaveError(undefined);

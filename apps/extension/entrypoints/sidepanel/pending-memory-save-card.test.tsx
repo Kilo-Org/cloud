@@ -251,6 +251,7 @@ describe('memory save card settlement races', () => {
 
     gate.resolve();
     await waitFor(() => {
+      // eslint-disable-next-line vitest/prefer-called-once, vitest/prefer-called-times -- conflicting rules
       expect(reload).toHaveBeenCalledTimes(1);
     });
   });

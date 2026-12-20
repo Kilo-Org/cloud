@@ -63,8 +63,7 @@ export type PendingLifecycle =
 
 const idleLifecycle: PendingLifecycle = { phase: 'idle' };
 
-// Canonical lifecycle state. The approval entry and single-flight lock are both
-// derived from it so they can never drift apart.
+// Canonical lifecycle state. Approval entry and single-flight lock derive from it.
 export const pendingLifecycleAtom = atom<PendingLifecycle>(idleLifecycle);
 
 export const pendingApprovalAtom = atom<
@@ -114,8 +113,7 @@ type ApprovalStore = ReturnType<typeof getDefaultStore>;
 type EntryFinalizer = (outcome: ApprovalOutcome) => void;
 
 const entryFinalizers = new WeakMap<PendingApprovalEntry, EntryFinalizer>();
-// In-flight settlements keyed by entry so concurrent decisions for the same
-// kind can await draft cleanup before reading storage again.
+// In-flight settlements keyed by entry; concurrent decisions await draft cleanup.
 const entrySettlements = new WeakMap<PendingApprovalEntry, Promise<ApprovalOutcome | void>>();
 
 const clearLifecycleForEntry = (store: ApprovalStore, entry: PendingApprovalEntry): void => {
@@ -158,7 +156,7 @@ export const settlePendingApproval = (
   if (lifecycle.phase !== 'pending' || lifecycle.entry.kind !== kind) {
     return;
   }
-  const entry = lifecycle.entry;
+  const { entry } = lifecycle;
   store.set(pendingLifecycleAtom, idleLifecycle);
   finalizeEntry(store, entry, outcome);
 };
@@ -335,12 +333,14 @@ export const decidePendingApproval = async (
 
   const lifecycle = store.get(pendingLifecycleAtom);
   if (lifecycle.phase === 'settling' && lifecycle.entry.kind === kind) {
-    // Another settlement for this kind already owns draft cleanup. Wait for it
-    // to finish so callers do not reload storage mid-cleanup and resurrect it.
-    try {
-      await entrySettlements.get(lifecycle.entry);
-    } catch {
-      // The owning settlement already applied its outcome; report aborted.
+    // Another settlement owns draft cleanup; wait so callers cannot reload mid-cleanup.
+    const settlement = entrySettlements.get(lifecycle.entry);
+    if (settlement !== undefined) {
+      try {
+        await settlement;
+      } catch {
+        // The owning settlement already applied its outcome; report aborted.
+      }
     }
     return { status: 'aborted' };
   }
@@ -350,7 +350,7 @@ export const decidePendingApproval = async (
     return outcome;
   }
 
-  const entry = lifecycle.entry;
+  const { entry } = lifecycle;
   store.set(pendingLifecycleAtom, { entry, phase: 'settling' });
   const settlement = (async (): Promise<ApprovalOutcome> => {
     const outcome = await applyDecision();
@@ -454,8 +454,7 @@ export const requestApproval = async (
   }
 
   if (signal.aborted) {
-    // Aborted after persisting: clean up the draft without publishing an entry
-    // that subscribers would only see as already-aborted.
+    // Aborted after persisting: clean up draft without publishing an already-aborted entry.
     try {
       await clearDraft(storage, kind);
     } catch {
@@ -468,10 +467,8 @@ export const requestApproval = async (
   // eslint-disable-next-line promise/avoid-new -- intentional promise for first-wins abort handling
   return new Promise<ApprovalOutcome>(resolve => {
     let settled = false;
+    // eslint-disable-next-line init-declarations -- assigned before the atom publishes it.
     let entry!: PendingApprovalEntry;
-    function onAbort(): void {
-      void abortSettlement();
-    }
 
     const finalize = (outcome: ApprovalOutcome): void => {
       if (settled) {
@@ -511,6 +508,10 @@ export const requestApproval = async (
       })();
       entrySettlements.set(entry, settlement);
       return settlement;
+    };
+
+    const onAbort = (): void => {
+      void abortSettlement();
     };
 
     // Branch on kind so TypeScript can narrow the discriminated union.

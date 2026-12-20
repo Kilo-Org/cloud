@@ -1,4 +1,4 @@
-/* eslint-disable max-lines, no-unsafe-type-assertion, require-await, jest/no-hooks, jest/valid-title, promise/avoid-new, vitest/prefer-expect-type-of -- test fixture constraints */
+/* eslint-disable max-lines, no-unsafe-type-assertion, require-await, jest/max-expects, jest/no-hooks, jest/valid-title, promise/avoid-new, vitest/prefer-expect-type-of -- test fixture constraints */
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { createStore, getDefaultStore } from 'jotai';
 import type { PendingAgentMemoryDraft } from '@/src/shared/agent-memories';
@@ -69,6 +69,36 @@ const failGetItemForKey = (storage: TestStorage, failingKey: string): void => {
     }
 
     return values.get(key);
+  };
+};
+
+// Pause only the first settings read; later reads fall through to stored values.
+const pauseFirstGetItem = (storage: TestStorage, settingsRead: unknown): void => {
+  const getItem = storage.getItem.bind(storage);
+  let firstRead = true;
+
+  storage.getItem = (key: string) => {
+    if (firstRead) {
+      firstRead = false;
+      return settingsRead;
+    }
+    return getItem(key);
+  };
+};
+
+// Gate removal of one key while allowing other draft cleanup to proceed.
+const gateRemoveItemForKey = (
+  storage: TestStorage,
+  gatedKey: string,
+  gate: Promise<void>
+): void => {
+  const removeItem = storage.removeItem.bind(storage);
+
+  storage.removeItem = async (key: string) => {
+    if (key === gatedKey) {
+      await gate;
+    }
+    await removeItem(key);
   };
 };
 
@@ -1273,16 +1303,17 @@ describe('pending approval lifecycle', () => {
     expect(atomStore.get(pendingLockAtom)).toBe(true);
 
     let concurrentResolved = false;
-    const concurrent = decidePendingApproval(
-      atomStore,
-      storage,
-      'memory',
-      memoryDraft(),
-      true
-    ).then(outcome => {
+    const concurrent = (async () => {
+      const outcome = await decidePendingApproval(
+        atomStore,
+        storage,
+        'memory',
+        memoryDraft(),
+        true
+      );
       concurrentResolved = true;
       return outcome;
-    });
+    })();
     await Promise.resolve();
     expect(concurrentResolved).toBe(false);
     expect(removeCalls).toBe(1);
@@ -1318,16 +1349,17 @@ describe('pending approval lifecycle', () => {
     expect(atomStore.get(pendingLockAtom)).toBe(true);
 
     let concurrentResolved = false;
-    const concurrent = decidePendingApproval(
-      atomStore,
-      storage,
-      'memory',
-      memoryDraft(),
-      true
-    ).then(outcome => {
+    const concurrent = (async () => {
+      const outcome = await decidePendingApproval(
+        atomStore,
+        storage,
+        'memory',
+        memoryDraft(),
+        true
+      );
       concurrentResolved = true;
       return outcome;
-    });
+    })();
     await Promise.resolve();
     expect(concurrentResolved).toBe(false);
     expect(storage.values.has('local:kiloAgentMemories')).toBe(false);
@@ -1345,18 +1377,17 @@ describe('pending approval lifecycle', () => {
     const gate = Promise.withResolvers<void>();
     const storage = createStorage();
     const setItem = storage.setItem.bind(storage);
-    storage.setItem = async (key: string, value: unknown) => {
-      if (key === 'local:kiloAgentMemories') {
-        await gate.promise;
-      }
-      await setItem(key, value);
-    };
 
     const controller = new AbortController();
     const approval = requestApproval(storage, 'memory', memoryDraft(), controller.signal);
     const atomStore = getDefaultStore();
     const entry = await vi.waitUntil(() => atomStore.get(pendingApprovalAtom));
     expect(entry).toBeDefined();
+
+    storage.setItem = async (key: string, value: unknown) => {
+      await gate.promise;
+      await setItem(key, value);
+    };
 
     const decision = decidePendingApproval(atomStore, storage, 'memory', memoryDraft(), true);
     expect(atomStore.get(pendingLifecycleAtom).phase).toBe('settling');
@@ -1379,15 +1410,7 @@ describe('pending approval lifecycle', () => {
     const storage = createStorage();
     const controller = new AbortController();
     const { promise: settingsRead, resolve: resolveSettings } = Promise.withResolvers<unknown>();
-    const getItem = storage.getItem.bind(storage);
-    let firstRead = true;
-    storage.getItem = (key: string) => {
-      if (firstRead) {
-        firstRead = false;
-        return settingsRead;
-      }
-      return getItem(key);
-    };
+    pauseFirstGetItem(storage, settingsRead);
 
     const approval = requestApproval(storage, 'workflow', workflowDraft(), controller.signal);
     controller.abort();
@@ -1403,13 +1426,7 @@ describe('pending approval lifecycle', () => {
     const gate = Promise.withResolvers<void>();
     const storage = createStorage();
     storage.values.set('local:kiloPendingWorkflowSave', workflowDraft());
-    const removeItem = storage.removeItem.bind(storage);
-    storage.removeItem = async (key: string) => {
-      if (key === 'local:kiloPendingAgentMemoryDraft') {
-        await gate.promise;
-      }
-      await removeItem(key);
-    };
+    gateRemoveItemForKey(storage, 'local:kiloPendingAgentMemoryDraft', gate.promise);
 
     const controller = new AbortController();
     const approval = requestApproval(storage, 'memory', memoryDraft(), controller.signal);

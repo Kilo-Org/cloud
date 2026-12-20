@@ -578,12 +578,13 @@ describe('the home-widget exchange in an organization', () => {
     await member(accountId, orgId);
     const parent = await appGrant({ accountId, orgId });
     const widget = widgetExchange(parent);
-    const observer = await db.connect();
+    const observer = await db.connectAsOwner();
     const {
       rows: [{ pid }],
     } = await owner.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
     await owner.query('BEGIN');
     let open = true;
+    let revoking: ReturnType<typeof grants.revoke> | undefined;
     try {
       await owner.query(`SELECT id FROM uts.refresh_grants WHERE id = $1 FOR NO KEY UPDATE`, [
         parent.grantId,
@@ -606,7 +607,7 @@ describe('the home-widget exchange in an organization', () => {
           environment,
         ]
       );
-      const revoking = grants.revoke({
+      revoking = grants.revoke({
         environment,
         tokenHash: sha256(parent.token),
         clientId: 'kilo-mobile',
@@ -623,6 +624,7 @@ describe('the home-widget exchange in an organization', () => {
       });
     } finally {
       if (open) await owner.query('ROLLBACK').catch(() => undefined);
+      await revoking?.catch(() => undefined);
     }
   });
 

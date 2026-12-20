@@ -2941,6 +2941,11 @@ describe('device grant with an organization', () => {
     const orgA = randomUUID();
     const orgB = randomUUID();
     authorityFixture.organization(orgA);
+    authorityFixture.connection(orgA, {
+      workosConnectionId: `conn_${randomUUID()}`,
+      workosOrganizationId: `org_${randomUUID()}`,
+    });
+    authorityFixture.domain(orgA, `${orgA.slice(0, 8)}.example.test`);
     authorityFixture.member(accountId, orgA, 'member');
     const connectionB = authorityFixture.connection(orgB, {
       workosConnectionId: `conn_${randomUUID()}`,

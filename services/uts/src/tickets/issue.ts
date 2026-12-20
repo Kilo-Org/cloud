@@ -106,8 +106,8 @@ async function issue(
   };
   if (
     !scoped &&
-    ((grant.orgId !== null && selectedOrgSsoRequirement(authority) === 'required') ||
-      grant.allowedScopes.includes('kilo-api:cloud-agent.pending-interactions.read'))
+    (grant.allowedScopes.includes('kilo-api:cloud-agent.pending-interactions.read') ||
+      (grant.orgId !== null && selectedOrgSsoRequirement(authority) === 'required'))
   ) {
     return { outcome: 'invalid_grant' };
   }

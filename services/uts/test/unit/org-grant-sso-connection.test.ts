@@ -504,4 +504,24 @@ describe('organization ticket issuance enforces the approving connection', () =>
 
     expect(result).toEqual({ outcome: 'invalid_grant' });
   });
+
+  it('refuses pending-interactions unscoped tickets while the organization authority is unavailable', async () => {
+    state.grantRow = {
+      ...grantRow(),
+      allowedScopes: ['kilo-api:cloud-agent.pending-interactions.read'],
+    };
+
+    const result = await issueGrantTicket(
+      fakeTx(),
+      ticketInput(),
+      { kind: 'unavailable' },
+      {
+        mode: 'observe',
+        sessionSso: sessionAuthority(),
+        domainSso: null,
+      }
+    );
+
+    expect(result).toEqual({ outcome: 'invalid_grant' });
+  });
 });

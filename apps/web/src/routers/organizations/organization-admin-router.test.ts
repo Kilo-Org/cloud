@@ -1697,6 +1697,70 @@ describe('organization admin router', () => {
       }
     });
 
+    it('rejects creating a child under an existing child without inserting an organization', async () => {
+      const searchPrefix = `Admin Nested Child ${crypto.randomUUID()}`;
+      const rootOrganization = await createTestOrganization(
+        `${searchPrefix} root`,
+        adminUser.id,
+        0
+      );
+      const childOrganization = await createTestOrganization(
+        `${searchPrefix} child`,
+        adminUser.id,
+        0
+      );
+      const grandchildName = `${searchPrefix} grandchild`;
+
+      let hierarchySelectCount = 0;
+      const commitTransaction = db.transaction.bind(db);
+      const transactionSpy = jest.spyOn(db, 'transaction').mockImplementationOnce(async run => {
+        return commitTransaction(async tx => {
+          const selectSpy = jest.spyOn(tx, 'select');
+          try {
+            return await run(tx);
+          } finally {
+            hierarchySelectCount = selectSpy.mock.calls.length;
+          }
+        });
+      });
+
+      try {
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: rootOrganization.id })
+          .where(eq(organizations.id, childOrganization.id));
+
+        const caller = await createSessionCallerForUser(adminUser.id);
+        await expect(
+          caller.organizations.admin.create({
+            name: grandchildName,
+            parentOrganizationId: childOrganization.id,
+          })
+        ).rejects.toMatchObject({
+          code: 'BAD_REQUEST',
+          message: 'Cannot add child organizations to an organization that is already a child',
+        });
+        expect(hierarchySelectCount).toBe(1);
+
+        const [createdOrganization] = await db
+          .select({ id: organizations.id })
+          .from(organizations)
+          .where(eq(organizations.name, grandchildName))
+          .limit(1);
+        expect(createdOrganization).toBeUndefined();
+      } finally {
+        transactionSpy.mockRestore();
+        await db.delete(organizations).where(eq(organizations.name, grandchildName));
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: null })
+          .where(eq(organizations.id, childOrganization.id));
+        await db
+          .delete(organizations)
+          .where(inArray(organizations.id, [childOrganization.id, rootOrganization.id]));
+      }
+    });
+
     it('sets an existing organization as a child organization', async () => {
       const searchPrefix = `Admin Set Child Org ${crypto.randomUUID()}`;
       const parentOrganization = await createTestOrganization(

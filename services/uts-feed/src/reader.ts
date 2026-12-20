@@ -150,7 +150,11 @@ function askedHeldListHash(options: unknown): string | undefined {
 
 const AuthTokenSchema = z.string().min(1).max(8192);
 
-type ReaderGate = { status: 'admitted' } | { status: 'refused' } | { status: 'unavailable' };
+const REFUSED = { status: 'refused' } as const;
+
+type ReaderAdmission =
+  | { ok: true; caller: string }
+  | { ok: false; response: typeof REFUSED | typeof UNAVAILABLE };
 
 /**
  * The named entrypoint Worker verifiers bind for the revocation feed and the bootstrap
@@ -160,19 +164,8 @@ type ReaderGate = { status: 'admitted' } | { status: 'refused' } | { status: 'un
  * the HTTPS routes answer 503 (design 7: a missing feed blocks only requests that need it).
  */
 export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBinding {
-  /** The admitted caller's workload name, charged with per-caller fill occupancy. */
-  #caller(): string {
-    const props = CallerPropsSchema.safeParse(this.ctx.props);
-    return props.success ? props.data.caller : 'unknown';
-  }
-
-  #admitted(method: string): boolean {
-    const props = CallerPropsSchema.safeParse(this.ctx.props);
-    if (!props.success) {
-      console.warn(JSON.stringify({ event: 'uts_feed.reader.refused', method }));
-      return false;
-    }
-    const { caller } = props.data;
+  /** Whether `caller` may invoke `method` in this environment. */
+  #callerAllowed(method: string, caller: string): boolean {
     if (Object.hasOwn(VERIFIER_ONLY_CALLERS, caller)) {
       const envMatch =
         caller === 'internal-read-proxy'
@@ -181,45 +174,46 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
             ? this.env.UTS_ENVIRONMENT === 'development'
             : this.env.UTS_ENVIRONMENT !== 'production' ||
               Object.hasOwn(PRODUCTION_VERIFIER_ONLY_CALLERS, caller);
-      const allowed = envMatch && Object.hasOwn(VERIFIER_ONLY_METHODS, method);
-      if (allowed) return true;
-      console.warn(JSON.stringify({ event: 'uts_feed.reader.refused', method, caller }));
-      return false;
+      return envMatch && Object.hasOwn(VERIFIER_ONLY_METHODS, method);
     }
-    if (
+    return (
       this.env.UTS_ENVIRONMENT !== 'production' ||
       (Object.hasOwn(PRODUCTION_READERS, caller) &&
         (method !== 'widgetRevocations' || Object.hasOwn(WIDGET_REVOCATION_CALLERS, caller)))
-    ) {
-      return true;
-    }
-    console.warn(JSON.stringify({ event: 'uts_feed.reader.refused', method, caller }));
-    return false;
+    );
   }
 
   /**
-   * The `ctx.props.caller` admission always runs, and every call must present `auth`: an STS
+   * Parses `ctx.props` once, admits its `caller` for `method`, and verifies `auth`: an STS
    * token for `requiredScope` whose workload is byte-identical to `ctx.props.caller`, so a
    * token can never widen or impersonate the binding's caller. A tokenless call is refused in
    * production; outside production (development, local dev) it keeps the props admission alone,
    * as non-production workers mint no feed token.
    */
-  async #gate(method: string, requiredScope: string, auth: unknown): Promise<ReaderGate> {
-    if (!this.#admitted(method)) return { status: 'refused' };
-    const caller = this.#caller();
+  async #admit(method: string, requiredScope: string, auth: unknown): Promise<ReaderAdmission> {
+    const props = CallerPropsSchema.safeParse(this.ctx.props);
+    if (!props.success) {
+      console.warn(JSON.stringify({ event: 'uts_feed.reader.refused', method }));
+      return { ok: false, response: REFUSED };
+    }
+    const { caller } = props.data;
+    if (!this.#callerAllowed(method, caller)) {
+      console.warn(JSON.stringify({ event: 'uts_feed.reader.refused', method, caller }));
+      return { ok: false, response: REFUSED };
+    }
     // Structured auth refusals: method, caller and reason only — never the token.
     const authRefused = (
       reason: 'missing_token' | 'malformed_auth' | 'workload_mismatch' | 'token_refused'
-    ) => {
+    ): ReaderAdmission => {
       console.warn(
         JSON.stringify({ event: 'uts_feed.reader.auth_refused', method, caller, reason })
       );
-      return { status: 'refused' } as const;
+      return { ok: false, response: REFUSED };
     };
     if (auth === undefined) {
       return this.env.UTS_ENVIRONMENT === 'production'
         ? authRefused('missing_token')
-        : { status: 'admitted' };
+        : { ok: true, caller };
     }
     const parsed = AuthTokenSchema.safeParse(auth);
     if (!parsed.success) return authRefused('malformed_auth');
@@ -232,26 +226,24 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
     if (!verified.ok) {
       // A 503-class verifier failure stays the retryable `unavailable` answer, not a refusal.
       return verified.kind === 'unavailable'
-        ? { status: 'unavailable' }
+        ? { ok: false, response: UNAVAILABLE }
         : authRefused('token_refused');
     }
-    return verified.workload === caller ? { status: 'admitted' } : authRefused('workload_mismatch');
+    return verified.workload === caller ? { ok: true, caller } : authRefused('workload_mismatch');
   }
 
   async jwks(options?: unknown, auth?: unknown): Promise<FeedReaderJwks> {
-    const gate = await this.#gate('jwks', UTS_FEED_READ_SCOPE, auth);
-    if (gate.status === 'refused') return { status: 'refused' };
-    if (gate.status === 'unavailable') return UNAVAILABLE;
+    const admission = await this.#admit('jwks', UTS_FEED_READ_SCOPE, auth);
+    if (!admission.ok) return admission.response;
     return await readerJwks(this.env, this.ctx, askedForIncompleteSigners(options));
   }
 
   async head(options?: unknown, auth?: unknown): Promise<FeedReaderHead> {
-    const gate = await this.#gate('head', UTS_FEED_READ_SCOPE, auth);
-    if (gate.status === 'refused') return { status: 'refused' };
-    if (gate.status === 'unavailable') return UNAVAILABLE;
+    const admission = await this.#admit('head', UTS_FEED_READ_SCOPE, auth);
+    if (!admission.ok) return admission.response;
     const config = readConfig(this.env);
     const read = await serveHead(this.env.UTS_FEED_READS, config, this.ctx, undefined, {
-      owner: this.#caller(),
+      owner: admission.caller,
     });
     if (read.status !== 'ok') return UNAVAILABLE;
     // The changed list rides beside the head only for a caller that named the list it
@@ -265,25 +257,23 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
   }
 
   async list(listHash: unknown, auth?: unknown): Promise<FeedReaderList> {
-    const gate = await this.#gate('list', UTS_FEED_READ_SCOPE, auth);
-    if (gate.status === 'refused') return { status: 'refused' };
-    if (gate.status === 'unavailable') return UNAVAILABLE;
+    const admission = await this.#admit('list', UTS_FEED_READ_SCOPE, auth);
+    if (!admission.ok) return admission.response;
     const read = await serveList(
       this.env.UTS_FEED_READS,
       readConfig(this.env),
       listHash,
       this.ctx,
       undefined,
-      this.#caller()
+      admission.caller
     );
     if (read.status === 'ok') return { status: 'ok', list: read.bytes };
     return read.status === 'not_found' ? { status: 'not_found' } : UNAVAILABLE;
   }
 
   async lists(listHashes: unknown, auth?: unknown): Promise<FeedReaderLists> {
-    const gate = await this.#gate('lists', UTS_FEED_READ_SCOPE, auth);
-    if (gate.status === 'refused') return { status: 'refused' };
-    if (gate.status === 'unavailable') return UNAVAILABLE;
+    const admission = await this.#admit('lists', UTS_FEED_READ_SCOPE, auth);
+    if (!admission.ok) return admission.response;
     const parsed = ListHashesInputSchema.safeParse(listHashes);
     if (!parsed.success) return { status: 'refused' };
     const read = await serveLists(
@@ -292,7 +282,7 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
       parsed.data,
       this.ctx,
       undefined,
-      this.#caller()
+      admission.caller
     );
     if (read.status === 'too_large') return { status: 'too_large' };
     if (read.status !== 'ok') return UNAVAILABLE;
@@ -307,9 +297,8 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
   }
 
   async widgetRevocations(sids: unknown, options?: unknown, auth?: unknown): Promise<unknown> {
-    const gate = await this.#gate('widgetRevocations', UTS_FEED_WIDGET_SCOPE, auth);
-    if (gate.status === 'refused') return { status: 'refused' };
-    if (gate.status === 'unavailable') return UNAVAILABLE;
+    const admission = await this.#admit('widgetRevocations', UTS_FEED_WIDGET_SCOPE, auth);
+    if (!admission.ok) return admission.response;
     const parsed = WidgetGrantStatusSidsSchema.safeParse(sids);
     if (!parsed.success) return { status: 'refused' };
     const binding = this.env.UTS_WIDGET_GRANTS;
@@ -336,16 +325,15 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
   }
 
   async bootstrap(options?: unknown, auth?: unknown): Promise<FeedReaderBootstrap> {
-    const gate = await this.#gate('bootstrap', UTS_FEED_READ_SCOPE, auth);
-    if (gate.status === 'refused') return { status: 'refused' };
-    if (gate.status === 'unavailable') return UNAVAILABLE;
+    const admission = await this.#admit('bootstrap', UTS_FEED_READ_SCOPE, auth);
+    if (!admission.ok) return admission.response;
     const withIncompleteSigners = askedForIncompleteSigners(options);
     const read = await serveBootstrap(
       this.env,
       readConfig(this.env),
       this.ctx,
       undefined,
-      this.#caller()
+      admission.caller
     );
     return read.status === 'ok'
       ? {

@@ -50,10 +50,11 @@ export async function selectedOrgMcpGrantIsCurrent(
   grantId: string,
   clientId: string,
   orgId: string | null,
-  options?: { lock?: 'share' | 'update' }
+  options?: { lock?: 'share' | 'update'; versionFenceChecked?: boolean }
 ): Promise<boolean> {
   if (orgId === null) return false;
-  if (await authorityAnswerFenced(tx, accountId, authority)) return false;
+  if (!options?.versionFenceChecked && (await authorityAnswerFenced(tx, accountId, authority)))
+    return false;
   const family = alias(thirdPartyGrantFamilies, 'family');
   const client = alias(thirdPartyClients, 'client');
   const consent = thirdPartyConsents;
@@ -248,7 +249,8 @@ export async function refreshThirdParty(
         grant.accountId,
         grant.id,
         input.clientId,
-        grant.orgId
+        grant.orgId,
+        { versionFenceChecked: true }
       ))
     ) {
       return { outcome: 'invalid_grant', feedEntries: [] };
@@ -257,7 +259,7 @@ export async function refreshThirdParty(
   if (!grant.live || grant.clientId !== input.clientId)
     return { outcome: 'invalid_grant', feedEntries: [] };
   authorityForBoundRow(grant.orgId, authority);
-  if (!(await familyOrgAuthorityIsCurrent(tx, grant, authority)))
+  if (!(await familyOrgAuthorityIsCurrent(tx, grant, authority, { versionFenceChecked: true })))
     return { outcome: 'invalid_grant', feedEntries: [] };
   // A personal family has no organization authority to re-check, so its stored SSO proof and
   // its primary-email domain are checked here instead (src/grants/personal-sso.ts).

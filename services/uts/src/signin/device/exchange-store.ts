@@ -388,6 +388,7 @@ export async function exchangeDeviceCode(
       input,
       stored.id,
       stored.accountId,
+      stored.gatePassId,
       retry,
       authority,
       personal
@@ -593,6 +594,7 @@ async function exchangeThirdPartyDeviceCode(
   input: DeviceExchangeInput,
   id: string,
   accountId: string | null,
+  gatePassId: string | null,
   reused: boolean,
   authority: OrgAuthorityAnswer | null,
   personal: PersonalGrantSso = noPersonalGrantSso
@@ -623,6 +625,11 @@ async function exchangeThirdPartyDeviceCode(
     };
   }
   if (accountId === null) return { outcome: 'invalid_grant', feedEntries: [] };
+  // The exchange mints a long-lived third-party grant, so the approving browser session must
+  // still be live.
+  if (!(await gatePassBrowserSessionIsLive(tx, gatePassId))) {
+    return { outcome: 'invalid_grant', feedEntries: [] };
+  }
   if (personal.bindingMissing === true) {
     // The caller deferred authority resolution until an approved code was found. Read the
     // family's organization before taking the issuance lock so a missing authority is resolved

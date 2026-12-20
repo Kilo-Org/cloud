@@ -9,6 +9,7 @@ import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
 import type { ProviderAdapter } from '../../sandbox-control/provider.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
+import { SANDBOX_INTERACTION_POLICIES } from '../../shared/control-plane-permission.js';
 import {
   controlPlaneWorktreeDeletionPayloadSchema,
   type ControlPlaneWrapperFrame,
@@ -100,7 +101,7 @@ const retainedWorkspaceReleaseSchema = z.object({
    * The grace that selected this deadline. Optional: a record written before
    * the kind existed reads as unattended.
    */
-  graceKind: z.enum(['unattended', 'interactive']).optional(),
+  graceKind: z.enum(SANDBOX_INTERACTION_POLICIES).optional(),
   /**
    * The grace in milliseconds when this release was scheduled. Optional: an
    * older record derives it from `dueAt - scheduledAt`.

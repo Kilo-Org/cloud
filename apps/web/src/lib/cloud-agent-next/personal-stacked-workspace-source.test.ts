@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { SignJWT } from 'jose';
+import { TRPCError } from '@trpc/server';
 import type { User } from '@kilocode/db/schema';
-import { readPersonalUtsStackedWorkspaceSource } from './personal-session-read';
+import {
+  readFirstPageStreamStateRows,
+  readPersonalUtsStackedWorkspaceSource,
+} from './personal-session-read';
 
 const mockMint = jest.fn();
 const mockReadAuthority = jest.fn();
@@ -117,4 +121,72 @@ it.each([
     code: 'SERVICE_UNAVAILABLE',
   });
   expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+describe('readFirstPageStreamStateRows', () => {
+  const attempts = [
+    {
+      id: 'attempt',
+      triggerMessageId: 'message',
+      status: 'completed',
+      startedAt: 123,
+      revision: 1,
+      steps: [],
+    },
+  ];
+  const watermarkSession = {
+    sessionId,
+    userId: user.id,
+    latestEventId: 42,
+  };
+
+  function readerWith(sessionResult: unknown, attemptsResult: unknown = attempts) {
+    return {
+      getSession: jest.fn().mockResolvedValue(sessionResult),
+      getPreparationAttempts: jest.fn().mockResolvedValue(attemptsResult),
+    };
+  }
+
+  it('projects the validated watermark and preparation rows', async () => {
+    const reader = readerWith(watermarkSession);
+    await expect(readFirstPageStreamStateRows(reader, sessionId, user.id)).resolves.toEqual({
+      watermarkEventId: 42,
+      preparationAttempts: attempts,
+    });
+    expect(reader.getSession).toHaveBeenCalledTimes(1);
+    expect(reader.getPreparationAttempts).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['another owner', { userId: 'some-other-user' }],
+    ['another session', { sessionId: `workspace_${randomUUID()}` }],
+    ['a missing watermark field', { latestEventId: 'not-a-number' }],
+  ])('rejects a session for %s as unavailable', async (_case, overrides) => {
+    const reader = readerWith({ ...watermarkSession, ...overrides });
+    await expect(readFirstPageStreamStateRows(reader, sessionId, user.id)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+  });
+
+  it('rejects malformed preparation rows and transport failures as unavailable', async () => {
+    await expect(
+      readFirstPageStreamStateRows(readerWith(watermarkSession, [null]), sessionId, user.id)
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    const failing = {
+      getSession: jest.fn().mockRejectedValue(new Error('transport')),
+      getPreparationAttempts: jest.fn().mockResolvedValue(attempts),
+    };
+    await expect(readFirstPageStreamStateRows(failing, sessionId, user.id)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+  });
+
+  it('rethrows a TRPCError unchanged', async () => {
+    const denied = new TRPCError({ code: 'FORBIDDEN', message: 'denied' });
+    const reader = {
+      getSession: jest.fn().mockResolvedValue(watermarkSession),
+      getPreparationAttempts: jest.fn().mockRejectedValue(denied),
+    };
+    await expect(readFirstPageStreamStateRows(reader, sessionId, user.id)).rejects.toBe(denied);
+  });
 });

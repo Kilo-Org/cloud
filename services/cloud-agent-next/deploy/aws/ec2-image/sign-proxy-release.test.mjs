@@ -53,6 +53,14 @@ test('isProxyReleaseManifestShape rejects extra, missing, or malformed fields', 
   };
   assert.equal(isProxyReleaseManifestShape(valid), true);
   assert.equal(isProxyReleaseManifestShape({ ...valid, extra: true }), false);
+  for (const key of Object.keys(valid)) {
+    const missing = { ...valid };
+    delete missing[key];
+    assert.equal(isProxyReleaseManifestShape(missing), false, `missing ${key}`);
+  }
+  for (const value of [null, [], 'x', 1, undefined]) {
+    assert.equal(isProxyReleaseManifestShape(value), false, String(value));
+  }
   assert.equal(isProxyReleaseManifestShape({ ...valid, format: 2 }), false);
   assert.equal(isProxyReleaseManifestShape({ ...valid, version: 'has space' }), false);
   assert.equal(isProxyReleaseManifestShape({ ...valid, url: 'http://example.com/x' }), false);

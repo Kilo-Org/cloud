@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -1001,6 +1004,54 @@ test('a sandbox-egress proxy dependency reaches cloud-agent-next alone', () => {
   ]) {
     assert.ok(!result.dirs.includes(dir), dir);
   }
+});
+
+test('a changed .d.mts sidecar reaches a workspace importing the .mjs contract', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'affected-workspaces-d-mts-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'package.json'), '{"name":"fixture","private":true}\n');
+  writeFileSync(join(dir, 'pnpm-workspace.yaml'), 'packages:\n  - "services/*"\n');
+  for (const name of ['cloud-agent-next', 'sandbox-egress']) {
+    mkdirSync(join(dir, 'services', name, 'src'), { recursive: true });
+    writeFileSync(
+      join(dir, 'services', name, 'package.json'),
+      JSON.stringify({ name, scripts: { test: 'node -e 0' } })
+    );
+  }
+  writeFileSync(join(dir, 'services/cloud-agent-next/contract.mjs'), 'export const schema = 1;\n');
+  writeFileSync(
+    join(dir, 'services/cloud-agent-next/contract.d.mts'),
+    'export const schema: number;\n'
+  );
+  writeFileSync(
+    join(dir, 'services/sandbox-egress/src/updater.ts'),
+    "import { schema } from '../../cloud-agent-next/contract.mjs';\nexport { schema };\n"
+  );
+  const git = (...args) => spawnSync('git', args, { cwd: dir, encoding: 'utf8' });
+  assert.equal(git('init', '-q').status, 0);
+  assert.equal(git('add', '-A').status, 0);
+  assert.equal(
+    git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-aqm', 'init')
+      .status,
+    0
+  );
+  const base = git('rev-parse', 'HEAD').stdout.trim();
+  writeFileSync(
+    join(dir, 'services/cloud-agent-next/contract.d.mts'),
+    'export const schema: number | string;\n'
+  );
+  assert.equal(git('add', '-A').status, 0);
+  assert.equal(
+    git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-aqm', 'change')
+      .status,
+    0
+  );
+  const script = fileURLToPath(new URL('./affected-workspaces.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, [script, base], { cwd: dir, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const selection = JSON.parse(result.stdout);
+  assert.deepEqual(selection.dirs, ['services/cloud-agent-next', 'services/sandbox-egress']);
+  assert.deepEqual(selection.deploy_dirs, ['services/cloud-agent-next', 'services/sandbox-egress']);
 });
 
 test('a cloud-agent-next shared change reaches web and trpc readers', () => {

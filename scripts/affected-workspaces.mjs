@@ -419,6 +419,8 @@ const MODULE_EXTENSIONS = [
   '.mts',
   '.cts',
   '.d.ts',
+  '.d.mts',
+  '.d.cts',
   '.js',
   '.jsx',
   '.mjs',
@@ -431,8 +433,8 @@ const PARSE_EXTENSIONS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', 
 const EXTENSION_REPLACEMENTS = {
   '.js': ['.ts', '.tsx', '.d.ts', '.jsx'],
   '.jsx': ['.tsx'],
-  '.mjs': ['.mts'],
-  '.cjs': ['.cts'],
+  '.mjs': ['.mts', '.d.mts'],
+  '.cjs': ['.cts', '.d.cts'],
 };
 const MAX_CLOSURE_FILES = 1000;
 const STRING_LITERAL = /'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"/g;
@@ -817,9 +819,6 @@ export function selectAffected({
     if (!scoped) return null;
     return targetClosures instanceof Map ? targetClosures.get(target) : targetClosures[target];
   };
-  const spreadFiles = changedFiles.filter(
-    file => !file.endsWith('.md') && !TEST_FILE.test(file) && !TEST_CONFIG.test(file)
-  );
   // Workspaces whose own test script runs their tests. The narrow below needs
   // it: without a test script no matrix row runs the workspace, so a reader's
   // runner may be the only one that does.

@@ -713,6 +713,30 @@ describe('device code exchange store', () => {
     expect(queries.some(isDeviceLockedSelect)).toBe(true);
   });
 
+  it('rejects an approved third-party exchange whose approving session ended before touching grant families', async () => {
+    const { db, queries } = database(query => {
+      if (isDevicePoll(query)) return pollRows({ status: 'approved', accountId: 'acct-1' });
+      if (isAdvisoryShared(query)) return [];
+      if (isDeviceLockedSelect(query))
+        return lockedRows({ status: 'approved', accountId: 'acct-1', gatePassId: 'pass-1' });
+      if (isGatePassSelect(query)) return [['session-1']];
+      if (isBrowserSessionShareSelect(query)) return [];
+      return undefined;
+    });
+    await expect(exchangeDeviceCode(db, input, null)).resolves.toEqual({
+      outcome: 'invalid_grant',
+      feedEntries: [],
+    });
+    expect(queries).toHaveLength(5);
+    expect(isDevicePoll(queries[0])).toBe(true);
+    expect(isAdvisoryShared(queries[1])).toBe(true);
+    expect(isDeviceLockedSelect(queries[2])).toBe(true);
+    expect(isGatePassSelect(queries[3])).toBe(true);
+    expect(isBrowserSessionShareSelect(queries[4])).toBe(true);
+    expect(queries.some(query => query.text.includes('third_party_grant_families'))).toBe(false);
+    expect(queries.some(query => query.text.includes('pg_advisory_xact_lock('))).toBe(false);
+  });
+
   it('revokes an approved grant when the code is consumed under the same key before the locked read', async () => {
     const { db, queries } = database(query => {
       if (isDevicePoll(query))

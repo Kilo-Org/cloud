@@ -245,6 +245,25 @@ describe('resolveOpenAiChatGptAccessToken', () => {
     expect(mockDb.transaction).not.toHaveBeenCalled();
   });
 
+  it('reuses a prefetched connection without a replica read or KMS decrypt', async () => {
+    const connection = buildConnection({ expires_at: nowSeconds() + 3600 });
+    const prefetched = {
+      connection,
+      isEnabled: true,
+      createdBy: TEST_USER_ID,
+      credentialKeyId: 'prefetched-credential-key-id',
+    };
+
+    await expect(resolveOpenAiChatGptAccessToken(USER_OWNER, prefetched)).resolves.toEqual({
+      kind: 'access_token',
+      accessToken: 'stored-access-token',
+      credentialKeyId: 'prefetched-credential-key-id',
+    });
+    expect(mockDb.select).not.toHaveBeenCalled();
+    expect(mockDb.transaction).not.toHaveBeenCalled();
+    expect(kms.requests).toEqual([]);
+  });
+
   it('serves a still-valid token without refreshing before earliest_refresh_at', async () => {
     storedRow = encryptedRow(
       buildConnection({

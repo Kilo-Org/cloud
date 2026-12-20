@@ -327,6 +327,11 @@ export type OpenAiChatGptStoredConnection = {
    * not nullable, so every row records a connector.
    */
   createdBy: string;
+  /**
+   * The id of the KMS data key the row's envelope was sealed with, so token
+   * resolution can reuse the connection without re-reading and decrypting it.
+   */
+  credentialKeyId?: string;
 };
 
 /** The plan limit a row records, as the read normalizes it. */
@@ -439,10 +444,18 @@ async function getStoredConnection(
 }
 
 function storedConnectionOf(
-  row: { is_enabled: boolean; created_by: string },
+  row: {
+    is_enabled: boolean;
+    created_by: string;
+    encrypted_connection_envelope: { key_id: string } | null;
+  },
   connection: OpenAiChatGptConnection | null
 ): OpenAiChatGptStoredConnection | null {
-  return connection ? { connection, isEnabled: row.is_enabled, createdBy: row.created_by } : null;
+  if (!connection) return null;
+  const credentialKeyId = row.encrypted_connection_envelope?.key_id;
+  return credentialKeyId
+    ? { connection, isEnabled: row.is_enabled, createdBy: row.created_by, credentialKeyId }
+    : { connection, isEnabled: row.is_enabled, createdBy: row.created_by };
 }
 
 /**

@@ -343,7 +343,7 @@ async function eligibleUpstreamModelForOwner(
   input: OpenAiChatGptRoutingInput,
   owner: OpenAiChatGptOwner
 ): Promise<
-  | { kind: 'eligible'; upstreamModel: string }
+  | { kind: 'eligible'; upstreamModel: string; stored: OpenAiChatGptStoredConnection }
   | { kind: 'unreadable' }
   | { kind: 'unservable'; reason: Exclude<OpenAiChatGptUnservableReason, 'refresh-failed'> }
   | null
@@ -366,7 +366,7 @@ async function eligibleUpstreamModelForOwner(
       : { kind: 'unservable', reason: stored.kind };
   }
 
-  return { kind: 'eligible', upstreamModel };
+  return { kind: 'eligible', upstreamModel, stored };
 }
 
 /**
@@ -717,9 +717,9 @@ export async function checkOpenAiChatGptByok(
     }
     // The connection would take the request, so a later candidate must not take it instead.
     if (eligibility.kind === 'unreadable') return { kind: 'unreadable' };
-    const { upstreamModel } = eligibility;
+    const { upstreamModel, stored } = eligibility;
 
-    const outcome = await resolveOpenAiChatGptAccessToken(owner);
+    const outcome = await resolveOpenAiChatGptAccessToken(owner, stored);
 
     // This request just proved the credential dead, which later requests read from the stored
     // error state. Both report `reconnect` and let a later candidate or key serve first.

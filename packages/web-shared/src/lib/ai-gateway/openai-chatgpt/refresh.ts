@@ -17,6 +17,7 @@ import {
   writeOpenAiChatGptConnection,
   type OpenAiChatGptDatabase,
   type OpenAiChatGptOwner,
+  type OpenAiChatGptStoredConnection,
 } from './store';
 import {
   OPENAI_CHATGPT_REFRESH_KMS_ACTOR,
@@ -458,7 +459,8 @@ async function resolveInsideLock(
 }
 
 async function resolveOpenAiChatGptAccessTokenUncached(
-  owner: OpenAiChatGptOwner
+  owner: OpenAiChatGptOwner,
+  prefetched?: OpenAiChatGptStoredConnection
 ): Promise<OpenAiChatGptAccessTokenOutcome> {
   try {
     // Read per call, before the fast path, so an unconfigured client fails here exactly as
@@ -476,20 +478,29 @@ async function resolveOpenAiChatGptAccessTokenUncached(
     // serve a request. A disabled row is skipped so it can never serve one.
     // The replica is enough here: a lagging row still holds an unexpired token,
     // and the refresh below re-reads the row on the primary under the lock.
-    const row = await readOpenAiChatGptConnectionRow(readDb, owner);
-    const read =
-      row?.is_enabled === true
-        ? await readOpenAiChatGptConnection(row)
-        : ({ kind: 'opened', connection: null } as const);
-    if (read.kind === 'unreadable') {
-      logRefreshFailure(owner, KMS_UNAVAILABLE_ERROR_CODE);
-      return { kind: 'kms_unavailable' };
+    // Routing already read and decrypted this row, so reuse it when it carries
+    // the data-key id instead of issuing the same query and KMS decrypt again.
+    let current: OpenAiChatGptConnection | null;
+    let currentKeyId: string | undefined;
+    if (prefetched?.isEnabled === true && prefetched.credentialKeyId !== undefined) {
+      current = prefetched.connection;
+      currentKeyId = prefetched.credentialKeyId;
+    } else {
+      const row = await readOpenAiChatGptConnectionRow(readDb, owner);
+      const read =
+        row?.is_enabled === true
+          ? await readOpenAiChatGptConnection(row)
+          : ({ kind: 'opened', connection: null } as const);
+      if (read.kind === 'unreadable') {
+        logRefreshFailure(owner, KMS_UNAVAILABLE_ERROR_CODE);
+        return { kind: 'kms_unavailable' };
+      }
+      current = read.connection;
+      currentKeyId = row?.encrypted_connection_envelope?.key_id;
     }
-    const current = read.connection;
     // A terminal failure clears the tokens and leaves the row enabled: nothing can refresh it, and
     // rewriting it would only spend another KMS round trip. See `resolveInsideLock`.
     if (current?.status === 'error') return { kind: 'no_connection' };
-    const currentKeyId = row?.encrypted_connection_envelope?.key_id;
     if (current && currentKeyId && isUsableWithoutRefresh(current, nowSeconds())) {
       return {
         kind: 'access_token',
@@ -535,13 +546,14 @@ async function resolveOpenAiChatGptAccessTokenUncached(
  * disabled, and the caller must not fall back to another billing path.
  */
 export function resolveOpenAiChatGptAccessToken(
-  owner: OpenAiChatGptOwner
+  owner: OpenAiChatGptOwner,
+  prefetched?: OpenAiChatGptStoredConnection
 ): Promise<OpenAiChatGptAccessTokenOutcome> {
   const key = openAiChatGptOwnerKey(owner);
   const existing = inFlightRefreshes.get(key);
   if (existing) return existing;
 
-  const pending = resolveOpenAiChatGptAccessTokenUncached(owner).finally(() => {
+  const pending = resolveOpenAiChatGptAccessTokenUncached(owner, prefetched).finally(() => {
     inFlightRefreshes.delete(key);
   });
   inFlightRefreshes.set(key, pending);

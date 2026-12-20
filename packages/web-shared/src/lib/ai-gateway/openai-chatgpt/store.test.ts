@@ -262,6 +262,7 @@ describe('openai-chatgpt connection store', () => {
       connection: buildConnection(),
       isEnabled: true,
       createdBy: TEST_USER_ID,
+      credentialKeyId: expect.any(String),
     });
   });
 
@@ -284,6 +285,7 @@ describe('openai-chatgpt connection store', () => {
         connection: buildConnection(),
         isEnabled: true,
         createdBy: TEST_USER_ID,
+        credentialKeyId: expect.any(String),
       });
     });
 

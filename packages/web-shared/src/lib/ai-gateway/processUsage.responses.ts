@@ -15,7 +15,6 @@ import type { GatewayResponsesRequest } from '@kilocode/web-shared/lib/ai-gatewa
 import {
   contentPartSchema,
   drainSseStream,
-  nonEmptyStringSchema,
   reasoningTokenDetailsSchema,
   reportUpstreamStreamError,
   selectUsageCostFields,
@@ -46,35 +45,46 @@ const responseSchema = z.object({
   status: z.unknown().optional(),
 });
 
+const responseLifecycleEventTypes = new Set([
+  'response.created',
+  'response.in_progress',
+  'response.completed',
+  'response.failed',
+  'response.incomplete',
+  'response.queued',
+]);
+
 const responseEventSchema = z
   .object({
     type: z.string(),
     code: z.string().nullish().catch(undefined),
     delta: z.unknown().optional(),
+    item: z.unknown().optional(),
     response: responseSchema.nullish(),
     error: upstreamStreamErrorSchema.nullish(),
   })
-  .refine(
-    event =>
-      ![
-        'response.created',
-        'response.in_progress',
-        'response.completed',
-        'response.failed',
-        'response.incomplete',
-        'response.queued',
-      ].includes(event.type) || event.response != null
-  );
+  .refine(event => {
+    if (responseLifecycleEventTypes.has(event.type)) return event.response != null;
+    return event.type !== 'response.output_text.delta' || typeof event.delta === 'string';
+  });
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
+}
 
 // Every `*.delta` event streams generated output: text, refusals, reasoning,
 // tool-call arguments, or audio. A tool call's name arrives with its item.
-const generatedOutputEventSchema = z.union([
-  z.looseObject({ type: z.string().endsWith('.delta'), delta: nonEmptyStringSchema }),
-  z.looseObject({
-    type: z.literal('response.output_item.added'),
-    item: z.looseObject({ name: nonEmptyStringSchema }),
-  }),
-]);
+function isGeneratedOutputEvent(event: z.infer<typeof responseEventSchema>): boolean {
+  if (event.type.endsWith('.delta')) return isNonEmptyString(event.delta);
+  if (event.type !== 'response.output_item.added') return false;
+  const item = event.item;
+  return (
+    typeof item === 'object' &&
+    item !== null &&
+    'name' in item &&
+    isNonEmptyString((item as { name?: unknown }).name)
+  );
+}
 
 const responseOutputItemSchema = z
   .object({
@@ -144,6 +154,7 @@ export async function parseResponsesMicrodollarUsageFromStream(
   let providerMetadata: VercelProviderMetaData | null = null;
   let inference_provider: string | null = null;
   let finish_reason: unknown = null;
+  let firstOutputObserved = false;
 
   const onEvent = (event: EventSourceMessage) => {
     if (event.data === '[DONE]') {
@@ -169,9 +180,8 @@ export async function parseResponsesMicrodollarUsageFromStream(
       });
     }
 
-    if (json.type === 'response.output_text.delta') {
-      const delta = z.string().parse(json.delta);
-      if (delta) responseContent += delta;
+    if (json.type === 'response.output_text.delta' && typeof json.delta === 'string') {
+      if (json.delta) responseContent += json.delta;
     }
 
     // Extract metadata whenever json.response is present so that aborted
@@ -200,7 +210,9 @@ export async function parseResponsesMicrodollarUsageFromStream(
       reportedError = true;
     }
 
-    return generatedOutputEventSchema.safeParse(payload).success;
+    const generatedOutput = !firstOutputObserved && isGeneratedOutputEvent(json);
+    if (generatedOutput) firstOutputObserved = true;
+    return generatedOutput;
   };
 
   const { wasAborted, malformedEventCount, timing } = await drainSseStream(

@@ -14,7 +14,6 @@ import type { GatewayMessagesRequest } from '@kilocode/web-shared/lib/ai-gateway
 import {
   contentPartSchema,
   drainSseStream,
-  nonEmptyStringSchema,
   reportUpstreamStreamError,
   selectUsageCostFields,
   upstreamStreamErrorSchema,
@@ -49,30 +48,39 @@ const messageSchema = z.object({
 const messageEventSchema = z.looseObject({
   type: z.string(),
   error: upstreamStreamErrorSchema.nullish(),
+  delta: z.unknown().optional(),
+  content_block: z.unknown().optional(),
 });
 
 const contentDeltaSchema = contentPartSchema('text_delta');
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
+}
+
 // Signature and citation deltas carry no generated tokens. A tool call's name
 // arrives with its content block.
-const generatedOutputEventSchema = z.union([
-  z.looseObject({
-    type: z.literal('content_block_delta'),
-    delta: z.union([
-      z.looseObject({ type: z.literal('text_delta'), text: nonEmptyStringSchema }),
-      z.looseObject({ type: z.literal('thinking_delta'), thinking: nonEmptyStringSchema }),
-      z.looseObject({ type: z.literal('input_json_delta'), partial_json: nonEmptyStringSchema }),
-    ]),
-  }),
-  z.looseObject({
-    type: z.literal('content_block_start'),
-    content_block: z.union([
-      z.looseObject({ type: z.literal('text'), text: nonEmptyStringSchema }),
-      z.looseObject({ type: z.literal('thinking'), thinking: nonEmptyStringSchema }),
-      z.looseObject({ name: nonEmptyStringSchema }),
-    ]),
-  }),
-]);
+function isGeneratedOutputDelta(delta: unknown): boolean {
+  if (!isRecord(delta)) return false;
+  return (
+    (delta.type === 'text_delta' && isNonEmptyString(delta.text)) ||
+    (delta.type === 'thinking_delta' && isNonEmptyString(delta.thinking)) ||
+    (delta.type === 'input_json_delta' && isNonEmptyString(delta.partial_json))
+  );
+}
+
+function isGeneratedOutputContentBlock(contentBlock: unknown): boolean {
+  if (!isRecord(contentBlock)) return false;
+  return (
+    (contentBlock.type === 'text' && isNonEmptyString(contentBlock.text)) ||
+    (contentBlock.type === 'thinking' && isNonEmptyString(contentBlock.thinking)) ||
+    isNonEmptyString(contentBlock.name)
+  );
+}
 
 const messageDeltaSchema = z.object({
   delta: z.object({ stop_reason: z.unknown().optional() }).nullish(),
@@ -166,6 +174,7 @@ export async function parseMessagesMicrodollarUsageFromStream(
   let finish_reason: unknown = null;
   let providerMetadata: VercelProviderMetaData | null = null;
   let inference_provider: string | null = null;
+  let firstOutputObserved = false;
 
   const onEvent = (event: EventSourceMessage) => {
     if (event.data === '[DONE]') {
@@ -203,11 +212,17 @@ export async function parseMessagesMicrodollarUsageFromStream(
       }
     }
 
+    let generatedOutput = false;
     if (json.type === 'content_block_delta') {
       const delta = contentDeltaSchema.parse(json.delta);
+      if (!firstOutputObserved) {
+        generatedOutput = isGeneratedOutputDelta(delta);
+      }
       if (delta.type === 'text_delta' && delta.text) {
         responseContent += delta.text;
       }
+    } else if (!firstOutputObserved && json.type === 'content_block_start') {
+      generatedOutput = isGeneratedOutputContentBlock(json.content_block);
     }
 
     if (json.type === 'message_delta') {
@@ -224,7 +239,8 @@ export async function parseMessagesMicrodollarUsageFromStream(
         eventProviderMetadata.gateway?.routing?.finalProvider ?? inference_provider;
     }
 
-    return generatedOutputEventSchema.safeParse(payload).success;
+    if (generatedOutput) firstOutputObserved = true;
+    return generatedOutput;
   };
 
   const { wasAborted, malformedEventCount, timing } = await drainSseStream(

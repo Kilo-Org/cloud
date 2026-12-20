@@ -590,8 +590,8 @@ describe('bot runtime renewal', () => {
       target: `installation:${randomUUID()}`,
     });
     const now = 1_800_000_000;
-    const issue = vi.fn(async () => ({
-      outcome: 'issued' as const,
+    const issue = vi.fn<BotRuntime['store']['issue']>(async () => ({
+      outcome: 'issued',
       grant_id: link.grantId,
       subject: link.subject,
       organization_id: link.organizationId,
@@ -604,15 +604,15 @@ describe('bot runtime renewal', () => {
       tokens: claims.map(() => 'renewed-token'),
     }));
     const runtime: BotRuntime = {
-      config: { environment, endpoints: { issuer } } as UtsConfig,
+      config: { environment, endpoints: { issuer } } as unknown as UtsConfig,
       store: {
         register: vi.fn(),
         read: vi.fn(),
         issue,
         revoke: vi.fn(),
       },
-      validateLink: vi.fn(async () => 'valid'),
-      publish: vi.fn(async () => 'published'),
+      validateLink: vi.fn<BotRuntime['validateLink']>(async () => 'valid'),
+      publish: vi.fn<BotRuntime['publish']>(async () => 'published'),
       sign,
     };
 

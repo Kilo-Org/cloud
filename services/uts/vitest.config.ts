@@ -42,6 +42,12 @@ export default defineConfig({
   test: {
     include: ['test/runtime/**/*.test.ts', ...WORKERS_UNIT_TEST_FILES],
     exclude: [...NODE_RUNTIME_TEST_FILES],
+    // The pool shares one Vite server and module graph across test files. With the disk module
+    // cache enabled, a late worker's warm-module snapshot inlines every cached module into one
+    // WebSocket message, which can exceed workerd's frame limit in a shard and kill the worker.
+    // Keep the shared transform server from also contending with every file's Miniflare instance.
+    fsModuleCache: false,
+    maxWorkers: 4,
     testTimeout: 20_000,
     // Console calls write to the runtime's output instead of going to vitest as worker RPC calls.
     // A console call inside a Durable Object is sent on that object's behalf; when a test aborts

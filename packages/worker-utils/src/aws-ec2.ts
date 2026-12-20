@@ -6,6 +6,15 @@ import {
   awsRoleArnSchema,
   awsStackIdSchema,
 } from './aws-byoc';
+import { awsEc2ImageIdRegex } from './aws-patterns';
+
+export {
+  AWS_EC2_IMAGE_ID_PATTERN,
+  AWS_EC2_OPTIONAL_IMAGE_ID_PATTERN,
+  AWS_S3_BUCKET_NAME_PATTERN,
+  awsEc2ImageIdRegex,
+  awsS3BucketNameRegex,
+} from './aws-patterns';
 
 /** The launch template default, and the size every pinned configuration from before size tiers keeps. */
 export const AWS_EC2_INSTANCE_TYPE = 'm7i.large';
@@ -97,7 +106,7 @@ const resourceId = (prefix: string) =>
 export const awsEc2InstanceIdSchema = resourceId('i');
 export const awsEc2VolumeIdSchema = resourceId('vol');
 export const awsEc2SnapshotIdSchema = resourceId('snap');
-export const awsEc2ImageIdSchema = resourceId('ami');
+export const awsEc2ImageIdSchema = z.string().regex(awsEc2ImageIdRegex);
 export const awsEc2SubnetIdSchema = resourceId('subnet');
 export const awsEc2SecurityGroupIdSchema = resourceId('sg');
 export const awsEc2LaunchTemplateIdSchema = resourceId('lt');

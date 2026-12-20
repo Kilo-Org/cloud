@@ -4,6 +4,7 @@ import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
 import { routes as routesTable } from '../../src/control-plane/sandbox/sqlite-schema.js';
+import { readRoute } from '../../src/control-plane/sandbox/routes.js';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import { WorktreeDeletionIncompleteError } from '../../src/control-plane/sandbox/worktree-deletion.js';
 import { generateSandboxId, hashToSandboxId } from '../../src/sandbox-id.js';
@@ -271,6 +272,13 @@ describe('worktree deletion on the V2 Sandbox DO (B10)', () => {
     await expect(sandbox.status({ sessionId })).resolves.toMatchObject({
       view: { state: 'unknown' },
     });
+    await runInDurableObject(sandbox, async (_instance, state) => {
+      await expect(state.storage.get(`worktree_deletion/${worktree}`)).resolves.toMatchObject({
+        completed: true,
+        resourcesCleaned: true,
+        destroyed: true,
+      });
+    });
   });
 
   it('reports incomplete and retryable when the provider does not confirm the stop', async () => {
@@ -462,6 +470,13 @@ describe('worktree deletion on the V2 Sandbox DO (B10)', () => {
     await expect(sandbox.status({ sessionId: sessionA })).resolves.toMatchObject({
       view: { state: 'unknown' },
     });
+    await runInDurableObject(sandbox, async (_instance, state) => {
+      await expect(state.storage.get(`worktree_deletion/${worktreeA}`)).resolves.toMatchObject({
+        completed: true,
+        resourcesCleaned: true,
+        destroyed: false,
+      });
+    });
     // Worktree B really prepared on its own per-session directory: an isolated
     // sandbox id would place both worktrees at /workspace/app and fail B's grant
     // with a credential scope mismatch.
@@ -640,6 +655,54 @@ describe('worktree deletion on the V2 Sandbox DO (B10)', () => {
       view: { state: 'unknown' },
     });
     expect((await sandbox.getAllocationState()).kind).not.toBe('stopped');
+  });
+
+  it('refuses to prepare a finished worktree deletion after the route was removed', async () => {
+    const {
+      sandboxId,
+      sandbox,
+      provider,
+      worktreeId: worktree,
+      sessionId,
+      kiloSessionId: kilo,
+    } = await startConnectedSandbox();
+    const input = await runInDurableObject(sandbox, async (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      const route = await readRoute(db, sessionId);
+      if (!route?.credentialSource) throw new Error('missing route');
+      return {
+        spec: {
+          sessionId,
+          kiloSessionId: kilo,
+          directory: route.spec.directory,
+          attemptId: crypto.randomUUID(),
+        },
+        credentials: { ...route.credentialSource, scopeId: worktree },
+      };
+    });
+
+    const result = await sandbox.deleteWorktreeResources(
+      deletionInput({ sandboxId, worktreeId: worktree, sessionIds: [kilo] })
+    );
+    expect(result).toEqual({ deleted: true, sessionIds: [kilo] });
+    await runInDurableObject(sandbox, async (_instance, state) => {
+      await expect(state.storage.get(`worktree_deletion/${worktree}`)).resolves.toMatchObject({
+        completed: true,
+      });
+    });
+
+    const view = await sandbox.prepare(input);
+    expect(view).toEqual({
+      state: 'failed',
+      attemptId: expect.any(String),
+      reason: 'workspace_setup_failed',
+    });
+    expect(provider.launchEnvs).toHaveLength(1);
+    await runInDurableObject(sandbox, async (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      const rows = await db.select().from(routesTable).where(eq(routesTable.session_id, sessionId));
+      expect(rows).toEqual([]);
+    });
   });
 
   it('rejects a foreign sandbox location', async () => {

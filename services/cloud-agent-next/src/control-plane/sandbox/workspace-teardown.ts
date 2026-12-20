@@ -55,6 +55,7 @@ import {
   loadWorktreeDeletionJournal,
   persistWorktreeDeletionManifest,
   WorktreeDeletionIncompleteError,
+  worktreeDeletionCompleted,
   worktreeDeletionIsReplay,
   worktreeOwnedRoutes,
   type ControlPlaneWorktreeDeletionInput,
@@ -344,7 +345,7 @@ async function workspaceDeletionPending(
 ): Promise<boolean> {
   if (workspace?.desiredState !== 'deleted') return false;
   const journal = await loadWorktreeDeletionJournal(storage, workspace.workspaceId);
-  return journal?.resourcesCleaned !== true || !journal.destroyed;
+  return !worktreeDeletionCompleted(journal, { exclusive: true });
 }
 
 export function pruneDeletedWorkspaceStopRecords(

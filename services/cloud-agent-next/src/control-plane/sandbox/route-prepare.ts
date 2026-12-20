@@ -115,7 +115,7 @@ import { buildFrameEnv } from './frame-env.js';
 import { readRepositoryLaunch } from './repository-launch.js';
 import { failWorkspaceRestoreRoutes, type SnapshotStartOwners } from './snapshot-start.js';
 import { type SessionEnvironmentReference } from '../../environment-build/reference.js';
-import { loadWorktreeDeletionJournal } from './worktree-deletion.js';
+import { worktreeDeletionStarted } from './worktree-deletion.js';
 import { type SessionPeers } from './session-peers.js';
 import { runtimeHarnessField, type WrapperLink } from './wrapper-link.js';
 import { type FrameOwners } from './wrapper-frames.js';
@@ -672,11 +672,7 @@ export async function runPrepare(
   // Worktrees rule 13). Return the failed view without persisting a route row:
   // a stale failed row would make a later exclusive deletion look shared. Any
   // row from an earlier prepare is removed so no route survives the worktree.
-  const deletionJournal = await loadWorktreeDeletionJournal(
-    storage,
-    source.scopeId ?? spec.sessionId
-  );
-  if (deletionJournal !== undefined && !deletionJournal.completed) {
+  if (worktreeDeletionStarted(storage.kv, source.scopeId ?? spec.sessionId)) {
     owners.sessions.retire(spec.sessionId);
     await deleteRoute(db, storage.kv, spec.sessionId);
     return {

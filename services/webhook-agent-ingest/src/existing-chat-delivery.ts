@@ -118,7 +118,7 @@ export async function deliverExistingChatMessage(
   }
 
   const cacheResult = await cacheLookup;
-  if (!cacheResult.ok) throw cacheResult.error;
+  if (!cacheResult.ok) throw mapTokenAcquisitionError(cacheResult.error);
 
   let token: string;
   let tokenCached = false;

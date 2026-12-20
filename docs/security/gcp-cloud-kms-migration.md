@@ -1,8 +1,8 @@
-# GCP Cloud KMS envelope migration (`IMP-19`, Phase 1)
+# GCP Cloud KMS envelope migration (`IMP-19`)
 
-Status: expand + dual-read foundation. The RSA path still serves every read, and
-new KMS envelopes are readable by `decryptDualEnvelope`. No row is rewritten in
-this phase.
+Status: Phase 4 backfill and strict unwrap verification passed. Phase 5B removes
+production RSA read access for Web, Git Token Service, and Cloud Agent Next.
+KiloClaw RSA retirement is separate.
 
 Decision: `Q24` in `sts-uts-threat-model.md`. AWS KMS remains isolated for
 customer BYOK; this keyring is only for Kilo-owned Postgres envelopes.
@@ -57,6 +57,7 @@ customer BYOK; this keyring is only for Kilo-owned Postgres envelopes.
 | `services/git-token-service` (refresh writers, `GIT_TOKEN_SERVICE_REFRESH_WRITES=1`) | same | `scm-oauth` | `roles/cloudkms.cryptoKeyEncrypter` |
 | `services/cloud-agent-next` | Cloudflare Workers `federated_credentials` (`KMS_GCP`, `provider: "gcp"`) -> GCP WIF `cloudflare-workers/kilo-federated` -> `kilo-kms-cloud-agent-next@kilocode.iam.gserviceaccount.com` | `byoc-credentials`, `cloud-agent-env` | `roles/cloudkms.cryptoKeyDecrypter` |
 | `services/cloud-agent-next` (`/v1` writers) | same | `cloud-agent-env` only | `roles/cloudkms.cryptoKeyEncrypter` (`CLOUD_AGENT_NEXT_V1_WRITES=1`, the default); never on `byoc-credentials` or any other key |
+| `services/kiloclaw` | Cloudflare Workers `federated_credentials` (`KMS_GCP`, `provider: "gcp"`) | `kiloclaw-env` only | `roles/cloudkms.cryptoKeyDecrypter` |
 
 `apps/web` is encrypt-only on `scm-oauth`, `byoc-credentials`, `cloud-agent-env`,
 and `kiloclaw-env`: it holds no decrypter binding there, so a web compromise can
@@ -92,9 +93,9 @@ that changed in between is unwrapped again.
 
 ### Wave 1 readers (`IMP-19` Phase 2)
 
-Every Wave 1 reader routes on `classifyEnvelope` before it loads an RSA key. A
-`gcp-kms` row decrypts with the row's existing AAD and never falls back to RSA;
-`legacy-rsa` and `unknown` rows keep the unchanged RSA path.
+Phase 2 routed readers on `classifyEnvelope` before loading an RSA key. A
+`gcp-kms` row decrypts with the row's existing AAD and never falls back to RSA.
+Phase 2 still accepted RSA; Phase 5B drops that path in production.
 
 ### Wave 1 writers (`IMP-19` Phase 3)
 
@@ -136,7 +137,7 @@ The Slack Web API client still runs in `apps/web` and reads
 `cryptoKeyDecrypter` exception above. Revoke it (`WEB_SLACK_OAUTH_DECRYPT_EXCEPTION=0`)
 only after that client moves to a Worker.
 
-Both Workers authenticate with Cloudflare Workers native `federated_credentials`
+The Workers authenticate with Cloudflare Workers native `federated_credentials`
 and hold zero static service-account JSON keys. The production top-level
 `KMS_GCP` binding (`provider: "gcp"`, scope
 `https://www.googleapis.com/auth/cloudkms`) exchanges the Worker's Cloudflare
@@ -189,7 +190,6 @@ validated before any resource write, and all four principals must be distinct.
 | `GIT_TOKEN_SERVICE_SA_EMAIL` | `git-token-service` service account |
 | `CLOUD_AGENT_NEXT_SA_EMAIL` | `cloud-agent-next` service account |
 | `KILOCLAW_SA_EMAIL` | Optional, `kiloclaw` service account; default `kilo-kms-kiloclaw@$KILO_GCP_PROJECT.iam.gserviceaccount.com` (WIF subject `worker:9889c4fa567048e3801f182a4f0f8972`) |
-| `KILOCLAW_REWRAP_WRITES` | Optional, `1` grants the `kiloclaw-env` encrypter prerequisite once DO re-wrap writes are enabled (default `0` forbids it) |
 | `GIT_TOKEN_SERVICE_REFRESH_WRITES` | Optional, default `1` grants `git-token-service` the `scm-oauth` encrypter its refresh writers use; `0` forbids it |
 | `WEB_SLACK_OAUTH_DECRYPT_EXCEPTION` | Optional, default `1` grants `apps/web` the decrypter on `slack-oauth` only; `0` forbids it. Web decrypt stays denied on every other key either way |
 | `CLOUD_AGENT_NEXT_V1_WRITES` | Optional, default `1` grants and verifies the `cloud-agent-env` encrypter for `CLOUD_AGENT_NEXT_SA_EMAIL` (its `/v1` writers); `0` forbids it. The encrypter stays forbidden on `byoc-credentials` and every other key |
@@ -257,17 +257,57 @@ Never ship the KMS writer and the KMS reader in the same deploy. Deploy order:
    nested leaf (section 6). The legacy count must be zero, and the KMS audit log
    must show the expected decrypt principals.
 6. **Contract:** after the agreed quiet period with zero legacy rows and a
-   visible audit trail, remove the RSA private key from each migrated reader's
-   configuration, then delete the retired key material. Do **not** destroy
-   `AGENT_ENV_VARS_PRIVATE_KEY` after Wave 2. Three transports share it today:
-   `apps/web/src/lib/kiloclaw/encryption.ts` encrypts KiloClaw secrets and
-   `services/kiloclaw/src/gateway/env.ts` decrypts them; and
-   `apps/web/src/lib/byoc/aws-connection.ts` seals `put_secret` payloads with the
-   shared public key while `services/cloud-agent-next/src/byoc/aws-ec2-setup.ts`
-   decrypts them with the shared private key. Migrate both transports, or keep
-   their key binding, before removing `cloud-agent-next`'s access. Retire only
-   the migrated readers' access to the shared keypair. Removing keys before every
-   row and leaf is re-wrapped makes those rows unreadable permanently.
+   visible audit trail, remove each migrated reader's access to the RSA private
+   key. Do not destroy shared key material until every consumer has migrated.
+   Removing a key before every required read and write path has migrated can
+   strand data permanently.
+
+### Phase 4 completion and Phase 5B contraction
+
+The Phase 4 production backfill migrated every selected legacy envelope with no
+conflicts or errors. A separate strict production gate opened every stored KMS
+envelope in Slack, SCM, Cloud Agent, and KiloClaw, and found no legacy or unknown
+envelopes. The full IAM matrix then confirmed the temporary Cloud Agent Next
+encrypt grant on `byoc-credentials` and the temporary KiloClaw encrypt grant on
+`kiloclaw-env` were revoked.
+
+Phase 5B removes the backfill routes, operator workflow entry, and STS scopes.
+Production readers reject legacy RSA without looking up the retired keys in STS.
+Local, preview, and test RSA paths remain available outside the production KMS
+gate. STS no longer grants these RSA secrets to the migrated workloads:
+
+- `web`: `SLACK_CREDENTIAL_KEYSET_JSON` (Slack OAuth uses `slack-oauth`).
+- `git-token-service`: `BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY`,
+  `USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY`, and
+  `USER_GITHUB_APP_TOKEN_DECRYPT_PRIVATE_KEYS` (SCM credentials use `scm-oauth`).
+- `cloud-agent-next` (`byoc-credentials`): production BYOC readers fail closed on
+  legacy RSA when `KMS_GCP` is bound (Postgres is 100% Cloud KMS with zero Durable
+  Object snapshots).
+
+Two workloads retain `AGENT_ENV_VARS_PRIVATE_KEY` temporarily after Phase 5B, so
+the shared key is not destroyed yet:
+
+- `cloud-agent-next` (`cloud-agent-env` pre-cutover DO snapshots only):
+  pre-cutover `SessionDO` (`registration.credentials`), `WorkspaceDO` authority
+  records, and `SandboxDO` (`routes.credential_source`, `network_secret_grants`)
+  copied profile, MCP, and network secrets by value before Phase 3/4. All fresh
+  caller-supplied and Postgres-resolved configurations (tRPC session preflight,
+  `POST /v1/.../chats`, `POST /v1/.../workspaces` grant replacement, and
+  `EnvironmentBuild`, whose `BUILD_DEADLINE_MS` is 30 minutes and drained hours
+  after Phase 4) reject legacy RSA when `KMS_GCP` is bound. Only opted-in
+  persisted-snapshot readers — resumed pre-cutover `SandboxDO` routes/grants and
+  authority-checked child or worktree-sibling registrations inheriting an
+  already-persisted pre-cutover workspace snapshot — retain the fallback and log
+  `[cloud-agent-kms] legacy_rsa_decrypt_used` on hit. Because STS delivers the
+  full workload bundle, `AGENT_ENV_VARS_PRIVATE_KEY` stays in the
+  `cloud-agent-next` STS policy as an explicit temporary exception. Retirement
+  requires an explicit inventory + rewrap or an enforced expiry cutoff covering
+  dormant resumable sessions, worktree siblings, and inherited workspace
+  profiles, with `[cloud-agent-kms] legacy_rsa_decrypt_used` telemetry as
+  supporting evidence only (not a standalone retirement gate).
+- `kiloclaw`: retains `AGENT_ENV_VARS_PRIVATE_KEY` and `GET /api/admin/public-key`
+  until `google-setup` cuts over to the `apps/web` Cloud KMS endpoint and
+  `ghcr.io/kilo-org/google-setup:v2`.
 
 ### Audit-log gate
 
@@ -375,8 +415,8 @@ row. A write that seals nothing reads no status. A fresh provision has no
 instance until the worker creates one, so in production it refuses secrets and
 channels (`PRECONDITION_FAILED`); the caller saves them once the instance exists.
 
-`cloud-agent-next` reports AWS EC2 setup available when either `KMS_GCP` is
-bound or `AGENT_ENV_VARS_PRIVATE_KEY` is configured.
+`cloud-agent-next` reports AWS EC2 setup available with `KMS_GCP` bound in
+production or `AGENT_ENV_VARS_PRIVATE_KEY` configured outside production.
 
 Wave 2 rows are larger and more likely to be rewritten concurrently. Use a
 smaller batch and the same conditional update.
@@ -429,7 +469,7 @@ fails decryption). The gate must:
    are not envelopes and must not fail the gate.
 4. For MCP jsonb, walk `environment` and `headers` and inspect each value that
    is not a plain string.
-5. For every secret envelope leaf, run the real description (strict Zod shape,
+5. For every secret envelope leaf, run the real decryption (strict Zod shape,
    then decrypt with the row's AAD). Block retirement on any `legacy-rsa` leaf,
    any `unknown` leaf, and any shape that validates but cannot unwrap. An
    unrecognized shape is not "already migrated".

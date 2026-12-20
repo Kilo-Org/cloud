@@ -2,34 +2,10 @@ import { createPublicKey } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import type { SecretEncryption } from '@kilocode/cloud-agent-profile';
 import { GcpKmsError } from '@kilocode/encryption';
-import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { readLegacyBinding } from '@kilocode/secrets-client';
 import { createCloudAgentKmsSealer } from '../kms-envelope.js';
-import { readCloudAgentNextSecret } from '../secrets.js';
 import type { Env } from '../types.js';
 import { V1Failure } from './errors.js';
-
-/**
- * The public-key form the environment and profile writers accept: base64 of the SPKI PEM,
- * the same value the Web app's `AGENT_ENV_VARS_PUBLIC_KEY` carries. The Worker holds only the
- * private key, so it derives the public half of the same pair.
- */
-export async function agentPublicKeyBase64(
-  env: Env,
-  ctx?: SecretsExecutionContext
-): Promise<string> {
-  let privateKey: string;
-  try {
-    privateKey = await readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY', ctx);
-  } catch {
-    throw encryptionUnavailable();
-  }
-  try {
-    const publicKey = createPublicKey(privateKey).export({ type: 'spki', format: 'pem' });
-    return Buffer.from(publicKey).toString('base64');
-  } catch {
-    throw encryptionUnavailable();
-  }
-}
 
 function encryptionUnavailable(): V1Failure {
   return new V1Failure(503, 'encryption_unavailable', 'Agent secret encryption is unavailable', {
@@ -45,14 +21,19 @@ function encryptionUnavailable(): V1Failure {
  * the key is unavailable, and a write that must seal a value answers the key's retryable 503.
  */
 export async function agentSecretEncryptionForWrite(
-  env: Env,
-  ctx: SecretsExecutionContext | undefined,
+  env: Pick<Env, 'KMS_GCP' | 'AGENT_ENV_VARS_PRIVATE_KEY'>,
   needed: boolean
 ): Promise<SecretEncryption> {
   const sealer = createCloudAgentKmsSealer(env);
   if (sealer) return sealer;
   if (!needed) return '';
-  return agentPublicKeyBase64(env, ctx);
+  try {
+    const privateKey = await readLegacyBinding(env, 'AGENT_ENV_VARS_PRIVATE_KEY');
+    const publicKey = createPublicKey(privateKey).export({ type: 'spki', format: 'pem' });
+    return Buffer.from(publicKey).toString('base64');
+  } catch {
+    throw encryptionUnavailable();
+  }
 }
 
 /**

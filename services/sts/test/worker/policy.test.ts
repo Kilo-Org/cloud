@@ -182,7 +182,6 @@ const WEB_PRODUCTION_SECRETS = [
   'REDIS_URL',
   'SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL',
   'SLACK_CLIENT_SECRET',
-  'SLACK_CREDENTIAL_KEYSET_JSON',
   'SLACK_ENCRYPTION_KEY',
   'SLACK_SIGNING_SECRET',
   'SLACK_USER_FEEDBACK_WEBHOOK_URL',
@@ -265,7 +264,6 @@ const WEB_PRODUCTION_SCOPES = [
   'auto-routing-benchmark:routing-tables.read',
   'kilo-chat:messages.post-as-user',
   'kiloclaw:platform.web.call',
-  'kiloclaw:kms.backfill',
   'cloud-agent-next:session.prepare',
   'cloud-agent-next:session.cleanup',
   'cloud-agent-next:balance.bypass',
@@ -276,7 +274,6 @@ const WEB_PRODUCTION_SCOPES = [
   'cloud-agent-next:byoc-snapshot-build.start',
   'cloud-agent-next:byoc-snapshot-build.cleanup',
   'cloud-agent-next:byoc.aws-setup',
-  'cloud-agent-next:kms.backfill',
   'cloud-agent-next:streams.close',
   'cloud-agent-next:widget-approval-key.read',
   'uts:accounts.import',
@@ -306,7 +303,6 @@ const WEB_PRODUCTION_SCOPES = [
   'git-token-service:bitbucket.pull-request.read',
   'git-token-service:bitbucket.webhooks.ensure',
   'git-token-service:bitbucket.webhooks.delete',
-  'git-token-service:kms.backfill',
   'github-egress-rest:web',
   'github-egress-git:web',
   'sts:secret-crud',
@@ -2240,7 +2236,6 @@ describe('phase 2 C1 grants of the shipped policies', () => {
    */
   const SENDERS: Readonly<Record<string, readonly string[]>> = {
     'kiloclaw:platform.web.call': ['web'],
-    'kiloclaw:kms.backfill': ['web'],
     'web:compute-balance-alert.send': ['container-usage-meter'],
     'web:scim.sync': ['cloudflare-scim-sync'],
     'web:user-data-exports.ready': ['user-data-export'],
@@ -2291,7 +2286,6 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'cloud-agent-next:byoc-snapshot-build.start': ['web'],
     'cloud-agent-next:byoc-snapshot-build.cleanup': ['web'],
     'cloud-agent-next:byoc.aws-setup': ['web'],
-    'cloud-agent-next:kms.backfill': ['web'],
     'cloud-agent-next:streams.close': ['web'],
     'cloud-agent-next:widget-approval-key.read': ['web'],
     'code-review:review.dispatch': ['web'],
@@ -2347,7 +2341,6 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'git-token-service:bitbucket.pull-request.read': ['web'],
     'git-token-service:bitbucket.webhooks.ensure': ['web'],
     'git-token-service:bitbucket.webhooks.delete': ['web'],
-    'git-token-service:kms.backfill': ['web'],
     'sts:secret-crud': ['web'],
   };
   /** The Workers that send C1 tokens over a production-only worker binding. */

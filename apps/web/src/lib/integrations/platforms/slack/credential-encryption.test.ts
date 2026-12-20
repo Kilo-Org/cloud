@@ -52,6 +52,8 @@ describe('Slack credential encryption', () => {
     resetSlackCredentialKeysetCacheForTests();
     jest.replaceProperty(process, 'env', {
       ...process.env,
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'preview',
       SLACK_CREDENTIAL_KEYSET_JSON: testKeyset,
     });
   });
@@ -142,12 +144,14 @@ describe('Slack credential encryption', () => {
   });
 });
 
-describe('Slack credential dual-read', () => {
+describe('Slack credential runtime policy', () => {
   beforeEach(() => {
     resetSlackCredentialKeysetCacheForTests();
     // An unusable keyset: any read that reaches the RSA path fails with a keyset error.
     jest.replaceProperty(process, 'env', {
       ...process.env,
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'preview',
       SLACK_CREDENTIAL_KEYSET_JSON: 'not-a-keyset',
     });
   });
@@ -245,7 +249,36 @@ describe('Slack credential dual-read', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it('writes a KMS envelope that the dual reader opens with no RSA keyset', async () => {
+  it('rejects a legacy RSA envelope in production without reading the keyset', async () => {
+    const ciphertext = await encryptSlackCredentialSecret(BOT_TOKEN, identity, 'access', {
+      activeKey: { keyId: TEST_KEY_ID, publicKeyPem: testKeyPair.publicKey },
+    });
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    const readKeyset = jest.fn(() => testKeyset);
+    Object.defineProperty(process.env, 'SLACK_CREDENTIAL_KEYSET_JSON', { get: readKeyset });
+
+    await expect(decryptSlackCredentialSecret(ciphertext, identity, 'access')).rejects.toThrow(
+      SlackCredentialDecryptionError
+    );
+    expect(readKeyset).not.toHaveBeenCalled();
+  });
+
+  it('allows an offline operator script with an explicit legacy keyset to verify a legacy RSA row', async () => {
+    const ciphertext = await encryptSlackCredentialSecret(BOT_TOKEN, identity, 'access', {
+      activeKey: { keyId: TEST_KEY_ID, publicKeyPem: testKeyPair.publicKey },
+    });
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+
+    await expect(
+      decryptSlackCredentialSecret(ciphertext, identity, 'access', {
+        active: { keyId: TEST_KEY_ID, privateKeyPem: testKeyPair.privateKey },
+      })
+    ).resolves.toBe(BOT_TOKEN);
+  });
+
+  it('writes a KMS envelope that the reader opens with no RSA keyset', async () => {
     const kms = fakeGcpKms();
     const ciphertext = await encryptSlackCredentialSecret(BOT_TOKEN, identity, 'refresh', {
       kmsEncrypter: createWebKmsEncrypter('slack-oauth', kms.options),

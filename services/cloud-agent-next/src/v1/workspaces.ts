@@ -54,7 +54,6 @@ import {
   samePinnedEnvironment,
 } from './sandbox-layers.js';
 import { V1Failure, conflict, forbidden, invalid, notFound, unavailable } from './errors.js';
-import { readCloudAgentNextSecret } from '../secrets.js';
 import { sessionIngest } from '../session-ingest-auth.js';
 import { ScmCapabilityIssueError } from '../scm-broker/failure.js';
 import { cloudAgentEnvelopeKeys, openStoredSecrets } from '../kms-envelope.js';
@@ -687,12 +686,7 @@ function sandboxLayerDeps(env: Env, auth: V1Auth): SandboxLayerDeps {
     resolveDefaultBranch: (repository, credential) =>
       repositoryDefaultBranch(repository, credential),
     decryptSecrets: encrypted =>
-      openStoredSecrets(
-        encrypted,
-        cloudAgentEnvelopeKeys(env, 'cloud-agent-env', () =>
-          readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY').catch(() => undefined)
-        )
-      ),
+      openStoredSecrets(encrypted, cloudAgentEnvelopeKeys(env, 'cloud-agent-env')),
   };
 }
 

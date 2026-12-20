@@ -416,7 +416,6 @@ describe('STS scope registry', () => {
           'git-token-service:bitbucket.pull-request.read',
           'git-token-service:bitbucket.webhooks.ensure',
           'git-token-service:bitbucket.webhooks.delete',
-          'git-token-service:kms.backfill',
           'git-token-service:rpc.tokens.read',
           'git-token-service:rpc.cloud-agent',
         ],
@@ -478,7 +477,6 @@ describe('STS scope registry', () => {
           'cloud-agent-next:byoc-snapshot-build.start',
           'cloud-agent-next:byoc-snapshot-build.cleanup',
           'cloud-agent-next:byoc.aws-setup',
-          'cloud-agent-next:kms.backfill',
           'cloud-agent-next:streams.close',
           'cloud-agent-next:widget-approval-key.read',
           'cloud-agent-next:org-pending-interactions.forward',
@@ -501,7 +499,6 @@ describe('STS scope registry', () => {
       kiloclaw: {
         scopes: [
           'kiloclaw:platform.web.call',
-          'kiloclaw:kms.backfill',
           'kiloclaw:platform.status.read',
           'kiloclaw:platform.gateway-token.read',
           'kiloclaw:platform.gmail-history.write',

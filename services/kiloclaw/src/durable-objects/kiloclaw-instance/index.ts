@@ -138,7 +138,6 @@ import {
   syncTrackedImageTagToPostgresHelper,
 } from './postgres';
 import { runScheduledActionApply } from './scheduled-action-apply';
-import { runKmsBackfill, type KmsBackfillInput, type KmsBackfillResult } from './kms-backfill';
 import { legacyDoKeysForIdentity } from '../../lib/instance-routing';
 import {
   beginUnexpectedStopRecovery,
@@ -1779,19 +1778,6 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
     await this.syncGoogleWorkspaceConfig('legacy_google_disconnected');
 
     return { googleConnected: false };
-  }
-
-  /**
-   * IMP-19 Phase 4 operator backfill and verification of every stored secret envelope
-   * (`POST /api/platform/operator/kms-backfill`). Returns non-negative counts only; never a
-   * secret, a secret name, or an envelope.
-   */
-  async backfillOrVerifyKmsSecrets(input: KmsBackfillInput): Promise<KmsBackfillResult> {
-    await this.loadState();
-    return runKmsBackfill(
-      { env: this.env, state: this.s, persist: patch => this.persist(patch) },
-      input
-    );
   }
 
   async updateGoogleOAuthConnection(connection: {

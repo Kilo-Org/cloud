@@ -98,7 +98,6 @@ import {
   bootstrapProvisionedSubscriptionWithFallback,
   resolveProvisionEntitlementWithFallback,
 } from './provision-bootstrap';
-import { kmsBackfillHandler } from './platform-kms-backfill';
 
 const GmailHistoryIdSchema = z.object({
   userId: z.string().min(1),
@@ -5548,8 +5547,5 @@ platform.post('/scheduled-action/run-notice-sweep', async c => {
     return jsonError(message, status);
   }
 });
-
-// IMP-19 Phase 4 operator KMS backfill and verification; STS scope `kiloclaw:kms.backfill` only.
-platform.post('/operator/kms-backfill', kmsBackfillHandler);
 
 export { platform };

@@ -6,7 +6,6 @@ import { NETWORK_SECRET_LIMITS } from '@kilocode/worker-utils/network-secrets';
 import { builderCredentialScope } from '../network-secrets/builder-scope.js';
 import { mintNetworkSecretGrants } from '../network-secrets/grants.js';
 import { createControlPlaneCredential } from '../sandbox-control/managed-credential.js';
-import type * as SecretsModule from '../secrets.js';
 import type { Env } from '../types.js';
 import { EnvironmentBuildCoordinator, type CoordinatorDeps } from './coordinator.js';
 import {
@@ -15,13 +14,8 @@ import {
 } from './network-secrets.js';
 import type { BuildRow, BuildStore } from './store.js';
 
-const readSecret = vi.hoisted(() => vi.fn());
+const readSecret = vi.fn<() => string | undefined>();
 const decryptSpy = vi.hoisted(() => vi.fn());
-
-vi.mock('../secrets.js', async importOriginal => ({
-  ...(await importOriginal<typeof SecretsModule>()),
-  readCloudAgentNextSecret: readSecret,
-}));
 
 vi.mock('@kilocode/encryption', async importOriginal => {
   const actual = await importOriginal<typeof EncryptionModule>();
@@ -95,6 +89,9 @@ function makeEnv(overrides: Record<string, unknown> = {}): Env {
     KILOCODE_BACKEND_BASE_URL: 'https://backend.example.com',
     KILO_OPENROUTER_BASE: 'https://provider.example.com',
     KILO_SESSION_INGEST_URL: 'https://ingest.example.com',
+    get AGENT_ENV_VARS_PRIVATE_KEY() {
+      return readSecret();
+    },
     ...overrides,
   } as unknown as Env;
 }
@@ -151,7 +148,7 @@ function run(input: {
 
 beforeEach(() => {
   readSecret.mockReset();
-  readSecret.mockResolvedValue(privateKeyPem);
+  readSecret.mockReturnValue(privateKeyPem);
   decryptSpy.mockReset();
 });
 
@@ -215,7 +212,7 @@ describe('resolveBuilderNetworkSecret', () => {
   });
 
   it('throws for a missing key only when a matched envelope needs decryption', async () => {
-    readSecret.mockResolvedValue(undefined);
+    readSecret.mockReturnValue(undefined);
     const grants = makeGrants();
     const { store } = makeStore(makeBuild(JSON.stringify(grants)));
     const alias = grantFor(grants, 'SERVICE_TOKEN').alias;
@@ -292,24 +289,17 @@ describe('resolveBuilderNetworkSecret', () => {
     }
   });
 
-  it('rechecks live state after awaiting the private key on a cache miss', async () => {
+  it('rechecks live state after reading the private key on a cache miss', async () => {
     const grants = makeGrants();
     const { store, state } = makeStore(makeBuild(JSON.stringify(grants)));
     const alias = grantFor(grants, 'SERVICE_TOKEN').alias;
-    let releaseKey: ((value: string) => void) | undefined;
-    readSecret.mockImplementationOnce(
-      () =>
-        new Promise<string>(resolve => {
-          releaseKey = resolve;
-        })
-    );
+    readSecret.mockImplementationOnce(() => {
+      state.build = { ...state.build, state: 'stopping' } as BuildRow;
+      return privateKeyPem;
+    });
 
-    const pending = run({ store, credential: alias });
+    await expect(run({ store, credential: alias })).resolves.toBeNull();
     expect(store.activeBuild).toHaveBeenCalled();
-    state.build = { ...state.build, state: 'stopping' } as BuildRow;
-    if (releaseKey !== undefined) releaseKey(privateKeyPem);
-
-    await expect(pending).resolves.toBeNull();
     expect(readSecret).toHaveBeenCalledTimes(1);
     expect(decryptSpy).not.toHaveBeenCalled();
   });

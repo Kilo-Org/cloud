@@ -2398,7 +2398,6 @@ describe('server /internal/* credential mode', () => {
         'cloud-agent-next:code-review-billing.read',
         'cloud-agent-next:container-billing.read',
         'cloud-agent-next:byoc.aws-setup',
-        'cloud-agent-next:kms.backfill',
         'cloud-agent-next:streams.close',
         'cloud-agent-next:widget-approval-key.read',
         'cloud-agent-next:session.prepare',

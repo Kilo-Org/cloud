@@ -2787,10 +2787,7 @@
       "GITHUB_APP_PRIVATE_KEY",
       "GITHUB_LITE_APP_PRIVATE_KEY",
       "GITHUB_APP_CLIENT_SECRET",
-      "GITLAB_CLIENT_SECRET",
-      "BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY",
-      "USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY",
-      "USER_GITHUB_APP_TOKEN_DECRYPT_PRIVATE_KEYS"
+      "GITLAB_CLIENT_SECRET"
     ],
     "scopes": [
       "github-egress-rest:git-token-service",
@@ -3624,7 +3621,6 @@
           "auto-routing-benchmark:routing-tables.read",
           "kilo-chat:messages.post-as-user",
           "kiloclaw:platform.web.call",
-          "kiloclaw:kms.backfill",
           "cloud-agent-next:session.prepare",
           "cloud-agent-next:session.cleanup",
           "cloud-agent-next:balance.bypass",
@@ -3635,7 +3631,6 @@
           "cloud-agent-next:byoc-snapshot-build.start",
           "cloud-agent-next:byoc-snapshot-build.cleanup",
           "cloud-agent-next:byoc.aws-setup",
-          "cloud-agent-next:kms.backfill",
           "cloud-agent-next:streams.close",
           "cloud-agent-next:widget-approval-key.read",
           "uts:accounts.import",
@@ -3665,7 +3660,6 @@
           "git-token-service:bitbucket.pull-request.read",
           "git-token-service:bitbucket.webhooks.ensure",
           "git-token-service:bitbucket.webhooks.delete",
-          "git-token-service:kms.backfill",
           "github-egress-rest:web",
           "github-egress-git:web",
           "sts:secret-crud",
@@ -3774,7 +3768,6 @@
           "REDIS_URL",
           "SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL",
           "SLACK_CLIENT_SECRET",
-          "SLACK_CREDENTIAL_KEYSET_JSON",
           "SLACK_ENCRYPTION_KEY",
           "SLACK_SIGNING_SECRET",
           "SLACK_USER_FEEDBACK_WEBHOOK_URL",

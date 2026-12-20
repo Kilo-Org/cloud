@@ -2,7 +2,12 @@
  * Shared test utilities for mocking environment
  */
 import { vi } from 'vitest';
-import type { GcpFederatedBinding } from '@kilocode/encryption';
+import {
+  createGcpKmsEncrypter,
+  parseGcpKmsEnvelope,
+  type GcpFederatedBinding,
+} from '@kilocode/encryption';
+import { KILOCLAW_KMS_KEY_NAME } from './kms-envelope';
 import type { KiloClawEnv } from './types';
 
 function crc32c(bytes: Uint8Array): string {
@@ -63,6 +68,18 @@ export function fakeKmsBinding() {
     },
   };
   return { binding, urls };
+}
+
+export async function sealKiloClawTestEnvelope(
+  binding: GcpFederatedBinding,
+  value: string,
+  aad: string
+) {
+  const encrypter = createGcpKmsEncrypter({
+    keyName: KILOCLAW_KMS_KEY_NAME,
+    federatedBinding: binding,
+  });
+  return parseGcpKmsEnvelope(await encrypter.encrypt(value, aad));
 }
 
 /**

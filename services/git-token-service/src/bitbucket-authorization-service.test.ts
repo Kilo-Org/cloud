@@ -188,10 +188,8 @@ function service() {
     STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     HYPERDRIVE: { connectionString: 'postgres://test' },
     BITBUCKET_CLIENT_ID: 'client-id',
-    STS: testSts({
-      BITBUCKET_CLIENT_SECRET: 'client-secret',
-      BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(privateKeyPem).toString('base64'),
-    }),
+    STS: testSts({ BITBUCKET_CLIENT_SECRET: 'client-secret' }),
+    BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(privateKeyPem).toString('base64'),
     BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID: 'active',
     BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY: Buffer.from(publicKeyPem).toString('base64'),
   } as unknown as CloudflareEnv);
@@ -637,7 +635,7 @@ describe('BitbucketAuthorizationService', () => {
   });
 });
 
-describe('BitbucketAuthorizationService dual-read', () => {
+describe('BitbucketAuthorizationService KMS credentials', () => {
   beforeEach(() => {
     database.rows = undefined;
     database.updates = [];
@@ -774,7 +772,7 @@ describe('BitbucketAuthorizationService dual-read', () => {
     return fetchMock;
   }
 
-  it('seals a refreshed credential under scm-oauth that the dual reader opens with no RSA key', async () => {
+  it('seals a refreshed credential under scm-oauth that the KMS reader opens with no RSA key', async () => {
     const kms = fakeKmsBinding();
     database.row = await kmsRow(kms, { expiresInMs: -1 });
     stubBitbucketRefresh();
@@ -814,19 +812,14 @@ describe('BitbucketAuthorizationService dual-read', () => {
     'never claims the lease or calls Bitbucket when the Cloud KMS pre-wrap fails with %s',
     async status => {
       const kms = fakeKmsBinding();
-      // An RSA row opens without Cloud KMS, so only the pre-wrap of the new generation fails.
-      database.row = activeRow(-1);
-      kms.failWith(status);
+      database.row = await kmsRow(kms, { expiresInMs: -1 });
+      kms.failWith(status, 'encrypt');
       const providerFetch = stubBitbucketRefresh();
 
       await expect(
         kmsService({
           KMS_GCP: kms.binding,
-          STS: testSts({
-            BITBUCKET_CLIENT_SECRET: 'client-secret',
-            BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY:
-              Buffer.from(privateKeyPem).toString('base64'),
-          }),
+          STS: testSts({ BITBUCKET_CLIENT_SECRET: 'client-secret' }),
         }).getAuthorization({ userId: 'user-1' }, BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS)
       ).resolves.toEqual({ status: 'temporarily_unavailable' });
       expect(providerFetch).not.toHaveBeenCalled();
@@ -854,19 +847,26 @@ describe('BitbucketAuthorizationService dual-read', () => {
     });
   });
 
-  it('still opens a legacy RSA row with the KMS binding present', async () => {
+  it.each<[string, number]>([
+    ['access', 2 * 60 * 60 * 1000],
+    ['refresh', -1],
+  ])('rejects a legacy RSA %s token with Cloud KMS bound', async (_kind, expiresInMs) => {
     const kms = fakeKmsBinding();
-    database.row = activeRow();
+    const { sts, reads } = forbiddenSts();
+    const providerFetch = vi.fn();
+    vi.stubGlobal('fetch', providerFetch);
+    database.row = activeRow(expiresInMs);
 
     await expect(
       kmsService({
         KMS_GCP: kms.binding,
-        STS: testSts({
-          BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY:
-            Buffer.from(privateKeyPem).toString('base64'),
-        }),
+        STS: sts,
+        BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY:
+          Buffer.from(privateKeyPem).toString('base64'),
       }).getAuthorization({ userId: 'user-1' })
-    ).resolves.toMatchObject({ status: 'available', token: 'access-token' });
-    expect(kms.calls).toEqual([]);
+    ).resolves.toEqual({ status: 'reconnect_required' });
+    expect(providerFetch).not.toHaveBeenCalled();
+    expect(reads).toEqual([]);
+    expect(database.updates).toEqual([]);
   });
 });

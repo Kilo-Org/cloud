@@ -93,7 +93,7 @@ function kmsLifecycle(env: Record<string, unknown>): TestLifecycle {
 const reason = (value: CredentialSelectionError['reason']) =>
   expect.objectContaining({ name: 'CredentialSelectionError', reason: value });
 
-describe('GitHub App credential dual-read', () => {
+describe('GitHub App credential reads', () => {
   it('opens access, refresh, and signing-key KMS rows without loading an RSA key', async () => {
     const kms = fakeKmsBinding();
     const { sts, reads } = forbiddenSts();
@@ -168,31 +168,36 @@ describe('GitHub App credential dual-read', () => {
     }
   );
 
-  it('still opens a legacy RSA row with the KMS binding present', async () => {
+  it('rejects legacy RSA access, refresh, and signing envelopes with Cloud KMS bound', async () => {
     const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
     const { publicKey, privateKey } = generateKeyPairSync('rsa', {
       modulusLength: 2048,
       publicKeyEncoding: { type: 'spki', format: 'pem' },
       privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
     });
-    const row = authorizationRow({
-      access: encryptKeyedEnvelope(
-        'ghu_legacy',
-        'github-user-token-rsa-aes-256-gcm',
-        { keyId: 'active', publicKeyPem: publicKey },
-        credentialAad('access')
-      ),
+    const readKey = vi.fn(async () => Buffer.from(privateKey).toString('base64'));
+    const service = kmsLifecycle({
+      KMS_GCP: kms.binding,
+      STS: sts,
+      USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID: 'active',
+      USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: { get: readKey },
+      USER_GITHUB_APP_TOKEN_DECRYPT_PRIVATE_KEYS: { get: readKey },
     });
 
-    await expect(
-      kmsLifecycle({
-        KMS_GCP: kms.binding,
-        USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID: 'active',
-        STS: testSts({
-          USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(privateKey).toString('base64'),
-        }),
-      }).decrypt(row, 'access')
-    ).resolves.toBe('ghu_legacy');
+    for (const kind of ['access', 'refresh', 'signing_key'] as const) {
+      const ciphertext = encryptKeyedEnvelope(
+        'legacy-secret',
+        'github-user-token-rsa-aes-256-gcm',
+        { keyId: 'active', publicKeyPem: publicKey },
+        credentialAad(kind)
+      );
+      await expect(service.decrypt(authorizationRow({ [kind]: ciphertext }), kind)).rejects.toEqual(
+        reason('credential_unreadable')
+      );
+    }
+    expect(readKey).not.toHaveBeenCalled();
+    expect(reads).toEqual([]);
     expect(kms.calls).toEqual([]);
   });
 });
@@ -208,7 +213,7 @@ describe('GitHub App credential KMS writer', () => {
     USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY: Buffer.from(rsaKeys.publicKey).toString('base64'),
   };
 
-  it('seals a refreshed credential that the dual reader opens with no RSA key', async () => {
+  it('seals a refreshed credential that the KMS reader opens with no RSA key', async () => {
     const kms = fakeKmsBinding();
     const { sts, reads } = forbiddenSts();
     const service = kmsLifecycle({ KMS_GCP: kms.binding, STS: sts });
@@ -248,11 +253,7 @@ describe('GitHub App credential KMS writer', () => {
   it('keeps the RSA writer where the KMS binding is absent', async () => {
     const service = kmsLifecycle({
       ...rsaWriterEnv,
-      STS: testSts({
-        USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(rsaKeys.privateKey).toString(
-          'base64'
-        ),
-      }),
+      USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(rsaKeys.privateKey).toString('base64'),
     });
 
     const access = await service.encrypt('ghu_legacy_write', authorizationRow({}), 'access');

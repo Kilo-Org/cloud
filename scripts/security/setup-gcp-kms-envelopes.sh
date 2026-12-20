@@ -15,13 +15,8 @@ set +a
 #
 # Optional:
 #   KILOCLAW_SA_EMAIL (default kilo-kms-kiloclaw@$KILO_GCP_PROJECT.iam.gserviceaccount.com)
-#   KILOCLAW_REWRAP_WRITES=1 grants the kiloclaw-env encrypter prerequisite
-#     once KiloClaw DO re-wrap writes are enabled (default 0 forbids it)
 #   CLOUD_AGENT_NEXT_V1_WRITES=1 (default) grants cloud-agent-next the cloud-agent-env
 #     encrypter its /v1 profile and environment writers seal with; 0 forbids it.
-#   BYOC_BACKFILL_WRITES=1 temporarily grants cloud-agent-next the byoc-credentials
-#     encrypter ONLY during Phase 4 backfill of legacy byoc_connections rows
-#     (default 0 forbids it; revoke immediately after backfill and re-verify).
 #   KILO_KMS_LOCATION (default europe-west3)
 #   KILO_KMS_KEYRING (default kilo-envelopes)
 #   MODE=provision (default) or verify-only (no key/binding writes)
@@ -63,9 +58,7 @@ CLOUD_AGENT_NEXT_SA_EMAIL="${CLOUD_AGENT_NEXT_SA_EMAIL:-}"
 KILOCLAW_SA_EMAIL="${KILOCLAW_SA_EMAIL:-kilo-kms-kiloclaw@${PROJECT}.iam.gserviceaccount.com}"
 GIT_TOKEN_SERVICE_REFRESH_WRITES="${GIT_TOKEN_SERVICE_REFRESH_WRITES:-1}"
 WEB_SLACK_OAUTH_DECRYPT_EXCEPTION="${WEB_SLACK_OAUTH_DECRYPT_EXCEPTION:-1}"
-KILOCLAW_REWRAP_WRITES="${KILOCLAW_REWRAP_WRITES:-0}"
 CLOUD_AGENT_NEXT_V1_WRITES="${CLOUD_AGENT_NEXT_V1_WRITES:-1}"
-BYOC_BACKFILL_WRITES="${BYOC_BACKFILL_WRITES:-0}"
 VERIFY_EFFECTIVE_IAM="${VERIFY_EFFECTIVE_IAM:-1}"
 MODE="${MODE:-provision}"
 IAM_PROPAGATION_TIMEOUT_SECONDS="${IAM_PROPAGATION_TIMEOUT_SECONDS:-60}"
@@ -136,19 +129,9 @@ case "$WEB_SLACK_OAUTH_DECRYPT_EXCEPTION" in
   *) fail "WEB_SLACK_OAUTH_DECRYPT_EXCEPTION must be 0 or 1" ;;
 esac
 
-case "$KILOCLAW_REWRAP_WRITES" in
-  0 | 1) ;;
-  *) fail "KILOCLAW_REWRAP_WRITES must be 0 or 1" ;;
-esac
-
 case "$CLOUD_AGENT_NEXT_V1_WRITES" in
   0 | 1) ;;
   *) fail "CLOUD_AGENT_NEXT_V1_WRITES must be 0 or 1" ;;
-esac
-
-case "$BYOC_BACKFILL_WRITES" in
-  0 | 1) ;;
-  *) fail "BYOC_BACKFILL_WRITES must be 0 or 1" ;;
 esac
 
 case "$VERIFY_EFFECTIVE_IAM" in
@@ -195,17 +178,11 @@ print_plan() {
   fi
   echo "gcloud kms keys add-iam-policy-binding scm-oauth --project=$PROJECT --location=$LOCATION --keyring=$KEYRING --member=serviceAccount:$GIT_TOKEN_SERVICE_SA_EMAIL --role=roles/cloudkms.cryptoKeyDecrypter --quiet"
   echo "gcloud kms keys add-iam-policy-binding byoc-credentials --project=$PROJECT --location=$LOCATION --keyring=$KEYRING --member=serviceAccount:$CLOUD_AGENT_NEXT_SA_EMAIL --role=roles/cloudkms.cryptoKeyDecrypter --quiet"
-  if [ "$BYOC_BACKFILL_WRITES" = "1" ]; then
-    echo "gcloud kms keys add-iam-policy-binding byoc-credentials --project=$PROJECT --location=$LOCATION --keyring=$KEYRING --member=serviceAccount:$CLOUD_AGENT_NEXT_SA_EMAIL --role=roles/cloudkms.cryptoKeyEncrypter --quiet"
-  fi
   echo "gcloud kms keys add-iam-policy-binding cloud-agent-env --project=$PROJECT --location=$LOCATION --keyring=$KEYRING --member=serviceAccount:$CLOUD_AGENT_NEXT_SA_EMAIL --role=roles/cloudkms.cryptoKeyDecrypter --quiet"
   if [ "$CLOUD_AGENT_NEXT_V1_WRITES" = "1" ]; then
     echo "gcloud kms keys add-iam-policy-binding cloud-agent-env --project=$PROJECT --location=$LOCATION --keyring=$KEYRING --member=serviceAccount:$CLOUD_AGENT_NEXT_SA_EMAIL --role=roles/cloudkms.cryptoKeyEncrypter --quiet"
   fi
   echo "gcloud kms keys add-iam-policy-binding kiloclaw-env --project=$PROJECT --location=$LOCATION --keyring=$KEYRING --member=serviceAccount:$KILOCLAW_SA_EMAIL --role=roles/cloudkms.cryptoKeyDecrypter --quiet"
-  if [ "$KILOCLAW_REWRAP_WRITES" = "1" ]; then
-    echo "gcloud kms keys add-iam-policy-binding kiloclaw-env --project=$PROJECT --location=$LOCATION --keyring=$KEYRING --member=serviceAccount:$KILOCLAW_SA_EMAIL --role=roles/cloudkms.cryptoKeyEncrypter --quiet"
-  fi
   if [ "$GIT_TOKEN_SERVICE_REFRESH_WRITES" = "1" ]; then
     echo "gcloud kms keys add-iam-policy-binding scm-oauth --project=$PROJECT --location=$LOCATION --keyring=$KEYRING --member=serviceAccount:$GIT_TOKEN_SERVICE_SA_EMAIL --role=roles/cloudkms.cryptoKeyEncrypter --quiet"
   fi
@@ -531,11 +508,7 @@ check_direct_bindings() {
         ;;
       byoc-credentials)
         require_binding "$policy" "$key" roles/cloudkms.cryptoKeyDecrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
-        if [ "$BYOC_BACKFILL_WRITES" = "1" ]; then
-          require_binding "$policy" "$key" roles/cloudkms.cryptoKeyEncrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
-        else
-          forbid_binding "$policy" "$key" roles/cloudkms.cryptoKeyEncrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
-        fi
+        forbid_binding "$policy" "$key" roles/cloudkms.cryptoKeyEncrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
         ;;
       cloud-agent-env)
         require_binding "$policy" "$key" roles/cloudkms.cryptoKeyDecrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
@@ -547,11 +520,7 @@ check_direct_bindings() {
         ;;
       kiloclaw-env)
         require_binding "$policy" "$key" roles/cloudkms.cryptoKeyDecrypter "$KILOCLAW_SA_EMAIL"
-        if [ "$KILOCLAW_REWRAP_WRITES" = "1" ]; then
-          require_binding "$policy" "$key" roles/cloudkms.cryptoKeyEncrypter "$KILOCLAW_SA_EMAIL"
-        else
-          forbid_binding "$policy" "$key" roles/cloudkms.cryptoKeyEncrypter "$KILOCLAW_SA_EMAIL"
-        fi
+        forbid_binding "$policy" "$key" roles/cloudkms.cryptoKeyEncrypter "$KILOCLAW_SA_EMAIL"
         ;;
     esac
   done
@@ -575,11 +544,7 @@ check_effective_matrix() {
   for key in byoc-credentials cloud-agent-env; do
     assert_effective_permission "$key" "$CLOUD_AGENT_NEXT_SA_EMAIL" "$DECRYPT_PERMISSION" allowed
   done
-  if [ "$BYOC_BACKFILL_WRITES" = "1" ]; then
-    assert_effective_permission byoc-credentials "$CLOUD_AGENT_NEXT_SA_EMAIL" "$ENCRYPT_PERMISSION" allowed
-  else
-    assert_effective_permission byoc-credentials "$CLOUD_AGENT_NEXT_SA_EMAIL" "$ENCRYPT_PERMISSION" denied
-  fi
+  assert_effective_permission byoc-credentials "$CLOUD_AGENT_NEXT_SA_EMAIL" "$ENCRYPT_PERMISSION" denied
   if [ "$CLOUD_AGENT_NEXT_V1_WRITES" = "1" ]; then
     assert_effective_permission cloud-agent-env "$CLOUD_AGENT_NEXT_SA_EMAIL" "$ENCRYPT_PERMISSION" allowed
   else
@@ -600,11 +565,7 @@ check_effective_matrix() {
     assert_effective_permission "$key" "$KILOCLAW_SA_EMAIL" "$DECRYPT_PERMISSION" denied
   done
   assert_effective_permission kiloclaw-env "$KILOCLAW_SA_EMAIL" "$DECRYPT_PERMISSION" allowed
-  if [ "$KILOCLAW_REWRAP_WRITES" = "1" ]; then
-    assert_effective_permission kiloclaw-env "$KILOCLAW_SA_EMAIL" "$ENCRYPT_PERMISSION" allowed
-  else
-    assert_effective_permission kiloclaw-env "$KILOCLAW_SA_EMAIL" "$ENCRYPT_PERMISSION" denied
-  fi
+  assert_effective_permission kiloclaw-env "$KILOCLAW_SA_EMAIL" "$ENCRYPT_PERMISSION" denied
 }
 
 print_effective_iam_guidance() {
@@ -618,12 +579,12 @@ inherited roles. Verify the full 4x5x2 matrix by impersonation before rollout:
     $ENCRYPT_PERMISSION $([ "$GIT_TOKEN_SERVICE_REFRESH_WRITES" = "1" ] && echo allowed || echo denied)
   GIT TOKEN SERVICE (other keys): both denied
   CLOUD AGENT NEXT (byoc-credentials): $DECRYPT_PERMISSION allowed,
-    $ENCRYPT_PERMISSION $([ "$BYOC_BACKFILL_WRITES" = "1" ] && echo allowed || echo denied)
+    $ENCRYPT_PERMISSION denied
   CLOUD AGENT NEXT (cloud-agent-env): $DECRYPT_PERMISSION allowed,
     $ENCRYPT_PERMISSION $([ "$CLOUD_AGENT_NEXT_V1_WRITES" = "1" ] && echo allowed || echo denied)
   CLOUD AGENT NEXT (SCM keys, kiloclaw-env): both denied
   KILOCLAW (kiloclaw-env): $DECRYPT_PERMISSION allowed,
-    $ENCRYPT_PERMISSION $([ "$KILOCLAW_REWRAP_WRITES" = "1" ] && echo allowed || echo denied)
+    $ENCRYPT_PERMISSION denied
   KILOCLAW (other keys): both denied
 Run MODE=verify-only with VERIFY_EFFECTIVE_IAM=1 once the operator can impersonate.
 EOF
@@ -657,19 +618,12 @@ if [ "$MODE" = "provision" ]; then
   fi
   bind_key scm-oauth roles/cloudkms.cryptoKeyDecrypter "$GIT_TOKEN_SERVICE_SA_EMAIL"
   bind_key byoc-credentials roles/cloudkms.cryptoKeyDecrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
-  if [ "$BYOC_BACKFILL_WRITES" = "1" ]; then
-    bind_key byoc-credentials roles/cloudkms.cryptoKeyEncrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
-  fi
   bind_key cloud-agent-env roles/cloudkms.cryptoKeyDecrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
   # cloud-agent-next's /v1 profile and environment writers seal under cloud-agent-env.
   if [ "$CLOUD_AGENT_NEXT_V1_WRITES" = "1" ]; then
     bind_key cloud-agent-env roles/cloudkms.cryptoKeyEncrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
   fi
   bind_key kiloclaw-env roles/cloudkms.cryptoKeyDecrypter "$KILOCLAW_SA_EMAIL"
-  # The KiloClaw DO re-wraps legacy RSA envelopes under kiloclaw-env in place.
-  if [ "$KILOCLAW_REWRAP_WRITES" = "1" ]; then
-    bind_key kiloclaw-env roles/cloudkms.cryptoKeyEncrypter "$KILOCLAW_SA_EMAIL"
-  fi
   # git-token-service refreshes rotated SCM tokens in place.
   if [ "$GIT_TOKEN_SERVICE_REFRESH_WRITES" = "1" ]; then
     bind_key scm-oauth roles/cloudkms.cryptoKeyEncrypter "$GIT_TOKEN_SERVICE_SA_EMAIL"

@@ -4,6 +4,7 @@ import { z } from 'zod';
 import {
   encryptKeyedEnvelope,
   encryptWithPublicKey,
+  EncryptionFormatError,
   GcpKmsFormatError,
   GcpKmsRejectedError,
   parseKeyedEnvelope,
@@ -31,7 +32,7 @@ import {
   createAwsEc2SetupService,
   openAwsEc2PutSecretValue,
 } from './aws-ec2-setup.js';
-import { cloudAgentKmsDecrypt } from '../kms-envelope.js';
+import { cloudAgentEnvelopeKeys } from '../kms-envelope.js';
 import { fakeKmsBinding } from '../../test/helpers/fake-kms.js';
 import { assertAwsEc2Stack } from './aws-ec2-stack.js';
 import { AwsSetupError, ByocAwsProviderError } from './aws-errors.js';
@@ -73,9 +74,11 @@ describe('openAwsEc2PutSecretValue', () => {
       '/kilo/33333333-3333-4333-8333-333333333333/secrets/44444444-4444-4444-8444-444444444444',
     version: 2,
   };
-  const noLegacyKey = async (): Promise<string> => {
-    throw new Error('the legacy RSA key must not be read for a KMS value');
-  };
+  const pair = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  });
 
   it.each([
     ['a new secret', undefined],
@@ -89,8 +92,7 @@ describe('openAwsEc2PutSecretValue', () => {
     );
     await expect(
       openAwsEc2PutSecretValue({
-        kms: cloudAgentKmsDecrypt({ KMS_GCP: kms.binding }, 'byoc-credentials'),
-        legacyKey: noLegacyKey,
+        keys: cloudAgentEnvelopeKeys({ KMS_GCP: kms.binding }, 'byoc-credentials'),
         owner,
         previous: ref,
         sealed,
@@ -99,15 +101,12 @@ describe('openAwsEc2PutSecretValue', () => {
   });
 
   it('opens a legacy value with the RSA key and no AAD', async () => {
-    const pair = generateKeyPairSync('rsa', {
-      modulusLength: 2048,
-      publicKeyEncoding: { type: 'spki', format: 'pem' },
-      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
-    });
     await expect(
       openAwsEc2PutSecretValue({
-        kms: cloudAgentKmsDecrypt({}, 'byoc-credentials'),
-        legacyKey: async () => pair.privateKey,
+        keys: cloudAgentEnvelopeKeys(
+          { AGENT_ENV_VARS_PRIVATE_KEY: pair.privateKey },
+          'byoc-credentials'
+        ),
         owner,
         previous,
         sealed: encryptWithPublicKey('network-value', pair.publicKey),
@@ -115,9 +114,30 @@ describe('openAwsEc2PutSecretValue', () => {
     ).resolves.toBe('network-value');
   });
 
+  it('refuses a legacy value without reading the RSA key when KMS is bound', async () => {
+    const kms = fakeKmsBinding();
+    const readKey = vi.fn(() => pair.privateKey);
+    const env = {
+      KMS_GCP: kms.binding,
+      get AGENT_ENV_VARS_PRIVATE_KEY() {
+        return readKey();
+      },
+    };
+    await expect(
+      openAwsEc2PutSecretValue({
+        keys: cloudAgentEnvelopeKeys(env, 'byoc-credentials'),
+        owner,
+        previous,
+        sealed: encryptWithPublicKey('network-value', pair.publicKey),
+      })
+    ).rejects.toBeInstanceOf(EncryptionFormatError);
+    expect(readKey).not.toHaveBeenCalled();
+    expect(kms.calls).toEqual([]);
+  });
+
   it('refuses a KMS value sealed for another owner or secret', async () => {
     const kms = fakeKmsBinding();
-    const decrypt = cloudAgentKmsDecrypt({ KMS_GCP: kms.binding }, 'byoc-credentials');
+    const keys = cloudAgentEnvelopeKeys({ KMS_GCP: kms.binding }, 'byoc-credentials');
     const forOtherOwner = await kms.seal(
       'byoc-credentials',
       'network-value',
@@ -130,8 +150,7 @@ describe('openAwsEc2PutSecretValue', () => {
     );
     await expect(
       openAwsEc2PutSecretValue({
-        kms: decrypt,
-        legacyKey: noLegacyKey,
+        keys,
         owner,
         previous,
         sealed: forOtherOwner,
@@ -139,8 +158,7 @@ describe('openAwsEc2PutSecretValue', () => {
     ).rejects.toBeInstanceOf(GcpKmsRejectedError);
     await expect(
       openAwsEc2PutSecretValue({
-        kms: decrypt,
-        legacyKey: noLegacyKey,
+        keys,
         owner,
         previous,
         sealed: forNewSecret,
@@ -157,8 +175,7 @@ describe('openAwsEc2PutSecretValue', () => {
     );
     await expect(
       openAwsEc2PutSecretValue({
-        kms: cloudAgentKmsDecrypt({ KMS_GCP: kms.binding }, 'byoc-credentials'),
-        legacyKey: noLegacyKey,
+        keys: cloudAgentEnvelopeKeys({ KMS_GCP: kms.binding }, 'byoc-credentials'),
         owner,
         previous,
         sealed: { ...sealed, iv: 'AAAA' },
@@ -334,7 +351,6 @@ describe('AWS EC2 setup in production', () => {
       version: 1,
     },
     AWS_EC2_HOST_AMI_IDS: { value: 'ami-0123456789abcdef0', version: 1 },
-    AGENT_ENV_VARS_PRIVATE_KEY: { value: 'private key', version: 1 },
   };
   const granted = {
     AWS_BYOC_CREDENTIALS: {
@@ -346,6 +362,7 @@ describe('AWS EC2 setup in production', () => {
   const bundleEnv = (secrets: Record<string, { value: string; version: number }>): Env =>
     ({
       ENVIRONMENT: 'production',
+      KMS_GCP: fakeKmsBinding().binding,
       BYOC_AWS_IDS: owner.userId,
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
       STS: {
@@ -362,13 +379,6 @@ describe('AWS EC2 setup in production', () => {
         mintTokens: async () => ({ status: 'unavailable', retryAfterSeconds: 1 }),
       },
     }) as unknown as Env;
-
-  it('reports an enrolled owner as available from the bundle alone', async () => {
-    await expect(awsEc2SetupEnrollment(bundleEnv(granted), owner)).resolves.toEqual({
-      enrolled: true,
-      available: true,
-    });
-  });
 
   it('uses the Wrangler release and preserves the previous host image alongside it', async () => {
     const oldAmi = 'ami-0123456789abcdef0';
@@ -424,18 +434,16 @@ describe('AWS EC2 setup in production', () => {
     await expect(awsEc2ApprovedImages(env)).resolves.toBe(`${oldAmi},${nextAmi}`);
   });
 
-  it('reports setup available with only the KMS_GCP binding and no RSA key', async () => {
-    const { AGENT_ENV_VARS_PRIVATE_KEY: _rsa, ...withoutRsa } = granted;
-    const env = { ...bundleEnv(withoutRsa), KMS_GCP: fakeKmsBinding().binding } as Env;
-    await expect(awsEc2SetupEnrollment(env, owner)).resolves.toEqual({
+  it('reports setup available with the KMS_GCP binding and no RSA key', async () => {
+    await expect(awsEc2SetupEnrollment(bundleEnv(granted), owner)).resolves.toEqual({
       enrolled: true,
       available: true,
     });
   });
 
   it('reports setup unavailable with neither the KMS_GCP binding nor the RSA key', async () => {
-    const { AGENT_ENV_VARS_PRIVATE_KEY: _rsa, ...withoutRsa } = granted;
-    await expect(awsEc2SetupEnrollment(bundleEnv(withoutRsa), owner)).resolves.toEqual({
+    const env = { ...bundleEnv(granted), KMS_GCP: undefined };
+    await expect(awsEc2SetupEnrollment(env, owner)).resolves.toEqual({
       enrolled: true,
       available: false,
     });
@@ -452,7 +460,7 @@ describe('AWS EC2 setup in production', () => {
     await expect(
       awsEc2SetupEnrollment(
         bundleEnv({
-          ...withoutBootstrap,
+          ...granted,
           AWS_BYOC_KILO_ROLE_ARN: { value: 'arn:aws:iam::kilo', version: 1 },
         }),
         owner
@@ -539,6 +547,26 @@ describe('fresh v2 stack DO pre-configuration before CREATE_COMPLETE', () => {
     } as unknown as Env;
     return { binding, envelope, intent, templateBody, env, getByName, configure, disconnect };
   }
+
+  it('rejects a persisted legacy draft before reading the RSA key or configuring AWS', async () => {
+    const f = sealedSetupFixture();
+    const kms = fakeKmsBinding();
+    const readKey = vi.fn(() => f.env.AGENT_ENV_VARS_PRIVATE_KEY);
+    const service = createAwsEc2SetupService({
+      ...f.env,
+      KMS_GCP: kms.binding,
+      get AGENT_ENV_VARS_PRIVATE_KEY() {
+        return readKey();
+      },
+    });
+
+    await expect(service.instructions(f.binding, f.envelope)).rejects.toMatchObject({
+      code: 'byoc_aws_setup_changed',
+    });
+    expect(readKey).not.toHaveBeenCalled();
+    expect(f.getByName).not.toHaveBeenCalled();
+    expect(kms.calls).toEqual([]);
+  });
 
   it('configures AwsStackProxy from the trusted setup intent during instructions and CREATE_IN_PROGRESS validate, and disconnects on stack failure', async () => {
     const f = sealedSetupFixture();

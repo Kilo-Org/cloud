@@ -133,6 +133,18 @@ export function localGitEnvelopeVars(includePublicKey: boolean): Record<string, 
   return vars;
 }
 
+export function localGitEnvelopePrivateVars(): Record<string, string> {
+  const vars: Record<string, string> = {};
+  for (const spec of LOCAL_ENVELOPE_KEY_SPECS) {
+    const path = privateFile(
+      `git-token-service-dev.${spec.privateKeyEnv}`,
+      () => generateEnvelopeKeypair().privateKey
+    );
+    vars[spec.privateKeyEnv] = readFileSync(path, 'utf8');
+  }
+  return vars;
+}
+
 function syntheticValue(name: string): string {
   if (LOCAL_ENVELOPE_KEY_SPECS.some(spec => spec.privateKeyEnv === name))
     return generateEnvelopeKeypair().privateKey;

@@ -90,10 +90,9 @@ export async function encryptSlackCredentialSecret(
 }
 
 /**
- * Reads a legacy RSA envelope or a `gcp-kms-aes-256-gcm` envelope on `slack-oauth`.
- * A KMS row never loads the RSA keyset and never falls back to it. A Cloud KMS
- * outage throws `SlackCredentialKeysetReadError`, the same retryable signal as a
- * keyset read outage; every other KMS failure is a `SlackCredentialDecryptionError`.
+ * Production reads only KMS envelopes on `slack-oauth` and never loads the RSA keyset.
+ * A Cloud KMS outage throws `SlackCredentialKeysetReadError`, the same retryable
+ * signal as a keyset read outage; other KMS failures are `SlackCredentialDecryptionError`.
  * Outside Vercel production no WIF identity exists, so without an injected decrypter a
  * KMS row fails as unreadable instead of attempting a Vercel OIDC exchange.
  */
@@ -118,6 +117,10 @@ export async function decryptSlackCredentialSecret(
       // Do not retain provider-controlled envelope internals in the cause chain.
       throw new SlackCredentialDecryptionError(kind);
     }
+  }
+
+  if (privateKeys === undefined && isWebGcpKmsEnabled()) {
+    throw new SlackCredentialDecryptionError(kind);
   }
 
   const keys = privateKeys ?? (await requireSlackCredentialKeyset()).privateKeys;

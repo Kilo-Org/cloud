@@ -78,7 +78,7 @@ export async function networkSecretFixture() {
     deps,
     preparation,
     privateKeyPem,
-    keys: cloudAgentEnvelopeKeys({}, 'cloud-agent-env', () => privateKeyPem),
+    keys: cloudAgentEnvelopeKeys({ AGENT_ENV_VARS_PRIVATE_KEY: privateKeyPem }, 'cloud-agent-env'),
     snapshot,
     value,
     alias: networkSecrets[0].alias,

@@ -252,14 +252,7 @@ export class EnvironmentBuild extends DurableObject<Env> {
       preparation: createBuilderPreparation({
         scm: { 'aws-ec2': aws, 'cloudflare-containers': nativeScm },
         decryptSecrets: encrypted =>
-          openStoredSecrets(
-            encrypted,
-            cloudAgentEnvelopeKeys(env, 'cloud-agent-env', () =>
-              readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY', this.ctx).catch(
-                () => undefined
-              )
-            )
-          ),
+          openStoredSecrets(encrypted, cloudAgentEnvelopeKeys(env, 'cloud-agent-env')),
       }),
       billingInput: ({ owner, actorUserId, sandboxId: billingSandboxId, buildId }) => {
         return {
@@ -445,7 +438,6 @@ export class EnvironmentBuild extends DurableObject<Env> {
     try {
       return await resolveBuilderNetworkSecret({
         env: this.env,
-        ctx: this.ctx,
         store: this.store,
         environmentId,
         physicalSandboxId: await builderSandboxId(environmentId),

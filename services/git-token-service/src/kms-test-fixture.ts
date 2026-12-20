@@ -21,6 +21,7 @@ export type FakeKmsCall = { url: string; authorization: string | null };
  * (`bad_crc`).
  */
 export type FakeKmsFailure = number | 'malformed' | 'bad_crc';
+type FakeKmsOperation = 'encrypt' | 'decrypt';
 
 /**
  * Fake Cloud KMS behind a federated binding: wraps a DEK under (key, AAD) in
@@ -29,11 +30,15 @@ export type FakeKmsFailure = number | 'malformed' | 'bad_crc';
 export function fakeKmsBinding() {
   const calls: FakeKmsCall[] = [];
   const wrapped = new Map<string, { key: string; aad: string; dek: string }>();
-  let failure: FakeKmsFailure | null = null;
+  let failed: { value: FakeKmsFailure | null; operation?: FakeKmsOperation } = { value: null };
   const binding: GcpFederatedBinding = {
     async fetch(input, init) {
       const url = String(input instanceof Request ? input.url : input);
       calls.push({ url, authorization: new Headers(init?.headers).get('authorization') });
+      const failure =
+        failed.operation === undefined || url.endsWith(`:${failed.operation}`)
+          ? failed.value
+          : null;
       if (typeof failure === 'number') {
         return Response.json(
           { error: { code: failure, message: 'synthetic failure' } },
@@ -81,8 +86,8 @@ export function fakeKmsBinding() {
   return {
     binding,
     calls,
-    failWith(next: FakeKmsFailure | null) {
-      failure = next;
+    failWith(value: FakeKmsFailure | null, operation?: FakeKmsOperation) {
+      failed = { value, operation };
     },
     /** Writes a `gcp-kms` envelope through the production `scm-oauth` encrypter. */
     async seal(plaintext: string, aad: string): Promise<string> {

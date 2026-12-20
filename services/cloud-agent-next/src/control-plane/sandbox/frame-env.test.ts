@@ -9,7 +9,14 @@ import { buildFrameEnv } from './frame-env.js';
 
 let publicKey: string;
 let privateKey: string;
-const keys = cloudAgentEnvelopeKeys({}, 'cloud-agent-env', () => privateKey);
+const keys = cloudAgentEnvelopeKeys(
+  {
+    get AGENT_ENV_VARS_PRIVATE_KEY() {
+      return privateKey;
+    },
+  },
+  'cloud-agent-env'
+);
 
 beforeAll(() => {
   ({ publicKey, privateKey } = generateKeyPairSync('rsa', {
@@ -163,7 +170,7 @@ describe('buildFrameEnv', () => {
       buildFrameEnv({
         specEnv: {},
         encryptedSecrets: { DATABASE_URL: secret('value') },
-        keys: cloudAgentEnvelopeKeys({}, 'cloud-agent-env', () => undefined),
+        keys: cloudAgentEnvelopeKeys({}, 'cloud-agent-env'),
       })
     ).rejects.toThrow(EncryptionConfigurationError);
   });
@@ -178,9 +185,7 @@ describe('buildFrameEnv', () => {
     const result = await buildFrameEnv({
       specEnv: { KEEP: 'kept' },
       encryptedSecrets: { DATABASE_URL: { ...envelope, aad } },
-      keys: cloudAgentEnvelopeKeys({ KMS_GCP: kms.binding }, 'cloud-agent-env', () => {
-        throw new Error('the legacy key must not be read for a KMS secret');
-      }),
+      keys: cloudAgentEnvelopeKeys({ KMS_GCP: kms.binding }, 'cloud-agent-env'),
     });
     expect(result.env).toEqual({ DATABASE_URL: 'kms-value', KEEP: 'kept' });
     expect(result.secretEnvKeys).toEqual(['DATABASE_URL']);

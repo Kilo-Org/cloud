@@ -41,7 +41,7 @@ beforeAll(() => {
 });
 
 function legacyKeys(privateKeyPem: string): EnvelopeKeys {
-  return cloudAgentEnvelopeKeys({}, 'cloud-agent-env', () => privateKeyPem);
+  return cloudAgentEnvelopeKeys({ AGENT_ENV_VARS_PRIVATE_KEY: privateKeyPem }, 'cloud-agent-env');
 }
 
 const MODERN_KILO_TOKEN = jwt.sign(

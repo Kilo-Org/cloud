@@ -148,9 +148,8 @@ vi.mock('../kms-envelope', async () => {
 import { KiloClawInstance } from './kiloclaw-instance';
 import { buildChannelConfigPatch } from './kiloclaw-instance/channel-config';
 import { buildKiloClawChannelSecretAad } from '@kilocode/kiloclaw-secret-catalog';
-import { createKiloClawKmsEncrypter, decryptChannelTokens } from '../kms-envelope';
-import { EncryptedEnvelopeSchema } from '../schemas/instance-config';
-import { fakeKmsBinding } from '../test-utils';
+import { decryptChannelTokens } from '../kms-envelope';
+import { fakeKmsBinding, sealKiloClawTestEnvelope } from '../test-utils';
 import type * as KmsEnvelopeModule from '../kms-envelope';
 import { destroyRetryDelay } from './kiloclaw-instance/log';
 import * as flyClient from '../fly/client';
@@ -3981,11 +3980,11 @@ describe('updateChannels', () => {
       AGENT_ENV_VARS_PRIVATE_KEY: '',
       KMS_GCP: binding,
     };
-    const sealed = await createKiloClawKmsEncrypter({ KMS_GCP: binding })?.encrypt(
+    const kmsEnvelope = await sealKiloClawTestEnvelope(
+      binding,
       'kms-telegram-token',
       buildKiloClawChannelSecretAad('sandbox-1', 'telegramBotToken')
     );
-    const kmsEnvelope = EncryptedEnvelopeSchema.parse(JSON.parse(sealed ?? 'null'));
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(JSON.stringify({ ok: true }), {
         status: 200,

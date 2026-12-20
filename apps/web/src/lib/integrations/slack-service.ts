@@ -419,7 +419,7 @@ function isSlackWorkspaceUniqueViolation(error: unknown): boolean {
 /**
  * Get the owner information from a Slack installation
  */
-export function getOwnerFromInstallation(integration: PlatformIntegration): Owner | null {
+function getOwnerFromInstallation(integration: PlatformIntegration): Owner | null {
   if (integration.owned_by_organization_id) {
     return { type: 'org', id: integration.owned_by_organization_id };
   }

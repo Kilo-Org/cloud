@@ -80,7 +80,7 @@ describe('cloud-agent Sentry reserved environment names', () => {
         CLOUD_AGENT_SENTRY_ENVIRONMENT: encryptWithPublicKey('forged', publicKey),
         SENTRY_DSN: encryptWithPublicKey('application-dsn', publicKey),
       },
-      keys: cloudAgentEnvelopeKeys({}, 'cloud-agent-env', () => privateKey),
+      keys: cloudAgentEnvelopeKeys({ AGENT_ENV_VARS_PRIVATE_KEY: privateKey }, 'cloud-agent-env'),
     });
 
     expect(result.env).toEqual({ PUBLIC_VALUE: 'preserved', SENTRY_DSN: 'application-dsn' });

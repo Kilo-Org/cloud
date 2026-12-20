@@ -14,7 +14,11 @@ import {
 import { and, eq, exists, isNull, sql } from 'drizzle-orm';
 import { availableAccountCondition } from './account-availability.js';
 import { decryptGitTokenKmsEnvelope, prepareGitTokenKmsSeals } from './kms-envelope.js';
-import { readGitTokenServiceSecret } from './secrets';
+import {
+  readDevRsaPrivateKey,
+  readGitTokenServiceSecret,
+  type DevRsaPrivateKeyEnv,
+} from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
 import {
@@ -24,8 +28,7 @@ import {
 } from './lib/oauth-refresh-lease.js';
 
 const BITBUCKET_PLATFORM = 'bitbucket';
-export const BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME =
-  'bitbucket-oauth-credential-rsa-aes-256-gcm';
+const BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME = 'bitbucket-oauth-credential-rsa-aes-256-gcm';
 export const BITBUCKET_API_MINIMUM_VALIDITY_MS = 5 * 60 * 1000;
 export const BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS = 55 * 60 * 1000;
 
@@ -81,13 +84,11 @@ export type BitbucketAuthorizationResult =
 
 type WorkerDb = ReturnType<typeof getWorkerDb>;
 type WorkerTransaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[0];
-type BitbucketAuthorizationEnv = Pick<
-  CloudflareEnv,
-  'HYPERDRIVE' | 'STS' | 'BITBUCKET_CLIENT_ID' | 'KMS_GCP'
-> & {
-  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID?: string;
-  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY?: string;
-};
+type BitbucketAuthorizationEnv = Pick<CloudflareEnv, 'HYPERDRIVE' | 'STS' | 'BITBUCKET_CLIENT_ID'> &
+  DevRsaPrivateKeyEnv & {
+    BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID?: string;
+    BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY?: string;
+  };
 
 type ActiveAuthorization = {
   credential: BitbucketOAuthCredentialRow;
@@ -187,8 +188,6 @@ function hasRequiredStoredScopes(scopes: string[] | null): boolean {
   return normalizedScopes(scopes.join(' ')) !== null;
 }
 
-export type BitbucketCredentialOwner = { type: 'user' | 'org'; id: string };
-
 function ownerCondition(owner: BitbucketAuthorizationOwner) {
   return owner.orgId
     ? eq(platform_integrations.owned_by_organization_id, owner.orgId)
@@ -246,13 +245,9 @@ export function buildBitbucketAuthorizationQuery(
     .limit(1);
 }
 
-/** The AAD every reader, writer and the KMS backfill bind one stored Bitbucket OAuth secret to. */
-export function buildBitbucketOAuthCredentialAad(
-  credential: Pick<
-    BitbucketOAuthCredentialRow,
-    'id' | 'platform_integration_id' | 'authorized_by_user_id'
-  >,
-  owner: BitbucketCredentialOwner,
+function credentialAad(
+  credential: BitbucketOAuthCredentialRow,
+  owner: BitbucketAuthorizationOwner,
   kind: CredentialKind
 ): string {
   return JSON.stringify({
@@ -261,22 +256,10 @@ export function buildBitbucketOAuthCredentialAad(
     platform: BITBUCKET_PLATFORM,
     credentialId: credential.id,
     integrationId: credential.platform_integration_id,
-    owner: { type: owner.type, id: owner.id },
+    owner: owner.orgId ? { type: 'org', id: owner.orgId } : { type: 'user', id: owner.userId },
     authorizedByUserId: credential.authorized_by_user_id,
     kind,
   });
-}
-
-function credentialAad(
-  credential: BitbucketOAuthCredentialRow,
-  owner: BitbucketAuthorizationOwner,
-  kind: CredentialKind
-): string {
-  return buildBitbucketOAuthCredentialAad(
-    credential,
-    owner.orgId ? { type: 'org', id: owner.orgId } : { type: 'user', id: owner.userId },
-    kind
-  );
 }
 
 export class BitbucketAuthorizationService {
@@ -463,24 +446,26 @@ export class BitbucketAuthorizationService {
       return { status: 'temporarily_unavailable' };
     }
 
+    if (decryptedRefresh.status !== 'available' || !decryptedRefresh.token) {
+      await releaseRefreshLease(tx, { ...lease, attemptId });
+      return decryptedRefresh.status === 'temporarily_unavailable'
+        ? decryptedRefresh
+        : { status: 'reconnect_required' };
+    }
     const clientId = this.env.BITBUCKET_CLIENT_ID;
     const clientSecret = await readGitTokenServiceSecret(
       this.env,
       'BITBUCKET_CLIENT_SECRET',
       this.ctx
     );
-    if (decryptedRefresh.status === 'temporarily_unavailable') {
+    if (!clientId || !clientSecret) {
       await releaseRefreshLease(tx, { ...lease, attemptId });
-      return decryptedRefresh;
+      return { status: 'temporarily_unavailable' };
     }
-    const refreshToken = decryptedRefresh.status === 'available' ? decryptedRefresh.token : null;
-    if (!clientId || !clientSecret || !refreshToken) {
-      await releaseRefreshLease(tx, { ...lease, attemptId });
-      return {
-        status: !clientId || !clientSecret ? 'temporarily_unavailable' : 'reconnect_required',
-      };
-    }
-    return { status: 'refresh', inputs: { clientId, clientSecret, refreshToken } };
+    return {
+      status: 'refresh',
+      inputs: { clientId, clientSecret, refreshToken: decryptedRefresh.token },
+    };
   }
 
   private async requestRefreshToken(
@@ -661,12 +646,13 @@ export class BitbucketAuthorizationService {
       return { status: 'temporarily_unavailable' };
     }
 
+    if (this.env.KMS_GCP) return { status: 'unreadable' };
+
     try {
       const keyId = this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID;
-      const encodedPrivateKey = await readGitTokenServiceSecret(
+      const encodedPrivateKey = await readDevRsaPrivateKey(
         this.env,
-        'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY',
-        this.ctx
+        'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY'
       );
       if (!keyId || !encodedPrivateKey) return { status: 'unreadable' };
       const privateKeyPem = Buffer.from(encodedPrivateKey, 'base64').toString('utf8');

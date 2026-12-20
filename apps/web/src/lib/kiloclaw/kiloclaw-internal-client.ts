@@ -123,7 +123,7 @@ export class KiloClawApiError extends Error {
 type RequestContext = { userId: string };
 
 // STS_RESOURCE_ORIGIN in services/kiloclaw/wrangler.jsonc.
-export const KILOCLAW_PRODUCTION_ORIGIN = 'https://claw.kilosessions.ai';
+const KILOCLAW_PRODUCTION_ORIGIN = 'https://claw.kilosessions.ai';
 
 /** Server-only KiloClaw worker client for platform (internal) routes. */
 export class KiloClawInternalClient {

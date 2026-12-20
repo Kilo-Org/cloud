@@ -469,7 +469,6 @@ export const environmentHandlers = {
       const writes = networkSecretWrites(awsNetworkSecretStore(c.env, owner));
       const encryption = await agentSecretEncryptionForWrite(
         c.env,
-        requestContext(c),
         Object.keys(body.secrets ?? {}).length > 0 || (body.networkSecrets ?? []).length > 0
       );
       const created = await writes
@@ -555,7 +554,6 @@ export const environmentHandlers = {
     );
     const encryption = await agentSecretEncryptionForWrite(
       c.env,
-      requestContext(c),
       (body.secrets ?? []).some(change => !('delete' in change)) ||
         (body.networkSecrets ?? []).some(change => !('delete' in change))
     );

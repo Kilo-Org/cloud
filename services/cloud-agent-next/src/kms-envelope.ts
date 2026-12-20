@@ -4,6 +4,7 @@ import {
   classifyEnvelope,
   createGcpKmsDecrypter,
   createGcpKmsEncrypter,
+  decryptDualEnvelope,
   decryptWithPrivateKey,
   EncryptionConfigurationError,
   EncryptionFormatError,
@@ -12,9 +13,10 @@ import {
   parseGcpKmsEnvelope,
   type EncryptedEnvelope,
   type GcpKmsDecrypter,
-  type GcpKmsEncrypter,
 } from '@kilocode/encryption';
 import type { CloudAgentSecretSealer } from '@kilocode/cloud-agent-profile';
+import { readLegacyBinding, SecretUnavailableError } from '@kilocode/secrets-client';
+import { readCloudAgentNextSecret, type CloudAgentNextSecretsEnv } from './secrets.js';
 import type { Env } from './types.js';
 
 export const CLOUD_AGENT_KMS_BYOC_KEY_NAME =
@@ -42,29 +44,17 @@ export function createCloudAgentKmsDecrypter(
 }
 
 /**
- * Encrypt-only. `kilo-kms-cloud-agent-next` encrypts under `cloud-agent-env` for the `/v1`
- * profile and environment writers. Only the IMP-19 Phase 4 operator backfill
- * (`kms-backfill.ts`) encrypts under `byoc-credentials`, and Cloud KMS grants that only while
- * `BYOC_BACKFILL_WRITES=1`. Returns null where the production-only `KMS_GCP` binding is absent
- * (dev, local).
- */
-export function createCloudAgentKmsEncrypter(
-  env: Pick<Env, 'KMS_GCP'>,
-  key: CloudAgentKmsKey
-): GcpKmsEncrypter | null {
-  if (!env.KMS_GCP) return null;
-  return createGcpKmsEncrypter({ keyName: KEY_NAMES[key], federatedBinding: env.KMS_GCP });
-}
-
-/**
- * The `/v1` writers' sealer for profile and environment secrets, or null where `KMS_GCP` is
- * absent so the caller keeps the legacy RSA writer. A sealer never falls back to RSA.
+ * The `/v1` writers' sealer for profile and environment secrets. `byoc-credentials` is
+ * decrypt-only. Without `KMS_GCP`, the caller keeps the local RSA writer.
  */
 export function createCloudAgentKmsSealer(
   env: Pick<Env, 'KMS_GCP'>
 ): CloudAgentSecretSealer | null {
-  const encrypter = createCloudAgentKmsEncrypter(env, 'cloud-agent-env');
-  if (encrypter === null) return null;
+  if (!env.KMS_GCP) return null;
+  const encrypter = createGcpKmsEncrypter({
+    keyName: CLOUD_AGENT_KMS_ENV_KEY_NAME,
+    federatedBinding: env.KMS_GCP,
+  });
   return {
     async seal(plaintext, aad) {
       return parseGcpKmsEnvelope(await encrypter.encrypt(plaintext, aad));
@@ -76,7 +66,7 @@ export function createCloudAgentKmsSealer(
  * The decrypter for one CryptoKey, created on first use. A KMS envelope read where the binding is
  * absent fails closed with a configuration error; it is never handed to the RSA path.
  */
-export function cloudAgentKmsDecrypt(
+function cloudAgentKmsDecrypt(
   env: Pick<Env, 'KMS_GCP'>,
   key: CloudAgentKmsKey
 ): Pick<GcpKmsDecrypter, 'decrypt'> {
@@ -92,37 +82,114 @@ export function cloudAgentKmsDecrypt(
   };
 }
 
-/** What one read needs to open the secrets it carries, in either envelope format. */
 export type EnvelopeKeys = {
   kms: Pick<GcpKmsDecrypter, 'decrypt'>;
-  /** The legacy RSA key. Read only for a legacy envelope, so a KMS row never needs it. */
-  legacyPrivateKey(): Promise<string | undefined>;
+  /**
+   * Lazy RSA private key reader. Absent for `byoc-credentials` when `KMS_GCP` is bound (Postgres
+   * is 100% Cloud KMS with zero Durable Object snapshots). Retained for `cloud-agent-env` so
+   * resumed pre-cutover SessionDO / SandboxDO snapshots remain readable until drained.
+   */
+  legacyPrivateKey?(): Promise<string | undefined>;
 };
 
-/**
- * The keys of one read. `legacyPrivateKey` is read at most once, and only when a legacy envelope
- * is opened.
- */
 export function cloudAgentEnvelopeKeys(
-  env: Pick<Env, 'KMS_GCP'>,
+  env: Pick<Env, 'KMS_GCP' | 'AGENT_ENV_VARS_PRIVATE_KEY'> & Partial<CloudAgentNextSecretsEnv>,
   key: CloudAgentKmsKey,
-  legacyPrivateKey: () => Promise<string | undefined> | string | undefined
+  options?: { allowLegacyDoSnapshot?: boolean }
 ): EnvelopeKeys {
+  const kms = cloudAgentKmsDecrypt(env, key);
+  const allowKmsLegacyFallback =
+    key === 'cloud-agent-env' && options?.allowLegacyDoSnapshot === true;
+  if (env.KMS_GCP && !allowKmsLegacyFallback) return { kms };
   let legacy: Promise<string | undefined> | undefined;
   return {
-    kms: cloudAgentKmsDecrypt(env, key),
-    // The async wrapper starts the read in the caller's turn and turns a throw into a rejection.
-    legacyPrivateKey: () => (legacy ??= (async () => legacyPrivateKey())()),
+    kms,
+    legacyPrivateKey: () =>
+      (legacy ??= (
+        env.KMS_GCP
+          ? readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY')
+          : readLegacyBinding(env, 'AGENT_ENV_VARS_PRIVATE_KEY')
+      )
+        .then(value => {
+          if (env.KMS_GCP && value) {
+            console.warn('[cloud-agent-kms] legacy_rsa_decrypt_used', { key });
+          }
+          return value;
+        })
+        .catch(error => {
+          if (error instanceof SecretUnavailableError && error.retryable) throw error;
+          return undefined;
+        })),
   };
+}
+
+async function requireLegacyPrivateKey(keys: EnvelopeKeys): Promise<string> {
+  if (!keys.legacyPrivateKey) {
+    throw new EncryptionFormatError('Legacy RSA envelopes are not supported with KMS_GCP');
+  }
+  const key = await keys.legacyPrivateKey();
+  if (!key) {
+    throw new EncryptionConfigurationError('Private key is required to decrypt encrypted secrets');
+  }
+  return key;
+}
+
+export function openByocEnvelope(
+  value: unknown,
+  keys: EnvelopeKeys,
+  aad: string,
+  legacy: (value: unknown, privateKey: string) => string
+): Promise<string> {
+  return decryptDualEnvelope(value, {
+    aad,
+    gcp: keys.kms,
+    legacy: async envelope => legacy(envelope, await requireLegacyPrivateKey(keys)),
+  });
+}
+
+export function hasLegacyRsaNetworkSecrets(secrets: Record<string, unknown> | undefined): boolean {
+  if (!secrets) return false;
+  return Object.values(secrets).some(
+    entry =>
+      typeof entry === 'object' &&
+      entry !== null &&
+      'envelope' in entry &&
+      classifyEnvelope(entry.envelope) !== 'gcp-kms'
+  );
+}
+
+export function hasLegacyRsaProfileEnvelope(
+  profile:
+    | {
+        encryptedSecrets?: Record<string, unknown>;
+        networkSecrets?: Record<string, unknown>;
+        mcpServers?: Record<
+          string,
+          | { type: 'local'; environment?: Record<string, unknown> }
+          | { type: 'remote'; headers?: Record<string, unknown> }
+        >;
+      }
+    | undefined
+): boolean {
+  if (!profile) return false;
+  for (const value of Object.values(profile.encryptedSecrets ?? {})) {
+    if (classifyEnvelope(value) !== 'gcp-kms') return true;
+  }
+  if (hasLegacyRsaNetworkSecrets(profile.networkSecrets)) return true;
+  for (const server of Object.values(profile.mcpServers ?? {})) {
+    const record = server.type === 'local' ? server.environment : server.headers;
+    for (const value of Object.values(record ?? {})) {
+      if (typeof value !== 'string' && classifyEnvelope(value) !== 'gcp-kms') return true;
+    }
+  }
+  return false;
 }
 
 export type LegacyEnvelopeDecrypt = (envelope: EncryptedEnvelope, privateKey: string) => string;
 
 /**
- * Opens one secret a session, build or grant carries. A legacy RSA envelope opens with the RSA
- * key and no AAD, as legacy writers sealed it. A KMS envelope opens through Cloud KMS with the
- * row AAD it carries. A value that names the KMS scheme never falls back to RSA, and an
- * unrecognized value is refused.
+ * Opens one secret a session, build or grant carries. A KMS envelope opens with its carried row
+ * AAD. Only local readers can open a legacy RSA envelope, without AAD.
  */
 export async function openStoredEnvelope(
   value: unknown,
@@ -142,13 +209,7 @@ export async function openStoredEnvelope(
     }
     case 'legacy-rsa': {
       assertEncryptedEnvelope(value);
-      const privateKey = await keys.legacyPrivateKey();
-      if (!privateKey) {
-        throw new EncryptionConfigurationError(
-          'Private key is required to decrypt encrypted secrets'
-        );
-      }
-      return legacy(value, privateKey);
+      return legacy(value, await requireLegacyPrivateKey(keys));
     }
     case 'unknown':
       throw new EncryptionFormatError('Invalid envelope: expected a legacy RSA or GCP KMS secret');

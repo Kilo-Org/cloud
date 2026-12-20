@@ -143,7 +143,7 @@ vi.mock('@kilocode/db/client', () => ({
 }));
 
 import { GitHubUserAuthorizationService } from './github-user-authorization-service.js';
-import { fakeKmsBinding } from './kms-test-fixture';
+import { fakeKmsBinding, forbiddenSts } from './kms-test-fixture';
 
 const scheme = 'github-user-token-rsa-aes-256-gcm';
 const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -211,10 +211,8 @@ function makeService(extra: Record<string, unknown> = {}) {
     HYPERDRIVE: { connectionString: 'postgres://test' },
     USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID: 'active',
     USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY: Buffer.from(activePublicKey).toString('base64'),
-    STS: testSts({
-      USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(activePrivateKey).toString('base64'),
-      GITHUB_APP_CLIENT_SECRET: 'client-secret',
-    }),
+    USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(activePrivateKey).toString('base64'),
+    STS: testSts({ GITHUB_APP_CLIENT_SECRET: 'client-secret' }),
     GITHUB_APP_CLIENT_ID: 'client-id',
     ...extra,
   } as unknown as CloudflareEnv);
@@ -487,11 +485,27 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
     ).resolves.toEqual({ selected: false, reason: 'credential_unreadable' });
   });
 
+  it('rejects a legacy RSA access token when Cloud KMS is bound', async () => {
+    const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      makeService({ KMS_GCP: kms.binding, STS: sts }).selectUserAuthorization({
+        userId: 'user_1',
+        githubRepo: 'acme/repo',
+      })
+    ).resolves.toEqual({ selected: false, reason: 'credential_unreadable' });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(reads).toEqual([]);
+    expect(kms.calls).toEqual([]);
+  });
+
   it('classifies missing private-key configuration separately', async () => {
     await expect(
       makeService({
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS: testSts({}),
+        USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: undefined,
       }).selectUserAuthorization({
         userId: 'user_1',
         githubRepo: 'acme/repo',
@@ -507,10 +521,7 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
 
     await expect(
       makeService({
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        STS: testSts({
-          USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(ecKey).toString('base64'),
-        }),
+        USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(ecKey).toString('base64'),
       }).selectUserAuthorization({
         userId: 'user_1',
         githubRepo: 'acme/repo',
@@ -1679,9 +1690,7 @@ describe('GitHubUserAuthorizationService KMS refresh writer', () => {
   const TOKEN_URL = 'https://github.com/login/oauth/access_token';
 
   beforeEach(() => {
-    database.rows = [
-      { ...makeRow(), access_token_expires_at: new Date(Date.now() - 1000).toISOString() },
-    ];
+    database.rows = [];
     database.updates = [];
     database.updatedRow = undefined;
     database.deleted = false;
@@ -1721,7 +1730,8 @@ describe('GitHubUserAuthorizationService KMS refresh writer', () => {
     'never claims the lease or spends the refresh token when the Cloud KMS pre-wrap fails with %s',
     async status => {
       const kms = fakeKmsBinding();
-      kms.failWith(status);
+      database.rows = [await kmsSealedRow(kms)];
+      kms.failWith(status, 'encrypt');
       const fetchMock = providerFetch();
       vi.stubGlobal('fetch', fetchMock);
 
@@ -1741,21 +1751,24 @@ describe('GitHubUserAuthorizationService KMS refresh writer', () => {
 
   it('wraps both DEKs before the exchange and seals the refresh with no KMS call under the lock', async () => {
     const kms = fakeKmsBinding();
+    database.rows = [await kmsSealedRow(kms)];
+    const { binding, counts } = countingBinding(kms);
+    const callsBefore = kms.calls.length;
     let kmsCallsAtExchange = -1;
     const base = providerFetch();
     const fetchMock = vi.fn(async (input: unknown) => {
-      if (String(input) === TOKEN_URL) kmsCallsAtExchange = kms.calls.length;
+      if (String(input) === TOKEN_URL) kmsCallsAtExchange = kms.calls.length - callsBefore;
       return base(input);
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    await makeService({ KMS_GCP: kms.binding }).selectUserAuthorization({
+    await makeService({ KMS_GCP: binding }).selectUserAuthorization({
       userId: 'user_1',
       githubRepo: 'acme/repo',
     });
 
-    expect(kmsCallsAtExchange).toBe(2);
-    expect(kms.calls).toHaveLength(2);
+    expect(kmsCallsAtExchange).toBe(3);
+    expect(counts.inTransaction).toBe(0);
     expect(JSON.parse(String(database.updates[0].access_token_encrypted))).toMatchObject({
       scheme: 'gcp-kms-aes-256-gcm',
     });
@@ -1766,31 +1779,27 @@ describe('GitHubUserAuthorizationService KMS refresh writer', () => {
 
   it('wraps the disconnect refresh before its transaction and makes no KMS call inside it', async () => {
     const kms = fakeKmsBinding();
-    database.updatedRow = { ...makeRow(), credential_version: 2 };
-    let kmsCallsInTransaction = 0;
-    let kmsCallsBefore = -1;
+    const row = await kmsSealedRow(kms);
+    database.rows = [row];
+    database.updatedRow = { ...row, credential_version: 2 };
+    const { binding, counts } = countingBinding(kms);
+    const callsBefore = kms.calls.length;
+    let kmsCallsAtExchange = -1;
     const base = providerFetch();
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: unknown) => {
-        if (String(input) === TOKEN_URL) kmsCallsBefore = kms.calls.length;
+        if (String(input) === TOKEN_URL) kmsCallsAtExchange = kms.calls.length - callsBefore;
         return String(input).includes('/grant') ? new Response(null, { status: 204 }) : base(input);
       })
     );
-    const binding = {
-      fetch: (input: RequestInfo | URL, init?: RequestInit) => {
-        if (database.depth > 0) kmsCallsInTransaction += 1;
-        return kms.binding.fetch(input, init);
-      },
-    };
-
     await makeService({ KMS_GCP: binding }).disconnectUserAuthorization('user_1', {
       authorizationId: 'authorization_1',
       credentialVersion: 1,
     });
 
-    expect(kmsCallsBefore).toBe(2);
-    expect(kmsCallsInTransaction).toBe(0);
+    expect(kmsCallsAtExchange).toBe(4);
+    expect(counts.inTransaction).toBe(0);
     expect(JSON.parse(String(database.updates[0].access_token_encrypted))).toMatchObject({
       scheme: 'gcp-kms-aes-256-gcm',
     });
@@ -1888,6 +1897,7 @@ describe('GitHubUserAuthorizationService KMS refresh writer', () => {
 
   it('fails a disconnect as retryable before GitHub rotates the grant when Cloud KMS is down', async () => {
     const kms = fakeKmsBinding();
+    database.rows = [await kmsSealedRow(kms)];
     kms.failWith(503);
     const fetchMock = providerFetch();
     vi.stubGlobal('fetch', fetchMock);

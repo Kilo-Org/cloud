@@ -56,7 +56,6 @@ import {
   gitServiceResourceMetadata,
   type GitAssertionEnv,
 } from './git-assertion-auth.js';
-import { KMS_BACKFILL_PATH, handleKmsBackfillRequest } from './kms-backfill.js';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
 import { DrizzleQueryError } from 'drizzle-orm';
@@ -2324,7 +2323,6 @@ export default {
     if (request.method === 'GET' && requestPath === gitServiceReceiver.metadataPath) {
       return gitServiceResourceMetadata(env) ?? new Response(null, { status: 404 });
     }
-    if (requestPath === KMS_BACKFILL_PATH) return handleKmsBackfillRequest(request, env, ctx);
     // The runtime fallback twin of a route: an old worker has no prefix handling, so it answers
     // 404 before admission and before any database read or provider mutation.
     const isUnenrolledFallbackRoute = requestPath.startsWith(
@@ -2470,11 +2468,7 @@ export default {
       // matches the integration the token belongs to.
       const requested = parsed.data;
       try {
-        const authorizationService = new BitbucketWorkspaceAccessTokenAuthorizationService(
-          env,
-          {},
-          ctx
-        );
+        const authorizationService = new BitbucketWorkspaceAccessTokenAuthorizationService(env);
         const workspaceAuthorization: BitbucketWorkspaceAccessTokenAuthorizationResult =
           await authorizationService.getAuthorization({
             userId: authorization.kiloUserId,
@@ -2592,7 +2586,7 @@ export default {
         userId: authorization.kiloUserId,
         orgId: authorization.organizationId,
       };
-      const service = new BitbucketCodeReviewService(env, {}, ctx);
+      const service = new BitbucketCodeReviewService(env);
       // A UTS token acts only through the live Code Reviewer grant stored for the integration and
       // workspace the request names; the legacy STS caller is admitted only while the integration
       // has never carried a grant (and, for a repository read, still admits the repository). The

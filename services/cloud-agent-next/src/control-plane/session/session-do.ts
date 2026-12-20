@@ -3941,13 +3941,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     );
   }
 
-  /** The keys of one secret read: Cloud KMS, and the legacy RSA key read only when needed. */
   private envelopeKeys(): EnvelopeKeys {
-    return cloudAgentEnvelopeKeys(this.env, 'cloud-agent-env', () =>
-      readCloudAgentNextSecret(this.env, 'AGENT_ENV_VARS_PRIVATE_KEY', this.ctx).catch(
-        () => undefined
-      )
-    );
+    return cloudAgentEnvelopeKeys(this.env, 'cloud-agent-env', { allowLegacyDoSnapshot: true });
   }
 
   private async unsealAuthorization(

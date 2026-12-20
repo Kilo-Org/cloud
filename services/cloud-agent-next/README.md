@@ -255,9 +255,8 @@ await client.initiateFromKilocodeSessionV2.mutate({
 - **envVars**: Injected into session environment, persist across sandbox restarts
   - Limits: Max 50 variables, keys max 128 chars, values max 4096 chars
 - **encryptedSecrets**: Encrypted environment variables for sensitive values (backend-to-backend only)
-  - Format: RSA+AES envelope encryption per secret (see below)
-  - Behavior: Decrypted just-in-time when injecting into CLI environment
-  - Security: Never stored unencrypted; requires `AGENT_ENV_VARS_PRIVATE_KEY` worker secret
+  - Format: GCP KMS envelopes in production; RSA+AES envelopes in local development
+  - Behavior: Stored encrypted and decrypted just-in-time when injecting into CLI environment
 - **setupCommands**: Run in workspace directory with access to env vars
   - Behavior: Fail-fast on `initiate` (returns 422 with `sessionId`), lenient on `resume`
   - Execution: Only re-run on cold starts (when repo is recloned)
@@ -279,9 +278,9 @@ await client.initiateFromKilocodeSessionV2.mutate({
 
 For sensitive environment variables like API keys and tokens, the `encryptedSecrets` field provides end-to-end encryption. Secrets are encrypted by the backend before being sent to the cloud-agent worker, stored encrypted in the Durable Object, and only decrypted at the moment they're injected into the CLI process environment.
 
-**Envelope Format:**
-
-Each secret uses RSA+AES envelope encryption:
+Production accepts only GCP KMS envelopes. The Worker opens them with `KMS_GCP` and
+rejects legacy RSA envelopes without accessing an RSA key. Local development without
+`KMS_GCP` uses the legacy RSA+AES envelope:
 
 ```typescript
 {
@@ -292,7 +291,7 @@ Each secret uses RSA+AES envelope encryption:
 }
 ```
 
-**Encryption Flow:**
+**Local RSA encryption flow:**
 
 1. **Backend encrypts** each secret value:
    - Generate random 256-bit DEK (data encryption key)
@@ -307,17 +306,16 @@ Each secret uses RSA+AES envelope encryption:
    - Decrypt secret using DEK with AES-256-GCM
    - Merge decrypted secrets with `envVars` into CLI environment
 
-**Worker Configuration:**
+**Local Worker configuration:**
 
-The worker requires the `AGENT_ENV_VARS_PRIVATE_KEY` secret to decrypt secrets:
+Set `AGENT_ENV_VARS_PRIVATE_KEY` in the local Worker environment:
 
 ```bash
 # Generate RSA key pair (if not already done)
 openssl genrsa -out private.pem 2048
 openssl rsa -in private.pem -pubout -out public.pem
 
-# Set the private key as a worker secret
-wrangler secret put AGENT_ENV_VARS_PRIVATE_KEY < private.pem
+# Add the private PEM as AGENT_ENV_VARS_PRIVATE_KEY in .dev.vars
 ```
 
 **Security Properties:**

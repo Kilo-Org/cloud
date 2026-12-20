@@ -1,6 +1,5 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { constants, createCipheriv, generateKeyPairSync, publicEncrypt, randomBytes } from 'crypto';
-import type { GcpFederatedBinding } from '@kilocode/encryption';
 import {
   buildKiloClawChannelSecretAad,
   buildKiloClawEnvSecretAad,
@@ -9,21 +8,23 @@ import {
 import {
   createKiloClawEnvelopeReader,
   createKiloClawKmsDecrypter,
-  createKiloClawKmsEncrypter,
   decryptChannelTokens,
   decryptKiloClawEnvelope,
   KILOCLAW_KMS_KEY_NAME,
   mergeEnvVarsWithSecrets,
 } from './kms-envelope';
 import {
-  EncryptedEnvelopeSchema,
   GoogleCredentialsSchema,
   type EncryptedChannelTokens,
   type EncryptedEnvelope,
   type LegacyRsaEnvelope,
 } from './schemas/instance-config';
 import { buildEnvVars } from './gateway/env';
-import { createMockEnv, fakeKmsBinding } from './test-utils';
+import {
+  createMockEnv,
+  fakeKmsBinding,
+  sealKiloClawTestEnvelope as kmsEncrypt,
+} from './test-utils';
 
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
 
@@ -57,18 +58,8 @@ beforeAll(() => {
   privateKey = pair.privateKey;
 });
 
-async function kmsEncrypt(
-  binding: GcpFederatedBinding,
-  value: string,
-  aad: string
-): Promise<EncryptedEnvelope> {
-  const serialized = await createKiloClawKmsEncrypter({ KMS_GCP: binding })?.encrypt(value, aad);
-  return EncryptedEnvelopeSchema.parse(JSON.parse(serialized ?? 'null'));
-}
-
-describe('KiloClaw KMS factories', () => {
-  it('return null without the KMS_GCP binding', () => {
-    expect(createKiloClawKmsEncrypter({})).toBeNull();
+describe('KiloClaw KMS decrypter', () => {
+  it('returns null without the KMS_GCP binding', () => {
     expect(createKiloClawKmsDecrypter({})).toBeNull();
   });
 });

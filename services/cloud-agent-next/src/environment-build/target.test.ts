@@ -125,8 +125,7 @@ describe('resolveEnvironmentBuildTarget', () => {
     expect(decryptConnection).toHaveBeenCalledWith(
       ENV,
       { organizationId: OWNER.id, credentialId: CREDENTIAL_ID },
-      CONNECTION,
-      CONTEXT
+      CONNECTION
     );
   });
 

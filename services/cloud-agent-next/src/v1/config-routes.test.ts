@@ -557,7 +557,7 @@ describe('/v1/profiles', () => {
       )
     );
     expect(response.status).toBe(201);
-    expect(publicKey).toHaveBeenCalledWith(expect.anything(), undefined, true);
+    expect(publicKey).toHaveBeenCalledWith(expect.anything(), true);
   });
 
   it('masks secret values on read', async () => {

@@ -139,9 +139,9 @@ export async function listServiceFeeRollbackCandidates(
 }
 
 export async function getServiceFeeRollbackOverview(database: Db) {
-  const candidates = await listServiceFeeRollbackCandidates(database);
+  const candidatesPromise = listServiceFeeRollbackCandidates(database);
 
-  const unsettledWithFee = await database
+  const unsettledWithFeePromise = database
     .select({
       assessmentKey: stripe_service_fee_assessments.assessment_key,
       flow: stripe_service_fee_assessments.flow,
@@ -164,7 +164,7 @@ export async function getServiceFeeRollbackOverview(database: Db) {
     .orderBy(asc(stripe_service_fee_assessments.created_at))
     .limit(LIST_LIMIT);
 
-  const claims = await database
+  const claimsPromise = database
     .select({
       assessmentKey: service_fee_rollback_refunds.assessment_key,
       status: service_fee_rollback_refunds.status,
@@ -189,7 +189,7 @@ export async function getServiceFeeRollbackOverview(database: Db) {
     .orderBy(desc(service_fee_rollback_refunds.updated_at))
     .limit(LIST_LIMIT);
 
-  const totals = await database
+  const totalsPromise = database
     .select({
       status: service_fee_rollback_refunds.status,
       count: sql<number>`count(*)`.mapWith(Number),
@@ -199,7 +199,7 @@ export async function getServiceFeeRollbackOverview(database: Db) {
     .from(service_fee_rollback_refunds)
     .groupBy(service_fee_rollback_refunds.status);
 
-  const [remaining] = await database
+  const remainingPromise = database
     .select({
       count: sql<number>`count(*)`.mapWith(Number),
       amountMinor: sql<number>`coalesce(sum(${refundableFeeMinor}), 0)`.mapWith(Number),
@@ -210,6 +210,14 @@ export async function getServiceFeeRollbackOverview(database: Db) {
       eq(service_fee_rollback_refunds.assessment_key, stripe_service_fee_assessments.assessment_key)
     )
     .where(candidateWhere());
+
+  const [candidates, unsettledWithFee, claims, totals, [remaining]] = await Promise.all([
+    candidatesPromise,
+    unsettledWithFeePromise,
+    claimsPromise,
+    totalsPromise,
+    remainingPromise,
+  ]);
 
   const staleBefore = new Date(Date.now() - SERVICE_FEE_ROLLBACK_STALE_PENDING_MS).toISOString();
 

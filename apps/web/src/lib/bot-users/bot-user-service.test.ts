@@ -4,6 +4,14 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   errorExceptInTest: jest.fn(),
 }));
 
+jest.mock('./eligibility', () => {
+  const actual = jest.requireActual<typeof import('./eligibility')>('./eligibility');
+  return {
+    ...actual,
+    internalBotAccountIssue: jest.fn(actual.internalBotAccountIssue),
+  };
+});
+
 import { Client, db } from '@kilocode/web-shared/lib/drizzle';
 import { computeDatabaseUrl } from '@kilocode/db';
 import {
@@ -30,6 +38,7 @@ import {
   InternalBotUnusableError,
 } from './bot-user-service';
 import { generateBotUserId } from './types';
+import { internalBotAccountIssue } from './eligibility';
 
 async function membershipsOf(userId: string) {
   return db
@@ -345,6 +354,18 @@ describe('ensureInternalBotUser', () => {
     await expect(
       ensureInternalBotUser({ slug: '-Bad', displayName: 'x', organizationId: org.id })
     ).rejects.toThrow('Invalid internal bot slug');
+  });
+
+  it('refuses an otherwise eligible account when the shared eligibility rule rejects it', async () => {
+    const org = await newOrganization();
+    const slug = `t-${randomUUID().slice(0, 8)}`;
+    const input = { slug, displayName: 'Test Bot', organizationId: org.id };
+    await ensureInternalBotUser(input);
+    jest.mocked(internalBotAccountIssue).mockReturnValueOnce('blocked');
+
+    await expect(ensureInternalBotUser(input)).rejects.toThrow(
+      `Bot user bot-internal-${slug} is blocked`
+    );
   });
 });
 

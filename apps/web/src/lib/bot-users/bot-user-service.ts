@@ -24,6 +24,7 @@ import {
   generateOpenRouterUpstreamSafetyIdentifier,
   generateVercelDownstreamSafetyIdentifier,
 } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
+import { internalBotAccountIssue } from './eligibility';
 
 /**
  * Read a bot user by id. The `is_bot` filter is part of the identity: a row
@@ -350,13 +351,17 @@ export async function ensureInternalBotUser(input: {
       .where(eq(kilocode_users.id, id))
       .for('update')
       .limit(1);
-    if (!user || !user.is_bot) {
+    if (!user) {
       throw new InternalBotUnusableError(`User ${id} exists but is not a bot`);
     }
-    if (isBlockedBotUser(user)) {
+    const accountIssue = internalBotAccountIssue(user);
+    if (accountIssue === 'not-an-internal-bot-id' || accountIssue === 'not-a-bot') {
+      throw new InternalBotUnusableError(`User ${id} exists but is not a bot`);
+    }
+    if (accountIssue === 'blocked') {
       throw new InternalBotUnusableError(`Bot user ${id} is blocked`);
     }
-    if (!user.api_token_pepper?.trim()) {
+    if (accountIssue === 'missing-api-token-pepper') {
       throw new InternalBotUnusableError(`Bot user ${id} has no API token pepper`);
     }
     if (user.is_admin || user.is_super_admin) {

@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import type * as GmailWatchRenewalModule from './gmail-watch-renewal';
 
 describe('gmail-watch-renewal', () => {
-  let startWatchRenewal: typeof import('./gmail-watch-renewal').startWatchRenewal;
-  let stopWatchRenewal: typeof import('./gmail-watch-renewal').stopWatchRenewal;
+  let startWatchRenewal: typeof GmailWatchRenewalModule.startWatchRenewal;
+  let stopWatchRenewal: typeof GmailWatchRenewalModule.stopWatchRenewal;
 
   beforeEach(async () => {
     vi.useFakeTimers();

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as GogCredentialsModule from './gog-credentials';
 import { isGogArchivePath, writeGogCredentials } from './gog-credentials';
 
 function mockPatchDeps(fileContent?: string) {
@@ -104,7 +105,7 @@ describe('writeGogCredentials', () => {
 });
 
 describe('sanitizeAccountForPath', () => {
-  let sanitizeAccountForPath: typeof import('./gog-credentials').sanitizeAccountForPath;
+  let sanitizeAccountForPath: typeof GogCredentialsModule.sanitizeAccountForPath;
 
   beforeEach(async () => {
     vi.resetModules();
@@ -126,7 +127,7 @@ describe('sanitizeAccountForPath', () => {
 });
 
 describe('patchGogHistoryId', () => {
-  let patchGogHistoryId: typeof import('./gog-credentials').patchGogHistoryId;
+  let patchGogHistoryId: typeof GogCredentialsModule.patchGogHistoryId;
 
   beforeEach(async () => {
     vi.resetModules();

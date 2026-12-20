@@ -112,7 +112,9 @@ function cleanup() {
   for (const fn of cleanupFns) {
     try {
       fn();
-    } catch {}
+    } catch {
+      // Best-effort cleanup.
+    }
   }
   green('Done');
 }
@@ -153,7 +155,9 @@ sql(
 cleanupFns.push(() => {
   try {
     sql(`DELETE FROM kilocode_users WHERE id = '${USER_ID}'`);
-  } catch {}
+  } catch {
+    // Best-effort cleanup.
+  }
 });
 green('Test user created (id=' + USER_ID + ')');
 
@@ -164,7 +168,7 @@ cleanupFns.push(() => {
 });
 
 const provisionController = new AbortController();
-const provisionPromise = fetch(`${WORKER_URL}/api/platform/provision`, {
+void fetch(`${WORKER_URL}/api/platform/provision`, {
   method: 'POST',
   headers: { 'x-internal-api-key': INTERNAL_SECRET, 'content-type': 'application/json' },
   body: JSON.stringify({ userId: USER_ID }),

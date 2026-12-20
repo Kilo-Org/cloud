@@ -12,7 +12,11 @@ import {
 } from '@/lib/auth/kilo-token-signing';
 import { createWebKmsEnvelopeSealer, type WebKmsEnvelopeSealer } from '@/lib/gcp/kms-envelope';
 import type { KiloClawStatusReader } from '@/lib/kiloclaw/encryption';
-import { KiloClawApiError, type KiloClawInternalClient } from '@/lib/kiloclaw/kiloclaw-internal-client';
+import type * as KiloClawInternalClientModule from '@/lib/kiloclaw/kiloclaw-internal-client';
+import {
+  KiloClawApiError,
+  type KiloClawInternalClient,
+} from '@/lib/kiloclaw/kiloclaw-internal-client';
 import * as handlers from './route';
 
 jest.mock('@/lib/gcp/kms-envelope', () => ({ createWebKmsEnvelopeSealer: jest.fn() }));
@@ -31,7 +35,7 @@ const mockSeal = jest.fn<
 >();
 
 jest.mock('@/lib/kiloclaw/kiloclaw-internal-client', () => ({
-  KiloClawApiError: jest.requireActual<typeof import('@/lib/kiloclaw/kiloclaw-internal-client')>(
+  KiloClawApiError: jest.requireActual<typeof KiloClawInternalClientModule>(
     '@/lib/kiloclaw/kiloclaw-internal-client'
   ).KiloClawApiError,
   KiloClawInternalClient: class {

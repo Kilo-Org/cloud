@@ -22,10 +22,11 @@ import { identifyClient } from '../oauth/clients';
  * verified by UTS itself): `EdDSA` with a `uts-token-` key of the signer objects, `typ` `at+jwt`,
  * the environment's issuer, the `uts` audience, time with 60 seconds of skew, the claim profile of
  * `UtsAccessTokenClaimsSchema`, the route's one scope, and a client that the scope registry allows
- * for that scope. `/authorize` and `/token` do not apply the registry yet, so this check is what
- * keeps a token of another client off the account API. Every account route acts on a session, so
- * its scope is registered with `requiresSession`, and the token must name its session (`sid`): a
- * CLI grant, or the browser session of a `kilo-web` token; a PAT names none and is refused.
+ * for that scope. `/authorize` and `/token` enforce `clientScopeRefusal` too, and this check
+ * repeats the registry client allowlist so a token of another client stays off the account API.
+ * Every account route acts on a session, so its scope is registered with `requiresSession`, and
+ * the token must name its session (`sid`): a CLI grant, or the browser session of a `kilo-web`
+ * token; a PAT names none and is refused.
  * Revocation needs no feed here: every account statement reads that session for the token's
  * subject, so an ended session, or one of another account, fails there.
  */

@@ -57,17 +57,21 @@ export function chargeAccountRouteQuota(accountId: string, now = Date.now()): nu
 }
 
 /**
- * The account API for PATs and org bot keys (design 5.3, 5.5, 5.8, 5.11). Every route takes a UTS
- * access token for the `uts` audience with the route's scope and a `sid`, from the CLI or from the
- * web BFF `kilo-web`; each action is one statement that checks the session `sid` names (a CLI
- * grant and its device session, or the BFF's browser session) for the token's subject, so an ended
- * session fails there at once, runs the tier B gate for a create on that session, and writes the
- * audit row with the credential.
+ * The account API for PATs, org bot keys, and OIDC trust policies (design 5.3, 5.5, 5.8, 5.11).
+ * Every route takes a UTS access token for the `uts` audience with the route's scope and a `sid`,
+ * from the CLI or from the web BFF `kilo-web`. Each PAT and bot-key action checks the session
+ * `sid` names (a CLI grant and its device session, or the BFF's browser session) for the token's
+ * subject inside its read or write statement, so an ended session fails there at once; its writes
+ * record the audit row with the credential, and the tier B gate runs only for PAT create, bot-key
+ * create, and bot-key keep. The OIDC policy routes check the session first with a separate
+ * read-only query before their own transaction, so an ended session in that gap is not observed
+ * there, and OIDC policy writes record no audit row.
  *
  * | Route | Scope |
  * |---|---|
  * | `POST /account/pats`, `GET /account/pats`, `DELETE /account/pats/<id>` | `uts:pats.manage` |
  * | `POST`/`GET /account/orgs/<org>/bot-keys`, `DELETE .../<id>`, `POST .../<id>/keep` | `uts:bot-keys.manage`, as an owner or admin of `<org>` |
+ * | `POST`/`GET /account/orgs/<org>/oidc-policies`, `DELETE .../oidc-policies/<id>` | `uts:bot-keys.manage`, as an owner or admin of `<org>` |
  *
  * A PAT or bot key value appears once, in the create answer, and never in a log or an audit row.
  */

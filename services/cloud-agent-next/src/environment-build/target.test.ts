@@ -26,7 +26,8 @@ vi.mock('../byoc/aws-ec2-runtime.js', () => ({
   createAwsEc2RuntimeAccess: () => async () => ({ resolveStack: resolveLiveStack }),
 }));
 
-import { resolveEnvironmentBuildTarget } from './target.js';
+import { CLOUDFLARE_CONTAINERS_INSTANCES } from '@kilocode/worker-utils/sandbox-allocation';
+import { environmentBuildTargetSchema, resolveEnvironmentBuildTarget } from './target.js';
 
 const OWNER = { type: 'organization' as const, id: '22222222-2222-4222-8222-222222222222' };
 const REFERENCE: EnvironmentReference = {
@@ -405,5 +406,27 @@ describe('resolveEnvironmentBuildTarget', () => {
       provider: 'cloudflare-containers',
       reason: 'Environment snapshots require the downloaded runtime-free image and runtime release',
     });
+  });
+});
+
+describe('environmentBuildTargetSchema', () => {
+  it('accepts every canonical Cloudflare container instance', () => {
+    for (const instance of CLOUDFLARE_CONTAINERS_INSTANCES) {
+      expect(
+        environmentBuildTargetSchema.safeParse({
+          provider: 'cloudflare-containers',
+          instance,
+        }).success
+      ).toBe(true);
+    }
+  });
+
+  it('rejects an unknown Cloudflare container instance', () => {
+    expect(
+      environmentBuildTargetSchema.safeParse({
+        provider: 'cloudflare-containers',
+        instance: 'standard-9',
+      }).success
+    ).toBe(false);
   });
 });

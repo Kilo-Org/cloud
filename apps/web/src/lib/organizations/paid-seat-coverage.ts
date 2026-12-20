@@ -97,7 +97,7 @@ async function collectStripePages<T extends { id: string }>(input: {
   missingCursorError: () => string;
 }): Promise<T[]> {
   const items = input.initial ? [...input.initial.items] : [];
-  let hasMore = input.initial?.hasMore ?? true;
+  const hasMore = input.initial?.hasMore ?? true;
   let startingAfter = input.initial?.items.at(-1)?.id;
   while (hasMore) {
     const page = await input.fetchPage(startingAfter);

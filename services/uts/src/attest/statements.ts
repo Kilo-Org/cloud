@@ -113,9 +113,10 @@ async function readClaimDecision(
 }
 
 /**
- * Runs one single-statement claim, rechecking in a fresh statement only when the statement's
- * snapshot could have missed a concurrent claim or key (a conflict, missing proof, or unknown
- * key). The fast path remains one autocommit statement.
+ * Runs one single-statement claim inside a bounded transaction, rechecking in a fresh statement
+ * only when the statement's snapshot could have missed a concurrent claim or key (a conflict,
+ * missing proof, unknown key, or a matched code consumed while the claim waited on its lock). The
+ * fast path remains one statement.
  */
 export async function claimCodeAttestation(tx: UtsDb, input: ClaimInput): Promise<ClaimResult> {
   requireInputs(
@@ -178,7 +179,8 @@ export async function claimCodeAttestation(tx: UtsDb, input: ClaimInput): Promis
           when b.busy then 'busy'
           when ${proofType}::text is null then 'proof_required'
           else 'check_key'
-        end as preliminary
+        end as preliminary,
+        (b.matches and b.code_status = 'consumed') as consumed_recheck
       from claim_base b
     ),
     stored_key as materialized (
@@ -200,7 +202,8 @@ export async function claimCodeAttestation(tx: UtsDb, input: ClaimInput): Promis
             end
           else e.preliminary
         end as outcome,
-        e.account_id
+        e.account_id,
+        e.consumed_recheck
       from eligible e
     ),
     upserted as (
@@ -230,6 +233,7 @@ export async function claimCodeAttestation(tx: UtsDb, input: ClaimInput): Promis
       (
         d.outcome in ('proof_required', 'unknown_key')
         or (d.outcome = 'claimed' and not exists (select 1 from upserted))
+        or (d.outcome = 'invalid_grant' and d.consumed_recheck)
       ) as recheck,
       d.account_id as "accountId",
       k.public_key as "publicKey",

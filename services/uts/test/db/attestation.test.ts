@@ -238,6 +238,38 @@ describe('claim_code_attestation', () => {
     }
   });
 
+  it('sees a concurrent terminal attestation of a consumed code after waiting on the code lock', async () => {
+    const fixture = await mobileCode();
+    const blocker = await db.connectAsOwner();
+    const {
+      rows: [{ pid }],
+    } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    await blocker.query('BEGIN');
+    await blocker.query('SELECT 1 FROM uts.authorization_codes WHERE code_hash = $1 FOR UPDATE', [
+      fixture.codeHash,
+    ]);
+    await blocker.query(
+      `INSERT INTO uts.code_attestations
+         (code_hash, attestation_type, key_id, state, claim_id, settled_at)
+       VALUES ($1, 'play_integrity', NULL, 'attested', $2, now())`,
+      [fixture.codeHash, randomUUID()]
+    );
+    await blocker.query(
+      `UPDATE uts.authorization_codes
+         SET status = 'consumed', consumed_at = now(), grant_id = gen_random_uuid()
+       WHERE code_hash = $1`,
+      [fixture.codeHash]
+    );
+    const pending = claim(fixture, { type: 'play_integrity', keyId: null });
+    try {
+      await waitForLockWaiters(owner, pid, 1);
+      await blocker.query('COMMIT');
+      expect(await pending).toEqual({ outcome: 'attested' });
+    } finally {
+      await blocker.end();
+    }
+  });
+
   it('lets one request verify a code at a time, and takes over a claim older than 15 seconds', async () => {
     const fixture = await mobileCode();
     const first = await claimAs(fixture, { type: 'play_integrity', keyId: null });

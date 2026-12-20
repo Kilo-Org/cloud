@@ -48,6 +48,9 @@ function fakeStore(options: StoreOptions = {}) {
           : (options.claimRows ?? options.reservedRows ?? []),
       };
     },
+    select: () => {
+      throw new Error('unexpected multi-statement operation');
+    },
     update: () => ({
       set: () => ({
         where: () => ({
@@ -65,9 +68,9 @@ function fakeStore(options: StoreOptions = {}) {
       calls.push('drizzle');
       return work(db);
     },
-    transaction: async (): Promise<never> => {
+    transaction: async <Result>(work: (db: UtsDb) => Promise<Result>): Promise<Result> => {
       calls.push('transaction');
-      throw new Error('unexpected transaction');
+      return work(db);
     },
   } as unknown as IdentityStore;
   return { calls, statements, store };
@@ -199,17 +202,17 @@ describe('identityStoreAttestations', () => {
       claimId: 'claim',
       result: { kind: 'released' },
     });
-    await expect(work).rejects.toThrow('unexpected transaction');
+    await expect(work).rejects.toThrow('unexpected multi-statement operation');
     expect(calls).toEqual(['transaction']);
   });
 
-  it('claims a code in one autocommit statement', async () => {
+  it('claims a code in one statement inside a bounded transaction', async () => {
     const { calls, statements, store } = fakeStore({
       claimRows: [{ outcome: 'claimed', accountId: ACCOUNT, publicKey: null, signCount: null }],
     });
     const result = await identityStoreAttestations(store).claim(claimInput());
     expect(result).toEqual({ outcome: 'claimed', accountId: ACCOUNT, storedKey: null });
-    expect(calls).toEqual(['drizzle', 'statement']);
+    expect(calls).toEqual(['transaction', 'statement']);
     expect(statements).toHaveLength(1);
   });
 
@@ -223,8 +226,32 @@ describe('identityStoreAttestations', () => {
     await expect(identityStoreAttestations(store).claim(claimInput())).resolves.toEqual({
       outcome: 'attested',
     });
-    expect(calls).toEqual(['drizzle', 'statement', 'statement']);
+    expect(calls).toEqual(['transaction', 'statement', 'statement']);
     expect(statements).toHaveLength(2);
+    expect(statements[1]).toMatch(/left join "uts"\."code_attestations"/i);
+  });
+
+  it('rechecks a matched consumed code before returning invalid_grant', async () => {
+    const { calls, statements, store } = fakeStore({
+      claimSequence: [
+        [
+          {
+            outcome: 'invalid_grant',
+            recheck: true,
+            accountId: null,
+            publicKey: null,
+            signCount: null,
+          },
+        ],
+        [{ outcome: 'attested' }],
+      ],
+    });
+    await expect(identityStoreAttestations(store).claim(claimInput())).resolves.toEqual({
+      outcome: 'attested',
+    });
+    expect(calls).toEqual(['transaction', 'statement', 'statement']);
+    expect(statements).toHaveLength(2);
+    expect(statements[0]).toMatch(/\(d\.outcome = 'invalid_grant' and d\.consumed_recheck\)/);
     expect(statements[1]).toMatch(/left join "uts"\."code_attestations"/i);
   });
 
@@ -233,7 +260,7 @@ describe('identityStoreAttestations', () => {
       claimSequence: [
         [
           {
-            outcome: 'proof_required',
+            outcome: 'unknown_key',
             recheck: true,
             accountId: null,
             publicKey: null,
@@ -241,14 +268,24 @@ describe('identityStoreAttestations', () => {
           },
         ],
         [{ outcome: 'claimable' }],
-        [{ outcome: 'busy', recheck: true, accountId: null, publicKey: null, signCount: null }],
+        [
+          {
+            outcome: 'unknown_key',
+            recheck: true,
+            accountId: null,
+            publicKey: null,
+            signCount: null,
+          },
+        ],
         [{ outcome: 'claimable' }],
       ],
     });
-    await expect(identityStoreAttestations(store).claim(claimInput())).resolves.toEqual({
-      outcome: 'busy',
-    });
-    expect(calls).toEqual(['drizzle', 'statement', 'statement', 'statement', 'statement']);
+    await expect(
+      identityStoreAttestations(store).claim(
+        claimInput({ proof: { type: 'app_attest_assertion', keyId: KEY_ID } })
+      )
+    ).resolves.toEqual({ outcome: 'busy' });
+    expect(calls).toEqual(['transaction', 'statement', 'statement', 'statement', 'statement']);
   });
 
   it('locks the code before its claim and guards the conflicting upsert', async () => {
@@ -298,7 +335,7 @@ describe('identityStoreAttestations', () => {
     await expect(identityStoreAttestations(store).claim(claimInput())).resolves.toEqual({
       outcome,
     });
-    expect(calls).toEqual(['drizzle', 'statement']);
+    expect(calls).toEqual(['transaction', 'statement']);
   });
 
   it('rejects an invalid claim proof without running a statement', async () => {
@@ -308,7 +345,7 @@ describe('identityStoreAttestations', () => {
         claimInput({ proof: { type: 'play_integrity', keyId: KEY_ID } })
       )
     ).rejects.toMatchObject({ sqlState: '22004' });
-    expect(calls).toEqual(['drizzle']);
+    expect(calls).toEqual(['transaction']);
   });
 
   it('propagates IdentityStoreError from the claim statement', async () => {
@@ -320,6 +357,6 @@ describe('identityStoreAttestations', () => {
     });
     const { calls, store } = fakeStore({ error });
     await expect(identityStoreAttestations(store).claim(claimInput())).rejects.toBe(error);
-    expect(calls).toEqual(['drizzle', 'statement']);
+    expect(calls).toEqual(['transaction', 'statement']);
   });
 });

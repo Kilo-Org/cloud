@@ -355,7 +355,7 @@ describe('transparent TLS ingress', () => {
     }
   });
 
-  it('brokers a normal Git HTTPS stream for the source grant', async () => {
+  it('brokers Git over TLS 1.3 and rejects TLS 1.2', async () => {
     const f = fixture();
     const certificate = vi.fn((host: string) => certificates.certificate(host));
     const proxy = createTransparentTlsServer({
@@ -367,14 +367,17 @@ describe('transparent TLS ingress', () => {
     await once(proxy.server, 'listening');
     const address = proxy.server.address();
     if (!address || typeof address === 'string') throw new Error('Missing proxy address');
-    const socket = connectTls({
+    const options = {
       host: '127.0.0.1',
       port: address.port,
       servername: 'github.com',
       ca: certificates.authority,
-    });
+    };
+    const socket = connectTls(options);
     try {
       await once(socket, 'secureConnect');
+      expect(socket.getProtocol()).toBe('TLSv1.3');
+      expect(socket.getCipher().name).toBe('TLS_AES_256_GCM_SHA384');
       socket.write(
         'GET /o/r.git/info/refs HTTP/1.1\r\nHost: github.com\r\nConnection: close\r\n\r\n'
       );
@@ -394,6 +397,13 @@ describe('transparent TLS ingress', () => {
         expect.objectContaining({ scope: 'connection', method: 'CONNECT' }),
         expect.anything()
       );
+
+      const legacy = connectTls({ ...options, maxVersion: 'TLSv1.2' });
+      try {
+        await expect(once(legacy, 'secureConnect')).rejects.toThrow(/protocol version/i);
+      } finally {
+        legacy.destroy();
+      }
     } finally {
       socket.destroy();
       proxy.close();

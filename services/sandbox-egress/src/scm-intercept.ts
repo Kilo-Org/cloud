@@ -153,7 +153,9 @@ export function acceptAuthorizedTls(
     {
       key: input.tls.privateKey,
       cert: input.tls.certificate,
-      minVersion: 'TLSv1.2',
+      minVersion: 'TLSv1.3',
+      ecdhCurve: 'SecP384r1MLKEM1024:secp384r1',
+      ciphers: 'TLS_AES_256_GCM_SHA384',
       ALPNProtocols: ['http/1.1'],
       handshakeTimeout: 10_000,
     },

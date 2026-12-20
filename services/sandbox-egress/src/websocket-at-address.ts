@@ -4,7 +4,7 @@ import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { cleanEgressHeaders } from '@kilocode/worker-utils/egress-http';
 import { isPublicAddress } from './destination.js';
-import type { HttpsRequestFactory } from './https-transport.js';
+import { publicEgressTls, type HttpsRequestFactory } from './https-transport.js';
 
 const websocketGuid = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
@@ -70,7 +70,7 @@ export function openWebSocketAtAddress(input: {
     agent: false,
     signal,
     maxHeaderSize: 32_768,
-    minVersion: 'TLSv1.2',
+    ...publicEgressTls,
   });
   let responded = false;
   const failed = () => {

@@ -6,6 +6,11 @@ import { EgressTransportError, isPublicAddress } from './destination.js';
 
 export type HttpsRequestFactory = (options: HttpsRequestOptions) => ClientRequest;
 
+export const publicEgressTls = {
+  minVersion: 'TLSv1.2',
+  ecdhCurve: 'SecP384r1MLKEM1024:secp384r1:X25519MLKEM768:X25519:prime256v1',
+} as const;
+
 export type PublicResolver = (hostname: string, signal: AbortSignal) => Promise<readonly string[]>;
 
 /** Connect to a checked address while verifying TLS against the original hostname. Never follows redirects. */
@@ -57,7 +62,7 @@ function requestAtAddress(
         agent: false,
         signal: request.signal,
         maxHeaderSize: 32_768,
-        ...(protocol === 'https:' && { servername: url.hostname, minVersion: 'TLSv1.2' }),
+        ...(protocol === 'https:' && { servername: url.hostname, ...publicEgressTls }),
       });
     } catch {
       reject(new EgressTransportError('connection_failed'));

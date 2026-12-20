@@ -261,7 +261,8 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
             method: input.method,
             headers,
             agent: agentFor(input.host),
-            minVersion: 'TLSv1.2',
+            minVersion: 'TLSv1.3',
+            ecdhCurve: 'SecP384r1MLKEM1024:secp384r1',
             maxHeaderSize: 32_768,
           });
         } catch {

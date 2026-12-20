@@ -40,6 +40,7 @@ import type { GitHubAppType } from '@/lib/integrations/platforms/github/adapter'
 import {
   addReactionToPR,
   createCheckRun,
+  createGitHubInstallationClientScope,
   findLatestCheckRunId,
   getCheckRunConclusion,
   getPRHeadCommit,
@@ -663,8 +664,10 @@ export async function handlePullRequestCodeReview(
     );
 
     const [repoOwner, repoName] = repository.full_name.split('/');
+    const clientScope = createGitHubInstallationClientScope();
 
-    if (appType !== 'lite') {
+    const createCheck = (async () => {
+      if (appType === 'lite') return;
       let checkRunId: number | undefined;
       try {
         const detailsUrl = `${APP_URL}/code-reviews/${reviewId}`;
@@ -680,7 +683,8 @@ export async function handlePullRequestCodeReview(
               summary: 'Waiting for a review slot...',
             },
           },
-          appType
+          appType,
+          clientScope
         );
         await updateCheckRunId(reviewId, checkRunId);
         logExceptInTest(
@@ -710,21 +714,27 @@ export async function handlePullRequestCodeReview(
           }
         }
       }
-    }
+    })();
 
-    try {
-      await addReactionToPR(
-        integration.platform_installation_id as string,
-        repoOwner,
-        repoName,
-        pull_request.number,
-        'eyes'
-      );
-      logExceptInTest(`Added eyes reaction to ${repository.full_name}#${pull_request.number}`);
-    } catch (reactionError) {
-      // Non-blocking - log but don't fail the review
-      logExceptInTest('Failed to add eyes reaction:', reactionError);
-    }
+    const addEyesReaction = (async () => {
+      try {
+        await addReactionToPR(
+          integration.platform_installation_id as string,
+          repoOwner,
+          repoName,
+          pull_request.number,
+          'eyes',
+          appType,
+          clientScope
+        );
+        logExceptInTest(`Added eyes reaction to ${repository.full_name}#${pull_request.number}`);
+      } catch (reactionError) {
+        // Non-blocking - log but don't fail the review
+        logExceptInTest('Failed to add eyes reaction:', reactionError);
+      }
+    })();
+
+    await Promise.all([createCheck, addEyesReaction]);
 
     // Review is created with status='pending' and dispatch will pick it up if slots available
     try {

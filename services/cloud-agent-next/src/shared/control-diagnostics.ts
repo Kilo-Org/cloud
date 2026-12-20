@@ -100,6 +100,53 @@ export type ControlDiagnosticReporter = (event: string, fields: ControlDiagnosti
 /** The four read outcomes of the quiet-drain background inventory record. */
 export const quietDrainInventoryStatuses = ['ok', 'timeout', 'error', 'unavailable'] as const;
 
+/**
+ * The one workload phase/failure vocabulary. The diagnostic schema and the
+ * wrapper types derive from these lists so a value cannot be added to one and
+ * silently dropped by the other.
+ */
+export const workloadPhases = [
+  'probe',
+  'applied',
+  'protection',
+  'migration',
+  'oom',
+  'stats',
+  'rollback',
+  'failed',
+] as const;
+export type WorkloadPhase = (typeof workloadPhases)[number];
+
+export const workloadFailures = [
+  'flag_off',
+  'no_finite_limit',
+  'below_minimum',
+  'not_delegated',
+  'occupied',
+  'controller_unavailable',
+  'readback_mismatch',
+  'write_failed',
+  'oom_score_write_failed',
+  'unavailable',
+  'pid_changed',
+  'membership_unconfirmed',
+] as const;
+export type WorkloadFailure = (typeof workloadFailures)[number];
+
+/**
+ * The terminal `session.execution` phases. Both terminal retention/accounting
+ * and native stderr projection consult this list.
+ */
+export const terminalExecutionPhases = [
+  'deadline_expired',
+  'execution_failed',
+  'outcome_sending',
+  'outcome_sent',
+  'outcome_failed',
+  'abort_completed',
+  'abort_failed',
+] as const;
+
 export const controlLogSandboxIdSchema = z.string().regex(/^[A-Za-z0-9._:-]{1,256}$/);
 export const controlLogAllocationIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 export const controlLogWrapperIdSchema = z.string().uuid();
@@ -452,25 +499,8 @@ export const controlDiagnosticFieldsSchema = z
     statusQueryPending: z.boolean().optional(),
     questionQueryPending: z.boolean().optional(),
     permissionQueryPending: z.boolean().optional(),
-    workloadPhase: z
-      .enum(['probe', 'applied', 'protection', 'migration', 'oom', 'stats', 'rollback', 'failed'])
-      .optional(),
-    workloadFailure: z
-      .enum([
-        'flag_off',
-        'no_finite_limit',
-        'below_minimum',
-        'not_delegated',
-        'occupied',
-        'controller_unavailable',
-        'readback_mismatch',
-        'write_failed',
-        'oom_score_write_failed',
-        'unavailable',
-        'pid_changed',
-        'membership_unconfirmed',
-      ])
-      .optional(),
+    workloadPhase: z.enum(workloadPhases).optional(),
+    workloadFailure: z.enum(workloadFailures).optional(),
     containerLimitBytes: count.optional(),
     aggregateMaxBytes: count.optional(),
     toolsMaxBytes: count.optional(),
@@ -554,6 +584,12 @@ export type ControlDiagnosticRecord = z.infer<typeof controlDiagnosticRecordSche
 
 const NON_PROJECTABLE_PHASES = new Set(['keepalive_sent', 'keepalive_failed', 'retry_scheduled']);
 const PROJECTABLE_SOCKET_PHASES = new Set(['closed', 'connect_attempt', 'hello_rejected']);
+const TERMINAL_SOCKET_PHASES = new Set([
+  'hello_rejected',
+  'reconnect_exhausted',
+  'explicitly_closed',
+]);
+const terminalExecutionPhaseSet = new Set<string>(terminalExecutionPhases);
 const PROJECTABLE_LIFECYCLE_PHASES = new Set([
   'starting',
   'ready',
@@ -597,12 +633,7 @@ export function isProjectableControlDiagnostic(
     case 'session.execution':
       return (
         fields.status !== undefined ||
-        phase === 'execution_failed' ||
-        phase === 'outcome_sending' ||
-        phase === 'outcome_sent' ||
-        phase === 'outcome_failed' ||
-        phase === 'abort_completed' ||
-        phase === 'abort_failed'
+        (typeof phase === 'string' && terminalExecutionPhaseSet.has(phase))
       );
     case 'control.upload':
       return phase === 'failed';
@@ -627,6 +658,33 @@ export function isProjectableControlDiagnostic(
     default:
       return false;
   }
+}
+
+/**
+ * Terminal diagnostic classification shared by wrapper retention and
+ * `droppedTerminalRecords` accounting. It reuses the same terminal phase lists
+ * as the native projection allowlist.
+ */
+export function isTerminalControlDiagnostic(record: ControlDiagnosticRecord): boolean {
+  const { event, fields } = record;
+  if (event === 'wrapper.lifecycle')
+    return (
+      fields.phase === 'stopping' || fields.phase === 'start_failed' || fields.phase === 'failed'
+    );
+  if (event === 'session.task') {
+    return (
+      fields.phase === 'finished' ||
+      fields.phase === 'failed' ||
+      fields.phase === 'deadline_expired'
+    );
+  }
+  if (event === 'control.socket')
+    return fields.phase !== undefined && TERMINAL_SOCKET_PHASES.has(fields.phase);
+  return (
+    event === 'session.execution' &&
+    (fields.status !== undefined ||
+      (typeof fields.phase === 'string' && terminalExecutionPhaseSet.has(fields.phase)))
+  );
 }
 
 export function diagnosticDetail(value: string): string | undefined {

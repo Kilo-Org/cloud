@@ -20,10 +20,17 @@ function getMockSlackAdapter() {
   };
 }
 
-function getMockGithubAdapter() {
+type MockGithubAdapter = {
+  name: string;
+  getInstallationId: jest.Mock;
+  handleWebhook: jest.Mock;
+};
+
+function getMockGithubAdapter(): MockGithubAdapter {
   return {
     name: 'github',
     getInstallationId: jest.fn(),
+    handleWebhook: jest.fn(async () => new Response('github-ok', { status: 200 })),
   };
 }
 
@@ -42,26 +49,65 @@ const mockSlackBotPlatform = {
 
 const mockRegisterSingleton = jest.fn();
 
+type MockChatInstance = {
+  webhooks: Record<string, (request: Request, options?: unknown) => Promise<Response>>;
+  getState: () => unknown;
+  getAdapter: (name: string) => unknown;
+  handleWebhook: jest.Mock;
+  initialize: jest.Mock;
+  shutdown: jest.Mock;
+  onAction: jest.Mock;
+  onAppHomeOpened: jest.Mock;
+  onAssistantThreadStarted: jest.Mock;
+  onMemberJoinedChannel: jest.Mock;
+  onNewMention: jest.Mock;
+  registerSingleton: jest.Mock;
+};
+
+const mockChatInstances: MockChatInstance[] = [];
+const mockChatInitializers: jest.Mock[] = [];
+const mockLinearAdapterRefreshMocks: jest.Mock[] = [];
+
 jest.mock(
   'chat',
   () => ({
     Chat: jest
       .fn()
       .mockImplementation(
-        ({ adapters, state }: { adapters: Record<string, Adapter>; state: StateAdapter }) => ({
-          webhooks: {},
-          getState: () => state,
-          getAdapter: (name: string) => adapters[name],
-          initialize: jest.fn(),
-          onAction: jest.fn(),
-          onAppHomeOpened: jest.fn(),
-          onAssistantThreadStarted: jest.fn(),
-          onMemberJoinedChannel: jest.fn(),
-          onNewMention: jest.fn(handler => {
-            if ('slack' in adapters) slackMentionHandler = handler;
-          }),
-          registerSingleton: mockRegisterSingleton,
-        })
+        ({ adapters, state }: { adapters: Record<string, Adapter>; state: StateAdapter }) => {
+          const initialize = jest.fn(async () => undefined);
+          mockChatInitializers.push(initialize);
+          const instance: MockChatInstance = {
+            webhooks: {},
+            getState: () => state,
+            getAdapter: (name: string) => adapters[name],
+            handleWebhook: jest.fn(async (name: string, request: Request, options?: unknown) => {
+              const adapter = adapters[name] as
+                | {
+                    handleWebhook?: (request: Request, options?: unknown) => Promise<Response>;
+                  }
+                | undefined;
+              if (!adapter?.handleWebhook) return new Response('ok', { status: 200 });
+              return await adapter.handleWebhook(request, options);
+            }),
+            initialize,
+            shutdown: jest.fn(async () => undefined),
+            onAction: jest.fn(),
+            onAppHomeOpened: jest.fn(),
+            onAssistantThreadStarted: jest.fn(),
+            onMemberJoinedChannel: jest.fn(),
+            onNewMention: jest.fn(handler => {
+              if ('slack' in adapters) slackMentionHandler = handler;
+            }),
+            registerSingleton: mockRegisterSingleton,
+          };
+          for (const name of Object.keys(adapters)) {
+            instance.webhooks[name] = (request, options) =>
+              instance.handleWebhook(name, request, options);
+          }
+          mockChatInstances.push(instance);
+          return instance;
+        }
       ),
     ThreadImpl: jest.fn().mockImplementation(config => config),
   }),
@@ -85,7 +131,21 @@ jest.mock(
   { virtual: true }
 );
 
-function getMockLinearAdapter() {
+type MockLinearAdapter = {
+  name: string;
+  botUserId: string;
+  deleteInstallation: jest.Mock;
+  getInstallation: jest.Mock;
+  getUser: jest.Mock;
+  handleOAuthCallback: jest.Mock;
+  handleWebhook: jest.Mock;
+  refreshInstallation: jest.Mock;
+  withInstallation: jest.Mock;
+};
+
+function getMockLinearAdapter(): MockLinearAdapter {
+  const refreshInstallation = jest.fn(async (installation: unknown) => installation);
+  mockLinearAdapterRefreshMocks.push(refreshInstallation);
   return {
     name: 'linear',
     botUserId: 'bot-linear',
@@ -93,7 +153,8 @@ function getMockLinearAdapter() {
     getInstallation: jest.fn(),
     getUser: jest.fn(),
     handleOAuthCallback: jest.fn(),
-    handleWebhook: jest.fn(),
+    handleWebhook: jest.fn(async () => new Response('linear-ok', { status: 200 })),
+    refreshInstallation,
     withInstallation: jest.fn(),
   };
 }
@@ -102,7 +163,11 @@ jest.mock(
   '@chat-adapter/linear',
   () => ({
     createLinearAdapter: jest.fn(() => getMockLinearAdapter()),
-    LinearAdapter: class LinearAdapter {},
+    LinearAdapter: class LinearAdapter {
+      constructor() {
+        Object.assign(this, getMockLinearAdapter());
+      }
+    },
   }),
   { virtual: true }
 );
@@ -238,6 +303,36 @@ function makeMessage() {
 function getMentionHandler() {
   if (!slackMentionHandler) throw new Error('mention handler not registered');
   return slackMentionHandler;
+}
+
+function makeSignedLinearRequest(
+  webhookSecret: string,
+  payload: Record<string, unknown> = { type: 'Comment', action: 'create' }
+): Request {
+  const body = JSON.stringify({ ...payload, webhookTimestamp: Date.now() });
+  const signature = crypto.createHmac('sha256', webhookSecret).update(body).digest('hex');
+  return new Request('https://example.test/api/chat/webhooks/linear', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'linear-signature': signature },
+    body,
+  });
+}
+
+function makeSignedSlackRequest(body: string, signingSecret: string): Request {
+  const timestamp = Math.floor(Date.now() / 1000).toString();
+  const signature = crypto
+    .createHmac('sha256', signingSecret)
+    .update(`v0:${timestamp}:${body}`)
+    .digest('hex');
+  return new Request('https://example.test/api/chat/webhooks/slack', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-slack-request-timestamp': timestamp,
+      'x-slack-signature': `v0=${signature}`,
+    },
+    body,
+  });
 }
 
 describe('platform isolation', () => {
@@ -512,5 +607,219 @@ describe('bot mention authorization', () => {
       roleLookup.promise
     );
     expect(mockedProcessLinkedMessage).toHaveBeenCalledWith(expect.objectContaining({ user }));
+  });
+});
+
+describe('bot initialization recovery', () => {
+  it('evicts a failed bot instance and creates a fresh bot with the same state on retry', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const clientSecret = 'fixture-linear-client-secret-init-recovery';
+    const webhookSecret = 'fixture-linear-webhook-secret-init-recovery';
+    process.env.LINEAR_CLIENT_SECRET = clientSecret;
+    process.env.LINEAR_WEBHOOK_SECRET = webhookSecret;
+    const oldBot = await getBot('linear');
+    const oldInitialize = mockChatInitializers[mockChatInitializers.length - 1]!;
+    oldInitialize.mockRejectedValueOnce(new Error('fixture init failure'));
+
+    const failed = await handleWebhook('linear', makeSignedLinearRequest(webhookSecret));
+
+    expect(failed.status).toBe(503);
+    await expect(failed.text()).resolves.toBe('Service unavailable');
+    expect(oldBot.shutdown).not.toHaveBeenCalled();
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toEqual({
+      event: 'linear_webhook_failed',
+      stage: 'initialize',
+      eventType: 'Comment',
+      status: 503,
+    });
+
+    const newBot = await getBot('linear');
+    expect(newBot).not.toBe(oldBot);
+    expect(newBot.getState()).toBe(oldBot.getState());
+    expect(oldBot.shutdown).not.toHaveBeenCalled();
+    const retried = await handleWebhook('linear', makeSignedLinearRequest(webhookSecret));
+    expect(retried.status).toBe(200);
+    await expect(retried.text()).resolves.toBe('linear-ok');
+  });
+
+  it('does not evict a newer replacement when an old instance rejects late', async () => {
+    const clientSecret = 'fixture-linear-client-secret-stale-init';
+    const webhookSecret = 'fixture-linear-webhook-secret-stale-init';
+    process.env.LINEAR_CLIENT_SECRET = clientSecret;
+    process.env.LINEAR_WEBHOOK_SECRET = webhookSecret;
+    const oldBot = await getBot('linear');
+    const oldInitialize = mockChatInitializers[mockChatInitializers.length - 1]!;
+    const { promise: pendingInitialize, reject: rejectInitialize } = Promise.withResolvers<void>();
+    oldInitialize.mockReturnValue(pendingInitialize);
+
+    const firstCaller = oldBot.initialize();
+    const secondCaller = oldBot.initialize();
+    rejectInitialize(new Error('fixture shared init failure'));
+    await expect(firstCaller).rejects.toThrow('fixture shared init failure');
+    await expect(secondCaller).rejects.toThrow('fixture shared init failure');
+
+    const newBot = await getBot('linear');
+    expect(newBot).not.toBe(oldBot);
+    await expect(newBot.initialize()).resolves.toBeUndefined();
+
+    await expect(oldBot.initialize()).rejects.toThrow('fixture shared init failure');
+    await expect(getBot('linear')).resolves.toBe(newBot);
+    expect(oldBot.shutdown).not.toHaveBeenCalled();
+  });
+
+  it('keeps a successfully initialized bot cached after adapter failures and refresh rejection', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const clientSecret = 'fixture-linear-client-secret-cached';
+    const webhookSecret = 'fixture-linear-webhook-secret-cached';
+    process.env.LINEAR_CLIENT_SECRET = clientSecret;
+    process.env.LINEAR_WEBHOOK_SECRET = webhookSecret;
+    const bot = await getBot('linear');
+    const adapter = bot.getAdapter('linear') as unknown as MockLinearAdapter;
+    const refreshInstallation =
+      mockLinearAdapterRefreshMocks[mockLinearAdapterRefreshMocks.length - 1]!;
+
+    const healthy = await handleWebhook('linear', makeSignedLinearRequest(webhookSecret));
+    expect(healthy.status).toBe(200);
+
+    adapter.handleWebhook.mockResolvedValueOnce(new Response('adapter failure', { status: 500 }));
+    const adapterFailure = await handleWebhook('linear', makeSignedLinearRequest(webhookSecret));
+    expect(adapterFailure.status).toBe(500);
+    await expect(getBot('linear')).resolves.toBe(bot);
+
+    const invalid = await handleWebhook(
+      'linear',
+      new Request('https://example.test/api/chat/webhooks/linear', {
+        method: 'POST',
+        headers: { 'linear-signature': 'a'.repeat(64) },
+        body: JSON.stringify({ type: 'Comment', webhookTimestamp: Date.now() }),
+      })
+    );
+    expect(invalid.status).toBe(401);
+    await expect(getBot('linear')).resolves.toBe(bot);
+
+    refreshInstallation.mockRejectedValueOnce(
+      new Error('Failed to refresh Linear OAuth token: 400 {"error":"invalid_grant"}')
+    );
+    adapter.handleWebhook.mockImplementationOnce(async () => {
+      try {
+        await adapter.refreshInstallation({
+          accessToken: 'access-token',
+          botUserId: 'bot-user',
+          expiresAt: null,
+          organizationId: 'org-refresh',
+          refreshToken: 'refresh-token',
+        });
+        return new Response('unexpected success', { status: 200 });
+      } catch {
+        return new Response('adapter failure', { status: 500 });
+      }
+    });
+    const refreshFailure = await handleWebhook(
+      'linear',
+      makeSignedLinearRequest(webhookSecret, {
+        type: 'Comment',
+        action: 'create',
+        organizationId: 'org-refresh',
+      })
+    );
+    expect(refreshFailure.status).toBe(500);
+    await expect(getBot('linear')).resolves.toBe(bot);
+    expect(errorSpy).toHaveBeenCalled();
+    expect(warnSpy).toHaveBeenCalled();
+    expect(bot.shutdown).not.toHaveBeenCalled();
+  });
+
+  it('recovers the cached GitHub webhook after failed initialization and preserves request options', async () => {
+    process.env.GITHUB_APP_PRIVATE_KEY = 'fixture-github-private-key-recovery';
+    process.env.GITHUB_APP_ID = 'fixture-github-app-id-recovery';
+    const oldBot = await getBot('github');
+    const oldInitialize = mockChatInitializers[mockChatInitializers.length - 1]!;
+    oldInitialize.mockRejectedValueOnce(new Error('fixture github init failure'));
+    const request = new Request('https://example.test/api/chat/webhooks/github', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    });
+    const options = { waitUntil: jest.fn() };
+
+    await expect(oldBot.webhooks.github!(request, options)).rejects.toThrow(
+      'fixture github init failure'
+    );
+    expect(oldBot.shutdown).not.toHaveBeenCalled();
+
+    const newBot = await getBot('github');
+    expect(newBot).not.toBe(oldBot);
+    expect(newBot.getState()).toBe(oldBot.getState());
+    const response = await newBot.webhooks.github!(request, options);
+    expect(response.status).toBe(200);
+    const adapter = newBot.getAdapter('github') as unknown as MockGithubAdapter;
+    expect(adapter.handleWebhook).toHaveBeenCalledWith(request, options);
+  });
+
+  it('keeps Slack webhooks working after a Linear initialization failure', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    process.env.SLACK_ENCRYPTION_KEY = 'fixture-slack-encryption-key-recovery';
+    process.env.LINEAR_CLIENT_SECRET = 'fixture-linear-client-secret-slack-isolation';
+    process.env.LINEAR_WEBHOOK_SECRET = 'fixture-linear-webhook-secret-slack-isolation';
+    const slackBody = JSON.stringify({ type: 'event_callback', event: { type: 'message' } });
+    const slackWarm = await handleWebhook(
+      'slack',
+      makeSignedSlackRequest(slackBody, slackSigningSecret)
+    );
+    expect(slackWarm.status).toBe(200);
+    const slackBot = await getBot('slack');
+    await getBot('linear');
+    const linearInitialize = mockChatInitializers[mockChatInitializers.length - 1]!;
+    linearInitialize.mockRejectedValueOnce(new Error('fixture linear init failure'));
+
+    const linearFailed = await handleWebhook(
+      'linear',
+      makeSignedLinearRequest('fixture-linear-webhook-secret-slack-isolation')
+    );
+    expect(linearFailed.status).toBe(503);
+
+    const slackAfter = await handleWebhook(
+      'slack',
+      makeSignedSlackRequest(slackBody, slackSigningSecret)
+    );
+    expect(slackAfter.status).toBe(200);
+    await expect(slackAfter.text()).resolves.toBe(slackBody);
+    await expect(getBot('slack')).resolves.toBe(slackBot);
+    expect(slackBot.shutdown).not.toHaveBeenCalled();
+  });
+
+  it('maps Linear credential loading failures to 503 with a bounded load diagnostic', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const originalReader = globalThis.__kilocodeServerSecretRead;
+    installServerSecretRead(
+      Object.assign(
+        async (name: string, env: string) => {
+          if (name === 'LINEAR_CLIENT_SECRET') throw new Error('fixture-secret-sentinel');
+          return env;
+        },
+        { fromSts: (name: string) => name === 'LINEAR_CLIENT_SECRET' }
+      )
+    );
+
+    try {
+      const response = await handleWebhook(
+        'linear',
+        makeSignedLinearRequest('fixture-linear-webhook-secret')
+      );
+      expect(response.status).toBe(503);
+      await expect(response.text()).resolves.toBe('Service unavailable');
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toEqual({
+        event: 'linear_webhook_failed',
+        stage: 'load',
+        eventType: 'other',
+        status: 503,
+      });
+      expect(JSON.stringify(errorSpy.mock.calls)).not.toContain('fixture-secret-sentinel');
+    } finally {
+      globalThis.__kilocodeServerSecretRead = originalReader;
+    }
   });
 });

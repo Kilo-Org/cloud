@@ -26,6 +26,52 @@ import { createSignedWebhookHandler } from '@/lib/bot/platforms/signed-webhook';
 const LINEAR_SIGNATURE_HEADER = 'linear-signature';
 const LINEAR_TIMESTAMP_TOLERANCE_MS = 60 * 1000;
 
+export type LinearWebhookFailureStage =
+  | 'load'
+  | 'initialize'
+  | 'adapter_response'
+  | 'adapter_throw';
+
+export type LinearWebhookEventType =
+  | 'AgentSessionEvent'
+  | 'Comment'
+  | 'Reaction'
+  | 'OAuthApp'
+  | 'other';
+
+export function logLinearWebhookFailure(
+  stage: LinearWebhookFailureStage,
+  eventType: LinearWebhookEventType,
+  status: number
+): void {
+  try {
+    console.error(
+      JSON.stringify({
+        event: 'linear_webhook_failed',
+        stage,
+        eventType,
+        status,
+      })
+    );
+  } catch {
+    // Diagnostics must never change the webhook outcome.
+  }
+}
+
+function linearWebhookEventType(payload: unknown): LinearWebhookEventType {
+  if (!payload || typeof payload !== 'object' || !('type' in payload)) return 'other';
+  const type = payload.type;
+  if (
+    type === 'AgentSessionEvent' ||
+    type === 'Comment' ||
+    type === 'Reaction' ||
+    type === 'OAuthApp'
+  ) {
+    return type;
+  }
+  return 'other';
+}
+
 type LinearOAuthAppRevokedPayload = {
   type: 'OAuthApp';
   action: 'revoked';
@@ -121,7 +167,13 @@ export function createLinearWebhookHandler(chat: Chat, linearAdapter: LinearAdap
         return new Response('Invalid signature', { status: 401 });
       }
 
-      await chat.initialize();
+      const eventType = linearWebhookEventType(payload);
+      try {
+        await chat.initialize();
+      } catch {
+        logLinearWebhookFailure('initialize', eventType, 503);
+        return new Response('Service unavailable', { status: 503 });
+      }
 
       if (isLinearOAuthAppRevokedPayload(payload)) {
         try {
@@ -137,7 +189,19 @@ export function createLinearWebhookHandler(chat: Chat, linearAdapter: LinearAdap
         return new Response('ok', { status: 200 });
       }
 
-      const dispatch = () => linearAdapter.handleWebhook(request, options);
+      const dispatch = async (): Promise<Response> => {
+        let response: Response;
+        try {
+          response = await linearAdapter.handleWebhook(request, options);
+        } catch {
+          logLinearWebhookFailure('adapter_throw', eventType, 500);
+          return new Response('Internal server error', { status: 500 });
+        }
+        if (response.status >= 500) {
+          logLinearWebhookFailure('adapter_response', eventType, response.status);
+        }
+        return response;
+      };
       const refreshWorkspaceId = getLinearWebhookRefreshWorkspaceId(payload);
       if (refreshWorkspaceId) {
         return withLinearWebhookRefreshObservation(refreshWorkspaceId, dispatch);

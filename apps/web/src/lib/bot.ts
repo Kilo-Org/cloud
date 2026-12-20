@@ -146,7 +146,7 @@ function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatfo
   return chatBot;
 }
 
-function cacheBot<A extends Adapter, B>(
+function cacheBot<A extends Adapter, B extends { initialize(): Promise<void> }>(
   load: () => Promise<{ adapter: A; platform: BotPlatform }>,
   create: (adapter: A, platform: BotPlatform) => B
 ) {
@@ -156,16 +156,32 @@ function cacheBot<A extends Adapter, B>(
     let bot = bots.get(adapter);
     if (!bot) {
       bot = create(adapter, platform);
-      bots.set(adapter, bot);
+      const failedBot = bot;
+      const initialize = failedBot.initialize.bind(failedBot);
+      failedBot.initialize = async function () {
+        try {
+          await initialize();
+        } catch (error) {
+          if (bots.get(adapter) === failedBot) bots.delete(adapter);
+          throw error;
+        }
+      };
+      bots.set(adapter, failedBot);
     }
     return bot;
   };
 }
 
 const bots = {
-  github: cacheBot(botPlatformLoaders.github, (adapter, platform) =>
-    createKiloBot({ github: adapter }, platform)
-  ),
+  github: cacheBot(botPlatformLoaders.github, (adapter, platform) => {
+    const bot = createKiloBot({ github: adapter }, platform);
+    const webhook = bot.webhooks.github;
+    bot.webhooks.github = async (request, options) => {
+      await bot.initialize();
+      return webhook(request, options);
+    };
+    return bot;
+  }),
   linear: cacheBot(botPlatformLoaders.linear, (adapter, platform) => {
     const bot = createKiloBot({ linear: adapter }, platform);
     bot.webhooks.linear = createLinearWebhookHandler(bot, adapter);

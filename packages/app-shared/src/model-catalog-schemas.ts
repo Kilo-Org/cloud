@@ -32,7 +32,9 @@ export const OpenRouterClientCatalogModelSchema = z.object({
   supported_parameters: z.array(z.string()).optional(),
   opencode: z
     .object({
-      variants: z.record(z.string(), z.unknown()).optional(),
+      // Off-contract `variants` (including null) drops to undefined instead of rejecting the
+      // catalog.
+      variants: z.record(z.string(), z.unknown()).optional().catch(undefined),
       // Either field off the contract reads as absent instead of rejecting the catalog.
       reasoning_options: z
         .array(z.unknown())

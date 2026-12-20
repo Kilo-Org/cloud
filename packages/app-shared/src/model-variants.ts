@@ -29,9 +29,9 @@ export type ModelVariant = {
 
 /** The `opencode` settings of a catalog model that variants derive from. */
 export type ModelVariantSource<V = unknown> = {
-  ai_sdk_provider?: string | null;
-  reasoning_options?: readonly unknown[] | null;
-  variants?: Readonly<Record<string, V>> | null;
+  ai_sdk_provider?: string | null | undefined;
+  reasoning_options?: readonly unknown[] | null | undefined;
+  variants?: Readonly<Record<string, V>> | null | undefined;
 };
 
 export function isReasoningEffort(value: unknown): value is ReasoningEffort {

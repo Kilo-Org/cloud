@@ -19,6 +19,7 @@ import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
 const mockBearerFamily = jest.fn((_token: string) => 'legacy');
 const mockVerifyUts = jest.fn();
 const mockResolveSsoPolicy = jest.fn();
+const mockNextHeaders = jest.fn<Promise<Headers>, []>();
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => {
   const actual = jest.requireActual(
     '@kilocode/web-shared/lib/organizations/organization-sso-policy'
@@ -60,6 +61,7 @@ jest.mock('@/lib/auth/kilo-token-signing', () => {
   };
 });
 jest.mock('../../../../../services/ai-attribution/src/util/logger', () => ({ logger: {} }));
+jest.mock('next/headers', () => ({ headers: () => mockNextHeaders() }));
 
 import {
   createControlTokenForRequest,
@@ -204,6 +206,7 @@ test('rejects the retired html-deploy resource on both issuance routes', async (
 beforeEach(() => {
   process.env = { ...originalEnv, NEXTAUTH_SECRET: secret };
   mockBearerFamily.mockReturnValue('legacy');
+  mockNextHeaders.mockResolvedValue(new Headers());
   const actualSsoPolicy = jest.requireActual<typeof OrganizationSsoPolicy>(
     '@kilocode/web-shared/lib/organizations/organization-sso-policy'
   );
@@ -1046,5 +1049,59 @@ describe('SSO enforcement per credential family in getResourceDelegationAuthorit
         organizationId: organization.id,
       })
     ).rejects.toMatchObject({ status: 503 });
+  });
+
+  test('memoizes SSO policy with resolved request headers when headers are omitted', async () => {
+    const current = await user();
+    const membership = (organizationId: string) =>
+      db.insert(organization_memberships).values({
+        organization_id: organizationId,
+        kilo_user_id: current.id,
+        role: 'member',
+      });
+
+    const modernOrganization = await organizationFor(current.id);
+    await membership(modernOrganization.id);
+    mockNextHeaders.mockResolvedValue(bearer(modernToken(current)));
+    await getResourceDelegationAuthority(current, { organizationId: modernOrganization.id });
+    await getResourceDelegationAuthority(current, { organizationId: modernOrganization.id });
+    expect(mockResolveSsoPolicy).toHaveBeenCalledTimes(1);
+    expect(mockResolveSsoPolicy).toHaveBeenCalledWith(modernOrganization.id);
+
+    const legacyOrganization = await organizationFor(current.id);
+    await membership(legacyOrganization.id);
+    const now = Math.floor(Date.now() / 1000);
+    const legacy = jwt.sign(
+      {
+        version: 3,
+        kiloUserId: current.id,
+        apiTokenPepper: current.api_token_pepper,
+        env: process.env.NODE_ENV,
+        iat: now,
+        exp: now + 157_680_000,
+      },
+      secret,
+      { algorithm: 'HS256' }
+    );
+    mockResolveSsoPolicy.mockClear();
+    mockNextHeaders.mockResolvedValue(bearer(legacy));
+    await getResourceDelegationAuthority(current, { organizationId: legacyOrganization.id });
+    await getResourceDelegationAuthority(current, { organizationId: legacyOrganization.id });
+    expect(mockResolveSsoPolicy).toHaveBeenCalledTimes(1);
+    expect(mockResolveSsoPolicy).toHaveBeenCalledWith(legacyOrganization.id);
+
+    const sessionOrganization = await organizationFor(current.id);
+    await membership(sessionOrganization.id);
+    mockResolveSsoPolicy.mockClear();
+    mockNextHeaders.mockResolvedValue(new Headers());
+    jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValue({
+      user: current,
+      authFailedResponse: null,
+      browserSessionFamily: 'uts',
+    });
+    await getResourceDelegationAuthority(current, { organizationId: sessionOrganization.id });
+    await getResourceDelegationAuthority(current, { organizationId: sessionOrganization.id });
+    expect(mockResolveSsoPolicy).toHaveBeenCalledTimes(1);
+    expect(mockResolveSsoPolicy).toHaveBeenCalledWith(sessionOrganization.id);
   });
 });

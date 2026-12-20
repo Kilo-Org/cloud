@@ -12,10 +12,7 @@ import { TRPCError } from '@trpc/server';
 import { headers as nextHeaders } from 'next/headers';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
-import {
-  resolveEffectiveOrganizationSsoPolicy,
-  type EffectiveOrganizationSsoPolicy,
-} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import type { EffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   admitsSsoPolicy,
   browserSsoProof,
@@ -49,6 +46,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
+import { resolveRequestSsoPolicy } from '@/lib/organizations/request-sso-policy';
 
 const ONE_HOUR_SECONDS = 60 * 60;
 /**
@@ -256,10 +254,11 @@ async function assertCurrentOrganizationMembership(
 }
 
 async function resolveOrganizationSsoPolicyOrUnavailable(
-  organizationId: string
+  organizationId: string,
+  headers?: Headers
 ): Promise<EffectiveOrganizationSsoPolicy> {
   try {
-    return await resolveEffectiveOrganizationSsoPolicy(organizationId.toLowerCase());
+    return await resolveRequestSsoPolicy(organizationId.toLowerCase(), headers);
   } catch {
     throw new TypedResourceDelegationError(
       503,
@@ -269,9 +268,9 @@ async function resolveOrganizationSsoPolicyOrUnavailable(
   }
 }
 
-async function assertNonSsoOrganization(organizationId?: string): Promise<void> {
+async function assertNonSsoOrganization(organizationId?: string, headers?: Headers): Promise<void> {
   if (!organizationId) return;
-  const policy = await resolveOrganizationSsoPolicyOrUnavailable(organizationId);
+  const policy = await resolveOrganizationSsoPolicyOrUnavailable(organizationId, headers);
   if (policy.status !== 'not_required') {
     forbidden('This organization requires SSO sign-in');
   }
@@ -319,7 +318,10 @@ export async function getResourceDelegationAuthority(
       unauthorized();
     }
     if (options?.organizationId !== undefined) {
-      const policy = await resolveOrganizationSsoPolicyOrUnavailable(options.organizationId);
+      const policy = await resolveOrganizationSsoPolicyOrUnavailable(
+        options.organizationId,
+        requestHeaders
+      );
       // Require live WorkOS organization provenance from a UTS browser session for
       // SSO-required organizations (matching `/api/organizations/[id]/user-tokens`
       // and `scoped-browser-client.ts`): legacy NextAuth cookies carry only the
@@ -370,7 +372,7 @@ export async function getResourceDelegationAuthority(
     }
     // Web-minted HS256 bearers carry no verified SSO provenance, so they never
     // admit an organization whose live policy requires SSO (or is misconfigured).
-    await assertNonSsoOrganization(options?.organizationId);
+    await assertNonSsoOrganization(options?.organizationId, requestHeaders);
     return {
       user,
       credentialKind: claims.tokenPurpose,
@@ -396,7 +398,7 @@ export async function getResourceDelegationAuthority(
     forbidden('Unsupported legacy credential context');
   }
   // Legacy HS256 bearers carry no verified SSO provenance.
-  await assertNonSsoOrganization(options?.organizationId);
+  await assertNonSsoOrganization(options?.organizationId, requestHeaders);
   return {
     user,
     credentialKind: isLegacyDevice ? 'device-access' : 'human-api',

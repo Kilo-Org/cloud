@@ -1,10 +1,18 @@
-import { MANAGER_AUTH_PATH, MANAGER_JWKS_PATH } from '@kilocode/sts-contracts';
+import {
+  MANAGER_AUTH_PATH,
+  MANAGER_JWKS_PATH,
+  MANAGER_PRODUCTION_BASE_URL,
+  MANAGER_PRODUCTION_PROJECT_ID,
+  buildManagerLoginClaims,
+  type ManagerConfig,
+  type ManagerLoginClaims,
+} from '@kilocode/sts-contracts';
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { UtsConfig } from '../env';
 
 /** Path under the issuer origin that publishes the manager login key set (design 4.2, 5.2). */
-export { MANAGER_AUTH_PATH, MANAGER_JWKS_PATH };
+export { MANAGER_AUTH_PATH, MANAGER_JWKS_PATH, type ManagerConfig, type ManagerLoginClaims };
 
 /**
  * An identity-store login and the UTC time the rotation asked for the secret name it:
@@ -16,12 +24,6 @@ export const RotationSecretNameSchema = z
 
 /** The only folder UTS writes to in the secrets manager (design 5.2). */
 export const IDENTITY_STORE_FOLDER = '/admin/identity-store';
-
-/** Infisical Cloud, EU region (design 4.1). */
-const INFISICAL_EU = 'https://eu.infisical.com';
-
-/** The project that holds `/admin/identity-store`, the one STS reads its folders from. */
-const MANAGER_PROJECT_ID = '8cf601df-1c5a-4c8f-9e21-7e9af6728b06';
 
 type ManagerIdentity = {
   /** The machine identity `uts-rotation-<environment>`, which logs in with Infisical JWT Auth. */
@@ -45,25 +47,15 @@ export const MANAGER_IDENTITIES: Readonly<Record<UtsEnvironment, ManagerIdentity
   },
 };
 
-/** The claims Infisical JWT Auth checks on the login JWT; the identity trusts each value exactly. */
-export type ManagerLoginClaims = { issuer: string; subject: string; audience: string };
-
-export type ManagerConfig = {
-  baseUrl: string;
-  projectId: string;
-  environmentSlug: string;
-  identityId: string;
-  login: ManagerLoginClaims;
-};
-
 /** The login claims of this environment's identity, derived from the issuer origin. */
 export function managerLoginClaims(config: UtsConfig): ManagerLoginClaims {
   const { identityId } = MANAGER_IDENTITIES[config.environment];
-  return {
-    issuer: `${config.endpoints.issuer}${MANAGER_AUTH_PATH}`,
+  return buildManagerLoginClaims({
+    issuerOrigin: config.endpoints.issuer,
     subject: `uts:${config.environment}:rotation`,
-    audience: `${INFISICAL_EU}/identities/${identityId}`,
-  };
+    managerBaseUrl: MANAGER_PRODUCTION_BASE_URL,
+    identityId,
+  });
 }
 
 /**
@@ -71,12 +63,13 @@ export function managerLoginClaims(config: UtsConfig): ManagerLoginClaims {
  * development uses `MANAGER_BASE_URL`, a local stand-in, and has no manager without it.
  */
 export function managerConfig(config: UtsConfig): ManagerConfig | null {
-  const baseUrl = config.environment === 'development' ? config.managerBaseUrl : INFISICAL_EU;
+  const baseUrl =
+    config.environment === 'development' ? config.managerBaseUrl : MANAGER_PRODUCTION_BASE_URL;
   if (baseUrl === null) return null;
   const identity = MANAGER_IDENTITIES[config.environment];
   return {
     baseUrl,
-    projectId: MANAGER_PROJECT_ID,
+    projectId: MANAGER_PRODUCTION_PROJECT_ID,
     environmentSlug: identity.environmentSlug,
     identityId: identity.identityId,
     login: managerLoginClaims(config),

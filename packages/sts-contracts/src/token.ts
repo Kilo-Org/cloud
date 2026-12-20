@@ -39,20 +39,6 @@ export const MAX_SCOPE_LENGTH = 256;
 /** Path of the public key set under an issuer URL. */
 export const JWKS_PATH = '/.well-known/jwks.json';
 
-/** Path under an issuer origin that publishes its manager (Infisical JWT Auth) login key set. */
-export const MANAGER_AUTH_PATH = '/manager-auth';
-export const MANAGER_JWKS_PATH = `${MANAGER_AUTH_PATH}/.well-known/jwks.json`;
-
-/** Infisical JWT Auth login endpoint, under a manager base URL. */
-export const MANAGER_LOGIN_PATH = '/api/v1/auth/jwt-auth/login';
-
-/** The fields of a manager JWT Auth login answer STS and UTS both read. */
-export const ManagerLoginResponseSchema = z.object({
-  accessToken: z.string().min(1),
-  expiresIn: z.number().int().positive(),
-});
-export type ManagerLoginResponse = z.infer<typeof ManagerLoginResponseSchema>;
-
 /** The STS mint route for callers outside the Cloudflare account (`services/sts` README). */
 export const STS_TOKEN_HTTP_PATH = '/v1/token';
 

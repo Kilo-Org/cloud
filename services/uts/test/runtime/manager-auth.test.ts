@@ -1,3 +1,4 @@
+import { ManagerJwksSchema } from '@kilocode/sts-contracts';
 import { createExecutionContext, runInDurableObject } from 'cloudflare:test';
 import { createLocalJWKSet, decodeProtectedHeader, jwtVerify } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -9,20 +10,6 @@ import { MANAGER_IDENTITIES, MANAGER_JWKS_PATH, managerConfig } from '../../src/
 import { resetManagerKeySet, signManagerLoginJwt } from '../../src/manager/key-set';
 import { fixtureRpcAuth } from './support';
 import { config, env } from './test-env';
-
-const JwksSchema = z.strictObject({
-  keys: z.array(
-    z.strictObject({
-      kty: z.literal('EC'),
-      crv: z.literal('P-256'),
-      x: z.string(),
-      y: z.string(),
-      kid: z.string(),
-      alg: z.literal('ES256'),
-      use: z.literal('sig'),
-    })
-  ),
-});
 
 const fetchKeySet = (target: Env = env, init?: RequestInit) =>
   handleRequest(
@@ -76,7 +63,7 @@ describe('manager login key', () => {
       const response = await fetchKeySet(counting.env);
       expect(response.status).toBe(200);
       expect(response.headers.get('Cache-Control')).toBe('no-store');
-      expect(JwksSchema.parse(await response.json())).toEqual({ keys: [] });
+      expect(ManagerJwksSchema.parse(await response.json())).toEqual({ keys: [] });
     }
     expect(counting.stubs()).toBe(1);
   });
@@ -191,7 +178,7 @@ describe('manager login key', () => {
 
   it('signs a login JWT that verifies against the published set with the exact claims', async () => {
     // The isolate holds the empty set; the signed login drops it, so the next read has the key.
-    expect(JwksSchema.parse(await (await fetchKeySet()).json())).toEqual({ keys: [] });
+    expect(ManagerJwksSchema.parse(await (await fetchKeySet()).json())).toEqual({ keys: [] });
     await runInDurableObject(getManagerAuthStub(env, config), async instance => {
       const [first, keys, second] = await Promise.all([
         instance.signLoginJwt(fixtureRpcAuth('manager', 'signLoginJwt')),
@@ -211,7 +198,7 @@ describe('manager login key', () => {
     const response = await fetchKeySet();
     expect(response.status).toBe(200);
     expect(response.headers.get('Cache-Control')).toBe('public, max-age=60');
-    const jwks = JwksSchema.parse(await response.json());
+    const jwks = ManagerJwksSchema.parse(await response.json());
     expect(jwks.keys).toHaveLength(1);
     expect(jwks.keys[0]).not.toHaveProperty('d');
 
@@ -234,7 +221,7 @@ describe('manager login key', () => {
     if (first.status !== 'signed' || second.status !== 'signed') throw new Error('not signed');
     expect(first.jwt).not.toBe(second.jwt);
     expect(decodeProtectedHeader(first.jwt).kid).toBe(decodeProtectedHeader(second.jwt).kid);
-    const jwks = JwksSchema.parse(await (await fetchKeySet()).json());
+    const jwks = ManagerJwksSchema.parse(await (await fetchKeySet()).json());
     expect(jwks.keys.map(key => key.kid)).toEqual([decodeProtectedHeader(first.jwt).kid]);
   });
 });

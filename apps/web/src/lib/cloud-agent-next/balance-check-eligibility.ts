@@ -208,7 +208,8 @@ function createOwnerBillingContext(params: {
       if (row?.status === ClaudeBillingConnectionStatus.BillingUnavailable) return 'none';
       if (row?.status !== ClaudeBillingConnectionStatus.Connected) return 'none';
       if (claudeOwner.kind === 'organization') {
-        const connector = await resolveConnectionConnector(row.created_by, fromDb);
+        const connector =
+          granted.connector ?? (await resolveConnectionConnector(row.created_by, fromDb));
         if (connector.kind === 'gone') return 'reconnect';
       }
       return 'byok';
@@ -272,57 +273,47 @@ async function computePaidEligibility(
   modelId: string
 ): Promise<BalanceCheckModelEligibility> {
   const enabledKeys = await context.loadEnabledKeys();
-  if (enabledKeys.length === 0) {
-    const [hasChatGptAvailable, claudeBilling] = await Promise.all([
-      context.hasChatGptAvailableForModel(modelId),
-      context.resolveClaudeBillingForModel(modelId),
-    ]);
-    return withClaudeBilling(
-      {
-        isFree: false,
-        hasUserByokAvailable: hasChatGptAvailable || claudeBilling === 'byok',
-      },
-      claudeBilling
-    );
-  }
-
+  const hasEnabledKeys = enabledKeys.length > 0;
   const enabled = new Set(enabledKeys.map(key => key.providerId));
   const [modelProviders, policy, hasChatGptAvailable, claudeBilling] = await Promise.all([
-    getModelUserByokProviders(modelId, enabled),
-    context.organizationId
+    hasEnabledKeys ? getModelUserByokProviders(modelId, enabled) : Promise.resolve([]),
+    hasEnabledKeys && context.organizationId
       ? context.loadMemberPolicy(context.organizationId)
       : Promise.resolve(undefined),
     context.hasChatGptAvailableForModel(modelId),
     context.resolveClaudeBillingForModel(modelId),
   ]);
-  const decision = policy ? await getEffectiveModelDecision(policy, modelId) : undefined;
-  // Like routing, a denial leaves no allowed provider for the model.
-  const allowedProviders = decision
-    ? decision.allowed
-      ? decision.eligibleProviderRoutes
-      : new Set<string>()
-    : undefined;
-  const hasUserByokAvailable = await hasEnabledUserByokForModel({
-    modelId,
-    modelProviders,
-    enabledProviderIds: enabled,
-    allowedProviders,
-  });
-  // Keep the short-circuit: a model served by an enabled user key does not need
-  // the direct BYOK lookup, so it neither pays for the extra read nor inherits
-  // that lookup's failure surface.
-  const hasDirectByok =
-    !hasUserByokAvailable &&
-    (await hasDirectByokForModel({
-      context,
-      enabledProviderIds: enabled,
+  let hasUserByokAvailable = false;
+  if (hasEnabledKeys) {
+    const decision = policy ? await getEffectiveModelDecision(policy, modelId) : undefined;
+    // Like routing, a denial leaves no allowed provider for the model.
+    const allowedProviders = decision
+      ? decision.allowed
+        ? decision.eligibleProviderRoutes
+        : new Set<string>()
+      : undefined;
+    hasUserByokAvailable = await hasEnabledUserByokForModel({
       modelId,
-    }));
-  const hasByokAvailable = hasUserByokAvailable || hasDirectByok;
+      modelProviders,
+      enabledProviderIds: enabled,
+      allowedProviders,
+    });
+    // Keep the short-circuit: a model served by an enabled user key does not need
+    // the direct BYOK lookup, so it neither pays for the extra read nor inherits
+    // that lookup's failure surface.
+    const hasDirectByok =
+      !hasUserByokAvailable &&
+      (await hasDirectByokForModel({
+        context,
+        enabledProviderIds: enabled,
+        modelId,
+      }));
+    hasUserByokAvailable = hasUserByokAvailable || hasDirectByok;
+  }
   return withClaudeBilling(
     {
       isFree: false,
-      hasUserByokAvailable: hasByokAvailable || hasChatGptAvailable || claudeBilling === 'byok',
+      hasUserByokAvailable: hasUserByokAvailable || hasChatGptAvailable || claudeBilling === 'byok',
     },
     claudeBilling
   );

@@ -25,6 +25,7 @@ import {
   type AwsEc2ByocConfiguration,
 } from '@kilocode/worker-utils/aws-ec2';
 import { createAwsEc2Client, type AwsEc2Address } from '@kilocode/worker-utils/aws-ec2-client';
+import { awsRoleArnAccountId } from '@kilocode/worker-utils/aws-byoc';
 import type { AwsStack } from '@kilocode/worker-utils/aws-cloudformation';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { logger } from '../logger.js';
@@ -563,7 +564,9 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
         ).config,
     });
     if (!proxyConfigured) {
-      await configureProxy(resolved.installation, resolved.region, resolved.roleArn.split(':')[4]);
+      const accountId = awsRoleArnAccountId(resolved.roleArn);
+      if (!accountId) throw new AwsSetupError('byoc_aws_stack_mismatch');
+      await configureProxy(resolved.installation, resolved.region, accountId);
     }
     const pinnedConfig = awsEc2ByocConfigurationSchema.parse({
       ...resolved,
@@ -701,11 +704,13 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
       // replacement v2 ProxyInstance to signal before deleting the old instance and ENI. Gate it
       // on a staged migration that releases the old primary ENI while keeping the retained EIP.
       const requiresStagedMigration = resolved.templateVersion < 2 && latest.templateVersion >= 2;
+      const accountId = awsRoleArnAccountId(resolved.roleArn);
+      if (!accountId) throw new AwsSetupError('byoc_aws_stack_mismatch');
       return {
         stackName: stack.stackName,
         stackId: stack.stackId,
         region: resolved.region,
-        accountId: resolved.roleArn.split(':')[4],
+        accountId,
         stackStatus: stack.status,
         ...(stack.lastUpdatedTime ? { lastUpdatedTime: stack.lastUpdatedTime } : {}),
         rolledBack: stack.status === 'UPDATE_ROLLBACK_COMPLETE',

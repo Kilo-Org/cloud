@@ -7,12 +7,8 @@ import { createElement } from 'react';
 import { Provider, createStore } from 'jotai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, waitFor } from '@testing-library/react';
-import { runningConversationIdsAtom } from './agent-chat-atoms';
-import {
-  activeConversationIdAtom,
-  conversationModeAtom,
-  settingsDialogOpenAtom,
-} from './settings-dialog-state';
+import { conversationStoreAtom, runningConversationIdsAtom } from './agent-chat-atoms';
+import { settingsDialogOpenAtom } from './settings-dialog-state';
 import { WorkflowSettings } from './workflow-settings';
 import { workflowRunRequestAtom } from './workflow-settings-state';
 import type { UseAgentWorkflowsResult } from './use-agent-workflows';
@@ -67,6 +63,18 @@ const createWrapper = (store: ReturnType<typeof createStore>) =>
   function Wrapper({ children }: { children: ReactNode }) {
     return createElement(Provider, { store }, children);
   };
+
+const setActiveConversation = (
+  store: ReturnType<typeof createStore>,
+  mode: 'safe' | 'dangerous',
+  id = 'conversation-1'
+): void => {
+  store.set(conversationStoreAtom, {
+    activeConversationId: id,
+    conversations: [{ events: [], id, mode, title: 'Conversation 1', updatedAt: '' }],
+    openConversationIds: [id],
+  });
+};
 
 describe('workflow settings', () => {
   let store: ReturnType<typeof createStore>;
@@ -687,7 +695,7 @@ describe('workflow settings', () => {
       ...DEFAULT_WORKFLOW_SETTINGS,
       allowWorkflowsInSafeMode: false,
     });
-    store.set(conversationModeAtom, 'safe');
+    setActiveConversation(store, 'safe');
 
     const { getByLabelText } = render(createElement(WorkflowSettings), {
       wrapper: createWrapper(store),
@@ -711,7 +719,7 @@ describe('workflow settings', () => {
       ...DEFAULT_WORKFLOW_SETTINGS,
       allowWorkflowsInSafeMode: false,
     });
-    store.set(conversationModeAtom, 'safe');
+    setActiveConversation(store, 'safe');
 
     const { findByText, getByLabelText, getByRole } = render(createElement(WorkflowSettings), {
       wrapper: createWrapper(store),
@@ -740,8 +748,7 @@ describe('workflow settings', () => {
       ...DEFAULT_WORKFLOW_SETTINGS,
       allowWorkflowsInSafeMode: false,
     });
-    store.set(conversationModeAtom, 'dangerous');
-    store.set(activeConversationIdAtom, 'conversation-1');
+    setActiveConversation(store, 'dangerous');
     store.set(runningConversationIdsAtom, []);
 
     const { getByLabelText } = render(createElement(WorkflowSettings), {
@@ -765,8 +772,7 @@ describe('workflow settings', () => {
       ...DEFAULT_WORKFLOW_SETTINGS,
       allowWorkflowsInSafeMode: true,
     });
-    store.set(conversationModeAtom, 'safe');
-    store.set(activeConversationIdAtom, 'conversation-1');
+    setActiveConversation(store, 'safe');
     store.set(runningConversationIdsAtom, ['conversation-1']);
 
     const { getByLabelText } = render(createElement(WorkflowSettings), {
@@ -791,8 +797,7 @@ describe('workflow settings', () => {
       ...DEFAULT_WORKFLOW_SETTINGS,
       allowWorkflowsInSafeMode: true,
     });
-    store.set(conversationModeAtom, 'safe');
-    store.set(activeConversationIdAtom, 'conversation-1');
+    setActiveConversation(store, 'safe');
     store.set(runningConversationIdsAtom, ['conversation-2']);
 
     const { getByLabelText } = render(createElement(WorkflowSettings), {

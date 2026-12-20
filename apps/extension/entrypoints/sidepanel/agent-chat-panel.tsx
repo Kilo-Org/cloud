@@ -98,7 +98,6 @@ import type { AgentMemory } from '@/src/shared/agent-memories';
 import { formatAgentMemoryIndex } from '@/src/shared/agent-memories';
 import { requestApproval } from './pending-approval';
 import { workflowRunRequestAtom } from './workflow-settings-state';
-import { activeConversationIdAtom, conversationModeAtom } from './settings-dialog-state';
 import { sanitizeTabContextText, sanitizeTabContextUrl } from '@/src/shared/tab-context-sanitize';
 import type { InspectableTab } from '@/src/shared/tab-debugger';
 import { maxAgentToolRounds } from '@/src/shared/agent-tool-round-limit';
@@ -457,15 +456,6 @@ export const AgentChatPanel = ({
   const activeSessionCostUsd = useAtomValue(sessionCostAtomFamily(activeConversationId));
   const streamingMessageId = useAtomValue(streamingMessageIdAtomFamily(activeConversationId));
   const contextLength = selectedModel?.contextLength;
-
-  // Wire the settings-dialog outreach atoms so WorkflowSettings can read the
-  // Active conversation's mode and id when the settings panel is open.
-  const setConversationMode = useSetAtom(conversationModeAtom);
-  const setActiveConversationId = useSetAtom(activeConversationIdAtom);
-  useEffect(() => {
-    setConversationMode(mode);
-    setActiveConversationId(activeConversationId);
-  }, [mode, activeConversationId, setConversationMode, setActiveConversationId]);
 
   const compactConversation = useCallback(
     async (

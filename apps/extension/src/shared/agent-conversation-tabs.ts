@@ -1,4 +1,5 @@
 /* eslint-disable max-lines */
+import { atom } from 'jotai';
 import type { AgentConversationEvent, AgentMode } from './agent-conversation';
 
 export interface StoredAgentConversation {
@@ -19,6 +20,13 @@ export interface StoredAgentConversationStore {
   /** IDs retained for unreadable persisted items; never reused for a new conversation. */
   readonly reservedConversationIds?: readonly string[];
 }
+
+/*
+ * The in-memory conversation store owned by `useStoredAgentConversations`.
+ * This is the single source of truth for the active conversation and its mode;
+ * readers (like WorkflowSettings) derive from it instead of mirroring copies.
+ */
+export const conversationStoreAtom = atom<StoredAgentConversationStore | undefined>();
 type StoredConversationSettings = Partial<
   Pick<StoredAgentConversation, 'mode' | 'model' | 'thinkingEffort'>
 > & {

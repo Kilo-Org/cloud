@@ -27,6 +27,7 @@ import {
   settleExpiredUtsAuthHandoffs,
 } from '@/lib/auth/uts-account-import';
 import { hashOpaqueSecret } from './secret-hash';
+import type { PendingLinkFailureReason } from '@kilocode/app-shared/auth';
 
 const useSecureCookies = NEXTAUTH_URL?.startsWith('https://') ?? false;
 export const PENDING_LINK_COOKIE = useSecureCookies
@@ -35,12 +36,7 @@ export const PENDING_LINK_COOKIE = useSecureCookies
 export const PENDING_LINK_TTL_MINUTES = 15;
 export const MAX_EMAIL_CODE_SENDS_PER_PENDING_LINK = 3;
 
-export type PendingLinkFailureReason =
-  | 'EXPIRED'
-  | 'WRONG_ACCOUNT'
-  | 'ACCOUNT-ALREADY-LINKED'
-  | 'PROVIDER-ALREADY-LINKED'
-  | 'LINKING-FAILED';
+export type { PendingLinkFailureReason };
 
 export type PendingLinkResult =
   | { status: 'linked'; provider: AuthProviderId }

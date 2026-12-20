@@ -24,6 +24,10 @@ import {
   reportAdmissionRefusalOnce,
   rollAdmissionWindowIfNeeded,
 } from './native-admission-counters';
+import {
+  ADMISSION_RECOVERY_UNKNOWN_KEY,
+  type AdmissionRecoveryHint,
+} from '@kilocode/app-shared/auth';
 
 // ── Expected-condition telemetry ───────────────────────────────────────────
 
@@ -361,7 +365,7 @@ function isDevSentinel(admission: AdmissionPayload): boolean {
  * missing proof, and a key already bound to another account are all refusals
  * the client must not paper over with a new key.
  */
-export type AdmissionRecoveryHint = 'IOS_ASSERTION_UNKNOWN_KEY';
+export type { AdmissionRecoveryHint };
 
 /**
  * Fixed, log-safe reason a verifier refused a proof. Each value names the rule
@@ -733,7 +737,7 @@ async function verifyAppleAdmission(
     return {
       ok: false,
       errorCode: ADMISSION_REQUIRED,
-      recovery: 'IOS_ASSERTION_UNKNOWN_KEY',
+      recovery: ADMISSION_RECOVERY_UNKNOWN_KEY,
       detail: {
         reason: 'assertion_key_unknown',
         source: 'apple',

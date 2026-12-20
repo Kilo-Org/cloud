@@ -8,7 +8,6 @@ import {
   notices,
   passkeyCredentials,
   signInMethods,
-  subjectOperations,
   subjectTombstones,
 } from '../db/schema';
 import type { FeedMode } from '../grants/end';
@@ -32,7 +31,7 @@ import {
   restoreHeldAccount,
   settleAuthorityEffect,
 } from './held-effects';
-import { recordOperation, repeatedOperation } from './operation-receipts';
+import { recordOperation, replayCredentialOperation } from './operation-receipts';
 import { revokeEverything } from './revoke-store';
 import type { CredentialRemovalInput, SyncRow } from './store';
 
@@ -85,10 +84,12 @@ export async function syncCredentialRemoval(
       assurance: request.assurance,
     },
   });
-  if (effect.kind === 'replay')
-    return effect.outcome === 'refused'
-      ? { outcome: 'refused', error: recoveryError, feedEntries: effect.feedEntries }
-      : { outcome: effect.outcome, feedEntries: effect.feedEntries };
+  const replay = await replayCredentialOperation(tx, operationId, operation, subject, version, {
+    effect,
+    effectKind,
+    ref,
+  });
+  if (replay !== null) return replay;
   const a = accounts;
   const [account] = await tx
     .select({
@@ -100,28 +101,6 @@ export async function syncCredentialRemoval(
     })
     .from(a)
     .where(eq(a.id, subject));
-  const ops = subjectOperations;
-  const repeated = await repeatedOperation(tx, operationId, operation, subject, version);
-  if (repeated !== null) {
-    const [receipt] = await tx
-      .select({
-        ref: ops.credentialTargetRef,
-        recovery: ops.credentialRecoveryRequired,
-      })
-      .from(ops)
-      .where(eq(ops.operationId, operationId));
-    if (!receipt.ref?.equals(ref)) rejectAuthorityEffect('22023');
-    const feedEntries =
-      account?.status === 'active'
-        ? repeated.filter(entry => entry.kind !== 'blocked_account')
-        : repeated;
-    const result = receipt.recovery
-      ? ({ outcome: 'refused', error: recoveryError, feedEntries } as const)
-      : ({ outcome: 'already_applied', feedEntries } as const);
-    if (effect.kind === 'held')
-      await settleAuthorityEffect(tx, { subject, operationId, effectKind, hold: effect, result });
-    return result;
-  }
   if (account) {
     await lockCredentialMailbox(tx, account.email);
     // The pre-lock read may predate a concurrent settle, so the quarantine decision reads the

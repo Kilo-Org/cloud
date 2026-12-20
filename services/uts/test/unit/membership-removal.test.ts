@@ -44,6 +44,7 @@ vi.mock('../../src/subjects/held-effects', () => ({
 
 vi.mock('../../src/subjects/operation-receipts', () => ({
   repeatedOperation: async () => null,
+  replayCredentialOperation: async () => null,
   recordOperation: async (...args: unknown[]) => {
     hoisted.recordedOperations.push(args);
   },

@@ -40,7 +40,7 @@ import {
   restoreHeldAccount,
   settleAuthorityEffect,
 } from './held-effects';
-import { recordOperation, repeatedOperation } from './operation-receipts';
+import { recordOperation, repeatedOperation, replayFeedEntries } from './operation-receipts';
 import {
   consumeSignInEmailCodesForAddresses,
   emailProvenPass,
@@ -378,13 +378,11 @@ export async function syncPrimaryEmail(
       .where(eq(receipts.operationId, operationId));
     if (receipt) {
       if (receipt.subject !== subject || !receipt.exact) rejectAuthorityEffect('22023');
-      let entries = (await repeatedOperation(tx, operationId, operation, subject, version)) ?? [];
-      if (entries.some(entry => entry.kind === 'blocked_account')) {
-        const [current] = await tx.select({ status: a.status }).from(a).where(eq(a.id, subject));
-        if (current?.status === 'active') {
-          entries = entries.filter(entry => entry.kind !== 'blocked_account');
-        }
-      }
+      const entries = await replayFeedEntries(
+        tx,
+        subject,
+        (await repeatedOperation(tx, operationId, operation, subject, version)) ?? []
+      );
       switch (receipt.outcome) {
         case 'applied':
         case 'already_applied':
@@ -414,16 +412,9 @@ export async function syncPrimaryEmail(
       .select({ recovery: ops.credentialRecoveryRequired })
       .from(ops)
       .where(eq(ops.operationId, operationId));
-    let feedEntries = repeated;
-    if (repeated.some(entry => entry.kind === 'blocked_account')) {
-      const [current] = await tx.select({ status: a.status }).from(a).where(eq(a.id, subject));
-      if (current?.status === 'active') {
-        feedEntries = repeated.filter(entry => entry.kind !== 'blocked_account');
-      }
-    }
     result = settledMailbox(
       receipt.recovery ? 'refused' : 'already_applied',
-      feedEntries,
+      await replayFeedEntries(tx, subject, repeated),
       false,
       null
     );

@@ -7,7 +7,6 @@ import {
   notices,
   passkeyCredentials,
   signInMethods,
-  subjectOperations,
   subjectTombstones,
 } from '../db/schema';
 import { feedEntriesOfTransaction } from '../revocation/store';
@@ -27,7 +26,7 @@ import {
   restoreHeldAccount,
   settleAuthorityEffect,
 } from './held-effects';
-import { recordOperation, repeatedOperation } from './operation-receipts';
+import { recordOperation, replayCredentialOperation } from './operation-receipts';
 import { revokeEverything } from './revoke-store';
 import type { SyncRow, WorkosRelinkInput } from './store';
 
@@ -97,35 +96,13 @@ export async function syncWorkosRelink(
       delete_passkeys: deletePasskeys,
     },
   });
-  if (effect.kind === 'replay')
-    return effect.outcome === 'refused'
-      ? { outcome: 'refused', error: recoveryError, feedEntries: effect.feedEntries }
-      : { outcome: effect.outcome, feedEntries: effect.feedEntries };
-  const repeated = await repeatedOperation(tx, operationId, operation, subject, version);
-  if (repeated !== null) {
-    const ops = subjectOperations;
-    const [receipt] = await tx
-      .select({
-        ref: ops.credentialTargetRef,
-        digest: ops.requestDigest,
-        recovery: ops.credentialRecoveryRequired,
-      })
-      .from(ops)
-      .where(eq(ops.operationId, operationId));
-    if (!receipt.ref?.equals(ref) || !receipt.digest?.equals(requestDigest))
-      rejectAuthorityEffect('22023');
-    const [current] = await tx.select({ status: a.status }).from(a).where(eq(a.id, subject));
-    const feedEntries =
-      current?.status === 'active'
-        ? repeated.filter(entry => entry.kind !== 'blocked_account')
-        : repeated;
-    const result = receipt.recovery
-      ? ({ outcome: 'refused', error: recoveryError, feedEntries } as const)
-      : ({ outcome: 'already_applied', feedEntries } as const);
-    if (effect.kind === 'held')
-      await settleAuthorityEffect(tx, { subject, operationId, effectKind, hold: effect, result });
-    return result;
-  }
+  const replay = await replayCredentialOperation(tx, operationId, operation, subject, version, {
+    effect,
+    effectKind,
+    ref,
+    digest: requestDigest,
+  });
+  if (replay !== null) return replay;
 
   const [seen] = await tx.select({ email: a.primaryEmail }).from(a).where(eq(a.id, subject));
   const addresses = seen === undefined ? [email] : [email, seen.email];

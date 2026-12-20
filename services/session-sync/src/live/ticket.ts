@@ -436,6 +436,9 @@ export async function verifyLiveTicket(
   if (expected.sid === undefined) {
     return verifyTicket(token, env, expected.aud, ctx);
   }
+  if (!env.ENVIRONMENT || !isUtsTicket(token) || env.UTS_TICKETS === undefined) {
+    return undefined;
+  }
   const redeemed = await redeemLiveTicket(
     env,
     token,
@@ -445,6 +448,8 @@ export async function verifyLiveTicket(
     ctx
   );
   if (!redeemed.ok || !sameTicket(expected, redeemed.ticket)) return undefined;
+  // The account check runs only for a ticket that redeemed and kept expected's Principal, so an
+  // invalid, replayed, or wrong-device ticket never opens an account database connection.
   const denied = await authorizeUtsAccount(env, redeemed.ticket);
   return denied ? undefined : redeemed.ticket;
 }

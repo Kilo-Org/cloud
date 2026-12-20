@@ -122,7 +122,6 @@ export async function connectProvidedGitHubToken(
         refresh_token_expires_at: null,
       },
       input.expected,
-      undefined,
       forgeGrantConsent
     );
   } catch (error) {

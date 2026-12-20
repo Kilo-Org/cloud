@@ -16,7 +16,6 @@ import {
 export async function storeGitHubIdentity(
   values: typeof user_github_app_tokens.$inferInsert,
   expected: GitHubIdentityPrecondition,
-  verifyCredential?: () => Promise<void>,
   forgeGrantConsent?: GitHubForgeGrantConsent
 ) {
   const generation = crypto.randomUUID();
@@ -41,7 +40,6 @@ export async function storeGitHubIdentity(
     }
     // Refresh uses the grant lock. Recheck the generation after acquiring it.
     const current = await lockGitHubIdentity(tx, values.kilo_user_id, expected);
-    await verifyCredential?.();
     const forgeGrant = await forgeGrantConsent?.();
     const replacement = {
       ...values,

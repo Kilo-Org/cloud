@@ -15,7 +15,8 @@ import {
   exportJWK,
   generateKeyPair,
 } from 'jose';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import type * as RevocationEntries from '../../src/revocation/entries';
 import {
   FEED_BACKFILL_MAX_AGE_MS,
   FEED_BACKFILL_STALL_MS,
@@ -33,9 +34,65 @@ import {
   mergeSerializedShards,
   serializeList,
   serializeShards,
+  shardIndexOf,
   type FeedEntry,
   type SerializedList,
 } from '../../src/revocation/entries';
+
+const work = vi.hoisted(() => ({
+  shardIndexOf: 0,
+  serializeList: 0,
+  serializeShards: 0,
+  mergeSerializedShards: 0,
+  canonicalizeEntries: 0,
+  emitCanonicalList: 0,
+  mergeCanonicalFields: 0,
+}));
+
+vi.mock('../../src/revocation/entries', async importOriginal => {
+  const actual = await importOriginal<typeof RevocationEntries>();
+  return {
+    ...actual,
+    shardIndexOf: (...args: Parameters<typeof actual.shardIndexOf>) => {
+      work.shardIndexOf += 1;
+      return actual.shardIndexOf(...args);
+    },
+    serializeList: (...args: Parameters<typeof actual.serializeList>) => {
+      work.serializeList += 1;
+      return actual.serializeList(...args);
+    },
+    serializeShards: (...args: Parameters<typeof actual.serializeShards>) => {
+      work.serializeShards += 1;
+      return actual.serializeShards(...args);
+    },
+    mergeSerializedShards: (...args: Parameters<typeof actual.mergeSerializedShards>) => {
+      work.mergeSerializedShards += 1;
+      return actual.mergeSerializedShards(...args);
+    },
+    canonicalizeEntries: (...args: Parameters<typeof actual.canonicalizeEntries>) => {
+      work.canonicalizeEntries += 1;
+      return actual.canonicalizeEntries(...args);
+    },
+    emitCanonicalList: (...args: Parameters<typeof actual.emitCanonicalList>) => {
+      work.emitCanonicalList += 1;
+      return actual.emitCanonicalList(...args);
+    },
+    mergeCanonicalFields: (...args: Parameters<typeof actual.mergeCanonicalFields>) => {
+      work.mergeCanonicalFields += 1;
+      return actual.mergeCanonicalFields(...args);
+    },
+  };
+});
+
+function resetWork(): void {
+  work.shardIndexOf = 0;
+  work.serializeList = 0;
+  work.serializeShards = 0;
+  work.mergeSerializedShards = 0;
+  work.canonicalizeEntries = 0;
+  work.emitCanonicalList = 0;
+  work.mergeCanonicalFields = 0;
+}
 
 const T0 = 1_800_000_000_000;
 const MINUTE = 60_000;
@@ -519,6 +576,284 @@ describe('shards', () => {
     expect(ledger.list(whole.hash, replacedAt)?.hash).toBe(whole.hash);
     // The rebuilt whole was cached and the cap re-enforced: the generation no longer retained.
     expect(ledger.list(whole.hash, replacedAt)).toBeNull();
+  });
+});
+
+describe('incremental rebuilds', () => {
+  const subjectEntry = (id: string, revokedBefore: number): FeedEntry => ({
+    kind: 'subject',
+    id,
+    revokedBefore,
+    revokedAt: T0,
+    expiresAt: T0 + 20 * MINUTE,
+  });
+
+  it('re-canonicalizes only dirty shards and never re-parses shards or rebuilds the whole list redundantly', () => {
+    const entries = Array.from({ length: 64 }, (_, index) => grant(`g-${index}`));
+    const ledger = backfilled(entries, T0);
+    resetWork();
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      // Extending expiry changes the entry but not its canonical list fields.
+      expect(ledger.take([grant('g-0', T0 + 30 * MINUTE)], T0 + 1)).toBe(false);
+      expect(work.shardIndexOf).toBe(0);
+      expect(work.canonicalizeEntries).toBe(1);
+      expect(work.emitCanonicalList).toBe(1);
+      expect(work.mergeCanonicalFields).toBe(0);
+      expect(work.serializeList).toBe(0);
+      expect(work.serializeShards).toBe(0);
+      expect(work.mergeSerializedShards).toBe(0);
+      expect(parse).not.toHaveBeenCalled();
+
+      resetWork();
+      const added = grant('brand-new');
+      expect(ledger.take([added], T0 + 2)).toBe(true);
+      expect(work.shardIndexOf).toBe(1);
+      expect(work.canonicalizeEntries).toBe(1);
+      expect(work.emitCanonicalList).toBe(2);
+      expect(work.mergeCanonicalFields).toBe(1);
+      expect(work.serializeList).toBe(0);
+      expect(work.serializeShards).toBe(0);
+      expect(work.mergeSerializedShards).toBe(0);
+      expect(parse).not.toHaveBeenCalled();
+
+      const all = [...entries, added];
+      expect(ledger.list(serializeList(all).hash, T0 + 2)?.text).toBe(serializeList(all).text);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it('drops an expired entry without rehashing surviving entries', () => {
+    const entries = Array.from({ length: 64 }, (_, index) => grant(`g-${index}`));
+    const expiring = grant('soon', T0 + 61_000);
+    const ledger = backfilled([...entries, expiring], T0);
+    resetWork();
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      expect(ledger.expire(T0 + 61_000)).toBe(true);
+      expect(work.shardIndexOf).toBe(0);
+      expect(work.canonicalizeEntries).toBe(1);
+      expect(work.emitCanonicalList).toBe(2);
+      expect(work.mergeCanonicalFields).toBe(1);
+      expect(work.serializeList).toBe(0);
+      expect(work.serializeShards).toBe(0);
+      expect(work.mergeSerializedShards).toBe(0);
+      expect(parse).not.toHaveBeenCalled();
+      expect(ledger.list(serializeList(entries).hash, T0 + 61_000)?.text).toBe(
+        serializeList(entries).text
+      );
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it('ignores metadata-only updates including sub-second revokedBefore raises', async () => {
+    const ledger = backfilled([subjectEntry('s-1', T0)], T0);
+    const head = await signed(ledger, T0);
+    resetWork();
+    expect(ledger.take([subjectEntry('s-1', T0 + 500)], T0 + 1)).toBe(false);
+    expect(work.shardIndexOf).toBe(0);
+    expect(work.emitCanonicalList).toBe(1);
+    expect(work.mergeCanonicalFields).toBe(0);
+    expect(work.serializeShards).toBe(0);
+    expect(work.mergeSerializedShards).toBe(0);
+    expect(ledger.backfillWantedAt(T0 + 1)).toBeNull();
+    expect(ledger.list(head.listHash, T0 + 1)?.text).toBe(
+      serializeList([subjectEntry('s-1', T0)]).text
+    );
+
+    expect(ledger.take([subjectEntry('s-1', T0 + 1000)], T0 + 2)).toBe(true);
+  });
+
+  it('removes an unblocked blocked_account from both the list and its cached shard bucket', async () => {
+    const blocked: FeedEntry = {
+      kind: 'blocked_account',
+      id: 'acct-1',
+      revokedBefore: null,
+      revokedAt: T0,
+      expiresAt: T0 + 20 * MINUTE,
+    };
+    const ledger = backfilled([blocked], T0);
+    expect(ledger.list(serializeList([blocked]).hash, T0)?.text).toBe(
+      serializeList([blocked]).text
+    );
+    const unblocked: FeedEntry = {
+      kind: 'unblocked_account',
+      id: 'acct-1',
+      revokedBefore: null,
+      revokedAt: T0,
+      expiresAt: T0 + 40 * MINUTE,
+    };
+    expect(ledger.take([unblocked], T0 + 1)).toBe(true);
+    const empty = serializeList([]);
+    expect(ledger.list(empty.hash, T0 + 1)?.text).toBe(empty.text);
+    const head = await signed(ledger, T0 + 2000);
+    expect(head.listHash).toBe(empty.hash);
+    expect(head.shards).toEqual(serializeShards([], FEED_SHARD_COUNT).map(shard => shard.hash));
+  });
+
+  const crossShardPair = (): readonly [FeedEntry, FeedEntry] => {
+    const kinds = [
+      'grant',
+      'session',
+      'third_party_family',
+      'sandbox_grant',
+      'runtime_lease',
+      'workflow_grant',
+    ] as const;
+    for (let i = 0; i < kinds.length; i += 1) {
+      for (let j = i + 1; j < kinds.length; j += 1) {
+        const leftKind = kinds[i];
+        const rightKind = kinds[j];
+        if (leftKind === undefined || rightKind === undefined) continue;
+        const left: FeedEntry = {
+          kind: leftKind,
+          id: 'dup',
+          revokedBefore: null,
+          revokedAt: T0,
+          expiresAt: T0 + 20 * MINUTE,
+        };
+        const right: FeedEntry = {
+          kind: rightKind,
+          id: 'dup',
+          revokedBefore: null,
+          revokedAt: T0,
+          expiresAt: T0 + 20 * MINUTE,
+        };
+        if (shardIndexOf(left, FEED_SHARD_COUNT) !== shardIndexOf(right, FEED_SHARD_COUNT)) {
+          return [left, right];
+        }
+      }
+    }
+    throw new Error('fixture found no cross-shard duplicate pair');
+  };
+
+  it('matches serializeList and serializeShards for cross-kind duplicate ids across shards', async () => {
+    const entries = [...crossShardPair()];
+    const ledger = backfilled(entries, T0);
+    const head = await signed(ledger, T0);
+    const whole = serializeList(entries);
+    expect(ledger.list(head.listHash, T0)?.text).toBe(whole.text);
+    expect(whole.text).toContain('"revoked_sids":["dup"]');
+    expect(head.shards).toEqual(
+      serializeShards(entries, FEED_SHARD_COUNT).map(shard => shard.hash)
+    );
+  });
+
+  it('keeps the published generation and cached shards consistent across no-op duplicate changes', async () => {
+    const [left, right] = crossShardPair();
+    const expiringLeft = { ...left, expiresAt: T0 + 61_000 };
+    const added = grant('g-new');
+    const initial = serializeList([expiringLeft]);
+    const publishedShards = serializeShards([expiringLeft], FEED_SHARD_COUNT).map(
+      shard => shard.hash
+    );
+    const ledger = backfilled([expiringLeft], T0);
+
+    // Adding the duplicate id in another shard changes that shard but not the whole list.
+    expect(ledger.take([right], T0 + 1)).toBe(false);
+    backfill(ledger, T0 + 1000);
+    const beforeExpiry = await signed(ledger, T0 + 1000);
+    expect(beforeExpiry.listHash).toBe(initial.hash);
+    expect(beforeExpiry.shards).toEqual(publishedShards);
+    expect(ledger.sizeReport(T0 + 1000)).toEqual({
+      entries: 2,
+      listBytes: initial.bytes,
+      shardsChanged: 0,
+    });
+
+    // Expiring the first entry changes its shard again but leaves the whole list the same.
+    expect(ledger.expire(T0 + 61_000)).toBe(false);
+    expect(ledger.sizeReport(T0 + 61_000)).toEqual({
+      entries: 1,
+      listBytes: initial.bytes,
+      shardsChanged: 0,
+    });
+    backfill(ledger, T0 + 62_000);
+    const afterExpiry = await signed(ledger, T0 + 62_000);
+    expect(afterExpiry.listHash).toBe(initial.hash);
+    expect(afterExpiry.shards).toEqual(publishedShards);
+    expect(ledger.list(initial.hash, T0 + 62_000)?.text).toBe(initial.text);
+
+    // The live shard cache is still current: the next real change publishes shards of the
+    // entries actually held, not the stale published generation.
+    expect(ledger.take([added], T0 + 63_000)).toBe(true);
+    backfill(ledger, T0 + 64_000);
+    const head = await signed(ledger, T0 + 64_000);
+    const expected = [right, added];
+    expect(ledger.list(head.listHash, T0 + 64_000)?.text).toBe(serializeList(expected).text);
+    expect(head.listHash).toBe(serializeList(expected).hash);
+    expect(head.shards).toEqual(
+      serializeShards(expected, FEED_SHARD_COUNT).map(shard => shard.hash)
+    );
+  });
+
+  it('does not rotate retention on no-op shard changes under the old-list cap', async () => {
+    const [left, right] = crossShardPair();
+    const expiringLeft = { ...left, expiresAt: T0 + 20_000 };
+    const baseEntries = Array.from({ length: 36_000 }, (_, index) =>
+      grant(`base-${index}-${'x'.repeat(240)}`)
+    );
+    const base = [expiringLeft, ...baseEntries];
+    const ledger = backfilled(base, T0);
+    const baseShards = serializeShards(base, FEED_SHARD_COUNT);
+    const baseBytes = baseShards.reduce((total, shard) => total + shard.bytes, 0);
+    expect(baseBytes).toBeGreaterThan(FEED_MAX_OLD_LIST_BYTES / 2);
+    expect(baseBytes).toBeLessThanOrEqual(FEED_MAX_OLD_LIST_BYTES);
+    const extra = grant(`extra-${'y'.repeat(240)}`);
+    const replacedShard = baseShards[shardIndexOf(extra, FEED_SHARD_COUNT)];
+    if (replacedShard === undefined) throw new Error('fixture has no shard for the extra entry');
+
+    // One real change retains the base generation under the cap.
+    expect(ledger.take([extra], T0 + 1)).toBe(true);
+    const listBytes = serializeList([...base, extra]).bytes;
+    expect(ledger.sizeReport(T0 + 1)).toEqual({
+      entries: base.length + 1,
+      listBytes,
+      shardsChanged: 1,
+    });
+    expect(ledger.list(replacedShard.hash, T0 + 1)?.text).toBe(replacedShard.text);
+
+    // Neither no-op shard change may push a retained generation, evict the base list, or
+    // count shard churn.
+    expect(ledger.take([right], T0 + 2)).toBe(false);
+    expect(ledger.expire(T0 + 20_000)).toBe(false);
+    expect(ledger.list(replacedShard.hash, T0 + 20_000)?.text).toBe(replacedShard.text);
+    expect(ledger.sizeReport(T0 + 60_001)).toEqual({
+      entries: base.length + 1,
+      listBytes,
+      shardsChanged: 0,
+    });
+
+    // The next real change publishes shards reflecting every live entry.
+    const after = grant(`after-${'z'.repeat(240)}`);
+    expect(ledger.take([after], T0 + 62_000)).toBe(true);
+    const current = [...baseEntries, extra, right, after];
+    backfill(ledger, T0 + 63_000);
+    const head = await signed(ledger, T0 + 63_000);
+    expect(head.listHash).toBe(serializeList(current).hash);
+    expect(head.shards).toEqual(
+      serializeShards(current, FEED_SHARD_COUNT).map(shard => shard.hash)
+    );
+  });
+
+  it('preserves UTF-16 ordering for integer-like and non-BMP subject ids', async () => {
+    const ids = ['10', '2', '😀', '\uE000', 'a'];
+    const entries = ids.map(id => subjectEntry(id, T0 + 1000));
+    const ledger = backfilled(entries, T0);
+    const head = await signed(ledger, T0);
+    const whole = serializeList(entries);
+    expect(ledger.list(head.listHash, T0)?.text).toBe(whole.text);
+    expect(head.listHash).toBe(whole.hash);
+    expect(head.shards).toEqual(
+      serializeShards(entries, FEED_SHARD_COUNT).map(shard => shard.hash)
+    );
+    const sorted = [...ids].sort();
+    const positions = sorted.map(id => whole.text.indexOf(`${JSON.stringify(id)}:`));
+    expect(positions.every(position => position >= 0)).toBe(true);
+    expect([...positions].sort((a, b) => a - b)).toEqual(positions);
+    expect(whole.text.indexOf('"10":')).toBeLessThan(whole.text.indexOf('"2":'));
   });
 });
 

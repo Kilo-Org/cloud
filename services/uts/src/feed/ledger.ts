@@ -1,11 +1,14 @@
 import { FEED_SHARD_COUNT, FeedListHashSchema } from '@kilocode/uts-contracts';
 import {
-  dropExpired,
+  canonicalizeEntries,
+  emitCanonicalList,
+  entryKey,
   FEED_MAX_ENTRIES,
+  mergeCanonicalFields,
   mergeEntry,
   mergeSerializedShards,
-  serializeList,
-  serializeShards,
+  shardIndexOf,
+  type CanonicalListFields,
   type FeedEntries,
   type FeedEntry,
   type SerializedList,
@@ -107,6 +110,13 @@ function sameShards(a: readonly SerializedList[], b: readonly SerializedList[]):
   return a.length === b.length && a.every((shard, index) => shard.hash === b[index]?.hash);
 }
 
+/** The empty list's canonical fields: the starting point of every shard's cached fields. */
+const EMPTY_FIELDS: CanonicalListFields = canonicalizeEntries([]);
+const EMPTY_LIST: SerializedList = emitCanonicalList(EMPTY_FIELDS);
+const EMPTY_SHARDS: readonly SerializedList[] = Array.from({ length: FEED_SHARD_COUNT }, () =>
+  emitCanonicalList(EMPTY_FIELDS)
+);
+
 /**
  * The list the object vouches for under one head date (`iat`, whole seconds). Once a head of that
  * date has gone out, no other list is signed under it: a verifier that holds a head refuses one of
@@ -137,8 +147,23 @@ type Claim = {
  */
 export class FeedLedger {
   readonly #entries: FeedEntries = new Map();
-  #list: SerializedList = serializeList([]);
-  #shards: readonly SerializedList[] = serializeShards([]);
+  /** Each shard's live entries, keyed as `#entries` keys them, for incremental shard rebuilds. */
+  readonly #shardEntries: FeedEntries[] = Array.from(
+    { length: FEED_SHARD_COUNT },
+    (): FeedEntries => new Map()
+  );
+  /** Each live entry's shard, computed once when the entry first arrives. */
+  readonly #entryShards: Map<string, number> = new Map();
+  /** Each shard's cached canonical fields, paired with `#liveShards` by index. */
+  #shardFields: CanonicalListFields[] = Array.from(
+    { length: FEED_SHARD_COUNT },
+    () => EMPTY_FIELDS
+  );
+  /** Each shard's live serialized list; current even when the whole hash did not change. */
+  #liveShards: readonly SerializedList[] = EMPTY_SHARDS;
+  /** The published generation: what `#list` hashes and the current head names. */
+  #list: SerializedList = EMPTY_LIST;
+  #shards: readonly SerializedList[] = EMPTY_SHARDS;
   #oldLists: OldList[] = [];
   #head: SignedHead | null = null;
   #claim: Claim | null = null;
@@ -154,10 +179,17 @@ export class FeedLedger {
   /** Adds live entries; returns whether the list changed. */
   take(entries: readonly FeedEntry[], now: number): boolean {
     let changed = false;
+    const dirty = new Set<number>();
     for (const entry of entries) {
-      if (entry.expiresAt > now && mergeEntry(this.#entries, entry)) changed = true;
+      if (entry.expiresAt <= now) continue;
+      if (!mergeEntry(this.#entries, entry)) continue;
+      changed = true;
+      this.#syncEntry(entryKey(entry), dirty);
+      if (entry.kind === 'unblocked_account') {
+        this.#syncEntry(entryKey({ kind: 'blocked_account', id: entry.id }), dirty);
+      }
     }
-    return changed && this.#rebuildList(now);
+    return changed && this.#rebuildShards(now, dirty);
   }
 
   /**
@@ -168,7 +200,20 @@ export class FeedLedger {
     this.#oldLists = this.#oldLists.filter(old => now - old.replacedAt < FEED_LIST_KEEP_MS);
     if (now - this.#lastExpiryAt < FEED_EXPIRY_INTERVAL_MS) return false;
     this.#lastExpiryAt = now;
-    return dropExpired(this.#entries, now) && this.#rebuildList(now);
+    const dirty = new Set<number>();
+    let dropped = false;
+    for (const [key, entry] of this.#entries) {
+      if (entry.expiresAt > now) continue;
+      this.#entries.delete(key);
+      const shard = this.#entryShards.get(key);
+      if (shard !== undefined) {
+        this.#entryShards.delete(key);
+        this.#shardEntries[shard]?.delete(key);
+        dirty.add(shard);
+      }
+      dropped = true;
+    }
+    return dropped && this.#rebuildShards(now, dirty);
   }
 
   /**
@@ -340,23 +385,62 @@ export class FeedLedger {
     }
   }
 
-  #rebuildList(now: number): boolean {
-    const list = serializeList(this.#entries.values());
-    if (list.hash === this.#list.hash) return false;
-    const shards = serializeShards(this.#entries.values(), FEED_SHARD_COUNT);
-    // The shards must union to exactly the whole list they are signed beside: refuse a rebuild
-    // whose shard union disagrees with the whole hash rather than serve an inconsistent head.
-    if (mergeSerializedShards(shards).hash !== list.hash) {
-      throw new Error('shard union does not match the whole list hash');
+  /** Mirrors one entry key from `#entries` into its shard bucket and marks that shard dirty. */
+  #syncEntry(key: string, dirty: Set<number>): void {
+    const entry = this.#entries.get(key);
+    const shard = this.#entryShards.get(key);
+    if (entry === undefined) {
+      if (shard === undefined) return;
+      this.#entryShards.delete(key);
+      this.#shardEntries[shard]?.delete(key);
+      dirty.add(shard);
+      return;
     }
+    if (shard === undefined) {
+      const index = shardIndexOf(entry, FEED_SHARD_COUNT);
+      this.#entryShards.set(key, index);
+      this.#shardEntries[index]?.set(key, entry);
+      dirty.add(index);
+      return;
+    }
+    this.#shardEntries[shard]?.set(key, entry);
+    dirty.add(shard);
+  }
+
+  /**
+   * Re-canonicalizes only `dirty` shards into the live cache, reuses every clean shard by
+   * reference, and builds the whole list by merging the cached canonical fields of all shards.
+   * Returns false when no live shard's hash changed or the whole hash stayed the same; only a
+   * changed whole list publishes shards, rotates retained generations, and counts shard churn.
+   */
+  #rebuildShards(now: number, dirty: ReadonlySet<number>): boolean {
+    if (dirty.size === 0) return false;
+    const nextFields = this.#shardFields.slice();
+    const liveShards = this.#liveShards.slice();
+    let liveChanged = false;
+    for (const index of dirty) {
+      const fields = canonicalizeEntries(this.#shardEntries[index]?.values() ?? []);
+      nextFields[index] = fields;
+      const shard = emitCanonicalList(fields);
+      if (shard.hash === this.#liveShards[index]?.hash) continue;
+      liveShards[index] = shard;
+      liveChanged = true;
+    }
+    this.#shardFields = nextFields;
+    if (!liveChanged) return false;
+    this.#liveShards = liveShards;
+    const list = emitCanonicalList(mergeCanonicalFields(nextFields));
+    if (list.hash === this.#list.hash) return false;
+    const shardsChanged = liveShards.reduce(
+      (total, shard, index) => total + (shard.hash === this.#shards[index]?.hash ? 0 : 1),
+      0
+    );
     const replaced: OldList = { shards: this.#shards, listHash: this.#list.hash, replacedAt: now };
     this.#oldLists = [replaced, ...this.#oldLists];
     this.#pruneOldLists();
     this.#list = list;
-    this.#shardsChanged += shards.filter(
-      (shard, index) => shard.hash !== this.#shards[index]?.hash
-    ).length;
-    this.#shards = shards;
+    this.#shardsChanged += shardsChanged;
+    this.#shards = liveShards;
     return true;
   }
 }

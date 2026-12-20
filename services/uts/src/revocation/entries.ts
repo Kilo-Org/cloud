@@ -84,7 +84,7 @@ export const StatementFeedEntriesSchema = z.array(StoredFeedEntrySchema);
 /** Entries keyed by kind and id, as the table's unique key names them. */
 export type FeedEntries = Map<string, FeedEntry>;
 
-function entryKey(entry: Pick<FeedEntry, 'kind' | 'id'>): string {
+export function entryKey(entry: Pick<FeedEntry, 'kind' | 'id'>): string {
   return `${entry.kind}\u0000${entry.id}`;
 }
 
@@ -182,16 +182,36 @@ const LIST_FIELD: Readonly<
 /** The serialized list a head covers: its exact text, UTF-8 byte length, and base64url SHA-256. */
 export type SerializedList = { text: string; hash: string; bytes: number };
 
+type WireIdField = Exclude<keyof RevocationListWire, 'revoked_before'>;
+
 /**
- * The list of `entries` in one canonical form: every id array sorted and free of repeats, the
- * `revoked_before` members in ascending key order, written by hand so that no engine rule on
- * integer-like keys reorders them. Equal entry sets give equal bytes in both feed objects, so
- * their heads name the same hash. `revoked_before` is the subject's time in whole seconds, rounded
- * down, so every token issued before it, whose `iat` is rounded down too, compares at or before it.
+ * The canonical fields of a list: subject seconds in UTF-16 code-unit order and each id array
+ * sorted and free of repeats. Every operation on these fields is linear in their combined size.
  */
-export function serializeList(entries: Iterable<FeedEntry>): SerializedList {
+export type CanonicalListFields = {
+  revokedBefore: readonly (readonly [subject: string, seconds: number])[];
+  ids: Readonly<Record<WireIdField, readonly string[]>>;
+};
+
+function canonicalFields(
+  revokedBefore: ReadonlyMap<string, number>,
+  ids: Readonly<Record<WireIdField, ReadonlySet<string>>>
+): CanonicalListFields {
+  return {
+    revokedBefore: [...revokedBefore.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+    ids: {
+      revoked_sids: [...ids.revoked_sids].sort(),
+      revoked_kids: [...ids.revoked_kids].sort(),
+      revoked_pat_ids: [...ids.revoked_pat_ids].sort(),
+      blocked_accounts: [...ids.blocked_accounts].sort(),
+    },
+  };
+}
+
+/** The canonical fields of `entries`, without serializing or hashing them. */
+export function canonicalizeEntries(entries: Iterable<FeedEntry>): CanonicalListFields {
   const revokedBefore = new Map<string, number>();
-  const ids: Record<Exclude<keyof RevocationListWire, 'revoked_before'>, Set<string>> = {
+  const ids: Record<WireIdField, Set<string>> = {
     revoked_sids: new Set(),
     revoked_kids: new Set(),
     revoked_pat_ids: new Set(),
@@ -205,29 +225,128 @@ export function serializeList(entries: Iterable<FeedEntry>): SerializedList {
       ids[LIST_FIELD[entry.kind]].add(entry.id);
     }
   }
-  return emitList(revokedBefore, ids);
+  return canonicalFields(revokedBefore, ids);
 }
 
+const EMPTY_CANONICAL_FIELDS: CanonicalListFields = canonicalizeEntries([]);
+
 /** The canonical list text of one set of fields: what `serializeList` writes, by hand. */
-function emitList(
-  revokedBefore: ReadonlyMap<string, number>,
-  ids: Readonly<Record<Exclude<keyof RevocationListWire, 'revoked_before'>, ReadonlySet<string>>>
-): SerializedList {
-  const sorted = (values: Iterable<string>) => [...values].sort();
-  const members = sorted(revokedBefore.keys()).map(
-    subject => `${JSON.stringify(subject)}:${String(revokedBefore.get(subject))}`
+export function emitCanonicalList(fields: CanonicalListFields): SerializedList {
+  const members = fields.revokedBefore.map(
+    ([subject, seconds]) => `${JSON.stringify(subject)}:${String(seconds)}`
   );
   const text =
     `{"revoked_before":{${members.join(',')}}` +
-    `,"revoked_sids":${JSON.stringify(sorted(ids.revoked_sids))}` +
-    `,"revoked_kids":${JSON.stringify(sorted(ids.revoked_kids))}` +
-    `,"revoked_pat_ids":${JSON.stringify(sorted(ids.revoked_pat_ids))}` +
-    `,"blocked_accounts":${JSON.stringify(sorted(ids.blocked_accounts))}}`;
+    `,"revoked_sids":${JSON.stringify(fields.ids.revoked_sids)}` +
+    `,"revoked_kids":${JSON.stringify(fields.ids.revoked_kids)}` +
+    `,"revoked_pat_ids":${JSON.stringify(fields.ids.revoked_pat_ids)}` +
+    `,"blocked_accounts":${JSON.stringify(fields.ids.blocked_accounts)}}`;
   return {
     text,
     hash: createHash('sha256').update(text, 'utf8').digest('base64url'),
     bytes: Buffer.byteLength(text, 'utf8'),
   };
+}
+
+/**
+ * The list of `entries` in one canonical form: every id array sorted and free of repeats, the
+ * `revoked_before` members in ascending key order, written by hand so that no engine rule on
+ * integer-like keys reorders them. Equal entry sets give equal bytes in both feed objects, so
+ * their heads name the same hash. `revoked_before` is the subject's time in whole seconds, rounded
+ * down, so every token issued before it, whose `iat` is rounded down too, compares at or before it.
+ */
+export function serializeList(entries: Iterable<FeedEntry>): SerializedList {
+  return emitCanonicalList(canonicalizeEntries(entries));
+}
+
+function mergeSortedIds(a: readonly string[], b: readonly string[]): string[] {
+  const merged: string[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) {
+    const left = a[i];
+    const right = b[j];
+    if (left === undefined || right === undefined) break;
+    if (left < right) {
+      merged.push(left);
+      i += 1;
+    } else if (right < left) {
+      merged.push(right);
+      j += 1;
+    } else {
+      merged.push(left);
+      i += 1;
+      j += 1;
+    }
+  }
+  while (i < a.length) {
+    const left = a[i];
+    if (left !== undefined) merged.push(left);
+    i += 1;
+  }
+  while (j < b.length) {
+    const right = b[j];
+    if (right !== undefined) merged.push(right);
+    j += 1;
+  }
+  return merged;
+}
+
+function mergeTwoFields(a: CanonicalListFields, b: CanonicalListFields): CanonicalListFields {
+  const revokedBefore: (readonly [subject: string, seconds: number])[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < a.revokedBefore.length && j < b.revokedBefore.length) {
+    const left = a.revokedBefore[i];
+    const right = b.revokedBefore[j];
+    if (left === undefined || right === undefined) break;
+    if (left[0] < right[0]) {
+      revokedBefore.push(left);
+      i += 1;
+    } else if (right[0] < left[0]) {
+      revokedBefore.push(right);
+      j += 1;
+    } else {
+      revokedBefore.push([left[0], Math.max(left[1], right[1])]);
+      i += 1;
+      j += 1;
+    }
+  }
+  while (i < a.revokedBefore.length) {
+    const left = a.revokedBefore[i];
+    if (left !== undefined) revokedBefore.push(left);
+    i += 1;
+  }
+  while (j < b.revokedBefore.length) {
+    const right = b.revokedBefore[j];
+    if (right !== undefined) revokedBefore.push(right);
+    j += 1;
+  }
+  return {
+    revokedBefore,
+    ids: {
+      revoked_sids: mergeSortedIds(a.ids.revoked_sids, b.ids.revoked_sids),
+      revoked_kids: mergeSortedIds(a.ids.revoked_kids, b.ids.revoked_kids),
+      revoked_pat_ids: mergeSortedIds(a.ids.revoked_pat_ids, b.ids.revoked_pat_ids),
+      blocked_accounts: mergeSortedIds(a.ids.blocked_accounts, b.ids.blocked_accounts),
+    },
+  };
+}
+
+/**
+ * The fields of `fields` merged pairwise in linear time: a subject's seconds take the largest and
+ * each id array takes the sorted union. With pre-sorted inputs this costs O(total entries), with
+ * no hashing, parsing, or re-sorting.
+ */
+export function mergeCanonicalFields(fields: readonly CanonicalListFields[]): CanonicalListFields {
+  const first = fields[0];
+  if (first === undefined) return EMPTY_CANONICAL_FIELDS;
+  let merged = first;
+  for (let index = 1; index < fields.length; index += 1) {
+    const next = fields[index];
+    if (next !== undefined) merged = mergeTwoFields(merged, next);
+  }
+  return merged;
 }
 
 /**
@@ -268,7 +387,7 @@ export function serializeShards(
  */
 export function mergeSerializedShards(shards: readonly SerializedList[]): SerializedList {
   const revokedBefore = new Map<string, number>();
-  const ids: Record<Exclude<keyof RevocationListWire, 'revoked_before'>, Set<string>> = {
+  const ids: Record<WireIdField, Set<string>> = {
     revoked_sids: new Set(),
     revoked_kids: new Set(),
     revoked_pat_ids: new Set(),
@@ -284,5 +403,5 @@ export function mergeSerializedShards(shards: readonly SerializedList[]): Serial
     for (const id of wire.revoked_pat_ids) ids.revoked_pat_ids.add(id);
     for (const id of wire.blocked_accounts) ids.blocked_accounts.add(id);
   }
-  return emitList(revokedBefore, ids);
+  return emitCanonicalList(canonicalFields(revokedBefore, ids));
 }

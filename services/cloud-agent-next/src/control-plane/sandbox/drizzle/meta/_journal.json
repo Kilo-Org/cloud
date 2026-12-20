@@ -106,6 +106,13 @@
       "when": 1797638400000,
       "tag": "0014_sandbox_process_and_orphan_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "6",
+      "when": 1797724800000,
+      "tag": "0015_orphan_size_bytes",
+      "breakpoints": true
     }
   ]
 }

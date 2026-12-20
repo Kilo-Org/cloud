@@ -78,9 +78,14 @@ export function createWorkspaceArtifactIndex(input: {
     return next;
   }
 
-  function writeOrphan(tx: WorkspaceArtifactTransaction, objectKey: string, at: number): void {
+  function writeOrphan(
+    tx: WorkspaceArtifactTransaction,
+    objectKey: string,
+    at: number,
+    sizeBytes: number
+  ): void {
     tx.insert(workspaceArtifactOrphans)
-      .values({ object_key: objectKey, queued_at: at })
+      .values({ object_key: objectKey, size_bytes: sizeBytes, queued_at: at })
       .onConflictDoNothing()
       .run();
   }
@@ -101,22 +106,36 @@ export function createWorkspaceArtifactIndex(input: {
   }
 
   /** Uploads that may still be streaming into the bucket; they hold storage before commit. */
-  function activeReservations(at: number): { count: number; bytes: number } {
+  function activeReservations(at: number): { count: number; bytes: number; keys: Set<string> } {
     let active = 0;
     let bytes = 0;
-    for (const [, value] of input.storage.kv.list<unknown>({
+    const keys = new Set<string>();
+    for (const [key, value] of input.storage.kv.list<unknown>({
       prefix: WORKSPACE_ARTIFACT_RESERVATION_PREFIX,
     })) {
       const parsed = workspaceArtifactReservationSchema.safeParse(value);
       if (!parsed.success || parsed.data.expiresAt <= at) continue;
       active += 1;
       bytes += parsed.data.sizeBytes ?? WORKSPACE_ARTIFACT_MAX_FILE_BYTES;
+      keys.add(key.slice(WORKSPACE_ARTIFACT_RESERVATION_PREFIX.length));
     }
-    return { count: active, bytes };
+    return { count: active, bytes, keys };
   }
 
   function deleteReservation(objectKey: string): void {
     input.storage.kv.delete(workspaceArtifactReservationKey(objectKey));
+  }
+
+  /**
+   * Drops the in-flight slot and stops charging a rejected upload's bytes. The orphan row
+   * stays so the sweep still deletes the object if the route's delete did not land.
+   */
+  function rejectUpload(tx: WorkspaceArtifactTransaction, objectKey: string): void {
+    deleteReservation(objectKey);
+    tx.update(workspaceArtifactOrphans)
+      .set({ size_bytes: 0 })
+      .where(eq(workspaceArtifactOrphans.object_key, objectKey))
+      .run();
   }
 
   function hasOrphan(tx: WorkspaceArtifactTransaction, objectKey: string): boolean {
@@ -156,14 +175,15 @@ export function createWorkspaceArtifactIndex(input: {
     current: ArtifactTotals,
     sizeBytes: number,
     previousSizeBytes: number | null,
-    reservedBytes = 0
+    pendingBytes = 0
   ): boolean {
-    if (previousSizeBytes !== null && sizeBytes <= previousSizeBytes && reservedBytes === 0)
+    if (previousSizeBytes !== null && sizeBytes <= previousSizeBytes && pendingBytes === 0)
       return true;
     if (previousSizeBytes === null && current.count + 1 > WORKSPACE_ARTIFACT_MAX_FILES)
       return false;
-    const growth = Math.max(0, sizeBytes - (previousSizeBytes ?? 0));
-    return current.bytes + reservedBytes + growth <= WORKSPACE_ARTIFACT_MAX_TOTAL_BYTES;
+    // A replacement's old object stays in R2 as a queued orphan until swept, so charge the
+    // full new object size against committed bytes plus pending orphan/active bytes.
+    return current.bytes + pendingBytes + sizeBytes <= WORKSPACE_ARTIFACT_MAX_TOTAL_BYTES;
   }
 
   function queuedOrphanCount(tx: WorkspaceArtifactTransaction): number {
@@ -178,6 +198,29 @@ export function createWorkspaceArtifactIndex(input: {
         )
         .get()?.value ?? 0
     );
+  }
+
+  function queuedOrphanBytes(
+    tx: WorkspaceArtifactTransaction,
+    options: { excludeObjectKey?: string; excludeObjectKeys?: ReadonlySet<string> } = {}
+  ): number {
+    // Spilled exec replay receipts are excluded from the artifact byte budget, matching the
+    // file-count check and the sweep.
+    const rows = tx
+      .select({
+        objectKey: workspaceArtifactOrphans.object_key,
+        sizeBytes: workspaceArtifactOrphans.size_bytes,
+      })
+      .from(workspaceArtifactOrphans)
+      .where(sql`instr(${workspaceArtifactOrphans.object_key}, ${V1_REPLAY_ARTIFACT_PREFIX}) <> 1`)
+      .all();
+    let bytes = 0;
+    for (const row of rows) {
+      if (row.objectKey === options.excludeObjectKey) continue;
+      if (options.excludeObjectKeys?.has(row.objectKey)) continue;
+      bytes += row.sizeBytes;
+    }
+    return bytes;
   }
 
   function withinReservationQuota(
@@ -198,12 +241,15 @@ export function createWorkspaceArtifactIndex(input: {
         .all();
       for (const row of queued) deleteReservation(row.objectKey);
       const rows = tx
-        .select({ objectKey: workspaceArtifacts.object_key })
+        .select({
+          objectKey: workspaceArtifacts.object_key,
+          sizeBytes: workspaceArtifacts.size_bytes,
+        })
         .from(workspaceArtifacts)
         .all();
       if (rows.length === 0) return 0;
       const at = now();
-      for (const row of rows) writeOrphan(tx, row.objectKey, at);
+      for (const row of rows) writeOrphan(tx, row.objectKey, at, row.sizeBytes);
       tx.delete(workspaceArtifacts).run();
       bumpRevision();
       return rows.length;
@@ -248,23 +294,30 @@ export function createWorkspaceArtifactIndex(input: {
           .get();
         const previousSizeBytes = existing?.sizeBytes ?? null;
         const current = totals(tx);
+        const active = activeReservations(at);
+        const queuedBytes = queuedOrphanBytes(tx, { excludeObjectKeys: active.keys });
         if (
           !withinQuota(current, parsed.data.sizeBytes, previousSizeBytes) ||
           !withinReservationQuota(current, queuedOrphanCount(tx), existing !== undefined)
         ) {
           return { status: 'quota_exceeded' };
         }
-        // In-flight uploads already occupy bucket storage, so they count against
-        // the byte quota. Exceeding it is transient: the caller retries later.
-        const active = activeReservations(at);
+        // In-flight uploads and queued orphans already occupy bucket storage, so they count
+        // against the byte quota. Exceeding it with either is transient: the caller retries
+        // later, once the uploads settle or the sweep reclaims the orphans.
         if (
           active.count >= WORKSPACE_ARTIFACT_MAX_ACTIVE_RESERVATIONS ||
-          !withinQuota(current, parsed.data.sizeBytes, previousSizeBytes, active.bytes)
+          !withinQuota(
+            current,
+            parsed.data.sizeBytes,
+            previousSizeBytes,
+            queuedBytes + active.bytes
+          )
         ) {
           return { status: 'busy' };
         }
         const objectKey = workspaceArtifactObjectKey(input.sandboxId, crypto.randomUUID());
-        writeOrphan(tx, objectKey, at);
+        writeOrphan(tx, objectKey, at, parsed.data.sizeBytes);
         writeReservation(objectKey, at, parsed.data.sizeBytes);
         return { status: 'ok', objectKey };
       });
@@ -317,19 +370,29 @@ export function createWorkspaceArtifactIndex(input: {
             tx.delete(workspaceArtifactOrphans)
               .where(eq(workspaceArtifactOrphans.object_key, objectKey))
               .run();
+          } else {
+            // The route deletes the redundant uploaded object; stop charging its bytes while
+            // keeping the orphan row as the sweep fallback.
+            tx.update(workspaceArtifactOrphans)
+              .set({ size_bytes: 0 })
+              .where(eq(workspaceArtifactOrphans.object_key, objectKey))
+              .run();
           }
           return { status: 'unchanged', revision: revision() };
         }
         const previousSizeBytes = existing?.size_bytes ?? null;
-        if (
-          !(previousSizeBytes !== null && sizeBytes <= previousSizeBytes) &&
-          !withinQuota(totals(tx), sizeBytes, previousSizeBytes)
-        ) {
-          deleteReservation(objectKey);
+        const current = totals(tx);
+        if (!withinQuota(current, sizeBytes, previousSizeBytes)) {
+          rejectUpload(tx, objectKey);
           return { status: 'quota_exceeded' };
         }
+        const otherOrphanBytes = queuedOrphanBytes(tx, { excludeObjectKey: objectKey });
+        if (!withinQuota(current, sizeBytes, previousSizeBytes, otherOrphanBytes)) {
+          rejectUpload(tx, objectKey);
+          return { status: 'busy' };
+        }
         if (existing !== undefined && existing.object_key !== objectKey) {
-          writeOrphan(tx, existing.object_key, at);
+          writeOrphan(tx, existing.object_key, at, existing.size_bytes);
         }
         deleteReservation(objectKey);
         tx.delete(workspaceArtifactOrphans)
@@ -380,7 +443,7 @@ export function createWorkspaceArtifactIndex(input: {
         if (existing.content_hash !== parsed.data.expectedHash) {
           return { status: 'hash_mismatch', revision: revision() };
         }
-        writeOrphan(tx, existing.object_key, at);
+        writeOrphan(tx, existing.object_key, at, existing.size_bytes);
         tx.delete(workspaceArtifacts)
           .where(eq(workspaceArtifacts.relative_path, parsed.data.relativePath))
           .run();
@@ -430,7 +493,8 @@ export function createWorkspaceArtifactIndex(input: {
         writeOrphan(
           tx,
           objectKey,
-          Math.max(now(), expiresAt - WORKSPACE_ARTIFACT_RESERVATION_TTL_MS)
+          Math.max(now(), expiresAt - WORKSPACE_ARTIFACT_RESERVATION_TTL_MS),
+          0
         );
       });
     },

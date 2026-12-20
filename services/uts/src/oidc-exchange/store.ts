@@ -164,7 +164,7 @@ export interface WorkloadOidcDelegatedExchangeInput {
 /**
  * Audited, subject-locked delegated exchange for a `workload-oidc` MCP subject token.
  * Mirrors `exchangeDelegated` in `src/token/delegated-store.ts`:
- * 1. Acquires `lockSubjectShared(tx, botUserId)` before locking the trust policy row `FOR UPDATE`.
+ * 1. Acquires `lockSubjectShared(tx, botUserId)` before locking the trust policy row `FOR SHARE`.
  * 2. Re-verifies policy liveness + explicit MCP `extraClaims.scope` opt-in + service-account status.
  * 3. Runs a fresh post-lock statement against `uts.revocations` for subject `revokedBefore` and `kid`.
  * 4. Writes `ai.kilo.uts.token.exchanged` or `ai.kilo.uts.token.exchange_refused` audit rows.
@@ -195,7 +195,7 @@ export async function exchangeWorkloadOidcDelegated(
             eq(oidcTrustPolicies.status, 'active')
           )
         )
-        .for('update');
+        .for('share');
       if (!policyRow) {
         refusal = 'invalid_grant';
       } else {

@@ -502,6 +502,7 @@ describe('Audited workload-oidc delegated broker exchange', () => {
     revokedRows?: Array<{ id: string }>;
   }) {
     const executedSql: string[] = [];
+    const policyLockModes: string[] = [];
     let selectCall = 0;
     const store = {
       transaction: async <T>(work: (tx: unknown) => Promise<T>): Promise<T> =>
@@ -528,7 +529,12 @@ describe('Audited workload-oidc delegated broker exchange', () => {
               where: () => {
                 selectCall += 1;
                 if (selectCall === 1) {
-                  return { for: async () => options.policyRows };
+                  return {
+                    for: async (mode: string) => {
+                      policyLockModes.push(mode);
+                      return options.policyRows;
+                    },
+                  };
                 }
                 return { limit: async () => options.revokedRows ?? [] };
               },
@@ -541,7 +547,7 @@ describe('Audited workload-oidc delegated broker exchange', () => {
           }),
         }),
     };
-    return { store: store as never, executedSql };
+    return { store: store as never, executedSql, policyLockModes };
   }
 
   const baseInput = {
@@ -561,12 +567,13 @@ describe('Audited workload-oidc delegated broker exchange', () => {
   };
 
   it('issues a delegated token and audits token.exchanged when policy opted in and not revoked', async () => {
-    const { store, executedSql } = fakeDelegationTx({
+    const { store, executedSql, policyLockModes } = fakeDelegationTx({
       policyRows: [{ id: 'pol-cc-1', extraClaims: { scope: KILO_MCP_CATALOG_READ_SCOPE } }],
     });
     const res = await exchangeWorkloadOidcDelegated(store, baseInput);
     expect(res.outcome).toBe('issued');
     expect(executedSql.some(s => s.includes('ai.kilo.uts.token.exchanged'))).toBe(true);
+    expect(policyLockModes).toEqual(['share']);
   });
 
   it('refuses and audits exchange_refused when policy is revoked, subject/kid is revoked, or service account is inactive', async () => {

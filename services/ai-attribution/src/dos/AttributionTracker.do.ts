@@ -82,6 +82,8 @@ export type LinesAddedByHashPage = {
 const MAX_SQLITE_PARAMS = 99;
 /** One insertion row binds three parameters, so 33 rows stay at 99 parameters. */
 const LINE_INSERT_CHUNK_SIZE = Math.floor(MAX_SQLITE_PARAMS / 3);
+/** Upper bound for a paginated read, keeping one page's metadata and line lookups small. */
+const MAX_PAGE_LIMIT = 200;
 
 function chunked<T>(items: readonly T[], size: number): T[][] {
   const chunks: T[][] = [];
@@ -92,8 +94,10 @@ function chunked<T>(items: readonly T[], size: number): T[][] {
 }
 
 function validatePageLimit(limit: number): number {
-  if (!Number.isInteger(limit) || limit <= 0) {
-    throw new RangeError(`Page limit must be a positive integer, received: ${limit}`);
+  if (!Number.isSafeInteger(limit) || limit <= 0 || limit > MAX_PAGE_LIMIT) {
+    throw new RangeError(
+      `Page limit must be a safe integer between 1 and ${MAX_PAGE_LIMIT}, received: ${limit}`
+    );
   }
   return limit;
 }

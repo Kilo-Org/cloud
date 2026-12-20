@@ -609,11 +609,62 @@ describe('attribution keyset pagination', () => {
     });
   });
 
-  it('rejects non-positive or non-integer page limits', async () => {
+  it('pages duplicate (line_hash, line_number) rows in id order', async () => {
+    const { tracker, ready } = openTracker();
+    await ready;
+    const duplicateLines = Array.from({ length: 4 }, () => ({
+      line_number: 3,
+      line_hash: HASH_A,
+    }));
+    tracker.trackAttribution({
+      ...TARGET_A,
+      user_id: 'user-dup-1',
+      branch: 'main',
+      status: 'accepted',
+      task_id: 'task-dup-1',
+      lines_added: duplicateLines.slice(0, 2),
+      lines_removed: [],
+    });
+    tracker.trackAttribution({
+      ...TARGET_A,
+      user_id: 'user-dup-2',
+      branch: 'main',
+      status: 'accepted',
+      task_id: 'task-dup-2',
+      lines_added: duplicateLines.slice(2),
+      lines_removed: [],
+    });
+
+    const collected: Array<{ id: number; line_hash: string; line_number: number }> = [];
+    let cursor: { line_hash: string; line_number: number; id: number } | null = null;
+    let pages = 0;
+    do {
+      const page = tracker.getLinesAddedByHashPage(TARGET_A, { limit: 2, cursor });
+      collected.push(...page.rows);
+      cursor = page.nextCursor;
+      pages += 1;
+      expect(pages).toBeLessThan(10);
+    } while (cursor !== null);
+
+    expect(pages).toBe(2);
+    expect(collected.map(row => row.id)).toEqual([1, 2, 3, 4]);
+    expect(collected.every(row => row.line_hash === HASH_A && row.line_number === 3)).toBe(true);
+  });
+
+  it('rejects non-positive, non-safe, or overly large page limits', async () => {
     const { tracker, ready } = openTracker();
     await ready;
 
-    for (const limit of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    for (const limit of [
+      0,
+      -1,
+      1.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.MAX_SAFE_INTEGER + 1,
+      Number.MAX_VALUE,
+      201,
+    ]) {
       expect(() => tracker.getAttributionEventsPage(TARGET_A, { limit })).toThrow(RangeError);
       expect(() => tracker.getLinesAddedByHashPage(TARGET_A, { limit })).toThrow(RangeError);
     }

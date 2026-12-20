@@ -19,10 +19,25 @@ const INFLIGHT_TTL_MS = 18_000;
  */
 const OWNER_HEARTBEAT_MS = 250;
 const OWNER_STALE_MS = 1_000;
+/** Initial and maximum backoff for a Worker waiter re-reading its in-flight slot. */
+const INFLIGHT_POLL_START_MS = 25;
+const INFLIGHT_POLL_MAX_MS = 250;
+
+/**
+ * Whether another request's callback may wake a waiter. workerd drops a continuation or a
+ * settlement registered by another request, so its path polls the plain-data slot; Node and
+ * Vercel promises outlive the request that created them and can use callbacks.
+ */
+function canNotifyWaiters(): boolean {
+  return typeof navigator === 'undefined' || !navigator.userAgent.includes('Cloudflare-Workers');
+}
+
 /**
  * One in-flight read, as plain data. No upstream I/O promise is stored here: the owner publishes
- * its plain answer (or its failure) and wakes waiters through pure-JS resolve callbacks, while
- * each waiter owns its deferred promise and bounded timer in its own request context.
+ * its plain answer (or its failure) into the slot, and each waiter waits in its own request
+ * context. Non-Worker runtimes wake waiters through pure-JS resolve callbacks; a Worker waiter
+ * polls the slot with a bounded backing-off timer because cross-request settlements are dropped
+ * there.
  */
 type InflightSlot<Result> = {
   startedAt: number;
@@ -31,7 +46,8 @@ type InflightSlot<Result> = {
   abandoned: boolean;
   failed: boolean;
   result: Result | undefined;
-  waiters: Set<() => void>;
+  /** Callbacks of non-Worker waiters; null on the Worker path. */
+  waiters: Set<() => void> | null;
   heartbeatRequested: boolean;
   requestHeartbeat: (() => void) | undefined;
 };
@@ -52,12 +68,13 @@ function memoizedPort<Request, Response>(
   let sequence = 0;
 
   const wakeWaiters = (slot: InflightSlot<Response>) => {
+    if (slot.waiters === null) return;
     for (const wake of slot.waiters) wake();
     slot.waiters.clear();
   };
 
   const armSlot = (slot: InflightSlot<Response>) => {
-    if (slot.done || slot.abandoned || slot.heartbeatRequested) return;
+    if (slot.waiters === null || slot.done || slot.abandoned || slot.heartbeatRequested) return;
     slot.heartbeatRequested = true;
     // A waiter that arrives after the owner has been running gives a healthy late owner a fresh
     // stale window, and asks the owner to start heartbeating in its own request context.
@@ -114,6 +131,7 @@ function memoizedPort<Request, Response>(
       inflightReads.clear();
     },
     memoize: (inner: (request: Request) => Promise<Response>) => {
+      const notifyWaiters = canNotifyWaiters();
       return async (request: Request): Promise<Response> => {
         const key = keyOf(request);
         if (key === null) return await inner(request);
@@ -123,12 +141,14 @@ function memoizedPort<Request, Response>(
 
         if (coalesce) {
           // One HTTP read per key at a time: a request that misses while another read of the
-          // same key runs joins that read's slot instead of opening a second call. Waiters are
-          // woken through pure-JS callbacks and own their deferred promise and bounded timer in
-          // their own request context. If an abandoned slot is replaced by another waiter,
-          // subsequent waiters join that single replacement rather than overwriting it and
-          // issuing duplicate upstream HTTP reads.
+          // same key runs joins that read's slot instead of opening a second call. On non-Worker
+          // runtimes waiters are woken through pure-JS callbacks in their own request context; on
+          // Workers they poll the plain-data slot with bounded backoff, never settling a promise
+          // from another request. If an abandoned slot is replaced by another waiter, subsequent
+          // waiters join that single replacement rather than overwriting it and issuing duplicate
+          // upstream HTTP reads.
           const callerDeadline = now + INFLIGHT_TTL_MS;
+          let pollMs = INFLIGHT_POLL_START_MS;
           const waitSlot = async (
             target: InflightSlot<Response>,
             deadlineMs: number
@@ -149,14 +169,29 @@ function memoizedPort<Request, Response>(
               if (waitNow >= staleAt) return undefined;
               const wakeAt = Math.min(deadline, staleAt);
               const slept = Promise.withResolvers<void>();
-              const wake = () => slept.resolve();
-              const timer = setTimeout(wake, Math.max(1, wakeAt - waitNow));
-              target.waiters.add(wake);
-              try {
-                await slept.promise;
-              } finally {
-                clearTimeout(timer);
-                target.waiters.delete(wake);
+              if (notifyWaiters) {
+                const wake = () => slept.resolve();
+                const timer = setTimeout(wake, Math.max(1, wakeAt - waitNow));
+                target.waiters?.add(wake);
+                try {
+                  await slept.promise;
+                } finally {
+                  clearTimeout(timer);
+                  target.waiters?.delete(wake);
+                }
+              } else {
+                // Worker path: only this request's own timer touches this request's promise;
+                // the slot stays plain data shared across requests.
+                const timer = setTimeout(
+                  slept.resolve,
+                  Math.max(1, Math.min(pollMs, wakeAt - waitNow))
+                );
+                try {
+                  await slept.promise;
+                } finally {
+                  clearTimeout(timer);
+                }
+                pollMs = Math.min(pollMs * 2, INFLIGHT_POLL_MAX_MS);
               }
             }
           };
@@ -208,22 +243,24 @@ function memoizedPort<Request, Response>(
               abandoned: false,
               failed: false,
               result: undefined,
-              waiters: new Set(),
+              waiters: notifyWaiters ? new Set() : null,
               heartbeatRequested: false,
               requestHeartbeat: undefined,
             }
           : null;
         let heartbeat: ReturnType<typeof setInterval> | undefined;
+        let heartbeatStart: ReturnType<typeof setTimeout> | undefined;
         let response: Response;
         if (slot === null) {
           response = await inner(request);
         } else {
           inflightReads.set(key, slot);
           trimInflight(MAX_CACHE_ENTRIES * 2);
-          const waiterSignal = Promise.withResolvers<void>();
-          slot.requestHeartbeat = () => waiterSignal.resolve();
+          const waiterSignal = notifyWaiters ? Promise.withResolvers<void>() : null;
+          if (waiterSignal !== null) slot.requestHeartbeat = () => waiterSignal.resolve();
           const startHeartbeat = () => {
             if (heartbeat !== undefined || slot.done || slot.abandoned) return;
+            slot.aliveAt = Date.now();
             const interval = setInterval(() => {
               const tickNow = Date.now();
               if (
@@ -241,20 +278,28 @@ function memoizedPort<Request, Response>(
           };
           try {
             const innerPromise = inner(request);
-            const outcome = await Promise.race([
-              innerPromise.then(value => ({ settled: true as const, value })),
-              waiterSignal.promise.then(() => ({ settled: false as const })),
-            ]);
-            if (outcome.settled) {
-              response = outcome.value;
+            if (waiterSignal !== null) {
+              const outcome = await Promise.race([
+                innerPromise.then(value => ({ settled: true as const, value })),
+                waiterSignal.promise.then(() => ({ settled: false as const })),
+              ]);
+              if (outcome.settled) {
+                response = outcome.value;
+              } else {
+                startHeartbeat();
+                response = await innerPromise;
+              }
             } else {
-              startHeartbeat();
+              // No cross-request signal: a healthy owner stamps liveness on its own timer,
+              // delayed so a fast uncontended read allocates no interval.
+              heartbeatStart = setTimeout(startHeartbeat, OWNER_HEARTBEAT_MS);
               response = await innerPromise;
             }
           } catch (error) {
             settleSlot(key, slot, true, undefined);
             throw error;
           } finally {
+            if (heartbeatStart !== undefined) clearTimeout(heartbeatStart);
             if (heartbeat !== undefined) clearInterval(heartbeat);
           }
           settleSlot(key, slot, false, response);

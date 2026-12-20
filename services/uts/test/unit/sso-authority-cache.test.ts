@@ -41,7 +41,10 @@ beforeEach(() => {
   resetSsoAuthorityCache();
   resetOrgsDirectoryCache();
 });
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 const flushMicrotasks = async () => {
   for (let index = 0; index < 20; index += 1) await Promise.resolve();
@@ -216,6 +219,105 @@ describe('memoizeSsoAuthority', () => {
     } finally {
       setTimeoutSpy.mockRestore();
     }
+  });
+
+  it('polls plain data instead of settling a cross-request promise in a Worker runtime', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'Cloudflare-Workers' });
+    const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+    const inner = vi.fn(() => deferred.promise);
+    const sso = memoizeSsoAuthority(inner);
+    const owner = sso(request);
+    const waiter = sso(request);
+    let settled = false;
+    void waiter.then(() => {
+      settled = true;
+    });
+    deferred.resolve(ok);
+    expect(await owner).toEqual(ok);
+    await flushMicrotasks();
+    // The waiter only observes the answer from its own timer in its own request context.
+    expect(settled).toBe(false);
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(settled).toBe(true);
+    expect(await waiter).toEqual(ok);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(inner).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds a Worker waiter’s timer allocations while the owner keeps heartbeating', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'Cloudflare-Workers' });
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+      const inner = vi.fn(() => deferred.promise);
+      const sso = memoizeSsoAuthority(inner);
+      const first = sso(request);
+      const second = sso(request);
+      await vi.advanceTimersByTimeAsync(12_000);
+      // Backoff polling, not a 5 ms poll (~2,400 timers), and no cross-request heartbeat signal.
+      expect(setTimeoutSpy.mock.calls.length).toBeLessThan(100);
+      expect(inner).toHaveBeenCalledTimes(1);
+      deferred.resolve(ok);
+      expect(await first).toEqual(ok);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(await second).toEqual(ok);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(inner).toHaveBeenCalledTimes(1);
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
+  });
+
+  it('lets a Worker waiter take over once a cancelled owner stops heartbeating', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'Cloudflare-Workers' });
+    const setIntervalSpy = vi
+      .spyOn(globalThis, 'setInterval')
+      .mockImplementation((() => 0) as unknown as typeof setInterval);
+    try {
+      const pending: PromiseWithResolvers<UtsSsoResolveResponse>[] = [];
+      const inner = vi.fn(() => {
+        const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+        pending.push(deferred);
+        return deferred.promise;
+      });
+      const sso = memoizeSsoAuthority(inner);
+      const owner = sso(request);
+      const waiter = sso(request);
+      // The lazy heartbeat made one stamp at 250 ms, then the mocked interval never ticks again.
+      await vi.advanceTimersByTimeAsync(1_300);
+      expect(inner).toHaveBeenCalledTimes(2);
+      pending[1]?.resolve(ok);
+      expect(await waiter).toEqual(ok);
+      expect(vi.getTimerCount()).toBe(0);
+      pending[0]?.resolve(retry);
+      expect(await owner).toEqual(retry);
+    } finally {
+      setIntervalSpy.mockRestore();
+    }
+  });
+
+  it('makes a Worker waiter notice a reset on its next poll', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'Cloudflare-Workers' });
+    const pending: PromiseWithResolvers<UtsSsoResolveResponse>[] = [];
+    const inner = vi.fn(() => {
+      const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+      pending.push(deferred);
+      return deferred.promise;
+    });
+    const sso = memoizeSsoAuthority(inner);
+    const owner = sso(request);
+    const waiter = sso(request);
+    resetSsoAuthorityCache();
+    await flushMicrotasks();
+    expect(inner).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(inner).toHaveBeenCalledTimes(2);
+    pending[1]?.resolve(ok);
+    expect(await waiter).toEqual(ok);
+    pending[0]?.resolve(retry);
+    expect(await owner).toEqual(retry);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('wakes waiters on rejection and lets exactly one of them take over', async () => {

@@ -85,6 +85,7 @@ function row(overrides: Partial<ModelStats> = {}, verification?: unknown): Model
 }
 
 let enkryptFor: typeof Enkrypt.enkryptFor;
+let enkryptSnapshotRevision: typeof Enkrypt.enkryptSnapshotRevision;
 let getEnkryptBenchmarks: typeof Enkrypt.getEnkryptBenchmarks;
 let publishEnkryptModels: typeof Enkrypt.publishEnkryptModels;
 
@@ -95,7 +96,8 @@ beforeEach(async () => {
   mockReplicaOrderBy.mockReset().mockResolvedValue([row()]);
   jest.useFakeTimers();
   jest.setSystemTime(Date.parse(benchmark.ingestedAt));
-  ({ enkryptFor, getEnkryptBenchmarks, publishEnkryptModels } = await import('./enkrypt'));
+  ({ enkryptFor, enkryptSnapshotRevision, getEnkryptBenchmarks, publishEnkryptModels } =
+    await import('./enkrypt'));
 });
 
 afterEach(() => {
@@ -300,6 +302,56 @@ describe('publishEnkryptModels', () => {
     expect(publishEnkryptModels([{ id: 'kilo-auto/org', enkrypt: published }], snapshot)).toEqual([
       { id: 'kilo-auto/org' },
     ]);
+  });
+});
+
+describe('enkryptSnapshotRevision', () => {
+  it('changes only when the snapshot publication state transitions', async () => {
+    const ingestedAt = Date.parse(benchmark.ingestedAt);
+    const staleAfter = ingestedAt + ENKRYPT_STALE_AFTER_MS;
+    // Load the snapshot shortly before the entry turns stale so both the
+    // staleness and snapshot-expiry transitions fit in its five-minute TTL.
+    jest.setSystemTime(staleAfter - 60_000);
+    const snapshot = await getEnkryptBenchmarks();
+    if (!snapshot) throw new Error('expected a model stats snapshot');
+    const initial = enkryptSnapshotRevision(snapshot);
+
+    jest.advanceTimersByTime(1);
+    expect(enkryptSnapshotRevision(snapshot)).toBe(initial);
+
+    jest.setSystemTime(staleAfter - 1);
+    expect(enkryptSnapshotRevision(snapshot)).toBe(initial);
+
+    jest.setSystemTime(staleAfter);
+    const stale = enkryptSnapshotRevision(snapshot);
+    expect(stale).not.toBe(initial);
+    expect(publishEnkryptModels([{ id: 'openai/model' }], snapshot)[0]?.enkrypt?.freshness).toBe(
+      'stale'
+    );
+
+    jest.setSystemTime(snapshot.observedAt + 5 * 60_000);
+    expect(enkryptSnapshotRevision(snapshot)).toBe('inactive');
+    expect(publishEnkryptModels([{ id: 'openai/model' }], snapshot)[0]?.enkrypt).toBeUndefined();
+  });
+
+  it('changes when a pending verification timestamp is reached', async () => {
+    const checkedAt = new Date(Date.parse(benchmark.ingestedAt) + 60_000);
+    jest.setSystemTime(checkedAt.getTime() - 60_000);
+    mockOrderBy.mockResolvedValue([
+      row(
+        {},
+        { checkedAt: checkedAt.toISOString(), scoreHash: fingerprintEnkryptScore(benchmark) }
+      ),
+    ]);
+    const snapshot = await getEnkryptBenchmarks();
+    const initial = enkryptSnapshotRevision(snapshot);
+    expect(publishEnkryptModels([{ id: 'openai/model' }], snapshot)[0]?.enkrypt).toEqual(published);
+
+    jest.setSystemTime(checkedAt.getTime());
+    expect(enkryptSnapshotRevision(snapshot)).not.toBe(initial);
+    expect(
+      publishEnkryptModels([{ id: 'openai/model' }], snapshot)[0]?.enkrypt?.lastCheckedAt
+    ).toBe(checkedAt.toISOString());
   });
 });
 

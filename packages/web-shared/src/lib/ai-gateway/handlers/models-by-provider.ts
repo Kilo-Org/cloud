@@ -82,5 +82,8 @@ export async function handleModelsByProviderRequest(request: Request) {
   // cache entry with the public catalog.
   const cacheScope: CatalogCacheScope =
     auth?.user || hasNonAnonymousAuthorization(request.headers) ? 'perCaller' : 'shared';
-  return catalogJsonResponse(request, snapshot, { cacheScope });
+  return catalogJsonResponse(request, snapshot, {
+    cacheScope,
+    cacheRoute: 'models-by-provider',
+  });
 }

@@ -10,10 +10,12 @@ export async function withoutUnservableByokOnlyModels(
   organization?: {
     allowedProvidersByModel: ReadonlyMap<string, ReadonlySet<string>>;
     isNonTrialEnterprise: () => Promise<boolean>;
-  }
+  },
+  revisionParts?: unknown[]
 ): Promise<OpenRouterCatalogModel[]> {
   const requiresByok = kiloRoutesExhaustedFor(
-    organization?.isNonTrialEnterprise ?? (async () => false)
+    organization?.isNonTrialEnterprise ?? (async () => false),
+    config => revisionParts?.push(config)
   );
   const visible: OpenRouterCatalogModel[] = [];
   for (const model of models) {

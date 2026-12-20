@@ -805,10 +805,26 @@ export async function getEnhancedOpenRouterModels({
     });
   }
   const models = await modelsPromise;
-  if (!includeEnkrypt) return { data: models };
+  if (!includeEnkrypt) return reusableModelsResponse(models);
   const snapshot = await getEnkryptBenchmarks({ fromDb });
   return { data: publishEnkryptModels(models, snapshot) };
 }
+
+const modelsResponseByCatalog = new WeakMap<
+  OpenRouterModelsResponse['data'],
+  OpenRouterModelsResponse
+>();
+
+/** Keeps the `{ data }` wrapper stable for the cached model array. */
+function reusableModelsResponse(data: OpenRouterModelsResponse['data']): OpenRouterModelsResponse {
+  let response = modelsResponseByCatalog.get(data);
+  if (response === undefined) {
+    response = { data };
+    modelsResponseByCatalog.set(data, response);
+  }
+  return response;
+}
+
 /**
  * OpenRouter speech-to-text models, read like `getRawOpenRouterModels`. The local fake LLM
  * catalogue is always fetched live.

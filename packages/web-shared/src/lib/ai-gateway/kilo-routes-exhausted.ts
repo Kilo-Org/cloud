@@ -9,8 +9,12 @@ import { withoutVirtualProvider } from '@kilocode/web-shared/lib/ai-gateway/prov
  * Whether BYOK-only rules block every known eligible provider. Catalog and Auto checks deliberately
  * ignore partner routes outside that set. `isNonTrialEnterprise` runs only if it changes the answer.
  */
-export function kiloRoutesExhaustedFor(isNonTrialEnterprise: () => Promise<boolean>) {
+export function kiloRoutesExhaustedFor(
+  isNonTrialEnterprise: () => Promise<boolean>,
+  onConfigLoaded?: (config: ByokOnlyProvidersConfig) => void
+) {
   let config: Promise<ByokOnlyProvidersConfig> | undefined;
+  let reportedConfig: ByokOnlyProvidersConfig | undefined;
   return async (
     modelId: string,
     eligibleProviderRoutes: Iterable<string> | undefined
@@ -19,6 +23,10 @@ export function kiloRoutesExhaustedFor(isNonTrialEnterprise: () => Promise<boole
     const only = withoutVirtualProvider([...eligibleProviderRoutes]);
     if (only.length === 0) return false;
     const byokOnlyProvidersConfig = await (config ??= getByokOnlyProvidersConfig());
+    if (onConfigLoaded && reportedConfig !== byokOnlyProvidersConfig) {
+      reportedConfig = byokOnlyProvidersConfig;
+      onConfigLoaded(byokOnlyProvidersConfig);
+    }
     const exhaustedBy = (nonTrialEnterprise: boolean) =>
       remainingOnlyProviders(
         only,

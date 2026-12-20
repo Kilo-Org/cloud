@@ -1,5 +1,7 @@
+import { apiKinds } from '@kilocode/harness-sdk';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { draftSchema } from './backend-schema';
 import {
   BackendInputError,
   type ChatBackendDraft,
@@ -67,6 +69,16 @@ describe('chat backend header rules', () => {
       expect(parseChatBackends(JSON.stringify([stored]))).toEqual([]);
     }
   );
+
+  it('accepts every canonical API kind and refuses an unknown one', () => {
+    for (const apiKind of apiKinds) {
+      expect(draftSchema.safeParse({ ...draft, apiKey: 'key', apiKind }).success).toBe(true);
+    }
+    expect(draftSchema.safeParse({ ...draft, apiKey: 'key', apiKind: 'unknown' }).success).toBe(
+      false
+    );
+    expect(apiKinds).toStrictEqual(['messages', 'responses', 'chat_completions']);
+  });
 
   it('refuses only that key: a plain header still parses and saves', () => {
     expect(parseChatBackendHeaders('{"Authorization":"a"}')).toMatchObject({ Authorization: 'a' });

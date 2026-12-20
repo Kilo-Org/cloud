@@ -1,7 +1,11 @@
-import type { UtsOrgsListItem, UtsSsoResolveResponse } from '@kilocode/uts-contracts';
+import type {
+  UtsOrgsListItem,
+  UtsOrgsListResponse,
+  UtsSsoResolveResponse,
+} from '@kilocode/uts-contracts';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UtsDb } from '../../src/db/client';
 import {
   stsOrgsDirectory,
@@ -11,6 +15,8 @@ import {
 import {
   type AuthorityPorts,
   type OrgAuthorityAnswer,
+  invalidateRequiredSsoHint,
+  resetRequiredSsoHints,
   resolveOrgAuthority,
 } from '../../src/sso-authority/ports';
 import {
@@ -74,6 +80,10 @@ function ports(
   };
 }
 
+beforeEach(() => {
+  resetRequiredSsoHints();
+});
+
 describe('resolveOrgAuthority', () => {
   it('answers a required authority it cannot resolve with a retryable failure', async () => {
     const answer = await resolveOrgAuthority(
@@ -117,6 +127,234 @@ describe('resolveOrgAuthority', () => {
       { requireSsoAuthority: true }
     );
     expect(missing).toMatchObject({ kind: 'member', sso: { kind: 'absent' } });
+  });
+});
+
+describe('required-SSO prefetch hints', () => {
+  const deferred = <T>() => {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>(res => {
+      resolve = res;
+    });
+    return { promise, resolve };
+  };
+
+  const requiredPorts = (orgId: string): AuthorityPorts => ({
+    orgs: async () => ({
+      outcome: 'ok',
+      organizations: [{ ...listed('required'), id: orgId }],
+    }),
+    sso: async () => authority('required'),
+  });
+
+  it('warms the hint and dispatches both reads before membership resolves', async () => {
+    await resolveOrgAuthority(ports(true, 'required'), 'dev:subject', ORG);
+
+    const membership = deferred<UtsOrgsListResponse>();
+    let ssoCalls = 0;
+    const pending = resolveOrgAuthority(
+      {
+        orgs: async () => await membership.promise,
+        sso: async () => {
+          ssoCalls += 1;
+          return authority('required');
+        },
+      },
+      'dev:subject',
+      ORG
+    );
+    // Both ports were called synchronously, before the membership answer resolved.
+    expect(ssoCalls).toBe(1);
+    membership.resolve({ outcome: 'ok', organizations: [listed('required')] });
+    await expect(pending).resolves.toMatchObject({ kind: 'member', sso: { kind: 'ok' } });
+  });
+
+  it('never calls the SSO port for a cold non-required organization', async () => {
+    let ssoCalls = 0;
+    const answer = await resolveOrgAuthority(
+      {
+        orgs: async () => ({ outcome: 'ok', organizations: [listed('optional')] }),
+        sso: async () => {
+          ssoCalls += 1;
+          return authority('optional');
+        },
+      },
+      'dev:subject',
+      ORG
+    );
+    expect(ssoCalls).toBe(0);
+    expect(answer).toEqual({
+      kind: 'member',
+      organization: listed('optional'),
+      sso: { kind: 'not_checked' },
+    });
+  });
+
+  it('invalidates the hint when live membership stops requiring SSO', async () => {
+    await resolveOrgAuthority(ports(true, 'required'), 'dev:subject', ORG);
+
+    let speculativeCalls = 0;
+    const optional = await resolveOrgAuthority(
+      {
+        orgs: async () => ({ outcome: 'ok', organizations: [listed('optional')] }),
+        sso: async () => {
+          speculativeCalls += 1;
+          return authority('optional');
+        },
+      },
+      'dev:subject',
+      ORG
+    );
+    expect(speculativeCalls).toBe(1);
+    expect(optional).toMatchObject({ kind: 'member', sso: { kind: 'not_checked' } });
+
+    let nextCalls = 0;
+    await resolveOrgAuthority(
+      {
+        orgs: async () => ({ outcome: 'ok', organizations: [listed('optional')] }),
+        sso: async () => {
+          nextCalls += 1;
+          return authority('optional');
+        },
+      },
+      'dev:subject',
+      ORG
+    );
+    expect(nextCalls).toBe(0);
+  });
+
+  it('supports explicit invalidate and reset helpers', async () => {
+    await resolveOrgAuthority(ports(true, 'required'), 'dev:subject', ORG);
+    invalidateRequiredSsoHint(ORG.toUpperCase());
+
+    let calls = 0;
+    await resolveOrgAuthority(
+      {
+        orgs: async () => ({ outcome: 'ok', organizations: [listed('optional')] }),
+        sso: async () => {
+          calls += 1;
+          return authority('optional');
+        },
+      },
+      'dev:subject',
+      ORG
+    );
+    expect(calls).toBe(0);
+
+    await resolveOrgAuthority(ports(true, 'required'), 'dev:subject', ORG);
+    resetRequiredSsoHints();
+    calls = 0;
+    await resolveOrgAuthority(
+      {
+        orgs: async () => ({ outcome: 'ok', organizations: [listed('optional')] }),
+        sso: async () => {
+          calls += 1;
+          return authority('optional');
+        },
+      },
+      'dev:subject',
+      ORG
+    );
+    expect(calls).toBe(0);
+  });
+
+  it('expires hints after five minutes', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    try {
+      await resolveOrgAuthority(ports(true, 'required'), 'dev:subject', ORG);
+      now.mockReturnValue(1_000 + 5 * 60 * 1000);
+      let calls = 0;
+      await resolveOrgAuthority(
+        {
+          orgs: async () => ({ outcome: 'ok', organizations: [listed('optional')] }),
+          sso: async () => {
+            calls += 1;
+            return authority('optional');
+          },
+        },
+        'dev:subject',
+        ORG
+      );
+      expect(calls).toBe(0);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('evicts the oldest hint at the bounded size', async () => {
+    for (let i = 0; i < 1024; i += 1) {
+      await resolveOrgAuthority(requiredPorts(`org-${i}`), 'dev:subject', `org-${i}`);
+    }
+    await resolveOrgAuthority(requiredPorts('org-1024'), 'dev:subject', 'org-1024');
+
+    let calls = 0;
+    const answer = await resolveOrgAuthority(
+      {
+        orgs: async () => ({ outcome: 'ok', organizations: [] }),
+        sso: async () => {
+          calls += 1;
+          return authority('required');
+        },
+      },
+      'dev:subject',
+      'org-0'
+    );
+    expect(calls).toBe(0);
+    expect(answer).toEqual({ kind: 'not_member' });
+  });
+
+  it('discards speculative SSO failures and rejections for non-required members', async () => {
+    await resolveOrgAuthority(ports(true, 'required'), 'dev:subject', ORG);
+    const failed = await resolveOrgAuthority(
+      {
+        orgs: async () => ({ outcome: 'ok', organizations: [listed('optional')] }),
+        sso: async () => ({ outcome: 'retry' }),
+      },
+      'dev:subject',
+      ORG
+    );
+    expect(failed).toMatchObject({ kind: 'member', sso: { kind: 'not_checked' } });
+
+    await resolveOrgAuthority(ports(true, 'required'), 'dev:subject', ORG);
+    const rejected = await resolveOrgAuthority(
+      {
+        orgs: async () => ({ outcome: 'ok', organizations: [listed('optional')] }),
+        sso: async () => {
+          throw new Error('speculative sso failure');
+        },
+      },
+      'dev:subject',
+      ORG
+    );
+    expect(rejected).toMatchObject({ kind: 'member', sso: { kind: 'not_checked' } });
+  });
+
+  it('lets membership decide first while discarding a speculative SSO rejection', async () => {
+    await resolveOrgAuthority(ports(true, 'required'), 'dev:subject', ORG);
+    const unavailable = await resolveOrgAuthority(
+      {
+        orgs: async () => ({ outcome: 'retry' }),
+        sso: async () => {
+          throw new Error('speculative sso failure');
+        },
+      },
+      'dev:subject',
+      ORG
+    );
+    expect(unavailable).toEqual({ kind: 'unavailable' });
+
+    await resolveOrgAuthority(ports(true, 'required'), 'dev:subject', ORG);
+    const absent = await resolveOrgAuthority(
+      {
+        orgs: async () => ({ outcome: 'ok', organizations: [] }),
+        sso: async () => {
+          throw new Error('speculative sso failure');
+        },
+      },
+      'dev:subject',
+      ORG
+    );
+    expect(absent).toEqual({ kind: 'not_member' });
   });
 });
 

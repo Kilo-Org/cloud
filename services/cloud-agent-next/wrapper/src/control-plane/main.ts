@@ -26,6 +26,7 @@ import {
   type ControlFileLogUploader,
 } from '../control/file-log-uploader.js';
 import { logToFile, wrapperLogPath } from '../utils.js';
+import { ensureAttachmentRoot } from '../session-bootstrap.js';
 import {
   createWrapperSentryReporter,
   type WrapperSentryContext,
@@ -99,6 +100,8 @@ function transferGrantHasArtifactsScope(grant: string): boolean {
     return false;
   }
 }
+
+export { ensureAttachmentRoot };
 
 export async function ensureWorkspaceArtifactRoot(
   root: string = WORKSPACE_ARTIFACT_ROOT
@@ -560,6 +563,10 @@ async function main(
   // Keep the tool/workload cgroup placement for the Kilo server chain.
   const workload = initializeControlWorkload({ env, report: diagnostics.onDiagnostic });
   const artifactsReady = artifactsEnabled && (await ensureWorkspaceArtifactRoot());
+  // Pre-create root-owned `/tmp/attachments` (0700) before any workload starts
+  // so sticky `/tmp` prevents unprivileged processes from planting symlinks.
+  ensureAttachmentRoot();
+
   // The connection's shutdown callback needs the lifecycle that owns the same
   // connection, so route it through a holder assigned after construction.
   const shutdownRef: { current?: (reason: string | undefined) => void } = {};

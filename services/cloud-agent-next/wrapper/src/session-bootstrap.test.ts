@@ -1041,6 +1041,258 @@ describe('materializePromptAttachments', () => {
       expect(fs.existsSync(attachment.localPath)).toBe(false);
     }
   });
+
+  it('refuses a parent directory symlink without fetching or writing through it', async () => {
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wrapper-attachments-outside-'));
+    try {
+      const symlinkParent = path.join(tmpDir, 'session-link');
+      fs.symlinkSync(outsideDir, symlinkParent);
+      const unsafePath = path.join(symlinkParent, 'user-1', 'msg-1', 'payload.txt');
+      const safePath = path.join(tmpDir, 'safe-session', 'user-1', 'msg-1', 'ok.txt');
+      const fetchedUrls: string[] = [];
+
+      const prompt: WrapperPromptRequest = {
+        message: {
+          id: 'msg_parent_symlink',
+          prompt: 'Check attachments',
+          attachments: [
+            {
+              filename: 'payload.txt',
+              mime: 'text/plain',
+              signedUrl: 'https://r2.example.com/payload.txt',
+              localPath: unsafePath,
+            },
+            {
+              filename: 'ok.txt',
+              mime: 'text/plain',
+              signedUrl: 'https://r2.example.com/ok.txt',
+              localPath: safePath,
+            },
+          ],
+        },
+        session: {
+          ingestUrl: 'wss://worker.example.com/sessions/user/agent/ingest',
+          workerAuthToken: 'token',
+          wrapperRunId: 'wr_test',
+          wrapperGeneration: 1,
+          wrapperConnectionId: 'conn_test',
+        },
+      };
+
+      const result = await materializePromptAttachments(prompt, {
+        fetch: asFetch(async input => {
+          const url = typeof input === 'string' ? input : (input as Request).url;
+          fetchedUrls.push(url);
+          return new Response('safe-content', { status: 200 });
+        }),
+      });
+
+      expect(fetchedUrls).toEqual(['https://r2.example.com/ok.txt']);
+      expect(fs.readdirSync(outsideDir)).toEqual([]);
+      expect(result.message.parts?.[1]).toEqual({
+        type: 'text',
+        text: expect.stringContaining('attachment payload.txt could not be retrieved ('),
+      });
+      expect(result.message.parts?.[2]).toEqual({
+        type: 'file',
+        mime: 'text/plain',
+        url: `file://${safePath}`,
+        filename: 'ok.txt',
+      });
+      expect(await fsp.readFile(safePath, 'utf8')).toBe('safe-content');
+      expect(fs.statSync(path.dirname(safePath)).mode & 0o777).toBe(0o700);
+      expect(fs.statSync(safePath).mode & 0o777).toBe(0o600);
+    } finally {
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a leaf symlink target without overwriting the linked file', async () => {
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wrapper-attachments-leaf-'));
+    try {
+      const targetFile = path.join(outsideDir, 'secret.txt');
+      fs.writeFileSync(targetFile, 'original-secret');
+      const localPath = path.join(tmpDir, 'leaf-link.txt');
+      fs.symlinkSync(targetFile, localPath);
+
+      const prompt: WrapperPromptRequest = {
+        message: {
+          id: 'msg_leaf_symlink',
+          prompt: 'Check leaf',
+          attachments: [
+            {
+              filename: 'leaf-link.txt',
+              mime: 'text/plain',
+              signedUrl: 'https://r2.example.com/leaf-link.txt',
+              localPath,
+            },
+          ],
+        },
+        session: {
+          ingestUrl: 'wss://worker.example.com/sessions/user/agent/ingest',
+          workerAuthToken: 'token',
+          wrapperRunId: 'wr_test',
+          wrapperGeneration: 1,
+          wrapperConnectionId: 'conn_test',
+        },
+      };
+
+      let fetchCount = 0;
+      const result = await materializePromptAttachments(prompt, {
+        fetch: asFetch(async () => {
+          fetchCount += 1;
+          return new Response('overwritten', { status: 200 });
+        }),
+      });
+
+      expect(fetchCount).toBe(1);
+      expect(fs.readFileSync(targetFile, 'utf8')).toBe('original-secret');
+      expect(result.message.parts?.[1]).toEqual({
+        type: 'text',
+        text: expect.stringContaining('attachment leaf-link.txt could not be retrieved ('),
+      });
+    } finally {
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a world-writable parent directory without fetching', async () => {
+    const writableParent = path.join(tmpDir, 'world-writable');
+    fs.mkdirSync(writableParent, { mode: 0o777 });
+    fs.chmodSync(writableParent, 0o777);
+    const localPath = path.join(writableParent, 'msg-1', 'file.txt');
+    let fetched = false;
+
+    const prompt: WrapperPromptRequest = {
+      message: {
+        id: 'msg_writable_parent',
+        prompt: 'Check permissions',
+        attachments: [
+          {
+            filename: 'file.txt',
+            mime: 'text/plain',
+            signedUrl: 'https://r2.example.com/file.txt',
+            localPath,
+          },
+        ],
+      },
+      session: {
+        ingestUrl: 'wss://worker.example.com/sessions/user/agent/ingest',
+        workerAuthToken: 'token',
+        wrapperRunId: 'wr_test',
+        wrapperGeneration: 1,
+        wrapperConnectionId: 'conn_test',
+      },
+    };
+
+    const result = await materializePromptAttachments(prompt, {
+      fetch: asFetch(async () => {
+        fetched = true;
+        return new Response('data', { status: 200 });
+      }),
+    });
+
+    expect(fetched).toBe(false);
+    expect(result.message.parts?.[1]).toEqual({
+      type: 'text',
+      text: expect.stringContaining('attachment file.txt could not be retrieved ('),
+    });
+  });
+
+  it('writes through the pinned parent descriptor even if the parent path is swapped mid-fetch', async () => {
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wrapper-attachments-toctou-'));
+    try {
+      const parentDir = path.join(tmpDir, 'swap-session');
+      const movedDir = path.join(tmpDir, 'swap-session-moved');
+      const localPath = path.join(parentDir, 'report.txt');
+
+      const prompt: WrapperPromptRequest = {
+        message: {
+          id: 'msg_toctou_swap',
+          prompt: 'Swap parent mid-fetch',
+          attachments: [
+            {
+              filename: 'report.txt',
+              mime: 'text/plain',
+              signedUrl: 'https://r2.example.com/report.txt',
+              localPath,
+            },
+          ],
+        },
+        session: {
+          ingestUrl: 'wss://worker.example.com/sessions/user/agent/ingest',
+          workerAuthToken: 'token',
+          wrapperRunId: 'wr_test',
+          wrapperGeneration: 1,
+          wrapperConnectionId: 'conn_test',
+        },
+      };
+
+      await materializePromptAttachments(prompt, {
+        fetch: asFetch(async () => {
+          // Simulate an attacker swapping the parent directory for a symlink
+          // between parent creation and file open.
+          fs.renameSync(parentDir, movedDir);
+          fs.symlinkSync(outsideDir, parentDir);
+          return new Response('pinned-bytes', { status: 200 });
+        }),
+      });
+
+      // The write must land in the original pinned inode, never in outsideDir.
+      expect(fs.readdirSync(outsideDir)).toEqual([]);
+      expect(fs.readFileSync(path.join(movedDir, 'report.txt'), 'utf8')).toBe('pinned-bytes');
+    } finally {
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses relative or parent-traversal localPath values without fetching', async () => {
+    let fetched = false;
+    const prompt: WrapperPromptRequest = {
+      message: {
+        id: 'msg_bad_path',
+        prompt: 'Check path validation',
+        attachments: [
+          {
+            filename: 'a.txt',
+            mime: 'text/plain',
+            signedUrl: 'https://r2.example.com/a.txt',
+            localPath: 'relative/a.txt',
+          },
+          {
+            filename: 'b.txt',
+            mime: 'text/plain',
+            signedUrl: 'https://r2.example.com/b.txt',
+            localPath: path.join(tmpDir, 'nested', '..', 'b.txt'),
+          },
+        ],
+      },
+      session: {
+        ingestUrl: 'wss://worker.example.com/sessions/user/agent/ingest',
+        workerAuthToken: 'token',
+        wrapperRunId: 'wr_test',
+        wrapperGeneration: 1,
+        wrapperConnectionId: 'conn_test',
+      },
+    };
+
+    const result = await materializePromptAttachments(prompt, {
+      fetch: asFetch(async () => {
+        fetched = true;
+        return new Response('x', { status: 200 });
+      }),
+    });
+
+    expect(fetched).toBe(false);
+    expect(result.message.parts?.[1]).toEqual({
+      type: 'text',
+      text: 'attachment a.txt could not be retrieved (untrusted attachment path)',
+    });
+    expect(result.message.parts?.[2]).toEqual({
+      type: 'text',
+      text: 'attachment b.txt could not be retrieved (untrusted attachment path)',
+    });
+  });
 });
 
 describe('runtime credential proxy ready request validation', () => {

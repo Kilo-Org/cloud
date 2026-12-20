@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CONTROL_PLANE_ALLOCATION_ID_ENV } from '../../../src/shared/control-plane-protocol.js';
@@ -12,6 +12,7 @@ import {
   createControlPlaneFrameDispatcher,
   createControlPlaneLifecycle,
   ensureWorkspaceArtifactRoot,
+  ensureAttachmentRoot,
   type ControlPlaneLifecycle,
   type ControlPlaneProcess,
 } from './main.js';
@@ -318,6 +319,32 @@ describe('ensureWorkspaceArtifactRoot', () => {
       expect(await ensureWorkspaceArtifactRoot(join(file, 'artifacts'))).toBe(false);
     } finally {
       await rm(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('ensureAttachmentRoot', () => {
+  it('creates an owner-only attachment root directory', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'attachment-root-'));
+    try {
+      const root = join(directory, 'attachments');
+      expect(ensureAttachmentRoot(root)).toBe(true);
+      expect((await stat(root)).mode & 0o777).toBe(0o700);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a symlink at the attachment root', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'attachment-root-'));
+    const outside = await mkdtemp(join(tmpdir(), 'attachment-root-outside-'));
+    try {
+      const root = join(directory, 'attachments');
+      await symlink(outside, root);
+      expect(ensureAttachmentRoot(root)).toBe(false);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+      await rm(outside, { recursive: true, force: true });
     }
   });
 });

@@ -79,7 +79,11 @@ export async function passkeyAssertion(
   const credential = options.credential ?? (await passkeyCredential());
   const id = Buffer.from(credential.id).toString('base64url');
   const signature = new Uint8Array(
-    await crypto.subtle.sign({ name: 'ECDSA', hash: credential.hash }, credential.privateKey, signed)
+    await crypto.subtle.sign(
+      { name: 'ECDSA', hash: credential.hash },
+      credential.privateKey,
+      signed
+    )
   );
   const handle = Buffer.from(credential.userHandle).toString('base64url');
   const response = {

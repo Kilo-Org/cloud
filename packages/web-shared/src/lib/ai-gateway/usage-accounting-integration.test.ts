@@ -495,7 +495,7 @@ describe('production queued accounting eligibility', () => {
     expect(writer).not.toHaveBeenCalled();
   });
 
-  test('publication rejection does not fall back to direct accounting', async () => {
+  test('publication rejection falls back to direct accounting', async () => {
     configureQueueEnvironment();
     jest.mocked(fetch).mockResolvedValue(new Response(null, { status: 401 }));
     const lifecycle = requestLifetime();
@@ -504,10 +504,10 @@ describe('production queued accounting eligibility', () => {
     );
     lifecycle.close();
     await lifecycle.drain();
-    expect(result).toBeNull();
+    expect(result?.status).toBe('recorded');
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(publisher.enqueueUsage).toHaveBeenCalledTimes(1);
-    expect(db.transaction).not.toHaveBeenCalled();
+    expect(db.transaction).toHaveBeenCalledTimes(1);
     expect(writer).not.toHaveBeenCalled();
   });
 
@@ -849,7 +849,11 @@ describe('production queued transport details', () => {
       expect(timeouts).toHaveBeenCalledWith(publisher.USAGE_ENQUEUE_FIRST_ATTEMPT_TIMEOUT_MS);
       accepted.resolve(new Response(null, { status }));
       await drain;
-      expect(result).toEqual(status === 202 ? expect.objectContaining({ status: 'queued' }) : null);
+      expect(result).toEqual(
+        status === 202
+          ? expect.objectContaining({ status: 'queued' })
+          : expect.objectContaining({ status: 'recorded' })
+      );
       expect(fetch).toHaveBeenCalledTimes(
         status === 503 ? publisher.USAGE_ENQUEUE_MAX_ATTEMPTS : 1
       );
@@ -857,7 +861,7 @@ describe('production queued transport details', () => {
       expect(new Set(bodies).size).toBe(1);
       expect(publisher.enqueueUsage).toHaveBeenCalledTimes(1);
       expect(writer).not.toHaveBeenCalled();
-      expect(db.transaction).not.toHaveBeenCalled();
+      expect(db.transaction).toHaveBeenCalledTimes(status === 202 ? 0 : 1);
       expect(lifetime.errors).toEqual([]);
     }
   );

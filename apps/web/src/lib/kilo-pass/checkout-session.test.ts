@@ -18,7 +18,7 @@ import { eq, inArray } from 'drizzle-orm';
 import type Stripe from 'stripe';
 
 import { enqueueChargeAttempted } from '@kilocode/web-shared/lib/bouncer/credit-events';
-import { db, pool } from '@kilocode/web-shared/lib/drizzle';
+import { checkoutLockPool, db, pool } from '@kilocode/web-shared/lib/drizzle';
 import type * as CheckoutSession from '@/lib/kilo-pass/checkout-session';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
@@ -535,6 +535,31 @@ describe('createOrReuseKiloPassCheckoutSession durable reporting', () => {
       userId: user.id,
       sessionId: 'cs_db_lock_with_redis',
     });
+  });
+
+  it('holds the advisory lock on the dedicated checkout pool without occupying the primary pool', async () => {
+    const user = await insertOwner();
+    mockListSessions.mockResolvedValue({ data: [], has_more: false });
+    let checkoutPoolBusyDuringStripe = -1;
+    let primaryPoolBusyDuringStripe = -1;
+    const createSession = jest.fn<CreateSessionMock>(async () => {
+      checkoutPoolBusyDuringStripe = checkoutLockPool.totalCount - checkoutLockPool.idleCount;
+      primaryPoolBusyDuringStripe = pool.totalCount - pool.idleCount;
+      return stripeSession('cs_dedicated_lock_pool', {
+        metadata: { ...METADATA, kiloUserId: user.id },
+      });
+    });
+
+    const result = await createOrReuseKiloPassCheckoutSession({
+      userId: user.id,
+      stripeCustomerId: 'cus_test',
+      metadata: { ...METADATA, kiloUserId: user.id },
+      createSession,
+    });
+
+    expect(result.url).toBe('https://checkout.stripe.test/cs_dedicated_lock_pool');
+    expect(checkoutPoolBusyDuringStripe).toBe(1);
+    expect(primaryPoolBusyDuringStripe).toBe(0);
   });
 
   it('holds the Postgres advisory lock across Stripe work when Redis acquires the lock', async () => {

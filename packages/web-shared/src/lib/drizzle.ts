@@ -293,14 +293,15 @@ const sharedPoolConfig: Partial<pg.PoolConfig> = {
   idleTimeoutMillis,
 };
 
-type PoolKind = 'primary' | 'replica' | 'tagged-writer';
+type PoolKind = 'primary' | 'replica' | 'tagged-writer' | 'checkout-lock';
 
-// A total table over every pool kind, so adding a fourth kind fails to compile
+// A total table over every pool kind, so adding a new kind fails to compile
 // until someone decides whether its death should end the instance.
 const EXIT_ON_POOL_ERROR: Record<PoolKind, boolean> = {
   primary: true,
   replica: false,
   'tagged-writer': false,
+  'checkout-lock': false,
 };
 
 // Primary pool - writes go here; script runs (IS_SCRIPT) connect to POSTGRES_SCRIPT_URL
@@ -321,6 +322,15 @@ const taggedWriterPoolConfig = {
 // because a request reads from one replica only and needs the capacity it had
 // before.
 const replicaPoolConfig = { ...sharedPoolConfig, application_name: `${appName}-replica` };
+
+// Session-level advisory locks held across the Stripe calls of a checkout would otherwise
+// occupy primary-pool connections: ten slow checkouts could exhaust the pool before their
+// own queries and commit transactions ran. This auxiliary pool keeps those connections off
+// the primary pool; it opens connections only while a checkout runs and closes idle ones.
+const checkoutLockPoolConfig = {
+  ...sharedPoolConfig,
+  application_name: `${appName}-checkout-lock`,
+};
 
 /**
  * Whether an idle-client pool error should terminate the process. Pure and
@@ -345,6 +355,9 @@ const replicaPoolConfig = { ...sharedPoolConfig, application_name: `${appName}-r
  * request while the instance keeps serving everything else, so terminating the
  * whole instance would repeat the replica escalation described above: a
  * write-only blip becomes a whole-instance outage.
+ *
+ * A dead *checkout-lock* pool does not either. Checkouts fail per request while the
+ * primary pool and the rest of the instance keep serving traffic.
  *
  * In test mode nothing exits: `pool.end()` during cleanup emits idle-client
  * errors, and a listener must stay attached so Node does not treat the emit as
@@ -375,12 +388,19 @@ const POOL_ERROR_LISTENERS: Record<PoolKind, (error: Error) => void> = {
       process.exit(-1);
     }
   },
+  'checkout-lock': error => {
+    logPoolError('checkout-lock', error);
+    if (shouldExitOnPoolError('checkout-lock')) {
+      process.exit(-1);
+    }
+  },
 };
 
 /** The connections this module exports, built from the environment or read from STS. */
 type Databases = {
   pool: pg.Pool;
   taggedWriterPool: pg.Pool;
+  checkoutLockPool: pg.Pool;
   db: DrizzleClient['db'];
   taggedWriterDb: DrizzleClient['db'];
   readDb: DrizzleClient['db'];
@@ -407,6 +427,12 @@ function environmentDatabases(postgresUrl: string): Databases {
     logger: queryLogger,
     onPoolError: POOL_ERROR_LISTENERS['tagged-writer'],
   });
+  const checkoutLock = createDrizzleClient({
+    connectionString: postgresUrl,
+    poolConfig: checkoutLockPoolConfig,
+    logger: queryLogger,
+    onPoolError: POOL_ERROR_LISTENERS['checkout-lock'],
+  });
 
   const replicaUrls = getReplicaUrls(postgresUrl);
   const usesSeparateReplica = replicaUrls[0] !== postgresUrl;
@@ -421,7 +447,7 @@ function environmentDatabases(postgresUrl: string): Databases {
       )
     : [primary];
   const replicaPools = usesSeparateReplica ? replicas.map(replica => replica.pool) : [];
-  const pools = [primary.pool, taggedWriter.pool, ...replicaPools];
+  const pools = [primary.pool, taggedWriter.pool, checkoutLock.pool, ...replicaPools];
 
   // Attach pools to ensure idle connections close before suspension
   // Skip in test environment as it interferes with Jest's cleanup
@@ -433,6 +459,7 @@ function environmentDatabases(postgresUrl: string): Databases {
   return {
     pool: primary.pool,
     taggedWriterPool: taggedWriter.pool,
+    checkoutLockPool: checkoutLock.pool,
     db: primary.db,
     taggedWriterDb: taggedWriter.db,
     readDb: createReadDb(replicas.map(replica => replica.db)),
@@ -691,7 +718,8 @@ function euReplicaGroup(
  * URL is never read. EU slots resolve together (`euReplicaGroup`).
  */
 function secretDatabases(): Databases {
-  // The primary and tagged-writer pools share one URL selection; a failed one is forgotten.
+  // The primary, tagged-writer and checkout-lock pools share one URL selection; a failed
+  // one is forgotten.
   let primaryUrl: Promise<string> | null = null;
   const sharedPrimaryUrl = (): Promise<string> => {
     primaryUrl ??= primaryUrlOnFirstUse().then(
@@ -708,6 +736,9 @@ function secretDatabases(): Databases {
   );
   const taggedWriter = lazyDatabase(taggedWriterPoolConfig, async () =>
     openPool('tagged-writer', await sharedPrimaryUrl(), taggedWriterPoolConfig)
+  );
+  const checkoutLock = lazyDatabase(checkoutLockPoolConfig, async () =>
+    openPool('checkout-lock', await sharedPrimaryUrl(), checkoutLockPoolConfig)
   );
 
   const slots = readReplicaSlots();
@@ -728,11 +759,12 @@ function secretDatabases(): Databases {
     const index = euSlots.indexOf(slot);
     return lazyDatabase(replicaPoolConfig, () => euGroup.poolFor(index));
   });
-  const lazyDatabases = [primary, taggedWriter, ...replicas];
+  const lazyDatabases = [primary, taggedWriter, checkoutLock, ...replicas];
 
   return {
     pool: primary.pool,
     taggedWriterPool: taggedWriter.pool,
+    checkoutLockPool: checkoutLock.pool,
     db: primary.db,
     taggedWriterDb: taggedWriter.db,
     readDb: createReadDb(replicas.map(replica => replica.db)),
@@ -763,6 +795,11 @@ export const primaryDatabaseWriteHost = databases.primaryWriteHost;
 export const pool = databases.pool;
 export const taggedWriterPool = databases.taggedWriterPool;
 export const taggedWriterDb = databases.taggedWriterDb;
+/**
+ * The session advisory lock for Kilo Pass checkout. Kept apart from `pool` so holding a
+ * lock across external Stripe calls cannot occupy the primary pool's connections.
+ */
+export const checkoutLockPool = databases.checkoutLockPool;
 export const usesSeparateReplica = databases.usesSeparateReplica;
 
 // Pool observability is handled centrally by /api/cron/db-pool-metrics,

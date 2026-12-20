@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { db, pool, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { checkoutLockPool, db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/state';
 import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
@@ -127,7 +127,9 @@ async function withDbCheckoutLock<T>(
   run: () => Promise<T>
 ): Promise<T> {
   const key = checkoutAdvisoryLockKey(userId);
-  const client = await pool.connect();
+  // Use the dedicated lock pool: the advisory lock is held across external Stripe calls,
+  // and a primary-pool connection would starve the checkout's own queries and commit.
+  const client = await checkoutLockPool.connect();
   let acquired = false;
   try {
     for (;;) {

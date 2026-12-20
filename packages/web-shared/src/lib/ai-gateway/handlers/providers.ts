@@ -25,22 +25,31 @@ export function withDirectByokProviders(
 }
 
 /** Parsed providers for one snapshot; `null` marks a snapshot that failed validation. */
-const compiledProviders = new WeakMap<NormalizedOpenRouterResponse, ProviderListEntry[] | null>();
+const compiledProviders = new WeakMap<
+  NormalizedOpenRouterResponse,
+  { data: ProviderListEntry[] } | null
+>();
 
 /**
  * Validates one snapshot and merges the direct BYOK listings. The snapshot cache
  * hands out the same object until it refreshes, so both the parse and the report
  * of a validation failure happen once per snapshot instead of once per request.
+ * Reusing the `{ data }` wrapper keeps the body reference stable for the shared
+ * serialized response cache.
  */
-function compileProviders(snapshot: NormalizedOpenRouterResponse): ProviderListEntry[] | null {
+function compileProviders(
+  snapshot: NormalizedOpenRouterResponse
+): { data: ProviderListEntry[] } | null {
   const compiled = compiledProviders.get(snapshot);
   if (compiled !== undefined) return compiled;
 
-  let result: ProviderListEntry[] | null;
+  let result: { data: ProviderListEntry[] } | null;
   try {
-    result = withDirectByokProviders(
-      OpenRouterProvidersResponseSchema.shape.data.parse(snapshot.providers)
-    );
+    result = {
+      data: withDirectByokProviders(
+        OpenRouterProvidersResponseSchema.shape.data.parse(snapshot.providers)
+      ),
+    };
   } catch (error) {
     captureException(error, {
       tags: { endpoint: 'openrouter/providers' },
@@ -68,15 +77,15 @@ export async function handleProvidersRequest(request?: Request): Promise<NextRes
         { cacheScope: 'perCaller', status: 503 }
       );
     }
-    const data = compileProviders(snapshot);
-    if (data === null) {
+    const responseBody = compileProviders(snapshot);
+    if (responseBody === null) {
       return catalogJsonResponse(
         request,
         { error: 'Internal Server Error', message: 'Failed to fetch providers' },
         { cacheScope: 'perCaller', status: 500 }
       );
     }
-    return catalogJsonResponse(request, { data }, { cacheScope: 'shared' });
+    return catalogJsonResponse(request, responseBody, { cacheScope: 'shared' });
   } catch (error) {
     captureException(error, {
       tags: { endpoint: 'openrouter/providers' },

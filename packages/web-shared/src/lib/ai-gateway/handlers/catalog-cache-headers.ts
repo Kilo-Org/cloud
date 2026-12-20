@@ -53,6 +53,104 @@ export function catalogEtag(body: string): string {
 }
 
 /**
+ * Lifetime of a cached shared serialization, matching the 60-second origin
+ * catalog config cache (`PUBLIC_CATALOG_CACHE_CONTROL` s-maxage).
+ */
+export const CATALOG_RESPONSE_CACHE_TTL_MS = 60_000;
+/** Hard upper bound on cached shared serializations. */
+export const CATALOG_RESPONSE_CACHE_MAX_ENTRIES = 64;
+/** Maximum share of the cache reserved for entries reused more than once. */
+const CATALOG_RESPONSE_CACHE_PROTECTED_MAX = 48;
+
+interface SerializedCatalogBody {
+  payload: string;
+  contentLength: string;
+  etag: string;
+  expiresAt: number;
+}
+
+type CatalogBodyKey = string | object;
+
+// Segmented LRU: first-seen bodies enter probation so one-shot bodies cannot
+// evict actively reused snapshots, which are promoted to protected.
+const probationCache = new Map<CatalogBodyKey, SerializedCatalogBody>();
+const protectedCache = new Map<CatalogBodyKey, SerializedCatalogBody>();
+
+function trimResponseCache(): void {
+  while (probationCache.size + protectedCache.size > CATALOG_RESPONSE_CACHE_MAX_ENTRIES) {
+    const source = probationCache.size > 0 ? probationCache : protectedCache;
+    const oldest = source.keys().next();
+    if (oldest.done) break;
+    source.delete(oldest.value);
+  }
+}
+
+function readResponseCache(key: CatalogBodyKey): SerializedCatalogBody | undefined {
+  const now = Date.now();
+  const protectedEntry = protectedCache.get(key);
+  if (protectedEntry !== undefined) {
+    if (protectedEntry.expiresAt <= now) {
+      protectedCache.delete(key);
+      return undefined;
+    }
+    protectedCache.delete(key);
+    protectedCache.set(key, protectedEntry);
+    return protectedEntry;
+  }
+
+  const probationEntry = probationCache.get(key);
+  if (probationEntry === undefined) return undefined;
+  if (probationEntry.expiresAt <= now) {
+    probationCache.delete(key);
+    return undefined;
+  }
+  probationCache.delete(key);
+  if (protectedCache.size >= CATALOG_RESPONSE_CACHE_PROTECTED_MAX) {
+    const oldest = protectedCache.keys().next();
+    if (!oldest.done) {
+      const demoted = protectedCache.get(oldest.value);
+      protectedCache.delete(oldest.value);
+      if (demoted !== undefined) probationCache.set(oldest.value, demoted);
+    }
+  }
+  protectedCache.set(key, probationEntry);
+  return probationEntry;
+}
+
+function writeResponseCache(key: CatalogBodyKey, entry: SerializedCatalogBody): void {
+  probationCache.delete(key);
+  protectedCache.delete(key);
+  probationCache.set(key, entry);
+  trimResponseCache();
+}
+
+/**
+ * Drops cached shared serializations. Pass a revision key or body object to
+ * evict one entry, or omit the target to clear the whole cache.
+ */
+export function invalidateCatalogResponseCache(target?: string | object): void {
+  if (target === undefined) {
+    probationCache.clear();
+    protectedCache.clear();
+    return;
+  }
+  probationCache.delete(target);
+  protectedCache.delete(target);
+}
+
+function sharedCacheKey(
+  cacheScope: CatalogCacheScope,
+  status: number,
+  body: unknown,
+  revisionKey: string | undefined
+): CatalogBodyKey | undefined {
+  if (status !== 200) return undefined;
+  if (cacheScope !== 'shared' && cacheScope !== 'sharedByCountry') return undefined;
+  if (revisionKey !== undefined) return revisionKey;
+  return typeof body === 'object' && body !== null ? body : undefined;
+}
+
+/**
  * RFC 9110 weak validator comparison for `If-None-Match`: comma-separated tag
  * lists, weak tags (`W/"..."`), and `*` all match their strong equivalent.
  */
@@ -75,21 +173,47 @@ export function catalogJsonResponse<T = unknown>(
     status?: number;
     headers?: Record<string, string>;
     allowNotModified?: boolean;
+    /** Identifies the catalog revision when `body` is rebuilt per request. */
+    revisionKey?: string;
   }
 ): NextResponse<T> {
   const { cacheScope, status = 200 } = options;
-  const payload = JSON.stringify(body);
+  const allowNotModified =
+    options.allowNotModified ?? (cacheScope !== 'perCaller' && status === 200);
+  const needsEtag = cacheScope !== 'perCaller' || allowNotModified;
+
+  const cacheKey = sharedCacheKey(cacheScope, status, body, options.revisionKey);
+  const cached = cacheKey === undefined ? undefined : readResponseCache(cacheKey);
+  let payload: string;
+  let contentLength: string;
+  let etag: string | undefined;
+  if (cached !== undefined) {
+    payload = cached.payload;
+    contentLength = cached.contentLength;
+    etag = cached.etag;
+  } else {
+    payload = JSON.stringify(body);
+    contentLength = String(Buffer.byteLength(payload));
+    if (needsEtag) {
+      etag = catalogEtag(payload);
+      if (cacheKey !== undefined) {
+        writeResponseCache(cacheKey, {
+          payload,
+          contentLength,
+          etag,
+          expiresAt: Date.now() + CATALOG_RESPONSE_CACHE_TTL_MS,
+        });
+      }
+    }
+  }
+
   const headers = new Headers(CATALOG_CACHE_HEADERS[cacheScope]);
   if (options.headers) {
     for (const [name, value] of Object.entries(options.headers)) {
       headers.set(name, value);
     }
   }
-  headers.set('Content-Length', String(Buffer.byteLength(payload)));
-
-  const allowNotModified =
-    options.allowNotModified ?? (cacheScope !== 'perCaller' && status === 200);
-  const etag = cacheScope === 'perCaller' && !allowNotModified ? undefined : catalogEtag(payload);
+  headers.set('Content-Length', contentLength);
   if (etag !== undefined) headers.set('ETag', etag);
 
   if (

@@ -240,10 +240,6 @@
     "codeArrivalHint": "このアドレスが対象の場合、コードは1分以内に届きます。",
     "verifyCode": "コードを確認",
     "resendCode": "コードを再送信",
-    "termsPrefix": "続行すると、",
-    "termsInSentence": "利用規約",
-    "termsConnector": "および",
-    "termsSuffix": "に同意したことになります。",
     "moreSignInOptions": "その他のサインイン方法",
     "passkeyCancelled": "パスキーでのサインインがキャンセルされました。もう一度お試しください。",
     "passkeyNotFound": "このデバイスに保存されたパスキーはありません。代わりに Apple、Google、またはメールでサインインしてください。",
@@ -256,7 +252,8 @@
     "codeSent": "コードを送信しました。",
     "signInCodeField": "サインインコード",
     "pleaseEnterEmail": "メールアドレスを入力してください。",
-    "or": "または"
+    "or": "または",
+    "termsLeadIn": "続行すると、以下に同意したことになります："
   },
   "pendingLink": {
     "description": "{{email}} を使用するアカウントがすでにあります。{{provider}} を追加するには、そのアカウントのいずれかの方法でサインインしてください。",

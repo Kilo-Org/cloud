@@ -241,10 +241,6 @@
     "codeArrivalHint": "که دا پته اړین شرایط پوره کړي، کوډ به په یوه دقیقه کې ورسېږي.",
     "verifyCode": "کوډ تایید کړئ",
     "resendCode": "کوډ بیا ولېږئ",
-    "termsPrefix": "په دوام ورکولو سره، تاسو زموږ دا موارد منئ: ",
-    "termsInSentence": "د خدمت شرایط",
-    "termsConnector": " او ",
-    "termsSuffix": ".",
     "moreSignInOptions": "د ننوتلو نور غوراوي",
     "passkeyCancelled": "د ننوتلو کیلي سره ننوتل لغوه شول. بیا هڅه وکړئ.",
     "passkeyNotFound": "د دې وسیلې لپاره د ننوتلو کیلي خوندي نه ده. پرځای یې د Apple، Google یا خپل برېښنالیک سره ننوځئ.",
@@ -257,7 +253,8 @@
     "codeSent": "کوډ ولېږل شو",
     "pleaseEnterEmail": "مهرباني وکړئ د خپل برېښنالیک پته ولیکئ.",
     "signInCodeField": "د ننوتلو کوډ",
-    "or": "یا"
+    "or": "یا",
+    "termsLeadIn": "په دوام ورکولو سره، تاسو دا موارد منئ:"
   },
   "pendingLink": {
     "description": "یو حساب دمخه {{email}} کاروي. د {{provider}} د زیاتولو لپاره د هغه له یوې طریقې سره ننوځئ.",

@@ -242,10 +242,6 @@
     "codeArrivalHint": "Si aquesta adreça compleix els requisits, rebràs el codi en menys d'un minut.",
     "verifyCode": "Verifica el codi",
     "resendCode": "Torna a enviar el codi",
-    "termsPrefix": "En continuar, acceptes les nostres ",
-    "termsInSentence": "Condicions del servei",
-    "termsConnector": " i ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Més opcions d'inici de sessió",
     "passkeyCancelled": "S'ha cancel·lat l'inici de sessió amb clau d'accés. Torna-ho a provar.",
     "passkeyNotFound": "No hi ha cap clau d'accés desada per a aquest dispositiu. Inicia la sessió amb Apple, Google o el teu correu electrònic.",
@@ -258,7 +254,8 @@
     "codeSent": "Codi enviat",
     "pleaseEnterEmail": "Introdueix la teva adreça de correu electrònic.",
     "signInCodeField": "Codi d'inici de sessió",
-    "or": "o"
+    "or": "o",
+    "termsLeadIn": "En continuar, acceptes:"
   },
   "pendingLink": {
     "description": "Ja hi ha un compte que utilitza {{email}}. Inicia la sessió amb un dels seus mètodes per afegir {{provider}}.",

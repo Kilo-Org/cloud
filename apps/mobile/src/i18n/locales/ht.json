@@ -241,10 +241,6 @@
     "codeArrivalHint": "Si adrès sa a kalifye, kòd la ap rive nan yon minit pou pi ta.",
     "verifyCode": "Verifye kòd la",
     "resendCode": "Voye kòd la ankò",
-    "termsPrefix": "Lè ou kontinye, ou dakò ak ",
-    "termsInSentence": "Kondisyon sèvis yo",
-    "termsConnector": " ak ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Plis opsyon koneksyon",
     "passkeyCancelled": "Yo anile koneksyon ak kle aksè. Eseye ankò.",
     "passkeyNotFound": "Pa gen okenn kle aksè ki anrejistre pou aparèy sa a. Konekte ak Apple, Google oswa imèl ou pito.",
@@ -257,7 +253,8 @@
     "codeSent": "Kòd voye",
     "pleaseEnterEmail": "Tanpri antre adrès imèl ou.",
     "signInCodeField": "Kòd koneksyon",
-    "or": "oswa"
+    "or": "oswa",
+    "termsLeadIn": "Lè ou kontinye, ou dakò ak:"
   },
   "pendingLink": {
     "description": "Gen yon kont ki deja itilize {{email}}. Konekte ak youn nan metòd li yo pou ajoute {{provider}}.",

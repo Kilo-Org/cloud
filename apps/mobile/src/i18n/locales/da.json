@@ -241,10 +241,6 @@
     "codeArrivalHint": "Hvis adressen opfylder betingelserne, modtager du koden inden for et minut.",
     "verifyCode": "Bekræft kode",
     "resendCode": "Send kode igen",
-    "termsPrefix": "Ved at fortsætte accepterer du vores ",
-    "termsInSentence": "Servicevilkår",
-    "termsConnector": " og ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Flere muligheder for login",
     "passkeyCancelled": "Logind med adgangsnøgle blev annulleret. Prøv igen.",
     "passkeyNotFound": "Der er ikke gemt nogen adgangsnøgle på denne enhed. Log i stedet ind med Apple, Google eller din e-mail.",
@@ -257,7 +253,8 @@
     "codeSent": "Kode sendt",
     "pleaseEnterEmail": "Indtast din e-mailadresse.",
     "signInCodeField": "Loginkode",
-    "or": "eller"
+    "or": "eller",
+    "termsLeadIn": "Ved at fortsætte accepterer du:"
   },
   "pendingLink": {
     "description": "Der findes allerede en konto med {{email}}. Log ind med en af dens metoder for at tilføje {{provider}}.",

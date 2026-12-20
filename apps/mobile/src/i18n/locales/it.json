@@ -242,10 +242,6 @@
     "codeArrivalHint": "Se questo indirizzo soddisfa i requisiti per l'accesso, riceverai il codice entro un minuto.",
     "verifyCode": "Verifica il codice",
     "resendCode": "Invia di nuovo il codice",
-    "termsPrefix": "Continuando accetti i nostri ",
-    "termsInSentence": "Termini di servizio",
-    "termsConnector": " e ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Altre opzioni di accesso",
     "passkeyCancelled": "L'accesso con passkey è stato annullato. Riprova.",
     "passkeyNotFound": "Nessuna passkey è salvata per questo dispositivo. Accedi invece con Apple, Google o la tua email.",
@@ -258,7 +254,8 @@
     "codeSent": "Codice inviato",
     "signInCodeField": "Codice di accesso",
     "pleaseEnterEmail": "Inserisci il tuo indirizzo email.",
-    "or": "o"
+    "or": "o",
+    "termsLeadIn": "Continuando, accetti:"
   },
   "pendingLink": {
     "description": "Esiste già un account che usa {{email}}. Accedi con uno dei suoi metodi per aggiungere {{provider}}.",

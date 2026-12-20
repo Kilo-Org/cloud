@@ -240,10 +240,6 @@
     "codeArrivalHint": "Bí àdírẹ́sì yìí bá yẹ, kóòdù yóò dé láàárín ìṣẹ́jú kan.",
     "verifyCode": "Jẹ́rìí kóòdù",
     "resendCode": "Tún fi kóòdù ránṣẹ́",
-    "termsPrefix": "Nípa títẹ̀síwájú, o fara mọ́ àwọn ìlànà wa wọ̀nyí: ",
-    "termsInSentence": "Àwọn ìlànà iṣẹ́",
-    "termsConnector": " àti ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Àwọn àṣàyàn ìwọlé sí i",
     "passkeyCancelled": "A fagilé wíwọlé pẹ̀lú passkey. Gbìyànjú lẹ́ẹ̀kan sí i.",
     "passkeyNotFound": "Kò sí passkey tí a fi pamọ́ fún ẹ̀rọ yìí. Wọlé pẹ̀lú Apple, Google tàbí ímeèlì rẹ dípò.",
@@ -256,7 +252,8 @@
     "codeSent": "A ti fi kóòdù ránṣẹ́",
     "pleaseEnterEmail": "Jọ̀wọ́ tẹ àdírẹ́sì ímeèlì rẹ sí i.",
     "signInCodeField": "Kóòdù ìwọlé",
-    "or": "tàbí"
+    "or": "tàbí",
+    "termsLeadIn": "Nípa títẹ̀síwájú, o fara mọ́:"
   },
   "pendingLink": {
     "description": "Àkọọ́lẹ̀ kan ti ń lo {{email}} tẹ́lẹ̀. Wọlé pẹ̀lú ọ̀kan nínú àwọn ọ̀nà rẹ̀ láti ṣàfikún {{provider}}.",

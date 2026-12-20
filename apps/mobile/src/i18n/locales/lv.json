@@ -242,10 +242,6 @@
     "codeArrivalHint": "Ja šī adrese atbilst nosacījumiem, kodu saņemsi minūtes laikā.",
     "verifyCode": "Pārbaudīt kodu",
     "resendCode": "Nosūtīt kodu vēlreiz",
-    "termsPrefix": "Turpinot, tu piekrīti mūsu ",
-    "termsInSentence": "Pakalpojuma noteikumiem",
-    "termsConnector": " un ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Citas pierakstīšanās iespējas",
     "passkeyCancelled": "Pierakstīšanās ar piekļuves atslēgu tika atcelta. Mēģiniet vēlreiz.",
     "passkeyNotFound": "Šai ierīcei nav saglabāta neviena piekļuves atslēga. Tā vietā pierakstieties ar Apple, Google vai savu e-pastu.",
@@ -258,7 +254,8 @@
     "codeSent": "Kods nosūtīts",
     "pleaseEnterEmail": "Lūdzu, ievadi savu e-pasta adresi.",
     "signInCodeField": "Pierakstīšanās kods",
-    "or": "vai"
+    "or": "vai",
+    "termsLeadIn": "Turpinot, tu piekrīti:"
   },
   "pendingLink": {
     "description": "Konts ar {{email}} jau pastāv. Pieraksties ar kādu no tā metodēm, lai pievienotu {{provider}}.",

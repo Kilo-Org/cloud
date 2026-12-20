@@ -243,10 +243,6 @@
     "codeArrivalHint": "Jei šiuo adresu galima prisijungti, kodą gausite per minutę.",
     "verifyCode": "Patikrinti kodą",
     "resendCode": "Siųsti kodą iš naujo",
-    "termsPrefix": "Tęsdami sutinkate su mūsų ",
-    "termsInSentence": "Paslaugų teikimo sąlygomis",
-    "termsConnector": " ir ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Daugiau prisijungimo parinkčių",
     "passkeyCancelled": "Prisijungimas su priėjimo raktu atšauktas. Bandykite dar kartą.",
     "passkeyNotFound": "Šiam įrenginiui neišsaugotas joks priėjimo raktas. Prisijunkite naudodami Apple, Google arba savo el. paštą.",
@@ -259,7 +255,8 @@
     "codeSent": "Kodas išsiųstas",
     "pleaseEnterEmail": "Įveskite savo el. pašto adresą.",
     "signInCodeField": "Prisijungimo kodas",
-    "or": "arba"
+    "or": "arba",
+    "termsLeadIn": "Tęsdami sutinkate su:"
   },
   "pendingLink": {
     "description": "Paskyra su {{email}} jau yra. Prisijunk vienu iš jos būdų, kad pridėtum {{provider}}.",

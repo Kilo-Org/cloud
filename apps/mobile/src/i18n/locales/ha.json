@@ -241,10 +241,6 @@
     "codeArrivalHint": "Idan wannan adireshi ya cancanta, lambar tana zuwa cikin minti ɗaya.",
     "verifyCode": "Tabbatar da lambar",
     "resendCode": "Sake aika lambar",
-    "termsPrefix": "Idan ka ci gaba, ka amince da ",
-    "termsInSentence": "Sharuɗɗan hidima",
-    "termsConnector": " da ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Ƙarin zaɓuɓɓukan shiga",
     "passkeyCancelled": "An soke shiga da maɓallin shiga. Sake gwadawa.",
     "passkeyNotFound": "Ba a adana maɓallin shiga don wannan na'urar ba. Maimakon haka, shiga da Apple, Google ko imel ɗinka.",
@@ -257,7 +253,8 @@
     "codeSent": "An aika lambar",
     "pleaseEnterEmail": "Shigar da adireshin imel ɗinka.",
     "signInCodeField": "Lambar shiga",
-    "or": "ko"
+    "or": "ko",
+    "termsLeadIn": "Idan ka ci gaba, ka amince da:"
   },
   "pendingLink": {
     "description": "Wani asusu yana amfani da {{email}} tuni. Shiga da ɗaya daga cikin hanyoyinsa domin ƙara {{provider}}.",

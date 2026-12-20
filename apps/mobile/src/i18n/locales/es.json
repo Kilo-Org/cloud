@@ -242,10 +242,6 @@
     "codeArrivalHint": "Si esta dirección cumple los requisitos, recibirás el código en menos de un minuto.",
     "verifyCode": "Verificar código",
     "resendCode": "Reenviar código",
-    "termsPrefix": "Al continuar, aceptas nuestros ",
-    "termsInSentence": "Términos del servicio",
-    "termsConnector": " y ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Más opciones de inicio de sesión",
     "passkeyCancelled": "Se canceló el inicio de sesión con clave de acceso. Inténtalo de nuevo.",
     "passkeyNotFound": "No hay ninguna clave de acceso guardada para este dispositivo. Inicia sesión con Apple, Google o tu correo electrónico.",
@@ -258,7 +254,8 @@
     "codeSent": "Código enviado",
     "signInCodeField": "Código de inicio de sesión",
     "pleaseEnterEmail": "Introduce tu correo electrónico.",
-    "or": "o"
+    "or": "o",
+    "termsLeadIn": "Al continuar, aceptas:"
   },
   "pendingLink": {
     "description": "Ya hay una cuenta que usa {{email}}. Inicia sesión con uno de sus métodos para añadir {{provider}}.",

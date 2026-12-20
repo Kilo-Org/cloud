@@ -241,10 +241,6 @@
     "codeArrivalHint": "Kung maaaring gamitin ang address na ito, darating ang code sa loob ng isang minuto.",
     "verifyCode": "Patunayan ang code",
     "resendCode": "Ipadala muli ang code",
-    "termsPrefix": "Sa pagpapatuloy, sumasang-ayon ka sa aming ",
-    "termsInSentence": "Mga tuntunin ng serbisyo",
-    "termsConnector": " at ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Higit pang mga opsyon sa pag-sign in",
     "passkeyCancelled": "Kinansela ang pag-sign in gamit ang passkey. Subukan muli.",
     "passkeyNotFound": "Walang naka-save na passkey para sa device na ito. Mag-sign in gamit ang Apple, Google, o ang iyong email sa halip.",
@@ -257,7 +253,8 @@
     "codeSent": "Naipadala ang code",
     "pleaseEnterEmail": "Pakilagay ang iyong email address.",
     "signInCodeField": "Code sa pag-sign in",
-    "or": "o"
+    "or": "o",
+    "termsLeadIn": "Sa pagpapatuloy, sumasang-ayon ka sa:"
   },
   "pendingLink": {
     "description": "May account na gumagamit ng {{email}}. Mag-sign in gamit ang isa sa mga paraan nito para maidagdag ang {{provider}}.",

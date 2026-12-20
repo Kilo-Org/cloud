@@ -243,10 +243,6 @@
     "codeArrivalHint": "Jeśli ten adres spełnia warunki logowania, kod dotrze w ciągu minuty.",
     "verifyCode": "Zweryfikuj kod",
     "resendCode": "Wyślij kod ponownie",
-    "termsPrefix": "Kontynuując, akceptujesz nasze ",
-    "termsInSentence": "Warunki świadczenia usług",
-    "termsConnector": " i ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Więcej opcji logowania",
     "passkeyCancelled": "Logowanie kluczem dostępu zostało anulowane. Spróbuj ponownie.",
     "passkeyNotFound": "Dla tego urządzenia nie zapisano żadnego klucza dostępu. Zaloguj się zamiast tego przez Apple, Google lub swój adres e-mail.",
@@ -259,7 +255,8 @@
     "codeSent": "Kod wysłany",
     "signInCodeField": "Kod logowania",
     "pleaseEnterEmail": "Wpisz swój adres e-mail.",
-    "or": "lub"
+    "or": "lub",
+    "termsLeadIn": "Kontynuując, akceptujesz:"
   },
   "pendingLink": {
     "description": "Konto z adresem {{email}} już istnieje. Zaloguj się jedną z jego metod, aby dodać {{provider}}.",

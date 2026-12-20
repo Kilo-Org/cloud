@@ -241,10 +241,6 @@
     "codeArrivalHint": "Bu ünvana kod göndərmək mümkündürsə, kod bir dəqiqə ərzində çatacaq.",
     "verifyCode": "Kodu yoxla",
     "resendCode": "Kodu yenidən göndər",
-    "termsPrefix": "Davam etməklə bu sənədlərlə razılaşırsan: ",
-    "termsInSentence": "Xidmət şərtləri",
-    "termsConnector": " və ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Digər giriş üsulları",
     "passkeyCancelled": "Giriş açarı ilə daxil olma ləğv edildi. Yenidən cəhd edin.",
     "passkeyNotFound": "Bu cihaz üçün heç bir giriş açarı saxlanmayıb. Bunun yerinə Apple, Google və ya e-poçtunuzla daxil olun.",
@@ -257,7 +253,8 @@
     "codeSent": "Kod göndərildi",
     "pleaseEnterEmail": "E-poçt ünvanını daxil et.",
     "signInCodeField": "Giriş kodu",
-    "or": "və ya"
+    "or": "və ya",
+    "termsLeadIn": "Davam etməklə razılaşırsan:"
   },
   "pendingLink": {
     "description": "{{email}} artıq bir hesabda istifadə olunur. {{provider}} əlavə etmək üçün həmin hesabın giriş üsullarından biri ilə daxil ol.",

@@ -242,10 +242,6 @@
     "codeArrivalHint": "Ako ova adresa ispunjava uvjete, kôd stiže u roku od minute.",
     "verifyCode": "Potvrdi kôd",
     "resendCode": "Pošalji kôd ponovno",
-    "termsPrefix": "Nastavkom prihvaćaš naše ",
-    "termsInSentence": "Uvjete pružanja usluge",
-    "termsConnector": " i ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Više načina prijave",
     "passkeyCancelled": "Prijava pristupnim ključem je otkazana. Pokušaj ponovno.",
     "passkeyNotFound": "Za ovaj uređaj nije spremljen nijedan pristupni ključ. Prijavi se umjesto toga Apple, Google ili svojim e-mailom.",
@@ -258,7 +254,8 @@
     "codeSent": "Kôd poslan",
     "pleaseEnterEmail": "Unesi svoju e-adresu.",
     "signInCodeField": "Kôd za prijavu",
-    "or": "ili"
+    "or": "ili",
+    "termsLeadIn": "Nastavkom prihvaćaš:"
   },
   "pendingLink": {
     "description": "Račun s adresom {{email}} već postoji. Prijavi se jednim od njegovih načina da dodaš {{provider}}.",

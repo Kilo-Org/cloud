@@ -243,10 +243,6 @@
     "codeArrivalHint": "Se este endereço cumprir os requisitos, o código chega no prazo de um minuto.",
     "verifyCode": "Verificar código",
     "resendCode": "Reenviar código",
-    "termsPrefix": "Ao continuar, aceitas os nossos ",
-    "termsInSentence": "Termos de serviço",
-    "termsConnector": " e ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Mais opções de início de sessão",
     "passkeyCancelled": "O início de sessão com chave de acesso foi cancelado. Tenta novamente.",
     "passkeyNotFound": "Não há nenhuma chave de acesso guardada para este dispositivo. Inicia sessão com a Apple, a Google ou o teu email.",
@@ -259,7 +255,8 @@
     "codeSent": "Código enviado",
     "pleaseEnterEmail": "Introduz o teu endereço de e-mail.",
     "signInCodeField": "Código de início de sessão",
-    "or": "ou"
+    "or": "ou",
+    "termsLeadIn": "Ao continuar, aceitas:"
   },
   "pendingLink": {
     "description": "Já existe uma conta que utiliza {{email}}. Inicia sessão com um dos métodos dessa conta para adicionar {{provider}}.",

@@ -243,10 +243,6 @@
     "codeArrivalHint": "Pokud lze tuto adresu použít k přihlášení, kód dorazí do minuty.",
     "verifyCode": "Ověřit kód",
     "resendCode": "Odeslat kód znovu",
-    "termsPrefix": "Pokračováním souhlasíte s našimi ",
-    "termsInSentence": "Podmínkami služby",
-    "termsConnector": " a ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Další možnosti přihlášení",
     "passkeyCancelled": "Přihlášení přístupovým klíčem bylo zrušeno. Zkuste to znovu.",
     "passkeyNotFound": "Pro toto zařízení není uložen žádný přístupový klíč. Přihlaste se místo toho přes Apple, Google nebo svým e-mailem.",
@@ -259,7 +255,8 @@
     "codeSent": "Kód odeslán",
     "pleaseEnterEmail": "Zadejte prosím svou e-mailovou adresu.",
     "signInCodeField": "Přihlašovací kód",
-    "or": "nebo"
+    "or": "nebo",
+    "termsLeadIn": "Pokračováním souhlasíte s:"
   },
   "pendingLink": {
     "description": "Účet s e-mailem {{email}} už existuje. Pro přidání {{provider}} se přihlaste některou z jeho metod.",

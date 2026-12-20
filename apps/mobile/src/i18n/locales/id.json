@@ -240,10 +240,6 @@
     "codeArrivalHint": "Jika alamat email ini memenuhi syarat, kode akan diterima dalam satu menit.",
     "verifyCode": "Verifikasi kode",
     "resendCode": "Kirim ulang kode",
-    "termsPrefix": "Dengan melanjutkan, kamu menyetujui ",
-    "termsInSentence": "Ketentuan layanan",
-    "termsConnector": " dan ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Opsi masuk lainnya",
     "passkeyCancelled": "Masuk dengan kunci sandi dibatalkan. Coba lagi.",
     "passkeyNotFound": "Tidak ada kunci sandi yang tersimpan untuk perangkat ini. Masuk dengan Apple, Google, atau email Anda sebagai gantinya.",
@@ -256,7 +252,8 @@
     "codeSent": "Kode terkirim",
     "signInCodeField": "Kode masuk",
     "pleaseEnterEmail": "Masukkan alamat emailmu.",
-    "or": "atau"
+    "or": "atau",
+    "termsLeadIn": "Dengan melanjutkan, kamu menyetujui:"
   },
   "pendingLink": {
     "description": "Sudah ada akun yang menggunakan {{email}}. Masuk dengan salah satu metodenya untuk menambahkan {{provider}}.",

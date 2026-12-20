@@ -241,10 +241,6 @@
     "codeArrivalHint": "Ha ezzel a címmel be lehet jelentkezni, a kód egy percen belül megérkezik.",
     "verifyCode": "Kód ellenőrzése",
     "resendCode": "Kód újraküldése",
-    "termsPrefix": "A folytatással elfogadod a ",
-    "termsInSentence": "Szolgáltatási feltételeket",
-    "termsConnector": " és a ",
-    "termsSuffix": ".",
     "moreSignInOptions": "További bejelentkezési lehetőségek",
     "passkeyCancelled": "A jelkulccsal történő bejelentkezést megszakították. Próbáld újra.",
     "passkeyNotFound": "Ehhez az eszközhöz nincs mentett jelkulcs. Jelentkezz be inkább Apple-lel, Google-lel vagy az e-mail-címeddel.",
@@ -257,7 +253,8 @@
     "codeSent": "Kód elküldve",
     "pleaseEnterEmail": "Add meg az e-mail-címedet.",
     "signInCodeField": "Bejelentkezési kód",
-    "or": "vagy"
+    "or": "vagy",
+    "termsLeadIn": "A folytatással elfogadod a következőket:"
   },
   "pendingLink": {
     "description": "A(z) {{email}} címet már használja egy fiók. Jelentkezz be annak egyik módszerével a(z) {{provider}} hozzáadásához.",

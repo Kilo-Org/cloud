@@ -241,10 +241,6 @@
     "codeArrivalHint": "Raha mahafeno ny fepetra ity adiresy ity, dia ho tonga ao anatin'ny iray minitra ny kaody.",
     "verifyCode": "Hamarino ny kaody",
     "resendCode": "Alefaso indray ny kaody",
-    "termsPrefix": "Rehefa manohy ianao dia manaiky ny ",
-    "termsInSentence": "Fepetran'ny serivisy",
-    "termsConnector": " sy ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Safidy fidirana fanampiny",
     "passkeyCancelled": "Nofoanana ny fidirana tamin'ny fanalahidin'ny fidirana. Andramo indray.",
     "passkeyNotFound": "Tsy misy fanalahidin'ny fidirana voatahiry ho an'ity fitaovana ity. Midira amin'ny Apple, Google na ny mailakao kosa.",
@@ -257,7 +253,8 @@
     "codeSent": "Nalefa ny kaody",
     "pleaseEnterEmail": "Ampidiro azafady ny adiresy mailakao.",
     "signInCodeField": "Kaody fidirana",
-    "or": "na"
+    "or": "na",
+    "termsLeadIn": "Rehefa manohy ianao dia manaiky ireto:"
   },
   "pendingLink": {
     "description": "Misy kaonty efa mampiasa {{email}}. Midira amin'ny iray amin'ireo fomba fidirany mba hanampiana {{provider}}.",

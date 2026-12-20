@@ -243,10 +243,6 @@
     "codeArrivalHint": "Se este endereço puder receber um código de acesso, ele chegará em até um minuto.",
     "verifyCode": "Verificar código",
     "resendCode": "Reenviar código",
-    "termsPrefix": "Ao continuar, você concorda com nossos ",
-    "termsInSentence": "Termos de serviço",
-    "termsConnector": " e ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Mais opções de login",
     "passkeyCancelled": "O login com chave de acesso foi cancelado. Tente novamente.",
     "passkeyNotFound": "Nenhuma chave de acesso está salva para este dispositivo. Entre com a Apple, o Google ou seu e-mail.",
@@ -259,7 +255,8 @@
     "codeSent": "Código enviado",
     "signInCodeField": "Código de login",
     "pleaseEnterEmail": "Digite seu endereço de e-mail.",
-    "or": "ou"
+    "or": "ou",
+    "termsLeadIn": "Ao continuar, você concorda com:"
   },
   "pendingLink": {
     "description": "Uma conta já usa {{email}}. Entre com um dos métodos dela para adicionar {{provider}}.",

@@ -242,10 +242,6 @@
     "codeArrivalHint": "Si cette adresse remplit les conditions requises, vous recevrez le code sous une minute.",
     "verifyCode": "Vérifier le code",
     "resendCode": "Renvoyer le code",
-    "termsPrefix": "En continuant, vous acceptez nos ",
-    "termsInSentence": "Conditions d'utilisation",
-    "termsConnector": " et ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Autres options de connexion",
     "passkeyCancelled": "La connexion par clé d'accès a été annulée. Veuillez réessayer.",
     "passkeyNotFound": "Aucune clé d'accès n'est enregistrée pour cet appareil. Connectez-vous plutôt avec Apple, Google ou votre adresse e-mail.",
@@ -258,7 +254,8 @@
     "codeSent": "Code envoyé",
     "signInCodeField": "Code de connexion",
     "pleaseEnterEmail": "Saisissez votre adresse e-mail.",
-    "or": "ou"
+    "or": "ou",
+    "termsLeadIn": "En continuant, vous acceptez :"
   },
   "pendingLink": {
     "description": "Un compte utilise déjà {{email}}. Connectez-vous avec l'une de ses méthodes pour ajouter {{provider}}.",

@@ -241,10 +241,6 @@
     "codeArrivalHint": "Als dit e-mailadres in aanmerking komt, ontvang je de code binnen een minuut.",
     "verifyCode": "Code controleren",
     "resendCode": "Code opnieuw verzenden",
-    "termsPrefix": "Door verder te gaan ga je akkoord met onze ",
-    "termsInSentence": "Servicevoorwaarden",
-    "termsConnector": " en ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Meer aanmeldopties",
     "passkeyCancelled": "Aanmelden met passkey is geannuleerd. Probeer het opnieuw.",
     "passkeyNotFound": "Er is geen passkey opgeslagen voor dit apparaat. Meld je in plaats daarvan aan met Apple, Google of je e-mail.",
@@ -257,7 +253,8 @@
     "codeSent": "Code verzonden",
     "signInCodeField": "Aanmeldcode",
     "pleaseEnterEmail": "Voer je e-mailadres in.",
-    "or": "of"
+    "or": "of",
+    "termsLeadIn": "Door verder te gaan ga je akkoord met:"
   },
   "pendingLink": {
     "description": "Er is al een account dat {{email}} gebruikt. Meld je aan met een van de methoden van dat account om {{provider}} toe te voegen.",

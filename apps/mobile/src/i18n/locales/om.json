@@ -241,10 +241,6 @@
     "codeArrivalHint": "Teessoon kun ulaagaalee yoo guute, koodiin daqiiqaa tokko keessatti dhufa.",
     "verifyCode": "Koodii mirkaneessi",
     "resendCode": "Koodii irra deebi'ii ergi",
-    "termsPrefix": "Itti fufuun, kanneen keenya armaan gadiitti walii galta: ",
-    "termsInSentence": "Ulaagaalee tajaajilaa",
-    "termsConnector": " fi ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Filannoowwan seensaa dabalataa",
     "passkeyCancelled": "Furtuu seenitiin seenuun haqame. Irra deebi'ii yaali.",
     "passkeyNotFound": "Meeshaa kanaaf furtuu seenii hin olkaa'amne. Kanaa mannaa Apple, Google ykn imeelii keetiin seeni.",
@@ -257,7 +253,8 @@
     "codeSent": "Koodiin ergame",
     "pleaseEnterEmail": "Teessoo imeelii kee galchi.",
     "signInCodeField": "Koodii seensaa",
-    "or": "ykn"
+    "or": "ykn",
+    "termsLeadIn": "Itti fufuun, kanneen armaan gadii walii galta:"
   },
   "pendingLink": {
     "description": "Herregni tokko duraanuu {{email}} fayyadama. {{provider}} dabaluuf mala seensaa isaa keessaa tokkoon seeni.",

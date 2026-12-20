@@ -240,10 +240,6 @@
     "codeArrivalHint": "Ọ bụrụ na adreesị a tozuru ọnọdụ achọrọ, koodu ahụ ga-abịa n'ime otu nkeji.",
     "verifyCode": "Nyochaa koodu",
     "resendCode": "Ziga koodu ọzọ",
-    "termsPrefix": "Site n'ịga n'ihu, ị nabatara ",
-    "termsInSentence": "Ụkpụrụ ọrụ anyị",
-    "termsConnector": " na ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Nhọrọ nbanye ndị ọzọ",
     "passkeyCancelled": "A kagburu nbanye site na igodo nbanye. Nwaa ọzọ.",
     "passkeyNotFound": "Enweghị igodo nbanye echekwara maka ngwaọrụ a. Banye na Apple, Google ma ọ bụ ozi-e gị kama.",
@@ -256,7 +252,8 @@
     "codeSent": "Ezigala koodu",
     "pleaseEnterEmail": "Biko tinye adreesị ozi-e gị.",
     "signInCodeField": "Koodu nbanye",
-    "or": "ma ọ bụ"
+    "or": "ma ọ bụ",
+    "termsLeadIn": "Site n'ịga n'ihu, ị na-anabata:"
   },
   "pendingLink": {
     "description": "Akaụntụ na-eji {{email}} ugbu a. Jiri otu n'ime ụzọ nbanye ya banye iji tinye {{provider}}.",

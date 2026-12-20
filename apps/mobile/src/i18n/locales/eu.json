@@ -241,10 +241,6 @@
     "codeArrivalHint": "Helbide honek baldintzak betetzen baditu, kodea minutu baten barruan iritsiko da.",
     "verifyCode": "Egiaztatu kodea",
     "resendCode": "Bidali kodea berriro",
-    "termsPrefix": "Jarraitzean, onartzen dituzu gure ",
-    "termsInSentence": "Zerbitzu-baldintzak",
-    "termsConnector": " eta ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Saioa hasteko aukera gehiago",
     "passkeyCancelled": "Sarbide-gakoarekin saioa hasteari utzi zaio. Saiatu berriro.",
     "passkeyNotFound": "Ez dago sarbide-gakorik gordeta gailu honetarako. Hasi saioa Apple, Google edo zure posta elektronikoarekin.",
@@ -257,7 +253,8 @@
     "codeSent": "Kodea bidalita",
     "pleaseEnterEmail": "Sartu zure helbide elektronikoa.",
     "signInCodeField": "Saioa hasteko kodea",
-    "or": "edo"
+    "or": "edo",
+    "termsLeadIn": "Jarraitzean, honako hauek onartzen dituzu:"
   },
   "pendingLink": {
     "description": "Kontu batek {{email}} erabiltzen du dagoeneko. {{provider}} gehitzeko, hasi saioa kontu horren metodoetako batekin.",

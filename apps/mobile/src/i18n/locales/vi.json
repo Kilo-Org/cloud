@@ -241,10 +241,6 @@
     "codeArrivalHint": "Nếu địa chỉ này đủ điều kiện, bạn sẽ nhận được mã trong vòng một phút.",
     "verifyCode": "Xác minh mã",
     "resendCode": "Gửi lại mã",
-    "termsPrefix": "Khi tiếp tục, bạn đồng ý với ",
-    "termsInSentence": "Điều khoản dịch vụ",
-    "termsConnector": " và ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Thêm tùy chọn đăng nhập",
     "passkeyCancelled": "Đăng nhập bằng khóa truy cập đã bị hủy. Vui lòng thử lại.",
     "passkeyNotFound": "Không có khóa truy cập nào được lưu cho thiết bị này. Hãy đăng nhập bằng Apple, Google hoặc email của bạn.",
@@ -257,7 +253,8 @@
     "codeSent": "Đã gửi mã",
     "signInCodeField": "Mã đăng nhập",
     "pleaseEnterEmail": "Vui lòng nhập địa chỉ email của bạn.",
-    "or": "hoặc"
+    "or": "hoặc",
+    "termsLeadIn": "Khi tiếp tục, bạn đồng ý với:"
   },
   "pendingLink": {
     "description": "Đã có tài khoản sử dụng {{email}}. Hãy đăng nhập bằng một trong các phương thức của tài khoản đó để thêm {{provider}}.",

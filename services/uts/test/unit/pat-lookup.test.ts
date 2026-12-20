@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { UtsBotKeyLookupResult, UtsPatLookupResult } from '@kilocode/uts-contracts';
 import type * as PgModule from 'pg';
 import type * as DbClientModule from '../../src/db/client';
+import type { SsoAuthority } from '../../src/sso-authority/ports';
 import {
   MAX_LOOKUP_CHAINS,
   PAT_LOOKUP_DEADLINE_MS,
@@ -137,6 +138,100 @@ function botKeyRow(botKeyId = crypto.randomUUID()): BotKeyRow {
     validUntil: new Date(Date.now() + 86_400_000),
   };
 }
+
+describe('PAT WorkOS SSO connection liveness', () => {
+  const ORG_ID = '11111111-1111-4111-8111-111111111111';
+  const CONNECTION = 'conn_original';
+  const WORKOS_ORG = 'org_workos_1';
+  const boundRow = (): PatRow => ({
+    ...patRow(),
+    orgId: ORG_ID,
+    ssoOrg: WORKOS_ORG,
+    ssoConnectionId: CONNECTION,
+  });
+  const ssoResponse = (connectionIds: string[], workosOrganizationId = WORKOS_ORG) => ({
+    outcome: 'ok' as const,
+    appOrganizationId: ORG_ID,
+    orgName: 'Org',
+    workosOrganizationId,
+    workosConnectionIds: connectionIds,
+    workosConnectionId: connectionIds[0] ?? null,
+    verifiedDomains: [],
+    enforcement: 'off' as const,
+  });
+
+  it('returns not_found when the PAT connection was disabled or rotated', async () => {
+    const sso = vi.fn<SsoAuthority>(async () => ssoResponse(['conn_rotated']));
+    const result = await lookupPatHash(
+      HASH,
+      async () => boundRow(),
+      4,
+      lookupLimiter(),
+      Date.now(),
+      undefined,
+      sso
+    );
+    expect(result).toEqual({ status: 'not_found' });
+    expect(sso).toHaveBeenCalledWith({ kind: 'connection', workosConnectionId: CONNECTION });
+  });
+
+  it('finds an org-bound PAT whose WorkOS connection is live', async () => {
+    const sso = vi.fn<SsoAuthority>(async () => ssoResponse([CONNECTION]));
+    const result = await lookupPatHash(
+      HASH,
+      async () => boundRow(),
+      4,
+      lookupLimiter(),
+      Date.now(),
+      undefined,
+      sso
+    );
+    expect(result).toMatchObject({
+      status: 'found',
+      record: { org: ORG_ID, ssoOrg: WORKOS_ORG },
+    });
+  });
+
+  it('returns unavailable when connection authority cannot be resolved', async () => {
+    const sso = vi.fn<SsoAuthority>(async () => ({ outcome: 'retry' }));
+    const result = await lookupPatHash(
+      HASH,
+      async () => boundRow(),
+      4,
+      lookupLimiter(),
+      Date.now(),
+      undefined,
+      sso
+    );
+    expect(result).toEqual({ status: 'unavailable', retryAfterSeconds: 2 });
+  });
+
+  it('does not call WorkOS authority for a PAT without a connection', async () => {
+    const sso = vi.fn<SsoAuthority>(async () => ssoResponse([CONNECTION]));
+    const result = await lookupPatHash(
+      HASH,
+      async () => patRow(),
+      4,
+      lookupLimiter(),
+      Date.now(),
+      undefined,
+      sso
+    );
+    expect(result.status).toBe('found');
+    expect(sso).not.toHaveBeenCalled();
+  });
+
+  it('fails closed as unavailable when an org-bound PAT has no SSO authority port', async () => {
+    const result = await lookupPatHash(
+      HASH,
+      async () => boundRow(),
+      4,
+      lookupLimiter(),
+      Date.now()
+    );
+    expect(result).toEqual({ status: 'unavailable', retryAfterSeconds: 2 });
+  });
+});
 
 describe('the credential hash lookup', () => {
   it('does not share a concurrent positive PAT lookup so revocation is observed', async () => {

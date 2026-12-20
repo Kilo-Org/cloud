@@ -1715,6 +1715,7 @@ describe('functions', () => {
       { routine: 'lookup_bot_key', grantee: 'uts_pat' },
       { routine: 'lookup_bot_key_v2', grantee: 'uts_pat' },
       { routine: 'lookup_pat_v2', grantee: 'uts_pat' },
+      { routine: 'lookup_pat_v3', grantee: 'uts_pat' },
       { routine: 'maintain_audit_partitions', grantee: 'uts_app' },
       { routine: 'revoke_signing_key', grantee: 'uts_kid_revoker' },
     ]);
@@ -1847,6 +1848,7 @@ describe('functions', () => {
       'uts.lookup_bot_key(bytea)',
       'uts.lookup_bot_key_v2(bytea)',
       'uts.lookup_pat_v2(bytea)',
+      'uts.lookup_pat_v3(bytea)',
       'uts.maintain_audit_partitions()',
       'uts.protect_blocked_client_metadata()',
       'uts.protect_consumed_authorization_code()',

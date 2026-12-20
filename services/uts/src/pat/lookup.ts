@@ -7,6 +7,12 @@ import {
 } from '../db/client';
 import { type PatLookupTarget, lookupBotKey, lookupPat } from '../db/lookups';
 import type { Env } from '../env';
+import {
+  ssoAuthorityForConnection,
+  type OrgAuthority,
+  type SsoAuthority,
+} from '../sso-authority/ports';
+import { originalConnectionLive } from '../subjects/selected-sso';
 import { hashOfHex } from './format';
 
 /**
@@ -35,6 +41,7 @@ export type PatRow = {
   scopes?: readonly string[];
   orgId: string | null;
   ssoOrg?: string | null;
+  ssoConnectionId?: string | null;
   expiresAt: Date;
 };
 
@@ -258,6 +265,7 @@ export function identityStorePatLookup(
           scopes: row.scopes,
           orgId: row.org_id,
           ssoOrg: row.sso_organization_id,
+          ssoConnectionId: row.sso_connection_id,
           expiresAt: row.expires_at,
         };
   });
@@ -476,11 +484,34 @@ export async function lookupPatHash(
   inFlightCap: number,
   limiter: LookupLimiter = ISOLATE_LIMITER,
   now: number = Date.now(),
-  targetKey?: string
+  targetKey?: string,
+  sso?: SsoAuthority
 ): Promise<UtsPatLookupResult> {
   const answer = await lookupHash('pat_lookup', hash, store, inFlightCap, limiter, now, targetKey);
   if (answer.status !== 'row') return answer;
   const { row } = answer;
+  const connection = row.ssoConnectionId ?? null;
+  if (connection !== null) {
+    if (sso === undefined) {
+      return { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
+    }
+    let sessionSso: OrgAuthority;
+    try {
+      sessionSso = await ssoAuthorityForConnection(sso, connection);
+    } catch {
+      return { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
+    }
+    if (sessionSso.kind === 'unavailable') {
+      return { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
+    }
+    if (
+      !originalConnectionLive(sessionSso, {
+        connection,
+        organization: row.ssoOrg ?? null,
+      })
+    )
+      return { status: 'not_found' };
+  }
   const scopes = row.scopes !== undefined && row.scopes.length > 0 ? [...row.scopes] : [row.scope];
   return {
     status: 'found',

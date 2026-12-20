@@ -7,16 +7,20 @@ import {
   liveBotRuntimeLease,
   lockBotRuntime,
 } from '../exchange/bot-runtime-authority';
-import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import type { DiscordStreamAuthorityTarget } from '../sso-authority/prefetch';
 
 async function liveRun(
   tx: UtsDb,
   environment: string,
   runId: string,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  sessionSso?: OrgAuthority | null
 ) {
-  const row = await liveBotRuntimeLease(tx, environment, runId, authority, 'discord-bot');
+  const row =
+    sessionSso === undefined
+      ? await liveBotRuntimeLease(tx, environment, runId, authority, 'discord-bot')
+      : await liveBotRuntimeLease(tx, environment, runId, authority, 'discord-bot', sessionSso);
   return row?.purpose === 'discord-bot' ? row : null;
 }
 
@@ -33,10 +37,11 @@ export async function registerDiscordStreamRun(
     rootId: string;
     deadline: number;
   },
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  sessionSso?: OrgAuthority | null
 ) {
   await lockBotRuntime(tx, environment, input.runId);
-  const live = await liveRun(tx, environment, input.runId, authority);
+  const live = await liveRun(tx, environment, input.runId, authority, sessionSso);
   if (
     !live ||
     live.subject !== input.subject ||
@@ -92,9 +97,10 @@ export async function registerDiscordStreamRun(
 
 export function verifyDiscordStreamTarget(
   target: DiscordStreamAuthorityTarget,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  sessionSso?: OrgAuthority | null
 ) {
-  const live = authorizeBotRuntimeAuthority(authority, target.scope, target);
+  const live = authorizeBotRuntimeAuthority(authority, target.scope, target, sessionSso);
   if (live === null || live.purpose !== 'discord-bot') return null;
   return {
     grantId: target.grantId,
@@ -115,8 +121,9 @@ export async function issueDiscordStreamTicket(
   hash: Buffer,
   rootId: string,
   authority: OrgAuthorityAnswer | null,
-  resolved?: ResolvedDiscordStreamRun
-) {
+  resolved?: ResolvedDiscordStreamRun,
+  sessionSso?: OrgAuthority | null
+): Promise<boolean> {
   let target: ResolvedDiscordStreamRun | undefined;
   if (resolved !== undefined) {
     await lockBotRuntime(tx, environment, resolved.runId);
@@ -142,7 +149,7 @@ export async function issueDiscordStreamTicket(
     if (!row) return false;
     target = row;
   }
-  const live = await liveRun(tx, environment, target.runId, authority);
+  const live = await liveRun(tx, environment, target.runId, authority, sessionSso);
   if (
     !live ||
     live.grantId !== rootId.toLowerCase() ||
@@ -217,10 +224,11 @@ export async function redeemDiscordStreamTicket(
   hash: Buffer,
   runId: string,
   rootId: string,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  sessionSso?: OrgAuthority | null
 ) {
   await lockBotRuntime(tx, environment, runId);
-  const live = await liveRun(tx, environment, runId, authority);
+  const live = await liveRun(tx, environment, runId, authority, sessionSso);
   if (!live || live.grantId !== rootId.toLowerCase()) return null;
   const {
     rows: [ticket],

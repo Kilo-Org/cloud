@@ -952,7 +952,18 @@ export function identityStoreSignIn(
             error.orgId,
             error.requireSsoAuthority
           );
-          return await store.transaction(tx => exchangeDeviceCode(tx, input, authority));
+          // A checked organization answer already carries the live connection authority, so an
+          // organization without a verified domain still accepts its live connection; only an
+          // unchecked (optional or off) answer reads the connection directly.
+          const sessionSso =
+            error.ssoConnectionId === null
+              ? null
+              : authority?.kind === 'member' && authority.sso.kind !== 'not_checked'
+                ? authority.sso
+                : await sessionSsoOf(error.ssoConnectionId);
+          return await store.transaction(tx =>
+            exchangeDeviceCode(tx, input, authority, undefined, sessionSso)
+          );
         }
         const retryBinding = await store.drizzle(db =>
           deviceFamilyBinding(db, input.deviceCodeHash, input.clientId)

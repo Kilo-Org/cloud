@@ -3,8 +3,12 @@ import { getTableName, type SQL, sql } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
 import type { UtsDb } from '../../src/db/client';
-import { botRuntimeSource, liveBotRuntimeLease } from '../../src/exchange/bot-runtime-authority';
-import type { OrgAuthorityAnswer } from '../../src/sso-authority/ports';
+import {
+  authorizeBotRuntimeAuthority,
+  botRuntimeSource,
+  liveBotRuntimeLease,
+} from '../../src/exchange/bot-runtime-authority';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../../src/sso-authority/ports';
 
 const ORG = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const LAUNCH_SCOPE = 'cloud-agent-next:slack.session.launch';
@@ -186,6 +190,113 @@ function expectFoldedCutoff(record: SelectRecord, cutoff: 'issuedAt' | 'lease') 
   expect(record.sql).toMatch(/"accounts"\."revoked_before" < least\(/);
   expect(record.sql).toMatch(/"revocations"\."revoked_before" >= least\(/);
 }
+
+describe('authorizeBotRuntimeAuthority WorkOS connection liveness', () => {
+  const CONNECTION = 'conn_original';
+  const WORKOS_ORG = 'org_workos_1';
+  const source = (): SourceRow => ({
+    subject: 'account-1',
+    organizationId: ORG,
+    purpose: 'slack-bot',
+    target: 'workspace-1',
+    ssoConnectionId: CONNECTION,
+    ssoOrganizationId: WORKOS_ORG,
+  });
+  const sso = (connections: string[]): OrgAuthority => ({
+    kind: 'ok',
+    appOrganizationId: ORG,
+    orgName: 'Org',
+    workosOrganizationId: WORKOS_ORG,
+    workosConnectionIds: connections,
+    workosConnectionId: connections[0] ?? null,
+    verifiedDomains: [],
+    enforcement: 'off',
+  });
+
+  it('rejects a grant whose WorkOS connection was disabled or rotated', () => {
+    expect(
+      authorizeBotRuntimeAuthority(member('owner'), LAUNCH_SCOPE, source(), sso(['conn_rotated']))
+    ).toBeNull();
+  });
+
+  it('throws retryably when connection authority is unavailable', () => {
+    let error: unknown;
+    try {
+      authorizeBotRuntimeAuthority(member('owner'), LAUNCH_SCOPE, source(), {
+        kind: 'unavailable',
+      });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toMatchObject({ failure: 'retryable' });
+  });
+
+  it('accepts a grant whose WorkOS connection is live', () => {
+    expect(
+      authorizeBotRuntimeAuthority(member('owner'), LAUNCH_SCOPE, source(), sso([CONNECTION]))
+    ).toMatchObject({ subject: 'account-1', organizationId: ORG });
+  });
+
+  it('enforces the WorkOS connection on the launch source and live lease entries', async () => {
+    const grantId = randomUUID();
+    const id = randomUUID();
+    const connected = source();
+    const liveLease = {
+      grantId,
+      scope: LAUNCH_SCOPE,
+      issuedAt: ISSUED_AT,
+      deadline: '2026-01-02T04:04:05.000Z',
+    };
+
+    const sourceTx = makeTx({ source: connected });
+    await expect(
+      botRuntimeSource(
+        sourceTx.tx,
+        'production',
+        grantId,
+        LAUNCH_SCOPE,
+        member('owner'),
+        undefined,
+        sso([CONNECTION])
+      )
+    ).resolves.toMatchObject({ subject: 'account-1', organizationId: ORG });
+    const rotatedSourceTx = makeTx({ source: connected });
+    await expect(
+      botRuntimeSource(
+        rotatedSourceTx.tx,
+        'production',
+        grantId,
+        LAUNCH_SCOPE,
+        member('owner'),
+        undefined,
+        sso(['conn_rotated'])
+      )
+    ).resolves.toBeNull();
+
+    const leaseTx = makeTx({ source: connected, lease: liveLease, generation: 3 });
+    await expect(
+      liveBotRuntimeLease(
+        leaseTx.tx,
+        'production',
+        id,
+        member('owner'),
+        'slack-bot',
+        sso([CONNECTION])
+      )
+    ).resolves.toMatchObject({ subject: 'account-1', grantId, pepperGeneration: 3 });
+    const rotatedLeaseTx = makeTx({ source: connected, lease: liveLease, generation: 3 });
+    await expect(
+      liveBotRuntimeLease(
+        rotatedLeaseTx.tx,
+        'production',
+        id,
+        member('owner'),
+        'slack-bot',
+        sso(['conn_rotated'])
+      )
+    ).resolves.toBeNull();
+  });
+});
 
 describe('botRuntimeSource query shape and authority fencing', () => {
   it('drops the unused workflow_grants pre-select and locks the joined grant query FOR SHARE', async () => {

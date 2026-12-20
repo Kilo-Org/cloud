@@ -3,12 +3,15 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UtsDb } from '../../src/db/client';
 import type * as BotRuntimeAuthorityModule from '../../src/exchange/bot-runtime-authority';
+import type { OrgAuthorityAnswer } from '../../src/sso-authority/ports';
+import type * as SelectedSsoModule from '../../src/subjects/selected-sso';
 
 const dialect = new PgDialect();
 
 const mocks = vi.hoisted(() => ({
   lockBotRuntime: vi.fn(),
   liveBotRuntimeLease: vi.fn(),
+  realLease: false,
   lockSelectedOrgAuthority: vi.fn(),
   writeSessionAudit: vi.fn(),
   queries: [] as { sql: string; params: unknown[] }[],
@@ -31,18 +34,23 @@ vi.mock('../../src/exchange/bot-runtime-authority', async importOriginal => {
   return {
     ...actual,
     lockBotRuntime: mocks.lockBotRuntime,
-    liveBotRuntimeLease: mocks.liveBotRuntimeLease,
+    liveBotRuntimeLease: (...args: Parameters<typeof actual.liveBotRuntimeLease>) =>
+      mocks.realLease ? actual.liveBotRuntimeLease(...args) : mocks.liveBotRuntimeLease(...args),
   };
 });
 
-vi.mock('../../src/subjects/selected-sso', () => ({
-  lockSelectedOrgAuthority: mocks.lockSelectedOrgAuthority,
-  membershipAuthorityFenced: async () => false,
-  authorityForBoundRow: (_orgId: string | null, answer: unknown) => answer,
-  orgAuthorityIsMember: () => true,
-  orgAuthorityRole: () => null,
-  selectedOrgAuthorityIsCurrent: () => true,
-}));
+vi.mock('../../src/subjects/selected-sso', async importOriginal => {
+  const actual = await importOriginal<typeof SelectedSsoModule>();
+  return {
+    ...actual,
+    lockSelectedOrgAuthority: mocks.lockSelectedOrgAuthority,
+    membershipAuthorityFenced: async () => false,
+    authorityForBoundRow: (_orgId: string | null, answer: unknown) => answer,
+    orgAuthorityIsMember: () => true,
+    orgAuthorityRole: () => null,
+    selectedOrgAuthorityIsCurrent: () => true,
+  };
+});
 
 vi.mock('../../src/bff/session-audit', () => ({
   writeSessionAudit: mocks.writeSessionAudit,
@@ -160,6 +168,7 @@ function normalized(text: string) {
 beforeEach(() => {
   mocks.lockBotRuntime.mockReset().mockResolvedValue(undefined);
   mocks.liveBotRuntimeLease.mockReset().mockResolvedValue(LIVE);
+  mocks.realLease = false;
   mocks.lockSelectedOrgAuthority.mockReset();
   mocks.writeSessionAudit.mockReset().mockResolvedValue(undefined);
   mocks.queries.length = 0;
@@ -207,6 +216,66 @@ describe('Discord stream transaction batching', () => {
         attributes: expect.objectContaining({ runId: RUN_ID, grantId: GRANT_ID }),
       })
     );
+  });
+
+  it('registers a connection-bound run only while its WorkOS connection is live', async () => {
+    const org = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const workosOrg = 'org_workos_1';
+    const connection = 'conn_original';
+    const authority: OrgAuthorityAnswer = {
+      kind: 'member',
+      organization: { id: org, name: 'Org', role: 'owner', ssoEnforcement: 'off' },
+      sso: { kind: 'not_checked' },
+    };
+    const live = {
+      kind: 'ok' as const,
+      appOrganizationId: org,
+      orgName: 'Org',
+      workosOrganizationId: workosOrg,
+      workosConnectionIds: [connection],
+      workosConnectionId: connection,
+      verifiedDomains: [],
+      enforcement: 'off' as const,
+    };
+    const rotated = {
+      ...live,
+      workosConnectionIds: ['conn_rotated'],
+      workosConnectionId: 'conn_rotated',
+    };
+    const connectedLease = {
+      ...LEASE_ROW,
+      organizationId: org,
+      ssoConnectionId: connection,
+      ssoOrganizationId: workosOrg,
+    };
+    const input = {
+      runId: RUN_ID,
+      kiloSessionId: SESSION,
+      subject: SUBJECT,
+      organizationId: org,
+      payerId: SUBJECT,
+      payerOrganizationId: org,
+      rootId: GRANT_ID,
+      deadline: Math.floor(DEADLINE.getTime() / 1000),
+    };
+    mocks.realLease = true;
+
+    mocks.selectResults.push([connectedLease]);
+    mocks.executeResults.push({ rows: [{ reference: REF, inserted: true }], rowCount: 1 });
+    await expect(registerDiscordStreamRun(tx, ENVIRONMENT, input, authority, live)).resolves.toBe(
+      REF
+    );
+    expect(
+      mocks.queries.some(query => /insert into[\s\S]*discord_run_streams/i.test(query.sql))
+    ).toBe(true);
+
+    mocks.queries.length = 0;
+    mocks.selectResults.push([connectedLease]);
+    await expect(
+      registerDiscordStreamRun(tx, ENVIRONMENT, input, authority, rotated)
+    ).resolves.toBeNull();
+    expect(mocks.queries).toHaveLength(0);
+    expect(mocks.writeSessionAudit).toHaveBeenCalledTimes(1);
   });
 
   it('returns a matching reference without auditing a duplicate registration', async () => {
@@ -429,5 +498,58 @@ describe('Discord stream transaction batching', () => {
       purpose: 'discord-bot',
       target: LIVE.target,
     });
+  });
+
+  it('rejects a prefetched target whose WorkOS connection was disabled or rotated', () => {
+    const link = verifyDiscordStreamTarget(
+      {
+        runId: RUN_ID,
+        grantId: GRANT_ID,
+        subject: SUBJECT,
+        organizationId: 'org-1',
+        purpose: 'discord-bot',
+        scope: LEASE_ROW.scope,
+        target: LIVE.target,
+        ssoConnectionId: 'conn_original',
+        ssoOrganizationId: 'org_workos_1',
+      },
+      null,
+      {
+        kind: 'ok',
+        appOrganizationId: 'org-1',
+        orgName: 'Org',
+        workosOrganizationId: 'org_workos_1',
+        workosConnectionIds: ['conn_rotated'],
+        workosConnectionId: 'conn_rotated',
+        verifiedDomains: [],
+        enforcement: 'off',
+      }
+    );
+
+    expect(link).toBeNull();
+  });
+
+  it('fails retryably when the prefetched target connection authority is unavailable', () => {
+    let error: unknown;
+    try {
+      verifyDiscordStreamTarget(
+        {
+          runId: RUN_ID,
+          grantId: GRANT_ID,
+          subject: SUBJECT,
+          organizationId: 'org-1',
+          purpose: 'discord-bot',
+          scope: LEASE_ROW.scope,
+          target: LIVE.target,
+          ssoConnectionId: 'conn_original',
+          ssoOrganizationId: 'org_workos_1',
+        },
+        null,
+        { kind: 'unavailable' }
+      );
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toMatchObject({ failure: 'retryable' });
   });
 });

@@ -1,9 +1,19 @@
+import { KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import type pg from 'pg';
 import { describe, expect, it } from 'vitest';
 import { IdentityStore, type UtsDb } from '../../src/db/client';
-import type { DeviceExchangeInput } from '../../src/signin/store';
-import { exchangeDeviceCode } from '../../src/signin/device/exchange-store';
+import { identityStoreSignIn, type DeviceExchangeInput } from '../../src/signin/store';
+import {
+  DeviceAuthorityPrefetchMissing,
+  exchangeDeviceCode,
+} from '../../src/signin/device/exchange-store';
+import type {
+  OrgAuthority,
+  OrgAuthorityAnswer,
+  OrgsDirectory,
+  SsoAuthority,
+} from '../../src/sso-authority/ports';
 
 const CODE_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 const CLIENT_ID = 'kilo-cli';
@@ -348,7 +358,242 @@ function lockedRows(row: LockedState = {}) {
   ];
 }
 
+const ORG_ID = '11111111-1111-4111-8111-111111111111';
+const WORKOS_ORG = 'org_workos_1';
+const CONNECTION = 'conn_original';
+const memberAuthority: OrgAuthorityAnswer = {
+  kind: 'member',
+  organization: { id: ORG_ID, name: 'Org', role: 'owner', ssoEnforcement: 'off' },
+  sso: { kind: 'not_checked' },
+};
+const liveSso = (connections: string[]): OrgAuthority => ({
+  kind: 'ok',
+  appOrganizationId: ORG_ID,
+  orgName: 'Org',
+  workosOrganizationId: WORKOS_ORG,
+  workosConnectionIds: connections,
+  workosConnectionId: connections[0] ?? null,
+  verifiedDomains: [],
+  enforcement: 'off',
+});
+const unavailableSso: OrgAuthority = { kind: 'unavailable' };
+
+function orgLockedRespond(query: Query) {
+  if (isDevicePoll(query))
+    return pollRows({
+      status: 'approved',
+      accountId: 'acct-1',
+      jkt: Buffer.from(JKT),
+    });
+  if (isAdvisoryShared(query)) return [];
+  if (isDeviceLockedSelect(query))
+    return lockedRows({
+      status: 'approved',
+      accountId: 'acct-1',
+      jkt: Buffer.from(JKT),
+      orgId: ORG_ID,
+      selectedSsoConnection: CONNECTION,
+      selectedSsoOrganization: WORKOS_ORG,
+      scopes: ['kilo-api:profile.read'],
+    });
+  if (isProofInsert(query)) return [['proof-1']];
+  if (isSubjectUnrevokedSelect(query)) return [['acct-1']];
+  if (isAccountStatusSelect(query)) return [['active']];
+  if (query.text.includes('AS candidates')) return [{ allowed: true }];
+  if (
+    query.text.includes('third_party_grant_families') &&
+    query.text.includes('"selected_sso_connection"') &&
+    !/for update/i.test(query.text)
+  )
+    return [[ORG_ID, ['kilo-api:profile.read'], CONNECTION]];
+  if (query.text.includes('third_party_grant_families') && /for update/i.test(query.text))
+    return [
+      [
+        'acct-1',
+        ORG_ID,
+        ['kilo-api:profile.read'],
+        '2026-01-01T00:00:00.000Z',
+        ['pwd'],
+        null,
+        CONNECTION,
+        WORKOS_ORG,
+        WORKOS_ORG,
+        null,
+      ],
+    ];
+  return undefined;
+}
+
 describe('device code exchange store', () => {
+  it('refuses an org-bound first-party exchange under a disabled or rotated SSO connection', async () => {
+    const { db } = database(orgLockedRespond);
+    await expect(
+      exchangeDeviceCode(
+        db,
+        { ...input, firstParty },
+        memberAuthority,
+        undefined,
+        liveSso(['conn_rotated'])
+      )
+    ).resolves.toEqual({ outcome: 'invalid_grant', feedEntries: [] });
+  });
+
+  it('refuses an org-bound third-party exchange under a disabled or rotated SSO connection', async () => {
+    const { db } = database(orgLockedRespond);
+    await expect(
+      exchangeDeviceCode(db, input, memberAuthority, undefined, liveSso(['conn_rotated']))
+    ).resolves.toEqual({ outcome: 'invalid_grant', feedEntries: [] });
+  });
+
+  it('keeps org-bound device code exchanges retryable when connection authority is unavailable', async () => {
+    for (const exchange of [{ ...input, firstParty }, input] as DeviceExchangeInput[]) {
+      const { db } = database(orgLockedRespond);
+      await expect(
+        exchangeDeviceCode(db, exchange, memberAuthority, undefined, unavailableSso)
+      ).rejects.toMatchObject({ failure: 'retryable' });
+    }
+  });
+
+  it('keeps org-bound device code exchanges retryable when org authority is unavailable without a prefetched connection', async () => {
+    for (const exchange of [{ ...input, firstParty }, input] as DeviceExchangeInput[]) {
+      const { db, queries } = database(orgLockedRespond);
+      await expect(exchangeDeviceCode(db, exchange, { kind: 'unavailable' })).rejects.toMatchObject(
+        { failure: 'retryable' }
+      );
+      expect(queries.some(isDeviceUpdate)).toBe(false);
+    }
+  });
+
+  it('keeps an org-bound pending-interaction exchange retryable when org authority is unavailable', async () => {
+    const respond: (query: Query) => unknown[] | undefined = query => {
+      if (query.text.includes('third_party_grant_families') && /for update/i.test(query.text))
+        return [
+          [
+            'acct-1',
+            ORG_ID,
+            [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE],
+            '2026-01-01T00:00:00.000Z',
+            ['pwd'],
+            null,
+            CONNECTION,
+            WORKOS_ORG,
+            WORKOS_ORG,
+            null,
+          ],
+        ];
+      return orgLockedRespond(query);
+    };
+    const { db, queries } = database(respond);
+    await expect(exchangeDeviceCode(db, input, { kind: 'unavailable' })).rejects.toMatchObject({
+      failure: 'retryable',
+    });
+    expect(queries.some(isDeviceUpdate)).toBe(false);
+  });
+
+  it('requires the org-bound device code connection authority to be prefetched', async () => {
+    for (const exchange of [{ ...input, firstParty }, input] as DeviceExchangeInput[]) {
+      const { db } = database(orgLockedRespond);
+      await expect(exchangeDeviceCode(db, exchange, memberAuthority)).rejects.toBeInstanceOf(
+        DeviceAuthorityPrefetchMissing
+      );
+    }
+  });
+
+  describe('outer authorization retry', () => {
+    const orgs: OrgsDirectory = async () => ({
+      outcome: 'ok',
+      organizations: [{ id: ORG_ID, name: 'Org', role: 'member', ssoEnforcement: 'off' }],
+    });
+    const okSso = {
+      outcome: 'ok' as const,
+      appOrganizationId: ORG_ID,
+      orgName: 'Org',
+      workosOrganizationId: WORKOS_ORG,
+      workosConnectionIds: [CONNECTION],
+      workosConnectionId: CONNECTION,
+      verifiedDomains: [],
+      enforcement: 'off' as const,
+    };
+    const duplicateScopes = ['kilo-api:profile.read', 'kilo-api:profile.read'];
+    const exchanges: [string, DeviceExchangeInput][] = [
+      ['first-party', { ...input, firstParty, scopes: duplicateScopes }],
+      ['third-party', { ...input, scopes: duplicateScopes }],
+    ];
+
+    function outerStore(db: UtsDb) {
+      const counts = { drizzle: 0, transactions: 0 };
+      const store = {
+        drizzle: async (work: (database: UtsDb) => Promise<unknown>) => {
+          counts.drizzle++;
+          return await work(db);
+        },
+        transaction: async (work: (tx: UtsDb) => Promise<unknown>) => {
+          counts.transactions++;
+          return await work(db);
+        },
+      } as unknown as IdentityStore;
+      return { store, counts };
+    }
+
+    for (const [label, exchange] of exchanges) {
+      it(`resolves the ${label} connection outside the transaction and retries with it`, async () => {
+        const { db, queries } = database(orgLockedRespond);
+        const { store, counts } = outerStore(db);
+        const ssoCalls: unknown[] = [];
+        const sso: SsoAuthority = async request => {
+          ssoCalls.push(request);
+          return okSso;
+        };
+        const signIn = identityStoreSignIn(store, sso, { freshOrgs: orgs });
+
+        await expect(signIn.exchangeDeviceCode(exchange)).resolves.toEqual({
+          outcome: 'invalid_scope',
+          feedEntries: [],
+        });
+        expect(counts.transactions).toBe(2);
+        expect(ssoCalls).toEqual([{ kind: 'connection', workosConnectionId: CONNECTION }]);
+        expect(queries.some(isDeviceUpdate)).toBe(false);
+      });
+
+      it(`keeps the ${label} retry retryable without consuming the code when connection authority is unavailable`, async () => {
+        const { db, queries } = database(orgLockedRespond);
+        const { store, counts } = outerStore(db);
+        const sso: SsoAuthority = async () => ({ outcome: 'retry' });
+        const signIn = identityStoreSignIn(store, sso, { freshOrgs: orgs });
+
+        await expect(signIn.exchangeDeviceCode(exchange)).rejects.toMatchObject({
+          failure: 'retryable',
+        });
+        expect(counts.transactions).toBe(2);
+        expect(queries.some(isDeviceUpdate)).toBe(false);
+      });
+    }
+
+    it('accepts a required organization live connection without a verified domain', async () => {
+      const requiredOrgs: OrgsDirectory = async () => ({
+        outcome: 'ok',
+        organizations: [{ id: ORG_ID, name: 'Org', role: 'member', ssoEnforcement: 'required' }],
+      });
+      const connectionCalls: unknown[] = [];
+      const sso: SsoAuthority = async request => {
+        if (request.kind === 'connection') {
+          connectionCalls.push(request);
+          return { outcome: 'misconfigured', reason: 'connection_organization_mismatch' };
+        }
+        return okSso;
+      };
+      const { db, queries } = database(orgLockedRespond);
+      const { store, counts } = outerStore(db);
+      const signIn = identityStoreSignIn(store, sso, { freshOrgs: requiredOrgs });
+
+      await expect(
+        signIn.exchangeDeviceCode({ ...input, firstParty, scopes: duplicateScopes })
+      ).resolves.toEqual({ outcome: 'invalid_scope', feedEntries: [] });
+      expect(counts.transactions).toBe(2);
+      expect(connectionCalls).toEqual([]);
+      expect(queries.some(isDeviceUpdate)).toBe(false);
+    });
+  });
   it('answers an unknown device code with a single unlocked read', async () => {
     const { db, queries } = database();
     await expect(exchangeDeviceCode(db, input, null)).resolves.toEqual({

@@ -14,6 +14,8 @@ import type * as DiscordStreamStoreModule from '../../src/tickets/discord-stream
 import type { DISCORD_RUN_STREAM_PATHS } from '@kilocode/uts-contracts';
 
 const ORG_ID = '11111111-1111-4111-8111-111111111111';
+const WORKOS_ORG = 'org_workos_1';
+const CONNECTION = 'conn_original';
 const RUN_ID = '22222222-2222-4222-8222-222222222222';
 const REF = '33333333-3333-4333-8333-333333333333';
 const GRANT_ID = '44444444-4444-4444-8444-444444444444';
@@ -311,7 +313,7 @@ describe('discord stream request prefetch', () => {
     expect(mocks.queries).toEqual([
       {
         from: 'bot_runtime_delegations',
-        joins: ['inner:workflow_grants'],
+        joins: ['inner:workflow_grants', 'inner:work_sources'],
         conditionNames: expect.any(Array),
       },
     ]);
@@ -385,7 +387,8 @@ describe('discord stream request prefetch', () => {
       expect.any(Buffer),
       GRANT_ID,
       expect.anything(),
-      { runId: RUN_ID, payerId: 'acc-1', payerOrg: ORG_ID }
+      { runId: RUN_ID, payerId: 'acc-1', payerOrg: ORG_ID },
+      null
     );
   });
 
@@ -477,6 +480,173 @@ describe('discord stream request prefetch', () => {
     expect(d.sso).not.toHaveBeenCalled();
     expect(d.validateLink).not.toHaveBeenCalled();
     expect(mocks.redeemDiscordStreamTicket).not.toHaveBeenCalled();
+  });
+
+  it('fails retryably when WorkOS SSO connection authority is unavailable for every path', async () => {
+    for (const path of [
+      '/internal/discord-stream/register',
+      '/internal/discord-stream/issue',
+      '/internal/discord-stream/redeem',
+    ] as const) {
+      mocks.clients = 0;
+      mocks.transactions = 0;
+      mocks.queries = [];
+      mocks.rows =
+        path === '/internal/discord-stream/register'
+          ? [{ accountId: 'acc-1', orgId: ORG_ID, ssoConnectionId: CONNECTION }]
+          : [{ ...TARGET, ssoConnectionId: CONNECTION, ssoOrganizationId: WORKOS_ORG }];
+      const d = deps();
+      const workload = path === '/internal/discord-stream/issue' ? 'web' : 'cloud-agent-next';
+      d.verify.mockResolvedValue({ status: 'verified', workload });
+      d.sso.mockResolvedValue({ outcome: 'retry' });
+      const response = await handleDiscordStream(
+        request(path, validBody(path)),
+        path,
+        d.config,
+        d.connection,
+        d.ctx,
+        d.verify,
+        d.validateLink,
+        d.ports
+      );
+      expect(response.status).toBe(503);
+      expect(d.sso).toHaveBeenCalledWith({ kind: 'connection', workosConnectionId: CONNECTION });
+      expect(mocks.clients).toBe(1);
+      expect(mocks.transactions).toBe(0);
+      expect(d.validateLink).not.toHaveBeenCalled();
+      expect(mocks.registerDiscordStreamRun).not.toHaveBeenCalled();
+      expect(mocks.issueDiscordStreamTicket).not.toHaveBeenCalled();
+      expect(mocks.redeemDiscordStreamTicket).not.toHaveBeenCalled();
+    }
+  });
+
+  it('passes the resolved WorkOS SSO connection authority to every path', async () => {
+    for (const path of [
+      '/internal/discord-stream/register',
+      '/internal/discord-stream/issue',
+      '/internal/discord-stream/redeem',
+    ] as const) {
+      mocks.clients = 0;
+      mocks.transactions = 0;
+      mocks.queries = [];
+      mocks.registerDiscordStreamRun.mockReset().mockResolvedValue(REF);
+      mocks.issueDiscordStreamTicket.mockReset().mockResolvedValue(true);
+      mocks.redeemDiscordStreamTicket.mockReset().mockResolvedValue({
+        runId: RUN_ID,
+        kiloSessionId: 'session-1',
+        subject: 'acc-1',
+        organizationId: ORG_ID,
+      });
+      mocks.rows =
+        path === '/internal/discord-stream/register'
+          ? [{ accountId: 'acc-1', orgId: ORG_ID, ssoConnectionId: CONNECTION }]
+          : [{ ...TARGET, ssoConnectionId: CONNECTION, ssoOrganizationId: WORKOS_ORG }];
+      const d = deps();
+      const workload = path === '/internal/discord-stream/issue' ? 'web' : 'cloud-agent-next';
+      d.verify.mockResolvedValue({ status: 'verified', workload });
+      d.sso.mockResolvedValue({
+        outcome: 'ok',
+        appOrganizationId: ORG_ID,
+        orgName: 'Acme',
+        workosOrganizationId: WORKOS_ORG,
+        workosConnectionIds: [CONNECTION],
+        workosConnectionId: CONNECTION,
+        verifiedDomains: [],
+        enforcement: 'off',
+      });
+      const response = await handleDiscordStream(
+        request(path, validBody(path)),
+        path,
+        d.config,
+        d.connection,
+        d.ctx,
+        d.verify,
+        d.validateLink,
+        d.ports
+      );
+      expect(response.status).toBe(200);
+      expect(d.sso).toHaveBeenCalledWith({ kind: 'connection', workosConnectionId: CONNECTION });
+      const expectedSso = {
+        kind: 'ok',
+        appOrganizationId: ORG_ID,
+        orgName: 'Acme',
+        workosOrganizationId: WORKOS_ORG,
+        workosConnectionIds: [CONNECTION],
+        workosConnectionId: CONNECTION,
+        verifiedDomains: [],
+        enforcement: 'off',
+      };
+      if (path === '/internal/discord-stream/register')
+        expect(mocks.registerDiscordStreamRun).toHaveBeenCalledWith(
+          expect.anything(),
+          'development',
+          expect.anything(),
+          expect.anything(),
+          expectedSso
+        );
+      if (path === '/internal/discord-stream/issue')
+        expect(mocks.issueDiscordStreamTicket).toHaveBeenCalledWith(
+          expect.anything(),
+          'development',
+          REF,
+          expect.any(Buffer),
+          GRANT_ID,
+          expect.anything(),
+          { runId: RUN_ID, payerId: 'acc-1', payerOrg: ORG_ID },
+          expectedSso
+        );
+      if (path === '/internal/discord-stream/redeem')
+        expect(mocks.redeemDiscordStreamTicket).toHaveBeenCalledWith(
+          expect.anything(),
+          'development',
+          expect.any(Buffer),
+          RUN_ID,
+          GRANT_ID,
+          expect.anything(),
+          expectedSso
+        );
+    }
+  });
+
+  it('refuses a disabled or rotated SSO connection on issue and redeem before a transaction', async () => {
+    for (const path of [
+      '/internal/discord-stream/issue',
+      '/internal/discord-stream/redeem',
+    ] as const) {
+      mocks.clients = 0;
+      mocks.transactions = 0;
+      mocks.queries = [];
+      mocks.rows = [{ ...TARGET, ssoConnectionId: CONNECTION, ssoOrganizationId: WORKOS_ORG }];
+      const d = deps();
+      const workload = path === '/internal/discord-stream/issue' ? 'web' : 'cloud-agent-next';
+      d.verify.mockResolvedValue({ status: 'verified', workload });
+      d.sso.mockResolvedValue({
+        outcome: 'ok',
+        appOrganizationId: ORG_ID,
+        orgName: 'Acme',
+        workosOrganizationId: WORKOS_ORG,
+        workosConnectionIds: ['conn_rotated'],
+        workosConnectionId: 'conn_rotated',
+        verifiedDomains: [],
+        enforcement: 'off',
+      });
+      const response = await handleDiscordStream(
+        request(path, validBody(path)),
+        path,
+        d.config,
+        d.connection,
+        d.ctx,
+        d.verify,
+        d.validateLink,
+        d.ports
+      );
+      expect(response.status).toBe(403);
+      expect(d.sso).toHaveBeenCalledWith({ kind: 'connection', workosConnectionId: CONNECTION });
+      expect(mocks.transactions).toBe(0);
+      expect(d.validateLink).not.toHaveBeenCalled();
+      expect(mocks.issueDiscordStreamTicket).not.toHaveBeenCalled();
+      expect(mocks.redeemDiscordStreamTicket).not.toHaveBeenCalled();
+    }
   });
 
   it('refuses unavailable or unauthorized authority before validateLink or a transaction', async () => {

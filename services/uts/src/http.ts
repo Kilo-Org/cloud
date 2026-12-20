@@ -835,6 +835,7 @@ async function handleMintRequest(
   let deployed: ReturnType<typeof deployedStsCallers> | undefined;
   const deployedOf = () => (deployed ??= deployedStsCallers(config, ctx));
   if (pathname === UTS_PAT_LOOKUP_PATH) {
+    const patPorts = memoizedAuthorityPorts(env, ctx, config, options);
     return await handlePatLookup(request, {
       environment: config.environment,
       callers: deployedOf().patLookupCallers,
@@ -852,7 +853,8 @@ async function handleMintRequest(
               ? sandboxPatLookupLimiter
               : gatewayPatLookupLimiter,
             undefined,
-            targetKey
+            targetKey,
+            patPorts.sso
           )
       ),
       touch: patLastUsedTouch(env, ctx),

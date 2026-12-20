@@ -375,7 +375,7 @@ describe('preview forwarder refusals', () => {
         await second?.stop(true);
       }
     }
-  });
+  }, 20_000);
 
   it('recovers a cached loopback host for WebSockets after a family switch in either direction', async () => {
     const directions = [

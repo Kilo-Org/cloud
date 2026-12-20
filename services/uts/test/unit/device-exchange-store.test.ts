@@ -887,7 +887,7 @@ describe('device code exchange store', () => {
           status: 'approved',
           accountId: 'acct-1',
           jkt: Buffer.from(JKT),
-          scopes: ['gateway:models.read', 'kilo-chat:messages.read'],
+          scopes: ['kilo-api:permission-policy.read'],
           orgId: 'org-1',
           selectedSsoConnection: 'conn-1',
           selectedSsoOrganization: 'workos_org_1',

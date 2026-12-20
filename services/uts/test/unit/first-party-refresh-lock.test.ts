@@ -7,7 +7,12 @@ import { deviceSessions, dpopProofs, refreshGrants } from '../../src/db/schema';
 import { introspectRefresh, refreshFirstParty } from '../../src/grants/first-party-refresh';
 import { REFRESH_GRANT_LOCK_TIMEOUT_MS } from '../../src/grants/refresh-queries';
 import { identityStoreGrants, type FirstPartyRefreshInput } from '../../src/grants/store';
-import type { OrgAuthority, OrgAuthorityAnswer } from '../../src/sso-authority/ports';
+import type {
+  OrgAuthority,
+  OrgAuthorityAnswer,
+  OrgsDirectory,
+  SsoAuthority,
+} from '../../src/sso-authority/ports';
 
 /**
  * The emitted row locks and opportunistic-write guards of `refreshFirstParty`: a bounded shared
@@ -218,6 +223,43 @@ function input(
   };
 }
 
+function bindingDb(binding: {
+  accountId: string;
+  orgId: string | null;
+  scopes: readonly string[];
+  ssoConnectionId: string | null;
+}) {
+  const row = { ...binding, primaryEmail: null };
+  const builder = {
+    select() {
+      return builder;
+    },
+    from() {
+      return builder;
+    },
+    innerJoin() {
+      return builder;
+    },
+    where() {
+      return builder;
+    },
+    then<TResult1 = unknown[], TResult2 = never>(
+      onFulfilled?: ((value: unknown[]) => TResult1 | PromiseLike<TResult1>) | null,
+      onRejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
+    ) {
+      return Promise.resolve([row]).then(onFulfilled, onRejected);
+    },
+  };
+  return builder;
+}
+
+function bindingStore(binding: ReturnType<typeof bindingDb>, tx: UtsDb): IdentityStore {
+  return {
+    drizzle: async (work: (db: UtsDb) => PromiseLike<unknown>) => work(binding as unknown as UtsDb),
+    transaction: async (work: (tx: UtsDb) => PromiseLike<unknown>) => work(tx),
+  } as unknown as IdentityStore;
+}
+
 function orgAuthority(authorityVersion: number): OrgAuthorityAnswer {
   return {
     kind: 'member',
@@ -403,6 +445,109 @@ describe('first-party refresh row locks', () => {
     expect(options).toEqual([
       { lockTimeoutMillis: REFRESH_GRANT_LOCK_TIMEOUT_MS },
       { lockTimeoutMillis: REFRESH_GRANT_LOCK_TIMEOUT_MS },
+    ]);
+  });
+
+  it('reuses a checked organization SSO authority on refresh and introspection without a connection read', async () => {
+    const ssoInputs: Parameters<SsoAuthority>[0][] = [];
+    const orgs: OrgsDirectory = async () => ({
+      outcome: 'ok',
+      organizations: [{ id: 'org-1', name: 'Org One', role: 'member', ssoEnforcement: 'required' }],
+    });
+    const sso: SsoAuthority = async input => {
+      ssoInputs.push(input);
+      if (input.kind === 'organization')
+        return {
+          outcome: 'ok',
+          appOrganizationId: 'org-1',
+          orgName: 'Org One',
+          workosOrganizationId: 'workos_org_1',
+          workosConnectionIds: ['conn-1'],
+          workosConnectionId: 'conn-1',
+          verifiedDomains: [],
+          enforcement: 'required',
+        };
+      throw new Error(`unexpected sso lookup: ${input.kind}`);
+    };
+    const binding = bindingDb({
+      accountId: ACCOUNT_ID,
+      orgId: 'org-1',
+      scopes: [KILO_API_PROFILE_READ_SCOPE],
+      ssoConnectionId: 'conn-1',
+    });
+    const refreshDb = fakeDb({
+      orgId: 'org-1',
+      selectedSsoConnection: 'conn-1',
+      selectedSsoOrganization: 'workos_org_1',
+    });
+    const refresh = identityStoreGrants(bindingStore(binding, refreshDb.tx), { orgs, sso });
+    await expect(refresh.refreshFirstParty(input())).resolves.toMatchObject({ outcome: 'issued' });
+
+    const introspectDb = fakeDb({
+      orgId: 'org-1',
+      selectedSsoConnection: 'conn-1',
+      selectedSsoOrganization: 'workos_org_1',
+    });
+    const introspection = identityStoreGrants(bindingStore(binding, introspectDb.tx), {
+      orgs,
+      sso,
+    });
+    await expect(
+      introspection.introspect({
+        tokenHash: Buffer.alloc(32, 3),
+        clientId: KILO_CLI_CLIENT_ID,
+        proof: input().proof,
+      })
+    ).resolves.toMatchObject({ outcome: 'active' });
+    expect(ssoInputs).toEqual([
+      { kind: 'organization', appOrganizationId: 'org-1' },
+      { kind: 'organization', appOrganizationId: 'org-1' },
+    ]);
+  });
+
+  it('reads the stored connection authority when an optional organization prefetch does not carry one', async () => {
+    const ssoInputs: Parameters<SsoAuthority>[0][] = [];
+    const orgs: OrgsDirectory = async () => ({
+      outcome: 'ok',
+      organizations: [{ id: 'org-2', name: 'Org Two', role: 'member', ssoEnforcement: 'optional' }],
+    });
+    const sso: SsoAuthority = async input => {
+      ssoInputs.push(input);
+      return { outcome: 'not_found' };
+    };
+    const binding = bindingDb({
+      accountId: ACCOUNT_ID,
+      orgId: 'org-2',
+      scopes: [KILO_API_PROFILE_READ_SCOPE],
+      ssoConnectionId: 'conn-1',
+    });
+    const refreshDb = fakeDb({
+      orgId: 'org-2',
+      selectedSsoConnection: 'conn-1',
+      selectedSsoOrganization: 'workos_org_1',
+    });
+    const refresh = identityStoreGrants(bindingStore(binding, refreshDb.tx), { orgs, sso });
+    await expect(refresh.refreshFirstParty(input())).resolves.toEqual({ outcome: 'invalid_grant' });
+
+    const introspectDb = fakeDb({
+      orgId: 'org-2',
+      selectedSsoConnection: 'conn-1',
+      selectedSsoOrganization: 'workos_org_1',
+    });
+    const introspection = identityStoreGrants(bindingStore(binding, introspectDb.tx), {
+      orgs,
+      sso,
+    });
+    await expect(
+      introspection.introspect({
+        tokenHash: Buffer.alloc(32, 3),
+        clientId: KILO_CLI_CLIENT_ID,
+        proof: input().proof,
+      })
+    ).resolves.toEqual({ outcome: 'inactive' });
+    expect(ssoInputs).toEqual([
+      { kind: 'connection', workosConnectionId: 'conn-1' },
+      { kind: 'connection', workosConnectionId: 'conn-1' },
     ]);
   });
 

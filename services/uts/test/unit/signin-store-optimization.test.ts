@@ -1,8 +1,22 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IdentityStore } from '../../src/db/client';
+import type * as DeviceExchangeStoreModule from '../../src/signin/device/exchange-store';
 import { DeviceAuthorityPrefetchMissing } from '../../src/signin/device/exchange-store';
 import { identityStoreSignIn } from '../../src/signin/store';
 import type { OrgsDirectory, SsoAuthority } from '../../src/sso-authority/ports';
+
+const spies = vi.hoisted(() => ({
+  exchangeDeviceCode: vi.fn(),
+}));
+
+vi.mock('../../src/signin/device/exchange-store', async importOriginal => {
+  const actual = await importOriginal<typeof DeviceExchangeStoreModule>();
+  return { ...actual, exchangeDeviceCode: spies.exchangeDeviceCode };
+});
+
+beforeEach(() => {
+  spies.exchangeDeviceCode.mockReset();
+});
 
 const ACCOUNT = 'acct_1';
 const CONNECTION = 'conn_1';
@@ -13,7 +27,10 @@ type QueryKind = 'sessionTarget' | 'deviceTarget' | 'other';
 
 type FakeOptions = {
   query?: (kind: QueryKind) => unknown[] | Promise<unknown[]>;
-  transaction?: () => unknown | Promise<unknown>;
+  transaction?: (
+    work: (database: unknown) => Promise<unknown>,
+    database: unknown
+  ) => unknown | Promise<unknown>;
 };
 
 function fakeStore(options: FakeOptions = {}) {
@@ -69,7 +86,9 @@ function fakeStore(options: FakeOptions = {}) {
     },
     transaction: async (work: (database: unknown) => Promise<unknown>) => {
       counts.transactions++;
-      return options.transaction === undefined ? await work(db) : await options.transaction();
+      return options.transaction === undefined
+        ? await work(db)
+        : await options.transaction(work, db);
     },
   } as unknown as IdentityStore;
   return { store, counts };
@@ -113,12 +132,17 @@ describe('SignInStore query and transaction elimination', () => {
 
   it('resolves organization and connection SSO authority in parallel on retry without deviceFamilyBinding', async () => {
     let attempts = 0;
+    const dispatches: unknown[][] = [];
+    spies.exchangeDeviceCode.mockImplementation(async (...args: unknown[]) => {
+      dispatches.push(args);
+      return { outcome: 'issued' };
+    });
     const { store, counts } = fakeStore({
-      transaction: () => {
+      transaction: async work => {
         attempts++;
         if (attempts === 1)
           throw new DeviceAuthorityPrefetchMissing(ACCOUNT, ORG, false, CONNECTION);
-        return { outcome: 'issued' };
+        return await work({});
       },
     });
     const orgsDeferred = deferred<unknown>();
@@ -128,8 +152,10 @@ describe('SignInStore query and transaction elimination', () => {
       return (await orgsDeferred.promise) as Awaited<ReturnType<OrgsDirectory>>;
     };
     const connectionDeferred = deferred<unknown>();
+    const ssoInputs: Parameters<SsoAuthority>[0][] = [];
     let connectionCalls = 0;
     const sso: SsoAuthority = async input => {
+      ssoInputs.push(input);
       if (input.kind === 'connection') {
         connectionCalls++;
         return (await connectionDeferred.promise) as Awaited<ReturnType<SsoAuthority>>;
@@ -151,6 +177,23 @@ describe('SignInStore query and transaction elimination', () => {
     await expect(pending).resolves.toEqual({ outcome: 'issued' });
     expect(attempts).toBe(2);
     expect(counts.transactions).toBe(2);
+    expect(ssoInputs).toEqual([{ kind: 'connection', workosConnectionId: CONNECTION }]);
+    expect(dispatches).toHaveLength(1);
+    expect(dispatches[0]?.[2]).toEqual({
+      kind: 'member',
+      organization: { id: ORG, name: 'Org', role: 'member', ssoEnforcement: 'optional' },
+      sso: { kind: 'not_checked' },
+    });
+    expect(dispatches[0]?.[4]).toEqual({
+      kind: 'ok',
+      appOrganizationId: ORG,
+      orgName: 'Org',
+      workosOrganizationId: 'workos_org_1',
+      workosConnectionIds: [CONNECTION],
+      workosConnectionId: CONNECTION,
+      verifiedDomains: [],
+      enforcement: 'off',
+    });
   });
 
   it('resolves organization authority on retry without deviceFamilyBinding', async () => {

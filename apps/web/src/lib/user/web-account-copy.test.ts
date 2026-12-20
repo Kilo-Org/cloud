@@ -41,6 +41,26 @@ jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
   stsServiceToken: jest.fn(async () => 'fixture-workload-token'),
 }));
 
+jest.mock('@vercel/functions', () => {
+  const waitUntilPromises: Promise<unknown>[] = [];
+  return {
+    ...jest.requireActual<object>('@vercel/functions'),
+    waitUntil: (promise: Promise<unknown>) => {
+      waitUntilPromises.push(promise);
+    },
+    waitUntilPromises,
+  };
+});
+
+const waitUntilPromises = (
+  jest.requireMock('@vercel/functions') as { waitUntilPromises: Promise<unknown>[] }
+).waitUntilPromises;
+
+/** Lets every background delivery scheduled so far settle before the test reads its effects. */
+async function settleBackgroundDeliveries() {
+  while (waitUntilPromises.length > 0) await Promise.all(waitUntilPromises.splice(0));
+}
+
 beforeEach(() => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
@@ -59,6 +79,7 @@ async function insertTestUser() {
 }
 
 afterEach(async () => {
+  await settleBackgroundDeliveries();
   jest.restoreAllMocks();
   await clearUtsCopyFixtures([...fixtures]);
   fixtures.clear();
@@ -158,6 +179,7 @@ it.each([
         })
       );
     }
+    await settleBackgroundDeliveries();
     expect(calls).toEqual([
       {
         path: '/internal/subjects/revoke',
@@ -202,6 +224,7 @@ it('keeps the invalidation floor when a later positive mutation reopens the copy
       body: { actor: `user:${id}`, reason: 'sign_out' },
     })
   );
+  await settleBackgroundDeliveries();
   const [old] = await db
     .update(copyOutbox)
     .set({ status: 'completed' })
@@ -284,6 +307,7 @@ it('leaves bulk unblock behind an unsettled block and keeps the invalidation flo
     .mockResolvedValue(new Response(null, { status: 503 }));
   const reason = `fixture:${id}`;
   await expect(blockUser({ kiloUserId: id, reason })).resolves.toBe(true);
+  await settleBackgroundDeliveries();
   const [blocked] = await db
     .select({ day: sql<string>`DATE(${kilocode_users.blocked_at})::text` })
     .from(kilocode_users)
@@ -292,6 +316,7 @@ it('leaves bulk unblock behind an unsettled block and keeps the invalidation flo
   await expect(unblockBulkBlockedUsers(reason, blocked.day, null)).resolves.toMatchObject({
     unblockedUserIds: [id],
   });
+  await settleBackgroundDeliveries();
   expect(send).toHaveBeenCalledTimes(1);
   const unblocked = await db.transaction(tx => readUserAuthorityVersion(tx, id));
   expect(unblocked?.version).toBeGreaterThan(floor?.version ?? 0);
@@ -328,6 +353,7 @@ it('holds a claimed copy until its pending session end settles', async () => {
         body: { actor: `user:${id}`, reason: 'sign_out' },
       })
     );
+    await settleBackgroundDeliveries();
     // The already-held claim cannot publish a snapshot the delayed effect would invalidate.
     await expect(loadWebAccountMirrors([id])).resolves.toEqual([
       { outcome: 'unsupported_snapshot', reason: 'authority_effect_pending' },

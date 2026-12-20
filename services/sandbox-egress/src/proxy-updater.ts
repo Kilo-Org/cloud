@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { createHash, verify } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import {
   lstat,
@@ -17,67 +17,45 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { awsStackProxyVersionSchema } from '@kilocode/worker-utils/aws-stack-proxy';
+import {
+  MAX_PROXY_RELEASE_BYTES,
+  PROXY_RELEASE_KEY_ID_PATTERN,
+  PROXY_RELEASE_SHA256_PATTERN,
+  canonicalProxyReleasePayload,
+  isValidProxyReleaseUrl,
+  verifyProxyReleaseSignature,
+} from '../../cloud-agent-next/deploy/aws/ec2-image/proxy-release-contract.mjs';
 import { isEntrypoint } from './entrypoint.js';
 import { createInstanceRole, createProxyControlAws } from './proxy-aws.js';
+
+export { canonicalProxyReleasePayload, verifyProxyReleaseSignature };
 
 const execFileAsync = promisify(execFile);
 
 export const DEFAULT_STATE_DIR = '/var/lib/kilo-proxy';
 export const DEFAULT_KEYS_FILE = '/opt/kilo/proxy/release-keys.json';
 export const DEFAULT_READY_FILE = '/run/kilo-proxy/ready';
-const MAX_RELEASE_BYTES = 16 * 1024 * 1024;
-const SHA256_RE = /^[a-f0-9]{64}$/;
 
 export const proxyReleaseManifestSchema = z
   .object({
     format: z.literal(1),
     version: awsStackProxyVersionSchema,
     url: z.url(),
-    sha256: z.string().regex(SHA256_RE),
-    keyId: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/),
+    sha256: z.string().regex(PROXY_RELEASE_SHA256_PATTERN),
+    keyId: z.string().regex(PROXY_RELEASE_KEY_ID_PATTERN),
     signature: z.string().min(1).max(1024),
   })
   .strict()
-  .refine(
-    value => {
-      const parsed = new URL(value.url);
-      return parsed.protocol === 'https:' && !parsed.username && !parsed.password;
-    },
-    { message: 'Release URL must be an HTTPS URL without embedded credentials' }
-  );
+  .refine(value => isValidProxyReleaseUrl(value.url), {
+    message: 'Release URL must be an HTTPS URL without embedded credentials',
+  });
 export type ProxyReleaseManifest = z.infer<typeof proxyReleaseManifestSchema>;
 
 export const releaseKeySetSchema = z.record(
-  z.string().regex(/^[A-Za-z0-9._-]{1,64}$/),
+  z.string().regex(PROXY_RELEASE_KEY_ID_PATTERN),
   z.string().min(1)
 );
 export type ReleaseKeySet = z.infer<typeof releaseKeySetSchema>;
-
-/** Deterministic canonical bytes signed by Ed25519 for proxy release manifests. */
-export function canonicalProxyReleasePayload(
-  manifest: Omit<ProxyReleaseManifest, 'signature'>
-): Buffer {
-  return Buffer.from(
-    `kilo-proxy-release-v1\n${manifest.version}\n${manifest.url}\n${manifest.sha256}\n${manifest.keyId}\n`,
-    'utf8'
-  );
-}
-
-/** Verifies an Ed25519 manifest signature against the baked public key set. */
-export function verifyProxyReleaseSignature(
-  manifest: ProxyReleaseManifest,
-  keys: ReleaseKeySet
-): boolean {
-  const publicKey = keys[manifest.keyId];
-  if (!publicKey) return false;
-  try {
-    const signature = Buffer.from(manifest.signature, 'base64');
-    if (signature.byteLength === 0) return false;
-    return verify(null, canonicalProxyReleasePayload(manifest), publicKey, signature);
-  } catch {
-    return false;
-  }
-}
 
 export type ProxyUpdateResult =
   | { status: 'baked' }
@@ -227,7 +205,7 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
   }
 
   const bytes = await deps.downloadBytes(manifest.url);
-  if (bytes.byteLength === 0 || bytes.byteLength > MAX_RELEASE_BYTES) {
+  if (bytes.byteLength === 0 || bytes.byteLength > MAX_PROXY_RELEASE_BYTES) {
     throw new Error(`Proxy release size out of bounds (${bytes.byteLength} bytes)`);
   }
   const actualSha = createHash('sha256').update(bytes).digest('hex');
@@ -298,7 +276,7 @@ async function boundedDownload(url: string): Promise<Uint8Array> {
     const { done, value } = await reader.read();
     if (done) break;
     total += value.byteLength;
-    if (total > MAX_RELEASE_BYTES) {
+    if (total > MAX_PROXY_RELEASE_BYTES) {
       await reader.cancel();
       throw new Error('Proxy release exceeds maximum allowed size');
     }

@@ -6,6 +6,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import {
+  PROXY_RELEASE_KEY_ID_PATTERN,
+  PROXY_RELEASE_SHA256_PATTERN,
+} from './proxy-release-contract.mjs';
 
 const image = new URL('./', import.meta.url);
 const runtime = new URL('../runtime/', import.meta.url);
@@ -45,8 +49,6 @@ async function hash(path) {
   return digest.digest('hex');
 }
 
-const SHA256 = /^[a-f0-9]{64}$/;
-const KEY_ID = /^[A-Za-z0-9._-]{1,64}$/;
 const PUBLIC_KEY_PEM =
   /^-----BEGIN PUBLIC KEY-----\r?\n[A-Za-z0-9+/=\r\n]+\r?\n-----END PUBLIC KEY-----$/;
 
@@ -63,7 +65,11 @@ async function readReleaseKeys(path) {
   }
   const publicKeys = Object.entries(keys).map(([id, pem]) => {
     let key;
-    if (KEY_ID.test(id) && typeof pem === 'string' && PUBLIC_KEY_PEM.test(pem.trim())) {
+    if (
+      PROXY_RELEASE_KEY_ID_PATTERN.test(id) &&
+      typeof pem === 'string' &&
+      PUBLIC_KEY_PEM.test(pem.trim())
+    ) {
       try {
         key = createPublicKey(pem);
       } catch {
@@ -87,12 +93,13 @@ async function runtimeArchives(root, releases) {
   if (releases.length === 0) throw new Error('At least one runtime release is required');
   const archives = new Map();
   for (const release of releases) {
-    if (!SHA256.test(release)) throw new Error('Invalid runtime release');
+    if (!PROXY_RELEASE_SHA256_PATTERN.test(release)) throw new Error('Invalid runtime release');
     const bytes = await readFile(join(root, `runtime-artifacts/v1/releases/${release}.json`));
     if (createHash('sha256').update(bytes).digest('hex') !== release)
       throw new Error('Runtime release does not match its hash');
     for (const artifact of JSON.parse(bytes.toString('utf8')).artifacts) {
-      if (!SHA256.test(artifact.sha256)) throw new Error('Invalid runtime artifact');
+      if (!PROXY_RELEASE_SHA256_PATTERN.test(artifact.sha256))
+        throw new Error('Invalid runtime artifact');
       const file = join(root, `runtime-artifacts/v1/objects/${artifact.sha256}`);
       const payload = await readFile(file);
       if (

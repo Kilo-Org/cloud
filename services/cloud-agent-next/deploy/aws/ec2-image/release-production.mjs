@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { MAX_PROXY_RELEASE_BYTES } from './proxy-release-contract.mjs';
 import { digest, release, requireRelease } from './rollout.mjs';
 
 // Never propagate provider output, arguments or customer identifiers into Actions logs.
@@ -105,7 +106,7 @@ const io = {
     const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(15000) });
     requireRelease(
       response.ok &&
-        Number(response.headers.get('content-length')) <= 16 * 1024 * 1024 &&
+        Number(response.headers.get('content-length')) <= MAX_PROXY_RELEASE_BYTES &&
         digest(Buffer.from(await response.arrayBuffer())) === sha,
       'artifact mismatch'
     );

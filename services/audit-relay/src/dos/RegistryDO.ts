@@ -321,14 +321,6 @@ export class RegistryDO extends DurableObject<Env> {
   }
 
   /**
-   * Authoritative retained-custody totals over every `sts:*:bundle:*` stream, for the
-   * hourly sweep log the STS delete gate verifies: parked manual-resend records, rows
-   * whose Axiom copy is still owed, and unresolved sequence holes — each stream freshly
-   * hole-checked first. Streams are enumerated from the archive's own prefixes plus this
-   * registry's legacy `head:` inventory (custody-only actors an archive listing can miss).
-   * Any enumeration or per-stream failure throws, so the caller logs no counts at all.
-   */
-  /**
    * Records that Axiom has ingested `stream`'s batch `[fromSeq, toSeq]` (called only
    * after its HTTP 200). The contiguous watermark advances only across gap-free ranges;
    * out-of-order acks wait in `ahead`. A receipt that would overflow the `ahead` cap
@@ -826,10 +818,12 @@ export class RegistryDO extends DurableObject<Env> {
   /**
    * The atomic baseline seed: runs in one synchronous storage turn, after every remote
    * call for the stream has finished, so the row it merges is the freshest — a receipt
-   * that landed mid-sweep is folded in, never overwritten. The 720 h warm-up starts
+   * that landed mid-sweep is folded in, never overwritten. The 744 h warm-up starts
    * only when seeding actually skips an unproved range: when the already-folded acks
    * reach the archived head, the baseline is the legacy floor and the stream is clean
-   * immediately. Already-seeded rows are returned untouched.
+   * immediately. Already-seeded rows are repaired and persisted when they are trapped
+   * below the override floor or carry foldable ahead ranges; otherwise they are returned
+   * untouched.
    */
   #seedBaseline(stream: string, holes: { highSeq: number; legacyFloor: number }): AxiomAckState {
     return this.ctx.storage.transactionSync(() => {
@@ -927,6 +921,15 @@ export class RegistryDO extends DurableObject<Env> {
     });
   }
 
+  /**
+   * Authoritative retained-custody totals over every `sts:*:bundle:*` stream, for the
+   * hourly sweep log the STS delete gate verifies: parked manual-resend records, rows
+   * whose Axiom copy is still owed, and unresolved sequence holes — each stream freshly
+   * hole-checked first. Streams are enumerated from the archive's own prefixes plus this
+   * registry's legacy `head:` inventory and durable `custody_stream:` and `axiom_acked:`
+   * inventories (custody-only actors an archive listing can miss). Any enumeration or
+   * per-stream failure throws, so the caller logs no counts at all.
+   */
   async stsBundleCustody(): Promise<{
     hotCopyParked: number;
     deadLetterAxiomOwed: number;

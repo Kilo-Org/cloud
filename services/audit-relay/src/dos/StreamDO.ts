@@ -87,10 +87,11 @@ type LegacyCursor = { pending: string | null; hot: string | null; next: LegacyLa
 type LegacyDrained = { stream: string; at: number };
 
 /**
- * The one-way drain of the state the previous relay build left in this object. New queue and DLQ
- * deliveries no longer come here: they write directly to R2 and Axiom and ack only after both.
- * What remains is three kinds of legacy custody, each finished on its own original terms and then
- * deleted from this object's storage (never from R2):
+ * The one-way drain of the state the previous relay build left in this object. New queue and
+ * direct DLQ deliveries no longer come here: they write directly to R2 and Axiom and ack only
+ * after both. New DLQ deliveries reach this object only through the final-attempt
+ * `holdDeadLetterBackup` admission path. What remains is three kinds of legacy custody, each
+ * finished on its own original terms and then deleted from this object's storage (never from R2):
  *
  * - `pending:` rows, batches held whole because they arrived out of order. Each is validated
  *   (envelope, stream and range identity, canonical content hash) and delivered to both sinks
@@ -101,8 +102,8 @@ type LegacyDrained = { stream: string; at: number };
  *   rewritten or deleted. `hot_copy_parked:` rows are a manual-resend record of the previous
  *   build: they are left exactly as stored and never resent here.
  * - dead-letter backup rows, drained to their existing immutable keys by
- *   `stream/dead-letter-backup`. New rows are admitted only through `holdDeadLetterBackup`,
- *   the queue's final-DLQ-attempt handoff when no sink yet has custody.
+ *   `stream/dead-letter-backup`. New rows are admitted only through the final-attempt
+ *   `holdDeadLetterBackup` handoff when no sink yet has custody.
  *
  * Failures are logged and retried from the alarm; nothing here pages, orders, or stores a new
  * batch. The class keeps its name so every existing actor, including streams no registry lists,

@@ -1,7 +1,8 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { STS_DENIED_PROBE_APL_EXCLUSION } from '@kilocode/sts-contracts';
 import { describe, expect, it, vi } from 'vitest';
+import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import { resolveWorkloadSecrets, type FolderCopy } from '../../src/bundle/resolve';
 import { IdentityVerifier, issuerForPolicyIdentity } from '../../src/identity/verify';
@@ -21,6 +22,12 @@ import {
   policyFileProblems,
 } from '../../src/policy/schema';
 import { checkProductionWriteTarget } from '../../src/secret-crud/gates';
+import {
+  findVercelIdentifiers,
+  vercelIdentityProblems,
+  type VercelIdentityValidationInput,
+  type VercelPolicyIdentity,
+} from '../../src/policy/vercel-identity';
 import {
   policyFileNames,
   repoRoot,
@@ -474,6 +481,122 @@ describe('policy files', () => {
       'NEXT_PUBLIC_ALIAS_KEY',
       'NEXT_PUBLIC_ALIAS_VALUE',
     ]);
+  });
+});
+
+describe('vercel target registry cross-validation', () => {
+  function vercelIdentitySources(): VercelIdentityValidationInput {
+    const targetsDocument = parseYaml(
+      readFileSync(join(repoRoot, 'config/env/targets.yaml'), 'utf8')
+    ) as { targets?: Record<string, Record<string, unknown>> };
+    const targets = Object.entries(targetsDocument.targets ?? {})
+      .filter(([, target]) => target.kind === 'vercel')
+      .map(([id, target]) => ({
+        id,
+        projectName: typeof target.projectName === 'string' ? target.projectName : '',
+        projectId: typeof target.projectId === 'string' ? target.projectId : '',
+        teamId: typeof target.teamId === 'string' ? target.teamId : '',
+      }));
+
+    const policies: VercelPolicyIdentity[] = shippedPolicyDocuments().flatMap(
+      ({ file, document }) => {
+        const parsed = PolicySchema.safeParse(document);
+        if (!parsed.success) throw new Error(`${file}: ${z.prettifyError(parsed.error)}`);
+        const identity = parsed.data.identity;
+        return identity.kind === 'vercel-oidc'
+          ? [
+              {
+                file,
+                teamId: identity.teamId,
+                projectId: identity.projectId,
+                projectName: identity.projectName,
+              },
+            ]
+          : [];
+      }
+    );
+
+    const githubDocument = parseYaml(
+      readFileSync(join(repoRoot, 'config/env/github.yaml'), 'utf8')
+    ) as { vars?: Record<string, { production?: unknown } | undefined> };
+    const githubEnvProduction = Object.fromEntries(
+      Object.entries(githubDocument.vars ?? {}).map(([name, entry]) => [
+        name,
+        typeof entry?.production === 'string' ? entry.production : undefined,
+      ])
+    );
+
+    const actionDocument = parseYaml(
+      readFileSync(join(repoRoot, '.github/actions/vercel-oidc-token/action.yml'), 'utf8')
+    ) as { inputs?: Record<string, { default?: unknown } | undefined> };
+    const actionDefaultInput = actionDocument.inputs?.['team-id']?.default;
+    const actionDefaultTeamId =
+      typeof actionDefaultInput === 'string' ? actionDefaultInput : undefined;
+
+    const workflowDir = join(repoRoot, '.github/workflows');
+    const workflowIdentifiers = readdirSync(workflowDir)
+      .filter(file => /\.ya?ml$/.test(file))
+      .sort()
+      .flatMap(file => {
+        const source = readFileSync(join(workflowDir, file), 'utf8');
+        return findVercelIdentifiers(source).map(identifier => ({ file, identifier }));
+      });
+
+    return {
+      targets,
+      policies,
+      githubEnvProduction,
+      actionDefaultTeamId,
+      workflowIdentifiers,
+    };
+  }
+
+  it('keeps every Vercel team and project identifier consistent with config/env/targets.yaml', () => {
+    expect(vercelIdentityProblems(vercelIdentitySources())).toEqual([]);
+  });
+
+  it('reports registry, policy, env, action and workflow drift', () => {
+    const base = vercelIdentitySources();
+    const gateway = base.targets.find(target => target.projectName === 'kilocode-ai-gateway');
+    if (gateway === undefined) throw new Error('missing kilocode-ai-gateway target');
+
+    const driftedTargets = base.targets.map(target =>
+      target.projectName === gateway.projectName
+        ? { ...target, projectId: 'prj_DriftedGatewayProjectId000000' }
+        : target
+    );
+    const targetDrift = vercelIdentityProblems({ ...base, targets: driftedTargets });
+    expect(targetDrift).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('ai-gateway.yaml'),
+        expect.stringContaining('VERCEL_PROJECT_ID_AI_GATEWAY'),
+      ])
+    );
+
+    const duplicateRegistry = vercelIdentityProblems({
+      ...base,
+      targets: [
+        ...base.targets,
+        {
+          id: 'vercel:duplicate-gateway',
+          projectName: 'duplicate-gateway',
+          projectId: gateway.projectId,
+          teamId: gateway.teamId,
+        },
+      ],
+    });
+    expect(duplicateRegistry).toEqual(
+      expect.arrayContaining([expect.stringContaining('duplicates projectId')])
+    );
+
+    const workflowDrift = vercelIdentityProblems({
+      ...base,
+      workflowIdentifiers: [
+        ...base.workflowIdentifiers,
+        { file: 'drift.yml', identifier: 'prj_Unregistered000000000' },
+      ],
+    });
+    expect(workflowDrift).toEqual(expect.arrayContaining([expect.stringContaining('drift.yml')]));
   });
 });
 

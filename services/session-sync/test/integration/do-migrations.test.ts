@@ -103,6 +103,13 @@ describe('SessionSyncDO migration', () => {
 });
 
 describe('SessionRelayDO migration', () => {
+  it('orders journal timestamps so existing relay objects still apply later migrations', () => {
+    const timestamps = relayMigrations.journal.entries.map(entry => entry.when);
+    for (let index = 1; index < timestamps.length; index += 1)
+      expect(timestamps[index]).toBeGreaterThan(timestamps[index - 1]);
+    expect(timestamps.at(-1)).toBeLessThanOrEqual(Date.now());
+  });
+
   it('adds active mailbox and receipt indexes over existing relay commands', async () => {
     const principal = personal(`migrate-relay-${crypto.randomUUID()}`);
     const stub = getRelayStub(testEnv, principal.tenant, newSessionID());
@@ -140,7 +147,13 @@ describe('SessionRelayDO migration', () => {
         )
         .map(index => index.name);
       expect(indexes).toEqual(
-        expect.arrayContaining(['relay_commands_active_idx', 'relay_commands_finished_idx'])
+        expect.arrayContaining([
+          'relay_commands_active_idx',
+          'relay_commands_finished_idx',
+          'relay_commands_receipt_idx',
+          'relay_commands_live_only_idx',
+          'relay_commands_mailbox_idx',
+        ])
       );
 
       const rows = db.all<{
@@ -166,7 +179,7 @@ describe('SessionRelayDO migration', () => {
       expect(activeExpiry).not.toMatch(/TEMP B-TREE/i);
 
       const activeTotals = plan(
-        'SELECT count(*), sum(bytes) FROM relay_commands WHERE payload IS NOT NULL'
+        'SELECT count(*), sum(bytes) FROM relay_commands WHERE payload IS NOT NULL AND expires_at >= 0'
       );
       expect(activeTotals).toContain('relay_commands_active_idx');
 
@@ -179,13 +192,25 @@ describe('SessionRelayDO migration', () => {
       const receiptRoom = plan(
         'SELECT ordinal FROM relay_commands WHERE payload IS NULL ORDER BY finished_at ASC LIMIT 1'
       );
-      expect(receiptRoom).toContain('relay_commands_finished_idx');
+      expect(receiptRoom).toContain('relay_commands_receipt_idx');
       expect(receiptRoom).not.toMatch(/TEMP B-TREE/i);
 
       const receiptPrune = plan(
         'DELETE FROM relay_commands WHERE payload IS NULL AND finished_at <= 150'
       );
-      expect(receiptPrune).toContain('relay_commands_finished_idx');
+      expect(receiptPrune).toContain('relay_commands_receipt_idx');
+
+      const liveOnly = plan(
+        'SELECT ordinal FROM relay_commands WHERE live_only = 1 AND payload IS NOT NULL LIMIT 1'
+      );
+      expect(liveOnly).toContain('relay_commands_live_only_idx');
+      expect(liveOnly).not.toMatch(/TEMP B-TREE/i);
+
+      const mailbox = plan(
+        'SELECT * FROM relay_commands WHERE payload IS NOT NULL ORDER BY ordinal ASC'
+      );
+      expect(mailbox).toContain('relay_commands_mailbox_idx');
+      expect(mailbox).not.toMatch(/TEMP B-TREE/i);
       return true;
     });
     expect(result).toBe(true);

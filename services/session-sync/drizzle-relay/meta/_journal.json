@@ -15,6 +15,13 @@
       "when": 1797747622673,
       "tag": "0001_relay_command_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1797775963000,
+      "tag": "0002_relay_command_partial_indexes",
+      "breakpoints": true
     }
   ]
 }

@@ -300,23 +300,24 @@ function getAttributedIndices(
  * - Reordering resilient: If user moves AI code, each event finds its lines
  * - Accurate coverage: Answers "Is this line backed by any AI history?"
  */
-export async function createFlexibleAIAttributionTracker(params: AIAttributionTrackerParams) {
-  let attributionEvents: AttributionEvent[] | null = null;
+export function createFlexibleAIAttributionTracker(params: AIAttributionTrackerParams) {
   // Use a Set to track which line numbers we've already processed (for deduplication)
   const processedLines = new Set<number>();
   // Collect hashes in order as we encounter them
   const fileHashes: string[] = [];
+  let attributionFetchFailed = false;
 
-  // Fetch AI attribution events for this file
-  try {
-    attributionEvents = await getFileAttributionEvents(params);
-  } catch (error) {
+  // Start the fetch immediately so it overlaps with chunk streaming, and catch here (not in
+  // getStats) so a failure while streaming never becomes an unhandled rejection.
+  const attributionEventsPromise = getFileAttributionEvents(params).catch(error => {
     // Log but don't fail - AI attribution tracking is optional
+    attributionFetchFailed = true;
     console.warn('Failed to fetch AI attribution events, skipping AI line counting', {
       error: error instanceof Error ? error.message : String(error),
       ...params,
     });
-  }
+    return null;
+  });
 
   return {
     /**
@@ -327,7 +328,7 @@ export async function createFlexibleAIAttributionTracker(params: AIAttributionTr
      * We use a Set to track processed lines and push hashes to a dense array in order.
      */
     processChunk(chunk: { codeChunk: string; startLine: number }) {
-      if (!attributionEvents) return;
+      if (attributionFetchFailed) return;
 
       const chunkLines = chunk.codeChunk.split('\n');
 
@@ -355,8 +356,16 @@ export async function createFlexibleAIAttributionTracker(params: AIAttributionTr
      * 3. "Paint" those indices onto the bitmap
      * 4. The bitmap size is the total AI lines (guaranteed ≤ file size)
      */
-    getStats() {
-      if (!attributionEvents || attributionEvents.length === 0) {
+    async getStats() {
+      const attributionEvents = await attributionEventsPromise;
+      if (!attributionEvents) {
+        return {
+          totalLines: null,
+          totalAiLines: null,
+          retentionScore: null,
+        };
+      }
+      if (attributionEvents.length === 0) {
         return {
           totalLines: fileHashes.length || null,
           totalAiLines: null,

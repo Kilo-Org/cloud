@@ -1,6 +1,8 @@
+import crypto from 'crypto';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   AIAttributionServiceError,
+  createFlexibleAIAttributionTracker,
   deleteAIAttribution,
   getAIAttributionDebugData,
   getFileAttributionEvents,
@@ -202,6 +204,92 @@ describe('sts', () => {
         reason: 'mint_failed',
       }
     );
+  });
+});
+
+describe('createFlexibleAIAttributionTracker', () => {
+  const hash = (line: string) => crypto.createHash('sha1').update(line.trim()).digest('hex');
+  const eventsResponse = (events: { id: number; lineHashes: string[] }[]) =>
+    new Response(
+      JSON.stringify({
+        success: true,
+        data: { events: events.map(e => ({ ...e, taskId: null })) },
+      })
+    );
+
+  it('processes chunks while the attribution fetch is still pending', async () => {
+    setRuntime({ AI_ATTRIBUTION_ADMIN_SECRET: SECRET });
+    const consoleWarn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    let resolveFetch!: (response: Response) => void;
+    const fetchStarted = new Promise<void>(resolve => {
+      fetchSpy.mockImplementation(() => {
+        resolve();
+        return new Promise<Response>(r => {
+          resolveFetch = r;
+        });
+      });
+    });
+
+    const tracker = createFlexibleAIAttributionTracker(fixture);
+
+    await fetchStarted;
+    tracker.processChunk({ codeChunk: 'line one\nline two', startLine: 1 });
+    // Overlapping line 2 is deduplicated; line 3 is new.
+    tracker.processChunk({ codeChunk: 'line two\nline three', startLine: 2 });
+    expect(consoleWarn).not.toHaveBeenCalled();
+
+    resolveFetch(eventsResponse([{ id: 1, lineHashes: [hash('line one'), hash('line three')] }]));
+
+    await expect(tracker.getStats()).resolves.toEqual({
+      totalLines: 3,
+      totalAiLines: 2,
+      retentionScore: 2 / 3,
+    });
+  });
+
+  it('reports total lines with no AI lines when there are no attribution events', async () => {
+    setRuntime({ AI_ATTRIBUTION_ADMIN_SECRET: SECRET });
+    fetchSpy.mockResolvedValue(eventsResponse([]));
+
+    const tracker = createFlexibleAIAttributionTracker(fixture);
+    tracker.processChunk({ codeChunk: 'line one\nline two', startLine: 1 });
+
+    await expect(tracker.getStats()).resolves.toEqual({
+      totalLines: 2,
+      totalAiLines: null,
+      retentionScore: null,
+    });
+  });
+
+  it('reports null stats for an empty file', async () => {
+    setRuntime({ AI_ATTRIBUTION_ADMIN_SECRET: SECRET });
+    fetchSpy.mockResolvedValue(eventsResponse([{ id: 1, lineHashes: [hash('line one')] }]));
+
+    const tracker = createFlexibleAIAttributionTracker(fixture);
+
+    await expect(tracker.getStats()).resolves.toEqual({
+      totalLines: null,
+      totalAiLines: null,
+      retentionScore: null,
+    });
+  });
+
+  it('catches a fetch failure immediately and returns null stats without unhandled rejection', async () => {
+    setRuntime({ AI_ATTRIBUTION_ADMIN_SECRET: SECRET });
+    const consoleWarn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    fetchSpy.mockRejectedValue(new Error('worker down'));
+
+    const tracker = createFlexibleAIAttributionTracker(fixture);
+    // Let the rejection settle before any getStats() call.
+    await new Promise(resolve => setImmediate(resolve));
+    expect(consoleWarn).toHaveBeenCalledTimes(1);
+    tracker.processChunk({ codeChunk: 'line one', startLine: 1 });
+
+    await expect(tracker.getStats()).resolves.toEqual({
+      totalLines: null,
+      totalAiLines: null,
+      retentionScore: null,
+    });
   });
 });
 

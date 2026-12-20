@@ -250,6 +250,32 @@ describe('cloudEnvironmentsRouter', () => {
     });
   });
 
+  test('rejects a create with more secrets than the variable cap and too many required hosts', async () => {
+    const owner = await insertTestUser();
+    const caller = await createCallerForUser(owner.id);
+    const secrets = Object.fromEntries(
+      Array.from({ length: 51 }, (_, index) => [`SECRET_${index}`, 'value'])
+    );
+    await expect(
+      caller.cloudEnvironments.create({
+        name: 'over-secret-cap',
+        repository: { platform: 'github', fullName: GITHUB_REPO },
+        secrets,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    const { id } = await caller.cloudEnvironments.create({
+      name: 'host-cap',
+      repository: { platform: 'github', fullName: GITHUB_REPO },
+    });
+    await expect(
+      caller.cloudEnvironments.update({
+        environmentId: id,
+        requiredHosts: Array.from({ length: 51 }, (_, index) => `h${index}.example.com`),
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
   test('rejects an allowlist domain without allowlist mode and invalid hostnames', async () => {
     const owner = await insertTestUser();
     const caller = await createCallerForUser(owner.id);

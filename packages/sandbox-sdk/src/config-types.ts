@@ -19,6 +19,8 @@ const ENVIRONMENT_LIMITS = {
 };
 const ENVIRONMENT_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const NETWORK_SECRET_LIMITS = { MAX_SECRETS: 20, MAX_HOSTS: 10 };
+// Mirrors ENVIRONMENT_SETUP_LIMITS.MAX_REQUIRED_HOSTS in the shared contracts.
+const MAX_REQUIRED_HOSTS = 50;
 const MAX_PROFILE_COMMANDS = 20;
 const MAX_PROFILE_COMMAND_LENGTH = 500;
 const MAX_PROFILE_VARS = ENVIRONMENT_LIMITS.MAX_VARS;
@@ -85,7 +87,9 @@ const environmentPlainVarsSchema = z
 
 const environmentSecretsSchema = z
   .record(environmentKeySchema, z.string().max(ENVIRONMENT_LIMITS.MAX_SECRET_VALUE_LENGTH))
-  .refine(vars => Object.keys(vars).length <= ENVIRONMENT_LIMITS.MAX_VARS);
+  .refine(vars => Object.keys(vars).length <= ENVIRONMENT_LIMITS.MAX_VARS, {
+    message: `Maximum ${ENVIRONMENT_LIMITS.MAX_VARS} variables and secrets allowed`,
+  });
 
 const environmentCommandsSchema = z
   .array(setupScriptSchema.min(1))
@@ -106,7 +110,7 @@ const environmentSecretChangesSchema = z
 
 const environmentSandboxAllocationSchema = z.enum(SELECTABLE_SANDBOX_ALLOCATIONS).nullable();
 
-const environmentRequiredHostsSchema = z.array(egressDomainSchema).max(ENVIRONMENT_LIMITS.MAX_VARS);
+const environmentRequiredHostsSchema = z.array(egressDomainSchema).max(MAX_REQUIRED_HOSTS);
 
 /** One repository selected by a caller. GitLab names a project path, not a clone URL. */
 const environmentRepositorySelectionSchema = z.discriminatedUnion('platform', [
@@ -332,6 +336,63 @@ const profileMcpServerResponseSchema = z.object({
   updatedAt: z.string(),
 });
 
+// Mirrors AgentConfigSchema in @kilocode/db/schema-types without adding a runtime dependency.
+const permissionActionSchema = z.enum(['allow', 'ask', 'deny']);
+const permissionActionOrNullSchema = z.union([permissionActionSchema, z.null()]);
+const permissionRuleSchema = z.union([
+  permissionActionOrNullSchema,
+  z.record(z.string(), permissionActionOrNullSchema),
+]);
+const permissionConfigSchema = z.union([
+  permissionActionSchema,
+  z
+    .object({
+      read: permissionRuleSchema.optional(),
+      edit: permissionRuleSchema.optional(),
+      glob: permissionRuleSchema.optional(),
+      grep: permissionRuleSchema.optional(),
+      list: permissionRuleSchema.optional(),
+      bash: permissionRuleSchema.optional(),
+      task: permissionRuleSchema.optional(),
+      external_directory: permissionRuleSchema.optional(),
+      todowrite: permissionActionOrNullSchema.optional(),
+      question: permissionActionOrNullSchema.optional(),
+      webfetch: permissionActionOrNullSchema.optional(),
+      websearch: permissionActionOrNullSchema.optional(),
+      codesearch: permissionActionOrNullSchema.optional(),
+      doom_loop: permissionActionOrNullSchema.optional(),
+      lsp: permissionRuleSchema.optional(),
+      skill: permissionRuleSchema.optional(),
+      agent_manager: permissionRuleSchema.optional(),
+    })
+    .catchall(permissionRuleSchema),
+]);
+const agentVisibilitySchema = z.enum(['subagent', 'primary', 'all']);
+const agentColorSchema = z.union([
+  z.string().regex(/^#[0-9a-fA-F]{6}$/),
+  z.enum(['primary', 'secondary', 'accent', 'success', 'warning', 'error', 'info']),
+]);
+const agentConfigSchema = z
+  .object({
+    prompt: z.string().max(50_000).optional(),
+    description: z.string().max(2000).optional(),
+    mode: agentVisibilitySchema.optional(),
+    model: z.string().max(200).nullable().optional(),
+    variant: z.string().max(50).optional(),
+    temperature: z.number().optional(),
+    top_p: z.number().optional(),
+    steps: z.number().int().positive().optional(),
+    hidden: z.boolean().optional(),
+    disable: z.boolean().optional(),
+    color: agentColorSchema.optional(),
+    permission: permissionConfigSchema.optional(),
+    options: z.record(z.string(), z.unknown()).optional(),
+  })
+  .refine(c => !c.variant || (typeof c.model === 'string' && c.model.length > 0), {
+    message: 'variant requires a model — variants are model-specific',
+    path: ['variant'],
+  });
+
 const profileResponseSchema = z.object({
   id: z.uuid(),
   name: z.string(),
@@ -362,7 +423,7 @@ const profileResponseSchema = z.object({
       id: z.uuid(),
       slug: z.string(),
       name: z.string(),
-      config: z.record(z.string(), z.unknown()),
+      config: agentConfigSchema,
       createdAt: z.string(),
       updatedAt: z.string(),
     })

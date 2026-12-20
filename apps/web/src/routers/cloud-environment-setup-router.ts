@@ -14,8 +14,8 @@ import {
   isSandboxAllocationAvailable,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import {
-  ENVIRONMENT_KEY_PATTERN,
   ENVIRONMENT_LIMITS,
+  environmentKeySchema,
   createSetupRunWithDraft,
   getEnvironment,
   getSetupRun,
@@ -62,7 +62,7 @@ import { cloudEnvironmentSetupAgentRouter } from './cloud-environment-setup-agen
 
 const ownerInput = z.object({ organizationId: z.uuid().optional() });
 const runInput = ownerInput.extend({ runId: z.uuid() });
-const keySchema = z.string().max(ENVIRONMENT_LIMITS.MAX_KEY_LENGTH).regex(ENVIRONMENT_KEY_PATTERN);
+const keySchema = environmentKeySchema;
 export const cloudEnvironmentSetupRouter = createTRPCRouter({
   isEnabled: baseProcedure.input(ownerInput).query(async ({ ctx, input }) => {
     try {
@@ -88,7 +88,7 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
         targetEnvironmentId: z.uuid().optional(),
         egressMode: egressModeSchema.optional(),
         secrets: z
-          .record(keySchema, z.string().min(1).max(8192))
+          .record(keySchema, z.string().min(1).max(ENVIRONMENT_LIMITS.MAX_SECRET_VALUE_LENGTH))
           .refine(secrets => Object.keys(secrets).length <= ENVIRONMENT_LIMITS.MAX_VARS, {
             message: `At most ${ENVIRONMENT_LIMITS.MAX_VARS} secrets are allowed`,
           })

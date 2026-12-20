@@ -26,6 +26,9 @@ jest.mock('@/lib/organizations/guardrails/catalog', () => ({
   findMcpCatalogMatch: (...args: unknown[]) => mockFindMatch(...args),
 }));
 
+// The connection tests seed thousands of events and run EXPLAIN ANALYZE.
+jest.setTimeout(30_000);
+
 const registryItem: McpCatalogItem = {
   source: 'mcp_registry',
   sourceId: 'io.example/server',
@@ -111,6 +114,12 @@ describe('organization guardrails router', () => {
     await db
       .delete(organization_guardrails)
       .where(eq(organization_guardrails.organization_id, organizationId));
+  });
+
+  afterEach(() => {
+    // A test that times out while a pool.query spy is installed must not leak
+    // the spy into later tests, where it would wrap its own original query.
+    jest.restoreAllMocks();
   });
 
   describe('access', () => {
@@ -1058,6 +1067,7 @@ describe('organization guardrails router', () => {
       }
       await db.insert(organization_mcp_connect_events).values(values);
 
+      const caller = await createCallerForUser(owner.id);
       type CapturedQuery = { text: string; params: unknown[] };
       const originalQuery = pool.query.bind(pool);
       const captured: CapturedQuery[] = [];
@@ -1077,10 +1087,12 @@ describe('organization guardrails router', () => {
         return (originalQuery as unknown as (...a: unknown[]) => unknown)(...args);
       }) as unknown as typeof pool.query);
 
-      const caller = await createCallerForUser(owner.id);
-      const firstPage = await caller.organizations.mcpGuardrails
-        .listConnections({ organizationId })
-        .finally(() => querySpy.mockRestore());
+      let firstPage: Awaited<ReturnType<typeof caller.organizations.mcpGuardrails.listConnections>>;
+      try {
+        firstPage = await caller.organizations.mcpGuardrails.listConnections({ organizationId });
+      } finally {
+        querySpy.mockRestore();
+      }
 
       expect(firstPage.nextCursor).toBe(50);
       expect(firstPage.connections).toHaveLength(50);
@@ -1291,6 +1303,7 @@ describe('organization guardrails router', () => {
         node['Relation Name'] === relation ||
         (node.Plans ?? []).some(child => hasRelation(child, relation));
 
+      const caller = await createCallerForUser(owner.id);
       const originalQuery = pool.query.bind(pool);
       const captured: CapturedQuery[] = [];
       const querySpy = jest.spyOn(pool, 'query').mockImplementation(((...args: unknown[]) => {
@@ -1309,14 +1322,16 @@ describe('organization guardrails router', () => {
         return (originalQuery as unknown as (...a: unknown[]) => unknown)(...args);
       }) as unknown as typeof pool.query);
 
-      const caller = await createCallerForUser(owner.id);
-      const result = await caller.organizations.mcpGuardrails
-        .connectionUsers({
+      let result: Awaited<ReturnType<typeof caller.organizations.mcpGuardrails.connectionUsers>>;
+      try {
+        result = await caller.organizations.mcpGuardrails.connectionUsers({
           organizationId,
           identityKey: 'remote:https://mcp.example.com/mcp',
           decision: 'denied',
-        })
-        .finally(() => querySpy.mockRestore());
+        });
+      } finally {
+        querySpy.mockRestore();
+      }
 
       expect(result.users).toHaveLength(200);
       expect(result.users[0]).toEqual({

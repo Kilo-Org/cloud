@@ -46,6 +46,11 @@ jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
   rethrowAsPaymentRequired: jest.fn(),
 }));
 
+// The suite loads the router and test helpers in beforeAll and seeds users and
+// profiles against Postgres, which can exceed the default 5s hook budget under
+// full-suite parallelism.
+jest.setTimeout(30_000);
+
 async function insertProfile(owner: ProfileOwner, name: string): Promise<string> {
   const [row] = await db
     .insert(agent_environment_profiles)

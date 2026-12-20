@@ -244,7 +244,7 @@ export async function fetchBitbucketUser(accessToken: string): Promise<Bitbucket
 export async function fetchBitbucketWorkspaces(accessToken: string): Promise<BitbucketWorkspace[]> {
   const workspaces: BitbucketWorkspace[] = [];
   const visitedUrls = new Set<string>();
-  let nextUrl: string | undefined = BITBUCKET_WORKSPACES_URL;
+  let nextUrl: string | undefined = `${BITBUCKET_WORKSPACES_URL}?pagelen=100`;
 
   while (nextUrl) {
     if (visitedUrls.size >= MAX_BITBUCKET_WORKSPACE_PAGES) {

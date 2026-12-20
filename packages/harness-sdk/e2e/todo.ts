@@ -22,7 +22,7 @@
  * `pnpm test:e2e:tool-matrix` is the run that scores what models choose.
  */
 import { Effect, Layer } from 'effect';
-import type { ApiKind } from '../src/core/catalog.js';
+import { apiKinds, type ApiKind } from '../src/core/catalog.js';
 import { said } from '../src/core/model.js';
 import { openSession } from '../src/core/run.js';
 import { ToolRegistry } from '../src/core/tool.js';
@@ -115,7 +115,7 @@ for (const model of models) {
   console.log(`\nmodel ${model}`);
   console.log('\nshape             writes  steps  states  answered');
 
-  for (const kind of ['messages', 'responses', 'chat_completions'] as const) {
+  for (const kind of apiKinds) {
     await runShape(model, kind);
   }
 }

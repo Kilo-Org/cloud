@@ -96,8 +96,15 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
   let prepared: { directory: string; roots: readonly string[] } | null = null;
   let preparing: Promise<ControlPlaneSandboxResultFrame> | null = null;
 
-  function ensure(directoryValue: string): { exec: SandboxExec; files: SandboxFiles } {
+  async function ensure(
+    directoryValue: string
+  ): Promise<{ exec: SandboxExec; files: SandboxFiles }> {
     if (directory !== directoryValue || exec === null || files === null) {
+      const previousExec = exec;
+      const previousTerminals = terminals;
+      files?.abortAll();
+      if (previousExec !== null) await previousExec.abortAll();
+      if (previousTerminals !== null) await previousTerminals.abortAll();
       directory = directoryValue;
       exec = new SandboxExec({
         workspaceRoot: directoryValue,
@@ -187,7 +194,7 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
         });
       throw error;
     }
-    ensure(spec.directory);
+    await ensure(spec.directory);
     prepared = {
       directory: spec.directory,
       roots: spec.roots?.map(root => root.directory) ?? (spec.git ? [spec.directory] : []),

@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@jest/globals';
+import { describe, expect, it, jest } from '@jest/globals';
 import { randomUUID } from 'crypto';
 import { db, pool } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -619,6 +619,117 @@ describe('listSecurityFindings', () => {
       expect(emptyPage.totalCount).toBe(1);
     }
   );
+
+  it('executes a single query for populated and empty pages with JSONB outcome filters', async () => {
+    const user = await insertTestUser();
+    const repoFullName = `test-org/single-query-${randomUUID()}`;
+    const created = await upsertSecurityFinding({
+      ...makeFinding({ source_id: 'single-query-1' }),
+      owner: { userId: user.id },
+      repoFullName,
+    });
+    await db
+      .update(security_findings)
+      .set({ analysis_status: 'completed', analysis: completedAnalysis('dismiss') })
+      .where(eq(security_findings.id, created.findingId));
+
+    const querySpy = jest.spyOn(pool, 'query');
+    try {
+      const populated = await listSecurityFindings({
+        owner: { userId: user.id },
+        repoFullName,
+        outcomeFilter: 'safe_to_dismiss',
+      });
+
+      expect(querySpy).toHaveBeenCalledTimes(1);
+      expect(populated.findings.map(finding => finding.id)).toEqual([created.findingId]);
+      expect(populated.totalCount).toBe(1);
+
+      querySpy.mockClear();
+
+      const outOfRange = await listSecurityFindings({
+        owner: { userId: user.id },
+        repoFullName,
+        outcomeFilter: 'safe_to_dismiss',
+        limit: 1,
+        offset: 5,
+      });
+
+      expect(querySpy).toHaveBeenCalledTimes(1);
+      expect(outOfRange.findings).toEqual([]);
+      expect(outOfRange.totalCount).toBe(1);
+    } finally {
+      querySpy.mockRestore();
+    }
+  });
+
+  it('preserves totalCount, sorting, and null raw_data across edge cases', async () => {
+    const user = await insertTestUser();
+    const repoFullName = `test-org/list-edge-cases-${randomUUID()}`;
+    const low = await upsertSecurityFinding({
+      ...makeFinding({ source_id: 'edge-low', severity: 'low' }),
+      owner: { userId: user.id },
+      repoFullName,
+    });
+    const critical = await upsertSecurityFinding({
+      ...makeFinding({ source_id: 'edge-critical', severity: 'critical' }),
+      owner: { userId: user.id },
+      repoFullName,
+    });
+
+    await db
+      .update(security_findings)
+      .set({ sla_due_at: '2026-01-01T00:00:00.000Z' })
+      .where(eq(security_findings.id, low.findingId));
+    await db
+      .update(security_findings)
+      .set({ sla_due_at: '2026-02-01T00:00:00.000Z', raw_data: null })
+      .where(eq(security_findings.id, critical.findingId));
+
+    const severityDesc = await listSecurityFindings({
+      owner: { userId: user.id },
+      repoFullName,
+      sortBy: 'severity_desc',
+    });
+    expect(severityDesc.findings.map(finding => finding.id)).toEqual([
+      critical.findingId,
+      low.findingId,
+    ]);
+    expect(severityDesc.findings[0]?.raw_data).toBeNull();
+    expect(severityDesc.totalCount).toBe(2);
+
+    const severityAsc = await listSecurityFindings({
+      owner: { userId: user.id },
+      repoFullName,
+      sortBy: 'severity_asc',
+    });
+    expect(severityAsc.findings.map(finding => finding.id)).toEqual([
+      low.findingId,
+      critical.findingId,
+    ]);
+
+    const slaAsc = await listSecurityFindings({
+      owner: { userId: user.id },
+      repoFullName,
+      sortBy: 'sla_due_at_asc',
+    });
+    expect(slaAsc.findings.map(finding => finding.id)).toEqual([low.findingId, critical.findingId]);
+
+    const zeroLimit = await listSecurityFindings({
+      owner: { userId: user.id },
+      repoFullName,
+      limit: 0,
+    });
+    expect(zeroLimit.findings).toEqual([]);
+    expect(zeroLimit.totalCount).toBe(2);
+
+    const noMatches = await listSecurityFindings({
+      owner: { userId: user.id },
+      repoFullName: `test-org/missing-${randomUUID()}`,
+    });
+    expect(noMatches.findings).toEqual([]);
+    expect(noMatches.totalCount).toBe(0);
+  });
 });
 
 describe('supersedeDuplicateFindings', () => {

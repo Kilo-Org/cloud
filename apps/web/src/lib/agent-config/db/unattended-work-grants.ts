@@ -118,12 +118,20 @@ export function unusedPreEnrolledWorkGrants(
 }
 
 export async function recordWorkGrantRetirements(
-  retirements: readonly WorkGrantRetirement[]
+  retirements: readonly WorkGrantRetirement[],
+  { backoff = false }: { backoff?: boolean } = {}
 ): Promise<void> {
   if (!retirements.length) return;
   await db
     .insert(work_grant_root_retirements)
-    .values([...retirements])
+    .values(
+      backoff
+        ? retirements.map(retirement => ({
+            ...retirement,
+            due_at: sql`now() + interval '1 hour'`,
+          }))
+        : [...retirements]
+    )
     .onConflictDoNothing();
 }
 
@@ -144,13 +152,13 @@ async function publishUnusedWorkGrantRetirements(
     });
   }
   try {
-    const failed = await publishWorkGrantRetirementsDetailed(retirements);
+    const failed = await publishWorkGrantRetirementsDetailed(retirements, recorded);
     if (failed.length) {
       if (!recorded) {
         // The outbox insert failed and the revoke failed too: retry recording the failed
         // retirements so the drain can retry them instead of losing the live grant.
         try {
-          await recordWorkGrantRetirements(failed);
+          await recordWorkGrantRetirements(failed, { backoff: true });
           recorded = true;
         } catch (error) {
           console.warn('Could not record failed unused work-grant retirements', error);
@@ -471,9 +479,12 @@ export async function drainPendingWorkGrantRevocations() {
 }
 
 async function publishWorkGrantRetirementsDetailed(
-  pending: readonly WorkGrantRetirement[]
+  pending: readonly WorkGrantRetirement[],
+  outboxRecorded = true
 ): Promise<WorkGrantRetirement[]> {
-  const settled = await Promise.allSettled(pending.map(grant => revokePendingWorkGrants([grant])));
+  const settled = await Promise.allSettled(
+    pending.map(grant => revokePendingWorkGrants([grant], { outboxRecorded }))
+  );
   const failed = pending.filter((_, i) => settled[i].status === 'rejected');
   if (failed.length) {
     await db
@@ -497,7 +508,8 @@ export async function publishWorkGrantRetirements(
 }
 
 export async function revokePendingWorkGrants(
-  pending: readonly WorkGrantRetirement[]
+  pending: readonly WorkGrantRetirement[],
+  { outboxRecorded = true }: { outboxRecorded?: boolean } = {}
 ): Promise<void> {
   if (pending.length === 0) return;
 
@@ -529,10 +541,12 @@ export async function revokePendingWorkGrants(
       }
       if (response.status === 404) {
         // An acknowledged terminal authority version means the issuer already cascaded this author's grant.
-        await db.delete(work_grant_root_retirements).where(
-          and(
-            exactRetirement,
-            sql`EXISTS (
+        const cascaded = await db
+          .delete(work_grant_root_retirements)
+          .where(
+            and(
+              exactRetirement,
+              sql`EXISTS (
           SELECT FROM ${uts_web_authority_versions} v
           WHERE v.stream = 'user' AND v.subject = ${work_grant_root_retirements.authorizer_id}
             AND v.deleted AND NOT EXISTS (
@@ -540,14 +554,17 @@ export async function revokePendingWorkGrants(
               WHERE q.stream = v.stream AND q.subject = v.subject AND q.source_version = v.source_version
             )
         )`
+            )
           )
-        );
+          .returning({ id: work_grant_root_retirements.grant_id });
+        if (cascaded.length) continue;
         const [stillPending] = await db
           .select({ id: work_grant_root_retirements.grant_id })
           .from(work_grant_root_retirements)
           .where(exactRetirement)
           .limit(1);
-        if (!stillPending) continue;
+        // Without an outbox row, a 404 cannot be trusted to mean the grant was already revoked.
+        if (!stillPending && outboxRecorded) continue;
       }
       throw unavailable();
     }

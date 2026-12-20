@@ -7,6 +7,7 @@ import { agent_configs, kilocode_users, work_grant_root_retirements } from '@kil
 import type { ReviewWorkGrantConsent } from '@/lib/code-reviews/work-grant-consent';
 import { and, eq } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
+import { UTS_WORK_GRANT_REVOKE_PATH } from '@kilocode/uts-contracts';
 import {
   addPreEnrolledWorkGrants,
   retireUnusedWorkGrants,
@@ -15,6 +16,22 @@ import {
 } from './unattended-work-grants';
 
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
+  browserSessionSetup: () => ({
+    environment: 'development',
+    issuer: 'https://example.test',
+  }),
+  existingBrowserSessionSetup: () => ({
+    environment: 'development',
+    issuer: 'https://example.test',
+  }),
+  decodeBrowserSessionCookie: () => null,
+}));
+jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
+  stsCallerToken: () => Promise.resolve('fixture-service-token'),
+  stsServiceToken: () => Promise.resolve('fixture-service-token'),
+  stsServiceTokenFrom: () => Promise.resolve('fixture-service-token'),
+}));
 
 import {
   resetCodeReviewConfigForOwner,
@@ -25,6 +42,20 @@ import {
   runWithConcurrentAgentConfigWrite,
   waitForAgentConfigLockWaiters,
 } from './agent-config-lock-waiter';
+
+const WORK_GRANT_REVOKE_URL = `https://example.test${UTS_WORK_GRANT_REVOKE_PATH}`;
+const ONE_HOUR_MS = 60 * 60 * 1000;
+
+function expectWorkGrantRevokeRequest(
+  fetchSpy: jest.SpyInstance,
+  grantId: string,
+  target: WorkGrantTarget
+) {
+  const [[url, init]] = fetchSpy.mock.calls;
+  expect(url).toBe(WORK_GRANT_REVOKE_URL);
+  expect(init?.method).toBe('POST');
+  expect(init?.body).toBe(JSON.stringify({ grant_id: grantId, target }));
+}
 
 async function seedConfig(userId: string, platform: string, config: Record<string, unknown>) {
   await db.insert(agent_configs).values({
@@ -60,8 +91,9 @@ it('keeps existing pre-enrolled grants and skips re-enrolling them', async () =>
 
 it('reports a failed retirement outbox insert instead of swallowing it', async () => {
   const target = null as unknown as WorkGrantTarget;
+  const grantId = randomUUID();
   const preEnrolled: PreEnrolledWorkGrants = new Map([
-    [target, { id: randomUUID(), authorizer: 'authorizer' }],
+    [target, { id: grantId, authorizer: 'authorizer' }],
   ]);
   const capture = jest.mocked(captureException);
   capture.mockClear();
@@ -70,6 +102,9 @@ it('reports a failed retirement outbox insert instead of swallowing it', async (
     .mockResolvedValue(new Response(null, { status: 204 }));
   try {
     await retireUnusedWorkGrants(preEnrolled, new Set());
+    expectWorkGrantRevokeRequest(fetchSpy, grantId, target);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenCalledTimes(1);
     expect(capture).toHaveBeenCalledWith(
       expect.any(Error),
       expect.objectContaining({
@@ -95,6 +130,9 @@ it('reports failed retirement revokes for unused pre-enrolled grants', async () 
     .mockResolvedValue(new Response(null, { status: 500 }));
   try {
     await retireUnusedWorkGrants(preEnrolled, new Set());
+    expectWorkGrantRevokeRequest(fetchSpy, grantId, target);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenCalledTimes(1);
     expect(capture).toHaveBeenCalledWith(
       expect.any(Error),
       expect.objectContaining({
@@ -128,11 +166,63 @@ it('records failed unused retirements when the initial outbox insert fails', asy
   try {
     await retireUnusedWorkGrants(preEnrolled, new Set());
     expect(insert).toHaveBeenCalledTimes(2);
-    expect(
-      await db.query.work_grant_root_retirements.findFirst({
-        where: eq(work_grant_root_retirements.grant_id, grantId),
+    expectWorkGrantRevokeRequest(fetchSpy, grantId, target);
+    const recorded = await db.query.work_grant_root_retirements.findFirst({
+      where: eq(work_grant_root_retirements.grant_id, grantId),
+    });
+    expect(recorded).toMatchObject({ grant_id: grantId, target });
+    if (!recorded) throw new Error('Expected a recorded retirement');
+    expect(Date.parse(recorded.due_at) - Date.now()).toBeGreaterThan(ONE_HOUR_MS - 10 * 60 * 1000);
+    expect(Date.parse(recorded.due_at) - Date.now()).toBeLessThan(ONE_HOUR_MS + 10 * 60 * 1000);
+    expect(capture).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        tags: { operation: 'unattended-work-grants', step: 'record-unused-retirement' },
+        extra: { targets: [target] },
       })
-    ).toMatchObject({ grant_id: grantId, target });
+    );
+    expect(capture).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        tags: { operation: 'unattended-work-grants', step: 'publish-unused-retirement' },
+        extra: expect.objectContaining({ failed: 1, recorded: true, targets: [target] }),
+      })
+    );
+  } finally {
+    insert.mockRestore();
+    fetchSpy.mockRestore();
+    await db
+      .delete(work_grant_root_retirements)
+      .where(eq(work_grant_root_retirements.grant_id, grantId));
+  }
+});
+
+it('re-records a failed outbox insert with backoff when the revoke returns 404', async () => {
+  const target = `review-installation:${randomUUID()}` as WorkGrantTarget;
+  const grantId = randomUUID();
+  const preEnrolled: PreEnrolledWorkGrants = new Map([
+    [target, { id: grantId, authorizer: 'authorizer' }],
+  ]);
+  const capture = jest.mocked(captureException);
+  capture.mockClear();
+  const insert = jest.spyOn(db, 'insert');
+  insert.mockImplementationOnce(() => {
+    throw new Error('outbox insert failed');
+  });
+  const fetchSpy = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(new Response(null, { status: 404 }));
+  try {
+    await retireUnusedWorkGrants(preEnrolled, new Set());
+    expectWorkGrantRevokeRequest(fetchSpy, grantId, target);
+    expect(insert).toHaveBeenCalledTimes(2);
+    const recorded = await db.query.work_grant_root_retirements.findFirst({
+      where: eq(work_grant_root_retirements.grant_id, grantId),
+    });
+    expect(recorded).toMatchObject({ grant_id: grantId, target });
+    if (!recorded) throw new Error('Expected a recorded retirement');
+    expect(Date.parse(recorded.due_at) - Date.now()).toBeGreaterThan(ONE_HOUR_MS - 10 * 60 * 1000);
+    expect(Date.parse(recorded.due_at) - Date.now()).toBeLessThan(ONE_HOUR_MS + 10 * 60 * 1000);
     expect(capture).toHaveBeenCalledWith(
       expect.any(Error),
       expect.objectContaining({

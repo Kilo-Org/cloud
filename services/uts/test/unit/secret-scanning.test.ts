@@ -7,6 +7,7 @@ import type * as DbClientModule from '../../src/db/client';
 import { IdentityStoreError } from '../../src/db/client';
 import type * as RevocationStoreModule from '../../src/revocation/store';
 import type { FeedEntry } from '../../src/revocation/entries';
+import { orgBotKeys, personalAccessTokens } from '../../src/db/schema';
 import {
   FAILURE_BACKOFF_MS,
   GITHUB_SECRET_SCANNING_KEYS_URL,
@@ -38,14 +39,25 @@ type StoreTestCredential = {
   status: 'active' | 'revoked';
 };
 
+type StoreTestSavepoint = {
+  name: string;
+  credentials: Map<string, StoreTestCredential>;
+  revocations: Map<string, FeedEntry>;
+  auditInputs: number;
+};
+
 const storeTest = vi.hoisted(() => ({
   credentials: new Map<string, StoreTestCredential>(),
   accounts: new Set<string>(),
   revocations: new Map<string, FeedEntry>(),
   statements: [] as { text: string; params: unknown[] }[],
   auditInputs: [] as unknown[],
-  failures: [] as { pattern: string; failure: 'retryable' | 'permanent' }[],
+  failures: [] as { pattern: string; failure: 'retryable' | 'permanent' | 'unexpected' }[],
+  savepoints: [] as StoreTestSavepoint[],
+  refusedKeys: new Set<string>(),
+  reverseUpdateRows: false,
   transactionCalls: 0,
+  sessionScopes: 0,
 }));
 
 vi.mock('../../src/db/client', async importOriginal => {
@@ -54,13 +66,18 @@ vi.mock('../../src/db/client', async importOriginal => {
     ...actual,
     createIdentityStoreSession: () => ({
       async scope<Result>(work: () => Promise<Result>): Promise<Result> {
+        storeTest.sessionScopes++;
         return await work();
       },
       async access<Result>(work: (store: unknown) => Promise<Result>): Promise<Result> {
         storeTest.transactionCalls++;
         return await work({
           transaction: async <Inner>(run: (tx: unknown) => Promise<Inner>) =>
-            await run({ execute: executeStoreStatement }),
+            await run({
+              execute: executeStoreStatement,
+              update: fakeUpdate,
+              select: fakeSelect,
+            }),
         });
       },
       async track<Result>(work: Promise<Result>): Promise<Result> {
@@ -118,25 +135,131 @@ function queryHashes(params: readonly unknown[]): string[] {
   );
 }
 
+function cloneCredentialMap(
+  source: ReadonlyMap<string, StoreTestCredential>
+): Map<string, StoreTestCredential> {
+  return new Map([...source].map(([key, value]) => [key, { ...value }]));
+}
+
+function cloneRevocationMap(source: ReadonlyMap<string, FeedEntry>): Map<string, FeedEntry> {
+  return new Map([...source].map(([key, value]) => [key, { ...value }]));
+}
+
+function credentialKindForTable(table: unknown): Leak['kind'] {
+  if (table === personalAccessTokens) return 'pat';
+  if (table === orgBotKeys) return 'bot_key';
+  throw new Error('unexpected table in store test fake');
+}
+
+function executeDrizzleUpdate(
+  table: unknown,
+  values: Record<string, unknown>,
+  condition: unknown
+): Promise<unknown[]> {
+  const kind = credentialKindForTable(table);
+  const hash = queryHashes(compiledStoreStatement(condition).params)[0];
+  if (hash === undefined || values.status !== 'revoked') return Promise.resolve([]);
+  const credential = storeTest.credentials.get(`${kind}:${hash}`);
+  if (credential === undefined) return Promise.resolve([]);
+  if (kind === 'pat' ? credential.status !== 'active' : credential.status === 'revoked') {
+    return Promise.resolve([]);
+  }
+  credential.status = 'revoked';
+  return Promise.resolve([
+    { id: credential.id, accountId: credential.accountId, orgId: credential.orgId },
+  ]);
+}
+
+function executeDrizzleSelect(table: unknown, condition: unknown): Promise<unknown[]> {
+  const kind = credentialKindForTable(table);
+  const hash = queryHashes(compiledStoreStatement(condition).params)[0];
+  if (hash === undefined) return Promise.resolve([]);
+  const credential = storeTest.credentials.get(`${kind}:${hash}`);
+  return Promise.resolve(credential === undefined ? [] : [{ id: credential.id }]);
+}
+
+function fakeUpdate(table: unknown) {
+  let values: Record<string, unknown> = {};
+  let condition: unknown;
+  const builder = {
+    set(next: Record<string, unknown>) {
+      values = next;
+      return builder;
+    },
+    where(next: unknown) {
+      condition = next;
+      return builder;
+    },
+    returning(_selection: unknown) {
+      return executeDrizzleUpdate(table, values, condition);
+    },
+  };
+  return builder;
+}
+
+function fakeSelect(_selection: unknown) {
+  return {
+    from(table: unknown) {
+      return {
+        where(condition: unknown) {
+          return executeDrizzleSelect(table, condition);
+        },
+      };
+    },
+  };
+}
+
 async function executeStoreStatement(query: unknown): Promise<{ rows: unknown[] }> {
   const { text, params } = compiledStoreStatement(query);
   storeTest.statements.push({ text, params });
   for (const failure of storeTest.failures) {
-    if (text.includes(failure.pattern)) {
-      throw new IdentityStoreError(failure.failure, {
-        sqlState: failure.failure === 'permanent' ? '23514' : '40001',
-        constraint: failure.failure === 'permanent' ? 'test_constraint' : undefined,
-        table: undefined,
-        systemCode: undefined,
-      });
-    }
+    if (!text.includes(failure.pattern)) continue;
+    if (failure.failure === 'unexpected') throw new Error('unexpected store failure');
+    throw new IdentityStoreError(failure.failure, {
+      sqlState: failure.failure === 'permanent' ? '23514' : '40001',
+      constraint: failure.failure === 'permanent' ? 'test_constraint' : undefined,
+      table: undefined,
+      systemCode: undefined,
+    });
   }
-  if (
-    text.startsWith('SAVEPOINT') ||
-    text.startsWith('RELEASE SAVEPOINT') ||
-    text.startsWith('ROLLBACK TO SAVEPOINT') ||
-    text.startsWith('SET CONSTRAINTS')
-  ) {
+  if (text.startsWith('SAVEPOINT ')) {
+    storeTest.savepoints.push({
+      name: text.slice('SAVEPOINT '.length).trim(),
+      credentials: cloneCredentialMap(storeTest.credentials),
+      revocations: cloneRevocationMap(storeTest.revocations),
+      auditInputs: storeTest.auditInputs.length,
+    });
+    return { rows: [] };
+  }
+  if (text.startsWith('RELEASE SAVEPOINT ')) {
+    const name = text.slice('RELEASE SAVEPOINT '.length).trim();
+    const index = storeTest.savepoints.findLastIndex(savepoint => savepoint.name === name);
+    if (index !== -1) storeTest.savepoints.length = index;
+    return { rows: [] };
+  }
+  if (text.startsWith('ROLLBACK TO SAVEPOINT ')) {
+    const name = text.slice('ROLLBACK TO SAVEPOINT '.length).trim();
+    const index = storeTest.savepoints.findLastIndex(savepoint => savepoint.name === name);
+    const savepoint = index === -1 ? undefined : storeTest.savepoints[index];
+    if (savepoint !== undefined) {
+      storeTest.credentials = cloneCredentialMap(savepoint.credentials);
+      storeTest.revocations = cloneRevocationMap(savepoint.revocations);
+      storeTest.auditInputs.length = savepoint.auditInputs;
+      storeTest.savepoints.length = index + 1;
+    }
+    return { rows: [] };
+  }
+  if (text.startsWith('SET CONSTRAINTS')) {
+    for (const [key, credential] of storeTest.credentials) {
+      if (storeTest.refusedKeys.has(key) && credential.status === 'revoked') {
+        throw new IdentityStoreError('permanent', {
+          sqlState: '23514',
+          constraint: 'test_constraint',
+          table: undefined,
+          systemCode: undefined,
+        });
+      }
+    }
     return { rows: [] };
   }
   if (text.startsWith('update') && text.includes('personal_access_tokens')) {
@@ -153,7 +276,7 @@ async function executeStoreStatement(query: unknown): Promise<{ rows: unknown[] 
         });
       }
     }
-    return { rows };
+    return { rows: storeTest.reverseUpdateRows ? [...rows].reverse() : rows };
   }
   if (text.startsWith('update') && text.includes('org_bot_keys')) {
     const rows: unknown[] = [];
@@ -169,13 +292,13 @@ async function executeStoreStatement(query: unknown): Promise<{ rows: unknown[] 
         });
       }
     }
-    return { rows };
+    return { rows: storeTest.reverseUpdateRows ? [...rows].reverse() : rows };
   }
   if (text.startsWith('insert into') && text.includes('revocations')) {
     const rows: unknown[] = [];
     for (let index = 0; index + 1 < params.length; index += 2) {
       const kind = params[index] as Leak['kind'];
-      const id = String(params[index + 1]);
+      const id = params[index + 1] as string;
       const key = `${kind}:${id}`;
       const existing = storeTest.revocations.get(key);
       if (existing !== undefined) continue;
@@ -200,8 +323,8 @@ async function executeStoreStatement(query: unknown): Promise<{ rows: unknown[] 
   if (text.startsWith('insert into') && text.includes('notices')) {
     const rows: unknown[] = [];
     for (let index = 0; index + 2 < params.length; index += 3) {
-      const accountId = String(params[index]);
-      const eventId = String(params[index + 1]);
+      const accountId = params[index] as string;
+      const eventId = params[index + 1] as string;
       if (storeTest.accounts.has(accountId)) {
         rows.push({ id: crypto.randomUUID(), audit_event_id: eventId });
       }
@@ -234,7 +357,11 @@ function resetStoreTest(): void {
   storeTest.statements.length = 0;
   storeTest.auditInputs.length = 0;
   storeTest.failures.length = 0;
+  storeTest.savepoints.length = 0;
+  storeTest.refusedKeys.clear();
+  storeTest.reverseUpdateRows = false;
   storeTest.transactionCalls = 0;
+  storeTest.sessionScopes = 0;
 }
 
 function testHash(index: number): string {
@@ -927,7 +1054,11 @@ describe('the identity-store leak revocation batcher', () => {
         { waitUntil: () => undefined },
         'development'
       )(leaks);
-      return { outcomes, statements: storeTest.statements.length };
+      return {
+        outcomes,
+        statements: storeTest.statements.length,
+        texts: storeTest.statements.map(statement => statement.text),
+      };
     };
 
     const single = await run(1);
@@ -938,6 +1069,18 @@ describe('the identity-store leak revocation batcher', () => {
     );
     expect(fullChunk.statements).toBe(single.statements);
     expect(fullChunk.statements).toBeLessThanOrEqual(8);
+    expect(fullChunk.texts.filter(text => text.startsWith('select'))).toEqual([]);
+    expect(
+      fullChunk.texts.filter(text => /^update .*personal_access_tokens/i.test(text))
+    ).toHaveLength(1);
+    expect(fullChunk.texts.some(text => /^update .*org_bot_keys/i.test(text))).toBe(false);
+    expect(fullChunk.texts.filter(text => text === 'SAVEPOINT secret_scanning_chunk')).toHaveLength(
+      1
+    );
+    expect(
+      fullChunk.texts.filter(text => text === 'RELEASE SAVEPOINT secret_scanning_chunk')
+    ).toHaveLength(1);
+    expect(fullChunk.texts.some(text => text.startsWith('ROLLBACK TO SAVEPOINT'))).toBe(false);
   });
 
   it('preserves order, duplicate, already-revoked, not-found and orphan outcomes in a mixed batch', async () => {
@@ -1014,30 +1157,311 @@ describe('the identity-store leak revocation batcher', () => {
       texts.filter(text => text.startsWith('insert into') && text.includes('notices'))
     ).toHaveLength(1);
     expect(texts.filter(text => text.startsWith('SET CONSTRAINTS'))).toHaveLength(2);
+    expect(texts.filter(text => text.startsWith('select'))).toHaveLength(1);
+    expect(texts).toContain('SAVEPOINT secret_scanning_chunk');
+    expect(texts).toContain('RELEASE SAVEPOINT secret_scanning_chunk');
+    expect(texts.some(text => text.startsWith('ROLLBACK TO SAVEPOINT'))).toBe(false);
+
+    const patUpdate = storeTest.statements.find(statement =>
+      /^update .*personal_access_tokens/i.test(statement.text)
+    );
+    // The duplicate active leak is encoded once in the bulk update.
+    expect(queryHashes(patUpdate?.params ?? [])).toHaveLength(3);
   });
 
-  it('keeps audit and notice order in input order for mixed credential kinds', async () => {
+  it('keeps revocation, audit and notice order in input order despite RETURNING order', async () => {
     resetStoreTest();
     const { identityStoreLeakRevocation } = await import('../../src/secret-scanning/store');
     const botHash = testHash(11);
     const bot = storeCredential('bot_key', botHash);
-    const patHash = testHash(12);
-    const pat = storeCredential('pat', patHash);
+    const patHash1 = testHash(12);
+    const pat1 = storeCredential('pat', patHash1);
+    const patHash2 = testHash(13);
+    const pat2 = storeCredential('pat', patHash2);
+    // Postgres does not guarantee RETURNING row order; keep the input order anyway.
+    storeTest.reverseUpdateRows = true;
 
     const outcomes = await identityStoreLeakRevocation(
       'unused',
       { waitUntil: () => undefined },
       'development'
-    )([testLeak('bot_key', botHash, 'ref-bot'), testLeak('pat', patHash, 'ref-pat')]);
+    )([
+      testLeak('bot_key', botHash, 'ref-bot'),
+      testLeak('pat', patHash1, 'ref-pat-1'),
+      testLeak('pat', patHash2, 'ref-pat-2'),
+    ]);
 
-    expect(outcomes.map(outcome => outcome.status)).toEqual(['revoked', 'revoked']);
+    expect(outcomes.map(outcome => outcome.status)).toEqual(['revoked', 'revoked', 'revoked']);
+    expect(outcomes.map(outcome => outcome.feedEntries[0]?.id)).toEqual([bot.id, pat1.id, pat2.id]);
+    expect(storeTest.auditInputs).toHaveLength(3);
+    expect(
+      storeTest.auditInputs.map(input => (input as { attributes: unknown }).attributes)
+    ).toEqual([
+      {
+        botKeyId: bot.id,
+        botKeyRef: 'ref-bot',
+        org: bot.orgId,
+        reason: 'github_secret_scanning',
+        source: 'commit',
+      },
+      {
+        patId: pat1.id,
+        patRef: 'ref-pat-1',
+        reason: 'github_secret_scanning',
+        source: 'commit',
+      },
+      {
+        patId: pat2.id,
+        patRef: 'ref-pat-2',
+        reason: 'github_secret_scanning',
+        source: 'commit',
+      },
+    ]);
+
+    const revocationStatement = storeTest.statements.find(
+      statement =>
+        statement.text.startsWith('insert into') && statement.text.includes('revocations')
+    );
+    expect(revocationStatement?.params.filter((_, index) => index % 2 === 1)).toEqual([
+      bot.id,
+      pat1.id,
+      pat2.id,
+    ]);
+    const noticeStatement = storeTest.statements.find(
+      statement => statement.text.startsWith('insert into') && statement.text.includes('notices')
+    );
+    const noticeParams = noticeStatement?.params ?? [];
+    expect(noticeParams.filter((_, index) => index % 3 === 0)).toEqual([
+      bot.accountId,
+      pat1.accountId,
+      pat2.accountId,
+    ]);
+    expect(
+      noticeParams
+        .filter((_, index) => index % 3 === 2)
+        .map(value => JSON.parse(String(value)) as unknown)
+    ).toEqual([
+      { credential: 'bot_key', botKeyId: bot.id, org: bot.orgId },
+      { credential: 'pat', patId: pat1.id },
+      { credential: 'pat', patId: pat2.id },
+    ]);
+  });
+
+  it('falls back to isolated per-leak savepoints when the batch is refused', async () => {
+    resetStoreTest();
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { identityStoreLeakRevocation } = await import('../../src/secret-scanning/store');
+    const refusedHash = testHash(21);
+    storeCredential('pat', refusedHash);
+    storeTest.refusedKeys.add(`pat:${refusedHash}`);
+    const goodPatHash = testHash(22);
+    const goodPat = storeCredential('pat', goodPatHash);
+    const goodBotHash = testHash(23);
+    const goodBot = storeCredential('bot_key', goodBotHash);
+    const alreadyHash = testHash(24);
+    const already = storeCredential('pat', alreadyHash, { status: 'revoked' });
+    storeTest.revocations.set(`pat:${already.id}`, {
+      kind: 'pat',
+      id: already.id,
+      revokedBefore: null,
+      revokedAt: Date.now(),
+      expiresAt: Date.now() + 900_000,
+    });
+
+    const outcomes = await identityStoreLeakRevocation(
+      'unused',
+      { waitUntil: () => undefined },
+      'development'
+    )([
+      testLeak('pat', refusedHash, 'ref-refused'),
+      testLeak('pat', goodPatHash, 'ref-good-pat'),
+      testLeak('bot_key', goodBotHash, 'ref-good-bot'),
+      testLeak('pat', alreadyHash, 'ref-already'),
+    ]);
+
+    expect(outcomes).toEqual([
+      { status: 'failed', feedEntries: [], noticeId: null },
+      {
+        status: 'revoked',
+        feedEntries: [expect.objectContaining({ kind: 'pat', id: goodPat.id })],
+        noticeId: expect.any(String),
+      },
+      {
+        status: 'revoked',
+        feedEntries: [expect.objectContaining({ kind: 'bot_key', id: goodBot.id })],
+        noticeId: expect.any(String),
+      },
+      {
+        status: 'already_revoked',
+        feedEntries: [expect.objectContaining({ kind: 'pat', id: already.id })],
+        noticeId: null,
+      },
+    ]);
+    expect(storeTest.transactionCalls).toBe(1);
     expect(storeTest.auditInputs).toHaveLength(2);
-    expect(storeTest.auditInputs[0]).toMatchObject({
-      attributes: { botKeyId: bot.id, botKeyRef: 'ref-bot' },
+    expect(storeTest.credentials.get(`pat:${refusedHash}`)?.status).toBe('active');
+    expect(storeTest.credentials.get(`pat:${goodPatHash}`)?.status).toBe('revoked');
+    expect(storeTest.credentials.get(`bot_key:${goodBotHash}`)?.status).toBe('revoked');
+    expect(storeTest.revocations.has(`pat:${goodPat.id}`)).toBe(true);
+    expect(storeTest.revocations.has(`bot_key:${goodBot.id}`)).toBe(true);
+    expect(storeTest.revocations.has(`pat:${already.id}`)).toBe(true);
+
+    const texts = storeTest.statements.map(statement => statement.text);
+    expect(
+      texts.filter(text => text === 'ROLLBACK TO SAVEPOINT secret_scanning_chunk')
+    ).toHaveLength(1);
+    expect(texts.filter(text => text === 'RELEASE SAVEPOINT secret_scanning_chunk')).toHaveLength(
+      1
+    );
+    expect(texts.filter(text => text === 'SAVEPOINT secret_scanning_leak')).toHaveLength(4);
+    expect(
+      texts.filter(text => text === 'ROLLBACK TO SAVEPOINT secret_scanning_leak')
+    ).toHaveLength(1);
+    expect(texts.filter(text => text === 'RELEASE SAVEPOINT secret_scanning_leak')).toHaveLength(4);
+    expect(texts.filter(text => text.startsWith('SET CONSTRAINTS'))).toHaveLength(8);
+    expect(errorLog).toHaveBeenCalledWith(
+      expect.stringContaining('"event":"uts.secret_scanning.chunk_refused"')
+    );
+    expect(errorLog).toHaveBeenCalledWith(
+      expect.stringContaining('"event":"uts.secret_scanning.leak_refused"')
+    );
+  });
+
+  it('revokes at most LEAK_CHUNK_SIZE leaks per transaction', async () => {
+    resetStoreTest();
+    const { identityStoreLeakRevocation, LEAK_CHUNK_SIZE } =
+      await import('../../src/secret-scanning/store');
+    expect(LEAK_CHUNK_SIZE).toBe(20);
+    const leaks: Leak[] = [];
+    for (let index = 0; index < 21; index++) {
+      const hash = testHash(index);
+      storeCredential('pat', hash);
+      leaks.push(testLeak('pat', hash, `ref-${index}`));
+    }
+
+    const outcomes = await identityStoreLeakRevocation(
+      'unused',
+      { waitUntil: () => undefined },
+      'development'
+    )(leaks);
+
+    expect(outcomes).toHaveLength(21);
+    expect(outcomes.every(outcome => outcome.status === 'revoked')).toBe(true);
+    expect(storeTest.transactionCalls).toBe(2);
+  });
+
+  it('opens no identity-store session when given no leaks', async () => {
+    resetStoreTest();
+    const { identityStoreLeakRevocation } = await import('../../src/secret-scanning/store');
+
+    const outcomes = await identityStoreLeakRevocation(
+      'unused',
+      { waitUntil: () => undefined },
+      'development'
+    )([]);
+
+    expect(outcomes).toEqual([]);
+    expect(storeTest.sessionScopes).toBe(0);
+    expect(storeTest.transactionCalls).toBe(0);
+  });
+
+  it('revokes a bot-key-only chunk without touching personal access tokens', async () => {
+    resetStoreTest();
+    const { identityStoreLeakRevocation } = await import('../../src/secret-scanning/store');
+    const hash = testHash(31);
+    const bot = storeCredential('bot_key', hash);
+
+    const outcomes = await identityStoreLeakRevocation(
+      'unused',
+      { waitUntil: () => undefined },
+      'development'
+    )([testLeak('bot_key', hash, 'ref-bot')]);
+
+    expect(outcomes).toEqual([
+      {
+        status: 'revoked',
+        feedEntries: [expect.objectContaining({ kind: 'bot_key', id: bot.id })],
+        noticeId: expect.any(String),
+      },
+    ]);
+    const texts = storeTest.statements.map(statement => statement.text);
+    expect(texts.filter(text => /^update .*org_bot_keys/i.test(text))).toHaveLength(1);
+    expect(texts.some(text => /^update .*personal_access_tokens/i.test(text))).toBe(false);
+    expect(texts.filter(text => text.startsWith('select'))).toEqual([]);
+  });
+
+  it('skips revocation writes when every reviewed credential was already revoked or absent', async () => {
+    resetStoreTest();
+    const { identityStoreLeakRevocation } = await import('../../src/secret-scanning/store');
+    const alreadyHash = testHash(32);
+    const already = storeCredential('pat', alreadyHash, { status: 'revoked' });
+    storeTest.revocations.set(`pat:${already.id}`, {
+      kind: 'pat',
+      id: already.id,
+      revokedBefore: null,
+      revokedAt: Date.now(),
+      expiresAt: Date.now() + 900_000,
     });
-    expect(storeTest.auditInputs[1]).toMatchObject({
-      attributes: { patId: pat.id, patRef: 'ref-pat' },
+
+    const outcomes = await identityStoreLeakRevocation(
+      'unused',
+      { waitUntil: () => undefined },
+      'development'
+    )([testLeak('pat', alreadyHash, 'ref-already'), testLeak('pat', testHash(33), 'ref-missing')]);
+
+    expect(outcomes.map(outcome => outcome.status)).toEqual(['already_revoked', 'not_found']);
+    expect(outcomes[0]?.noticeId).toBeNull();
+    expect(storeTest.auditInputs).toEqual([]);
+    const texts = storeTest.statements.map(statement => statement.text);
+    expect(
+      texts.filter(
+        text =>
+          text.startsWith('insert into') &&
+          (text.includes('revocations') || text.includes('notices'))
+      )
+    ).toEqual([]);
+    expect(texts.filter(text => text.startsWith('SET CONSTRAINTS'))).toEqual([]);
+  });
+
+  it('leaves feed entries empty when the revocation row was not returned', async () => {
+    resetStoreTest();
+    const { identityStoreLeakRevocation } = await import('../../src/secret-scanning/store');
+    const hash = testHash(34);
+    const pat = storeCredential('pat', hash);
+    // ON CONFLICT DO NOTHING returns no row for an existing revocation.
+    storeTest.revocations.set(`pat:${pat.id}`, {
+      kind: 'pat',
+      id: pat.id,
+      revokedBefore: null,
+      revokedAt: Date.now(),
+      expiresAt: Date.now() + 900_000,
     });
+
+    const outcomes = await identityStoreLeakRevocation(
+      'unused',
+      { waitUntil: () => undefined },
+      'development'
+    )([testLeak('pat', hash, 'ref-pat')]);
+
+    expect(outcomes).toEqual([
+      { status: 'revoked', feedEntries: [], noticeId: expect.any(String) },
+    ]);
+  });
+
+  it('rethrows an error that is not an identity-store error', async () => {
+    resetStoreTest();
+    const { identityStoreLeakRevocation } = await import('../../src/secret-scanning/store');
+    const hash = testHash(35);
+    storeCredential('pat', hash);
+    storeTest.failures.push({ pattern: 'personal_access_tokens', failure: 'unexpected' });
+
+    await expect(
+      identityStoreLeakRevocation(
+        'unused',
+        { waitUntil: () => undefined },
+        'development'
+      )([testLeak('pat', hash, 'ref-pat')])
+    ).rejects.toThrow('unexpected store failure');
   });
 
   it('stops processing remaining chunks after a retryable chunk failure', async () => {

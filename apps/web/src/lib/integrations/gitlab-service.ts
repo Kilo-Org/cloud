@@ -93,17 +93,18 @@ import {
   describeInstanceChangeBlockers,
   describeProjectTokenReplacementBlocker,
   describeSettlementFailure,
-  dropUnrevokableProjectTokenEntry,
+  dropUnrevokableProjectTokenEntries,
   getStoredProjectCredential,
   gitlabProjectTokensUnsettledMessage,
-  hasStoredProjectTokenHandle,
   listProjectIdsWithStoredTokens,
+  loadStoredProjectTokenSnapshot,
   PROJECT_TOKEN_SETTLEMENT_BUDGET_MS,
   readStoredInstanceUrl,
   removeStoredProjectAccessToken,
   requireGitLabProjectId,
   retainUnrevokedProjectTokenId,
   retireProjectCredentialsForReplacedAccount,
+  selectUnrevokableProjectTokenEntries,
   settleUnrevokedProjectTokenHandlesForInstance,
   storedInstanceUrlChanges,
   type ProjectTokenBlocker,
@@ -729,62 +730,58 @@ export async function settleStoredProjectTokens(
   } = {}
 ): Promise<ProjectTokenSettlement | null> {
   invalidateGitLabProjectTokenValidationCache(integration.id);
-  let projectIds: string[];
-  try {
-    projectIds = await listProjectIdsWithStoredTokens(integration);
-  } catch (error) {
-    logExceptInTest('[settleStoredProjectTokens] Project token list unavailable', {
-      integrationId: integration.id,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return null;
-  }
 
   if (userToken === undefined) {
     // The cleanup that needs no provider call runs before the credential check,
-    // so one request settles those entries too.
-    const noCredentialOutstanding = new Set(projectIds);
+    // so one request settles those entries too. One bulk row read and at most
+    // one metadata transaction replace a per-project loop.
+    let snapshot: Awaited<ReturnType<typeof loadStoredProjectTokenSnapshot>>;
+    try {
+      snapshot = await loadStoredProjectTokenSnapshot(integration);
+    } catch (error) {
+      logExceptInTest('[settleStoredProjectTokens] Project token list unavailable', {
+        integrationId: integration.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    }
+    const noCredentialOutstanding = new Set(snapshot.projectIds);
     const noCredentialReasons = new Map<string, ProjectTokenBlocker['reason']>();
     let noCredentialScrubbed = 0;
-    for (const projectId of projectIds) {
-      let storedCredential: StoredProjectCredential | null;
+    for (const [projectId, error] of snapshot.unreadable) {
+      // A row that cannot be read fails the same way on every repeat, so it
+      // names the repair; every other failure can clear, so it asks for a retry.
+      const { retryable } = describeSettlementFailure(error);
+      noCredentialReasons.set(
+        projectId,
+        retryable ? 'not_attempted' : 'stored_credential_unreadable'
+      );
+      logExceptInTest('[settleStoredProjectTokens] Stored project credential unreadable', {
+        integrationId: integration.id,
+        projectId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    const droppable = selectUnrevokableProjectTokenEntries(integration, snapshot);
+    if (droppable.length > 0) {
       try {
-        storedCredential = await getStoredProjectCredential(integration.id, projectId);
+        await dropUnrevokableProjectTokenEntries(integration.id, droppable);
+        for (const projectId of droppable) {
+          noCredentialOutstanding.delete(projectId);
+          noCredentialScrubbed += 1;
+          invalidateGitLabProjectTokenValidationCache(integration.id, projectId);
+        }
       } catch (error) {
-        // A row that cannot be read fails the same way on every repeat, so it
-        // names the repair; every other failure can clear, so it asks for a retry.
-        const { retryable } = describeSettlementFailure(error);
-        noCredentialReasons.set(
-          projectId,
-          retryable ? 'not_attempted' : 'stored_credential_unreadable'
-        );
-        logExceptInTest('[settleStoredProjectTokens] Stored project credential unreadable', {
-          integrationId: integration.id,
-          projectId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        continue;
-      }
-      let settled: boolean;
-      try {
-        settled = !hasStoredProjectTokenHandle(integration, projectId, storedCredential)
-          ? true
-          : await dropUnrevokableProjectTokenEntry(integration, projectId, storedCredential);
-      } catch (error) {
-        // A cleanup that did not complete leaves the handle in place, so the
-        // project stays outstanding and a repeat can settle it.
-        noCredentialReasons.set(projectId, 'not_attempted');
+        // A cleanup that did not complete leaves the handles in place, so the
+        // projects stay outstanding and a repeat can settle them.
+        for (const projectId of droppable) {
+          noCredentialReasons.set(projectId, 'not_attempted');
+        }
         logExceptInTest('[settleStoredProjectTokens] Credential-free cleanup did not complete', {
           integrationId: integration.id,
-          projectId,
+          projectIds: droppable,
           error: error instanceof Error ? error.message : String(error),
         });
-        continue;
-      }
-      if (settled) {
-        noCredentialOutstanding.delete(projectId);
-        noCredentialScrubbed += 1;
-        invalidateGitLabProjectTokenValidationCache(integration.id, projectId);
       }
     }
     // No credential was resolved, so none of these could be attempted.
@@ -799,6 +796,17 @@ export async function settleStoredProjectTokens(
         reason: noCredentialReasons.get(projectId) ?? missingCredentialReason,
       })),
     };
+  }
+
+  let projectIds: string[];
+  try {
+    projectIds = await listProjectIdsWithStoredTokens(integration);
+  } catch (error) {
+    logExceptInTest('[settleStoredProjectTokens] Project token list unavailable', {
+      integrationId: integration.id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return null;
   }
 
   const signal = options.signal ?? AbortSignal.timeout(PROJECT_TOKEN_SETTLEMENT_BUDGET_MS);

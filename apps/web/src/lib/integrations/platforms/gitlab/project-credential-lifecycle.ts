@@ -66,9 +66,23 @@ async function deleteProjectTokenMetadataEntry(
   tx: DrizzleTransaction,
   input: { integrationId: string; projectId: string }
 ): Promise<void> {
+  await deleteProjectTokenMetadataEntries(tx, {
+    integrationId: input.integrationId,
+    projectIds: [input.projectId],
+  });
+}
+
+/** Deletes every named legacy project token entry in one metadata transaction. */
+export async function deleteProjectTokenMetadataEntries(
+  tx: DrizzleTransaction,
+  input: { integrationId: string; projectIds: readonly string[] }
+): Promise<void> {
+  if (input.projectIds.length === 0) return;
   await mutateGitLabMetadataInTransaction(tx, input.integrationId, currentMetadata => {
     const projectTokens = projectTokenMap(currentMetadata);
-    delete projectTokens[input.projectId];
+    for (const projectId of input.projectIds) {
+      delete projectTokens[projectId];
+    }
     return { set: { project_tokens: projectTokens } };
   });
 }
@@ -111,6 +125,18 @@ export async function deleteStoredProjectTokenMetadataEntry(input: {
   projectId: string;
 }): Promise<void> {
   await db.transaction(tx => deleteProjectTokenMetadataEntry(tx, input));
+}
+
+/**
+ * Removes several legacy plaintext metadata entries in one transaction, so a
+ * credential-free settlement drops every unrevokable entry it found at once.
+ */
+export async function deleteStoredProjectTokenMetadataEntries(input: {
+  integrationId: string;
+  projectIds: readonly string[];
+}): Promise<void> {
+  if (input.projectIds.length === 0) return;
+  await db.transaction(tx => deleteProjectTokenMetadataEntries(tx, input));
 }
 
 export async function markStoredProjectCredentialUnusable(input: {

@@ -410,7 +410,7 @@ console.log(`    --project-id="${projectId}"`);
 console.log('');
 console.log('  Each member must copy their own setup command from the org');
 console.log('  KiloClaw page on https://app.kilo.ai and append the three flags');
-console.log('  above. Without the org command\'s --instance-id, credentials');
+console.log("  above. Without the org command's --instance-id, credentials");
 console.log("  upload to the member's personal instance instead of the org.");
 if (memberEmails.length > 0) {
   console.log('');

@@ -58,6 +58,7 @@ jest.mock('@/lib/integrations/platforms/github/app-identity', () => {
 });
 
 import {
+  createGitHubThreadResolutionClient,
   readGitHubChangedPaths,
   readGitHubThreadResolutionState,
   recheckGitHubCandidate,
@@ -158,6 +159,7 @@ beforeEach(() => {
   mockPullsGet.mockResolvedValue({
     data: { state: 'open', merged: false, draft: false, head: { sha: PINNED } },
   });
+  mockGetReviewComment.mockResolvedValue({ data: comment() });
   mockListReviewComments.mockResolvedValue({ data: [comment()] });
   mockListReviews.mockResolvedValue({ data: [review()] });
   mockThreads([thread()]);
@@ -374,7 +376,7 @@ describe('recheckGitHubCandidate', () => {
     reviewedHeadSha: PREVIOUS,
   };
 
-  function recheck() {
+  function recheck(overrides: Record<string, unknown> = {}) {
     return recheckGitHubCandidate({
       installationId: 'inst-1',
       appType: 'standard',
@@ -385,6 +387,7 @@ describe('recheckGitHubCandidate', () => {
       pinnedHeadSha: PINNED,
       candidate,
       expectedBotUserId: '4242',
+      ...overrides,
     });
   }
 
@@ -441,6 +444,86 @@ describe('recheckGitHubCandidate', () => {
       }),
     });
     await expect(recheck()).resolves.toEqual({ ok: false, reason: 'not_app_owned' });
+  });
+
+  it('reads the thread and root comment concurrently', async () => {
+    let resolveThread: ((value: unknown) => void) | undefined;
+    let resolveComment: ((value: unknown) => void) | undefined;
+    mockRequest.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveThread = resolve;
+        })
+    );
+    mockGetReviewComment.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveComment = resolve;
+        })
+    );
+
+    const pending = recheck();
+    for (let i = 0; i < 100 && (!resolveThread || !resolveComment); i += 1) {
+      await Promise.resolve();
+    }
+
+    expect(resolveThread).toBeDefined();
+    expect(resolveComment).toBeDefined();
+    resolveThread?.({ data: { data: { node: thread() } } });
+    resolveComment?.({ data: comment() });
+    await expect(pending).resolves.toEqual({
+      ok: true,
+      threadId: 'THREAD_1',
+      rootCommentId: '900',
+    });
+  });
+
+  it('returns the thread rejection even when the root comment read fails', async () => {
+    mockGetReviewComment.mockRejectedValue(new Error('404'));
+    mockThreads([thread({ comments: { totalCount: 2, nodes: [{ fullDatabaseId: '900' }] } })]);
+
+    await expect(recheck()).resolves.toEqual({ ok: false, reason: 'thread_replied' });
+  });
+
+  it('reuses a supplied client without minting installation auth', async () => {
+    const client = await createGitHubThreadResolutionClient({
+      installationId: 'inst-1',
+      appType: 'standard',
+      repositoryId: 123,
+    });
+    (generateGitHubRepositoryInstallationToken as jest.Mock).mockClear();
+    mockConstructed.mockClear();
+    mockCompareCommits.mockResolvedValue({
+      data: { status: 'ahead', files: [{ filename: 'src/a.ts' }] },
+    });
+    mockGetReviewComment.mockResolvedValue({ data: comment() });
+    mockThreads([thread()]);
+
+    await readGitHubChangedPaths({
+      installationId: 'inst-1',
+      appType: 'standard',
+      repositoryId: 123,
+      owner: 'o',
+      repo: 'r',
+      baseSha: PREVIOUS,
+      headSha: PINNED,
+      client,
+    });
+    await expect(recheck({ client })).resolves.toEqual({
+      ok: true,
+      threadId: 'THREAD_1',
+      rootCommentId: '900',
+    });
+    await resolveGitHubThread({
+      installationId: 'inst-1',
+      appType: 'standard',
+      repositoryId: 123,
+      threadId: 'THREAD_1',
+      client,
+    });
+
+    expect(generateGitHubRepositoryInstallationToken).not.toHaveBeenCalled();
+    expect(mockConstructed).not.toHaveBeenCalled();
   });
 });
 

@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import { RevocationListWireSchema } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import {
-  dropExpired,
   FeedEntriesSchema,
   FeedEntrySchema,
   mergeEntry,
@@ -208,17 +207,6 @@ describe('mergeEntry', () => {
     mergeEntry(otherOrder, again);
     mergeEntry(otherOrder, block);
     expect(serializeList(otherOrder.values()).hash).toBe(serializeList(entries.values()).hash);
-  });
-});
-
-describe('dropExpired', () => {
-  it('drops entries whose feed time ended and reports whether any left', () => {
-    const entries: FeedEntries = new Map();
-    mergeEntry(entries, entry({ kind: 'pat', id: 'p', expiresAt: T0 + 15 * MINUTE }));
-    mergeEntry(entries, entry({ kind: 'grant', id: 'g', expiresAt: T0 + 20 * MINUTE }));
-    expect(dropExpired(entries, T0 + 15 * MINUTE - 1)).toBe(false);
-    expect(dropExpired(entries, T0 + 15 * MINUTE)).toBe(true);
-    expect([...entries.values()].map(held => held.id)).toEqual(['g']);
   });
 });
 

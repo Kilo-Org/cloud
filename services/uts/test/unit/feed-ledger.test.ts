@@ -32,10 +32,10 @@ import {
   FEED_MAX_ENTRIES,
   mergeSerializedShards,
   serializeList,
-  serializeShards,
   type FeedEntry,
   type SerializedList,
 } from '../../src/revocation/entries';
+import { serializeShards } from '../revocation-support';
 
 const T0 = 1_800_000_000_000;
 const MINUTE = 60_000;

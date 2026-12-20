@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import { FEED_SHARD_COUNT, type RevocationListWire } from '@kilocode/uts-contracts';
+import type { RevocationListWire } from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { revocationKind } from '../db/tables';
@@ -190,18 +190,6 @@ function mergeSame(entries: FeedEntries, entry: FeedEntry): boolean {
   return true;
 }
 
-/** Drops every entry whose feed time ended at or before `now`; returns whether any left. */
-export function dropExpired(entries: FeedEntries, now: number): boolean {
-  let dropped = false;
-  for (const [key, entry] of entries) {
-    if (entry.expiresAt <= now) {
-      entries.delete(key);
-      dropped = true;
-    }
-  }
-  return dropped;
-}
-
 /**
  * Which list field each entry kind feeds; a token's `sid` names a grant, family or session. An
  * unblock feeds none: it only takes a block away (`mergeEntry`).
@@ -300,19 +288,30 @@ export function serializeFields(entries: Iterable<FeedEntry>): {
   return { fields, list: emitList(fields) };
 }
 
+type IdFields = Readonly<
+  Record<Exclude<keyof RevocationListWire, 'revoked_before'>, Iterable<string>>
+>;
+
+/** Merges one shard's canonical fields into a whole-list accumulator. */
+function mergeFields(
+  target: RawFields,
+  source: IdFields,
+  revokedBefore: Iterable<{ id: string; seconds: number }>
+): void {
+  for (const { id, seconds } of revokedBefore) {
+    target.revokedBefore.set(id, Math.max(target.revokedBefore.get(id) ?? 0, seconds));
+  }
+  for (const id of source.revoked_sids) target.ids.revoked_sids.add(id);
+  for (const id of source.revoked_kids) target.ids.revoked_kids.add(id);
+  for (const id of source.revoked_pat_ids) target.ids.revoked_pat_ids.add(id);
+  for (const id of source.blocked_accounts) target.ids.blocked_accounts.add(id);
+}
+
 /** Merges the canonical fields of shards into the canonical fields of their whole list. */
 export function mergeListFields(shards: readonly ListFields[]): ListFields {
-  const { revokedBefore, ids } = emptyRawFields();
-  for (const shard of shards) {
-    for (const { id, seconds } of shard.revokedBefore) {
-      revokedBefore.set(id, Math.max(revokedBefore.get(id) ?? 0, seconds));
-    }
-    for (const id of shard.revoked_sids) ids.revoked_sids.add(id);
-    for (const id of shard.revoked_kids) ids.revoked_kids.add(id);
-    for (const id of shard.revoked_pat_ids) ids.revoked_pat_ids.add(id);
-    for (const id of shard.blocked_accounts) ids.blocked_accounts.add(id);
-  }
-  return canonicalFields(revokedBefore, ids);
+  const merged = emptyRawFields();
+  for (const shard of shards) mergeFields(merged, shard, shard.revokedBefore);
+  return canonicalFields(merged.revokedBefore, merged.ids);
 }
 
 /** The canonical list text of one set of fields: what `serializeList` writes, by hand. */
@@ -345,24 +344,6 @@ export function shardIndexOf(entry: Pick<FeedEntry, 'kind' | 'id'>, shardCount: 
 }
 
 /**
- * `entries` as `shardCount` serialized lists, shard `i` holding the entries `shardIndexOf`
- * assigns to it. Each shard is a whole canonical list under its own hash, and the union of the
- * shards is the whole list: every entry feeds exactly one wire field in exactly one shard, and
- * a subject's `revoked_before` seconds are in its shard alone. Equal entry sets give equal
- * shard hashes in both feed objects, as the whole list does.
- */
-export function serializeShards(
-  entries: Iterable<FeedEntry>,
-  shardCount: number = FEED_SHARD_COUNT
-): SerializedList[] {
-  const buckets: FeedEntry[][] = Array.from({ length: shardCount }, () => []);
-  for (const entry of entries) {
-    buckets[shardIndexOf(entry, shardCount)].push(entry);
-  }
-  return buckets.map(bucket => serializeList(bucket));
-}
-
-/**
  * The whole list the serialized `shards` union to, byte for byte: every shard parsed, its
  * fields merged (a subject's seconds take the largest, each id array the sorted union), and
  * the result emitted in the same canonical form `serializeList` writes. A feed object keeps
@@ -370,17 +351,15 @@ export function serializeShards(
  * bytes — and therefore the hash a legacy verifier checks — are exactly the replaced list's.
  */
 export function mergeSerializedShards(shards: readonly SerializedList[]): SerializedList {
-  const { revokedBefore, ids } = emptyRawFields();
+  const merged = emptyRawFields();
   for (const shard of shards) {
     // Internal shard text is written by `emitList`, so parsing is enough to merge it exactly.
     const wire = JSON.parse(shard.text) as RevocationListWire;
-    for (const [subject, seconds] of Object.entries(wire.revoked_before)) {
-      revokedBefore.set(subject, Math.max(revokedBefore.get(subject) ?? 0, seconds));
-    }
-    for (const id of wire.revoked_sids) ids.revoked_sids.add(id);
-    for (const id of wire.revoked_kids) ids.revoked_kids.add(id);
-    for (const id of wire.revoked_pat_ids) ids.revoked_pat_ids.add(id);
-    for (const id of wire.blocked_accounts) ids.blocked_accounts.add(id);
+    mergeFields(
+      merged,
+      wire,
+      Object.entries(wire.revoked_before).map(([id, seconds]) => ({ id, seconds }))
+    );
   }
-  return emitList(canonicalFields(revokedBefore, ids));
+  return emitList(canonicalFields(merged.revokedBefore, merged.ids));
 }

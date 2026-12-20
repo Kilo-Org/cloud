@@ -87,7 +87,8 @@ import {
   feedAlarmIntervalMs,
   type UtsFeedDO,
 } from '../../src/feed/UtsFeedDO';
-import { serializeList, serializeShards } from '../../src/revocation/entries';
+import { serializeList } from '../../src/revocation/entries';
+import { serializeShards } from '../revocation-support';
 import { feedPublisher } from '../../src/revocation/publish';
 import { DO_RPC_FIXTURE_KEY, feedAnswer, resetKeySetShards, fixtureRpcAuth } from './support';
 import { grantEntry } from './oauth-support';

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { sha256Hex } from './sha256';
+import { sha256Hex, sha384Hex, sha512Hex } from './sha256';
 
 describe('sha256Hex', () => {
   it('produces the canonical lowercase hex digest', async () => {

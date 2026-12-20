@@ -16,7 +16,12 @@ export const ingestItems = sqliteTable(
      */
     cost_usd: real('cost_usd'),
   },
-  table => [index('ingest_items_ingested_at_id_idx').on(table.ingested_at, table.id)]
+  table => [
+    index('ingest_items_ingested_at_id_idx').on(table.ingested_at, table.id),
+    // Legacy-layout probes filter on item_type plus item_id ranges; without this composite index
+    // SQLite walks every item_id index entry below the current part prefix.
+    index('ingest_items_item_type_item_id_idx').on(table.item_type, table.item_id),
+  ]
 );
 
 export const ingestMeta = sqliteTable('ingest_meta', {

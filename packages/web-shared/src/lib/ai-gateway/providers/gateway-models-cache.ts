@@ -46,7 +46,7 @@ function createGatewayModelsFetcher(gateway: Provider, source: GatewayModelsSour
       const stored = await readStoredGatewayModels(gateway, source, readDb);
       if (!stored) {
         console.debug(`[getGatewayModels] no ${name} models found in the database`);
-        return {};
+        throw new Error(`No stored ${name} gateway models found`);
       }
       const joined = joinGatewayModelEndpoints(gateway, stored);
       if (joined.withoutStoredEndpoints.length > 0) {

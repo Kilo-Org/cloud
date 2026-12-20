@@ -639,7 +639,7 @@ describe('queue', () => {
 
     await deliver(2);
     expect(abandonPendingPersonalDiff).not.toHaveBeenCalled();
-    await deliver(4);
+    await deliver(11);
     expect(abandonPendingPersonalDiff).toHaveBeenCalledExactlyOnceWith('ingest/settle');
   });
 
@@ -1743,7 +1743,7 @@ describe('queue', () => {
             },
             // Past the consumer's configured retry cap: the delivery that
             // dead-letters the message.
-            attempts: 4,
+            attempts: 11,
             ack,
             retry,
           },

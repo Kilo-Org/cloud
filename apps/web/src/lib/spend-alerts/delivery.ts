@@ -38,6 +38,13 @@ const DELIVERY_CLAIM_LEASE_MINUTES = 5;
 /** Retry backoff cap, in minutes. */
 const DELIVERY_MAX_BACKOFF_MINUTES = 60;
 
+/**
+ * Maximum delivery attempts before a retryable failure becomes terminal. A
+ * permanently broken endpoint must not stay pending forever and starve new
+ * alerts in the claim-ordered pending index.
+ */
+const MAX_RETRY_ATTEMPTS = 12;
+
 /** Bounded retries of the narrowing+reschedule write; never a re-send. */
 const DELIVERY_NARROW_ATTEMPTS = 3;
 
@@ -596,7 +603,11 @@ async function deliverClaimedSpendAlertRow(
         },
       };
     }
-    if (error instanceof SpendAlertDeliveryRetryableError && error.remainingEmails) {
+    if (row.attempt_count >= MAX_RETRY_ATTEMPTS) {
+      // The attempt cap is reached: the endpoint has failed repeatedly, so make
+      // the row terminal instead of requeuing it ahead of new alerts forever.
+      await markSpendAlertDeliveryFailed(database, row, message);
+    } else if (error instanceof SpendAlertDeliveryRetryableError && error.remainingEmails) {
       // Narrow the row to the addresses this attempt did not reach and
       // reschedule it in one write, so a bookkeeping failure cannot return the
       // row to the queue with the recipients who already received the alert.

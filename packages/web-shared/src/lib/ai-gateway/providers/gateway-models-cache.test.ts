@@ -115,8 +115,8 @@ async function loadColdGatewayModelsCache() {
   return coldCache;
 }
 
-function clearStoredMetadata() {
-  return db.delete(ai_gateway_metadata_cache).where(sql`true`);
+async function clearStoredMetadata(): Promise<void> {
+  await db.delete(ai_gateway_metadata_cache).where(sql`true`);
 }
 
 function noMetadataWarningCount() {
@@ -486,12 +486,21 @@ describe('gateway model metadata readers', () => {
     expect(Object.keys(models)).toHaveLength(fillerModels.length + 1);
   });
 
-  it('returns an empty map when the list is not stored', async () => {
+  it('keeps the last good map when the stored list row disappears', async () => {
+    const good = withFillerModels({ 'openai/gpt-4o': textModel('openai/gpt-4o') });
+    await storeOpenRouterModels([textModel('openai/gpt-4o')]);
+    await expect(getOpenRouterModelsMetadataFromDatabase()).resolves.toEqual(good);
+
+    await clearStoredMetadata();
     await storeRows([
       [gatewayModelEndpointsUrl(OPENROUTER, 'openai/gpt-4o'), { data: { endpoints: [] } }],
     ]);
+    startNextCacheWindow();
 
-    await expect(getOpenRouterModelsMetadataFromDatabase()).resolves.toEqual({});
+    await expect(getOpenRouterModelsMetadataFromDatabase()).resolves.toEqual(good);
+    expect(mockWarnExceptInTest).toHaveBeenCalledWith(
+      expect.stringContaining('[cached-fetch] gatewayModels[openrouter] refresh failed:')
+    );
   });
 
   it('never fetches upstream when the list or endpoints rows are missing', async () => {
@@ -507,7 +516,8 @@ describe('gateway model metadata readers', () => {
     ]);
 
     await expect(getVercelModelsMetadataFromDatabase()).resolves.toEqual(withFillerModels({}));
-    await expect(getOpenRouterModelsMetadataFromDatabase()).resolves.toEqual({});
+    const coldCache = await loadColdGatewayModelsCache();
+    await expect(coldCache.getOpenRouterModelsMetadataFromDatabase()).resolves.toEqual({});
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
@@ -555,6 +565,7 @@ describe('gateway model metadata readers', () => {
           ...endpointsRows(OPENROUTER, fillerModels.slice(1)),
         ]),
     ],
+    ['a missing list row', () => clearStoredMetadata()],
   ];
 
   it.each(unusableCatalogs)(
@@ -691,35 +702,45 @@ describe('isValidOpenRouterModelId', () => {
     await expect(isValidOpenRouterModelId('typesafe/jev-1.13')).resolves.toBe(false);
   });
 
-  it('fails open when the database has no model ids', async () => {
-    await expect(isValidOpenRouterModelId('not-a-real-model')).resolves.toBe(true);
+  it('fails open when a cold database has no model ids', async () => {
+    const coldCache = await loadColdGatewayModelsCache();
+    await expect(coldCache.isValidOpenRouterModelId('not-a-real-model')).resolves.toBe(true);
   });
 
-  it('warns once per empty-metadata window', async () => {
-    await expect(isValidOpenRouterModelId('vendor/one')).resolves.toBe(true);
-    await expect(isValidOpenRouterModelId('vendor/two')).resolves.toBe(true);
-    expect(noMetadataWarningCount()).toBe(1);
-
-    startNextCacheWindow();
-
-    await expect(isValidOpenRouterModelId('vendor/three')).resolves.toBe(true);
-    expect(noMetadataWarningCount()).toBe(2);
-  });
-
-  it('warns again only after metadata recovers and empties again', async () => {
-    await isValidOpenRouterModelId('vendor/missing');
-    expect(noMetadataWarningCount()).toBe(1);
-
+  it('keeps the last good ids when the metadata row disappears', async () => {
     await storeOpenRouterModels([textModel('openai/gpt-4o')]);
-    startNextCacheWindow();
-
     await expect(isValidOpenRouterModelId('openai/gpt-4o')).resolves.toBe(true);
-    expect(noMetadataWarningCount()).toBe(1);
 
     await clearStoredMetadata();
     startNextCacheWindow();
 
-    await expect(isValidOpenRouterModelId('vendor/missing')).resolves.toBe(true);
+    await expect(isValidOpenRouterModelId('openai/gpt-4o')).resolves.toBe(true);
+    await expect(isValidOpenRouterModelId('not-a-real-model')).resolves.toBe(false);
+    expect(noMetadataWarningCount()).toBe(0);
+  });
+
+  it('warns once while metadata is empty on a cold database', async () => {
+    const coldCache = await loadColdGatewayModelsCache();
+    await expect(coldCache.isValidOpenRouterModelId('vendor/one')).resolves.toBe(true);
+    await expect(coldCache.isValidOpenRouterModelId('vendor/two')).resolves.toBe(true);
+    expect(noMetadataWarningCount()).toBe(1);
+  });
+
+  it('warns again after metadata recovers and a fresh cache starts empty', async () => {
+    const coldCache = await loadColdGatewayModelsCache();
+    await expect(coldCache.isValidOpenRouterModelId('vendor/missing')).resolves.toBe(true);
+    expect(noMetadataWarningCount()).toBe(1);
+
+    await storeOpenRouterModels([textModel('openai/gpt-4o')]);
+    clockOffsetMs += FAILURE_BACKOFF_MS + 1;
+
+    await expect(coldCache.isValidOpenRouterModelId('openai/gpt-4o')).resolves.toBe(true);
+    expect(noMetadataWarningCount()).toBe(1);
+
+    await clearStoredMetadata();
+    const emptiedCache = await loadColdGatewayModelsCache();
+
+    await expect(emptiedCache.isValidOpenRouterModelId('vendor/missing')).resolves.toBe(true);
     expect(noMetadataWarningCount()).toBe(2);
   });
 
@@ -981,8 +1002,7 @@ describe('isValidOpenRouterModelId', () => {
 
 describe('getVercelLanguageModelIdsFromDatabase cold-failure recovery', () => {
   it('recovers after the 30s failure backoff instead of caching an empty set for 5 minutes', async () => {
-    // Store an unusable catalog so the cold metadata fetch fails cleanly inside the isolated module.
-    await storeRows([listRow(vercelGatewayModelsSource.url, [])]);
+    // Leave the metadata row missing so the cold fetch fails inside the isolated module.
     let coldCache: typeof GatewayModelsCache | undefined;
     let coldCachedFetch: typeof CachedFetchModule | undefined;
     await jest.isolateModulesAsync(async () => {

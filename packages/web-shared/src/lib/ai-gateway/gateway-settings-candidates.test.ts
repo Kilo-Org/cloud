@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from '@jest/globals';
 import { byokOnlyIneligibleCandidates } from './byok-only-candidates';
 import {
   getModelNonTrainingProviderSlugsIndex,
+  getProviderSlugsForModel,
   getProviderSlugsForModels,
 } from './providers/openrouter/models-by-provider-index.server';
 import { isNonTrialEnterpriseOrganization } from '@kilocode/web-shared/lib/organizations/non-trial-enterprise';
@@ -66,6 +67,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog', (
 jest.mock('./providers/openrouter/models-by-provider-index.server', () => ({
   ...jest.requireActual<object>('./providers/openrouter/models-by-provider-index.server'),
   getProviderSlugsForModels: jest.fn(),
+  getProviderSlugsForModel: jest.fn(),
   getModelNonTrainingProviderSlugsIndex: jest.fn(async () => new Map()),
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/non-trial-enterprise', () => ({
@@ -291,6 +293,8 @@ beforeEach(() => {
     .mockImplementation(async (_owner, models) => models);
   jest.mocked(getEffectiveModelDecision).mockReset().mockResolvedValue({ allowed: true });
   jest.mocked(isModelAllowedForProviderKey).mockReset().mockResolvedValue(true);
+  jest.mocked(getProviderSlugsForModels).mockReset();
+  jest.mocked(getProviderSlugsForModel).mockReset();
   memoizedKeys = undefined;
   readStoredKeys.mockReset().mockResolvedValue(stored([]));
   isNonTrialEnterprise.mockReset().mockResolvedValue(true);
@@ -494,7 +498,7 @@ describe('gatewaySettingsIneligibleCandidates', () => {
           .mockResolvedValue({ allowed: true, eligibleProviderRoutes: new Set(routes) });
 
         await expect(ineligible([GPT], { policy })).resolves.toEqual(expected);
-        expect(getEffectiveModelDecision).toHaveBeenCalledWith(policy, GPT);
+        expect(getEffectiveModelDecision).toHaveBeenCalledWith(policy, GPT, expect.any(Function));
       }
     );
 
@@ -673,7 +677,12 @@ describe('gatewaySettingsIneligibleCandidates', () => {
       jest.mocked(isModelAllowedForProviderKey).mockResolvedValue(false);
 
       await expect(ineligible([BESPOKE], withKeys({ policy }))).resolves.toEqual([BESPOKE]);
-      expect(isModelAllowedForProviderKey).toHaveBeenCalledWith(policy, US_ONLY, 'synthetic');
+      expect(isModelAllowedForProviderKey).toHaveBeenCalledWith(
+        policy,
+        US_ONLY,
+        'synthetic',
+        expect.any(Function)
+      );
     });
 
     it('keeps the rewrite when the policy excludes the key but Kilo’s route is in the region', async () => {
@@ -691,7 +700,12 @@ describe('gatewaySettingsIneligibleCandidates', () => {
 
       await ineligible([BESPOKE], withKeys({ policy }));
 
-      expect(isModelAllowedForProviderKey).toHaveBeenCalledWith(policy, US_ONLY, 'synthetic-or');
+      expect(isModelAllowedForProviderKey).toHaveBeenCalledWith(
+        policy,
+        US_ONLY,
+        'synthetic-or',
+        expect.any(Function)
+      );
     });
 
     it('does not deny a provider model id the key does not map to a catalog id', async () => {
@@ -1251,6 +1265,65 @@ describe('gatewaySettingsIneligibleCandidates', () => {
         expect(claudeBillingLinkTakesRequests).toHaveBeenCalledTimes(1);
       });
     });
+  });
+});
+
+describe('gatewaySettingsIneligibleCandidates batch work', () => {
+  const candidates = [GPT, IN_REGION];
+
+  beforeEach(() => {
+    jest
+      .mocked(getProviderSlugsForModels)
+      .mockResolvedValue(new Map(candidates.map(id => [id, new Set(['openai', 'moonshotai'])])));
+    jest.mocked(getProviderSlugsForModel).mockResolvedValue(new Set(['openai', 'moonshotai']));
+    isNonTrialEnterprise.mockClear();
+  });
+
+  it('batches provider-slug lookups and evaluates each candidate policy once', async () => {
+    const lookups: Array<unknown> = [];
+    jest
+      .mocked(getEffectiveModelDecision)
+      .mockImplementation(async (_policy, modelId, providerLookup) => {
+        lookups.push(providerLookup);
+        await providerLookup?.(modelId);
+        return { allowed: true };
+      });
+
+    await expect(ineligible(candidates, { policy })).resolves.toEqual([]);
+
+    expect(getProviderSlugsForModels).toHaveBeenCalledTimes(1);
+    expect(getProviderSlugsForModels).toHaveBeenCalledWith(candidates);
+    expect(getProviderSlugsForModel).not.toHaveBeenCalled();
+    expect(getEffectiveModelDecision).toHaveBeenCalledTimes(candidates.length);
+    expect(lookups).toEqual([expect.any(Function), expect.any(Function)]);
+    expect(isNonTrialEnterprise).toHaveBeenCalledTimes(1);
+  });
+
+  it('forwards a request-scoped policy decision memo to every candidate', async () => {
+    const getModelDecision = jest.fn(async () => ({ allowed: true }));
+
+    await expect(ineligible(candidates, { policy, getModelDecision })).resolves.toEqual([]);
+
+    expect(getModelDecision).toHaveBeenCalledTimes(candidates.length);
+    expect(getEffectiveModelDecision).not.toHaveBeenCalled();
+  });
+
+  it('creates the direct-BYOK reference resolver once per batch', async () => {
+    const first = 'synthetic/hf:first';
+    const second = 'synthetic/hf:second';
+    useKeys({ providerId: 'synthetic', serveCatalogModels: true });
+    mockProviderModels({ [first]: US_ONLY, [second]: IN_REGION });
+    jest
+      .mocked(findDirectByokCatalogModels)
+      .mockImplementation(async modelId =>
+        modelId === US_ONLY || modelId === IN_REGION
+          ? [catalogModel('synthetic', ['chat_completions'])]
+          : []
+      );
+
+    await expect(ineligible([first, second], withKeys())).resolves.toEqual([]);
+
+    expect(createDirectByokReferenceResolver).toHaveBeenCalledTimes(1);
   });
 });
 

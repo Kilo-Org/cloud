@@ -4,6 +4,7 @@ import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
   getModelNonTrainingProviderSlugsIndex,
   getProviderSlugsForModel,
+  getProviderSlugsForModels,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import {
   resolveOrganizationDefaultModelPolicy,
@@ -66,10 +67,19 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache', () => 
 }));
 jest.mock(
   '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server',
-  () => ({
-    getModelNonTrainingProviderSlugsIndex: jest.fn(async () => new Map()),
-    getProviderSlugsForModel: jest.fn(),
-  })
+  () => {
+    const getProviderSlugsForModel = jest.fn(async (_modelId: string) => new Set<string>());
+    return {
+      getModelNonTrainingProviderSlugsIndex: jest.fn(async () => new Map()),
+      getProviderSlugsForModel,
+      getProviderSlugsForModels: jest.fn(async (ids: readonly string[]) => {
+        const entries = await Promise.all(
+          ids.map(async id => [id, await getProviderSlugsForModel(id)] as const)
+        );
+        return new Map(entries);
+      }),
+    };
+  }
 );
 jest.mock('@kilocode/web-shared/lib/ai-gateway/unavailable-models', () => ({
   getConfiguredUnavailableModelIdSet: jest.fn(async () => new Set()),
@@ -184,6 +194,10 @@ describe('collectDeniedAutoRoutingModelIds', () => {
       },
     } as never);
     jest
+      .mocked(getProviderSlugsForModels)
+      .mockClear()
+      .mockResolvedValueOnce(new Map([['openai/gpt-4o:free', new Set(['openai'])]]));
+    jest
       .mocked(getProviderSlugsForModel)
       .mockClear()
       .mockResolvedValue(new Set(['openai']));
@@ -211,8 +225,11 @@ describe('collectDeniedAutoRoutingModelIds', () => {
       'newer/model',
       'newer/model:free',
     ]);
-    expect(getProviderSlugsForModel).toHaveBeenCalledTimes(1);
-    expect(getProviderSlugsForModel).toHaveBeenCalledWith('openai/gpt-4o:free');
+    expect(getProviderSlugsForModels).toHaveBeenCalledTimes(1);
+    expect(getProviderSlugsForModels).toHaveBeenCalledWith(
+      expect.arrayContaining(['openai/gpt-4o:free'])
+    );
+    expect(getProviderSlugsForModel).not.toHaveBeenCalled();
   });
 
   it('prefilters the catalog for an empty pin without a cached table and still checks unknown picks', async () => {

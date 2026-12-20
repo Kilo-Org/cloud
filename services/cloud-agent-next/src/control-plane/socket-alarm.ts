@@ -1,5 +1,17 @@
 export const MAINTENANCE_ALARM_AT_KEY = 'maintenance_alarm_at';
 
+/**
+ * Grace window past which a stored past alarm is treated as abandoned (e.g.
+ * after Cloudflare exhausted automatic alarm retries) and overwritten. Five
+ * minutes stays well past Cloudflare's retry window so a live due alarm is
+ * never pushed back.
+ */
+export const STALE_ALARM_GRACE_MS = 5 * 60 * 1000;
+
+export function isStalePastAlarm(scheduled: number | null, now = Date.now()): boolean {
+  return scheduled !== null && scheduled <= now - STALE_ALARM_GRACE_MS;
+}
+
 export function firstAlarmAt(left: number | null, right: number | null): number | null {
   if (left === null) return right;
   return right === null ? left : Math.min(left, right);

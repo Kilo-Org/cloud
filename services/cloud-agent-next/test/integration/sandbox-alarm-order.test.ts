@@ -150,6 +150,24 @@ describe('the alarm instant', () => {
       maintenance: now + FUTURE_MS,
     });
   });
+
+  it('keeps a recently due alarm when the computed instant is earlier', async () => {
+    const sandbox = await start();
+    const outcome = await runInDurableObject(sandbox.stub, async (instance, state) => {
+      await state.storage.setAlarm(Date.now() - 1_000);
+      const due = await state.storage.getAlarm();
+      if (due === null) throw new Error('Expected a due alarm');
+      // A past deadline computes an instant earlier than the due alarm the runtime kept.
+      seedPendingWorkspaceStop(state, SESSION, stopPayload, due - 1_000);
+      const writes: number[] = [];
+      observeAlarmWrites(state, () => writes.push(Date.now()));
+      await rearm(instance);
+      return { due, after: await state.storage.getAlarm(), writes };
+    });
+
+    expect(outcome.after).toBe(outcome.due);
+    expect(outcome.writes).toEqual([]);
+  });
 });
 
 describe('one alarm run', () => {

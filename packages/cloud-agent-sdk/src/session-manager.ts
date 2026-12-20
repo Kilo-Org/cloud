@@ -45,6 +45,7 @@ import {
 import type { CloudAgentSession, CloudAgentSessionConfig } from './session';
 import { createChatProcessor, createSyntheticUserMessage } from './chat-processor';
 import { removePendingRequest, upsertByRequestId } from './pending-requests';
+import { statusMessageFor } from './status-copy';
 import {
   isSessionSnapshotFailure,
   replayStoredMessages,
@@ -873,22 +874,36 @@ export type SpawnedSessionOpenOptions = {
 const DEFAULT_SPAWNED_RETRY_DELAY_MS = 1_000;
 const DEFAULT_SPAWNED_MAX_ATTEMPTS = 10;
 
-const GENERIC_ERROR = 'Something went wrong. Please retry in a moment.';
 /**
  * Terminal not-available text for a session the backend answered 404, used by
  * the child hydration path and by a denied root open.
  */
-const CHILD_SESSION_NOT_FOUND_MESSAGE = 'This session is no longer available.';
+const CHILD_SESSION_NOT_FOUND_MESSAGE = statusMessageFor('child-session-not-found');
 const SELECTED_MODEL_UNAVAILABLE_MESSAGE =
   'selected model is not available for this cloud agent session';
-const SELECTED_MODEL_UNAVAILABLE_ERROR =
-  'Selected model is unavailable for Cloud Agent. Choose another available model or select a different agent, then try again.';
 
 function isSelectedModelUnavailable(message: string | undefined): boolean {
   return message?.toLowerCase().includes(SELECTED_MODEL_UNAVAILABLE_MESSAGE) ?? false;
 }
 
 type FormattedErrorDetail = { message: string; code: SdkStatusMessageCode; detail?: string };
+
+function codedError(code: SdkStatusMessageCode, detail?: string): FormattedErrorDetail {
+  return { message: statusMessageFor(code), code, ...(detail === undefined ? {} : { detail }) };
+}
+
+function codedIndicator(
+  type: SessionStatusIndicator['type'],
+  code: SdkStatusMessageCode,
+  message?: string
+): SessionStatusIndicator {
+  return {
+    type,
+    message: message ?? statusMessageFor(code),
+    timestamp: Date.now(),
+    ...(message === undefined ? { code } : {}),
+  };
+}
 
 const MAX_ERROR_DETAIL_CHARS = 240;
 const TRANSPORT_ERROR_TEXT =
@@ -902,7 +917,7 @@ const TRANSPORT_ERROR_TEXT =
 function serverErrorReason(message: string | undefined): string | undefined {
   if (message === undefined) return undefined;
   const reason = message.replaceAll(/\s+/g, ' ').trim().slice(0, MAX_ERROR_DETAIL_CHARS);
-  if (reason === '' || reason === GENERIC_ERROR) return undefined;
+  if (reason === '' || reason === statusMessageFor('generic-error')) return undefined;
   if (TRANSPORT_ERROR_TEXT.test(reason)) return undefined;
   return reason;
 }
@@ -915,45 +930,23 @@ function serverErrorReason(message: string | undefined): string | undefined {
 function formatErrorDetail(err: unknown): FormattedErrorDetail {
   const r = errorShapeSchema.safeParse(err);
   if (r.success) {
-    if (isSelectedModelUnavailable(r.data.message))
-      return { message: SELECTED_MODEL_UNAVAILABLE_ERROR, code: 'selected-model-unavailable' };
+    if (isSelectedModelUnavailable(r.data.message)) return codedError('selected-model-unavailable');
     const fields = readCloudAgentErrorFields(err);
     const { code, httpStatus } = fields;
     if (code === 'PAYMENT_REQUIRED' || httpStatus === 402)
-      return {
-        message: 'Insufficient credits. Please add at least $1 to continue using Cloud Agent.',
-        code: 'insufficient-credits',
-      };
-    if (code === 'UNAUTHORIZED' || code === 'FORBIDDEN')
-      return { message: 'You are not authorized to use the Cloud Agent.', code: 'not-authorized' };
-    if (code === 'NOT_FOUND')
-      return {
-        message: 'Service is unavailable right now. Please try again.',
-        code: 'service-unavailable',
-      };
+      return codedError('insufficient-credits');
+    if (code === 'UNAUTHORIZED' || code === 'FORBIDDEN') return codedError('not-authorized');
+    if (code === 'NOT_FOUND') return codedError('service-unavailable');
     if (code === 'CONFLICT' || httpStatus === 409) {
-      if (r.data.message === WORKSPACE_DELETING)
-        return { message: 'This workspace is being deleted.', code: 'workspace-deleting' };
-      return {
-        message: 'Previous task is still finishing up. Please wait a moment.',
-        code: 'previous-task-in-progress',
-      };
+      if (r.data.message === WORKSPACE_DELETING) return codedError('workspace-deleting');
+      return codedError('previous-task-in-progress');
     }
     if (code === 'SERVICE_UNAVAILABLE' || httpStatus === 503)
-      return {
-        message: 'Service is temporarily unavailable. Please retry in a moment.',
-        code: 'service-temporarily-unavailable',
-      };
+      return codedError('service-temporarily-unavailable');
     // The numeric JSON-RPC `shape.code` is a server answer, not a code, so it
     // reaches this branch through `answeredByServer`.
-    if (code !== undefined || httpStatus !== undefined || fields.answeredByServer) {
-      const reason = serverErrorReason(r.data.message);
-      return {
-        message: GENERIC_ERROR,
-        code: 'generic-error',
-        ...(reason === undefined ? {} : { detail: reason }),
-      };
-    }
+    if (code !== undefined || httpStatus !== undefined || fields.answeredByServer)
+      return codedError('generic-error', serverErrorReason(r.data.message));
     // `errorShapeSchema` uses `.passthrough()`, so `safeParse` succeeds on any
     // object — including plain `Error` instances whose own properties satisfy
     // the schema vacuously. Fall through to the transport-level checks below
@@ -962,10 +955,10 @@ function formatErrorDetail(err: unknown): FormattedErrorDetail {
   }
   if (err instanceof Error) {
     if (err.message.includes('ECONNREFUSED') || err.message.includes('fetch failed'))
-      return { message: 'Connection lost. Please retry in a moment.', code: 'connection-lost' };
-    return { message: 'Connection failed. Please retry in a moment.', code: 'connection-failed' };
+      return codedError('connection-lost');
+    return codedError('connection-failed');
   }
-  return { message: GENERIC_ERROR, code: 'generic-error' };
+  return codedError('generic-error');
 }
 
 function formatError(err: unknown): string {
@@ -3833,12 +3826,7 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
       },
       onMessageFailed: (_messageId, deliveryState) => {
         if (deliveryState.reason !== 'exhausted') return;
-        setIndicator({
-          type: 'error',
-          message: 'Message failed to deliver',
-          timestamp: Date.now(),
-          code: 'message-delivery-failed',
-        });
+        setIndicator(codedIndicator('error', 'message-delivery-failed'));
       },
       onEvent: event => {
         if (event.type === 'cloud.hosted.status') {
@@ -4508,12 +4496,7 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
           interruptAwaitingIdleSession = session;
         }
         restoreAfterInterrupt(session);
-        setIndicator({
-          type: 'info',
-          message: 'Session stopped',
-          timestamp: Date.now(),
-          code: 'session-stopped',
-        });
+        setIndicator(codedIndicator('info', 'session-stopped'));
       }
     } catch (error) {
       // A rejected interrupt never aborts the turn, so nothing will report it.
@@ -4535,12 +4518,7 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
         }
         // Never poison errorAtom — that disables the composer. Use the
         // transient indicator instead (Item 14 / Decision 2).
-        setIndicator({
-          type: 'error',
-          message: retryMessage ?? 'Failed to stop execution',
-          timestamp: Date.now(),
-          ...(retryMessage === undefined ? { code: 'failed-to-stop-execution' } : {}),
-        });
+        setIndicator(codedIndicator('error', 'failed-to-stop-execution', retryMessage));
       }
     }
   }

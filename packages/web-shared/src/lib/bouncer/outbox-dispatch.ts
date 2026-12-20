@@ -191,6 +191,8 @@ export async function dispatchDurableOutboxPass<Row extends OutboxRow, Body>(
         stoppedPayers,
       });
     } else {
+      // Sequential dispatch cannot share an owner snapshot: each row is deferred until the
+      // previous send finishes, so it must recheck its owner right before dispatching.
       for (const row of claimed) {
         if (Date.now() - startedAt >= budgetMs) {
           logWarning(`Bouncer ${eventName} outbox pass hit its budget`, logFields(row, 'cron'));

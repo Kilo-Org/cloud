@@ -15,6 +15,7 @@ import {
   type PerfProfileRepo,
 } from '@kilocode/sts-contracts';
 import { withTimeoutSignal } from '@kilocode/worker-utils';
+import { z } from 'zod';
 import { CF_ACCOUNT_ID } from '../billing/cloudflare';
 import type { Env } from '../env';
 import {
@@ -25,7 +26,7 @@ import {
   type RouteExecutor,
   type WaitUntil,
 } from '../routes';
-import { SENTRY_API_BASE, SENTRY_ORG } from '../sentry/client';
+import { SENTRY_API_BASE, SENTRY_ORG, nextSentryCursor } from '../sentry/client';
 import {
   UPSTREAM_UNAVAILABLE,
   mapUpstreamStatus,
@@ -79,13 +80,21 @@ const SENTRY_SPAN_FIELDS = [
   'trace',
   'description',
   'op',
-  'duration',
+  'span.duration',
   'project.name',
   'transaction',
   'timestamp',
   'code.filepath',
   'code.lineno',
 ] as const;
+const SENTRY_PROJECT_MAX_PAGES = 10;
+const SentryProjectLookupSchema = z.object({
+  id: z
+    .union([z.string(), z.number().int().nonnegative()])
+    .transform(String)
+    .refine(value => /^\d{1,20}$/.test(value)),
+  slug: z.string().min(1),
+});
 const ENCODER = new TextEncoder();
 const DECODER = new TextDecoder('utf-8', { fatal: true });
 const PROFILE_KINDS = ['cpu', 'heap'] as const;
@@ -283,14 +292,14 @@ export async function connectCloudflarePprof(
 
 function sentrySpansUrl(args: {
   end: Date;
-  project: string;
+  projectId: string;
   start: Date;
 }): URL {
   const url = new URL(
     `${SENTRY_API_BASE}/organizations/${encodeURIComponent(SENTRY_ORG)}/events/`
   );
   url.searchParams.set('dataset', 'spans');
-  url.searchParams.set('project', args.project);
+  url.searchParams.set('project', args.projectId);
   url.searchParams.set('start', args.start.toISOString());
   url.searchParams.set('end', args.end.toISOString());
   url.searchParams.set('per_page', '200');
@@ -303,12 +312,107 @@ type SentrySpansOutcome =
   | { ok: true; value: unknown }
   | { error: InternalReadProxyServiceError; ok: false };
 
+type SentryProjectIdsOutcome =
+  | { idsBySlug: ReadonlyMap<string, string>; ok: true }
+  | { error: InternalReadProxyServiceError; ok: false };
+
+function sentryProjectsUrl(cursor: string | undefined): URL {
+  const url = new URL(
+    `${SENTRY_API_BASE}/organizations/${encodeURIComponent(SENTRY_ORG)}/projects/`
+  );
+  url.searchParams.append('collapse', 'latestDeploys');
+  url.searchParams.append('collapse', 'unusedFeatures');
+  if (cursor !== undefined) url.searchParams.set('cursor', cursor);
+  return url;
+}
+
+async function fetchSentryProjectIds(args: {
+  allowedProjects: ReadonlySet<string>;
+  deadlineMs: number;
+  fetchImpl: typeof fetch;
+  outerSignal: AbortSignal;
+  token: string;
+}): Promise<SentryProjectIdsOutcome> {
+  const timeoutMs = Math.min(SENTRY_TIMEOUT_MS, args.deadlineMs - Date.now() - 1);
+  if (timeoutMs <= 0) return { error: { status: 'timeout' }, ok: false };
+  return await withTimeoutSignal(
+    timeoutMs,
+    async signal => {
+      const idsBySlug = new Map<string, string>();
+      let cursor: string | undefined;
+      for (let page = 0; page < SENTRY_PROJECT_MAX_PAGES; page += 1) {
+        try {
+          const response = await args.fetchImpl(sentryProjectsUrl(cursor), {
+            method: 'GET',
+            redirect: 'manual',
+            headers: {
+              Authorization: `Bearer ${args.token}`,
+              'User-Agent': 'kilo-internal-read-proxy/1.0',
+              Accept: 'application/json',
+            },
+            signal,
+          });
+          if (!response.ok) {
+            void response.body?.cancel().catch(() => undefined);
+            return {
+              error: mapUpstreamStatus(response.status, response.headers.get('Retry-After')),
+              ok: false,
+            };
+          }
+          const read = await readBoundedResponse(
+            response,
+            MAX_SENTRY_UPSTREAM_BYTES,
+            args.deadlineMs
+          );
+          if (!read.ok) {
+            return {
+              error:
+                signal.aborted || read.kind === 'timeout'
+                  ? { status: 'timeout' }
+                  : read.kind === 'unavailable'
+                    ? UPSTREAM_UNAVAILABLE
+                    : { status: 'response_too_large' },
+              ok: false,
+            };
+          }
+          let value: unknown;
+          try {
+            value = JSON.parse(DECODER.decode(read.bytes));
+          } catch {
+            return { error: UPSTREAM_UNAVAILABLE, ok: false };
+          }
+          const parsed = z.array(SentryProjectLookupSchema).safeParse(value);
+          if (!parsed.success) return { error: UPSTREAM_UNAVAILABLE, ok: false };
+          for (const project of parsed.data) {
+            if (args.allowedProjects.has(project.slug)) {
+              idsBySlug.set(project.slug, project.id);
+            }
+          }
+          if (idsBySlug.size === args.allowedProjects.size) {
+            return { idsBySlug, ok: true };
+          }
+          const next = nextSentryCursor(response.headers.get('Link'));
+          if (next === null || next === cursor) break;
+          cursor = next;
+        } catch {
+          return {
+            error: signal.aborted ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE,
+            ok: false,
+          };
+        }
+      }
+      return { idsBySlug, ok: true };
+    },
+    args.outerSignal
+  );
+}
+
 async function fetchSentrySpans(args: {
   deadlineMs: number;
   end: Date;
   fetchImpl: typeof fetch;
   outerSignal: AbortSignal;
-  project: string;
+  projectId: string;
   start: Date;
   token: string;
 }): Promise<SentrySpansOutcome> {
@@ -319,7 +423,7 @@ async function fetchSentrySpans(args: {
     async signal => {
       try {
         const response = await args.fetchImpl(
-          sentrySpansUrl({ end: args.end, project: args.project, start: args.start }),
+          sentrySpansUrl({ end: args.end, projectId: args.projectId, start: args.start }),
           {
             method: 'GET',
             redirect: 'manual',
@@ -421,14 +525,30 @@ export async function connectTraceWaterfall(
       const deadlineMs = startedAt + timeoutMs;
       const end = new Date(startedAt);
       const start = new Date(startedAt - PERF_PROFILE_WINDOW_MS[body.window]);
+      const resolved = await fetchSentryProjectIds({
+        allowedProjects,
+        deadlineMs,
+        fetchImpl,
+        outerSignal: signal,
+        token,
+      });
+      if (!resolved.ok) return encodeRouteOutput(resolved.error, MAX_RESPONSE_BYTES);
+      const projectIds: string[] = [];
+      for (const project of projects) {
+        const id = resolved.idsBySlug.get(project);
+        if (id === undefined) {
+          return encodeRouteOutput({ status: 'not_found' }, MAX_RESPONSE_BYTES);
+        }
+        projectIds.push(id);
+      }
       const outcomes = await Promise.all(
-        projects.map(project =>
+        projectIds.map(projectId =>
           fetchSentrySpans({
             deadlineMs,
             end,
             fetchImpl,
             outerSignal: signal,
-            project,
+            projectId,
             start,
             token,
           })

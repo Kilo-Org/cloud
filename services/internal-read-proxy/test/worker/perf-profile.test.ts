@@ -234,7 +234,7 @@ function sentrySpansPayload(project: string): unknown {
           span_id: 'span-a',
           parent_span_id: 'parent-0',
           description: `db.query ${SENTRY_TOKEN} a@b.co`,
-          duration: 20,
+          'span.duration': 20,
           'project.name': 'kilocode-web',
           'code.filepath': 'apps/example/src/a@b.co/route.ts',
           'code.lineno': 42,
@@ -243,7 +243,7 @@ function sentrySpansPayload(project: string): unknown {
           trace: 'trace-1',
           span_id: 'span-b',
           description: 'db.query',
-          duration: 30,
+          'span.duration': 30,
           'project.name': 'kilocode-web',
         },
       ],
@@ -256,7 +256,7 @@ function sentrySpansPayload(project: string): unknown {
         span_id: 'span-c',
         parent_span_id: 'span-a',
         description: 'llm.call',
-        duration: 100,
+        'span.duration': 100,
         'project.name': 'kilo-cloud-agent',
         'code.filepath': 'services/cloud-agent/src/handler.ts',
         'code.lineno': 7,
@@ -265,7 +265,7 @@ function sentrySpansPayload(project: string): unknown {
         trace: 'trace-2',
         span_id: 'span-evil',
         description: 'must be dropped',
-        duration: 999,
+        'span.duration': 999,
         'project.name': 'unprojected-project',
       },
     ],
@@ -361,7 +361,23 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
       );
       urls.push(url);
       expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${SENTRY_TOKEN}`);
-      const project = url.searchParams.get('project') ?? '';
+      if (url.pathname.endsWith('/projects/')) {
+        expect(url.searchParams.get('dataset')).toBeNull();
+        return Response.json([
+          { id: '5', slug: 'kilocode-web' },
+          { id: '6', slug: 'kilo-cloud-agent' },
+        ]);
+      }
+      expect(url.pathname).toBe('/api/0/organizations/anaconda-nq/events/');
+      expect(url.searchParams.get('dataset')).toBe('spans');
+      const rawProject = url.searchParams.get('project') ?? '';
+      expect(rawProject).toMatch(/^\d+$/);
+      expect(['5', '6']).toContain(rawProject);
+      const fields = url.searchParams.getAll('field');
+      expect(fields).toContain('span_id');
+      expect(fields).toContain('span.duration');
+      expect(fields).not.toContain('duration');
+      const project = rawProject === '5' ? 'kilocode-web' : 'kilo-cloud-agent';
       return Response.json(sentrySpansPayload(project));
     });
     const verifier = stsVerifier();
@@ -371,8 +387,11 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     const parsed = InternalReadProxyTraceWaterfallResultSchema.parse(result.body);
     expect(parsed.status).toBe('ok');
     if (parsed.status !== 'ok') throw new Error('expected ok');
-    expect(urls).toHaveLength(2);
-    for (const url of urls) {
+    expect(urls).toHaveLength(3);
+    expect(urls[0]?.pathname).toBe('/api/0/organizations/anaconda-nq/projects/');
+    const spanUrls = urls.slice(1);
+    expect(spanUrls).toHaveLength(2);
+    for (const url of spanUrls) {
       expect(url.pathname).toBe('/api/0/organizations/anaconda-nq/events/');
       expect(url.searchParams.get('dataset')).toBe('spans');
       expect(url.searchParams.get('per_page')).toBe('200');
@@ -485,10 +504,21 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
   it('enforces the workload single-flight lease with a 429 rate_limited refusal', async () => {
     const fetchStarted = Promise.withResolvers<void>();
     const releaseFetch = Promise.withResolvers<void>();
-    const fetchUpstream = vi.fn<typeof fetch>(async () => {
+    const fetchUpstream = vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
       fetchStarted.resolve();
       await releaseFetch.promise;
-      return Response.json(sentrySpansPayload('kilocode-web'));
+      if (url.pathname.endsWith('/projects/')) {
+        return Response.json([
+          { id: '5', slug: 'kilocode-web' },
+          { id: '6', slug: 'kilo-cloud-agent' },
+        ]);
+      }
+      expect(url.searchParams.get('project')).toMatch(/^\d+$/);
+      const project = url.searchParams.get('project') === '5' ? 'kilocode-web' : 'kilo-cloud-agent';
+      return Response.json(sentrySpansPayload(project));
     });
     const proxy = await setup(fetchUpstream, stsVerifier());
     const first = proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);

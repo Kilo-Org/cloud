@@ -1,5 +1,9 @@
 import { z } from 'zod';
 import { awsRegionSchema } from './aws-byoc';
+import {
+  awsStackProxyInstallationIdSchema,
+  awsStackProxyVersionSchema,
+} from './aws-stack-proxy-env';
 import { awsEc2AccountIdSchema, awsEc2InstanceIdSchema } from './aws-ec2';
 import { egressDomainSchema } from './egress-allowlist';
 import { EgressAuditRequestSchema } from './egress-audit';
@@ -9,6 +13,19 @@ import {
   networkSecretStoredPolicySchema,
 } from './network-secrets';
 import { MAX_GITHUB_LEGACY_GRAPHQL_BYTES, STANDARD_SCM_HOSTS } from './scm-capability-contract';
+
+export {
+  AWS_STACK_PROXY_ENV_HEADER_PREFIX,
+  awsStackProxyEnvFilePathSchema,
+  awsStackProxyEnvKeySchemas,
+  awsStackProxyEnvV1Schema,
+  awsStackProxyEnvV2Schema,
+  awsStackProxyEnvVersions,
+  awsStackProxyInstallationIdSchema,
+  awsStackProxyVersionSchema,
+  type AwsStackProxyEnvKey,
+  type AwsStackProxyEnvVersion,
+} from './aws-stack-proxy-env';
 
 /**
  * Link between the per-stack egress proxy and the Worker. The proxy opens one WebSocket, proves its
@@ -59,7 +76,6 @@ export const awsStackProxyEgressDiagnosticsSchema = z
   })
   .strict();
 export type AwsStackProxyEgressDiagnostics = z.infer<typeof awsStackProxyEgressDiagnosticsSchema>;
-export const awsStackProxyVersionSchema = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
 /** The proxy sends a heartbeat at this interval; each reply renews the grants. */
 export const AWS_STACK_PROXY_HEARTBEAT_MS = 10_000;
 /** A proxy without a renewal for this long drops every grant, so a lost link fails closed. */
@@ -106,8 +122,6 @@ export const AWS_STACK_PROXY_MAX_GIT_SIGN_SIGNATURE_CHARS = 16_384;
 export function awsStackProxySupportsGitSigning(protocolVersion: number): boolean {
   return protocolVersion >= AWS_STACK_PROXY_GIT_SIGN_MIN_PROTOCOL_VERSION;
 }
-
-export const awsStackProxyInstallationIdSchema = z.uuid();
 
 /** The one AWS stack identity contract shared by the proxy route, its DO, and its clients. */
 export const awsStackProxyStackSchema = z

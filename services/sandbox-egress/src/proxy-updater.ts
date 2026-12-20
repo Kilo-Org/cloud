@@ -16,7 +16,11 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { z } from 'zod';
-import { awsStackProxyVersionSchema } from '@kilocode/worker-utils/aws-stack-proxy';
+import {
+  awsStackProxyEnvFilePathSchema,
+  awsStackProxyEnvKeySchemas,
+  awsStackProxyVersionSchema,
+} from '@kilocode/worker-utils/aws-stack-proxy';
 import { isEntrypoint } from './entrypoint.js';
 import { createInstanceRole, createProxyControlAws } from './proxy-aws.js';
 
@@ -314,10 +318,10 @@ async function boundedDownload(url: string): Promise<Uint8Array> {
 }
 
 const envSchema = z.object({
-  KILO_PROXY_RELEASE_PARAM: z.string().min(1),
-  KILO_PROXY_STATE_DIR: z.string().min(1).optional(),
-  KILO_PROXY_KEYS_FILE: z.string().min(1).optional(),
-  KILO_READY_FILE: z.string().min(1).optional(),
+  KILO_PROXY_RELEASE_PARAM: awsStackProxyEnvKeySchemas.KILO_PROXY_RELEASE_PARAM,
+  KILO_PROXY_STATE_DIR: awsStackProxyEnvFilePathSchema.optional(),
+  KILO_PROXY_KEYS_FILE: awsStackProxyEnvFilePathSchema.optional(),
+  KILO_READY_FILE: awsStackProxyEnvFilePathSchema.optional(),
 });
 
 async function runCli(modeArg: string | undefined) {

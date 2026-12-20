@@ -856,20 +856,17 @@ async function authorize(
     return refuse('invalid_request', 'state must appear once and hold at most 1024 characters');
   }
   if (unserved !== null) return fail(unserved.error, unserved.description);
-  // OIDC Core 1.0 section 3.1.2.6 / OAuth 2.0 Multiple Response Type Encoding Practices: an
-  // unsupported response_mode must answer HTTP 400 directly without redirecting, because the
-  // server cannot assume how the client expects response parameters to be encoded.
+  // OAuth 2.0 Multiple Response Type Encoding Practices section 2.1 defines `response_mode`;
+  // RFC 6749 section 4.1.2 and OIDC Core 1.0 section 3.1.2, whose error-response subsections
+  // report an invalid request at the validated redirect URI in the default response mode for
+  // `code`, which is `query`. Third-party clients still receive a direct pre-consent error via
+  // `refuse`.
   const responseMode = params.one('response_mode');
   if (
     responseMode.status === 'repeated' ||
     (responseMode.status === 'present' && responseMode.value !== 'query')
   ) {
-    return directError(
-      effectiveRequest,
-      appOriginOf(deps.config.environment),
-      'invalid_request',
-      'response_mode must be query'
-    );
+    return refuse('invalid_request', 'response_mode must be query');
   }
   // OIDC Core 1.0 sections 6.1 and 6.2: discovery publishes `request_parameter_supported: false`
   // and `request_uri_parameter_supported: false`, so requests carrying either parameter MUST be

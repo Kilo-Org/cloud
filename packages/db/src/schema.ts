@@ -8088,6 +8088,13 @@ export const cloud_agent_worktrees = pgTable(
       )
       .where(sql`${table.deletion_completed_at} IS NULL`)
       .concurrently(),
+    // Supports share and hosted-session lookups that probe session_manifest with JSONB
+    // containment. The partial predicate keeps deleting and tombstoned workspaces out of the
+    // index; jsonb_path_ops serves the `@>` operator.
+    index('IDX_cloud_agent_worktrees_session_manifest_gin')
+      .using('gin', table.session_manifest.op('jsonb_path_ops'))
+      .where(sql`${table.deletion_started_at} IS NULL`)
+      .concurrently(),
     index('IDX_cloud_agent_worktrees_folder_id')
       .on(table.folder_id)
       .where(isNotNull(table.folder_id)),

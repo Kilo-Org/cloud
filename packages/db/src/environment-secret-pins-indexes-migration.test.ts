@@ -220,6 +220,7 @@ describe('environment secret pin partial indexes migration', () => {
       ...WORKSPACE_INDEXES,
       'IDX_cloud_agent_worktrees_deletion_in_flight',
       'IDX_cloud_agent_worktrees_active_owner_created',
+      'IDX_cloud_agent_worktrees_session_manifest_gin',
       'IDX_cloud_agent_worktrees_folder_id',
       'IDX_cloud_agent_worktrees_parent_worktree_id',
       'IDX_cloud_agent_worktrees_git_url_branch',

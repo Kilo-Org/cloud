@@ -109,6 +109,7 @@ import { lockSessionRetirement } from '../services/session-row';
 import {
   lockWorktreeManifests,
   removeDeletedSessionsFromManifests,
+  sessionManifestContainsSession,
 } from '../services/worktree-session-manifest';
 import {
   logHostedDeleteFailed,
@@ -2151,10 +2152,7 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
               eq(cloud_agent_worktrees.kilo_user_id, kiloUserId),
               isNull(cloud_agent_worktrees.deletion_started_at),
               isNull(cloud_agent_worktrees.deletion_completed_at),
-              sql`EXISTS (
-                SELECT 1 FROM jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS entry
-                WHERE entry->>'sessionId' = ${parsed.data}
-              )`
+              sessionManifestContainsSession('sessionId', parsed.data)
             )
           )
           .limit(1)

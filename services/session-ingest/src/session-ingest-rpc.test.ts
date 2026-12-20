@@ -5487,7 +5487,8 @@ describe('SessionIngestRPC.getSessionMessages (authorized generic history)', () 
       .map(call => call[0])
       .filter((condition): condition is SQL => condition instanceof SQL)
       .map(condition => new PgDialect().sqlToQuery(condition).sql);
-    expect(generated[0]).toContain('jsonb_array_elements');
+    expect(generated[0]).toContain('@>');
+    expect(generated[0]).not.toContain('jsonb_array_elements');
     expect(generated.some(sql => /"organizations"\."deleted_at" is null/i.test(sql))).toBe(true);
   });
 

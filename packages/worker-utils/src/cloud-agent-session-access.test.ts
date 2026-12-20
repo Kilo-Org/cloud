@@ -118,10 +118,48 @@ describe('checkWorkspaceChatTarget', () => {
     // this caller's answer: the lookup is scoped to the caller and its personal tenant.
     expect(manifestWhere.sql).toContain('"cloud_agent_worktrees"."kilo_user_id" = $1');
     expect(manifestWhere.sql).toContain('"cloud_agent_worktrees"."organization_id" is null');
-    expect(manifestWhere.params).toEqual(expect.arrayContaining(['usr_1', 'workspace-chat']));
+    expect(manifestWhere.sql).toContain('@>');
+    expect(manifestWhere.sql).toContain('::jsonb');
+    expect(manifestWhere.sql).not.toContain('jsonb_array_elements');
+    expect(manifestWhere.params).toEqual(
+      expect.arrayContaining(['usr_1', JSON.stringify([{ cloudAgentSessionId: 'workspace-chat' }])])
+    );
     expect(
       captured.orderings.map(ordering => dialect.sqlToQuery(ordering as never).sql).join(' ')
     ).toContain('"cloud_agent_worktrees"."worktree_id"');
+  });
+
+  it('encodes arbitrary runtime ids into a bound JSONB containment probe', async () => {
+    const captured = createCapturingDb();
+    const cloudAgentSessionId = `workspace_'";\\}]`;
+    await checkWorkspaceChatTarget(captured.db as never, {
+      cloudAgentSessionId,
+      userId: 'usr_1',
+      organizationId: null,
+    });
+
+    const dialect = new PgDialect();
+    const manifestWhere = dialect.sqlToQuery(captured.whereConditions[0] as never);
+    expect(manifestWhere.sql).toContain('@>');
+    expect(manifestWhere.sql).not.toContain('jsonb_array_elements');
+    expect(manifestWhere.sql).not.toContain(cloudAgentSessionId);
+    expect(manifestWhere.params).toContain(JSON.stringify([{ cloudAgentSessionId }]));
+    expect(manifestWhere.params).not.toContain(cloudAgentSessionId);
+  });
+
+  it('treats lone surrogates and NUL as matches-nothing rather than a failing jsonb cast', async () => {
+    const dialect = new PgDialect();
+    for (const cloudAgentSessionId of ['workspace_\ud800', 'workspace_\udc00', 'workspace_\0']) {
+      const captured = createCapturingDb();
+      await checkWorkspaceChatTarget(captured.db as never, {
+        cloudAgentSessionId,
+        userId: 'usr_1',
+        organizationId: null,
+      });
+      const manifestWhere = dialect.sqlToQuery(captured.whereConditions[0] as never);
+      expect(manifestWhere.sql).not.toContain('::jsonb');
+      expect(manifestWhere.params).not.toContain(JSON.stringify([{ cloudAgentSessionId }]));
+    }
   });
 });
 
@@ -230,15 +268,17 @@ describe('queryAccessibleCloudAgentSessions', () => {
     expect(manifest.sql).toContain('"cloud_agent_worktrees"."organization_id" is null');
     expect(manifest.sql).toContain('"organization_memberships"');
     expect(manifest.sql).toContain('parent_organization_id');
+    expect(manifest.sql).toContain('@>');
+    expect(manifest.sql).not.toContain('jsonb_array_elements');
     expect(manifest.params).toEqual(
       expect.arrayContaining([
         'usr_1',
         'usr_2',
         'org_a',
-        'agent_1',
-        'agent_2',
-        'agent_3',
-        'agent_4',
+        JSON.stringify([{ cloudAgentSessionId: 'agent_1' }]),
+        JSON.stringify([{ cloudAgentSessionId: 'agent_2' }]),
+        JSON.stringify([{ cloudAgentSessionId: 'agent_3' }]),
+        JSON.stringify([{ cloudAgentSessionId: 'agent_4' }]),
       ])
     );
 
@@ -387,6 +427,27 @@ describe('queryAccessibleKiloSession', () => {
     expect(joinSql).toContain('"parent_organization_memberships"."kilo_user_id"');
     expect(joinSql).toContain('"parent_organization_memberships"."role"');
     expect(joinSql).toContain('"parent_organizations"."deleted_at"');
+  });
+
+  it('encodes arbitrary Kilo session ids into a bound JSONB containment probe', async () => {
+    const captured = createCapturingDb();
+    const kiloSessionId = `ses_'";\\}]`;
+
+    await expect(
+      queryAccessibleKiloSession(captured.db as never, {
+        kiloUserId: 'usr_1',
+        kiloSessionId,
+      })
+    ).resolves.toBeNull();
+
+    const dialect = new PgDialect();
+    const manifestWhere = dialect.sqlToQuery(captured.whereConditions[0] as never);
+    expect(manifestWhere.sql).toContain('@>');
+    expect(manifestWhere.sql).toContain('::jsonb');
+    expect(manifestWhere.sql).not.toContain('jsonb_array_elements');
+    expect(manifestWhere.sql).not.toContain(kiloSessionId);
+    expect(manifestWhere.params).toContain(JSON.stringify([{ sessionId: kiloSessionId }]));
+    expect(manifestWhere.params).not.toContain(kiloSessionId);
   });
 });
 

@@ -8,12 +8,10 @@ import { queryPersonalRuntimeControlTarget } from '@kilocode/worker-utils/cloud-
 
 const mockVerify = jest.fn();
 const mockResolveOrganizationSsoPolicy = jest.fn();
+const mockUtsEnvironmentTransport = jest.fn();
 jest.mock('@kilocode/verify', () => ({ createVerifier: () => ({ verify: mockVerify }) }));
 jest.mock('@kilocode/web-shared/lib/user/uts-environment-transport', () => ({
-  utsEnvironmentTransport: () => ({
-    status: 'configured',
-    transport: { environment: 'development' },
-  }),
+  utsEnvironmentTransport: () => mockUtsEnvironmentTransport(),
 }));
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({ findUserById: jest.fn() }));
 jest.mock('@kilocode/worker-utils/cloud-agent-session-access', () => ({
@@ -32,6 +30,12 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () =
 const auth = jest.mocked(getUserFromAuth);
 const balance = jest.mocked(getBalanceAndOrgSettings);
 
+beforeEach(() => {
+  mockUtsEnvironmentTransport.mockReturnValue({
+    status: 'configured',
+    transport: { environment: 'production' },
+  });
+});
 afterEach(() => jest.resetAllMocks());
 
 it('requires Cloud Agent audience authentication and uses the authorized organization', async () => {
@@ -135,6 +139,35 @@ it.each([401, 403])(
   }
 );
 
+it('challenges a missing Authorization header with the protected resource metadata', async () => {
+  const response = await POST(
+    new Request('https://cloud-agent-next.kilosessions.ai/api/cloud-agent-next/balance', {
+      method: 'POST',
+    })
+  );
+
+  expect(response.status).toBe(401);
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  expect(response.headers.get('www-authenticate')).toBe(
+    'Bearer resource_metadata="https://cloud-agent-next.kilosessions.ai/.well-known/oauth-protected-resource"'
+  );
+  expect(await response.text()).toBe('');
+});
+
+it('falls back to a bare Bearer challenge when the environment transport is unconfigured', async () => {
+  mockUtsEnvironmentTransport.mockReturnValue({ status: 'unconfigured', reason: 'test' });
+
+  const response = await POST(
+    new Request('https://cloud-agent-next.kilosessions.ai/api/cloud-agent-next/balance', {
+      method: 'POST',
+    })
+  );
+
+  expect(response.status).toBe(401);
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  expect(response.headers.get('www-authenticate')).toBe('Bearer');
+});
+
 describe('scoped continuation balance', () => {
   const sessionId = 'workspace_11111111-1111-4111-8111-111111111111';
   const user = { id: 'test-owner' };
@@ -228,6 +261,45 @@ describe('scoped continuation balance', () => {
 
     expect(response.status).toBe(401);
     expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('www-authenticate')).toBe(
+      'Bearer error="invalid_token", resource_metadata="https://cloud-agent-next.kilosessions.ai/.well-known/oauth-protected-resource"'
+    );
+    expect(balance).not.toHaveBeenCalled();
+  });
+
+  it('challenges a non-user or non-access-token credential with invalid_token', async () => {
+    mockVerify.mockResolvedValue({
+      ok: true,
+      credential: 'session',
+      caller: { kind: 'user', subject: user.id },
+    });
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('www-authenticate')).toBe(
+      'Bearer error="invalid_token", resource_metadata="https://cloud-agent-next.kilosessions.ai/.well-known/oauth-protected-resource"'
+    );
+    expect(findUserById).not.toHaveBeenCalled();
+    expect(balance).not.toHaveBeenCalled();
+  });
+
+  it('challenges a missing user with invalid_token', async () => {
+    verified(['sso']);
+    jest.mocked(findUserById).mockResolvedValue(undefined);
+    jest.mocked(queryPersonalRuntimeControlTarget).mockResolvedValue({
+      kiloSessionId: 'test-session',
+      worktreeId: 'test-worktree',
+    });
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('www-authenticate')).toBe(
+      'Bearer error="invalid_token", resource_metadata="https://cloud-agent-next.kilosessions.ai/.well-known/oauth-protected-resource"'
+    );
     expect(balance).not.toHaveBeenCalled();
   });
 

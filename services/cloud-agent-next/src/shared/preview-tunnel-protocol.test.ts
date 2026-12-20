@@ -177,6 +177,8 @@ describe('preview tunnel frame codec', () => {
       { port: 5173, path: '/hmr', headers: [], protocols: [], method: 'GET' },
       { port: 5173, path: 'hmr', headers: [], protocols: [] },
       { port: 5173, path: '/hmr', headers: [['x', 'y']], protocols: [] },
+      { port: 5173, path: '/hmr', headers: [], protocols: [], extra: undefined },
+      { port: 5173, path: '/hmr', headers: [], protocols: [], extra: () => undefined },
       { port: 80, path: '/hmr', headers: [], protocols: [] },
       null,
     ];
@@ -192,9 +194,79 @@ describe('preview tunnel frame codec', () => {
     Object.defineProperty(nonEnumerable, 'port', { value: 5173, enumerable: false });
     expect(isValidPreviewTunnelOpen(nonEnumerable)).toBe(false);
     expect(isValidPreviewTunnelOpen({ ...valid, toJSON: () => valid })).toBe(false);
+    const nonEnumerableToJSON = { ...valid };
+    Object.defineProperty(nonEnumerableToJSON, 'toJSON', {
+      value: () => valid,
+      enumerable: false,
+    });
+    expect(isValidPreviewTunnelOpen(nonEnumerableToJSON)).toBe(false);
+    const accessorPort = { ...valid };
+    Object.defineProperty(accessorPort, 'port', {
+      get: () => 5173,
+      enumerable: true,
+    });
+    expect(isValidPreviewTunnelOpen(accessorPort)).toBe(false);
+    const nonEnumerableHeader = [['x', 'y']];
+    Object.defineProperty(nonEnumerableHeader, '0', {
+      value: ['x', 'y'],
+      enumerable: false,
+    });
+    expect(isValidPreviewTunnelOpen({ ...valid, headers: nonEnumerableHeader })).toBe(false);
     expect(isValidPreviewTunnelOpen({ ...valid, port: Object(5173) })).toBe(false);
+    expect(isValidPreviewTunnelOpen({ ...valid, port: Number.NaN })).toBe(false);
+    expect(isValidPreviewTunnelOpen({ ...valid, port: Number.POSITIVE_INFINITY })).toBe(false);
+    const cyclic: Record<string, unknown> = { ...valid };
+    cyclic.self = cyclic;
+    expect(isValidPreviewTunnelOpen(cyclic)).toBe(false);
+    const sparseHeaders = [['x', 'y']];
+    delete sparseHeaders[0];
+    expect(isValidPreviewTunnelOpen({ ...valid, headers: sparseHeaders })).toBe(false);
     expect(
       isValidPreviewTunnelOpen({
+        ...valid,
+        headers: Object.assign([['x', 'y']], { toJSON: () => valid }),
+      })
+    ).toBe(false);
+    expect(
+      isValidPreviewTunnelOpen({
+        ...valid,
+        headers: Object.assign([['x', 'y']], { extra: undefined }),
+      })
+    ).toBe(true);
+  });
+
+  it('accepts null-prototype open payloads like JSON-decoded ones', () => {
+    const open = Object.assign(Object.create(null) as Record<string, unknown>, {
+      port: 5173,
+      method: 'GET',
+      path: '/',
+      headers: [['x', 'y']],
+    });
+    const decoded = decodeWorkerTunnelFrame(raw(1, 1, json(open)));
+    expect(isValidPreviewTunnelOpen(open)).toBe(decoded.ok);
+    expect(isValidPreviewTunnelOpen(open)).toBe(true);
+  });
+
+  it('rejects WebSocket open payloads that are not plain JSON objects and arrays', () => {
+    const valid = { port: 5173, path: '/hmr', headers: [], protocols: [] };
+    const nonEnumerable = { ...valid };
+    Object.defineProperty(nonEnumerable, 'port', { value: 5173, enumerable: false });
+    expect(isValidPreviewTunnelWebSocketOpen(nonEnumerable)).toBe(false);
+    const accessorPort = { ...valid };
+    Object.defineProperty(accessorPort, 'port', {
+      get: () => 5173,
+      enumerable: true,
+    });
+    expect(isValidPreviewTunnelWebSocketOpen(accessorPort)).toBe(false);
+    expect(isValidPreviewTunnelWebSocketOpen({ ...valid, toJSON: () => valid })).toBe(false);
+    const cyclic: Record<string, unknown> = { ...valid };
+    cyclic.self = cyclic;
+    expect(isValidPreviewTunnelWebSocketOpen(cyclic)).toBe(false);
+    const sparseProtocols = ['p'];
+    delete sparseProtocols[0];
+    expect(isValidPreviewTunnelWebSocketOpen({ ...valid, protocols: sparseProtocols })).toBe(false);
+    expect(
+      isValidPreviewTunnelWebSocketOpen({
         ...valid,
         headers: Object.assign([['x', 'y']], { toJSON: () => valid }),
       })

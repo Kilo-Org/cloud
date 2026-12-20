@@ -87,6 +87,8 @@ const OpenRouterModelSchema = OpenRouterClientCatalogModelSchema.extend({
 
   // Server-required fields (the client schema leaves these optional):
   created: z.number(),
+  // Strict server-side validation: malformed values reject the catalogue (the client schema drops them).
+  retires_on: z.string().optional(),
   description: z.string(),
   architecture: z.object({
     modality: z.string().nullable().optional(),

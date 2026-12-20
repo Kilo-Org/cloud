@@ -25,6 +25,7 @@ const serverModel = {
   opencode: {
     ai_sdk_provider: 'anthropic' as const,
     reasoning_options: [{ type: 'effort' as const, values: ['low' as const] }],
+    variants: { deep: { reasoning: { effort: 'high' as const } } },
   },
   alias_target: 'vendor/target',
   inference_provider_ids: ['openrouter'],
@@ -65,13 +66,21 @@ describe('server model catalog schema', () => {
     ).toThrow();
   });
 
+  it('rejects a malformed retires_on on the server', () => {
+    expect(() =>
+      OpenRouterModelsResponseSchema.parse({ data: [{ ...serverModel, retires_on: 42 }] })
+    ).toThrow();
+    expect(() =>
+      OpenRouterModelsResponseSchema.parse({ data: [{ ...serverModel, retires_on: null }] })
+    ).toThrow();
+  });
+
   it('server responses are assignable to and parseable by the shared client schema', () => {
     const server: OpenRouterModelsResponse = OpenRouterModelsResponseSchema.parse({
       data: [serverModel],
     });
     const clientInput: OpenRouterClientModelsResponse = server;
     const client = OpenRouterClientModelsResponseSchema.parse(clientInput);
-    const serverEntry = server.data[0]!;
     const clientEntry = client.data[0]!;
 
     expect({
@@ -87,30 +96,30 @@ describe('server model catalog schema', () => {
       opencode: clientEntry.opencode,
       architecture: clientEntry.architecture,
       retires_on: clientEntry.retires_on,
-    }).toEqual({
-      id: serverEntry.id,
-      name: serverEntry.name,
-      preferredIndex: serverEntry.preferredIndex,
-      isFree: serverEntry.isFree,
-      mayTrainOnYourPrompts: serverEntry.mayTrainOnYourPrompts,
-      hasUserByokAvailable: serverEntry.hasUserByokAvailable,
-      context_length: serverEntry.context_length,
+    }).toStrictEqual({
+      id: 'vendor/model',
+      name: 'Vendor: Model',
+      preferredIndex: 1,
+      isFree: false,
+      mayTrainOnYourPrompts: true,
+      hasUserByokAvailable: true,
+      context_length: 128000,
       pricing: {
-        prompt: serverEntry.pricing.prompt,
-        completion: serverEntry.pricing.completion,
-        input_cache_read: serverEntry.pricing.input_cache_read,
-        input_cache_write: serverEntry.pricing.input_cache_write,
+        prompt: '0.000001',
+        completion: '0.000002',
+        input_cache_read: '0.0000005',
+        input_cache_write: '0.0000006',
       },
-      supported_parameters: serverEntry.supported_parameters,
+      supported_parameters: ['tools'],
       opencode: {
-        variants: serverEntry.opencode?.variants,
-        reasoning_options: serverEntry.opencode?.reasoning_options,
-        ai_sdk_provider: serverEntry.opencode?.ai_sdk_provider,
+        variants: { deep: { reasoning: { effort: 'high' } } },
+        reasoning_options: [{ type: 'effort', values: ['low'] }],
+        ai_sdk_provider: 'anthropic',
       },
       architecture: {
-        input_modalities: serverEntry.architecture.input_modalities,
+        input_modalities: ['text', 'image'],
       },
-      retires_on: serverEntry.retires_on,
+      retires_on: '2026-07-01',
     });
   });
 });

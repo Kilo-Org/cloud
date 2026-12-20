@@ -70,6 +70,58 @@ function orgMembersResponse(logins: string[]): Response {
   return mockGithubJsonResponse(logins.map(login => ({ login })));
 }
 
+type GraphqlInteractionFixture = {
+  issueCommentLogins?: string[];
+  issueCommentsHasNextPage?: boolean;
+  reviews?: Array<{ state: string; userLogin?: string | null }>;
+  reviewsHasNextPage?: boolean;
+  reviewCommentLogins?: string[];
+  reviewCommentsHasNextPage?: boolean;
+};
+
+function mockGraphqlInteractionsResponse(
+  init: RequestInit | undefined,
+  fixtureForPullRequest: (prNumber: number) => GraphqlInteractionFixture
+): Response {
+  const payload = JSON.parse(String(init?.body ?? '{}')) as { query?: string };
+  const query = payload.query ?? '';
+  const repository: Record<string, unknown> = {};
+  for (const match of query.matchAll(/(\w+): pullRequest\(number:\s*(\d+)\)/g)) {
+    const alias = match[1]!;
+    const prNumber = Number(match[2]);
+    const fixture = fixtureForPullRequest(prNumber);
+    const reviews = fixture.reviews ?? [];
+    repository[alias] = {
+      comments: {
+        pageInfo: { hasNextPage: fixture.issueCommentsHasNextPage ?? false },
+        nodes: (fixture.issueCommentLogins ?? []).map(login => ({ author: { login } })),
+      },
+      reviews: {
+        pageInfo: { hasNextPage: fixture.reviewsHasNextPage ?? false },
+        nodes: reviews.map(review => ({
+          state: review.state,
+          author: review.userLogin ? { login: review.userLogin } : null,
+        })),
+      },
+      reviewThreads: {
+        pageInfo: { hasNextPage: fixture.reviewCommentsHasNextPage ?? false },
+        nodes: (fixture.reviewCommentLogins ?? []).map(login => ({
+          comments: { pageInfo: { hasNextPage: false }, nodes: [{ author: { login } }] },
+        })),
+      },
+    };
+  }
+  return mockGithubJsonResponse({ data: { repository } });
+}
+
+function isGraphqlRequest(urlString: string): boolean {
+  return urlString === 'https://api.github.com/graphql';
+}
+
+function isPullRequestInteractionRestRequest(urlString: string): boolean {
+  return /\/issues\/\d+\/comments|\/pulls\/\d+\/(?:comments|reviews)/.test(urlString);
+}
+
 function rejectingBodyResponse(status: number): Response {
   return new Response(
     new ReadableStream<Uint8Array>({
@@ -406,17 +458,18 @@ describe('getKilocodeRepoOpenPullRequestsSummary bot author classification', () 
       },
     ]);
 
+    const graphqlRequestedPullRequests: number[] = [];
     const fetchMock = jest
       .spyOn(globalThis, 'fetch')
       .mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
         const urlString = typeof input === 'string' ? input : input.toString();
 
-        if (
-          urlString.includes('/repos/Kilo-Org/kilocode/pulls') &&
-          init?.method !== undefined &&
-          init.method !== 'GET'
-        ) {
-          throw new Error('Unexpected non-GET request');
+        if (isGraphqlRequest(urlString)) {
+          return mockGraphqlInteractionsResponse(init, prNumber => {
+            graphqlRequestedPullRequests.push(prNumber);
+            if (prNumber !== 2) throw new Error(`Unexpected GraphQL PR: ${prNumber}`);
+            return {};
+          });
         }
 
         // List pulls endpoint includes query params (e.g. /pulls?state=open...)
@@ -427,19 +480,6 @@ describe('getKilocodeRepoOpenPullRequestsSummary bot author classification', () 
         // Bulk org members endpoint
         if (urlString.includes('/orgs/Kilo-Org/members')) {
           return emptyOrgMembersResponse();
-        }
-
-        // Comment endpoints should be hit only for the external PR (number 2).
-        if (urlString.includes('/issues/2/comments') || urlString.includes('/pulls/2/comments')) {
-          return mockGithubJsonResponse([]);
-        }
-
-        if (urlString.includes('/pulls/2/reviews')) {
-          return mockGithubJsonResponse([]);
-        }
-
-        if (urlString.includes('/issues/1/comments') || urlString.includes('/pulls/1/comments')) {
-          throw new Error('Bot PR comment endpoints should not be queried');
         }
 
         throw new Error(`Unexpected fetch: ${urlString}`);
@@ -464,6 +504,7 @@ describe('getKilocodeRepoOpenPullRequestsSummary bot author classification', () 
     expect(summary.externalOpenPullRequestsList.some(pr => pr.authorLogin === 'renovate')).toBe(
       false
     );
+    expect(graphqlRequestedPullRequests).toEqual([2]);
 
     fetchMock.mockRestore();
   });
@@ -487,6 +528,10 @@ describe('getKilocodeRepoOpenPullRequestsSummary bot author classification', () 
       .mockImplementation(async (input: RequestInfo | URL) => {
         const urlString = typeof input === 'string' ? input : input.toString();
 
+        if (isGraphqlRequest(urlString)) {
+          throw new Error('No interaction lookups expected for bot-only PR list');
+        }
+
         // List pulls endpoint includes query params (e.g. /pulls?state=open...)
         if (urlString.includes('/repos/Kilo-Org/kilocode/pulls?')) {
           return mockGithubJsonResponse(prListJson);
@@ -495,14 +540,6 @@ describe('getKilocodeRepoOpenPullRequestsSummary bot author classification', () 
         // Bulk org members endpoint
         if (urlString.includes('/orgs/Kilo-Org/members')) {
           return emptyOrgMembersResponse();
-        }
-
-        if (
-          urlString.includes('/issues/1/comments') ||
-          urlString.includes('/pulls/1/comments') ||
-          urlString.includes('/pulls/1/reviews')
-        ) {
-          throw new Error('No comment checks expected for bot-only PR list');
         }
 
         throw new Error(`Unexpected fetch: ${urlString}`);
@@ -643,8 +680,15 @@ describe('getKilocodeRepoOpenPullRequestsSummary draft filtering', () => {
 
     const fetchMock = jest
       .spyOn(globalThis, 'fetch')
-      .mockImplementation(async (input: RequestInfo | URL) => {
+      .mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
         const urlString = typeof input === 'string' ? input : input.toString();
+
+        if (isGraphqlRequest(urlString)) {
+          return mockGraphqlInteractionsResponse(init, prNumber => {
+            if (prNumber !== 2) throw new Error(`Unexpected GraphQL PR: ${prNumber}`);
+            return {};
+          });
+        }
 
         if (urlString.includes('/repos/Kilo-Org/kilocode/pulls?')) {
           return mockGithubJsonResponse(prListJson);
@@ -652,10 +696,6 @@ describe('getKilocodeRepoOpenPullRequestsSummary draft filtering', () => {
 
         if (urlString.includes('/orgs/Kilo-Org/members')) {
           return emptyOrgMembersResponse();
-        }
-
-        if (urlString.includes('/issues/') || urlString.includes('/pulls/')) {
-          return mockGithubJsonResponse([]);
         }
 
         throw new Error(`Unexpected fetch: ${urlString}`);
@@ -714,10 +754,21 @@ describe('getKilocodeRepoOpenPullRequestsSummary draft filtering', () => {
       },
     ]);
 
+    const graphqlRequestedPullRequests: number[] = [];
     const fetchMock = jest
       .spyOn(globalThis, 'fetch')
-      .mockImplementation(async (input: RequestInfo | URL) => {
+      .mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
         const urlString = typeof input === 'string' ? input : input.toString();
+
+        if (isGraphqlRequest(urlString)) {
+          return mockGraphqlInteractionsResponse(init, prNumber => {
+            graphqlRequestedPullRequests.push(prNumber);
+            if (prNumber !== 1 && prNumber !== 2) {
+              throw new Error(`Unexpected GraphQL PR: ${prNumber}`);
+            }
+            return {};
+          });
+        }
 
         if (urlString.includes('/repos/Kilo-Org/kilocode/pulls?')) {
           return mockGithubJsonResponse(prListJson);
@@ -725,24 +776,6 @@ describe('getKilocodeRepoOpenPullRequestsSummary draft filtering', () => {
 
         if (urlString.includes('/orgs/Kilo-Org/members')) {
           return emptyOrgMembersResponse();
-        }
-
-        // Comment endpoints should be hit only for external PRs (1 and 2), not the bot PR.
-        if (
-          urlString.includes('/issues/1/comments') ||
-          urlString.includes('/pulls/1/comments') ||
-          urlString.includes('/issues/2/comments') ||
-          urlString.includes('/pulls/2/comments')
-        ) {
-          return mockGithubJsonResponse([]);
-        }
-
-        if (urlString.includes('/pulls/1/reviews') || urlString.includes('/pulls/2/reviews')) {
-          return mockGithubJsonResponse([]);
-        }
-
-        if (urlString.includes('/issues/3/comments') || urlString.includes('/pulls/3/comments')) {
-          throw new Error('Bot PR comment endpoints should not be queried');
         }
 
         throw new Error(`Unexpected fetch: ${urlString}`);
@@ -764,6 +797,7 @@ describe('getKilocodeRepoOpenPullRequestsSummary draft filtering', () => {
     expect(summary.externalOpenPullRequestsList.map(pr => pr.number).sort((a, b) => a - b)).toEqual(
       [1, 2]
     );
+    expect(graphqlRequestedPullRequests.sort((a, b) => a - b)).toEqual([1, 2]);
 
     fetchMock.mockRestore();
   });
@@ -786,13 +820,14 @@ describe('getKilocodeRepoOpenPullRequestsSummary team approval classification', 
 
     const fetchMock = jest
       .spyOn(globalThis, 'fetch')
-      .mockImplementation(async (input: RequestInfo | URL) => {
+      .mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
         const urlString = typeof input === 'string' ? input : input.toString();
 
-        if (urlString.includes('/repos/Kilo-Org/kilocode/pulls/10/reviews')) {
-          return mockGithubJsonResponse([
-            { state: 'APPROVED', user: { login: 'kilo-team-member' } },
-          ]);
+        if (isGraphqlRequest(urlString)) {
+          return mockGraphqlInteractionsResponse(init, prNumber => {
+            if (prNumber !== 10) throw new Error(`Unexpected GraphQL PR: ${prNumber}`);
+            return { reviews: [{ state: 'APPROVED', userLogin: 'kilo-team-member' }] };
+          });
         }
 
         if (urlString.includes('/repos/Kilo-Org/kilocode/pulls?')) {
@@ -802,10 +837,6 @@ describe('getKilocodeRepoOpenPullRequestsSummary team approval classification', 
         // Bulk org members — kilo-team-member is in the org
         if (urlString.includes('/orgs/Kilo-Org/members')) {
           return orgMembersResponse(['kilo-team-member']);
-        }
-
-        if (urlString.includes('/issues/10/comments') || urlString.includes('/pulls/10/comments')) {
-          return mockGithubJsonResponse([]);
         }
 
         return new Response('', { status: 404, statusText: `Unexpected fetch: ${urlString}` });
@@ -844,13 +875,14 @@ describe('getKilocodeRepoOpenPullRequestsSummary team approval classification', 
 
     const fetchMock = jest
       .spyOn(globalThis, 'fetch')
-      .mockImplementation(async (input: RequestInfo | URL) => {
+      .mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
         const urlString = typeof input === 'string' ? input : input.toString();
 
-        if (urlString.includes('/repos/Kilo-Org/kilocode/pulls/11/reviews')) {
-          return mockGithubJsonResponse([
-            { state: 'COMMENTED', user: { login: 'kilo-team-member' } },
-          ]);
+        if (isGraphqlRequest(urlString)) {
+          return mockGraphqlInteractionsResponse(init, prNumber => {
+            if (prNumber !== 11) throw new Error(`Unexpected GraphQL PR: ${prNumber}`);
+            return { reviews: [{ state: 'COMMENTED', userLogin: 'kilo-team-member' }] };
+          });
         }
 
         if (urlString.includes('/repos/Kilo-Org/kilocode/pulls?')) {
@@ -859,17 +891,6 @@ describe('getKilocodeRepoOpenPullRequestsSummary team approval classification', 
 
         if (urlString.includes('/orgs/Kilo-Org/members')) {
           return orgMembersResponse(['kilo-team-member']);
-        }
-
-        if (urlString.includes('/issues/11/comments')) {
-          return mockGithubJsonResponse([]);
-        }
-
-        // Review comments should not be queried because team-reviewed already short-circuits.
-        if (urlString.includes('/pulls/11/comments')) {
-          throw new Error(
-            'Review comments should not be queried when a team review already exists'
-          );
         }
 
         return new Response('', { status: 404, statusText: `Unexpected fetch: ${urlString}` });
@@ -908,13 +929,14 @@ describe('getKilocodeRepoOpenPullRequestsSummary team approval classification', 
 
     const fetchMock = jest
       .spyOn(globalThis, 'fetch')
-      .mockImplementation(async (input: RequestInfo | URL) => {
+      .mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
         const urlString = typeof input === 'string' ? input : input.toString();
 
-        if (urlString.includes('/repos/Kilo-Org/kilocode/pulls/12/reviews')) {
-          return mockGithubJsonResponse([
-            { state: 'CHANGES_REQUESTED', user: { login: 'kilo-team-member' } },
-          ]);
+        if (isGraphqlRequest(urlString)) {
+          return mockGraphqlInteractionsResponse(init, prNumber => {
+            if (prNumber !== 12) throw new Error(`Unexpected GraphQL PR: ${prNumber}`);
+            return { reviews: [{ state: 'CHANGES_REQUESTED', userLogin: 'kilo-team-member' }] };
+          });
         }
 
         if (urlString.includes('/repos/Kilo-Org/kilocode/pulls?')) {
@@ -923,17 +945,6 @@ describe('getKilocodeRepoOpenPullRequestsSummary team approval classification', 
 
         if (urlString.includes('/orgs/Kilo-Org/members')) {
           return orgMembersResponse(['kilo-team-member']);
-        }
-
-        if (urlString.includes('/issues/12/comments')) {
-          return mockGithubJsonResponse([]);
-        }
-
-        // Review comments should not be queried because team-reviewed already short-circuits.
-        if (urlString.includes('/pulls/12/comments')) {
-          throw new Error(
-            'Review comments should not be queried when a team review already exists'
-          );
         }
 
         return new Response('', { status: 404, statusText: `Unexpected fetch: ${urlString}` });
@@ -972,11 +983,14 @@ describe('getKilocodeRepoOpenPullRequestsSummary team approval classification', 
 
     const fetchMock = jest
       .spyOn(globalThis, 'fetch')
-      .mockImplementation(async (input: RequestInfo | URL) => {
+      .mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
         const urlString = typeof input === 'string' ? input : input.toString();
 
-        if (urlString.includes('/repos/Kilo-Org/kilocode/pulls/13/reviews')) {
-          return mockGithubJsonResponse([]);
+        if (isGraphqlRequest(urlString)) {
+          return mockGraphqlInteractionsResponse(init, prNumber => {
+            if (prNumber !== 13) throw new Error(`Unexpected GraphQL PR: ${prNumber}`);
+            return { reviewCommentLogins: ['kilo-team-member'] };
+          });
         }
 
         if (urlString.includes('/repos/Kilo-Org/kilocode/pulls?')) {
@@ -985,14 +999,6 @@ describe('getKilocodeRepoOpenPullRequestsSummary team approval classification', 
 
         if (urlString.includes('/orgs/Kilo-Org/members')) {
           return orgMembersResponse(['kilo-team-member']);
-        }
-
-        if (urlString.includes('/issues/13/comments')) {
-          return mockGithubJsonResponse([]);
-        }
-
-        if (urlString.includes('/pulls/13/comments')) {
-          return mockGithubJsonResponse([{ user: { login: 'kilo-team-member' } }]);
         }
 
         return new Response('', { status: 404, statusText: `Unexpected fetch: ${urlString}` });
@@ -1031,13 +1037,17 @@ describe('getKilocodeRepoOpenPullRequestsSummary team approval classification', 
 
     const fetchMock = jest
       .spyOn(globalThis, 'fetch')
-      .mockImplementation(async (input: RequestInfo | URL) => {
+      .mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
         const urlString = typeof input === 'string' ? input : input.toString();
 
-        if (urlString.includes('/repos/Kilo-Org/kilocode/pulls/14/reviews')) {
-          return mockGithubJsonResponse([
-            { state: 'COMMENTED', user: { login: 'external-reviewer' } },
-          ]);
+        if (isGraphqlRequest(urlString)) {
+          return mockGraphqlInteractionsResponse(init, prNumber => {
+            if (prNumber !== 14) throw new Error(`Unexpected GraphQL PR: ${prNumber}`);
+            return {
+              reviews: [{ state: 'COMMENTED', userLogin: 'external-reviewer' }],
+              reviewCommentLogins: ['external-reviewer'],
+            };
+          });
         }
 
         if (urlString.includes('/repos/Kilo-Org/kilocode/pulls?')) {
@@ -1047,14 +1057,6 @@ describe('getKilocodeRepoOpenPullRequestsSummary team approval classification', 
         // No org members
         if (urlString.includes('/orgs/Kilo-Org/members')) {
           return emptyOrgMembersResponse();
-        }
-
-        if (urlString.includes('/issues/14/comments')) {
-          return mockGithubJsonResponse([]);
-        }
-
-        if (urlString.includes('/pulls/14/comments')) {
-          return mockGithubJsonResponse([{ user: { login: 'external-reviewer' } }]);
         }
 
         return new Response('', { status: 404, statusText: `Unexpected fetch: ${urlString}` });
@@ -1103,8 +1105,29 @@ describe('getKilocodeRepoOpenPullRequestsSummary team approval classification', 
 
     const fetchMock = jest
       .spyOn(globalThis, 'fetch')
-      .mockImplementation(async (input: RequestInfo | URL) => {
+      .mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
         const urlString = typeof input === 'string' ? input : input.toString();
+
+        if (isGraphqlRequest(urlString)) {
+          return mockGraphqlInteractionsResponse(init, prNumber => {
+            if (prNumber === 20) {
+              return {
+                // Same reviewer submits multiple reviews; latest wins.
+                reviews: [
+                  { state: 'APPROVED', userLogin: 'external-reviewer' },
+                  { state: 'COMMENTED', userLogin: 'external-reviewer' },
+                  { state: 'CHANGES_REQUESTED', userLogin: 'external-reviewer' },
+                  { state: 'APPROVED', userLogin: 'kilo-team-member' },
+                ],
+              };
+            }
+            if (prNumber === 21) {
+              // Only external approval; should NOT be considered approved.
+              return { reviews: [{ state: 'APPROVED', userLogin: 'external-reviewer' }] };
+            }
+            throw new Error(`Unexpected GraphQL PR: ${prNumber}`);
+          });
+        }
 
         if (urlString.includes('/repos/Kilo-Org/kilocode/pulls?')) {
           return mockGithubJsonResponse(prListJson);
@@ -1113,30 +1136,6 @@ describe('getKilocodeRepoOpenPullRequestsSummary team approval classification', 
         // kilo-team-member is in the org
         if (urlString.includes('/orgs/Kilo-Org/members')) {
           return orgMembersResponse(['kilo-team-member']);
-        }
-
-        // PR #20: same reviewer submits multiple reviews; latest wins.
-        if (urlString.includes('/repos/Kilo-Org/kilocode/pulls/20/reviews')) {
-          return mockGithubJsonResponse([
-            { state: 'APPROVED', user: { login: 'external-reviewer' } },
-            { state: 'COMMENTED', user: { login: 'external-reviewer' } },
-            { state: 'CHANGES_REQUESTED', user: { login: 'external-reviewer' } },
-            { state: 'APPROVED', user: { login: 'kilo-team-member' } },
-          ]);
-        }
-
-        // PR #21: only external approval; should NOT be considered approved.
-        if (urlString.includes('/repos/Kilo-Org/kilocode/pulls/21/reviews')) {
-          return mockGithubJsonResponse([
-            { state: 'APPROVED', user: { login: 'external-reviewer' } },
-          ]);
-        }
-
-        if (urlString.includes('/issues/20/comments') || urlString.includes('/pulls/20/comments')) {
-          return mockGithubJsonResponse([]);
-        }
-        if (urlString.includes('/issues/21/comments') || urlString.includes('/pulls/21/comments')) {
-          return mockGithubJsonResponse([]);
         }
 
         return new Response('', { status: 404, statusText: `Unexpected fetch: ${urlString}` });
@@ -1202,8 +1201,17 @@ describe('multi-repo aggregation', () => {
 
     const fetchMock = jest
       .spyOn(globalThis, 'fetch')
-      .mockImplementation(async (input: RequestInfo | URL) => {
+      .mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
         const urlString = typeof input === 'string' ? input : input.toString();
+
+        if (isGraphqlRequest(urlString)) {
+          return mockGraphqlInteractionsResponse(init, prNumber => {
+            if (prNumber !== 1 && prNumber !== 10) {
+              throw new Error(`Unexpected GraphQL PR: ${prNumber}`);
+            }
+            return {};
+          });
+        }
 
         if (urlString.includes('/repos/Kilo-Org/kilocode/pulls?')) {
           return mockGithubJsonResponse(kilocodePrs);
@@ -1214,10 +1222,6 @@ describe('multi-repo aggregation', () => {
 
         if (urlString.includes('/orgs/Kilo-Org/members')) {
           return orgMembersResponse(['kilo-member']);
-        }
-
-        if (urlString.includes('/issues/') || urlString.includes('/pulls/')) {
-          return mockGithubJsonResponse([]);
         }
 
         throw new Error(`Unexpected fetch: ${urlString}`);
@@ -1434,5 +1438,287 @@ describe('multi-repo aggregation', () => {
     expect(repos).toContain('kilocode-legacy');
 
     fetchMock.mockRestore();
+  });
+});
+
+function externalOpenPr(number: number) {
+  return {
+    number,
+    title: `external pr ${number}`,
+    html_url: `https://github.com/Kilo-Org/kilocode/pull/${number}`,
+    created_at: '2020-01-01T00:00:00.000Z',
+    draft: false,
+    comments: 0,
+    review_comments: 0,
+    user: { login: `external-${number}`, type: 'User' },
+  };
+}
+
+describe('getKilocodeRepoOpenPullRequestsSummary batched interactions', () => {
+  it('batches per-PR interaction lookups into bounded GraphQL requests without REST fan-out', async () => {
+    const prListJson = parseGithubListPullRequestsSummaryResponse(
+      Array.from({ length: 30 }, (_, index) => externalOpenPr(index + 1))
+    );
+    let graphqlCalls = 0;
+    const interactionRestCalls: string[] = [];
+    const fetchMock = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const urlString = typeof input === 'string' ? input : input.toString();
+
+        if (isGraphqlRequest(urlString)) {
+          graphqlCalls += 1;
+          return mockGraphqlInteractionsResponse(init, () => ({}));
+        }
+        if (isPullRequestInteractionRestRequest(urlString)) {
+          interactionRestCalls.push(urlString);
+          return mockGithubJsonResponse([]);
+        }
+        if (urlString.includes('/repos/Kilo-Org/kilocode/pulls?')) {
+          return mockGithubJsonResponse(prListJson);
+        }
+        if (urlString.includes('/orgs/Kilo-Org/members')) {
+          return emptyOrgMembersResponse();
+        }
+        throw new Error(`Unexpected fetch: ${urlString}`);
+      });
+
+    try {
+      const { getKilocodeRepoOpenPullRequestsSummary } = await importModule();
+      const summary = await getKilocodeRepoOpenPullRequestsSummary({
+        ttlMs: 0,
+        repos: ['kilocode'],
+      });
+
+      expect(summary.externalOpenPullRequests).toBe(30);
+      expect(summary.externalOpenPullRequestsList).toHaveLength(30);
+      // 30 PRs / 25 per GraphQL request = 2 requests instead of 3 REST calls per PR.
+      expect(graphqlCalls).toBe(2);
+      expect(interactionRestCalls).toEqual([]);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it('deduplicates concurrent interaction lookups for the same PR across overlapping calls', async () => {
+    const prListJson = parseGithubListPullRequestsSummaryResponse([externalOpenPr(30)]);
+    const graphqlInits: RequestInit[] = [];
+    let resolveGraphql!: (response: Response) => void;
+    const graphqlResponse = new Promise<Response>(resolve => {
+      resolveGraphql = resolve;
+    });
+    let signalFirstGraphql!: () => void;
+    const firstGraphql = new Promise<void>(resolve => {
+      signalFirstGraphql = resolve;
+    });
+
+    const fetchMock = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const urlString = typeof input === 'string' ? input : input.toString();
+
+        if (isGraphqlRequest(urlString)) {
+          graphqlInits.push(init ?? {});
+          signalFirstGraphql();
+          return graphqlResponse;
+        }
+        if (urlString.includes('/repos/Kilo-Org/kilocode/pulls?')) {
+          return mockGithubJsonResponse(prListJson);
+        }
+        if (urlString.includes('/orgs/Kilo-Org/members')) {
+          return emptyOrgMembersResponse();
+        }
+        throw new Error(`Unexpected fetch: ${urlString}`);
+      });
+
+    try {
+      const { getKilocodeRepoOpenPullRequestsSummary } = await importModule();
+      const withoutDrafts = getKilocodeRepoOpenPullRequestsSummary({ repos: ['kilocode'] });
+      const withDrafts = getKilocodeRepoOpenPullRequestsSummary({
+        repos: ['kilocode'],
+        includeDrafts: true,
+      });
+
+      await firstGraphql;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(graphqlInits).toHaveLength(1);
+
+      resolveGraphql(mockGraphqlInteractionsResponse(graphqlInits[0], () => ({})));
+      const [withoutDraftsSummary, withDraftsSummary] = await Promise.all([
+        withoutDrafts,
+        withDrafts,
+      ]);
+
+      expect(withoutDraftsSummary.externalOpenPullRequestsList).toHaveLength(1);
+      expect(withDraftsSummary.externalOpenPullRequestsList).toHaveLength(1);
+      expect(graphqlInits).toHaveLength(1);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it('falls back to REST pagination when GraphQL reports additional pages', async () => {
+    const prListJson = parseGithubListPullRequestsSummaryResponse([externalOpenPr(16)]);
+    const restIssueCommentPages: string[] = [];
+    const fetchMock = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const urlString = typeof input === 'string' ? input : input.toString();
+
+        if (isGraphqlRequest(urlString)) {
+          return mockGraphqlInteractionsResponse(init, prNumber => {
+            if (prNumber !== 16) throw new Error(`Unexpected GraphQL PR: ${prNumber}`);
+            return {
+              issueCommentLogins: ['external-16'],
+              issueCommentsHasNextPage: true,
+            };
+          });
+        }
+        if (urlString.includes('/repos/Kilo-Org/kilocode/pulls?')) {
+          return mockGithubJsonResponse(prListJson);
+        }
+        if (urlString.includes('/orgs/Kilo-Org/members')) {
+          return orgMembersResponse(['kilo-team-member']);
+        }
+        if (urlString.includes('/repos/Kilo-Org/kilocode/issues/16/comments')) {
+          const page = new URL(urlString).searchParams.get('page');
+          restIssueCommentPages.push(page ?? '');
+          if (page === '1') {
+            return mockGithubJsonResponse(
+              Array.from({ length: 100 }, (_, index) => ({
+                user: { login: `external-${index}` },
+              }))
+            );
+          }
+          return mockGithubJsonResponse([{ user: { login: 'kilo-team-member' } }]);
+        }
+        throw new Error(`Unexpected fetch: ${urlString}`);
+      });
+
+    try {
+      const { getKilocodeRepoOpenPullRequestsSummary } = await importModule();
+      const summary = await getKilocodeRepoOpenPullRequestsSummary({
+        ttlMs: 0,
+        repos: ['kilocode'],
+        maxIssueCommentPages: 2,
+        maxReviewCommentPages: 1,
+        maxPullRequestReviewPages: 1,
+      });
+
+      expect(summary.externalOpenPullRequestsList[0]?.teamCommented).toBe(true);
+      expect(restIssueCommentPages).toEqual(['1', '2']);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it('sanitizes GraphQL errors instead of leaking raw response text', async () => {
+    const prListJson = parseGithubListPullRequestsSummaryResponse([externalOpenPr(17)]);
+    const fetchMock = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input: RequestInfo | URL) => {
+        const urlString = typeof input === 'string' ? input : input.toString();
+
+        if (isGraphqlRequest(urlString)) {
+          return mockGithubJsonResponse({
+            errors: [{ message: 'synthetic-secret-ghs_token_must_not_leak' }],
+          });
+        }
+        if (urlString.includes('/repos/Kilo-Org/kilocode/pulls?')) {
+          return mockGithubJsonResponse(prListJson);
+        }
+        if (urlString.includes('/orgs/Kilo-Org/members')) {
+          return emptyOrgMembersResponse();
+        }
+        throw new Error(`Unexpected fetch: ${urlString}`);
+      });
+
+    try {
+      const { getKilocodeRepoOpenPullRequestsSummary } = await importModule();
+      const error = await getKilocodeRepoOpenPullRequestsSummary({
+        ttlMs: 0,
+        repos: ['kilocode'],
+      }).catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).not.toContain('synthetic-secret');
+      expect(error).not.toHaveProperty('cause');
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it('reuses cached interactions and supports explicit invalidation', async () => {
+    const prListJson = parseGithubListPullRequestsSummaryResponse([externalOpenPr(18)]);
+    let graphqlCalls = 0;
+    const fetchMock = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const urlString = typeof input === 'string' ? input : input.toString();
+
+        if (isGraphqlRequest(urlString)) {
+          graphqlCalls += 1;
+          return mockGraphqlInteractionsResponse(init, () => ({}));
+        }
+        if (urlString.includes('/repos/Kilo-Org/kilocode/pulls?')) {
+          return mockGithubJsonResponse(prListJson);
+        }
+        if (urlString.includes('/orgs/Kilo-Org/members')) {
+          return emptyOrgMembersResponse();
+        }
+        throw new Error(`Unexpected fetch: ${urlString}`);
+      });
+
+    try {
+      const { getKilocodeRepoOpenPullRequestsSummary, invalidatePullRequestInteractionCache } =
+        await importModule();
+      await getKilocodeRepoOpenPullRequestsSummary({ ttlMs: 0, repos: ['kilocode'] });
+      await getKilocodeRepoOpenPullRequestsSummary({ ttlMs: 0, repos: ['kilocode'] });
+      expect(graphqlCalls).toBe(1);
+
+      invalidatePullRequestInteractionCache();
+      await getKilocodeRepoOpenPullRequestsSummary({ ttlMs: 0, repos: ['kilocode'] });
+      expect(graphqlCalls).toBe(2);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it('bounds the interaction cache by evicting the oldest entries', async () => {
+    const prListJson = parseGithubListPullRequestsSummaryResponse(
+      Array.from({ length: 501 }, (_, index) => externalOpenPr(index + 1))
+    );
+    let graphqlCalls = 0;
+    const fetchMock = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const urlString = typeof input === 'string' ? input : input.toString();
+
+        if (isGraphqlRequest(urlString)) {
+          graphqlCalls += 1;
+          return mockGraphqlInteractionsResponse(init, () => ({}));
+        }
+        if (urlString.includes('/repos/Kilo-Org/kilocode/pulls?')) {
+          const page = Number(new URL(urlString).searchParams.get('page') ?? '1');
+          return mockGithubJsonResponse(prListJson.slice((page - 1) * 100, page * 100));
+        }
+        if (urlString.includes('/orgs/Kilo-Org/members')) {
+          return emptyOrgMembersResponse();
+        }
+        throw new Error(`Unexpected fetch: ${urlString}`);
+      });
+
+    try {
+      const { getKilocodeRepoOpenPullRequestsSummary } = await importModule();
+      await getKilocodeRepoOpenPullRequestsSummary({ ttlMs: 0, repos: ['kilocode'] });
+      const callsAfterFirst = graphqlCalls;
+      expect(callsAfterFirst).toBe(Math.ceil(501 / 25));
+
+      await getKilocodeRepoOpenPullRequestsSummary({ ttlMs: 0, repos: ['kilocode'] });
+      // At least one oldest entry was evicted, so the second call must refetch something.
+      expect(graphqlCalls).toBeGreaterThan(callsAfterFirst);
+    } finally {
+      fetchMock.mockRestore();
+    }
   });
 });

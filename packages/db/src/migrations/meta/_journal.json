@@ -3774,6 +3774,13 @@
       "when": 1797732919501,
       "tag": "0538_revert_microdollar_usage_metadata_auto_model_index",
       "breakpoints": true
+    },
+    {
+      "idx": 539,
+      "version": "7",
+      "when": 1797732919502,
+      "tag": "0539_env_setup_runs_cleanup_partial_indexes",
+      "breakpoints": true
     }
   ]
 }

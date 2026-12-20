@@ -10916,6 +10916,31 @@ export const cloud_agent_environment_setup_runs = pgTable(
       .where(
         sql`${table.target_environment_id} IS NOT NULL AND ${table.status} NOT IN ('published', 'reverted', 'cancelled')`
       ),
+    // Partial indexes backing the daily cleanupSetupRuns retention sweeps.
+    index('IDX_env_setup_runs_abandon_due')
+      .on(table.updated_at)
+      .where(
+        sql`${table.status} IN ('starting', 'running', 'needs_input', 'verifying', 'publish_conflict')`
+      )
+      .concurrently(),
+    index('IDX_env_setup_runs_open_without_draft')
+      .on(table.id)
+      .where(
+        sql`${table.status} IN ('starting', 'running', 'needs_input', 'verifying', 'publish_conflict', 'failed') AND ${table.draft_environment_id} IS NULL`
+      )
+      .concurrently(),
+    index('IDX_env_setup_runs_stale_draft_due')
+      .on(table.updated_at)
+      .where(
+        sql`${table.status} IN ('cancelled', 'failed', 'reverted') AND ${table.draft_environment_id} IS NOT NULL`
+      )
+      .concurrently(),
+    index('IDX_env_setup_runs_previous_config_due')
+      .on(table.completed_at)
+      .where(
+        sql`${table.status} = 'published' AND ${table.data}->>'previous_configuration' IS NOT NULL`
+      )
+      .concurrently(),
     check(
       'env_setup_runs_owner_check',
       sql`(

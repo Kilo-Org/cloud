@@ -14,6 +14,7 @@ import { inMemoryKmsSealer } from './kms-test-double';
 import { ENVIRONMENT_LIMITS, type EnvironmentOwner } from './environment-contracts';
 import type { EnvironmentTransaction } from './environment-service';
 import {
+  cleanupSetupRuns,
   completeSetupRun,
   createSetupRunWithDraft,
   resolveNetworkRequests,
@@ -927,5 +928,64 @@ describe('createSetupRunWithDraft egress required hosts', () => {
       })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(fake.statements.filter(entry => entry.kind === 'insert')).toEqual([]);
+  });
+});
+
+describe('cleanupSetupRuns partial index predicate alignment', () => {
+  test('restricts stale draft candidates on draft_environment_id IS NOT NULL', async () => {
+    const dialect = new PgDialect();
+    const predicates: Array<{ sql: string; params: unknown[] }> = [];
+
+    class CapturingQuery {
+      where(condition: unknown) {
+        if (condition) {
+          const query = dialect.sqlToQuery(condition as SQL);
+          predicates.push({ sql: query.sql, params: query.params });
+        }
+        return this;
+      }
+      innerJoin() {
+        return this;
+      }
+      returning() {
+        return this;
+      }
+      set() {
+        return this;
+      }
+      from() {
+        return this;
+      }
+      then<TResult1 = unknown[], TResult2 = never>(
+        onfulfilled?: ((value: unknown[]) => TResult1 | PromiseLike<TResult1>) | null,
+        onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
+      ): Promise<TResult1 | TResult2> {
+        return Promise.resolve([] as unknown[]).then(onfulfilled, onrejected);
+      }
+    }
+
+    const db = {
+      select: () => new CapturingQuery(),
+      insert: () => new CapturingQuery(),
+      update: () => new CapturingQuery(),
+      delete: () => new CapturingQuery(),
+    };
+
+    await cleanupSetupRuns(
+      db as unknown as Parameters<typeof cleanupSetupRuns>[0],
+      new Date('2026-01-01T00:00:00.000Z')
+    );
+
+    const staleDraftPredicate = predicates.find(predicate => {
+      const sql = predicate.sql.toLowerCase();
+      return (
+        sql.includes('"cloud_agent_environment_setup_runs"."updated_at" <') &&
+        sql.includes('"cloud_agent_environment_setup_runs"."draft_environment_id" is not null')
+      );
+    });
+    expect(staleDraftPredicate).toBeDefined();
+    expect(staleDraftPredicate?.params).toEqual(
+      expect.arrayContaining(['cancelled', 'failed', 'reverted', true])
+    );
   });
 });

@@ -1884,6 +1884,7 @@ export async function cleanupSetupRuns(db: WorkerDb, now: Date): Promise<Cleanup
       and(
         inArray(runs.status, ['cancelled', 'failed', 'reverted']),
         lt(runs.updated_at, staleDraftBefore),
+        isNotNull(runs.draft_environment_id),
         eq(environments.is_draft, true)
       )
     );

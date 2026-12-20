@@ -475,41 +475,102 @@ export async function finishEmailSignIn(
     : { ...result, returnTo: proof.returnTo };
 }
 
-export async function useTierACode(
+type TierACodeRow = {
+  id: string;
+  address: 'current' | 'new';
+  code_hash: Uint8Array | null;
+  attempts: number;
+};
+
+/**
+ * Locks and checks the Tier A email codes for one gate action. Both addresses are read and locked
+ * in one query (current before new), and every mismatched code has its attempt count advanced in
+ * one batched update without consuming any valid code.
+ */
+export async function useTierACodes(
   tx: UtsDb,
   accountId: string,
-  address: 'current' | 'new',
-  emailHash: Uint8Array | null,
-  codeHash: Uint8Array | null
-) {
-  if (emailHash === null) return null;
+  input: {
+    emailHash: Uint8Array | null;
+    codeHash: Uint8Array | null;
+    newEmailHash?: Uint8Array | null;
+    newCodeHash?: Uint8Array | null;
+  }
+): Promise<{ current: string | null; next: string | null }> {
+  const currentAddress =
+    input.emailHash === null
+      ? undefined
+      : sql`(c.address = 'current' and c.email_hash = ${bytes(input.emailHash)})`;
+  const nextAddress =
+    input.newEmailHash == null
+      ? undefined
+      : sql`(c.address = 'new' and c.email_hash = ${bytes(input.newEmailHash)})`;
+  if (currentAddress === undefined && nextAddress === undefined)
+    return { current: null, next: null };
+  let addressFilter;
+  if (currentAddress === undefined) addressFilter = nextAddress;
+  else if (nextAddress === undefined) addressFilter = currentAddress;
+  else addressFilter = sql`(${currentAddress} or ${nextAddress})`;
   const c = emailCodes;
-  const [code] = await tx
-    .select({ id: c.id, hash: c.codeHash, attempts: c.attempts })
-    .from(c)
-    .where(
-      and(
-        eq(c.emailHash, bytes(emailHash)),
-        eq(c.purpose, 'tier_a'),
-        eq(c.address, address),
-        eq(c.status, 'pending'),
-        eq(c.accountId, accountId),
-        gt(c.expiresAt, now)
-      )
+  const { rows } = await tx.execute<TierACodeRow>(sql`
+    with latest as materialized (
+      select distinct on (c.address) c.id as id
+      from ${c} as c
+      where c.account_id = ${accountId}::uts.account_id
+        and c.purpose = 'tier_a'
+        and c.status = 'pending'
+        and c.expires_at > now()
+        and ${addressFilter}
+      order by c.address, c.created_at desc
     )
-    .orderBy(desc(c.createdAt))
-    .limit(1)
-    .for('update');
-  if (!code) return null;
-  const correct =
-    code.hash === null || codeHash === null ? code.hash === codeHash : code.hash.equals(codeHash);
-  if (!correct) {
-    const attempts = code.attempts + 1;
+    select c.id as id, c.address as address, c.code_hash as code_hash, c.attempts as attempts
+    from ${c} as c
+    join latest on latest.id = c.id
+    where c.account_id = ${accountId}::uts.account_id
+      and c.purpose = 'tier_a'
+      and c.status = 'pending'
+      and c.expires_at > now()
+      and ${addressFilter}
+    order by case when c.address = 'current' then 0 else 1 end
+    for update of c
+  `);
+  const byAddress = new Map(rows.map(row => [row.address, row]));
+  const matches = (row: TierACodeRow, codeHash: Uint8Array | null | undefined) => {
+    const stored = row.code_hash === null ? null : bytes(row.code_hash);
+    if (stored === null) return codeHash == null;
+    if (codeHash == null) return false;
+    return stored.equals(codeHash);
+  };
+  const invalid: TierACodeRow[] = [];
+  let current: string | null = null;
+  let next: string | null = null;
+  if (input.emailHash !== null) {
+    const row = byAddress.get('current');
+    if (row) {
+      if (matches(row, input.codeHash)) current = row.id;
+      else invalid.push(row);
+    }
+  }
+  if (input.newEmailHash != null) {
+    const row = byAddress.get('new');
+    if (row) {
+      if (matches(row, input.newCodeHash)) next = row.id;
+      else invalid.push(row);
+    }
+  }
+  if (invalid.length > 0) {
     await tx
       .update(c)
-      .set({ attempts, status: attempts >= 5 ? 'exhausted' : 'pending' })
-      .where(eq(c.id, code.id));
-    return null;
+      .set({
+        attempts: sql`${c.attempts} + 1`,
+        status: sql`(case when ${c.attempts} + 1 >= 5 then 'exhausted' else 'pending' end)::uts.email_code_status`,
+      })
+      .where(
+        inArray(
+          c.id,
+          invalid.map(row => row.id)
+        )
+      );
   }
-  return code.id;
+  return { current, next };
 }

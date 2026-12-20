@@ -4,17 +4,50 @@ const mockHasEffectiveOrganizationAccess = jest.fn();
 const mockReadInteractiveOrganizationAccess = jest.fn();
 const mockOrgRows = jest.fn();
 
-const mockSelectChain: {
-  from: jest.Mock;
-  leftJoin: jest.Mock;
-  where: jest.Mock;
-} = {
-  from: jest.fn(() => mockSelectChain),
-  leftJoin: jest.fn(() => mockSelectChain),
-  where: jest.fn(() => ({ limit: jest.fn(async () => mockOrgRows()) })),
+type MockSelectCapture = {
+  selection: Record<string, unknown>;
+  fromTable: unknown;
+  joins: { table: unknown; condition: unknown }[];
+  where: unknown;
+  limit: number | undefined;
 };
 
-const mockReadDbSelect = jest.fn((..._args: unknown[]) => mockSelectChain);
+const mockSelectCaptures: MockSelectCapture[] = [];
+
+const mockReadDbSelect = jest.fn((...args: unknown[]) => {
+  const capture: MockSelectCapture = {
+    selection: args[0] as Record<string, unknown>,
+    fromTable: undefined,
+    joins: [],
+    where: undefined,
+    limit: undefined,
+  };
+  mockSelectCaptures.push(capture);
+  const chain: {
+    from: jest.Mock;
+    leftJoin: jest.Mock;
+    where: jest.Mock;
+  } = {
+    from: jest.fn((table: unknown) => {
+      capture.fromTable = table;
+      return chain;
+    }),
+    leftJoin: jest.fn((table: unknown, condition: unknown) => {
+      capture.joins.push({ table, condition });
+      return chain;
+    }),
+    where: jest.fn((condition: unknown) => {
+      capture.where = condition;
+      return {
+        limit: jest.fn(async (limit: number) => {
+          capture.limit = limit;
+          return mockOrgRows();
+        }),
+      };
+    }),
+  };
+  return chain;
+});
 const mockReadDbTransaction = jest.fn();
 
 jest.mock('./gateway-uts-verifier', () => ({
@@ -56,7 +89,15 @@ jest.mock('@kilocode/worker-utils/organization-sso', () => ({
 }));
 
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
+import { getTableName, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { KILO_GATEWAY_PROFILE_READ_SCOPE } from '@kilocode/uts-contracts';
+import {
+  kilocode_users,
+  organization_memberships,
+  organization_service_accounts,
+  organizations,
+} from '@kilocode/db/schema';
 import type { VerifyResult } from '@kilocode/verify';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { decideGatewayProfileUtsAccess } from './gateway-uts-access';
@@ -84,6 +125,26 @@ const baseUser = {
 
 function profileRequest(headers: Record<string, string> = {}) {
   return new Request('https://ai-gateway.kilo.ai/api/v1/profile', { headers });
+}
+
+const sqlDialect = new PgDialect();
+
+function renderSql(fragment: unknown) {
+  const query = sqlDialect.sqlToQuery(fragment as SQL);
+  return { sql: query.sql, params: query.params };
+}
+
+function columnBinding(column: unknown) {
+  const { name, table } = column as {
+    name: string;
+    table: Parameters<typeof getTableName>[0];
+  };
+  return { table: getTableName(table), column: name };
+}
+
+function onlySelectCapture(): MockSelectCapture {
+  expect(mockSelectCaptures).toHaveLength(1);
+  return mockSelectCaptures[0]!;
 }
 
 describe('decideGatewayProfileUtsAccess', () => {
@@ -257,6 +318,7 @@ describe('handleGatewayProfileRequest', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockSelectCaptures.length = 0;
     process.env = {
       ...originalEnv,
       VERCEL: '1',
@@ -423,6 +485,137 @@ describe('handleGatewayProfileRequest', () => {
     });
   });
 
+  test('builds the consolidated organization read with membership, allowance, and parent-access predicates', async () => {
+    mockVerifyGatewayProfileUtsBearer.mockResolvedValue({
+      kind: 'uts-cimd',
+      subject: USER_ID,
+      organizationId: ORG_A,
+      interactiveSso: { amr: ['sso'] },
+    });
+
+    const response = await handleGatewayProfileRequest(
+      profileRequest({ authorization: `Bearer ${UTS_JWT_SAMPLE}` })
+    );
+    expect(response.status).toBe(200);
+    expect(mockReadDbSelect).toHaveBeenCalledTimes(1);
+    expect(mockReadDbTransaction).not.toHaveBeenCalled();
+
+    const capture = onlySelectCapture();
+    expect(capture.fromTable).toBe(organizations);
+    expect(capture.limit).toBe(1);
+    expect(capture.selection.id).toBe(organizations.id);
+    expect(capture.selection.name).toBe(organizations.name);
+    expect(capture.selection.total_microdollars_acquired).toBe(
+      organizations.total_microdollars_acquired
+    );
+    expect(capture.selection.microdollars_used).toBe(organizations.microdollars_used);
+    expect(capture.selection.require_seats).toBe(organizations.require_seats);
+    expect(capture.selection.directRole).toBe(organization_memberships.role);
+    expect(columnBinding(capture.selection.inheritedRole)).toEqual({
+      table: 'parent_organization_memberships',
+      column: 'role',
+    });
+    expect(capture.selection.isBot).toBe(kilocode_users.is_bot);
+    expect(capture.selection.serviceAccountId).toBe(organization_service_accounts.id);
+    expect(capture.selection.serviceAccountStatus).toBe(organization_service_accounts.status);
+    expect(capture.selection.serviceAccountDeletedAt).toBe(
+      organization_service_accounts.deleted_at
+    );
+    expect(columnBinding(capture.selection.microdollar_limit)).toEqual({
+      table: 'daily_member_limit',
+      column: 'microdollar_limit',
+    });
+    expect(columnBinding(capture.selection.microdollar_usage)).toEqual({
+      table: 'daily_member_usage',
+      column: 'microdollar_usage',
+    });
+    expect(columnBinding(capture.selection.monthly_microdollar_limit)).toEqual({
+      table: 'monthly_member_limit',
+      column: 'microdollar_limit',
+    });
+    expect(columnBinding(capture.selection.monthly_microdollar_usage)).toEqual({
+      table: 'monthly_member_usage',
+      column: 'microdollar_usage',
+    });
+    expect(Object.keys(capture.selection).sort()).toEqual([
+      'directRole',
+      'id',
+      'inheritedRole',
+      'isBot',
+      'microdollar_limit',
+      'microdollar_usage',
+      'microdollars_used',
+      'monthly_microdollar_limit',
+      'monthly_microdollar_usage',
+      'name',
+      'require_seats',
+      'serviceAccountDeletedAt',
+      'serviceAccountId',
+      'serviceAccountStatus',
+      'total_microdollars_acquired',
+    ]);
+
+    expect(
+      capture.joins.map(join => getTableName(join.table as Parameters<typeof getTableName>[0]))
+    ).toEqual([
+      'organization_memberships',
+      'kilocode_users',
+      'organization_service_accounts',
+      'daily_member_limit',
+      'daily_member_usage',
+      'monthly_member_limit',
+      'monthly_member_usage',
+      'parent_organizations',
+      'parent_organization_memberships',
+    ]);
+    expect(capture.joins[0]?.table).toBe(organization_memberships);
+    expect(capture.joins[1]?.table).toBe(kilocode_users);
+    expect(capture.joins[2]?.table).toBe(organization_service_accounts);
+
+    const joinQueries = capture.joins.map(join => renderSql(join.condition));
+    expect(joinQueries).toHaveLength(9);
+    expect(joinQueries[0]).toEqual({
+      sql: '("organization_memberships"."organization_id" = "organizations"."id" and "organization_memberships"."kilo_user_id" = $1)',
+      params: [USER_ID],
+    });
+    expect(joinQueries[1]).toEqual({
+      sql: '"kilocode_users"."id" = $1',
+      params: [USER_ID],
+    });
+    expect(joinQueries[2]).toEqual({
+      sql: '("organization_service_accounts"."kilo_user_id" = $1 and "organization_service_accounts"."organization_id" = "organizations"."id")',
+      params: [USER_ID],
+    });
+    expect(joinQueries[3]).toEqual({
+      sql: '("daily_member_limit"."organization_id" = "organizations"."id" and "daily_member_limit"."kilo_user_id" = $1 and "daily_member_limit"."limit_type" = $2)',
+      params: [USER_ID, 'daily'],
+    });
+    expect(joinQueries[4]).toEqual({
+      sql: '("daily_member_usage"."organization_id" = "organizations"."id" and "daily_member_usage"."kilo_user_id" = $1 and "daily_member_usage"."limit_type" = $2 and "daily_member_usage"."usage_date" = (now() AT TIME ZONE \'UTC\')::date)',
+      params: [USER_ID, 'daily'],
+    });
+    expect(joinQueries[5]).toEqual({
+      sql: '("monthly_member_limit"."organization_id" = "organizations"."id" and "monthly_member_limit"."kilo_user_id" = $1 and "monthly_member_limit"."limit_type" = $2)',
+      params: [USER_ID, 'monthly'],
+    });
+    expect(joinQueries[6]).toEqual({
+      sql: '("monthly_member_usage"."organization_id" = "organizations"."id" and "monthly_member_usage"."kilo_user_id" = $1 and "monthly_member_usage"."limit_type" = $2 and "monthly_member_usage"."usage_date" = date_trunc(\'month\', now() AT TIME ZONE \'UTC\')::date)',
+      params: [USER_ID, 'monthly'],
+    });
+    expect(joinQueries[7]).toEqual({
+      sql: '("parent_organizations"."id" = "organizations"."parent_organization_id" and "parent_organizations"."deleted_at" is null)',
+      params: [],
+    });
+    expect(joinQueries[8]).toEqual({
+      sql: '(("parent_organization_memberships"."organization_id" = "organizations"."parent_organization_id" and "parent_organization_memberships"."kilo_user_id" = $1 and "parent_organization_memberships"."role" in ($2, $3, $4)) and "parent_organizations"."id" is not null)',
+      params: [USER_ID, 'owner', 'admin', 'billing_manager'],
+    });
+    expect(renderSql(capture.where)).toEqual({
+      sql: '("organizations"."id" = $1 and "organizations"."deleted_at" is null)',
+      params: [ORG_A],
+    });
+  });
+
   test('applies member allowances to active non-billing members and falls back for billing managers', async () => {
     mockVerifyGatewayProfileUtsBearer.mockResolvedValue({
       kind: 'uts-cimd',
@@ -454,6 +647,40 @@ describe('handleGatewayProfileRequest', () => {
     expect(limitedResponse.status).toBe(200);
     await expect(limitedResponse.json()).resolves.toMatchObject({
       balance: { credits: 4, isDepleted: false },
+    });
+
+    // An active service account still uses the direct member allowance.
+    mockOrgRows.mockResolvedValue([
+      {
+        ...limitedMemberRow,
+        serviceAccountId: '44444444-4444-4444-8444-444444444444',
+        serviceAccountStatus: 'active',
+      },
+    ]);
+    const activeServiceAccountResponse = await handleGatewayProfileRequest(
+      profileRequest({ authorization: `Bearer ${UTS_JWT_SAMPLE}` })
+    );
+    expect(activeServiceAccountResponse.status).toBe(200);
+    await expect(activeServiceAccountResponse.json()).resolves.toMatchObject({
+      balance: { credits: 4, isDepleted: false },
+    });
+
+    // A soft-deleted service account does not use the member allowance; its direct membership
+    // still grants effective access, so the full organization ledger balance applies.
+    mockOrgRows.mockResolvedValue([
+      {
+        ...limitedMemberRow,
+        serviceAccountId: '44444444-4444-4444-8444-444444444444',
+        serviceAccountStatus: 'active',
+        serviceAccountDeletedAt: '2026-12-01T00:00:00.000Z',
+      },
+    ]);
+    const deletedServiceAccountResponse = await handleGatewayProfileRequest(
+      profileRequest({ authorization: `Bearer ${UTS_JWT_SAMPLE}` })
+    );
+    expect(deletedServiceAccountResponse.status).toBe(200);
+    await expect(deletedServiceAccountResponse.json()).resolves.toMatchObject({
+      balance: { credits: 37.5, isDepleted: false },
     });
 
     // A suspended service account does not use the member allowance; its direct membership
@@ -585,6 +812,46 @@ describe('handleGatewayProfileRequest', () => {
     );
     expect(response.status).toBe(403);
     await expect(response.json()).resolves.toEqual({ success: false, error: 'org_mismatch' });
+  });
+
+  test('returns 403 org_mismatch when parent access is denied by the consolidated query', async () => {
+    mockVerifyGatewayProfileUtsBearer.mockResolvedValue({
+      kind: 'uts-cimd',
+      subject: USER_ID,
+      organizationId: ORG_A,
+      interactiveSso: { amr: ['sso'] },
+    });
+    // The live-parent join (`parent_organizations.deleted_at is null`) and the permitted
+    // parent-role predicate (`role in (owner, admin, billing_manager)`) both leave
+    // `inheritedRole` null for a soft-deleted parent or a plain `member` of the parent
+    // organization, so no effective membership resolves and the request is denied.
+    mockOrgRows.mockResolvedValue([
+      {
+        id: ORG_A,
+        name: 'Acme Corp',
+        total_microdollars_acquired: 50_000_000,
+        microdollars_used: 12_500_000,
+        require_seats: false,
+        directRole: null,
+        inheritedRole: null,
+        isBot: false,
+        serviceAccountId: null,
+        serviceAccountStatus: null,
+        serviceAccountDeletedAt: null,
+        microdollar_limit: null,
+        microdollar_usage: null,
+        monthly_microdollar_limit: null,
+        monthly_microdollar_usage: null,
+      },
+    ]);
+    const response = await handleGatewayProfileRequest(
+      profileRequest({ authorization: `Bearer ${UTS_JWT_SAMPLE}` })
+    );
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({
+      success: false,
+      error: 'org_mismatch',
+    });
   });
 
   test('returns 503 temporarily_unavailable with Retry-After when balance lookup fails', async () => {

@@ -10,6 +10,9 @@ import { revokeMailboxAccess } from '../../src/subjects/mailbox-sync';
 const mocks = vi.hoisted(() => ({
   revokeEmailCredentials: vi.fn(),
   revokePats: vi.fn(),
+  flagBotKeys: vi.fn(),
+  revokeCiTrustPolicies: vi.fn(),
+  revokeThirdPartyConsents: vi.fn(),
   revokeFirstPartyGrants: vi.fn(),
   revokeThirdPartyFamilies: vi.fn(),
 }));
@@ -18,6 +21,9 @@ vi.mock('../../src/subjects/revoke-store', async importOriginal => ({
   ...(await importOriginal<typeof RevokeStoreModule>()),
   revokeEmailCredentials: mocks.revokeEmailCredentials,
   revokePats: mocks.revokePats,
+  flagBotKeys: mocks.flagBotKeys,
+  revokeCiTrustPolicies: mocks.revokeCiTrustPolicies,
+  revokeThirdPartyConsents: mocks.revokeThirdPartyConsents,
 }));
 
 vi.mock('../../src/grants/end', async importOriginal => ({
@@ -48,6 +54,9 @@ beforeEach(() => {
   state.executes.length = 0;
   mocks.revokeEmailCredentials.mockReset();
   mocks.revokePats.mockReset();
+  mocks.flagBotKeys.mockReset();
+  mocks.revokeCiTrustPolicies.mockReset();
+  mocks.revokeThirdPartyConsents.mockReset();
   mocks.revokeFirstPartyGrants.mockReset();
   mocks.revokeThirdPartyFamilies.mockReset();
   mocks.revokeEmailCredentials.mockResolvedValue({
@@ -57,6 +66,9 @@ beforeEach(() => {
     revokedEmailConsents: 1,
   });
   mocks.revokePats.mockResolvedValue(3);
+  mocks.flagBotKeys.mockResolvedValue(2);
+  mocks.revokeCiTrustPolicies.mockResolvedValue(2);
+  mocks.revokeThirdPartyConsents.mockResolvedValue(2);
   mocks.revokeFirstPartyGrants.mockResolvedValue([]);
   mocks.revokeThirdPartyFamilies.mockResolvedValue([]);
 });
@@ -172,7 +184,20 @@ describe('mailbox sync revocation sweep', () => {
       endedSandboxGrants: 4,
       revokedEmailPats: 2,
       revokedNonSsoPats: 3,
+      flaggedNonSsoBotKeys: 2,
+      revokedNonSsoCiTrustPolicies: 2,
+      revokedNonSsoConsents: 2,
     });
+
+    expect(mocks.flagBotKeys).toHaveBeenCalledWith(tx, SUBJECT, 'production', 'scim_mailbox_move');
+    expect(mocks.revokeCiTrustPolicies).toHaveBeenCalledWith(tx, SUBJECT);
+    expect(mocks.revokeThirdPartyConsents).toHaveBeenCalledWith(
+      tx,
+      SUBJECT,
+      undefined,
+      'credential',
+      ORGANIZATION
+    );
 
     expect(statementsForTable('browser_sessions')).toHaveLength(1);
     expect(statementsForTable('device_sessions')).toHaveLength(1);
@@ -306,6 +331,18 @@ describe('mailbox sync revocation sweep', () => {
       order.push('revokePats');
       return 3;
     });
+    mocks.flagBotKeys.mockImplementation(async () => {
+      order.push('flagBotKeys');
+      return 2;
+    });
+    mocks.revokeCiTrustPolicies.mockImplementation(async () => {
+      order.push('revokeCiTrustPolicies');
+      return 2;
+    });
+    mocks.revokeThirdPartyConsents.mockImplementation(async () => {
+      order.push('revokeThirdPartyConsents');
+      return 2;
+    });
     const { tx } = fakeTx();
     const baseUpdate = tx.update.bind(tx);
     tx.update = ((table: unknown) => {
@@ -333,10 +370,93 @@ describe('mailbox sync revocation sweep', () => {
     expect(firstFeedIndex).toBeGreaterThan(workflowIndex);
     expect(sandboxIndex).toBe(state.statements.length - 1);
     expect(sandboxIndex).toBeGreaterThan(firstFeedIndex);
-    expect(order.indexOf('update:sandbox_grants')).toBeGreaterThan(
-      order.indexOf('revokeEmailCredentials')
+    const sandboxOrder = order.indexOf('update:sandbox_grants');
+    expect(sandboxOrder).toBe(order.length - 1);
+    for (const event of [
+      'revokeEmailCredentials',
+      'revokePats',
+      'flagBotKeys',
+      'revokeCiTrustPolicies',
+      'revokeThirdPartyConsents',
+    ]) {
+      expect(order.indexOf(event), event).toBeGreaterThan(-1);
+      expect(sandboxOrder, event).toBeGreaterThan(order.indexOf(event));
+    }
+  });
+
+  it('revokes non-email credentials and consents on SSO-required moves only', async () => {
+    configureRequiredSweep();
+    const order: string[] = [];
+    mocks.flagBotKeys.mockImplementation(async () => {
+      order.push('flagBotKeys');
+      return 2;
+    });
+    mocks.revokeCiTrustPolicies.mockImplementation(async () => {
+      order.push('revokeCiTrustPolicies');
+      return 2;
+    });
+    mocks.revokeThirdPartyConsents.mockImplementation(async () => {
+      order.push('revokeThirdPartyConsents');
+      return 2;
+    });
+    const required = fakeTx();
+    const baseUpdate = required.tx.update.bind(required.tx);
+    required.tx.update = ((table: unknown) => {
+      const name = String(getTableName(table as never));
+      order.push(`update:${name}`);
+      return baseUpdate(table as never);
+    }) as typeof required.tx.update;
+
+    await revokeMailboxAccess(
+      required.tx,
+      SUBJECT,
+      'production',
+      'conservative',
+      ORGANIZATION,
+      true
     );
-    expect(order.indexOf('update:sandbox_grants')).toBeGreaterThan(order.indexOf('revokePats'));
+
+    expect(mocks.flagBotKeys).toHaveBeenCalledWith(
+      required.tx,
+      SUBJECT,
+      'production',
+      'scim_mailbox_move'
+    );
+    expect(mocks.revokeCiTrustPolicies).toHaveBeenCalledWith(required.tx, SUBJECT);
+    expect(mocks.revokeThirdPartyConsents).toHaveBeenCalledWith(
+      required.tx,
+      SUBJECT,
+      undefined,
+      'conservative',
+      ORGANIZATION
+    );
+    const sandboxIndex = state.statements.findIndex(
+      statement => statement.kind === 'update' && statement.table === 'sandbox_grants'
+    );
+    expect(sandboxIndex).toBe(state.statements.length - 1);
+    for (const event of ['flagBotKeys', 'revokeCiTrustPolicies', 'revokeThirdPartyConsents']) {
+      expect(order.indexOf(event), event).toBeGreaterThan(-1);
+      expect(order.indexOf('update:sandbox_grants'), event).toBeGreaterThan(order.indexOf(event));
+    }
+
+    state.statements.length = 0;
+    mocks.flagBotKeys.mockReset();
+    mocks.revokeCiTrustPolicies.mockReset();
+    mocks.revokeThirdPartyConsents.mockReset();
+    mocks.flagBotKeys.mockResolvedValue(2);
+    mocks.revokeCiTrustPolicies.mockResolvedValue(2);
+    mocks.revokeThirdPartyConsents.mockResolvedValue(2);
+    configureRequiredSweep();
+    const ordinary = fakeTx();
+
+    const counts = await revokeMailboxAccess(ordinary.tx, SUBJECT, 'production', 'conservative');
+
+    expect(mocks.flagBotKeys).not.toHaveBeenCalled();
+    expect(mocks.revokeCiTrustPolicies).not.toHaveBeenCalled();
+    expect(mocks.revokeThirdPartyConsents).not.toHaveBeenCalled();
+    expect(counts).not.toHaveProperty('flaggedNonSsoBotKeys');
+    expect(counts).not.toHaveProperty('revokedNonSsoCiTrustPolicies');
+    expect(counts).not.toHaveProperty('revokedNonSsoConsents');
   });
 
   it('keeps active email-proven-consent families for revokeEmailCredentials on SSO-required moves', async () => {
@@ -374,6 +494,12 @@ describe('mailbox sync revocation sweep', () => {
     expect(counts).not.toHaveProperty('endedNonSsoSessions');
     expect(counts).not.toHaveProperty('endedNonSsoGrants');
     expect(counts).not.toHaveProperty('revokedNonSsoPats');
+    expect(counts).not.toHaveProperty('flaggedNonSsoBotKeys');
+    expect(counts).not.toHaveProperty('revokedNonSsoCiTrustPolicies');
+    expect(counts).not.toHaveProperty('revokedNonSsoConsents');
+    expect(mocks.flagBotKeys).not.toHaveBeenCalled();
+    expect(mocks.revokeCiTrustPolicies).not.toHaveBeenCalled();
+    expect(mocks.revokeThirdPartyConsents).not.toHaveBeenCalled();
     const browserSweep = statementsForTable('browser_sessions')[0];
     expect(browserSweep?.text).not.toContain("'sso'");
     expect(mocks.revokePats).not.toHaveBeenCalled();
@@ -558,5 +684,226 @@ describe('revokeFirstPartyGrants', () => {
   it('never reads idle_expires_at in conservative feed mode', async () => {
     const { queries } = await run(rows, 'conservative');
     expect(queries.some(query => query.text.includes('idle_expires_at'))).toBe(false);
+  });
+});
+
+type StoreQuery = {
+  op: 'select' | 'update' | 'execute';
+  table?: string;
+  sql: string;
+  params: unknown[];
+};
+
+function storeTx(doomed: { id: string }[], events: string[]) {
+  const queries: StoreQuery[] = [];
+  const tx = {
+    select() {
+      let from = '';
+      let where = { sql: '', params: [] as unknown[] };
+      const builder = {
+        from(table: unknown) {
+          from = String(getTableName(table as never));
+          return builder;
+        },
+        where(condition: SQL) {
+          const compiled = dialect.sqlToQuery(condition);
+          where = { sql: compiled.sql, params: compiled.params };
+          return builder;
+        },
+        then<Result = unknown>(
+          onFulfilled?: (value: unknown) => Result,
+          onRejected?: (reason: unknown) => unknown
+        ) {
+          events.push(`select:${from}`);
+          queries.push({ op: 'select', table: from, ...where });
+          const rows = from === 'third_party_consents' ? doomed : [];
+          return Promise.resolve(rows).then(onFulfilled, onRejected);
+        },
+      };
+      return builder;
+    },
+    update(table: unknown) {
+      const name = String(getTableName(table as never));
+      let hasReturning = false;
+      let where = { sql: '', params: [] as unknown[] };
+      const builder = {
+        set() {
+          return builder;
+        },
+        where(condition: SQL) {
+          const compiled = dialect.sqlToQuery(condition);
+          where = { sql: compiled.sql, params: compiled.params };
+          return builder;
+        },
+        returning() {
+          hasReturning = true;
+          return builder;
+        },
+        then<Result = unknown>(
+          onFulfilled?: (value: unknown) => Result,
+          onRejected?: (reason: unknown) => unknown
+        ) {
+          events.push(`update:${name}`);
+          queries.push({ op: 'update', table: name, ...where });
+          let value: unknown = { rowCount: 1 };
+          if (name === 'org_bot_keys' && hasReturning) {
+            value = [
+              {
+                id: 'bot-key-1',
+                org: SUBJECT,
+                tokenHash: new Uint8Array(32),
+                stopsAt: '2026-12-27T00:00:00Z',
+              },
+            ];
+          } else if (name === 'third_party_consents') {
+            value = { rowCount: doomed.length };
+          }
+          return Promise.resolve(value).then(onFulfilled, onRejected);
+        },
+      };
+      return builder;
+    },
+    execute(query: SQL) {
+      const compiled = dialect.sqlToQuery(query);
+      queries.push({ op: 'execute', ...compiled });
+      events.push('execute');
+      return Promise.resolve({ rows: [], rowCount: 0 });
+    },
+  };
+  return { tx: tx as unknown as UtsDb, queries };
+}
+
+describe('revoke-store non-email sweep primitives', () => {
+  it('revokes active families before all active consents and forwards the feed mode', async () => {
+    const actual = await vi.importActual<typeof RevokeStoreModule>(
+      '../../src/subjects/revoke-store'
+    );
+    const events: string[] = [];
+    const familyCalls: unknown[][] = [];
+    mocks.revokeThirdPartyFamilies.mockImplementation(async (...args: unknown[]) => {
+      events.push('revokeThirdPartyFamilies');
+      familyCalls.push(args);
+      return [];
+    });
+    const { tx, queries } = storeTx([{ id: 'consent-1' }, { id: 'consent-2' }], events);
+
+    const count = await actual.revokeThirdPartyConsents(tx, SUBJECT, undefined, 'conservative');
+
+    expect(count).toBe(2);
+    expect(events).toEqual([
+      'select:third_party_consents',
+      'revokeThirdPartyFamilies',
+      'update:third_party_consents',
+    ]);
+    const consentQueries = queries.filter(query => query.table === 'third_party_consents');
+    expect(consentQueries).toHaveLength(2);
+    for (const query of consentQueries) {
+      expect(query.sql).not.toContain('gate_passes');
+      expect(query.params).toContain(SUBJECT);
+    }
+    expect(familyCalls).toHaveLength(1);
+    expect(familyCalls[0]?.[0]).toBe(tx);
+    expect(familyCalls[0]?.[2]).toBe('scim_mailbox_move');
+    expect(familyCalls[0]?.[3]).toBe('conservative');
+    const familyWhere = dialect.sqlToQuery(familyCalls[0]?.[1] as SQL);
+    expect(familyWhere.sql).toContain('"third_party_grant_families"."consent_id"');
+    expect(familyWhere.params).toEqual(expect.arrayContaining(['consent-1', 'consent-2']));
+  });
+
+  it('scopes third-party consents to email-proven gate passes when requested', async () => {
+    const actual = await vi.importActual<typeof RevokeStoreModule>(
+      '../../src/subjects/revoke-store'
+    );
+    const events: string[] = [];
+    mocks.revokeThirdPartyFamilies.mockResolvedValue([]);
+    const { tx, queries } = storeTx([{ id: 'consent-email' }], events);
+
+    await actual.revokeThirdPartyConsents(tx, SUBJECT, 'email');
+
+    const consentQueries = queries.filter(query => query.table === 'third_party_consents');
+    expect(consentQueries).toHaveLength(2);
+    for (const query of consentQueries) {
+      expect(query.sql).toContain('gate_passes');
+      expect(query.sql).toContain('email_link');
+      expect(query.sql).toContain('email_code');
+    }
+    expect(mocks.revokeThirdPartyFamilies).toHaveBeenCalledWith(
+      tx,
+      expect.anything(),
+      'scim_mailbox_move',
+      'credential'
+    );
+  });
+
+  it('keeps consents approved through the named organization SSO while sweeping the rest', async () => {
+    const actual = await vi.importActual<typeof RevokeStoreModule>(
+      '../../src/subjects/revoke-store'
+    );
+    const events: string[] = [];
+    mocks.revokeThirdPartyFamilies.mockResolvedValue([]);
+    const { tx, queries } = storeTx([{ id: 'consent-other' }], events);
+
+    const count = await actual.revokeThirdPartyConsents(
+      tx,
+      SUBJECT,
+      undefined,
+      'conservative',
+      'org_required'
+    );
+
+    expect(count).toBe(1);
+    const consentQueries = queries.filter(query => query.table === 'third_party_consents');
+    expect(consentQueries).toHaveLength(2);
+    for (const query of consentQueries) {
+      expect(query.sql).toContain('NOT (EXISTS');
+      expect(query.sql).toContain('gate_passes');
+      expect(query.sql).toContain('browser_sessions');
+      expect(query.sql).toContain('device_sessions');
+      expect(query.sql).toContain('sso_organization_id');
+      expect(query.params).toContain('org_required');
+    }
+    expect(mocks.revokeThirdPartyFamilies).toHaveBeenCalledWith(
+      tx,
+      expect.anything(),
+      'scim_mailbox_move',
+      'conservative'
+    );
+  });
+
+  it('revokes every active CI trust policy unless email proof is requested', async () => {
+    const actual = await vi.importActual<typeof RevokeStoreModule>(
+      '../../src/subjects/revoke-store'
+    );
+    const unscoped = storeTx([], []);
+    await expect(actual.revokeCiTrustPolicies(unscoped.tx, SUBJECT)).resolves.toBe(1);
+    const unscopedWhere = unscoped.queries.find(query => query.table === 'ci_trust_policies');
+    expect(unscopedWhere?.sql).not.toContain('gate_passes');
+    expect(unscopedWhere?.params).toContain(SUBJECT);
+
+    const scoped = storeTx([], []);
+    await expect(actual.revokeCiTrustPolicies(scoped.tx, SUBJECT, 'email')).resolves.toBe(1);
+    const scopedWhere = scoped.queries.find(query => query.table === 'ci_trust_policies');
+    expect(scopedWhere?.sql).toContain('gate_passes');
+    expect(scopedWhere?.params).toContain(SUBJECT);
+  });
+
+  it('flags only personal-creator bot keys when unscoped and audits each flag', async () => {
+    const actual = await vi.importActual<typeof RevokeStoreModule>(
+      '../../src/subjects/revoke-store'
+    );
+    const { tx, queries } = storeTx([], []);
+
+    const count = await actual.flagBotKeys(tx, SUBJECT, 'production', 'scim_mailbox_move');
+
+    expect(count).toBe(1);
+    const update = queries.find(query => query.op === 'update' && query.table === 'org_bot_keys');
+    expect(update?.sql).toMatch(/"bot_user_id"\s+is\s+null/i);
+    expect(update?.sql).not.toContain('gate_passes');
+    expect(update?.params).toEqual(expect.arrayContaining([SUBJECT, 'active', 'kept']));
+    const audit = queries.find(
+      query => query.op === 'execute' && query.params.includes('ai.kilo.uts.bot_key.flagged')
+    );
+    expect(audit).toBeDefined();
+    expect(JSON.stringify(audit?.params)).toContain('bot-key-1');
   });
 });

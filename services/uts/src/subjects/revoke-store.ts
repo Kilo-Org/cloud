@@ -61,6 +61,7 @@ function operationAllowed({ workload, operation, reason }: OperationInput): bool
 
 const now = sql`now()`;
 const emailAmr = sql`ARRAY['email_link', 'email_code']::uts.auth_method[]`;
+const ssoAmr = sql`ARRAY['sso']::uts.auth_method[]`;
 
 export function emailProvenPass(gatePassId: SQLWrapper) {
   return sql<boolean>`EXISTS (
@@ -78,6 +79,28 @@ export function emailProvenPass(gatePassId: SQLWrapper) {
       )
   )`;
 }
+
+function organizationSsoPass(gatePassId: SQLWrapper, organizationId: string) {
+  return sql<boolean>`EXISTS (
+    SELECT 1 FROM ${gatePasses} AS gp
+    WHERE gp.id = ${gatePassId}
+      AND (
+        EXISTS (
+          SELECT 1 FROM ${browserSessions} AS bs
+          WHERE bs.id = gp.browser_session_id
+            AND bs.amr @> ${ssoAmr}
+            AND bs.sso_organization_id = ${organizationId}
+        )
+        OR EXISTS (
+          SELECT 1 FROM ${deviceSessions} AS ds
+          WHERE ds.id = gp.device_session_id
+            AND ds.amr @> ${ssoAmr}
+            AND ds.sso_organization_id = ${organizationId}
+        )
+      )
+  )`;
+}
+
 const operationNames = {
   revoke: 'revoke',
   unblock: 'unblock',
@@ -249,7 +272,7 @@ export async function flagBotKeys(
   return flagged.length;
 }
 
-async function revokeCiTrustPolicies(tx: UtsDb, subject: string, proofScope?: 'email') {
+export async function revokeCiTrustPolicies(tx: UtsDb, subject: string, proofScope?: 'email') {
   const ci = ciTrustPolicies;
   const { rowCount } = await tx
     .update(ci)
@@ -265,25 +288,32 @@ async function revokeCiTrustPolicies(tx: UtsDb, subject: string, proofScope?: 'e
 }
 
 /**
- * The active third-party consents a mailbox session approved. `/authorize` approves a client that
- * holds an active consent without asking again, so a consent planted through the old mailbox would
- * otherwise send the new owner's later sign-in code to that client.
+ * The active third-party consents a mailbox session approved, or every active consent when no
+ * proof scope is given. When an organization is named, active consents approved through that
+ * organization's SSO session stay active. `/authorize` approves a client that holds an active
+ * consent without asking again, so a consent planted through the old mailbox would otherwise send
+ * the new owner's later sign-in code to that client.
  */
-async function revokeEmailConsents(tx: UtsDb, subject: string) {
+export async function revokeThirdPartyConsents(
+  tx: UtsDb,
+  subject: string,
+  proofScope?: 'email',
+  feedMode: FeedMode = 'credential',
+  preserveSsoOrganizationId: string | null = null
+) {
   const consent = thirdPartyConsents;
+  const matches = and(
+    eq(consent.accountId, subject),
+    eq(consent.status, 'active'),
+    proofScope === 'email' ? emailProvenPass(consent.gatePassId) : undefined,
+    preserveSsoOrganizationId === null
+      ? undefined
+      : sql`NOT (${organizationSsoPass(consent.gatePassId, preserveSsoOrganizationId)})`
+  );
   // End every active family derived from a consent being revoked first: the deferred
   // `third_party_consents_require_family_revocation` trigger otherwise aborts the whole
   // mailbox move at commit when a non-email session reused the consent.
-  const doomed = await tx
-    .select({ id: consent.id })
-    .from(consent)
-    .where(
-      and(
-        eq(consent.accountId, subject),
-        eq(consent.status, 'active'),
-        emailProvenPass(consent.gatePassId)
-      )
-    );
+  const doomed = await tx.select({ id: consent.id }).from(consent).where(matches);
   if (doomed.length !== 0) {
     await revokeThirdPartyFamilies(
       tx,
@@ -291,19 +321,14 @@ async function revokeEmailConsents(tx: UtsDb, subject: string) {
         thirdPartyGrantFamilies.consentId,
         doomed.map(row => row.id)
       ),
-      'scim_mailbox_move'
+      'scim_mailbox_move',
+      feedMode
     );
   }
   const { rowCount } = await tx
     .update(consent)
     .set({ status: 'revoked', revokedAt: now })
-    .where(
-      and(
-        eq(consent.accountId, subject),
-        eq(consent.status, 'active'),
-        emailProvenPass(consent.gatePassId)
-      )
-    );
+    .where(matches);
   return rowCount ?? 0;
 }
 
@@ -340,7 +365,7 @@ export async function revokeEmailCredentials(tx: UtsDb, subject: string, environ
     revokedEmailPats: await revokePats(tx, subject, reason, environment, { proof: 'email' }),
     flaggedEmailBotKeys: await flagBotKeys(tx, subject, environment, reason, { proof: 'email' }),
     revokedEmailCiTrustPolicies: await revokeCiTrustPolicies(tx, subject, 'email'),
-    revokedEmailConsents: await revokeEmailConsents(tx, subject),
+    revokedEmailConsents: await revokeThirdPartyConsents(tx, subject, 'email'),
   };
 }
 

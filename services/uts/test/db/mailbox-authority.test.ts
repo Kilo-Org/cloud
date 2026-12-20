@@ -334,6 +334,153 @@ it('revokes a consent the old mailbox approved and ends sandbox grants on a mail
   );
 });
 
+it('revokes non-email credentials, consents, and families on a move into an SSO-required domain', async () => {
+  const original = snapshot();
+  const subject = original.app_user_id;
+  expect(await receive(original)).toEqual({ outcome: 'imported' });
+  const domain = `required-${randomUUID()}.example.test`;
+  const primaryEmail = `account@${domain}`;
+  const orgId = randomUUID();
+  const connection = `conn_${randomUUID()}`;
+  const workosOrganizationId = `org_${randomUUID()}`;
+  authorityFixture.policy(orgId, 'required');
+  authorityFixture.connection(orgId, { workosConnectionId: connection, workosOrganizationId });
+  authorityFixture.domain(orgId, domain);
+  // A WorkOS method of the requiring organization keeps the account usable after the move, so
+  // the non-SSO revocation sweep runs instead of credential recovery.
+  await owner.query(
+    `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, verified_email,
+       workos_connection_id)
+     VALUES ($1, 'workos', $2, $3, $4)`,
+    [subject, randomUUID(), primaryEmail, connection]
+  );
+
+  // None of these credentials carries an email-proven gate pass: they must still be swept.
+  const oauthSession = await insertBrowserSession(owner, subject);
+  const {
+    rows: [pat],
+  } = await owner.query<{ id: string }>(
+    `INSERT INTO uts.personal_access_tokens
+      (account_id, name, token_hash, last_four, audience, scope, gate_pass_id, expires_at)
+     VALUES ($1, 'pat', $2, 'abcd', 'uts', 'uts:probe.read', $3, now() + interval '30 days')
+     RETURNING id`,
+    [subject, randomBytes(32), await insertGatePass(owner, subject, 'pat_create', oauthSession)]
+  );
+  const {
+    rows: [ciPolicy],
+  } = await owner.query<{ id: string }>(
+    `INSERT INTO uts.ci_trust_policies (account_id, gate_pass_id, repository, repository_id,
+       audience, scopes)
+     VALUES ($1, $2, 'kilo/e2e', 1, 'uts', '{uts:probe.read}')
+     RETURNING id`,
+    [subject, await insertGatePass(owner, subject, 'ci_policy_create', oauthSession)]
+  );
+  const personalBotKey = await insertBotKey(owner, subject, oauthSession);
+  const serviceAccountBotKey = randomUUID();
+  await owner.query(
+    `INSERT INTO uts.org_bot_keys (id, org_id, created_by, name, token_hash, last_four, audience,
+       scope, gate_pass_id, expires_at, bot_user_id)
+     VALUES ($1, $2, $3, 'service bot', $4, 'wxyz', 'uts', 'uts:probe.read', $5,
+             now() + interval '30 days', $6)`,
+    [
+      serviceAccountBotKey,
+      randomUUID(),
+      subject,
+      randomBytes(32),
+      await insertGatePass(owner, subject, 'bot_key_create', oauthSession),
+      `bot-sa-${randomUUID()}`,
+    ]
+  );
+  const clientId = `https://client.example.com/${randomUUID()}`;
+  await owner.query(
+    `INSERT INTO uts.third_party_clients (client_id, client_name, redirect_uris, document,
+       fetched_at, cache_expires_at)
+     VALUES ($1, 'Test client', '{https://client.example.com/cb}', '{}', now(), now() + interval '1 day')`,
+    [clientId]
+  );
+  const {
+    rows: [consent],
+  } = await owner.query<{ id: string }>(
+    `INSERT INTO uts.third_party_consents (account_id, client_id, scopes, gate_pass_id)
+     VALUES ($1, $2, '{uts:probe.read}', $3) RETURNING id`,
+    [subject, clientId, await insertGatePass(owner, subject, 'third_party_approve', oauthSession)]
+  );
+  const familyId = randomUUID();
+  // This family names the requiring organization's SSO proof, so the earlier non-SSO family
+  // sweep leaves it active; revoking the consent requires ending it first or the deferred
+  // third_party_consents_require_family_revocation trigger aborts the move.
+  await owner.query(
+    `INSERT INTO uts.third_party_grant_families
+       (id, account_id, client_id, consent_id, scopes, auth_time, amr, expires_at,
+        sso_organization_id)
+     VALUES ($1, $2, $3, $4, '{uts:probe.read}', now(), '{sso}', now() + interval '1 hour', $5)`,
+    [familyId, subject, clientId, consent.id, workosOrganizationId]
+  );
+  // A consent approved through the requiring organization's SSO session, and its SSO family,
+  // must survive the move.
+  const ssoSession = await insertBrowserSession(owner, subject);
+  await owner.query(
+    `UPDATE uts.browser_sessions SET amr = '{sso}', sso_connection_id = $2,
+       sso_organization_id = $3 WHERE id = $1`,
+    [ssoSession, connection, workosOrganizationId]
+  );
+  const ssoClientId = `https://client.example.com/${randomUUID()}`;
+  await owner.query(
+    `INSERT INTO uts.third_party_clients (client_id, client_name, redirect_uris, document,
+       fetched_at, cache_expires_at)
+     VALUES ($1, 'Test client', '{https://client.example.com/cb}', '{}', now(), now() + interval '1 day')`,
+    [ssoClientId]
+  );
+  const {
+    rows: [ssoConsent],
+  } = await owner.query<{ id: string }>(
+    `INSERT INTO uts.third_party_consents (account_id, client_id, scopes, gate_pass_id)
+     VALUES ($1, $2, '{uts:probe.read}', $3) RETURNING id`,
+    [subject, ssoClientId, await insertGatePass(owner, subject, 'third_party_approve', ssoSession)]
+  );
+  const ssoFamilyId = randomUUID();
+  await owner.query(
+    `INSERT INTO uts.third_party_grant_families
+       (id, account_id, client_id, consent_id, scopes, auth_time, amr, expires_at,
+        sso_organization_id)
+     VALUES ($1, $2, $3, $4, '{uts:probe.read}', now(), '{sso}', now() + interval '1 hour', $5)`,
+    [ssoFamilyId, subject, ssoClientId, ssoConsent.id, workosOrganizationId]
+  );
+
+  expect(
+    await subjects.syncPrimaryEmail({
+      ...caller,
+      actor,
+      subject,
+      operationId: randomUUID(),
+      sourceVersion: 2,
+      primaryEmail,
+    })
+  ).toMatchObject({ outcome: 'applied' });
+
+  const { rows } = await owner.query(
+    `SELECT id, status::text FROM uts.personal_access_tokens WHERE account_id = $1
+     UNION ALL SELECT id, status::text FROM uts.org_bot_keys WHERE created_by = $1
+     UNION ALL SELECT id, status::text FROM uts.ci_trust_policies WHERE account_id = $1
+     UNION ALL SELECT id, status::text FROM uts.third_party_consents WHERE account_id = $1
+     UNION ALL SELECT id, status::text FROM uts.third_party_grant_families WHERE account_id = $1`,
+    [subject]
+  );
+  expect(rows).toHaveLength(8);
+  expect(rows).toEqual(
+    expect.arrayContaining([
+      { id: pat.id, status: 'revoked' },
+      { id: ciPolicy.id, status: 'revoked' },
+      { id: personalBotKey, status: 'flagged' },
+      { id: serviceAccountBotKey, status: 'active' },
+      { id: consent.id, status: 'revoked' },
+      { id: familyId, status: 'revoked' },
+      { id: ssoConsent.id, status: 'active' },
+      { id: ssoFamilyId, status: 'active' },
+    ])
+  );
+});
+
 it('counts a WorkOS method only for the organization whose policy requires SSO', async () => {
   const subject = `web:${randomUUID()}`;
   const email = `${randomUUID()}@org-a.example.test`;

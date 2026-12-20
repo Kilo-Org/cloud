@@ -44,8 +44,11 @@ import { recordOperation, repeatedOperation } from './operation-receipts';
 import {
   consumeSignInEmailCodesForAddresses,
   emailProvenPass,
+  flagBotKeys,
+  revokeCiTrustPolicies,
   revokeEmailCredentials,
   revokePats,
+  revokeThirdPartyConsents,
 } from './revoke-store';
 import type { EmailSyncInput, SyncRow } from './store';
 
@@ -210,6 +213,18 @@ export async function revokeMailboxAccess(
   const revokedNonSsoPats = includesNonSso
     ? await revokePats(tx, subject, 'scim_mailbox_move', environment)
     : 0;
+  // Pre-SSO non-email credentials and consents would otherwise survive the move into an
+  // SSO-required domain, so sweep everything revokeEmailCredentials' proof filter skipped,
+  // except consents approved through the requiring organization's SSO session.
+  const flaggedNonSsoBotKeys = includesNonSso
+    ? await flagBotKeys(tx, subject, environment, 'scim_mailbox_move')
+    : 0;
+  const revokedNonSsoCiTrustPolicies = includesNonSso
+    ? await revokeCiTrustPolicies(tx, subject)
+    : 0;
+  const revokedNonSsoConsents = includesNonSso
+    ? await revokeThirdPartyConsents(tx, subject, undefined, feedMode, workosOrganizationId)
+    : 0;
   // The sandbox trigger writes a revocation row, taking the feed-metadata lock. Keep it after the
   // browser-session rows and every other revocation write so the lock cannot invert with a
   // concurrent sign-out that holds a row and waits on the same feed lock.
@@ -242,6 +257,9 @@ export async function revokeMailboxAccess(
           removedNonSsoAuthorizationCodes: authorizationCodeRows.filter(row => !row.email_match)
             .length,
           revokedNonSsoPats,
+          flaggedNonSsoBotKeys,
+          revokedNonSsoCiTrustPolicies,
+          revokedNonSsoConsents,
         }
       : {}),
   };

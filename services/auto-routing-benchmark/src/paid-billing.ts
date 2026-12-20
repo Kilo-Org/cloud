@@ -392,13 +392,10 @@ export async function publishPaidPoolPins(
  * estimate is an explicit owner action — so `abandoned` is terminal.
  *
  * A pin-only request's completion claims the pool now serves the confirmed target, so that
- * claim is withdrawn in the *same* batch. Two separate writes would leave a terminal
- * `abandoned` intent beside a `completed` request if the process died between them, and no
- * later drain could repair it: the intent is already terminal, so the false success would
- * stand forever. The request statement runs first and is guarded on the intent still being
- * pending for that exact request, so it can only fire for the delivery that is closing it;
- * the outbox statement then fires unconditionally on the same pending row. Either both commit
- * or neither does, and a crash before the batch leaves the intent pending for the next drain.
+ * claim is withdrawn in the *same* batch. The request statement runs first, guarded on the
+ * intent still pending for that exact request, and the outbox statement only updates a
+ * still-pending row — neither can rewrite a concurrently closed delivery. Either both commit
+ * or neither does; a crash before the batch leaves the intent pending for the next drain.
  */
 async function closeAbandonedOutboxIntent(
   db: D1Database,

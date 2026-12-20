@@ -1556,30 +1556,29 @@ describe('paid pool pins', () => {
         VALUES (?, 'engine-test', 'vendor/alpha', '', 0, 'case-a', 'reused', 0, 0, NULL, ?)`
       )
       .run(REQUEST_ID, AT);
+    seedReadyProfile('vendor/alpha', 'run-ready');
     seedOutbox(`pins:${REQUEST_ID}`);
-    // The intent was already closed by an earlier pass, but the request is still `completed`
-    // because that pass predates this report (or its own report was skipped). A later delivery
-    // must not turn that real success into a failure just because its own publication says the
-    // aliases are gone — the report is guarded on the intent this delivery is closing still
-    // being pending.
-    sqlite
-      .prepare(
-        `UPDATE paid_benchmark_billing_outbox SET status = 'delivered', delivered_at = 5
-        WHERE id = ?`
-      )
-      .run(`pins:${REQUEST_ID}`);
-    // A terminal intent is not claimable, so a normal drain sees nothing to do at all.
-    expect(await drainPaidBillingOutbox(env(), { limit: 5, now: 0 })).toEqual({
-      delivered: 0,
-      retried: 0,
-      abandoned: 0,
-      pinned: 0,
-    });
+    // Another delivery closes the claimed intent while this one publishes; the guarded batch
+    // must keep the real completion and leave the delivered intent alone.
+    const concurrentClose = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      sqlite
+        .prepare(
+          `UPDATE paid_benchmark_billing_outbox SET status = 'delivered', delivered_at = 5
+          WHERE id = ?`
+        )
+        .run(`pins:${REQUEST_ID}`);
+      return refusedPins('pool_changed')(input, init);
+    }) as typeof fetch;
+    // The drain claims the pending row and reaches closeAbandonedOutboxIntent with pinOnly=true.
+    expect(
+      await drainPaidBillingOutbox(env(), { limit: 5, fetchImpl: concurrentClose, now: 0 })
+    ).toEqual({ delivered: 0, retried: 0, abandoned: 1, pinned: 0 });
     expect(
       sqlite
         .prepare('SELECT status, failure_reason FROM paid_benchmark_requests WHERE id = ?')
         .get(REQUEST_ID)
     ).toEqual({ status: 'completed', failure_reason: null });
+    expect(outboxStatus(`pins:${REQUEST_ID}`)).toBe('delivered');
   });
 
   it('abandons a pin-only move whose only alias lost its evidence', async () => {

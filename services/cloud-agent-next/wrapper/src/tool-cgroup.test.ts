@@ -3,10 +3,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { readFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { RUNTIME_HARNESSES } from '../../src/shared/control-plane-runtime-contract.js';
 import {
   PROC_READ_CONCURRENCY,
   isKiloServerProcess,
   isTrustedKiloServerExe,
+  kiloServerBasenames,
   pidStillMatches,
   readListenerIdentities,
   readListenerOwnership,
@@ -127,6 +129,21 @@ describe('isKiloServerProcess', () => {
       isKiloServerProcess(['/opt/kilo-cloud/cli/kilo2', 'serve'], '/opt/kilo-cloud/cli/kilo2')
     ).toBe(true);
     expect(isKiloServerProcess(['/usr/bin/.kilo2', 'serve'], '/usr/bin/.kilo2')).toBe(true);
+  });
+
+  it('recognizes every harness in the shared runtime contract in both basename forms', () => {
+    for (const harness of RUNTIME_HARNESSES) {
+      for (const basename of [harness, `.${harness}`]) {
+        const exe = `/usr/local/bin/${basename}`;
+        expect(isKiloServerProcess([exe, 'serve'], exe)).toBe(true);
+        expect(isTrustedKiloServerExe(exe)).toBe(true);
+      }
+    }
+  });
+
+  it('derives accepted basenames from any runtime harness list', () => {
+    const basenames = kiloServerBasenames(['kilo', 'kilo2', 'kilo3']);
+    expect(basenames).toEqual(new Set(['kilo', '.kilo', 'kilo2', '.kilo2', 'kilo3', '.kilo3']));
   });
 
   it('rejects argv forms, interpreters, and unlisted or missing executable paths', () => {

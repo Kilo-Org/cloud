@@ -1,7 +1,17 @@
 import { testSts } from './sts-test-fixture';
 import { RPC_TEST_PROPS, RPC_TEST_STS_ENV, withCloudAgentRpcTokens } from './rpc-test-auth';
+import { STS_GIT_TOKEN_SERVICE_ROUTES, STS_ISSUERS } from '@kilocode/sts-contracts';
+import { createUtsFixture, type UtsFixture } from '@kilocode/worker-uts-auth/testing';
+import {
+  readGitAssertionSigningKey,
+  signGitUserAssertion,
+} from '@kilocode/worker-utils/git-token-assertion';
+import {
+  GIT_TOKEN_USER_ASSERTION_HEADER,
+  INTERNAL_SERVICE_AUTHORIZATION_HEADER,
+} from '@kilocode/worker-utils/internal-auth-observation';
 import { signKiloToken } from '@kilocode/worker-utils';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as GitLabCredentialBrokerHandlerModule from './gitlab-credential-broker-handler.js';
 import type * as GitLabLookupServiceModule from './gitlab-lookup-service.js';
 import type * as GitHubTokenServiceModule from './github-token-service.js';
@@ -28,6 +38,16 @@ const serviceMocks = vi.hoisted(() => ({
   getGitLabToken: vi.fn(),
   resolveGitLabCredential: vi.fn(),
   hasGitLabProjectCredentialCandidates: vi.fn(),
+  gitLabCredentialBrokerRequestArguments: [] as Array<{
+    actor: { userId: string; orgId?: string };
+    selector: {
+      credential: 'integration' | 'project-exact';
+      integrationId: string;
+      projectId?: string;
+    };
+    workflowGrantId: string | undefined;
+    options: { includeIdentity?: boolean; unenrolledFallback?: boolean } | undefined;
+  }>,
   listBitbucketRepositories: vi.fn(),
   resolveBitbucketToken: vi.fn(),
   resolveBitbucketCapabilitySubject: vi.fn(),
@@ -106,8 +126,17 @@ vi.mock('./gitlab-credential-broker-handler.js', async importOriginal => {
     handleGitLabCredentialBrokerRequest: async (
       _env: CloudflareEnv,
       actor: { userId: string; orgId?: string },
-      selector: { credential: 'integration' | 'project-exact'; integrationId: string }
+      selector: { credential: 'integration' | 'project-exact'; integrationId: string },
+      _ctx?: ExecutionContext,
+      workflowGrantId?: string,
+      options?: { includeIdentity?: boolean; unenrolledFallback?: boolean }
     ) => {
+      serviceMocks.gitLabCredentialBrokerRequestArguments.push({
+        actor,
+        selector,
+        workflowGrantId,
+        options,
+      });
       const result = await serviceMocks.resolveGitLabCredential(actor, selector);
       if (result.status !== 'available') return result;
       return {
@@ -541,11 +570,133 @@ describe('Bitbucket workspace access-token release HTTP authorization', () => {
 describe('GitLab credential broker HTTP authorization', () => {
   const jwtSecret = 'test-secret-that-is-at-least-32-characters';
   const integrationId = '123e4567-e89b-12d3-a456-426614174012';
+  const gitLabPath = '/internal/gitlab/credentials';
+  const gitLabGrantId = '0b6b2a43-4e55-4d9a-9d5e-9a0f4c7a1d11';
+  const gitLabScope = 'git-token-service:gitlab.credentials.read';
   const env = {
     STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     WORKER_ENV: 'development',
     STS: testSts({ NEXTAUTH_SECRET: jwtSecret }),
   } as CloudflareEnv;
+
+  let uts: UtsFixture;
+  let stsKey: CryptoKey;
+  let stsJwks: { keys: Record<string, unknown>[] };
+  let webSigningKey: Awaited<ReturnType<typeof readGitAssertionSigningKey>>;
+  let webPublicJwk: Record<string, unknown>;
+
+  const b64url = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
+
+  beforeAll(async () => {
+    const stsPair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+    if (!('privateKey' in stsPair)) throw new Error('no STS key pair');
+    stsKey = stsPair.privateKey;
+    const stsPublic = await crypto.subtle.exportKey('jwk', stsPair.publicKey);
+    if (!('x' in stsPublic) || typeof stsPublic.x !== 'string') {
+      throw new Error('no STS public key');
+    }
+    stsJwks = {
+      keys: [
+        {
+          kty: 'OKP',
+          crv: 'Ed25519',
+          x: stsPublic.x,
+          kid: 'sts-test-key',
+          alg: 'EdDSA',
+          use: 'sig',
+        },
+      ],
+    };
+
+    const webPair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+    if (!('privateKey' in webPair)) throw new Error('no web key pair');
+    const webPrivate = await crypto.subtle.exportKey('jwk', webPair.privateKey);
+    if (
+      webPrivate instanceof ArrayBuffer ||
+      typeof webPrivate.x !== 'string' ||
+      typeof webPrivate.d !== 'string'
+    ) {
+      throw new Error('no web private key');
+    }
+    webPublicJwk = { kty: 'OKP', crv: 'Ed25519', kid: 'web-test-key', x: webPrivate.x };
+    webSigningKey = await readGitAssertionSigningKey(
+      JSON.stringify({ ...webPublicJwk, d: webPrivate.d })
+    );
+    uts = await createUtsFixture('development');
+  });
+
+  async function stsToken(): Promise<string> {
+    const now = Math.floor(Date.now() / 1000);
+    const encode = (part: object) => b64url(new TextEncoder().encode(JSON.stringify(part)));
+    const route = STS_GIT_TOKEN_SERVICE_ROUTES[gitLabPath];
+    const input = `${encode({ typ: 'at+jwt', kid: 'sts-test-key', alg: 'EdDSA' })}.${encode({
+      iss: STS_ISSUERS.development,
+      exp: now + 300,
+      aud: route.audience,
+      sub: 'service:web',
+      client_id: 'web',
+      iat: now,
+      jti: crypto.randomUUID(),
+      scope: route.scope,
+      req: 'web',
+      env: 'development',
+    })}`;
+    const signature = await crypto.subtle.sign('Ed25519', stsKey, new TextEncoder().encode(input));
+    return `${input}.${b64url(new Uint8Array(signature))}`;
+  }
+
+  function workflowToken(): Promise<string> {
+    const now = Math.floor(Date.now() / 1000);
+    return uts.mint({
+      aud: 'git-token-service',
+      scope: gitLabScope,
+      sub: 'user-1',
+      client_id: 'kilo-web',
+      sid: gitLabGrantId,
+      act: { sub: 'web' },
+      req: 'web',
+      workflow_grant: true,
+      iat: now,
+      exp: now + 300,
+    });
+  }
+
+  function authenticatedEnv(): CloudflareEnv {
+    return {
+      ...env,
+      STS_ENVIRONMENT: 'development',
+      STS_RESOURCE_ORIGIN: 'https://git-token-service.test',
+      UTS_FEED: uts.feed,
+      GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS: JSON.stringify({ keys: [webPublicJwk] }),
+    } as unknown as CloudflareEnv;
+  }
+
+  async function postAuthenticated(
+    body: object,
+    options: { assertion?: string } = {}
+  ): Promise<Response> {
+    const bodyText = JSON.stringify(body);
+    const assertion =
+      options.assertion ??
+      (await signGitUserAssertion(
+        webSigningKey,
+        { kiloUserId: 'user-1' },
+        { route: gitLabPath, environment: 'development' },
+        new Uint8Array(new TextEncoder().encode(bodyText))
+      ));
+    return gitTokenServiceWorker.fetch(
+      new Request(`https://git-token-service.test${gitLabPath}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: `Bearer ${await stsToken()}`,
+          [GIT_TOKEN_USER_ASSERTION_HEADER]: assertion,
+        },
+        body: bodyText,
+      }),
+      authenticatedEnv()
+    );
+  }
 
   beforeEach(() => {
     serviceMocks.findGitLabIntegration.mockReset().mockResolvedValue({
@@ -565,6 +716,17 @@ describe('GitLab credential broker HTTP authorization', () => {
       token: 'legacy-gitlab-token',
       instanceUrl: 'https://gitlab.example.com',
     });
+    serviceMocks.gitLabCredentialBrokerRequestArguments.length = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (url === `${STS_ISSUERS.development}/.well-known/jwks.json`) {
+          return Response.json(stsJwks);
+        }
+        return new Response(null, { status: 404 });
+      })
+    );
   });
 
   it('derives the actor from a purpose-bound JWT and disables response caching', async () => {
@@ -601,6 +763,83 @@ describe('GitLab credential broker HTTP authorization', () => {
       },
       integrationId
     );
+    expect(serviceMocks.gitLabCredentialBrokerRequestArguments.at(-1)).toMatchObject({
+      selector: { credential: 'integration', integrationId },
+      workflowGrantId: undefined,
+      options: { unenrolledFallback: false },
+    });
+  });
+
+  it('forces the unenrolled fallback for a canonical STS project-exact request', async () => {
+    serviceMocks.findGitLabIntegration.mockResolvedValue({
+      success: true,
+      integrationId,
+      integrationType: 'pat',
+      accountId: '42',
+      accountLogin: 'octocat',
+      metadata: {
+        access_token: 'legacy-gitlab-token',
+        auth_type: 'pat',
+        gitlab_instance_url: 'https://gitlab.example.com',
+        project_tokens: { '42': { token: 'project-token-42' } },
+      },
+    });
+
+    const response = await postAuthenticated({
+      credential: 'project-exact',
+      integrationId,
+      projectId: '42',
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      status: 'available',
+      token: 'project-token-42',
+    });
+    expect(serviceMocks.gitLabCredentialBrokerRequestArguments.at(-1)).toMatchObject({
+      selector: { credential: 'project-exact', integrationId, projectId: '42' },
+      workflowGrantId: undefined,
+      options: { unenrolledFallback: true },
+    });
+  });
+
+  it('keeps the workflow grant and fallback off for a UTS project-exact request', async () => {
+    serviceMocks.findGitLabIntegration.mockResolvedValue({
+      success: true,
+      integrationId,
+      integrationType: 'pat',
+      accountId: '42',
+      accountLogin: 'octocat',
+      metadata: {
+        access_token: 'legacy-gitlab-token',
+        auth_type: 'pat',
+        gitlab_instance_url: 'https://gitlab.example.com',
+        project_tokens: { '42': { token: 'project-token-42' } },
+      },
+    });
+
+    const response = await postAuthenticated(
+      { credential: 'project-exact', integrationId, projectId: '42' },
+      { assertion: await workflowToken() }
+    );
+
+    expect(response.status).toBe(200);
+    expect(serviceMocks.gitLabCredentialBrokerRequestArguments.at(-1)).toMatchObject({
+      selector: { credential: 'project-exact', integrationId, projectId: '42' },
+      workflowGrantId: gitLabGrantId,
+      options: { unenrolledFallback: false },
+    });
+  });
+
+  it('leaves the unenrolled fallback off for an STS integration request', async () => {
+    const response = await postAuthenticated({ credential: 'integration', integrationId });
+
+    expect(response.status).toBe(200);
+    expect(serviceMocks.gitLabCredentialBrokerRequestArguments.at(-1)).toMatchObject({
+      selector: { credential: 'integration', integrationId },
+      workflowGrantId: undefined,
+      options: { unenrolledFallback: false },
+    });
   });
 
   it('rejects a token without the GitLab broker audience', async () => {

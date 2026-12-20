@@ -57,12 +57,18 @@ export async function handleGitLabCredentialBrokerRequest(
   workflowGrantId?: string,
   options: { includeIdentity?: boolean; unenrolledFallback?: boolean } = {}
 ) {
-  const { includeIdentity = false, unenrolledFallback = false } = options;
+  const { includeIdentity = false, unenrolledFallback = options.unenrolledFallback === true } =
+    options;
+  // A project-exact read without a workflow grant is an unenrolled STS fallback and must always
+  // carry the forge-grant absence check and markUsed fence; callers cannot opt out of it.
+  const effectiveUnenrolledFallback =
+    unenrolledFallback ||
+    (workflowGrantId === undefined && selector.credential === 'project-exact');
   const result = await createGitLabCredentialBroker(env, ctx).resolveCredential(
     actor,
     selector,
     workflowGrantId,
-    { unenrolledFallback }
+    { unenrolledFallback: effectiveUnenrolledFallback }
   );
   if (result.status !== 'available') return result;
   return {

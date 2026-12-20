@@ -477,6 +477,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     data: featureBreakdown,
     isLoading: featureBreakdownQueryLoading,
     isError: featureBreakdownError,
+    error: featureBreakdownQueryError,
     refetch: refetchFeatureBreakdown,
   } = useUsageBreakdown({
     ...commonArgs,
@@ -489,6 +490,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     data: modelBreakdown,
     isLoading: modelBreakdownQueryLoading,
     isError: modelBreakdownError,
+    error: modelBreakdownQueryError,
     refetch: refetchModelBreakdown,
   } = useUsageBreakdown({
     ...commonArgs,
@@ -501,6 +503,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     data: projectBreakdown,
     isLoading: projectBreakdownQueryLoading,
     isError: projectBreakdownError,
+    error: projectBreakdownQueryError,
     refetch: refetchProjectBreakdown,
   } = useUsageBreakdown({
     ...commonArgs,
@@ -513,6 +516,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     data: userBreakdown,
     isLoading: userBreakdownQueryLoading,
     isError: userBreakdownError,
+    error: userBreakdownQueryError,
     refetch: refetchUserBreakdown,
   } = useUsageBreakdown({
     ...commonArgs,
@@ -533,6 +537,13 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   });
 
   const tableGroupBy = useMemo<Dimension[]>(() => (groupBy === 'none' ? [] : [groupBy]), [groupBy]);
+
+  // Auth, validation, and step-up failures are non-retryable; surface them
+  // without a misleading retry action.
+  const featureBreakdownRetryable = shouldRetryUsageQuery(0, featureBreakdownQueryError);
+  const modelBreakdownRetryable = shouldRetryUsageQuery(0, modelBreakdownQueryError);
+  const projectBreakdownRetryable = shouldRetryUsageQuery(0, projectBreakdownQueryError);
+  const userBreakdownRetryable = shouldRetryUsageQuery(0, userBreakdownQueryError);
 
   const {
     data: tableData,
@@ -1029,6 +1040,16 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
                         data={featureBreakdown}
                         loading={featureBreakdownLoading}
                         labelFor={featureLabelFor}
+                        period={period}
+                        hasActiveFilters={activeFilters.length > 0}
+                        onExpandPeriod={handlePeriodChange}
+                        onClearFilters={clearAllFilters}
+                        isError={featureBreakdownError}
+                        onRetry={
+                          featureBreakdownError && featureBreakdownRetryable
+                            ? () => void refetchFeatureBreakdown()
+                            : undefined
+                        }
                       />
                       <BreakdownBarChart
                         title="Models"
@@ -1036,6 +1057,16 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
                         data={modelBreakdown}
                         loading={modelBreakdownLoading}
                         metric="cost"
+                        period={period}
+                        hasActiveFilters={activeFilters.length > 0}
+                        onExpandPeriod={handlePeriodChange}
+                        onClearFilters={clearAllFilters}
+                        isError={modelBreakdownError}
+                        onRetry={
+                          modelBreakdownError && modelBreakdownRetryable
+                            ? () => void refetchModelBreakdown()
+                            : undefined
+                        }
                       />
                       <BreakdownBarChart
                         title="Top Projects"
@@ -1044,6 +1075,16 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
                         loading={projectBreakdownLoading}
                         metric="cost"
                         labelFor={projectLabelFor}
+                        period={period}
+                        hasActiveFilters={activeFilters.length > 0}
+                        onExpandPeriod={handlePeriodChange}
+                        onClearFilters={clearAllFilters}
+                        isError={projectBreakdownError}
+                        onRetry={
+                          projectBreakdownError && projectBreakdownRetryable
+                            ? () => void refetchProjectBreakdown()
+                            : undefined
+                        }
                       />
                       {/* Shown only when there is benchmark spend to report (or a
                         failure to surface): most usage pages have none, and the
@@ -1064,6 +1105,16 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
                           loading={userBreakdownLoading}
                           metric="cost"
                           labelFor={userLabelFor}
+                          period={period}
+                          hasActiveFilters={activeFilters.length > 0}
+                          onExpandPeriod={handlePeriodChange}
+                          onClearFilters={clearAllFilters}
+                          isError={userBreakdownError}
+                          onRetry={
+                            userBreakdownError && userBreakdownRetryable
+                              ? () => void refetchUserBreakdown()
+                              : undefined
+                          }
                         />
                       )}
 

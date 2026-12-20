@@ -1108,9 +1108,14 @@ export async function testConnection(owner: Owner): Promise<{ success: boolean; 
  * For organization-owned integrations, a stored model is resolved through the
  * organization's current policy at read time, so a policy change applies to the
  * next message; a user-owned integration keeps its stored model.
+ * Callers that already loaded the installation can pass it to avoid re-querying.
  */
-export async function getModel(owner: Owner): Promise<string | null> {
-  const integration = await getInstallation(owner);
+export async function getModel(
+  owner: Owner,
+  existingInstallation?: PlatformIntegration | null
+): Promise<string | null> {
+  const integration =
+    existingInstallation === undefined ? await getInstallation(owner) : existingInstallation;
   if (!integration) {
     return null;
   }

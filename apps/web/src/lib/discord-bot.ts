@@ -373,8 +373,18 @@ export async function processDiscordBotMessage(
     };
   }
 
-  // The integration's model, resolved against the organization's current policy
-  const selectedModel = await getModel(owner);
+  // The integration's model, resolved against the organization's current policy.
+  // The remaining post-authorization lookups are independent of each other.
+  const conversationContextPromise = discordEventContext
+    ? getDiscordConversationContext(discordEventContext)
+    : Promise.resolve(undefined);
+  const [selectedModel, authResult, conversationContext, repoContext] = await Promise.all([
+    getModel(owner, installation),
+    getDiscordBotAuthTokenForOwner(owner),
+    conversationContextPromise,
+    getGitHubRepositoryContext(owner),
+  ]);
+
   if (!selectedModel) {
     console.error('[DiscordBot] No model configured for owner:', owner);
     return {
@@ -388,7 +398,6 @@ export async function processDiscordBotMessage(
   }
   console.log('[DiscordBot] Using model:', selectedModel);
 
-  const authResult = await getDiscordBotAuthTokenForOwner(owner);
   if ('error' in authResult) {
     return {
       response: `Error: ${authResult.error}`,
@@ -404,8 +413,7 @@ export async function processDiscordBotMessage(
   let discordContextForPrompt = '';
   let requesterInfo: DiscordRequesterInfo | undefined;
 
-  if (discordEventContext) {
-    const conversationContext = await getDiscordConversationContext(discordEventContext);
+  if (discordEventContext && conversationContext) {
     discordContextForPrompt = formatDiscordConversationContextForPrompt(
       conversationContext,
       discordEventContext
@@ -421,8 +429,6 @@ export async function processDiscordBotMessage(
       ),
     };
   }
-
-  const repoContext = await getGitHubRepositoryContext(owner);
 
   const systemPrompt =
     KILO_BOT_SYSTEM_PROMPT +

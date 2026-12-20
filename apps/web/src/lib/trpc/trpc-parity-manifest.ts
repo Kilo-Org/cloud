@@ -350,7 +350,8 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
   '/api/kiloclaw/google-credentials': {
     status: 'excluded',
     reason: 'sensitive_native_only',
-    rationale: 'Dedicated KiloClaw setup CLI endpoint for uploading and sealing Google credentials.',
+    rationale:
+      'Dedicated KiloClaw setup CLI endpoint for uploading and sealing Google credentials.',
   },
   '/api/kiloclaw/status': {
     status: 'covered',

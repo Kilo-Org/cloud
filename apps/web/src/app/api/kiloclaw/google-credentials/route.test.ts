@@ -291,7 +291,10 @@ describe('/api/kiloclaw/google-credentials', () => {
         }),
     ],
     ['invalid email', () => JSON.stringify({ ...payload, email: 'not-an-email' })],
-    ['invalid push email', () => JSON.stringify({ ...payload, gmailPushOidcEmail: 'not-an-email' })],
+    [
+      'invalid push email',
+      () => JSON.stringify({ ...payload, gmailPushOidcEmail: 'not-an-email' }),
+    ],
     ['invalid instance ID', () => JSON.stringify({ ...payload, instanceId: 'not-a-uuid' })],
     ['unknown field', () => JSON.stringify({ ...payload, userId: ownerId })],
   ])('rejects %s before any seal or worker request', async (_label, body) => {

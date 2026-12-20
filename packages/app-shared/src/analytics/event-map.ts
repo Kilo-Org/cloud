@@ -193,17 +193,13 @@ export const ANALYTICS_EVENT_SCHEMAS = {
       via: z.enum(SESSION_OPENED_VIA),
     })
     .strict(),
-  // Mobile sends `{ surface }`; the browser extension sends `{ mode }`. Both
-  // wire shapes are accepted, but an empty or unknown-key payload is rejected.
-  [MESSAGE_SENT_EVENT]: z
-    .object({
-      surface: z.enum(ANALYTICS_SURFACES).optional(),
-      mode: z.enum(EXTENSION_AGENT_MODES).optional(),
-    })
-    .strict()
-    .refine(payload => payload.surface !== undefined || payload.mode !== undefined, {
-      message: 'message_sent requires surface or mode',
-    }),
+  // Mobile sends `{ surface }`; the browser extension sends `{ mode }`. Each
+  // client shape is its own strict object arm, so an empty, mixed, or
+  // unknown-key payload is rejected.
+  [MESSAGE_SENT_EVENT]: z.union([
+    z.object({ surface: z.enum(ANALYTICS_SURFACES) }).strict(),
+    z.object({ mode: z.enum(EXTENSION_AGENT_MODES) }).strict(),
+  ]),
   // Accepted-phase metadata, not a terminal outcome (recorded exclusion).
   [SESSION_CREATED_EVENT]: z
     .object({
@@ -261,11 +257,12 @@ export const ANALYTICS_EVENT_SCHEMAS = {
       reason: z.enum(EXTENSION_SIGN_OUT_REASONS),
     })
     .strict(),
-  [CONVERSATION_CREATED_EVENT]: z
-    .object({
-      mode: z.enum(EXTENSION_AGENT_MODES).optional(),
-    })
-    .strict(),
+  // Mobile sends the legacy literal surface; the extension sends either no
+  // payload or the agent mode. Each shape is its own strict object arm.
+  [CONVERSATION_CREATED_EVENT]: z.union([
+    z.object({ surface: z.literal('cloud-agent') }).strict(),
+    z.object({ mode: z.enum(EXTENSION_AGENT_MODES).optional() }).strict(),
+  ]),
   [EXTENSION_ACTIVE_EVENT]: z.object({}).strict(),
 
   // AppsFlyer-only mirrored auth event (no properties today).

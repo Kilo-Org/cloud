@@ -82,11 +82,21 @@ const ALL_EVENT_CONSTANTS = [
 type ZodDefProbe = {
   type?: string;
   shape?: Record<string, unknown>;
+  options?: readonly z.ZodType[];
   catchall?: { _def?: { type?: string } };
 };
 
 function defOf(schema: z.ZodType): ZodDefProbe {
   return (schema as unknown as { _def: ZodDefProbe })._def;
+}
+
+/** Every strict-object arm of a schema; dual-client schemas are unions of arms. */
+function leafObjectSchemas(schema: z.ZodType): z.ZodType[] {
+  const def = defOf(schema);
+  if (def.type === 'union') {
+    return (def.options ?? []).flatMap(option => leafObjectSchemas(option));
+  }
+  return [schema];
 }
 
 describe('ANALYTICS_EVENT_SCHEMAS', () => {
@@ -99,28 +109,36 @@ describe('ANALYTICS_EVENT_SCHEMAS', () => {
 
   it('defines every schema as a strict object', () => {
     for (const [name, schema] of Object.entries(ANALYTICS_EVENT_SCHEMAS)) {
-      const def = defOf(schema);
-      expect(def.type, `${name} must be an object schema`).toBe('object');
-      // zod v4 represents `.strict()` as a `never` catchall on the object.
-      expect(def.catchall?._def?.type, `${name} must use .strict()`).toBe('never');
+      const leaves = leafObjectSchemas(schema);
+      expect(leaves.length, `${name} must contain an object schema`).toBeGreaterThan(0);
+      for (const leaf of leaves) {
+        const def = defOf(leaf);
+        expect(def.type, `${name} must be an object schema`).toBe('object');
+        // zod v4 represents `.strict()` as a `never` catchall on the object.
+        expect(def.catchall?._def?.type, `${name} must use .strict()`).toBe('never');
+      }
     }
   });
 
   it('rejects unknown keys on every object schema', () => {
     for (const [name, schema] of Object.entries(ANALYTICS_EVENT_SCHEMAS)) {
-      const def = defOf(schema);
-      if (def.type !== 'object' || !def.shape) {
-        continue;
+      const leaves = leafObjectSchemas(schema);
+      expect(leaves.length, `${name} must contain an object schema`).toBeGreaterThan(0);
+      for (const leaf of leaves) {
+        const def = defOf(leaf);
+        if (def.type !== 'object' || !def.shape) {
+          continue;
+        }
+        const shape = def.shape as Record<string, z.ZodType>;
+        const valid = Object.fromEntries(
+          Object.entries(shape).map(([key, value]) => [key, sampleValue(value)])
+        );
+        expect(leaf.safeParse(valid).success, `${name} valid payload`).toBe(true);
+        expect(
+          leaf.safeParse({ ...valid, unexpected_key: 'x' }).success,
+          `${name} must reject unknown keys`
+        ).toBe(false);
       }
-      const shape = def.shape as Record<string, z.ZodType>;
-      const valid = Object.fromEntries(
-        Object.entries(shape).map(([key, value]) => [key, sampleValue(value)])
-      );
-      expect(schema.safeParse(valid).success, `${name} valid payload`).toBe(true);
-      expect(
-        schema.safeParse({ ...valid, unexpected_key: 'x' }).success,
-        `${name} must reject unknown keys`
-      ).toBe(false);
     }
   });
 });
@@ -207,12 +225,21 @@ describe('message_sent dual-client payload contract', () => {
     }
   });
 
-  it('rejects empty, invalid, unknown, and privacy-prohibited payloads', () => {
+  it('rejects empty, mixed, invalid, unknown, and privacy-prohibited payloads', () => {
     expect(schema.safeParse({}).success).toBe(false);
+    expect(schema.safeParse({ surface: 'cloud-agent', mode: 'safe' }).success).toBe(false);
     expect(schema.safeParse({ surface: 'bogus' }).success).toBe(false);
     expect(schema.safeParse({ mode: 'bogus' }).success).toBe(false);
     expect(schema.safeParse({ mode: 'safe', unexpected_key: 'x' }).success).toBe(false);
     expect(schema.safeParse({ surface: 'cloud-agent', email: 'a@b.co' }).success).toBe(false);
+  });
+
+  it('models the payload as a one-of union at the type level', () => {
+    const mobilePayload: AnalyticsEventMap['message_sent'] = { surface: 'cloud-agent' };
+    const extensionPayload: AnalyticsEventMap['message_sent'] = { mode: 'safe' };
+    // @ts-expect-error message_sent requires one client shape, not an empty payload
+    const emptyPayload: AnalyticsEventMap['message_sent'] = {};
+    expect([mobilePayload, extensionPayload, emptyPayload]).toHaveLength(3);
   });
 });
 
@@ -234,10 +261,14 @@ describe('browser extension event schemas', () => {
     expect(
       ANALYTICS_EVENT_SCHEMAS[CONVERSATION_CREATED_EVENT].safeParse({ mode: 'agents' }).success
     ).toBe(true);
+    expect(
+      ANALYTICS_EVENT_SCHEMAS[CONVERSATION_CREATED_EVENT].safeParse({ surface: 'cloud-agent' })
+        .success
+    ).toBe(true);
     expect(ANALYTICS_EVENT_SCHEMAS[EXTENSION_ACTIVE_EVENT].safeParse({}).success).toBe(true);
   });
 
-  it('rejects invalid enum values, unknown keys, and privacy keys', () => {
+  it('rejects invalid enum values, mixed payloads, unknown keys, and privacy keys', () => {
     const signedInSchema = ANALYTICS_EVENT_SCHEMAS[EXTENSION_SIGNED_IN_EVENT];
     const signedOutSchema = ANALYTICS_EVENT_SCHEMAS[EXTENSION_SIGNED_OUT_EVENT];
     const createdSchema = ANALYTICS_EVENT_SCHEMAS[CONVERSATION_CREATED_EVENT];
@@ -247,8 +278,20 @@ describe('browser extension event schemas', () => {
     expect(signedInSchema.safeParse({ source: 'uts', email: 'a@b.co' }).success).toBe(false);
     expect(signedOutSchema.safeParse({ reason: 'bogus' }).success).toBe(false);
     expect(createdSchema.safeParse({ mode: 'bogus' }).success).toBe(false);
+    expect(createdSchema.safeParse({ surface: 'bogus' }).success).toBe(false);
+    expect(createdSchema.safeParse({ surface: 'remote-session' }).success).toBe(false);
+    expect(createdSchema.safeParse({ surface: 'cloud-agent', mode: 'agents' }).success).toBe(false);
     expect(createdSchema.safeParse({ unexpected_key: 'x' }).success).toBe(false);
     expect(activeSchema.safeParse({ email: 'a@b.co' }).success).toBe(false);
+  });
+
+  it('keeps conversation_created backward-compatible for both clients at the type level', () => {
+    const mobilePayload: AnalyticsEventMap['conversation_created'] = {
+      surface: 'cloud-agent',
+    };
+    const extensionDefaultPayload: AnalyticsEventMap['conversation_created'] = {};
+    const extensionAgentsPayload: AnalyticsEventMap['conversation_created'] = { mode: 'agents' };
+    expect([mobilePayload, extensionDefaultPayload, extensionAgentsPayload]).toHaveLength(3);
   });
 });
 
@@ -547,12 +590,14 @@ describe('privacy deny-list', () => {
 
   it('walks every schema property key and finds none prohibited', () => {
     for (const [name, schema] of Object.entries(ANALYTICS_EVENT_SCHEMAS)) {
-      const def = defOf(schema);
-      if (def.type !== 'object' || !def.shape) {
-        continue;
-      }
-      for (const key of Object.keys(def.shape)) {
-        expect(isProhibitedPropertyKey(key), `${name}.${key}`).toBe(false);
+      for (const leaf of leafObjectSchemas(schema)) {
+        const def = defOf(leaf);
+        if (def.type !== 'object' || !def.shape) {
+          continue;
+        }
+        for (const key of Object.keys(def.shape)) {
+          expect(isProhibitedPropertyKey(key), `${name}.${key}`).toBe(false);
+        }
       }
     }
   });

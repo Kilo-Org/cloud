@@ -797,13 +797,17 @@ describe('shared analytics event contract', () => {
       [MESSAGE_SENT_EVENT, { mode: 'safe' }],
       [CONVERSATION_CREATED_EVENT, {}],
       [CONVERSATION_CREATED_EVENT, { mode: 'agents' }],
+      [CONVERSATION_CREATED_EVENT, { surface: 'cloud-agent' }],
       [EXTENSION_SIGNED_IN_EVENT, { source: 'device_auth' }],
       [EXTENSION_SIGNED_OUT_EVENT, { reason: 'expired' }],
       [EXTENSION_ACTIVE_EVENT, {}],
     ] as const;
 
     for (const [name, payload] of payloads) {
-      expect(ANALYTICS_EVENT_SCHEMAS[name].safeParse(payload).success, name).toBe(true);
+      expect({
+        name,
+        valid: ANALYTICS_EVENT_SCHEMAS[name].safeParse(payload).success,
+      }).toStrictEqual({ name, valid: true });
     }
   });
 });

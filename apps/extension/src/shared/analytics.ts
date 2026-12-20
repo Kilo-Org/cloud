@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- single extension analytics client; splitting would scatter the consent gate, identity lifecycle, and typed event contract */
 import type { AnalyticsEventMap } from '@kilocode/app-shared/analytics';
 import {
   CONVERSATION_CREATED_EVENT,

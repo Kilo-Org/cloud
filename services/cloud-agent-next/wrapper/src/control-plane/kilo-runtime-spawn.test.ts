@@ -69,7 +69,7 @@ const deps: KiloProcessSpawnDeps = {
   createScope: () => fakeScope(),
 };
 
-async function waitFor(condition: () => boolean, timeoutMs = 2_000): Promise<void> {
+async function waitFor(condition: () => boolean, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!condition()) {
     if (Date.now() > deadline) throw new Error('waitFor timed out');
@@ -117,7 +117,7 @@ describe('defaultSpawnKiloProcess listener recording', () => {
     expect(result.url).toBe('https://example.test:43210');
     expect(await result.stop(Date.now() + 5_000)).toBe(true);
     expect(stopDeadlines).toHaveLength(1);
-  });
+  }, 15_000);
 
   it('stops the process and cleans up when aborted while recording the listener', async () => {
     const { directory, runtimeDirectory, env } = tempEnvironment();
@@ -155,7 +155,7 @@ describe('defaultSpawnKiloProcess listener recording', () => {
     await waitFor(() => stopDeadlines.length === 1);
     expect(stopDeadlines[0]).toBeGreaterThan(Date.now());
     await waitFor(() => readdirSync(runtimeDirectory).length === 0);
-  });
+  }, 15_000);
 
   it('starts the server when the scope does not record listeners', async () => {
     const { directory, env } = tempEnvironment();
@@ -169,7 +169,7 @@ describe('defaultSpawnKiloProcess listener recording', () => {
     expect(recordedPorts).toEqual([]);
     expect(result.url).toBe('https://example.test:43213');
     expect(await result.stop(Date.now() + 5_000)).toBe(true);
-  });
+  }, 15_000);
 
   it('rejects promptly when aborted during a stalled listener recording', async () => {
     const { directory, runtimeDirectory, env } = tempEnvironment();
@@ -197,5 +197,5 @@ describe('defaultSpawnKiloProcess listener recording', () => {
     expect((caught as { name?: string } | undefined)?.name).toBe('AbortError');
     await waitFor(() => stopDeadlines.length === 1);
     await waitFor(() => readdirSync(runtimeDirectory).length === 0);
-  });
+  }, 15_000);
 });

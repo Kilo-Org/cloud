@@ -5,29 +5,9 @@ import {
 } from '@kilocode/sts-contracts';
 import type { MintBinding, ServiceTokensExecutionContext } from '@kilocode/service-token-client';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
+import { extractLastAssistantText, SessionSnapshotSchema } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { generateInternalServiceToken } from './token.js';
-
-const SessionSnapshotSchema = z.object({
-  info: z.unknown(),
-  messages: z.array(
-    z.looseObject({
-      info: z.looseObject({
-        id: z.string(),
-        role: z.string().optional(),
-      }),
-      parts: z.array(
-        z.looseObject({
-          id: z.string(),
-          type: z.string().optional(),
-          text: z.string().optional(),
-        })
-      ),
-    })
-  ),
-});
-
-type SessionSnapshot = z.infer<typeof SessionSnapshotSchema>;
 
 /** An HTTP failure carrying its status so callers never parse it from wrapper messages. */
 export class SessionIngestHttpError extends Error {
@@ -58,19 +38,6 @@ function parseUpstreamResponse<T>(schema: z.ZodType<T>, payload: unknown): T {
     });
   }
   return parsed.data;
-}
-
-function extractLastAssistantText(snapshot: SessionSnapshot): string | null {
-  for (let index = snapshot.messages.length - 1; index >= 0; index -= 1) {
-    const message = snapshot.messages[index];
-    if (message.info.role !== 'assistant') continue;
-    const text = message.parts
-      .filter(part => part.type === 'text' && typeof part.text === 'string')
-      .map(part => part.text)
-      .join('');
-    if (text.length > 0) return text;
-  }
-  return null;
 }
 
 export async function fetchLatestAssistantText(params: {

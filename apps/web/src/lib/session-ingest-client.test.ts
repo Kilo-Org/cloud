@@ -132,6 +132,25 @@ describe('fetchSessionSnapshot', () => {
     await expect(fetchSessionSnapshot('ses_abc123', 'user_123')).rejects.toThrow();
   });
 
+  it('accepts worker-shaped snapshots with optional metadata and unknown keys', async () => {
+    const snapshot = {
+      info: { extra: 'kept' },
+      messages: [
+        {
+          info: { id: 'msg_0', role: 'assistant', extra: 'kept' },
+          parts: [{ id: 'part_0', type: 'text', text: 'hello', extra: 'kept' }],
+        },
+      ],
+    };
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve(snapshot),
+    });
+
+    await expect(fetchSessionSnapshot('ses_abc123', 'user_123')).resolves.toEqual(snapshot);
+  });
+
   it('returns null on 404', async () => {
     mockFetch.mockResolvedValue({ ok: false, status: 404, statusText: 'Not Found' });
 

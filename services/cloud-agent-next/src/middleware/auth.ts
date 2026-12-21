@@ -10,11 +10,12 @@ import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/in
 import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  ORGANIZATION_ID_HEADER,
+  UTS_AUTOMATION_REQUEST_HEADER,
   isInteractiveUserUtsGrant,
   orgPendingInteractionsGrant,
 } from '@kilocode/uts-contracts';
 import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
-import { UTS_AUTOMATION_REQUEST_HEADER } from '@kilocode/uts-contracts';
 import {
   createUtsUserGate,
   userBearerFamily,
@@ -58,9 +59,6 @@ import {
   withInteractiveSessionSso,
   type InteractiveSessionSso,
 } from '../interactive-session-sso.js';
-
-/** The organization a request names, the same header the Web API reads. */
-const ORGANIZATION_ID_HEADER = 'x-kilocode-organizationid';
 
 function operationRoute(scope: string, org: 'forbidden' | 'required'): UtsUserRoute {
   return { scope, requiresSession: true, org };

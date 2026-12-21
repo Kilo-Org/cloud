@@ -1,12 +1,48 @@
 /**
- * Shared native-auth wire contracts for the admission recovery hint and the
- * pending-link failure reasons.
+ * Shared native-auth wire contracts for native admission payloads, the
+ * admission recovery hint, and the pending-link failure reasons.
  *
  * Both web (which emits them) and mobile (which parses them) read from this
  * module so a server-side addition or rename cannot silently drift: an unknown
  * admission recovery hint is dropped without hiding the error code, and an
  * unknown pending-link failure reason still reports a generic linking failure.
  */
+
+import { z } from 'zod';
+
+/** Platform a native admission payload was produced on. */
+export type AdmissionPlatform = 'ios' | 'android';
+
+/** Proof kind: a fresh key attestation, or an assertion over a stored key. */
+export type AdmissionKind = 'attestation' | 'assertion';
+
+/**
+ * Admission payload as received from the mobile client.
+ *
+ * Plan contract:
+ *   admission: { platform: 'ios'|'android', kind: 'attestation'|'assertion',
+ *                challenge: string, payload: string, keyId?: string }
+ */
+export type AdmissionPayload = {
+  platform: AdmissionPlatform;
+  kind: AdmissionKind;
+  challenge: string;
+  /** Base64-encoded platform-specific data (attestation, assertion, or integrity token) */
+  payload: string;
+  /** Required for iOS attestation and assertion */
+  keyId?: string;
+};
+
+/**
+ * Proof a non-production device sends when it cannot attest at all (simulator,
+ * emulator without Play Services). Accepted only when the process is not
+ * production and `NATIVE_ADMISSION_DEV_SENTINEL` is `true`; the branch skips
+ * the platform verifier and persists no key.
+ */
+export const DEV_SENTINEL_PAYLOAD = 'native-admission-dev-sentinel';
+
+/** Wire shape of the server admission challenge response. */
+export const AdmissionChallengeResponseSchema = z.object({ challenge: z.string().min(1) });
 
 /**
  * The one refused-admission recovery the client may run itself: this device

@@ -7,7 +7,7 @@ import { useUrlOrganizationId } from '@/hooks/useUrlOrganizationId';
 import type { ReactNode } from 'react';
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 
-type AssumedRole = OrganizationRole | 'KILO ADMIN';
+export type AssumedRole = OrganizationRole | 'KILO ADMIN';
 
 type RoleTestingContextType = {
   assumedRole: AssumedRole | null;

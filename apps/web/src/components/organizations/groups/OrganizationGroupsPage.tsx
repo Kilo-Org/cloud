@@ -34,6 +34,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useTRPC } from '@/lib/trpc/utils';
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
+import { useEffectiveOrganizationRole } from '../OrganizationContextWrapper';
 import { findOrganizationGroupPolicy } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies';
 
 const namedPolicyKindIcons = {
@@ -134,11 +135,12 @@ function GroupsPageContent({
   organizationId: string;
   role: OrganizationRole;
 }) {
+  const { userRole: currentRole } = useEffectiveOrganizationRole(role);
   const trpc = useTRPC();
   const drawer = useOrganizationGroupsDrawerStack();
   const queryClient = useQueryClient();
-  const canManage = canManageOrganization(role);
-  const canViewSettings = canManageOrganization(role) || role === 'billing_manager';
+  const canManage = canManageOrganization(currentRole);
+  const canViewSettings = canManageOrganization(currentRole) || currentRole === 'billing_manager';
   const groupsQuery = useQuery(trpc.organizations.groups.list.queryOptions({ organizationId }));
   const settingsQuery = useQuery({
     ...trpc.organizations.groups.getPolicySettings.queryOptions({ organizationId }),

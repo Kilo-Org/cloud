@@ -2,6 +2,7 @@ import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Root } from 'react-dom/client';
+import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type * as DashboardModule from './UsageAnalyticsDashboard';
 
 const mockEmptyFilters = {
@@ -28,6 +29,8 @@ const mockRefetchUser = jest.fn();
 const mockRefetchBenchmark = jest.fn();
 const mockRefetchTable = jest.fn();
 const mockScopeQueryOptions = jest.fn();
+let mockAssumedRole: OrganizationRole | 'KILO ADMIN' | null = null;
+let mockIsKiloAdmin = false;
 
 const mockErrors = {
   summary: false,
@@ -54,6 +57,18 @@ const mockQueryErrors: Record<keyof typeof mockErrors, unknown> = {
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ replace: jest.fn() }),
   useSearchParams: () => new URLSearchParams('view=ai-usage'),
+}));
+
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserViewer: () => ({
+    status: 'authenticated',
+    identityPending: false,
+    isAdmin: mockIsKiloAdmin,
+  }),
+}));
+
+jest.mock('@/contexts/RoleTestingContext', () => ({
+  useRoleTestingSafe: () => ({ assumedRole: mockAssumedRole }),
 }));
 
 jest.mock('@/lib/trpc/utils', () => ({
@@ -260,6 +275,8 @@ const ORG_PROPS = {
 };
 
 beforeEach(() => {
+  mockAssumedRole = null;
+  mockIsKiloAdmin = false;
   for (const key of Object.keys(mockErrors) as (keyof typeof mockErrors)[]) {
     mockErrors[key] = false;
   }
@@ -282,6 +299,26 @@ beforeEach(() => {
 });
 
 describe('UsageAnalyticsDashboard error state', () => {
+  it('applies a non-admin role-testing override to organization usage gates', () => {
+    mockAssumedRole = 'member';
+
+    renderToStaticMarkup(renderDashboard(ORG_PROPS));
+
+    expect(mockScopeQueryOptions).toHaveBeenCalled();
+    expect(mockScopeQueryOptions.mock.calls[0]?.[0]).not.toEqual({ organizationId: 'org-1' });
+  });
+
+  it('resolves a KILO ADMIN role-testing override to owner for usage gates', () => {
+    mockAssumedRole = 'KILO ADMIN';
+
+    renderToStaticMarkup(renderDashboard({ ...ORG_PROPS, callerRole: 'member' }));
+
+    expect(mockScopeQueryOptions).toHaveBeenCalledWith(
+      { organizationId: 'org-1' },
+      { trpc: { context: { skipBatch: true } } }
+    );
+  });
+
   it('renders the desktop toolbar and mobile filter bar instead of a sidebar rail', () => {
     const html = renderToStaticMarkup(renderDashboard(ORG_PROPS));
 

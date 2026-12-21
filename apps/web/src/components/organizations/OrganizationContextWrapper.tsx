@@ -2,11 +2,9 @@
 
 import { type ReactNode } from 'react';
 import { OrganizationContextProvider } from './OrganizationContext';
-import { useRoleTestingSafe } from '@/contexts/RoleTestingContext';
+import { useRoleTestingSafe, type AssumedRole } from '@/contexts/RoleTestingContext';
 import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
-
-type AssumedRole = OrganizationRole | 'KILO ADMIN';
 
 export type EffectiveOrganizationRole = {
   userRole: OrganizationRole;

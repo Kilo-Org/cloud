@@ -553,20 +553,20 @@ const EXCEPTIONS = {
   },
   'services/sts/src/dos/TokenKeySetDO.ts': {
     reason:
-      'STS snapshot bootstrap verifies a locally signed challenge against its pinned public key, not an inbound credential',
+      'STS snapshot bootstrap verifies a locally signed challenge against its pinned public key(s), not an inbound credential',
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: [
       'const proof = await new CompactSign(new TextEncoder().encode(version))',
-      'await compactVerify(proof, pin, { algorithms: [ACCESS_TOKEN_ALGORITHM] });',
+      'await compactVerify(proof, publicKey, { algorithms: [alg] });',
     ],
   },
-  'services/sts/src/dos/TokenKeySetDO.ts': {
+  'services/sts/src/jwks-snapshot.ts': {
     reason:
-      'STS snapshot bootstrap verifies a locally signed challenge against its pinned public key, not an inbound credential',
+      'STS signed JWKS snapshot helper verifies a locally pinned EdDSA or ML-DSA-87 snapshot JWS, not an inbound API credential',
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: [
-      'const proof = await new CompactSign(new TextEncoder().encode(version))',
-      'await compactVerify(proof, pin, { algorithms: [ACCESS_TOKEN_ALGORITHM] });',
+      'header.typ !== JWKS_SNAPSHOT_TYPE',
+      'const { payload } = await compactVerify(jws, key, { algorithms: [alg] });',
     ],
   },
   'services/sts/src/identity/verify.ts': {

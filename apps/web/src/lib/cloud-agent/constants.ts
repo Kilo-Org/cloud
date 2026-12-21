@@ -1,3 +1,7 @@
+import { CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS } from '@kilocode/worker-utils/cloud-agent-attachments';
+
+export { CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS };
+
 export const CLOUD_AGENT_METADATA_STALE_TIME = 15 * 60 * 1000;
 
 /**
@@ -67,18 +71,6 @@ export const CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT = 25;
  * persistence schema, the cloud-agent-next runtime download helper, and the
  * R2 download-presign helper.
  */
-export const CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS = [
-  'exe',
-  'dll',
-  'msi',
-  'com',
-  'scr',
-  'apk',
-  'ipa',
-  'dmg',
-  'pkg',
-] as const;
-
 export type CloudAgentAttachmentDeniedExtension =
   (typeof CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS)[number];
 

@@ -18,6 +18,7 @@ import {
   updatePendingUploadByteSize,
 } from '@/lib/r2/cloud-agent-pending-uploads';
 import { getR2Client, r2CloudAgentAttachmentsBucketName } from '@kilocode/web-shared/lib/r2/client';
+import { buildCloudAgentAttachmentObjectKey } from '@kilocode/worker-utils/cloud-agent-attachments';
 import { captureException } from '@sentry/nextjs';
 import type { Attachment, Message } from 'chat';
 import { randomUUID } from 'crypto';
@@ -359,7 +360,6 @@ export async function extractAndUploadAttachments(
   if (uploadableAttachments.length === 0) return undefined;
 
   const messageUuid = randomUUID();
-  const keyPrefix = `${userId}/cloud-agent/${messageUuid}`;
   const slots: AttachmentUploadSlot[] = uploadableAttachments.map(({ attachment, mimeType }) => {
     const attachmentId = randomUUID();
     const extension = CLOUD_AGENT_ATTACHMENT_MIME_TO_EXTENSION[mimeType];
@@ -369,8 +369,12 @@ export async function extractAndUploadAttachments(
       mimeType,
       attachmentId,
       label: attachment.name ?? filename,
-      objectKey: `${keyPrefix}/${filename}`,
-      freshObjectKey: `${keyPrefix}/${randomUUID()}.${extension}`,
+      objectKey: buildCloudAgentAttachmentObjectKey({ userId, messageUuid, filename }),
+      freshObjectKey: buildCloudAgentAttachmentObjectKey({
+        userId,
+        messageUuid,
+        filename: `${randomUUID()}.${extension}`,
+      }),
       declaredSize:
         typeof attachment.size === 'number' && Number.isFinite(attachment.size)
           ? attachment.size

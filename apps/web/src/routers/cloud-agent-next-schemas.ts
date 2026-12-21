@@ -51,8 +51,8 @@ import {
   CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
   CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES,
   CLOUD_AGENT_ATTACHMENT_RELAXED_CONTENT_TYPE_REGEX,
-  CLOUD_AGENT_ATTACHMENT_RELAXED_FILENAME_REGEX,
 } from '@/lib/cloud-agent/constants';
+import { attachmentFilenameSchema } from '@kilocode/worker-utils/cloud-agent-attachments';
 import { PREVIEW_PORT_MAX, PREVIEW_PORT_MIN } from '@cloud-agent-shared/preview-port';
 import { previewTargetSchema, type PreviewTarget } from '@cloud-agent-shared/preview-target';
 
@@ -82,38 +82,17 @@ export type {
 const DENIED_EXTENSION_SET = new Set<string>(CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS);
 
 /**
- * Shared relaxed-filename regex for the post-S2 world: a UUID with any
- * `^[a-z0-9]{1,16}$` suffix. The deny-list is enforced separately by
- * `cloudAgentRelaxedAttachmentFilenameSchema` so callers that need a
- * deny-list-validated basename (download presign, attachment list) can use
- * the same regex without re-implementing the check.
- */
-const cloudAgentRelaxedAttachmentFilenameShapeSchema = z
-  .string()
-  .regex(CLOUD_AGENT_ATTACHMENT_RELAXED_FILENAME_REGEX);
-
-/**
  * Filename schema that combines the relaxed regex with the deny-list check.
- * Used by every layer that accepts an R2 object basename.
+ * Delegates validation to the canonical worker-utils attachment schema so
+ * every layer that accepts an R2 object basename enforces the same rules. The
+ * outer `.string().superRefine()` keeps the generated JSON Schema at
+ * `{ type: "string" }` so the committed MCP catalog stays unchanged.
  */
 export const cloudAgentRelaxedAttachmentFilenameSchema = z.string().superRefine((value, ctx) => {
-  const shape = cloudAgentRelaxedAttachmentFilenameShapeSchema.safeParse(value);
-  if (!shape.success) {
-    ctx.addIssue({
-      code: 'custom',
-      message:
-        'Attachment filename must be a UUID with a 1-16 character lowercase alphanumeric extension',
-      path: [],
-    });
-    return;
-  }
-  const suffix = value.slice(value.lastIndexOf('.') + 1).toLowerCase();
-  if (DENIED_EXTENSION_SET.has(suffix)) {
-    ctx.addIssue({
-      code: 'custom',
-      message: `Attachment extension "${suffix}" is not allowed`,
-      path: [],
-    });
+  const parsed = attachmentFilenameSchema.safeParse(value);
+  if (parsed.success) return;
+  for (const issue of parsed.error.issues) {
+    ctx.addIssue({ code: 'custom', message: issue.message, path: [] });
   }
 });
 

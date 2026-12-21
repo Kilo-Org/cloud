@@ -191,6 +191,31 @@ describe('ensureAnthropicUserProfile', () => {
     expect(await organizationProfile(sibling.id)).toBe(profile);
   });
 
+  it('repairs a child whose stored profile differs from the root profile', async () => {
+    const parent = await createOrganization(`Parent ${randomUUID()}`);
+    const child = await createOrganization(`Child ${randomUUID()}`);
+    const profile = `uprof_root_${randomUUID()}`;
+    await db
+      .update(organizations)
+      .set({ anthropic_user_profile_id: profile })
+      .where(eq(organizations.id, parent.id));
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id, anthropic_user_profile_id: 'uprof_stale' })
+      .where(eq(organizations.id, child.id));
+
+    await expect(
+      ensureAnthropicUserProfile({
+        kind: 'organization',
+        organizationId: child.id,
+        rootOrganizationId: parent.id,
+      })
+    ).resolves.toBe(profile);
+    expect(createAnthropicUserProfile).not.toHaveBeenCalled();
+    expect(await organizationProfile(parent.id)).toBe(profile);
+    expect(await organizationProfile(child.id)).toBe(profile);
+  });
+
   it("shares a parent's existing profile without the hash key", async () => {
     jest.mocked(readAnthropicUserProfileHashKey).mockResolvedValue(null);
     const parent = await createOrganization(`Parent ${randomUUID()}`);
@@ -467,7 +492,12 @@ describe('ensureAnthropicUserProfile', () => {
     const blockerChildId = `30000000-0000-4000-8000-${suffix}`;
     const middleChildId = `60000000-0000-4000-8000-${suffix}`;
     const highChildId = `90000000-0000-4000-8000-${suffix}`;
-    await db.insert(organizations).values({ id: rootId, name: `Root ${randomUUID()}` });
+    const alignedProfile = `uprof_aligned_${suffix}`;
+    await db.insert(organizations).values({
+      id: rootId,
+      name: `Root ${randomUUID()}`,
+      anthropic_user_profile_id: alignedProfile,
+    });
     await db.insert(organizations).values([
       {
         id: blockerChildId,
@@ -479,7 +509,7 @@ describe('ensureAnthropicUserProfile', () => {
         id: middleChildId,
         name: `Middle child ${randomUUID()}`,
         parent_organization_id: rootId,
-        anthropic_user_profile_id: 'uprof_old',
+        anthropic_user_profile_id: alignedProfile,
       },
     ]);
 
@@ -487,12 +517,12 @@ describe('ensureAnthropicUserProfile', () => {
     const { promise: releaseBlocker, resolve: allowBlockerRelease } = Promise.withResolvers<void>();
     let blockerPid = 0;
     const blocker = db.transaction(async tx => {
-      // One update makes both children ineligible in versions the publisher's
-      // statement snapshot cannot see, and holds the lower row it reaches
-      // first.
+      // One update aligns both children with the root in versions the
+      // publisher's statement snapshot cannot see, and holds the lower row it
+      // reaches first.
       await tx
         .update(organizations)
-        .set({ anthropic_user_profile_id: 'uprof_held' })
+        .set({ anthropic_user_profile_id: alignedProfile })
         .where(inArray(organizations.id, [blockerChildId, highChildId]));
       const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
       blockerPid = rows[0].pid;
@@ -505,19 +535,21 @@ describe('ensureAnthropicUserProfile', () => {
     const { promise: releaseMiddle, resolve: allowMiddleRelease } = Promise.withResolvers<void>();
     let middlePid = 0;
     let middleHolder: Promise<void> | undefined;
+    // A root that already has a profile skips publication from a root subject,
+    // so trigger hierarchy publication through a misaligned child.
     const publishing = ensureAnthropicUserProfile({
       kind: 'organization',
-      organizationId: rootId,
+      organizationId: blockerChildId,
       rootOrganizationId: rootId,
     });
     let published: string | null = null;
     try {
       await blockedBackend(blockerPid);
-      // The middle child becomes eligible after the publisher's statement
+      // The middle child becomes misaligned after the publisher's statement
       // snapshot, outside its locking statement.
       await db
         .update(organizations)
-        .set({ anthropic_user_profile_id: null })
+        .set({ anthropic_user_profile_id: 'uprof_old' })
         .where(eq(organizations.id, middleChildId));
       middleHolder = db.transaction(async tx => {
         await tx.execute(sql`SELECT 1 FROM organizations WHERE id = ${middleChildId} FOR UPDATE`);
@@ -551,12 +583,12 @@ describe('ensureAnthropicUserProfile', () => {
       await publishing.catch(() => null);
     }
 
-    expect(published).toMatch(/^uprof_/);
-    expect(createAnthropicUserProfile).toHaveBeenCalledTimes(1);
-    expect(await organizationProfile(rootId)).toBe(published);
-    expect(await organizationProfile(middleChildId)).toBe(published);
-    expect(await organizationProfile(blockerChildId)).toBe('uprof_held');
-    expect(await organizationProfile(highChildId)).toBe('uprof_held');
+    expect(published).toBe(alignedProfile);
+    expect(createAnthropicUserProfile).not.toHaveBeenCalled();
+    expect(await organizationProfile(rootId)).toBe(alignedProfile);
+    expect(await organizationProfile(middleChildId)).toBe(alignedProfile);
+    expect(await organizationProfile(blockerChildId)).toBe(alignedProfile);
+    expect(await organizationProfile(highChildId)).toBe(alignedProfile);
   }, 15_000);
 
   it('stores the root profile when a detach from a parent commits while its lock waits', async () => {

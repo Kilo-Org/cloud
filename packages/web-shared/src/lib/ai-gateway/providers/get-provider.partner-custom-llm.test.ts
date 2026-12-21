@@ -603,11 +603,11 @@ describe('getProvider skips the partner', () => {
         request('chat_completions', { messages: [], reasoning_effort: 'minimal' }),
       ],
       [
-        'chat reasoning.effort over reasoning_effort',
+        'chat reasoning_effort over reasoning.effort',
         request('chat_completions', {
           messages: [],
-          reasoning: { effort: 'medium' },
-          reasoning_effort: 'high',
+          reasoning: { effort: 'high' },
+          reasoning_effort: 'medium',
         }),
       ],
       [
@@ -654,6 +654,20 @@ describe('getProvider skips the partner', () => {
       await insertPartner(overrides);
 
       await expectKiloRouteOnly({ request: gatewayRequest }, 'unsupported-reasoning-effort');
+    });
+
+    test('serves chat reasoning_effort over a conflicting reasoning.effort', async () => {
+      await insertPartner(declared);
+
+      const { result } = await routeAndRecord({
+        request: request('chat_completions', {
+          messages: [],
+          reasoning: { effort: 'medium' },
+          reasoning_effort: 'high',
+        }),
+      });
+
+      expect((await result.routes[0]()).provider.type).toBe('partner');
     });
 
     test.each(['reasoning-content', 'reasoning'] as const)(

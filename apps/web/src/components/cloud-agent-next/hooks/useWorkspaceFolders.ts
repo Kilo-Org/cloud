@@ -91,16 +91,28 @@ export function useWorkspaceFolders(
       queryClient.invalidateQueries({ queryKey }),
       queryClient.invalidateQueries({
         ...trpc.cliSessionsV2.listWorkspaces.pathFilter(),
-        predicate: query =>
-          sidebarQueryInput(query.queryKey)?.organizationId === (organizationId ?? null),
+        predicate: query => {
+          const input = sidebarQueryInput(query.queryKey);
+          return (
+            !!input &&
+            input.organizationId === (organizationId ?? null) &&
+            input.userId === currentUserId
+          );
+        },
       }),
       queryClient.invalidateQueries({
         ...trpc.cliSessionsV2.workspaceSummaries.pathFilter(),
-        predicate: query =>
-          sidebarQueryInput(query.queryKey)?.organizationId === (organizationId ?? null),
+        predicate: query => {
+          const input = sidebarQueryInput(query.queryKey);
+          return (
+            !!input &&
+            input.organizationId === (organizationId ?? null) &&
+            input.userId === currentUserId
+          );
+        },
       }),
     ]);
-  }, [organizationId, queryClient, queryKey, trpc]);
+  }, [currentUserId, organizationId, queryClient, queryKey, trpc]);
 
   const run = useCallback(
     async (mutation: () => Promise<unknown>, successMessage: string): Promise<boolean> => {
@@ -184,14 +196,31 @@ export function useWorkspaceFolders(
         folderId ? 'Session moved to folder' : 'Session moved to Ungrouped'
       );
       if (moved) {
-        void queryClient.invalidateQueries(trpc.cliSessionsV2.list.pathFilter());
-        void queryClient.invalidateQueries(trpc.cliSessionsV2.search.pathFilter());
-        void queryClient.invalidateQueries(trpc.cliSessionsV2.workspaceSummaries.pathFilter());
+        const matchesScope = (queryKey: readonly unknown[]) => {
+          const input = sidebarQueryInput(queryKey);
+          return (
+            !!input &&
+            input.organizationId === (organizationId ?? null) &&
+            input.userId === currentUserId
+          );
+        };
+        void queryClient.invalidateQueries({
+          ...trpc.cliSessionsV2.list.pathFilter(),
+          predicate: query => matchesScope(query.queryKey),
+        });
+        void queryClient.invalidateQueries({
+          ...trpc.cliSessionsV2.search.pathFilter(),
+          predicate: query => matchesScope(query.queryKey),
+        });
+        void queryClient.invalidateQueries({
+          ...trpc.cliSessionsV2.workspaceSummaries.pathFilter(),
+          predicate: query => matchesScope(query.queryKey),
+        });
         if (folderId) setCollapsedFolderIds(ids => ids.filter(id => id !== folderId));
       }
       return moved;
     },
-    [assignSession, organizationId, queryClient, run, setCollapsedFolderIds, trpc]
+    [assignSession, currentUserId, organizationId, queryClient, run, setCollapsedFolderIds, trpc]
   );
 
   const reorderFolders = useCallback(

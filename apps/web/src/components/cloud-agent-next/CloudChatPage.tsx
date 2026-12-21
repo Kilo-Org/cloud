@@ -25,6 +25,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import type { SessionCommit } from '@kilocode/cloud-agent-sdk';
 import { WORKSPACE_STOP_RETRY_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { useCloudAgent, useManager } from './CloudAgentProvider';
+import { sidebarQueryInput } from './hooks/sidebar-query-scope';
 import { useWorktreeChatCreation, useWorktreeChatTabs } from './CloudSidebarLayout';
 import { MobileSidebarToggle } from './MobileSidebarToggle';
 import { ChatHeader } from './ChatHeader';
@@ -764,10 +765,20 @@ export default function CloudChatPage({
   useEffect(() => {
     if (prevActivityRef.current === 'busy' && activity.type === 'idle') {
       playCelebrationSound();
-      void queryClient.invalidateQueries(trpc.cliSessionsV2.list.pathFilter());
+      void queryClient.invalidateQueries({
+        ...trpc.cliSessionsV2.list.pathFilter(),
+        predicate: query => {
+          const input = sidebarQueryInput(query.queryKey);
+          return (
+            !!input &&
+            input.organizationId === (organizationId ?? null) &&
+            input.userId === currentUserId
+          );
+        },
+      });
     }
     prevActivityRef.current = activity.type;
-  }, [activity.type, playCelebrationSound, queryClient, trpc]);
+  }, [activity.type, currentUserId, organizationId, playCelebrationSound, queryClient, trpc]);
 
   const preparationByMessageId = useMemo(() => {
     const byMessageId = new Map<string, readonly PreparationAttempt[]>();

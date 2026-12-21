@@ -243,6 +243,7 @@ export function CloudAgentProvider({ children, userId, organizationId }: CloudAg
           const workspaceSessionId = cachedWorkspaceCloudSessionId(
             kiloSessionId,
             organizationId ?? null,
+            userId,
             [
               ...queryClient.getQueriesData<WorkspaceSessionCache>(
                 trpc.cliSessionsV2.listWorkspaces.pathFilter()
@@ -270,7 +271,8 @@ export function CloudAgentProvider({ children, userId, organizationId }: CloudAg
           trpc,
           queryClient,
           organizationId,
-          () => rosterTenant.current
+          () => rosterTenant.current,
+          userId
         ),
       }),
 

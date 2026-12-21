@@ -8,7 +8,12 @@ import {
 import {
   cloudAgentSessionIdSchema,
   cloudAgentWorktreeIdSchema,
+  CREATION_IN_PROGRESS_MESSAGE,
+  OPERATION_KEY_REUSE_MISMATCH_MESSAGE,
   WORKSPACE_DELETING,
+  WORKTREE_CHAT_CREATION_FAILED_MESSAGE,
+  WORKTREE_CHAT_REGISTRATION_FAILED_MESSAGE,
+  WORKTREE_SOURCE_NOT_ELIGIBLE_MESSAGE,
 } from '@kilocode/session-ingest-contracts';
 import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
@@ -72,12 +77,12 @@ const WORKTREE_TRPC_CODES = new Set<TRPC_ERROR_CODE_KEY>([
 ]);
 
 const safeWorktreeErrorMessages = new Set([
-  'creation_in_progress',
+  CREATION_IN_PROGRESS_MESSAGE,
   WORKSPACE_DELETING,
-  'operation_key_reuse_mismatch',
-  'worktree_source_not_eligible',
-  'worktree_chat_creation_failed',
-  'worktree_chat_registration_failed',
+  OPERATION_KEY_REUSE_MISMATCH_MESSAGE,
+  WORKTREE_SOURCE_NOT_ELIGIBLE_MESSAGE,
+  WORKTREE_CHAT_CREATION_FAILED_MESSAGE,
+  WORKTREE_CHAT_REGISTRATION_FAILED_MESSAGE,
 ]);
 
 function rejectsProposedSessionId(error: unknown): boolean {

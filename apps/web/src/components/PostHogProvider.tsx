@@ -6,20 +6,11 @@ import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
 import { Suspense, useEffect, useRef } from 'react';
 import { usePathname, useSearchParams } from 'next/navigation';
 import {
-  SENSITIVE_PATHS,
   isSharedSessionPath,
   sanitizeAnalyticsUrl,
 } from '@kilocode/web-shared/lib/sanitize-analytics-url';
 import { sanitizePostHogEvent } from '@/lib/posthog-event-sanitizer';
-
-function shouldDisableSessionRecording(pathname: string): boolean {
-  return (
-    SENSITIVE_PATHS.has(pathname) ||
-    isSharedSessionPath(pathname) ||
-    pathname === '/admin' ||
-    pathname.startsWith('/admin/')
-  );
-}
+import { shouldDisableSessionRecording } from '@/lib/posthog-session-recording';
 
 export function PostHogProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
@@ -35,7 +26,7 @@ export function PostHogProvider({ children }: { children: React.ReactNode }) {
     const token = isProduction ? key : 'fake-token';
 
     posthog.init(token, {
-      session_recording: { maskAllInputs: true },
+      session_recording: { maskAllInputs: true, maskTextSelector: '*' },
       api_host: 'https://e.kilo.ai',
       ui_host: 'https://us.posthog.com',
       disable_web_experiments: false,

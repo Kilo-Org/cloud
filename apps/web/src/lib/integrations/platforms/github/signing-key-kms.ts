@@ -16,7 +16,6 @@ import {
 } from '@kilocode/worker-utils/aws-client';
 import {
   createAwsKmsClient,
-  KMS_ED25519_KEY_SPEC,
   KMS_P384_KEY_SPEC,
   parseKmsKeyArn,
   type AwsKmsClient,

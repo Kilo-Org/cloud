@@ -354,7 +354,7 @@ describe('Web KMS signing key manager (simulated STS and KMS)', () => {
           KeyMetadata: {
             KeyId: KEY_ARN.slice(-36),
             Arn: KEY_ARN,
-            KeySpec: 'ECC_NIST_EDWARDS25519',
+            KeySpec: 'ECC_NIST_P384',
             KeyUsage: 'SIGN_VERIFY',
             Enabled: true,
           },

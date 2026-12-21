@@ -237,6 +237,8 @@ export {
 } from './callback-token.js';
 export type { CallbackTokenParams, VerifyCallbackTokenParams } from './callback-token.js';
 
+export type { SecurityLifecycleEvent } from '@kilocode/app-shared/security-agent';
+
 export {
   BILLING_FLOW,
   BILLING_HEADER_NAMES,

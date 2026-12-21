@@ -211,6 +211,30 @@ async function initialReady() {
 }
 
 describe('saved daily benchmark subscriptions', () => {
+  it('normalizes stored snapshot pairs through the canonical benchmark pair schema', async () => {
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_subscriptions (router, owner_type, owner_id, revision, snapshot, updated_at)
+         VALUES ('efficient', 'platform', '', 'rev', ?, '2026-06-01T00:00:00.000Z')`
+      )
+      .run(
+        JSON.stringify({
+          entries: [
+            {
+              model: '~vendor/latest',
+              pairs: [{ model: ' vendor/M ', variant: ' high ' }],
+              servingPairs: [{ model: ' vendor/M ', variant: null }],
+              resolutionError: null,
+            },
+          ],
+          previousEntries: [],
+        })
+      );
+    const snapshot = await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', platformOwner);
+    expect(snapshot[0].pairs).toEqual([{ model: 'vendor/M', variant: 'high' }]);
+    expect(snapshot[0].servingPairs).toEqual([{ model: 'vendor/M', variant: null }]);
+  });
+
   it('does not create an empty subscription for the platform without a pool', async () => {
     expect(await syncSubscriptionSnapshot(env, config, platformOwner, [])).toEqual([]);
     expect(sqlite.prepare('SELECT * FROM benchmark_subscriptions').all()).toEqual([]);

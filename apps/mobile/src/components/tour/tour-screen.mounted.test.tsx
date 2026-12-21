@@ -248,10 +248,11 @@ describe('TourScreen', () => {
     unmount();
   });
 
-  it('keeps modal spacing without moving the eyebrow out of the step header', async () => {
+  it('renders a pushed full-screen header without moving the eyebrow out of the step header', async () => {
     const { renderer, unmount } = await mountTour();
 
-    const header = renderer.root.findByProps({ modal: true });
+    const header = renderer.root.findByType('ScreenHeader' as ElementType);
+    expect(header.props.modal).toBeUndefined();
     expect(header.props.showBackButton).toBe(false);
     expect(header.props.eyebrow).toBeUndefined();
     expect(renderer.root.findByType(TourStepHeader).props.eyebrow).toBe('tour.eyebrow');

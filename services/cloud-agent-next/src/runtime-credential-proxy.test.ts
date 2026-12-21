@@ -230,6 +230,12 @@ describe('runtime credential proxy', () => {
         env,
         jwt.sign({ ...claims, exp: claims.iat + 120 }, 'test-secret', { algorithm: 'HS384' })
       )
+    ).resolves.toMatchObject({ grantId: claims.grantId, sessionId: claims.sessionId });
+    await expect(
+      verifyRuntimeCredentialProxyHandle(
+        env,
+        jwt.sign({ ...claims, exp: claims.iat + 120 }, 'test-secret', { algorithm: 'HS512' })
+      )
     ).resolves.toBeNull();
   });
 

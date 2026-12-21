@@ -87,7 +87,7 @@ export function validateSandboxTransferGrant(
   try {
     const parsed = transferGrantSchema.safeParse(
       jwt.verify(match[1], secret, {
-        algorithms: ['HS256'],
+        algorithms: ['HS384', 'HS256'],
         audience: SANDBOX_TRANSFER_GRANT_AUDIENCE,
       })
     );
@@ -129,7 +129,7 @@ export function validateControlLogUploadGrant(
   try {
     const parsed = legacyGrantSchema.safeParse(
       jwt.verify(match[1], secret, {
-        algorithms: ['HS256'],
+        algorithms: ['HS384', 'HS256'],
         audience: CONTROL_LOG_GRANT_AUDIENCE,
       })
     );

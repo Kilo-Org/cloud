@@ -41,7 +41,7 @@ export function validateRuntimeArtifactGrant(
   if (!match) return undefined;
   try {
     const parsed = grantSchema.safeParse(
-      jwt.verify(match[1], secret, { algorithms: ['HS256'], audience })
+      jwt.verify(match[1], secret, { algorithms: ['HS384', 'HS256'], audience })
     );
     if (
       !parsed.success ||

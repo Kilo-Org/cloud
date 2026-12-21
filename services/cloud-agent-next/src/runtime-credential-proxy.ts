@@ -472,7 +472,8 @@ export async function verifyRuntimeCredentialProxyHandleWithSecretReader(
   if (value.length > 4096) return null;
   try {
     // Only reject by the unauthenticated header; a runtime handle still needs signature verification.
-    if (decodeProtectedHeader(value).alg !== 'HS256') return null;
+    const alg = decodeProtectedHeader(value).alg;
+    if (alg !== 'HS384' && alg !== 'HS256') return null;
   } catch {
     return null;
   }
@@ -485,7 +486,7 @@ export function verifyRuntimeCredentialProxyHandleWithSecret(
 ): RuntimeProxyHandleClaims | null {
   if (!secret || value.length > 4096) return null;
   try {
-    const verified = jwt.verify(value, secret, { algorithms: ['HS256'] });
+    const verified = jwt.verify(value, secret, { algorithms: ['HS384', 'HS256'] });
     const claims = sessionClaimsSchema.safeParse(verified);
     return claims.success ? claims.data : null;
   } catch {
@@ -531,7 +532,10 @@ export async function verifyRuntimeCredentialProxyHandleExpiresAtForIssuer(
   const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
   if (!secret || value.length > 4096) return null;
   try {
-    const verified = jwt.verify(value, secret, { algorithms: ['HS256'], ignoreExpiration: true });
+    const verified = jwt.verify(value, secret, {
+      algorithms: ['HS384', 'HS256'],
+      ignoreExpiration: true,
+    });
     const claims = sessionClaimsSchema.safeParse(verified);
     return claims.success ? claims.data.exp * 1000 : null;
   } catch {

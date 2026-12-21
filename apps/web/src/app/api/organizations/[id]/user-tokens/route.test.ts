@@ -3,7 +3,6 @@ const mockGetAuthorizedOrgContext = jest.fn();
 import { NextRequest, NextResponse } from 'next/server';
 import { mintFromRequestSession } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { fixtureBrowserMintClaims } from '@kilocode/web-shared/tests/helpers/uts-kilo-web.helper';
-import { generateOrganizationApiToken } from '@/lib/auth/kilo-token-signing';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { POST } from './route';
 
@@ -45,9 +44,6 @@ const utsBrowserSession = {
   reservationLive: false,
   sso: null,
 };
-jest.mock('@/lib/auth/kilo-token-signing', () => ({
-  generateOrganizationApiToken: jest.fn(async () => ({ token: 'legacy', expiresAt: 'expiry' })),
-}));
 
 const defaultUser = {
   id: 'oauth/test-user',
@@ -94,7 +90,6 @@ describe('UTS issuer', () => {
     const retired = await post(JSON.stringify({ resource: 'api' }));
     expect(retired.status).toBe(400);
     expect(await retired.json()).toEqual({ error: 'scope_required', scopes: ORG_RESOURCE_SCOPES });
-    expect(generateOrganizationApiToken).not.toHaveBeenCalled();
 
     jest.mocked(mintFromRequestSession).mockResolvedValue({
       kind: 'issued',
@@ -134,7 +129,6 @@ describe('UTS issuer', () => {
       target: { scope: 'kilo-gateway:inference', org: 'org' },
       requireSessionDeadline: true,
     });
-    expect(generateOrganizationApiToken).not.toHaveBeenCalled();
     expect(createAuditLog).toHaveBeenCalledWith(
       expect.objectContaining({
         details: { id: 'token.resource', scope: 'kilo-gateway:inference' },
@@ -163,7 +157,6 @@ describe('UTS issuer', () => {
     expect(await response.json()).toEqual({ error: 'scope_required', scopes: ORG_RESOURCE_SCOPES });
     expect(mockGetAuthorizedOrgContext).not.toHaveBeenCalled();
     expect(mintFromRequestSession).not.toHaveBeenCalled();
-    expect(generateOrganizationApiToken).not.toHaveBeenCalled();
   });
 
   it('refuses a scope outside the organization list', async () => {
@@ -229,7 +222,6 @@ describe('UTS issuer', () => {
     const response = await post(JSON.stringify({ scope: 'kilo-gateway:inference' }));
     expect(response.status).toBe(status);
     expect(createAuditLog).not.toHaveBeenCalled();
-    expect(generateOrganizationApiToken).not.toHaveBeenCalled();
   });
 
   it('mints and audits the authorized canonical organization id, not the raw path id', async () => {

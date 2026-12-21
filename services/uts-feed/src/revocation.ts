@@ -1178,39 +1178,161 @@ function reserveListSlots(
 }
 
 /**
- * One verified zone-cache list read, bounded end to end (match, body read and hash verification)
- * by the probe time left so a slow cache cannot consume time reserved for the feed-object attempts.
- * A failure, oversized body, hash mismatch or timeout answers null and objects answer instead.
+ * Bounded concurrent zone-cache match lookups per batch, below Workers' six simultaneous
+ * open-connection limit. Response bodies are still buffered and verified one at a time.
  */
-async function probeZoneCacheList(
+const ZONE_CACHE_MATCH_CONCURRENCY = 4;
+const PROBE_TIMED_OUT = Symbol('zone-cache-probe-timed-out');
+
+/** One unverified zone-cache lookup whose body a late completion must cancel itself. */
+async function matchZoneCacheList(
   config: FeedConfig,
   hash: string,
+  signal: AbortSignal
+): Promise<Response | undefined> {
+  const cached = await caches.default.match(feedCacheKey(config, `list/${hash}`));
+  if (cached === undefined) return undefined;
+  if (signal.aborted) {
+    void cached.body?.cancel().catch(() => undefined);
+    return undefined;
+  }
+  return cached;
+}
+
+/** Reads and verifies one matched zone-cache response body; failures answer null. */
+async function verifyZoneCacheList(
+  hash: string,
+  cached: Response,
   cap: number,
-  timeoutMs: number
+  signal: AbortSignal
 ): Promise<Uint8Array<ArrayBuffer> | null> {
+  if (signal.aborted) {
+    void cached.body?.cancel().catch(() => undefined);
+    return null;
+  }
+  try {
+    const bytes = await readCapped(cached, cap, signal);
+    if (signal.aborted) return null;
+    return (await feedListHash(bytes)) === hash ? bytes : null;
+  } catch {
+    return null;
+  }
+}
+
+type ZoneCacheProbe = {
+  found: Map<string, Uint8Array<ArrayBuffer>>;
+  misses: string[];
+  /** A verification that outlived the probe deadline and still holds its body bytes. */
+  abandoned: Promise<unknown> | undefined;
+};
+
+/**
+ * Probes the zone cache for one batch under a single deadline: up to
+ * `ZONE_CACHE_MATCH_CONCURRENCY` matches float ahead, while response bodies are buffered,
+ * capped and verified serially in request order. Every unconsumed or late-resolving response
+ * body is cancelled on timeout, budget exhaustion or error.
+ */
+async function probeZoneCacheLists(
+  config: FeedConfig,
+  hashes: readonly string[],
+  budget: ListByteBudget | undefined,
+  probeDeadline: number
+): Promise<ZoneCacheProbe | typeof LISTS_TOO_LARGE> {
+  const found = new Map<string, Uint8Array<ArrayBuffer>>();
+  const misses = new Set(hashes);
+  const timeoutMs = probeDeadline - Date.now();
+  if (timeoutMs <= 0) return { found, misses: [...misses], abandoned: undefined };
+
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const expired = new Promise<null>(resolve => {
+  const timedOut = new Promise<typeof PROBE_TIMED_OUT>(resolve => {
     timer = setTimeout(() => {
       controller.abort();
-      resolve(null);
+      resolve(PROBE_TIMED_OUT);
     }, timeoutMs);
   });
-  const lookup = (async () => {
-    const cached = await caches.default.match(feedCacheKey(config, `list/${hash}`));
-    if (cached === undefined) return null;
-    if (controller.signal.aborted) {
-      await cached.body?.cancel().catch(() => undefined);
-      return null;
+  const unconsumed = new Set<Response>();
+  const matchPromises: Array<Promise<Response | undefined>> = [];
+  let nextMatch = 0;
+  let abandoned: Promise<unknown> | undefined;
+
+  const cancelResponse = (response: Response | undefined): void => {
+    if (response?.body == null) return;
+    void response.body.cancel().catch(() => undefined);
+  };
+
+  const startMatch = (index: number): Promise<Response | undefined> => {
+    const existing = matchPromises[index];
+    if (existing !== undefined) return existing;
+    const hash = hashes[index];
+    if (hash === undefined) return Promise.resolve(undefined);
+    const promise = matchZoneCacheList(config, hash, controller.signal)
+      .then(response => {
+        if (response === undefined) return undefined;
+        if (controller.signal.aborted) {
+          cancelResponse(response);
+          return undefined;
+        }
+        unconsumed.add(response);
+        return response;
+      })
+      .catch(() => undefined);
+    matchPromises[index] = promise;
+    return promise;
+  };
+
+  const fillWindow = (index: number): void => {
+    while (nextMatch < hashes.length && nextMatch < index + ZONE_CACHE_MATCH_CONCURRENCY) {
+      void startMatch(nextMatch);
+      nextMatch += 1;
     }
-    const bytes = await readCapped(cached, cap, controller.signal);
-    if (controller.signal.aborted) return null;
-    return (await feedListHash(bytes)) === hash ? bytes : null;
-  })().catch(() => null);
+  };
+
   try {
-    return await Promise.race([lookup, expired]);
+    for (let index = 0; index < hashes.length; index += 1) {
+      if (controller.signal.aborted || Date.now() >= probeDeadline) break;
+      const hash = hashes[index];
+      if (hash === undefined) continue;
+      const cap =
+        budget === undefined
+          ? UTS_FEED_LIST_BODY_LIMIT
+          : Math.min(UTS_FEED_LIST_BODY_LIMIT, budget.remaining);
+      if (cap <= 0) return LISTS_TOO_LARGE;
+      fillWindow(index);
+      const matchPromise = matchPromises[index];
+      if (matchPromise === undefined) continue;
+      const matched = await Promise.race([matchPromise, timedOut]);
+      if (matched === PROBE_TIMED_OUT) break;
+      if (matched === undefined) continue;
+      const cached = matched;
+      unconsumed.delete(cached);
+      const verification = verifyZoneCacheList(hash, cached, cap, controller.signal);
+      const verified = await Promise.race([verification, timedOut]);
+      if (verified === PROBE_TIMED_OUT) {
+        abandoned = verification;
+        break;
+      }
+      if (verified === null) continue;
+      if (budget !== undefined) {
+        if (
+          verified.byteLength > UTS_FEED_LIST_BODY_LIMIT ||
+          verified.byteLength > budget.remaining
+        ) {
+          return LISTS_TOO_LARGE;
+        }
+        budget.remaining -= verified.byteLength;
+      }
+      listL1Put(listL1Key(config, hash), verified);
+      found.set(hash, verified);
+      misses.delete(hash);
+    }
+    return { found, misses: [...misses], abandoned };
   } finally {
     if (timer !== undefined) clearTimeout(timer);
+    controller.abort();
+    for (const response of unconsumed) cancelResponse(response);
+    unconsumed.clear();
+    matchPromises.length = 0;
   }
 }
 
@@ -1230,43 +1352,28 @@ async function listsFromCacheOrObjects(
   // each cache body by the remaining batch budget before buffering it.
   if (zoneCacheListReadsInFlight < MAX_CONCURRENT_ZONE_CACHE_LIST_READS) {
     zoneCacheListReadsInFlight += 1;
+    let releaseSlotImmediately = true;
+    const releaseSlot = (): void => {
+      zoneCacheListReadsInFlight -= 1;
+    };
     try {
-      const remaining: string[] = [];
       // Keep enough of the fill deadline for both feed-object attempts, even when cache probes
       // are slow: after this cutoff the remaining hashes go straight to the objects.
       const probeDeadline =
         deadline - UTS_FEED_COUNT * FEED_OBJECT_TIMEOUT_MS - ZONE_CACHE_PROBE_MARGIN_MS;
-      for (const [index, hash] of hashes.entries()) {
-        const probeMs = probeDeadline - Date.now();
-        if (probeMs <= 0) {
-          remaining.push(...hashes.slice(index));
-          break;
-        }
-        const cap =
-          budget === undefined
-            ? UTS_FEED_LIST_BODY_LIMIT
-            : Math.min(UTS_FEED_LIST_BODY_LIMIT, budget.remaining);
-        if (cap <= 0) return LISTS_TOO_LARGE;
-        const bytes = await probeZoneCacheList(config, hash, cap, probeMs);
-        if (bytes !== null) {
-          if (budget !== undefined) {
-            if (
-              bytes.byteLength > UTS_FEED_LIST_BODY_LIMIT ||
-              bytes.byteLength > budget.remaining
-            ) {
-              return LISTS_TOO_LARGE;
-            }
-            budget.remaining -= bytes.byteLength;
-          }
-          listL1Put(listL1Key(config, hash), bytes);
-          outcomes.set(hash, { status: 'ok', bytes });
-          continue;
-        }
-        remaining.push(hash);
+      const probed = await probeZoneCacheLists(config, hashes, budget, probeDeadline);
+      if (probed === LISTS_TOO_LARGE) return LISTS_TOO_LARGE;
+      if (probed.abandoned !== undefined) {
+        const abandoned = probed.abandoned;
+        releaseSlotImmediately = false;
+        void abandoned.catch(() => undefined).finally(releaseSlot);
       }
-      misses = remaining;
+      for (const [hash, bytes] of probed.found) {
+        outcomes.set(hash, { status: 'ok', bytes });
+      }
+      misses = probed.misses;
     } finally {
-      zoneCacheListReadsInFlight -= 1;
+      if (releaseSlotImmediately) releaseSlot();
     }
   }
   if (misses.length === 0) return outcomes;

@@ -34,7 +34,7 @@ const ByokCandidateSkipReasonSchema = z.enum([
 
 export type ByokCandidateSkipReason = z.infer<typeof ByokCandidateSkipReasonSchema>;
 
-const RoutingDecisionByokCandidateSchema = z.object({
+export const RoutingDecisionByokCandidateSchema = z.object({
   route: ByokCandidateRouteSchema,
   provider_id: UserByokProviderIdSchema,
   /** The owner's chosen priority, or null when the key keeps its default order. */
@@ -116,7 +116,7 @@ export type ByokUnservableReason = z.infer<typeof ByokUnservableReasonSchema>;
  * Steps in the order `getProvider` took them, ending at the one that decided the result. The local
  * fake LLM, organization policy and managed-routes-only steps are listed only when they applied.
  */
-const RoutingDecisionStepSchema = z.union([
+export const RoutingDecisionStepSchema = z.union([
   z.object({ step: z.literal('local-fake-llm'), outcome: z.literal('selected') }),
   z.object({
     step: z.literal('custom-llm'),
@@ -315,7 +315,7 @@ const PayerSchema = z.enum([
 
 type Payer = z.infer<typeof PayerSchema>;
 
-const RoutingDecisionResultSchema = z.discriminatedUnion('kind', [
+export const RoutingDecisionResultSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('provider'),
     route: SelectedRouteSchema.nullable(),
@@ -365,7 +365,7 @@ const ProviderRoutingDecisionSchema = z.object({
 
 export type ProviderRoutingDecision = z.infer<typeof ProviderRoutingDecisionSchema>;
 
-const RouteFailoverAttemptSchema = z.object({
+export const RouteFailoverAttemptSchema = z.object({
   provider_type: ProviderTypeSchema,
   byok_provider_ids: z.array(UserByokProviderIdSchema),
   status: z.number().int(),

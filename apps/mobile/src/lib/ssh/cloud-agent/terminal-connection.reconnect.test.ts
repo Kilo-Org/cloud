@@ -84,12 +84,12 @@ describe('TerminalConnection reconnect bounds', () => {
     vi.useRealTimers();
   });
 
-  it('re-authorizes via create after 3 consecutive pre-open handshake closes', async () => {
-    const create = vi
-      .fn<TerminalOperations['create']>()
-      .mockResolvedValueOnce({ ptyId: 'pty_1', wsUrl: '/terminal?ptyId=pty_1' })
+  it('verifies session access after 3 pre-open closes without killing a healthy pty on transient failures', async () => {
+    const verifySession = vi
+      .fn<() => Promise<void>>()
+      .mockResolvedValueOnce(undefined)
       .mockRejectedValueOnce({ data: { code: 'NOT_FOUND' }, message: 'Session not found' });
-    const harness = createHarness({ create });
+    const harness = createHarness({ verifySession });
     const failHandshake = async () => {
       await vi.advanceTimersByTimeAsync(10_000);
       await flush();
@@ -101,16 +101,24 @@ describe('TerminalConnection reconnect bounds', () => {
     harness.sockets.at(-1)?.open();
     harness.sockets.at(-1)?.end(1006, '');
 
+    // Three transient pre-open closes trigger read-only verifySession; session still exists, so pty stays alive.
     await failHandshake();
     await failHandshake();
     await failHandshake();
+    expect(harness.operations.close).not.toHaveBeenCalled();
 
-    expect(harness.operations.refreshTicket).toHaveBeenCalledTimes(3);
-    expect(harness.operations.close).toHaveBeenCalledWith({ ptyId: 'pty_1' });
+    await failHandshake();
+    expect(verifySession).toHaveBeenCalledTimes(1);
+    expect(harness.operations.close).not.toHaveBeenCalled();
+    expect(harness.operations.create).toHaveBeenCalledTimes(1);
 
+    // Three more pre-open closes after the session is deleted: verifySession returns NOT_FOUND and stops cleanly.
+    await failHandshake();
+    await failHandshake();
     await vi.advanceTimersByTimeAsync(10_000);
     await flush();
-    expect(create).toHaveBeenCalledTimes(2);
+    expect(verifySession).toHaveBeenCalledTimes(2);
+    expect(harness.operations.close).toHaveBeenCalledWith({ ptyId: 'pty_1' });
     expect(harness.states.at(-1)).toEqual({ kind: 'failed', reason: 'not-found' });
   });
 

@@ -2,11 +2,12 @@ import {
   classifyTerminalClose,
   classifyTerminalFailure,
   isPtyControlFrame,
-  parseTerminalFrame,
   resolveTerminalWsUrl,
-  type TerminalFrame,
   terminalReconnectDelayMs,
 } from './terminal-protocol';
+import { openTerminalSocket, type TerminalSocket } from './terminal-socket';
+
+export { type TerminalSocket } from './terminal-socket';
 
 /**
  * The terminal's own state. It is what the strip above the terminal says, and
@@ -26,62 +27,12 @@ export type TerminalState =
 
 type TerminalSize = { cols: number; rows: number };
 
-/** The socket this module drives; `openTerminalSocket` is the only production one. */
-export type TerminalSocket = {
-  send(bytes: Uint8Array): void;
-  close(code: number, reason: string): void;
-  onOpen(listener: () => void): void;
-  onMessage(listener: (frame: TerminalFrame) => void): void;
-  onError(listener: () => void): void;
-  onClose(listener: (event: { code: number; reason: string }) => void): void;
-};
-
-/**
- * Wraps the platform WebSocket so the connection sees only the events it uses.
- * The wrapper is also where binary frames are asked for, which a pty stream
- * needs and the default `blob` type would turn into an unreadable payload.
- */
-function openTerminalSocket(url: string): TerminalSocket {
-  const socket = new WebSocket(url);
-  socket.binaryType = 'arraybuffer';
-
-  return {
-    send: bytes => {
-      socket.send(bytes);
-    },
-    close: (code, reason) => {
-      socket.close(code, reason);
-    },
-    onOpen: listener => {
-      socket.addEventListener('open', () => {
-        listener();
-      });
-    },
-    onMessage: listener => {
-      socket.addEventListener('message', event => {
-        const frame = parseTerminalFrame(event.data);
-        if (frame !== null) {
-          listener(frame);
-        }
-      });
-    },
-    onError: listener => {
-      socket.addEventListener('error', () => {
-        listener();
-      });
-    },
-    onClose: listener => {
-      socket.addEventListener('close', event => {
-        listener({ code: event.code, reason: event.reason });
-      });
-    },
-  };
-}
-
 /** The control-plane calls a terminal is made of, scoped by the caller. */
 export type TerminalOperations = {
   create: (size: { cols?: number; rows?: number }) => Promise<{ ptyId: string; wsUrl: string }>;
   refreshTicket: (input: { ptyId: string }) => Promise<{ wsUrl: string }>;
+  /** Read-only access check after repeated pre-open closes; never kills a live pty. */
+  verifySession?: () => Promise<void>;
   resize: (input: { ptyId: string; cols: number; rows: number }) => void;
   close: (input: { ptyId: string }) => void;
 };
@@ -178,6 +129,25 @@ export class TerminalConnection {
       return;
     }
 
+    if (this.consecutiveHandshakeCloses >= 3 && this.options.operations.verifySession) {
+      this.consecutiveHandshakeCloses = 0;
+      try {
+        await this.options.operations.verifySession();
+      } catch (error) {
+        const failure = classifyTerminalFailure(error);
+        if (
+          failure.kind === 'final' &&
+          (failure.reason === 'forbidden' || failure.reason === 'not-found')
+        ) {
+          this.applyFailure(error);
+          return;
+        }
+      }
+      if (this.stoppedBy !== null) {
+        return;
+      }
+    }
+
     try {
       const result = await this.options.operations.refreshTicket({ ptyId });
       if (this.stoppedBy !== null) {
@@ -266,13 +236,8 @@ export class TerminalConnection {
   private handleSocketClose(event: { code: number; reason: string }, wasOpen: boolean): void {
     const outcome = classifyTerminalClose(event);
     if (outcome.kind === 'retry') {
-      // After 3 consecutive pre-open closes, drop `ptyId` so the next reconnect re-authorizes
-      // through `create` instead of looping on a deleted session or dead PTY.
       this.consecutiveHandshakeCloses =
         !wasOpen && this.ptyId !== null ? this.consecutiveHandshakeCloses + 1 : 0;
-      if (this.consecutiveHandshakeCloses >= 3) {
-        this.closePty();
-      }
       this.scheduleReconnect();
       return;
     }

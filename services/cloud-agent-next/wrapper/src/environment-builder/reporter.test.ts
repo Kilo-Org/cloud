@@ -6,6 +6,7 @@ import {
   environmentBuildEventsSchema,
   type EnvironmentBuildEvents,
 } from '../../../src/shared/environment-build-protocol.js';
+import { createBuilderClient } from './client.js';
 import { createBuildReporter } from './reporter.js';
 
 const DROPPED_MARKER = '[earlier output dropped while the build endpoint was unreachable]';
@@ -131,7 +132,7 @@ describe('createBuildReporter', () => {
     expect(delivered.slice(1)).toEqual(lines.slice(-retainedCount));
   });
 
-  it('prepends failed batches ahead of lines appended in flight in place', async () => {
+  it('replays a failed batch verbatim before lines appended in flight', async () => {
     const delivered: string[] = [];
     let release: (() => void) | undefined;
     let failNext = true;
@@ -166,17 +167,29 @@ describe('createBuildReporter', () => {
 
     while (delivered.length < lines.length + 1) await reporter.flush();
 
+    const firstBatch = {
+      sequence: 0,
+      logs: lines.slice(0, ENVIRONMENT_BUILD_LOG_BATCH_MAX_LINES),
+    };
     expect(delivered).toEqual([...lines, 'appended while in flight']);
-    expect(batches[0]!.logs).toEqual(lines.slice(0, ENVIRONMENT_BUILD_LOG_BATCH_MAX_LINES));
+    expect(batches).toHaveLength(3);
+    expect(batches[0]).toEqual(firstBatch);
+    expect(batches[1]).toEqual(firstBatch);
+    expect(batches[2]).toEqual({
+      sequence: 1,
+      logs: [...lines.slice(ENVIRONMENT_BUILD_LOG_BATCH_MAX_LINES), 'appended while in flight'],
+    });
   });
 
-  it('prepends failed batches after the queue has drained', async () => {
+  it('replays a failed batch after the queue drained before later lines', async () => {
     const delivered: string[] = [];
     let failNext = true;
     let release: (() => void) | undefined;
+    const batches: EnvironmentBuildEvents[] = [];
     const reporter = createBuildReporter({
       client: {
         events: async batch => {
+          batches.push(batch);
           if (failNext) {
             failNext = false;
             await new Promise<void>(resolve => {
@@ -201,7 +214,254 @@ describe('createBuildReporter', () => {
     release?.();
     await failing;
     await reporter.flush();
+    await reporter.flush();
 
     expect(delivered).toEqual(['first', 'second', 'third']);
+    expect(batches).toEqual([
+      { sequence: 0, logs: ['first', 'second'] },
+      { sequence: 0, logs: ['first', 'second'] },
+      { sequence: 1, logs: ['third'] },
+    ]);
+  });
+
+  it('stops retrying and cancels once on a terminal refusal from the local endpoint', async () => {
+    const requests: EnvironmentBuildEvents[] = [];
+    let firstArrived!: () => void;
+    const firstRequest = new Promise<void>(resolve => {
+      firstArrived = resolve;
+    });
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(request) {
+        requests.push(environmentBuildEventsSchema.parse(await request.json()));
+        firstArrived();
+        return new Response('gone', { status: 410 });
+      },
+    });
+    try {
+      let cancels = 0;
+      const reporter = createBuildReporter({
+        client: createBuilderClient({
+          baseUrl: `http://127.0.0.1:${server.port}/build`,
+          credential: 'synthetic-submission',
+          attempts: 1,
+          sleep: async () => undefined,
+        }),
+        intervalMs: 10,
+        onCancel: () => {
+          cancels += 1;
+        },
+        log: () => undefined,
+      });
+      reporter.setStep('setup');
+      reporter.line('before refusal');
+      reporter.start();
+      await firstRequest;
+      await reporter.flush();
+      expect(cancels).toBe(1);
+      expect(requests).toHaveLength(1);
+
+      reporter.start();
+      reporter.line('after refusal');
+      await reporter.flush();
+      await Bun.sleep(40);
+      expect(requests).toHaveLength(1);
+      expect(cancels).toBe(1);
+    } finally {
+      await server.stop(true);
+    }
+  });
+
+  it('does not queue periodic flushes behind a stalled 502 response', async () => {
+    let active = 0;
+    let maxActive = 0;
+    let requests = 0;
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>(resolve => {
+      releaseFirst = resolve;
+    });
+    let firstArrived!: () => void;
+    const firstRequest = new Promise<void>(resolve => {
+      firstArrived = resolve;
+    });
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(request) {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        requests += 1;
+        await request.json();
+        if (requests === 1) {
+          firstArrived();
+          await firstGate;
+          active -= 1;
+          return new Response('bad gateway', { status: 502 });
+        }
+        active -= 1;
+        return Response.json({ action: 'continue' });
+      },
+    });
+    try {
+      const reporter = createBuildReporter({
+        client: createBuilderClient({
+          baseUrl: `http://127.0.0.1:${server.port}/build`,
+          credential: 'synthetic-submission',
+          attempts: 1,
+          sleep: async () => undefined,
+        }),
+        intervalMs: 5,
+        onCancel: () => undefined,
+        log: () => undefined,
+      });
+      reporter.line('stalled');
+      reporter.start();
+      await firstRequest;
+      await Bun.sleep(40);
+      expect(requests).toBe(1);
+
+      reporter.stop();
+      releaseFirst();
+      await Bun.sleep(30);
+      expect(requests).toBe(1);
+      expect(maxActive).toBe(1);
+    } finally {
+      await server.stop(true);
+    }
+  });
+
+  it('coalesces concurrent flushes and sends the final line after a stalled 502', async () => {
+    const batches: EnvironmentBuildEvents[] = [];
+    let active = 0;
+    let maxActive = 0;
+    let requests = 0;
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>(resolve => {
+      releaseFirst = resolve;
+    });
+    let firstArrived!: () => void;
+    const firstRequest = new Promise<void>(resolve => {
+      firstArrived = resolve;
+    });
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(request) {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        requests += 1;
+        batches.push(environmentBuildEventsSchema.parse(await request.json()));
+        if (requests === 1) {
+          firstArrived();
+          await firstGate;
+          active -= 1;
+          return new Response('bad gateway', { status: 502 });
+        }
+        active -= 1;
+        return Response.json({ action: 'continue' });
+      },
+    });
+    try {
+      const reporter = createBuildReporter({
+        client: createBuilderClient({
+          baseUrl: `http://127.0.0.1:${server.port}/build`,
+          credential: 'synthetic-submission',
+          attempts: 1,
+          sleep: async () => undefined,
+        }),
+        intervalMs: 60_000,
+        onCancel: () => undefined,
+        log: () => undefined,
+      });
+      reporter.line('first');
+      reporter.line('second');
+      const initial = reporter.flush();
+      await firstRequest;
+      const firstFlush = reporter.flush();
+      const secondFlush = reporter.flush();
+      reporter.line('after');
+      reporter.stop();
+      releaseFirst();
+      await Promise.all([initial, firstFlush, secondFlush]);
+      await Bun.sleep(20);
+      expect(requests).toBe(2);
+      expect(maxActive).toBe(1);
+      expect(batches).toHaveLength(2);
+      expect(batches[0]).toEqual({ sequence: 0, logs: ['first', 'second'] });
+      expect(batches[1]).toEqual(batches[0]);
+
+      await reporter.flush();
+      expect(requests).toBe(3);
+      expect(batches[2]).toEqual({ sequence: 1, logs: ['after'] });
+    } finally {
+      await server.stop(true);
+    }
+  });
+
+  it('replays an unconfirmed batch after a dropped response without duplicating committed logs', async () => {
+    const requests: EnvironmentBuildEvents[] = [];
+    const delivered: string[] = [];
+    let lastEventSequence = -1;
+    let dropResponse = true;
+    let firstCommitted!: () => void;
+    const committed = new Promise<void>(resolve => {
+      firstCommitted = resolve;
+    });
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(request) {
+        const batch = environmentBuildEventsSchema.parse(await request.json());
+        requests.push(batch);
+        if (batch.sequence > lastEventSequence) {
+          lastEventSequence = batch.sequence;
+          delivered.push(...(batch.logs ?? []));
+        }
+        if (requests.length === 1) firstCommitted();
+        return Response.json({ action: 'continue' });
+      },
+    });
+    try {
+      const realFetch = globalThis.fetch;
+      const client = createBuilderClient({
+        baseUrl: `http://127.0.0.1:${server.port}/build`,
+        credential: 'synthetic-submission',
+        attempts: 1,
+        sleep: async () => undefined,
+        async fetch(url, init) {
+          const response = await realFetch(url, init);
+          if (!dropResponse) return response;
+          dropResponse = false;
+          await response.body?.cancel();
+          await committed;
+          throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+        },
+      });
+      const reporter = createBuildReporter({
+        client,
+        intervalMs: 60_000,
+        onCancel: () => undefined,
+        log: () => undefined,
+      });
+      reporter.setStep('setup');
+      reporter.line('one');
+      reporter.line('two');
+      const failing = reporter.flush();
+      await committed;
+      reporter.line('three');
+      await failing;
+      await reporter.flush();
+      await reporter.flush();
+
+      expect(requests).toEqual([
+        { sequence: 0, step: 'setup', logs: ['one', 'two'] },
+        { sequence: 0, step: 'setup', logs: ['one', 'two'] },
+        { sequence: 1, logs: ['three'] },
+      ]);
+      expect(delivered).toEqual(['one', 'two', 'three']);
+    } finally {
+      await server.stop(true);
+    }
   });
 });

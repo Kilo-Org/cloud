@@ -9370,19 +9370,35 @@ describe('User', () => {
       expect(feedback[0].feedback_text).toBe('Great product!');
     });
 
-    it('should nullify cloud_agent_feedback FK', async () => {
+    it('should delete cloud_agent_feedback rows and conversation content for the deleted user', async () => {
       const user = await insertTestUser();
-      await db.insert(cloud_agent_feedback).values({
-        kilo_user_id: user.id,
-        feedback_text: 'Cloud agent is great!',
-      });
+      const otherUser = await insertTestUser();
+      await db.insert(cloud_agent_feedback).values([
+        {
+          kilo_user_id: user.id,
+          cloud_agent_session_id: 'synthetic-session-1',
+          feedback_text: 'Synthetic feedback canary do-not-leak',
+          recent_messages: [
+            { role: 'user', text: 'synthetic conversation canary do-not-leak', ts: 1 },
+          ],
+        },
+        {
+          kilo_user_id: otherUser.id,
+          cloud_agent_session_id: 'synthetic-session-2',
+          feedback_text: 'Other user synthetic feedback',
+          recent_messages: [{ role: 'assistant', text: 'other user synthetic message', ts: 2 }],
+        },
+      ]);
 
       await softDeleteUser(user.id);
 
       const feedback = await db.select().from(cloud_agent_feedback);
       expect(feedback).toHaveLength(1);
-      expect(feedback[0].kilo_user_id).toBeNull();
-      expect(feedback[0].feedback_text).toBe('Cloud agent is great!');
+      expect(feedback[0].kilo_user_id).toBe(otherUser.id);
+      expect(feedback[0].feedback_text).toBe('Other user synthetic feedback');
+      expect(feedback[0].recent_messages).toEqual([
+        { role: 'assistant', text: 'other user synthetic message', ts: 2 },
+      ]);
     });
 
     it('should nullify Stripe EFW case owner links while retaining enforcement audit history', async () => {

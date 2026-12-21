@@ -395,6 +395,36 @@ const cloudAgentCodeReviewQueries = compositePositionQueries({
 });
 
 /**
+ * Feedback a person submitted on a Cloud Agent session, including the recent
+ * conversation messages attached to the submission.
+ *
+ * The row is exported in two subject variants. A personal export is scoped to
+ * `kilo_user_id` and includes feedback submitted in personal and organization
+ * workspaces; an organization export is scoped to `organization_id`. The owner
+ * columns are not returned, consistent with every other owned-row source.
+ */
+const CLOUD_AGENT_FEEDBACK_FIELDS: Record<
+  string,
+  (value: unknown) => string | number | boolean | null
+> = {
+  cloud_agent_session_id: warehouseText,
+  session_type: warehouseText,
+  model: warehouseText,
+  repository: warehouseText,
+  is_streaming: warehouseBoolean,
+  message_count: warehouseIntegerText,
+  feedback_text: warehouseText,
+  recent_messages: jsonValue,
+};
+
+const CLOUD_AGENT_FEEDBACK_COLUMNS = ['id', ...Object.keys(CLOUD_AGENT_FEEDBACK_FIELDS)];
+
+const cloudAgentFeedbackQueries = subjectPageQueries({
+  table: 'cloud_agent_feedback',
+  columns: CLOUD_AGENT_FEEDBACK_COLUMNS.join(', '),
+});
+
+/**
  * System prompts and user prompts ship as two independent sets.
  *
  * The previous implementation ran one join across microdollar_usage,
@@ -1248,6 +1278,10 @@ type CloudAgentCodeReviewRow = {
   most_significant_position: string;
   least_significant_position: string;
 };
+type CloudAgentFeedbackRow = {
+  id: string;
+  fields: { field: string; value: string | number | boolean | null }[];
+};
 type CliSessionRow = {
   session_id: string | null;
   title: string | null;
@@ -1368,6 +1402,10 @@ function nullableString(value: unknown, field: string): string | null {
  */
 function warehouseText(value: unknown): string | null {
   return typeof value === 'string' ? value : null;
+}
+
+function warehouseBoolean(value: unknown): boolean | null {
+  return typeof value === 'boolean' ? value : null;
 }
 
 /** A PostgreSQL integer transported as text, number, or bigint by the active type parser. */
@@ -1661,6 +1699,36 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
             row.most_significant_position,
             row.least_significant_position,
           ]),
+        };
+      },
+    },
+    {
+      name: 'cloud_agent_feedback',
+      warehouseTable: 'cloud_agent_feedback',
+      async readPage(input): Promise<SourcePage> {
+        const [after] = keyCursorValues(input.cursor, 1);
+        const rows: CloudAgentFeedbackRow[] = await warehouseQuery(
+          cloudAgentFeedbackQueries[input.subject.type],
+          [subjectScopeValue(input.subject), after, input.limit]
+        ).then(result =>
+          result.map(row => ({
+            id: requiredString(row.id, 'id'),
+            fields: Object.entries(CLOUD_AGENT_FEEDBACK_FIELDS).map(([field, read]) => ({
+              field,
+              value: read(row[field]),
+            })),
+          }))
+        );
+        return {
+          records: rows.flatMap(row =>
+            row.fields.map(({ field, value }) => ({
+              source: 'cloud_agent_feedback',
+              id: row.id,
+              field,
+              value,
+            }))
+          ),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
         };
       },
     },
@@ -2430,6 +2498,14 @@ const warehouseSourceDefinitions = {
     query: cloudAgentCodeReviewQueries.organization,
     scope: 'organization_id = $1',
   },
+  cloudAgentFeedbackUserQuery: {
+    query: cloudAgentFeedbackQueries.user,
+    scope: 'kilo_user_id = $1',
+  },
+  cloudAgentFeedbackOrgQuery: {
+    query: cloudAgentFeedbackQueries.organization,
+    scope: 'organization_id = $1',
+  },
   systemPromptUserQuery: { query: systemPromptQueries.user, scope: 'kilo_user_id = $1' },
   systemPromptOrgQuery: { query: systemPromptQueries.organization, scope: 'organization_id = $1' },
   userPromptUserQuery: { query: userPromptQueries.user, scope: 'kilo_user_id = $1' },
@@ -2623,6 +2699,7 @@ export const WAREHOUSE_SOURCE_COLUMNS: Record<string, readonly string[]> = {
     'most_significant_position',
     'least_significant_position',
   ],
+  cloud_agent_feedback: CLOUD_AGENT_FEEDBACK_COLUMNS,
   system_prompt_prefix: ['system_prompt_prefix_id', 'system_prompt_prefix'],
   microdollar_usage_metadata: ['id', 'user_prompt_prefix'],
   // Every column the query reads, and only those. The two owner columns are covered by

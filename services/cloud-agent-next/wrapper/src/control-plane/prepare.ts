@@ -98,6 +98,7 @@ import {
   SETUP_COMMAND_HARD_TIMEOUT_MS,
   SETUP_COMMAND_INACTIVITY_TIMEOUT_MS,
   createRepositoryPreparation,
+  isSingleBranchCloneEligible,
   managedGitHubPreparationGitArgs,
   type RunSetupCommand,
 } from './repository-preparation.js';
@@ -952,6 +953,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     // branch that has no upstream, so resolve the refs first.
     let branch = checkoutBranch(spec);
     if (spec.branchMode === 'default') branch = await resolveDefaultBranchName();
+    const mayUseSingleBranchClone = singleBranchClone || isSingleBranchCloneEligible(spec);
     if (usesSyntheticReviewCheckout(spec)) {
       await checkoutSyntheticReviewRef({
         runGit: (args, options) =>
@@ -971,6 +973,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         signal,
         redact,
         route: gitRoute,
+        singleBranchClone: mayUseSingleBranchClone,
         ...(spec.expectedHeadSha === undefined ? {} : { expectedHeadSha: spec.expectedHeadSha }),
         // A restored snapshot already has the working tree's blobs. Only a
         // fresh code-review checkout collects the timings and the probe; neither
@@ -1085,7 +1088,31 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         }
         checkoutArgs = ['checkout', branch];
         if (existingBranch.exitCode === 1) {
-          if (singleBranchClone && spec.branchMode !== 'default') {
+          const checkRemoteBranch = async (): Promise<ExecResult> => {
+            const checked = await runBranchGit([
+              'show-ref',
+              '--verify',
+              '--quiet',
+              `refs/remotes/origin/${branch}`,
+            ]);
+            signal.throwIfAborted();
+            if (checked.exitCode !== 0 && checked.exitCode !== 1) {
+              const lookup = gitOperationError(checked, 'checkout', redact, gitRoute);
+              throw new WrapperBootstrapError({
+                code: 'WORKSPACE_SETUP_FAILED',
+                subtype: lookup.subtype,
+                ...(lookup.gitFailure === undefined ? {} : { gitFailure: lookup.gitFailure }),
+                ...(lookup.gitFailureEvidence === undefined
+                  ? {}
+                  : { gitFailureEvidence: lookup.gitFailureEvidence }),
+                message: formatGitResultFailure(checked, 'git branch lookup failed', redact),
+                retryable: true,
+              });
+            }
+            return checked;
+          };
+          let remoteBranch = await checkRemoteBranch();
+          if (remoteBranch.exitCode === 1 && mayUseSingleBranchClone && spec.branchMode !== 'default') {
             const fetchedBranch = await runWorkspaceNetworkGit(
               root,
               ['fetch', '--no-tags', 'origin', branch],
@@ -1099,26 +1126,9 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
             if (fetchedBranch.exitCode !== 0 && !isMissingRemoteRef(fetchedBranch)) {
               throw gitOperationError(fetchedBranch, 'checkout', redact, gitRoute);
             }
-          }
-          const remoteBranch = await runBranchGit([
-            'show-ref',
-            '--verify',
-            '--quiet',
-            `refs/remotes/origin/${branch}`,
-          ]);
-          signal.throwIfAborted();
-          if (remoteBranch.exitCode !== 0 && remoteBranch.exitCode !== 1) {
-            const lookup = gitOperationError(remoteBranch, 'checkout', redact, gitRoute);
-            throw new WrapperBootstrapError({
-              code: 'WORKSPACE_SETUP_FAILED',
-              subtype: lookup.subtype,
-              ...(lookup.gitFailure === undefined ? {} : { gitFailure: lookup.gitFailure }),
-              ...(lookup.gitFailureEvidence === undefined
-                ? {}
-                : { gitFailureEvidence: lookup.gitFailureEvidence }),
-              message: formatGitResultFailure(remoteBranch, 'git branch lookup failed', redact),
-              retryable: true,
-            });
+            if (fetchedBranch.exitCode === 0) {
+              remoteBranch = await checkRemoteBranch();
+            }
           }
           if (remoteBranch.exitCode === 0) {
             checkoutArgs = ['checkout', '-b', branch, '--track', `origin/${branch}`];

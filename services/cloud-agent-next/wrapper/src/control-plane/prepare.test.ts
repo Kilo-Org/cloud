@@ -2259,6 +2259,42 @@ describe('createPreparationManager', () => {
       expect(lastFrame(harness.frames)?.type).toBe('session.ready');
     });
 
+    it('probes the remote working branch on an unstamped retry that reuses an existing single-branch repository', async () => {
+      const harness = createHarness(FAST_TIMERS, { hasGit: true });
+      let fetchedWorkingBranch = false;
+      harness.setGit(args => {
+        if (args[0] === 'show-ref' && args.at(-1) === 'refs/heads/session/kilo-retry') {
+          return result(1);
+        }
+        if (args[0] === 'show-ref' && args.at(-1) === 'refs/remotes/origin/session/kilo-retry') {
+          return fetchedWorkingBranch ? result(0) : result(1);
+        }
+        if (args.includes('fetch') && args.includes('session/kilo-retry')) {
+          fetchedWorkingBranch = true;
+          return result(0);
+        }
+        return result(0);
+      });
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'webhook',
+          branch: 'session/kilo-retry',
+          branchMode: 'working',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+        })
+      );
+      expect(fetchedWorkingBranch).toBe(true);
+      expect(harness.gitCalls).toContainEqual([
+        'checkout',
+        '--progress',
+        '-b',
+        'session/kilo-retry',
+        '--track',
+        'origin/session/kilo-retry',
+      ]);
+      expect(lastFrame(harness.frames)?.type).toBe('session.ready');
+    });
+
     it('keeps non-review synthetic-ref clones unchanged', async () => {
       const harness = createHarness();
       const spec = routeSpec({

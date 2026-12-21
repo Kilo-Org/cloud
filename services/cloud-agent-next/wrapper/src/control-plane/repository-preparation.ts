@@ -69,6 +69,30 @@ const MANAGED_GITHUB_PREPARATION_GIT_CONFIG = [
  * the route's git source, never the password parsed back out of the
  * authenticated URL.
  */
+export function isSingleBranchCloneEligible(
+  spec: Pick<ControlPlaneRouteSpec, 'createdOnPlatform' | 'git' | 'branch' | 'branchMode'>
+): boolean {
+  if (!spec.git) return false;
+  const useBlobless = isBloblessReviewCloneEligible(
+    spec.createdOnPlatform,
+    spec.git.platform,
+    spec.git.token
+  );
+  if (!useBlobless) return false;
+  const noCheckout =
+    spec.createdOnPlatform === 'code-review' &&
+    spec.branch !== undefined &&
+    isSyntheticReviewRef(spec.branch) &&
+    spec.branchMode !== 'working';
+  return (
+    noCheckout ||
+    spec.branch === undefined ||
+    spec.branchMode === 'default' ||
+    (spec.branchMode === 'working' &&
+      (spec.createdOnPlatform === 'webhook' || spec.createdOnPlatform === 'scheduled'))
+  );
+}
+
 export function managedGitHubPreparationGitArgs(
   spec: Pick<ControlPlaneRouteSpec, 'git' | 'createdOnPlatform'>,
   command: string
@@ -269,13 +293,7 @@ export function createRepositoryPreparation(
       spec.branch !== undefined &&
       isSyntheticReviewRef(spec.branch) &&
       spec.branchMode !== 'working';
-    const useSingleBranch =
-      useBlobless &&
-      (noCheckout ||
-        spec.branch === undefined ||
-        spec.branchMode === 'default' ||
-        (spec.branchMode === 'working' &&
-          (spec.createdOnPlatform === 'webhook' || spec.createdOnPlatform === 'scheduled')));
+    const useSingleBranch = isSingleBranchCloneEligible(spec);
     const startedAt = Date.now();
     let cloneAttempts = 0;
     let filterRejected = false;

@@ -1,3 +1,4 @@
+import type * as DrizzleOrm from 'drizzle-orm';
 import type { WebMirrorImportRequest } from '@kilocode/uts-contracts';
 import type { SsoAuthorityRow } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { deliverSnapshot } from './uts-signin-settle';
@@ -9,7 +10,7 @@ const mockDeliverAccountImport = jest.fn<Promise<unknown>, [WebMirrorImportReque
 const mockPrecomputeDeletionEmailHmac = jest.fn<Promise<unknown>, [string]>();
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => {
-  const { sql } = jest.requireActual<typeof import('drizzle-orm')>('drizzle-orm');
+  const { sql } = jest.requireActual<typeof DrizzleOrm>('drizzle-orm');
   return {
     auto_deleted_at: { deleted_at: sql`now()` },
     sql,
@@ -178,11 +179,16 @@ it.each([
       sourceOrganizationId: APP_ORGANIZATION_ID,
       workosOrganizationId: liveWorkosOrganizationId,
     });
+    const rowWorkosOrganizationId =
+      liveWorkosOrganizationId === WORKOS_ORGANIZATION_ID
+        ? 'org_row_stale'
+        : WORKOS_ORGANIZATION_ID;
     mockExecute.mockResolvedValue({
-      rows: [evaluationRow('münchen.test', liveWorkosOrganizationId)],
+      rows: [evaluationRow('münchen.test', rowWorkosOrganizationId)],
     });
     await expect(deliverSnapshot(SUBJECT, snapshotFor('münchen.test'))).resolves.toEqual(
       outcome === 'ready' ? { outcome: 'ready', accountId: SUBJECT } : { outcome: 'retry' }
     );
+    expect(mockResolveSsoAuthority).toHaveBeenCalled();
   }
 );

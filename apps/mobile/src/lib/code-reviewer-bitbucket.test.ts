@@ -1,3 +1,9 @@
+import {
+  BITBUCKET_INTEGRATION_MANAGER_REQUIRED_MESSAGE,
+  ORGANIZATION_ACCESS_REQUIRED_MESSAGE,
+  ORGANIZATION_ROLE_REQUIRED_MESSAGE,
+  BITBUCKET_TOKEN_MAX_LENGTH as SHARED_BITBUCKET_TOKEN_MAX_LENGTH,
+} from '@kilocode/app-shared/integrations-errors';
 import { type TFunction } from 'i18next';
 import { describe, expect, it } from 'vitest';
 
@@ -210,6 +216,22 @@ describe('bitbucketConnectionFailure', () => {
         });
       }
     }
+  });
+
+  it('keeps the shared Bitbucket limit and role-denial sentences on the wire contract', () => {
+    // The server produces these sentences and the mobile classifier keys off
+    // them, so a drift here silently turns a role denial into a token refusal.
+    expect({
+      tokenMaxLength: SHARED_BITBUCKET_TOKEN_MAX_LENGTH,
+      organizationAccess: ORGANIZATION_ACCESS_REQUIRED_MESSAGE,
+      organizationRole: ORGANIZATION_ROLE_REQUIRED_MESSAGE,
+      integrationManager: BITBUCKET_INTEGRATION_MANAGER_REQUIRED_MESSAGE,
+    }).toEqual({
+      tokenMaxLength: 8_192,
+      organizationAccess: 'You do not have access to this organization',
+      organizationRole: 'You do not have the required organizational role to access this feature',
+      integrationManager: 'The current user cannot manage this organization integration',
+    });
   });
 
   it('reads an unprocessable token as a token problem on either surface', () => {

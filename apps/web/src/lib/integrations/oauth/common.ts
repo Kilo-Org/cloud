@@ -2,6 +2,7 @@ import 'server-only';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
+import { ORGANIZATION_ACCESS_REQUIRED_MESSAGE } from '@kilocode/app-shared/integrations-errors';
 import { TRPCError } from '@trpc/server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getUserFromAuth, type GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
@@ -79,7 +80,7 @@ export async function assertOAuthOrganizationSso(
 export function organizationAccessDenialErrorCode(error: unknown): string | null {
   if (error instanceof OrganizationSsoRequiredError) return 'sso_required';
   if (!(error instanceof TRPCError) || error.code !== 'UNAUTHORIZED') return null;
-  if (error.message === 'You do not have access to this organization') {
+  if (error.message === ORGANIZATION_ACCESS_REQUIRED_MESSAGE) {
     return 'organization_access_required';
   }
   return 'permission_required';

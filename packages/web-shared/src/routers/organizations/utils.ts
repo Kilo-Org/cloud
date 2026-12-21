@@ -9,6 +9,10 @@ import {
   ORGANIZATION_MANAGE_ROLES,
   ORGANIZATION_ROLE_PRIORITY,
 } from '@kilocode/app-shared/organizations';
+import {
+  ORGANIZATION_ACCESS_REQUIRED_MESSAGE,
+  ORGANIZATION_ROLE_REQUIRED_MESSAGE,
+} from '@kilocode/app-shared/integrations-errors';
 import { baseProcedure, requireStaffAuthority } from '@kilocode/web-shared/lib/trpc/init';
 
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
@@ -407,9 +411,7 @@ async function organizationRoleDeniedError(
   return new TRPCError({
     code: 'UNAUTHORIZED',
     message:
-      rows.length > 0
-        ? 'You do not have the required organizational role to access this feature'
-        : 'You do not have access to this organization',
+      rows.length > 0 ? ORGANIZATION_ROLE_REQUIRED_MESSAGE : ORGANIZATION_ACCESS_REQUIRED_MESSAGE,
   });
 }
 
@@ -546,7 +548,7 @@ async function resolveAccess(
     // a support grant cannot elevate over an existing membership.
     throw new TRPCError({
       code: 'UNAUTHORIZED',
-      message: 'You do not have the required organizational role to access this feature',
+      message: ORGANIZATION_ROLE_REQUIRED_MESSAGE,
     });
   }
 
@@ -712,7 +714,7 @@ export async function ensureOrganizationAccess(
   if (roles && roles.length > 0 && !roles.includes(role)) {
     throw new TRPCError({
       code: 'UNAUTHORIZED',
-      message: 'You do not have the required organizational role to access this feature',
+      message: ORGANIZATION_ROLE_REQUIRED_MESSAGE,
     });
   }
   return role;
@@ -733,7 +735,7 @@ export async function resolveOrganizationAccessWithRoles(
   if (!roles.includes(role)) {
     throw new TRPCError({
       code: 'UNAUTHORIZED',
-      message: 'You do not have the required organizational role to access this feature',
+      message: ORGANIZATION_ROLE_REQUIRED_MESSAGE,
     });
   }
   return access;
@@ -811,7 +813,7 @@ function supportRoleForCurrentSurface(
   if (!entry) {
     throw new TRPCError({
       code: 'UNAUTHORIZED',
-      message: 'You do not have the required organizational role to access this feature',
+      message: ORGANIZATION_ROLE_REQUIRED_MESSAGE,
     });
   }
   return supportStandInRole(entry);
@@ -904,7 +906,7 @@ export async function ensureOrganizationsAccess(
     if (!role || !allowedRoles.includes(role)) {
       throw new TRPCError({
         code: 'UNAUTHORIZED',
-        message: 'You do not have access to this organization',
+        message: ORGANIZATION_ACCESS_REQUIRED_MESSAGE,
       });
     }
   }

@@ -1,3 +1,5 @@
+import { ORGANIZATION_ROLE_REQUIRED_MESSAGE } from '@kilocode/app-shared/integrations-errors';
+
 import { i18n } from '@/i18n';
 
 /**
@@ -6,8 +8,7 @@ import { i18n } from '@/i18n';
  * role is narrower than `ORGANIZATION_MANAGE_ROLES` — the write gate every
  * organization profile mutation passes through.
  */
-export const ORGANIZATION_ROLE_DENIED_MESSAGE =
-  'You do not have the required organizational role to access this feature';
+export const ORGANIZATION_ROLE_DENIED_MESSAGE = ORGANIZATION_ROLE_REQUIRED_MESSAGE;
 
 /**
  * The toast text for a rejected profile write. The server's sentences are

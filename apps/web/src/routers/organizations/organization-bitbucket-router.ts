@@ -41,6 +41,7 @@ import {
   organizationBillingProcedure,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { platform_integrations } from '@kilocode/db/schema';
+import { BITBUCKET_TOKEN_MAX_LENGTH } from '@kilocode/app-shared/integrations-errors';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import {
@@ -71,7 +72,7 @@ function runBitbucketWrite<TResult>(
   );
 }
 
-const AccessTokenSchema = z.string().trim().min(1).max(8_192);
+const AccessTokenSchema = z.string().trim().min(1).max(BITBUCKET_TOKEN_MAX_LENGTH);
 const IntegrationIdSchema = z.uuid();
 
 const ConnectInputSchema = OrganizationIdInputSchema.extend({

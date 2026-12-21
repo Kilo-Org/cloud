@@ -9,6 +9,7 @@
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { REVIEW_MEMORY_CHANGE_REQUEST_ERROR_COPY } from '@kilocode/app-shared/code-review';
 import {
+  ORGANIZATION_ACCESS_REQUIRED_MESSAGE,
   SLACK_DISCONNECT_NEEDS_SUPPORT_MESSAGE,
   SLACK_DISCONNECT_UNCONFIRMED_MESSAGE,
 } from '@kilocode/app-shared/integrations-errors';
@@ -17,9 +18,6 @@ import { ORGANIZATION_INVITE_SEAT_LIMIT_REACHED } from '@kilocode/app-shared/org
 import { i18n } from '@/i18n';
 import { type TrialRefusalBillingStep, trialRefusalCopyKey } from '@/lib/trial-refusal-copy';
 import { readTrpcErrorField } from '@/lib/trpc-error';
-
-/** The server's denial message for an organization the caller cannot use. */
-const ORGANIZATION_ACCESS_MESSAGE = 'You do not have access to this organization';
 
 /** The worker's unavailable-model rejection, mapped to the model picker copy. */
 const MODEL_UNAVAILABLE_MESSAGE = 'Selected model is not available for this cloud agent session';
@@ -88,7 +86,7 @@ function copyKeyFor(
   billingStep: TrialRefusalBillingStep
 ): string | undefined {
   switch (message) {
-    case ORGANIZATION_ACCESS_MESSAGE: {
+    case ORGANIZATION_ACCESS_REQUIRED_MESSAGE: {
       return 'agentChat.newSession.checkOrganizationAccess';
     }
     case MODEL_UNAVAILABLE_MESSAGE: {

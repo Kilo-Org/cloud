@@ -5,6 +5,7 @@ import {
   BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID,
   BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY,
 } from '@kilocode/web-shared/lib/config.server';
+import { BITBUCKET_INTEGRATION_MANAGER_REQUIRED_MESSAGE } from '@kilocode/app-shared/integrations-errors';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { resolveWebKmsEncrypter, type WebKmsEncrypter } from '@/lib/gcp/kms-envelope';
 import { INTEGRATION_STATUS } from '@/lib/integrations/core/constants';
@@ -68,7 +69,7 @@ export type BitbucketWorkspaceAccessTokenCredentialErrorCode =
   | 'encryption_failed';
 
 const ERROR_MESSAGES: Record<BitbucketWorkspaceAccessTokenCredentialErrorCode, string> = {
-  unauthorized: 'The current user cannot manage this organization integration',
+  unauthorized: BITBUCKET_INTEGRATION_MANAGER_REQUIRED_MESSAGE,
   invalid_organization_id: 'The organization ID is invalid',
   organization_not_found: 'The organization was not found',
   not_connected: 'The Bitbucket organization integration was not found',

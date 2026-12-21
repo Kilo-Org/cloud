@@ -20,3 +20,17 @@ export const SLACK_DISCONNECT_UNCONFIRMED_MESSAGE =
  */
 export const SLACK_DISCONNECT_NEEDS_SUPPORT_MESSAGE =
   'Kilo could not read the Slack access saved for this connection. Contact support to finish disconnecting it.';
+
+/** Longest Bitbucket workspace access token accepted by the server and mobile. */
+export const BITBUCKET_TOKEN_MAX_LENGTH = 8_192;
+
+/** Wire refusal when the caller has no effective membership in the organization. */
+export const ORGANIZATION_ACCESS_REQUIRED_MESSAGE = 'You do not have access to this organization';
+
+/** Wire refusal when the caller's organization role is narrower than required. */
+export const ORGANIZATION_ROLE_REQUIRED_MESSAGE =
+  'You do not have the required organizational role to access this feature';
+
+/** Wire refusal when the caller cannot manage the organization's Bitbucket credential. */
+export const BITBUCKET_INTEGRATION_MANAGER_REQUIRED_MESSAGE =
+  'The current user cannot manage this organization integration';

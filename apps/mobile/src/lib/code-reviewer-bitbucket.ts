@@ -3,6 +3,12 @@
 // connect and refresh actions render. Pure so every branch is unit-tested
 // without mounting a screen.
 
+import {
+  BITBUCKET_INTEGRATION_MANAGER_REQUIRED_MESSAGE,
+  BITBUCKET_TOKEN_MAX_LENGTH,
+  ORGANIZATION_ACCESS_REQUIRED_MESSAGE,
+  ORGANIZATION_ROLE_REQUIRED_MESSAGE,
+} from '@kilocode/app-shared/integrations-errors';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { type TFunction } from 'i18next';
 import { z } from 'zod';
@@ -16,7 +22,7 @@ export type BitbucketReadiness =
   RouterOutputs['organizations']['reviewAgent']['getBitbucketReadiness'];
 
 /** The longest token the server's `AccessTokenSchema` accepts. */
-export const BITBUCKET_TOKEN_MAX_LENGTH = 8_192;
+export { BITBUCKET_TOKEN_MAX_LENGTH };
 
 /**
  * What the token field holds. `empty` is the form's first state and disables
@@ -153,9 +159,9 @@ const TOKEN_REFUSED_COPY_KEY = {
  * between the gate and the write.
  */
 const ROLE_REFUSAL_MESSAGES = {
-  'You do not have the required organizational role to access this feature': true,
-  'You do not have access to this organization': true,
-  'The current user cannot manage this organization integration': true,
+  [ORGANIZATION_ROLE_REQUIRED_MESSAGE]: true,
+  [ORGANIZATION_ACCESS_REQUIRED_MESSAGE]: true,
+  [BITBUCKET_INTEGRATION_MANAGER_REQUIRED_MESSAGE]: true,
 } satisfies Record<string, true>;
 
 /** Whether the sentence is one of the denials above. */

@@ -10,7 +10,12 @@ import {
   KiloPassOrgProcessingCondition,
   KiloPassOrgPurchaseChannel,
 } from '@kilocode/db/schema-types';
-import type { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import type {
+  KiloPassCadence,
+  KiloPassCadenceValue,
+  KiloPassTier,
+  KiloPassTierValue,
+} from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import {
@@ -113,7 +118,7 @@ export {
 
 function intervalToCadence(
   interval: Stripe.Price.Recurring.Interval | undefined
-): 'monthly' | 'yearly' {
+): KiloPassCadenceValue {
   if (interval === 'year') return 'yearly';
   return 'monthly';
 }
@@ -1010,7 +1015,7 @@ async function releaseCheckoutSchedule(input: {
 export async function createOrganizationKiloPassCheckout(input: {
   organizationId: string;
   actorUserId: string;
-  tier: 'tier_19' | 'tier_49' | 'tier_199';
+  tier: KiloPassTierValue;
   allocations: { childOrganizationId: string; passCount: number }[];
   serviceFee?: Omit<OrganizationKiloPassServiceFeeAttachment, 'invoice' | 'subscription'>;
   /** Bouncer context; omitted by callers that do not report a `charge.attempted`. */

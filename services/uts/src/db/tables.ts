@@ -34,6 +34,7 @@ import {
   xid8,
 } from './column-types';
 import type { FeedEntry } from '../revocation/entries';
+import * as clientLimits from '../third-party/limits';
 
 export const uts = pgSchema('uts');
 export const accountStatus = uts.enum('account_status', ['active', 'blocked']);
@@ -675,25 +676,28 @@ export const thirdPartyClients = uts.table(
       .where(sql`(status = 'active'::uts.client_status)`),
     check(
       'third_party_clients_client_id_check',
-      sql`((client_id)::text ~ '^https://[^/?#]+/[^?#]+$'::text)`
+      sql`((client_id)::text ~ ${sql.raw(`'${clientLimits.THIRD_PARTY_CLIENT_ID_PATTERN_SOURCE}'`)}::text)`
     ),
     check(
       'third_party_clients_client_name_check',
-      sql`((length(client_name) >= 1) AND (length(client_name) <= 200))`
+      sql`((length(client_name) >= 1) AND (length(client_name) <= ${sql.raw(String(clientLimits.THIRD_PARTY_CLIENT_NAME_MAX_LENGTH))}))`
     ),
     check(
       'third_party_clients_redirect_uris_check',
-      sql`((cardinality(redirect_uris) <= 32) AND (array_position(redirect_uris, NULL::text) IS NULL) AND ((cardinality(redirect_uris) >= 1) OR ((document @> '{"grant_types": ["urn:ietf:params:oauth:grant-type:device_code"]}'::jsonb) AND (NOT (document @> '{"grant_types": ["authorization_code"]}'::jsonb)))))`
+      sql`((cardinality(redirect_uris) <= ${sql.raw(String(clientLimits.THIRD_PARTY_REDIRECT_URIS_MAX_COUNT))}) AND (array_position(redirect_uris, NULL::text) IS NULL) AND ((cardinality(redirect_uris) >= 1) OR ((document @> '{"grant_types": ["urn:ietf:params:oauth:grant-type:device_code"]}'::jsonb) AND (NOT (document @> '{"grant_types": ["authorization_code"]}'::jsonb)))))`
     ),
     check(
       'third_party_clients_document_check',
-      sql`((jsonb_typeof(document) = 'object'::text) AND (octet_length((document)::text) <= 16384))`
+      sql`((jsonb_typeof(document) = 'object'::text) AND (octet_length((document)::text) <= ${sql.raw(String(clientLimits.THIRD_PARTY_CLIENT_DOCUMENT_MAX_BYTES))}))`
     ),
-    check('third_party_clients_etag_check', sql`(length(etag) <= 256)`),
+    check(
+      'third_party_clients_etag_check',
+      sql`(length(etag) <= ${sql.raw(String(clientLimits.ETAG_MAX))})`
+    ),
     check('third_party_clients_cache_window', sql`(cache_expires_at >= fetched_at)`),
     check(
       'third_party_clients_cache_seconds_check',
-      sql`((cache_seconds >= 300) AND (cache_seconds <= 86400))`
+      sql`((cache_seconds >= ${sql.raw(String(clientLimits.CACHE_MIN))}) AND (cache_seconds <= ${sql.raw(String(clientLimits.CACHE_MAX))}))`
     ),
   ]
 );

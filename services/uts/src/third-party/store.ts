@@ -44,6 +44,7 @@ import {
   selectedOrgSsoFromBrowser,
 } from '../subjects/selected-sso';
 import { checkOrgConsentSso, grantConsent, withdrawConsent } from './consent-store';
+import { CACHE_MIN, CACHE_MAX } from './limits';
 import type { ClientMetadata } from './metadata';
 
 /** A cached third-party client that may authorize. */
@@ -356,7 +357,7 @@ function consentAuthority(
 }
 
 function cacheWindow(cacheSeconds: number) {
-  if (!Number.isInteger(cacheSeconds) || cacheSeconds < 300 || cacheSeconds > 86400) {
+  if (!Number.isInteger(cacheSeconds) || cacheSeconds < CACHE_MIN || cacheSeconds > CACHE_MAX) {
     throw new IdentityStoreError('permanent', {
       sqlState: '22023',
       constraint: undefined,

@@ -10,10 +10,10 @@ import {
   type MetadataFetchOutcome,
   type MetadataFetcher,
   CLIENT_ID_MISMATCH_REASON,
-  CLIENT_METADATA_NOT_CACHEABLE_REASON,
+  PUBLIC_CLIENT_REFUSAL_DESCRIPTIONS,
+  THIRD_PARTY_CLIENT_ID_MAX_LENGTH,
   clientIdUrlProblem,
   fetchClientMetadata,
-  THIRD_PARTY_CLIENT_ID_MAX_LENGTH,
 } from './metadata';
 import type { CachedClient, ThirdPartyAccess, ThirdPartyClientRecord } from './store';
 
@@ -51,39 +51,6 @@ export type ThirdPartyClients = (
   clientId: string,
   address: string | null
 ) => Promise<ClientResolution>;
-
-const PUBLIC_CLIENT_REFUSAL_DESCRIPTIONS = new Map<string, string>([
-  ['client id too long', `client_id URL exceeds ${THIRD_PARTY_CLIENT_ID_MAX_LENGTH} characters`],
-  ['client id not a URL', 'client_id must be a valid HTTPS URL'],
-  ['client id not HTTPS', 'client_id must use the https scheme'],
-  ['client id not in canonical form', 'client_id URL must be in canonical form'],
-  ['client id carries credentials', 'client_id URL must not include user info'],
-  ['client id names a port', 'client_id URL must not specify a port'],
-  ['client id has a query or fragment', 'client_id URL must not include a query or fragment'],
-  ['client id has no path', 'client_id URL must include a non-root path'],
-  ['client id names an IP address', 'client_id host must be a domain name, not an IP address'],
-  [
-    'client id does not name a domain',
-    'client_id host must be a public domain name with at least two labels',
-  ],
-  ['client id names a private host', 'client_id host must be publicly reachable'],
-  ['client id names a Kilo host', 'client_id host must not use a Kilo domain'],
-  ['redirected', 'client_id metadata document redirected; redirects are not followed'],
-  ['not JSON', 'client_id metadata document must have an application/json Content-Type'],
-  ['body too large', 'client_id metadata document exceeds 8 KiB'],
-  ['body is not UTF-8', 'client_id metadata document must be valid UTF-8'],
-  ['body is not JSON', 'client_id metadata document is not valid JSON'],
-  ['document does not validate', 'client_id metadata document failed schema validation'],
-  [
-    CLIENT_ID_MISMATCH_REASON,
-    'client_id metadata document client_id does not match the document URL',
-  ],
-  ['unexpected 304', 'client_id metadata document returned 304 without a cached copy'],
-  [
-    CLIENT_METADATA_NOT_CACHEABLE_REASON,
-    'client_id metadata document may not be stored by a shared cache',
-  ],
-]);
 
 const REFUSED_CLIENT_HTTP_STATUS = /^status ([124]\d\d)$/;
 

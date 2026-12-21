@@ -109,21 +109,10 @@ export function scrubBrowserSentryEvent(event: ErrorEvent): ErrorEvent | null {
       event.request.url = stripUrlQueryAndFragment(event.request.url);
     }
   }
-  const scrubbed = scrubSentryEvent(event);
-  for (const value of scrubbed.exception?.values ?? []) {
-    if (value.value) value.value = value.value.replace(EMAIL_PATTERN, '[Filtered]');
-  }
-  if (typeof scrubbed.message === 'string') {
-    scrubbed.message = scrubbed.message.replace(EMAIL_PATTERN, '[Filtered]');
-  }
-  if (scrubbed.breadcrumbs) {
-    scrubbed.breadcrumbs = redactEmailsDeep(scrubbed.breadcrumbs) as ErrorEvent['breadcrumbs'];
-  }
-  if (scrubbed.extra) scrubbed.extra = redactEmailsDeep(scrubbed.extra) as ErrorEvent['extra'];
-  if (scrubbed.contexts) {
-    scrubbed.contexts = redactEmailsDeep(scrubbed.contexts) as ErrorEvent['contexts'];
-  }
-  if (scrubbed.tags) scrubbed.tags = redactEmailsDeep(scrubbed.tags) as ErrorEvent['tags'];
+  // Redact the whole event so every field (logentry, transaction, fingerprint,
+  // request headers and URL path included) is covered. redactEmailsDeep returns a
+  // structural copy of the same plain JSON event, so the ErrorEvent shape holds.
+  const scrubbed = redactEmailsDeep(scrubSentryEvent(event)) as ErrorEvent;
   if (scrubbed.request?.url) {
     scrubbed.request.url = stripUrlQueryAndFragment(scrubbed.request.url);
     delete scrubbed.request.query_string;

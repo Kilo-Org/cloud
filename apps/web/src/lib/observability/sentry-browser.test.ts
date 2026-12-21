@@ -71,6 +71,32 @@ describe('scrubBrowserSentryEvent', () => {
     expect(serialized).toContain('[Filtered]');
   });
 
+  it('redacts emails in logentry, transaction, fingerprint, headers and URL path', () => {
+    const event = baseEvent({
+      logentry: { message: 'saving for log@example.com', params: ['param@example.com'] },
+      transaction: '/users/txn@example.com/settings',
+      fingerprint: ['fp@example.com'],
+    });
+    if (event.request) {
+      event.request.url = 'https://app.example.com/invite/url@example.com?x=1';
+      event.request.headers = { ...event.request.headers, 'x-forwarded-user': 'hdr@example.com' };
+    }
+    const result = scrubBrowserSentryEvent(event);
+    expect(result).not.toBeNull();
+    const serialized = JSON.stringify(result);
+    for (const email of [
+      'log@example.com',
+      'param@example.com',
+      'txn@example.com',
+      'fp@example.com',
+      'url@example.com',
+      'hdr@example.com',
+    ]) {
+      expect(serialized).not.toContain(email);
+    }
+    expect(result?.request?.url).toBe('https://app.example.com/invite/[Filtered]');
+  });
+
   it('redacts every path through shared references and cycles', () => {
     const shared = { owner: 'shared@example.com' };
     const cyclic: Record<string, unknown> = { owner: 'cycle@example.com' };

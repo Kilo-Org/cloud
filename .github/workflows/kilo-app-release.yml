@@ -1200,6 +1200,7 @@ jobs:
   # Best-effort observability, never a release gate: this job only reads the
   # Axiom token (ci-kilo-app-release) and annotates; it installs nothing.
   annotate-release:
+    continue-on-error: true
     needs: [check-changes, build-and-submit]
     # Explicit success gate like publish-kwf-e2e-apk: implicit success() would
     # skip this job on every run, because a successful release always skips

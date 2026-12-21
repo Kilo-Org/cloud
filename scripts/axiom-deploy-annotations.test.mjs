@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
@@ -55,6 +55,11 @@ describe('Axiom deploy annotation wiring', () => {
       );
       assert.equal(job.permissions['id-token'], 'write');
       assert.equal(job.permissions.contents, 'read');
+      assert.equal(
+        job['continue-on-error'],
+        true,
+        `${target.job} must never fail the release at job level`
+      );
 
       const read = job.steps.find(step => step.uses === './.github/actions/sts-bundle');
       assert.ok(read, `${target.job} must read the Axiom token from STS`);
@@ -102,6 +107,14 @@ describe('Axiom deploy annotation wiring', () => {
 
 function runAnnotate(env) {
   const dir = mkdtempSync(join(tmpdir(), 'axiom-annotate-'));
+  try {
+    return runAnnotateIn(dir, env);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function runAnnotateIn(dir, env) {
   const bin = join(dir, 'bin');
   const capture = join(dir, 'capture');
   spawnSync('mkdir', ['-p', bin, capture]);
@@ -190,5 +203,41 @@ describe('axiom-deploy-annotation script', () => {
     const { result, count } = runAnnotate({ ...BASE_ENV, INPUT_DATASETS: 'bad dataset!' });
     assert.equal(result.status, 0);
     assert.equal(count, '');
+  });
+
+  test('a dataset name with an internal space is rejected, not collapsed', () => {
+    const { result, count } = runAnnotate({ ...BASE_ENV, INPUT_DATASETS: 'foo bar' });
+    assert.equal(result.status, 0);
+    assert.equal(count, '');
+    assert.match(result.stdout, /a dataset name is invalid/);
+  });
+
+  test('whitespace around commas is trimmed and the datasets post', () => {
+    const { result, args, count } = runAnnotate({
+      ...BASE_ENV,
+      INPUT_DATASETS: ' vercel , kilocode-app ',
+    });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.equal(count, '1');
+    const payload = JSON.parse(args.split('\n').find(line => line.startsWith('{')));
+    assert.deepEqual(payload.datasets, ['vercel', 'kilocode-app']);
+  });
+
+  test('a token that could rewrite the curl config skips without calling Axiom', () => {
+    for (const token of ['tok"en', 'tok\\en', 'tok en', 'tok\nen', 'tok\ren', 'tok\ten']) {
+      const { result, count } = runAnnotate({ ...BASE_ENV, INPUT_TOKEN: token });
+      assert.equal(result.status, 0, JSON.stringify(token));
+      assert.equal(count, '', JSON.stringify(token));
+      assert.match(result.stdout, /token or org id is invalid/, JSON.stringify(token));
+    }
+  });
+
+  test('an org id that could rewrite the curl config skips without calling Axiom', () => {
+    for (const orgId of ['org"id', 'org\nid', 'org id', 'org\\id']) {
+      const { result, count } = runAnnotate({ ...BASE_ENV, AXIOM_ORG_ID: orgId });
+      assert.equal(result.status, 0, JSON.stringify(orgId));
+      assert.equal(count, '', JSON.stringify(orgId));
+      assert.match(result.stdout, /token or org id is invalid/, JSON.stringify(orgId));
+    }
   });
 });

@@ -506,6 +506,7 @@ jobs:
   # Best-effort observability, never a release gate: this job only reads the
   # Axiom token (ci-cloud-extension-release) and annotates; it installs nothing.
   annotate-release:
+    continue-on-error: true
     needs: [build-artifacts, release]
     # Explicit success gate, not implicit success(): a skipped transitive
     # ancestor must never silently skip the annotation.

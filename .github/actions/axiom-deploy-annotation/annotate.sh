@@ -19,6 +19,12 @@ if [ -z "$token" ]; then
   echo "::warning::Skipping deployment annotation because AXIOM_ANNOTATION_TOKEN is unavailable"
   exit 0
 fi
+# Both values land inside quoted curl --config lines below: a quote, backslash,
+# whitespace or control character would rewrite that config, so refuse them.
+if [[ "$token" =~ [[:cntrl:][:space:]\"\\] || "$org_id" =~ [[:cntrl:][:space:]\"\\] ]]; then
+  echo "::warning::Skipping deployment annotation because the Axiom token or org id is invalid"
+  exit 0
+fi
 if [[ ! "$service" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
   echo "::warning::Skipping deployment annotation because the service name is invalid"
   exit 0
@@ -28,12 +34,14 @@ if [[ ! "$sha" =~ ^[0-9a-f]{7,64}$ ]]; then
   exit 0
 fi
 
-# Datasets arrive comma-separated; each name must be a plain dataset slug.
+# Datasets arrive comma-separated; trim only the whitespace around each comma
+# so an internal space stays visible to validation instead of being collapsed.
 datasets_json='[]'
 IFS=',' read -r -a dataset_names <<<"$datasets_csv"
 for dataset in "${dataset_names[@]}"; do
-  dataset=${dataset//[[:space:]]/}
-  if [[ ! "$dataset" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
+  dataset=${dataset#"${dataset%%[![:space:]]*}"}
+  dataset=${dataset%"${dataset##*[![:space:]]}"}
+  if [[ ! "$dataset" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$ ]]; then
     echo "::warning::Skipping deployment annotation because a dataset name is invalid"
     exit 0
   fi

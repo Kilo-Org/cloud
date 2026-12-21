@@ -5001,7 +5001,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "Τα τιμολόγια για τις δικές σας αγορές εμφανίζονται εδώ μόλις χρεωθείτε. Οι αποδείξεις από το App Store και το Google Play βρίσκονται στο Ιστορικό μονάδων.",
-    "personalPeriod": "Τελευταίοι 12 μήνες"
+    "personalPeriod": "Τελευταίοι 12 μήνες",
+    "billingEmail": "Email χρέωσης",
+    "billingEmailSubtitle": "Ενημερώστε τη διεύθυνση email για τις ειδοποιήσεις χρέωσης"
   },
   "cloudAgent": {
     "compute": {

@@ -26,4 +26,10 @@ describe('appShellHandoffUrl', () => {
     const url = new URL(await appShellHandoffUrl({ page: 'github-app' }));
     expect(Object.fromEntries(url.searchParams)).toEqual({ page: 'github-app' });
   });
+
+  it('opens the isolated billing email shell page with no query params', async () => {
+    const url = new URL(await appShellHandoffUrl({ page: 'billing-email' }));
+    expect(url.origin + url.pathname).toBe('https://app.example.com/app-shell/handoff/start');
+    expect(Object.fromEntries(url.searchParams)).toEqual({ page: 'billing-email' });
+  });
 });

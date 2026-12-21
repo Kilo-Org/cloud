@@ -5001,7 +5001,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "Takardun kuɗi na sayayyarka suna bayyana a nan da zarar an caje ka. Rasiti daga App Store da Google Play suna cikin Tarihin kiredit.",
-    "personalPeriod": "Watanni 12 da suka gabata"
+    "personalPeriod": "Watanni 12 da suka gabata",
+    "billingEmail": "Imel ɗin lissafin kuɗi",
+    "billingEmailSubtitle": "Sabunta adireshin imel don sanarwar lissafin kuɗi"
   },
   "cloudAgent": {
     "compute": {

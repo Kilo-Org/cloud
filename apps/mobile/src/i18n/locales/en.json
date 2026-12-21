@@ -5019,6 +5019,8 @@
     "connectFailed": "Could not open the connection page"
   },
   "invoices": {
+    "billingEmail": "Billing email",
+    "billingEmailSubtitle": "Update the email address for billing notifications",
     "personalPeriod": "Last 12 months",
     "personalEmptyDescription": "Invoices for your own purchases appear here once you are billed. App Store and Google Play receipts are in Credit history."
   },

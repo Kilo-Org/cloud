@@ -5001,7 +5001,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "Miseho eto ny faktioran'ny fividiananao manokana rehefa voaloa ianao. Ny rosia avy amin'ny App Store sy Google Play dia ao amin'ny Tantaran'ny kredita.",
-    "personalPeriod": "12 volana lasa izay"
+    "personalPeriod": "12 volana lasa izay",
+    "billingEmail": "Mailaka faktiora",
+    "billingEmailSubtitle": "Havaozina ny adiresy mailaka ho an'ny fampandrenesana faktiora"
   },
   "cloudAgent": {
     "compute": {

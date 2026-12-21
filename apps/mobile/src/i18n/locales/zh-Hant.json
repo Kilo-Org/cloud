@@ -4914,7 +4914,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "你個人購買的發票會在計費後顯示在這裡。App Store 收據與 Google Play 收據都在點數紀錄中。",
-    "personalPeriod": "最近 12 個月"
+    "personalPeriod": "最近 12 個月",
+    "billingEmail": "帳單電子郵件",
+    "billingEmailSubtitle": "更新接收帳單通知的電子郵件地址"
   },
   "cloudAgent": {
     "compute": {

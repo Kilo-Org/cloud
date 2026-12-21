@@ -5283,7 +5283,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "Il-fatturi għax-xiri tiegħek stess jidhru hawn ladarba tiġi ddebitat. L-irċevuti mill-App Store u minn Google Play jinsabu f'Storja tal-krediti.",
-    "personalPeriod": "L-aħħar 12 xahar"
+    "personalPeriod": "L-aħħar 12 xahar",
+    "billingEmail": "Email tal-fatturazzjoni",
+    "billingEmailSubtitle": "Aġġorna l-indirizz tal-email għan-notifiki tal-fatturazzjoni"
   },
   "cloudAgent": {
     "compute": {

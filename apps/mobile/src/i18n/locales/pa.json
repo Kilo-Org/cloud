@@ -5001,7 +5001,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "ਤੁਹਾਡੇ ਤੋਂ ਬਿੱਲ ਲਏ ਜਾਣ ਤੋਂ ਬਾਅਦ ਤੁਹਾਡੀਆਂ ਆਪਣੀਆਂ ਖਰੀਦਾਂ ਦੇ ਇਨਵੌਇਸ ਇੱਥੇ ਦਿਖਾਈ ਦਿੰਦੇ ਹਨ। App Store ਅਤੇ Google Play ਤੋਂ ਰਸੀਦਾਂ ਕ੍ਰੈਡਿਟ ਇਤਿਹਾਸ ਵਿੱਚ ਹਨ।",
-    "personalPeriod": "ਪਿਛਲੇ 12 ਮਹੀਨੇ"
+    "personalPeriod": "ਪਿਛਲੇ 12 ਮਹੀਨੇ",
+    "billingEmail": "ਬਿਲਿੰਗ ਈਮੇਲ",
+    "billingEmailSubtitle": "ਬਿਲਿੰਗ ਸੂਚਨਾਵਾਂ ਲਈ ਈਮੇਲ ਪਤਾ ਅੱਪਡੇਟ ਕਰੋ"
   },
   "cloudAgent": {
     "compute": {

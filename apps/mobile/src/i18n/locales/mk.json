@@ -5001,7 +5001,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "Фактурите за вашите лични купувања се појавуваат тука откако ќе ви биде наплатено. Сметките од App Store и Google Play се наоѓаат во Историја на кредити.",
-    "personalPeriod": "Последните 12 месеци"
+    "personalPeriod": "Последните 12 месеци",
+    "billingEmail": "Е-пошта за наплата",
+    "billingEmailSubtitle": "Ажурирајте ја адресата на е-пошта за известувања за наплата"
   },
   "cloudAgent": {
     "compute": {

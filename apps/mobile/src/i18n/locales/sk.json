@@ -5189,7 +5189,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "Faktúry za vaše vlastné nákupy sa tu zobrazia po vyúčtovaní. Doklady v obchode App Store a Google Play nájdete na obrazovke História kreditov.",
-    "personalPeriod": "Posledných 12 mesiacov"
+    "personalPeriod": "Posledných 12 mesiacov",
+    "billingEmail": "Fakturačný e-mail",
+    "billingEmailSubtitle": "Aktualizujte e-mailovú adresu pre fakturačné upozornenia"
   },
   "cloudAgent": {
     "compute": {

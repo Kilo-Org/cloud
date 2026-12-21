@@ -285,6 +285,17 @@ export function redirectSystemPath({
     if (personalInvoicesFixture) {
       return `/(app)/(tabs)/(3_profile)/personal-invoices-fixture?state=${personalInvoicesFixture[1]}`;
     }
+    // Dev-only personal invoices billing email fixture against fixed Stripe
+    // answers (`dev/personal-invoices-billing-email-fixture/<state>`): the
+    // signed-out design-gate route includes `listed`, `empty`, `loading` and
+    // `error`.
+    const personalInvoicesBillingEmailFixture =
+      /(?:^|\/)dev\/personal-invoices-billing-email-fixture\/(listed|empty|loading|error)\/?$/.exec(
+        path
+      );
+    if (personalInvoicesBillingEmailFixture) {
+      return `/(auth)/personal-invoices-billing-email-fixture?state=${personalInvoicesBillingEmailFixture[1]}`;
+    }
     // Dev-only invite sheet: it navigates itself, so this returns falsy.
     if (handleOrganizationInviteMemberFixturePath(path)) {
       return null;

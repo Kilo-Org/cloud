@@ -3,7 +3,7 @@
 // a membership's name into the title. The scope reads are mocked, the same way
 // the organization suite drives its states.
 
-import { createElement, type ReactElement } from 'react';
+import { createElement, type ElementType, type ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act, type ReactTestInstance } from '@/test/renderer';
@@ -43,10 +43,13 @@ const screenHeaders = vi.hoisted(() => ({
 
 const navigation = vi.hoisted(() => ({ push: vi.fn() }));
 
+const appShellHandoff = vi.hoisted(() => ({ open: vi.fn() }));
+
 const emptyStates = vi.hoisted(() => ({
   rendered: [] as {
     title?: string;
     placement?: string;
+    inset?: string;
     action?: unknown;
   }[],
 }));
@@ -62,6 +65,10 @@ vi.mock('@/lib/hooks/use-personal-credits', () => ({
 
 vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({
   useRouteForegroundRefresh: vi.fn(),
+}));
+
+vi.mock('@/lib/app-shell-handoff', () => ({
+  openAppShellHandoff: appShellHandoff.open,
 }));
 
 vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
@@ -96,7 +103,7 @@ vi.mock('@/lib/utils', () => ({
 }));
 
 vi.mock('@/components/empty-state', () => ({
-  EmptyState: (props: { title: string; placement?: string; action?: unknown }) => {
+  EmptyState: (props: { title: string; placement?: string; inset?: string; action?: unknown }) => {
     emptyStates.rendered.push(props);
     return createElement('EmptyState', props, `EMPTY_STATE:${props.title}`);
   },
@@ -124,11 +131,21 @@ vi.mock('@/components/ui/button', () => ({
   Button: (props: { children?: unknown }) => props.children ?? null,
 }));
 
+vi.mock('@/components/ui/configure-row', () => ({ ConfigureRow: 'ConfigureRow' }));
+
+vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
+
+vi.mock('@/components/ui/row-skeleton', () => ({ RowSkeleton: 'RowSkeleton' }));
+
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 
-vi.mock('@/components/ui/icons', () => ({ Download: 'Download', FileText: 'FileText' }));
+vi.mock('@/components/ui/icons', () => ({
+  Download: 'Download',
+  FileText: 'FileText',
+  Mail: 'Mail',
+}));
 
 vi.mock('react-native-reanimated', () => ({
   default: { View: 'AnimatedView' },
@@ -151,12 +168,18 @@ vi.mock('@/lib/a11y/motion', () => ({
 vi.mock('react-native', () => ({
   ActivityIndicator: 'ActivityIndicator',
   Pressable: 'Pressable',
+  ScrollView: 'ScrollView',
   View: 'View',
 }));
 
 vi.mock('@shopify/flash-list', () => ({
-  FlashList: (props: { ListFooterComponent?: ReactElement }) =>
-    createElement('FlashList', props, props.ListFooterComponent ?? null),
+  FlashList: (props: { ListHeaderComponent?: ReactNode; ListFooterComponent?: ReactNode }) =>
+    createElement(
+      'FlashList',
+      props,
+      props.ListHeaderComponent ?? null,
+      props.ListFooterComponent ?? null
+    ),
 }));
 
 vi.mock('@/components/tab-screen', () => ({
@@ -174,6 +197,12 @@ const INVOICE = {
 };
 
 beforeEach(() => {
+  pageQuery.isPending = false;
+  pageQuery.isError = false;
+  pageQuery.isFetching = false;
+  pageQuery.isFetchNextPageError = false;
+  pageQuery.isFetchingNextPage = false;
+  pageQuery.error = null;
   pageQuery.data = null;
   pageHook.entries = [];
   pageHook.hasMore = false;
@@ -182,6 +211,60 @@ beforeEach(() => {
   screenHeaders.rendered = [];
   emptyStates.rendered = [];
   navigation.push.mockClear();
+  appShellHandoff.open.mockClear();
+});
+
+function findBillingEmailRow(renderer: { root: ReactTestInstance }) {
+  const rows = renderer.root.findAllByType('ConfigureRow' as ElementType);
+  const row = rows.find(instance => instance.props.title === i18n.t('invoices.billingEmail'));
+  if (!row) {
+    throw new Error('Billing email ConfigureRow not found');
+  }
+  return row;
+}
+
+describe('PersonalInvoicesScreen billing email row', () => {
+  it('shows the billing email row above the loaded invoice list and hands off to the shell page', async () => {
+    pageQuery.data = { pages: [{ entries: [INVOICE], nextCursor: null, hasMore: false }] };
+    pageHook.entries = [INVOICE];
+
+    const { renderer } = await renderWithProviders(createElement(PersonalInvoicesScreen));
+
+    const row = findBillingEmailRow(renderer);
+    expect(row.props.subtitle).toBe(i18n.t('invoices.billingEmailSubtitle'));
+    expect(row.props.icon).toBe('Mail');
+    expect(renderer.root.findAllByType('RowGroup' as ElementType)).toHaveLength(1);
+
+    await act(() => {
+      (row.props.onPress as () => void)();
+    });
+    expect(appShellHandoff.open).toHaveBeenCalledWith({ page: 'billing-email' });
+    expect(navigation.push).not.toHaveBeenCalled();
+  });
+
+  it('keeps the billing email row above the top-placed empty state inside a pull scroller', async () => {
+    pageQuery.data = { pages: [] };
+    pageHook.entries = [];
+
+    const { renderer } = await renderWithProviders(createElement(PersonalInvoicesScreen));
+
+    expect(findBillingEmailRow(renderer)).toBeDefined();
+    expect(emptyStates.rendered).toHaveLength(1);
+    expect(emptyStates.rendered[0]?.placement).toBe('top');
+    expect(emptyStates.rendered[0]?.inset).toBe('gutter');
+    expect(renderer.root.findAllByType('ScrollView' as ElementType)).toHaveLength(1);
+  });
+
+  it('keeps the billing email row visible while the invoice read is loading', async () => {
+    pageQuery.isPending = true;
+    pageQuery.data = undefined;
+
+    const { renderer } = await renderWithProviders(createElement(PersonalInvoicesScreen));
+
+    expect(findBillingEmailRow(renderer)).toBeDefined();
+    expect(renderer.root.findAllByType('RowSkeleton' as ElementType)).toHaveLength(3);
+    expect(emptyStates.rendered).toHaveLength(0);
+  });
 });
 
 describe('PersonalInvoicesScreen header', () => {
@@ -207,8 +290,8 @@ describe('PersonalInvoicesScreen header', () => {
   });
 
   it("routes the empty state's action to the credit history screen", async () => {
-    // No pages: the read settled with zero invoices, so the empty state with
-    // its action renders in the centered branch.
+    // No pages: the read settled with zero invoices, so the top-placed empty
+    // state with its action renders under the header row.
     pageQuery.data = { pages: [] };
     pageHook.entries = [];
 

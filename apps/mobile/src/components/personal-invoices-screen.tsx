@@ -1,10 +1,15 @@
 import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
+import { View } from 'react-native';
 
 import { InvoiceListScreen } from '@/components/invoice-list-screen';
 import { Button } from '@/components/ui/button';
+import { ConfigureRow } from '@/components/ui/configure-row';
+import { Mail } from '@/components/ui/icons';
+import { RowGroup } from '@/components/ui/row-group';
 import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
+import { openAppShellHandoff } from '@/lib/app-shell-handoff';
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import { usePersonalInvoicesPage } from '@/lib/hooks/use-personal-credits';
 import { CREDIT_HISTORY_HREF, PROFILE_TAB_HREF } from '@/lib/profile-navigation';
@@ -12,7 +17,9 @@ import { CREDIT_HISTORY_HREF, PROFILE_TAB_HREF } from '@/lib/profile-navigation'
 /**
  * The person's own Stripe invoices. It reads the same page the web `/invoices`
  * page lists, through `user.invoicesPage`, and renders the shared invoice rows
- * the organization scope uses — including the PDF share sheet.
+ * the organization scope uses — including the PDF share sheet. The billing
+ * email row hands off to the isolated app-shell page, which updates Stripe
+ * without exposing any purchase surface.
  */
 export function PersonalInvoicesScreen() {
   const { t } = useTranslation();
@@ -33,6 +40,21 @@ export function PersonalInvoicesScreen() {
       isRetentionLimited={isRetentionLimited}
       emptyTitle={t('organization.invoices.emptyTitle')}
       emptyDescription={t('invoices.personalEmptyDescription')}
+      headerContent={
+        <View className="px-4 py-3">
+          <RowGroup leadingTile>
+            <ConfigureRow
+              icon={Mail}
+              title={t('invoices.billingEmail')}
+              subtitle={t('invoices.billingEmailSubtitle')}
+              subtitleNumberOfLines={2}
+              onPress={() => {
+                void openAppShellHandoff({ page: 'billing-email' });
+              }}
+            />
+          </RowGroup>
+        </View>
+      }
       emptyAction={
         <Button
           variant="outline"

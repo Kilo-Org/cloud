@@ -5283,7 +5283,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "Taispeántar sonraisc do do cheannacháin féin anseo nuair a bheith bille curtha chugat. Tá admhálacha ón App Store agus ó Google Play i Stair chreidmheasa.",
-    "personalPeriod": "Na 12 mhí dheireanacha"
+    "personalPeriod": "Na 12 mhí dheireanacha",
+    "billingEmail": "Ríomhphost billeála",
+    "billingEmailSubtitle": "Nuashonraigh an seoladh ríomhphoist le haghaidh fógraí billeála"
   },
   "cloudAgent": {
     "compute": {

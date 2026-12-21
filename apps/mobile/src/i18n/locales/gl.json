@@ -5001,7 +5001,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "As facturas das túas propias compras aparecen aquí cando se che facture. Os recibos da App Store e de Google Play están no Historial de créditos.",
-    "personalPeriod": "Últimos 12 meses"
+    "personalPeriod": "Últimos 12 meses",
+    "billingEmail": "Correo electrónico de facturación",
+    "billingEmailSubtitle": "Actualiza o enderezo de correo electrónico para as notificacións de facturación"
   },
   "cloudAgent": {
     "compute": {

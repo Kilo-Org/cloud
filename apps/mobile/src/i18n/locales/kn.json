@@ -5001,7 +5001,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "ನಿಮಗೆ ಬಿಲ್ ಮಾಡಿದ ನಂತರ ನಿಮ್ಮ ಸ್ವಂತ ಖರೀದಿಗಳ ಇನ್‌ವಾಯ್ಸ್‌ಗಳು ಇಲ್ಲಿ ಕಾಣಿಸುತ್ತವೆ. App Store ಮತ್ತು Google Play ನಿಂದ ರಸೀದಿಗಳು ಕ್ರೆಡಿಟ್ ಇತಿಹಾಸದಲ್ಲಿವೆ.",
-    "personalPeriod": "ಕಳೆದ 12 ತಿಂಗಳು"
+    "personalPeriod": "ಕಳೆದ 12 ತಿಂಗಳು",
+    "billingEmail": "ಬಿಲ್ಲಿಂಗ್ ಇಮೇಲ್",
+    "billingEmailSubtitle": "ಬಿಲ್ಲಿಂಗ್ ಅಧಿಸೂಚನೆಗಳಿಗಾಗಿ ಇಮೇಲ್ ವಿಳಾಸವನ್ನು ನವೀಕರಿಸಿ"
   },
   "cloudAgent": {
     "compute": {

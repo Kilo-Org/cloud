@@ -1,9 +1,9 @@
 import { FileText } from '@/components/ui/icons';
 import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
 import { type Href } from 'expo-router';
-import { type ReactNode, useCallback } from 'react';
+import { type ReactElement, type ReactNode, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
-import { View, type ViewStyle } from 'react-native';
+import { ScrollView, View, type ViewStyle } from 'react-native';
 import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
 
 import { EmptyState } from '@/components/empty-state';
@@ -87,6 +87,12 @@ type InvoiceListScreenProps = Readonly<{
   emptyTitle: string;
   emptyDescription: string;
   /**
+   * Optional controls that sit above the list in every state. A caller that
+   * has no header block leaves this unset, so the list keeps its centered
+   * empty state and no list header.
+   */
+  headerContent?: ReactElement;
+  /**
    * The empty state's way out, rendered in the state's action slot: a scope
    * whose empty copy points elsewhere passes the control that opens it.
    */
@@ -108,6 +114,7 @@ export function InvoiceListScreen({
   isRetentionLimited,
   emptyTitle,
   emptyDescription,
+  headerContent,
   emptyAction,
 }: InvoiceListScreenProps) {
   const { t } = useTranslation();
@@ -162,12 +169,14 @@ export function InvoiceListScreen({
   if (isLoading) {
     body = (
       <Animated.View exiting={FadeOut.duration(150)}>
+        {headerContent}
         <InvoiceListSkeleton />
       </Animated.View>
     );
   } else if (isFirstPageError) {
     body = (
       <Animated.View entering={FadeIn.duration(200)} className="flex-1">
+        {headerContent}
         <QueryError
           variant={errorVariant}
           onRetry={
@@ -182,7 +191,24 @@ export function InvoiceListScreen({
       </Animated.View>
     );
   } else if (isEmptyList) {
-    body = (
+    body = headerContent ? (
+      <ScrollView
+        className="flex-1"
+        contentContainerStyle={listContentContainerStyle}
+        refreshControl={refreshControl}
+        showsVerticalScrollIndicator={false}
+      >
+        {headerContent}
+        <EmptyState
+          placement="top"
+          inset="gutter"
+          icon={FileText}
+          title={emptyTitle}
+          description={emptyDescription}
+          action={emptyAction}
+        />
+      </ScrollView>
+    ) : (
       <EmptyState
         icon={FileText}
         title={emptyTitle}
@@ -254,6 +280,7 @@ export function InvoiceListScreen({
           getItemType={() => 'invoice'}
           contentContainerStyle={listContentContainerStyle}
           refreshControl={refreshControl}
+          ListHeaderComponent={headerContent}
           ListEmptyComponent={
             <EmptyState
               placement="top"

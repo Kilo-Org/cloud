@@ -21,6 +21,7 @@ export type AppShellTarget =
       organizationId?: string;
     }
   | { page: 'connected-accounts' }
+  | { page: 'billing-email' }
   | { page: 'organization-sso'; organizationId: string }
   | { page: 'organization-data-collection'; organizationId: string };
 

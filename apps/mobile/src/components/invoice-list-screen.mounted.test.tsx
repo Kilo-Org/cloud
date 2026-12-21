@@ -167,16 +167,16 @@ function settledQuery(): QueryFixture {
 
 let mounted: RenderWithProvidersResult | undefined = undefined;
 
-/** The three pagination states every caller passes: both flags always explicit. */
-const DEFAULT_LIST_FLAGS = {
-  hasMore: false,
-  isRetentionLimited: false,
-} as const;
+type MountOptions = {
+  hasMore?: boolean;
+  isRetentionLimited?: boolean;
+  headerContent?: ReactElement;
+};
 
 async function mount(
   entries: readonly Invoice[],
   query: QueryFixture,
-  flags: { readonly hasMore: boolean; readonly isRetentionLimited: boolean } = DEFAULT_LIST_FLAGS
+  options: MountOptions = {}
 ): Promise<RenderWithProvidersResult> {
   mounted = await renderWithProviders(
     createElement(InvoiceListScreen, {
@@ -184,10 +184,11 @@ async function mount(
       backFallback: '/' as Href,
       query,
       entries,
-      hasMore: flags.hasMore,
-      isRetentionLimited: flags.isRetentionLimited,
+      hasMore: options.hasMore ?? false,
+      isRetentionLimited: options.isRetentionLimited ?? false,
       emptyTitle: 'organization.invoices.emptyTitle',
       emptyDescription: 'invoices.personalEmptyDescription',
+      headerContent: options.headerContent,
     })
   );
   return mounted;
@@ -200,6 +201,14 @@ function pullControl(host: ReactTestInstance): PullControl {
     throw new Error(`${String(host.type)} rendered no pull control`);
   }
   return control;
+}
+
+function flashList(view: RenderWithProvidersResult) {
+  const [list] = view.renderer.root.findAllByType('FlashList' as ElementType);
+  if (!list) {
+    throw new Error('the rows were not handed to the list');
+  }
+  return list;
 }
 
 afterEach(() => {
@@ -227,6 +236,7 @@ describe('InvoiceListScreen pull to refresh', () => {
   it('puts the pull on the empty state scroller and refetches from it', async () => {
     const query = settledQuery();
     const view = await mount([], query);
+    expect(view.renderer.root.findAllByType('HeaderContent' as ElementType)).toHaveLength(0);
     const scroll = view.renderer.root.findByType('ScrollView' as ElementType);
     const control = pullControl(scroll);
     expect(control.type).toBe('RefreshControl');
@@ -244,10 +254,7 @@ describe('InvoiceListScreen pull to refresh', () => {
   it('hands the same control to the list when rows are present', async () => {
     const query = settledQuery();
     const view = await mount([invoice], query);
-    const [list] = view.renderer.root.findAllByType('FlashList' as ElementType);
-    if (!list) {
-      throw new Error('the rows were not handed to the list');
-    }
+    const list = flashList(view);
     const control = pullControl(list);
     expect(control.type).toBe('RefreshControl');
     // The in-list empty component is only ever shown mid-list; the gesture
@@ -273,10 +280,7 @@ describe('InvoiceListScreen pull to refresh', () => {
 
     const bands = view.renderer.root.findAllByType('RefreshProgress' as ElementType);
     expect(bands).toHaveLength(1);
-    const [list] = view.renderer.root.findAllByType('FlashList' as ElementType);
-    if (!list) {
-      throw new Error('the rows were not handed to the list');
-    }
+    const list = flashList(view);
     expect(bands[0]?.props.refreshControl).toBe(list.props.refreshControl);
     expect(list.props.ListHeaderComponent).toBeUndefined();
   });
@@ -296,6 +300,39 @@ describe('InvoiceListScreen pull to refresh', () => {
     failed.data = undefined;
     const view = await mount([], failed);
     expect(view.renderer.root.findAllByType('RefreshProgress' as ElementType)).toHaveLength(0);
+  });
+});
+
+describe('InvoiceListScreen header slot', () => {
+  const HEADER = createElement('HeaderContent');
+
+  it('renders headerContent above a top-placed empty state inside the pull scroller', async () => {
+    const query = settledQuery();
+    const view = await mount([], query, { headerContent: HEADER });
+
+    const control = pullControl(view.renderer.root.findByType('ScrollView' as ElementType));
+    expect(control.type).toBe('RefreshControl');
+    expect(view.renderer.root.findAllByType('HeaderContent' as ElementType)).toHaveLength(1);
+
+    await act(async () => {
+      control.props.onRefresh();
+      await Promise.resolve();
+    });
+    expect(query.refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes headerContent as the populated list header', async () => {
+    const view = await mount([invoice], settledQuery(), { headerContent: HEADER });
+
+    expect(flashList(view).props.ListHeaderComponent).toBe(HEADER);
+  });
+
+  it('shows headerContent above the skeleton while loading', async () => {
+    const query = settledQuery();
+    query.isPending = true;
+    const view = await mount([], query, { headerContent: HEADER });
+
+    expect(view.renderer.root.findAllByType('HeaderContent' as ElementType)).toHaveLength(1);
   });
 });
 

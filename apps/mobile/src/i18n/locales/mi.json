@@ -5001,7 +5001,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "E puta mai ana ki konei ngā pire mō āu ake hoko ina tukuna he pire ki a koe. Kei roto i te Hītori whiwhinga ngā rihīti mai i te App Store me te Rihīti mai i Google Play.",
-    "personalPeriod": "Ngā marama 12 kua pahure"
+    "personalPeriod": "Ngā marama 12 kua pahure",
+    "billingEmail": "Īmēra nama",
+    "billingEmailSubtitle": "Whakahōuhia te wāhitau īmēra mō ngā whakamōhiotanga nama"
   },
   "cloudAgent": {
     "compute": {

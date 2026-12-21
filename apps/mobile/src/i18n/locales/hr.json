@@ -5095,7 +5095,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "Računi za vaše osobne kupnje prikazuju se ovdje nakon prve naplate. Računi iz trgovine App Store i Google Play nalaze se u Povijesti kredita.",
-    "personalPeriod": "Posljednjih 12 mjeseci"
+    "personalPeriod": "Posljednjih 12 mjeseci",
+    "billingEmail": "E-pošta za naplatu",
+    "billingEmailSubtitle": "Ažurirajte adresu e-pošte za obavijesti o naplati"
   },
   "cloudAgent": {
     "compute": {

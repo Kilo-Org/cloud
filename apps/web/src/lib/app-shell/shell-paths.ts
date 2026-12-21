@@ -71,6 +71,7 @@ export const appShellTargetSchema = z.discriminatedUnion('page', [
     organizationId: organizationIdSchema.optional(),
   }),
   z.object({ page: z.literal('connected-accounts') }),
+  z.object({ page: z.literal('billing-email') }),
   z.object({ page: z.literal('organization-sso'), organizationId: organizationIdSchema }),
   z.object({
     page: z.literal('organization-data-collection'),
@@ -106,6 +107,8 @@ export function buildAppShellTargetPath(target: AppShellTarget): string {
       return integrationPath(target.platform, target.organizationId);
     case 'connected-accounts':
       return `${APP_SHELL_PREFIX}/connected-accounts`;
+    case 'billing-email':
+      return `${APP_SHELL_PREFIX}/billing-email`;
     case 'organization-sso':
       return `${APP_SHELL_PREFIX}/organizations/${target.organizationId}/sso`;
     case 'organization-data-collection':

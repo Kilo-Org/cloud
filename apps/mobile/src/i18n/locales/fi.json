@@ -5001,7 +5001,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "Omien ostojesi laskut näkyvät täällä, kun sinua on laskutettu. Kuitti App Storessa ja Kuitti Google Playssa ovat Krediittihistoriassa.",
-    "personalPeriod": "Viimeiset 12 kuukautta"
+    "personalPeriod": "Viimeiset 12 kuukautta",
+    "billingEmail": "Laskutussähköposti",
+    "billingEmailSubtitle": "Päivitä sähköpostiosoite laskutusilmoituksia varten"
   },
   "cloudAgent": {
     "compute": {

@@ -5189,7 +5189,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "Рахунки за ваші власні покупки з’являються тут після першого списання оплати. Квитанції в App Store та Google Play знаходяться в Історії кредитів.",
-    "personalPeriod": "Останні 12 місяців"
+    "personalPeriod": "Останні 12 місяців",
+    "billingEmail": "Електронна пошта для рахунків",
+    "billingEmailSubtitle": "Оновіть адресу електронної пошти для сповіщень про рахунки"
   },
   "cloudAgent": {
     "compute": {

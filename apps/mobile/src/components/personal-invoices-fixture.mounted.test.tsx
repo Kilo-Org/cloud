@@ -1,10 +1,11 @@
-// The dev-only personal invoices fixture. `error` makes the one read reject the
-// way a network or backend read failure does, so the production screen and its
-// pagination hook reach the retryable neutral error state with the header still
-// painting the list's subtitle.
+// The dev-only personal invoices fixture. `loading` holds the one read pending so
+// the skeleton and billing email row stay visible; `error` makes that read reject
+// the way a network or backend read failure does, so the production screen and
+// its pagination hook reach the retryable neutral error state with the header
+// still painting the list's subtitle.
 
 import { type MobileRouter } from '@kilocode/trpc/mobile';
-import { createElement } from 'react';
+import { createElement, type ElementType } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
@@ -49,6 +50,10 @@ vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({
   useRouteForegroundRefresh: vi.fn(),
 }));
 
+vi.mock('@/lib/app-shell-handoff', () => ({
+  openAppShellHandoff: vi.fn(),
+}));
+
 vi.mock('@/lib/invoice-download', () => ({
   selectInvoiceRowState: () => 'no-affordance',
   getInvoiceDownloadErrorMessage: String,
@@ -90,6 +95,12 @@ vi.mock('@/components/ui/button', () => ({
   Button: (props: { children?: unknown }) => props.children ?? null,
 }));
 
+vi.mock('@/components/ui/configure-row', () => ({ ConfigureRow: 'ConfigureRow' }));
+
+vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
+
+vi.mock('@/components/ui/row-skeleton', () => ({ RowSkeleton: 'RowSkeleton' }));
+
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 
 vi.mock('@/components/ui/icons', () => ({
@@ -97,6 +108,7 @@ vi.mock('@/components/ui/icons', () => ({
   Download: 'Download',
   FileText: 'FileText',
   Lock: 'Lock',
+  Mail: 'Mail',
   RotateCcw: 'RotateCcw',
   SearchX: 'SearchX',
   ServerCrash: 'ServerCrash',
@@ -125,6 +137,7 @@ vi.mock('react-native', () => ({
   ActivityIndicator: 'ActivityIndicator',
   I18nManager: { isRTL: false },
   Pressable: 'Pressable',
+  ScrollView: 'ScrollView',
   View: 'View',
 }));
 
@@ -157,6 +170,18 @@ beforeEach(() => {
   connectivity.value = 'online';
   emptyStates.rendered = [];
   screenHeaders.rendered = [];
+});
+
+describe('PersonalInvoicesFixture loading state', () => {
+  it('holds the read pending with the billing email row and skeleton visible', async () => {
+    const { renderer } = await renderWithProviders(
+      createElement(PersonalInvoicesFixture, { state: 'loading' })
+    );
+
+    await waitFor(() => renderer.root.findAllByType('ConfigureRow' as ElementType).length === 1);
+    expect(renderer.root.findAllByType('RowSkeleton' as ElementType)).toHaveLength(3);
+    expect(emptyStates.rendered).toHaveLength(0);
+  });
 });
 
 describe('PersonalInvoicesFixture error state', () => {

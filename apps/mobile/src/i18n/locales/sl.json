@@ -5189,7 +5189,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "Računi za vaše lastne nakupe so prikazani tukaj, ko vam bo izstavljen račun. Potrdila iz trgovine App Store in Google Play so v Zgodovini kreditov.",
-    "personalPeriod": "Zadnjih 12 mesecev"
+    "personalPeriod": "Zadnjih 12 mesecev",
+    "billingEmail": "E-pošta za račune",
+    "billingEmailSubtitle": "Posodobite e-poštni naslov za obvestila o računih"
   },
   "cloudAgent": {
     "compute": {

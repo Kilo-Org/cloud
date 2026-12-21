@@ -5001,7 +5001,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "Faturat për blerjet e tua personale shfaqen këtu pasi të faturohesh. Dëftesat nga App Store dhe Google Play janë në Historikun e kredive.",
-    "personalPeriod": "12 muajt e fundit"
+    "personalPeriod": "12 muajt e fundit",
+    "billingEmail": "Emaili i faturimit",
+    "billingEmailSubtitle": "Përditëso adresën e emailit për njoftimet e faturimit"
   },
   "cloudAgent": {
     "compute": {

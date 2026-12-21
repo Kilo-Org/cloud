@@ -5001,7 +5001,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "ଆପଣଙ୍କୁ ବିଲ୍ କରାଗଲା ପରେ ଆପଣଙ୍କ ନିଜ କ୍ରୟର ଇନଭଏସ୍ ଏଠାରେ ଦେଖାଯାଏ। App Storeରୁ ରସିଦ ଏବଂ Google Playରୁ ରସିଦ କ୍ରେଡିଟ୍ ଇତିହାସରେ ଅଛି।",
-    "personalPeriod": "ଗତ 12 ମାସ"
+    "personalPeriod": "ଗତ 12 ମାସ",
+    "billingEmail": "ବିଲିଂ ଇମେଲ୍",
+    "billingEmailSubtitle": "ବିଲିଂ ସୂଚନା ପାଇଁ ଇମେଲ୍ ଠିକଣା ଅପଡେଟ୍ କରନ୍ତୁ"
   },
   "cloudAgent": {
     "compute": {

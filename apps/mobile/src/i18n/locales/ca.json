@@ -5095,7 +5095,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "Les factures de les teves compres apareixen aquí quan se't facturi. Els rebuts de l'App Store i de Google Play són a l'Historial de crèdits.",
-    "personalPeriod": "Últims 12 mesos"
+    "personalPeriod": "Últims 12 mesos",
+    "billingEmail": "Correu electrònic de facturació",
+    "billingEmailSubtitle": "Actualitza l'adreça de correu electrònic per a les notificacions de facturació"
   },
   "cloudAgent": {
     "compute": {

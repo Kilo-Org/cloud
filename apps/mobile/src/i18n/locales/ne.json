@@ -5001,7 +5001,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "तपाईंलाई बिल गरिएपछि तपाईंका आफ्नै खरिदहरूका इनभ्वाइस यहाँ देखिन्छन्। App Store र Google Play बाट रसिदहरू क्रेडिट इतिहासमा छन्।",
-    "personalPeriod": "पछिल्लो 12 महिना"
+    "personalPeriod": "पछिल्लो 12 महिना",
+    "billingEmail": "बिलिङ इमेल",
+    "billingEmailSubtitle": "बिलिङ सूचनाहरूका लागि इमेल ठेगाना अद्यावधिक गर्नुहोस्"
   },
   "cloudAgent": {
     "compute": {

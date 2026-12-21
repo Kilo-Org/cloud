@@ -4915,7 +4915,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "Invois untuk pembelian anda sendiri dipaparkan di sini setelah anda dibilkan. Resit daripada App Store dan Google Play terdapat dalam Sejarah kredit.",
-    "personalPeriod": "12 Bulan Terakhir"
+    "personalPeriod": "12 Bulan Terakhir",
+    "billingEmail": "E-mel bil",
+    "billingEmailSubtitle": "Kemas kini alamat e-mel untuk pemberitahuan bil"
   },
   "cloudAgent": {
     "compute": {

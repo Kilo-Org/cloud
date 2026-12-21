@@ -5001,7 +5001,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "Kendi satın alımlarınıza ait faturalar, faturalandırıldığınızda burada görünür. Makbuz App Store'da ve Makbuz Google Play'de ise Kredi geçmişi'nde bulunur.",
-    "personalPeriod": "Son 12 Ay"
+    "personalPeriod": "Son 12 Ay",
+    "billingEmail": "Fatura e-postası",
+    "billingEmailSubtitle": "Fatura bildirimleri için e-posta adresini güncelle"
   },
   "cloudAgent": {
     "compute": {

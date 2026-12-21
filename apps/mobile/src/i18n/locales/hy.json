@@ -5001,7 +5001,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "Ձեր անձնական գնումների հաշիվ-ապրանքագրերը հայտնվում են այստեղ, երբ ձեզնից գումար գանձվի։ App Store-ից և Google Play-ից անդորրագրերը գտնվում են Կրեդիտների պատմությունում։",
-    "personalPeriod": "Վերջին 12 ամիսները"
+    "personalPeriod": "Վերջին 12 ամիսները",
+    "billingEmail": "Վճարման էլ. փոստ",
+    "billingEmailSubtitle": "Թարմացրեք էլ. փոստի հասցեն վճարումների ծանուցումների համար"
   },
   "cloudAgent": {
     "compute": {

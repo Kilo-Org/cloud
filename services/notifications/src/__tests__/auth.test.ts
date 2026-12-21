@@ -85,13 +85,22 @@ const userRow = vi.hoisted(() => ({
 
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: vi.fn(() => ({
-    select: () => ({
+    select: (fields: Record<string, unknown> = {}) => ({
       from: () => ({
         where: () => ({
           limit: async () => {
             dbState.lookupCount++;
             if (dbState.fails) throw new Error('connection refused');
-            return [{ api_token_pepper: userRow.pepper, blocked_reason: userRow.blockedReason }];
+            return [
+              {
+                api_token_pepper: userRow.pepper,
+                blocked_at: null,
+                blocked_reason: userRow.blockedReason,
+                ...('device_session_active' in fields
+                  ? { device_session_active: true, checked_at: new Date() }
+                  : {}),
+              },
+            ];
           },
         }),
       }),

@@ -899,6 +899,57 @@ describe('C15 deviceSessionId compatibility', () => {
     expect(lookup).toHaveBeenCalledWith('postgres://test', deviceSessionId, 'user-xyz-789');
   });
 
+  it('uses one combined connection and query by default for device-session tokens', async () => {
+    vi.mocked(getWorkerDb).mockReset();
+    const select = vi.fn(() => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => [
+            {
+              api_token_pepper: 'pepper-current',
+              blocked_at: null,
+              blocked_reason: null,
+              device_session_active: true,
+              checked_at: new Date(),
+            },
+          ],
+        }),
+      }),
+    }));
+    vi.mocked(getWorkerDb).mockReturnValue({
+      select,
+    } as unknown as ReturnType<typeof getWorkerDb>);
+    const { token } = await signDeviceToken(deviceSessionId);
+
+    await expect(
+      verifyKiloBearerAgainstCurrentPepper({
+        token,
+        nextAuthSecret: { get: async () => TEST_JWT_SECRET },
+        workerEnv: 'production',
+        connectionString: 'postgres://test',
+      })
+    ).resolves.toEqual({ userId: 'user-xyz-789', deviceSessionId });
+    expect(getWorkerDb).toHaveBeenCalledTimes(1);
+    expect(select).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the custom device-session lookup dispatch when an override is supplied', async () => {
+    const { token } = await signDeviceToken(deviceSessionId);
+    const lookup = vi.fn(async () => true);
+
+    await expect(
+      verifyKiloBearerAgainstCurrentPepper({
+        token,
+        nextAuthSecret: { get: async () => TEST_JWT_SECRET },
+        workerEnv: 'production',
+        connectionString: 'postgres://test',
+        getUserPepper,
+        getActiveDeviceSession: lookup,
+      })
+    ).resolves.toEqual({ userId: 'user-xyz-789', deviceSessionId });
+    expect(lookup).toHaveBeenCalledWith('postgres://test', deviceSessionId, 'user-xyz-789');
+  });
+
   it('rejects missing, revoked and foreign-owner sessions', async () => {
     const { token } = await signDeviceToken(deviceSessionId);
 

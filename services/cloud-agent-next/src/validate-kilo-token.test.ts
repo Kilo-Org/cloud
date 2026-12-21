@@ -40,7 +40,7 @@ vi.mock('@kilocode/worker-utils/kilo-token-policy', async importOriginal => {
 });
 
 getWorkerDb.mockImplementation(() => ({
-  select: () => ({
+  select: (fields: Record<string, unknown> = {}) => ({
     from: () => {
       const membershipChain = {
         leftJoin: () => membershipChain,
@@ -71,6 +71,9 @@ getWorkerDb.mockImplementation(() => ({
                 api_token_pepper: row.pepper,
                 blocked_at: row.blockedAt ?? null,
                 blocked_reason: row.blockedReason ?? null,
+                ...('device_session_active' in fields
+                  ? { device_session_active: true, checked_at: new Date() }
+                  : {}),
               },
             ];
           },
@@ -618,11 +621,6 @@ it('returns a retryable result and omits SQL parameters from logs on device look
   const deviceSessionId = crypto.randomUUID();
   const userId = 'user-1';
   const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-  getWorkerDb.mockImplementationOnce(() => ({
-    select: () => ({
-      from: () => ({ where: () => ({ limit: async () => [{ api_token_pepper: 'pepper-1' }] }) }),
-    }),
-  }));
   getWorkerDb.mockImplementationOnce(() => ({
     select: () => ({
       from: () => ({

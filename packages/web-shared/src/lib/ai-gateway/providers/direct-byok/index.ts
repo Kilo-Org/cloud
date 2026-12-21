@@ -15,6 +15,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { DIRECT_BYOK_PROVIDERS_META } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/direct-byok-meta';
+import { isLikelySubscription } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-type-predicates';
 import { directByokProviderList } from './direct-byok-definitions';
 import { preloadDirectByokModelLists } from './model-list';
 import { formatModelId, modelIdPrefixOf } from './model-id';
@@ -146,6 +147,15 @@ function getDirectByokAiSdkProvider(
   return choice ? choice.aiSdkProvider : getAiSdkProvider(id);
 }
 
+/** Subscription list prices are not per-request estimates. Actual upstream quotes still apply. */
+export function directByokEstimatePricing(
+  providerId: string,
+  model: DirectByokModel,
+  managedCodingPlan = false
+) {
+  return isLikelySubscription(providerId, managedCodingPlan) ? undefined : model.pricing;
+}
+
 const FALLBACK_PRICING = {
   prompt: '0.0000000',
   completion: '0.0000000',
@@ -162,6 +172,7 @@ function convertModel(
 ): DirectByokModelListing {
   const id = formatDirectByokModelId(provider, model);
   const name = getDirectByokProviderName(provider) + ': ' + model.name;
+  const pricing = directByokEstimatePricing(provider.id, model);
   const hasVision = model.flags?.includes('vision') ?? false;
   const hasReasoning = model.flags?.includes('reasoning') ?? false;
   return {
@@ -179,7 +190,7 @@ function convertModel(
       tokenizer: 'Other',
       instruct_type: null,
     },
-    pricing: model.pricing ? applyPricingTiers(FALLBACK_PRICING, model.pricing) : FALLBACK_PRICING,
+    pricing: pricing ? applyPricingTiers(FALLBACK_PRICING, pricing) : FALLBACK_PRICING,
     top_provider: {
       context_length: model.context_length,
       max_completion_tokens: model.max_completion_tokens,

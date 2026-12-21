@@ -33,6 +33,8 @@ export type ProviderType = z.infer<typeof ProviderTypeSchema>;
 export type BYOKResult = {
   decryptedAPIKey: string;
   providerId: UserByokProviderId;
+  /** A Kilo-installed plan may share its provider ID with pay-as-you-go keys. */
+  managedCodingPlan?: boolean;
   /** Set when the owner reordered their keys; see `BYOK_KEY_ORDER`. */
   priority?: number;
 };

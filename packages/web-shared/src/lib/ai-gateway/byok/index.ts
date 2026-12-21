@@ -402,7 +402,11 @@ export async function getStoredByokKeys(
   owner: ByokOwner
 ): Promise<StoredByokKeys> {
   const rows = await fromDb
-    .select({ ...byokKeyStateColumns, ...encryptedByokKeyColumns })
+    .select({
+      ...byokKeyStateColumns,
+      ...encryptedByokKeyColumns,
+      management_source: byok_api_keys.management_source,
+    })
     .from(byok_api_keys)
     .where(byokOwnerWhere(owner))
     .orderBy(...BYOK_KEY_ORDER);
@@ -422,7 +426,11 @@ export async function getStoredByokKeys(
         const priority = getByokKeyPriority(parseByokSettings(row.settings));
         return {
           kind: 'decrypted',
-          credential: { ...read.credential, ...(priority !== undefined && { priority }) },
+          credential: {
+            ...read.credential,
+            ...(priority !== undefined && { priority }),
+            ...(row.management_source === 'coding_plan' && { managedCodingPlan: true }),
+          },
         };
       } catch (error) {
         reportByokDecryptFailure(row.id, error);

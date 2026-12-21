@@ -1793,7 +1793,7 @@ describe('BYOK Router', () => {
                 context_length: 200000,
                 max_completion_tokens: 32000,
                 catalog_model_id: 'z-ai/glm-5.2',
-                pricing: [{ start_context_length: 0, input: 0, output: 0 }],
+                pricing: [{ start_context_length: 0, input: 1, output: 2 }],
               },
               {
                 id: 'glm-4.7',
@@ -1872,7 +1872,7 @@ describe('BYOK Router', () => {
       const details = await caller.byok.listModelDetails({ catalogMode: true });
       expect(details['zai-coding']).toEqual([
         { id: 'z-ai/glm-4.7', name: 'GLM-4.7', costTracking: false },
-        { id: 'z-ai/glm-5.2', name: 'GLM-5.2', costTracking: true },
+        { id: 'z-ai/glm-5.2', name: 'GLM-5.2', costTracking: false },
       ]);
     });
 

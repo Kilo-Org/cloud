@@ -12,6 +12,7 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import {
   Table,
   TableBody,
@@ -24,6 +25,25 @@ import { useTRPC } from '@/lib/trpc/utils';
 import type { ByokModel } from '@/lib/byok/types';
 
 const disclaimer = 'Cost tracking is best effort and may differ from your bill.';
+const subscriptionNote =
+  'We assume a subscription covers this usage, so we don’t estimate per-request costs.';
+
+function SubscriptionIndicator() {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        type="button"
+        aria-label="Subscription assumed"
+        className="text-muted-foreground focus-visible:ring-ring mx-auto flex h-5 w-8 cursor-help items-center justify-center rounded-sm focus-visible:ring-2 focus-visible:outline-none"
+      >
+        <Minus aria-hidden className="size-4" />
+      </TooltipTrigger>
+      <TooltipContent side="top" sideOffset={4} className="max-w-60">
+        {subscriptionNote}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
 
 function ModelIndicator({ value, label }: { value: boolean | null; label: string }) {
   const Icon = value === null ? Minus : value ? Check : X;
@@ -43,9 +63,11 @@ function ModelIndicator({ value, label }: { value: boolean | null; label: string
 
 export function ByokModelsTable({
   models,
+  subscription = false,
   compact = false,
 }: {
   models: ByokModel[];
+  subscription?: boolean;
   compact?: boolean;
 }) {
   const [search, setSearch] = useState('');
@@ -56,6 +78,11 @@ export function ByokModelsTable({
   return (
     <div className="min-w-0 space-y-2">
       {compact && <p className="text-muted-foreground text-xs">{disclaimer}</p>}
+      {subscription && (
+        <p className="text-muted-foreground hidden text-xs pointer-coarse:block">
+          {subscriptionNote}
+        </p>
+      )}
       {(models.length > 8 || search.length > 0) && (
         <Input
           type="search"
@@ -107,10 +134,14 @@ export function ByokModelsTable({
                   </TableCell>
                 )}
                 <TableCell>
-                  <ModelIndicator
-                    value={costTracking || null}
-                    label={costTracking ? 'Cost tracking supported' : 'Cost tracking unavailable'}
-                  />
+                  {subscription ? (
+                    <SubscriptionIndicator />
+                  ) : (
+                    <ModelIndicator
+                      value={costTracking || null}
+                      label={costTracking ? 'Cost tracking supported' : 'Cost tracking unavailable'}
+                    />
+                  )}
                 </TableCell>
               </TableRow>
             ))}
@@ -162,14 +193,22 @@ function ModelsDialog({
   );
 }
 
-export function KeyModelsDialog({ provider, models }: { provider: string; models: ByokModel[] }) {
+export function KeyModelsDialog({
+  provider,
+  models,
+  subscription,
+}: {
+  provider: string;
+  models: ByokModel[];
+  subscription: boolean;
+}) {
   if (!models.length) return null;
   return (
     <ModelsDialog
       title={`${provider} models`}
       label={`${models.length} supported model${models.length === 1 ? '' : 's'}`}
     >
-      <ByokModelsTable models={models} />
+      <ByokModelsTable models={models} subscription={subscription} />
     </ModelsDialog>
   );
 }
@@ -181,7 +220,7 @@ function ConnectionModels({ connection }: { connection: Connection }) {
   const { data, isError, refetch } = useQuery(
     trpc.byok.listConnectionModels.queryOptions({ connection })
   );
-  if (data) return <ByokModelsTable models={data} />;
+  if (data) return <ByokModelsTable models={data} subscription={connection === 'chatgpt'} />;
   if (isError)
     return (
       <p role="alert">

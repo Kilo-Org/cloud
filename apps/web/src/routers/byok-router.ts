@@ -116,6 +116,7 @@ import DIRECT_BYOK_PROVIDERS from '@kilocode/web-shared/lib/ai-gateway/providers
 import {
   createAiSdkProvider,
   directByokProviderForKey,
+  directByokEstimatePricing,
   findDirectByokProvider,
   formatDirectByokModelId,
   listCatalogModelsOfProvider,
@@ -511,11 +512,6 @@ async function readKiloCreditsFallback(userId: string, organizationId: string | 
 
 type ModelsByProvider = Record<string, ByokModel[]>;
 
-function directModel(providerId: string, id: string, name: string, hasPricing: boolean): ByokModel {
-  // Go allowance usage suppresses estimates even when the model has list prices.
-  return { id, name, costTracking: hasPricing && providerId !== 'opencode-go' };
-}
-
 function compareModels(a: ByokModel, b: ByokModel) {
   return a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
 }
@@ -539,7 +535,11 @@ async function fetchCatalogModeSupportedModels(): Promise<ModelsByProvider> {
     result[provider.id] = entries
       .map(({ catalogModelId, model }) => {
         const name = openRouterModelMetadata[catalogModelId]?.name ?? model.name;
-        return directModel(provider.id, catalogModelId, name, !!model.pricing);
+        return {
+          id: catalogModelId,
+          name,
+          costTracking: !!directByokEstimatePricing(provider.id, model),
+        };
       })
       .sort(compareModels);
   }
@@ -649,14 +649,11 @@ async function fetchSupportedModels(): Promise<ModelsByProvider> {
   for (const provider of DIRECT_BYOK_PROVIDERS) {
     const models = await provider.models();
     if (models.length === 0) continue;
-    result[provider.id] = models.map(model =>
-      directModel(
-        provider.id,
-        formatDirectByokModelId(provider, model),
-        model.name,
-        !!model.pricing
-      )
-    );
+    result[provider.id] = models.map(model => ({
+      id: formatDirectByokModelId(provider, model),
+      name: model.name,
+      costTracking: !!directByokEstimatePricing(provider.id, model),
+    }));
   }
 
   for (const models of Object.values(result)) {

@@ -506,6 +506,24 @@ describe('NO_STORED_BYOK_KEYS', () => {
 });
 
 describe('getStoredByokKeys', () => {
+  test('distinguishes a managed MiniMax plan from the same provider’s user key', async () => {
+    const user = await createUser();
+    const owner = byokOwner(user.id, null);
+    await insertByokKey(owner, user.id, 'minimax', '2026-01-01T00:00:00.000Z');
+    const personal = await getStoredByokKeys(db, owner);
+    await db
+      .update(byok_api_keys)
+      .set({ management_source: 'coding_plan' })
+      .where(eq(byok_api_keys.kilo_user_id, user.id));
+    const plan = await getStoredByokKeys(db, owner);
+
+    expect(await personal.decrypt('minimax')).not.toHaveProperty('credential.managedCodingPlan');
+    expect(await plan.decrypt('minimax')).toMatchObject({
+      kind: 'decrypted',
+      credential: { managedCodingPlan: true },
+    });
+  });
+
   test('lists every key from one read and decrypts only the requested one from it', async () => {
     const user = await createUser();
     const owner = byokOwner(user.id, null);

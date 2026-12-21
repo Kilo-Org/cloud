@@ -50,6 +50,7 @@ import {
   structuredCredentialSchema,
 } from '@kilocode/app-shared/byok-credentials';
 import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/provider-id';
+import { isLikelySubscription } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-type-predicates';
 import { getCodingPlanManagedKeyLabel } from '@/components/subscriptions/coding-plans/coding-plan-provider';
 import { BYOKRoutingPreview } from '@/components/organizations/byok/BYOKRoutingPreview';
 import { formatByokDate } from '@/lib/byok/format-date';
@@ -924,6 +925,7 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
                           ) : null}
                           <KeyModelsDialog
                             provider={displayName}
+                            subscription={isLikelySubscription(key.provider_id, isManaged)}
                             models={
                               isByokPrivateProviderId(key.provider_id)
                                 ? privateModels(key)
@@ -1273,7 +1275,12 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
               {dialogModels.length > 0 && (
                 <div className="space-y-2">
                   <Label>Supported Models</Label>
-                  <ByokModelsTable key={selectedProvider} models={dialogModels} compact />
+                  <ByokModelsTable
+                    key={selectedProvider}
+                    models={dialogModels}
+                    subscription={isLikelySubscription(selectedProvider)}
+                    compact
+                  />
                 </div>
               )}
 

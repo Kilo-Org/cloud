@@ -163,6 +163,43 @@ it.each([
   }
 );
 
+it('rejects a token minted for another client identity', async () => {
+  const { privateKey } = await generateKeyPair('EdDSA');
+  const scope = 'kilo-gateway:slack.inference';
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const req = new Request(input, init);
+    if (req.url !== `${issuer}/token`) throw new Error('unexpected HTTP request');
+    const second = Math.floor(now / 1000);
+    const token = await new SignJWT({
+      iss: issuer,
+      aud: 'kilo-gateway',
+      sub: binding.subject,
+      org: binding.organizationId ?? undefined,
+      env: 'development',
+      client_id: 'another-client',
+      req: 'web',
+      act: { sub: 'web' },
+      sid: grant,
+      target: `installation:${installation}`,
+      workflow_grant: true,
+      iat: second,
+      exp: second + 300,
+      jti: crypto.randomUUID(),
+      scope,
+    })
+      .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt' })
+      .sign(privateKey);
+    return Response.json({
+      access_token: token,
+      issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
+      token_type: 'Bearer',
+      expires_in: 300,
+      scope,
+    });
+  });
+  await expect(botInferenceAuthorization(binding)).rejects.toThrow('unavailable');
+});
+
 it('does not contact STS, UTS or Gateway without the linked actor’s exact grant', async () => {
   jest.mocked(lookupBotGrant).mockResolvedValue(null);
   const net = jest

@@ -11,9 +11,13 @@ import {
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
 import {
+  BOT_INFERENCE_SCOPES,
+  BOT_SESSION_APPLICATIONS,
+  BOT_SESSION_SCOPES,
   UTS_ENDPOINTS,
   UTS_WORK_GRANT_REVOKE_PATH,
   UTS_WORK_GRANT_REVOKE_SCOPE,
+  type BotSessionApplication,
   type WorkflowGrantRequest,
 } from '@kilocode/uts-contracts';
 import { matchesUtsEnvironment } from '@kilocode/web-shared/lib/sts-deployment';
@@ -171,31 +175,28 @@ export function lookupBotGrant(
   return activeGrant(input);
 }
 
-const consent = {
-  slack: {
-    purpose: 'slack-bot',
-    scopes: [
-      'kilo-gateway:slack.inference',
-      'cloud-agent-next:slack.session.launch',
-      'cloud-agent-next:slack.session.continue',
-    ],
-  },
-  github: {
-    purpose: 'github-bot',
-    scopes: [
-      'kilo-gateway:github-bot.inference',
-      'cloud-agent-next:github-bot.session.launch',
-      'cloud-agent-next:github-bot.session.continue',
-    ],
-  },
-  discord: {
-    purpose: 'discord-bot',
-    scopes: [
-      'cloud-agent-next:discord.session.launch',
-      'cloud-agent-next:discord.session.continue',
-    ],
-  },
-} satisfies Record<BotPlatform, Pick<WorkflowGrantRequest, 'purpose' | 'scopes'>>;
+type BotConsent = Pick<
+  Exclude<WorkflowGrantRequest, { purpose: 'factory-workflow' }>,
+  'purpose' | 'scopes'
+>;
+const consent = Object.fromEntries(
+  (Object.keys(BOT_SESSION_APPLICATIONS) as BotSessionApplication[]).map(application => {
+    const { platform, purpose } = BOT_SESSION_APPLICATIONS[application];
+    const inferenceScope = BOT_INFERENCE_SCOPES[application];
+    return [
+      platform,
+      {
+        purpose,
+        scopes: [
+          ...(inferenceScope === null ? [] : [inferenceScope]),
+          ...BOT_SESSION_SCOPES.filter(entry => entry.application === application).map(
+            entry => entry.scope
+          ),
+        ],
+      },
+    ];
+  })
+) as Record<BotPlatform, BotConsent>;
 
 type BotGrantRow = Pick<
   typeof platform_bot_grants.$inferSelect,

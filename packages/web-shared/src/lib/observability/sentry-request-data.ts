@@ -14,15 +14,62 @@ import { FILTERED_VALUE } from '@kilocode/web-shared/lib/observability/sentry-se
 // this request carries. The rest of the request is kept.
 const EXTRA_REDACTED_QUERY_KEYS = new Set(['installstate']);
 
-// Decode a raw query component the way URLSearchParams would, so
-// percent-encoded forms are compared against their decoded value. Malformed
-// percent-encoding is left in its raw form.
-function decodeQueryComponent(raw: string): string {
-  try {
-    return decodeURIComponent(raw.replace(/\+/g, ' '));
-  } catch {
-    return raw;
+function isPercentEscape(input: string, index: number): boolean {
+  if (input[index] !== '%' || index + 2 >= input.length) {
+    return false;
   }
+  const high = input.charCodeAt(index + 1);
+  const low = input.charCodeAt(index + 2);
+  return (
+    ((high >= 48 && high <= 57) || (high >= 65 && high <= 70) || (high >= 97 && high <= 102)) &&
+    ((low >= 48 && low <= 57) || (low >= 65 && low <= 70) || (low >= 97 && low <= 102))
+  );
+}
+
+function decodePercentRun(run: string): string {
+  let decoded = '';
+  let index = 0;
+  while (index < run.length) {
+    let consumed = false;
+    for (let bytes = 1; bytes <= 4 && index + bytes * 3 <= run.length; bytes++) {
+      try {
+        decoded += decodeURIComponent(run.slice(index, index + bytes * 3));
+        index += bytes * 3;
+        consumed = true;
+        break;
+      } catch {
+        // Try a longer UTF-8 sequence before leaving this byte in its raw form.
+      }
+    }
+    if (!consumed) {
+      decoded += run.slice(index, index + 3);
+      index += 3;
+    }
+  }
+  return decoded;
+}
+
+// Decode a raw query component the way URLSearchParams would, so
+// percent-encoded forms are compared against their decoded value. Valid escapes
+// are decoded even when another escape in the value is malformed.
+function decodeQueryComponent(raw: string): string {
+  const input = raw.replace(/\+/g, ' ');
+  let decoded = '';
+  let index = 0;
+  while (index < input.length) {
+    if (!isPercentEscape(input, index)) {
+      decoded += input[index];
+      index++;
+      continue;
+    }
+    let end = index;
+    while (isPercentEscape(input, end)) {
+      end += 3;
+    }
+    decoded += decodePercentRun(input.slice(index, end));
+    index = end;
+  }
+  return decoded;
 }
 
 // A value that holds its own query, such as `callbackPath=/pages-auth?state=...`,

@@ -13,11 +13,15 @@ export const SENSITIVE_PATHS = new Set(['/auth/verify-magic-link']);
  * page rides along inside it.
  */
 const NESTED_PATH_QUERY_PARAMS = new Set(['callbackpath']);
-// A capability separator can be a literal slash or its percent-encoded form.
-const CAPABILITY_SLASH = String.raw`(?:\/|%2[fF])`;
+const MAX_CAPABILITY_ENCODING_DEPTH = 4;
+// A capability separator can be a literal slash or its percent-encoded form
+// through a bounded number of encoding layers (`%2F`, `%252F`, and so on).
+const ENCODED_PERCENT = String.raw`%(?:25){0,${MAX_CAPABILITY_ENCODING_DEPTH - 1}}`;
+const CAPABILITY_SLASH = String.raw`(?:\/|${ENCODED_PERCENT}2[fF])`;
 // A token segment stops at a path or query boundary, including its percent-encoded
-// form, so redaction never consumes the following path or query.
-const CAPABILITY_SEGMENT = String.raw`(?:(?!%(?:2[fF]|26|3[fF]|23))[^/?#&\s"'])+`;
+// forms, so redaction never consumes the following path or query.
+const CAPABILITY_BOUNDARY = String.raw`${ENCODED_PERCENT}(?:2[fF]|26|3[fF]|23)`;
+const CAPABILITY_SEGMENT = String.raw`(?:(?!${CAPABILITY_BOUNDARY})[^/?#&\s"'])+`;
 const SHARE_PATH_SEGMENT = new RegExp(
   `(^|${CAPABILITY_SLASH})(s|share)(${CAPABILITY_SLASH})${CAPABILITY_SEGMENT}`,
   'g'

@@ -301,6 +301,41 @@ describe('sanitizeAnalyticsUrl', () => {
     expect(sanitized).not.toContain('invite-secret');
   });
 
+  it('redacts capability paths encoded through multiple percent-encoding layers', () => {
+    expect(sanitizeAnalyticsText('%252Fusers%252Faccept-invite%252Finvite-secret')).toBe(
+      '%252Fusers%252Faccept-invite%252F:token'
+    );
+
+    for (const [path, token, placeholder] of [
+      ['/s/share-secret', 'share-secret', ':share_token'],
+      ['/share/share-secret', 'share-secret', ':share_id'],
+      ['/users/accept-invite/invite-secret', 'invite-secret', ':token'],
+      ['/api/device-auth/codes/FAKE-CODE', 'FAKE-CODE', ':code'],
+    ]) {
+      let encoded = path;
+      for (let depth = 1; depth <= 4; depth++) {
+        encoded = encodeURIComponent(encoded);
+        const sanitized = sanitizeAnalyticsText(encoded);
+        expect(sanitized).not.toContain(token);
+        expect(sanitized).toContain(placeholder);
+      }
+    }
+  });
+
+  it('redacts capability paths in deeply encoded URL values', () => {
+    for (let layers = 2; layers <= 5; layers++) {
+      let callbackPath = '/users/accept-invite/invite-secret';
+      for (let depth = 1; depth < layers; depth++) {
+        callbackPath = encodeURIComponent(callbackPath);
+      }
+      const sanitized = sanitizeAnalyticsUrlValue(
+        `https://app.kilo.ai/users/sign_in?${new URLSearchParams({ callbackPath }).toString()}`
+      );
+      expect(sanitized).not.toContain('invite-secret');
+      expect(sanitized).toContain('token');
+    }
+  });
+
   it('redacts the device-auth user code from the legacy poll path', () => {
     expect(sanitizeAnalyticsPathname('/api/device-auth/codes/FAKE-CODE')).toBe(
       '/api/device-auth/codes/:code'

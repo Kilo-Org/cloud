@@ -218,6 +218,12 @@ export function redactSecretValues(text: string, maxLength = MAX_REDACTED_TEXT_L
   return truncated ? `${redacted}${TRUNCATED_MARKER}` : redacted;
 }
 
+export function isSensitiveParameter(name: string, value: string): boolean {
+  return (
+    value.length > 0 && (SENSITIVE_PARAMETER_NAMES.has(name.toLowerCase()) || isSensitiveName(name))
+  );
+}
+
 function redactSensitiveParameter(
   match: string,
   prefix: string,
@@ -225,10 +231,9 @@ function redactSensitiveParameter(
   separator: string,
   value: string
 ): string {
-  const sensitive =
-    value.length > 0 &&
-    (SENSITIVE_PARAMETER_NAMES.has(name.toLowerCase()) || isSensitiveName(name));
-  return sensitive ? `${prefix}${name}${separator}${FILTERED_VALUE}` : match;
+  return isSensitiveParameter(name, value)
+    ? `${prefix}${name}${separator}${FILTERED_VALUE}`
+    : match;
 }
 
 function redactSensitiveJsonPair(

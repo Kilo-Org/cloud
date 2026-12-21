@@ -30,6 +30,7 @@ import {
   DeletionRefusalCode,
   isBlockedDeletionTargetEmail,
   normalizeDeletionEmail,
+  parseDeletionEmail,
   parsePylonTicket,
   type DeletionRefusalCode as RefusalCode,
 } from '@/lib/user/deletion-queue/deletion-intake';
@@ -91,13 +92,18 @@ async function enqueueOneTarget(params: {
   target: EnqueueTarget;
   catalogVersion: number;
 }): Promise<EnqueueResult> {
+  const parsedEmail = parseDeletionEmail(params.target.email);
+  if (parsedEmail === DeletionRefusalCode.MalformedEmail) {
+    return { status: 'invalid', code: DeletionRefusalCode.MalformedEmail };
+  }
+
   const ticket = parsePylonTicket(params.target.pylonTicket);
   if (ticket === DeletionRefusalCode.MalformedTicket) {
     return { status: 'invalid', code: DeletionRefusalCode.MalformedTicket };
   }
 
   const pastedEmail = params.target.email?.trim() ?? '';
-  const email = pastedEmail ? normalizeDeletionEmail(pastedEmail) : '';
+  const email = parsedEmail ?? '';
   if (!email && ticket) {
     return enqueueTicketOnlyTarget({
       actor: params.actor,
@@ -105,7 +111,7 @@ async function enqueueOneTarget(params: {
       catalogVersion: params.catalogVersion,
     });
   }
-  if (!email.includes('@') || email.length > 320) {
+  if (!email) {
     return { status: 'invalid', code: DeletionRefusalCode.MalformedEmail };
   }
   if (isBlockedDeletionTargetEmail(email)) {

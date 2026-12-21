@@ -1,9 +1,7 @@
 import type { ConsentStep } from '../third-party/consent';
 import type { SelectedOrganizationSession } from '../bff/issuer-session';
 import {
-  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_EXTENSION_CLIENT_ID,
-  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_SIGNIN_CHOICE_PARAM,
@@ -16,6 +14,7 @@ import {
 import type { AuthorizationHandoff, HandoffResult, PendingAuthorization } from '../oauth/authorize';
 import { classifyFailure } from '../oauth/errors';
 import { readBoundedText } from '../request-body';
+import { requiresSelectedOrgProof } from '../sso-authority/prefetch';
 import { isCliOrgPermissionPolicy } from '../subjects/selected-sso';
 import { sha256 } from '../token/credentials';
 import type { OrgAuthority } from '../sso-authority/ports';
@@ -477,17 +476,13 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     let session: BrowserSession | null;
     // Only the extension and the mobile/MCP pending-interaction scopes name an organization here.
     // The extension accepts a non-SSO organization's membership; the others always prove SSO.
+    const requiresOrgProof = requiresSelectedOrgProof(pending.scopes);
+    const isExtension = pending.client.clientId === KILO_EXTENSION_CLIENT_ID;
     const selectedOrganization: SelectedOrganizationSession | undefined =
-      pending.orgHint !== null &&
-      (pending.client.clientId === KILO_EXTENSION_CLIENT_ID ||
-        pending.scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE) ||
-        pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE))
+      pending.orgHint !== null && (isExtension || requiresOrgProof)
         ? {
             organizationId: pending.orgHint,
-            requireSso:
-              pending.client.clientId !== KILO_EXTENSION_CLIENT_ID ||
-              pending.scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE) ||
-              pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE),
+            requireSso: !isExtension || requiresOrgProof,
           }
         : undefined;
     const promptNone = pending.oidc?.promptNone === true;

@@ -1,9 +1,13 @@
 import {
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_UTS_SCOPES,
+  KILO_EXTENSION_CLIENT_ID,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_SIGNIN_CHOICE_PARAM,
   type UtsSsoResolveResponse,
 } from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { SelectedOrganizationSession } from '../../src/bff/issuer-session';
 import type { IdentityStore } from '../../src/db/client';
 import { readConfig, type Env } from '../../src/env';
 import type { PendingAuthorization } from '../../src/oauth/authorize';
@@ -213,6 +217,76 @@ describe('sign-in hand-off session skips', () => {
     );
     expect(webResult).toMatchObject({ status: 'approved' });
     expect(thirdParty.calls).toEqual(['readSession']);
+  });
+});
+
+describe('selected-organization SSO proof', () => {
+  function selectionReads() {
+    const selections: (SelectedOrganizationSession | undefined)[] = [];
+    const signIn: SignInAccess = work =>
+      work({
+        readSession: async (
+          _hash: Uint8Array,
+          selectedOrganization?: SelectedOrganizationSession
+        ) => {
+          selections.push(selectedOrganization);
+          return session;
+        },
+      } as unknown as SignInStore);
+    return { selections, signIn };
+  }
+
+  it('requires SSO proof for mobile/MCP scopes and not for extension-only organization hints', async () => {
+    const extension = selectionReads();
+    await signInHandoff({ config, signIn: extension.signIn, methods: methods() }, null)(
+      request('/authorize?client_id=extension&org=org-1', { cookie: COOKIE }),
+      pending({
+        client: {
+          kind: 'first_party',
+          redirectKind: 'loopback',
+          clientClass: 'desktop',
+          clientId: KILO_EXTENSION_CLIENT_ID,
+          name: 'Kilo Extension',
+        },
+        orgHint: ORG_ID,
+        scopes: ['openid'],
+      })
+    );
+    expect(extension.selections).toEqual([{ organizationId: ORG_ID, requireSso: false }]);
+
+    for (const scope of [
+      KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+      KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+    ]) {
+      const extensionScope = selectionReads();
+      await signInHandoff({ config, signIn: extensionScope.signIn, methods: methods() }, null)(
+        request('/authorize?client_id=extension&org=org-1', { cookie: COOKIE }),
+        pending({
+          client: {
+            kind: 'first_party',
+            redirectKind: 'loopback',
+            clientClass: 'desktop',
+            clientId: KILO_EXTENSION_CLIENT_ID,
+            name: 'Kilo Extension',
+          },
+          orgHint: ORG_ID,
+          scopes: ['openid', scope],
+        })
+      );
+      expect(extensionScope.selections).toEqual([{ organizationId: ORG_ID, requireSso: true }]);
+    }
+
+    const web = selectionReads();
+    await signInHandoff({ config, signIn: web.signIn, methods: methods() }, null)(
+      request('/authorize?client_id=kilo-web&org=org-1', { cookie: COOKIE }),
+      pending({
+        client: { kind: 'confidential_web', clientId: 'kilo-web', name: 'Kilo Web' },
+        redirectUri: 'https://app.kilo.ai/api/auth/uts/callback',
+        orgHint: ORG_ID,
+        scopes: ['openid'],
+      })
+    );
+    expect(web.selections).toEqual([undefined]);
   });
 });
 

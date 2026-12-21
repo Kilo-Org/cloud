@@ -9,10 +9,13 @@ import {
   SecurityNotificationPolicySchema,
   calculateSlaWarningBoundary,
   getEligibleSlaNotificationKind,
-  getSecurityNotificationSeverityRank,
   meetsSecurityNotificationSeverityMinimum,
   type SecurityNotificationPolicy,
 } from '@kilocode/worker-utils/security-notification-policy';
+import {
+  classifySlaNotificationKindSql,
+  meetsSecurityNotificationSeverityMinimumSql,
+} from '@kilocode/worker-utils';
 import { and, eq, inArray, lte, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH } from '@kilocode/sts-contracts';
@@ -581,8 +584,11 @@ async function materializeSlaNotifications(
 
       const ownerCap = Math.min(MAX_SLA_MATERIALIZATION_PER_OWNER_PER_TICK, remainingGlobal);
 
-      const minimumSeverityRank =
-        getSecurityNotificationSeverityRank(state.policy.sla_notification_min_severity) ?? -1;
+      const kindSql = classifySlaNotificationKindSql({
+        now: sql`${nowIso}`,
+        slaDueAt: security_findings.sla_due_at,
+        warningDays: state.policy.sla_notification_warning_days,
+      });
       const result = await db.execute<{
         findingId: string;
         recipientUserId: string;
@@ -593,10 +599,7 @@ async function materializeSlaNotifications(
         SELECT
           ${security_findings.id} AS "findingId",
           r.recipient_user_id AS "recipientUserId",
-          CASE
-            WHEN ${security_findings.sla_due_at} <= ${nowIso}::timestamptz THEN 'sla_breach'
-            ELSE 'sla_warning'
-          END AS kind,
+          ${kindSql} AS kind,
           n.id AS "notificationId",
           ${security_findings.sla_due_at} AS "slaDueAt"
         FROM ${security_findings}
@@ -604,27 +607,22 @@ async function materializeSlaNotifications(
         LEFT JOIN ${security_finding_notifications} n
           ON n.finding_id = ${security_findings.id}
          AND n.recipient_user_id = r.recipient_user_id
-         AND n.kind = CASE
-           WHEN ${security_findings.sla_due_at} <= ${nowIso}::timestamptz THEN 'sla_breach'
-           ELSE 'sla_warning'
-         END
+         AND n.kind = ${kindSql}
         WHERE ${ownerPredicate(state.owner)}
           AND ${security_findings.status} = 'open'
           AND ${security_findings.sla_due_at} IS NOT NULL
           AND COALESCE(${security_findings.ignored_reason}, '') NOT LIKE 'superseded:%'
-          AND CASE
-            WHEN ${security_findings.severity} = 'critical' THEN 0
-            WHEN ${security_findings.severity} = 'high' THEN 1
-            WHEN ${security_findings.severity} = 'medium' THEN 2
-            WHEN ${security_findings.severity} = 'low' THEN 3
-            ELSE 4
-          END <= ${minimumSeverityRank}
-          AND ${security_findings.sla_due_at} <= (${nowIso}::timestamptz + (${state.policy.sla_notification_warning_days} * interval '1 day'))
+          AND ${meetsSecurityNotificationSeverityMinimumSql(
+            security_findings.severity,
+            state.policy.sla_notification_min_severity
+          )}
+          AND (${kindSql}) IS NOT NULL
           AND (n.id IS NULL OR n.status = 'cancelled')
         ORDER BY
-          CASE
-            WHEN ${security_findings.sla_due_at} <= ${nowIso}::timestamptz THEN 0
-            ELSE 1
+          CASE ${kindSql}
+            WHEN 'sla_breach' THEN 0
+            WHEN 'sla_warning' THEN 1
+            ELSE 2
           END,
           ${security_findings.sla_due_at},
           ${security_findings.id},

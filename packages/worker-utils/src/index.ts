@@ -344,6 +344,12 @@ export {
 } from './cloud-agent-commits.js';
 export type { AutoCommitRecord } from './cloud-agent-commits.js';
 
+export {
+  classifySlaNotificationKindSql,
+  getSecurityNotificationSeverityRankSql,
+  meetsSecurityNotificationSeverityMinimumSql,
+} from './security-notification-policy-sql.js';
+
 export { honoExecutionCtx } from './sts-sender.js';
 export type { HonoExecutionContext, StsBinding } from './sts-sender.js';
 

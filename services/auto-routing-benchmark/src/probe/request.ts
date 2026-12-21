@@ -162,7 +162,7 @@ function callArguments(command: string, description: string): string {
 // and `output_config.effort` (packages/opencode/src/kilocode/provider-options.ts builds
 // them from the catalog variant, @ai-sdk/anthropic 3.0.111 serialises them). `none`
 // disables thinking and sends no effort.
-function anthropicVariantParams(effort: string | null): Record<string, unknown> {
+export function anthropicProviderOptions(effort: string | null): Record<string, unknown> {
   if (effort === null) return {};
   return effort === 'none'
     ? { thinking: { type: 'disabled' } }
@@ -176,7 +176,7 @@ export function probeRequestBody(input: ProbeRequestInput): Record<string, unkno
   const steps = transcript.session.steps.slice(0, cutAfterStep);
   const variantParams =
     template.endpoint === 'anthropic'
-      ? anthropicVariantParams(input.effort)
+      ? anthropicProviderOptions(input.effort)
       : template.variantParams;
   const params = mergeDeep(
     template.params,

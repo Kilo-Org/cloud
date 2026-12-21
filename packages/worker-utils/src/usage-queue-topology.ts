@@ -1,7 +1,7 @@
-import { USAGE_QUEUE_TOPOLOGY } from './usage-queue-topology.mjs';
+import { USAGE_QUEUE_TOPOLOGY } from './usage-queue-topology-data.js';
 
 export { USAGE_QUEUE_TOPOLOGY };
-export type { UsageQueuePair, UsageQueueTopology } from './usage-queue-topology.mjs';
+export type { UsageQueuePair, UsageQueueTopology } from './usage-queue-topology-data.js';
 
 export const USAGE_INGEST_WORKER_NAME = USAGE_QUEUE_TOPOLOGY.workerName;
 

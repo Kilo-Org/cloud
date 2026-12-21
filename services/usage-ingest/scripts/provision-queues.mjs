@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { experimental_readRawConfig } from 'wrangler';
 
 const { USAGE_QUEUE_TOPOLOGY: topology } = await import(
-  new URL('./usage-queue-topology.mjs', import.meta.resolve('@kilocode/worker-utils'))
+  new URL('./usage-queue-topology-data.js', import.meta.resolve('@kilocode/worker-utils'))
 );
 export { topology as usageQueueTopology };
 const processingPairs = topology.queues.processing;

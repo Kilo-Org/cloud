@@ -25,7 +25,7 @@ import externalWorkloads from '../services/sts/test/repo/external-workloads.json
 import { jsoncToJson } from './jsonc.mjs';
 
 const { USAGE_QUEUE_TOPOLOGY: usageQueueTopology } = await import(
-  new URL('./usage-queue-topology.mjs', import.meta.resolve('@kilocode/worker-utils'))
+  new URL('./usage-queue-topology-data.js', import.meta.resolve('@kilocode/worker-utils'))
 );
 const usageQueueProcessingPairs = usageQueueTopology.queues.processing;
 const usageQueueEuSource = usageQueueProcessingPairs.eu.source;

@@ -10,6 +10,7 @@ import {
   keepLatestSignedExp,
   keyRingDueAt,
   publishedKeys,
+  readStoredKeyRing,
   recordSignedExp,
   type GeneratedKey,
   type KeyRing,
@@ -238,5 +239,66 @@ describe('signed exp merge', () => {
     live.keys[0].maxExp = 0;
     keepLatestSignedExp(rotation.ring, live);
     expect(rotation.ring.keys.find(key => key.kid === kid(1))?.maxExp).toBe(1_900_000_020);
+  });
+});
+
+describe('ML-DSA-87 (AKP) key-ring rollback floor', () => {
+  it('reads, scrubs retired priv, rotates, and publishes AKP JWKs alongside Ed25519', async () => {
+    const validPub = 'A'.repeat(3456);
+    const stored = {
+      keys: [
+        {
+          kid: kid(1),
+          alg: 'ML-DSA-87' as const,
+          priv: 'stale-retired-priv',
+          pub: validPub,
+          state: 'retired' as const,
+          createdAt: START - 30 * DAY_MS,
+          activatesAt: START - 30 * DAY_MS,
+          retiredAt: START,
+          maxExp: 0,
+        },
+        {
+          kid: kid(2),
+          alg: 'ML-DSA-87' as const,
+          priv: 'active-mldsa-priv',
+          pub: validPub,
+          state: 'current' as const,
+          createdAt: START,
+          activatesAt: START,
+          retiredAt: null,
+          maxExp: 0,
+        },
+        {
+          kid: kid(3),
+          pkcs8: 'pkcs8-3',
+          x: kid(3),
+          state: 'next' as const,
+          createdAt: START + 23 * DAY_MS,
+          activatesAt: START + 30 * DAY_MS,
+          retiredAt: null,
+          maxExp: 0,
+        },
+      ],
+    };
+
+    const { ring, cleaned } = readStoredKeyRing(stored);
+    expect(cleaned).toBe(true);
+    expect(ring.keys[0]).toMatchObject({ kid: kid(1), state: 'retired', priv: null });
+
+    const jwks = publishedKeys(ring);
+    expect(jwks[0]).toEqual({
+      kty: 'AKP',
+      alg: 'ML-DSA-87',
+      pub: validPub,
+      kid: kid(1),
+      use: 'sig',
+    });
+    expect(jwks[2]).toMatchObject({ kty: 'OKP', crv: 'Ed25519', alg: 'EdDSA', kid: kid(3) });
+
+    // Rotating past activatesAt retires the ML-DSA-87 current key and clears its priv.
+    const switched = await ringAt(ring, START + 30 * DAY_MS, keyFactory());
+    const retiredMlDsa = switched.ring.keys.find(k => k.kid === kid(2));
+    expect(retiredMlDsa).toMatchObject({ state: 'retired', priv: null });
   });
 });

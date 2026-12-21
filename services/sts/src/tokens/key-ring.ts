@@ -40,7 +40,7 @@ const MlDsa87TokenKeyFieldsSchema = z.strictObject({
   /** Base64url JWK `priv`; null once retired, since a retired key never signs again. */
   priv: z.string().min(1).nullable(),
   /** Base64url JWK `pub` (RFC 9964 AKP). */
-  pub: z.string().min(1),
+  pub: MlDsa87PublicJwkSchema.shape.pub,
   state: z.enum(['next', 'current', 'retired']),
   createdAt: z.number().int().nonnegative(),
   activatesAt: z.number().int().nonnegative(),

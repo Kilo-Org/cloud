@@ -18,6 +18,15 @@ describe('event-service wrangler.jsonc', () => {
       STS_ENVIRONMENT: 'production',
       STS_RESOURCE_ORIGIN: EVENT_SERVICE_PRODUCTION_ORIGIN,
     });
+    const { hostname, protocol } = new URL(EVENT_SERVICE_PRODUCTION_ORIGIN);
+    expect(protocol).toBe('https:');
+    expect(production.routes).toEqual([
+      {
+        pattern: hostname,
+        zone_name: hostname.split('.').slice(1).join('.'),
+        custom_domain: true,
+      },
+    ]);
     expect(production.services).toEqual([
       {
         binding: 'STS',

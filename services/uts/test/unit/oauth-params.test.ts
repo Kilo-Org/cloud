@@ -136,7 +136,8 @@ describe('request parameters', () => {
       method: 'POST',
       body: endless,
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    });
+      duplex: 'half',
+    } as RequestInit);
     expect(request.headers.get('Content-Length')).toBeNull();
     expect(await readForm(request)).toEqual({
       status: 'invalid',
@@ -159,7 +160,8 @@ describe('request parameters', () => {
         },
       }),
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    });
+      duplex: 'half',
+    } as RequestInit);
     expect(await readForm(request)).toMatchObject({ status: 'invalid' });
   });
 

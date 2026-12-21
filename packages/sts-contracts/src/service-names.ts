@@ -261,3 +261,10 @@ export const SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH = 32;
 export const SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH = 128;
 export const SECRET_CRUD_APPROVAL_ACTIONS = ['secret_crud_approve', 'secret_crud_reject'] as const;
 export const SECRET_CRUD_DECISIONS = ['approve', 'reject'] as const;
+
+/**
+ * The canonical production origin of `event-service`. Its Wrangler route and
+ * `STS_RESOURCE_ORIGIN`, the UTS resource-indicator audience mapping, and the worker env manifest
+ * all derive from or pin to this value.
+ */
+export const EVENT_SERVICE_PRODUCTION_ORIGIN = 'https://events.kiloapps.io';

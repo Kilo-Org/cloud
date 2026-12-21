@@ -584,7 +584,8 @@ export const STS_EVENT_SERVICE_DEVICE_SESSIONS_CLOSE = stsScope(
   'device-sessions.close'
 );
 
-export const EVENT_SERVICE_PRODUCTION_ORIGIN = 'https://events.kiloapps.io';
+export { EVENT_SERVICE_PRODUCTION_ORIGIN } from './service-names';
+
 export const SESSION_INGEST_PRODUCTION_ORIGIN = 'https://ingest.kilosessions.ai';
 export const USAGE_INGEST_PRODUCTION_ORIGIN = 'https://usage-ingest.engineering-e11.workers.dev';
 

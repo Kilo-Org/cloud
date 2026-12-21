@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { INTERNAL_READ_PROXY_MAX_RESULT_ROWS } from './internal-read-proxy';
 import type * as InternalReadProxyModule from './internal-read-proxy';
 import {
+  INTERNAL_AUTH_ANALYTICS_DATASET,
+  INTERNAL_READ_PROXY_AE_ALLOWED_DATASETS,
   InternalReadProxyAeSqlRequestSchema,
   InternalReadProxyAeSqlResultSchema,
 } from './internal-read-proxy-analytics-engine';
@@ -9,6 +11,11 @@ import {
 const sql = 'SELECT blob1 FROM o11y_api_metrics';
 
 describe('Analytics Engine SQL contracts', () => {
+  it('allows the shared internal-auth counter dataset in the query allowlist', () => {
+    expect(INTERNAL_AUTH_ANALYTICS_DATASET).toBe('kilo_internal_auth');
+    expect(INTERNAL_READ_PROXY_AE_ALLOWED_DATASETS).toContain(INTERNAL_AUTH_ANALYTICS_DATASET);
+  });
+
   it('trims SQL and accepts omitted options or the allowed option endpoints', () => {
     expect(InternalReadProxyAeSqlRequestSchema.parse({ sql: ` ${sql}\n` })).toEqual({ sql });
     for (const options of [

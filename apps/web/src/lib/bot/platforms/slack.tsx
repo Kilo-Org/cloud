@@ -14,7 +14,6 @@ import type { BotPlatform, RequesterInfo } from '@/lib/bot/platforms/types';
 import { BOT_CONTEXT_MESSAGE_LIMIT } from '@/lib/bot/constants';
 import { createSlackAttachmentUrlFetcher } from '@/lib/bot/platforms/slack-attachment-fetcher';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { getSlackBotToken } from '@/lib/integrations/slack-service';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { getSlackMessagePermalink } from '@/lib/slack-bot/slack-utils';
 import { captureException } from '@sentry/nextjs';
@@ -216,15 +215,11 @@ async function getSlackConversationContext(
 }
 
 async function getSlackRequesterInfo(
+  slackAdapter: SlackAdapter,
   message: Message,
   platformIntegration: PlatformIntegration,
   displayName: string
 ): Promise<RequesterInfo> {
-  const accessToken = await getSlackBotToken(platformIntegration);
-  if (!accessToken) {
-    return { displayName, platform: PLATFORM.SLACK };
-  }
-
   const { channel: channelId } = (message as Message<SlackEvent>).raw;
   const messageTs = message.id;
 
@@ -232,7 +227,17 @@ async function getSlackRequesterInfo(
     return { displayName, platform: PLATFORM.SLACK };
   }
 
-  const slackClient = new WebClient(accessToken);
+  const platformAccountId = platformIntegration.platform_account_id;
+  if (!platformAccountId) {
+    return { displayName, platform: PLATFORM.SLACK };
+  }
+
+  const installation = await slackAdapter.getInstallation(platformAccountId);
+  if (!installation?.botToken) {
+    return { displayName, platform: PLATFORM.SLACK };
+  }
+
+  const slackClient = new WebClient(installation.botToken);
   const permalink = await getSlackMessagePermalink(slackClient, channelId, messageTs);
 
   return { displayName, messageLink: permalink, platform: PLATFORM.SLACK };
@@ -313,7 +318,7 @@ export function createSlackBotPlatform(slackAdapter: SlackAdapter): BotPlatform 
       return await getSlackConversationContext(thread, triggerMessage);
     },
     async getRequesterInfo({ message, platformIntegration, displayName }) {
-      return await getSlackRequesterInfo(message, platformIntegration, displayName);
+      return await getSlackRequesterInfo(slackAdapter, message, platformIntegration, displayName);
     },
     async startProcessingIndicator({ thread, status }) {
       await thread.startTyping(status);

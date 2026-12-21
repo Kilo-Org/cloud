@@ -265,23 +265,29 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
     value => ({ ok: true as const, value }),
     error => ({ ok: false as const, error })
   );
-  const prSignaturePromise: Promise<string | undefined> = (async () => {
-    if (!params.rawMessage) return undefined;
-    const rawMessage = params.rawMessage;
-    const displayName =
-      rawMessage.author.fullName || rawMessage.author.userName || rawMessage.author.userId;
-    try {
-      const requesterInfo = await botPlatform.getRequesterInfo({
-        message: rawMessage,
-        platformIntegration: params.platformIntegration,
-        displayName,
-      });
-      return buildPrSignature(requesterInfo);
-    } catch (error) {
-      console.warn('[KiloBot] Failed to build PR signature, continuing without it:', error);
-      return undefined;
+  let prSignaturePromise: Promise<string | undefined> | undefined;
+  const resolvePrSignature = () => {
+    if (!prSignaturePromise) {
+      prSignaturePromise = (async () => {
+        if (!params.rawMessage) return undefined;
+        const rawMessage = params.rawMessage;
+        const displayName =
+          rawMessage.author.fullName || rawMessage.author.userName || rawMessage.author.userId;
+        try {
+          const requesterInfo = await botPlatform.getRequesterInfo({
+            message: rawMessage,
+            platformIntegration: params.platformIntegration,
+            displayName,
+          });
+          return buildPrSignature(requesterInfo);
+        } catch (error) {
+          console.warn('[KiloBot] Failed to build PR signature, continuing without it:', error);
+          return undefined;
+        }
+      })();
     }
-  })();
+    return prSignaturePromise;
+  };
   const systemPromptResultPromise =
     remainingIterations > 0 && !(chatPlatform === 'github' && !githubRepo)
       ? buildSystemPrompt(
@@ -329,7 +335,6 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
     throw modelSlugResult.error;
   }
   const modelSlug = modelSlugResult.value;
-  const prSignature = await prSignaturePromise;
 
   const spawnGroupId = randomUUID();
   const collectedSteps: BotRequestStep[] = [];
@@ -427,6 +432,7 @@ This tool returns an acknowledgement immediately. The final Cloud Agent result w
             throw error;
           }
 
+          const prSignature = await resolvePrSignature();
           const result = await spawnCloudAgentSession(
             spawnArgs,
             modelSlug,

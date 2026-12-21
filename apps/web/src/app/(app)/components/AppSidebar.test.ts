@@ -43,9 +43,6 @@ jest.mock('./PersonalAppSidebar', () => ({
     React.createElement('span', {
       'data-testid': 'personal-sidebar',
       'data-factory-available': String(props.factoryAvailable),
-      'data-factory-leaked': String(
-        'factoryAvailable' in props && Object.keys(props).some(key => key.startsWith('data-'))
-      ),
     }),
 }));
 jest.mock('./OrganizationAppSidebar', () => {

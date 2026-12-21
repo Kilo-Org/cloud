@@ -5,7 +5,7 @@ import { Pressable, View } from 'react-native';
 import { useStyleSideInsets } from '@/lib/screen-insets';
 import { useTranslation } from 'react-i18next';
 
-import { statusFilterLabelKey } from '@/components/agents/live-session-status-filter';
+import { glanceableStatusLabelKey } from '@/lib/glanceable/presentation';
 import { SessionStatusIcon } from '@/components/ui/session-status-icon';
 import { Text } from '@/components/ui/text';
 import { COMPACT_CONTROL_BOX_CLASS, COMPACT_CONTROL_HIT_SLOP_DP } from '@/lib/a11y/tap-target';
@@ -50,7 +50,7 @@ export function SessionStatusFilterBar({
     <View style={margins} className="flex-row items-center gap-2 px-4 pb-1.5">
       <SessionStatusIcon kind={kind} />
       <Text className="text-sm text-foreground" numberOfLines={1}>
-        {t(statusFilterLabelKey(kind))}
+        {t(glanceableStatusLabelKey(kind))}
       </Text>
       <Text className="text-sm text-muted-foreground">{count}</Text>
       <Pressable

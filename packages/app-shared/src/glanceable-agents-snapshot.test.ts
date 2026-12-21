@@ -6,6 +6,7 @@ import {
   countGlanceableApprovals,
   countGlanceableSessions,
   GLANCEABLE_SNAPSHOT_EXPIRY_MS,
+  GLANCEABLE_STATUS_KIND_RANK,
   glanceableAgentsSnapshotSchema,
   glanceableStatusKind,
   isEligibleGlanceableWork,
@@ -13,12 +14,34 @@ import {
   isStartableGlanceableWork,
   newestGlanceableResult,
   oldestNeedsInputSince,
+  primaryGlanceableStatusKind,
   shouldDiscardGlanceableRevision,
   soonestScheduledAt,
 } from './glanceable-agents-snapshot';
 import { parseTimestamp } from './utils';
 
 const NOW = 1_750_000_000_000;
+
+describe('status kind presentation rank', () => {
+  it('ranks needs-input, running, scheduled, then idle and picks the first positive count', () => {
+    expect(GLANCEABLE_STATUS_KIND_RANK).toEqual(['needsInput', 'running', 'scheduled', 'idle']);
+    expect(primaryGlanceableStatusKind({ running: 1, needsInput: 1, idle: 1, scheduled: 1 })).toBe(
+      'needsInput'
+    );
+    expect(primaryGlanceableStatusKind({ running: 1, needsInput: 0, idle: 1, scheduled: 1 })).toBe(
+      'running'
+    );
+    expect(primaryGlanceableStatusKind({ running: 0, needsInput: 0, idle: 1, scheduled: 1 })).toBe(
+      'scheduled'
+    );
+    expect(primaryGlanceableStatusKind({ running: 0, needsInput: 0, idle: 1, scheduled: 0 })).toBe(
+      'idle'
+    );
+    expect(
+      primaryGlanceableStatusKind({ running: 0, needsInput: 0, idle: 0, scheduled: 0 })
+    ).toBeNull();
+  });
+});
 
 describe('countGlanceableSessions', () => {
   it('maps busy to running, question/permission/retry to needs-input, idle to idle', () => {

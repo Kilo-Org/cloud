@@ -1,13 +1,14 @@
 import { i18n } from '@/i18n';
 import { glanceableDigits, glanceableGroupSeparator } from '@/lib/glanceable/count-format';
+import { glanceableStatusLabelKey } from '@/lib/glanceable/presentation';
 
 /** Both native renderers and the background provider use the same translated labels. */
 export function getHomeWidgetCopy() {
   return {
-    needsInput: i18n.t('glanceable.needsInput'),
-    running: i18n.t('common.working'),
-    scheduled: i18n.t('common.scheduled'),
-    idle: i18n.t('common.idle'),
+    needsInput: i18n.t(glanceableStatusLabelKey('needsInput')),
+    running: i18n.t(glanceableStatusLabelKey('running')),
+    scheduled: i18n.t(glanceableStatusLabelKey('scheduled')),
+    idle: i18n.t(glanceableStatusLabelKey('idle')),
     waiting: i18n.t('glanceable.waiting'),
     empty: i18n.t('home.noLiveSessions'),
     signed_out: i18n.t('glanceable.signedOut'),

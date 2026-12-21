@@ -1,3 +1,4 @@
+import { type GlanceableStatusKind } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   glanceableSessionTitle,
   type HomeWidgetPresentation,
@@ -6,7 +7,6 @@ import { parseTimestamp } from '@kilocode/app-shared/utils';
 
 import { type GlanceableCountFormat } from '@/lib/glanceable/count-format';
 import {
-  type GlanceableCountKind,
   glanceableCountMessage,
   glanceableCountNoun,
   type GlanceableTranslate,
@@ -14,7 +14,7 @@ import {
 import { type GlanceableActionFeedback } from '@/lib/glanceable/surface-extras';
 
 /** The persisted count props the widget host stores: the numeral and its noun. */
-export type AndroidWidgetCount = { label: string; kind: GlanceableCountKind; count: string };
+export type AndroidWidgetCount = { label: string; kind: GlanceableStatusKind; count: string };
 /**
  * One Home count line. It keeps the persisted fields — the layout still draws
  * the numeral and its noun in separate styled nodes — and adds the whole
@@ -29,7 +29,7 @@ export type AndroidWidgetHomeCopy = {
   /** The presented state: privacy/signed_out/unavailable centre a locked composition. */
   statusKind: HomeWidgetPresentation['status'];
   /** Picks the status dot colour. */
-  primaryKind: GlanceableCountKind | null;
+  primaryKind: GlanceableStatusKind | null;
   primaryCount: string;
   primaryLabel: string | null;
   /** Locked, empty ("Nothing running right now") and updating copy; null while content shows. */

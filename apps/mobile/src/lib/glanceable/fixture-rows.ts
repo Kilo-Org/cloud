@@ -4,6 +4,8 @@
  * relative to the apply moment, so relative copy looks real.
  */
 
+import { type GlanceableStatusKind } from '@kilocode/app-shared/glanceable-agents-snapshot';
+
 import { type GlanceableFixtureRow } from './fixture-catalog';
 
 const MINUTE_MS = 60_000;
@@ -37,10 +39,7 @@ export const APPROVAL_ROWS = (): GlanceableFixtureRow[] => [
 ];
 
 /** All four kinds; `newest` picks which kind changed last (the large footer). */
-export function mixedRows(
-  now: number,
-  newest: 'needsInput' | 'running' | 'scheduled' | 'idle'
-): GlanceableFixtureRow[] {
+export function mixedRows(now: number, newest: GlanceableStatusKind): GlanceableFixtureRow[] {
   const ago = (kind: typeof newest, otherwise: number): number => (kind === newest ? 1 : otherwise);
   return [
     { status: 'permission', ago: ago('needsInput', 28), title: 'Migrate the billing webhooks' },
@@ -64,10 +63,10 @@ const COMBINATION_STATUS = {
   running: 'busy',
   scheduled: 'scheduled',
   idle: 'idle',
-} as const;
+} as const satisfies Record<GlanceableStatusKind, string>;
 
 export function combinationRows(
-  kinds: readonly (keyof typeof COMBINATION_STATUS)[]
+  kinds: readonly GlanceableStatusKind[]
 ): (now: number) => GlanceableFixtureRow[] {
   return now =>
     kinds.map(kind => ({

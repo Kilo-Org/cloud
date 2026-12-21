@@ -6,6 +6,7 @@ import {
 import { formatSessionTotalCost } from '@/components/agents/session-list-helpers';
 import { i18n } from '@/i18n';
 import { formatGlanceableCount } from '@/lib/glanceable/count-format';
+import { glanceableStatusLabelKey } from '@/lib/glanceable/presentation';
 import { launcherSessionUrl } from '@/lib/launcher-surfaces';
 
 import { formatGlanceableClock } from './count-format';
@@ -19,9 +20,11 @@ import { type SessionCardScope, type SessionNotificationCard } from './session-n
  */
 
 const LABEL_KEYS = {
-  running: 'common.working',
-  needsInput: 'glanceable.needsInput',
-  scheduled: 'common.scheduled',
+  running: glanceableStatusLabelKey('running'),
+  needsInput: glanceableStatusLabelKey('needsInput'),
+  scheduled: glanceableStatusLabelKey('scheduled'),
+  // The Android session card intentionally names a finished idle session and a
+  // failed one with its own keys; the other kinds use the shared table.
   idle: 'glanceable.finished',
   failed: 'common.failed',
 } as const satisfies Record<SessionLiveActivityContentState['statusKind'], string>;

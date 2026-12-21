@@ -59,6 +59,12 @@ class CampaignPolicySource(unittest.TestCase):
         approval = {"schema": campaign.PROSPECTIVE_SCHEMA, "authorized": True, "action": "authorize-capped-exploration-router-study", "grant_id": "grant", "campaign_id": "campaign", "inventory_sha256": "inventory", "committed_upper_baseline_usd": "0", "additional_cap_usd": "10", "total_cap_usd": "250", "candidate_slots": {mode: 1 for mode in campaign.MODES}, "historical_unknown_policy": "immutable-funded-historical-commitments", "accepted_proposal": "proposal", "user_response": "yes"}
         with self.assertRaisesRegex(ValueError, "exactly one prospective candidate per mode"):
             campaign.authorize("missing.sqlite", self.write_json(approval | {"candidate_slots": {"efficient": 1, "frontier": 1, "extra": 1}}))
+        modes = ("efficient", "frontier", "experimental")
+        with mock.patch.object(campaign, "MODES", modes):
+            with self.assertRaisesRegex(ValueError, "exactly one prospective candidate per mode"):
+                campaign.authorize("missing.sqlite", self.write_json(approval))
+            with self.assertRaises(FileNotFoundError):
+                campaign.authorize("missing.sqlite", self.write_json(approval | {"candidate_slots": {mode: 1 for mode in modes}}))
 
     def write_json(self, value):
         temp = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)

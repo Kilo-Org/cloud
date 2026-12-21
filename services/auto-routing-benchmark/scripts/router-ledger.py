@@ -435,7 +435,7 @@ def _admission_block(db, authorization):
     grant = _grant_view(authorization)
     if grant is not None:
         candidates = list(db.execute("SELECT router,fingerprint FROM campaign_prospective_candidates WHERE grant_id=?", (grant["grant_id"],)))
-        return "prospective_candidate_cap" if len(candidates) > 2 else None
+        return "prospective_candidate_cap" if len(candidates) > len(MODES) else None
     state = candidate_state(db)
     if not state["candidate_history_complete"] or state["unverified_candidate_observations"]:
         return "historical_candidate_uncertainty"
@@ -451,7 +451,7 @@ def register(db, manifest, candidates):
     existing = {row[0] for row in db.execute("SELECT fingerprint FROM campaign_candidates")}
     grant = prospective_grant(db)
     if grant is not None:
-        if manifest.get("version") != MANIFEST_VERSION or manifest.get("spec", {}).get("prospective_grant_id") != grant["grant_id"] or len(candidates) != 2 or {item.get("router") for item in candidates} != set(MODES):
+        if manifest.get("version") != MANIFEST_VERSION or manifest.get("spec", {}).get("prospective_grant_id") != grant["grant_id"] or len(candidates) != len(MODES) or {item.get("router") for item in candidates} != set(MODES):
             raise ValueError("Prospective manifest requires exactly one grant-bound candidate per mode")
         registered = dict(db.execute("SELECT router,fingerprint FROM campaign_prospective_candidates WHERE grant_id=?", (grant["grant_id"],)))
         for fingerprint, identity in new.items():

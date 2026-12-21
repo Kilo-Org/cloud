@@ -14,6 +14,7 @@ import { finishWrapperHello } from './wrapper-frames.js';
 import { applyAllocationEvent } from './allocation-events.js';
 import { armSandboxAlarm } from './sandbox-alarm.js';
 import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
+import type { admitWorkspaceCompute } from '../../v1/admission.js';
 
 const workspaceSpec = vi.hoisted(() => ({ current: null as unknown }));
 
@@ -216,7 +217,7 @@ describe('workspace lease billing admission', () => {
     expect(leaseState(entries).readBillingAdmission('alloc-1')).toBeUndefined();
   });
 
-  it.each([null, undefined, 'record', 42, []])(
+  it.each([[null], [undefined], ['record'], [42], [[]]])(
     'ignores a non-object persisted admission %j',
     record => {
       const entries = new Map<string, unknown>([[ADMISSION_KEY, record]]);
@@ -247,7 +248,9 @@ describe('workspace lease billing admission', () => {
         },
       ],
     ]);
-    const admit = vi.fn(async () => ({ ok: true as const }));
+    const admit = vi.fn(async (_input: Parameters<typeof admitWorkspaceCompute>[0]) => ({
+      ok: true as const,
+    }));
     const lease = leaseState(entries, admit);
     const getBillingProjection = vi.fn(async () => ({
       sandboxClassName: 'SandboxContainersStandard3' as const,

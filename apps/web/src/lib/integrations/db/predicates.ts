@@ -1,7 +1,10 @@
-import { github_app_installations, platform_integrations } from '@kilocode/db/schema';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { activeCanonicalGitHubInstallation } from '@kilocode/db';
+import { platform_integrations } from '@kilocode/db/schema';
+import { and, eq, sql } from 'drizzle-orm';
 import type { Owner } from '../core/types';
 import type { GitHubAppType } from '../platforms/github/app-selector';
+
+export { activeCanonicalGitHubInstallation };
 
 /**
  * Owner scope for every `platform_integrations` query builder.
@@ -10,20 +13,6 @@ export function ownerCondition(owner: Owner) {
   return owner.type === 'user'
     ? eq(platform_integrations.owned_by_user_id, owner.id)
     : eq(platform_integrations.owned_by_organization_id, owner.id);
-}
-
-export function activeCanonicalGitHubInstallation() {
-  return and(
-    eq(platform_integrations.integration_type, 'app'),
-    isNull(platform_integrations.suspended_at),
-    isNull(platform_integrations.github_disconnected_at),
-    eq(github_app_installations.installation_id, platform_integrations.platform_installation_id),
-    sql`${github_app_installations.github_app_type} = COALESCE(${platform_integrations.github_app_type}, 'standard')`,
-    eq(github_app_installations.lifecycle_state, 'active'),
-    isNull(github_app_installations.suspended_at),
-    isNull(github_app_installations.auth_invalid_at),
-    isNull(github_app_installations.deleted_at)
-  );
 }
 
 export function reviewWorkflowGitHubConnection() {

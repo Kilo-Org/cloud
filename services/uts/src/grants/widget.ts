@@ -1,11 +1,14 @@
 import {
+  KILO_API_AUDIENCE,
+  KILO_API_HOME_WIDGET_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_MOBILE_CLIENT_ID,
   UTS_HOME_WIDGET_GRANTS_PER_HOUR,
 } from '@kilocode/uts-contracts';
 import { and, eq, sql } from 'drizzle-orm';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
-import { refreshGrants } from '../db/schema';
+import { KILO_MOBILE_CLIENT_CLASS, refreshGrants } from '../db/schema';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import { lockAccount } from '../subjects/authority-locks';
@@ -60,8 +63,8 @@ export async function exchangeWidget(
     !parent.grantLive ||
     parent.id !== input.parentGrantId ||
     parent.clientId !== input.clientId ||
-    parent.clientId !== 'kilo-mobile' ||
-    parent.clientClass !== 'mobile' ||
+    parent.clientId !== KILO_MOBILE_CLIENT_ID ||
+    parent.clientClass !== KILO_MOBILE_CLIENT_CLASS ||
     parent.parentId !== null
   ) {
     return { outcome: 'invalid_grant' };
@@ -139,7 +142,7 @@ export async function exchangeWidget(
   }
   if (!(await consumeProof(tx, input.proof))) return { outcome: 'dpop_replay' };
   const { scope } = input;
-  if (scope !== 'kilo-api:home-widget.use' || !parent.scopes.includes(scope))
+  if (scope !== KILO_API_HOME_WIDGET_SCOPE || !parent.scopes.includes(scope))
     return { outcome: 'invalid_scope' };
 
   const [quota] = await tx
@@ -190,7 +193,7 @@ export async function exchangeWidget(
     id, account_id, device_session_id, client_id, client_class, token_hash, dpop_jkt,
     allowed_scopes, org_id, idle_expires_at, expires_at, parent_grant_id, audit_environment,
     selected_sso_connection, selected_sso_organization, selected_sso_activation
-  ) VALUES (${input.widgetGrantId}, ${parent.accountId}, ${parent.deviceSessionId}, ${parent.clientId}, 'mobile',
+  ) VALUES (${input.widgetGrantId}, ${parent.accountId}, ${parent.deviceSessionId}, ${parent.clientId}, ${KILO_MOBILE_CLIENT_CLASS},
     ${input.widgetTokenHash}, ${parent.jkt}, ${sql.param(scopes)}::text[], ${orgId}, ${parent.idleExpiresAt},
     ${parent.idleExpiresAt}, ${parent.id}, ${input.environment},
     ${parent.selectedSsoConnection}, ${parent.selectedSsoOrganization},
@@ -215,7 +218,7 @@ export async function exchangeWidget(
       refreshRef: base64url(input.widgetTokenHash.subarray(0, 6)),
       tokenRefs: tokenIds,
       scopes,
-      audiences: ['kilo-api'],
+      audiences: [KILO_API_AUDIENCE],
       tokenLifetimeSeconds: [String(accessTokenLifetimeSeconds(scope))],
       org: orgId,
     },

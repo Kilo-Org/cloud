@@ -188,7 +188,7 @@ function harness(
     ...repository,
     cloneRepository: async (cloneInput: Parameters<typeof repository.cloneRepository>[0]) => {
       for (const detail of options.cloneProgress ?? []) cloneInput.onProgress?.(detail);
-      await cloneRepository(cloneInput);
+      return await cloneRepository(cloneInput);
     },
   };
   const run = (input: EnvironmentBuildInput, signal = new AbortController().signal) =>

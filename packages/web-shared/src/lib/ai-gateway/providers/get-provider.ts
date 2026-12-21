@@ -421,7 +421,10 @@ async function resolveCustomLlmAuth(
     case 'service_account':
       return {
         type: 'api_key',
-        apiKey: await getGoogleServiceAccountAccessToken(credentials),
+        apiKey: await getGoogleServiceAccountAccessToken({
+          client_email: credentials.client_email,
+          private_key: credentials.private_key,
+        }),
         apiKeyHeader: null,
       };
     case 'secure_proxy':

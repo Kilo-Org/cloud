@@ -1,6 +1,6 @@
 import { SELF, createExecutionContext, runInDurableObject } from 'cloudflare:test';
 import {
-  Ed25519PublicJwkSchema,
+  MlDsa87PublicJwkSchema,
   JWKS_PATH,
   ServiceTokenClaimsSchema,
   type MintRequest,
@@ -107,13 +107,13 @@ describe('token signer', () => {
     for (const [index, issued] of result.tokens.entries()) {
       expect(issued).toMatchObject({ status: 'issued', audience: `aud-${index + 1}` });
       const header = decodeProtectedHeader(issued.token);
-      expect(header).toMatchObject({ alg: 'EdDSA', typ: 'at+jwt' });
+      expect(header).toMatchObject({ alg: 'ML-DSA-87', typ: 'at+jwt' });
       kids.add(String(header.kid));
       const { payload } = await jwtVerify(issued.token, jwks, {
         issuer: config.issuer,
         audience: `aud-${index + 1}`,
         typ: 'at+jwt',
-        algorithms: ['EdDSA'],
+        algorithms: ['ML-DSA-87', 'EdDSA'],
       });
       const claims = ServiceTokenClaimsSchema.parse(payload);
       expect(claims).toMatchObject({
@@ -281,7 +281,9 @@ describe('token signer', () => {
       return { jwks, loaded, minted };
     });
     expect(after.jwks.keys.map(key => key.kid)).toEqual([currentKid, retiredKid]);
-    expect(after.loaded?.map(key => [key.kid, key.pkcs8 === null])).toEqual([
+    expect(
+      after.loaded?.map(key => [key.kid, 'alg' in key ? key.priv === null : key.pkcs8 === null])
+    ).toEqual([
       [currentKid, false],
       [retiredKid, true],
     ]);
@@ -519,8 +521,8 @@ describe('service-token key set route', () => {
     const body = await response.json<{ keys: Array<Record<string, unknown>> }>();
     expect(body.keys.length).toBeGreaterThan(0);
     for (const key of body.keys) {
-      expect(Ed25519PublicJwkSchema.parse(key)).toMatchObject({ alg: 'EdDSA', use: 'sig' });
-      expect(Object.keys(key).sort()).toEqual(['alg', 'crv', 'kid', 'kty', 'use', 'x']);
+      expect(MlDsa87PublicJwkSchema.parse(key)).toMatchObject({ alg: 'ML-DSA-87', use: 'sig' });
+      expect(Object.keys(key).sort()).toEqual(['alg', 'kid', 'kty', 'pub', 'use']);
     }
   });
 

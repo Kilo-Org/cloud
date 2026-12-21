@@ -69,6 +69,30 @@ const MANAGED_GITHUB_PREPARATION_GIT_CONFIG = [
  * the route's git source, never the password parsed back out of the
  * authenticated URL.
  */
+export function isSingleBranchCloneEligible(
+  spec: Pick<ControlPlaneRouteSpec, 'createdOnPlatform' | 'git' | 'branch' | 'branchMode'>
+): boolean {
+  if (!spec.git) return false;
+  const useBlobless = isBloblessReviewCloneEligible(
+    spec.createdOnPlatform,
+    spec.git.platform,
+    spec.git.token
+  );
+  if (!useBlobless) return false;
+  const noCheckout =
+    spec.createdOnPlatform === 'code-review' &&
+    spec.branch !== undefined &&
+    isSyntheticReviewRef(spec.branch) &&
+    spec.branchMode !== 'working';
+  return (
+    noCheckout ||
+    spec.branch === undefined ||
+    spec.branchMode === 'default' ||
+    (spec.branchMode === 'working' &&
+      (spec.createdOnPlatform === 'webhook' || spec.createdOnPlatform === 'scheduled'))
+  );
+}
+
 export function managedGitHubPreparationGitArgs(
   spec: Pick<ControlPlaneRouteSpec, 'git' | 'createdOnPlatform'>,
   command: string
@@ -76,7 +100,10 @@ export function managedGitHubPreparationGitArgs(
   if (
     command !== 'clone' &&
     command !== 'fetch' &&
-    !(command === 'checkout' && spec.createdOnPlatform === 'code-review')
+    !(
+      command === 'checkout' &&
+      isBloblessReviewCloneEligible(spec.createdOnPlatform, spec.git?.platform, spec.git?.token)
+    )
   )
     return [];
   const git = spec.git;
@@ -186,7 +213,7 @@ export type RepositoryPreparation = {
     redact: (text: string) => string,
     signal: AbortSignal
   ) => Promise<ExecResult>;
-  cloneRepository: (input: CloneInput) => Promise<void>;
+  cloneRepository: (input: CloneInput) => Promise<{ singleBranch: boolean }>;
   runSetupCommands: (
     input: SetupCommandsInput,
     execute?: RunSetupCommand
@@ -247,12 +274,12 @@ export function createRepositoryPreparation(
     return last as ExecResult;
   }
 
-  async function cloneRepository(input: CloneInput): Promise<void> {
+  async function cloneRepository(input: CloneInput): Promise<{ singleBranch: boolean }> {
     const { directory, env, redact, signal, onProgress } = input;
     const spec = input;
     onProgress();
     await mkdir(directory);
-    if (!spec.git || (await hasGit(directory))) return;
+    if (!spec.git || (await hasGit(directory))) return { singleBranch: false };
     const gitRoute: GitRouteClass = spec.git.token ? 'managed' : 'direct';
     const cloneUrl = credentialFreeGitUrl(spec.git.url);
     const gitConfigArgs = managedGitHubPreparationGitArgs(spec, 'clone');
@@ -266,6 +293,7 @@ export function createRepositoryPreparation(
       spec.branch !== undefined &&
       isSyntheticReviewRef(spec.branch) &&
       spec.branchMode !== 'working';
+    const useSingleBranch = isSingleBranchCloneEligible(spec);
     const startedAt = Date.now();
     let cloneAttempts = 0;
     let filterRejected = false;
@@ -278,6 +306,7 @@ export function createRepositoryPreparation(
           'clone',
           '--progress',
           ...(useBlobless && !filterRejected ? ['--filter=blob:none'] : []),
+          ...(useSingleBranch ? ['--single-branch', '--no-tags'] : []),
           ...(noCheckout ? ['--no-checkout'] : []),
           cloneUrl,
           directory,
@@ -326,6 +355,27 @@ export function createRepositoryPreparation(
       await sleep(CLONE_RETRY_BACKOFF_MS[attempt - 1] ?? 0, signal);
     }
     if (lastError) throw lastError;
+    if (useSingleBranch) {
+      // Restore normal fetch refspec and tag behavior after the narrowed clone so
+      // in-session fetches, Sync/Restack, and tag lookups work identically to a
+      // full-ref clone without downloading unrelated remote branches up front.
+      const refspec = await runGit(
+        ['config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'],
+        { cwd: directory, env, inheritEnv: false, signal }
+      );
+      if (refspec.exitCode !== 0) {
+        throw gitOperationError(refspec, 'clone', redact, gitRoute);
+      }
+      const tagOpt = await runGit(['config', '--unset', 'remote.origin.tagOpt'], {
+        cwd: directory,
+        env,
+        inheritEnv: false,
+        signal,
+      });
+      if (tagOpt.exitCode !== 0 && tagOpt.exitCode !== 5) {
+        throw gitOperationError(tagOpt, 'clone', redact, gitRoute);
+      }
+    }
     let filterHonored = false;
     if (useBlobless && !filterRejected) {
       const promisor = await runGit(['config', '--get', 'remote.origin.promisor'], {
@@ -340,6 +390,7 @@ export function createRepositoryPreparation(
     log(
       `control-plane clone complete session=${spec.sessionId} mode=${mode} attempts=${cloneAttempts} durationMs=${Date.now() - startedAt}`
     );
+    return { singleBranch: useSingleBranch };
   }
 
   async function runSetupCommands(

@@ -153,8 +153,8 @@ async function signBrokerCallerMessage(
  * throws: minting nothing would let the call run unauthenticated exactly when the operator
  * believes it is authenticated.
  */
-// Keep production writers on v1 until all rollback targets accept both versions.
-export const mintBrokerCallerProof = mint.bind(null, 'v1');
+// Step 2 writer flip: emit v2. (HMAC-SHA-384); verifiers still accept legacy v1 during drain.
+export const mintBrokerCallerProof = mint.bind(null, 'v2');
 export const mintBrokerCallerProofV2 = mint.bind(null, 'v2');
 
 async function mint(

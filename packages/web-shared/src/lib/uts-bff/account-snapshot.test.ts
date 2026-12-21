@@ -1492,6 +1492,99 @@ it.each(['budget_exhausted', 'unavailable', 'invalid'] as const)(
   }
 );
 
+it.each(['budget_exhausted', 'unavailable', 'invalid'] as const)(
+  'translates a continuity readback %s identically for legacy and mirror snapshot reads',
+  async status => {
+    const suffix = randomUUID().slice(0, 8);
+    const clientId = `readback-parity-${suffix}`;
+    const restoreEnvironment = stageMirrorBatchEnvironment(clientId);
+    const users: string[] = [];
+    try {
+      const registration = await insertTestUserAndGoogleAuth({
+        google_user_email: `readback-${suffix}@readback-${suffix}.example.test`,
+        hosted_domain: `readback-${suffix}.example.test`,
+      });
+      users.push(registration.id);
+      const { proof } = openaiProofFixture(registration.google_user_email, clientId, suffix);
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: registration.id,
+        provider: 'openai',
+        provider_account_id: proof.providerAccountId,
+        email: registration.google_user_email,
+        avatar_url: '',
+        uts_import_proof: proof,
+      });
+      const readback =
+        status === 'unavailable'
+          ? { status, retryAfterMs: 2_000 }
+          : status === 'invalid'
+            ? { status }
+            : { status };
+      const read: UtsImportContinuityReader = async () => readback;
+      const expected =
+        status === 'unavailable'
+          ? {
+              outcome: 'temporarily_unavailable',
+              reason: 'uts_registration_unavailable',
+              retryAfterMs: 2_000,
+            }
+          : status === 'invalid'
+            ? {
+                outcome: 'unsupported_snapshot',
+                reason: 'uts_registration_evidence_invalid',
+              }
+            : { outcome: 'budget_exhausted' };
+      expect(await loadUtsAccountSnapshot(registration.id, 'manual', read)).toEqual(expected);
+      expect(await loadWebAccountMirror(registration.id, read)).toEqual(expected);
+      expect(await loadWebAccountMirrors([registration.id], read)).toEqual([expected]);
+    } finally {
+      restoreEnvironment();
+      await db.delete(user_auth_provider).where(inArray(user_auth_provider.kilo_user_id, users));
+      await db.delete(kilocode_users).where(inArray(kilocode_users.id, users));
+    }
+  }
+);
+
+it('isolates a continuity readback throw to accounts that need registration', async () => {
+  const suffix = randomUUID().slice(0, 8);
+  const clientId = `readback-throw-${suffix}`;
+  const restoreEnvironment = stageMirrorBatchEnvironment(clientId);
+  const users: string[] = [];
+  try {
+    const plain = await insertTestUserAndGoogleAuth({
+      google_user_email: `plain-${suffix}@plain-${suffix}.example.test`,
+      hosted_domain: `plain-${suffix}.example.test`,
+    });
+    const registration = await insertTestUserAndGoogleAuth({
+      google_user_email: `needs-${suffix}@needs-${suffix}.example.test`,
+      hosted_domain: `needs-${suffix}.example.test`,
+    });
+    users.push(plain.id, registration.id);
+    const { proof } = openaiProofFixture(registration.google_user_email, clientId, suffix);
+    await db.insert(user_auth_provider).values({
+      kilo_user_id: registration.id,
+      provider: 'openai',
+      provider_account_id: proof.providerAccountId,
+      email: registration.google_user_email,
+      avatar_url: '',
+      uts_import_proof: proof,
+    });
+    const error = new Error('continuity readback failed');
+    const read: UtsImportContinuityReader = async () => {
+      throw error;
+    };
+    const batch = await loadWebAccountMirrors([plain.id, registration.id], read);
+    expect(batch[0]).toMatchObject({ outcome: 'snapshot' });
+    expect(batch[1]).toEqual({ outcome: 'read_failed', error });
+    await expect(loadWebAccountMirror(registration.id, read)).rejects.toBe(error);
+    await expect(loadUtsAccountSnapshot(registration.id, 'manual', read)).rejects.toBe(error);
+  } finally {
+    restoreEnvironment();
+    await db.delete(user_auth_provider).where(inArray(user_auth_provider.kilo_user_id, users));
+    await db.delete(kilocode_users).where(inArray(kilocode_users.id, users));
+  }
+});
+
 it('loads ten mirror accounts with a constant number of statements, not one set each', async () => {
   const suffix = randomUUID().slice(0, 8);
   const domain = `mirror-query-${suffix}.example.test`;

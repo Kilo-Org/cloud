@@ -339,8 +339,8 @@ function logAuth(
 }
 
 /** Mints a required token within the caller's bundle-read budget, or fails closed. */
-// Keep production writers on v1 until all rollback targets accept both versions.
-export const mintDoRpcAuth = mint.bind(null, 'v1');
+// Step 2 writer flip: emit v2. (HMAC-SHA-384); verifiers still accept legacy v1 during drain.
+export const mintDoRpcAuth = mint.bind(null, 'v2');
 export const mintDoRpcAuthV2 = mint.bind(null, 'v2');
 
 async function mint(

@@ -333,6 +333,32 @@ function chunkIds(ids: readonly string[], size: number): string[][] {
   return chunks;
 }
 
+function initialContinuityContext(
+  uts: Extract<AccountImportContinuityRead, { status: 'read' }>['registrations'] | undefined
+): ContinuityContext {
+  return {
+    ...continuityContextFromEnv(process.env, {
+      openai: OPENAI_ISSUER,
+      claude: CLAUDE_OIDC_ISSUER,
+    }),
+    ...(uts === undefined ? {} : { uts }),
+  };
+}
+
+/** Translate a non-qualifying continuity readback into the refusal every snapshot read shares. */
+function continuityReadbackRefusal(
+  result: Exclude<AccountImportContinuityRead, { status: 'read' }>
+): AccountSnapshotRefusal | { outcome: 'budget_exhausted' } {
+  if (result.status === 'budget_exhausted') return { outcome: 'budget_exhausted' };
+  if (result.status === 'unavailable')
+    return {
+      outcome: 'temporarily_unavailable',
+      reason: 'uts_registration_unavailable',
+      retryAfterMs: result.retryAfterMs,
+    };
+  return { outcome: 'unsupported_snapshot', reason: 'uts_registration_evidence_invalid' };
+}
+
 /**
  * Read the Web mirror snapshot of many accounts with one query per source table per chunk, so a
  * drain wave costs a constant number of statements instead of one set per account.
@@ -358,13 +384,7 @@ export async function loadWebAccountMirrors(
   if (userIds.length === 0) return [];
   const knownRegistrations =
     continuityRegistrations ?? peekUtsImportContinuityRegistrations(readContinuity);
-  const continuity: ContinuityContext = {
-    ...continuityContextFromEnv(process.env, {
-      openai: OPENAI_ISSUER,
-      claude: CLAUDE_OIDC_ISSUER,
-    }),
-    ...(knownRegistrations === undefined ? {} : { uts: knownRegistrations }),
-  };
+  const continuity = initialContinuityContext(knownRegistrations);
   const unqualified: string[] = [];
   const results = new Map<string, WebMirrorAccountRead>();
   for (const chunk of chunkIds([...new Set(userIds)], MIRROR_READ_CHUNK)) {
@@ -385,22 +405,7 @@ export async function loadWebAccountMirrors(
       for (const userId of unqualified) results.set(userId, { outcome: 'read_failed', error });
     }
     if (registration !== null) {
-      if (registration.status === 'budget_exhausted') {
-        for (const userId of unqualified) results.set(userId, { outcome: 'budget_exhausted' });
-      } else if (registration.status === 'unavailable') {
-        for (const userId of unqualified)
-          results.set(userId, {
-            outcome: 'temporarily_unavailable',
-            reason: 'uts_registration_unavailable',
-            retryAfterMs: registration.retryAfterMs,
-          });
-      } else if (registration.status === 'invalid') {
-        for (const userId of unqualified)
-          results.set(userId, {
-            outcome: 'unsupported_snapshot',
-            reason: 'uts_registration_evidence_invalid',
-          });
-      } else {
+      if (registration.status === 'read') {
         const qualified = { ...continuity, uts: registration.registrations };
         for (const chunk of chunkIds(unqualified, MIRROR_READ_CHUNK)) {
           let reads: MirrorAccountRead[];
@@ -421,6 +426,9 @@ export async function loadWebAccountMirrors(
             results.set(chunk[index], read);
           }
         }
+      } else {
+        for (const userId of unqualified)
+          results.set(userId, continuityReadbackRefusal(registration));
       }
     }
   }
@@ -441,28 +449,11 @@ async function readQualifiedSnapshot(
   mode: 'manual' | 'bulk',
   readContinuity: UtsImportContinuityReader
 ): Promise<AccountSnapshotResult> {
-  const knownRegistrations = peekUtsImportContinuityRegistrations(readContinuity);
-  const continuity: ContinuityContext = {
-    ...continuityContextFromEnv(process.env, {
-      openai: OPENAI_ISSUER,
-      claude: CLAUDE_OIDC_ISSUER,
-    }),
-    ...(knownRegistrations === undefined ? {} : { uts: knownRegistrations }),
-  };
+  const continuity = initialContinuityContext(peekUtsImportContinuityRegistrations(readContinuity));
   const first = await readSnapshot(userId, mode, continuity);
   if (first.outcome !== 'needs_registration') return first;
   const result = await readContinuity();
-  if (result.status === 'budget_exhausted') return { outcome: 'budget_exhausted' };
-  if (result.status === 'unavailable') {
-    return {
-      outcome: 'temporarily_unavailable',
-      reason: 'uts_registration_unavailable',
-      retryAfterMs: result.retryAfterMs,
-    };
-  }
-  if (result.status === 'invalid') {
-    return { outcome: 'unsupported_snapshot', reason: 'uts_registration_evidence_invalid' };
-  }
+  if (result.status !== 'read') return continuityReadbackRefusal(result);
   // Re-read primary authority after the remote wait; a new hold or withdrawal must still win.
   const qualified = await readSnapshot(userId, mode, { ...continuity, uts: result.registrations });
   if (qualified.outcome === 'needs_registration')

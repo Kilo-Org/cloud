@@ -8,6 +8,7 @@ import {
   emailDomainSuffixes,
   findBlacklistedDomains,
   findOrganizationMemberBalanceRow,
+  findOrganizationMemberDisplayBalanceRow,
   findOrganizationPayerFamily,
   isEmailBlacklistedByDomain,
   organizationMemberBalance,
@@ -164,6 +165,7 @@ function familyQueryDb() {
   const returnChain = () => chain;
   Object.assign(chain, {
     from: returnChain,
+    $dynamic: returnChain,
     innerJoinLateral: (lateral: SQL) => {
       laterals.push(lateral);
       return chain;
@@ -194,6 +196,12 @@ describe('organization payer family query', () => {
 
   it('findOrganizationMemberBalanceRow reads canonical organization_sso_domains', () =>
     expectCanonicalSsoDomainQuery(db => findOrganizationMemberBalanceRow(db, 'org', 'user')));
+
+  it('findOrganizationMemberDisplayBalanceRow skips the payer family lateral', async () => {
+    const { db, laterals } = familyQueryDb();
+    await findOrganizationMemberDisplayBalanceRow(db, 'org', 'user');
+    expect(laterals).toHaveLength(0);
+  });
 });
 
 // Answers `select domain from blacklisted_domains where domain in (...)` from the given rows,

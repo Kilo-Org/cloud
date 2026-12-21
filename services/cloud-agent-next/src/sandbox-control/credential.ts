@@ -44,7 +44,7 @@ export function verifySandboxLaunchCredential(token: string, secret: string) {
   try {
     const parsed = launchCredentialSchema.safeParse(
       jwt.verify(token, secret, {
-        algorithms: ['HS256'],
+        algorithms: ['HS384', 'HS256'],
         audience: LAUNCH_AUDIENCE,
       })
     );

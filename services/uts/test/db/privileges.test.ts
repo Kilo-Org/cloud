@@ -91,6 +91,7 @@ const CLIENT_METADATA_COLUMNS = [
   'etag',
   'fetched_at',
   'cache_expires_at',
+  'cache_seconds',
 ];
 
 const OAUTH_COLUMN_GRANTS: Record<string, { INSERT?: string[]; UPDATE?: string[] }> = {

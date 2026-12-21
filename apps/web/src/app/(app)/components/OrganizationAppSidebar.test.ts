@@ -28,7 +28,12 @@ jest.mock('@/hooks/useOrgKiloClaw', () => ({
 jest.mock('@/components/ui/sidebar', () => {
   const Content = ({ children }: { children: React.ReactNode }) => children;
   return {
-    Sidebar: Content,
+    Sidebar: (props: Record<string, unknown> & { children: React.ReactNode }) =>
+      React.createElement(
+        'div',
+        { 'data-factory-leaked': String('factoryAvailable' in props) },
+        props.children
+      ),
     SidebarContent: Content,
     SidebarHeader: Content,
     SidebarRail: () => null,
@@ -36,16 +41,34 @@ jest.mock('@/components/ui/sidebar', () => {
 });
 jest.mock('@/components/HeaderLogo', () => () => null);
 jest.mock('./OrganizationSwitcher', () => () => null);
-jest.mock('./SidebarUserFooter', () => () => null);
+jest.mock('./SidebarUserFooter', () => ({
+  __esModule: true,
+  default: (props: { factoryAvailable?: boolean }) =>
+    React.createElement('span', {
+      'data-testid': 'sidebar-footer',
+      'data-factory-available': String(props.factoryAvailable),
+    }),
+}));
 jest.mock('./SidebarMenuList', () => ({
   __esModule: true,
   default: ({ items }: { items: Array<{ title: string; url: string }> }) =>
     items.map(item => React.createElement('a', { key: item.url, href: item.url }, item.title)),
 }));
 
-function renderSidebar(OrganizationAppSidebar: React.ComponentType<{ organizationId: string }>) {
+function renderSidebar(
+  OrganizationAppSidebar: React.ComponentType<{
+    organizationId: string;
+    factoryAvailable?: boolean;
+  }>,
+  factoryAvailable?: boolean
+) {
   return renderToStaticMarkup(
-    React.createElement(OrganizationAppSidebar, { organizationId: 'test-org' })
+    React.createElement(
+      OrganizationAppSidebar,
+      factoryAvailable === undefined
+        ? { organizationId: 'test-org' }
+        : { organizationId: 'test-org', factoryAvailable }
+    )
   );
 }
 
@@ -102,6 +125,29 @@ describe('OrganizationAppSidebar Request Logs entry', () => {
     expect(html).not.toContain('/organizations/test-org/providers-and-models');
     expect(html).not.toContain('/organizations/test-org/audit-logs');
     expect(html).not.toContain('/organizations/test-org/payment-details');
+  });
+
+  it.each([false, true])(
+    'forwards factoryAvailable=%s to the footer without leaking it to the sidebar DOM props',
+    async factoryAvailable => {
+      mockUseOrganizationWithMembers.mockReturnValue({ data: { callerRole: 'owner' } });
+
+      const { default: OrganizationAppSidebar } = await import('./OrganizationAppSidebar');
+      const html = renderSidebar(OrganizationAppSidebar, factoryAvailable);
+
+      expect(html).toContain(`data-factory-available="${String(factoryAvailable)}"`);
+      expect(html).toContain('data-factory-leaked="false"');
+    }
+  );
+
+  it('defaults factoryAvailable to false for the footer', async () => {
+    mockUseOrganizationWithMembers.mockReturnValue({ data: { callerRole: 'owner' } });
+
+    const { default: OrganizationAppSidebar } = await import('./OrganizationAppSidebar');
+    const html = renderSidebar(OrganizationAppSidebar);
+
+    expect(html).toContain('data-factory-available="false"');
+    expect(html).toContain('data-factory-leaked="false"');
   });
 
   it('keeps owner-level links for an assumed KILO ADMIN override', async () => {

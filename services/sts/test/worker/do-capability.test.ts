@@ -65,14 +65,14 @@ describe('capability verdicts', () => {
   it('binds both wire versions to the target, key and bucket', async () => {
     const now = 7 * DO_CAPABILITY_BUCKET_MS;
     const args = ['BundleDO', 'get', 'bundle'] as const;
-    const v1 = await mintDoCapability(configured, ...args, now);
-    const v2 = await mintDoCapabilityV2(configured, ...args, now);
-    if (!v1 || !v2) throw new Error('Missing capability');
     const expected = (version: string, hash: string) =>
       createHmac(hash, configured.STS_DO_CAPABILITY_KEY)
         .update(`sts-do-${version}\nBundleDO\nget\nbundle\n7`)
         .digest('base64url');
-    expect(v1).toBe(expected('v1', 'sha256'));
+    const v1 = expected('v1', 'sha256');
+    const v2 = await mintDoCapability(configured, ...args, now);
+    if (!v2) throw new Error('Missing capability');
+    expect(v2).toBe(await mintDoCapabilityV2(configured, ...args, now));
     expect(v2).toBe(`v2.${expected('v2', 'sha384')}`);
     for (const proof of [v1, v2]) {
       expect((await verifyDoCapability(configured, ...args, proof, now)).mode).toBe('verified');

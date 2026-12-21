@@ -53,8 +53,10 @@ describe('feed RPC proofs', () => {
     }
   });
 
-  it('uses the canonical v1 HMAC-SHA256 message and unpadded base64url', async () => {
-    expect(await mintFeedRpcProof(CURRENT, SIGNER_KEYS, NOW)).toBe(VECTOR);
+  it('emits v2 HMAC-SHA-384 by default and still verifies canonical v1 HMAC-SHA256', async () => {
+    const minted = await mintFeedRpcProof(CURRENT, SIGNER_KEYS, NOW);
+    expect(minted).toBe(await mintFeedRpcProofV2(CURRENT, SIGNER_KEYS, NOW));
+    expect(await verifyFeedRpcProof([CURRENT], SIGNER_KEYS, minted, NOW)).toBe(true);
     expect(await verifyFeedRpcProof([CURRENT], SIGNER_KEYS, VECTOR, NOW)).toBe(true);
   });
 
@@ -127,7 +129,9 @@ describe('readFeedRpcSecretKeys', () => {
         UTS_FEED_RPC_HMAC_KEY_PREVIOUS: PREVIOUS,
       })
     ).toEqual({ status: 'configured', keys: [CURRENT, PREVIOUS] });
-    expect(await mintFeedRpcProof(` ${CURRENT}\n`, SIGNER_KEYS, NOW)).toBe(VECTOR);
+    expect(await mintFeedRpcProof(` ${CURRENT}\n`, SIGNER_KEYS, NOW)).toBe(
+      await mintFeedRpcProofV2(CURRENT, SIGNER_KEYS, NOW)
+    );
   });
 
   it('fails closed if either explicitly configured key is malformed', () => {

@@ -471,6 +471,7 @@ describe('organization Bitbucket router', () => {
       integrationId: integration.id,
       authorizingNickname: 'bucket-admin',
       availableWorkspaces: expect.arrayContaining([expect.objectContaining({ slug: 'acme' })]),
+      canSelectWorkspace: true,
       canManage: true,
     });
     await expect(
@@ -480,12 +481,13 @@ describe('organization Bitbucket router', () => {
       method: 'oauth',
       authorizingNickname: null,
       availableWorkspaces: [],
+      canSelectWorkspace: false,
       canManage: false,
     });
   });
 
-  it('lets a billing manager select the OAuth workspace and primes the repository cache', async () => {
-    const integration = await insertPendingOAuthIntegration(organization.id, owner.id);
+  it('lets the authorizing billing manager select the OAuth workspace and primes the repository cache', async () => {
+    const integration = await insertPendingOAuthIntegration(organization.id, billingManager.id);
     const caller = await createCallerForUser(billingManager.id);
 
     await expect(
@@ -508,6 +510,37 @@ describe('organization Bitbucket router', () => {
       kiloUserId: billingManager.id,
       integrationId: integration.id,
     });
+  });
+
+  it('hides pending OAuth workspaces from other managers and staff admins and rejects their selection', async () => {
+    await insertPendingOAuthIntegration(organization.id, owner.id);
+    const staffAdmin = await insertTestUser({ is_admin: true });
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: staffAdmin.id,
+      role: 'billing_manager',
+    });
+
+    for (const userId of [billingManager.id, staffAdmin.id]) {
+      const caller = await createCallerForUser(userId);
+      await expect(
+        caller.organizations.bitbucket.getStatus({ organizationId: organization.id })
+      ).resolves.toMatchObject({
+        status: 'workspace_selection_required',
+        method: 'oauth',
+        authorizingNickname: null,
+        availableWorkspaces: [],
+        canSelectWorkspace: false,
+        canManage: true,
+      });
+      await expect(
+        caller.organizations.bitbucket.selectWorkspace({
+          organizationId: organization.id,
+          workspaceUuid: WORKSPACE_UUID,
+          workspaceSlug: 'acme',
+        })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    }
   });
 
   it('returns OAuth repository cache and disconnects OAuth integrations by id', async () => {

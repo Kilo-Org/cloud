@@ -2169,4 +2169,177 @@ describe('standard JSON Schema patterns', () => {
     ).toMatchObject({ success: true });
     expect(Date.now() - started).toBeLessThan(5_000);
   });
+
+  it('deduplicates active and succeeded requests by Idempotency-Key and allows retry after terminal failure', async () => {
+    const namespace = 'user/idemp-user';
+    const triggerId = 'idempotency-dedup';
+    const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName(`${namespace}/${triggerId}`));
+    await stub.configure(namespace, triggerId, {
+      githubRepo: 'owner/repo',
+      mode: 'code',
+      model: 'model-1',
+      promptTemplate: 'Review {{body}}',
+    });
+
+    const key = 'Kilo-Org/cloud#18936@42ceb571a7aedb8e00170a4b571dc324cc19c2b9';
+    const first = await stub.captureRequest({
+      ...webhookRequest,
+      headers: { 'idempotency-key': key },
+    });
+    if (!first.success) throw new Error('Expected first capture to succeed');
+
+    // Duplicate while captured returns original requestId without inserting a second row.
+    const dupCaptured = await stub.captureRequest({
+      ...webhookRequest,
+      headers: { 'idempotency-key': key },
+    });
+    expect(dupCaptured).toEqual({
+      success: true,
+      requestId: first.requestId,
+      deduplicated: true,
+    });
+
+    // Duplicate while inprogress also deduplicates.
+    await stub.updateRequest(first.requestId, { process_status: 'inprogress' });
+    const dupInProgress = await stub.captureRequest({
+      ...webhookRequest,
+      headers: { 'idempotency-key': key },
+    });
+    expect(dupInProgress).toEqual({
+      success: true,
+      requestId: first.requestId,
+      deduplicated: true,
+    });
+
+    // Duplicate after terminal success still deduplicates.
+    await stub.updateRequest(first.requestId, { process_status: 'success' });
+    const dupSuccess = await stub.captureRequest({
+      ...webhookRequest,
+      headers: { 'idempotency-key': key },
+    });
+    expect(dupSuccess).toEqual({
+      success: true,
+      requestId: first.requestId,
+      deduplicated: true,
+    });
+
+    // Once all prior rows for this key are terminal failed, a retry captures a fresh delivery.
+    await stub.updateRequest(first.requestId, {
+      process_status: 'failed',
+      error_message: 'Repository clone timed out',
+    });
+    const retried = await stub.captureRequest({
+      ...webhookRequest,
+      headers: { 'idempotency-key': key },
+    });
+    if (!retried.success) throw new Error('Expected retry after failure to succeed');
+    expect(retried.deduplicated).toBeUndefined();
+    expect(retried.requestId).not.toBe(first.requestId);
+
+    // Invalid idempotency keys (blank, whitespace, spaces, tabs, non-ASCII, overlong) are rejected.
+    for (const invalidKey of ['', '   ', 'bad key', 'bad\tkey', 'héllo', 'k'.repeat(257)]) {
+      const rejected = await stub.captureRequest({
+        ...webhookRequest,
+        headers: { 'idempotency-key': invalidKey },
+      });
+      expect(rejected).toEqual({ success: false, error: 'Invalid Idempotency-Key header' });
+    }
+  });
+
+  it('skips Idempotency-Key extraction when the trigger configures Idempotency-Key as its auth header', async () => {
+    const namespace = 'user/idemp-auth-collision';
+    const triggerId = 'auth-uses-idemp-header';
+    const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName(`${namespace}/${triggerId}`));
+    const sharedSecret = 'super-secret-webhook-token-12345';
+    await stub.configure(namespace, triggerId, {
+      githubRepo: 'owner/repo',
+      mode: 'code',
+      model: 'openai/gpt-4.1',
+      promptTemplate: 'Process {{body}}',
+      webhookAuth: {
+        header: 'Idempotency-Key',
+        secret: sharedSecret,
+      },
+    });
+
+    const req = {
+      method: 'POST',
+      path: '/webhook',
+      queryString: null,
+      headers: { 'idempotency-key': sharedSecret },
+      body: JSON.stringify({ event: 'delivery' }),
+      contentType: 'application/json',
+      sourceIp: null,
+    };
+    const first = await stub.captureRequest(req);
+    const second = await stub.captureRequest(req);
+    if (!first.success || !second.success) {
+      throw new Error('Expected both authenticated deliveries to succeed');
+    }
+    expect(second.deduplicated).toBeUndefined();
+    expect(second.requestId).not.toBe(first.requestId);
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const rows = drizzle(state.storage).select().from(requests).all();
+      expect(rows).toHaveLength(2);
+      for (const row of rows) {
+        expect(row.idempotency_key).toBeNull();
+      }
+    });
+  });
+
+  it('awaits pending enqueue on concurrent duplicate and fails instead of returning 200 when enqueue fails', async () => {
+    const namespace = 'user/idemp-pending-enqueue';
+    const triggerId = 'pending-enqueue-race';
+    const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName(`${namespace}/${triggerId}`));
+    await stub.configure(namespace, triggerId, {
+      githubRepo: 'owner/repo',
+      mode: 'code',
+      model: 'openai/gpt-4.1',
+      promptTemplate: 'Process {{body}}',
+    });
+
+    const req = {
+      method: 'POST',
+      path: '/webhook',
+      queryString: null,
+      headers: { 'idempotency-key': 'race-key-fail-1' },
+      body: JSON.stringify({ event: 'race' }),
+      contentType: 'application/json',
+      sourceIp: null,
+    };
+
+    const [firstResult, secondResult] = await runInDurableObject(stub, async instance => {
+      const gate = Promise.withResolvers<void>();
+      const originalSend = env.WEBHOOK_DELIVERY_QUEUE.send.bind(env.WEBHOOK_DELIVERY_QUEUE);
+      const sendSpy = vi
+        .spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send')
+        .mockImplementationOnce(async () => {
+          await gate.promise;
+          throw new Error('queue temporarily unavailable');
+        });
+      try {
+        const firstPromise = instance.captureRequest(req);
+        const secondPromise = instance.captureRequest(req);
+        gate.resolve();
+        return await Promise.all([firstPromise, secondPromise]);
+      } finally {
+        sendSpy.mockImplementation(originalSend);
+        sendSpy.mockRestore();
+      }
+    });
+
+    expect(firstResult).toEqual({
+      success: false,
+      error: 'Failed to queue request for processing',
+    });
+    expect(secondResult).toEqual({
+      success: false,
+      error: 'Failed to queue request for processing',
+    });
+
+    // Once the failed row is recorded, a subsequent retry succeeds cleanly.
+    const retried = await stub.captureRequest(req);
+    expect(retried).toMatchObject({ success: true });
+  });
 });

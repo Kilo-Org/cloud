@@ -572,4 +572,60 @@ describe('git review refs', () => {
     const { probe } = await collectDiagnostics(reviewGit({ attributes }));
     expect(probe.rootLfsRule).toBe(expected);
   });
+
+  it('fetches branch heads bloblessly for a single-branch missing pull-ref fallback when expectedHeadSha is not on default branch', async () => {
+    const expectedHeadSha = 'a'.repeat(40);
+    const gitCalls: string[][] = [];
+    let branchHeadsFetched = false;
+    let timings: ReviewCheckoutTimings | undefined;
+    await checkoutSyntheticReviewRef({
+      runGit: async args => {
+        gitCalls.push(args);
+        if (args[0] === 'fetch' && args.includes('refs/pull/42/head')) {
+          return {
+            exitCode: 128,
+            stdout: '',
+            stderr: "fatal: couldn't find remote ref refs/pull/42/head",
+          };
+        }
+        if (
+          args[0] === 'fetch' &&
+          args.includes('--filter=blob:none') &&
+          args.includes('+refs/heads/*:refs/remotes/origin/*')
+        ) {
+          branchHeadsFetched = true;
+          return { exitCode: 0, stdout: '', stderr: '' };
+        }
+        if (args.includes('rev-parse') && args.includes(`${expectedHeadSha}^{commit}`)) {
+          return branchHeadsFetched
+            ? { exitCode: 0, stdout: `${expectedHeadSha}\n`, stderr: '' }
+            : { exitCode: 128, stdout: '', stderr: 'fatal: Needed a single revision' };
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+      workspacePath: '/workspace',
+      branchName: 'refs/pull/42/head',
+      expectedHeadSha,
+      singleBranchClone: true,
+      onReviewCheckout: value => {
+        timings = value;
+      },
+    });
+    expect(branchHeadsFetched).toBe(true);
+    expect(gitCalls).toContainEqual([
+      'fetch',
+      '--no-tags',
+      '--filter=blob:none',
+      'origin',
+      '+refs/heads/*:refs/remotes/origin/*',
+    ]);
+    expect(gitCalls).toContainEqual([
+      'checkout',
+      '--progress',
+      '-B',
+      'refs/pull/42/head',
+      expectedHeadSha,
+    ]);
+    expect(timings?.expectedHeadFallback).toBe('used');
+  });
 });

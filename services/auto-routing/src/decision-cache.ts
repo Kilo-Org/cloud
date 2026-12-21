@@ -2,7 +2,6 @@ import {
   BenchmarkPairSchema,
   ClassifierOutputSchema,
   DEFAULT_AUTO_ROUTER,
-  type AutoRouter,
   type ClassifierOutput,
 } from '@kilocode/auto-routing-contracts';
 import {
@@ -16,6 +15,9 @@ import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import * as z from 'zod';
 import { writeClassifierUsage } from './classifier-usage';
+import { decisionCacheObjectName, type DecisionScope } from './decision-cache-scope';
+
+export { customRouterDecisionScope, type DecisionScope } from './decision-cache-scope';
 
 const CLASSIFICATION_HOT_CACHE_LIMIT = 5000;
 const ENTRY_TTL_MS = 30 * 60 * 1000;
@@ -402,16 +404,9 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
 
 type DecisionCacheEnv = Pick<Env, 'AUTO_ROUTING_DECISION_CACHE'>;
 
-// A platform router name, or the custom router scope from customRouterDecisionScope.
-export type DecisionScope = AutoRouter | `custom:${string}`;
-
-export function customRouterDecisionScope(routerId: string): DecisionScope {
-  return `custom:${routerId}`;
-}
-
 function cacheStub(env: DecisionCacheEnv, conversationKey: string, scope: DecisionScope) {
   const namespace = env.AUTO_ROUTING_DECISION_CACHE;
-  return namespace.get(namespace.idFromName(`${scope}:${conversationKey}`));
+  return namespace.get(namespace.idFromName(decisionCacheObjectName(scope, conversationKey)));
 }
 
 function entryKey(contentHash: string, classifierModel: string, scope: DecisionScope): string {

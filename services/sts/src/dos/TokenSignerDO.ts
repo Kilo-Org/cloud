@@ -3,7 +3,7 @@ import {
   stubRetryForDeadline,
   withCallScope,
 } from '@kilocode/worker-utils';
-import { base64urlToBytes, bytesToBase64url } from '@kilocode/worker-utils/base64url';
+import { base64urlToBytes } from '@kilocode/worker-utils/base64url';
 import {
   ACCESS_TOKEN_ALGORITHM,
   ACCESS_TOKEN_TYPE,
@@ -23,7 +23,7 @@ import {
 import { DurableObject } from 'cloudflare:workers';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
-import { calculateJwkThumbprint, SignJWT } from 'jose';
+import { calculateJwkThumbprint, exportJWK, generateKeyPair, importJWK, SignJWT } from 'jose';
 import { z } from 'zod';
 import migrations from '../../drizzle.token-signer/migrations';
 import { tokenIssuedEvent, tokenKeyRevokedEvent, tokenKeyRotatedEvent } from '../audit/events';
@@ -98,27 +98,26 @@ export type TokenSignResult =
 
 export type TokenJwks = { keys: TokenJwk[] };
 
-const PublicJwkSchema = z.object({
-  kty: z.literal('OKP'),
-  crv: z.literal('Ed25519'),
-  x: z.string(),
+const MlDsa87PrivateJwkSchema = z.strictObject({
+  kty: z.literal('AKP'),
+  alg: z.literal('ML-DSA-87'),
+  pub: z.string().min(1),
+  priv: z.string().min(1),
 });
 
 /**
- * A fresh Ed25519 key. Generated extractable only so its PKCS#8 can be stored in this object's own
- * storage; signing uses a non-extractable import of those bytes, the same key a restarted object
- * loads.
+ * Step 2b CNSA 2.0 keygen flip: generate a fresh `ML-DSA-87` (`AKP`, RFC 9964) key for all new
+ * rotations. Existing active `Ed25519` keys continue signing until the next scheduled rotation
+ * promotes the pre-published `ML-DSA-87` `next` key, and remain in JWKS through full token drain.
  */
 async function generateTokenKey(): Promise<GeneratedKey> {
-  const pair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
-  if (!('privateKey' in pair)) throw new Error('Ed25519 key generation returned a single key');
-  const pkcs8 = await crypto.subtle.exportKey('pkcs8', pair.privateKey);
-  if (!(pkcs8 instanceof ArrayBuffer)) throw new Error('PKCS#8 export returned a JWK');
-  const { x } = PublicJwkSchema.parse(await crypto.subtle.exportKey('jwk', pair.publicKey));
+  const pair = await generateKeyPair('ML-DSA-87', { extractable: true });
+  const { pub, priv } = MlDsa87PrivateJwkSchema.parse(await exportJWK(pair.privateKey));
   return {
-    kid: await calculateJwkThumbprint({ kty: 'OKP', crv: 'Ed25519', x }),
-    pkcs8: bytesToBase64url(new Uint8Array(pkcs8)),
-    x,
+    kid: await calculateJwkThumbprint({ kty: 'AKP', alg: 'ML-DSA-87', pub }),
+    alg: 'ML-DSA-87',
+    priv,
+    pub,
   };
 }
 
@@ -296,7 +295,11 @@ export class TokenSignerDO extends DurableObject<Env> {
           env: this.#config.environment,
           scope,
         })
-          .setProtectedHeader({ alg: ACCESS_TOKEN_ALGORITHM, typ: ACCESS_TOKEN_TYPE, kid: key.kid })
+          .setProtectedHeader({
+            alg: 'alg' in key ? key.alg : ACCESS_TOKEN_ALGORITHM,
+            typ: ACCESS_TOKEN_TYPE,
+            kid: key.kid,
+          })
           .setIssuer(this.#config.issuer)
           .setSubject(serviceSubject(input.workload))
           .setAudience(audience)
@@ -406,14 +409,28 @@ export class TokenSignerDO extends DurableObject<Env> {
   async #signingKey(key: TokenKey): Promise<CryptoKey> {
     const cached = this.#signingKeys.get(key.kid);
     if (cached !== undefined) return cached;
-    if (key.pkcs8 === null) throw new Error('a retired token key keeps no private key');
-    const imported = await crypto.subtle.importKey(
-      'pkcs8',
-      new Uint8Array(base64urlToBytes(key.pkcs8)),
-      { name: 'Ed25519' },
-      false,
-      ['sign']
-    );
+    let imported: CryptoKey;
+    if ('alg' in key) {
+      if (key.priv === null) throw new Error('a retired token key keeps no private key');
+      const parsed = await importJWK(
+        { kty: 'AKP', alg: 'ML-DSA-87', pub: key.pub, priv: key.priv },
+        'ML-DSA-87',
+        { extractable: false }
+      );
+      if (!(parsed instanceof CryptoKey)) {
+        throw new Error('ML-DSA-87 signing key did not import as a CryptoKey');
+      }
+      imported = parsed;
+    } else {
+      if (key.pkcs8 === null) throw new Error('a retired token key keeps no private key');
+      imported = await crypto.subtle.importKey(
+        'pkcs8',
+        new Uint8Array(base64urlToBytes(key.pkcs8)),
+        { name: 'Ed25519' },
+        false,
+        ['sign']
+      );
+    }
     if (this.#currentKey().kid === key.kid) this.#signingKeys.set(key.kid, imported);
     return imported;
   }
@@ -507,7 +524,11 @@ export class TokenSignerDO extends DurableObject<Env> {
     this.#tombstones = result.tombstones;
     this.#needsAlarm = true;
     for (const kid of this.#signingKeys.keys()) {
-      if (!result.ring.keys.some(key => key.kid === kid && key.pkcs8 !== null)) {
+      if (
+        !result.ring.keys.some(
+          key => key.kid === kid && ('alg' in key ? key.priv !== null : key.pkcs8 !== null)
+        )
+      ) {
         this.#signingKeys.delete(kid);
       }
     }

@@ -4,7 +4,7 @@ import {
   NO_SSO_PROOF,
   type EffectiveOrganizationSsoPolicy,
 } from '@kilocode/app-shared/organizations/sso-policy';
-import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
+import { getProfileBalance } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { getUserFromAuth, uuidSchema } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
@@ -81,7 +81,7 @@ export async function GET(
     }
   }
 
-  const { balance } = await getBalanceAndOrgSettings(organizationId, user);
+  const balance = await getProfileBalance(organizationId, user);
 
   return NextResponse.json({ balance, isDepleted: balance <= 0 });
 }

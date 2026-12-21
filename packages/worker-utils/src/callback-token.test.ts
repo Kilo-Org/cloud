@@ -15,11 +15,11 @@ const BASE_PARAMS = {
 } as const;
 
 describe('callback tokens', () => {
-  it('preserves legacy bytes and binds v2 to its version, secret and resource', async () => {
-    const v1 = await deriveCallbackToken(BASE_PARAMS);
-    const v2 = await deriveCallbackTokenV2(BASE_PARAMS);
+  it('emits v2 by default and still verifies legacy v1 bytes bound to version, secret and resource', async () => {
     const message = 'security-analysis-callback:9:finding-1';
-    expect(v1).toBe(createHmac('sha256', SECRET).update(`callback:v1:${message}`).digest('hex'));
+    const v1 = createHmac('sha256', SECRET).update(`callback:v1:${message}`).digest('hex');
+    const v2 = await deriveCallbackToken(BASE_PARAMS);
+    expect(v2).toBe(await deriveCallbackTokenV2(BASE_PARAMS));
     const tag = createHmac('sha384', SECRET).update(`callback:v2:${message}`).digest('hex');
     expect(v2).toBe(`v2.${tag}`);
     for (const token of [v1, v2]) {
@@ -43,7 +43,7 @@ describe('callback tokens', () => {
     const first = await deriveCallbackToken(BASE_PARAMS);
     const second = await deriveCallbackToken(BASE_PARAMS);
 
-    expect(first).toMatch(/^[0-9a-f]{64}$/);
+    expect(first).toMatch(/^v2\.[0-9a-f]{96}$/);
     expect(second).toBe(first);
   });
 

@@ -1044,6 +1044,13 @@
       "when": 1797635200000,
       "tag": "0148_lookup_pat_v3",
       "breakpoints": true
+    },
+    {
+      "idx": 149,
+      "version": "7",
+      "when": 1797635600000,
+      "tag": "0149_third_party_client_cache_seconds",
+      "breakpoints": true
     }
   ]
 }

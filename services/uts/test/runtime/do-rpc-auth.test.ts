@@ -37,7 +37,7 @@ const SIGNER = 7;
 const OTHER_SIGNER = 6;
 
 /** The token for `target` under `key`, built independently of src/dos/rpc-auth.ts. */
-function token(
+function tokenV1(
   key: string,
   target: DoRpcTarget,
   bucketOffset = 0,
@@ -47,6 +47,18 @@ function token(
   return createHmac('sha256', key)
     .update(`v1\n${target.class}\n${target.method}\n${target.object}\n${bucket}`)
     .digest('base64url');
+}
+
+function token(
+  key: string,
+  target: DoRpcTarget,
+  bucketOffset = 0,
+  nowMs: number = Date.now()
+): string {
+  const bucket = Math.floor(nowMs / 30_000) + bucketOffset;
+  return `v2.${createHmac('sha384', key)
+    .update(`v2\n${target.class}\n${target.method}\n${target.object}\n${bucket}`)
+    .digest('base64url')}`;
 }
 
 const signerTarget = (method: string, signer: number = SIGNER): DoRpcTarget => ({
@@ -96,12 +108,12 @@ describe('do rpc auth: signer', () => {
     const target = signerTarget('sign');
     const direct = { ...env, UTS_DO_RPC_HMAC_KEY: PRIMARY };
     const args = [direct, config, undefined, target, { nowMs }] as const;
-    const legacy = await mintDoRpcAuth(...args);
+    const minted = await mintDoRpcAuth(...args);
     const next = await mintDoRpcAuthV2(...args);
-    if (legacy.status !== 'token' || next.status !== 'token') throw new Error('Missing RPC token');
-    const v1 = legacy.token;
-    const v2 = next.token;
-    expect(v1).toBe(token(PRIMARY, target, 0, nowMs));
+    if (minted.status !== 'token' || next.status !== 'token') throw new Error('Missing RPC token');
+    const v1 = tokenV1(PRIMARY, target, 0, nowMs);
+    const v2 = minted.token;
+    expect(v2).toBe(next.token);
     const tag = createHmac('sha384', PRIMARY)
       .update(`v2\n${target.class}\n${target.method}\n${target.object}\n7`)
       .digest('base64url');

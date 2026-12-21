@@ -2235,6 +2235,186 @@ describe('inert pending rows are not queue work (real migrated SQLite)', () => {
     });
     expect(body.results[1]).toMatchObject({ ok: false });
   });
+
+  it('loads status policy without hydrating configured models', async () => {
+    markCutover();
+    await saveBenchmarkConfig(db, CONFIG, 'test');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockImplementation(async () =>
+        Response.json({
+          data: [{ id: 'vendor/gw', pricing: { prompt: '0.000001', completion: '0.000002' } }],
+        })
+      )
+    );
+    profile({
+      status: 'pending',
+      requestedAt: AFTER,
+      platformRequested: false,
+      userRequested: false,
+    });
+    const queries: string[] = [];
+    const counted = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (query: string) => {
+            queries.push(query);
+            return target.prepare(query);
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    const env = {
+      ...STS_ENV,
+      BENCH_DB: counted,
+      INTERNAL_API_SECRET_PROD: { get: async () => 'test-secret' },
+      STS: stsBinding({ INTERNAL_API_SECRET: 'test-secret' }),
+      KILO_WEB_API_BASE_URL: 'https://app.test',
+    } as unknown as Env;
+    const requestStatus = async () =>
+      app.request(
+        `https://bench.test${CUSTOM_ROUTER_STATUS_PATH}`,
+        {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${await stsBearer('POST', CUSTOM_ROUTER_STATUS_PATH)}`,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify(statusContext),
+        },
+        env
+      );
+
+    const response = await requestStatus();
+    const configQueries = queries.filter(
+      query =>
+        query.includes('benchmark_config') ||
+        query.includes('config_classifier_models') ||
+        query.includes('config_decider_models')
+    );
+    expect(configQueries).toHaveLength(1);
+    expect((configQueries[0]!.match(/EXISTS\s*\(/gi) ?? []).length).toBe(2);
+    expect(configQueries[0]).not.toMatch(/from\s+"config_(?:classifier|decider)_models"/i);
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      entries: [
+        {
+          key: 'gateway:vendor/gw',
+          variants: [
+            {
+              variant: null,
+              linked: false,
+              status: 'missing',
+              failureReason: null,
+              availability: 'unbenchmarked',
+            },
+          ],
+        },
+      ],
+    });
+
+    sqlite.prepare('DELETE FROM config_classifier_models').run();
+    const missingClassifier = await requestStatus();
+    expect(missingClassifier.status).toBe(400);
+    await expect(missingClassifier.json()).resolves.toEqual({
+      error: 'benchmark config not set for the efficient router',
+    });
+    sqlite
+      .prepare(
+        `INSERT INTO config_classifier_models (router, model) VALUES ('efficient', 'typesafe/jev-1.13')`
+      )
+      .run();
+    sqlite.prepare('DELETE FROM config_decider_models').run();
+    const missingDecider = await requestStatus();
+    expect(missingDecider.status).toBe(400);
+    await expect(missingDecider.json()).resolves.toEqual({
+      error: 'benchmark config not set for the efficient router',
+    });
+  });
+
+  it('overlaps single status profile and owner reads', async () => {
+    markCutover();
+    profile({
+      status: 'pending',
+      requestedAt: BEFORE,
+      platformRequested: false,
+      userRequested: false,
+    });
+    paidRequest({ requestStatus: 'active', caseStatus: 'queued' });
+
+    const observed: string[] = [];
+    const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+    const { promise: platformStarted, resolve: markPlatformStarted } =
+      Promise.withResolvers<void>();
+    const wrapStatement = (statement: D1PreparedStatement, sql: string): D1PreparedStatement =>
+      new Proxy(statement, {
+        get(target, property) {
+          const value = Reflect.get(target, property) as unknown;
+          if (property === 'bind') {
+            return (...values: unknown[]) =>
+              wrapStatement(
+                (value as (...args: unknown[]) => D1PreparedStatement).apply(target, values),
+                sql
+              );
+          }
+          if (
+            sql.includes('benchmark_profiles') &&
+            sql.includes('json_each') &&
+            (property === 'all' || property === 'first' || property === 'run' || property === 'raw')
+          ) {
+            return async (...args: unknown[]) => {
+              markPlatformStarted();
+              await gate;
+              return (value as (...inner: unknown[]) => Promise<unknown>).apply(target, args);
+            };
+          }
+          return typeof value === 'function'
+            ? (value as (...args: unknown[]) => unknown).bind(target)
+            : value;
+        },
+      }) as D1PreparedStatement;
+    const gated = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (query: string) => {
+            observed.push(query);
+            return wrapStatement(target.prepare(query), query);
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+
+    const pendingStatus = lookupCustomRouterStatuses(gated, CONFIG, statusContext, source);
+    let seenBeforeRelease: string[] = [];
+    try {
+      await platformStarted;
+      seenBeforeRelease = [...observed];
+    } finally {
+      release();
+    }
+    const paidStatus = await pendingStatus;
+    expect(seenBeforeRelease.some(query => query.includes('benchmark_cutover'))).toBe(true);
+    expect(seenBeforeRelease.some(query => query.includes('benchmark_subscriptions'))).toBe(true);
+    expect(seenBeforeRelease.some(query => query.includes('paid_benchmark_requests'))).toBe(true);
+    expect(paidStatus.entries[0]?.variants[0]).toMatchObject({
+      status: 'pending',
+      availability: 'benchmarking',
+    });
+    const inertStatus = await lookupCustomRouterStatuses(
+      db,
+      CONFIG,
+      { ...statusContext, ownerId: 'someone-else' },
+      source
+    );
+    expect(inertStatus.entries[0]?.variants[0]).toMatchObject({
+      status: 'missing',
+      availability: 'unbenchmarked',
+    });
+  });
 });
 
 describe('remote model catalog cache', () => {

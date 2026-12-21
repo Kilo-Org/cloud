@@ -1,5 +1,6 @@
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
+import { pushRegistrationVersionSql } from '@kilocode/db';
 import { getWorkerDb } from '@kilocode/db/client';
 import { user_notification_preferences, user_push_tokens } from '@kilocode/db/schema';
 import {
@@ -18,7 +19,7 @@ import {
   resolvePushLocale,
   translatePush,
 } from '@kilocode/notifications/i18n';
-import { eq, sql } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 
 import { isPushSinkEnabled } from '../lib/push-sink';
 import type { ExpoPushMessage, SendResult, TicketTokenPair } from '../lib/expo-push';
@@ -443,7 +444,7 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
           app_version: user_push_tokens.app_version,
           locale: user_push_tokens.locale,
           utsSid: user_push_tokens.uts_sid,
-          updatedAt: sql<string>`extract(epoch from ${user_push_tokens.updated_at})::text`,
+          updatedAt: pushRegistrationVersionSql,
         })
         .from(user_push_tokens)
         .where(eq(user_push_tokens.user_id, input.userId))

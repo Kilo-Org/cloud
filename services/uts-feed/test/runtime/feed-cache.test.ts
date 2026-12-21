@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  FEED_LISTS_MAX_TOTAL_BYTES,
   UTS_ENDPOINTS,
   UTS_FEED_LIST_BODY_LIMIT,
   encodeBase64Url,
@@ -736,6 +737,417 @@ describe('serveList zone-cache streaming cap', () => {
     } finally {
       releaseA();
       releaseB();
+      matchSpy.mockRestore();
+      putSpy.mockRestore();
+    }
+  });
+
+  it('probes batch zone-cache headers with bounded parallelism and buffers bodies serially in order', async () => {
+    resetFeedFailures();
+    const entries = await Promise.all(
+      Array.from({ length: 6 }, async (_, index) => {
+        const text = JSON.stringify({ v: 1, entries: [`parallel-${index}`] });
+        const bytes = new Uint8Array(new TextEncoder().encode(text));
+        return { text, bytes, hash: await feedListHash(bytes) };
+      })
+    );
+    let activeMatches = 0;
+    let peakMatches = 0;
+    let activeBodies = 0;
+    let peakBodies = 0;
+    const bodyOrder: string[] = [];
+    const matchSpy = vi.spyOn(caches.default, 'match').mockImplementation(async req => {
+      const url = typeof req === 'string' ? req : req instanceof URL ? req.href : req.url;
+      const entry = entries.find(item => url.endsWith(`/list/${item.hash}`));
+      activeMatches += 1;
+      peakMatches = Math.max(peakMatches, activeMatches);
+      // Resolve later lookups before earlier ones so the body-order assertion below observes
+      // completion order rather than request order.
+      const index = entry === undefined ? -1 : entries.indexOf(entry);
+      const ticks = index === -1 ? 0 : entries.length - index;
+      for (let tick = 0; tick < ticks; tick += 1) await Promise.resolve();
+      activeMatches -= 1;
+      if (entry === undefined) return undefined;
+      return new Response(
+        new ReadableStream<Uint8Array>(
+          {
+            async pull(controller) {
+              activeBodies += 1;
+              peakBodies = Math.max(peakBodies, activeBodies);
+              bodyOrder.push(entry.hash);
+              try {
+                await Promise.resolve();
+                controller.enqueue(entry.bytes.slice());
+                controller.close();
+              } finally {
+                activeBodies -= 1;
+              }
+            },
+          },
+          { highWaterMark: 0 }
+        ),
+        { status: 200 }
+      );
+    });
+    const putSpy = vi.spyOn(caches.default, 'put').mockResolvedValue(undefined);
+    const reads = {
+      head: vi.fn(),
+      list: vi.fn(),
+      lists: vi.fn(),
+    } as unknown as FeedReadsBinding;
+    const pending: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) {
+        pending.push(promise);
+      },
+      passThroughOnException() {},
+      props: {},
+    } as unknown as ExecutionContext;
+
+    try {
+      const result = await serveLists(
+        reads,
+        config,
+        entries.map(entry => entry.hash),
+        ctx
+      );
+      await Promise.all(pending);
+      expect(result.status).toBe('ok');
+      if (result.status !== 'ok') throw new Error(result.status);
+      expect(result.lists.every(entry => entry.status === 'ok')).toBe(true);
+      expect(matchSpy).toHaveBeenCalledTimes(entries.length);
+      expect(peakMatches).toBeGreaterThan(1);
+      expect(peakMatches).toBeLessThanOrEqual(4);
+      expect(peakBodies).toBe(1);
+      expect(bodyOrder).toEqual(entries.map(entry => entry.hash));
+      expect(reads.lists).not.toHaveBeenCalled();
+    } finally {
+      matchSpy.mockRestore();
+      putSpy.mockRestore();
+    }
+  });
+
+  it('cancels stalled and late-resolving zone-cache bodies when the batch probe times out', async () => {
+    resetFeedFailures();
+    const entries = await Promise.all(
+      ['timeout-a', 'timeout-b'].map(async name => {
+        const text = JSON.stringify({ v: 1, entries: [name] });
+        const bytes = new Uint8Array(new TextEncoder().encode(text));
+        return { text, hash: await feedListHash(bytes) };
+      })
+    );
+    const first = entries[0]!;
+    const second = entries[1]!;
+    let firstCancelled = false;
+    let secondCancelled = false;
+    const { promise: firstCancelledDone, resolve: markFirstCancelled } =
+      Promise.withResolvers<void>();
+    const { promise: secondCancelledDone, resolve: markSecondCancelled } =
+      Promise.withResolvers<void>();
+    const stalledFirst = new Response(
+      new ReadableStream<Uint8Array>({
+        pull() {
+          return new Promise(() => undefined);
+        },
+        cancel() {
+          firstCancelled = true;
+          markFirstCancelled();
+        },
+      }),
+      { status: 200 }
+    );
+    const { promise: secondMatch, resolve: resolveSecondMatch } = Promise.withResolvers<Response>();
+    const matchSpy = vi.spyOn(caches.default, 'match').mockImplementation(async req => {
+      const url = typeof req === 'string' ? req : req instanceof URL ? req.href : req.url;
+      return url.endsWith(`/list/${first.hash}`) ? stalledFirst : secondMatch;
+    });
+    const putSpy = vi.spyOn(caches.default, 'put').mockResolvedValue(undefined);
+    const byHash = new Map([
+      [first.hash, first.text],
+      [second.hash, second.text],
+    ]);
+    const reads = {
+      head: vi.fn(),
+      list: vi.fn(),
+      lists: vi.fn(async (_feed: number, hashes: readonly string[]) => ({
+        status: 'ok',
+        lists: hashes.map(hash => ({
+          status: 'ok' as const,
+          list: byHash.get(hash) ?? '',
+        })),
+      })),
+    } as unknown as FeedReadsBinding;
+    const pending: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) {
+        pending.push(promise);
+      },
+      passThroughOnException() {},
+      props: {},
+    } as unknown as ExecutionContext;
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      const pendingResult = serveLists(reads, config, [first.hash, second.hash], ctx);
+      await vi.advanceTimersByTimeAsync(5_000);
+      const result = await pendingResult;
+      await Promise.all(pending);
+      expect(result.status).toBe('ok');
+      if (result.status !== 'ok') throw new Error(result.status);
+      expect(
+        result.lists.map(entry =>
+          entry.status === 'ok' ? new TextDecoder().decode(entry.bytes) : entry.status
+        )
+      ).toEqual([first.text, second.text]);
+      await firstCancelledDone;
+      expect(firstCancelled).toBe(true);
+      expect(secondCancelled).toBe(false);
+
+      const lateSecond = new Response(
+        new ReadableStream<Uint8Array>({
+          pull() {
+            return new Promise(() => undefined);
+          },
+          cancel() {
+            secondCancelled = true;
+            markSecondCancelled();
+          },
+        }),
+        { status: 200 }
+      );
+      resolveSecondMatch(lateSecond);
+      await secondCancelledDone;
+      expect(secondCancelled).toBe(true);
+    } finally {
+      matchSpy.mockRestore();
+      putSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('holds the unverified zone-cache slot until an abandoned verification settles', async () => {
+    resetFeedFailures();
+    const entries = await Promise.all(
+      ['abandoned-a', 'concurrent-b', 'after-release-c'].map(async name => {
+        const text = JSON.stringify({ v: 1, entries: [name] });
+        const bytes = new Uint8Array(new TextEncoder().encode(text));
+        return { text, bytes, hash: await feedListHash(bytes) };
+      })
+    );
+    const abandonedEntry = entries[0]!;
+    const concurrentEntry = entries[1]!;
+    const afterEntry = entries[2]!;
+    const { promise: digestStarted, resolve: markDigestStarted } = Promise.withResolvers<void>();
+    const { promise: releaseDigest, resolve: resolveDigest } = Promise.withResolvers<void>();
+    const originalDigest = crypto.subtle.digest.bind(crypto.subtle);
+    let intercepted = false;
+    let passThroughDigest: Promise<ArrayBuffer> | undefined;
+    const digestSpy = vi
+      .spyOn(crypto.subtle, 'digest')
+      .mockImplementation(async (algorithm, data) => {
+        if (!intercepted) {
+          intercepted = true;
+          markDigestStarted();
+          await releaseDigest;
+          const digest = originalDigest(algorithm, data);
+          passThroughDigest = digest;
+          return await digest;
+        }
+        return await originalDigest(algorithm, data);
+      });
+    const settleDigest = async (): Promise<void> => {
+      resolveDigest();
+      await releaseDigest;
+      if (passThroughDigest !== undefined) await passThroughDigest;
+      // The verification's result and its slot-release `.finally` are microtasks queued after
+      // the digest settles; a macrotask runs only once the microtask queue has drained.
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+    };
+    const matchSpy = vi.spyOn(caches.default, 'match').mockImplementation(async req => {
+      const url = typeof req === 'string' ? req : req instanceof URL ? req.href : req.url;
+      const entry = entries.find(item => url.endsWith(`/list/${item.hash}`));
+      return entry === undefined ? undefined : new Response(entry.bytes.slice(), { status: 200 });
+    });
+    const putSpy = vi.spyOn(caches.default, 'put').mockResolvedValue(undefined);
+    const byHash = new Map(entries.map(entry => [entry.hash, entry.text]));
+    const reads = {
+      head: vi.fn(),
+      list: vi.fn(async (_feed: number, hash: string) => ({
+        status: 'ok',
+        list: byHash.get(hash) ?? '',
+      })),
+      lists: vi.fn(),
+    } as unknown as FeedReadsBinding;
+    const pending: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) {
+        pending.push(promise);
+      },
+      passThroughOnException() {},
+      props: {},
+    } as unknown as ExecutionContext;
+    try {
+      const batchRead = serveLists(reads, config, [abandonedEntry.hash], ctx);
+      await digestStarted;
+      const batch = await batchRead;
+      expect(batch.status).toBe('ok');
+      const matchesAfterBatch = matchSpy.mock.calls.length;
+      expect(matchesAfterBatch).toBe(1);
+
+      const concurrent = await serveList(reads, config, concurrentEntry.hash, ctx);
+      expect(concurrent.status).toBe('ok');
+      expect(matchSpy.mock.calls.length).toBe(matchesAfterBatch);
+      expect(reads.list).toHaveBeenCalledWith(0, concurrentEntry.hash);
+
+      await settleDigest();
+
+      const after = await serveList(reads, config, afterEntry.hash, ctx);
+      await Promise.all(pending);
+      expect(after.status).toBe('ok');
+      expect(matchSpy.mock.calls.length).toBe(matchesAfterBatch + 1);
+    } finally {
+      await settleDigest();
+      digestSpy.mockRestore();
+      matchSpy.mockRestore();
+      putSpy.mockRestore();
+    }
+  });
+
+  it('cancels an oversize zone-cache body after the batch budget is exhausted and falls back to objects', async () => {
+    resetFeedFailures();
+    const bigBytes = new Uint8Array(UTS_FEED_LIST_BODY_LIMIT);
+    bigBytes.fill(7);
+    const bigHash = await feedListHash(bigBytes);
+    const smallText = JSON.stringify({ v: 1, entries: ['after-budget'] });
+    const smallHash = await feedListHash(new Uint8Array(new TextEncoder().encode(smallText)));
+    const remaining = FEED_LISTS_MAX_TOTAL_BYTES - bigBytes.byteLength;
+    expect(remaining).toBeLessThan(UTS_FEED_LIST_BODY_LIMIT);
+    let cancelled = false;
+    let chunksServed = 0;
+    const chunk = new Uint8Array(1024 * 1024);
+    const matchSpy = vi.spyOn(caches.default, 'match').mockImplementation(async req => {
+      const url = typeof req === 'string' ? req : req instanceof URL ? req.href : req.url;
+      if (url.endsWith(`/list/${bigHash}`)) return new Response(bigBytes, { status: 200 });
+      if (url.endsWith(`/list/${smallHash}`)) {
+        return new Response(
+          new ReadableStream<Uint8Array>(
+            {
+              pull(controller) {
+                chunksServed += 1;
+                controller.enqueue(chunk);
+                if (chunksServed > 32) controller.close();
+              },
+              cancel() {
+                cancelled = true;
+              },
+            },
+            { highWaterMark: 0 }
+          ),
+          { status: 200 }
+        );
+      }
+      return undefined;
+    });
+    const putSpy = vi.spyOn(caches.default, 'put').mockResolvedValue(undefined);
+    const reads = {
+      head: vi.fn(),
+      list: vi.fn(async (_feed: number, hash: string) =>
+        hash === smallHash ? { status: 'ok', list: smallText } : { status: 'not_found' }
+      ),
+      lists: vi.fn(),
+    } as unknown as FeedReadsBinding;
+    const pending: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) {
+        pending.push(promise);
+      },
+      passThroughOnException() {},
+      props: {},
+    } as unknown as ExecutionContext;
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      const result = await serveLists(reads, config, [bigHash, smallHash], ctx);
+      await Promise.all(pending);
+      expect(result.status).toBe('ok');
+      if (result.status !== 'ok') throw new Error(result.status);
+      const [first, second] = result.lists;
+      if (first?.status !== 'ok' || second?.status !== 'ok') throw new Error('missing lists');
+      expect(first.bytes.byteLength).toBe(bigBytes.byteLength);
+      expect(new TextDecoder().decode(second.bytes)).toBe(smallText);
+      expect(cancelled).toBe(true);
+      expect(chunksServed).toBeLessThanOrEqual(Math.floor(remaining / chunk.byteLength) + 1);
+      expect(reads.list).toHaveBeenCalledTimes(1);
+      expect(reads.list).toHaveBeenCalledWith(0, smallHash);
+    } finally {
+      matchSpy.mockRestore();
+      putSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('holds the single unverified zone-cache probe slot across a concurrent batch', async () => {
+    resetFeedFailures();
+    const entries = await Promise.all(
+      ['batch-a', 'batch-b', 'single-c'].map(async name => {
+        const text = JSON.stringify({ v: 1, entries: [name] });
+        const bytes = new Uint8Array(new TextEncoder().encode(text));
+        return { text, bytes, hash: await feedListHash(bytes) };
+      })
+    );
+    const batchA = entries[0]!;
+    const batchB = entries[1]!;
+    const singleC = entries[2]!;
+    const { promise: matchesStarted, resolve: markStarted } = Promise.withResolvers<void>();
+    const { promise: releaseMatches, resolve: release } = Promise.withResolvers<void>();
+    let started = 0;
+    const matchSpy = vi.spyOn(caches.default, 'match').mockImplementation(async req => {
+      started += 1;
+      if (started === 2) markStarted();
+      await releaseMatches;
+      const url = typeof req === 'string' ? req : req instanceof URL ? req.href : req.url;
+      const entry = entries.find(item => url.endsWith(`/list/${item.hash}`));
+      return entry === undefined ? undefined : new Response(entry.bytes.slice(), { status: 200 });
+    });
+    const putSpy = vi.spyOn(caches.default, 'put').mockResolvedValue(undefined);
+    const byHash = new Map(entries.map(entry => [entry.hash, entry.text]));
+    const reads = {
+      head: vi.fn(),
+      list: vi.fn(async (_feed: number, hash: string) => ({
+        status: 'ok',
+        list: byHash.get(hash) ?? '',
+      })),
+      lists: vi.fn(async (_feed: number, hashes: readonly string[]) => ({
+        status: 'ok',
+        lists: hashes.map(hash => ({ status: 'ok' as const, list: byHash.get(hash) ?? '' })),
+      })),
+    } as unknown as FeedReadsBinding;
+    const pending: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) {
+        pending.push(promise);
+      },
+      passThroughOnException() {},
+      props: {},
+    } as unknown as ExecutionContext;
+    try {
+      const batchRead = serveLists(reads, config, [batchA.hash, batchB.hash], ctx);
+      await matchesStarted;
+      const single = await serveList(reads, config, singleC.hash, ctx);
+      expect(single.status).toBe('ok');
+      if (single.status === 'ok') {
+        expect(new TextDecoder().decode(single.bytes)).toBe(singleC.text);
+      }
+      expect(matchSpy).toHaveBeenCalledTimes(2);
+      expect(reads.list).toHaveBeenCalledTimes(1);
+      expect(reads.list).toHaveBeenCalledWith(0, singleC.hash);
+
+      release();
+      const batch = await batchRead;
+      await Promise.all(pending);
+      expect(batch.status).toBe('ok');
+      expect(reads.lists).not.toHaveBeenCalled();
+      expect(reads.list).toHaveBeenCalledTimes(1);
+    } finally {
+      release();
       matchSpy.mockRestore();
       putSpy.mockRestore();
     }

@@ -45,6 +45,7 @@ export const SUPPORTED_SERVICES = [
   'billing',
   'posthog',
   'pylon',
+  'perf-profile',
 ];
 export const TOKEN_PATTERN = new RegExp(
   `^kilo_irp_(${SUPPORTED_SERVICES.join('|')})_[A-Za-z0-9_-]{43}$`

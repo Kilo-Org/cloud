@@ -416,7 +416,7 @@ describe('readStoredGatewayModels', () => {
     );
   });
 
-  it('keeps only the geo region of each endpoint inference region', async () => {
+  it('keeps headquarters and inference region identifiers without regional pricing', async () => {
     await storeList([{ id: 'vendor/regional', name: 'Regional' }]);
     await storeRows([
       endpointsRow(
@@ -424,13 +424,14 @@ describe('readStoredGatewayModels', () => {
         endpointsBody([
           {
             provider_name: 'bedrock',
+            headquarters_country: 'US',
             inference_regions: [
               { scope: 'zone', geo_region: 'us', pricing: { prompt: '1', completion: '2' } },
               { scope: 'global' },
               { scope: 'specific', geo_region: 'eu', provider_region: 'eu-central-1' },
             ],
           },
-          { provider_name: 'vertex', inference_regions: null },
+          { provider_name: 'vertex', headquarters_country: null, inference_regions: null },
         ])
       ),
     ]);
@@ -442,6 +443,7 @@ describe('readStoredGatewayModels', () => {
           [
             {
               provider_name: 'bedrock',
+              headquarters_country: 'US',
               inference_regions: [{ geo_region: 'us' }, {}, { geo_region: 'eu' }],
             },
             { provider_name: 'vertex' },

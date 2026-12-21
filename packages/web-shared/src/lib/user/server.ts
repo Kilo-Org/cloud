@@ -2357,57 +2357,52 @@ async function resolveUserFromAuth(
         cloudAgentAuthority: scope,
       });
     }
-    const fromDb = scope ? db : readDb;
-    const replicaUser = await findUserById(authorizationValidationResult.kiloUserId, fromDb);
-    // Admission (the token pepper, the account block and the role flags) is decided on a
-    // narrow primary read, so a pepper rotation, block or role change committed on the
-    // primary refuses at once instead of waiting out replica lag; the
-    // profile and organization reads keep the replica row. The AI gateway
-    // (`KILO_BROWSER_SESSIONS=disabled`) keeps the replica admission: its
-    // inference hot path must not spend a cross-region primary read per
-    // request, and its revocation bound is the replica lag there.
-    const primaryAdmission =
-      scope || replicaUser === undefined || !acceptsBrowserSessions()
-        ? undefined
-        : ((await db.query.kilocode_users.findFirst({
-            where: eq(kilocode_users.id, replicaUser.id),
-            columns: {
-              id: true,
-              api_token_pepper: true,
-              blocked_at: true,
-              blocked_reason: true,
-              is_admin: true,
-              is_super_admin: true,
-              can_view_sessions: true,
-              can_manage_credits: true,
-              can_export_api_request_logs: true,
-              can_use_internal_read_proxy: true,
-              can_access_factory: true,
-            },
-          })) ?? null);
-    const user =
-      replicaUser !== undefined && primaryAdmission !== undefined && primaryAdmission !== null
-        ? {
-            ...replicaUser,
-            api_token_pepper: primaryAdmission.api_token_pepper,
-            blocked_at: primaryAdmission.blocked_at,
-            blocked_reason: primaryAdmission.blocked_reason,
-            is_admin: primaryAdmission.is_admin,
-            is_super_admin: primaryAdmission.is_super_admin,
-            can_view_sessions: primaryAdmission.can_view_sessions,
-            can_manage_credits: primaryAdmission.can_manage_credits,
-            can_export_api_request_logs: primaryAdmission.can_export_api_request_logs,
-            can_use_internal_read_proxy: primaryAdmission.can_use_internal_read_proxy,
-            can_access_factory: primaryAdmission.can_access_factory,
-          }
-        : replicaUser;
+    const { kiloUserId, cloudAgentRuntimeProxied } = authorizationValidationResult;
+    const webAdmission = !scope && acceptsBrowserSessions();
+    // These routes read the profile and admission in one primary snapshot.
+    // Other web routes keep the replica profile; the AI gateway keeps replica admission too.
+    const primaryProfile =
+      webAdmission &&
+      !opts.adminOnly &&
+      !cloudAgentRuntimeProxied &&
+      (opts.requestPathname === '/api/user' ||
+        opts.requestPathname === '/api/upload-cli-session-blob-v2');
+    let user = await findUserById(kiloUserId, scope || primaryProfile ? db : readDb);
+    let deletedOnPrimary = false;
+    if (primaryProfile && !user) {
+      // A replica-only account rejects the credential; an unknown account is "User not found".
+      const replica = await readDb.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, kiloUserId),
+        columns: { id: true },
+      });
+      deletedOnPrimary = replica !== undefined;
+    } else if (webAdmission && !primaryProfile && user) {
+      const admission = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, user.id),
+        columns: {
+          id: true,
+          api_token_pepper: true,
+          blocked_at: true,
+          blocked_reason: true,
+          is_admin: true,
+          is_super_admin: true,
+          can_view_sessions: true,
+          can_manage_credits: true,
+          can_export_api_request_logs: true,
+          can_use_internal_read_proxy: true,
+          can_access_factory: true,
+        },
+      });
+      if (admission) user = { ...user, ...admission };
+      else deletedOnPrimary = true;
+    }
 
     if (
-      user &&
-      (primaryAdmission === null ||
+      deletedOnPrimary ||
+      (user &&
         !isKiloUserCredentialPepperCurrent(authorizationValidationResult, user.api_token_pepper))
     ) {
-      return authError(401, 'Invalid API token', user.id, {
+      return authError(401, 'Invalid API token', kiloUserId, {
         credentialsRejected: true,
         internalApiUse,
         tokenSource,
@@ -2437,19 +2432,19 @@ async function resolveUserFromAuth(
     const deviceSessionId = authorizationValidationResult.deviceSessionId;
 
     const result = await validateUserAuthorization({
-      kiloUserId: authorizationValidationResult.kiloUserId,
+      kiloUserId,
       user,
       opts,
       isNewUser: false,
       organizationId,
       internalApiUse,
-      fromDb,
-      ...(primaryAdmission !== undefined && { blacklistDb: db }),
+      fromDb: scope ? db : readDb,
+      blacklistDb: webAdmission ? db : undefined,
       botId,
       tokenSource,
       deviceSessionId,
       cloudAgentAuthority: scope,
-      cloudAgentRuntimeProxied: authorizationValidationResult.cloudAgentRuntimeProxied,
+      cloudAgentRuntimeProxied,
     });
     if (scope && !isCloudAgentAuthorityHttpPathAllowed(scope, opts.requestPathname)) {
       return authError(401, 'Cloud Agent authority has expired', scope.ownerId, {

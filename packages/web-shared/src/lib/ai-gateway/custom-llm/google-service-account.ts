@@ -30,7 +30,10 @@ function getAuthClient(serviceAccount: GoogleServiceAccountSigningKey): GoogleAu
   }
 
   const auth = new GoogleAuth({
-    credentials: serviceAccount,
+    credentials: {
+      client_email: serviceAccount.client_email,
+      private_key: serviceAccount.private_key,
+    },
     scopes: [GOOGLE_CLOUD_PLATFORM_SCOPE],
   });
   authClients.set(cacheKey, auth);

@@ -1789,6 +1789,8 @@ describe('createPreparationManager', () => {
           'clone',
           '--progress',
           '--filter=blob:none',
+          '--single-branch',
+          '--no-tags',
           '--no-checkout',
           `https://${platform}.com/acme/repo.git`,
           spec.directory,
@@ -2120,6 +2122,10 @@ describe('createPreparationManager', () => {
       ['code-review', 'bitbucket', `kcp1.c2FuZGJveA.bitbucket.${'ab12'.repeat(16)}`, true],
       ['code-review', 'bitbucket', `kcp1.c2FuZGJveA.github.${'ab12'.repeat(16)}`, false],
       ['code-review', undefined, 'token', false],
+      ['webhook', 'github', 'token', true],
+      ['scheduled', 'github', 'token', true],
+      ['webhook', 'gitlab', 'token', true],
+      ['webhook', 'bitbucket', 'plain-token', false],
       ['cloud-agent', 'github', 'token', false],
       [undefined, 'github', 'token', false],
     ] as const)(
@@ -2135,12 +2141,168 @@ describe('createPreparationManager', () => {
 
         const clone = harness.gitCalls.find(args => args[0] === 'clone');
         expect(clone?.includes('--filter=blob:none')).toBe(blobless);
+        expect(clone?.includes('--single-branch')).toBe(blobless);
+        expect(clone?.includes('--no-tags')).toBe(blobless);
         expect(clone).not.toContain('--no-checkout');
         expect(clone).not.toContain('--depth');
-        expect(clone).not.toContain('--single-branch');
         expect(lastFrame(harness.frames)?.type).toBe('session.ready');
       }
     );
+
+    it('keeps all remote branches for webhook clones targeting an explicit non-default branch', async () => {
+      const harness = createHarness();
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'webhook',
+          branch: 'release/v2',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+        })
+      );
+
+      const clone = harness.gitCalls.find(args => args[0] === 'clone');
+      expect(clone).toContain('--filter=blob:none');
+      expect(clone).not.toContain('--single-branch');
+      expect(clone).not.toContain('--no-tags');
+      expect(lastFrame(harness.frames)?.type).toBe('session.ready');
+    });
+
+    it('uses single-branch blobless clone for webhook working-branch sessions and passes managed GitHub checkout args', async () => {
+      const harness = createHarness();
+      let fetchedWorkingBranch = false;
+      harness.setGit(args => {
+        if (args[0] === 'show-ref' && args.at(-1) === 'refs/heads/session/kilo-test') {
+          return result(1);
+        }
+        if (args[0] === 'show-ref' && args.at(-1) === 'refs/remotes/origin/session/kilo-test') {
+          return fetchedWorkingBranch ? result(0) : result(1);
+        }
+        if (args.includes('fetch') && args.includes('session/kilo-test')) {
+          fetchedWorkingBranch = true;
+          return result(0);
+        }
+        return result(0);
+      });
+      const token = `kcp1.c2FuZGJveA.github.${'ab12'.repeat(16)}`;
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'webhook',
+          branch: 'session/kilo-test',
+          branchMode: 'working',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github', token },
+        })
+      );
+
+      const clone = harness.gitCalls.find(args => args.includes('clone'));
+      expect(clone).toContain('--filter=blob:none');
+      expect(clone).toContain('--single-branch');
+      expect(clone).toContain('--no-tags');
+      expect(harness.gitCalls).toContainEqual([
+        'config',
+        'remote.origin.fetch',
+        '+refs/heads/*:refs/remotes/origin/*',
+      ]);
+      expect(harness.gitCalls).toContainEqual(['config', '--unset', 'remote.origin.tagOpt']);
+      expect(
+        harness.gitCalls.some(
+          args =>
+            args.includes('fetch') &&
+            args.includes('--no-tags') &&
+            args.includes('origin') &&
+            args.includes('session/kilo-test')
+        )
+      ).toBe(true);
+      const checkout = harness.gitCalls.find(args => args.includes('checkout'));
+      expect(checkout).toContain('http.https://github.com/.proactiveAuth=basic');
+      expect(checkout).toContain('http.https://github.com/.followRedirects=false');
+      expect(lastFrame(harness.frames)?.type).toBe('session.ready');
+    });
+
+    it('fails closed when probing a remote working branch fails with a network error after single-branch clone', async () => {
+      const harness = createHarness();
+      harness.setGit(args => {
+        if (args[0] === 'show-ref') {
+          return result(1);
+        }
+        if (args.includes('fetch') && args.includes('session/kilo-resumed')) {
+          return result(128, 'fatal: unable to access: Could not resolve host');
+        }
+        return result(0);
+      });
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'webhook',
+          branch: 'session/kilo-resumed',
+          branchMode: 'working',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+        })
+      );
+      expect(lastFrame(harness.frames)).toMatchObject({
+        type: 'session.failed',
+        subtype: 'git_network_failed',
+      });
+    });
+
+    it('creates a fresh local working branch when remote probe reports missing ref after single-branch clone', async () => {
+      const harness = createHarness();
+      harness.setGit(args => {
+        if (args[0] === 'show-ref') return result(1);
+        if (args.includes('fetch') && args.includes('session/kilo-fresh')) {
+          return result(128, "fatal: couldn't find remote ref session/kilo-fresh");
+        }
+        return result(0);
+      });
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'webhook',
+          branch: 'session/kilo-fresh',
+          branchMode: 'working',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+        })
+      );
+      expect(harness.gitCalls).toContainEqual([
+        'checkout',
+        '--progress',
+        '-b',
+        'session/kilo-fresh',
+      ]);
+      expect(lastFrame(harness.frames)?.type).toBe('session.ready');
+    });
+
+    it('probes the remote working branch on an unstamped retry that reuses an existing single-branch repository', async () => {
+      const harness = createHarness(FAST_TIMERS, { hasGit: true });
+      let fetchedWorkingBranch = false;
+      harness.setGit(args => {
+        if (args[0] === 'show-ref' && args.at(-1) === 'refs/heads/session/kilo-retry') {
+          return result(1);
+        }
+        if (args[0] === 'show-ref' && args.at(-1) === 'refs/remotes/origin/session/kilo-retry') {
+          return fetchedWorkingBranch ? result(0) : result(1);
+        }
+        if (args.includes('fetch') && args.includes('session/kilo-retry')) {
+          fetchedWorkingBranch = true;
+          return result(0);
+        }
+        return result(0);
+      });
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'webhook',
+          branch: 'session/kilo-retry',
+          branchMode: 'working',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+        })
+      );
+      expect(fetchedWorkingBranch).toBe(true);
+      expect(harness.gitCalls).toContainEqual([
+        'checkout',
+        '--progress',
+        '-b',
+        'session/kilo-retry',
+        '--track',
+        'origin/session/kilo-retry',
+      ]);
+      expect(lastFrame(harness.frames)?.type).toBe('session.ready');
+    });
 
     it('keeps non-review synthetic-ref clones unchanged', async () => {
       const harness = createHarness();
@@ -2286,7 +2448,7 @@ describe('createPreparationManager', () => {
       result(0, 'warning: filtering not recognized by server, ignoring'),
     ])('reports a full clone when promisor is not true', async promisor => {
       const harness = createHarness();
-      harness.setGit(args => (args[0] === 'config' ? promisor : result(0)));
+      harness.setGit(args => (args[0] === 'config' && args[1] === '--get' ? promisor : result(0)));
       await harness.manager.prepare(
         routeSpec({
           createdOnPlatform: 'code-review',

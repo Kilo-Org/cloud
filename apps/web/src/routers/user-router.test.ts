@@ -18,6 +18,7 @@ import {
   device_refresh_tokens,
   device_sessions,
   kiloclaw_instances,
+  kiloclaw_subscriptions,
   kilocode_users,
   magic_link_tokens,
   microdollar_usage,
@@ -68,6 +69,7 @@ import { getUserOrganizationsWithSeats } from '@kilocode/web-shared/lib/organiza
 import type * as OrganizationsModule from '@kilocode/web-shared/lib/organizations/organizations';
 import { isAvatarUploadRateLimited } from '@/lib/user/avatar-rate-limit';
 import { extractManagedAvatarId } from '@/lib/user/avatar';
+import { Client } from 'pg';
 
 jest.mock('@kilocode/web-shared/lib/email', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/email');
@@ -4557,6 +4559,215 @@ describe('user router - auto-top-up payment method cache', () => {
     } finally {
       retrieveSpy.mockRestore();
       invalidatePaymentMethodInfoCache(paymentMethodId);
+    }
+  });
+});
+
+describe('user router - credit blocks', () => {
+  it('resolves mixed personal hosting deductions in one enrichment read', async () => {
+    const user = await insertTestUser({
+      total_microdollars_acquired: 10_000_000,
+      microdollars_used: 10_000_000,
+    });
+    const otherUser = await insertTestUser();
+    const organization = await createTestOrganization(
+      `credit-blocks-${crypto.randomUUID()}`,
+      user.id,
+      0
+    );
+    const alphaId = crypto.randomUUID();
+    const betaId = crypto.randomUUID();
+    const unnamedId = crypto.randomUUID();
+    const foreignId = crypto.randomUUID();
+    const orgOwnedId = crypto.randomUUID();
+    const stripeSubId = `sub_${crypto.randomUUID()}`;
+    const deduction = (
+      id: string,
+      creditCategory: string,
+      description: string,
+      createdAt: string
+    ): typeof credit_transactions.$inferInsert => ({
+      id,
+      kilo_user_id: user.id,
+      amount_microdollars: -1_000_000,
+      is_free: false,
+      description,
+      credit_category: creditCategory,
+      created_at: createdAt,
+    });
+    const directAlphaId = crypto.randomUUID();
+    const directAlphaAgainId = crypto.randomUUID();
+    const settlementBetaId = crypto.randomUUID();
+    const directUnnamedId = crypto.randomUUID();
+    const directForeignId = crypto.randomUUID();
+    const directOrgOwnedId = crypto.randomUUID();
+    try {
+      await db.insert(kiloclaw_instances).values([
+        {
+          id: alphaId,
+          user_id: user.id,
+          sandbox_id: `alpha-${crypto.randomUUID()}`,
+          name: 'Alpha Instance',
+          destroyed_at: '2026-06-01T00:00:00.000Z',
+        },
+        {
+          id: betaId,
+          user_id: user.id,
+          sandbox_id: `beta-${crypto.randomUUID()}`,
+          name: 'Beta Instance',
+        },
+        {
+          id: unnamedId,
+          user_id: user.id,
+          sandbox_id: `unnamed-${crypto.randomUUID()}`,
+          name: null,
+        },
+        {
+          id: foreignId,
+          user_id: otherUser.id,
+          sandbox_id: `foreign-${crypto.randomUUID()}`,
+          name: 'Foreign Sentinel',
+        },
+        {
+          id: orgOwnedId,
+          user_id: user.id,
+          organization_id: organization.id,
+          sandbox_id: `org-${crypto.randomUUID()}`,
+          name: 'Org Sentinel',
+        },
+      ]);
+      await db.insert(kiloclaw_subscriptions).values({
+        user_id: user.id,
+        stripe_subscription_id: stripeSubId,
+        instance_id: betaId,
+        kiloclaw_price_version: '2026-05-10',
+        plan: 'standard',
+        status: 'active',
+      });
+      await db.insert(credit_transactions).values([
+        {
+          id: crypto.randomUUID(),
+          kilo_user_id: user.id,
+          amount_microdollars: 10_000_000,
+          is_free: false,
+          description: 'Top-up via stripe',
+          created_at: '2026-05-01T10:00:00.000Z',
+        },
+        deduction(
+          directOrgOwnedId,
+          `kiloclaw-subscription:${orgOwnedId}:2026-06`,
+          'KiloClaw standard enrollment',
+          '2026-06-01T10:00:00.000Z'
+        ),
+        deduction(
+          directForeignId,
+          `kiloclaw-subscription:${foreignId}:2026-06`,
+          'KiloClaw standard enrollment',
+          '2026-06-02T10:00:00.000Z'
+        ),
+        deduction(
+          directUnnamedId,
+          `kiloclaw-subscription:${unnamedId}:2026-06`,
+          'KiloClaw standard enrollment',
+          '2026-06-03T10:00:00.000Z'
+        ),
+        deduction(
+          settlementBetaId,
+          `kiloclaw-settlement:${stripeSubId}:payment:pi_beta`,
+          'KiloClaw standard settlement',
+          '2026-06-04T10:00:00.000Z'
+        ),
+        deduction(
+          directAlphaAgainId,
+          `kiloclaw-subscription:${alphaId}:2026-07`,
+          'KiloClaw standard period deduction',
+          '2026-06-05T10:00:00.000Z'
+        ),
+        deduction(
+          directAlphaId,
+          `kiloclaw-subscription:${alphaId}:2026-06`,
+          'KiloClaw standard enrollment',
+          '2026-06-06T10:00:00.000Z'
+        ),
+      ]);
+
+      const caller = await createCallerForUser(user.id);
+      const queries: string[] = [];
+      const original = Client.prototype.query as unknown as (
+        this: InstanceType<typeof Client>,
+        ...args: unknown[]
+      ) => unknown;
+      const spy = jest.spyOn(Client.prototype, 'query').mockImplementation(function (
+        this: InstanceType<typeof Client>,
+        ...args: unknown[]
+      ) {
+        const [config] = args;
+        if (typeof config === 'string') queries.push(config);
+        else if (config && typeof config === 'object' && 'text' in config) {
+          if (typeof config.text === 'string') queries.push(config.text);
+        }
+        return original.apply(this, args);
+      } as unknown as typeof Client.prototype.query);
+      let result;
+      try {
+        result = await caller.user.getCreditBlocks({});
+      } finally {
+        spy.mockRestore();
+      }
+
+      const billingQueries = queries.filter(text =>
+        /credit_transactions|kiloclaw_instances|kiloclaw_subscriptions/.test(text)
+      );
+      expect(billingQueries).toHaveLength(2);
+      expect(
+        result.deductions.map(({ id, description, kind }) => ({ id, description, kind }))
+      ).toEqual([
+        {
+          id: directAlphaId,
+          description: 'KiloClaw Hosting - Standard: Enrollment (Alpha Instance)',
+          kind: 'deduction',
+        },
+        {
+          id: directAlphaAgainId,
+          description: 'KiloClaw Hosting - Standard: Period deduction (Alpha Instance)',
+          kind: 'deduction',
+        },
+        {
+          id: settlementBetaId,
+          description: 'KiloClaw Hosting - Standard: Settlement (Beta Instance)',
+          kind: 'balance_neutral',
+        },
+        {
+          id: directUnnamedId,
+          description: 'KiloClaw Hosting - Standard: Enrollment',
+          kind: 'deduction',
+        },
+        {
+          id: directForeignId,
+          description: 'KiloClaw Hosting - Standard: Enrollment',
+          kind: 'deduction',
+        },
+        {
+          id: directOrgOwnedId,
+          description: 'KiloClaw Hosting - Standard: Enrollment',
+          kind: 'deduction',
+        },
+      ]);
+      expect(JSON.stringify(result)).not.toContain('Foreign Sentinel');
+      expect(JSON.stringify(result)).not.toContain('Org Sentinel');
+    } finally {
+      await db.delete(credit_transactions).where(eq(credit_transactions.kilo_user_id, user.id));
+      await db
+        .delete(kiloclaw_subscriptions)
+        .where(eq(kiloclaw_subscriptions.stripe_subscription_id, stripeSubId));
+      await db
+        .delete(kiloclaw_instances)
+        .where(inArray(kiloclaw_instances.id, [alphaId, betaId, unnamedId, foreignId, orgOwnedId]));
+      await db
+        .delete(organization_memberships)
+        .where(eq(organization_memberships.organization_id, organization.id));
+      await db.delete(organizations).where(eq(organizations.id, organization.id));
+      await db.delete(kilocode_users).where(inArray(kilocode_users.id, [user.id, otherUser.id]));
     }
   });
 });

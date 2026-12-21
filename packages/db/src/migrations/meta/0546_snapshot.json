@@ -1,5 +1,5 @@
 {
-  "id": "a93bc0e8-61b8-420b-89dc-737f6f33187d",
+  "id": "0f75eff6-bc53-4b5f-b6aa-4249c2e5ef53",
   "prevId": "83db6371-0b40-414a-b420-9484f71d3e83",
   "version": "7",
   "dialect": "postgresql",
@@ -27590,13 +27590,6 @@
           "notNull": true,
           "default": false
         },
-        "can_access_factory": {
-          "name": "can_access_factory",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
-        },
         "can_export_org_usage": {
           "name": "can_export_org_usage",
           "type": "boolean",
@@ -28136,10 +28129,6 @@
         "kilocode_users_can_export_api_request_logs_requires_admin_check": {
           "name": "kilocode_users_can_export_api_request_logs_requires_admin_check",
           "value": "NOT \"kilocode_users\".\"can_export_api_request_logs\" OR \"kilocode_users\".\"is_admin\""
-        },
-        "kilocode_users_can_access_factory_requires_admin_check": {
-          "name": "kilocode_users_can_access_factory_requires_admin_check",
-          "value": "NOT \"kilocode_users\".\"can_access_factory\" OR \"kilocode_users\".\"is_admin\""
         }
       },
       "isRLSEnabled": false
@@ -28583,6 +28572,244 @@
         "maintenance_windows_status_check": {
           "name": "maintenance_windows_status_check",
           "value": "\"maintenance_windows\".\"status\" IN ('scheduled', 'cancelled', 'completed')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.manual_request_label_attempts": {
+      "name": "manual_request_label_attempts",
+      "schema": "",
+      "columns": {
+        "usage_id": {
+          "name": "usage_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "label_created_at": {
+          "name": "label_created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_numeric_id": {
+          "name": "user_numeric_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "request_claim": {
+          "name": "request_claim",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "IDX_manual_request_label_attempts_user_numeric_id": {
+          "name": "IDX_manual_request_label_attempts_user_numeric_id",
+          "columns": [
+            {
+              "expression": "user_numeric_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "manual_request_label_attempts_usage_id_created_at_pk": {
+          "name": "manual_request_label_attempts_usage_id_created_at_pk",
+          "columns": [
+            "usage_id",
+            "created_at"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "manual_request_label_attempts_time_check": {
+          "name": "manual_request_label_attempts_time_check",
+          "value": "substr(\"manual_request_label_attempts\".\"usage_id\"::text, 15, 1) = '7'\n    AND \"manual_request_label_attempts\".\"created_at\" = to_timestamp(('x' || replace(left(\"manual_request_label_attempts\".\"usage_id\"::text, 13), '-', ''))::bit(48)::bigint / 1000.0)"
+        },
+        "manual_request_label_attempts_claim_check": {
+          "name": "manual_request_label_attempts_claim_check",
+          "value": "octet_length(\"manual_request_label_attempts\".\"request_claim\") = 32"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.manual_request_labels": {
+      "name": "manual_request_labels",
+      "schema": "",
+      "columns": {
+        "request_claim": {
+          "name": "request_claim",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_numeric_id": {
+          "name": "user_numeric_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "session_numeric_id": {
+          "name": "session_numeric_id",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "step_kind": {
+          "name": "step_kind",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "first_usage_id": {
+          "name": "first_usage_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "task_type": {
+          "name": "task_type",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "subtask_type": {
+          "name": "subtask_type",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "context_complexity": {
+          "name": "context_complexity",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "reasoning_complexity": {
+          "name": "reasoning_complexity",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "risk_level": {
+          "name": "risk_level",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "execution_mode": {
+          "name": "execution_mode",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "requires_tools": {
+          "name": "requires_tools",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "confidence": {
+          "name": "confidence",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "requested_model_id": {
+          "name": "requested_model_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "classifier_model_id": {
+          "name": "classifier_model_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "status": {
+          "name": "status",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "labelled_at": {
+          "name": "labelled_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "IDX_manual_request_labels_user_numeric_id": {
+          "name": "IDX_manual_request_labels_user_numeric_id",
+          "columns": [
+            {
+              "expression": "user_numeric_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "manual_request_labels_request_claim_created_at_pk": {
+          "name": "manual_request_labels_request_claim_created_at_pk",
+          "columns": [
+            "request_claim",
+            "created_at"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "manual_request_labels_time_check": {
+          "name": "manual_request_labels_time_check",
+          "value": "substr(\"manual_request_labels\".\"first_usage_id\"::text, 15, 1) = '7'\n    AND \"manual_request_labels\".\"created_at\" = to_timestamp(('x' || replace(left(\"manual_request_labels\".\"first_usage_id\"::text, 13), '-', ''))::bit(48)::bigint / 1000.0)"
+        },
+        "manual_request_labels_claim_check": {
+          "name": "manual_request_labels_claim_check",
+          "value": "octet_length(\"manual_request_labels\".\"request_claim\") = 32"
+        },
+        "manual_request_labels_step_kind_check": {
+          "name": "manual_request_labels_step_kind_check",
+          "value": "\"manual_request_labels\".\"step_kind\" IN (1, 2)"
+        },
+        "manual_request_labels_status_check": {
+          "name": "manual_request_labels_status_check",
+          "value": "\"manual_request_labels\".\"status\" IN (1, 2, 3)\n        AND ((\"manual_request_labels\".\"status\" = 2 AND \"manual_request_labels\".\"labelled_at\" IS NOT NULL AND \"manual_request_labels\".\"task_type\" IS NOT NULL)\n          OR (\"manual_request_labels\".\"status\" <> 2 AND \"manual_request_labels\".\"labelled_at\" IS NULL AND \"manual_request_labels\".\"task_type\" IS NULL))"
         }
       },
       "isRLSEnabled": false

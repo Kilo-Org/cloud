@@ -783,15 +783,25 @@ async function sendFirstMicrodollarUsageEventIfNeeded(
 /**
  * Creates CTE fragments for upserting a metadata value into a lookup table.
  *
- * Returns CTEs: `{name}_value`, `{name}_existing`, `{name}_ins`, `{name}_cte`
- * The final `{name}_cte` contains the ID of the (possibly newly inserted) row.
+ * For `value === null`, emits only a typed empty `{name}_cte` relation with no
+ * DML target. For non-null values (including empty and whitespace strings),
+ * emits `{name}_value`, `{name}_existing`, `{name}_ins`, and `{name}_cte`,
+ * where `{name}_cte` contains the ID of the (possibly newly inserted) row.
  *
  * Uses `WHERE NOT EXISTS` to skip the INSERT when the value already exists,
  * avoiding WAL writes in the common case. The `ON CONFLICT DO UPDATE` handles
  * rare concurrent insert races where two transactions both see no existing row
  * (due to CTE snapshot semantics) and both attempt to insert.
  */
-const createUpsertCTE = (metaDataKindName: SQL, value: string | null): SQL => sql`
+const createUpsertCTE = (metaDataKindName: SQL, value: string | null): SQL =>
+  // Strictly null only: empty and whitespace strings retain their dictionary row. A null
+  // needs no DML target, so emit only the final typed empty relation downstream reads.
+  value === null
+    ? sql`
+${metaDataKindName}_cte AS (
+  SELECT NULL::integer AS ${metaDataKindName}_id WHERE false
+)`
+    : sql`
 ${metaDataKindName}_value AS (
   SELECT value
   FROM (VALUES (${value})) v(value)

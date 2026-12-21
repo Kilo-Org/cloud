@@ -45,7 +45,7 @@ export function verifyRunnerCredential(
   if (token.length === 0 || token.length > RUNNER_CREDENTIAL_MAX_CHARS) return null;
   try {
     const parsed = runnerCredentialSchema.safeParse(
-      jwt.verify(token, secret, { algorithms: ['HS256'], audience: RUNNER_AUDIENCE })
+      jwt.verify(token, secret, { algorithms: ['HS384', 'HS256'], audience: RUNNER_AUDIENCE })
     );
     if (!parsed.success) return null;
     const { type: _type, aud: _aud, ...claims } = parsed.data;

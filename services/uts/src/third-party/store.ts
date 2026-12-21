@@ -61,6 +61,8 @@ export type CachedClient =
       status: 'active';
       record: ThirdPartyClientRecord;
       etag: string | null;
+      /** The parsed freshness lifetime in seconds, preserved by a headerless 304 revalidation. */
+      cacheSeconds: number;
       /** When the stored document was fetched; a save names it to replace only this version. */
       fetchedAt: string;
       /** Whether the copy is inside its cache time; a stale copy is revalidated first. */
@@ -178,6 +180,19 @@ export type ReadConsentViewInput = {
   passkey: boolean;
   /** Read the organizations whose active consent the picker can reuse. */
   exactConsentedOrganizations: boolean;
+  /**
+   * Also return the active consent that matches this request (`findConsent` semantics) in the
+   * same statement, so the consent page needs no separate lookup first.
+   */
+  reusableConsent?: { orgId: string | null };
+};
+
+type ConsentViewRow = {
+  last_organization?: string | null;
+  has_fresh_gate_step_up?: boolean;
+  has_passkey?: boolean | null;
+  exact_consented_organizations?: (string | null)[] | null;
+  reusable_consent_id?: string | null;
 };
 
 export type ConsentViewRead = {
@@ -193,6 +208,8 @@ export type ConsentViewRead = {
    * requested, or when a fresh gate step-up short-circuited the step-up checks.
    */
   exactConsentedOrganizations: ReadonlySet<string | null> | undefined;
+  /** The reusable consent found by the same statement; undefined when not requested. */
+  reusableConsentId?: string | null;
 };
 
 export type ThirdPartyStore = {
@@ -293,6 +310,7 @@ const clientFields = {
   fetchedAt: thirdPartyClients.fetchedAt,
   authorizationCode: sql<boolean>`NOT (${thirdPartyClients.document} ? 'grant_types') OR ${thirdPartyClients.document} @> ${JSON.stringify({ grant_types: [UTS_GRANT_TYPES.authorizationCode] })}::jsonb`,
   deviceGrant: declaresDeviceGrant,
+  cacheSeconds: thirdPartyClients.cacheSeconds,
 };
 
 const clientFresh = gt(thirdPartyClients.cacheExpiresAt, sql`now()`);
@@ -356,7 +374,7 @@ function cachedClient(
   clientId: string,
   row: Pick<
     typeof thirdPartyClients.$inferSelect,
-    'status' | 'redirectUris' | 'etag' | 'fetchedAt'
+    'status' | 'redirectUris' | 'etag' | 'fetchedAt' | 'cacheSeconds'
   > & {
     name: string;
     fresh: boolean;
@@ -375,6 +393,7 @@ function cachedClient(
       deviceGrant: row.deviceGrant,
     },
     etag: row.etag,
+    cacheSeconds: row.cacheSeconds,
     fetchedAt: row.fetchedAt,
     fresh: row.fresh,
   };
@@ -470,10 +489,12 @@ function identityStoreThirdPartyWithRunner(
           expectedFetchedAt === null
             ? await tx.execute<{ fetched_at: string }>(sql`
                 INSERT INTO ${thirdPartyClients} (
-                  client_id, client_name, redirect_uris, document, etag, fetched_at, cache_expires_at
+                  client_id, client_name, redirect_uris, document, etag, fetched_at, cache_expires_at,
+                  cache_seconds
                 ) VALUES (
                   ${clientId}, ${metadata.client_name}, ${sql.param(metadata.redirect_uris)}::text[],
-                  ${JSON.stringify(metadata)}::jsonb, ${etag}, ${fetchedAt}, ${cacheExpiresAt}
+                  ${JSON.stringify(metadata)}::jsonb, ${etag}, ${fetchedAt}, ${cacheExpiresAt},
+                  ${cacheSeconds}
                 )
                 ON CONFLICT ON CONSTRAINT third_party_clients_pkey DO NOTHING
                 RETURNING fetched_at::text AS fetched_at
@@ -485,7 +506,8 @@ function identityStoreThirdPartyWithRunner(
                   document = ${JSON.stringify(metadata)}::jsonb,
                   etag = ${etag},
                   fetched_at = ${fetchedAt},
-                  cache_expires_at = ${cacheExpiresAt}
+                  cache_expires_at = ${cacheExpiresAt},
+                  cache_seconds = ${cacheSeconds}
                 WHERE client_id = ${clientId}
                   AND status = 'active'
                   AND fetched_at = ${expectedFetchedAt}::timestamptz
@@ -500,6 +522,7 @@ function identityStoreThirdPartyWithRunner(
               metadata.grant_types?.includes(UTS_GRANT_TYPES.authorizationCode) ?? true,
             deviceGrant: metadata.grant_types?.includes(UTS_GRANT_TYPES.deviceCode) ?? false,
             etag,
+            cacheSeconds,
             fetchedAt: written.rows[0].fetched_at,
             fresh: true,
           });
@@ -525,7 +548,11 @@ function identityStoreThirdPartyWithRunner(
           // `fetched_at` stays the generation `saveClient`'s compare-and-set replaces, so a fetch
           // that started from it still replaces this row. A qualified `private` naming `etag`
           // forbids a shared cache from storing that field, so the ETag clears with the extension.
-          .set(omitEtag ? { cacheExpiresAt, etag: null } : { cacheExpiresAt })
+          .set(
+            omitEtag
+              ? { cacheExpiresAt, cacheSeconds, etag: null }
+              : { cacheExpiresAt, cacheSeconds }
+          )
           .where(
             and(
               eq(thirdPartyClients.clientId, clientId),
@@ -620,8 +647,27 @@ function identityStoreThirdPartyWithRunner(
       }),
     async readConsentView(input) {
       const directory = orgs;
-      if (input.organizations && directory === null) throw unavailable();
+      if (input.organizations && directory === null && input.reusableConsent === undefined) {
+        throw unavailable();
+      }
       const fields: SQL[] = [];
+      if (input.reusableConsent !== undefined) {
+        fields.push(sql`(
+          SELECT ${thirdPartyConsents.id}
+          FROM ${thirdPartyConsents}
+          WHERE ${thirdPartyConsents.accountId} = ${input.accountId}
+            AND ${thirdPartyConsents.clientId} = ${input.clientId}
+            AND ${thirdPartyConsents.orgId} IS NOT DISTINCT FROM ${input.reusableConsent.orgId}::uuid
+            AND ${thirdPartyConsents.scopes} @> ${sql.param(input.scopes)}::text[]
+            AND ${thirdPartyConsents.serviceAccountId} IS NULL
+            AND ${sameResources(input.resources)}
+            AND ${thirdPartyConsents.selectedSsoActivation} IS NULL
+            AND ${thirdPartyConsents.requiresReview} = false
+            AND ${thirdPartyConsents.status} = 'active'
+          ORDER BY ${thirdPartyConsents.grantedAt} DESC
+          LIMIT 1
+        ) AS reusable_consent_id`);
+      }
       if (input.organizations) {
         fields.push(sql`(
           SELECT ${thirdPartyConsents.orgId}
@@ -680,37 +726,19 @@ function identityStoreThirdPartyWithRunner(
       }
       const executeView = () =>
         drizzle(db =>
-          db.execute<{
-            last_organization?: string | null;
-            has_fresh_gate_step_up?: boolean;
-            has_passkey?: boolean | null;
-            exact_consented_organizations?: (string | null)[] | null;
-          }>(sql`WITH gate AS (SELECT ${gateFresh} AS fresh) SELECT ${sql.join(fields, sql`, `)}`)
+          db.execute<ConsentViewRow>(
+            sql`WITH gate AS (SELECT ${gateFresh} AS fresh) SELECT ${sql.join(fields, sql`, `)}`
+          )
         );
       const listOrganizations = (): Promise<UtsOrgsListResponse | null> =>
         input.organizations && directory !== null
           ? (async () => directory({ appUserId: input.accountId }))()
           : Promise.resolve(null);
-      const externalListingPending = input.organizations && directory !== null;
-      const [queryResult, listedResult] =
-        runner.release === undefined
-          ? await Promise.allSettled([executeView(), listOrganizations()])
-          : await (async () => {
-              const [queryResult] = await Promise.allSettled([executeView()]);
-              if (externalListingPending) release();
-              const [listedResult] = await Promise.allSettled([listOrganizations()]);
-              return [queryResult, listedResult] as const;
-            })();
-      let organizations: readonly UtsOrgsListItem[] = [];
-      if (listedResult.status === 'rejected') throw unavailable();
-      if (listedResult.value !== null) {
-        const parsed = orgsListOf(listedResult.value);
-        if (parsed.kind !== 'ok') throw unavailable();
-        organizations = parsed.organizations;
-      }
-      if (queryResult.status === 'rejected') throw queryResult.reason;
-      const row = queryResult.value.rows[0] ?? {};
-      return {
+      const viewOf = (
+        row: ConsentViewRow,
+        organizations: readonly UtsOrgsListItem[],
+        reusableConsentId?: string | null
+      ): ConsentViewRead => ({
         organizations: consentOrganizationsOf(organizations, row.last_organization ?? null),
         hasFreshGateStepUp: row.has_fresh_gate_step_up ?? false,
         hasPasskey: row.has_passkey ?? undefined,
@@ -718,7 +746,50 @@ function identityStoreThirdPartyWithRunner(
           row.exact_consented_organizations == null
             ? undefined
             : new Set(row.exact_consented_organizations),
-      };
+        ...(input.reusableConsent !== undefined && {
+          reusableConsentId: reusableConsentId ?? null,
+        }),
+      });
+      if (input.reusableConsent !== undefined) {
+        // Resolve the reusable consent before calling the live directory: a repeat authorization
+        // returns from the database alone, as `findConsent` did before the lookup was merged.
+        const [queryResult] = await Promise.allSettled([executeView()]);
+        if (queryResult.status === 'rejected') throw queryResult.reason;
+        const row = queryResult.value.rows[0] ?? {};
+        const reusableConsentId =
+          typeof row.reusable_consent_id === 'string' ? row.reusable_consent_id : null;
+        let organizations: readonly UtsOrgsListItem[] = [];
+        if (reusableConsentId === null && input.organizations) {
+          if (directory === null) throw unavailable();
+          release();
+          const [listedResult] = await Promise.allSettled([listOrganizations()]);
+          if (listedResult.status === 'rejected') throw unavailable();
+          if (listedResult.value !== null) {
+            const parsed = orgsListOf(listedResult.value);
+            if (parsed.kind !== 'ok') throw unavailable();
+            organizations = parsed.organizations;
+          }
+        }
+        return viewOf(row, organizations, reusableConsentId);
+      }
+      const externalListingPending = input.organizations && directory !== null;
+      const queryWithRelease = executeView().finally(() => {
+        if (externalListingPending) release();
+      });
+      const [queryResult, listedResult] = await Promise.allSettled([
+        queryWithRelease,
+        listOrganizations(),
+      ]);
+      if (queryResult.status === 'rejected') throw queryResult.reason;
+      const row = queryResult.value.rows[0] ?? {};
+      let organizations: readonly UtsOrgsListItem[] = [];
+      if (listedResult.status === 'rejected') throw unavailable();
+      if (listedResult.value !== null) {
+        const parsed = orgsListOf(listedResult.value);
+        if (parsed.kind !== 'ok') throw unavailable();
+        organizations = parsed.organizations;
+      }
+      return viewOf(row, organizations);
     },
     hasFreshGateStepUp: (accountId, browserSessionId) =>
       drizzle(async db => {
@@ -771,15 +842,11 @@ function identityStoreThirdPartyWithRunner(
             .limit(1)
             .then(rows => rows[0]?.id ?? null)
         );
-      const [listedResult, lastOrganizationResult] =
-        runner.release === undefined
-          ? await Promise.allSettled([listDirectory(), lastOrganization()])
-          : await (async () => {
-              const [lastOrganizationResult] = await Promise.allSettled([lastOrganization()]);
-              release();
-              const [listedResult] = await Promise.allSettled([listDirectory()]);
-              return [listedResult, lastOrganizationResult] as const;
-            })();
+      const lastOrganizationWithRelease = lastOrganization().finally(release);
+      const [listedResult, lastOrganizationResult] = await Promise.allSettled([
+        listDirectory(),
+        lastOrganizationWithRelease,
+      ]);
       if (listedResult.status === 'rejected') throw unavailable();
       const listed = orgsListOf(listedResult.value);
       if (listed.kind !== 'ok') throw unavailable();

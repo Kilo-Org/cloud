@@ -114,7 +114,7 @@ describe('signed key-set snapshot', () => {
     expect(payload.expires_at).toBe(payload.issued_at + JWKS_SNAPSHOT_LIFETIME_MS);
     expect(payload.jwks.keys.length).toBeGreaterThan(0);
     for (const key of payload.jwks.keys) {
-      expect(key).toMatchObject({ kty: 'OKP', crv: 'Ed25519', alg: 'EdDSA', use: 'sig' });
+      expect(key).toMatchObject({ kty: 'AKP', alg: 'ML-DSA-87', use: 'sig' });
       expect(key).not.toHaveProperty('d');
     }
 

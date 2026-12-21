@@ -207,7 +207,12 @@ async function refresh(
   // The fetch leaves the Worker for the client's host: end any held identity-store connection
   // before the external request instead of pinning a pooled socket across it.
   deps.releaseStore?.();
-  const fetched: MetadataFetchOutcome = await fetchClientMetadata(clientId, etag, deps.fetcher);
+  const fetched: MetadataFetchOutcome = await fetchClientMetadata(
+    clientId,
+    etag,
+    deps.fetcher,
+    cached?.status === 'active' ? cached.cacheSeconds : null
+  );
   switch (fetched.kind) {
     case 'not_modified': {
       if (cached?.status !== 'active') {

@@ -174,7 +174,7 @@ describe('runtime credential proxy', () => {
   it('rejects a different signing algorithm without resolving the runtime signing key', async () => {
     const get = vi.fn(async () => 'fixture-runtime-signing-key');
     const env = { NEXTAUTH_SECRET: { get } };
-    const token = jwt.sign({ sub: 'fixture' }, 'fixture-signing-key', { algorithm: 'HS384' });
+    const token = jwt.sign({ sub: 'fixture' }, 'fixture-signing-key', { algorithm: 'HS512' });
 
     await expect(verifyRuntimeCredentialProxyHandle(env, token)).resolves.toBeNull();
     expect(get).not.toHaveBeenCalled();
@@ -229,6 +229,12 @@ describe('runtime credential proxy', () => {
       verifyRuntimeCredentialProxyHandle(
         env,
         jwt.sign({ ...claims, exp: claims.iat + 120 }, 'test-secret', { algorithm: 'HS384' })
+      )
+    ).resolves.toMatchObject({ grantId: claims.grantId, sessionId: claims.sessionId });
+    await expect(
+      verifyRuntimeCredentialProxyHandle(
+        env,
+        jwt.sign({ ...claims, exp: claims.iat + 120 }, 'test-secret', { algorithm: 'HS512' })
       )
     ).resolves.toBeNull();
   });

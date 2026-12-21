@@ -132,6 +132,10 @@ import {
   impact_conversion_reports,
   github_branch_pull_requests,
   auto_routing_custom_routers,
+  manual_request_labels,
+  manual_request_label_attempts,
+  MANUAL_REQUEST_LABEL_STATUS_CODES,
+  MANUAL_REQUEST_LABEL_STEP_KIND_CODES,
   github_install_states,
   code_review_feedback_events,
   code_review_memory_proposals,
@@ -235,7 +239,9 @@ import {
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { forceImmediateExpirationRecomputation } from '@kilocode/web-shared/lib/balanceCache';
-import { randomUUID } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
+import { v7 } from 'uuid';
+import { ACCOUNT_ERASURE_LOCK_KEY } from '@kilocode/db/account-erasure-lock';
 import {
   KiloPassCadence,
   KiloPassIssuanceItemKind,
@@ -537,6 +543,8 @@ describe('User', () => {
     await db.delete(github_app_installations);
     await db.delete(byoc_connections);
     await db.delete(enkrypt_usage_v2);
+    await db.delete(manual_request_label_attempts);
+    await db.delete(manual_request_labels);
     await db.delete(support_access_grant_events);
     await db.delete(support_access_grants);
     await db.delete(organizations);
@@ -2573,6 +2581,283 @@ describe('User', () => {
             },
           },
         ]);
+      } finally {
+        flags.restore();
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, user.id));
+      }
+    });
+
+    it('fully revokes a WorkOS claim when a replaced legacy method carries an untrusted proof observation', async () => {
+      const flags = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_BROWSER_SESSIONS: 'on',
+      });
+      const user = await insertTestUser({
+        google_user_email: `workos-untrusted-proof-${randomUUID()}@example.com`,
+        api_token_pepper: 'api-pepper-before-untrusted-proof',
+      });
+      try {
+        await db.insert(user_auth_provider).values({
+          kilo_user_id: user.id,
+          provider: 'email',
+          provider_account_id: user.google_user_email,
+          email: user.google_user_email,
+          avatar_url: '',
+          hosted_domain: null,
+          uts_import_proof: {
+            observedAt: '2026-01-01T00:00:00.000Z',
+            sourceEnvironment: 'production',
+          },
+        });
+        const sessionId = await liveDeviceSession(user.id);
+
+        const result = await workosSignIn(user.google_user_email);
+
+        expect(result.success).toBe(true);
+        const updated = await db.query.kilocode_users.findFirst({
+          where: eq(kilocode_users.id, user.id),
+        });
+        expect(updated?.api_token_pepper).not.toBe('api-pepper-before-untrusted-proof');
+        expect(await deviceSessionRevokedAt(sessionId)).not.toBeNull();
+      } finally {
+        flags.restore();
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, user.id));
+      }
+    });
+
+    it('fully revokes a WorkOS claim when the account is under mailbox-proof quarantine', async () => {
+      const flags = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_BROWSER_SESSIONS: 'on',
+      });
+      const user = await insertTestUser({
+        google_user_email: `workos-quarantined-${randomUUID()}@example.com`,
+        api_token_pepper: 'api-pepper-before-quarantine',
+      });
+      try {
+        await db.insert(user_auth_provider).values({
+          kilo_user_id: user.id,
+          provider: 'email',
+          provider_account_id: user.google_user_email,
+          email: user.google_user_email,
+          avatar_url: '',
+          hosted_domain: null,
+        });
+        await db
+          .insert(uts_web_authority_versions)
+          .values({
+            stream: 'user',
+            subject: user.id,
+            source_version: 1,
+            mailbox_unconfirmed: true,
+          })
+          .onConflictDoNothing();
+        const sessionId = await liveDeviceSession(user.id);
+
+        const settled = await db.transaction(tx =>
+          settleWorkosMethod(
+            tx,
+            user,
+            {
+              google_user_email: user.google_user_email,
+              google_user_name: 'SSO User',
+              google_user_image_url: '',
+              hosted_domain: 'example.com',
+              provider: 'workos',
+              provider_account_id: `workos-quarantine-${user.id}`,
+              organization_id: 'org_1',
+              connection_id: 'conn_1',
+            },
+            { workosConnectionId: 'conn_1' }
+          )
+        );
+
+        expect(settled.user.api_token_pepper).not.toBe('api-pepper-before-quarantine');
+        expect(settled.revokedDeviceSessionIds).toContain(sessionId);
+        expect(await deviceSessionRevokedAt(sessionId)).not.toBeNull();
+      } finally {
+        flags.restore();
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, user.id));
+      }
+    });
+
+    it('fully revokes a WorkOS claim when a pending mailbox proof correction targets a replaced method', async () => {
+      const flags = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_BROWSER_SESSIONS: 'on',
+      });
+      const user = await insertTestUser({
+        google_user_email: `workos-correction-${randomUUID()}@example.com`,
+        api_token_pepper: 'api-pepper-before-correction',
+      });
+      try {
+        await db.insert(user_auth_provider).values({
+          kilo_user_id: user.id,
+          provider: 'email',
+          provider_account_id: user.google_user_email,
+          email: user.google_user_email,
+          avatar_url: '',
+          hosted_domain: null,
+        });
+        await db.insert(uts_mailbox_proof_corrections).values({
+          id: randomUUID(),
+          user_id: user.id,
+          provider: 'email',
+          provider_account_id: user.google_user_email,
+          expected_verified_email: user.google_user_email,
+          observed_at: new Date().toISOString(),
+        });
+        const sessionId = await liveDeviceSession(user.id);
+
+        const settled = await db.transaction(tx =>
+          settleWorkosMethod(
+            tx,
+            user,
+            {
+              google_user_email: user.google_user_email,
+              google_user_name: 'SSO User',
+              google_user_image_url: '',
+              hosted_domain: 'example.com',
+              provider: 'workos',
+              provider_account_id: `workos-correction-${user.id}`,
+              organization_id: 'org_1',
+              connection_id: 'conn_1',
+            },
+            { workosConnectionId: 'conn_1' }
+          )
+        );
+
+        expect(settled.user.api_token_pepper).not.toBe('api-pepper-before-correction');
+        expect(settled.revokedDeviceSessionIds).toContain(sessionId);
+        expect(await deviceSessionRevokedAt(sessionId)).not.toBeNull();
+      } finally {
+        flags.restore();
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, user.id));
+      }
+    });
+
+    it('fully revokes a WorkOS claim when a handoff receipt withdraws a replaced method proof', async () => {
+      const flags = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_BROWSER_SESSIONS: 'on',
+      });
+      const user = await insertTestUser({
+        google_user_email: `workos-handoff-${randomUUID()}@example.com`,
+        api_token_pepper: 'api-pepper-before-handoff',
+      });
+      try {
+        await db.insert(user_auth_provider).values({
+          kilo_user_id: user.id,
+          provider: 'email',
+          provider_account_id: user.google_user_email,
+          email: user.google_user_email,
+          avatar_url: '',
+          hosted_domain: null,
+        });
+        await db.insert(uts_auth_import_handoffs).values({
+          id: randomUUID(),
+          user_id: user.id,
+          expires_at: new Date(Date.now() + 60_000).toISOString(),
+          cancelled: false,
+          receipt_provider: 'email',
+          receipt_method: user.google_user_email,
+          receipt_at: new Date().toISOString(),
+        });
+        const sessionId = await liveDeviceSession(user.id);
+
+        const settled = await db.transaction(tx =>
+          settleWorkosMethod(
+            tx,
+            user,
+            {
+              google_user_email: user.google_user_email,
+              google_user_name: 'SSO User',
+              google_user_image_url: '',
+              hosted_domain: 'example.com',
+              provider: 'workos',
+              provider_account_id: `workos-handoff-${user.id}`,
+              organization_id: 'org_1',
+              connection_id: 'conn_1',
+            },
+            { workosConnectionId: 'conn_1' }
+          )
+        );
+
+        expect(settled.user.api_token_pepper).not.toBe('api-pepper-before-handoff');
+        expect(settled.revokedDeviceSessionIds).toContain(sessionId);
+        expect(await deviceSessionRevokedAt(sessionId)).not.toBeNull();
+      } finally {
+        flags.restore();
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, user.id));
+      }
+    });
+
+    it('fully revokes a WorkOS claim when a replaced method proof is non-production while serving production', async () => {
+      const flags = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_BROWSER_SESSIONS: 'on',
+        VERCEL: '1',
+        VERCEL_ENV: 'production',
+        VERCEL_TARGET_ENV: 'production',
+      });
+      const user = await insertTestUser({
+        google_user_email: `workos-staging-proof-${randomUUID()}@example.com`,
+        api_token_pepper: 'api-pepper-before-staging-proof',
+      });
+      try {
+        await db.insert(user_auth_provider).values({
+          kilo_user_id: user.id,
+          provider: 'github',
+          provider_account_id: `github-${user.id}`,
+          email: user.google_user_email,
+          avatar_url: '',
+          hosted_domain: '@@github@@',
+          uts_import_proof: {
+            provider: 'github',
+            providerAccountId: `github-${user.id}`,
+            subject: `github-${user.id}`,
+            issuer: 'https://github.com/login/oauth',
+            clientId: 'client',
+            verifiedEmail: user.google_user_email,
+            observedAt: '2026-01-01T00:00:00.000Z',
+            sourceEnvironment: 'staging',
+          },
+        });
+        const sessionId = await liveDeviceSession(user.id);
+
+        const result = await workosSignIn(user.google_user_email);
+
+        expect(result.success).toBe(true);
+        const updated = await db.query.kilocode_users.findFirst({
+          where: eq(kilocode_users.id, user.id),
+        });
+        expect(updated?.api_token_pepper).not.toBe('api-pepper-before-staging-proof');
+        expect(await deviceSessionRevokedAt(sessionId)).not.toBeNull();
       } finally {
         flags.restore();
         await db
@@ -9323,6 +9608,157 @@ describe('User', () => {
           .from(auto_routing_custom_routers)
           .where(eq(auto_routing_custom_routers.owned_by_user_id, otherUser.id))
       ).toHaveLength(1);
+    });
+
+    it('erases manual labels across partitions', async () => {
+      const user = await insertTestUser();
+      const otherUser = await insertTestUser();
+      // Both users use the same external session name, so their labels share one session id.
+      const [session] = await db
+        .insert(usage_session)
+        .values({ session_id: `shared-session-${randomUUID()}` })
+        .returning();
+      const now = new Date();
+      const months = [0, 1].map(
+        offset => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offset, 1))
+      );
+      const expectedPartitions = ['manual_request_labels', 'manual_request_label_attempts'].map(
+        table =>
+          months.map(month => table + '_' + month.toISOString().slice(0, 7).replace('-', '_'))
+      );
+      const seed = async (userNumericId: number) => {
+        const labels = months.map(month => ({
+          user_numeric_id: userNumericId,
+          session_numeric_id: session.session_numeric_id,
+          request_claim: randomBytes(32),
+          step_kind: MANUAL_REQUEST_LABEL_STEP_KIND_CODES.first_step,
+          first_usage_id: v7({ msecs: month.getTime() }),
+          created_at: month.toISOString(),
+          requested_model_id: 1,
+          status: MANUAL_REQUEST_LABEL_STATUS_CODES.claimed,
+        }));
+        await db.insert(manual_request_labels).values(labels);
+        const attempts = labels.map(label => ({
+          user_numeric_id: userNumericId,
+          usage_id: label.first_usage_id,
+          created_at: label.created_at,
+          label_created_at: label.created_at,
+          request_claim: label.request_claim,
+        }));
+        await db.insert(manual_request_label_attempts).values(attempts);
+        return { labels, attempts };
+      };
+      const partitionsOf = (userNumericId: number) =>
+        Promise.all(
+          [manual_request_labels, manual_request_label_attempts].map(async table =>
+            (
+              await db
+                .select({ partition: sql<string>`${table}.tableoid::regclass::text` })
+                .from(table)
+                .where(eq(table.user_numeric_id, userNumericId))
+            )
+              .map(row => row.partition)
+              .sort()
+          )
+        );
+
+      const { rows } = await db.execute(sql`
+        SELECT table_name, column_name, data_type
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name IN ('manual_request_labels', 'manual_request_label_attempts')
+          AND column_name IN ('user_numeric_id', 'session_numeric_id', 'created_at')
+        ORDER BY table_name, column_name
+      `);
+      expect(rows.map(row => Object.values(row))).toEqual([
+        ['manual_request_label_attempts', 'created_at', 'timestamp with time zone'],
+        ['manual_request_label_attempts', 'user_numeric_id', 'integer'],
+        ['manual_request_labels', 'created_at', 'timestamp with time zone'],
+        ['manual_request_labels', 'session_numeric_id', 'bigint'],
+        ['manual_request_labels', 'user_numeric_id', 'integer'],
+      ]);
+      const delayed = await seed(user.user_numeric_id);
+      await seed(otherUser.user_numeric_id);
+
+      // Session sync adds a CLI row, but lookup identity and the original claim stay put.
+      const lookup = async () =>
+        db
+          .select({
+            claim: manual_request_labels.request_claim,
+            session: usage_session.session_numeric_id,
+          })
+          .from(manual_request_labels)
+          .innerJoin(
+            usage_session,
+            eq(usage_session.session_numeric_id, manual_request_labels.session_numeric_id)
+          )
+          .where(
+            and(
+              eq(usage_session.session_id, session.session_id),
+              eq(manual_request_labels.user_numeric_id, user.user_numeric_id),
+              eq(manual_request_labels.first_usage_id, delayed.labels[0].first_usage_id)
+            )
+          );
+      const identity = [
+        { claim: delayed.labels[0].request_claim, session: session.session_numeric_id },
+      ];
+      expect(await lookup()).toEqual(identity);
+      await db
+        .insert(cli_sessions_v2)
+        .values({ session_id: session.session_id, kilo_user_id: user.id });
+      expect(await lookup()).toEqual(identity);
+      expect(await partitionsOf(user.user_numeric_id)).toEqual(expectedPartitions);
+      expect(await partitionsOf(otherUser.user_numeric_id)).toEqual(expectedPartitions);
+
+      // With only two rows per leaf a sequential scan is cheaper. Check that every
+      // populated month has an index path available for the actual erasure predicate.
+      await db.transaction(async tx => {
+        await tx.execute(sql`SET LOCAL enable_seqscan = off`);
+        await tx.execute(sql`SET LOCAL enable_bitmapscan = off`);
+        for (const [index, table] of [
+          manual_request_labels,
+          manual_request_label_attempts,
+        ].entries()) {
+          await tx.execute(sql`ANALYZE ${table}`);
+          const plan = await tx.execute<{ 'QUERY PLAN': string }>(sql`
+            EXPLAIN (COSTS OFF) DELETE FROM ${table} WHERE user_numeric_id = ${user.user_numeric_id}
+          `);
+          const lines = plan.rows.map(row => row['QUERY PLAN']);
+          for (const leaf of expectedPartitions[index]) {
+            expect(
+              lines.some(
+                line =>
+                  line.includes(leaf) &&
+                  line.includes('Index Scan') &&
+                  line.includes('user_numeric_id')
+              )
+            ).toBe(true);
+            expect(lines.some(line => line.includes(leaf) && line.includes('Seq Scan'))).toBe(
+              false
+            );
+          }
+        }
+      });
+
+      await softDeleteUser(user.id);
+      expect(await partitionsOf(user.user_numeric_id)).toEqual([[], []]);
+
+      // A delayed writer takes the shared erasure lock before checking the account.
+      await db.transaction(async tx => {
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock_shared(hashtext(${ACCOUNT_ERASURE_LOCK_KEY}))`
+        );
+        const writable = await tx.execute(sql`
+          SELECT 1 FROM ${kilocode_users}
+          WHERE id = ${user.id} AND blocked_at IS NULL AND blocked_reason IS NULL FOR SHARE
+        `);
+        if (writable.rows.length) {
+          await tx.insert(manual_request_labels).values(delayed.labels);
+          await tx.insert(manual_request_label_attempts).values(delayed.attempts);
+        }
+      });
+      expect(await partitionsOf(user.user_numeric_id)).toEqual([[], []]);
+      expect(await partitionsOf(otherUser.user_numeric_id)).toEqual(expectedPartitions);
     });
 
     it('should delete github_branch_pull_requests owned by user', async () => {

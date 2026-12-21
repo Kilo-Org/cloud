@@ -5,6 +5,7 @@ import {
   customRouterModelId,
   isVirtualAutoModelId,
   parseCustomRouterCandidateModel,
+  resolveVariantIdentity,
   toCustomRouterEntryRef,
   type AutoRoutingDecision,
   type CustomRouterClientEntryId,
@@ -28,7 +29,7 @@ import {
 } from './benchmark-origin';
 import { CustomRouterError, DEPENDENCY_RETRY_AFTER_SECONDS } from './caller-auth';
 import type { CustomRouterOwner } from './custom-router-store';
-import { customRouterDecisionScope } from './decision-cache';
+import { customRouterDecisionScope } from './decision-cache-scope';
 import type { DecisionRun, DecisionTarget } from './decide';
 import {
   contextProvablyTooSmall,
@@ -503,7 +504,7 @@ export function publicCustomRouterDecision(decision: AutoRoutingDecision): Custo
     model: decision.model,
     ...(decision.servingPin ? { servingPin: decision.servingPin } : {}),
     ...(decision.servingFallback ? { servingFallback: true } : {}),
-    variant: decision.variant ?? decision.reasoningEffort ?? null,
+    variant: resolveVariantIdentity(decision),
     stale: decision.stale ?? false,
     fallback: decision.fallback ?? false,
     sticky: decision.sticky,

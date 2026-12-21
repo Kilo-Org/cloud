@@ -120,6 +120,7 @@ describe('verifyOidcToken', () => {
       expect.objectContaining({
         issuer: 'https://accounts.google.com',
         audience: 'https://my-audience.example.com',
+        algorithms: ['RS256'],
       })
     );
   });

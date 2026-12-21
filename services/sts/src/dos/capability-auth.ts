@@ -133,8 +133,8 @@ async function capabilityMac(
  * configured on a local/test caller or the caller has only a verify-only key.
  * Missing keys on deployed issuers and malformed keys prevent minting.
  */
-// Keep production writers on v1 until all rollback targets accept both versions.
-export const mintDoCapability = mint.bind(null, 'v1');
+// Step 2 writer flip: emit v2. (HMAC-SHA-384); verifiers still accept legacy v1 during drain.
+export const mintDoCapability = mint.bind(null, 'v2');
 export const mintDoCapabilityV2 = mint.bind(null, 'v2');
 
 async function mint(

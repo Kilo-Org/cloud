@@ -9,7 +9,7 @@ import { openFactoryDatabase, type FactoryDatabase } from './database';
 import { readFactoryInstructions } from './instructions';
 import { instructionVersions } from './schema';
 
-function factoryEnabled() {
+export function factoryEnabled() {
   return (
     process.env.FACTORY_ENABLED === 'true' &&
     (process.env.VERCEL !== '1' ||

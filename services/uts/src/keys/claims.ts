@@ -10,6 +10,7 @@ import {
 import { z } from 'zod';
 
 /** Design 5.7 header: `alg: EdDSA`, `typ: at+jwt`, and the signing key's `kid`. */
+/** Legacy default token JWS algorithm; active signers read `publicJwk.alg` directly. */
 export const UTS_TOKEN_ALG = 'EdDSA';
 export const UTS_TOKEN_TYPE = 'at+jwt';
 

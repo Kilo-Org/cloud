@@ -33,12 +33,9 @@ async function encrypt(hashKey: Uint8Array, purpose: string, value: string, hash
   );
 }
 
-// Keep writing v1 until every rollback target can open v2.
+// Step 2 writer flip: emit v2 (HKDF-SHA-384 + AES-256-GCM) while openContinuation
+// retains the legacy v1 (HKDF-SHA-256) fallback reader during the drain window.
 export function sealContinuation(hashKey: Uint8Array, purpose: string, value: string) {
-  return encrypt(hashKey, purpose, value, 'SHA-256');
-}
-
-export function sealContinuationV2(hashKey: Uint8Array, purpose: string, value: string) {
   return encrypt(hashKey, purpose, value, 'SHA-384');
 }
 

@@ -118,6 +118,7 @@
     ".npmrc"
   ],
   "test_scripts": [
+    "config/pqc/**",
     "scripts/**",
     "dev/**",
     "tools/oxlint/**",

@@ -5,7 +5,7 @@ import { Pool } from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 
-const migrationTags = ['0187_modern_colonel_america', '0546_admin_factory_access'];
+const migrationTags = ['0187_modern_colonel_america', '0547_admin_factory_access'];
 
 describe('admin permissions migration', () => {
   it('backfills only eligible Superadmins and validates default-off Factory access alongside writes', async () => {

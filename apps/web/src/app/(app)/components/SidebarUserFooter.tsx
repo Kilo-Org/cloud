@@ -35,6 +35,7 @@ type User = {
 type SidebarUserFooterProps = {
   user: User | null | undefined;
   isLoading: boolean;
+  factoryAvailable?: boolean;
 };
 
 // Get user initials for avatar fallback
@@ -46,7 +47,11 @@ function getUserInitials(name: string) {
   return name.slice(0, 2).toUpperCase();
 }
 
-export default function SidebarUserFooter({ user, isLoading }: SidebarUserFooterProps) {
+export default function SidebarUserFooter({
+  user,
+  isLoading,
+  factoryAvailable = false,
+}: SidebarUserFooterProps) {
   const trpc = useTRPC();
   const trpcClient = useRawTRPCClient();
   const { data: exportUIAccess, isSuccess } = useQuery(
@@ -66,13 +71,14 @@ export default function SidebarUserFooter({ user, isLoading }: SidebarUserFooter
     queryKey: ['factory', 'uiAccess', user?.id],
     queryFn: ({ signal }) =>
       trpcClient.factory.uiAccess.query(undefined, { signal, context: { skipBatch: true } }),
-    enabled: !isLoading && !!user,
+    enabled: factoryAvailable && !isLoading && !!user,
     staleTime: 0,
     gcTime: 0,
     refetchOnMount: 'always',
     retry: false,
   });
   const showFactory =
+    factoryAvailable &&
     !isLoading &&
     factoryAccess.isSuccess &&
     !factoryAccess.isPlaceholderData &&

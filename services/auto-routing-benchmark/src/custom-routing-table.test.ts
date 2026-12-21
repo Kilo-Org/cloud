@@ -285,6 +285,39 @@ describe('assembleCustomRoutingTable', () => {
     });
   });
 
+  it('assembles frontier tables with frontier version and engine identity', async () => {
+    const routeKey = 'implementation/code_generation' as TaxonomyRouteKey;
+    const s = summary('vendor/m', null, routeKey, 0.9, 0.001, 'run-1');
+    vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue([
+      { model: 'vendor/m', variant: '', run_id: 'run-1' },
+    ]);
+    vi.mocked(getSummariesForRuns).mockResolvedValue([s]);
+    const result = await assembleCustomRoutingTable(
+      {} as D1Database,
+      { ...config, router: 'frontier' },
+      [{ model: 'vendor/m', variant: null }]
+    );
+    const expected = computeRegistryRoutingTableVersion(
+      [{ runId: 'run-1', model: 'vendor/m', variant: null }],
+      {
+        router: 'frontier',
+        engineIdentity: computeEngineIdentity('decider', 'frontier'),
+        minAccuracy: 0.7,
+        accuracyNoiseBand: 0.05,
+        frontierMinAccuracyDelta: 0,
+        switchCostFactor: 3,
+        bestAccuracySwitchThreshold: 0.05,
+        productionTokenProfile: null,
+        switchHorizonTurns: null,
+        lowConfidenceThreshold: null,
+        summaries: [s],
+        effortByComplexity: result.table?.effortByComplexity,
+      }
+    );
+    expect(result.table?.version).toBe(expected);
+    expect(result.table?.version).toMatch(/^frontier-registry-/);
+  });
+
   it('loads provenance summaries and assembles with current engine filter', async () => {
     const engine = computeEngineIdentity('decider');
     vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue([

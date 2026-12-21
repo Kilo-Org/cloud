@@ -6,8 +6,10 @@ import {
   RoutingTableSchema,
   TAXONOMY_ROUTE_KEYS,
   ReasoningComplexitySchema,
+  resolveEffectivePolicy,
   resolveVariantIdentity,
   type ComplexityLabels,
+  type PolicySettingSource,
   type EffortByComplexity,
   type BenchmarkDeciderModel,
   type AutoRouter,
@@ -549,6 +551,29 @@ function canonicalCaseOrder(
         a.caseId !== b.caseId ? (a.caseId < b.caseId ? -1 : 1) : a.rep - b.rep
       ),
     }));
+}
+
+/**
+ * Effective saved policy mapped to the knobs shared by table assembly, readiness
+ * hashing, admin policy-diff, and publishing. Kept in one place so a knob cannot
+ * be threaded through one path and dropped from another.
+ */
+export function routingTablePolicyKnobs(config: PolicySettingSource, router: AutoRouter) {
+  const policy = resolveEffectivePolicy(config);
+  return {
+    router,
+    minAccuracy: Math.min(
+      1,
+      policy.minAccuracy + (router === 'frontier' ? policy.frontierMinAccuracyDelta : 0)
+    ),
+    accuracyNoiseBand: policy.accuracyNoiseBand,
+    frontierMinAccuracyDelta: policy.frontierMinAccuracyDelta,
+    switchCostFactor: policy.switchCostFactor,
+    bestAccuracySwitchThreshold: policy.bestAccuracySwitchThreshold,
+    productionTokenProfile: policy.productionTokenProfile,
+    switchHorizonTurns: policy.switchHorizonTurns,
+    lowConfidenceThreshold: policy.lowConfidenceThreshold,
+  };
 }
 
 /**

@@ -64,6 +64,8 @@ const mockGetSessionUsageFromBilling = jest.fn() as jest.MockedFunction<
 const mockUpdateCodeReviewAttemptForCallback = jest.fn() as jest.MockedFunction<
   typeof codeReviewsDbModule.updateCodeReviewAttemptForCallback
 >;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockUpdateCodeReviewAttemptAndStatusForCallback = jest.fn<any>();
 const mockGetLatestCodeReviewAttempt = jest.fn() as jest.MockedFunction<
   typeof codeReviewsDbModule.getLatestCodeReviewAttempt
 >;
@@ -212,6 +214,7 @@ jest.mock('@/lib/code-reviews/db/code-reviews', () => ({
   backfillCodeReviewUsage: mockBackfillCodeReviewUsage,
   getSessionUsageFromBilling: mockGetSessionUsageFromBilling,
   updateCodeReviewAttemptForCallback: mockUpdateCodeReviewAttemptForCallback,
+  updateCodeReviewAttemptAndStatusForCallback: mockUpdateCodeReviewAttemptAndStatusForCallback,
   getLatestCodeReviewAttempt: mockGetLatestCodeReviewAttempt,
   listCodeReviewAttempts: mockListCodeReviewAttempts,
   createInfraRetryAttemptIfMissing: mockCreateInfraRetryAttemptIfMissing,
@@ -644,6 +647,75 @@ beforeEach(async () => {
   mockBackfillCodeReviewUsage.mockResolvedValue(undefined);
   mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue({ updated: true });
   mockSetCodeReviewCouncilResult.mockResolvedValue(undefined);
+  mockUpdateCodeReviewAttemptAndStatusForCallback.mockImplementation(
+    async (
+      params: Parameters<typeof codeReviewsDbModule.updateCodeReviewAttemptAndStatusForCallback>[0]
+    ) => {
+      if (params.councilResult !== undefined) {
+        await mockSetCodeReviewCouncilResult(
+          params.codeReviewId,
+          params.councilResult as Parameters<
+            typeof codeReviewsDbModule.setCodeReviewCouncilResult
+          >[1]
+        );
+      }
+      const attempt = await mockUpdateCodeReviewAttemptForCallback({
+        codeReviewId: params.codeReviewId,
+        attemptId: params.attemptId,
+        status: params.status,
+        sessionId: params.updates.sessionId,
+        cliSessionId: params.updates.cliSessionId,
+        executionId: params.executionId,
+        errorMessage: params.updates.errorMessage,
+        terminalReason: params.updates.terminalReason,
+        startedAt: params.attemptStartedAt ?? params.updates.startedAt,
+        completedAt: params.updates.completedAt,
+      });
+      if (params.status !== 'running' && attempt.status !== params.status) {
+        return { outcome: 'stale-terminal-attempt', attempt };
+      }
+      const latest = await mockGetLatestCodeReviewAttempt(params.codeReviewId);
+      if (
+        latest &&
+        latest.id !== attempt.id &&
+        !(
+          params.allowNewerTerminalAttempt &&
+          (latest.status === 'completed' ||
+            latest.status === 'failed' ||
+            latest.status === 'cancelled')
+        )
+      ) {
+        return {
+          outcome: 'stale-superseded-attempt',
+          attempt,
+          latestAttemptId: latest.id,
+        };
+      }
+      const updatesLatestAttemptSession =
+        !!params.updates.sessionId &&
+        latest?.id === attempt.id &&
+        attempt.session_id === params.updates.sessionId;
+      if (
+        params.updates.sessionId &&
+        params.reviewSessionId &&
+        params.updates.sessionId !== params.reviewSessionId &&
+        !updatesLatestAttemptSession
+      ) {
+        return { outcome: 'stale-session', attempt };
+      }
+      const parent = await mockUpdateCodeReviewStatusIfNonTerminal(
+        params.codeReviewId,
+        params.status,
+        params.updates
+      );
+      if (!parent?.updated) return { outcome: 'parent-terminal' };
+      return {
+        outcome: 'applied',
+        attempt,
+        committedUsage: parent.committedUsage ?? null,
+      };
+    }
+  );
   mockRecordCodeReviewAttemptPublicationStatus.mockResolvedValue('recorded');
   mockRecordGitLabRunningStatus.mockResolvedValue(undefined);
   mockRecordCodeReviewPublicationOutcome.mockResolvedValue({
@@ -4001,6 +4073,153 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       expect(mockRetryReviewFresh).not.toHaveBeenCalled();
     });
 
+    it('routes the callback attempt and parent status through one paired transaction', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview({ status: 'running' }));
+      mockUpdateCodeReviewAttemptAndStatusForCallback.mockResolvedValue({
+        outcome: 'applied',
+        attempt: makeAttempt({ status: 'completed' }),
+        committedUsage: null,
+      });
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      expect(mockUpdateCodeReviewAttemptAndStatusForCallback).toHaveBeenCalledWith(
+        expect.objectContaining({
+          codeReviewId: REVIEW_ID,
+          status: 'completed',
+          updates: expect.objectContaining({ completedAt: expect.any(Date) }),
+        })
+      );
+      expect(mockUpdateCodeReviewAttemptForCallback).not.toHaveBeenCalled();
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
+    });
+
+    it('fails the callback without side effects when the paired transition rejects', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview({ status: 'running' }));
+      mockUpdateCodeReviewAttemptAndStatusForCallback.mockRejectedValue(
+        new Error('paired transition rejected')
+      );
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(500);
+      expect(mockUpdateCheckRun).not.toHaveBeenCalled();
+      expect(mockSetCommitStatus).not.toHaveBeenCalled();
+      expect(mockUpdateKiloReviewComment).not.toHaveBeenCalled();
+      expect(mockCreatePRComment).not.toHaveBeenCalled();
+    });
+
+    it('keeps the parent started_at while giving a running retry attempt its own start time', async () => {
+      const reviewStartedAt = '2025-01-01T00:00:00.000Z';
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({
+          status: 'running',
+          started_at: reviewStartedAt,
+          session_id: 'agent-retry',
+        })
+      );
+
+      const response = await POST(
+        makeRequest({
+          status: 'running',
+          cloudAgentSessionId: 'agent-retry',
+          kiloSessionId: 'ses_retry',
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      const pairedCall = mockUpdateCodeReviewAttemptAndStatusForCallback.mock.calls[0]?.[0] as
+        | {
+            updates: { startedAt?: Date };
+            attemptStartedAt?: Date;
+          }
+        | undefined;
+      expect(pairedCall?.updates.startedAt?.toISOString()).toBe(reviewStartedAt);
+      expect(pairedCall?.attemptStartedAt).toBeInstanceOf(Date);
+      expect(pairedCall?.attemptStartedAt?.toISOString()).not.toBe(reviewStartedAt);
+      expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: 'running',
+          startedAt: pairedCall?.attemptStartedAt,
+        })
+      );
+    });
+
+    it('routes exhausted auto-retry failures through the paired transaction', async () => {
+      const failedRetryAttempt = makeAttempt({
+        id: '00000000-0000-0000-0000-000000000701',
+        status: 'failed',
+        session_id: 'agent-retry-failed',
+        cli_session_id: 'ses_retry_failed',
+        retry_reason: 'infra_failure',
+        retry_of_attempt_id: '00000000-0000-0000-0000-000000000700',
+      });
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ status: 'running', session_id: 'agent-retry-failed' })
+      );
+      mockListCodeReviewAttempts.mockResolvedValue([failedRetryAttempt]);
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(failedRetryAttempt);
+      mockUpdateCodeReviewAttemptForCallback.mockResolvedValue(failedRetryAttempt);
+
+      const response = await POST(
+        makeRequest({
+          status: 'failed',
+          cloudAgentSessionId: 'agent-retry-failed',
+          kiloSessionId: 'ses_retry_failed',
+          errorMessage: 'Unexpected backend failure after prior infra retry',
+          terminalReason: 'upstream_error',
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockUpdateCodeReviewAttemptAndStatusForCallback).toHaveBeenCalledWith(
+        expect.objectContaining({
+          codeReviewId: REVIEW_ID,
+          status: 'failed',
+          updates: expect.objectContaining({ terminalReason: 'upstream_error' }),
+        })
+      );
+      expect(mockCreateInfraRetryAttemptIfMissing).not.toHaveBeenCalled();
+    });
+
+    it('leaves the failed attempt uncommitted when the exhausted auto-retry pair rejects', async () => {
+      const failedRetryAttempt = makeAttempt({
+        id: '00000000-0000-0000-0000-000000000711',
+        status: 'failed',
+        session_id: 'agent-retry-rejected',
+        cli_session_id: 'ses_retry_rejected',
+        retry_reason: 'infra_failure',
+        retry_of_attempt_id: '00000000-0000-0000-0000-000000000710',
+      });
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ status: 'running', session_id: 'agent-retry-rejected' })
+      );
+      mockListCodeReviewAttempts.mockResolvedValue([failedRetryAttempt]);
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(failedRetryAttempt);
+      mockUpdateCodeReviewAttemptAndStatusForCallback.mockRejectedValue(
+        new Error('paired retry terminalization rejected')
+      );
+
+      const response = await POST(
+        makeRequest({
+          status: 'failed',
+          cloudAgentSessionId: 'agent-retry-rejected',
+          kiloSessionId: 'ses_retry_rejected',
+          errorMessage: 'Unexpected backend failure after prior infra retry',
+          terminalReason: 'upstream_error',
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(500);
+      expect(mockUpdateCodeReviewAttemptForCallback).not.toHaveBeenCalled();
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
+      expect(mockUpdateCheckRun).not.toHaveBeenCalled();
+    });
+
     it('returns without provider side effects when another caller terminalized the parent', async () => {
       // A `completed` callback is the case that reaches the parent compare-and-set: a `failed`
       // one with a retryable reason is handled by the infra-retry branch above, which owns its
@@ -4068,6 +4287,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
 
     it('returns without a parent update or provider side effects when a failed callback hits a terminal attempt', async () => {
       mockGetCodeReviewById.mockResolvedValue(makeReview({ status: 'running' }));
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(
+        makeAttempt({ id: '00000000-0000-0000-0000-000000000311', status: 'cancelled' })
+      );
       mockUpdateCodeReviewAttemptForCallback.mockResolvedValue(
         makeAttempt({ id: '00000000-0000-0000-0000-000000000311', status: 'cancelled' })
       );
@@ -4419,45 +4641,53 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
     });
 
-    it('marks the retry attempt failed when retry startup fails', async () => {
+    it('marks the retry attempt failed when retry startup fails and terminalizes the original attempt with the parent', async () => {
+      const failedAttemptId = '00000000-0000-0000-0000-000000000501';
+      const retryAttemptId = '00000000-0000-0000-0000-000000000502';
+      const originalAttempt = makeAttempt({
+        id: failedAttemptId,
+        status: 'running',
+        session_id: 'agent-old',
+      });
+      const failedRetryAttempt = makeAttempt({
+        id: retryAttemptId,
+        attempt_number: 2,
+        status: 'failed',
+        retry_reason: 'infra_failure',
+        retry_of_attempt_id: failedAttemptId,
+      });
+      let latestAttemptState = originalAttempt;
+
       mockGetCodeReviewById.mockResolvedValue(
         makeReview({ status: 'running', session_id: 'agent-old' })
       );
-      mockUpdateCodeReviewAttemptForCallback
-        .mockResolvedValueOnce(
-          makeAttempt({
-            id: '00000000-0000-0000-0000-000000000501',
-            status: 'failed',
-            session_id: 'agent-old',
-          })
-        )
-        .mockResolvedValueOnce(
-          makeAttempt({
-            id: '00000000-0000-0000-0000-000000000502',
-            attempt_number: 2,
-            status: 'failed',
-          })
-        );
-      mockGetLatestCodeReviewAttempt.mockResolvedValue(
-        makeAttempt({
-          id: '00000000-0000-0000-0000-000000000501',
-          status: 'failed',
-          session_id: 'agent-old',
-        })
-      );
+      mockListCodeReviewAttempts.mockResolvedValue([originalAttempt]);
+      mockGetLatestCodeReviewAttempt.mockImplementation(async () => latestAttemptState);
+      mockUpdateCodeReviewAttemptForCallback.mockImplementation(async params => {
+        if (params.attemptId === retryAttemptId) {
+          latestAttemptState = failedRetryAttempt;
+          return failedRetryAttempt;
+        }
+        return makeAttempt({
+          ...originalAttempt,
+          status: params.status,
+          error_message: params.errorMessage ?? null,
+          terminal_reason: params.terminalReason ?? null,
+        });
+      });
       mockCreateInfraRetryAttemptIfMissing.mockResolvedValue({
         outcome: 'created',
         attempt: makeAttempt({
-          id: '00000000-0000-0000-0000-000000000502',
+          id: retryAttemptId,
           attempt_number: 2,
           retry_reason: 'infra_failure',
-          retry_of_attempt_id: '00000000-0000-0000-0000-000000000501',
+          retry_of_attempt_id: failedAttemptId,
           status: 'pending',
         }),
       });
       mockRetryReviewFresh.mockRejectedValue(new Error('worker retry failed'));
 
-      await POST(
+      const response = await POST(
         makeRequest({
           status: 'failed',
           cloudAgentSessionId: 'agent-old',
@@ -4467,13 +4697,143 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         makeParams(REVIEW_ID)
       );
 
-      expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenLastCalledWith(
+      expect(response.status).toBe(200);
+      expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
         expect.objectContaining({
           codeReviewId: REVIEW_ID,
-          attemptId: '00000000-0000-0000-0000-000000000502',
+          attemptId: retryAttemptId,
           status: 'failed',
         })
       );
+      expect(mockUpdateCodeReviewAttemptAndStatusForCallback).toHaveBeenCalledWith(
+        expect.objectContaining({
+          codeReviewId: REVIEW_ID,
+          attemptId: failedAttemptId,
+          status: 'failed',
+          allowNewerTerminalAttempt: true,
+        })
+      );
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'failed',
+        expect.objectContaining({ terminalReason: 'sandbox_error' })
+      );
+    });
+
+    it('records the resolved failed attempt id when scheduling a fresh retry without an explicit attempt id', async () => {
+      const failedAttemptId = '00000000-0000-0000-0000-000000000511';
+      const originalAttempt = makeAttempt({
+        id: failedAttemptId,
+        status: 'running',
+        session_id: 'agent-old',
+      });
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ status: 'running', session_id: 'agent-old' })
+      );
+      mockListCodeReviewAttempts.mockResolvedValue([originalAttempt]);
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(originalAttempt);
+      mockCreateInfraRetryAttemptIfMissing.mockResolvedValue({
+        outcome: 'created',
+        attempt: makeAttempt({
+          id: '00000000-0000-0000-0000-000000000512',
+          attempt_number: 2,
+          retry_reason: 'infra_failure',
+          retry_of_attempt_id: failedAttemptId,
+          status: 'pending',
+        }),
+      });
+
+      const response = await POST(
+        makeRequest({
+          status: 'failed',
+          cloudAgentSessionId: 'agent-old',
+          errorMessage: 'Container shutdown: SIGTERM',
+          terminalReason: 'sandbox_error',
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({ success: true, retried: true });
+      expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
+        expect.objectContaining({
+          codeReviewId: REVIEW_ID,
+          attemptId: failedAttemptId,
+          status: 'failed',
+        })
+      );
+    });
+
+    it('rejects a stale-session retryable failure with an explicit attempt id before scheduling a retry', async () => {
+      const attemptId = '00000000-0000-0000-0000-000000000521';
+      const latestAttempt = makeAttempt({
+        id: attemptId,
+        status: 'failed',
+        session_id: 'agent-new',
+      });
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ status: 'running', session_id: 'agent-new' })
+      );
+      mockListCodeReviewAttempts.mockResolvedValue([latestAttempt]);
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(latestAttempt);
+      const callbackToken = await deriveCallbackToken({
+        secret: CALLBACK_SECRET,
+        scope: 'code-review-status-callback',
+        resourceParts: [REVIEW_ID, attemptId],
+      });
+
+      const response = await POST(
+        makeRequest(
+          {
+            status: 'failed',
+            cloudAgentSessionId: 'agent-old',
+            errorMessage: 'Container shutdown: SIGTERM',
+            terminalReason: 'sandbox_error',
+          },
+          { callbackToken, attemptId }
+        ),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({
+        success: true,
+        message: 'Stale callback from superseded session',
+      });
+      expect(mockCreateInfraRetryAttemptIfMissing).not.toHaveBeenCalled();
+      expect(mockRetryReviewFresh).not.toHaveBeenCalled();
+    });
+
+    it('rejects a stale-session retryable failure when the latest attempt already failed', async () => {
+      const latestAttempt = makeAttempt({
+        id: '00000000-0000-0000-0000-000000000531',
+        status: 'failed',
+        session_id: 'agent-new',
+      });
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ status: 'running', session_id: 'agent-new' })
+      );
+      mockListCodeReviewAttempts.mockResolvedValue([latestAttempt]);
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(latestAttempt);
+      mockUpdateCodeReviewAttemptForCallback.mockResolvedValue(latestAttempt);
+
+      const response = await POST(
+        makeRequest({
+          status: 'failed',
+          cloudAgentSessionId: 'agent-old',
+          errorMessage: 'Container shutdown: SIGTERM',
+          terminalReason: 'sandbox_error',
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({
+        success: true,
+        message: 'Stale callback from superseded session',
+      });
+      expect(mockCreateInfraRetryAttemptIfMissing).not.toHaveBeenCalled();
+      expect(mockRetryReviewFresh).not.toHaveBeenCalled();
     });
 
     it('mints a fresh workflow token for the retry owner and passes it to the worker', async () => {
@@ -4850,16 +5210,16 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           retry_of_attempt_id: retryOfAttemptId,
         })
       );
-      mockGetLatestCodeReviewAttempt.mockResolvedValue(
-        makeAttempt({
-          id: retryAttemptId,
-          status: 'failed',
-          session_id: 'agent-retry-outcome',
-          cli_session_id: 'ses_retry_outcome',
-          retry_reason: 'infra_failure',
-          retry_of_attempt_id: retryOfAttemptId,
-        })
-      );
+      const failedRetryAttempt = makeAttempt({
+        id: retryAttemptId,
+        status: 'failed',
+        session_id: 'agent-retry-outcome',
+        cli_session_id: 'ses_retry_outcome',
+        retry_reason: 'infra_failure',
+        retry_of_attempt_id: retryOfAttemptId,
+      });
+      mockListCodeReviewAttempts.mockResolvedValue([failedRetryAttempt]);
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(failedRetryAttempt);
       // The callback arrives for the retry attempt, with the credential scoped to it.
       const callbackToken = await deriveCallbackToken({
         secret: CALLBACK_SECRET,

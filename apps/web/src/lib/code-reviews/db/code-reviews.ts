@@ -109,6 +109,29 @@ type AttemptCallbackFields = {
   completedAt?: Date;
 };
 
+type SharedExecutionTransitionFields = {
+  status: CodeReviewStatus;
+  sessionId?: string;
+  cliSessionId?: string;
+  errorMessage?: string;
+  terminalReason?: CodeReviewTerminalReason;
+  startedAt?: Date;
+  completedAt?: Date;
+};
+
+type SharedExecutionUpdateData = {
+  status: CodeReviewStatus;
+  updated_at: string;
+  session_id?: string;
+  cli_session_id?: string;
+  error_message?: string;
+  terminal_reason?: CodeReviewTerminalReason;
+  started_at?: string;
+  completed_at?: string;
+};
+
+type CodeReviewDatabase = typeof db | DrizzleTransaction;
+
 export type DispatchableCodeReviewOwnerCandidate =
   | { type: 'user'; id: string }
   | { type: 'org'; id: string };
@@ -199,17 +222,18 @@ export function providerPublishingCondition() {
   return sql`(${cloud_agent_code_reviews.manual_config} IS NULL OR ${cloud_agent_code_reviews.manual_config}->>'outputMode' = 'provider')`;
 }
 
-function buildAttemptUpdateData(
-  fields: Omit<AttemptCallbackFields, 'codeReviewId'>
-): Partial<typeof cloud_agent_code_review_attempts.$inferInsert> {
-  const updateData: Partial<typeof cloud_agent_code_review_attempts.$inferInsert> = {
+function buildSharedExecutionUpdateData(
+  fields: SharedExecutionTransitionFields,
+  now: Date
+): SharedExecutionUpdateData {
+  const nowIso = now.toISOString();
+  const updateData: SharedExecutionUpdateData = {
     status: fields.status,
-    updated_at: new Date().toISOString(),
+    updated_at: nowIso,
   };
 
   if (fields.sessionId !== undefined) updateData.session_id = fields.sessionId;
   if (fields.cliSessionId !== undefined) updateData.cli_session_id = fields.cliSessionId;
-  if (fields.executionId !== undefined) updateData.execution_id = fields.executionId;
   if (fields.errorMessage !== undefined) {
     updateData.error_message = sanitizePostgresString(fields.errorMessage);
   }
@@ -218,12 +242,22 @@ function buildAttemptUpdateData(
   if (fields.completedAt !== undefined) updateData.completed_at = fields.completedAt.toISOString();
 
   if (fields.status === 'running' && !fields.startedAt) {
-    updateData.started_at = new Date().toISOString();
+    updateData.started_at = nowIso;
   }
   if (isTerminalCodeReviewStatus(fields.status) && !fields.completedAt) {
-    updateData.completed_at = new Date().toISOString();
+    updateData.completed_at = nowIso;
   }
 
+  return updateData;
+}
+
+function buildAttemptUpdateData(
+  fields: Omit<AttemptCallbackFields, 'codeReviewId'>,
+  now: Date = new Date()
+): Partial<typeof cloud_agent_code_review_attempts.$inferInsert> {
+  const updateData: Partial<typeof cloud_agent_code_review_attempts.$inferInsert> =
+    buildSharedExecutionUpdateData(fields, now);
+  if (fields.executionId !== undefined) updateData.execution_id = fields.executionId;
   return updateData;
 }
 
@@ -233,13 +267,15 @@ function buildAttemptUpdateData(
  * one statement, so a late or redelivered status callback must never overwrite those
  * rows: when the conditional update matches nothing, the stored row is returned as-is.
  */
-async function updateAttemptUnlessTerminal(
+async function updateAttemptUnlessTerminalWithDatabase(
+  database: CodeReviewDatabase,
   attemptId: string,
-  fields: Omit<AttemptCallbackFields, 'codeReviewId' | 'attemptId'>
+  fields: Omit<AttemptCallbackFields, 'codeReviewId' | 'attemptId'>,
+  now: Date = new Date()
 ): Promise<CloudAgentCodeReviewAttempt> {
-  const [updated] = await db
+  const [updated] = await database
     .update(cloud_agent_code_review_attempts)
-    .set(buildAttemptUpdateData(fields))
+    .set(buildAttemptUpdateData(fields, now))
     .where(
       and(
         eq(cloud_agent_code_review_attempts.id, attemptId),
@@ -250,7 +286,7 @@ async function updateAttemptUnlessTerminal(
 
   if (updated) return updated;
 
-  const [stored] = await db
+  const [stored] = await database
     .select()
     .from(cloud_agent_code_review_attempts)
     .where(eq(cloud_agent_code_review_attempts.id, attemptId))
@@ -276,8 +312,6 @@ export type CancelledReviewRow = {
   platformIntegrationId: string | null;
   triggerSource: string | null;
 };
-
-type CodeReviewDatabase = typeof db | DrizzleTransaction;
 
 const RETRYABLE_PARENT_REVIEW_STATUSES = ['queued', 'running'];
 
@@ -843,18 +877,25 @@ export async function listCodeReviewAttempts(
   }
 }
 
+async function getLatestCodeReviewAttemptWithDatabase(
+  database: CodeReviewDatabase,
+  codeReviewId: string
+): Promise<CloudAgentCodeReviewAttempt | null> {
+  const [attempt] = await database
+    .select()
+    .from(cloud_agent_code_review_attempts)
+    .where(eq(cloud_agent_code_review_attempts.code_review_id, codeReviewId))
+    .orderBy(desc(cloud_agent_code_review_attempts.attempt_number))
+    .limit(1);
+
+  return attempt ?? null;
+}
+
 export async function getLatestCodeReviewAttempt(
   codeReviewId: string
 ): Promise<CloudAgentCodeReviewAttempt | null> {
   try {
-    const [attempt] = await db
-      .select()
-      .from(cloud_agent_code_review_attempts)
-      .where(eq(cloud_agent_code_review_attempts.code_review_id, codeReviewId))
-      .orderBy(desc(cloud_agent_code_review_attempts.attempt_number))
-      .limit(1);
-
-    return attempt ?? null;
+    return await getLatestCodeReviewAttemptWithDatabase(db, codeReviewId);
   } catch (error) {
     captureException(error, {
       tags: { operation: 'getLatestCodeReviewAttempt' },
@@ -864,24 +905,32 @@ export async function getLatestCodeReviewAttempt(
   }
 }
 
+async function getCodeReviewAttemptForReviewWithDatabase(
+  database: CodeReviewDatabase,
+  codeReviewId: string,
+  attemptId: string
+): Promise<CloudAgentCodeReviewAttempt | null> {
+  const [attempt] = await database
+    .select()
+    .from(cloud_agent_code_review_attempts)
+    .where(
+      and(
+        eq(cloud_agent_code_review_attempts.code_review_id, codeReviewId),
+        eq(cloud_agent_code_review_attempts.id, attemptId)
+      )
+    )
+    .limit(1);
+
+  return attempt ?? null;
+}
+
 export async function getCodeReviewAttemptForReview(
   codeReviewId: string,
   attemptId: string,
   captureOperation?: string
 ): Promise<CloudAgentCodeReviewAttempt | null> {
   try {
-    const [attempt] = await db
-      .select()
-      .from(cloud_agent_code_review_attempts)
-      .where(
-        and(
-          eq(cloud_agent_code_review_attempts.code_review_id, codeReviewId),
-          eq(cloud_agent_code_review_attempts.id, attemptId)
-        )
-      )
-      .limit(1);
-
-    return attempt ?? null;
+    return await getCodeReviewAttemptForReviewWithDatabase(db, codeReviewId, attemptId);
   } catch (error) {
     captureException(error, {
       tags: { operation: captureOperation ?? 'getCodeReviewAttemptForReview' },
@@ -889,6 +938,73 @@ export async function getCodeReviewAttemptForReview(
     });
     throw error;
   }
+}
+
+async function createCodeReviewAttemptWithDatabase(
+  database: CodeReviewDatabase,
+  params: {
+    codeReviewId: string;
+    retryOfAttemptId?: string;
+    retryReason?: string;
+    status?: CodeReviewAttemptStatus;
+    sessionId?: string;
+    cliSessionId?: string;
+    executionId?: string;
+    errorMessage?: string;
+    terminalReason?: CodeReviewTerminalReason;
+    startedAt?: Date;
+    completedAt?: Date;
+    analyticsEnabledAtDispatch?: boolean;
+  },
+  now: Date = new Date()
+): Promise<CloudAgentCodeReviewAttempt> {
+  await database
+    .select({ id: cloud_agent_code_reviews.id })
+    .from(cloud_agent_code_reviews)
+    .where(eq(cloud_agent_code_reviews.id, params.codeReviewId))
+    .for('update')
+    .limit(1);
+
+  const [latest] = await database
+    .select({
+      attempt_number: cloud_agent_code_review_attempts.attempt_number,
+    })
+    .from(cloud_agent_code_review_attempts)
+    .where(eq(cloud_agent_code_review_attempts.code_review_id, params.codeReviewId))
+    .orderBy(desc(cloud_agent_code_review_attempts.attempt_number))
+    .limit(1);
+
+  const attemptNumber = (latest?.attempt_number ?? 0) + 1;
+  const status = params.status ?? 'pending';
+
+  const [attempt] = await database
+    .insert(cloud_agent_code_review_attempts)
+    .values({
+      code_review_id: params.codeReviewId,
+      attempt_number: attemptNumber,
+      retry_of_attempt_id: params.retryOfAttemptId ?? null,
+      retry_reason: params.retryReason ?? null,
+      session_id: params.sessionId ?? null,
+      cli_session_id: params.cliSessionId ?? null,
+      execution_id: params.executionId ?? null,
+      analytics_enabled_at_dispatch: params.analyticsEnabledAtDispatch ?? null,
+      status,
+      error_message:
+        params.errorMessage === undefined ? null : sanitizePostgresString(params.errorMessage),
+      terminal_reason: params.terminalReason ?? null,
+      started_at:
+        params.startedAt?.toISOString() ?? (status === 'running' ? now.toISOString() : null),
+      completed_at:
+        params.completedAt?.toISOString() ??
+        (isTerminalCodeReviewStatus(status) ? now.toISOString() : null),
+    })
+    .returning();
+
+  if (!attempt) {
+    throw new Error('Failed to create code review attempt');
+  }
+
+  return attempt;
 }
 
 export async function createCodeReviewAttempt(params: {
@@ -906,56 +1022,7 @@ export async function createCodeReviewAttempt(params: {
   analyticsEnabledAtDispatch?: boolean;
 }): Promise<CloudAgentCodeReviewAttempt> {
   try {
-    return await db.transaction(async tx => {
-      await tx
-        .select({ id: cloud_agent_code_reviews.id })
-        .from(cloud_agent_code_reviews)
-        .where(eq(cloud_agent_code_reviews.id, params.codeReviewId))
-        .for('update')
-        .limit(1);
-
-      const [latest] = await tx
-        .select({
-          attempt_number: cloud_agent_code_review_attempts.attempt_number,
-        })
-        .from(cloud_agent_code_review_attempts)
-        .where(eq(cloud_agent_code_review_attempts.code_review_id, params.codeReviewId))
-        .orderBy(desc(cloud_agent_code_review_attempts.attempt_number))
-        .limit(1);
-
-      const attemptNumber = (latest?.attempt_number ?? 0) + 1;
-      const status = params.status ?? 'pending';
-      const now = new Date();
-
-      const [attempt] = await tx
-        .insert(cloud_agent_code_review_attempts)
-        .values({
-          code_review_id: params.codeReviewId,
-          attempt_number: attemptNumber,
-          retry_of_attempt_id: params.retryOfAttemptId ?? null,
-          retry_reason: params.retryReason ?? null,
-          session_id: params.sessionId ?? null,
-          cli_session_id: params.cliSessionId ?? null,
-          execution_id: params.executionId ?? null,
-          analytics_enabled_at_dispatch: params.analyticsEnabledAtDispatch ?? null,
-          status,
-          error_message:
-            params.errorMessage === undefined ? null : sanitizePostgresString(params.errorMessage),
-          terminal_reason: params.terminalReason ?? null,
-          started_at:
-            params.startedAt?.toISOString() ?? (status === 'running' ? now.toISOString() : null),
-          completed_at:
-            params.completedAt?.toISOString() ??
-            (isTerminalCodeReviewStatus(status) ? now.toISOString() : null),
-        })
-        .returning();
-
-      if (!attempt) {
-        throw new Error('Failed to create code review attempt');
-      }
-
-      return attempt;
-    });
+    return await db.transaction(async tx => createCodeReviewAttemptWithDatabase(tx, params));
   } catch (error) {
     captureException(error, {
       tags: { operation: 'createCodeReviewAttempt' },
@@ -1086,6 +1153,63 @@ export async function createInfraRetryAttemptIfMissing(params: {
   }
 }
 
+async function ensureCodeReviewAttemptForRunningCallbackWithDatabase(
+  database: CodeReviewDatabase,
+  params: {
+    codeReviewId: string;
+    sessionId?: string;
+    cliSessionId?: string;
+    executionId?: string;
+  },
+  now: Date = new Date()
+): Promise<CloudAgentCodeReviewAttempt> {
+  const latestAttempt = await getLatestCodeReviewAttemptWithDatabase(database, params.codeReviewId);
+
+  if (!latestAttempt) {
+    return await createCodeReviewAttemptWithDatabase(
+      database,
+      {
+        codeReviewId: params.codeReviewId,
+        status: 'running',
+        sessionId: params.sessionId,
+        cliSessionId: params.cliSessionId,
+        executionId: params.executionId,
+      },
+      now
+    );
+  }
+
+  const sessionMatches =
+    (params.sessionId !== undefined && latestAttempt.session_id === params.sessionId) ||
+    (params.cliSessionId !== undefined && latestAttempt.cli_session_id === params.cliSessionId);
+  const latestAttemptIsRetry = latestAttempt.retry_of_attempt_id !== null;
+  const shouldUpdateLatestPending =
+    // Cancellation terminalizes the review's non-terminal attempts, so a session match
+    // from a redelivered callback must not reopen one of those rows either.
+    (!isTerminalCodeReviewStatus(latestAttempt.status) && sessionMatches) ||
+    (!latestAttemptIsRetry &&
+      (latestAttempt.status === 'pending' ||
+        (!latestAttempt.session_id &&
+          !latestAttempt.cli_session_id &&
+          !isTerminalCodeReviewStatus(latestAttempt.status))));
+
+  if (shouldUpdateLatestPending) {
+    return await updateAttemptUnlessTerminalWithDatabase(
+      database,
+      latestAttempt.id,
+      {
+        status: 'running',
+        sessionId: params.sessionId,
+        cliSessionId: params.cliSessionId,
+        executionId: params.executionId,
+      },
+      now
+    );
+  }
+
+  return latestAttempt;
+}
+
 export async function ensureCodeReviewAttemptForRunningCallback(params: {
   codeReviewId: string;
   sessionId?: string;
@@ -1093,42 +1217,9 @@ export async function ensureCodeReviewAttemptForRunningCallback(params: {
   executionId?: string;
 }): Promise<CloudAgentCodeReviewAttempt> {
   try {
-    const latestAttempt = await getLatestCodeReviewAttempt(params.codeReviewId);
-
-    if (!latestAttempt) {
-      return await createCodeReviewAttempt({
-        codeReviewId: params.codeReviewId,
-        status: 'running',
-        sessionId: params.sessionId,
-        cliSessionId: params.cliSessionId,
-        executionId: params.executionId,
-      });
-    }
-
-    const sessionMatches =
-      (params.sessionId !== undefined && latestAttempt.session_id === params.sessionId) ||
-      (params.cliSessionId !== undefined && latestAttempt.cli_session_id === params.cliSessionId);
-    const latestAttemptIsRetry = latestAttempt.retry_of_attempt_id !== null;
-    const shouldUpdateLatestPending =
-      // Cancellation terminalizes the review's non-terminal attempts, so a session match
-      // from a redelivered callback must not reopen one of those rows either.
-      (!isTerminalCodeReviewStatus(latestAttempt.status) && sessionMatches) ||
-      (!latestAttemptIsRetry &&
-        (latestAttempt.status === 'pending' ||
-          (!latestAttempt.session_id &&
-            !latestAttempt.cli_session_id &&
-            !isTerminalCodeReviewStatus(latestAttempt.status))));
-
-    if (shouldUpdateLatestPending) {
-      return await updateAttemptUnlessTerminal(latestAttempt.id, {
-        status: 'running',
-        sessionId: params.sessionId,
-        cliSessionId: params.cliSessionId,
-        executionId: params.executionId,
-      });
-    }
-
-    return latestAttempt;
+    return await db.transaction(tx =>
+      ensureCodeReviewAttemptForRunningCallbackWithDatabase(tx, params)
+    );
   } catch (error) {
     captureException(error, {
       tags: { operation: 'ensureCodeReviewAttemptForRunningCallback' },
@@ -1138,23 +1229,26 @@ export async function ensureCodeReviewAttemptForRunningCallback(params: {
   }
 }
 
-export async function updateCodeReviewAttemptForCallback(
+async function updateCodeReviewAttemptForCallbackWithDatabase(
+  database: CodeReviewDatabase,
   params: AttemptCallbackFields,
-  captureOperation?: string
+  now: Date = new Date()
 ): Promise<CloudAgentCodeReviewAttempt> {
-  try {
-    if (params.attemptId) {
-      const explicitAttempt = await getCodeReviewAttemptForReview(
-        params.codeReviewId,
-        params.attemptId,
-        captureOperation
+  if (params.attemptId) {
+    const explicitAttempt = await getCodeReviewAttemptForReviewWithDatabase(
+      database,
+      params.codeReviewId,
+      params.attemptId
+    );
+    if (!explicitAttempt) {
+      throw new Error(
+        `Code review attempt ${params.attemptId} not found for review ${params.codeReviewId}`
       );
-      if (!explicitAttempt) {
-        throw new Error(
-          `Code review attempt ${params.attemptId} not found for review ${params.codeReviewId}`
-        );
-      }
-      return await updateAttemptUnlessTerminal(explicitAttempt.id, {
+    }
+    return await updateAttemptUnlessTerminalWithDatabase(
+      database,
+      explicitAttempt.id,
+      {
         status: params.status,
         sessionId: params.sessionId,
         cliSessionId: params.cliSessionId,
@@ -1163,58 +1257,62 @@ export async function updateCodeReviewAttemptForCallback(
         terminalReason: params.terminalReason,
         startedAt: params.startedAt,
         completedAt: params.completedAt,
-      });
-    }
+      },
+      now
+    );
+  }
 
-    if (params.status === 'running') {
-      return await ensureCodeReviewAttemptForRunningCallback(params);
-    }
+  if (params.status === 'running') {
+    return await ensureCodeReviewAttemptForRunningCallbackWithDatabase(database, params, now);
+  }
 
-    let matchingAttempt: CloudAgentCodeReviewAttempt | undefined;
-    if (params.sessionId) {
-      [matchingAttempt] = await db
-        .select()
-        .from(cloud_agent_code_review_attempts)
-        .where(
-          and(
-            eq(cloud_agent_code_review_attempts.code_review_id, params.codeReviewId),
-            eq(cloud_agent_code_review_attempts.session_id, params.sessionId)
-          )
+  let matchingAttempt: CloudAgentCodeReviewAttempt | undefined;
+  if (params.sessionId) {
+    [matchingAttempt] = await database
+      .select()
+      .from(cloud_agent_code_review_attempts)
+      .where(
+        and(
+          eq(cloud_agent_code_review_attempts.code_review_id, params.codeReviewId),
+          eq(cloud_agent_code_review_attempts.session_id, params.sessionId)
         )
-        .orderBy(desc(cloud_agent_code_review_attempts.attempt_number))
-        .limit(1);
-    }
+      )
+      .orderBy(desc(cloud_agent_code_review_attempts.attempt_number))
+      .limit(1);
+  }
 
-    if (!matchingAttempt && params.cliSessionId) {
-      [matchingAttempt] = await db
-        .select()
-        .from(cloud_agent_code_review_attempts)
-        .where(
-          and(
-            eq(cloud_agent_code_review_attempts.code_review_id, params.codeReviewId),
-            eq(cloud_agent_code_review_attempts.cli_session_id, params.cliSessionId)
-          )
+  if (!matchingAttempt && params.cliSessionId) {
+    [matchingAttempt] = await database
+      .select()
+      .from(cloud_agent_code_review_attempts)
+      .where(
+        and(
+          eq(cloud_agent_code_review_attempts.code_review_id, params.codeReviewId),
+          eq(cloud_agent_code_review_attempts.cli_session_id, params.cliSessionId)
         )
-        .orderBy(desc(cloud_agent_code_review_attempts.attempt_number))
-        .limit(1);
-    }
+      )
+      .orderBy(desc(cloud_agent_code_review_attempts.attempt_number))
+      .limit(1);
+  }
 
-    const latestAttempt = matchingAttempt
-      ? undefined
-      : await getLatestCodeReviewAttempt(params.codeReviewId);
-    if (
-      !matchingAttempt &&
-      params.sessionId &&
-      latestAttempt?.session_id &&
-      latestAttempt.session_id !== params.sessionId
-    ) {
-      return latestAttempt;
-    }
+  const latestAttempt = matchingAttempt
+    ? undefined
+    : await getLatestCodeReviewAttemptWithDatabase(database, params.codeReviewId);
+  if (
+    !matchingAttempt &&
+    params.sessionId &&
+    latestAttempt?.session_id &&
+    latestAttempt.session_id !== params.sessionId
+  ) {
+    return latestAttempt;
+  }
 
-    const targetAttempt = matchingAttempt ?? latestAttempt;
+  const targetAttempt = matchingAttempt ?? latestAttempt;
 
-    if (!targetAttempt) {
-      return await createCodeReviewAttempt({
+  if (!targetAttempt) {
+    return await createCodeReviewAttemptWithDatabase(
+      database,
+      {
         codeReviewId: params.codeReviewId,
         status: params.status,
         sessionId: params.sessionId,
@@ -1224,10 +1322,15 @@ export async function updateCodeReviewAttemptForCallback(
         terminalReason: params.terminalReason,
         startedAt: params.startedAt,
         completedAt: params.completedAt,
-      });
-    }
+      },
+      now
+    );
+  }
 
-    return await updateAttemptUnlessTerminal(targetAttempt.id, {
+  return await updateAttemptUnlessTerminalWithDatabase(
+    database,
+    targetAttempt.id,
+    {
       status: params.status,
       sessionId: params.sessionId,
       cliSessionId: params.cliSessionId,
@@ -1236,7 +1339,17 @@ export async function updateCodeReviewAttemptForCallback(
       terminalReason: params.terminalReason,
       startedAt: params.startedAt,
       completedAt: params.completedAt,
-    });
+    },
+    now
+  );
+}
+
+export async function updateCodeReviewAttemptForCallback(
+  params: AttemptCallbackFields,
+  captureOperation?: string
+): Promise<CloudAgentCodeReviewAttempt> {
+  try {
+    return await db.transaction(tx => updateCodeReviewAttemptForCallbackWithDatabase(tx, params));
   } catch (error) {
     captureException(error, {
       tags: { operation: captureOperation ?? 'updateCodeReviewAttemptForCallback' },
@@ -1718,6 +1831,21 @@ export type CodeReviewStatusUpdates = {
   totalCostMusd?: number;
 };
 
+function sharedExecutionFieldsFromStatusUpdates(
+  status: CodeReviewStatus,
+  updates: CodeReviewStatusUpdates
+): SharedExecutionTransitionFields {
+  return {
+    status,
+    sessionId: updates.sessionId,
+    cliSessionId: updates.cliSessionId,
+    errorMessage: updates.errorMessage,
+    terminalReason: updates.terminalReason,
+    startedAt: updates.startedAt,
+    completedAt: updates.completedAt,
+  };
+}
+
 /**
  * Builds the column values common to every status write: the status itself,
  * `updated_at`, the optional mapped fields, and the status-driven timestamp
@@ -1725,37 +1853,69 @@ export type CodeReviewStatusUpdates = {
  */
 function buildCodeReviewStatusUpdateData(
   status: CodeReviewStatus,
-  updates: CodeReviewStatusUpdates
+  updates: CodeReviewStatusUpdates,
+  now: Date = new Date()
 ): Partial<typeof cloud_agent_code_reviews.$inferInsert> {
-  const updateData: Partial<typeof cloud_agent_code_reviews.$inferInsert> = {
-    status,
-    updated_at: new Date().toISOString(),
-  };
+  const updateData: Partial<typeof cloud_agent_code_reviews.$inferInsert> =
+    buildSharedExecutionUpdateData(sharedExecutionFieldsFromStatusUpdates(status, updates), now);
 
-  if (updates.sessionId !== undefined) updateData.session_id = updates.sessionId;
-  if (updates.cliSessionId !== undefined) updateData.cli_session_id = updates.cliSessionId;
-  if (updates.errorMessage !== undefined) {
-    updateData.error_message = sanitizePostgresString(updates.errorMessage);
-  }
-  if (updates.terminalReason !== undefined) updateData.terminal_reason = updates.terminalReason;
-  if (updates.startedAt !== undefined) updateData.started_at = updates.startedAt.toISOString();
-  if (updates.completedAt !== undefined) {
-    updateData.completed_at = updates.completedAt.toISOString();
-  }
   if (updates.agentVersion !== undefined) updateData.agent_version = updates.agentVersion;
   if (updates.model !== undefined) updateData.model = updates.model;
   if (updates.totalTokensIn !== undefined) updateData.total_tokens_in = updates.totalTokensIn;
   if (updates.totalTokensOut !== undefined) updateData.total_tokens_out = updates.totalTokensOut;
   if (updates.totalCostMusd !== undefined) updateData.total_cost_musd = updates.totalCostMusd;
 
-  if (status === 'running' && !updates.startedAt) {
-    updateData.started_at = new Date().toISOString();
-  }
-  if (isTerminalCodeReviewStatus(status) && !updates.completedAt) {
-    updateData.completed_at = new Date().toISOString();
+  return updateData;
+}
+
+/**
+ * Mirrors a review status transition onto its attempts from the same shared
+ * payload. A terminal review transition closes every non-terminal attempt of
+ * the review; a non-terminal transition updates only the review's latest
+ * attempt, and never rewrites a terminal attempt (which is history).
+ */
+async function syncAttemptsForReviewStatusTransition(
+  database: CodeReviewDatabase,
+  reviewId: string,
+  fields: SharedExecutionTransitionFields,
+  now: Date,
+  options: { excludeAttemptId?: string } = {}
+): Promise<void> {
+  const updateData = buildAttemptUpdateData(fields, now);
+
+  if (isTerminalCodeReviewStatus(fields.status)) {
+    await database
+      .update(cloud_agent_code_review_attempts)
+      .set(updateData)
+      .where(
+        and(
+          eq(cloud_agent_code_review_attempts.code_review_id, reviewId),
+          notInArray(cloud_agent_code_review_attempts.status, [...TERMINAL_CODE_REVIEW_STATUSES]),
+          options.excludeAttemptId
+            ? ne(cloud_agent_code_review_attempts.id, options.excludeAttemptId)
+            : undefined
+        )
+      );
+    return;
   }
 
-  return updateData;
+  const [latestAttempt] = await database
+    .select({ id: cloud_agent_code_review_attempts.id })
+    .from(cloud_agent_code_review_attempts)
+    .where(eq(cloud_agent_code_review_attempts.code_review_id, reviewId))
+    .orderBy(desc(cloud_agent_code_review_attempts.attempt_number))
+    .limit(1);
+  if (!latestAttempt || latestAttempt.id === options.excludeAttemptId) return;
+
+  await database
+    .update(cloud_agent_code_review_attempts)
+    .set(updateData)
+    .where(
+      and(
+        eq(cloud_agent_code_review_attempts.id, latestAttempt.id),
+        notInArray(cloud_agent_code_review_attempts.status, [...TERMINAL_CODE_REVIEW_STATUSES])
+      )
+    );
 }
 
 export async function updateCodeReviewStatus(
@@ -1764,12 +1924,21 @@ export async function updateCodeReviewStatus(
   updates: CodeReviewStatusUpdates = {}
 ): Promise<void> {
   try {
-    const updateData = buildCodeReviewStatusUpdateData(status, updates);
+    const now = new Date();
+    const updateData = buildCodeReviewStatusUpdateData(status, updates, now);
 
-    await db
-      .update(cloud_agent_code_reviews)
-      .set(updateData)
-      .where(eq(cloud_agent_code_reviews.id, reviewId));
+    await db.transaction(async tx => {
+      await tx
+        .update(cloud_agent_code_reviews)
+        .set(updateData)
+        .where(eq(cloud_agent_code_reviews.id, reviewId));
+      await syncAttemptsForReviewStatusTransition(
+        tx,
+        reviewId,
+        sharedExecutionFieldsFromStatusUpdates(status, updates),
+        now
+      );
+    });
   } catch (error) {
     captureException(error, {
       tags: { operation: 'updateCodeReviewStatus' },
@@ -1821,6 +1990,55 @@ export type CodeReviewCompletionUpdate =
   | { updated: false }
   | { updated: true; committedUsage: CommittedCodeReviewUsage };
 
+async function updateCodeReviewStatusIfNonTerminalInTransaction(
+  tx: DrizzleTransaction,
+  reviewId: string,
+  status: CodeReviewStatus,
+  updates: CodeReviewStatusUpdates,
+  now: Date,
+  options: {
+    dispatchReservationId?: string;
+    councilResult?: CodeReviewCouncilResult | null;
+    excludeAttemptId?: string;
+  } = {}
+): Promise<CommittedCodeReviewUsage | null> {
+  const updateData = buildCodeReviewStatusUpdateData(status, updates, now);
+  if (options.councilResult) {
+    updateData.council_result = options.councilResult;
+  }
+
+  const [updated] = await tx
+    .update(cloud_agent_code_reviews)
+    .set(updateData)
+    .where(
+      and(
+        eq(cloud_agent_code_reviews.id, reviewId),
+        inArray(cloud_agent_code_reviews.status, [...NON_TERMINAL_CODE_REVIEW_STATUSES]),
+        options.dispatchReservationId
+          ? eq(cloud_agent_code_reviews.dispatch_reservation_id, options.dispatchReservationId)
+          : undefined
+      )
+    )
+    .returning({
+      cli_session_id: cloud_agent_code_reviews.cli_session_id,
+      completed_at: cloud_agent_code_reviews.completed_at,
+      model: cloud_agent_code_reviews.model,
+      total_tokens_in: cloud_agent_code_reviews.total_tokens_in,
+      total_tokens_out: cloud_agent_code_reviews.total_tokens_out,
+    });
+
+  if (!updated) return null;
+
+  await syncAttemptsForReviewStatusTransition(
+    tx,
+    reviewId,
+    sharedExecutionFieldsFromStatusUpdates(status, updates),
+    now,
+    { excludeAttemptId: options.excludeAttemptId }
+  );
+  return updated;
+}
+
 async function updateCodeReviewStatusIfNonTerminalReturningUsage(
   reviewId: string,
   status: CodeReviewStatus,
@@ -1829,29 +2047,13 @@ async function updateCodeReviewStatusIfNonTerminalReturningUsage(
   captureOperation?: string
 ): Promise<CommittedCodeReviewUsage | null> {
   try {
-    const updateData = buildCodeReviewStatusUpdateData(status, updates);
+    const now = new Date();
 
-    const [updated] = await db
-      .update(cloud_agent_code_reviews)
-      .set(updateData)
-      .where(
-        and(
-          eq(cloud_agent_code_reviews.id, reviewId),
-          inArray(cloud_agent_code_reviews.status, [...NON_TERMINAL_CODE_REVIEW_STATUSES]),
-          dispatchReservationId
-            ? eq(cloud_agent_code_reviews.dispatch_reservation_id, dispatchReservationId)
-            : undefined
-        )
-      )
-      .returning({
-        cli_session_id: cloud_agent_code_reviews.cli_session_id,
-        completed_at: cloud_agent_code_reviews.completed_at,
-        model: cloud_agent_code_reviews.model,
-        total_tokens_in: cloud_agent_code_reviews.total_tokens_in,
-        total_tokens_out: cloud_agent_code_reviews.total_tokens_out,
-      });
-
-    return updated ?? null;
+    return await db.transaction(tx =>
+      updateCodeReviewStatusIfNonTerminalInTransaction(tx, reviewId, status, updates, now, {
+        dispatchReservationId,
+      })
+    );
   } catch (error) {
     captureException(error, {
       tags: { operation: captureOperation ?? 'updateCodeReviewStatusIfNonTerminal' },
@@ -1859,6 +2061,147 @@ async function updateCodeReviewStatusIfNonTerminalReturningUsage(
         reviewId,
         status,
         terminalReason: updates.terminalReason,
+      },
+    });
+    throw error;
+  }
+}
+
+export type CodeReviewAttemptParentTransitionOutcome =
+  | { outcome: 'stale-terminal-attempt'; attempt: CloudAgentCodeReviewAttempt }
+  | {
+      outcome: 'stale-superseded-attempt';
+      attempt: CloudAgentCodeReviewAttempt;
+      latestAttemptId: string | null;
+    }
+  | { outcome: 'stale-session'; attempt: CloudAgentCodeReviewAttempt }
+  | { outcome: 'parent-terminal' }
+  | {
+      outcome: 'applied';
+      attempt: CloudAgentCodeReviewAttempt;
+      committedUsage: CommittedCodeReviewUsage | null;
+    };
+
+class CodeReviewPairedTransitionConflictError extends Error {
+  constructor() {
+    super('Code review parent transition lost its non-terminal compare-and-set');
+  }
+}
+
+/**
+ * Commits a status-callback attempt update and its parent review transition in
+ * one database transaction from one shared execution payload. If the attempt
+ * is stale, only its history update is kept (when one applied) and the parent
+ * is untouched; if the parent's non-terminal compare-and-set loses, the whole
+ * transaction rolls back so the attempt cannot drift ahead of its review.
+ */
+export async function updateCodeReviewAttemptAndStatusForCallback(params: {
+  codeReviewId: string;
+  attemptId?: string;
+  executionId?: string;
+  status: CodeReviewStatus;
+  updates: CodeReviewStatusUpdates;
+  /** Attempt-local start time when the parent must preserve its own `started_at`. */
+  attemptStartedAt?: Date;
+  reviewSessionId?: string | null;
+  councilResult?: CodeReviewCouncilResult | null;
+  dispatchReservationId?: string;
+  /**
+   * Allows the transition to keep its target attempt when a newer attempt
+   * already exists but is terminal (for example an infra retry attempt that
+   * failed to start). A newer non-terminal attempt still wins as superseding.
+   */
+  allowNewerTerminalAttempt?: boolean;
+  captureOperation?: string;
+}): Promise<CodeReviewAttemptParentTransitionOutcome> {
+  try {
+    return await db.transaction(async tx => {
+      const now = new Date();
+      // Lock the parent first: every other transactional writer updates
+      // `cloud_agent_code_reviews` before its attempts, so taking the attempt
+      // lock first here would invert the lock order and allow AB-BA deadlocks.
+      await tx
+        .select({ id: cloud_agent_code_reviews.id })
+        .from(cloud_agent_code_reviews)
+        .where(eq(cloud_agent_code_reviews.id, params.codeReviewId))
+        .for('update')
+        .limit(1);
+
+      const attempt = await updateCodeReviewAttemptForCallbackWithDatabase(
+        tx,
+        {
+          codeReviewId: params.codeReviewId,
+          attemptId: params.attemptId,
+          status: params.status,
+          sessionId: params.updates.sessionId,
+          cliSessionId: params.updates.cliSessionId,
+          executionId: params.executionId,
+          errorMessage: params.updates.errorMessage,
+          terminalReason: params.updates.terminalReason,
+          startedAt: params.attemptStartedAt ?? params.updates.startedAt,
+          completedAt: params.updates.completedAt,
+        },
+        now
+      );
+
+      if (params.status !== 'running' && attempt.status !== params.status) {
+        return { outcome: 'stale-terminal-attempt', attempt };
+      }
+
+      const latestAttempt = await getLatestCodeReviewAttemptWithDatabase(tx, params.codeReviewId);
+      if (
+        latestAttempt &&
+        latestAttempt.id !== attempt.id &&
+        !(params.allowNewerTerminalAttempt && isTerminalCodeReviewStatus(latestAttempt.status))
+      ) {
+        return {
+          outcome: 'stale-superseded-attempt',
+          attempt,
+          latestAttemptId: latestAttempt.id,
+        };
+      }
+
+      const updatesLatestAttemptSession =
+        !!params.updates.sessionId &&
+        latestAttempt?.id === attempt.id &&
+        attempt.session_id === params.updates.sessionId;
+      if (
+        params.updates.sessionId &&
+        params.reviewSessionId &&
+        params.updates.sessionId !== params.reviewSessionId &&
+        !updatesLatestAttemptSession
+      ) {
+        return { outcome: 'stale-session', attempt };
+      }
+
+      const committedUsage = await updateCodeReviewStatusIfNonTerminalInTransaction(
+        tx,
+        params.codeReviewId,
+        params.status,
+        params.updates,
+        now,
+        {
+          dispatchReservationId: params.dispatchReservationId,
+          councilResult: params.councilResult,
+          excludeAttemptId: attempt.id,
+        }
+      );
+      if (!committedUsage) {
+        throw new CodeReviewPairedTransitionConflictError();
+      }
+
+      return { outcome: 'applied', attempt, committedUsage };
+    });
+  } catch (error) {
+    if (error instanceof CodeReviewPairedTransitionConflictError) {
+      return { outcome: 'parent-terminal' };
+    }
+    captureException(error, {
+      tags: { operation: params.captureOperation ?? 'updateCodeReviewAttemptAndStatusForCallback' },
+      extra: {
+        reviewId: params.codeReviewId,
+        status: params.status,
+        terminalReason: params.updates.terminalReason,
       },
     });
     throw error;
@@ -1942,33 +2285,73 @@ export async function failReservedQueuedReview(
   reviewId: string,
   dispatchReservationId: string,
   errorMessage: string,
-  terminalReason?: CodeReviewTerminalReason
+  terminalReason?: CodeReviewTerminalReason,
+  options?: { ensureAttempt?: boolean }
 ): Promise<boolean> {
   try {
+    const now = new Date();
+    const completedAt = now.toISOString();
     const updateData: Partial<typeof cloud_agent_code_reviews.$inferInsert> = {
       status: 'failed',
       error_message: sanitizePostgresString(errorMessage),
       dispatch_reservation_id: null,
-      completed_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
+      completed_at: completedAt,
+      updated_at: completedAt,
     };
     if (terminalReason !== undefined) {
       updateData.terminal_reason = terminalReason;
     }
 
-    const failed = await db
-      .update(cloud_agent_code_reviews)
-      .set(updateData)
-      .where(
-        and(
-          eq(cloud_agent_code_reviews.id, reviewId),
-          eq(cloud_agent_code_reviews.status, 'queued'),
-          eq(cloud_agent_code_reviews.dispatch_reservation_id, dispatchReservationId)
+    return await db.transaction(async tx => {
+      const failed = await tx
+        .update(cloud_agent_code_reviews)
+        .set(updateData)
+        .where(
+          and(
+            eq(cloud_agent_code_reviews.id, reviewId),
+            eq(cloud_agent_code_reviews.status, 'queued'),
+            eq(cloud_agent_code_reviews.dispatch_reservation_id, dispatchReservationId)
+          )
         )
-      )
-      .returning({ id: cloud_agent_code_reviews.id });
+        .returning({ id: cloud_agent_code_reviews.id });
 
-    return failed.length > 0;
+      if (failed.length === 0) return false;
+
+      const attemptUpdateData = buildAttemptUpdateData(
+        { status: 'failed', errorMessage, terminalReason, completedAt: now },
+        now
+      );
+      await tx
+        .update(cloud_agent_code_review_attempts)
+        .set(attemptUpdateData)
+        .where(
+          and(
+            eq(cloud_agent_code_review_attempts.code_review_id, reviewId),
+            notInArray(cloud_agent_code_review_attempts.status, [...TERMINAL_CODE_REVIEW_STATUSES])
+          )
+        );
+
+      if (options?.ensureAttempt) {
+        const [existingAttempt] = await tx
+          .select({ id: cloud_agent_code_review_attempts.id })
+          .from(cloud_agent_code_review_attempts)
+          .where(eq(cloud_agent_code_review_attempts.code_review_id, reviewId))
+          .limit(1);
+        if (!existingAttempt) {
+          await tx.insert(cloud_agent_code_review_attempts).values({
+            code_review_id: reviewId,
+            attempt_number: 1,
+            status: 'failed',
+            error_message: sanitizePostgresString(errorMessage),
+            terminal_reason: terminalReason ?? null,
+            completed_at: completedAt,
+            updated_at: completedAt,
+          });
+        }
+      }
+
+      return true;
+    });
   } catch (error) {
     captureException(error, {
       tags: { operation: 'failReservedQueuedReview' },

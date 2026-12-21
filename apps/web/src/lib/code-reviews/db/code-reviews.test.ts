@@ -16,7 +16,7 @@ import {
   organizations,
   platform_integrations,
 } from '@kilocode/db/schema';
-import { and, eq, getTableColumns, inArray } from 'drizzle-orm';
+import { and, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type { User } from '@kilocode/db/schema';
 import type { CodeReviewCouncilResult, ManualCodeReviewConfig } from '@kilocode/db/schema-types';
@@ -47,6 +47,7 @@ import {
   listCodeReviews,
   supersedeActivePublisherAndCreateReview,
   updateCodeReviewAttemptForCallback,
+  updateCodeReviewAttemptAndStatusForCallback,
   findPreviousCompletedReview,
   updateCodeReviewStatus,
   updateCodeReviewStatusIfNonTerminal,
@@ -4359,7 +4360,7 @@ describe('error message normalization', () => {
     await db.delete(kilocode_users).where(eq(kilocode_users.id, testUser.id));
   });
 
-  async function insertReview() {
+  async function insertReview(overrides: Record<string, unknown> = {}) {
     const [review] = await db
       .insert(cloud_agent_code_reviews)
       .values({
@@ -4373,10 +4374,19 @@ describe('error message normalization', () => {
         head_ref: 'feature/test',
         head_sha: `sha-${crypto.randomUUID()}`,
         status: 'running',
+        ...overrides,
       })
       .returning({ id: cloud_agent_code_reviews.id });
     reviewIds.push(review.id);
     return review.id;
+  }
+
+  async function readReview(reviewId: string) {
+    const stored = await db.query.cloud_agent_code_reviews.findFirst({
+      where: eq(cloud_agent_code_reviews.id, reviewId),
+    });
+    if (!stored) throw new Error('Expected stored review');
+    return stored;
   }
 
   it('stores a callback status error message that held a NUL byte', async () => {
@@ -4417,6 +4427,383 @@ describe('error message normalization', () => {
     });
 
     expect(created.error_message).toBe('agent never started\ufffd');
+  });
+
+  it('mirrors review status transitions onto non-terminal attempts from one shared payload', async () => {
+    const reviewId = await insertReview();
+    const historyAttempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'completed',
+      errorMessage: 'history',
+    });
+    const firstLiveAttempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'pending',
+    });
+    const latestLiveAttempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'pending',
+    });
+
+    await updateCodeReviewStatus(reviewId, 'running', {
+      sessionId: 'agent_shared_transition',
+      cliSessionId: 'cli_shared_transition',
+    });
+
+    const latestAfterRunning = await db.query.cloud_agent_code_review_attempts.findFirst({
+      where: eq(cloud_agent_code_review_attempts.id, latestLiveAttempt.id),
+    });
+    expect(latestAfterRunning).toMatchObject({
+      status: 'running',
+      session_id: 'agent_shared_transition',
+      cli_session_id: 'cli_shared_transition',
+    });
+    const firstAfterRunning = await db.query.cloud_agent_code_review_attempts.findFirst({
+      where: eq(cloud_agent_code_review_attempts.id, firstLiveAttempt.id),
+    });
+    expect(firstAfterRunning?.status).toBe('pending');
+
+    await updateCodeReviewStatus(reviewId, 'failed', {
+      errorMessage: 'terminal failure',
+      terminalReason: 'sandbox_error',
+    });
+
+    const attempts = await listCodeReviewAttempts(reviewId);
+    expect(attempts.find(attempt => attempt.id === historyAttempt.id)).toMatchObject({
+      status: 'completed',
+      error_message: 'history',
+    });
+    for (const attempt of attempts.filter(
+      attempt => attempt.id === firstLiveAttempt.id || attempt.id === latestLiveAttempt.id
+    )) {
+      expect(attempt).toMatchObject({
+        status: 'failed',
+        error_message: 'terminal failure',
+        terminal_reason: 'sandbox_error',
+      });
+      expect(attempt.completed_at).not.toBeNull();
+    }
+  });
+
+  it('rolls the review status back when the paired attempt sync fails', async () => {
+    const reviewId = await insertReview({ status: 'pending' });
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+    });
+
+    try {
+      await db.execute(sql`
+        CREATE OR REPLACE FUNCTION test_reject_paired_completion_attempt() RETURNS trigger AS $$
+        BEGIN
+          RAISE EXCEPTION 'attempt completion rejected by test trigger';
+        END;
+        $$ LANGUAGE plpgsql
+      `);
+      await db.execute(sql`
+        CREATE TRIGGER test_reject_paired_completion_attempt
+        BEFORE UPDATE ON cloud_agent_code_review_attempts
+        FOR EACH ROW WHEN (NEW.status = 'completed')
+        EXECUTE FUNCTION test_reject_paired_completion_attempt()
+      `);
+
+      await expect(
+        updateCodeReviewStatusIfNonTerminalForCompletion(reviewId, 'completed', {
+          sessionId: 'agent_rejected_completion',
+        })
+      ).rejects.toThrow();
+    } finally {
+      await db.execute(sql`
+        DROP TRIGGER IF EXISTS test_reject_paired_completion_attempt
+        ON cloud_agent_code_review_attempts
+      `);
+      await db.execute(sql`DROP FUNCTION IF EXISTS test_reject_paired_completion_attempt()`);
+    }
+
+    expect((await readReview(reviewId)).status).toBe('pending');
+    const storedAttempt = await db.query.cloud_agent_code_review_attempts.findFirst({
+      where: eq(cloud_agent_code_review_attempts.id, attempt.id),
+    });
+    expect(storedAttempt?.status).toBe('running');
+  });
+
+  it('fails reserved reviews and their non-terminal attempts atomically', async () => {
+    const reservationId = crypto.randomUUID();
+    const reviewId = await insertReview({
+      status: 'queued',
+      dispatch_reservation_id: reservationId,
+    });
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+    });
+
+    try {
+      await db.execute(sql`
+        CREATE OR REPLACE FUNCTION test_reject_reserved_review_attempt() RETURNS trigger AS $$
+        BEGIN
+          RAISE EXCEPTION 'reserved review attempt rejected by test trigger';
+        END;
+        $$ LANGUAGE plpgsql
+      `);
+      await db.execute(sql`
+        CREATE TRIGGER test_reject_reserved_review_attempt
+        BEFORE UPDATE ON cloud_agent_code_review_attempts
+        FOR EACH ROW WHEN (NEW.status = 'failed')
+        EXECUTE FUNCTION test_reject_reserved_review_attempt()
+      `);
+
+      await expect(
+        failReservedQueuedReview(reviewId, reservationId, 'Dispatch failed: rejected')
+      ).rejects.toThrow();
+    } finally {
+      await db.execute(sql`
+        DROP TRIGGER IF EXISTS test_reject_reserved_review_attempt
+        ON cloud_agent_code_review_attempts
+      `);
+      await db.execute(sql`DROP FUNCTION IF EXISTS test_reject_reserved_review_attempt()`);
+    }
+
+    expect(await readReview(reviewId)).toMatchObject({
+      status: 'queued',
+      dispatch_reservation_id: reservationId,
+    });
+    const rolledBackAttempt = await db.query.cloud_agent_code_review_attempts.findFirst({
+      where: eq(cloud_agent_code_review_attempts.id, attempt.id),
+    });
+    expect(rolledBackAttempt?.status).toBe('running');
+
+    await expect(
+      failReservedQueuedReview(reviewId, reservationId, 'Dispatch failed: applied', 'billing')
+    ).resolves.toBe(true);
+    expect(await readReview(reviewId)).toMatchObject({
+      status: 'failed',
+      dispatch_reservation_id: null,
+      terminal_reason: 'billing',
+    });
+    const failedAttempt = await db.query.cloud_agent_code_review_attempts.findFirst({
+      where: eq(cloud_agent_code_review_attempts.id, attempt.id),
+    });
+    expect(failedAttempt).toMatchObject({
+      status: 'failed',
+      terminal_reason: 'billing',
+      error_message: 'Dispatch failed: applied',
+    });
+
+    await expect(
+      failReservedQueuedReview(reviewId, reservationId, 'Dispatch failed: stale')
+    ).resolves.toBe(false);
+  });
+
+  it('commits callback attempt and parent transitions from one shared payload', async () => {
+    const reviewId = await insertReview({ status: 'running' });
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+    });
+    const completedAt = new Date();
+
+    const outcome = await updateCodeReviewAttemptAndStatusForCallback({
+      codeReviewId: reviewId,
+      attemptId: attempt.id,
+      status: 'failed',
+      updates: {
+        errorMessage: 'paired failure',
+        terminalReason: 'sandbox_error',
+        completedAt,
+      },
+    });
+
+    expect(outcome.outcome).toBe('applied');
+    expect(await readReview(reviewId)).toMatchObject({
+      status: 'failed',
+      error_message: 'paired failure',
+      terminal_reason: 'sandbox_error',
+    });
+    const storedAttempt = await db.query.cloud_agent_code_review_attempts.findFirst({
+      where: eq(cloud_agent_code_review_attempts.id, attempt.id),
+    });
+    expect(storedAttempt).toMatchObject({
+      status: 'failed',
+      error_message: 'paired failure',
+      terminal_reason: 'sandbox_error',
+    });
+    expect(storedAttempt?.completed_at).toBe((await readReview(reviewId)).completed_at);
+  });
+
+  it('terminalizes the original attempt with the parent beside a failed newer retry attempt', async () => {
+    const reviewId = await insertReview({ status: 'running' });
+    const originalAttempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+    });
+    const failedRetryAttempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'failed',
+      errorMessage: 'retry startup failed',
+    });
+    const completedAt = new Date();
+
+    const outcome = await updateCodeReviewAttemptAndStatusForCallback({
+      codeReviewId: reviewId,
+      attemptId: originalAttempt.id,
+      status: 'failed',
+      updates: {
+        errorMessage: 'original attempt failed',
+        terminalReason: 'sandbox_error',
+        completedAt,
+      },
+      allowNewerTerminalAttempt: true,
+    });
+
+    expect(outcome.outcome).toBe('applied');
+    expect(await readReview(reviewId)).toMatchObject({
+      status: 'failed',
+      error_message: 'original attempt failed',
+      terminal_reason: 'sandbox_error',
+    });
+    const storedOriginal = await db.query.cloud_agent_code_review_attempts.findFirst({
+      where: eq(cloud_agent_code_review_attempts.id, originalAttempt.id),
+    });
+    expect(storedOriginal).toMatchObject({
+      status: 'failed',
+      error_message: 'original attempt failed',
+      terminal_reason: 'sandbox_error',
+    });
+    const storedRetry = await db.query.cloud_agent_code_review_attempts.findFirst({
+      where: eq(cloud_agent_code_review_attempts.id, failedRetryAttempt.id),
+    });
+    expect(storedRetry).toMatchObject({
+      status: 'failed',
+      error_message: 'retry startup failed',
+    });
+  });
+
+  it('still rejects a transition superseded by a newer non-terminal attempt', async () => {
+    const reviewId = await insertReview({ status: 'running' });
+    const originalAttempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+    });
+    await createCodeReviewAttempt({ codeReviewId: reviewId, status: 'pending' });
+
+    const outcome = await updateCodeReviewAttemptAndStatusForCallback({
+      codeReviewId: reviewId,
+      attemptId: originalAttempt.id,
+      status: 'failed',
+      updates: { errorMessage: 'stale original attempt' },
+      allowNewerTerminalAttempt: true,
+    });
+
+    expect(outcome.outcome).toBe('stale-superseded-attempt');
+    expect((await readReview(reviewId)).status).toBe('running');
+  });
+
+  it('rolls the paired callback attempt update back when the parent write fails', async () => {
+    const reviewId = await insertReview({ status: 'running' });
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+    });
+
+    try {
+      await db.execute(sql`
+        CREATE OR REPLACE FUNCTION test_reject_paired_parent_completion() RETURNS trigger AS $$
+        BEGIN
+          RAISE EXCEPTION 'parent completion rejected by test trigger';
+        END;
+        $$ LANGUAGE plpgsql
+      `);
+      await db.execute(sql`
+        CREATE TRIGGER test_reject_paired_parent_completion
+        BEFORE UPDATE ON cloud_agent_code_reviews
+        FOR EACH ROW WHEN (NEW.status = 'completed')
+        EXECUTE FUNCTION test_reject_paired_parent_completion()
+      `);
+
+      await expect(
+        updateCodeReviewAttemptAndStatusForCallback({
+          codeReviewId: reviewId,
+          attemptId: attempt.id,
+          status: 'completed',
+          updates: { completedAt: new Date() },
+        })
+      ).rejects.toThrow();
+    } finally {
+      await db.execute(sql`
+        DROP TRIGGER IF EXISTS test_reject_paired_parent_completion
+        ON cloud_agent_code_reviews
+      `);
+      await db.execute(sql`DROP FUNCTION IF EXISTS test_reject_paired_parent_completion()`);
+    }
+
+    expect((await readReview(reviewId)).status).toBe('running');
+    const storedAttempt = await db.query.cloud_agent_code_review_attempts.findFirst({
+      where: eq(cloud_agent_code_review_attempts.id, attempt.id),
+    });
+    expect(storedAttempt?.status).toBe('running');
+  });
+
+  it('keeps the attempt unchanged when the paired parent compare-and-set loses', async () => {
+    const reviewId = await insertReview({ status: 'cancelled' });
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+    });
+
+    const outcome = await updateCodeReviewAttemptAndStatusForCallback({
+      codeReviewId: reviewId,
+      attemptId: attempt.id,
+      status: 'completed',
+      updates: { completedAt: new Date() },
+    });
+
+    expect(outcome).toEqual({ outcome: 'parent-terminal' });
+    expect((await readReview(reviewId)).status).toBe('cancelled');
+    const storedAttempt = await db.query.cloud_agent_code_review_attempts.findFirst({
+      where: eq(cloud_agent_code_review_attempts.id, attempt.id),
+    });
+    expect(storedAttempt?.status).toBe('running');
+  });
+
+  it('keeps the parent started_at while recording an attempt-local startedAt in the paired transition', async () => {
+    const reviewStartedAt = '2026-01-01T00:00:00.000Z';
+    const attemptStartedAt = new Date('2026-02-02T00:00:00.000Z');
+    const reviewId = await insertReview({
+      status: 'running',
+      started_at: reviewStartedAt,
+    });
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+      startedAt: new Date(reviewStartedAt),
+    });
+
+    const outcome = await updateCodeReviewAttemptAndStatusForCallback({
+      codeReviewId: reviewId,
+      attemptId: attempt.id,
+      status: 'running',
+      updates: {
+        sessionId: 'agent_retry_local_start',
+        startedAt: new Date(reviewStartedAt),
+      },
+      attemptStartedAt,
+    });
+
+    expect(outcome.outcome).toBe('applied');
+    const storedReview = await readReview(reviewId);
+    expect(new Date(storedReview.started_at ?? '').toISOString()).toBe(reviewStartedAt);
+    expect(storedReview.session_id).toBe('agent_retry_local_start');
+    const storedAttempt = await db.query.cloud_agent_code_review_attempts.findFirst({
+      where: eq(cloud_agent_code_review_attempts.id, attempt.id),
+    });
+    expect(new Date(storedAttempt?.started_at ?? '').toISOString()).toBe(
+      attemptStartedAt.toISOString()
+    );
+    if (outcome.outcome === 'applied') {
+      expect(outcome.attempt.started_at).toBe(storedAttempt?.started_at);
+      expect(outcome.attempt.updated_at).toBe(storedAttempt?.updated_at);
+    }
   });
 });
 

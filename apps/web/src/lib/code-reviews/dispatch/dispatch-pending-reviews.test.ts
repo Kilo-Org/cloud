@@ -2846,8 +2846,8 @@ describe('tryDispatchPendingReviews', () => {
     }
 
     expect(await getStoredReview(review.id)).toMatchObject({
-      status: 'failed',
-      dispatchReservationId: null,
+      status: 'queued',
+      dispatchReservationId: expect.any(String),
     });
     expect(captureException).toHaveBeenCalledWith(
       expect.objectContaining({

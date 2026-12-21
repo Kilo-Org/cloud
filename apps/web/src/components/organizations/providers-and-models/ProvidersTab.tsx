@@ -7,6 +7,7 @@ import { LockableContainer } from '@/components/organizations/LockableContainer'
 import { CollapsibleFilterSection } from '@/components/models/CollapsibleFilterSection';
 import { CollapsibleCheckboxFilter } from '@/components/models/CollapsibleCheckboxFilter';
 import { ProviderCountry } from './ProviderCountry';
+import { ProviderLogo } from './ProviderLogo';
 import { Info } from 'lucide-react';
 import {
   BYOK_ONLY_DESCRIPTION,
@@ -222,15 +223,8 @@ export function ProvidersTab({
 
                         <div className="min-w-0 flex-1">
                           <div className="flex items-start gap-2">
-                            <div className="mt-0.5 h-5 w-5 shrink-0">
-                              {row.providerIconUrl ? (
-                                <img
-                                  src={row.providerIconUrl}
-                                  alt=""
-                                  referrerPolicy="no-referrer"
-                                  className="h-5 w-5 object-contain"
-                                />
-                              ) : null}
+                            <div className="mt-0.5 size-5 shrink-0">
+                              <ProviderLogo icon={row.providerIcon} className="size-5" />
                             </div>
                             <div className="min-w-0">
                               <div className="flex min-w-0 flex-wrap items-center gap-2">

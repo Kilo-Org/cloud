@@ -1,4 +1,4 @@
-import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
+import type { NormalizedProvider, OrganizationDataRegion } from '@kilocode/db/schema-types';
 
 export type ModelRow = {
   modelId: string;
@@ -12,7 +12,7 @@ export type ModelRow = {
 export type ProviderRow = {
   providerSlug: string;
   providerDisplayName: string;
-  providerIconUrl: string | null;
+  providerIcon?: NormalizedProvider['icon'];
   modelCount: number;
   trains: boolean;
   retainsPrompts: boolean;
@@ -32,7 +32,7 @@ export type ProviderOffering = OfferingPricing & {
   openRouterRequired: boolean;
   providerSlug: string;
   providerDisplayName: string;
-  providerIconUrl: string | null;
+  providerIcon?: NormalizedProvider['icon'];
   trains: boolean;
   retainsPrompts: boolean;
   safetyRetention: boolean;

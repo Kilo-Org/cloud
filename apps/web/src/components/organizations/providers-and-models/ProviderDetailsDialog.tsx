@@ -35,6 +35,7 @@ import type {
 } from '@/components/organizations/providers-and-models/providersAndModels.types';
 import { Fragment } from 'react';
 import { ProviderCountry, sortedCountries } from './ProviderCountry';
+import { ProviderLogo } from './ProviderLogo';
 import { InferenceRegionFlags } from './InferenceRegionFlags';
 
 export function ProviderDetailsDialog({
@@ -83,14 +84,7 @@ export function ProviderDetailsDialog({
       >
         <DialogHeader>
           <div className="flex items-center gap-3">
-            {infoProvider?.providerIconUrl ? (
-              <img
-                src={infoProvider.providerIconUrl}
-                alt=""
-                referrerPolicy="no-referrer"
-                className="h-6 w-6 shrink-0 object-contain"
-              />
-            ) : null}
+            <ProviderLogo icon={infoProvider?.providerIcon} className="size-6" />
             <DialogTitle className="leading-none">
               {infoProvider ? infoProvider.providerDisplayName : 'Provider details'}
             </DialogTitle>

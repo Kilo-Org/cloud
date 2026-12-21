@@ -216,16 +216,43 @@ export type OrganizationLockPolicyInput = StoredPolicyDocument & {
   restrict_to_organization: boolean;
 };
 
+type ClientConfigurationDocument = Partial<
+  Record<(typeof clientConfigurationKeys)[number], boolean>
+>;
+
+const clientConfigurationKeySet: ReadonlySet<string> = new Set(clientConfigurationKeys);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function parseClientConfigurationDocument(document: unknown): ClientConfigurationDocument | null {
+  if (!isPlainObject(document)) return null;
+  for (const key of Object.keys(document)) {
+    if (!clientConfigurationKeySet.has(key)) return null;
+    const value = document[key];
+    if (value !== undefined && typeof value !== 'boolean') return null;
+  }
+  return document as ClientConfigurationDocument;
+}
+
 export function parsedOrganizationLock(row: OrganizationLockPolicyInput) {
   if (!row.restrict_to_organization) return null;
-  const parsed = parseStoredPolicy(row);
-  if (!parsed || parsed.kind !== 'client_configuration') {
+  const document = parseClientConfigurationDocument(row.document);
+  if (
+    row.kind !== 'client_configuration' ||
+    (row.schema_version !== NAMED_POLICY_SCHEMA_VERSION &&
+      row.schema_version !== NAMED_POLICY_V2_SCHEMA_VERSION) ||
+    document === null
+  ) {
     throw new TRPCError({
       code: 'INTERNAL_SERVER_ERROR',
       message: 'Stored organization lock policy is invalid.',
     });
   }
-  return parsed;
+  return { kind: 'client_configuration' as const, schema_version: row.schema_version, document };
 }
 
 async function readAttachedPolicyRows(
@@ -599,7 +626,7 @@ export async function assertNamedPolicyMembersCompatible(
 
 export type ClientProfileSnapshotRow = {
   organization: Pick<Organization, 'id' | 'plan'>;
-  gatewayConfig: unknown;
+  permissionPolicyState: 'managed' | 'unmanaged' | 'invalid';
   attachedClientConfigurationPolicies: readonly OrganizationLockPolicyInput[];
 };
 
@@ -611,18 +638,18 @@ export type ClientProfileSnapshotRow = {
  * document in an unmanaged organization cannot poison the response.
  */
 export function resolveNamedPolicyClientContext(rows: readonly ClientProfileSnapshotRow[]) {
-  const enterpriseRow = rows.find(({ organization }) => organization.plan === 'enterprise');
-  const features =
-    enterpriseRow === undefined
-      ? undefined
-      : parseOrganizationFeatures(enterpriseRow.gatewayConfig);
-  const enrollment = rows.map(({ organization: { id, plan } }) => ({
-    id,
-    managed:
-      plan === 'enterprise' &&
-      features !== undefined &&
-      isOrganizationFeatureEnabled(features, 'org_permission_policy', id),
-  }));
+  const enrollment = rows.map(({ organization: { id, plan }, permissionPolicyState }) => {
+    if (permissionPolicyState === 'invalid') {
+      throw new TRPCError({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Gateway organization features configuration is invalid.',
+      });
+    }
+    return {
+      id,
+      managed: plan === 'enterprise' && permissionPolicyState === 'managed',
+    };
+  });
   const managedIds = new Set(enrollment.filter(({ managed }) => managed).map(({ id }) => id));
   const lockedOrganizationIds = new Set<string>();
   for (const row of rows) {

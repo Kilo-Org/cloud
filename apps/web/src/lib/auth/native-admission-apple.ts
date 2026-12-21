@@ -6,11 +6,14 @@ import { Certificate } from '@peculiar/asn1-x509';
 import * as asn1js from 'asn1js';
 import { APPLE_APP_BUNDLE_ID, APPLE_TEAM_ID } from '@kilocode/web-shared/lib/config.server';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-
-/** Production App Attest AAGUID: `appattest` followed by seven zero bytes. */
-const PRODUCTION_AAGUID = Buffer.concat([Buffer.from('appattest', 'utf8'), Buffer.alloc(7)]);
-/** Development App Attest AAGUID (`appattestdevelop`). */
-const DEVELOPMENT_AAGUID = Buffer.from('appattestdevelop', 'utf8');
+import {
+  APPLE_APP_ATTEST_AAGUIDS,
+  APPLE_APP_ATTEST_BUNDLE_VERSION_KEY,
+  APPLE_APP_ATTEST_NONCE_OID,
+  APPLE_APP_ATTEST_ROOT,
+  APPLE_APP_ATTEST_ROOT_SHA256,
+  APPLE_APP_ATTEST_VALIDATION_CATEGORY_KEY,
+} from '@kilocode/uts-contracts';
 
 /**
  * A development attestation is admitted only on an explicitly isolated
@@ -63,13 +66,6 @@ function asBuffer(value: unknown): Buffer | null {
 }
 
 /**
- * Apple's authenticator-data extension keys.
- * https://developer.apple.com/documentation/devicecheck/attestation-object-validation-guide
- */
-const APPLE_BUNDLE_VERSION_KEY = 'apple_bundle_version_01';
-const APPLE_VALIDATION_CATEGORY_KEY = 'apple_validation_category_01';
-
-/**
  * Validate the `extensions` map Apple appends after the COSE key. Only the
  * documented value shapes are enforced; other keys are ignored because the
  * nonce covers these bytes and a future Apple key must not refuse attestations
@@ -79,9 +75,9 @@ function isAppleExtensionsMap(value: unknown): boolean {
   if (!(value instanceof Map)) return false;
   for (const [key, entry] of value) {
     if (typeof key !== 'string') return false;
-    if (key === APPLE_BUNDLE_VERSION_KEY) {
+    if (key === APPLE_APP_ATTEST_BUNDLE_VERSION_KEY) {
       if (typeof entry !== 'string') return false;
-    } else if (key === APPLE_VALIDATION_CATEGORY_KEY) {
+    } else if (key === APPLE_APP_ATTEST_VALIDATION_CATEGORY_KEY) {
       // Apple emits a four-byte byte string; the guide describes a UInt32.
       const bytes = asBuffer(entry);
       const isFourByteString = bytes !== null && bytes.length === 4;
@@ -131,34 +127,13 @@ export function parseAppleAttestAuthDataTail(tail: Buffer): Map<unknown, unknown
   return coseKey;
 }
 
-// Apple App Attestation Root CA, published at
-// https://www.apple.com/certificateauthority/Apple_App_Attestation_Root_CA.pem
-// The chain must terminate at this certificate; it is pinned by SHA-256
-// fingerprint of the DER body.
-const APPLE_APP_ATTEST_ROOT_PEM = `-----BEGIN CERTIFICATE-----
-MIICITCCAaegAwIBAgIQC/O+DvHN0uD7jG5yH2IXmDAKBggqhkjOPQQDAzBSMSYw
-JAYDVQQDDB1BcHBsZSBBcHAgQXR0ZXN0YXRpb24gUm9vdCBDQTETMBEGA1UECgwK
-QXBwbGUgSW5jLjETMBEGA1UECAwKQ2FsaWZvcm5pYTAeFw0yMDAzMTgxODMyNTNa
-Fw00NTAzMTUwMDAwMDBaMFIxJjAkBgNVBAMMHUFwcGxlIEFwcCBBdHRlc3RhdGlv
-biBSb290IENBMRMwEQYDVQQKDApBcHBsZSBJbmMuMRMwEQYDVQQIDApDYWxpZm9y
-bmlhMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAERTHhmLW07ATaFQIEVwTtT4dyctdh
-NbJhFs/Ii2FdCgAHGbpphY3+d8qjuDngIN3WVhQUBHAoMeQ/cLiP1sOUtgjqK9au
-Yen1mMEvRq9Sk3Jm5X8U62H+xTD3FE9TgS41o0IwQDAPBgNVHRMBAf8EBTADAQH/
-MB0GA1UdDgQWBBSskRBTM72+aEH/pwyp5frq5eWKoTAOBgNVHQ8BAf8EBAMCAQYw
-CgYIKoZIzj0EAwMDaAAwZQIwQgFGnByvsiVbpTKwSga0kP0e8EeDS4+sQmTvb7vn
-53O5+FRXgeLhpJ06ysC5PrOyAjEAp5U4xDgEgllF7En3VcE3iexZZtKeYnpqtijV
-oyFraWVIyd/dganmrduC1bmTBGwD
------END CERTIFICATE-----`;
-
-const ROOT_CA_SHA256 = '1cb9823ba28ba6ad2d33a006941de2ae4f513ef1d4e831b9f7e0fa7b6242c932';
-
-// Parse the pinned root once. Fail loudly if the embedded PEM drifts from the
+// Parse the pinned root once. Fail loudly if the embedded root drifts from the
 // pinned fingerprint, otherwise a corrupted pin silently rejects all
 // attestations.
 const APPLE_APP_ATTEST_ROOT_CERT = (() => {
-  const cert = new X509Certificate(APPLE_APP_ATTEST_ROOT_PEM);
+  const cert = new X509Certificate(APPLE_APP_ATTEST_ROOT);
   const fingerprint = createHash('sha256').update(cert.raw).digest('hex');
-  if (fingerprint !== ROOT_CA_SHA256) {
+  if (fingerprint !== APPLE_APP_ATTEST_ROOT_SHA256) {
     throw new Error('Embedded Apple App Attest root CA fingerprint mismatch');
   }
   return cert;
@@ -231,8 +206,8 @@ export async function verifyAppleAttestation(
   // not meet the production verifier.
   const aaguid = authData.subarray(37, 53);
   if (
-    !aaguid.equals(PRODUCTION_AAGUID) &&
-    !(developmentAttestationAllowed() && aaguid.equals(DEVELOPMENT_AAGUID))
+    !aaguid.equals(APPLE_APP_ATTEST_AAGUIDS.production) &&
+    !(developmentAttestationAllowed() && aaguid.equals(APPLE_APP_ATTEST_AAGUIDS.development))
   ) {
     return { ok: false, error: 'RP_ID_MISMATCH' };
   }
@@ -275,7 +250,7 @@ export async function verifyAppleAttestation(
 
   const terminalCert = chain[chain.length - 1];
   const terminalFingerprint = createHash('sha256').update(terminalCert.raw).digest('hex');
-  if (terminalFingerprint !== ROOT_CA_SHA256) {
+  if (terminalFingerprint !== APPLE_APP_ATTEST_ROOT_SHA256) {
     try {
       if (!terminalCert.verify(APPLE_APP_ATTEST_ROOT_CERT.publicKey)) {
         return { ok: false, error: 'CERT_CHAIN_INVALID' };
@@ -343,9 +318,6 @@ export async function verifyAppleAttestation(
   return { ok: true, credentialId, publicKeySpkiBase64 };
 }
 
-/** Apple App Attest nonce extension. */
-const APPLE_ATTEST_NONCE_OID = '1.2.840.113635.100.8.2';
-
 /** asn1js tag classes are 1-indexed: 1 = universal, 3 = context-specific. */
 const ASN1_CLASS_CONTEXT = 3;
 
@@ -392,7 +364,7 @@ export function extractAppleAttestNonce(certDer: Buffer): Buffer | null {
   try {
     const certificate = AsnParser.parse(certDer, Certificate);
     const extension = certificate.tbsCertificate.extensions?.find(
-      candidate => candidate.extnID === APPLE_ATTEST_NONCE_OID
+      candidate => candidate.extnID === APPLE_APP_ATTEST_NONCE_OID
     );
     if (!extension) return null;
     return parseAppleAttestNonceExtension(Buffer.from(extension.extnValue.buffer));

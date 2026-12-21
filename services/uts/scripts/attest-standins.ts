@@ -1,4 +1,11 @@
-import { attestationChallengeInput } from '@kilocode/uts-contracts';
+import {
+  APPLE_APP_ATTEST_AAGUIDS,
+  APPLE_APP_ATTEST_BUNDLE_VERSION_KEY,
+  APPLE_APP_ATTEST_NONCE_OID,
+  APPLE_APP_ATTEST_VALIDATION_CATEGORY_KEY,
+  attestationChallengeInput,
+  type AppAttestEnvironment,
+} from '@kilocode/uts-contracts';
 import { AsnConvert, OctetString } from '@peculiar/asn1-schema';
 import {
   AlgorithmIdentifier,
@@ -29,7 +36,6 @@ import { encode } from 'cbor2';
 
 const ECDSA_SHA256 = '1.2.840.10045.4.3.2';
 const ECDSA_SHA384 = '1.2.840.10045.4.3.3';
-const NONCE_EXTENSION = '1.2.840.113635.100.8.2';
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const sha256 = async (bytes: Uint8Array | string) =>
@@ -195,15 +201,10 @@ export async function standInAppAttestCa(now = Date.now()): Promise<StandInAppAt
   return { root: rootDer, intermediate: intermediateDer, intermediateKey: intermediate.privateKey };
 }
 
-const AAGUIDS = {
-  production: new Uint8Array([...new TextEncoder().encode('appattest'), 0, 0, 0, 0, 0, 0, 0]),
-  development: new TextEncoder().encode('appattestdevelop'),
-} as const;
-
 /** What a device build can get wrong, for the refusal tests. */
 export type DeviceFlaws = {
   appId?: string;
-  environment?: keyof typeof AAGUIDS;
+  environment?: AppAttestEnvironment;
   /** The counter an assertion carries instead of the next one. */
   counter?: number;
 };
@@ -243,15 +244,15 @@ export async function standInAppAttestDevice(
       );
       const extensions = encode(
         new Map<string, string | Uint8Array>([
-          ['apple_bundle_version_01', '1'],
-          ['apple_validation_category_01', new Uint8Array([1, 0, 0, 0])],
+          [APPLE_APP_ATTEST_BUNDLE_VERSION_KEY, '1'],
+          [APPLE_APP_ATTEST_VALIDATION_CATEGORY_KEY, new Uint8Array([1, 0, 0, 0])],
         ])
       );
       const authData = new Uint8Array(
         Buffer.concat([
           rpIdHash,
           Buffer.from([0x40, 0, 0, 0, 0]),
-          AAGUIDS[flaws.environment ?? 'production'],
+          APPLE_APP_ATTEST_AAGUIDS[flaws.environment ?? 'production'],
           Buffer.from([0, 32]),
           keyIdBytes,
           coseKey,
@@ -271,7 +272,7 @@ export async function standInAppAttestDevice(
         ca: false,
         extensions: [
           new Extension({
-            extnID: NONCE_EXTENSION,
+            extnID: APPLE_APP_ATTEST_NONCE_OID,
             critical: false,
             extnValue: new OctetString(der(0x30, der(0xa1, der(0x04, nonce))).slice().buffer),
           }),

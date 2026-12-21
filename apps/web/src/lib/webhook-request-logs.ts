@@ -332,22 +332,21 @@ export async function getWebhookRequestLogs(
   const cloudAgentSessionId = result.data.cloudAgentSessionId;
   if (!cloudAgentSessionId) return empty;
 
+  const sessionAccessScope = (table: typeof cliSessions | typeof cli_sessions_v2) =>
+    and(
+      eq(table.cloud_agent_session_id, cloudAgentSessionId),
+      organizationId
+        ? and(
+            eq(table.organization_id, organizationId),
+            ...(executionUserId !== undefined ? [eq(table.kilo_user_id, executionUserId)] : [])
+          )
+        : and(eq(table.kilo_user_id, userId ?? ''), isNull(table.organization_id))
+    );
+
   const v1Lookup = db
     .select({ blobUrl: cliSessions.ui_messages_blob_url })
     .from(cliSessions)
-    .where(
-      and(
-        eq(cliSessions.cloud_agent_session_id, cloudAgentSessionId),
-        organizationId
-          ? and(
-              eq(cliSessions.organization_id, organizationId),
-              ...(executionUserId !== undefined
-                ? [eq(cliSessions.kilo_user_id, executionUserId)]
-                : [])
-            )
-          : and(eq(cliSessions.kilo_user_id, userId ?? ''), isNull(cliSessions.organization_id))
-      )
-    )
+    .where(sessionAccessScope(cliSessions))
     .limit(2);
 
   const v2Lookup = db
@@ -359,22 +358,7 @@ export async function getWebhookRequestLogs(
       cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
     })
     .from(cli_sessions_v2)
-    .where(
-      and(
-        eq(cli_sessions_v2.cloud_agent_session_id, cloudAgentSessionId),
-        organizationId
-          ? and(
-              eq(cli_sessions_v2.organization_id, organizationId),
-              ...(executionUserId !== undefined
-                ? [eq(cli_sessions_v2.kilo_user_id, executionUserId)]
-                : [])
-            )
-          : and(
-              eq(cli_sessions_v2.kilo_user_id, userId ?? ''),
-              isNull(cli_sessions_v2.organization_id)
-            )
-      )
-    )
+    .where(sessionAccessScope(cli_sessions_v2))
     .limit(2);
 
   const [[v1, duplicateV1], [v2, duplicateV2]] = await Promise.all([v1Lookup, v2Lookup]);

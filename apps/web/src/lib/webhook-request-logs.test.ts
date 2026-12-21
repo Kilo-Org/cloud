@@ -104,6 +104,7 @@ it('constrains personal v1 and v2 lookups to owner and null organization', async
 
 it('constrains organization lookups without restricting the bot owner', async () => {
   await getWebhookRequestLogs(undefined, 'org-id', 'trigger', requestId);
+  expect(mockFrom.mock.calls).toEqual([[cliSessions], [cli_sessions_v2]]);
   for (const [where] of mockWhere.mock.calls) {
     const query = new PgDialect().sqlToQuery(where);
     expect(query.sql).toContain('"organization_id" =');

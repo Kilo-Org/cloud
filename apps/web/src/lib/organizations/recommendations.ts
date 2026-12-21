@@ -382,7 +382,7 @@ function readString(config: unknown, key: string): string | undefined {
   return undefined;
 }
 
-async function getRecommendationState(organizationId: string): Promise<RecommendationState> {
+export async function getRecommendationState(organizationId: string): Promise<RecommendationState> {
   const [featureAdoption, agentConfigRows, integrationRows, triggerRows, seatUsage, ssoPolicy] =
     await Promise.all([
       getFeatureAdoptionState(organizationId),
@@ -435,9 +435,6 @@ async function getRecommendationState(organizationId: string): Promise<Recommend
     row => row.agent_type === 'security_scan' && row.is_enabled && row.platform === 'github'
   );
 
-  const codeReviewerEnabled = enabledCodeReviewConfigs.length > 0;
-  const securityAgentEnabled = enabledSecurityConfigs.length > 0;
-
   const isBroken = (row: (typeof integrationRows)[number]) =>
     row.integration_status === INTEGRATION_STATUS.SUSPENDED ||
     row.auth_invalid_at !== null ||
@@ -467,7 +464,6 @@ async function getRecommendationState(organizationId: string): Promise<Recommend
 
   return {
     ...featureAdoption,
-    codeReviewerEnabled,
     codeReviewMissingSecurityFocus: enabledCodeReviewConfigs.some(
       row => !readStringArray(row.config, 'focus_areas').includes('security')
     ),
@@ -478,7 +474,6 @@ async function getRecommendationState(organizationId: string): Promise<Recommend
     codeReviewGateOff: gateCapableCodeReviewConfigs.some(
       row => (readString(row.config, 'gate_threshold') ?? 'off') === 'off'
     ),
-    securityAgentEnabled,
     securitySlaDisabled: enabledSecurityConfigs.some(
       row => readBoolean(row.config, 'sla_enabled') === false
     ),

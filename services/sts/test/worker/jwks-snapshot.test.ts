@@ -468,5 +468,24 @@ describe('signed key-set snapshot', () => {
       expect(verifiedEd.alg).toBe('EdDSA');
       expect(verifiedEd.payload.key_version).toBe(KEY_VERSION);
     }
+
+    // Negative lifetime (expires_at <= issued_at) is rejected even when expires_at > now.
+    const futureNow = Date.now();
+    const badLifetimeJws = await signJwksSnapshot(
+      {
+        issuer: config.issuer,
+        issued_at: futureNow + 30_000,
+        expires_at: futureNow + 20_000,
+        key_version: 'snapshot-bad-lifetime',
+        revoked: [],
+        jwks: { keys: [] },
+      },
+      edPair.privateKey
+    );
+    const badLifetime = await verifyJwksSnapshot(badLifetimeJws, pins, {
+      issuer: config.issuer,
+      nowMs: futureNow,
+    });
+    expect(badLifetime.ok).toBe(false);
   });
 });

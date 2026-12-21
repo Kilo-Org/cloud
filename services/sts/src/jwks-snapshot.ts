@@ -165,6 +165,7 @@ export async function verifyJwksSnapshot(
     payload.issuer !== expected.issuer ||
     payload.key_version !== header.kid ||
     payload.issued_at > nowMs + skewMs ||
+    payload.expires_at <= payload.issued_at ||
     payload.expires_at <= nowMs ||
     payload.expires_at - payload.issued_at > JWKS_SNAPSHOT_LIFETIME_MS
   ) {

@@ -180,12 +180,16 @@ export class SignerDO extends DurableObject<Env> {
     const storedRing: unknown = this.ctx.storage.kv.get(KEY_RING_NAME);
     if (storedRing !== undefined) {
       this.#ring = ManagerKeyRingSchema.parse(storedRing);
+      if (this.ctx.storage.kv.get(LEGACY_SIGNING_KEY_NAME) !== undefined) {
+        this.ctx.storage.kv.delete(LEGACY_SIGNING_KEY_NAME);
+      }
     } else {
       const legacyRaw: unknown = this.ctx.storage.kv.get(LEGACY_SIGNING_KEY_NAME);
       if (legacyRaw !== undefined) {
         const legacy = StoredSigningKeySchema.parse(legacyRaw);
         this.#ring = adoptLegacyManagerKey(legacy, now);
         this.ctx.storage.kv.put(KEY_RING_NAME, this.#ring);
+        this.ctx.storage.kv.delete(LEGACY_SIGNING_KEY_NAME);
       }
     }
     await this.#advanceRing(now);

@@ -1,4 +1,5 @@
 import { calculateJwkThumbprint, exportJWK, generateKeyPair, importJWK, jwtVerify } from 'jose';
+import { runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import {
   MANAGER_KEY_CURRENT_MS,
@@ -14,6 +15,30 @@ import {
   type GeneratedManagerKey,
 } from '../../src/tokens/manager-key-ring';
 import { config, env } from './test-env';
+
+it('adopts a legacy manager-signing-key entry and deletes the legacy KV record', async () => {
+  const pair = await generateKeyPair('ES256', { extractable: true });
+  const publicJwk = await exportJWK(pair.publicKey);
+  const legacyKid = await calculateJwkThumbprint(publicJwk);
+  const legacyRecord = {
+    kid: legacyKid,
+    privateJwk: JSON.stringify(await exportJWK(pair.privateKey)),
+    publicJwk: JSON.stringify(publicJwk),
+  };
+  const stub = getSignerStub(env, config);
+  await runInDurableObject(stub, (_instance, state) => {
+    state.storage.kv.delete('manager-key-ring');
+    state.storage.kv.put('manager-signing-key', legacyRecord);
+    state.abort('restart-for-adoption');
+  }).catch(() => {});
+  const migrated = getSignerStub(env, config);
+  const { keys } = await migrated.getJwks();
+  expect(keys.map(k => k.kid)).toEqual([legacyKid]);
+  const legacyAfter = await runInDurableObject(migrated, (_instance, state) =>
+    state.storage.kv.get('manager-signing-key')
+  );
+  expect(legacyAfter).toBeUndefined();
+});
 
 it('signs the same versioned assertion claims across repeated requests', async () => {
   const stub = getSignerStub(env, config);

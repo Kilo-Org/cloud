@@ -78,10 +78,14 @@ describe('generated keys live in KV storage', () => {
     await restart(signer());
     const after = await getSignerStub(env, config).getJwks();
     expect(after.keys[0].kid).toBe(before.keys[0].kid);
-    const stored = await runInDurableObject(signer(), (_instance, state) =>
-      state.storage.get<{ kid: string }>('manager-signing-key')
-    );
-    expect(stored?.kid).toBe(before.keys[0].kid);
+    const stored = await runInDurableObject(signer(), (_instance, state) => ({
+      ring: state.storage.kv.get<{ keys: Array<{ kid: string; state: string }> }>(
+        'manager-key-ring'
+      ),
+      legacy: state.storage.kv.get('manager-signing-key'),
+    }));
+    expect(stored.legacy).toBeUndefined();
+    expect(stored.ring?.keys.find(key => key.state === 'current')?.kid).toBe(before.keys[0].kid);
   });
 
   it('keeps the bundle seal and ETag keys across a restart, bound to no SQL statement', async () => {

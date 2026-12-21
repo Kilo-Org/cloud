@@ -249,3 +249,107 @@ it('dispatches without auth when no STS binding is configured', async () => {
     undefined
   );
 });
+
+const admissionTimeoutMs = 5_000;
+
+async function settleOrPending<T>(promise: Promise<T>) {
+  const settled = promise.then(value => ({ status: 'settled' as const, value }));
+  // One microtask later, so an already-settled promise wins the race while a stalled one
+  // still reports pending instead of hanging the test until its timeout.
+  const pending = Promise.resolve().then(() => ({ status: 'pending' as const }));
+  return Promise.race([settled, pending]);
+}
+
+it.each(['lease', 'renew'] as const)(
+  'reports unavailable when webhook admission stalls during %s',
+  async phase => {
+    vi.useFakeTimers();
+    try {
+      const authorizeDispatch = vi.fn(() => new Promise<boolean>(() => {}));
+      const validate = automationRuntimeLinkValidator(
+        undefined,
+        config,
+        createExecutionContext(),
+        { authorizeDispatch },
+        webhookBrokerProof
+      );
+
+      const result = validate(webhookSource, webhookSessionId, phase);
+      await vi.advanceTimersByTimeAsync(admissionTimeoutMs);
+
+      await expect(settleOrPending(result)).resolves.toEqual({
+        status: 'settled',
+        value: 'unavailable',
+      });
+      expect(authorizeDispatch).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+);
+
+it('handles a late admission rejection after the timeout without an unhandled rejection', async () => {
+  vi.useFakeTimers();
+  try {
+    let rejectDispatch: (error: Error) => void = () => {};
+    const authorizeDispatch = vi.fn(
+      () =>
+        new Promise<boolean>((_, reject) => {
+          rejectDispatch = reject;
+        })
+    );
+    const validate = automationRuntimeLinkValidator(
+      undefined,
+      config,
+      createExecutionContext(),
+      { authorizeDispatch },
+      webhookBrokerProof
+    );
+
+    const result = validate(webhookSource, webhookSessionId, 'renew');
+    await vi.advanceTimersByTimeAsync(admissionTimeoutMs);
+    await expect(settleOrPending(result)).resolves.toEqual({
+      status: 'settled',
+      value: 'unavailable',
+    });
+
+    rejectDispatch(new Error('late downstream failure'));
+    await Promise.resolve();
+    await Promise.resolve();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('clears the admission deadline after fast settlement and preserves rejection handling', async () => {
+  vi.useFakeTimers();
+  try {
+    const resolvedValidate = automationRuntimeLinkValidator(
+      undefined,
+      config,
+      createExecutionContext(),
+      { authorizeDispatch: vi.fn(async () => true) },
+      webhookBrokerProof
+    );
+    await expect(resolvedValidate(webhookSource, webhookSessionId, 'lease')).resolves.toBe('valid');
+    expect(vi.getTimerCount()).toBe(0);
+
+    const rejectedValidate = automationRuntimeLinkValidator(
+      undefined,
+      config,
+      createExecutionContext(),
+      {
+        authorizeDispatch: vi.fn(async () => {
+          throw new Error('downstream rejected');
+        }),
+      },
+      webhookBrokerProof
+    );
+    await expect(rejectedValidate(webhookSource, webhookSessionId, 'renew')).resolves.toBe(
+      'unavailable'
+    );
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});

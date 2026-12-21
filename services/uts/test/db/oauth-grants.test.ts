@@ -3516,15 +3516,28 @@ describe('RFC 9396 authorization details from /authorize to /token', () => {
       await grants.consumePushedRequest({ requestHash: secondHash, clientId: 'kilo-cli' })
     ).toBeNull();
 
-    // Duplicate requestHash returns collision.
+    // Duplicate requestHash with a fresh DPoP proof returns collision AND rolls back the proof
+    // jti so a retry with a fresh requestHash and the same DPoP proof succeeds.
+    const collisionJti = `par-coll-${randomUUID()}`;
     expect(
       await grants.storePushedRequest({
         requestHash: hash,
         clientId: 'kilo-cli',
         params: 'scope=kilo-gateway%3Ainference',
         expiresAt: future,
+        dpopProof: { jkt, jti: collisionJti, expiresAt: future },
       })
     ).toBe('collision');
+    const retryHash = randomBytes(32);
+    expect(
+      await grants.storePushedRequest({
+        requestHash: retryHash,
+        clientId: 'kilo-cli',
+        params: 'scope=kilo-gateway%3Ainference',
+        expiresAt: future,
+        dpopProof: { jkt, jti: collisionJti, expiresAt: future },
+      })
+    ).toBe('stored');
 
     // Wrong client_id returns null and leaves the row consumable for the owning client.
     expect(

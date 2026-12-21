@@ -456,6 +456,68 @@ class CensusPanelEvidenceValidation(unittest.TestCase):
         self.assertEqual(self.validate_calls, [(self.tasks[0]["instance_id"], {"hashes": self.hashes})])
 
 
+class CensusReadinessLifecycle(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.out = Path(self.temporary.name) / "out"
+        self.task = {"instance_id": "fixture__task-1", "family": "owner/repo", "repo": "owner/repo"}
+        self.manifest = {"tasks": [{"instance_id": self.task["instance_id"]}], "implementation_hashes": {"census_panel.py": "driver-hash"}}
+        self.cfg = {}
+
+    def test_creates_record_once_and_reuses_validated_record(self):
+        calls = []
+
+        def checker(out, task, cfg):
+            calls.append((out, task["instance_id"], cfg))
+            return {"ready": False, "rejections": [{"stage": "validate", "reason": "fixture_semantic_failure"}]}
+
+        record = census_panel.readiness_record(self.out, self.task, self.manifest, self.cfg, checker=checker)
+        expected = {"ready": False, "rejections": [{"stage": "validate", "reason": "fixture_semantic_failure"}], "instance_id": "fixture__task-1", "family": "owner/repo", "fixture_sha256": study.digest(self.task), "implementation_hashes": census_panel.implementation_hashes(), "candidates_sha256": study.digest(self.manifest)}
+        self.assertEqual(record, expected)
+        self.assertEqual(calls, [(self.out.resolve(), "fixture__task-1", self.cfg)])
+        path = self.out / "readiness-tasks" / "fixture__task-1.json"
+        self.assertEqual(study.load(path), expected)
+
+        reused = census_panel.readiness_record(self.out, self.task, self.manifest, self.cfg, checker=lambda *args: (_ for _ in ()).throw(AssertionError("checker must not rerun")))
+        self.assertEqual(reused, expected)
+        self.assertEqual(len(calls), 1)
+
+    def test_rejects_existing_record_with_mismatched_provenance(self):
+        original = census_panel.readiness_record(self.out, self.task, self.manifest, self.cfg, checker=lambda *args: {"ready": True})
+        path = self.out / "readiness-tasks" / "fixture__task-1.json"
+        for field in ["candidates_sha256", "implementation_hashes"]:
+            with self.subTest(field=field):
+                stored = dict(original)
+                stored[field] = "tampered"
+                study.save(path, stored)
+                with self.assertRaisesRegex(RuntimeError, "^Interrupted readiness record has mismatched provenance$"):
+                    census_panel.readiness_record(self.out, self.task, self.manifest, self.cfg, checker=lambda *args: {"ready": True})
+                study.save(path, original)
+
+    def test_rejects_nonterminal_checker_decision_without_persisting(self):
+        for decision in [{"ready": False, "rejections": []}, {"ready": None, "rejections": [{"reason": "x"}]}]:
+            with self.subTest(decision=decision):
+                out = Path(self.temporary.name) / f"invalid-{decision['ready']}"
+                with self.assertRaisesRegex(RuntimeError, "^Readiness checker did not retain a terminal structural decision$"):
+                    census_panel.readiness_record(out, self.task, self.manifest, self.cfg, checker=lambda *args: decision)
+                self.assertFalse((out / "readiness-tasks" / "fixture__task-1.json").exists())
+
+    def test_records_image_removal_errors_and_successes(self):
+        def failing(out, task):
+            raise RuntimeError("daemon unavailable")
+
+        failed = census_panel.record_image_removal(self.out, self.task, remover=failing)
+        expected_error = {"removed": [], "errors": [{"kind": "RuntimeError", "message": "daemon unavailable"}]}
+        self.assertEqual(failed, expected_error)
+        path = self.out / "image-removals" / "fixture__task-1.json"
+        self.assertEqual(study.load(path), expected_error)
+
+        success = {"removed": ["swerebench/fixture@sha256:" + "a" * 64], "errors": [], "digest_retained": "sha256:" + "a" * 64}
+        self.assertEqual(census_panel.record_image_removal(self.out, self.task, remover=lambda out, task: success), success)
+        self.assertEqual(study.load(path), success)
+
+
 class EndpointPriceEvidence(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()

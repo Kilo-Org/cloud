@@ -20,6 +20,7 @@ import {
   RESERVED_CUSTOM_LLM_PUBLIC_ID_PREFIXES,
 } from '@kilocode/app-shared/organizations/model-access';
 import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
+import type { StripeSubscriptionStatusValue } from '@kilocode/app-shared/commerce';
 import type { EnkryptDetectorId } from '@kilocode/usage-contracts';
 import * as z from 'zod';
 
@@ -4970,16 +4971,7 @@ export const EndpointsSchema = z.object({
 // generated enum as its documented values plus an arbitrary string, because the
 // provider can return a value a pinned SDK version does not list. The column
 // stores the provider's value unchanged, so the domain type mirrors that.
-export type StripeSubscriptionStatus =
-  | 'incomplete'
-  | 'incomplete_expired'
-  | 'trialing'
-  | 'active'
-  | 'past_due'
-  | 'canceled'
-  | 'unpaid'
-  | 'paused'
-  | (string & {});
+export type StripeSubscriptionStatus = StripeSubscriptionStatusValue | (string & {});
 
 // --- Code review terminal reasons ---
 

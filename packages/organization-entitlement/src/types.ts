@@ -26,6 +26,25 @@ export type OrganizationEntitlementClassification = {
 };
 
 /**
+ * Canonical catalog of Stripe subscription statuses. Every status type,
+ * catalog, and presentation map across the repository derives from or is
+ * exhaustively keyed by this tuple.
+ */
+export const STRIPE_SUBSCRIPTION_STATUS_VALUES = [
+  'active',
+  'past_due',
+  'canceled',
+  'ended',
+  'incomplete',
+  'incomplete_expired',
+  'trialing',
+  'unpaid',
+  'paused',
+] as const;
+
+export type StripeSubscriptionStatusValue = (typeof STRIPE_SUBSCRIPTION_STATUS_VALUES)[number];
+
+/**
  * The seat-purchase statuses that must be treated as paying for the
  * organization's subscription. A payment the provider is still retrying stays
  * in this list. Any other stored value requires trial enforcement to stay in
@@ -36,7 +55,7 @@ export const PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES = [
   'active',
   'trialing',
   'past_due',
-] as const;
+] as const satisfies readonly StripeSubscriptionStatusValue[];
 
 export type PaidOrganizationSeatSubscriptionStatus =
   (typeof PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES)[number];
@@ -52,26 +71,14 @@ export function isPaidOrganizationSeatSubscriptionStatus(
 }
 
 /**
- * Keep this list in step with the provider's subscription status registry and
- * the value the seat-purchase writer records (`organization-seats.ts` stores
- * the provider's `subscription.status`, or `'ended'`).
- *
- * The paid set is spread in first, so a status added to
- * `PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES` is in this list structurally and
- * can never narrow to the non-paying sentinel by omission.
+ * Statuses the seat-purchase writer can record (`organization-seats.ts` stores
+ * the provider's `subscription.status`, or `'ended'`). Derived from the
+ * canonical Stripe status catalog so a new provider status is picked up
+ * automatically.
  */
-export const ORGANIZATION_SEAT_PURCHASE_SUBSCRIPTION_STATUSES = [
-  ...PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES,
-  'ended',
-  'incomplete',
-  'incomplete_expired',
-  'canceled',
-  'unpaid',
-  'paused',
-] as const;
+export const ORGANIZATION_SEAT_PURCHASE_SUBSCRIPTION_STATUSES = STRIPE_SUBSCRIPTION_STATUS_VALUES;
 
-export type KnownOrganizationSeatPurchaseSubscriptionStatus =
-  (typeof ORGANIZATION_SEAT_PURCHASE_SUBSCRIPTION_STATUSES)[number];
+export type KnownOrganizationSeatPurchaseSubscriptionStatus = StripeSubscriptionStatusValue;
 
 /**
  * Sentinel for a stored seat-purchase status that is not in the known set. It

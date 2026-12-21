@@ -5174,19 +5174,6 @@ export const organization_user_usage = pgTable(
 
 export type OrganizationUserDailyUsage = typeof organization_user_usage.$inferSelect;
 
-// Keep this type in step with the provider's subscription status registry and
-// the stored value the seat-purchase writer records.
-type SubscriptionStatus =
-  | 'active'
-  | 'ended'
-  | 'incomplete'
-  | 'incomplete_expired'
-  | 'trialing'
-  | 'past_due'
-  | 'canceled'
-  | 'unpaid'
-  | 'paused'
-  | (string & {});
 export type BillingCycle = 'monthly' | 'yearly';
 
 export const organization_seats_purchases = pgTable(
@@ -5203,7 +5190,7 @@ export const organization_seats_purchases = pgTable(
       .defaultNow()
       .notNull()
       .$onUpdateFn(() => sql`now()`),
-    subscription_status: text().$type<SubscriptionStatus>().notNull().default('active'),
+    subscription_status: text().$type<StripeSubscriptionStatus>().notNull().default('active'),
     idempotency_key: text()
       .notNull()
       .default(sql`pg_catalog.gen_random_uuid()`),

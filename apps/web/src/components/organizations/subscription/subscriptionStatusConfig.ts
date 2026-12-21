@@ -1,13 +1,8 @@
 import type { LucideIcon } from 'lucide-react';
 import { CheckCircle, XCircle } from 'lucide-react';
+import type { StripeSubscriptionStatusValue } from '@kilocode/app-shared/commerce';
 
-export type SubscriptionStatus =
-  | 'active'
-  | 'canceled'
-  | 'incomplete'
-  | 'incomplete_expired'
-  | 'past_due'
-  | 'unpaid';
+export type SubscriptionStatus = StripeSubscriptionStatusValue;
 
 export type StatusConfig = {
   variant: 'secondary-outline' | 'destructive' | 'secondary';
@@ -17,6 +12,24 @@ export type StatusConfig = {
 };
 
 const subscriptionStatusConfig: Record<SubscriptionStatus, StatusConfig> = {
+  trialing: {
+    variant: 'secondary-outline' as const,
+    icon: CheckCircle,
+    color: 'text-blue-600',
+    borderColor: 'border-l-blue-600',
+  },
+  paused: {
+    variant: 'secondary' as const,
+    icon: XCircle,
+    color: 'text-purple-600',
+    borderColor: 'border-l-purple-600',
+  },
+  ended: {
+    variant: 'secondary' as const,
+    icon: XCircle,
+    color: 'text-gray-600',
+    borderColor: 'border-l-gray-600',
+  },
   active: {
     variant: 'secondary-outline' as const,
     icon: CheckCircle,
@@ -55,10 +68,17 @@ const subscriptionStatusConfig: Record<SubscriptionStatus, StatusConfig> = {
   },
 };
 
+const neutralStatusConfig: StatusConfig = {
+  variant: 'secondary',
+  icon: XCircle,
+  color: 'text-muted-foreground',
+  borderColor: 'border-l-muted-foreground',
+};
+
 export function getSubscriptionStatusConfig(status: string): StatusConfig {
-  return (
-    subscriptionStatusConfig[status as SubscriptionStatus] || subscriptionStatusConfig.incomplete
-  );
+  return Object.hasOwn(subscriptionStatusConfig, status)
+    ? subscriptionStatusConfig[status as SubscriptionStatus]
+    : neutralStatusConfig;
 }
 
 export function formatBillingInterval(interval: string | null | undefined): string {

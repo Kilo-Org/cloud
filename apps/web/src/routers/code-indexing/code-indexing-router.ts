@@ -391,11 +391,10 @@ export async function deleteCodeIndexFiles(
     });
 
     trackCodeIndexingDelete({
-      distinctId: ctx.user.google_user_email,
       organizationId,
       userId: ctx.user.id,
       projectId: input.projectId,
-      gitBranch: input.gitBranch,
+      hasGitBranch: Boolean(input.gitBranch),
       filePathsCount: input.filePaths?.length,
       deletedFiles,
       success: true,
@@ -437,11 +436,10 @@ export async function deleteCodeIndexFiles(
 
     if (resolution?.organizationId !== undefined) {
       trackCodeIndexingDelete({
-        distinctId: ctx.user.google_user_email,
         organizationId: resolution.organizationId,
         userId: ctx.user.id,
         projectId: input.projectId,
-        gitBranch: input.gitBranch,
+        hasGitBranch: Boolean(input.gitBranch),
         filePathsCount: input.filePaths?.length,
         deletedFiles: 0,
         success: false,
@@ -507,14 +505,13 @@ export const codeIndexingRouter = createTRPCRouter({
       });
 
       trackCodeIndexingSearch({
-        distinctId: ctx.user.google_user_email,
         organizationId,
         userId: ctx.user.id,
         projectId: input.projectId,
-        query: input.query,
-        path: input.path,
-        preferBranch: input.preferBranch,
-        fallbackBranch: input.fallbackBranch,
+        hasQuery: Boolean(input.query),
+        hasPath: Boolean(input.path),
+        hasPreferBranch: Boolean(input.preferBranch),
+        hasFallbackBranch: Boolean(input.fallbackBranch),
         excludeFilesCount: input.excludeFiles.length,
         resultsCount: finalResults.length,
         hasResults: finalResults.length > 0,
@@ -540,11 +537,10 @@ export const codeIndexingRouter = createTRPCRouter({
       });
 
       trackCodeIndexingManifest({
-        distinctId: ctx.user.google_user_email,
         organizationId,
         userId: ctx.user.id,
         projectId: input.projectId,
-        gitBranch: input.gitBranch,
+        hasGitBranch: Boolean(input.gitBranch),
         totalFiles: manifest.totalFiles,
       });
 
@@ -658,7 +654,6 @@ export const codeIndexingRouter = createTRPCRouter({
       const totalSizeKb = result.reduce((sum, p) => sum + p.size_kb, 0);
 
       trackCodeIndexingStats({
-        distinctId: ctx.user.google_user_email,
         organizationId,
         userId: ctx.user.id,
         projectsCount: result.length,
@@ -758,7 +753,6 @@ export const codeIndexingRouter = createTRPCRouter({
       };
 
       trackCodeIndexingProjectFiles({
-        distinctId: ctx.user.google_user_email,
         organizationId,
         userId: ctx.user.id,
         projectId: input.projectId,
@@ -798,7 +792,6 @@ export const codeIndexingRouter = createTRPCRouter({
       }
 
       trackCodeIndexingDeleteBeforeDate({
-        distinctId: ctx.user.google_user_email,
         organizationId: resolution.organizationId,
         userId: ctx.user.id,
         beforeDate: input.beforeDate.toISOString(),

@@ -242,12 +242,10 @@ export async function PUT(
         });
 
       trackCodeIndexingUpsert({
-        distinctId: ctx.user.google_user_email,
         organizationId,
         userId: ctx.user.id,
         projectId,
-        filePath,
-        gitBranch,
+        hasGitBranch: Boolean(gitBranch),
         isBaseBranch,
         chunksProcessed,
         fileSizeBytes: file.size,
@@ -260,12 +258,10 @@ export async function PUT(
       });
     } catch (error) {
       trackCodeIndexingUpsert({
-        distinctId: ctx.user.google_user_email,
         organizationId,
         userId: ctx.user.id,
         projectId,
-        filePath,
-        gitBranch,
+        hasGitBranch: Boolean(gitBranch),
         isBaseBranch,
         chunksProcessed,
         fileSizeBytes: file.size,

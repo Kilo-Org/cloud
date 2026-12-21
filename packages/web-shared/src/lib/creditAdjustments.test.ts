@@ -985,6 +985,48 @@ describe('source-lot transfers', () => {
     expect((await balance(targetA.id)) + (await balance(targetB.id))).toBe(70);
   });
 
+  it('refreshes pointers from live lots instead of fully exhausted earlier lots', async () => {
+    const source = await insertTestUser({
+      total_microdollars_acquired: 200,
+      microdollars_used: 100,
+      next_credit_expiration_at: deadline,
+    });
+    const target = await insertTestUser({
+      total_microdollars_acquired: 0,
+      microdollars_used: 0,
+    });
+    await db.insert(credit_transactions).values([
+      {
+        kilo_user_id: source.id,
+        amount_microdollars: 100,
+        consumed_microdollars: 100,
+        is_free: false,
+        paid_credit_policy: 'one_year',
+        credit_source: 'stripe',
+        expiry_date: deadline,
+        expiration_baseline_microdollars_used: 0,
+      },
+      {
+        kilo_user_id: source.id,
+        amount_microdollars: 100,
+        is_free: false,
+        paid_credit_policy: 'one_year',
+        credit_source: 'stripe',
+        expiry_date: laterDeadline,
+        expiration_baseline_microdollars_used: 100,
+      },
+    ]);
+
+    await transfer(source.id, target.id, 40);
+
+    const [sourceRow, targetRow] = await Promise.all([
+      db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, source.id) }),
+      db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, target.id) }),
+    ]);
+    expect(new Date(sourceRow!.next_credit_expiration_at ?? '').toISOString()).toBe(laterDeadline);
+    expect(new Date(targetRow!.next_credit_expiration_at ?? '').toISOString()).toBe(laterDeadline);
+  });
+
   it('accepts uppercase organization ids and bumps updated_at on transfers and pointer refreshes', async () => {
     const owner = await insertTestUser();
     const source = await createTestOrganization('Uppercase Source Org', owner.id, 100);

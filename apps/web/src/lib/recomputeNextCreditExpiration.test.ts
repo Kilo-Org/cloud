@@ -74,6 +74,35 @@ describe('recomputeNextCreditExpiration', () => {
     await db.delete(credit_transactions);
   });
 
+  test('ignores lots with no remaining exposure when selecting the next expiration', async () => {
+    const user = await insertTestUser();
+    const exhaustedDate = new Date(Date.now() + 86400000).toISOString();
+    const liveDate = new Date(Date.now() + 172800000).toISOString();
+
+    await db.insert(credit_transactions).values([
+      {
+        kilo_user_id: user.id,
+        amount_microdollars: 5_000_000,
+        consumed_microdollars: 2_000_000,
+        retired_microdollars: 3_000_000,
+        is_free: true,
+        credit_category: 'free_credits',
+        expiry_date: exhaustedDate,
+      },
+      {
+        kilo_user_id: user.id,
+        amount_microdollars: 3_000_000,
+        is_free: true,
+        credit_category: 'free_credits',
+        expiry_date: liveDate,
+      },
+    ]);
+
+    const result = await recomputeNextCreditExpiration(user.id);
+    expect(result.newValue).toContain(liveDate.slice(0, 10));
+    expect(result.updated).toBe(true);
+  });
+
   test('sets earliest expiry date', async () => {
     const user = await insertTestUser();
     const date1 = new Date(Date.now() + 86400000).toISOString();

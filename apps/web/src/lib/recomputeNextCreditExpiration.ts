@@ -2,6 +2,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db/schema';
 import { eq, and, isNull } from 'drizzle-orm';
 import { fetchExpiringTransactions } from '@kilocode/web-shared/lib/creditExpiration';
+import { earliestUnexpiredExpiry } from '@kilocode/db/credit-expiration';
 
 export type RecomputeNextCreditExpirationResult = {
   oldValue: string | null;
@@ -11,8 +12,8 @@ export type RecomputeNextCreditExpirationResult = {
 
 /**
  * Recompute and update the next_credit_expiration_at field for a user.
- * This is the earliest expiry date among all non-exhausted expiring credit transactions.
- * Uses optimistic locking to avoid race conditions.
+ * Uses the canonical next-expiration rule: the earliest expiry among open lots with remaining
+ * exposure. Uses optimistic locking to avoid race conditions.
  */
 export async function recomputeNextCreditExpiration(
   kiloUserId: string,
@@ -27,11 +28,7 @@ export async function recomputeNextCreditExpiration(
 
   const oldValue = user?.next_credit_expiration_at ?? null;
 
-  const newValue =
-    (await fetchExpiringTransactions(kiloUserId))
-      .map(t => t.expiry_date)
-      .filter(Boolean)
-      .sort()[0] ?? null;
+  const newValue = earliestUnexpiredExpiry(await fetchExpiringTransactions(kiloUserId), new Set());
 
   if (dryRun || oldValue === newValue) {
     return { oldValue, newValue, updated: false };

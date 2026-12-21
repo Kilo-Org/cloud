@@ -10,6 +10,7 @@ import { alias } from 'drizzle-orm/pg-core';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import {
   computeExpiration,
+  CREDIT_EXPIRATION_CLOSURE_CATEGORIES,
   earliestUnexpiredExpiry,
   ORGANIZATION_CREDIT_ACTOR,
   reconcileCreditExpirationsInTransaction,
@@ -26,14 +27,6 @@ export type CreditExpirationState = {
   total_microdollars_acquired: number;
   next_credit_expiration_at: string | null;
 };
-
-// Categories that close a credit lot: a negative row with one of these categories and
-// `original_transaction_id` set means the original lot has already been expired or voided.
-const EXPIRED_CREDIT_CATEGORIES = [
-  'credits_expired',
-  'orb_credit_expired',
-  'orb_credit_voided',
-] as const;
 
 // The single-organization read accepts only Kilo's own expiration row: it keeps the narrower rule that
 // creditExpirationOrg.test.ts pins. The batch organization loader below and the reconciler in
@@ -105,7 +98,7 @@ export async function fetchExpiringTransactions(userId: string, fromDb: DrizzleC
   const { expiredCredits, closureOfOwner, openLot } = openCreditLotRead(fromDb, {
     column: 'kilo_user_id',
     value: userId,
-    closedCategories: EXPIRED_CREDIT_CATEGORIES,
+    closedCategories: CREDIT_EXPIRATION_CLOSURE_CATEGORIES,
   });
   return await fromDb
     .select(expiringLotColumns)
@@ -254,7 +247,7 @@ async function fetchOpenCreditLotsForOwners(
     .leftJoin(
       expiredCredits,
       and(
-        inArray(expiredCredits.credit_category, [...EXPIRED_CREDIT_CATEGORIES]),
+        inArray(expiredCredits.credit_category, [...CREDIT_EXPIRATION_CLOSURE_CATEGORIES]),
         eq(expiredCredits.original_transaction_id, creditTransactionsTable.id)
       )
     )

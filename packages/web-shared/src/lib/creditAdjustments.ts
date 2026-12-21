@@ -8,7 +8,9 @@ import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   computeCreditLotAllocations,
   computeExpiration,
+  CREDIT_EXPIRATION_CLOSURE_CATEGORIES,
   earliestUnexpiredExpiry,
+  nextExpirationPointerCondition,
   ORGANIZATION_CREDIT_ACTOR,
   reconcileCreditExpirationsInTransaction,
   type CreditExpirationOwnerState,
@@ -50,12 +52,6 @@ function ownerFilter(owner: CreditOwner) {
         isNull(credit_transactions.organization_id)
       );
 }
-
-const EXPIRATION_CLOSURE_CATEGORIES = [
-  'credits_expired',
-  'orb_credit_expired',
-  'orb_credit_voided',
-] as const;
 
 const expirationLotColumns = {
   id: credit_transactions.id,
@@ -141,7 +137,7 @@ export async function lockCreditOwners(
       .where(
         and(
           eq(closureAlias.original_transaction_id, credit_transactions.id),
-          inArray(closureAlias.credit_category, [...EXPIRATION_CLOSURE_CATEGORIES])
+          inArray(closureAlias.credit_category, [...CREDIT_EXPIRATION_CLOSURE_CATEGORIES])
         )
       )
   );
@@ -385,11 +381,7 @@ async function normalizeCreditLots(tx: DrizzleTransaction, owner: CreditOwner, s
             .where(
               and(
                 eq(closures.original_transaction_id, credit_transactions.id),
-                inArray(closures.credit_category, [
-                  'credits_expired',
-                  'orb_credit_expired',
-                  'orb_credit_voided',
-                ])
+                inArray(closures.credit_category, [...CREDIT_EXPIRATION_CLOSURE_CATEGORIES])
               )
             )
         )
@@ -449,24 +441,10 @@ async function moveBalance(tx: DrizzleTransaction, owner: CreditOwner, amount: n
 }
 
 async function refreshExpirationPointer(tx: DrizzleTransaction, owner: CreditOwner) {
-  const closures = alias(credit_transactions, 'adjustment_pointer_closures');
   const [next] = await tx
     .select({ expiry_date: credit_transactions.expiry_date })
     .from(credit_transactions)
-    .where(
-      and(
-        ownerFilter(owner),
-        gt(credit_transactions.amount_microdollars, 0),
-        sql`${credit_transactions.amount_microdollars} > ${credit_transactions.retired_microdollars} + ${credit_transactions.consumed_microdollars}`,
-        sql`${credit_transactions.expiry_date} IS NOT NULL`,
-        notExists(
-          tx
-            .select({ id: closures.id })
-            .from(closures)
-            .where(eq(closures.original_transaction_id, credit_transactions.id))
-        )
-      )
-    )
+    .where(nextExpirationPointerCondition(tx, ownerFilter(owner)))
     .orderBy(asc(credit_transactions.expiry_date), asc(credit_transactions.id))
     .limit(1);
   if (owner.type === 'user') {
@@ -696,11 +674,7 @@ export async function refundCreditTransaction(
     .where(
       and(
         eq(credit_transactions.original_transaction_id, source.id),
-        inArray(credit_transactions.credit_category, [
-          'credits_expired',
-          'orb_credit_expired',
-          'orb_credit_voided',
-        ])
+        inArray(credit_transactions.credit_category, [...CREDIT_EXPIRATION_CLOSURE_CATEGORIES])
       )
     )
     .limit(1);
@@ -1471,19 +1445,6 @@ async function refreshExpirationPointers(tx: DrizzleTransaction, owners: CreditO
     .filter(owner => owner.type === 'organization')
     .map(owner => owner.id.toLowerCase());
   const userIds = uniqueOwners.filter(owner => owner.type === 'user').map(owner => owner.id);
-  const closures = alias(credit_transactions, 'adjustment_pointer_closures');
-  const openPointerLot = notExists(
-    tx
-      .select({ id: closures.id })
-      .from(closures)
-      .where(eq(closures.original_transaction_id, credit_transactions.id))
-  );
-  const pointerConditions = and(
-    gt(credit_transactions.amount_microdollars, 0),
-    sql`${credit_transactions.amount_microdollars} > ${credit_transactions.retired_microdollars} + ${credit_transactions.consumed_microdollars}`,
-    isNotNull(credit_transactions.expiry_date),
-    openPointerLot
-  );
   const nextOrganizations = new Map<string, string | null>();
   if (organizationIds.length > 0) {
     const rows = await tx
@@ -1492,7 +1453,12 @@ async function refreshExpirationPointers(tx: DrizzleTransaction, owners: CreditO
         next: sql<Date | string | null>`min(${credit_transactions.expiry_date})`,
       })
       .from(credit_transactions)
-      .where(and(inArray(credit_transactions.organization_id, organizationIds), pointerConditions))
+      .where(
+        nextExpirationPointerCondition(
+          tx,
+          inArray(credit_transactions.organization_id, organizationIds)
+        )
+      )
       .groupBy(credit_transactions.organization_id);
     for (const row of rows) {
       if (!row.id) continue;
@@ -1525,10 +1491,12 @@ async function refreshExpirationPointers(tx: DrizzleTransaction, owners: CreditO
       })
       .from(credit_transactions)
       .where(
-        and(
-          inArray(credit_transactions.kilo_user_id, userIds),
-          isNull(credit_transactions.organization_id),
-          pointerConditions
+        nextExpirationPointerCondition(
+          tx,
+          and(
+            inArray(credit_transactions.kilo_user_id, userIds),
+            isNull(credit_transactions.organization_id)
+          )
         )
       )
       .groupBy(credit_transactions.kilo_user_id);

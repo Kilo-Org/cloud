@@ -5,7 +5,7 @@ import {
   organizations,
 } from './schema';
 import type { WorkerDb } from './client';
-import { and, eq, inArray, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNotNull, isNull, notExists, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
 /**
@@ -80,14 +80,49 @@ function sortCreditLots<T extends ExpiringTransaction>(transactions: T[]): Sorte
     .sort((a, b) => a.expiryMs - b.expiryMs || a.transaction.id.localeCompare(b.transaction.id));
 }
 
+/** Categories that close a credit lot before its expiry can be processed. */
+export const CREDIT_EXPIRATION_CLOSURE_CATEGORIES = [
+  'credits_expired',
+  'orb_credit_expired',
+  'orb_credit_voided',
+] as const;
+
+type CreditExposureLot = Pick<
+  ExpiringTransaction,
+  'amount_microdollars' | 'consumed_microdollars' | 'retired_microdollars'
+>;
+
+type NextExpirationLot = Pick<
+  ExpiringTransaction,
+  'id' | 'expiry_date' | 'amount_microdollars' | 'consumed_microdollars' | 'retired_microdollars'
+>;
+
+function lotExposure(transaction: CreditExposureLot) {
+  return Math.max(
+    0,
+    transaction.amount_microdollars -
+      (transaction.consumed_microdollars ?? 0) -
+      (transaction.retired_microdollars ?? 0)
+  );
+}
+
+function hasRemainingCreditExposure(transaction: CreditExposureLot): boolean {
+  return lotExposure(transaction) > 0;
+}
+
+/**
+ * The canonical next-expiration selection rule: the earliest non-null expiry among lots that are
+ * not being expired in the current pass and still have remaining exposure.
+ */
 export function earliestUnexpiredExpiry(
-  transactions: ReadonlyArray<Pick<ExpiringTransaction, 'id' | 'expiry_date'>>,
+  transactions: ReadonlyArray<NextExpirationLot>,
   expiredTransactionIds: ReadonlySet<string | null | undefined>
 ): string | null {
   let earliest: string | null = null;
   let earliestMs = Infinity;
   for (const transaction of transactions) {
     if (expiredTransactionIds.has(transaction.id)) continue;
+    if (!hasRemainingCreditExposure(transaction)) continue;
     const expiry = transaction.expiry_date;
     if (expiry === null) continue;
     const ms = expiryMillis(expiry);
@@ -99,13 +134,33 @@ export function earliestUnexpiredExpiry(
   return earliest;
 }
 
-function lotExposure(transaction: ExpiringTransaction) {
-  return Math.max(
-    0,
-    transaction.amount_microdollars -
-      (transaction.consumed_microdollars ?? 0) -
-      (transaction.retired_microdollars ?? 0)
+/**
+ * The SQL form of the canonical next-expiration rule, used by pointer refresh paths so they select
+ * the same open, non-exhausted lots as `earliestUnexpiredExpiry`.
+ */
+export function nextExpirationPointerCondition(
+  tx: DrizzleTransaction,
+  ownerCondition: SQL | undefined
+): SQL {
+  const closures = alias(creditTransactionsTable, 'pointer_closures');
+  const condition = and(
+    ownerCondition ?? sql`false`,
+    gt(creditTransactionsTable.amount_microdollars, 0),
+    sql`${creditTransactionsTable.amount_microdollars} > ${creditTransactionsTable.consumed_microdollars} + ${creditTransactionsTable.retired_microdollars}`,
+    isNotNull(creditTransactionsTable.expiry_date),
+    notExists(
+      tx
+        .select({ id: closures.id })
+        .from(closures)
+        .where(
+          and(
+            eq(closures.original_transaction_id, creditTransactionsTable.id),
+            inArray(closures.credit_category, [...CREDIT_EXPIRATION_CLOSURE_CATEGORIES])
+          )
+        )
+    )
   );
+  return condition ?? sql`false`;
 }
 
 /**
@@ -526,11 +581,7 @@ export async function reconcileCreditExpirationsInTransaction(
       .from(creditTransactionsTable)
       .leftJoinLateral(
         expiredCredits,
-        inArray(expiredCredits.credit_category, [
-          'credits_expired',
-          'orb_credit_expired',
-          'orb_credit_voided',
-        ])
+        inArray(expiredCredits.credit_category, [...CREDIT_EXPIRATION_CLOSURE_CATEGORIES])
       )
       .where(
         and(

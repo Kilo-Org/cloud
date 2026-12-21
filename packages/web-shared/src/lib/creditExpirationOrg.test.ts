@@ -476,6 +476,51 @@ describe('processOrganizationExpirationsBatch', () => {
     return org!;
   }
 
+  it('ignores fully exhausted earlier lots when refreshing next_credit_expiration_at', async () => {
+    const org = await insertOrganization({
+      total_microdollars_acquired: 10_000_000,
+      microdollars_used: 5_000_000,
+      microdollars_balance: 5_000_000,
+      next_credit_expiration_at: '2024-01-10T00:00:00Z',
+    });
+    await db.insert(creditTransactionsTable).values([
+      {
+        kilo_user_id: ownerId,
+        organization_id: org.id,
+        amount_microdollars: 5_000_000,
+        consumed_microdollars: 5_000_000,
+        is_free: true,
+        expiry_date: '2024-02-01T00:00:00Z',
+        expiration_baseline_microdollars_used: 0,
+        original_baseline_microdollars_used: 0,
+      },
+      {
+        kilo_user_id: ownerId,
+        organization_id: org.id,
+        amount_microdollars: 5_000_000,
+        is_free: true,
+        expiry_date: '2024-03-01T00:00:00Z',
+        expiration_baseline_microdollars_used: 5_000_000,
+        original_baseline_microdollars_used: 0,
+      },
+    ]);
+
+    const result = await processOrganizationExpirationsBatch(
+      [org],
+      new Date('2024-01-15T00:00:00Z')
+    );
+
+    expect(new Date(result.get(org.id)!.next_credit_expiration_at ?? '').toISOString()).toBe(
+      '2024-03-01T00:00:00.000Z'
+    );
+    const updatedOrg = await db.query.organizations.findFirst({
+      where: eq(organizations.id, org.id),
+    });
+    expect(new Date(updatedOrg!.next_credit_expiration_at ?? '').toISOString()).toBe(
+      '2024-03-01T00:00:00.000Z'
+    );
+  });
+
   it('processes multiple organizations and returns current state for every organization', async () => {
     const dueOrg = await insertOrganization({
       total_microdollars_acquired: 10_000_000,

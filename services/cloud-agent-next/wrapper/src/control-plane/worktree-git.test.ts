@@ -160,6 +160,36 @@ describe('control-plane worktree.git adapter', () => {
     ]);
   });
 
+  it('treats an untyped worktree_deleting error as a retryable git failure', async () => {
+    const dir = await directory();
+    const frames: ControlPlaneWrapperFrame[] = [];
+    let resumed = 0;
+    const adapter = createControlPlaneWorktreeGit({
+      emit: emitted => frames.push(emitted),
+      isPrepared: () => true,
+      gitContext: () => ({ directory: dir, env: { PATH: process.env.PATH } }),
+      hasActiveTurnInDirectory: () => false,
+      resumeDirectory: () => {
+        resumed += 1;
+      },
+      runSync: async () => {
+        throw new Error('worktree_deleting');
+      },
+    });
+
+    await adapter.handle(frame(dir));
+
+    expect(resumed).toBe(1);
+    expect(frames).toEqual([
+      {
+        type: 'worktree.result',
+        requestId: 'req-1',
+        ok: false,
+        error: { code: 'git_failed', message: 'worktree_deleting', retryable: true },
+      },
+    ]);
+  });
+
   it('rejects a request for an unprepared route', async () => {
     const frames: ControlPlaneWrapperFrame[] = [];
     let syncs = 0;

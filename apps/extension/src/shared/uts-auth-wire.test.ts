@@ -605,7 +605,7 @@ describe('DPoP P-384 upgrade with legacy P-256 compatibility', () => {
     const header = JSON.parse(new TextDecoder().decode(decodeBase64Url(encodedHeader))) as {
       alg: string;
       typ: string;
-      jwk: { kty: string; crv: string; x: string; y: string };
+      jwk: Record<'kty' | 'crv' | 'x' | 'y', string>;
     };
     const hash = header.jwk.crv === 'P-384' ? 'SHA-384' : 'SHA-256';
     const verified = await crypto.subtle.verify(

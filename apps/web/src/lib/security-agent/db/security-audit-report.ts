@@ -28,12 +28,7 @@ export const SECURITY_AGENT_AUDIT_REPORT_QUERY_TIMEOUT_MS = 8_000;
 export const SECURITY_AGENT_AUDIT_REPORT_BACKSTOP_GRACE_MS = 500;
 
 const DateOnlySchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
-type SecurityAgentAuditReportFailureStage =
-  | 'data_through'
-  | 'count'
-  | 'budget'
-  | 'scan'
-  | 'request';
+type SecurityAgentAuditReportFailureStage = 'data_through' | 'budget' | 'scan' | 'request';
 
 export class SecurityAgentAuditReportQueryError extends Error {
   constructor(

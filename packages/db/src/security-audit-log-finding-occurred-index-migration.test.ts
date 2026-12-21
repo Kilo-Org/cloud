@@ -198,6 +198,8 @@ describe('security_audit_log finding occurred index', () => {
       'UQ_security_audit_log_user_event_key',
       'IDX_security_audit_log_org_occurred',
       'IDX_security_audit_log_user_occurred',
+      'IDX_security_audit_log_org_effective',
+      'IDX_security_audit_log_user_effective',
       INDEX_NAME,
     ]);
     expect(indexes.get('IDX_security_audit_log_action')).toEqual({
